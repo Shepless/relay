@@ -301,8 +301,12 @@ test('relay_health uses watchdog deadlines and reports orphaned processes, stuck
       ('wt-healthy', 'run-open', 'build', '${repo}', 'relay/ok', 'abc', 'active', 1),
       ('wt-creating', 'run-open', 'build', '${join(repo, 'creating-dir')}', 'relay/creating', 'abc', 'creating', 2),
       ('wt-ended', 'run-ended', 'build', '${recordsDir}', 'relay/old', 'abc', 'active', 3),
-      ('wt-missing', 'run-open', 'build', '${join(repo, 'no-such-dir')}', 'relay/gone', 'abc', 'active', 4);
+      ('wt-missing', 'run-open', 'build', '${join(repo, 'no-such-dir')}', 'relay/gone', 'abc', 'active', 4),
+      -- an idle pairing workspace has no run and is not a leak
+      ('pair-sess-live', NULL, 'build', '${join(repo, 'pair-dir')}', 'pair/sess-live', 'abc', 'active', 5);
+    INSERT INTO worktree_sessions (session_id, created_at) VALUES ('sess-live', 1);
   `);
+  await expect(call(tools, 'git_tidy', { action: 'remove_copy', copyId: 'pair-sess-live' })).rejects.toThrow('pairing workspace');
 
   const health = await call(tools, 'relay_health') as Record<string, unknown>;
   expect(health).toMatchObject({

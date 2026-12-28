@@ -31,6 +31,17 @@ test('a step on a worker is not offered the tools that act on the main computer\
   expect(server.list(server.grant({ role: 'lead', sessionId: 'l', dispatchId: null }))?.map(({ name }) => name)).toEqual(expect.arrayContaining(MAIN_COPY));
 });
 
+test('a pairing session is not offered the repo-root status and test tools, and keeps the rest', async () => {
+  const { conn, server } = toolsOn('agent');
+  conn.db.exec("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('pair', 'Coder', 'claude', 'open', 1, 1); INSERT INTO worktree_sessions (session_id, created_at) VALUES ('pair', 1)");
+  const names = () => (server.list(server.grant({ role: 'lead', sessionId: 'pair', dispatchId: null })) ?? []).map(({ name }) => name);
+  expect(names()).toEqual(expect.arrayContaining(['preview', 'artifact']));
+  expect(names()).not.toEqual(expect.arrayContaining(['git_status']));
+  expect(names()).not.toContain('tests_run');
+  conn.db.exec("UPDATE worktree_sessions SET discarded_at = 2");
+  expect(names()).toEqual(expect.arrayContaining(['git_status', 'tests_run']));
+});
+
 test('a review on a worker gives its verdict as a local one does', async () => {
   const { conn, server, token } = toolsOn('review');
   conn.db.exec("UPDATE step_dispatches SET worker_id = 'box'");

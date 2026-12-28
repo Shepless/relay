@@ -66,6 +66,8 @@ const BUILD_WORKTREES = `SELECT w.id, w.run_id AS runId, w.path, w.branch, w.sta
     CASE WHEN r.state = 'stopped' AND s.state = 'active' AND s.hold_code = 'stopped' THEN NULL ELSE r.ended_at END AS runEndedAt
   FROM worktrees AS w LEFT JOIN runs AS r ON r.id = w.run_id LEFT JOIN slices AS s ON s.id = r.slice_id
   WHERE w.kind = 'build' AND w.removed_at IS NULL ORDER BY w.created_at LIMIT 50`;
+// A pairing workspace (`pair-<session>`) belongs to its conversation until the owner discards it, so it is never a leak or a tidy-up target.
+const PAIRING_COPY = "SELECT 1 FROM worktree_sessions WHERE discarded_at IS NULL AND 'pair-' || session_id = ?";
 const STALE_RUN_MS = 10 * 60_000;
 const OPEN_RUNS = `SELECT r.id, r.slice_id AS sliceId, r.objective, r.state, r.created_at AS createdAt, r.updated_at AS updatedAt,
   (SELECT count(*) FROM step_dispatches AS d WHERE d.run_id = r.id AND d.ended_at IS NULL) AS activeDispatches,
@@ -133,6 +135,7 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
     remove_copy: async (args) => {
       const copy = conn.prepare(COPY).get(text(args, 'copyId')) as Worktree | undefined;
       if (!copy) throw new Error('copyId must be the id of a copy Relay made that is still there (see git_status)');
+      if (conn.prepare(PAIRING_COPY).get(copy.id) !== undefined) throw new Error('That copy is a pairing workspace someone is working in: it is only removed when its conversation is discarded');
       if (copy.runId !== null && conn.prepare(RUN_BUSY).get(copy.runId) !== undefined) throw new Error('That copy is being worked in: stop its work first');
       await places.worktrees.remove(copy);
       return { removed: copy.id };
@@ -326,6 +329,7 @@ const worktreeLeakReason = (row: BuildWorktreeRow): string | null =>
 function findLeakedWorktrees(conn: SqlConnection) {
   const leakedWorktrees = [];
   for (const row of conn.prepare(BUILD_WORKTREES).all() as unknown as BuildWorktreeRow[]) {
+    if (conn.prepare(PAIRING_COPY).get(row.id) !== undefined) continue;
     const reason = worktreeLeakReason(row);
     if (reason !== null) {
       leakedWorktrees.push({ id: row.id, runId: row.runId, path: row.path, branch: row.branch, state: row.state, createdAt: row.createdAt, reason });
