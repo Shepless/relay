@@ -542,6 +542,23 @@ export class PipelineCoordinator {
     return answer;
   }
 
+  /**
+   * Queues the slice a handed-off pairing workspace becomes, together with `inTx` (the hand-off's lock and link), all or
+   * none, then starts what can start. `task` makes it a new quick task; without it slice `sliceId` already exists.
+   */
+  queueHandOff(sliceId: string, inTx: () => void, task?: { readonly title: string; readonly intent: string }): void {
+    const queue = (notice?: string): void => {
+      inTx();
+      this.enqueue([sliceId], undefined, notice);
+    };
+    if (task) {
+      this.assertQuickWorkflow();
+      const notice = readProjectChecks(this.conn).length === 0 ? NO_CHECK_NOTICE : undefined;
+      new RoadmapStore(this.conn, this.now).createQuickTask({ id: sliceId, ...task }, () => queue(notice));
+    } else this.conn.transaction(() => queue());
+    this.pump();
+  }
+
   /** A quick task must end merged, so a `quick` workflow the owner changed so it cannot is refused before anything is made. */
   private assertQuickWorkflow(): void {
     const quick = this.options.snapshots().workflows?.workflows.find((each) => each.slug === 'quick');

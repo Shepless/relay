@@ -1,0 +1,142 @@
+// Starting, handing off and discarding a pairing workspace. Hand-off is one pass: check, commit with the existing
+// `commitPending`, then one transaction that makes the slice, links it and queues it. The queue move stamps the
+// conversation as handed off (a trigger), so the lock lands with the slice; a crash before that transaction leaves a
+// committed branch that a retry simply finds clean, and a crash after it leaves a finished hand-off a retry reports.
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import type { SqlConnection } from '@relay-v3/storage';
+import { currentBranch, gitTest, runGit } from '../git/git';
+import { sliceCommitMessage } from '../git/merge-queue';
+import { readBuildRecipe } from '../git/worktree-setup';
+import type { Worktree, Worktrees } from '../git/worktrees';
+import type { PipelineCoordinator } from '../pipeline/coordinator';
+import { quickIntent, quickTaskId, quickTitle } from '../pipeline/quick-task';
+
+const SESSION = `SELECT s.title AS title, w.slice_id AS sliceId, w.discarded_at AS discardedAt, w.handed_off_at AS handedOffAt
+  FROM worktree_sessions AS w JOIN sessions AS s ON s.id = w.session_id WHERE w.session_id = ?`;
+const REPLYING = "SELECT 1 FROM turns WHERE session_id = ? AND state IN ('queued', 'running') LIMIT 1";
+// Spelled exactly as the partial index `items_open_questions` is, so the planner seeks it.
+const OPEN_QUESTION = `SELECT 1 FROM items INDEXED BY items_open_questions WHERE kind = 'question' AND session_id = ?
+  AND (payload_json IS NULL OR NOT json_valid(payload_json) OR json_extract(payload_json, '$.state') IS NULL OR json_extract(payload_json, '$.state') = 'open') LIMIT 1`;
+const LINK_SLICE = 'UPDATE worktree_sessions SET slice_id = ? WHERE session_id = ?';
+/** Git's marks of a merge, pick, revert or rebase left unfinished in a checkout. */
+const UNFINISHED = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD'] as const;
+
+interface SessionRow {
+  readonly title: string;
+  readonly sliceId: string | null;
+  readonly discardedAt: number | null;
+  readonly handedOffAt: number | null;
+}
+
+const DISCARDED = 'This pairing workspace was discarded, so it cannot be handed off';
+
+interface HandOff {
+  readonly sliceId: string;
+  /** True when an earlier call had already handed the workspace off. */
+  readonly alreadyHandedOff: boolean;
+}
+
+export class WorktreeSessionService {
+  constructor(
+    private readonly conn: SqlConnection,
+    private readonly worktrees: Worktrees,
+    private readonly pipeline: Pick<PipelineCoordinator, 'queueHandOff'>,
+  ) {}
+
+  /** Opens the pairing workspace of conversation `sessionId`, on its own branch from `main`. */
+  start(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}): Promise<Worktree> {
+    return this.worktrees.createPair(sessionId, link);
+  }
+
+  /**
+   * Hands the workspace to review and merge: refuses with the reason unless everything is quiet and safe, commits what
+   * the owner changed, and queues the slice. Safe to call again after a crash or an answer that was lost.
+   */
+  async handOff(sessionId: string, input: { readonly title?: string; readonly intent?: string } = {}): Promise<HandOff> {
+    const row = this.session(sessionId);
+    if (row.handedOffAt !== null) return this.handedOff(row);
+    if (row.discardedAt !== null) throw new Error(DISCARDED);
+    this.assertQuiet(sessionId);
+    const worktree = this.liveWorkspace(sessionId);
+    const changed = await this.worktrees.changedFiles(worktree);
+    await this.assertSafe(worktree, sessionId, changed);
+    if (changed.length === 0) throw new Error('Nothing has changed in this workspace, so there is nothing to hand off');
+    const intent = input.intent ?? row.title;
+    const title = quickTitle(intent, input.title ?? row.title);
+    const sliceId = row.sliceId ?? quickTaskId(`pairing:${sessionId}`);
+    await this.worktrees.commitPending(worktree, sliceCommitMessage(title, sliceId));
+    try {
+      this.pipeline.queueHandOff(sliceId, () => this.lockAndLink(sessionId, sliceId), row.sliceId === null ? { title, intent: quickIntent(intent) } : undefined);
+    } catch (error) {
+      // A concurrent first hand-off of the same conversation finished first (its slice id is the same): answer it.
+      const after = this.session(sessionId);
+      if (after.handedOffAt !== null && after.sliceId !== null) return { sliceId: after.sliceId, alreadyHandedOff: true };
+      throw error;
+    }
+    return { sliceId, alreadyHandedOff: false };
+  }
+
+  /** Throws the workspace away. Refused while a reply is running or once handed off; a repeat does nothing more. */
+  async discard(sessionId: string): Promise<void> {
+    const row = this.session(sessionId);
+    if (row.handedOffAt !== null) throw new Error('This workspace was handed off to review and merge, so it can no longer be discarded here');
+    if (this.conn.prepare(REPLYING).get(sessionId)) throw new Error('A reply is still running or waiting in this conversation: stop it before discarding the workspace');
+    await this.worktrees.discardPair(sessionId);
+  }
+
+  private session(sessionId: string): SessionRow {
+    const row = this.conn.prepare(SESSION).get(sessionId) as SessionRow | undefined;
+    if (!row) throw new Error(`No pairing workspace for conversation ${sessionId}`);
+    return row;
+  }
+
+  /** Inside the hand-off transaction: a reply queued, a discard or another hand-off that landed while git ran wins. */
+  private lockAndLink(sessionId: string, sliceId: string): void {
+    const current = this.session(sessionId);
+    if (current.handedOffAt !== null) throw new Error('This workspace was handed off meanwhile');
+    if (current.discardedAt !== null) throw new Error(DISCARDED);
+    this.assertQuiet(sessionId);
+    this.conn.prepare(LINK_SLICE).run(sliceId, sessionId);
+  }
+
+  /** The answer for a workspace already handed off; its slice may since have been deleted, but the lock stays. */
+  private handedOff(row: SessionRow): HandOff {
+    if (row.sliceId === null) throw new Error('This workspace was already handed off and its slice has since been deleted, so it cannot be handed off again');
+    return { sliceId: row.sliceId, alreadyHandedOff: true };
+  }
+
+  private assertQuiet(sessionId: string): void {
+    if (this.conn.prepare(REPLYING).get(sessionId)) throw new Error('A reply is running or waiting in this conversation: let it finish or stop it first');
+    if (this.conn.prepare(OPEN_QUESTION).get(sessionId)) throw new Error('A question in this conversation is still waiting for an answer: answer it first');
+  }
+
+  private liveWorkspace(sessionId: string): Worktree {
+    const id = `pair-${sessionId}`;
+    const found = [...this.worktrees.live('build', 'ready'), ...this.worktrees.live('build', 'busy')].find((each) => each.id === id);
+    if (!found) throw new Error('The pairing workspace is missing, so there is nothing to hand off');
+    return found;
+  }
+
+  /** The branch is the workspace's own, nothing is half merged, and no copied setup file (a `.env`) would be committed. */
+  private async assertSafe(worktree: Worktree, sessionId: string, changed: readonly string[]): Promise<void> {
+    const branch = await currentBranch(worktree.path);
+    if (branch !== `refs/heads/pair/${sessionId}`) {
+      throw new Error(`The workspace is ${branch === null ? 'on no branch (detached)' : `on branch ${branch.replace('refs/heads/', '')}`}, not its own branch pair/${sessionId}: switch back before handing off`);
+    }
+    for (const mark of UNFINISHED) {
+      if (await gitTest(worktree.path, ['rev-parse', '-q', '--verify', mark])) throw new Error(`The workspace has an unfinished merge or rebase (${mark}): finish or abort it first`);
+    }
+    for (const dir of ['rebase-merge', 'rebase-apply']) {
+      const where = (await runGit(worktree.path, ['rev-parse', '--git-path', dir])).trim();
+      if (existsSync(resolve(worktree.path, where))) throw new Error('The workspace has an unfinished rebase: finish or abort it first');
+    }
+    // `changed` is every change since the base, committed, staged or loose: the agent may have run `git add -A` or committed.
+    for (const path of readBuildRecipe(this.conn).copy) {
+      const prefix = `${path.replace(/\/+$/, '')}/`;
+      if (changed.some((file) => file === path || file.startsWith(prefix))) {
+        throw new Error(`${path} was copied in for setup and is among this workspace's changes, so handing off would commit it: unstage or remove it from the branch and add it to .gitignore first`);
+      }
+    }
+  }
+}

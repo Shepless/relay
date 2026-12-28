@@ -1,0 +1,120 @@
+import { writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import { sh, tempRepo, testWorktrees } from '../git/fixture';
+import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
+import { testProject, workflow } from '../pipeline/fixture';
+import type { Snapshots } from '../views/session';
+import { WorktreeSessionService } from './service';
+
+let repo: ReturnType<typeof tempRepo>;
+beforeEach(() => (repo = tempRepo()));
+afterEach(() => repo.cleanup());
+
+const SESSION = 'a0000000-0000-4000-8000-000000000001';
+
+async function setup(recipe?: Record<string, unknown>) {
+  const conn = testProject();
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${SESSION}', 'Pair', 'claude', 'Fix the header', 'open', 1, 1)`);
+  if (recipe) conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', ?, 1)").run(JSON.stringify(recipe));
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  // Quota with no subscription: a pump holds what it starts (no model can run), which shows the pump ran.
+  const pipeline = new PipelineCoordinator({
+    conn, worktrees, now: () => 5, mergeQueue: { on: () => undefined, resume: () => undefined },
+    snapshots: () => ({ workflows: { workflows: [workflow('quick')], catalog: [] }, quota: { subscriptions: [] } }) as unknown as Snapshots,
+  } as unknown as CoordinatorOptions);
+  const service = new WorktreeSessionService(conn, worktrees, pipeline);
+  const worktree = await service.start(SESSION);
+  return { conn, service, worktree, worktrees, edit: (name = 'work.txt') => writeFileSync(join(worktree.path, name), 'x') };
+}
+
+const turn = (conn: ReturnType<typeof testProject>, state: string): void =>
+  void conn.db.exec(`INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES ('${SESSION}', 1, 'owner', '${state}', 1)`);
+
+test('hand-off refuses a running reply, an open question, nothing changed, the wrong branch and a copied secret, loose, staged or committed', async () => {
+  const { conn, service, worktree, edit } = await setup({ copy: ['.env'] });
+  await expect(service.handOff(SESSION)).rejects.toThrow(/Nothing has changed/);
+  edit();
+  for (const state of ['running', 'queued']) {
+    turn(conn, state);
+    await expect(service.handOff(SESSION)).rejects.toThrow(/reply is running or waiting/);
+    conn.db.exec('DELETE FROM turns');
+  }
+  conn.db.exec(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES ('${SESSION}', 'q1', 1, 'question', '{"state":"open"}', 1, 1)`);
+  await expect(service.handOff(SESSION)).rejects.toThrow(/question .* waiting/);
+  conn.db.exec('DELETE FROM items');
+  writeFileSync(join(worktree.path, '.env'), 'SECRET=1');
+  await expect(service.handOff(SESSION)).rejects.toThrow(/\.env was copied .* commit it/);
+  sh(worktree.path, 'add', '.env');
+  await expect(service.handOff(SESSION)).rejects.toThrow(/\.env was copied .* commit it/);
+  sh(worktree.path, 'commit', '--quiet', '-m', 'oops');
+  await expect(service.handOff(SESSION)).rejects.toThrow(/\.env was copied .* commit it/);
+  sh(worktree.path, 'reset', '--quiet', '--hard', 'HEAD~1');
+  edit();
+  sh(worktree.path, 'checkout', '--quiet', '--detach');
+  await expect(service.handOff(SESSION)).rejects.toThrow(/detached/);
+  sh(worktree.path, 'checkout', '--quiet', '-b', 'other');
+  await expect(service.handOff(SESSION)).rejects.toThrow(/on branch other/);
+  expect(conn.prepare('SELECT count(*) AS n FROM slices WHERE milestone_id IS NULL').get()).toEqual({ n: 0 });
+});
+
+test('hand-off refuses an unfinished merge', async () => {
+  const { service, worktree, edit } = await setup();
+  edit();
+  const head = sh(worktree.path, 'rev-parse', 'HEAD');
+  writeFileSync(resolve(worktree.path, sh(worktree.path, 'rev-parse', '--git-path', 'MERGE_HEAD')), `${head}\n`);
+  await expect(service.handOff(SESSION)).rejects.toThrow(/unfinished merge/);
+});
+
+test('hand-off commits, queues and locks in one step, and a repeat after a lost answer reports the same slice', async () => {
+  const { conn, service, worktree, edit } = await setup({ copy: ['.env'] });
+  writeFileSync(join(worktree.path, '.gitignore'), '.env\n');
+  writeFileSync(join(worktree.path, '.env'), 'SECRET=1');
+  edit();
+  const made = await service.handOff(SESSION);
+  expect(made.alreadyHandedOff).toBe(false);
+  expect(sh(worktree.path, 'status', '--porcelain')).toBe('');
+  expect(sh(worktree.path, 'ls-files')).not.toContain('.env');
+  // Pumped straight away: with no model to run it, the start holds it rather than leaving it waiting unseen.
+  expect(conn.prepare('SELECT state, queued_seq AS seq, hold_code IS NOT NULL AS held FROM slices WHERE id = ?').get(made.sliceId)).toEqual({ state: 'queued', seq: 1, held: 1 });
+  expect(conn.prepare('SELECT slice_id AS sliceId, handed_off_at AS at FROM worktree_sessions').get()).toEqual({ sliceId: made.sliceId, at: 5 });
+  await expect(service.handOff(SESSION)).resolves.toEqual({ sliceId: made.sliceId, alreadyHandedOff: true });
+  await expect(service.discard(SESSION)).rejects.toThrow(/handed off/);
+  conn.prepare('DELETE FROM slices WHERE id = ?').run(made.sliceId);
+  await expect(service.handOff(SESSION)).rejects.toThrow(/slice has since been deleted/);
+});
+
+test('a discard that lands while the commit runs wins, and no slice is queued', async () => {
+  const { conn, service, worktrees, edit } = await setup();
+  edit();
+  const commit = worktrees.commitPending.bind(worktrees);
+  worktrees.commitPending = async (...args) => {
+    await commit(...args);
+    conn.db.exec('UPDATE worktree_sessions SET discarded_at = 9');
+  };
+  await expect(service.handOff(SESSION)).rejects.toThrow(/discarded/);
+  expect(conn.prepare('SELECT count(*) AS n FROM slices WHERE milestone_id IS NULL').get()).toEqual({ n: 0 });
+});
+
+test('a crash after the commit but before the queueing is finished by a retry without a second commit', async () => {
+  const { conn, service, worktree, edit } = await setup();
+  edit();
+  sh(worktree.path, 'add', '-A');
+  sh(worktree.path, 'commit', '--quiet', '-m', 'work');
+  const tip = sh(worktree.path, 'rev-parse', 'HEAD');
+  const made = await service.handOff(SESSION);
+  expect(sh(worktree.path, 'rev-parse', 'HEAD')).toBe(tip);
+  expect(conn.prepare('SELECT state FROM slices WHERE id = ?').get(made.sliceId)).toEqual({ state: 'queued' });
+});
+
+test('discard refuses during a reply, removes the workspace, and can be repeated', async () => {
+  const { conn, service } = await setup();
+  turn(conn, 'running');
+  await expect(service.discard(SESSION)).rejects.toThrow(/reply is still running/);
+  conn.db.exec('DELETE FROM turns');
+  await service.discard(SESSION);
+  await service.discard(SESSION);
+  expect(conn.prepare('SELECT discarded_at AS at FROM worktree_sessions').get()).toEqual({ at: 1 });
+  expect(() => sh(repo.repo, 'rev-parse', '--verify', 'refs/heads/pair/' + SESSION)).toThrow();
+  await expect(service.handOff(SESSION)).rejects.toThrow(/discarded/);
+});
