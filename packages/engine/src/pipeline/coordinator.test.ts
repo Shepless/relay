@@ -1060,6 +1060,7 @@ describe('liveAdapters', () => {
     expect(await rpc(e, 'release.landMilestone', { milestoneId: M1 as never })).toEqual({ mode: 'direct', prUrl: null, prNumber: null });
     expect([read(e.repo, 'm.txt'), sh(e.repo, 'log', '-1', '--format=%s', 'main'), sh(e.repo, 'branch', '--list', branch)]).toEqual(['m', 'milestone work', '']);
     expect(e.conn.prepare('SELECT landed_branch AS landed FROM slices WHERE id = ?').get(ids.s1)).toEqual({ landed: 'main' });
+    expect(e.milestonesCompleted()).toBe(1);
     await until(() => releaseState(e) === 'awaiting_gate', true);
     expect(e.conn.prepare('SELECT milestone_id AS milestoneId FROM releases').get()).toEqual({ milestoneId: M1 });
   });

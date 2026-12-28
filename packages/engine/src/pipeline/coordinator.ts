@@ -372,6 +372,7 @@ export class PipelineCoordinator {
     if (!landed.ok) throw new Error(landed.reason);
     if (landed.mode === 'direct') {
       this.milestoneLanded(milestoneId);
+      this.milestonesDone([milestoneId]);
       const warning = !landed.warning ? {} : { warning: landed.warning.replace(/^\. /, '') };
       return { answer: { mode: how, prUrl: null, prNumber: null, ...warning }, range: `${landed.from.slice(0, 12)}..${landed.to.slice(0, 12)}`, ...warning };
     }
