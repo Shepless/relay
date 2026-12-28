@@ -12,6 +12,7 @@ export type { HostAccess, HostAccessPatch } from './global/host-access';
 export { openProjectDatabase } from './project/database';
 export { readProjectChecks, writeProjectChecks } from './project/checks';
 export { readLegacyRelay } from './project/legacy-relay';
+export { discardWorktreeSession, isWorktreeSessionDiscarded, registerWorktreeSession } from './project/worktree-sessions';
 export { readOnboarding, readsLegacyRelay, writeOnboarding, writeProjectSetup, type ProjectSetup } from './project/onboarding';
 export { EfficiencyStore, type HealthRun } from './project/efficiency';
 export { readFailureVerdictStats, readModelCacheStats, readSpendBreakdown, readTimeSplit } from './project/efficiency-breakdown';

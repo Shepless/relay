@@ -49,6 +49,7 @@ import inboxComparisons from './047_inbox_comparisons';
 import remoteWork from './048_remote_work';
 import autoPush from './049_auto_push';
 import flatTurnCosts from './050_flat_turn_costs';
+import worktreeSessions from './051_worktree_sessions';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -102,4 +103,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 48, name: 'remote_work', sql: remoteWork },
   { version: 49, name: 'auto_push', sql: autoPush },
   { version: 50, name: 'flat_turn_costs', sql: flatTurnCosts },
+  { version: 51, name: 'worktree_sessions', sql: worktreeSessions },
 ];

@@ -1,0 +1,26 @@
+// Pairing workspaces as `worktree_sessions` keeps them. Recovery sweeps a pairing folder only when its row says it was discarded.
+import type { SqlConnection } from '../migrations/runner';
+
+const INSERT = `INSERT INTO worktree_sessions (session_id, milestone_id, slice_id, created_at) VALUES (?, ?, ?, ?)
+  ON CONFLICT (session_id) DO UPDATE SET milestone_id = excluded.milestone_id, slice_id = excluded.slice_id,
+    created_at = excluded.created_at, discarded_at = NULL`;
+const DISCARD = 'UPDATE worktree_sessions SET discarded_at = ? WHERE session_id = ? AND discarded_at IS NULL';
+const DISCARDED = 'SELECT 1 FROM worktree_sessions WHERE session_id = ? AND discarded_at IS NOT NULL';
+
+/** Records a pairing workspace for `sessionId` (a repeat, after a failed or discarded one, starts it afresh with the new link); the conversation must exist, and a slice can have only one workspace. */
+export function registerWorktreeSession(
+  conn: Pick<SqlConnection, 'prepare'>,
+  link: { readonly sessionId: string; readonly milestoneId?: string; readonly sliceId?: string },
+  at: number,
+): void {
+  conn.prepare(INSERT).run(link.sessionId, link.milestoneId ?? null, link.sliceId ?? null, at);
+}
+
+/** Marks the workspace as thrown away on purpose, the only thing that lets recovery delete its folder. */
+export function discardWorktreeSession(conn: Pick<SqlConnection, 'prepare'>, sessionId: string, at: number): void {
+  conn.prepare(DISCARD).run(at, sessionId);
+}
+
+export function isWorktreeSessionDiscarded(conn: Pick<SqlConnection, 'prepare'>, sessionId: string): boolean {
+  return conn.prepare(DISCARDED).get(sessionId) !== undefined;
+}

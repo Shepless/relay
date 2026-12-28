@@ -515,3 +515,70 @@ test('an adoption cut off between the files and the branch is finished on restar
   await worktrees.removeForRun(runId);
   expect(sh(repo.repo, 'for-each-ref', 'refs/relay/adopt')).toBe('');
 });
+
+function pairChat(conn: ReturnType<typeof setup>['conn'], id: string): void {
+  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES (?, 'Pair', 'claude', 'open', 1, 1)").run(id);
+}
+
+test('a pairing workspace is made on its own branch, and putting back, replanning or closing a run only detaches it', async () => {
+  const { conn, runId, worktrees } = setup();
+  pairChat(conn, 'c1');
+  const pair = await worktrees.createPair('c1', { sliceId: 's1' });
+  writeFileSync(join(pair.path, 'mine.txt'), 'hours of work');
+  expect(pair).toMatchObject({ id: 'pair-c1', branch: 'pair/c1', runId: null });
+  expect(sh(pair.path, 'branch', '--show-current')).toBe('pair/c1');
+  expect(conn.prepare("SELECT slice_id AS sliceId FROM worktree_sessions WHERE session_id = 'c1'").get()).toEqual({ sliceId: 's1' });
+
+  conn.prepare("UPDATE worktrees SET run_id = ? WHERE id = 'pair-c1'").run(runId); // a run took it over for review
+  const build = await worktrees.createBuild(runId, 'relay/s1');
+  await worktrees.removeForRun(runId);
+
+  expect(existsSync(build.path)).toBe(false);
+  expect(read(pair.path, 'mine.txt')).toBe('hours of work');
+  expect(sh(repo.repo, 'branch', '--list', 'pair/c1')).not.toBe('');
+  expect(worktrees.buildFor(runId)).toBeUndefined();
+  expect(conn.prepare("SELECT run_id AS runId, removed_at AS removedAt FROM worktrees WHERE id = 'pair-c1'").get()).toEqual({ runId: null, removedAt: null });
+});
+
+test('recover keeps and reports a pairing folder with no record, but sweeps one that was discarded or closed', async () => {
+  const { conn, worktrees } = setup();
+  pairChat(conn, 'c1');
+  pairChat(conn, 'c2');
+  const [lost, discarded] = [await worktrees.createPair('c1'), await worktrees.createPair('c2')];
+  conn.prepare('DELETE FROM worktrees WHERE id = ?').run(lost.id); // as after a restore of an older backup
+  conn.prepare('DELETE FROM worktree_sessions WHERE session_id = ?').run('c1');
+  const closed = join(repo.root, 'worktrees/build/pair-c3');
+  mkdirSync(closed, { recursive: true });
+  conn.prepare("INSERT INTO worktrees (id, kind, path, base_commit, state, created_at, removed_at) VALUES ('pair-c3', 'build', ?, 'abc', 'merged', 1, 2)").run(closed);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  await worktrees.discardPair('c2');
+  mkdirSync(discarded.path, { recursive: true }); // a folder left behind after the discard
+
+  const kept = await worktrees.recover();
+
+  expect(kept).toEqual([lost.path]);
+  expect(warn).toHaveBeenCalledOnce();
+  expect(existsSync(lost.path)).toBe(true);
+  expect([discarded.path, closed].map(existsSync)).toEqual([false, false]);
+  warn.mockRestore();
+});
+
+test('a pairing workspace can be made again after a crash left it half made, or after it was discarded', async () => {
+  const { conn, worktrees } = setup();
+  pairChat(conn, 'c1');
+  const base = sh(repo.repo, 'rev-parse', 'HEAD');
+  sh(repo.repo, 'branch', 'pair/c1'); // the crashed attempt had made its new branch
+  conn.prepare("INSERT INTO worktrees (id, kind, path, branch, base_commit, state, created_at) VALUES ('pair-c1', 'build', ?, 'pair/c1', ?, 'creating', 1)").run(join(repo.root, 'worktrees/build/pair-c1'), base);
+
+  await worktrees.recover();
+
+  expect(sh(repo.repo, 'branch', '--list', 'pair/c1')).toBe('');
+  const retried = await worktrees.createPair('c1', { sliceId: 's1' });
+  expect(sh(retried.path, 'branch', '--show-current')).toBe('pair/c1');
+  await expect(worktrees.createPair('c1')).rejects.toThrow('already has a pairing workspace');
+
+  await worktrees.discardPair('c1');
+  const again = await worktrees.createPair('c1');
+  expect(again).toMatchObject({ id: 'pair-c1', state: 'ready' });
+  expect(conn.prepare("SELECT slice_id AS sliceId, discarded_at AS discardedAt FROM worktree_sessions WHERE session_id = 'c1'").get()).toEqual({ sliceId: null, discardedAt: null });
+});

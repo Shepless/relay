@@ -1,6 +1,6 @@
 // Isolated build worktrees and the rows that track them in `worktrees`. A row is written before git makes the folder
 // and marked removed after git drops it, so a crash between the two is found and cleaned up by `recover`.
-import type { SqlConnection } from '@relay-v3/storage';
+import { discardWorktreeSession, isWorktreeSessionDiscarded, registerWorktreeSession, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
@@ -39,6 +39,13 @@ const UPSERT_MILESTONE = `INSERT INTO worktrees (id, run_id, kind, path, branch,
   VALUES (?, NULL, 'build', ?, ?, ?, 'creating', ?)
   ON CONFLICT (id) DO UPDATE SET run_id = NULL, kind = 'build', path = excluded.path, branch = excluded.branch,
     base_commit = excluded.base_commit, state = 'creating', created_at = excluded.created_at, removed_at = NULL`;
+// A conversation's pairing workspace keeps one id, so a retry after a failed, crashed or discarded one revives the closed
+// row; a live one is never overwritten (no row changes), so its folder stays tracked.
+const REVIVE_PAIR = `INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at)
+  VALUES (?, NULL, 'build', ?, ?, ?, 'creating', ?)
+  ON CONFLICT (id) DO UPDATE SET run_id = NULL, kind = 'build', path = excluded.path, branch = excluded.branch,
+    base_commit = excluded.base_commit, state = 'creating', created_at = excluded.created_at, removed_at = NULL
+  WHERE worktrees.removed_at IS NOT NULL`;
 const LIVE_BY_ID = `SELECT ${COLUMNS} FROM worktrees WHERE id = ? AND removed_at IS NULL`;
 const SET_STATE = 'UPDATE worktrees SET state = ? WHERE id = ? AND removed_at IS NULL';
 const SET_SETUP_PENDING = 'UPDATE worktrees SET setup_pending = ? WHERE id = ? AND removed_at IS NULL';
@@ -57,11 +64,20 @@ const LIVE_DETACHED = `SELECT ${COLUMNS} FROM worktrees WHERE kind = 'build' AND
 const LIVE_IDS = 'SELECT id FROM worktrees WHERE kind = ? AND removed_at IS NULL';
 const FREE_LOOKS = "UPDATE worktrees SET state = 'idle' WHERE kind = 'look' AND state = 'busy' AND removed_at IS NULL";
 
+const ANY_BY_ID = 'SELECT removed_at FROM worktrees WHERE id = ?';
+const DETACH = 'UPDATE worktrees SET run_id = NULL WHERE id = ? AND removed_at IS NULL';
+
 const MILESTONE_PREFIX = 'milestone-';
+/** A pairing workspace: the id `pair-<chat id>` and the branch `pair/<chat id>`. It belongs to its chat, never to a run. */
+const PAIR_PREFIX = 'pair-';
+const isPair = (worktree: Pick<Worktree, 'id'>): boolean => worktree.id.startsWith(PAIR_PREFIX);
+
 const milestoneWorktreeId = (milestoneId: string): string => `${MILESTONE_PREFIX}${milestoneId}`;
 
 /** What a new worktree is: its kind, the run it serves, and the branch a build commits to. */
 interface WorktreeSpec {
+  /** Given for a pairing workspace; otherwise a fresh id is made. */
+  readonly id?: string;
   readonly kind: Worktree['kind'];
   readonly runId: string | null;
   readonly branch: string | null;
@@ -103,11 +119,33 @@ export class Worktrees {
    * is set up yet: the worktree is marked for `setUpIfPending`.
    */
   async createBuild(runId: string, branch: string, baseCommit?: string, { deferSetup = false }: { readonly deferSetup?: boolean } = {}): Promise<Worktree> {
+    return this.makeBuild({ kind: 'build', runId, branch }, baseCommit, deferSetup);
+  }
+
+  /**
+   * The pairing workspace of chat `sessionId`: a build worktree `pair-<id>` on its own new branch `pair/<id>`, tied to
+   * no run, recorded in `worktree_sessions` (with the milestone or slice it is for). A run later takes it over and
+   * lets go of it again without it being deleted; only `discardPair` removes it.
+   */
+  async createPair(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, baseCommit?: string): Promise<Worktree> {
+    if (this.conn.prepare(LIVE_BY_ID).get(`${PAIR_PREFIX}${sessionId}`)) throw new Error(`Conversation ${sessionId} already has a pairing workspace`);
+    this.conn.transaction(() => registerWorktreeSession(this.conn, { sessionId, ...link }, this.now()));
+    return this.makeBuild({ id: `${PAIR_PREFIX}${sessionId}`, kind: 'build', runId: null, branch: `pair/${sessionId}` }, baseCommit, false);
+  }
+
+  /** Deletes the pairing workspace's folder and branch, on the owner's say-so; recovery sweeps a discarded one's folder. Safe to run again. */
+  async discardPair(sessionId: string): Promise<void> {
+    this.conn.transaction(() => discardWorktreeSession(this.conn, sessionId, this.now()));
+    const live = this.conn.prepare(LIVE_BY_ID).get(`${PAIR_PREFIX}${sessionId}`) as Worktree | undefined;
+    if (live) await this.remove(live);
+  }
+
+  private async makeBuild(spec: WorktreeSpec, baseCommit: string | undefined, deferSetup: boolean): Promise<Worktree> {
     const base = baseCommit ?? await this.mainHead();
     // A project with its own tools is set up once placed on the machine that will run it, with the tools of that machine.
     const later = deferSetup || await declaresEnvironment(this.project.repoDir, base);
     const recipe = later ? undefined : readBuildRecipe(this.conn);
-    const worktree = this.reserve({ kind: 'build', runId, branch }, base);
+    const worktree = this.reserve(spec, base);
     // Marked before git makes the folder, so no crash can leave a ready copy that looks set up and is not.
     if (later) this.setSetupPending(worktree, true);
     return this.add(worktree, 'ready', recipe && ((path) => this.installHere(path, recipe, {})));
@@ -232,10 +270,11 @@ export class Worktrees {
 
   /** Writes the row of a new worktree at `base`, in state `creating`; synchronous, so a caller can count and claim at once. */
   reserve(spec: WorktreeSpec, base: string): Worktree {
-    const id = randomUUID();
+    const id = spec.id ?? randomUUID();
     const worktree: Worktree = { id, ...spec, path: join(this.project.worktreeRoot, spec.kind, id), baseCommit: base, state: 'creating' };
     this.conn.transaction(() => {
-      this.conn.prepare(INSERT).run(id, spec.runId, spec.kind, worktree.path, spec.branch, base, this.now());
+      if (!isPair(worktree)) this.conn.prepare(INSERT).run(id, spec.runId, spec.kind, worktree.path, spec.branch, base, this.now());
+      else if (this.conn.prepare(REVIVE_PAIR).run(id, worktree.path, spec.branch, base, this.now()).changes === 0) throw new Error(`Pairing workspace ${id} is already live`);
       this.conn.changed('worktrees', id);
     });
     return worktree;
@@ -403,11 +442,14 @@ export class Worktrees {
   }
 
   /**
-   * Removes every live worktree of the run — what a finished, held or abandoned run leaves behind — and the refs
-   * it kept (pre-resolve rollback, untested mark, returned work), which nothing else would delete once the run is gone.
+   * Removes every live worktree of the run — what a finished, held or abandoned run leaves behind, except a pairing
+   * workspace, which is only let go of (its folder and branch hold the owner's work) — and the refs it kept (pre-resolve rollback, untested mark, returned work), which nothing else would delete once the run is gone.
    */
   async removeForRun(runId: string): Promise<void> {
-    for (const worktree of this.conn.prepare(LIVE_OF_RUN).all(runId) as unknown as Worktree[]) await this.remove(worktree);
+    for (const worktree of this.conn.prepare(LIVE_OF_RUN).all(runId) as unknown as Worktree[]) {
+      if (isPair(worktree)) this.conn.transaction(() => { this.conn.prepare(DETACH).run(worktree.id); this.conn.changed('worktrees', worktree.id); });
+      else await this.remove(worktree);
+    }
     // Best effort: a stale ref is harmless, so failing to drop one must not fail the teardown.
     await Promise.all([clearRunRefs(this.project.repoDir, runId), dropAdoptions(this.project.repoDir, runId)])
       .catch((error: unknown) => console.error(`relay-engine: clearing the refs of ${runId}:`, error));
@@ -429,14 +471,17 @@ export class Worktrees {
   }
 
   /**
-   * Run once when the engine starts: a worktree a crash left half made, or a clone left half pruned, is removed (a
+   * Run once when the engine starts: a worktree a crash left half made (a pairing workspace with its new branch), or a clone left half pruned, is removed (a
    * milestone worktree's branch is kept, as it may hold the milestone's commits), and a look clone the dead engine had
    * lent out is idle again (it is reset before anyone reads it), a milestone worktree left detached by an interrupted landing is put back on its branch, a detached build worktree (a replay, or a release's clean
    * tree) the dead engine never removed is removed, returned work it was landing is landed, and a folder no live row owns is deleted.
+   * A pairing folder no live row owns is deleted only when its workspace was discarded or already closed; any other
+   * (say, after a backup restore) is left alone and returned, for the owner to decide.
    */
-  async recover(): Promise<void> {
+  async recover(): Promise<string[]> {
     for (const kind of ['build', 'look'] as const) {
       for (const worktree of this.live(kind, 'creating')) {
+        // A half-made pair holds no owner work yet (it was never ready) and its branch is new: removing both lets a retry make it again.
         await (worktree.id.startsWith(MILESTONE_PREFIX) ? this.discardKeepingBranch(worktree) : this.remove(worktree));
       }
     }
@@ -445,7 +490,7 @@ export class Worktrees {
     for (const milestone of this.live('build', 'ready').filter((each) => each.id.startsWith(MILESTONE_PREFIX))) await this.reattachMilestone(milestone);
     await this.recoverAdoptions();
     this.conn.transaction(() => this.conn.prepare(FREE_LOOKS).run());
-    await this.sweepOrphans();
+    return this.sweepOrphans();
   }
 
   /**
@@ -473,8 +518,9 @@ export class Worktrees {
   }
 
   /** Deletes every folder under the build and look roots whose name is not a live worktree's id; if any went, prunes git's list. */
-  private async sweepOrphans(): Promise<void> {
+  private async sweepOrphans(): Promise<string[]> {
     let swept = 0;
+    const kept: string[] = [];
     for (const kind of ['build', 'look'] as const) {
       const root = join(this.project.worktreeRoot, kind);
       const live = new Set((this.conn.prepare(LIVE_IDS).all(kind) as { id: string }[]).map((row) => row.id));
@@ -483,11 +529,23 @@ export class Worktrees {
         throw error;
       });
       for (const name of names.filter((each) => !live.has(each))) {
+        if (name.startsWith(PAIR_PREFIX) && !this.pairIsClosed(name)) {
+          kept.push(join(root, name));
+          continue;
+        }
         await rm(join(root, name), { recursive: true, force: true });
         swept += 1;
       }
     }
     if (swept > 0) await this.prune();
+    for (const path of kept) console.warn(`relay-engine: not deleting the unrecognised pairing folder ${path}`);
+    return kept;
+  }
+
+  /** Whether a pairing folder's workspace was discarded by the owner, or its worktree closed (removed or merged). */
+  private pairIsClosed(id: string): boolean {
+    const row = this.conn.prepare(ANY_BY_ID).get(id) as { removed_at: number | null } | undefined;
+    return row?.removed_at != null || isWorktreeSessionDiscarded(this.conn, id.slice(PAIR_PREFIX.length));
   }
 
   private markRemoved(worktree: Worktree, final: 'removed' | 'merged'): void {

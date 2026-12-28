@@ -14,7 +14,7 @@ const TABLES = [
   ...['sessions', 'turns', 'items', 'item_blobs', 'agent_mail'],
   ...['worktrees', 'check_runs', 'file_changes', 'releases'],
   ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations', 'project_checks', 'chat_reminders', 'architecture_snapshots', 'architecture_suppressions', 'architecture_audit_slots'],
-  ...['lead_background', 'lead_watch', 'record_index_state', 'saved_record', 'lead_handover', 'inbox_state'],
+  ...['lead_background', 'lead_watch', 'record_index_state', 'saved_record', 'lead_handover', 'inbox_state', 'worktree_sessions'],
 ];
 
 let dir = '';
@@ -81,6 +81,7 @@ test('project.db migrates once, idempotently, into 40 strict tables and one FTS5
     { version: 48, name: 'remote_work' },
     { version: 49, name: 'auto_push' },
     { version: 50, name: 'flat_turn_costs' },
+    { version: 51, name: 'worktree_sessions' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
