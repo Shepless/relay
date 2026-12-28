@@ -2,7 +2,7 @@ import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type EngineToServer, type SessionI
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { ChatRunner, defaultLeadRoute, ToolServer } from '../index';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { promptAssembler } from '../files/prompt';
@@ -807,6 +807,53 @@ test('ChatRunner acquires and releases global chat leases for chat turns and def
   const gone = '99999999-9999-4999-8999-999999999999' as SessionId;
   await expect(rpc(engine, 'chat.item', { sessionId: gone })).rejects.toThrow(/^This chat no longer exists\. It was removed\.$/u);
   await expect(rpc(engine, 'chat.compact', { sessionId: gone })).rejects.toThrow(/^This chat no longer exists\. It was removed\.$/u);
+});
+
+/** A Lead chat with a live pairing workspace at `/pair/work`, replying through `onPrompt` on an `agent`-or-`chat` lease log, with the idle limit set. */
+async function pairingEngine(onPrompt: (turn: PromptTurn) => Promise<unknown>, pairingIdleMs: number) {
+  const held = new Set<string>();
+  const events: string[] = [];
+  const leases: LeaseClient = {
+    requestLease: async (kind, runId) => { held.add(runId); events.push(kind); return { granted: true, leaseId: runId }; },
+    renewLease: async () => 'granted',
+    releaseLease: (id) => { held.delete(id); },
+  };
+  const live = runners(onPrompt);
+  let runner: ChatRunner | null = null;
+  const engine = testEngine({}, undefined, (conn, blobs) => (runner = new ChatRunner({
+    conn, blobs, spawn: live.spawn, cwd: '/project', leases, pairingIdleMs, subscriptions: () => engine.session.snapshots.quota?.subscriptions ?? null,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] }, defaultRoute: () => defaultLeadRoute(engine.session.snapshots),
+  })));
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
+  engine.conn.prepare("INSERT INTO worktrees (id, kind, path, branch, base_commit, state, created_at) VALUES (?, 'build', '/pair/work', 'pair/x', 'abc', 'ready', 1)").run(`pair-${sessionId}`);
+  engine.conn.prepare('INSERT INTO worktree_sessions (session_id, created_at) VALUES (?, 1)').run(sessionId);
+  const send = async (): Promise<void> => { await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Go' }); await (runner as unknown as ChatRunner).sent(sessionId as SessionId); };
+  return { engine, live, held, events, send, sessionId: sessionId as SessionId };
+}
+
+test('a pairing reply runs in the workspace on an agent slot, then exits so no slot or process stays held', async () => {
+  const h = await pairingEngine(() => Promise.resolve({ stopReason: 'end_turn' }), 60_000);
+  await h.send();
+  expect(h.live.launched[0]?.[2]).toBe('/pair/work');
+  expect(h.events).toEqual(['agent']);
+  expect([...h.held]).toEqual([]);
+  expect([...h.live.ended]).toEqual([1]);
+});
+
+test('a hung pairing agent is stopped at the idle limit and still frees its slot and process', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const h = await pairingEngine(({ cancelled }) => cancelled.then(() => ({ stopReason: 'cancelled' })), 60_000);
+    const sending = h.send();
+    await until(() => h.live.launched.length > 0 && h.live.prompts.length > 0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await sending;
+    expect([...h.held]).toEqual([]);
+    expect(h.live.ended.size).toBe(1);
+    expect(turnsOf(h.engine, h.sessionId)[0]).toMatchObject({ state: 'failed' });
+  } finally { vi.useRealTimers(); }
 });
 
 test('stopping a chat cancels a pending chat lease wait without spawning and a cancelled compact handoff preserves external_thread_id', async () => {
