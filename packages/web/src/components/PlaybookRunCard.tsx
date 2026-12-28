@@ -107,6 +107,7 @@ function RunProgress({ run, actions, recordUrl, openRecord, attachments }: Playb
       </details>
       {running && actions !== null && <StopRun runId={run.runId} stop={actions.stop} />}
     </div>
+    <ActiveLanes run={run} actions={actions} />
   </>;
 }
 
@@ -114,7 +115,7 @@ function RunProgress({ run, actions, recordUrl, openRecord, attachments }: Playb
 function SingleStepRun({ run, step, actions, recordUrl, openRecord, now }: PlaybookRunCardProps & { step: PlaybookStep; now: number }) {
   const objective = objectiveOf(run);
   const elapsed = step.startedAt !== null && run.state === 'running' ? formatElapsed(now - step.startedAt) : null;
-  const open = actions !== null && step.sessionId !== null ? () => actions.openStep(run, step) : null;
+  const open = actions !== null && step.sessionId !== null && step.lanes === undefined ? () => actions.openStep(run, step) : null;
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="caption flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-muted-foreground">
@@ -125,6 +126,7 @@ function SingleStepRun({ run, step, actions, recordUrl, openRecord, now }: Playb
         <span className="flex min-w-0 shrink-0 items-center gap-1"><StepRoute step={step} elapsed={elapsed} /></span>
       </div>
       {objective !== '' && <p className="small break-words text-muted-foreground">{objective}</p>}
+      <StepLanes run={run} step={step} actions={actions} />
       <StepKept step={step} recordUrl={recordUrl} openRecord={openRecord} />
       {run.state === 'running' && actions !== null
         ? <StopRun runId={run.runId} stop={actions.stop} lead={open && <OpenAgent onOpen={open} />} />
@@ -181,8 +183,20 @@ export function PlaybookRunCard(props: PlaybookRunCardProps) {
   );
 }
 
+/** A step's models, each opening its own transcript; nothing for a single-model step. */
+function StepLanes({ run, step, actions }: { readonly run: PlaybookRun; readonly step: PlaybookStep; readonly actions: PlaybookRunCardProps['actions'] }) {
+  if (step.lanes === undefined) return null;
+  return <LaneList name={step.name} lanes={step.lanes} onOpen={actions === null ? null : (lane) => actions.openStep(run, laneStepOf(step, lane))} />;
+}
+
+function ActiveLanes({ run, actions }: { readonly run: PlaybookRun; readonly actions: PlaybookRunCardProps['actions'] }) {
+  const active = run.state === 'running' ? run.steps.find((step) => step.status === 'running') : undefined;
+  return active ? <StepLanes run={run} step={active} actions={actions} /> : null;
+}
+
 function RunRoute({ run, attachments }: { run: PlaybookRun; attachments: string }) {
   const active = run.steps.find((step) => step.status === 'running');
+  if (active?.lanes !== undefined && active.lanes.length > 1) return <span className="truncate">{active.lanes.length} models{attachments}</span>;
   if (!active?.model) return <span className="truncate">{run.workflowSlug}{attachments}</span>;
   return (
     <span className="inline-flex min-w-0 items-center gap-1">
@@ -222,7 +236,7 @@ function RunDetails({ run, actions, recordUrl, openRecord, track = false }: Play
         {run.steps.map((step) => (
           <li key={step.name} className="min-w-0">
             <StepRow step={step} quiet={track} onOpen={actions !== null && step.sessionId !== null && step.lanes === undefined ? () => actions.openStep(run, step) : null} />
-            {step.lanes !== undefined && <LaneList name={step.name} lanes={step.lanes} onOpen={actions === null ? null : (lane) => actions.openStep(run, laneStepOf(step, lane))} />}
+            {!(run.state === 'running' && step.status === 'running') && <StepLanes run={run} step={step} actions={actions} />}
             <div className="flex min-w-0 flex-col gap-1 pl-4">
               <StepKept step={step} recordUrl={recordUrl} openRecord={openRecord} />
             </div>
@@ -285,9 +299,9 @@ export function StepRow({ step, onOpen, quiet = false }: { readonly step: Playbo
     <>
       {hushed ? <span className="size-4 shrink-0" /> : <StepNode state={TRACK_STATE[step.status]} label={STEP_WORD[step.status]} />}
       <span className="small min-w-0 flex-1 truncate" title={step.name}>
-        {step.name}
+        {stepLabel(step.name)}
       </span>
-      <span className="caption shrink-0 text-muted-foreground">{hushed ? STEP_WORD.running : step.type}</span>
+      <span className="caption shrink-0 text-muted-foreground">{STEP_WORD[step.status]}</span>
     </>
   );
   if (onOpen === null) return <div className={ROW}>{body}</div>;

@@ -146,7 +146,7 @@ test('a playbook step starts with every external MCP server enabled for playbook
 const ended = (conn: SqlConnection, runId: string) => () => conn.prepare('SELECT 1 FROM runs WHERE id = ? AND ended_at IS NOT NULL').get(runId) !== undefined;
 const runRow = (conn: SqlConnection, runId: string): unknown => conn.prepare('SELECT state, workflow_kind AS kind FROM runs WHERE id = ?').get(runId);
 /** The run's one card in Lead's chat: how many there are, how often it was written, and what it shows. */
-function cardOf(conn: SqlConnection, runId: string): { count: number; revision: number; card: { state: string; error: string | null; steps: { name: string; status: string; sessionId: string | null; artifacts: { type: string; path: string }[] }[] } } {
+function cardOf(conn: SqlConnection, runId: string): { count: number; revision: number; card: { state: string; error: string | null; steps: { name: string; status: string; sessionId: string | null; lanes?: { lane: number; state: string; sessionId: string | null; runner?: string; model?: string }[]; artifacts: { type: string; path: string }[] }[] } } {
   const rows = conn.prepare("SELECT revision, payload_json AS payload FROM items WHERE session_id = ? AND kind = 'notice' AND item_key = ?").all(LEAD, `playbook:${runId}`) as { revision: number; payload: string }[];
   const payload = JSON.parse(rows[0]!.payload) as { noticeKind: string; text: string };
   expect(payload.noticeKind).toBe('playbook_run');
@@ -713,6 +713,11 @@ test('a three-model design step runs its models at once and hands a model-labele
   expect(handoff.match(/Kept report "Plan [ABC]": \S+\.md/g)).toHaveLength(3);
   expect(new Set(h.conn.prepare("SELECT DISTINCT json_extract(config_json, '$.round') AS round FROM step_dispatches WHERE step_name = 'design'").all()).size).toBe(2);
   expect(cardOf(h.conn, runId).card.steps[0]).toMatchObject({ status: 'succeeded' });
+  // The card lists every lane of the step's latest round with its own session, as the chat card reads them.
+  const lanes = cardOf(h.conn, runId).card.steps[0]!.lanes!;
+  expect(lanes.map(({ lane, state, runner, model }) => ({ lane, state, runner, model }))).toEqual([0, 1, 2].map((lane) => ({ lane, state: 'succeeded', runner: [OPUS, GPT, THIRD][lane]!.runner, model: [OPUS, GPT, THIRD][lane]!.model })));
+  expect(lanes.every((each) => typeof each.sessionId === 'string')).toBe(true);
+  expect(cardOf(h.conn, runId).card.steps[2]!.lanes).toBeUndefined();
 });
 
 test('one model timing out lets the step carry on with the others and names it; when every model fails, one single-model retry runs, up to the step cap', async () => {

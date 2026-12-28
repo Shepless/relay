@@ -29,6 +29,7 @@ import { availabilityOf, briefOf, lastWords, OUTPUT_DONE, promptOf, runCheck, tu
 import { keepMail } from './mail';
 import { saveNoticeCard } from './notice-card';
 import { doneSteps, laneLabel, parkedGate, type Handed, type ParkedGate } from './parked-gate';
+import { lanesOf, roundOf, type LaneDetail } from './playbook-steps';
 import { toEnd, type StepResult } from './runner';
 import { recordDispatchHandoff, RuntimeStore } from './runtime';
 import { stepIdentity } from './step-prompts';
@@ -104,6 +105,8 @@ interface CardStep {
   readonly endedAt: number | null;
   /** What the owner said as they approved the gate, as the steps after it are handed it; set only on a gate step they approved with a note. */
   readonly gateNote?: string;
+  /** Every model lane of a step run side by side, in lane order (same shape the chat card reads); absent for a single-model step. */
+  readonly lanes?: readonly LaneDetail[] | undefined;
 }
 
 type OnStepSession = (sessionId: string, route: StepSlotConfig) => void;
@@ -160,6 +163,11 @@ const REVISED_STEPS = `SELECT step_name AS step, summary, runner_kind AS runner,
 /** Sends back every step from the redone one through the gate (`?3`, a JSON array of names), so an approved gate between them runs again too. */
 const REVISE_STEPS = `UPDATE step_dispatches SET outcome = 'revised', updated_at = ?1
   WHERE run_id = ?2 AND step_name IN (SELECT value FROM json_each(?3)) AND outcome = 'succeeded' RETURNING id`;
+/** A run's attempts, oldest first, with each one's step session, for the lanes a card lists. */
+const LANE_ATTEMPTS = `SELECT sd.step_name AS stepName, sd.outcome, sd.ended_at AS endedAt, sd.runner_kind AS runner, sd.model_id AS model,
+  json_extract(sd.config_json, '$.round') AS round, json_extract(sd.config_json, '$.lane') AS lane,
+  (SELECT s.id FROM sessions s WHERE s.dispatch_id = sd.id ORDER BY s.created_at DESC LIMIT 1) AS sessionId
+  FROM step_dispatches sd WHERE sd.run_id = ? ORDER BY sd.created_at, sd.attempt`;
 const CARD = 'SELECT payload_json AS payload FROM items WHERE session_id = ? AND item_key = ?';
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -406,7 +414,7 @@ export class PlaybookRunner {
     if (!run || run.endedAt !== null) return;
     let card = this.cardOf(run);
     const mark = (name: string, change: Partial<Omit<CardStep, 'name' | 'type' | 'output'>>): void => {
-      card = { ...card, steps: card.steps.map((each) => (each.name === name ? { ...each, ...change } : each)) };
+      card = this.withLanes({ ...card, steps: card.steps.map((each) => (each.name === name ? { ...each, ...change } : each)) });
       this.conn.transaction(() => this.saveCard(card, this.now()));
     };
     const done = doneSteps(this.conn, runId);
@@ -428,9 +436,13 @@ export class PlaybookRunner {
       const outcome = await this.runStep(run, step, done, driven, (sessionId, route) => {
         mark(step.step_name, { sessionId, runner: route.runner, model: route.model, effort: route.effort ?? null });
       });
-      if (outcome === 'interrupted') return;
+      if (outcome === 'interrupted') {
+        card = this.withLanes(card);
+        this.conn.transaction(() => this.saveCard(card, this.now()));
+        return;
+      }
       if (outcome.kind === 'failed') {
-        this.finish(run, card, 'failed', `Step ${step.step_name} failed: ${outcome.reason}`);
+        this.finish(run, this.withLanes(card), 'failed', `Step ${step.step_name} failed: ${outcome.reason}`);
         return await this.discardCopy(runId);
       }
       done.push(...outcome.handed);
@@ -536,7 +548,7 @@ export class PlaybookRunner {
     this.saveCard({
       ...card, state: 'running',
       steps: card.steps.map(({ gateNote, ...each }) => (redone.has(each.name)
-        ? { ...each, status: 'pending' as const, artifacts: [], sessionId: null, startedAt: null, endedAt: null, runner: null, model: null, effort: null }
+        ? { ...each, lanes: undefined, status: 'pending' as const, artifacts: [], sessionId: null, startedAt: null, endedAt: null, runner: null, model: null, effort: null }
         : { ...each, ...(gateNote === undefined ? {} : { gateNote }) })),
     }, at);
   }
@@ -802,6 +814,15 @@ export class PlaybookRunner {
   private load(runId: string): Run | undefined {
     const row = this.conn.prepare(RUN).get(runId) as (Omit<Run, 'playbook'> & { playbook: string }) | undefined;
     return row && { ...row, playbook: JSON.parse(row.playbook) as Playbook };
+  }
+
+  /** The card with each step that ran side by side carrying its latest round's lanes, read from its dispatches (one query for the run). */
+  private withLanes(card: PlaybookCard): PlaybookCard {
+    const attempts = this.conn.prepare(LANE_ATTEMPTS).all(card.runId) as unknown as (Parameters<typeof roundOf>[0][number] & Parameters<typeof lanesOf>[0][number])[];
+    return {
+      ...card,
+      steps: card.steps.map((each) => ({ ...each, lanes: lanesOf(roundOf(attempts, each.name)) })),
+    };
   }
 
   private sessionOf(runId: string): string | null {

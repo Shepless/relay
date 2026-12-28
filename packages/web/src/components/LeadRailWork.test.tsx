@@ -166,6 +166,8 @@ test('a step running several models is one playbook card listing each lane, its 
   expect(texts('Active')).toHaveLength(1);
   expect(section('Active')?.textContent).not.toMatch(/Fix the parser|Second model/);
   expect(Array.from(section('Active')?.querySelectorAll('ul[aria-label="research models"] li') ?? [], (each) => each.textContent)).toEqual(['Opus 5RunningTranscript', 'Sonnet 5RunningTranscript']);
+  // The lanes name every running model, so the card header names none.
+  expect(section('Active')?.querySelectorAll('[data-provider-logo]')).toHaveLength(2);
   act(() => rail()!.querySelector<HTMLElement>('button[aria-label="Open opus-5 transcript for research"]')!.click());
   expect(agents).toEqual(['Why? · research']);
 });

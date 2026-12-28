@@ -161,3 +161,18 @@ test('a running card draws the recorded runner when the model names no family', 
   await render([notice('running', [running, step('draft', 'pending')])]);
   expectBadge(card()?.querySelector('summary'), 'claude', 'house-model', 'House Model', 'High');
 });
+
+test('a running multi-model step lists its lanes on the card, says how many models in the summary, and names steps and states in plain words', async () => {
+  const openStep = vi.fn<PlaybookActions['openStep']>();
+  const lane = (n: number, model: string) => ({ lane: n, state: 'running', sessionId: STEP_SESSION, runner: 'claude', model });
+  const lanes = [lane(0, 'opus-5'), lane(1, 'sonnet-5'), lane(2, 'gpt-5.4')];
+  await mount()([notice('running', [step('investigate', 'running', { startedAt: 5, lanes }), step('synthesize', 'pending')])], { stop: vi.fn(), resolveGate: vi.fn(), openStep });
+  expect(card()?.querySelectorAll('ul[aria-label="investigate models"] li')).toHaveLength(3);
+  expect(card()?.querySelector('summary')?.textContent).toContain('3 models');
+  await act(async () => card()?.querySelector('summary')?.click());
+  // Open details do not list the running step's lanes a second time
+  expect(card()?.querySelectorAll('ul[aria-label="investigate models"]')).toHaveLength(1);
+  expect(card()?.querySelector('details ol')?.textContent).toMatch(/InvestigateRunning.*SynthesizePending/);
+  await act(async () => button('Open opus-5 transcript')?.click());
+  expect(openStep).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ model: 'opus-5' }));
+});

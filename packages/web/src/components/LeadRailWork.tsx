@@ -108,16 +108,18 @@ interface MetadataProps {
   readonly activeRunner: string | undefined;
   readonly activeEffort?: string | undefined;
   readonly waiting?: string | undefined;
+  /** Parallel lanes list every running model below, so no single model is named here. */
+  readonly hideRunner?: boolean;
 }
 
-function WorkMetadata({ workflow, host, stepType, activeModel, activeRunner, activeEffort, waiting }: MetadataProps) {
+function WorkMetadata({ workflow, host, stepType, activeModel, activeRunner, activeEffort, waiting, hideRunner }: MetadataProps) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
       <span className="inline-flex max-w-full overflow-hidden text-foreground/80 *:text-inherit">
         {workflow}
       </span>
       {host}
-      {waiting ? <span className="ml-auto">{waiting}</span> : <StepRunner stepType={stepType} model={activeModel} runner={activeRunner} effort={activeEffort} className="ml-auto flex min-w-0 items-center gap-1" />}
+      {waiting ? <span className="ml-auto">{waiting}</span> : hideRunner ? null : <StepRunner stepType={stepType} model={activeModel} runner={activeRunner} effort={activeEffort} className="ml-auto flex min-w-0 items-center gap-1" />}
     </div>
   );
 }
@@ -174,7 +176,7 @@ function PlaybookRow({ run, now, onOpenPlaybook, onOpenAgent }: { readonly run: 
           if (agent !== null) onOpenAgent(agent);
         }} />
       )}>
-      <WorkMetadata stepType={active?.type} activeModel={active?.model} activeRunner={active?.runner} workflow={
+      <WorkMetadata stepType={active?.type} activeModel={active?.model} activeRunner={active?.runner} hideRunner={active?.lanes !== undefined} workflow={
         <span className="inline-flex min-w-0 items-center gap-1 font-medium">
           <StepGlyph name={run.workflowSlug} />
           <span className="truncate">{plainTitle(run.title)}</span>
