@@ -41,6 +41,7 @@ export function inboxHref(projectId: string | null, item: InboxItem): string {
   switch (to.to) {
     case 'releases': return projectHref(projectId, 'releases', { release: to.releaseId });
     case 'chat': return projectHref(projectId, 'lead', { chat: to.sessionId });
+    case 'worktree': return projectHref(projectId, 'work', { view: 'worktrees', worktree: to.sessionId });
     case 'slice': return projectHref(projectId, 'work', { slice: to.sliceId });
     case 'run': return projectHref(projectId, 'lead');
     default: return projectHref(projectId, to.to);

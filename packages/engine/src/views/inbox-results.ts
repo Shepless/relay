@@ -1,5 +1,6 @@
-// The Inbox sources for what ran that needs the owner: a failed Playbook run, with why it failed, and a scheduled reminder that
-// came due. Finished work, replies and reports are not listed: they ask for no decision.
+// The Inbox sources for what ran that needs the owner: a failed Playbook run, with why it failed, a scheduled reminder that
+// came due, and a pairing workspace's reply (the owner is working elsewhere). Finished work, other replies and reports are
+// not listed: they ask for no decision.
 import { pairedSessionSql, QUESTION_CARDS } from '@relay-v3/storage';
 import { OPEN_QUESTION } from './chat-queue';
 import {
@@ -51,10 +52,11 @@ interface ReminderRow { sessionId: SessionRef; title: string; preview: string | 
 const reminderItem = (row: ReminderRow): Candidate => ({
   kind: 'chat', entityId: row.sessionId, occurrence: row.occurrence, title: plain(row.title, 'Chat'),
   subtitle: plain(row.preview, row.paired ? 'Waiting for you' : 'Reminder due'), occurredAt: row.at, sessionId: row.sessionId,
-  ...capabilities('reminder', openAction('Open chat'), row.paired ? 'Pairing reply' : undefined),
+  ...(row.paired ? { paired: true } : {}),
+  ...capabilities('reminder', openAction(row.paired ? 'Open workspace' : 'Open chat'), row.paired ? 'Pairing reply' : undefined),
 });
 
 export const RESULT_SOURCES = {
   failedPlaybook: sourceOf('failedPlaybook', FAILED, failedItem, { kinds: ['playbook'], tables: ['runs'] }),
-  urgentChat: sourceOf('urgentChat', REMINDERS, reminderItem, { kinds: ['chat'], tables: ['sessions', 'agent_mail', QUESTION_CARDS] }),
+  urgentChat: sourceOf('urgentChat', REMINDERS, reminderItem, { kinds: ['chat'], tables: ['sessions', 'agent_mail', QUESTION_CARDS, 'worktree_sessions'] }),
 } satisfies Record<string, Source>;

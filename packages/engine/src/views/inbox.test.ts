@@ -152,7 +152,7 @@ test('only a reminder that came due is listed of all a chat says, and a later re
   expect(chats()).toEqual([REMINDED]);
 });
 
-test('a pairing reply is one entry that opens its chat and clears once read, answered or discarded', () => {
+test('a pairing reply or question is one entry that opens its workspace and clears once read, answered or discarded', () => {
   const engine = seeded();
   const { db } = engine.conn;
   const PAIRED = 'pairing-chat';
@@ -161,8 +161,14 @@ test('a pairing reply is one entry that opens its chat and clears once read, ans
     INSERT INTO worktree_sessions (session_id, created_at) VALUES ('${PAIRED}', 1)`);
   const entries = () => load(engine).items.filter((item) => item.entityId === PAIRED);
   expect(entries()).toHaveLength(1);
-  expect(entries()[0]).toMatchObject({ kind: 'chat', sessionId: PAIRED, badge: 'Pairing reply', subtitle: 'Which colour should the badge be?' });
-  expect(inboxDestination({ kind: 'chat', sessionId: PAIRED })).toEqual({ to: 'chat', sessionId: PAIRED });
+  expect(entries()[0]).toMatchObject({ kind: 'chat', sessionId: PAIRED, paired: true, badge: 'Pairing reply', subtitle: 'Which colour should the badge be?' });
+  expect(inboxDestination(entries()[0]!)).toEqual({ to: 'worktree', sessionId: PAIRED });
+  db.exec(`INSERT INTO items (id, session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (77, '${PAIRED}', 'q77', 9, 'question', '{"title":"Blue or green?","state":"open"}', 1, 120)`);
+  const asked = () => load(engine).items.filter((item) => item.sessionId === PAIRED && item.kind === 'question');
+  expect(inboxDestination(asked()[0]!)).toEqual({ to: 'worktree', sessionId: PAIRED });
+  new ItemPayloads(engine.conn, engine.blobs, () => 130).write(77, '{"title":"Blue or green?","state":"answered","answer":"Blue"}');
+  expect(asked()).toHaveLength(0);
   db.exec(`UPDATE sessions SET last_read_ordinal = 3 WHERE id = '${PAIRED}'`);
   expect(entries()).toHaveLength(0);
   db.exec(`UPDATE sessions SET last_urgent_ordinal = 4, last_notify_ordinal = 4 WHERE id = '${PAIRED}'`);
@@ -498,6 +504,7 @@ test('the live view runs nothing for streamed chat text, and for any other commi
 
   expect(await after(touch('runs', id(23)))).toEqual([2, 1]); // the failed and the parked runs
   expect(await after(touch('sessions', LEAD))).toEqual([2, 1]);
+  expect(await after(touch('worktree_sessions', LEAD))).toEqual([2, 1]); // a discarded workspace leaves the replies and questions
   expect(await after(() => payloads.write(1, '{"title":"Ship it?","state":"answered"}'))).toEqual([5, 2]);
 });
 

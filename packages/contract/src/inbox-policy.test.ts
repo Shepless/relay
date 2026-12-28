@@ -40,6 +40,7 @@ test('each item opens somewhere real, an old run with no chat in the run inspect
   const cases: [Parameters<typeof inboxDestination>[0], InboxDestination][] = [
     [{ kind: 'failedPlaybook', runId: 'r' }, { to: 'run', runId: 'r' }],
     [{ kind: 'failedPlaybook', runId: 'r', sessionId: 's' }, { to: 'chat', sessionId: 's' }],
+    [{ kind: 'question', sessionId: 's', paired: true }, { to: 'worktree', sessionId: 's' }],
     [{ kind: 'slice', sliceId: 'x' }, { to: 'slice', sliceId: 'x' }],
     [{ kind: 'release', releaseId: 'v', sessionId: 's' }, { to: 'releases', releaseId: 'v' }],
     [{ kind: 'preview_down' }, { to: 'preview' }],

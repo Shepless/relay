@@ -37,6 +37,8 @@ const itemFields = {
   title: string(), subtitle: string(), occurredAt: timestamp, readAt: nullable(timestamp),
   /** Where opening it leads; each present only for an item that has one. */
   sessionId: optional(sessionId), sliceId: optional(sliceId), runId: optional(runId), releaseId: optional(name),
+  /** Set when `sessionId` is a pairing workspace's conversation, which opens in its workspace and never in Lead. */
+  paired: optional(literal(true)),
   /** Where a question or approval card sits in its chat, so opening the item can scroll to it. */
   ordinal: optional(count),
   /** What the card shows and allows. */

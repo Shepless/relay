@@ -14,6 +14,7 @@ function itemUrl(projectId: string | null, item: InboxItem): string {
   const base = `/#/p/${encodeURIComponent(projectId)}`;
   if (to.to === 'slice') return `${base}/work?slice=${encodeURIComponent(to.sliceId)}`;
   if (to.to === 'chat') return `${base}/lead?chat=${encodeURIComponent(to.sessionId)}`;
+  if (to.to === 'worktree') return `${base}/work?view=worktrees&worktree=${encodeURIComponent(to.sessionId)}`;
   if (to.to === 'run') return `${base}/lead`;
   return `${base}/${to.to}`;
 }

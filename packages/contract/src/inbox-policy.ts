@@ -79,12 +79,14 @@ export type InboxDestination =
   | { readonly to: 'settings'; readonly section: 'subscriptions' | 'workers' }
   | { readonly to: 'releases'; readonly releaseId?: string }
   | { readonly to: 'chat'; readonly sessionId: string }
+  | { readonly to: 'worktree'; readonly sessionId: string }
   | { readonly to: 'slice'; readonly sliceId: string }
   | { readonly to: 'run'; readonly runId: string };
 
 interface Linked {
   readonly kind: string;
   readonly sessionId?: string | undefined;
+  readonly paired?: true | undefined;
   readonly sliceId?: string | undefined;
   readonly runId?: string | undefined;
   readonly releaseId?: string | undefined;
@@ -97,12 +99,13 @@ const FIXED: Readonly<Record<string, InboxDestination>> = {
   worker_join: { to: 'settings', section: 'workers' },
 };
 
-export function inboxDestination({ kind, sessionId, sliceId, runId, releaseId }: Linked): InboxDestination {
+export function inboxDestination({ kind, sessionId, paired, sliceId, runId, releaseId }: Linked): InboxDestination {
   const fixed = Object.hasOwn(FIXED, kind) ? FIXED[kind] : undefined;
   if (fixed) return fixed;
   if (kind === 'release') return { to: 'releases', ...(releaseId === undefined ? {} : { releaseId }) };
   // A card or a playbook is answered in its chat, even when it is about one build.
-  if (sessionId !== undefined) return { to: 'chat', sessionId };
+  // A pairing conversation is kept out of Lead's chats, so it opens in its own workspace.
+  if (sessionId !== undefined) return paired ? { to: 'worktree', sessionId } : { to: 'chat', sessionId };
   if (sliceId !== undefined) return { to: 'slice', sliceId };
   // A run with no chat, however old, opens in the run inspector by its id.
   if (runId !== undefined) return { to: 'run', runId };

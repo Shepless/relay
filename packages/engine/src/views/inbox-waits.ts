@@ -2,7 +2,7 @@
 // releases waiting on the owner. An approval card asking about one of the others stands for it, so the two are one item.
 // None of them ever ages out.
 import { isId, sliceStatusOf, type LifecycleState, type SliceHold } from '@relay-v3/contract';
-import { QUESTION_CARDS } from '@relay-v3/storage';
+import { pairedSessionSql, QUESTION_CARDS } from '@relay-v3/storage';
 import { RELEASE_NOT_YET } from '../release/store';
 import { OPEN_QUESTION } from './chat-queue';
 import { OWNER_HELD } from './chat-reads';
@@ -43,7 +43,8 @@ const RELEASE_ASKED = `(${askedBy('release', 'r.id', RELEASE_ASKS)} OR ${askedBy
 const QUESTION_KIND = `CASE WHEN ${card('$.questionKind')} = 'approval' THEN 'approval' ELSE 'question' END`;
 const QUESTION_COLUMNS = `i.id, i.session_id AS sessionId, ${card('$.title')} AS title, ${QUESTION_KIND} AS kind, ${CHAT_TITLE} AS chat,
     ${card('$.binding.kind')} AS boundKind, ${card('$.binding.id')} AS boundId, ${card('$.approval.releaseId')} AS releaseId,
-    CASE WHEN ${card('$.binding.kind')} = 'playbook' THEN ${keptBy(card('$.binding.id'))} END AS kept, i.ordinal`;
+    CASE WHEN ${card('$.binding.kind')} = 'playbook' THEN ${keptBy(card('$.binding.id'))} END AS kept, i.ordinal,
+    ${pairedSessionSql('i.session_id')} AS paired`;
 const QUESTION_OCCURRENCE = "i.updated_at || ':' || i.revision";
 const QUESTIONS = statementsOf({
   columns: QUESTION_COLUMNS,
@@ -54,7 +55,7 @@ const QUESTIONS = statementsOf({
 
 interface QuestionRow {
   id: number; ordinal: number; occurrence: string; sessionId: SessionRef; at: number; title: string | null; kind: 'question' | 'approval';
-  chat: string; boundKind: string | null; boundId: string | null; releaseId: string | null; kept: string | null;
+  chat: string; boundKind: string | null; boundId: string | null; releaseId: string | null; kept: string | null; paired: number;
 }
 
 /** What a card about one build or playbook also opens, as it stands for that item. */
@@ -78,7 +79,7 @@ function questionActions({ id, kind, boundKind }: QuestionRow): InboxActions {
 const questionItem = (row: QuestionRow): Candidate => ({
   kind: row.kind, entityId: String(row.id), occurrence: row.occurrence,
   title: plain(row.title, row.kind === 'approval' ? 'Approval needed' : 'Question'), subtitle: plain(row.chat, ''), occurredAt: row.at,
-  sessionId: row.sessionId, ordinal: row.ordinal, ...boundTo(row), ...capabilities(row.kind, questionActions(row)),
+  sessionId: row.sessionId, ordinal: row.ordinal, ...(row.paired ? { paired: true } : {}), ...boundTo(row), ...capabilities(row.kind, questionActions(row)),
 });
 
 const HELD = statementsOf({
@@ -142,7 +143,7 @@ const releaseItem = (row: ReleaseRow): Candidate => {
 };
 
 export const WAIT_SOURCES = {
-  question: sourceOf('question', QUESTIONS, questionItem, { kinds: ['question', 'approval'], tables: [QUESTION_CARDS, 'sessions'] }),
+  question: sourceOf('question', QUESTIONS, questionItem, { kinds: ['question', 'approval'], tables: [QUESTION_CARDS, 'sessions', 'worktree_sessions'] }),
   slice: sourceOf('slice', HELD, heldItem, { kinds: ['slice'], tables: ['slices'], folds: true }),
   parkedPlaybook: sourceOf('parkedPlaybook', PARKED, parkedItem, { kinds: ['playbook'], tables: ['runs'], folds: true }),
   release: sourceOf('release', RELEASES, releaseItem, { kinds: ['release'], tables: ['releases', 'milestones', 'step_dispatches'], folds: true }),
