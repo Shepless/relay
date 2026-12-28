@@ -326,6 +326,11 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
       const answer = await ask(workerId, (requestId) => ({ type: 'install_tool', requestId, tool }), 'tool_installed', INSTALL_MS);
       return { ok: answer.ok, error: answer.error };
     },
+    /** Has a worker replace Relay's old permanent admin rule; what it then finds is stored whether or not that worked. */
+    async dropAdmin(workerId: string): Promise<{ ok: boolean; error: string | null }> {
+      const answer = await ask(workerId, (requestId) => ({ type: 'drop_admin', requestId }), 'admin_dropped', INSTALL_MS);
+      return { ok: answer.ok, error: answer.error };
+    },
     /** Has a worker switch to Relay release `version`. A worker that updates restarts, so it may answer `ok` just before its connection ends. */
     async update(workerId: string, version: string): Promise<{ ok: boolean; error: string | null; retryable: boolean }> {
       const answer = await ask(workerId, (requestId) => ({ type: 'update', requestId, version }), 'update_result', UPDATE_MS);

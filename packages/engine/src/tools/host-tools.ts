@@ -552,6 +552,7 @@ function workerActions(bridge: HostBridge): Record<string, ToolHandler> {
     // the procedure's own schema refuses a tool that cannot be installed
     install_tool: async (args) => (await call({ op: 'installTool', workerId: args.workerId, tool: args.aiTool })).installResult,
     provision: async (args) => (await call({ op: 'provision', workerId: args.workerId, tools: args.tools })).provisionResult,
+    drop_admin: async (args) => (await call({ op: 'dropAdmin', workerId: args.workerId })).adminResult,
     set_labels: (args) => call({ op: 'setLabels', workerId: args.workerId, labels: args.labels }),
     set_ignored_tools: (args) => call({ op: 'setIgnoredTools', workerId: args.workerId, tools: args.ignoredTools }),
     logs: async (args) => (await call({ op: 'logs', workerId: args.workerId, lines: args.lines })).logs,

@@ -765,6 +765,7 @@ const PLAN: readonly Plan[] = [
       { action: 'install_tool', workerId: WORKER_MACHINE, aiTool: 'codex' }, { action: 'update', workerId: WORKER_MACHINE },
       { action: 'provision', workerId: WORKER_MACHINE, tools: ['git', 'browser'] },
       { action: 'install_tool', workerId: WORKER_MACHINE, aiTool: 'copilot' },
+      { action: 'drop_admin', workerId: WORKER_MACHINE },
       { action: 'provision_local', tools: ['copilot'] }, { action: 'reprobe_local' },
       { action: 'set_labels', workerId: WORKER_MACHINE, labels: ['gpu'] }, { action: 'set_labels', labels: [] },
       { action: 'set_ignored_tools', workerId: WORKER_MACHINE, ignoredTools: ['claude'] }, { action: 'set_ignored_tools', ignoredTools: [] },
@@ -786,6 +787,7 @@ const PLAN: readonly Plan[] = [
       expect(sent).toContainEqual({ op: 'installTool', workerId: WORKER_MACHINE, tool: 'codex' });
       expect(sent).toContainEqual({ op: 'provision', workerId: WORKER_MACHINE, tools: ['git', 'browser'] });
       expect(sent).toContainEqual({ op: 'update', workerId: WORKER_MACHINE });
+      expect(sent).toContainEqual({ op: 'dropAdmin', workerId: WORKER_MACHINE });
       expect(sent).toContainEqual({ op: 'installTool', workerId: WORKER_MACHINE, tool: 'copilot' });
       expect(sent).toContainEqual({ op: 'provisionLocal', tools: ['copilot'] });
       expect(sent).toContainEqual({ op: 'reprobeLocal' });

@@ -418,7 +418,7 @@ export const GLOBAL_PROCEDURES = {
    * The remote worker machines, shared by every project and balanced automatically: list them, issue a pairing code, revoke one, set a Linux or macOS machine up over SSH, approve or deny
    * one asking to join, sign one of its AI tools in (`signIn`, `signInCode` with the owner's one-time code,
    * `signInCancel`), sign one out (`signOut`), pause or resume one (`setPaused`), label a worker or this computer (`setLabels`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`), or install an AI tool on it (`installTool`), install every missing base tool or the named ones (`provision`), or switch it to this server's release (`update`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
-   * server started); `pairing` comes back only from `pair`, `logs` only from `logs`, `installResult` only from `installTool`, `provisionResult` only from `provision`, `updateResult` only from `update`. No answer ever holds a worker's credential.
+   * server started); `pairing` comes back only from `pair`, `logs` only from `logs`, `installResult` only from `installTool`, `provisionResult` only from `provision`, `adminResult` only from `dropAdmin`, `updateResult` only from `update`. No answer ever holds a worker's credential.
    */
   'global.workers': procedure(
     discriminated(
@@ -446,6 +446,8 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('installTool'), workerId, tool: oneOf(WORKER_INSTALLABLE_AI_TOOLS) }),
       /** Installs what the worker is missing of `tools` (every base one when left out); takes minutes. */
       object({ op: literal('provision'), workerId, tools: optional(workerProvisionTools) }),
+      /** Replaces Relay's old permanent admin rule on the worker with its marker. */
+      object({ op: literal('dropAdmin'), workerId }),
       /** Has an idle worker switch to this server's release now; it restarts on success. */
       object({ op: literal('update'), workerId }),
       /** Installs what this computer is missing of `tools` (every base one when left out); takes minutes. */
@@ -512,6 +514,7 @@ export const GLOBAL_PROCEDURES = {
       logs: optional(object({ workerId, ...workerLogFields, fetchedAt: timestamp })),
       installResult: optional(object({ workerId, tool: oneOf(WORKER_INSTALLABLE_AI_TOOLS), ok: boolean(), error: nullable(string()) })),
       provisionResult: optional(object({ workerId, ok: boolean(), results: workerProvisionResults })),
+      adminResult: optional(object({ workerId, ok: boolean(), error: nullable(string()) })),
       updateResult: optional(object({ workerId, ok: boolean(), error: nullable(string()) })),
     }),
   ),

@@ -429,3 +429,23 @@ test('on a phone the machines stack as cards with their live work, a card opens 
     window.matchMedia = original;
   }
 });
+
+test('leftover admin rights show only when the machine has them, and one click removes Relay’s old rule', async () => {
+  vi.useFakeTimers();
+  const reporting = (admin?: string) => ({ ...STATE, workers: [{ ...STATE.workers[0], capabilities: { ...STATE.workers[0]!.capabilities, ...(admin && { admin }) } }] });
+  const other = await render();
+  await other.answer(reporting('other'));
+  expect(button('Remove admin rights')).toBeUndefined();
+  expect(named('Admin rights').textContent).toContain('change them on the machine itself');
+  unmountPages();
+
+  const screen = await render();
+  await screen.answer(reporting('relay_rule'));
+  await click(button('Remove admin rights'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'dropAdmin', workerId: BOX });
+  await screen.answer({ ...reporting('relay_rule'), adminResult: { workerId: BOX, ok: false, error: 'sudo refused' } });
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('sudo refused');
+  await click(button('Remove admin rights'));
+  await screen.answer({ ...reporting('none'), adminResult: { workerId: BOX, ok: true, error: null } });
+  expect(named('Admin rights')).toBeNull();
+});

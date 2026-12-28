@@ -4,6 +4,7 @@ import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { Button } from '../relay/Button';
 import { Callout } from '../relay/Extras';
+import { SectionLabel } from './SectionLabel';
 import { canUpdate, type Machine, type State } from './model';
 
 /** Has the worker install everything it is missing, keeping why any of it failed. */
@@ -97,5 +98,39 @@ export function UpdateCallout({ machine, serverVersion, onState }: { readonly ma
       )}
       {updateError !== null && <p role="alert" className="small wrap-anywhere text-destructive">{updateError}</p>}
     </div>
+  );
+}
+
+/** What a Linux worker still has of administrator rights; shown only while it has any, with a one-click removal of Relay's old permanent rule. */
+export function AdminRights({ machine, onState }: { readonly machine: Machine; readonly onState: (state: State) => void }) {
+  const socket = useTransport();
+  const [removing, setRemoving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const admin = machine.capabilities?.admin;
+  if (machine.workerId === null || (admin !== 'relay_rule' && admin !== 'other')) return null;
+  const remove = (): void => {
+    if (machine.workerId === null) return;
+    setRemoving(true);
+    setError(null);
+    void socket.call('global.workers', { op: 'dropAdmin', workerId: machine.workerId })
+      .then((state) => {
+        onState(state);
+        if (state.adminResult?.ok === false) setError(`Could not remove admin rights: ${state.adminResult.error ?? 'the worker gave no reason'}`);
+      }, (failure: unknown) => setError(`Could not remove admin rights: ${messageOf(failure)}`))
+      .finally(() => setRemoving(false));
+  };
+  return (
+    <section aria-label="Admin rights" className="flex min-w-0 flex-col gap-2">
+      <SectionLabel>Admin rights</SectionLabel>
+      {admin === 'relay_rule' ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <p className="small min-w-0 text-muted-foreground">An older Relay setup left this machine with permanent administrator rights. Jobs do not need them.</p>
+          <Button size="sm" variant="danger" loading={removing} onClick={remove}>Remove admin rights</Button>
+        </div>
+      ) : (
+        <p className="small text-muted-foreground">This machine has administrator rights from its own setup, not Relay’s. To remove them, change them on the machine itself.</p>
+      )}
+      {error !== null && <p role="alert" className="small wrap-anywhere text-destructive">{error}</p>}
+    </section>
   );
 }

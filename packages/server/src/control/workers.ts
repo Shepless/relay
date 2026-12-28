@@ -55,7 +55,7 @@ interface WorkerControlOptions {
   /** The jobs each worker is running now, as the lease arbiter holds them. */
   readonly load?: () => ReadonlyMap<string, number>;
   readonly signIns?: WorkerSignIns;
-  readonly link?: Pick<WorkerLink, 'reprobe' | 'logs' | 'installTool' | 'provision' | 'isProvisioning' | 'telemetry' | 'update' | 'channel' | 'onSignedIn'>;
+  readonly link?: Pick<WorkerLink, 'reprobe' | 'logs' | 'installTool' | 'provision' | 'dropAdmin' | 'isProvisioning' | 'telemetry' | 'update' | 'channel' | 'onSignedIn'>;
   readonly now?: () => number;
   /** Runs `run` once after `ms`; returns the call that cancels it. */
   readonly schedule?: (run: () => void, ms: number) => () => void;
@@ -91,10 +91,10 @@ type LocalOp = Extract<RpcInput<'global.workers'>, { op: 'provisionLocal' | 'rep
 const isLocalOp = (input: RpcInput<'global.workers'>): input is LocalOp => input.op === 'provisionLocal' || input.op === 'reprobeLocal';
 
 /** The ops the worker machine itself answers. */
-type MachineOp = Extract<RpcInput<'global.workers'>, { op: 'reprobe' | 'logs' | 'installTool' | 'provision' | 'update' }>;
+type MachineOp = Extract<RpcInput<'global.workers'>, { op: 'reprobe' | 'logs' | 'installTool' | 'provision' | 'dropAdmin' | 'update' }>;
 const isMachineOp = (input: RpcInput<'global.workers'>): input is MachineOp =>
-  input.op === 'reprobe' || input.op === 'logs' || input.op === 'installTool' || input.op === 'provision' || input.op === 'update';
-type MachineAnswer = Pick<RpcOutput<'global.workers'>, 'logs' | 'installResult' | 'provisionResult' | 'updateResult'>;
+  input.op === 'reprobe' || input.op === 'logs' || input.op === 'installTool' || input.op === 'provision' || input.op === 'dropAdmin' || input.op === 'update';
+type MachineAnswer = Pick<RpcOutput<'global.workers'>, 'logs' | 'installResult' | 'provisionResult' | 'adminResult' | 'updateResult'>;
 
 /** Refuses an op the worker's daemon is too old to answer: it would drop its connection on it. */
 function assertAnswers({ name, capabilities: can }: { readonly name: string; readonly capabilities: WorkerCapabilities | null }, input: Exclude<MachineOp, { op: 'update' }>): void {
@@ -104,6 +104,7 @@ function assertAnswers({ name, capabilities: can }: { readonly name: string; rea
   if ((input.op === 'provision' || (input.op === 'installTool' && (input.tool === 'agy' || input.tool === 'copilot'))) && !can.provision) {
     throw new CodedError('conflict', `Update ${name} to install Gemini, Copilot or every missing tool on it from here`);
   }
+  if (input.op === 'dropAdmin' && can.admin === undefined) throw new CodedError('conflict', `Update ${name} to remove its admin rights from here`);
 }
 
 /** Whether release `worker` is older than `server`; a version that is not a release (a source build) is never. */
@@ -254,6 +255,10 @@ export function createWorkerControl({
     if (input.op === 'update') return updateNow(worker, link);
     assertAnswers(worker, input);
     if (input.op === 'provision') return { provisionResult: { workerId: worker.id, ...(await link.provision(worker.id, input.tools)) } };
+    if (input.op === 'dropAdmin') {
+      if (worker.capabilities?.admin !== 'relay_rule') throw new CodedError('conflict', `${worker.name} has no leftover Relay admin rights to remove`);
+      return { adminResult: { workerId: worker.id, ...(await link.dropAdmin(worker.id)) } };
+    }
     if (input.op === 'reprobe') {
       await link.reprobe(worker.id);
       return {};
