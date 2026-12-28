@@ -308,7 +308,7 @@ function outputProblem(output: StepOutputKind, step: WorkflowStep): WorkflowProb
 const FAN_OUT_OUTPUTS: readonly StepOutputKind[] = ['report', 'slices', 'none'];
 
 /** Whether `step` may run 2 or 3 models side by side: a code review, or a read-only thinking step (never build, repair, merge, command, gate, HTML design or code). */
-function fansOut(step: WorkflowStep, { kind }: Pick<WorkflowDefinition, 'kind'>): boolean {
+export function fansOut(step: WorkflowStep, { kind }: Pick<WorkflowDefinition, 'kind'>): boolean {
   if (kind === 'release' || step.adapter !== null) return false;
   if (step.step_type === 'review') return true;
   return kind === 'thinking' && step.step_type === 'agent' && FAN_OUT_OUTPUTS.includes(stepOutputOf(step));

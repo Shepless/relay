@@ -1,5 +1,5 @@
 import {
-  allowedStepOutputs, isModelStepType, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, type StepOutputKind, type StepSlotConfig, type WorkflowDefinition, type WorkflowStep,
+  allowedStepOutputs, fansOut, isModelStepType, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, type StepOutputKind, type StepSlotConfig, type WorkflowDefinition, type WorkflowStep,
 } from '@relay-v3/contract';
 import { useId, useState, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
@@ -7,6 +7,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../ui/co
 import { Input } from '../../ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select';
 import { Switch } from '../../ui/switch';
+import { SegmentedControl } from '../relay/SegmentedControl';
 import { Textarea } from '../../ui/textarea';
 import type { Provider } from '../ModelPicker';
 import { Button } from '../relay/Button';
@@ -60,12 +61,17 @@ function withBrief(step: WorkflowStep, brief: string | undefined): WorkflowStep 
   return next;
 }
 
-/** A review step with two parallel reviewers, or back to one (the default, which a save leaves out). */
-function withParallelModels(step: WorkflowStep, two: boolean): WorkflowStep {
+/** A step running `width` models at once; 1 is the default, which a save leaves out. */
+function withParallelModels(step: WorkflowStep, width: 1 | 2 | 3): WorkflowStep {
   const next: { -readonly [K in keyof WorkflowStep]: WorkflowStep[K] } = { ...step };
-  if (two) next.parallelModels = 2;
+  if (width > 1) next.parallelModels = width;
   else delete next.parallelModels;
   return next;
+}
+
+/** A step after an edit, with parallel models cleared when the edit left it somewhere that cannot run them. */
+function settled(step: WorkflowStep, workflow: WorkflowDefinition): WorkflowStep {
+  return step.parallelModels !== undefined && step.parallelModels > 1 && !fansOut(step, workflow) ? withParallelModels(step, 1) : step;
 }
 
 /** The drawer's title: each entity names itself once, so its body never repeats it. */
@@ -138,7 +144,7 @@ interface StepBodyProps {
 
 /** A step: its name and place on the spine, its output and brief, its fallback models (model steps only; an adapter step has none of the three), its limits, Enabled and Remove. */
 function StepBody({ workflow, step, providers, onChange, onRemove, onMove, onRenamed }: StepBodyProps) {
-  const edit = (change: Partial<WorkflowStep>) => onChange(editStep(workflow, step.step_name, merge(change)));
+  const edit = (change: Partial<WorkflowStep>) => onChange(editStep(workflow, step.step_name, (each) => settled(merge(change)(each), workflow)));
   return (
     <>
       <NameField
@@ -157,8 +163,8 @@ function StepBody({ workflow, step, providers, onChange, onRemove, onMove, onRen
               onChange={(models) => edit({ models })}
             />
           </Section>
-          {step.step_type === 'review' && (
-            <ParallelModelsRow two={step.parallelModels === 2} onChange={(two) => onChange(editStep(workflow, step.step_name, (each) => withParallelModels(each, two)))} />
+          {fansOut(step, workflow) && (
+            <ParallelModelsRow width={step.parallelModels ?? 1} onChange={(width) => onChange(editStep(workflow, step.step_name, (each) => withParallelModels(each, width)))} />
           )}
         </>
       )}
@@ -378,16 +384,19 @@ function Field({ label, min, value, parse, onCommit }: FieldProps) {
   );
 }
 
-/** A review step's second reviewer: on runs the top two models at once, in the order listed, and merges their verdicts. */
-function ParallelModelsRow({ two, onChange }: { readonly two: boolean; readonly onChange: (two: boolean) => void }) {
-  const id = useId();
+const PARALLEL_OPTIONS = [{ value: '1', label: '1' }, { value: '2', label: '2' }, { value: '3', label: '3' }] as const;
+
+/** How many of a step's top models run at once, in the order listed; their results are combined. */
+function ParallelModelsRow({ width, onChange }: { readonly width: 1 | 2 | 3; readonly onChange: (width: 1 | 2 | 3) => void }) {
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center justify-between gap-2">
-        <label htmlFor={id} className="text-sm">Parallel reviewers (1 / 2)</label>
-        <Switch id={id} checked={two} onCheckedChange={onChange} />
+        <span className="text-sm">Parallel models</span>
+        <SegmentedControl size="sm" aria-label="Parallel models" items={PARALLEL_OPTIONS} value={String(width)} onValueChange={(next) => onChange(next === '3' ? 3 : next === '2' ? 2 : 1)} />
       </div>
-      <p className="text-xs text-muted-foreground">{two ? 'The top two models review at once; any blocking finding is repaired together.' : 'One model reviews; the next only steps in if it fails.'}</p>
+      <p className="text-xs text-muted-foreground">
+        {width === 1 ? 'One model runs; the next only steps in if it fails.' : `The top ${width} models run at once and their results are combined.`} Each model is billed separately, and an interrupted round runs again.
+      </p>
     </div>
   );
 }

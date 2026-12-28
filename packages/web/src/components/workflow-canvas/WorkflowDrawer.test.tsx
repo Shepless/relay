@@ -149,17 +149,25 @@ test('Output saves what a model step leaves; a review is locked to its verdict, 
   renderDrawer({ kind: 'step', step: check.step_name, label: 'Test' }, PROVIDERS, review);
   expect([labels(), fold('Step brief'), fold('Limits') !== undefined]).toEqual([['Step name', 'Enabled'], undefined, true]);
 });
-test('a review step toggles Parallel reviewers between 1 (left out of the save) and 2; no other step offers it', () => {
+test('Parallel models offers 1 / 2 / 3 on a review step (1 left out of the save), and not on a build step', () => {
   const review: WorkflowDefinition = { ...FEATURE, steps: [{ ...step('review', [{ runner: 'claude', model: 'opus' }, { runner: 'codex', model: 'gpt-5' }]), step_type: 'review', role: 'reviewer' }] };
   const drawer = renderDrawer({ kind: 'step', step: 'review', label: 'Review' }, PROVIDERS, review);
-  const parallel = () => Array.from(sheet()?.querySelectorAll<HTMLLabelElement>('label') ?? []).find((label) => label.textContent === 'Parallel reviewers (1 / 2)');
-  click(parallel()?.control);
-  expect(drawer.drafts.at(-1)?.steps[0]?.parallelModels).toBe(2);
-  click(parallel()?.control);
+  click(choice('Parallel models', '3'));
+  expect(drawer.drafts.at(-1)?.steps[0]?.parallelModels).toBe(3);
+  expect(sheet()?.textContent).toContain('billed separately');
+  click(choice('Parallel models', '1'));
   expect(drawer.drafts.at(-1)?.steps[0]).not.toHaveProperty('parallelModels');
   reset();
   renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
-  expect(parallel()).toBeUndefined();
+  expect(groups()).not.toContain('Parallel models');
+});
+test('switching a 3-model thinking step to code output clears its parallel models', () => {
+  const thinking: WorkflowDefinition = { ...FEATURE, kind: 'thinking', usesWorktree: true, steps: [{ ...step('investigate', [{ runner: 'claude', model: 'opus' }]), parallelModels: 3 }] };
+  const drawer = renderDrawer({ kind: 'step', step: 'investigate', label: 'Investigate' }, PROVIDERS, thinking);
+  Element.prototype.scrollIntoView = () => undefined;
+  click(openSelect('Output').find((option) => option.textContent?.startsWith('Code')));
+  expect(drawer.drafts.at(-1)?.steps[0]).toMatchObject({ output: 'code' });
+  expect(drawer.drafts.at(-1)?.steps[0]).not.toHaveProperty('parallelModels');
 });
 test('Speed is a segmented control and Effort a Select, each showing and storing the slot\'s choice', () => {
   const drawer = renderDrawer({ kind: 'model', step: 'build', slot: 0 });

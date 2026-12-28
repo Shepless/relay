@@ -233,8 +233,8 @@ function StepMeta({ step }: { readonly step: WorkflowStep }) {
     <span className="flex items-center gap-1 text-[10px] text-muted-foreground tabular-nums">
       <span>{step.max_retries} {step.max_retries === 1 ? 'retry' : 'retries'}</span>
       <span>{minutes(step.timeout_ms)}</span>
-      {step.parallelModels === 2 && (
-        <Badge variant="outline" title="2 parallel reviewers" className="h-4 rounded-full px-1 text-[10px] leading-none">2×</Badge>
+      {step.parallelModels !== undefined && step.parallelModels > 1 && (
+        <Badge variant="outline" title={`${step.parallelModels} parallel models`} className="h-4 rounded-full px-1 text-[10px] leading-none">{step.parallelModels}×</Badge>
       )}
       {step.brief !== undefined && <span role="img" aria-label="Has a step brief"><Icon name="scroll-text" size={12} /></span>}
       {step.enabled && step.models.length === 0 && <span className="text-warning">no model</span>}
