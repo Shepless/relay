@@ -129,6 +129,9 @@ const workerMachineFacts = {
 };
 
 /** What a worker found on its own machine. Nothing names who hosts it: placement reads only what was probed. */
+/** A Linux worker's administrator rights: none, Relay's old permanent rule, or some other setup. */
+export const WORKER_ADMIN_STATES = ['none', 'relay_rule', 'other'] as const;
+
 export const workerCapabilities = object({
   os: text(32),
   arch: text(32),
@@ -146,7 +149,7 @@ export const workerCapabilities = object({
   /** The daemon answers `provision`, and can install `agy`: an older one would drop its connection on either. */
   provision: optional(boolean()),
   /** Whether the worker has no admin rights, Relay's old permanent rule, or some other setup. Reported only by a daemon that answers `drop_admin`. */
-  admin: optional(oneOf(['none', 'relay_rule', 'other'])),
+  admin: optional(oneOf(WORKER_ADMIN_STATES)),
   /** The Relay release the daemon runs; left out by a daemon built from source or from before it reported one, which cannot update itself. */
   version: optional(text(32)),
   ...workerMachineFacts,

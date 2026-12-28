@@ -9,18 +9,36 @@ import type { Capabilities } from './probe';
 
 type DropFrame = Extract<ServerFrame, { type: 'drop_admin' }>;
 type Admin = Awaited<ReturnType<typeof probeAdmin>>;
-const STEP_TIMEOUT_MS = 20_000;
+/**
+ * The server waits 60 s for the answer: the privileged steps share 15 s (plus 2 s to clean up), and the scan after them
+ * gets 15 s beside the admin check, whose two `sudo -n` calls end within 20 s each.
+ */
+const CHANGE_MS = 15_000;
+const CLEANUP_MS = 2_000;
+const RESCAN_MS = 15_000;
 const UNCHANGED = 'so nothing was changed';
 
-/** Runs `sudo -n <args>`; resolves with its output, rejects when it fails. */
-export type Sudo = (args: readonly string[]) => Promise<string>;
+/** Runs `sudo -n <args>`, ended after `timeoutMs`; resolves with its output, rejects when it fails. */
+export type Sudo = (args: readonly string[], timeoutMs: number) => Promise<string>;
 
-const sudo: Sudo = (args) => new Promise((done, fail) => {
-  execFile('sudo', ['-n', ...args], { timeout: STEP_TIMEOUT_MS, killSignal: 'SIGKILL' }, (error, stdout) => (error ? fail(error) : done(stdout)));
+const sudo: Sudo = (args, timeoutMs) => new Promise((done, fail) => {
+  execFile('sudo', ['-n', ...args], { timeout: timeoutMs, killSignal: 'SIGKILL' }, (error, stdout) => (error ? fail(error) : done(stdout)));
 });
 
+/** One privileged step of a change sharing one budget. */
+type Step = (args: readonly string[]) => Promise<string>;
+
+/** The same `sudo`, each step given only what is left of one shared budget; a step asked for once it is spent is refused. */
+function withinBudget(run: Sudo, ms: number, now: () => number): Step {
+  const end = now() + ms;
+  return (args) => {
+    const left = end - now();
+    return left > 0 ? run(args, left) : Promise.reject(new Error(`Removing the rule took too long, ${UNCHANGED}`));
+  };
+}
+
 /** Stages the marker under a fresh name beside the rule (sudo skips names with a dot), root-owned, 0440, checked by `visudo`. */
-async function stageMarker(run: Sudo, file: string): Promise<string> {
+async function stageMarker(run: Step, file: string): Promise<string> {
   const folder = dirname(file);
   const staging = (await run(['mktemp', join(folder, '.relay.XXXXXX')]).catch(() => {
     throw new Error(`The replacement rule could not be created, ${UNCHANGED}`);
@@ -31,9 +49,12 @@ async function stageMarker(run: Sudo, file: string): Promise<string> {
 
 /**
  * Checks the whole file is the legacy rule, stages the marker, and swaps it in as the last privileged command.
- * Rejects, leaving the file as it was, when the content is anything else or any step fails.
+ * Rejects, leaving the file as it was, when the content is anything else, any step fails or the steps run out of time.
  */
-export async function dropAdmin({ run = sudo, file = RELAY_SUDOERS.file }: { readonly run?: Sudo; readonly file?: string } = {}): Promise<void> {
+export async function dropAdmin({ run: sudoRun = sudo, file = RELAY_SUDOERS.file, now = () => performance.now() }: {
+  readonly run?: Sudo; readonly file?: string; readonly now?: () => number;
+} = {}): Promise<void> {
+  const run = withinBudget(sudoRun, CHANGE_MS, now);
   const current = await run(['cat', file]).catch(() => {
     throw new Error(`Relay’s admin rule could not be read, ${UNCHANGED}`);
   });
@@ -47,28 +68,46 @@ export async function dropAdmin({ run = sudo, file = RELAY_SUDOERS.file }: { rea
     await run(['visudo', '-cqf', staging]);
     await run(['mv', '-f', staging, file]);
   } catch (error) {
-    await run(['rm', '-f', staging]).catch(() => undefined);
+    // its own short budget, so a change that ran out of time still clears what it staged (a dotted name sudo skips anyway)
+    await sudoRun(['rm', '-f', staging], CLEANUP_MS).catch(() => undefined);
     throw error;
   }
 }
 
 export interface AdminDropOptions {
   readonly capabilities: Capabilities;
-  /** The install queue: the rule is never dropped while an install that already checked for `sudo` is still running. */
-  readonly queue: <T>(work: () => Promise<T>) => Promise<T>;
+  /** Runs the change only while no install is queued or running (one may have already checked for `sudo`), else refuses. */
+  readonly whenIdle: <T>(work: () => Promise<T>) => Promise<T>;
   readonly run?: Sudo;
+  readonly now?: () => number;
+  /** Calls `fire` after `ms`; returns the call that cancels it. */
+  readonly schedule?: (fire: () => void, ms: number) => () => void;
   /** Asked again after the attempt and recorded in the last answer, so the reply says what is true now even when the rest of the scan fails. */
   readonly probe?: () => Promise<Admin>;
   readonly log: (line: string) => void;
 }
 
-export function createAdminDrop({ capabilities, queue, run = sudo, probe = () => probeAdmin(), log }: AdminDropOptions) {
+const scheduleTimeout = (fire: () => void, ms: number): (() => void) => {
+  const timer = setTimeout(fire, ms);
+  return () => clearTimeout(timer);
+};
+
+export function createAdminDrop({ capabilities, whenIdle, run = sudo, now, schedule = scheduleTimeout, probe = () => probeAdmin(), log }: AdminDropOptions) {
+  /** The fresh scan, or nothing once `RESCAN_MS` has passed: a slow one carries on and is kept for later answers. */
+  const rescan = async (): Promise<void> => {
+    await new Promise<void>((done) => {
+      const cancel = schedule(done, RESCAN_MS);
+      void capabilities.idle().then(() => capabilities.refresh()).catch(() => undefined).finally(() => {
+        cancel();
+        done();
+      });
+    });
+  };
   const answer = async ({ requestId }: DropFrame, session: WorkerSession): Promise<void> => {
-    const error = await queue(() => dropAdmin({ run })).then(() => null, (failed: unknown) => (failed instanceof Error ? failed.message : String(failed)).slice(0, 500));
+    const error = await whenIdle(() => dropAdmin({ run, ...(now && { now }) })).then(() => null, (failed: unknown) => (failed instanceof Error ? failed.message : String(failed)).slice(0, 500));
     log(error === null ? 'Dropped Relay’s permanent admin rule' : `Could not drop Relay’s admin rule: ${error}`);
-    await capabilities.idle();
-    // a failed scan keeps the last answer, whatever its age, so the reply (and every later one) carries the status asked again
-    const [, admin] = await Promise.all([capabilities.refresh().catch(() => undefined), probe()]);
+    // a failed or late scan keeps the last answer, whatever its age, so the reply (and every later one) carries the status asked again
+    const [, admin] = await Promise.all([rescan(), probe()]);
     session.send({ type: 'admin_dropped', requestId, ok: error === null, error, capabilities: await capabilities.setAdmin(admin) });
   };
   return {

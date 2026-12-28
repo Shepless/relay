@@ -430,9 +430,20 @@ test('on a phone the machines stack as cards with their live work, a card opens 
   }
 });
 
-test('leftover admin rights show only when the machine has them, and one click removes Relay’s old rule', async () => {
+test('leftover admin rights show only when a machine has them, the main computer included, and one click removes a worker’s old Relay rule', async () => {
   vi.useFakeTimers();
   const reporting = (admin?: string) => ({ ...STATE, workers: [{ ...STATE.workers[0], capabilities: { ...STATE.workers[0]!.capabilities, ...(admin && { admin }) } }] });
+  // the main computer reports its rights too, but is changed on the machine itself; a worker reporting none shows no row
+  const capabilities = { ...STATE.workers[0]!.capabilities, admin: 'relay_rule' };
+  const localHost = { name: 'mac', version: '3.93.0', running: 0, slots: 8, telemetry: null, capabilities, provisioning: false, labels: [] };
+  const main = await render();
+  await main.answer({ ...reporting(), localHost });
+  expect(detail('mac').querySelector('[aria-label="Admin rights"]')?.textContent).toContain('removed on the machine itself');
+  expect(button('Remove admin rights')).toBeUndefined();
+  await pick('box');
+  expect(named('Admin rights')).toBeNull();
+  unmountPages();
+
   const other = await render();
   await other.answer(reporting('other'));
   expect(button('Remove admin rights')).toBeUndefined();
@@ -443,9 +454,9 @@ test('leftover admin rights show only when the machine has them, and one click r
   await screen.answer(reporting('relay_rule'));
   await click(button('Remove admin rights'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'dropAdmin', workerId: BOX });
-  await screen.answer({ ...reporting('relay_rule'), adminResult: { workerId: BOX, ok: false, error: 'sudo refused' } });
+  await screen.answer({ ...reporting('relay_rule'), adminResult: { workerId: BOX, ok: false, error: 'sudo refused', admin: 'relay_rule' } });
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('sudo refused');
   await click(button('Remove admin rights'));
-  await screen.answer({ ...reporting('none'), adminResult: { workerId: BOX, ok: true, error: null } });
+  await screen.answer({ ...reporting('none'), adminResult: { workerId: BOX, ok: true, error: null, admin: 'none' } });
   expect(named('Admin rights')).toBeNull();
 });

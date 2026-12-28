@@ -26,9 +26,9 @@ test('installs allow-listed packages into the tools folder one at a time, then r
   expect(installs.handle({ type: 'logs', requestId: 'x', lines: 1 }, session)).toBe(false);
   installs.handle({ type: 'install_tool', requestId: 'a', tool: 'claude' }, session);
   installs.handle({ type: 'install_tool', requestId: 'b', tool: 'codex' }, session);
-  // other admin work (dropping the admin rule) queues behind the installs
+  // other admin work (dropping the admin rule) is refused, unrun, while installs are queued, and runs once they end
   let adminWork = false;
-  const exclusive = installs.exclusive(async () => void (adminWork = true));
+  await expect(installs.whenIdle(async () => void (adminWork = true))).rejects.toThrow('nothing was changed');
   await vi.waitFor(() => expect(running).toHaveLength(1));
   expect(adminWork).toBe(false);
   const args = (pkg: string) => ['install', '--global', '--prefix', join(home, 'tools'), '--no-audit', '--no-fund', `${pkg}@latest`];
@@ -40,7 +40,7 @@ test('installs allow-listed packages into the tools folder one at a time, then r
   await vi.waitFor(() => expect(sent).toHaveLength(2));
   expect(ran[1]).toEqual(args('@openai/codex'));
   expect(sent[0]).toMatchObject({ type: 'tool_installed', requestId: 'a', tool: 'claude', ok: true, error: null });
-  await exclusive;
+  await installs.whenIdle(async () => void (adminWork = true));
   expect(adminWork).toBe(true);
   expect(sent[1]).toMatchObject({ requestId: 'b', tool: 'codex', ok: false, error: expect.stringMatching(/^….*E404$/) });
   expect((sent[1] as Extract<WorkerFrame, { type: 'tool_installed' }>).error).toHaveLength(500);

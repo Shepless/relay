@@ -2,7 +2,7 @@ import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { CHECK_TRIAL_OUTCOMES } from '../checks';
 import { environmentArch, environmentOs, machineLabels } from '../environment';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
-import { WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerFleetFields, workerIgnoredTools, workerId, workerLogCount, workerLogFields, workerName, workerProvisionResults, workerProvisionTools, workerTelemetry } from '../worker';
+import { WORKER_ADMIN_STATES, WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerFleetFields, workerIgnoredTools, workerId, workerLogCount, workerLogFields, workerName, workerProvisionResults, workerProvisionTools, workerTelemetry } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
 import { AI_DOC_FILES, legacyRelaySchema } from './project';
 import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema, toolBridgeSchema } from './subscriptions';
@@ -514,7 +514,8 @@ export const GLOBAL_PROCEDURES = {
       logs: optional(object({ workerId, ...workerLogFields, fetchedAt: timestamp })),
       installResult: optional(object({ workerId, tool: oneOf(WORKER_INSTALLABLE_AI_TOOLS), ok: boolean(), error: nullable(string()) })),
       provisionResult: optional(object({ workerId, ok: boolean(), results: workerProvisionResults })),
-      adminResult: optional(object({ workerId, ok: boolean(), error: nullable(string()) })),
+      /** `admin` is what the worker found afterwards: `other` when a separate grant outlives Relay's removed rule. */
+      adminResult: optional(object({ workerId, ok: boolean(), error: nullable(string()), admin: oneOf(WORKER_ADMIN_STATES) })),
       updateResult: optional(object({ workerId, ok: boolean(), error: nullable(string()) })),
     }),
   ),

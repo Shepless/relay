@@ -221,7 +221,7 @@ const STATUS = {
 const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.projects.setIcon': { iconUrl: null },
   'global.projects.rename': { name: 'New name', previewUrl: null },
-  'global.workers': { workers: [], requests: [{ requestId: 'req-1', name: 'box', checkCode: 'ABC234', requestedAt: 1, expiresAt: 2 }], setups: [], pairing: { code: 'abc', expiresAt: 1, command: 'relay worker pair https://relay.example.com' } },
+  'global.workers': { workers: [], requests: [{ requestId: 'req-1', name: 'box', checkCode: 'ABC234', requestedAt: 1, expiresAt: 2 }], setups: [], pairing: { code: 'abc', expiresAt: 1, command: 'relay worker pair https://relay.example.com' }, adminResult: { workerId: WORKER_MACHINE, ok: true, error: null, admin: 'other' } },
   'global.workflows.list': { workflows: ['global', 'project'].map((scope) => ({ workflow: { slug: 'custom', title: 'Custom', builtIn: false }, scope, overridden: false })) },
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
   'global.subscriptions.signIn': { status: 'waiting', flow: null, command: null, message: 'ok' },
@@ -771,8 +771,10 @@ const PLAN: readonly Plan[] = [
       { action: 'set_ignored_tools', workerId: WORKER_MACHINE, ignoredTools: ['claude'] }, { action: 'set_ignored_tools', ignoredTools: [] },
       { action: 'pair', name: 'box', serverUrl: 'https://relay.example.com' },
     ],
-    proves: () => {
+    proves: (results) => {
       const sent = reached.filter(({ name }) => name === 'global.workers').map(({ input }) => input);
+      // a separate admin grant that outlives Relay's removed rule reaches Lead as the screen shows it
+      expect(results[16]).toEqual({ workerId: WORKER_MACHINE, ok: true, error: null, admin: 'other' });
       // pairing waits for the card
       expect(sent).toContainEqual({ op: 'revoke', workerId: WORKER_MACHINE });
       expect(sent).toContainEqual({ op: 'setPaused', workerId: WORKER_MACHINE, paused: true });

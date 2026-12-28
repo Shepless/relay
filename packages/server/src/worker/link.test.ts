@@ -177,6 +177,19 @@ test('a re-probe stores what the worker found, its log comes back, and neither w
   worker.send({ type: 'update_result', requestId: update.requestId, ok: false, error: 'not published yet', retryable: true });
   expect(await updating).toEqual({ ok: false, error: 'not published yet', retryable: true });
 
+  // the admin removal stores the fresh scan, answers what the worker then has, and gives up after a minute
+  const dropping = link.dropAdmin(id);
+  const drop = await asked('drop_admin');
+  expect(drop).toEqual({ type: 'drop_admin', requestId: drop.requestId });
+  worker.send({ type: 'admin_dropped', requestId: drop.requestId, ok: true, error: null, capabilities: { ...capabilities, admin: 'none' } });
+  expect(await dropping).toEqual({ ok: true, error: null, admin: 'none' });
+  expect(store.workers.list()[0]?.capabilities?.admin).toBe('none');
+  expect(timers.size).toBe(1);
+  const slow = expect(link.dropAdmin(id)).rejects.toThrow('did not answer');
+  await asked('drop_admin');
+  fire(60_000);
+  await slow;
+
   const late = expect(link.logs(id)).rejects.toThrow('did not answer');
   fire(15_000);
   await late;

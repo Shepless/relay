@@ -100,11 +100,14 @@ export function createToolInstalls({
   };
   /** The last install asked for: each waits for the one before, as two in one folder would break each other. */
   let queue: Promise<unknown> = Promise.resolve();
+  /** How many jobs are queued or running. */
+  let pending = 0;
   const enqueue = <T>(work: () => Promise<T>): Promise<T> => {
+    pending += 1;
     const next = queue.then(() => {
       host.apt.listsFresh = false;
       return work();
-    });
+    }).finally(() => void (pending -= 1));
     queue = next.catch(() => undefined);
     return next;
   };
@@ -159,8 +162,13 @@ export function createToolInstalls({
   };
 
   return {
-    /** Runs other admin work on this machine in the same queue, so it never starts while an install is part way through. */
-    exclusive: enqueue,
+    /**
+     * Runs other admin work in the same queue only while it is empty, so it never waits behind (or cuts into) an install,
+     * which may take many minutes; refuses, without running it, while any install is queued or running.
+     */
+    whenIdle: <T>(work: () => Promise<T>): Promise<T> => (pending > 0
+      ? Promise.reject(new Error('Tools are being installed on this machine, so nothing was changed; try again once they finish'))
+      : enqueue(work)),
     /** Takes an install or provision frame; false for any other. */
     handle(frame: ServerFrame, session: WorkerSession): boolean {
       // left unanswered if the machine cannot even be probed: the server gives up on its own

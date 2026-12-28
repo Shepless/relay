@@ -159,7 +159,7 @@ async function run(deps: WorkerDeps): Promise<number> {
       setAdmin: async (admin: NonNullable<WorkerCapabilities['admin']>) => agents.capabilities(await probed.setAdmin(admin)),
     });
     const installs = createToolInstalls({ home: deps.home, capabilities, supervise: supervision.track, log, installed: () => useOwnTools(deps.home), ...deps.install });
-    const adminDrop = createAdminDrop({ capabilities, queue: installs.exclusive, log });
+    const adminDrop = createAdminDrop({ capabilities, whenIdle: installs.whenIdle, log });
     const signIns = createSignInHost({ report, ...deps.signIn, capabilities, supervise: supervision.track });
     // one per machine: a run's checks and turns share its folder, so they take turns in it
     const jobs = createWorkerJobs(deps.home, supervision.track);

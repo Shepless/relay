@@ -27,6 +27,8 @@ const REPROBE_MS = 180_000;
 const LOGS_MS = 15_000;
 /** How long an install and the scan after it have: past the worker's own limit on the install. */
 const INSTALL_MS = 180_000;
+/** How long removing the admin rule and the scan after it have: past the worker's own budgets for both. */
+const ADMIN_MS = 60_000;
 /** How long an update has: past the worker's own download limit. */
 const UPDATE_MS = 600_000;
 /** How long provisioning has: several installs in a row, a compiler and a browser among them. */
@@ -326,10 +328,13 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
       const answer = await ask(workerId, (requestId) => ({ type: 'install_tool', requestId, tool }), 'tool_installed', INSTALL_MS);
       return { ok: answer.ok, error: answer.error };
     },
-    /** Has a worker replace Relay's old permanent admin rule; what it then finds is stored whether or not that worked. */
-    async dropAdmin(workerId: string): Promise<{ ok: boolean; error: string | null }> {
-      const answer = await ask(workerId, (requestId) => ({ type: 'drop_admin', requestId }), 'admin_dropped', INSTALL_MS);
-      return { ok: answer.ok, error: answer.error };
+    /**
+     * Has a worker replace Relay's old permanent admin rule; what it then finds is stored whether or not that worked, and
+     * its admin rights are answered too (`none` when unreported, as only a daemon that reports them is asked).
+     */
+    async dropAdmin(workerId: string): Promise<{ ok: boolean; error: string | null; admin: NonNullable<WorkerCapabilities['admin']> }> {
+      const answer = await ask(workerId, (requestId) => ({ type: 'drop_admin', requestId }), 'admin_dropped', ADMIN_MS);
+      return { ok: answer.ok, error: answer.error, admin: answer.capabilities.admin ?? 'none' };
     },
     /** Has a worker switch to Relay release `version`. A worker that updates restarts, so it may answer `ok` just before its connection ends. */
     async update(workerId: string, version: string): Promise<{ ok: boolean; error: string | null; retryable: boolean }> {

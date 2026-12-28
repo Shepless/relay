@@ -65,7 +65,41 @@ test.each(['visudo', 'mv'])('a failed %s leaves the rule as it was and removes t
   expect(left()).toEqual({ files: ['owner', 'relay'], relay: RELAY_SUDOERS.policy, owner: FOREIGN });
 });
 
-test('drop_admin waits for the install queue, then answers with the admin status asked again, and keeps it, even when an expired scan fails', async () => {
+test('the steps share one budget: once a slow step spends it, the swap is refused and the staged file removed', async () => {
+  const { file, ran, run, left } = machine(`${RELAY_SUDOERS.policy}\n`);
+  let clock = 0;
+  const timeouts: number[] = [];
+  const slow: Sudo = async (args, timeoutMs) => {
+    timeouts.push(timeoutMs);
+    if (args[0] === 'visudo') clock += 15_000;
+    return run(args, timeoutMs);
+  };
+  await expect(dropAdmin({ run: slow, file, now: () => clock })).rejects.toThrow('took too long, so nothing was changed');
+  expect(left()).toEqual({ files: ['owner', 'relay'], relay: `${RELAY_SUDOERS.policy}\n`, owner: FOREIGN });
+  expect(ran.map((args) => args[0])).toEqual(['cat', 'mktemp', 'sh', 'chown', 'chmod', 'cat', 'visudo', 'rm']);
+  expect(timeouts.at(-1)).toBe(2_000);
+});
+
+test('drop_admin refused while installs run answers with the reason and the status asked again, running nothing', async () => {
+  const found: WorkerCapabilities = { os: 'linux', arch: 'x64', cpuCores: 1, memoryMb: 1, tools: [], browser: { ready: false }, webgl: { ready: false }, admin: 'relay_rule' };
+  const capabilities = freshCapabilities(async () => found);
+  const sent: WorkerFrame[] = [];
+  const sudo: string[] = [];
+  const drop = createAdminDrop({
+    capabilities, whenIdle: () => Promise.reject(new Error('Tools are being installed on this machine, so nothing was changed')),
+    run: async (args) => {
+      sudo.push(args.join(' '));
+      return '';
+    },
+    probe: async () => 'relay_rule', log: () => undefined,
+  });
+  drop.handle({ type: 'drop_admin', requestId: 'r' }, { signal: new AbortController().signal, send: (frame) => void sent.push(frame) });
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toMatchObject({ type: 'admin_dropped', ok: false, error: 'Tools are being installed on this machine, so nothing was changed', capabilities: { admin: 'relay_rule' } });
+  expect(sudo).toEqual([]);
+});
+
+test('drop_admin waits until admitted, then answers with the admin status asked again, and keeps it, even when an expired scan fails', async () => {
   let scans = 0;
   let clock = 0;
   const cached: WorkerCapabilities = { os: 'linux', arch: 'x64', cpuCores: 1, memoryMb: 1, tools: [], browser: { ready: false }, webgl: { ready: false }, admin: 'relay_rule' };
@@ -84,7 +118,7 @@ test('drop_admin waits for the install queue, then answers with the admin status
     sudo.push(args.join(' '));
     return outputs[args.slice(0, 2).join(' ')] ?? outputs[args[0]!] ?? '';
   };
-  const drop = createAdminDrop({ capabilities, queue: (work) => held.then(work), run, probe: async () => 'none', log: () => undefined });
+  const drop = createAdminDrop({ capabilities, whenIdle: (work) => held.then(work), run, probe: async () => 'none', log: () => undefined });
   expect(drop.handle({ type: 'logs', requestId: 'x', lines: 1 }, session)).toBe(false);
   expect(drop.handle({ type: 'drop_admin', requestId: 'r' }, session)).toBe(true);
   await Promise.resolve();

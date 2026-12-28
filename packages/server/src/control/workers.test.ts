@@ -137,7 +137,7 @@ test('re-probe and logs reach only an online worker that answers them, and an en
       logs: async (id, lines) => (asked.push(['logs', id, lines]), { lines: ['Connected'], truncated: false }),
       installTool: async (id, tool) => (asked.push(['installTool', id, tool]), { ok: false, error: 'npm failed' }),
       provision: async (id, tools) => (asked.push(['provision', id, tools]), { ok: true, results: [{ tool: 'git', status: 'installed', error: null }] }),
-      dropAdmin: async (id) => (asked.push(['dropAdmin', id]), { ok: true, error: null }),
+      dropAdmin: async (id) => (asked.push(['dropAdmin', id]), { ok: true, error: null, admin: 'other' }),
       isProvisioning: () => true,
       telemetry: () => telemetry,
       update: async (id, version) => (asked.push(['update', id, version]), { ok: true, error: null, retryable: false }),
@@ -150,7 +150,7 @@ test('re-probe and logs reach only an online worker that answers them, and an en
   const { code } = (await manage({ op: 'pair' })).pairing!;
   const { workerId } = await control.routes[WORKER_PATHS.pair]({ code });
   const refused = async (why: string) => {
-    for (const op of ['reprobe', 'logs'] as const) await expect(manage({ op, workerId }), op).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining(why) });
+    for (const op of ['reprobe', 'logs', 'dropAdmin'] as const) await expect(manage({ op, workerId }), op).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining(why) });
   };
   await refused('offline');
   store.workers.setStatus(workerId, 'online');
@@ -177,13 +177,12 @@ test('re-probe and logs reach only an online worker that answers them, and an en
     provisionResult: { workerId, ok: true, results: [{ tool: 'git', status: 'installed' }] }, workers: [{ provisioning: true }],
   });
   const dropAdmin = { op: 'dropAdmin', workerId } as const;
-  await expect(manage(dropAdmin)).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('Update') });
   for (const admin of ['none', 'other'] as const) {
     store.workers.setCapabilities(workerId, { ...capabilities(false), diagnostics: true, admin });
     await expect(manage(dropAdmin), admin).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('no leftover') });
   }
   store.workers.setCapabilities(workerId, { ...capabilities(false), diagnostics: true, admin: 'relay_rule' });
-  expect(await manage(dropAdmin)).toMatchObject({ adminResult: { workerId, ok: true, error: null } });
+  expect(await manage(dropAdmin)).toEqual(expect.objectContaining({ adminResult: { workerId, ok: true, error: null, admin: 'other' } }));
   const update = { op: 'update', workerId } as const;
   await expect(manage(update)).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('by hand') });
   store.workers.setCapabilities(workerId, { ...capabilities(false), version: '3.92.0' });
@@ -212,7 +211,7 @@ test('an older worker is updated once idle, again while its release is unpublish
       return () => void timers.splice(timers.indexOf(timer), 1);
     },
     link: {
-      reprobe: async () => undefined, logs: async () => ({ lines: [], truncated: false }), installTool: async () => ({ ok: true, error: null }), dropAdmin: async () => ({ ok: true, error: null }), telemetry: () => undefined,
+      reprobe: async () => undefined, logs: async () => ({ lines: [], truncated: false }), installTool: async () => ({ ok: true, error: null }), dropAdmin: async () => ({ ok: true, error: null, admin: 'none' }), telemetry: () => undefined,
       provision: async () => ({ ok: true, results: [] }), isProvisioning: () => false,
       update: async (id, version) => (asked.push(`${id}@${version}`), { error: null, ...(answers.shift() ?? { ok: true, retryable: false }) }),
       channel: () => ({ signal: gone.signal, send: () => undefined, listen: () => () => undefined }),
