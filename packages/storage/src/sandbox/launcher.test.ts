@@ -5,7 +5,7 @@ import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { accessOf, PROVIDER_HOME_ENTRIES, type SandboxPolicy } from '@relay-v3/contract';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { effectivePolicy, LANDLOCK_PL, readableRoots, realSandboxHost, sandboxCommand, type SandboxHost } from './launcher';
-import { probeSandbox } from './probe';
+import { boundedRun, probeSandbox, type BoxRun } from './probe';
 
 const tree: Record<string, string[]> = { '/': ['bin', 'etc', 'home', 'tmp'], '/home': ['u', 'other'], '/home/u': ['.ssh', 'work', 'proj'], '/home/u/proj': ['a'] };
 const fakeHost = (over: Partial<SandboxHost> = {}): SandboxHost => ({
@@ -136,6 +136,21 @@ describe.skipIf(!live)('real box enforcement', () => {
     expect(await probeSandbox({ home: scratch })).toEqual(process.platform === 'darwin'
       ? { level: 'available', mechanism: 'seatbelt' }
       : expect.objectContaining({ level: 'available', mechanism: 'landlock' }));
+    expect(probes()).toEqual([]);
+
+    // The same check run with no box around it, so each protected operation really succeeds: neither may go unreported.
+    const real = boundedRun();
+    const unboxed = (before: (root: string) => void): BoxRun => async (file, args, env, timeoutMs) => {
+      const job = args.lastIndexOf('/bin/sh');
+      if (job < 0) return real(file, args, env, timeoutMs);
+      before(String(args.at(-1)));
+      return real('/bin/sh', args.slice(job + 1), { PATH: '/usr/bin:/bin' }, timeoutMs);
+    };
+    expect(await probeSandbox({ home: scratch, run: unboxed(() => undefined) }))
+      .toEqual({ level: 'unavailable', problem: 'The safety box did not hide a protected folder from a job.' });
+    // without the protected file to read, only the write into the protected folder is left to give the leak away
+    expect(await probeSandbox({ home: scratch, run: unboxed((root) => rmSync(join(root, 'protected', 'secret'))) }))
+      .toEqual({ level: 'unavailable', problem: 'The safety box let a job write into a protected folder.' });
     expect(probes()).toEqual([]);
   });
 

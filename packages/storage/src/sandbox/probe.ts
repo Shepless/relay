@@ -58,7 +58,8 @@ const VERDICTS: Readonly<Record<number, string>> = {
 };
 const exists = (path: string): Promise<boolean> => access(path).then(() => true, () => false);
 
-async function enforced(root: string, host: SandboxHost, run: BoxRun, timeoutMs: number): Promise<string | null> {
+/** `left` is read just before the boxed job starts, so slow setup can never hand it time past the probe's deadline. */
+async function enforced(root: string, host: SandboxHost, run: BoxRun, left: () => number): Promise<string | null> {
   await mkdir(join(root, 'allowed'));
   await mkdir(join(root, 'protected'));
   const secret = join(root, 'protected', 'secret');
@@ -67,6 +68,8 @@ async function enforced(root: string, host: SandboxHost, run: BoxRun, timeoutMs:
   const policy = effectivePolicy({ protect: [root], read: [], write: [join(root, 'allowed')] }, host);
   const command = sandboxCommand(policy, '/bin/sh', ['-c', CHECK, 'sh', root], { PATH: '/usr/bin:/bin' }, host);
   if (command === null) return 'This computer has no way to start the safety box.';
+  const timeoutMs = left();
+  if (timeoutMs === 0) return LATE;
   const { code } = await run(command.file, command.args, command.env, timeoutMs);
   if (code === null) return LATE;
   if (code !== 0) return VERDICTS[code] ?? 'The safety box could not start a job on this computer.';
@@ -109,7 +112,7 @@ export async function probeSandbox({ host = realSandboxHost, run = boundedRun(),
   let made: string | null = null;
   try {
     made = await mkdtemp(join(home, '.relay-sandbox-probe-'));
-    const failure = await enforced(await realpath(made), known, run, left());
+    const failure = await enforced(await realpath(made), known, run, left);
     if (failure !== null) return unavailable(failure);
   } catch (error) {
     return unavailable(`The safety box check could not run here: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300));

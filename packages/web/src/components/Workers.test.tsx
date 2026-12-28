@@ -297,6 +297,10 @@ test('an online worker is re-probed on request, and its log sheet reads, refresh
   const copied: string[] = [];
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
   const screen = await render();
+  // a worker that has never connected still gets the row, saying it has not checked yet
+  await screen.answer({ ...STATE, workers: [{ ...STATE.workers[0], capabilities: null }] });
+  expect(safetyBox('box')).toBe('Safety boxNot checked yetShown once the machine connects and finishes checking its tools.');
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
   await screen.answer(STATE);
 
   // a worker from before the safety box still gets the row, saying it has not reported
