@@ -130,13 +130,13 @@ function snoozeEnd(until: number, now: number): number {
 /**
  * What turn `?2` of Lead chat (or pairing conversation) `?1` said, when it was asked (not a compaction) and answered: the open question it asks,
  * else its newest message, and the ordinal of the last item it shows (a runner may end a turn on an update no chat shows,
- * which a reader could never say they had reached). It is urgent when it asks that question, or the turn carried a
- * reminder or a finished report (`mail_turn`). Read through the turn's items by `items_turn`.
+ * which a reader could never say they had reached). It is urgent when it asks that question, the turn carried a
+ * reminder or a finished report (`mail_turn`), or it is a pairing conversation (the owner is working elsewhere, so every reply is listed). Read through the turn's items by `items_turn`.
  */
 const REPLIED = `SELECT i.kind = 'question' AS question, i.payload_json AS payload,
     b.hash AS hash, (SELECT max(ordinal) FROM items WHERE turn_id = t.id AND hidden = 0 AND kind IN ${SHOWN_KINDS}) AS upTo,
     coalesce(t.stop_reason, '') = 'cancelled' AS cancelled,
-    (i.kind = 'question' OR EXISTS (SELECT 1 FROM agent_mail WHERE wake_turn_id = t.id AND kind IN ('reminder', 'report'))) AS urgent
+    (i.kind = 'question' OR EXISTS (SELECT 1 FROM agent_mail WHERE wake_turn_id = t.id AND kind IN ('reminder', 'report')) OR ${pairedSessionSql('s.id')}) AS urgent
   FROM sessions AS s JOIN turns AS t ON t.id = ?2 AND t.session_id = s.id AND t.state = 'done' AND t.source <> 'compact'
     JOIN items AS i ON i.turn_id = t.id LEFT JOIN item_blobs AS b ON b.item_id = i.id
   WHERE s.id = ?1 AND (s.is_primary_lead = 1 OR lower(s.agent_name) = 'lead' OR ${pairedSessionSql('s.id')}) AND i.hidden = 0

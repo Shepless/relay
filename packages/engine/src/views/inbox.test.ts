@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, isBlockingAlert, type EngineToServer, type InboxCursor, type ProjectInbox, type RpcHandlerMap, type ViewPatch } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, inboxDestination, isBlockingAlert, type EngineToServer, type InboxCursor, type ProjectInbox, type RpcHandlerMap, type ViewPatch } from '@relay-v3/contract';
 import { backfillQuestionSummaries, BlobStore, ItemPayloads, migrate, openConnection, PROJECT_MIGRATIONS, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -150,6 +150,25 @@ test('only a reminder that came due is listed of all a chat says, and a later re
   expect(chats()).toEqual([LEAD, REMINDED]);
   db.exec(`UPDATE sessions SET last_read_ordinal = last_notify_ordinal WHERE id = '${LEAD}'`);
   expect(chats()).toEqual([REMINDED]);
+});
+
+test('a pairing reply is one entry that opens its chat and clears once read, answered or discarded', () => {
+  const engine = seeded();
+  const { db } = engine.conn;
+  const PAIRED = 'pairing-chat';
+  db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at, last_notify_ordinal, last_urgent_ordinal, last_reply_preview)
+      VALUES ('${PAIRED}', 'Pair', 'claude', 'Fix the sidebar', 'idle', 1, 50, 3, 3, 'Which colour should the badge be?');
+    INSERT INTO worktree_sessions (session_id, created_at) VALUES ('${PAIRED}', 1)`);
+  const entries = () => load(engine).items.filter((item) => item.entityId === PAIRED);
+  expect(entries()).toHaveLength(1);
+  expect(entries()[0]).toMatchObject({ kind: 'chat', sessionId: PAIRED, badge: 'Pairing reply', subtitle: 'Which colour should the badge be?' });
+  expect(inboxDestination({ kind: 'chat', sessionId: PAIRED })).toEqual({ to: 'chat', sessionId: PAIRED });
+  db.exec(`UPDATE sessions SET last_read_ordinal = 3 WHERE id = '${PAIRED}'`);
+  expect(entries()).toHaveLength(0);
+  db.exec(`UPDATE sessions SET last_urgent_ordinal = 4, last_notify_ordinal = 4 WHERE id = '${PAIRED}'`);
+  expect(entries()).toHaveLength(1);
+  db.exec(`UPDATE worktree_sessions SET discarded_at = 60 WHERE session_id = '${PAIRED}'`);
+  expect(entries()).toHaveLength(0);
 });
 
 test('a failed run and a reminder leave after 30 days, but nothing that still stops work', () => {

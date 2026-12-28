@@ -1,6 +1,6 @@
 // The Inbox sources for what ran that needs the owner: a failed Playbook run, with why it failed, and a scheduled reminder that
 // came due. Finished work, replies and reports are not listed: they ask for no decision.
-import { QUESTION_CARDS } from '@relay-v3/storage';
+import { pairedSessionSql, QUESTION_CARDS } from '@relay-v3/storage';
 import { OPEN_QUESTION } from './chat-queue';
 import {
   capabilities, CHAT_TITLE, plain, openAction, sourceOf, statementsOf,
@@ -38,20 +38,20 @@ const REMINDED = `EXISTS (SELECT 1 FROM turns AS t CROSS JOIN agent_mail AS m IN
     WHERE t.session_id = c.id AND m.kind = 'reminder' AND t.ordinal >= (SELECT f.ordinal FROM items AS u CROSS JOIN turns AS f ON f.id = u.turn_id
       WHERE u.session_id = c.id AND u.ordinal > c.last_read_ordinal ORDER BY u.ordinal LIMIT 1))`;
 
-/** Unread reminders, but for one whose chat has a card still open from the newest urgent turn: the card is listed as itself. */
+/** Unread reminders and pairing replies, but for one whose chat has a card still open from the newest urgent turn: the card is listed as itself. */
 const REMINDERS = statementsOf({
-  columns: `c.id AS sessionId, ${CHAT_TITLE} AS title, c.last_reply_preview AS preview`,
+  columns: `c.id AS sessionId, ${CHAT_TITLE} AS title, c.last_reply_preview AS preview, ${pairedSessionSql('c.id')} AS paired`,
   table: 'sessions AS c', index: 'sessions_urgent_unread', where: `${OPEN_CHAT} AND c.last_urgent_ordinal > c.last_read_ordinal`,
   at: 'c.updated_at', id: 'c.id', kind: "'chat'", entityId: 'c.id', occurrence: 'CAST(c.last_urgent_ordinal AS TEXT)', window: true,
-  eligible: `${REMINDED} AND NOT EXISTS (SELECT 1 FROM items AS i INDEXED BY items_open_questions
+  eligible: `(${REMINDED} OR ${pairedSessionSql('c.id')}) AND NOT EXISTS (SELECT 1 FROM worktree_sessions AS w WHERE w.session_id = c.id AND w.discarded_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM items AS i INDEXED BY items_open_questions
     WHERE i.session_id = c.id AND i.hidden = 0 AND ${OPEN_QUESTION} AND i.turn_id = ${URGENT_TURN})`,
 });
 
-interface ReminderRow { sessionId: SessionRef; title: string; preview: string | null; occurrence: string; at: number }
+interface ReminderRow { sessionId: SessionRef; title: string; preview: string | null; paired: number; occurrence: string; at: number }
 const reminderItem = (row: ReminderRow): Candidate => ({
   kind: 'chat', entityId: row.sessionId, occurrence: row.occurrence, title: plain(row.title, 'Chat'),
-  subtitle: plain(row.preview, 'Reminder due'), occurredAt: row.at, sessionId: row.sessionId,
-  ...capabilities('reminder', openAction('Open chat')),
+  subtitle: plain(row.preview, row.paired ? 'Waiting for you' : 'Reminder due'), occurredAt: row.at, sessionId: row.sessionId,
+  ...capabilities('reminder', openAction('Open chat'), row.paired ? 'Pairing reply' : undefined),
 });
 
 export const RESULT_SOURCES = {
