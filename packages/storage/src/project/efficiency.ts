@@ -1,7 +1,7 @@
 import { RUNNER_ABORT_KINDS, type RpcInput, type RpcOutput, type StoredDispatchCostSource, type StoredTurnCostSource } from '@relay-v3/contract';
 import type { SQLInputValue } from 'node:sqlite';
 import type { SqlConnection } from '../migrations/runner';
-import { costSourceOf, ESTIMATED_USD } from './efficiency-releases';
+import { costSourceOf, ESTIMATED_USD, firstTry } from './efficiency-releases';
 
 type RankingFilter = RpcInput<'efficiency.stepRankings'>;
 type StepRanking = RpcOutput<'efficiency.stepRankings'>['rows'][number];
@@ -132,7 +132,7 @@ const FILTERS = [
  * A first attempt that succeeded with no repair. The engine must write exactly 'succeeded' to `outcome` for a dispatch
  * that passed: the column is free TEXT, so any other word silently reads as a failure here.
  */
-const FIRST_PASS = "CASE WHEN attempt = 1 AND outcome = 'succeeded' AND required_repair = 0 THEN 1 END";
+const FIRST_PASS = `CASE WHEN ${firstTry('d')} AND outcome = 'succeeded' AND required_repair = 0 THEN 1 END`;
 
 /**
  * One failed first attempt owns its retries and repairs until a clean retry or another step's failure.
@@ -142,18 +142,19 @@ const FIRST_PASS = "CASE WHEN attempt = 1 AND outcome = 'succeeded' AND required
 const REWORK = `FROM step_dispatches AS r INDEXED BY step_dispatches_run_created
   WHERE r.run_id = d.run_id AND (r.created_at, r.rowid) > (d.created_at, d.rowid)
     AND r.created_at < $until AND r.ended_at IS NOT NULL
-    AND (r.step_type = 'repair' OR (r.step_name = d.step_name AND r.attempt > d.attempt))
+    AND (r.step_type = 'repair' OR (r.step_name = d.step_name AND r.attempt > d.attempt AND NOT ${firstTry('r')}))
     AND NOT EXISTS (
       SELECT 1 FROM step_dispatches AS intervening INDEXED BY step_dispatches_run_created
       WHERE intervening.run_id = d.run_id AND intervening.ended_at IS NOT NULL
         AND (intervening.created_at, intervening.rowid) > (d.created_at, d.rowid)
         AND (intervening.created_at, intervening.rowid) < (r.created_at, r.rowid)
         AND intervening.step_type <> 'repair'
+        AND NOT (intervening.step_name = d.step_name AND ${firstTry('intervening')})
         AND CASE WHEN intervening.step_name = d.step_name
           THEN intervening.outcome = 'succeeded' AND intervening.required_repair = 0
           ELSE intervening.outcome IS NOT 'succeeded' OR intervening.required_repair = 1 END
     )`;
-const NEEDS_REWORK = `d.attempt = 1 AND d.step_type <> 'repair'
+const NEEDS_REWORK = `${firstTry('d')} AND d.step_type <> 'repair'
   AND (d.outcome IS NOT 'succeeded' OR d.required_repair = 1)`;
 const reworkTotal = (measure: string) =>
   `coalesce(sum(CASE WHEN ${NEEDS_REWORK} THEN (SELECT sum(${measure}) ${REWORK}) END), 0)`;
@@ -188,17 +189,17 @@ const COST_SPLIT = `total(cost_usd) - total(${ESTIMATED_USD}) AS reportedCostUsd
 const RANKING_COLUMNS = `workflow_slug AS workflowSlug, workflow_kind AS workflowKind, step_name AS stepName, step_type AS stepType,
   runner_kind AS runner, model_id AS model, effort, speed,
   count(*) AS dispatches,
-  count(*) FILTER (WHERE d.attempt = 1) AS firstAttemptCount,
-  total(d.cost_usd) FILTER (WHERE d.attempt = 1) AS firstAttemptCostUsd,
-  coalesce(sum(d.active_ms) FILTER (WHERE d.attempt = 1), 0) AS firstAttemptActiveMs,
-  coalesce(sum(${routeTokens('d')}) FILTER (WHERE d.attempt = 1), 0) AS firstAttemptTokens,
+  count(*) FILTER (WHERE ${firstTry('d')}) AS firstAttemptCount,
+  total(d.cost_usd) FILTER (WHERE ${firstTry('d')}) AS firstAttemptCostUsd,
+  coalesce(sum(d.active_ms) FILTER (WHERE ${firstTry('d')}), 0) AS firstAttemptActiveMs,
+  coalesce(sum(${routeTokens('d')}) FILTER (WHERE ${firstTry('d')}), 0) AS firstAttemptTokens,
   count(${FIRST_PASS}) AS firstPassCount,
-  CAST(count(${FIRST_PASS}) AS REAL) / nullif(count(CASE WHEN attempt = 1 THEN 1 END), 0) AS firstPassRate,
-  CAST(sum(CASE WHEN d.attempt = 1 THEN ${FINAL_PASS} END) AS REAL) / nullif(count(CASE WHEN d.attempt = 1 THEN 1 END), 0) AS finalPassRate,
+  CAST(count(${FIRST_PASS}) AS REAL) / nullif(count(CASE WHEN ${firstTry('d')} THEN 1 END), 0) AS firstPassRate,
+  CAST(sum(CASE WHEN ${firstTry('d')} THEN ${FINAL_PASS} END) AS REAL) / nullif(count(CASE WHEN d.attempt = 1 THEN 1 END), 0) AS finalPassRate,
   sum(required_repair) AS repairCount,
   CAST(sum(required_repair) AS REAL) / count(*) AS repairRate,
   total(cost_usd) AS totalCostUsd, total(cost_usd) / count(*) AS avgCostUsd, ${COST_SPLIT},
-  count(*) FILTER (WHERE d.attempt = 1 AND ${HAS_COST}) AS pricedFirstAttempts,
+  count(*) FILTER (WHERE ${firstTry('d')} AND ${HAS_COST}) AS pricedFirstAttempts,
   ${reworkTotal('r.cost_usd')} AS reworkCostUsd,
   ${reworkTotal('r.active_ms')} AS reworkActiveMs,
   ${reworkTotal(routeTokens('r'))} AS reworkTokens,

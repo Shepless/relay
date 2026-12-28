@@ -1,6 +1,6 @@
 import type { CostSource, LifecycleState, SessionId, SliceHold } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
-import { clampLimit, costSourceOf, deliveryMs, ESTIMATED_USD, holdColumns, holdOf, REPORTED_USD } from './efficiency-releases';
+import { clampLimit, costSourceOf, deliveryMs, ESTIMATED_USD, firstTry, holdColumns, holdOf, REPORTED_USD } from './efficiency-releases';
 
 const MAX_STEPS = 100;
 const MAX_RUNS = 20;
@@ -59,7 +59,7 @@ const SELECT_RUNS = `SELECT id AS runId, state, created_at AS createdAt, ended_a
  * else follows its step: a merge step re-runs the checks after the rebase, any other step runs them first.
  */
 const SELECT_STEPS = `WITH st AS (
-    SELECT d.id AS dispatchId, d.step_name AS stepName, d.step_type AS stepType, d.role, d.attempt, d.runner_kind AS runner,
+    SELECT d.id AS dispatchId, d.step_name AS stepName, d.step_type AS stepType, d.role, CASE WHEN ${firstTry('d')} THEN 1 ELSE d.attempt END AS attempt, d.runner_kind AS runner,
       d.model_id AS model, d.effort, d.state, d.outcome, d.verdict, d.failure_kind AS failureKind,
       substr(d.summary, 1, ${MAX_SUMMARY_CHARS + 1}) AS summary, d.cost_usd AS costUsd, d.cost_source AS costSource,
       d.input_tokens AS inputTokens, d.output_tokens AS outputTokens, d.cache_read_tokens AS cacheReadTokens,

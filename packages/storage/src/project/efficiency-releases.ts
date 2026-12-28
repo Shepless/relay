@@ -15,7 +15,13 @@ const NEWEST_FIRST = 'coalesce(released_at, created_at) DESC, id DESC';
  */
 const MEASURED = "d.runner_kind IS NOT NULL AND d.ended_at IS NOT NULL AND coalesce(d.outcome, '') <> 'interrupted'";
 
-const REWORK = "(d.step_type = 'repair' OR d.attempt > 1 OR d.required_repair = 1)";
+/**
+ * A first try: attempt 1, or a lane of a parallel round (tagged `firstTry` in `config_json`), whose attempt number is only its
+ * slot among side-by-side lanes. Untagged rows from before lanes existed fall back to `attempt = 1`.
+ */
+export const firstTry = (alias: string) => `(${alias}.attempt = 1 OR coalesce(json_extract(${alias}.config_json, '$.firstTry'), 0) = 1)`;
+
+const REWORK = `(d.step_type = 'repair' OR NOT ${firstTry('d')} OR d.required_repair = 1)`;
 
 /** What a `mixed` dispatch's runner reported itself; the rest of its cost is Relay's estimate. Evaluated for mixed rows only. */
 const MIXED_REPORTED = "(SELECT total(t.cost_usd) FROM turns AS t WHERE t.dispatch_id = d.id AND t.cost_source = 'reported')";
@@ -64,8 +70,8 @@ const SLICE_DISPATCHES = `count(d.id) AS dispatches,
     count(CASE WHEN d.cost_source = 'estimated' THEN 1 END) AS estimatedDispatches,
     count(CASE WHEN d.cost_source = 'mixed' THEN 1 END) AS mixedDispatches,
     count(CASE WHEN ${MEASURED} THEN 1 END) AS measuredDispatches,
-    count(CASE WHEN ${MEASURED} AND d.attempt = 1 THEN 1 END) AS firstAttempts,
-    count(CASE WHEN ${MEASURED} AND d.attempt = 1 AND d.outcome = 'succeeded' AND d.required_repair = 0 THEN 1 END) AS firstPasses,
+    count(CASE WHEN ${MEASURED} AND ${firstTry('d')} THEN 1 END) AS firstAttempts,
+    count(CASE WHEN ${MEASURED} AND ${firstTry('d')} AND d.outcome = 'succeeded' AND d.required_repair = 0 THEN 1 END) AS firstPasses,
     count(CASE WHEN ${MEASURED} AND ${REWORK} THEN 1 END) AS reworkDispatches,
     count(CASE WHEN d.step_type = 'repair' THEN 1 END) AS repairDispatches`;
 

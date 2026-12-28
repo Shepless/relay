@@ -18,6 +18,8 @@ interface Dispatch {
   stepType?: 'agent' | 'review' | 'repair' | 'command' | 'merge';
   route?: [runner: string, model: string, effort: string | null];
   attempt?: number;
+  /** A side-by-side parallel lane, tagged as the engine tags it in `config_json`. */
+  lane?: boolean;
   outcome?: string;
   repair?: 0 | 1;
   /** input, cache read, cache write */
@@ -33,7 +35,7 @@ interface Dispatch {
   heartbeatAt?: number | null;
 }
 
-const FIRST_PASS_BUILD: Required<Omit<Dispatch, 'id' | 'run' | 'createdAt'>> = {
+const FIRST_PASS_BUILD: Required<Omit<Dispatch, 'id' | 'run' | 'createdAt' | 'lane'>> = {
   workflow: ['feature', 'delivery'], step: 'build', stepType: 'agent', route: ['claude', 'opus', 'high'], attempt: 1, outcome: 'succeeded', repair: 0,
   tokens: [0, 0, 0], telemetry: 'full', cost: 1, source: null, activeMs: 1000, ended: true, heartbeatAt: null,
 };
@@ -44,13 +46,14 @@ function projectWith(dispatches: Dispatch[]): DatabaseSync {
   const addRun = db.prepare("INSERT OR IGNORE INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, 'Build', '[]', 'active', 1, 1)");
   const insert = db.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, workflow_slug, workflow_kind, slice_kind,
       runner_kind, model_id, effort, outcome, required_repair, input_tokens, cache_read_tokens, cache_write_tokens, telemetry_quality,
-      cost_usd, cost_source, active_ms, state, created_at, updated_at, ended_at, last_heartbeat_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'feature', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'done', ?, ?, ?, ?)`);
+      cost_usd, cost_source, active_ms, state, created_at, updated_at, ended_at, last_heartbeat_at, config_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'feature', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'done', ?, ?, ?, ?, ?)`);
   dispatches.forEach((given, n) => {
     const d = { ...FIRST_PASS_BUILD, run: `run-${given.id}`, createdAt: NOW - DAY + n, ...given };
     addRun.run(d.run);
     insert.run(d.id, d.run, d.step, d.stepType, d.attempt, ...d.workflow, ...d.route, d.outcome, d.repair, ...d.tokens, d.telemetry, d.cost, d.source,
-      d.activeMs, d.createdAt, d.createdAt, d.ended ? d.createdAt + 1 : null, d.heartbeatAt);
+      d.activeMs, d.createdAt, d.createdAt, d.ended ? d.createdAt + 1 : null, d.heartbeatAt,
+      d.lane ? JSON.stringify({ round: 'r', lane: d.attempt - 1, firstTry: true }) : '{}');
   });
   return db;
 }
@@ -189,4 +192,16 @@ test('only the failing step owns its retry or repair, even with tied timestamps 
   expect(step('review')).toMatchObject({ finalPassRate: 0, effectiveCostUsd: 1.4, reworkCostUsd: 0.4, reworkActiveMs: 400 });
   expect(rows.reduce((sum, row) => sum + row.reworkCostUsd, 0)).toBe(0.5);
   db.close();
+});
+
+test('three side-by-side lanes are three first tries with no rework, even when one fails and a later retry runs', async () => {
+  const lanes = ['a', 'b', 'c'].map((id, n) => ({ id, run: 'one', step: 'review', stepType: 'review' as const, route: ['claude', `m${n}`, null] as [string, string, null], attempt: n + 1, lane: true }));
+  const [a, b, c] = lanes;
+  const db = projectWith([a, { ...b, outcome: 'failed' }, c]);
+  const rows = await rank(db);
+  expect(rows.map((row) => [row.firstAttemptCount, row.reworkCostUsd])).toEqual([[1, 0], [1, 0], [1, 0]]);
+  expect(rows.find((row) => row.model === 'm1')?.firstPassRate).toBe(0);
+  // Legacy: the same shape without the tag still counts attempts 2 and 3 as retries.
+  const legacy = await rank(projectWith(lanes.map((lane) => ({ ...lane, lane: false }))));
+  expect(legacy.reduce((n, row) => n + row.firstAttemptCount, 0)).toBe(1);
 });
