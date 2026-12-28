@@ -121,6 +121,13 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     if (!standing.canOpen) throw new Error(standing.reason ?? 'Pull requests cannot be opened');
     return standing;
   };
+  /** Runs the project's check on the repository now, refusing when the engine lacks what it needs. */
+  const runProjectCheck = async (): Promise<void> => {
+    if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the check cannot run');
+    if (check === undefined) throw new Error('This engine was not told where to keep the check\'s output, so the check cannot run');
+    if (checkCommand(conn) === null) throw new Error('The project has no check command: set one in Project settings');
+    await checkRepository(conn, repoDir, { ...check, env: standaloneToolsEnv(worktrees, repoDir, check.signal) });
+  };
   return {
     'roadmap.rules': (input) => {
       if (input.op === 'set') writeRules(input.content);
@@ -135,12 +142,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       }
       if (input.op === 'setSandbox') setSandbox(conn, input.enabled, (check?.now ?? Date.now)());
       if (input.op === 'setParallel') setParallelChecks(conn, input.enabled, (check?.now ?? Date.now)());
-      if (input.op === 'run') {
-        if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the check cannot run');
-        if (check === undefined) throw new Error('This engine was not told where to keep the check\'s output, so the check cannot run');
-        if (checkCommand(conn) === null) throw new Error('The project has no check command: set one in Project settings');
-        await checkRepository(conn, repoDir, { ...check, env: standaloneToolsEnv(worktrees, repoDir, check.signal) });
-      }
+      if (input.op === 'run') await runProjectCheck();
       const checks = readProjectChecks(conn);
       const detectedChecks = repoDir === undefined ? [] : detectProjectChecks(repoDir);
       const environment = await environmentOf();
