@@ -5,11 +5,6 @@ import { oversizedFileProblem, type InputEnvelope } from './audit-capacity';
 import { eligiblePaths } from './read-coverage';
 
 const MAX_GROUP_FILES = 40;
-/** Up to this many groups start without being asked. */
-export const AUTO_MAX_CHUNKS = 8;
-export const HARD_MAX_CHUNKS = 32;
-/** Readers plus the map, seams, structure and synthesis sessions. */
-export const HARD_MAX_SESSIONS = HARD_MAX_CHUNKS + 4;
 /** With fewer parts, the Readers already see across what few seams there are. */
 const MIN_SEAM_PARTS = 3;
 
@@ -31,10 +26,10 @@ type AuditPass =
 
 export type PassKind = AuditPass['kind'];
 
-/** `chunks` is the Reader count, or for a plan refused early the least it could be. Only `ready` and `confirm` launch. */
+/** `chunks` is the Reader count. Only `ready` launches; there is no limit on how many groups it has. */
 type AuditPlan =
-  | { readonly state: 'ready' | 'confirm'; readonly chunks: number; readonly passes: readonly AuditPass[] }
-  | { readonly state: 'blocked'; readonly chunks: number; readonly passes: readonly []; readonly reason: string }
+  | { readonly state: 'ready'; readonly chunks: number; readonly passes: readonly AuditPass[] }
+  | { readonly state: 'blocked'; readonly chunks: 0; readonly passes: readonly []; readonly reason: string }
   | { readonly state: 'empty'; readonly chunks: 0; readonly passes: readonly [] };
 
 /** Ordinal, never locale. */
@@ -42,10 +37,7 @@ const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 /** With its trailing slash; empty at the repo root. */
 const parentOf = (path: string): string => path.slice(0, path.lastIndexOf('/') + 1);
 
-const blocked = (reason: string, chunks = 0): AuditPlan => ({ state: 'blocked', chunks, passes: [], reason });
-const overLimit = (chunks: number, atLeast: string): AuditPlan => blocked(
-  `A Deep audit of this project needs ${atLeast}${chunks} reading groups; the limit is ${HARD_MAX_CHUNKS}. Use a Fast review.`, chunks,
-);
+const blocked = (reason: string): AuditPlan => ({ state: 'blocked', chunks: 0, passes: [], reason });
 
 /** The eligible files of each part in folder order; partless ones share the root partition, keyed ''. */
 function partitions(files: readonly PlanFile[]): [string, PlanFile[]][] {
@@ -59,11 +51,6 @@ function partitions(files: readonly PlanFile[]): [string, PlanFile[]][] {
   for (const own of byPart.values()) own.sort((a, b) => compare(parentOf(a.path), parentOf(b.path)) || compare(a.path, b.path));
   return [...byPart].sort(([a], [b]) => compare(a, b));
 }
-
-const fewestGroups = (files: readonly PlanFile[], sourceBytes: number): number => Math.max(
-  Math.ceil(files.length / MAX_GROUP_FILES),
-  Math.ceil(files.reduce((sum, file) => sum + file.bytes, 0) / sourceBytes),
-);
 
 /** Fewest groups, then fewest cuts inside a folder, then the most even sizes; `from` is where the last group starts. */
 interface Cost { readonly groups: number; readonly cuts: number; readonly squares: number; readonly from: number }
@@ -158,12 +145,9 @@ export function planDeepAudit(input: PlanInput): AuditPlan {
   const oversized = oversizedFileProblem(files, sourceBytes);
   if (oversized) return blocked(oversized);
   const byPart = partitions(files);
-  const least = byPart.reduce((sum, [, own]) => sum + fewestGroups(own, sourceBytes), 0);
-  if (least > HARD_MAX_CHUNKS) return overLimit(least, 'at least ');
   const split = byPart.map(([partId, own]): [string, PlanFile[][]] => [partId, groupsOf(own, sourceBytes)]);
   const chunks = split.reduce((sum, [, own]) => sum + own.length, 0);
-  if (chunks > HARD_MAX_CHUNKS) return overLimit(chunks, '');
   const passes = passesOf(split, input);
   assertEveryFileOwnedOnce(passes.flatMap((pass) => (pass.kind === 'reader' ? [pass] : [])), eligible);
-  return { state: chunks > AUTO_MAX_CHUNKS ? 'confirm' : 'ready', chunks, passes };
+  return { state: 'ready', chunks, passes };
 }

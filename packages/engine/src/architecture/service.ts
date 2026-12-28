@@ -209,8 +209,7 @@ function refusalOf(plan: DeepPlan, confirmed: string | undefined): string | null
   if (plan.state === 'current') return null;
   if (plan.state === 'blocked') return plan.reason ?? 'This Deep audit cannot start.';
   if (confirmed !== undefined) return confirmed === plan.planId ? null : 'The plan has changed since it was shown. Check the new plan, then start it.';
-  return plan.state === 'ready' ? null
-    : `This Deep audit reads ${plan.chunks} groups, more than the ${plan.automaticMaxChunks} that start on their own. Confirm the plan to start it.`;
+  return null;
 }
 
 function assertDeepOptions(asked: Parameters<typeof deepOptionsProblem>[0]): void {
@@ -222,9 +221,7 @@ function assertDeepOptions(asked: Parameters<typeof deepOptionsProblem>[0]): voi
 const refusedPlan = (plan: DeepPlan, refusal: string): DeepPlan => ({ ...plan, reason: refusal.slice(0, 240) });
 
 /** What the schedule shows for an automatic audit that did not run. */
-const skipReason = (plan: DeepPlan): string => (plan.state === 'confirm'
-  ? `Automatic Deep audits read at most ${plan.automaticMaxChunks} groups; this one needs ${plan.chunks}. Start it yourself to run it.`
-  : `No automatic Deep audit: ${plan.reason ?? 'it cannot start.'}`).slice(0, 240);
+const skipReason = (plan: DeepPlan): string => `No automatic Deep audit: ${plan.reason ?? 'it cannot start.'}`.slice(0, 240);
 
 /** A directory with nothing in it, for a pass that is handed everything in its prompt. */
 async function inEmptyDir<T>(work: (dir: Pick<AnalyzePassParams, 'cwd' | 'isolated'>) => Promise<T>): Promise<T> {

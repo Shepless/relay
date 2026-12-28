@@ -59,6 +59,13 @@ test('Readers run three wide, then the two final checks together, then synthesis
   expect((await run(AUDIT, { limit: 1 })).waves).toEqual([...AUDIT.keys()].map((index) => [index]));
 });
 
+test('50 Readers still run three wide, with the final checks and synthesis after all of them', async () => {
+  const kinds: PassKind[] = [...Array.from({ length: 50 }, () => 'reader' as const), 'seams', 'structure', 'synthesis'];
+  const { waves } = await run(kinds);
+  expect(waves.slice(0, 17).every((wave) => wave.length === 3 || wave.length === 2)).toBe(true);
+  expect(waves.slice(-2)).toEqual([[50, 51], [52]]);
+});
+
 test('a failed Reader keeps its siblings and blocks the final checks; a failed final check blocks synthesis', async () => {
   expect(await run(AUDIT, { fail: { 1: new Error('bad reply') } })).toMatchObject({ failed: [1], saved: [0, 2, 3, 4] });
   expect(await run(AUDIT, { fail: { 5: new Error('bad reply') } })).toMatchObject({ failed: [5], saved: [...READERS, 6] });

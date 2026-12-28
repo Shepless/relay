@@ -4,7 +4,7 @@ import type { StepSlotConfig } from '@relay-v3/contract';
 import { promptProblem } from './audit-capacity';
 import type { AuditHeader, ClaimsReply, SlotAnswer } from './audit-checkpoint';
 import type { PassKind } from './audit-plan';
-import { buildSynthesis, resolveSynthesis } from './audit-synthesis';
+import { buildSynthesis, resolveSynthesis, synthesizeInStages } from './audit-synthesis';
 import type { ParsedBlueprintResponse, RepoInventory } from './blueprint';
 import { architectPasses, mergeDeepReplies, withPartResults } from './deep-review';
 import {
@@ -99,13 +99,19 @@ function askCheck(
   });
 }
 
-function askSynthesis(context: AuditContext, index: number, launch: (request: PassLaunch) => Promise<{ readonly text: string }>) {
+async function askSynthesis(context: AuditContext, index: number, launch: (request: PassLaunch) => Promise<{ readonly text: string }>) {
   const request = buildSynthesis(claimReplies(context));
-  if (!request.ok) throw new Error(request.reason);
-  return accepted(launch, { index, kind: 'synthesis', prompt: request.prompt, tools: false }, async (text) => {
-    const result = resolveSynthesis(text, request);
-    return result.ok ? { value: result.selection } : { reason: result.reason };
-  });
+  const selection = await synthesizeInStages(request, (part) => accepted(
+    launch, { index, kind: 'synthesis', prompt: part.prompt!, tools: false },
+    async (text) => {
+      const result = resolveSynthesis(text, part);
+      return result.ok ? { value: result.selection } : { reason: result.reason };
+    },
+  ));
+  // Folds across stages are checked against everything proposed, exactly as a saved selection is when restored.
+  const whole = resolveSynthesis(JSON.stringify(selection), request);
+  if (!whole.ok) throw new Error(whole.reason);
+  return selection;
 }
 
 /** Asks the Reader, check or synthesis pass at `index`; the map is drawn by the caller. */
@@ -126,7 +132,7 @@ function shortlist(context: AuditContext): { readonly reply: QualityReviewReply;
   const saved = context.answer(at);
   if (!saved) return { reply: mergeDeepReplies(replies), omittedFindings: 0 };
   const request = buildSynthesis(replies);
-  const result = request.ok ? resolveSynthesis(JSON.stringify(saved.reply), request) : request;
+  const result = resolveSynthesis(JSON.stringify(saved.reply), request);
   if (!result.ok) throw new Error(result.reason);
   return { reply: result.reply, omittedFindings: result.omittedFindings };
 }

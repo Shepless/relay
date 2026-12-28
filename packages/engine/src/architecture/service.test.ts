@@ -2308,7 +2308,7 @@ test('a Deep plan counts the files and names both models without asking any mode
   const plan = await service.planDeep();
   expect(plan).toMatchObject({
     state: 'ready', files: 2, sourceBytes, chunks: 2, savedChunks: 0, readerStarts: 2, architectStarts: 3,
-    architect: { runner: 'claude', model: 'opus' }, reader: readerModel, maxChunks: 32, automaticMaxChunks: 8,
+    architect: { runner: 'claude', model: 'opus' }, reader: readerModel, maxChunks: 0, automaticMaxChunks: 0,
   });
   expect(plan.planId).toEqual(expect.any(String));
   expect(asked).toEqual([]);
@@ -2337,57 +2337,21 @@ test('a Deep plan counts the files and names both models without asking any mode
   expect(await service.planDeep(undefined, { readerModel: { runner: 'claude', model: 'opus' } })).toMatchObject({ state: 'ready' });
 });
 
-test('a Deep audit of more than 8 groups waits for its plan to be confirmed, and one of more than 32 never starts', async () => {
-  const { service, conn, repoDir, asked, restart } = auditedFixture();
+test('a Deep audit of more than 8 or 32 groups is ready and starts without confirmation', async () => {
+  const { service, repoDir, asked } = auditedFixture();
   addGroups(repoDir, 9);
   const plan = await service.planDeep();
-  expect(plan.state).toBe('confirm');
+  expect(plan).toMatchObject({ state: 'ready', planId: expect.any(String) });
   expect(plan.chunks).toBeGreaterThan(8);
-  expect((await service.analyze(undefined, 'deep')).deepPlan?.reason).toContain('Confirm the plan');
-  const chat = leadChat(conn);
-  const woken = chat.woken();
-  restart({ onMail: chat.onMail }).startAnalyzeAsync({ depth: 'deep', sessionId: chat.id });
-  await woken;
-  expect(chat.cards()).toMatchObject([{ state: 'failed', error: expect.stringContaining('Confirm the plan') }]);
-  expect(asked).toEqual([]);
-  const confirmed = await service.analyze(undefined, 'deep', { planId: plan.planId! });
-  expect(confirmed.deepPlan).toBeUndefined();
-  expect(confirmed.checking.error).toBeNull();
+  const done = await service.analyze(undefined, 'deep');
+  expect(done.deepPlan).toBeUndefined();
+  expect(done.checking.error).toBeNull();
   expect(asked.filter(({ pass }) => pass === 'reader')).toHaveLength(plan.chunks);
 
-  asked.length = 0;
   addGroups(repoDir, 34);
   const huge = await service.planDeep();
-  expect(huge).toMatchObject({ state: 'blocked', planId: null, reason: expect.any(String) });
-  expect((await service.analyze(undefined, 'deep', { planId: plan.planId! })).deepPlan).toMatchObject({ state: 'blocked', reason: huge.reason });
-  expect(asked).toEqual([]);
-});
-
-test('an automatic audit of more than 8 groups is skipped with its reason, while flagged items are still re-checked', async () => {
-  const audit = JSON.stringify({ approaches: [], findings: [homeClaim], structure: [] });
-  const { service, prompts, merge, whilePlanning } = await reviewedProject(async () => audit);
-  await service.analyze(undefined, 'deep');
-  // The reason belongs on the newest scan, also when one lands while the audit is being planned.
-  whilePlanning(() => service.scan());
-  const audited = prompts.length;
-  // Added inside a known part, so the system map stays as drawn.
-  const bulk = Object.fromEntries(Array.from({ length: 360 }, (_, i) => [`packages/web/src/bulk/f${i}.ts`, `export const v${i} = ${i};\n`]));
-  await merge({ ...bulk, [HOME]: 'export const home = () => "ok";\n// touched\n' });
-  await eventually(async () => expect((await service.get()).deepPlan).toBeDefined());
-  await eventually(async () => expect(prompts.length).toBeGreaterThan(audited));
-  const view = await service.get();
-  expect(view.deepPlan).toMatchObject({ state: 'confirm', reason: expect.stringContaining('at most 8 groups') });
-  expect(view.lastAutoRefreshAt).toBeNull();
-  // The only new question is the Fast re-check of the flagged file.
-  expect(prompts.slice(audited)).toEqual([expect.stringContaining('This is an incremental review')]);
-});
-
-test('an automatic audit that outgrows its limit between planning and starting says why on the page', async () => {
-  const { service, repoDir, prompts, merge, whilePlanning } = await reviewedProject(async () => NO_QUALITY);
-  whilePlanning(async () => addGroups(repoDir, 9));
-  await merge({ [HOME]: 'export const home = () => "ok";\n// touched\n' });
-  await eventually(async () => expect((await service.get()).checking).toMatchObject({ active: false, error: expect.stringContaining('Confirm the plan') }));
-  expect(prompts).toHaveLength(1);
+  expect(huge).toMatchObject({ state: 'ready', reason: null });
+  expect(huge.chunks).toBeGreaterThan(32);
 });
 
 test('only a Reader and synthesis are refused every tool by a real runner', async () => {

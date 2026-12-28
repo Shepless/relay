@@ -20,13 +20,16 @@ const ROW_FILES = [6, 3, 1, 0] as const;
 /** Prose a row needs for the Architect to tell one cause from another. */
 const MIN_PROSE_BYTES = 120;
 const MAX_TITLE_BYTES = 60;
+/** Proposals compared per prompt in a staged fold; a batch that still does not fit is halved. */
+const STAGE_ROWS = 40;
 
 type Claim = QualityReviewReply['findings'][number];
 
 /** The proposals by short ID, in priority order: all that a reply can select from. */
 interface SynthesisRequest {
-  readonly ok: true;
-  readonly prompt: string;
+  readonly replies: readonly QualityReviewReply[];
+  /** Null when everything proposed is too much for one prompt: it is then folded in stages. */
+  readonly prompt: string | null;
   readonly findings: ReadonlyMap<string, Claim>;
   readonly approaches: ReadonlyMap<string, ArchitecturePattern>;
 }
@@ -170,16 +173,20 @@ function payloadOf(
   return null;
 }
 
-/** `replies` are the verified answers of the Reader, seams and Structure passes, in plan order. */
-export function buildSynthesis(replies: readonly QualityReviewReply[]): SynthesisRequest | Refused {
-  const findings = numbered('F', distinctClaims(replies));
-  const approaches = numbered('A', distinctApproaches(replies));
+/** The request over exactly these proposals; its prompt is null when they do not fit one. */
+function assemble(
+  replies: readonly QualityReviewReply[], findings: SynthesisRequest['findings'], approaches: SynthesisRequest['approaches'],
+): SynthesisRequest {
   const payload = payloadOf(replies, findings, approaches);
-  if (payload === null) return refused('The audit reported too much to be compared in one pass.');
+  if (payload === null) return { replies, prompt: null, findings, approaches };
   const boundary = createHash('sha256').update(payload).digest('hex').slice(0, 16);
   const prompt = [...instructionLines(boundary), '', `<<<DATA ${boundary}`, payload, `<<<END ${boundary}`].join('\n');
-  return { ok: true, prompt, findings, approaches };
+  return { replies, prompt, findings, approaches };
 }
+
+/** `replies` are the verified answers of the Reader, seams and Structure passes, in plan order. */
+export const buildSynthesis = (replies: readonly QualityReviewReply[]): SynthesisRequest =>
+  assemble(replies, numbered('F', distinctClaims(replies)), numbered('A', distinctApproaches(replies)));
 
 /** The Architect's picks, as the journal saves them. */
 interface Selection {
@@ -263,4 +270,80 @@ export function resolveSynthesis(raw: string, request: SynthesisRequest): Synthe
     ok: true, selection, reply: { findings, approaches },
     omittedFindings: left.length, omittedHighPriority: left.filter(isHighBug).length,
   };
+}
+
+type Ask = (request: SynthesisRequest) => Promise<Selection>;
+
+/** Parts of `request`, each small enough for one prompt, in priority order. */
+function fittingBatches(request: SynthesisRequest, ids: readonly string[]): SynthesisRequest[] {
+  const sub = assemble(
+    request.replies,
+    new Map([...request.findings].filter(([id]) => ids.includes(id))), new Map([...request.approaches].filter(([id]) => ids.includes(id))),
+  );
+  if (sub.prompt !== null) return [sub];
+  if (ids.length === 1) throw new Error('A Deep audit proposal cannot be listed within its prompt.');
+  const half = Math.ceil(ids.length / 2);
+  return [...fittingBatches(request, ids.slice(0, half)), ...fittingBatches(request, ids.slice(half))];
+}
+
+/** One stage's answers over `live`, batch by batch: what each kept, folded and rejected. */
+async function foldStage(request: SynthesisRequest, live: SynthesisRequest, ask: Ask): Promise<Selection[]> {
+  const ids = [...live.findings.keys(), ...live.approaches.keys()];
+  const batches = Array.from({ length: Math.ceil(ids.length / STAGE_ROWS) }, (_, at) => ids.slice(at * STAGE_ROWS, (at + 1) * STAGE_ROWS))
+    .flatMap((batch) => fittingBatches(request, batch));
+  const answers: Selection[] = [];
+  for (const batch of batches) answers.push(await ask(batch));
+  return answers;
+}
+
+/** Without any shrinking, the later half of what is not a High-priority bug goes, so a stage always makes progress. */
+function trimmed(live: SynthesisRequest): { request: SynthesisRequest; reject: string[] } {
+  const droppable = [...live.findings].filter(([, claim]) => !isHighBug(claim)).map(([id]) => id)
+    .concat([...live.approaches.keys()]);
+  if (droppable.length === 0) throw new Error('The audit reported too many serious bugs to be compared in stages.');
+  const reject = droppable.slice(Math.floor(droppable.length / 2));
+  const gone = new Set(reject);
+  return {
+    reject,
+    request: assemble(live.replies, new Map([...live.findings].filter(([id]) => !gone.has(id))), new Map([...live.approaches].filter(([id]) => !gone.has(id)))),
+  };
+}
+
+/**
+ * The Architect's selection over every proposal. What fits one prompt is asked once; anything larger is folded in
+ * bounded stages, each keeping a share of the proposals, until what is left fits. Folds are traced to their final target.
+ */
+export async function synthesizeInStages(request: SynthesisRequest, ask: Ask): Promise<Selection> {
+  const folds = new Map<string, string>();
+  const rejected = new Set<string>();
+  let live = request;
+  while (live.prompt === null) {
+    const before = live.findings.size + live.approaches.size;
+    const answers = await foldStage(request, live, ask);
+    for (const answer of answers) {
+      answer.duplicates.forEach(({ id, into }) => folds.set(id, into));
+      answer.reject.forEach((id) => rejected.add(id));
+    }
+    const kept = new Set(answers.flatMap((answer) => [...answer.keepFindings, ...answer.keepApproaches]));
+    live = assemble(
+      request.replies, new Map([...request.findings].filter(([id]) => kept.has(id))), new Map([...request.approaches].filter(([id]) => kept.has(id))),
+    );
+    if (live.prompt === null && live.findings.size + live.approaches.size >= before) {
+      const cut = trimmed(live);
+      cut.reject.forEach((id) => rejected.add(id));
+      live = cut.request;
+    }
+  }
+  const last = await ask(live);
+  last.duplicates.forEach(({ id, into }) => folds.set(id, into));
+  last.reject.forEach((id) => rejected.add(id));
+  const duplicates: { id: string; into: string }[] = [];
+  const reject = new Set(rejected);
+  for (const id of folds.keys()) {
+    let target = folds.get(id)!;
+    while (folds.has(target)) target = folds.get(target)!;
+    if (rejected.has(target)) reject.add(id);
+    else duplicates.push({ id, into: target });
+  }
+  return { keepFindings: last.keepFindings, keepApproaches: last.keepApproaches, duplicates, reject: [...reject] };
 }

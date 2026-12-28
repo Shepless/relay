@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { buildSynthesis, resolveSynthesis } from './audit-synthesis';
+import { buildSynthesis, resolveSynthesis, synthesizeInStages } from './audit-synthesis';
 import type { QualityReviewReply } from './quality-review';
 
 type Claim = QualityReviewReply['findings'][number];
@@ -20,8 +20,8 @@ const reply = (findings: Claim[], approaches: Approach[] = []): QualityReviewRep
 
 const requestOf = (replies: QualityReviewReply[]) => {
   const request = buildSynthesis(replies);
-  if (!request.ok) throw new Error(request.reason);
-  return request;
+  if (request.prompt === null) throw new Error('too large for one prompt');
+  return { ...request, prompt: request.prompt };
 };
 const answer = (over: Record<string, unknown>) => JSON.stringify({ keepFindings: [], keepApproaches: [], duplicates: [], reject: [], ...over });
 const idsOf = (ids: ReadonlyMap<string, unknown>) => [...ids.keys()];
@@ -42,7 +42,7 @@ test('certain repeats are merged and High-priority bugs lead, before the Archite
   expect(request.prompt).toContain('F1 bug HIGH fragile at=P1:10 | Breaks in a.ts.');
 });
 
-test('rows are cut to their byte limits, prose first, and only identifiers that cannot fit are refused', () => {
+test('rows are cut to their byte limits, prose first, and identifiers that cannot fit one prompt are left to staged folding', () => {
   const long = 'é'.repeat(500);
   const request = requestOf([reply([high('a.ts', { why: long })], [{ ...approach('gate', 'good', 'a.ts'), rule: long }])]);
   const row = (id: string) => request.prompt.split('\n').find((line) => line.startsWith(`${id} `))!;
@@ -51,7 +51,7 @@ test('rows are cut to their byte limits, prose first, and only identifiers that 
   expect(row('F1')).toContain('at=P1:10');
   expect(row('F1')).not.toContain('\uFFFD');
   const many = Array.from({ length: 900 }, (_, i) => bug(`${'folder/'.repeat(8)}file${i}.ts`, { why: long }));
-  expect(buildSynthesis([reply(many)])).toMatchObject({ ok: false });
+  expect(buildSynthesis([reply(many)]).prompt).toBeNull();
 });
 
 test('the most a planned audit can report is always compared: every ID and place is listed, and prose gives way', () => {
@@ -134,4 +134,34 @@ test('aims for 20 issues with room for 6 design ones, widening only for High-pri
   expect(shortlist(2)).toEqual({ shown: 20, high: 2, design: 6, approaches: 16, omitted: 20, omittedHigh: 0 });
   expect(shortlist(30)).toEqual({ shown: 36, high: 30, design: 6, approaches: 16, omitted: 32, omittedHigh: 0 });
   expect(shortlist(70)).toEqual({ shown: 64, high: 64, design: 0, approaches: 16, omitted: 44, omittedHigh: 6 });
+});
+
+test('a set too large for one prompt is folded in stages, keeping every ID placed once', async () => {
+  const long = 'é'.repeat(500);
+  const many = Array.from({ length: 900 }, (_, i) => bug(`${'folder/'.repeat(8)}file${i}.ts`, { why: long, quoteLine: i + 1 }));
+  const request = buildSynthesis([reply(many)]);
+  expect(request.prompt).toBeNull();
+  let prompts = 0;
+  // Each batch keeps its first issue, folds the second into it and rejects the rest.
+  const selection = await synthesizeInStages(request, async (part) => {
+    prompts += 1;
+    const [first, second, ...rest] = [...part.findings.keys()];
+    return {
+      keepFindings: [first!], keepApproaches: [], duplicates: second ? [{ id: second, into: first! }] : [], reject: rest,
+    };
+  });
+  expect(prompts).toBeGreaterThan(900 / 40);
+  expect(resolveSynthesis(JSON.stringify(selection), request)).toMatchObject({ ok: true });
+  expect(selection.keepFindings.length).toBeLessThanOrEqual(40);
+});
+
+test('a stage that keeps everything is cut down rather than looping, and High-priority bugs are never cut', async () => {
+  const long = 'é'.repeat(500);
+  const many = Array.from({ length: 700 }, (_, i) => (i < 3 ? high : bug)(`${'folder/'.repeat(8)}file${i}.ts`, { why: long, quoteLine: i + 1 }));
+  const request = buildSynthesis([reply(many)]);
+  const selection = await synthesizeInStages(request, async (part) => ({
+    keepFindings: [...part.findings.keys()], keepApproaches: [...part.approaches.keys()], duplicates: [], reject: [],
+  }));
+  expect(selection.keepFindings.slice(0, 3)).toEqual(['F1', 'F2', 'F3']);
+  expect(resolveSynthesis(JSON.stringify(selection), request)).toMatchObject({ ok: true });
 });

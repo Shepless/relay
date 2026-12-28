@@ -7,7 +7,7 @@ import { architectureDeepRoutes } from '../routing/router';
 import { inputEnvelope } from './audit-capacity';
 import { baselineOf, resumeIdentity, type AuditHeader } from './audit-checkpoint';
 import { AuditJournal } from './audit-journal';
-import { AUTO_MAX_CHUNKS, HARD_MAX_CHUNKS, planDeepAudit, type PassKind } from './audit-plan';
+import { planDeepAudit, type PassKind } from './audit-plan';
 import { BLUEPRINT_VERSION, mapSignature } from './blueprint';
 import { isReviewVersionStale } from './freshness';
 import { eligiblePaths } from './read-coverage';
@@ -75,7 +75,7 @@ const clip = (reason: string): string => reason.slice(0, MAX_REASON_CHARS);
 export function unplanned(state: 'blocked' | 'current', reason: string | null, known: Partial<DeepPlan> = {}): DeepPlan {
   return {
     planId: null, commitSha: null, files: 0, sourceBytes: 0, chunks: 0, savedChunks: 0, readerStarts: 0, architectStarts: 0,
-    maxParallel: 0, maxChunks: HARD_MAX_CHUNKS, automaticMaxChunks: AUTO_MAX_CHUNKS, architect: null, reader: null,
+    maxParallel: 0, maxChunks: 0, automaticMaxChunks: 0, architect: null, reader: null,
     ...known, state, reason: reason === null ? null : clip(reason),
   };
 }
@@ -125,7 +125,7 @@ const readersOf = (passes: readonly { readonly kind: PassKind }[]): number[] =>
 
 /** What the confirmation is bound to: the content, the models and what is still to be spent. */
 const publicPlanId = (header: AuditHeader, readerStarts: number, architectStarts: number): string => createHash('sha256')
-  .update(JSON.stringify([resumeIdentity(header), readerStarts, architectStarts, AUTO_MAX_CHUNKS, HARD_MAX_CHUNKS])).digest('hex');
+  .update(JSON.stringify([resumeIdentity(header), readerStarts, architectStarts])).digest('hex');
 
 export function preflightDeep(input: PreflightInput): Preflight {
   const { conn, blobs, scan, review, sources, overrides, now } = input;
@@ -152,8 +152,8 @@ export function preflightDeep(input: PreflightInput): Preflight {
     parts: scan.parts, envelope, mapDue: isDeepMapDue(scan, review),
   });
   if (planned.state === 'empty') return blocked('This project has no eligible source files to audit.', known);
-  if (planned.state === 'blocked') return blocked(planned.reason, { ...known, chunks: planned.chunks });
-  // The planner only answers `ready` or `confirm` for a usable envelope.
+  if (planned.state === 'blocked') return blocked(planned.reason, known);
+  // The planner only answers `ready` for a usable envelope.
   if (!envelope.ok) return blocked(envelope.reason, known);
 
   const current = newHeader(input, routes, { sourceBytes: envelope.sourceBytes, promptBytes: envelope.promptBytes }, planned.passes,
@@ -169,7 +169,7 @@ export function preflightDeep(input: PreflightInput): Preflight {
   const architectStarts = header.passes.length - readers.length - (saved.size - savedChunks);
   const plan: DeepPlan = {
     ...unplanned('current', null, known),
-    state: planned.state, planId: publicPlanId(header, readerStarts, architectStarts), chunks: readers.length, savedChunks,
+    state: 'ready', planId: publicPlanId(header, readerStarts, architectStarts), chunks: readers.length, savedChunks,
     readerStarts, architectStarts, maxParallel: Math.max(1, Math.min(MAX_READERS_AT_ONCE, input.parallelism)),
   };
   return { plan, audit: { header, labels, saved } };

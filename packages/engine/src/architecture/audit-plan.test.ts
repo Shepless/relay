@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import type { InputEnvelope } from './audit-capacity';
-import { AUTO_MAX_CHUNKS, HARD_MAX_CHUNKS, HARD_MAX_SESSIONS, planDeepAudit } from './audit-plan';
+import { planDeepAudit } from './audit-plan';
 
 const PARTS = [
   { id: 'web', path: 'packages/web' }, { id: 'apps', path: 'apps/web' }, { id: 'root', path: '.' },
@@ -36,16 +36,14 @@ test('splits a flat folder evenly at 40 files and at the byte limit, with seams 
   expect(three.passes.map((pass) => pass.kind)).toContain('seams');
 });
 
-test('starts up to 8 groups, asks above that and stops above 32 with nothing to launch', () => {
-  const groups = (count: number) => plan(files('a', count * 40));
-  expect(groups(AUTO_MAX_CHUNKS).state).toBe('ready');
-  expect(groups(AUTO_MAX_CHUNKS + 1).state).toBe('confirm');
-  const most = plan([...files('a', 30 * 40), ...files('b', 40, 'apps'), ...files('c', 40, 'root')], 1000, true);
-  expect(most).toMatchObject({ state: 'confirm', chunks: HARD_MAX_CHUNKS });
-  expect(most.passes).toHaveLength(HARD_MAX_SESSIONS);
-  expect(plan(files('a', 2000))).toMatchObject({ state: 'blocked', chunks: 50, passes: [] });
-  // Within the lower bound, yet no two files share a group.
-  expect(plan(files('a', 33, 'web', 600))).toMatchObject({ state: 'blocked', chunks: 33, passes: [] });
+test('plans any number of groups as ready: 9, 33 and 50 Readers', () => {
+  for (const count of [9, 33, 50]) {
+    const result = plan(files('a', count * 40), 1000, true);
+    expect(result).toMatchObject({ state: 'ready', chunks: count });
+    expect(result.passes).toHaveLength(count + 3);
+  }
+  // No two files share a group, far past the old limit.
+  expect(plan(files('a', 60, 'web', 600))).toMatchObject({ state: 'ready', chunks: 60 });
 });
 
 test('refuses rather than truncates or drops, and spends nothing on nothing', () => {
