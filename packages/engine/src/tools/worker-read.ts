@@ -97,7 +97,7 @@ async function readDispatch(places: WorkerReadPlaces, dispatchId: string, args: 
 /** The dispatches of run `runId` as a plain list: Lead reads any one of them with its `dispatchId`. */
 function readRun(conn: Pick<SqlConnection, 'prepare'>, runId: string) {
   const rows = conn.prepare(RUN_LANES).all(runId) as { dispatchId: string; step: string; lane: number | null; runner: string | null; model: string | null; state: string; outcome: string | null; endedAt: number | null }[];
-  if (rows.length === 0) throw new Error(`No dispatches of run ${runId} in this project`);
+  if (rows.length === 0) throw new Error('That run has no dispatches in this project');
   return {
     runId,
     dispatches: rows.map(({ dispatchId, step, lane, runner, model, state, outcome, endedAt }) => ({

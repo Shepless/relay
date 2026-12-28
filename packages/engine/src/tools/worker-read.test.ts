@@ -142,5 +142,5 @@ test('worker_read lists every lane of a run, and refuses a run id given with a d
   ] });
   await expect(read({ runId: FAN_RUN, dispatchId: LANE_A }, lead)).rejects.toThrow('not both');
   await expect(read({}, lead)).rejects.toThrow('dispatchId is needed');
-  await expect(read({ runId: '00000000-0000-4000-8000-0000000000f2' }, lead)).rejects.toThrow('No dispatches');
+  await expect(read({ runId: '00000000-0000-4000-8000-0000000000f2' }, lead)).rejects.toThrow('That run has no dispatches');
 });
