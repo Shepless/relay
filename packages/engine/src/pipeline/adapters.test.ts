@@ -1265,3 +1265,16 @@ test('under milestone_branch delivery a slice build starts from its milestone br
   await run('rd');
   expect(worktrees.buildFor('rd')?.baseCommit).toBe(sh(repo, 'rev-parse', 'main'));
 });
+
+test.each([
+  { testEnabled: true, review: 'Latest project check: none has passed yet', build: 'right after your turn.' },
+  { testEnabled: false, review: 'Project check: runs in the Merge step after review approval', build: 'at Merge, not right after your turn' },
+])('review and build prompts say when the project check runs (pre-review test enabled: $testEnabled)', ({ testEnabled, review, build }) => {
+  const conn = reviewRun();
+  conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'pytest -q')").run();
+  const steps = workflow('feature').steps.map((step) => (step.step_name === 'test' ? { ...step, enabled: testEnabled } : { ...step, enabled: true }));
+  conn.prepare('UPDATE runs SET pipeline_json = ?').run(JSON.stringify({ steps }));
+  expect(askFor(conn, 'review', false, [], { baseCommit: 'abc', changedFiles: [] })).toContain(review);
+  expect(askFor(conn, 'build', true)).toContain(build);
+  if (!testEnabled) expect(askFor(conn, 'review', false, [], { baseCommit: 'abc', changedFiles: [] })).toContain('Do not block approval waiting for a recorded project check run');
+});

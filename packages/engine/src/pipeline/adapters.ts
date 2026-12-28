@@ -1095,13 +1095,38 @@ function currentDurations(conn: SqlConnection, checks: readonly ProjectCheck[]):
   return took.length === 0 ? '' : `Recent passing run took ${took.join(', ')}; do not make it slower without need. `;
 }
 
-/** What a build or repair is told about the project check: Relay runs the whole of it after the turn, so the Coder runs only what it touched. */
-function checkBoundary(conn: SqlConnection): string {
+/**
+ * Whether the run's workflow runs the project check (an enabled `project-check` command step) between `stepName` and the
+ * next review or merge (`stepName` null: before the first review). An unreadable or step-less snapshot counts as running it.
+ */
+function runsCheckBeforeReview(conn: SqlConnection, runId: string, stepName: string | null): boolean {
+  const row = conn.prepare('SELECT pipeline_json AS pipelineJson FROM runs WHERE id = ?').get(runId) as { pipelineJson: string | null } | undefined;
+  let steps: WorkflowStep[];
+  try {
+    const parsed = JSON.parse(row?.pipelineJson ?? 'null') as { steps?: WorkflowStep[] } | null;
+    if (!Array.isArray(parsed?.steps)) return true;
+    steps = enabledSteps({ steps: parsed.steps });
+  } catch {
+    return true;
+  }
+  const from = stepName === null ? 0 : steps.findIndex((step) => step.step_name === stepName) + 1;
+  for (const step of steps.slice(from)) {
+    if (step.step_type === 'review' || step.step_type === 'merge') return false;
+    if (step.step_type === 'command' && step.adapter === 'project-check') return true;
+  }
+  return false;
+}
+
+/** What a build or repair is told about the project check: Relay runs the whole of it after the turn (or at Merge when no test step follows), so the Coder runs only what it touched. */
+function checkBoundary(conn: SqlConnection, runId: string, stepName: string): string {
   const checks = readProjectChecks(conn);
   const labels = checks.map((check) => `\`${formatCheckLabel(check)}\``).join(', ');
-  const named = checks.length === 0 ? '' : `The project ${checks.length === 1 ? `check is ${labels}; Relay runs it` : `checks are ${labels}; Relay runs them`} right after your turn. ${currentDurations(conn, checks)}`;
+  const when = runsCheckBeforeReview(conn, runId, stepName) ? 'right after your turn' : 'at Merge, not right after your turn (no test step is enabled before review)';
+  const named = checks.length === 0 ? '' : `The project ${checks.length === 1 ? `check is ${labels}; Relay runs it` : `checks are ${labels}; Relay runs them`} ${when}. ${currentDurations(conn, checks)}`;
   return `\n\n${named}Run only the targeted checks for the files you changed: never the full project check, a full build, lint or dead-code run, and never in a throwaway worktree.`;
 }
+
+const NO_PASSING_CHECK = 'none has passed yet';
 
 /** The slice's latest passing check run(s) as a review reads them: each check's label, with its counts when they were read and how long it took. */
 function latestPassing(conn: SqlConnection, sliceId: string): string {
@@ -1114,13 +1139,13 @@ function latestPassing(conn: SqlConnection, sliceId: string): string {
     return parts.length === 0 ? '' : ` (${parts.join('; ')})`;
   };
   const [only] = rows;
-  if (rows.length === 0 || !only) return 'none has passed yet';
+  if (rows.length === 0 || !only) return NO_PASSING_CHECK;
   if (rows.length === 1) return `passed${counts(only)} with \`${formatCheckLabel(only)}\``;
   return `passed: ${rows.map((row) => `\`${formatCheckLabel(row)}\`${counts(row)}`).join('; ')}`;
 }
 
 /** What Relay already verified for a review, so the reviewer reads the change instead of re-running the checks. */
-function reviewContext(conn: SqlConnection, sliceId: string, reviewed: ReviewScope | undefined): string {
+function reviewContext(conn: SqlConnection, context: StepContext, reviewed: ReviewScope | undefined): string {
   const lines = ['Already verified by Relay:'];
   if (reviewed) {
     lines.push(`Base commit: ${reviewed.baseCommit}`);
@@ -1128,7 +1153,10 @@ function reviewContext(conn: SqlConnection, sliceId: string, reviewed: ReviewSco
     if (changedFiles === undefined) lines.push('Changed files: they could not be listed; inspect the diff from the base commit directly.');
     else lines.push(changedFiles.length === 0 ? 'Changed files: none' : `Changed files:\n${changedFiles.map((file) => `- ${file}`).join('\n')}`);
   }
-  lines.push(`Latest project check: ${latestPassing(conn, sliceId)}`);
+  const latest = latestPassing(conn, context.sliceId);
+  lines.push(latest === NO_PASSING_CHECK && !runsCheckBeforeReview(conn, context.runId, null)
+    ? 'Project check: runs in the Merge step after review approval (no pre-review test step is enabled on this workflow). Do not block approval waiting for a recorded project check run, and treat check-only acceptance items as verified at Merge.'
+    : `Latest project check: ${latest}`);
   if (reviewed?.rereview) lines.push(rereviewSection(reviewed.rereview));
   else if (reviewed?.scopeWarnedFiles && reviewed.scopeWarnedFiles.length > 0) lines.push(scopeWarningsSection(reviewed.scopeWarnedFiles));
   lines.push('Review the diff and read the code. Do not re-run checks, builds, linters or tests: Relay runs them.');
@@ -1170,7 +1198,7 @@ function reviewTask(conn: SqlConnection, context: StepContext, quick: boolean, r
   const rulings = quick ? '' : ' and your ruling on each acceptance check in `checks` (checkId, met, reason)';
   const paired = pairedWorkOf(conn, context.sliceId);
   const talk = paired ? pairingMessages(conn, paired.sessionId) : '';
-  return `Review the change in this folder against ${against}${briefOf(context.step)}${talk ? `\n\n${talk}` : ''}\n\n${reviewContext(conn, context.sliceId, reviewed)}\n\n`
+  return `Review the change in this folder against ${against}${briefOf(context.step)}${talk ? `\n\n${talk}` : ''}\n\n${reviewContext(conn, context, reviewed)}\n\n`
     + 'Then give exactly one verdict with the relay `verdict` tool: approve, approve_with_fixes, changes_needed or needs_decision, '
     + `with your \`summary\`, each of your \`findings\` (text, file, line, severity)${rulings}. Optionally add up to 5 \`lookClosely\` hunks (file, line, note) the owner should read closely.`;
 }
@@ -1192,7 +1220,7 @@ export function stepTask(
   }
   const replanned = (conn.prepare(REPLAN_NOTES).get(context.runId) as { summary: string | null } | undefined)?.summary;
   const notes = replanned ? `\n\nA first attempt failed and the slice was replanned. Follow the revised approach:\n${replanned}` : '';
-  const boundary = builds ? checkBoundary(conn) : '';
+  const boundary = builds ? checkBoundary(conn, context.runId, step.step_name) : '';
   const feedback = ownerFeedback(conn, context.runId);
   const asked = ownerAsk(feedback);
   if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder.${brief}${asked}${notes}${boundary}\n\n${done}`;
