@@ -3,12 +3,13 @@
 // (a missing tool, package, install or service; a broken import of the project's own code is a failure), or it timed out. Stopping or timing out kills the whole group, so no subshell or
 // background process outlives the run. Given a lease's budget, the shell is contained (`containment`: `taskset`, `nice`,
 // `ionice`, concurrency hints, `shell: false` wrappers) and its process tree sampled (`proc-metrics`) for `check_runs`.
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { checkBudget, contain, type ContainmentEnvironment, type ResourceBudget } from './containment';
+import { boxedLaunch, type JobBox } from '../sandbox/box';
+import { checkBudget, contain, type Contained, type ContainmentEnvironment, type ResourceBudget } from './containment';
 import { excerptFailures, excerptWithVerdicts, stripAnsi } from './log-excerpt';
 import { OutputTap, type TestCounts } from './output-tap';
 import { NO_METRICS, ProcSampler, type ProcMetrics, type SamplerOptions } from './proc-metrics';
@@ -51,6 +52,8 @@ export interface CommandOptions {
   readonly containment?: ContainmentEnvironment;
   /** How the process tree is sampled (tests replace it). */
   readonly sampling?: SamplerOptions;
+  /** Runs the shell inside the OS safety box when this host enforces one; its temp folder is released when the run is over. */
+  readonly sandbox?: JobBox;
 }
 
 /** What a run used and was given: its lease wait and CPU budget, and what its process tree used; each null when unknown. */
@@ -119,11 +122,26 @@ const OWN_SOURCE = /^(?:\.{1,2}\/|src\/|packages\/|\/(?!.*\/node_modules\/))/;
 /** Runs `command` and resolves however it ends; it never rejects. */
 export function runCommand(options: CommandOptions): Promise<CommandResult> {
   const started = Date.now();
-  if (options.signal?.aborted === true) return Promise.resolve(notRun('The command was stopped before it started', started, options));
-  if (options.checkDeps === true && missingInstall(options.cwd, options.command, options.repoRoot)) {
-    return Promise.resolve(notRun(`The dependencies are not installed: ${options.cwd} has package.json but no node_modules`, started, options));
+  let skipped: string | null;
+  try {
+    skipped = notStarting(options);
+  } catch (error) {
+    options.sandbox?.release();
+    throw error;
   }
-  return new Promise((resolve) => spawnRun(options, started, resolve));
+  if (skipped === null) return new Promise((resolve) => spawnRun(options, started, resolve));
+  // a run that never starts releases its box here; one that starts releases it when it ends (or `start` fails)
+  options.sandbox?.release();
+  return Promise.resolve(notRun(skipped, started, options));
+}
+
+/** Why the command is not started at all, or null. */
+function notStarting(options: CommandOptions): string | null {
+  if (options.signal?.aborted === true) return 'The command was stopped before it started';
+  if (options.checkDeps === true && missingInstall(options.cwd, options.command, options.repoRoot)) {
+    return `The dependencies are not installed: ${options.cwd} has package.json but no node_modules`;
+  }
+  return null;
 }
 
 function spawnRun(options: CommandOptions, started: number, resolve: (result: CommandResult) => void): void {
@@ -134,13 +152,13 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
   let ended: 'timed_out' | 'stopped' | null = null;
   let spawnError: NodeJS.ErrnoException | null = null;
 
-  const contained = contain('sh', ['-c', options.command], commandEnv(options.env), options.budget, options.containment);
-  const child = spawn(contained.file, contained.args, {
-    cwd: options.cwd, env: contained.env, detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  const over = options.onLaunch?.(child.pid);
-  contained.cgroup?.attach(child.pid);
-  const sampler = new ProcSampler(child.pid, options.sampling);
+  const launched = start(options);
+  if (typeof launched === 'string') {
+    resolve(notRun(launched, started, options));
+    return;
+  }
+  const { child, cgroup } = launched;
+  const { over, sampler } = watch(child, cgroup, options);
   const group = new ProcessGroup(child.pid);
   const stop = (why: 'timed_out' | 'stopped'): void => {
     ended ??= why;
@@ -168,6 +186,7 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
   child.stderr?.setEncoding('utf8').on('data', take(tap.stream()));
   child.once('error', (error: NodeJS.ErrnoException) => {
     spawnError = error;
+    options.sandbox?.release();
   });
   // The group leader is gone: whatever it left running in its group is ended too, so `close` (all pipes shut) follows.
   child.once('exit', (code, signal) => {
@@ -175,7 +194,8 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
     group.kill();
   });
   child.once('close', () => {
-    over?.();
+    options.sandbox?.release();
+    endLaunch(over);
     clearTimeout(wall);
     clearTimeout(idle);
     group.end();
@@ -189,7 +209,7 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
     const kept = passed || log === null ? Promise.resolve(null) : writeLog(options.logPath, log.text());
     const gone = ended === null ? undefined : group.ended();
     void Promise.all([sampler.stop(), kept, gone]).then(([metrics, logPath]) => {
-      contained.cgroup?.release();
+      cgroup?.release();
       resolve({
         passed,
         classification,
@@ -205,6 +225,62 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
       });
     });
   });
+}
+
+/**
+ * Contains and starts the command, inside the box when the options carry one. A string says why it could not start (a
+ * program the box hides, a layout it cannot hold); the box and cgroup are released then, and when anything here throws.
+ */
+function start(options: CommandOptions): { child: ChildProcess; cgroup: Contained['cgroup'] } | string {
+  // set by `wrap`, which runs inside `boxedLaunch`: containment wraps the environment a box lets in, so its caps never
+  // carry an inherited variable the box drops (a holder, as a plain variable assigned in a closure is not tracked)
+  const held: { cgroup: Contained['cgroup'] } = { cgroup: null };
+  const wrap = (file: string, args: readonly string[], env: NodeJS.ProcessEnv): Contained => {
+    const contained = contain(file, args, env, options.budget, options.containment);
+    held.cgroup = contained.cgroup;
+    return contained;
+  };
+  try {
+    const shell = { file: 'sh', args: ['-c', options.command], env: commandEnv(options.env) };
+    const launch = options.sandbox === undefined ? wrap(shell.file, shell.args, shell.env)
+      : boxedLaunch(options.sandbox, { ...shell, cwd: options.cwd, authorized: options.env, wrap });
+    return { child: spawn(launch.file, launch.args, { cwd: options.cwd, env: launch.env, detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] }), cgroup: held.cgroup };
+  } catch (error) {
+    options.sandbox?.release();
+    held.cgroup?.release();
+    if (error instanceof Error && error.message.startsWith('The safety box')) return error.message;
+    throw error;
+  }
+}
+
+/**
+ * Runs the launch hook and starts the cgroup and sampler of a run just spawned. If any of it throws, the run is killed
+ * and everything it holds released before the error is passed on: nothing else is wired to the child yet.
+ */
+function watch(child: ChildProcess, cgroup: Contained['cgroup'], options: CommandOptions): { over: (() => void) | undefined; sampler: ProcSampler } {
+  let over: (() => void) | undefined;
+  try {
+    over = options.onLaunch?.(child.pid);
+    cgroup?.attach(child.pid);
+    return { over, sampler: new ProcSampler(child.pid, options.sampling) };
+  } catch (error) {
+    // the run is abandoned with this error: a start failure the child reports later adds nothing to it
+    child.once('error', () => undefined);
+    new ProcessGroup(child.pid).end();
+    options.sandbox?.release();
+    cgroup?.release();
+    endLaunch(over);
+    throw error;
+  }
+}
+
+/** Calls the launch hook's end; one that throws is reported, never stopping the run's own cleanup or its result. */
+function endLaunch(over: (() => void) | undefined): void {
+  try {
+    over?.();
+  } catch (error) {
+    console.error('relay-engine: ending a check run\'s launch hook:', error);
+  }
 }
 
 /** Writes the run's log; a write that fails costs only the log, never the run's result. */

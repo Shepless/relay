@@ -508,6 +508,16 @@ test('an adoption cut off between the files and the branch is finished on restar
   await worktrees.commitPending(build, 'after');
   expect([sh(build.path, 'rev-parse', 'HEAD^'), sh(build.path, 'show', 'HEAD:returned.txt')]).toEqual([tip, 'local edit']);
 
+  // a job that moved HEAD off the recorded branch is refused even when the checkout is clean
+  sh(build.path, 'checkout', '--quiet', '--detach');
+  await expect(worktrees.commitPending(build, 'redirected')).rejects.toThrow(/no longer on its branch/);
+  sh(build.path, 'checkout', '--quiet', build.branch!);
+  // ... and so is one that turned its own branch ref into a link to main, which a host commit would follow
+  const own = sh(build.path, 'rev-parse', 'HEAD');
+  sh(build.path, 'symbolic-ref', `refs/heads/${build.branch!}`, 'refs/heads/main');
+  await expect(worktrees.commitPending(build, 'redirected')).rejects.toThrow(/no longer on its branch/);
+  sh(build.path, 'update-ref', '--no-deref', `refs/heads/${build.branch!}`, own);
+
   // a run that is over takes its unfinished result with it
   sh(build.path, 'reset', '--hard', '--quiet', inputCommit);
   await cutOff();

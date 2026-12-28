@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Leased } from './containment';
 import { runCheck } from '../execution/check-execution';
+import { canEnforce, testBox } from '../sandbox/box.fixture';
 import { processState } from './process-state.fixture';
 import { runCommand } from './run-command';
 import { CARGO_FAILED, GO_FAILED, NO_ENVIRONMENT, PYTEST_FAILED, PYTEST_NO_MODULE, TAP_FAILED, VITEST_FAILED, VITEST_REPORT } from './run-command.fixture';
@@ -204,6 +205,42 @@ describe('environment', () => {
     const command = 'printf %s "${NODE_ENV-unset}"';
     expect((await runCommand({ command, cwd: dir })).output).toBe('unset');
     expect((await runCommand({ command, cwd: dir, env: { NODE_ENV: 'production' } })).output).toBe('production');
+  });
+});
+
+describe('safety box', () => {
+  const boxes: string[] = [];
+  afterEach(() => boxes.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
+  const boxed = () => { const box = testBox(dir); boxes.push(box.siteDir); return box; };
+
+  test('a boxed run swaps Home and temp only where the OS enforces, keeps containment caps, and always releases its temp folder', async () => {
+    vi.stubEnv('VITEST_MAX_WORKERS', '3'); // inherited, and equal to the cap: still the job's
+    vi.stubEnv('MAKEFLAGS', 'DEPLOY_TOKEN=mk'); // an inherited Make assignment: a box drops it before the cap is added
+    const box = boxed();
+    const budget = { cpuCores: 3, nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' } as const;
+    const result = await runCommand({ command: 'printf %s "${RELAY_SANDBOX-unboxed} $VITEST_MAX_WORKERS $MAKEFLAGS"', cwd: dir, budget, sandbox: box });
+    expect(result).toMatchObject({ passed: true, output: canEnforce() ? '1 3 -j3' : 'unboxed 3 DEPLOY_TOKEN=mk -j3' });
+    expect(existsSync(box.env.TMPDIR!)).toBe(false);
+    box.release();
+  });
+
+  test('a run that cannot start, is stopped first or lacks its install still releases the box', async () => {
+    const stopped = new AbortController();
+    stopped.abort();
+    writeFileSync(join(dir, 'package.json'), '{}');
+    const runs = [{ cwd: join(dir, 'missing') }, { cwd: dir, signal: stopped.signal }, { cwd: dir, checkDeps: true }];
+    for (const run of runs) {
+      const box = boxed();
+      expect((await runCommand({ command: 'true', ...run, sandbox: box })).classification).toBe('did_not_run');
+      expect(existsSync(box.env.TMPDIR!)).toBe(false);
+    }
+    // a launch hook that throws: the started run is killed and its box released before the error is passed on
+    const box = boxed();
+    let pid: number | undefined;
+    const onLaunch = (started: number | undefined) => { pid = started; throw new Error('hook failed'); };
+    await expect(runCommand({ command: 'sleep 30', cwd: dir, sandbox: box, onLaunch })).rejects.toThrow('hook failed');
+    expect(existsSync(box.env.TMPDIR!)).toBe(false);
+    await vi.waitFor(() => expect(processState(pid!)).not.toBe('live'));
   });
 });
 

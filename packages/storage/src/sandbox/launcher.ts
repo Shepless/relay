@@ -131,29 +131,40 @@ function wrapJobEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   return Object.fromEntries(Object.entries(definedEnv(env)).map(([key, value], i) => [`RELAY_SANDBOX_ENV_${i}`, `${key}=${value}`]));
 }
 
-function linuxCommand(policy: SandboxPolicy, file: string, args: readonly string[], env: NodeJS.ProcessEnv, host: SandboxHost): SandboxCommand | null {
+type Launcher = (policy: SandboxPolicy, file: string, args: readonly string[], env: NodeJS.ProcessEnv) => SandboxCommand;
+
+function linuxLauncher(host: SandboxHost): Launcher | null {
   const prctl = PRCTL_NUMBER[host.arch];
   const perl = host.systemBinary('perl');
   if (!prctl || !perl || host.landlockAbi(perl) < MIN_ABI) return null;
-  const grants = [
-    ...readableRoots(policy.protect, host).flatMap((path) => ['r', path]),
-    ...policy.read.flatMap((path) => ['r', path]),
-    ...policy.write.flatMap((path) => ['w', path]),
-  ];
-  return { file: perl, args: ['-e', LANDLOCK_PL, '--', prctl, ...grants, '--', file, ...args], env: wrapJobEnv(env) };
+  return (policy, file, args, env) => {
+    const grants = [
+      ...readableRoots(policy.protect, host).flatMap((path) => ['r', path]),
+      ...policy.read.flatMap((path) => ['r', path]),
+      ...policy.write.flatMap((path) => ['w', path]),
+    ];
+    return { file: perl, args: ['-e', LANDLOCK_PL, '--', prctl, ...grants, '--', file, ...args], env: wrapJobEnv(env) };
+  };
 }
 
-function darwinCommand(policy: SandboxPolicy, file: string, args: readonly string[], env: NodeJS.ProcessEnv, host: SandboxHost): SandboxCommand | null {
+function darwinLauncher(host: SandboxHost): Launcher | null {
   const exec = host.systemBinary('sandbox-exec');
   if (!exec) return null;
-  const params = (prefix: string, paths: readonly string[]) => paths.flatMap((path, i) => ['-D', `${prefix}${i}=${path}`]);
-  const profile = seatbeltProfile({ protect: policy.protect.length, read: policy.read.length, write: policy.write.length });
-  return { file: exec, args: [...params('P', policy.protect), ...params('R', policy.read), ...params('W', policy.write), '-p', profile, file, ...args], env: definedEnv(env) };
+  return (policy, file, args, env) => {
+    const params = (prefix: string, paths: readonly string[]) => paths.flatMap((path, i) => ['-D', `${prefix}${i}=${path}`]);
+    const profile = seatbeltProfile({ protect: policy.protect.length, read: policy.read.length, write: policy.write.length });
+    return { file: exec, args: [...params('P', policy.protect), ...params('R', policy.read), ...params('W', policy.write), '-p', profile, file, ...args], env: definedEnv(env) };
+  };
+}
+
+/** Resolve once per launch, before callers prepare box-only arguments and environment. */
+export function sandboxLauncher(host: SandboxHost): Launcher | null {
+  if (host.platform === 'linux') return linuxLauncher(host);
+  if (host.platform === 'darwin') return darwinLauncher(host);
+  return null;
 }
 
 /** `file args` with `env` as it must be spawned to run inside `policy`; null when this host has no launcher. No shell is involved. */
 export function sandboxCommand(policy: SandboxPolicy, file: string, args: readonly string[], env: NodeJS.ProcessEnv, host: SandboxHost = realSandboxHost): SandboxCommand | null {
-  if (host.platform === 'linux') return linuxCommand(policy, file, args, env, host);
-  if (host.platform === 'darwin') return darwinCommand(policy, file, args, env, host);
-  return null;
+  return sandboxLauncher(host)?.(policy, file, args, env) ?? null;
 }

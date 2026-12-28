@@ -388,6 +388,12 @@ export class Worktrees {
    */
   async commitPending(worktree: Worktree, message: string): Promise<void> {
     await this.assertNoneLanding(worktree);
+    // A job can rewrite its own HEAD (or a `.git` file), and its own branch ref into a symref (`ref: refs/heads/main`); this
+    // commit runs outside any box, so it must land on the recorded branch only.
+    const ref = worktree.branch && `refs/heads/${worktree.branch}`;
+    if (ref && ((await currentBranch(worktree.path)) !== ref || (await gitTest(worktree.path, ['symbolic-ref', '--quiet', ref])))) {
+      throw new Error(`${worktree.path} is no longer on its branch ${worktree.branch}: refusing to commit`);
+    }
     if ((await runGit(worktree.path, ['status', '--porcelain'])).trim() === '') return;
     await runGit(worktree.path, ['add', '-A']);
     await runGit(worktree.path, ['commit', '--quiet', '--no-verify', '-m', message]);
