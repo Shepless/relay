@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, onTestFinished, test } from 'vitest';
@@ -13,7 +13,7 @@ const BOUNDED = /--connect-timeout \d+ --max-time \d+/;
 const linesOf = (text: string) => text.trim().split('\n');
 
 function installDir() {
-  const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'relay-install-')));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -59,7 +59,7 @@ function fakeNode(dir: string, version: string): void {
 }
 
 const RUNTIME_FILES = ['relay-cli.mjs', 'relay-server.mjs', 'relay-engine.mjs', 'relay-mcp.mjs', 'web/index.html'];
-const releases = mkdtempSync(join(tmpdir(), 'relay-releases-'));
+const releases = realpathSync(mkdtempSync(join(tmpdir(), 'relay-releases-')));
 const packed = new Map<string, string>();
 afterAll(() => rmSync(releases, { recursive: true, force: true }));
 
