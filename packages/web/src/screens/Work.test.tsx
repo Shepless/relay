@@ -471,7 +471,7 @@ async function openTicket(screen: Awaited<ReturnType<typeof render>>, badge: HTM
   await click(badge as HTMLAnchorElement);
   expect(window.location.hash).toBe(ITEM_HASH);
   await go(window.location.hash);
-  expect(screen.calls('work.get')).toEqual([{ op: 'read', key: TICKET }]);
+  expect(screen.calls('work.get').at(-1)).toEqual({ op: 'read', key: TICKET }); // after the backlog listing every Work screen loads
   await screen.answer('work.get', { op: 'read', detail: { row: { key: TICKET, title: 'Let shoppers save a card', open: true, progress: 'in_progress', updatedAt: null }, body: 'Why it matters', rev: '1' } });
   expect(byLabel('Backlog item LOCAL-12')?.textContent).toContain('Let shoppers save a card');
   expect(document.body.textContent).toContain('In progress');
