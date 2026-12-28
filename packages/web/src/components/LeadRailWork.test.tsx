@@ -151,7 +151,7 @@ test('the Architecture review under way is one Active card: its pass agent is no
   act(() => link('Cancel').click());
   expect(sent.filter(frame => frame.type === 'rpc.call')).toEqual([expect.objectContaining({ projectId: 'p1', call: { name: 'architecture.act', input: { op: 'cancel' } } })]);
   act(() => link('Open Architecture').click());
-  expect(window.location.hash).toBe('#/p/p1/architecture');
+  expect(window.location.hash).toBe('#/p/p1/architecture?mode=architecture');
 });
 
 test('a step running several models is one playbook card listing each lane, its lane agents are not listed again, and a lane opens its own transcript', () => {
