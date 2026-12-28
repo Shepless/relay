@@ -65,11 +65,13 @@ test.each(['visudo', 'mv'])('a failed %s leaves the rule as it was and removes t
   expect(left()).toEqual({ files: ['owner', 'relay'], relay: RELAY_SUDOERS.policy, owner: FOREIGN });
 });
 
-test('drop_admin waits for the install queue, then answers with the admin status asked again even when the full scan fails', async () => {
+test('drop_admin waits for the install queue, then answers with the admin status asked again, and keeps it, even when an expired scan fails', async () => {
   let scans = 0;
+  let clock = 0;
   const cached: WorkerCapabilities = { os: 'linux', arch: 'x64', cpuCores: 1, memoryMb: 1, tools: [], browser: { ready: false }, webgl: { ready: false }, admin: 'relay_rule' };
-  const capabilities = freshCapabilities(async () => ((scans += 1) === 1 ? cached : Promise.reject(new Error('no temporary folder'))));
+  const capabilities = freshCapabilities(async () => ((scans += 1) === 1 ? cached : Promise.reject(new Error('no temporary folder'))), () => clock);
   await capabilities();
+  clock = 2 * 60 * 60 * 1_000; // the last full scan is now too old to be answered without scanning again
   const sent: WorkerFrame[] = [];
   const session = { signal: new AbortController().signal, send: (frame: WorkerFrame) => void sent.push(frame) };
   let release = (): void => undefined;
@@ -90,5 +92,8 @@ test('drop_admin waits for the install queue, then answers with the admin status
   release();
   await expect.poll(() => sudo.at(-1)).toBe(`mv -f ${staging} ${RELAY_SUDOERS.file}`);
   await expect.poll(() => sent.length).toBe(1);
-  expect(sent[0]).toMatchObject({ type: 'admin_dropped', requestId: 'r', ok: true, error: null, capabilities: { admin: 'none' } });
+  expect(sent[0]).toMatchObject({ type: 'admin_dropped', requestId: 'r', ok: true, error: null, capabilities: { ...cached, admin: 'none' } });
+  // a later answer built on the last scan (such as a sign-in check) does not bring the old rule back
+  expect((await capabilities.setSignedIn('claude', true)).admin).toBe('none');
+  expect(scans).toBe(2);
 });

@@ -57,7 +57,7 @@ export interface AdminDropOptions {
   /** The install queue: the rule is never dropped while an install that already checked for `sudo` is still running. */
   readonly queue: <T>(work: () => Promise<T>) => Promise<T>;
   readonly run?: Sudo;
-  /** Asked again after the attempt, so the reply says what is true now even when the rest of the scan fails. */
+  /** Asked again after the attempt and recorded in the last answer, so the reply says what is true now even when the rest of the scan fails. */
   readonly probe?: () => Promise<Admin>;
   readonly log: (line: string) => void;
 }
@@ -67,8 +67,9 @@ export function createAdminDrop({ capabilities, queue, run = sudo, probe = () =>
     const error = await queue(() => dropAdmin({ run })).then(() => null, (failed: unknown) => (failed instanceof Error ? failed.message : String(failed)).slice(0, 500));
     log(error === null ? 'Dropped Relay’s permanent admin rule' : `Could not drop Relay’s admin rule: ${error}`);
     await capabilities.idle();
-    const [found, admin] = await Promise.all([capabilities.refresh().catch(() => capabilities()), probe()]);
-    session.send({ type: 'admin_dropped', requestId, ok: error === null, error, capabilities: { ...found, admin } });
+    // a failed scan keeps the last answer, whatever its age, so the reply (and every later one) carries the status asked again
+    const [, admin] = await Promise.all([capabilities.refresh().catch(() => undefined), probe()]);
+    session.send({ type: 'admin_dropped', requestId, ok: error === null, error, capabilities: await capabilities.setAdmin(admin) });
   };
   return {
     /** Takes a `drop_admin` frame; false for any other. */

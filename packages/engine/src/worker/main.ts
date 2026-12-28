@@ -156,6 +156,7 @@ async function run(deps: WorkerDeps): Promise<number> {
         return agents.capabilities(found);
       },
       idle: () => probed.idle(),
+      setAdmin: async (admin: NonNullable<WorkerCapabilities['admin']>) => agents.capabilities(await probed.setAdmin(admin)),
     });
     const installs = createToolInstalls({ home: deps.home, capabilities, supervise: supervision.track, log, installed: () => useOwnTools(deps.home), ...deps.install });
     const adminDrop = createAdminDrop({ capabilities, queue: installs.exclusive, log });

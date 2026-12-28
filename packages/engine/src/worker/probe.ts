@@ -81,6 +81,8 @@ export interface Capabilities {
   idle(): Promise<void>;
   /** Records a newer answer about one AI tool without probing the whole machine again. */
   setSignedIn(tool: WorkerAiTool, signedIn: boolean): Promise<WorkerCapabilities>;
+  /** Records a newer answer about admin rights without probing the whole machine again. */
+  setAdmin(admin: NonNullable<WorkerCapabilities['admin']>): Promise<WorkerCapabilities>;
 }
 
 /** Probes on first use, then again only once the last answer is old. */
@@ -93,15 +95,17 @@ export function freshCapabilities(probe: () => Promise<WorkerCapabilities>, now:
       .then((found) => (last = { found, at: now() }).found)
       .finally(() => (probing = undefined)));
   const current = async (): Promise<WorkerCapabilities> => (!last || now() - last.at > PROBE_MAX_AGE_MS ? refresh() : last.found);
+  /** Changes the last answer whatever its age: the owner is waiting on this one, and an old probe is redone at the next connection. */
+  const amend = async (change: (found: WorkerCapabilities) => WorkerCapabilities): Promise<WorkerCapabilities> => {
+    if (!last) await current();
+    last = { found: change(last!.found), at: last!.at };
+    return last.found;
+  };
   return Object.assign(current, {
     refresh,
     idle: async (): Promise<void> => void (await probing?.catch(() => undefined)),
-    async setSignedIn(tool: WorkerAiTool, signedIn: boolean): Promise<WorkerCapabilities> {
-      if (!last) await current();
-      // whatever its age: the owner is waiting on this answer, and an old probe is redone at the next connection
-      const { found, at } = last!;
-      last = { found: { ...found, tools: found.tools.map((each) => (each.name === tool ? { ...each, signedIn } : each)) }, at };
-      return last.found;
-    },
+    setSignedIn: (tool: WorkerAiTool, signedIn: boolean): Promise<WorkerCapabilities> =>
+      amend((found) => ({ ...found, tools: found.tools.map((each) => (each.name === tool ? { ...each, signedIn } : each)) })),
+    setAdmin: (admin: NonNullable<WorkerCapabilities['admin']>): Promise<WorkerCapabilities> => amend((found) => ({ ...found, admin })),
   });
 }
