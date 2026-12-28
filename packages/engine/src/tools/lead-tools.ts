@@ -74,6 +74,7 @@ type TurnArtifact = { readonly type: 'file'; readonly path: string; readonly lin
 const MOST_QUESTIONS = 4;
 const CURRENT = { slice: 'SELECT state, milestone_id AS milestoneId, revision FROM slices WHERE id = ?', milestone: 'SELECT revision, code FROM milestones WHERE id = ?' } as const;
 /** The slice the dispatch's run builds (none for a run Lead coordinates itself), through the dispatch's primary key. */
+const DISPATCH_LANE = "SELECT json_extract(config_json, '$.lane') AS lane FROM step_dispatches WHERE id = ? AND json_extract(config_json, '$.round') IS NOT NULL";
 const DISPATCH_SLICE = 'SELECT r.slice_id AS sliceId FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ? AND r.slice_id IS NOT NULL';
 interface Current { slice: { state: string; milestoneId: string; revision: number }; milestone: { revision: number; code: string | null } }
 const ADD_DECISION = `INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at)
@@ -158,10 +159,16 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
   /** Adds `artifact` to the card of the caller's turn in flight; false when it has none (a worker outside any chat turn). */
   const showArtifact = (caller: ToolCaller, artifact: TurnArtifact, extra: Readonly<Record<string, unknown>> = {}): boolean =>
     places.post(caller.sessionId, { sessionUpdate: 'notice', noticeKind: 'turn_artifact', text: JSON.stringify(artifact), ...extra });
+  /** The 0-based parallel lane a worker's dispatch runs in (tagged in its `config_json`); undefined for a single-model step or a session outside a run. */
+  const laneOfDispatch = (dispatchId: string | null): number | undefined => {
+    if (dispatchId === null) return undefined;
+    const row = conn.prepare(DISPATCH_LANE).get(dispatchId) as { lane: number | null } | undefined;
+    return row?.lane ?? undefined;
+  };
   /** Keeps a report (Markdown) or design (HTML) in the project's records folder, shown on the turn's card. */
   const keep = async (type: 'report' | 'design', args: Args, caller: ToolCaller): Promise<{ path: string }> => {
     const title = text(args, 'title');
-    const path = await keepRecord(conn, places.recordsDir, type, title, text(args, type === 'report' ? 'markdown' : 'html'));
+    const path = await keepRecord(conn, places.recordsDir, type, title, text(args, type === 'report' ? 'markdown' : 'html'), laneOfDispatch(caller.dispatchId));
     showArtifact(caller, { type, title, path });
     return { path };
   };

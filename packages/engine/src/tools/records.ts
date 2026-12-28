@@ -7,16 +7,17 @@ import { dirname, join, sep } from 'node:path';
 import { changingRecords, indexRecord } from '../files/record-index';
 
 /** A file name for `title`: lowercase words joined by dashes. */
-const fileName = (title: string, extension: string): string =>
-  `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'untitled'}.${extension}`;
+const fileName = (title: string, extension: string, lane?: number): string =>
+  `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'untitled'}${lane === undefined ? '' : `-lane-${lane + 1}`}.${extension}`;
 
 /** Creates or overwrites `file`, refusing to write through a link. */
 const WRITE_NO_LINK = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW;
 
-/** Keeps and indexes a report or design titled `title` in `recordsDir`; answers its path there ("reports/x.md", "designs/x.html"). */
-export function keepRecord(conn: SqlConnection, recordsDir: string, type: 'report' | 'design', title: string, content: string): Promise<string> {
+/** Keeps and indexes a report or design titled `title` in `recordsDir`; answers its path there ("reports/x.md", "designs/x.html").
+ * A parallel lane passes its 0-based `lane` so same-titled saves from sibling lanes stay in separate files ("x-lane-2.md"); a single-model save omits it. */
+export function keepRecord(conn: SqlConnection, recordsDir: string, type: 'report' | 'design', title: string, content: string, lane?: number): Promise<string> {
   const [folder, extension] = type === 'report' ? ['reports', 'md'] : ['designs', 'html'];
-  const path = `${folder}/${fileName(title, extension)}`;
+  const path = `${folder}/${fileName(title, extension, lane)}`;
   return changingRecords(conn, async () => {
     await mkdir(join(recordsDir, folder), { recursive: true });
     if (!(await lstat(join(recordsDir, folder))).isDirectory()) throw new Error(`${folder} is not a folder`);

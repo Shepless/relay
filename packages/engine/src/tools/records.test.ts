@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { openProjectDatabase } from '@relay-v3/storage';
+import { mkdirSync, readFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { assertSavedRecord, projectFileLocation, projectUploadsDir } from './records';
+import { assertSavedRecord, keepRecord, projectFileLocation, projectUploadsDir } from './records';
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -36,4 +37,13 @@ test('a saved doc or upload passes; a missing file, a folder and a link out of i
   for (const path of ['docs/none.md', 'uploads/none.pdf', 'uploads/dir.d', 'docs/link.md', 'uploads/link.pdf']) {
     await expect(assertSavedRecord(recordsDir, path)).rejects.toThrow(`no saved record at ${path}`);
   }
+});
+
+test('parallel lanes saving the same title keep separate reports, while a single-model save keeps its plain name', async () => {
+  const { data, recordsDir } = dataDir();
+  const conn = openProjectDatabase(join(data, 'project.db'), () => 42);
+  const paths = await Promise.all([0, 1].map((lane) => keepRecord(conn, recordsDir, 'report', 'Review', `lane ${lane}`, lane)));
+  const plain = await keepRecord(conn, recordsDir, 'report', 'Review', 'solo');
+  expect([paths, plain]).toEqual([['reports/review-lane-1.md', 'reports/review-lane-2.md'], 'reports/review.md']);
+  expect(paths.map((path) => readFileSync(join(recordsDir, path), 'utf8'))).toEqual(['lane 0', 'lane 1']);
 });
