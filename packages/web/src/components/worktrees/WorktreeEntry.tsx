@@ -6,11 +6,12 @@ import { Menu } from '../relay/Menu';
 import { FlatList, FlatListRow, StatusRow } from '../relay/Panel';
 import { WorkStatus } from '../SliceRow';
 import { NewWorktreeModal } from './NewWorktreeModal';
+import { workspaceStateOf } from './worktree-state';
 
 /** How many worktrees are being worked in, from the live `worktrees` view. */
 function useOpenCount(projectId: string): number | null {
   const listing = useLastReady(useView({ name: 'worktrees', projectId }));
-  return listing === null ? null : listing.workspaces.filter((each) => each.state === 'working').length;
+  return listing === null ? null : listing.workspaces.filter((each) => workspaceStateOf(each) === 'working').length;
 }
 
 /** Above the milestone list: `Worktrees`, opening their own page. */

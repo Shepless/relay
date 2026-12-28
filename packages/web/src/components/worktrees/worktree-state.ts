@@ -8,6 +8,14 @@ export const PAIRING_AGENT = 'Coder';
 export type Workspace = ViewValue<'worktrees'>['workspaces'][number];
 type Settings = RpcOutput<'release.settings'>;
 
+/**
+ * Where a pairing workspace stands (`working`, `handed_off`, `discarded`). Read through here because a workspace also
+ * carries the `sliceId` its hand-off made, so the slice-status gate would mistake its own `state` for a slice's.
+ */
+export function workspaceStateOf(workspace: Pick<Workspace, 'state'>): Workspace['state'] {
+  return workspace.state;
+}
+
 /** Where a hand-off lands: the target branch, or a pull request against it. */
 export interface HandOffTarget {
   readonly pullRequest: boolean;
@@ -75,9 +83,9 @@ function isMerged(task: QuickTask): boolean {
 export function groupWorkspaces(workspaces: readonly Workspace[], tasks: readonly QuickTask[]) {
   const merged = (workspace: Workspace) => workspace.sliceId !== null && tasks.some((task) => task.sliceId === workspace.sliceId && isMerged(task));
   return {
-    open: workspaces.filter((each) => each.state === 'working'),
-    handedOff: workspaces.filter((each) => each.state === 'handed_off' && !merged(each)),
-    merged: workspaces.filter((each) => each.state === 'handed_off' && merged(each)),
+    open: workspaces.filter((each) => workspaceStateOf(each) === 'working'),
+    handedOff: workspaces.filter((each) => workspaceStateOf(each) === 'handed_off' && !merged(each)),
+    merged: workspaces.filter((each) => workspaceStateOf(each) === 'handed_off' && merged(each)),
   };
 }
 

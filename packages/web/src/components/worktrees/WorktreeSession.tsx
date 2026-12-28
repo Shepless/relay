@@ -14,7 +14,7 @@ import { StatusDot } from '../relay/Status';
 import { PairChat } from './PairChat';
 import { PairDiff, PairPreview, useWorkspaceDiff } from './PairStage';
 import { DiscardConfirm, HandOffModal } from './WorktreeActions';
-import { handOffBlocker, handOffWords, progressOf, replyOf, targetOf, type HandOffTarget, type Workspace } from './worktree-state';
+import { handOffBlocker, handOffWords, progressOf, replyOf, targetOf, workspaceStateOf, type HandOffTarget, type Workspace } from './worktree-state';
 
 /** Where hand-off lands, or (while it is null) why not yet: still reading the delivery settings, or why they could not be read. */
 type TargetRead = { readonly target: HandOffTarget; readonly problem: null } | { readonly target: null; readonly problem: string };
@@ -45,7 +45,7 @@ export function WorktreeSession({ projectId, sessionId, onBack }: SessionProps) 
   const listing = useLastReady(useView({ name: 'worktrees', projectId }));
   if (listing === null) return <div role="status" aria-label="Loading worktree" aria-busy="true" className="flex flex-col gap-3 p-4"><Skeleton className="shimmer h-5 w-1/3" /><Skeleton className="shimmer h-5 w-1/2" /></div>;
   const workspace = listing.workspaces.find((each) => each.sessionId === sessionId);
-  if (workspace === undefined || workspace.state === 'discarded') {
+  if (workspace === undefined || workspaceStateOf(workspace) === 'discarded') {
     return <EmptyState icon="git-branch" title="This worktree is gone" description="It was discarded. Main is unchanged." action={<Button variant="primary" onClick={onBack}>Back to worktrees</Button>} />;
   }
   return <OpenSession projectId={projectId} workspace={workspace} onBack={onBack} />;
@@ -57,7 +57,7 @@ type Changes = ReturnType<typeof useWorkspaceDiff>;
 function OpenSession({ projectId, workspace, onBack }: { readonly projectId: string; readonly workspace: Workspace; readonly onBack: () => void }) {
   const { sessionId } = workspace;
   const socket = useTransport();
-  const locked = workspace.state === 'handed_off';
+  const locked = workspaceStateOf(workspace) === 'handed_off';
   const stream = useChatItems(socket, projectId, sessionId);
   const reply = replyOf(stream.turns, stream.queued);
   const changes = useWorkspaceDiff(projectId, sessionId, `${stream.newest?.ordinal ?? 0}:${reply}`, true);
@@ -91,7 +91,7 @@ interface BannerProps {
 
 /** Above the panes: why hand-off waits while the session is open; once handed off, its progress. */
 function SessionBanner({ projectId, workspace, landing, blocker, files }: BannerProps) {
-  if (workspace.state !== 'handed_off') return blocker === null ? null : <p role="status" className={bannerLine}>{blocker}</p>;
+  if (workspaceStateOf(workspace) !== 'handed_off') return blocker === null ? null : <p role="status" className={bannerLine}>{blocker}</p>;
   if (landing.target === null) return <p role="status" className={bannerLine}>{landing.problem}</p>;
   return <HandedOff projectId={projectId} workspace={workspace} target={landing.target} files={files} />;
 }
