@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { approves, DUAL_REVIEWERS, hasFallbackSlot, mergeCheckRulings, mergeLookClosely, mergeRulings, reviewRound } from './dual-review';
 import { commitMoves, holdOf, stepLabel, writeMove, type HoldDetail, type Move, type Outcome, type Report, type UnifiedHold } from './fsm';
 import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, recheckStep, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
+import { attachPaired } from './paired';
 import { RemoteJobError } from './remote-jobs';
 import { RuntimeStore, WORKER_LOST, type Counters, type Decision, type DispatchEnd, type SliceRuntime, type TriedRoute } from './runtime';
 
@@ -219,13 +220,16 @@ export class WorkflowRunner {
     });
   }
 
-  /** Starts a queued slice on `workflow`: opens its run on a snapshot of the workflow and makes it active. */
-  start(sliceId: string, workflow: Workflow): void {
+  /** Starts a queued slice on `workflow`: opens its run on a snapshot of the workflow and makes it active; a handed-off pairing workspace (`pairedWorktreeId`) is attached to the run in the same transaction. */
+  start(sliceId: string, workflow: Workflow, pairedWorktreeId?: string): void {
     const first = nextStep(workflow, null);
     if (!first) throw problem('workflow_has_no_steps', { workflow: workflow.title }, `Workflow ${workflow.slug} has no enabled step to run`);
     const at = this.now();
     this.conn.transaction(() => {
       const runId = this.store.openRun(sliceId, workflow, at);
+      if (pairedWorktreeId !== undefined && !attachPaired(this.conn, pairedWorktreeId, runId)) {
+        throw problem('slice_changed', undefined, `The pairing workspace of ${sliceId} is no longer free to deliver from`);
+      }
       this.write({ sliceId, event: 'start', from: 'queued', to: 'active', step: first.step_name, runId, at, data: { workflow: workflow.slug } });
     });
   }

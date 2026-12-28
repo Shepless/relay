@@ -47,6 +47,7 @@ import { insertCheckRun, parallelOf, PLACED_TIMEOUT_MS } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { CheckoutRefusedError, clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { recordDispatchHandoff, RuntimeStore, type SliceRuntime } from './runtime';
+import { missingWorkspaceHold, pairedWorkOf, pairingMessages } from './paired';
 import { checkRepairScope, pathsIn, rootedPath, type ScopeInput } from './scope-guard';
 import { stepIdentity } from './step-prompts';
 import { buildSliceTask } from './slice-prompt';
@@ -177,6 +178,8 @@ const RELEASE_SOURCE = `SELECT r.title, r.idempotency_key AS releaseKey,
 const failed = (summary: string, route?: StepSlotConfig, failureKind?: FailureKind): StepResult =>
   ({ outcome: 'failed', summary, ...(route ? { route } : {}), ...(failureKind ? { failureKind } : {}) });
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+/** A paired run whose workspace is gone: held for the owner, never rebuilt on an empty copy. */
+const pairedGone = (): StepResult => ({ outcome: 'failed', summary: missingWorkspaceHold().reason, hold: missingWorkspaceHold() });
 /** A step no machine could take: no route is named, so no model attempt is spent and nothing is ruled. */
 const heldForMachine = (error: NoMachineError): StepResult => ({ outcome: 'failed', summary: error.message, hold: error.hold });
 
@@ -570,6 +573,7 @@ function checkStep(deps: LiveDeps): StepAdapter {
   return {
     async run({ sliceId, runId, dispatchId, step, signal, heartbeat }) {
       const build = deps.worktrees.buildFor(runId);
+      if (!build && pairedWorkOf(deps.conn, sliceId)) return pairedGone();
       if (!build) return failed(`Run ${runId} has no build worktree to check`, undefined, 'did_not_run');
       let ran: CheckRun;
       try {
@@ -605,6 +609,7 @@ function modelStep(deps: LiveDeps): StepAdapter {
     async run(context) {
       if (context.step.step_name === RESOLVE_CONFLICT) return resolveConflict(deps, context);
       if (context.step.step_name === REBASE_REPAIR) return rebaseRepair(deps, context);
+      if (pairedWorkOf(deps.conn, context.sliceId) && !deps.worktrees.buildFor(context.runId)) return pairedGone();
       const routed = routeModelStep(deps, context);
       if ('outcome' in routed) return routed;
       try {
@@ -1163,7 +1168,9 @@ function reviewTask(conn: SqlConnection, context: StepContext, quick: boolean, r
   const decisions = context.decisions.map((d) => `${d.n}. ${d.sentence} (${d.reason})`).join('\n') || 'None recorded.';
   const against = quick ? "the task's intent above." : `the slice's plan and the milestone's decisions:\n${decisions}`;
   const rulings = quick ? '' : ' and your ruling on each acceptance check in `checks` (checkId, met, reason)';
-  return `Review the change in this folder against ${against}${briefOf(context.step)}\n\n${reviewContext(conn, context.sliceId, reviewed)}\n\n`
+  const paired = pairedWorkOf(conn, context.sliceId);
+  const talk = paired ? pairingMessages(conn, paired.sessionId) : '';
+  return `Review the change in this folder against ${against}${briefOf(context.step)}${talk ? `\n\n${talk}` : ''}\n\n${reviewContext(conn, context.sliceId, reviewed)}\n\n`
     + 'Then give exactly one verdict with the relay `verdict` tool: approve, approve_with_fixes, changes_needed or needs_decision, '
     + `with your \`summary\`, each of your \`findings\` (text, file, line, severity)${rulings}. Optionally add up to 5 \`lookClosely\` hunks (file, line, note) the owner should read closely.`;
 }

@@ -19,6 +19,7 @@ import type { AbTestRunner } from './abtest-runner';
 import { LEAD_CHAT, type PlaybookRunner } from './playbook-runner';
 import { quickFileHints, quickIntent, quickTaskId, quickTitle } from './quick-task';
 import { laneOf, REBASE_REPAIR, repairsLeft, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
+import { missingWorkspaceHold, pairedWorkflow, pairedWorkOf } from './paired';
 import { nextStep, WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { LandingWatch, type LandingEnd } from './landing-watch';
@@ -426,7 +427,7 @@ export class PipelineCoordinator {
     const routable = ({ id, slug }: OnUsage): boolean => {
       const loaded = this.runtime.load(id);
       const rt = loaded && this.conn.transaction(() => this.refreshModels(loaded));
-      return (rt ? routeHold(this.conn, rt, availability, replanStepOf(this.options.snapshots())) : startHold(workflows.find((each) => each.slug === slug), slug, availability)) === null;
+      return (rt ? routeHold(this.conn, rt, availability, replanStepOf(this.options.snapshots())) : this.queuedHold(id, workflows.find((each) => each.slug === slug), slug, availability).hold) === null;
     };
     this.lift(routable);
     this.lift(routable, ON_MODEL);
@@ -817,19 +818,32 @@ export class PipelineCoordinator {
     if (room <= 0) return;
     let held = false;
     for (const { id, slug } of this.conn.prepare(STARTABLE).all(room) as { id: string; slug: string }[]) {
-      if (this.halting.has(id)) continue;
-      const workflow = workflows.find((candidate) => candidate.slug === slug);
-      const hold = startHold(workflow, slug, availability);
-      held ||= hold !== null;
-      if (hold) {
-        commitMoves(this.conn, this.report, ['held'], (write) => write({ sliceId: id, event: 'hold', at: this.now(), hold }));
-      } else if (workflow) {
-        this.runner.start(id, workflow);
-        this.drive(id);
-      }
+      if (!this.halting.has(id)) held = this.startQueued(id, workflows.find((candidate) => candidate.slug === slug), slug, availability) || held;
     }
     // A held slice leaves the queue: those behind it start in its place.
     if (held) this.pump();
+  }
+
+  /**
+   * What a queued slice starts on and what holds it. A handed-off pairing workspace skips the build (checked here, before
+   * any model is asked for), so only the steps it will run need a model; one whose workspace is gone holds, never starting on an empty copy.
+   */
+  private queuedHold(sliceId: string, found: Workflow | undefined, slug: string, availability: Availability): { hold: UnifiedHold | null; workflow: Workflow | undefined; paired: string | null } {
+    const work = pairedWorkOf(this.conn, sliceId);
+    if (!work) return { hold: startHold(found, slug, availability), workflow: found, paired: null };
+    const workflow = found && pairedWorkflow(found);
+    return { hold: work.worktreeId === null ? missingWorkspaceHold() : startHold(workflow, slug, availability), workflow, paired: work.worktreeId };
+  }
+
+  /** Starts one queued slice and drives it, or holds it; true when it was held. */
+  private startQueued(id: string, found: Workflow | undefined, slug: string, availability: Availability): boolean {
+    const { hold, workflow, paired } = this.queuedHold(id, found, slug, availability);
+    if (hold) commitMoves(this.conn, this.report, ['held'], (write) => write({ sliceId: id, event: 'hold', at: this.now(), hold }));
+    else if (workflow) {
+      this.runner.start(id, workflow, paired ?? undefined);
+      this.drive(id);
+    }
+    return hold !== null;
   }
 
   private drive(sliceId: string): void {

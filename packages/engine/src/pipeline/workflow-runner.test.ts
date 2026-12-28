@@ -2,7 +2,7 @@ import {
   BUILT_IN_WORKFLOW_SLUGS, canTransition, FAILURE_POLICIES, LIFECYCLE_STATES, REVIEW_VERDICTS, STEP_TYPES, type Workflow, type WorkflowStep,
 } from '@relay-v3/contract';
 import { BlobStore, type SqlConnection } from '@relay-v3/storage';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { mockRunner } from '../acp/fixture';
@@ -14,6 +14,7 @@ import { verdictTool } from '../tools/verdict';
 import { liveAdapters, stepTask } from './adapters';
 import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
 import { holdOf, writeMove } from './fsm';
+import { pairedWorkflow, pairedWorkOf } from './paired';
 import { onFailure } from './policy';
 import { loadReviewHistory } from './review-scope';
 import { RemoteJobError } from './remote-jobs';
@@ -1294,6 +1295,77 @@ describe('onFailure policies', () => {
     expect(calls).not.toContain('repair');
     expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'merge_failed' } });
     expect(runtimeRow(conn, 's1')).toMatchObject({ conflict_resolutions: spent, merge_queue_seq: null });
+  });
+
+  describe('a handed-off pairing workspace', () => {
+    /** A slice `s1` whose pairing chat `chat1` worked in its own workspace, with the owner's two messages and the file the check wants. */
+    async function paired() {
+      const project = deliveryProject();
+      const { conn, worktrees } = project;
+      conn.db.exec("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('chat1', 'Pair', 'claude', 'idle', 1, 1)");
+      const add = conn.prepare("INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, hidden, created_at, updated_at) VALUES ('chat1', ?, ?, ?, ?, 0, 1, 1)");
+      add.run('a', 1, 'user_message', JSON.stringify({ text: 'Keep the header sticky', source: 'owner' }));
+      add.run('b', 2, 'assistant_message', JSON.stringify({ text: 'Done, sticky now' }));
+      add.run('c', 3, 'user_message', JSON.stringify({ text: 'Use the existing token', source: 'owner' }));
+      const pair = await worktrees.createPair('chat1', { sliceId: 's1' });
+      writeFileSync(join(pair.path, 'built.txt'), 'built\n');
+      return { ...project, pair };
+    }
+
+    test('is attached to its run, skips the build, is reviewed with the pairing messages and survives a put-back', async () => {
+      const { conn, root, worktrees, pair, cleanup } = await paired();
+      try {
+        const clock = testClock();
+        const flow = pairedWorkflow(workflow('feature', {}, { review: { models: [REVIEWER_SLOT] } }));
+        const prompts: string[] = [];
+        const onPrompt = (_cwd: string, prompt: string): void => {
+          prompts.push(prompt);
+          conn.prepare("UPDATE step_dispatches SET verdict = 'approve' WHERE step_type = 'review' AND ended_at IS NULL").run();
+        };
+        const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
+        expect(pairedWorkOf(conn, 's1')).toEqual({ sessionId: 'chat1', worktreeId: pair.id });
+        expect(flow.steps.filter((step) => step.enabled && step.step_type === 'agent')).toEqual([]);
+        expect(flow.onFailure).toBe('repair_only');
+
+        runner.start('s1', flow, pair.id);
+        const runId = String(runtimeRow(conn, 's1').run_id);
+        expect(worktrees.buildFor(runId)?.id).toBe(pair.id);
+        await runner.advance('s1');
+        await runner.advance('s1');
+
+        expect(conn.prepare('SELECT step_name AS step, head_commit AS head, worktree_id AS worktree FROM step_dispatches ORDER BY created_at, rowid').all())
+          .toEqual([{ step: 'test', head: sh(pair.path, 'rev-parse', 'HEAD'), worktree: pair.id }, { step: 'review', head: null, worktree: null }]);
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]).toContain('Keep the header sticky');
+        expect(prompts[0]).toContain('Use the existing token');
+        expect(prompts[0]).not.toContain('Done, sticky now');
+
+        await worktrees.removeForRun(runId);
+        expect(worktrees.buildFor(runId)).toBeUndefined();
+        expect(existsSync(pair.path)).toBe(true);
+        expect(sh(pair.path, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('pair/chat1');
+      } finally {
+        cleanup();
+      }
+    });
+
+    test('whose workspace is gone holds the slice instead of building an empty copy', async () => {
+      const { conn, worktrees, pair, cleanup } = await paired();
+      try {
+        conn.prepare("UPDATE worktrees SET removed_at = 2, state = 'removed' WHERE id = ?").run(pair.id);
+        expect(pairedWorkOf(conn, 's1')).toEqual({ sessionId: 'chat1', worktreeId: null });
+        const clock = testClock();
+        const flow = pairedWorkflow(workflow('feature'));
+        const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, {}).steps, clock);
+        runner.start('s1', flow);
+
+        expect(await runner.run('s1')).toEqual({ status: 'held' });
+        expect(sliceRow(conn, 's1')).toMatchObject({ step: 'test', hold: { code: 'owner_requested', reason: expect.stringContaining('pairing workspace') } });
+        expect(conn.prepare('SELECT count(*) AS n FROM worktrees WHERE removed_at IS NULL').get()).toEqual({ n: 0 });
+      } finally {
+        cleanup();
+      }
+    });
   });
 
   test.each([
