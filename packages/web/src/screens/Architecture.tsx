@@ -167,14 +167,16 @@ function useWorkspaceLocation(projectId: string) {
   const tab: ArchitectureTab = TAB_ORDER.find((each) => each === raw) ?? 'map';
   const part = params.get('part');
   const asked = params.get('mode');
+  // An Architecture-only link (a part or a tab) opens Architecture without saying so.
+  const deepLink = part !== null || raw !== null;
   const line = Number(params.get('line'));
   const [focus, setFocus] = useState<Focus | null>(null);
   useScrollTo(focus, tab);
   // The default tab stays out of the URL, so the page the sidebar opens and the one a closed part returns to are one entry.
   const tabParam = (next: ArchitectureTab) => (next === 'map' ? undefined : next);
-  const href = (next: ArchitectureTab, nextPart: string | null) => projectHref(projectId, 'architecture', { tab: tabParam(next), part: nextPart ?? undefined });
+  const href = (next: ArchitectureTab, nextPart: string | null) => projectHref(projectId, 'architecture', { mode: 'architecture', tab: tabParam(next), part: nextPart ?? undefined });
   return {
-    asked, tab, part, focus,
+    asked, deepLink, tab, part, focus,
     file: params.get('file') ?? undefined,
     line: Number.isInteger(line) && line > 0 ? line : undefined,
     openTab: (next: string, to: Focus | null = null) => {
@@ -182,10 +184,11 @@ function useWorkspaceLocation(projectId: string) {
       navigate(href(TAB_ORDER.find((each) => each === next) ?? 'map', part), { replace: true });
     },
     selectPart: (id: string | null) => navigate(href('map', id)),
-    /** `explicit` keeps Architecture open where it is off, which would otherwise land on Source. */
-    openMode: (mode: string, explicit: boolean) => navigate(projectHref(projectId, 'architecture', {
-      mode: mode === 'source' ? 'source' : explicit ? 'architecture' : undefined, tab: tabParam(tab),
-    }), { replace: true }),
+    /** Source is the default, so it drops the mode and the Architecture-only tab, which would otherwise reopen Architecture. */
+    openMode: (mode: string) => navigate(
+      mode === 'source' ? projectHref(projectId, 'architecture') : projectHref(projectId, 'architecture', { mode: 'architecture', tab: tabParam(tab) }),
+      { replace: true },
+    ),
     openFile: ((path, atLine) => navigate(projectHref(projectId, 'architecture', {
       mode: 'source', tab: tabParam(tab), file: path, line: atLine === undefined ? undefined : String(atLine),
     }))) satisfies OpenFile,
@@ -533,18 +536,17 @@ const MODES = [{ value: 'source', label: 'Source' }, { value: 'architecture', la
 /** A phone's header has the switch and the action alone. */
 const TITLE = <h1 className="title m-0 shrink-0 max-md:sr-only">Code</h1>;
 
-/** Where Architecture is off, Code opens on Source unless Architecture was asked for. */
-const modeOf = (asked: string | null, off: boolean): 'source' | 'architecture' =>
-  asked === 'source' || (asked !== 'architecture' && off) ? 'source' : 'architecture';
+/** Code opens on Source unless Architecture was asked for, by mode or by an Architecture-only link. */
+const modeOf = (asked: string | null, deepLink: boolean): 'source' | 'architecture' =>
+  asked === 'architecture' || (asked !== 'source' && deepLink) ? 'architecture' : 'source';
 
 function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
   const phone = useMediaQuery(BELOW_MD);
   const location = useWorkspaceLocation(projectId);
   const data = useArchitectureData(projectId);
   const mapped = mappedOf(data.activeView);
-  const off = data.activeView?.enabled === false;
-  const mode = modeOf(location.asked, off);
-  const modes = <SegmentedControl aria-label="Code view" size={phone ? 'touch' : 'md'} items={MODES} value={mode} onValueChange={(next) => location.openMode(next, off)} />;
+  const mode = modeOf(location.asked, location.deepLink);
+  const modes = <SegmentedControl aria-label="Code view" size={phone ? 'touch' : 'md'} items={MODES} value={mode} onValueChange={(next) => location.openMode(next)} />;
   if (mode === 'source') return <SourceWorkspace projectId={projectId} path={location.file} line={location.line} title={TITLE} tabs={modes} />;
   const notices = noticesOf(projectId, data, mapped !== null);
   return (

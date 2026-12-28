@@ -198,7 +198,7 @@ interface ArchitectureRowProps {
 function ArchitectureRow({ review, now, onOpenAgent, projectId }: ArchitectureRowProps) {
   const socket = useTransport();
   const action = useCardAction();
-  const onOpenArchitecture = () => navigate(projectHref(projectId, 'architecture'));
+  const onOpenArchitecture = () => navigate(projectHref(projectId, 'architecture', { mode: 'architecture' }));
   const onCancel = () => socket.call('architecture.act', { op: 'cancel' }, projectId);
   const title = reviewTitle(review.depth);
   const { sessionId, startedAt } = review;

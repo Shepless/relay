@@ -112,7 +112,7 @@ export function AuditDetail({ projectId, schedule, phone }: { readonly projectId
         >
           {busy === 'deep' ? 'Running…' : 'Run Deep now'}
         </Button>
-        <Button variant="outline" icon="network" size={phone ? 'md' : 'sm'} onClick={() => navigate(projectHref(projectId, 'architecture'))}>Open Architecture</Button>
+        <Button variant="outline" icon="network" size={phone ? 'md' : 'sm'} onClick={() => navigate(projectHref(projectId, 'architecture', { mode: 'architecture' }))}>Open Architecture</Button>
       </div>
       <ErrorLine error={error ?? map.error} />
       <DeepAuditPlan state={plan} onStart={confirm} onRetry={request} onClose={close} />

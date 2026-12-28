@@ -863,7 +863,7 @@ function useArchitectureReview(socket: RelaySocket, projectId: string): Architec
   return useMemo(
     () => ({
       cancel: () => socket.call('architecture.act', { op: 'cancel' }, projectId),
-      open: () => navigate(projectHref(projectId, 'architecture')),
+      open: () => navigate(projectHref(projectId, 'architecture', { mode: 'architecture' })),
     }),
     [socket, projectId],
   );

@@ -178,9 +178,12 @@ beforeAll(() => {
   globalThis.DOMMatrixReadOnly ??= class { m22 = 1; constructor() {} } as unknown as typeof DOMMatrixReadOnly;
 });
 
+/** Code opens on Source, so the Architecture tests ask for Architecture unless they name a mode. */
 const renderPage = (phone = false, query = '') => {
   setPhone(phone);
-  window.location.hash = `#/p/p-a/architecture${query}`;
+  const params = new URLSearchParams(query);
+  if (!params.has('mode')) params.set('mode', 'architecture');
+  window.location.hash = `#/p/p-a/architecture?${params}`;
   return renderOnWire(<Architecture projectId="p-a" />);
 };
 
@@ -217,10 +220,10 @@ test('three tabs follow the URL, count open issues and never show a coverage not
   expect(text()).not.toContain("What this map doesn't cover");
   expect(document.body.querySelector('[data-map-layout="canvas"]')).not.toBeNull();
   press(tab('Design'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=patterns');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture&tab=patterns');
   expect(document.body.querySelector('[data-pattern-id="push-views"]')).not.toBeNull();
   press(tab('Issues'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=issues');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture&tab=issues');
   expect(document.body.querySelector('[data-finding-key="sub-trouble"]')).not.toBeNull();
 });
 
@@ -234,12 +237,12 @@ test('phones label the tabs briefly, list the parts by layer and open one in a b
   expect(document.body.querySelector('[data-slot="mobile-tab-bar"]')).not.toBeNull();
   expect(body('[data-map-layers] [data-role-node]')).toHaveLength(7);
   click(node('engine'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?part=engine');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture&part=engine');
   const sheet = () => document.body.querySelector<HTMLElement>('[role="dialog"]');
   expect(sheet()?.textContent).toContain('Connects to');
 
   act(() => void sheet()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-  await act(() => vi.waitFor(() => expect(window.location.hash).toBe('#/p/p-a/architecture')));
+  await act(() => vi.waitFor(() => expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture')));
   // Still mounted, playing its exit.
   expect(sheet()?.dataset.state).toBe('closed');
 });
@@ -421,7 +424,7 @@ test('common modules are cards in the diagram and open the same details', async 
 
   expect(text()).not.toContain('Behind the scenes');
   click(node('contract'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?part=contract');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture&part=contract');
   expect(node('contract').getAttribute('aria-pressed')).toBe('true');
   expect(document.body.querySelector('aside[aria-label="Shared Contract details"]')?.textContent).toContain('Common modules');
 });
@@ -446,7 +449,7 @@ test('selecting a part opens its details; boundaries select, patterns and issues
   expect(document.body.querySelector('aside[aria-label$="details"]')).toBeNull();
 
   click(node('engine'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?part=engine');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture&part=engine');
   expect(node('engine').getAttribute('aria-pressed')).toBe('true');
   const panel = () => document.body.querySelector('aside[aria-label$="details"]')!;
   for (const fact of ['Worktrees & merge queue', 'Sign-in: Host Server', 'One job per orchestrator', 'Inconsistent', 'Too many jobs.']) {
@@ -458,21 +461,21 @@ test('selecting a part opens its details; boundaries select, patterns and issues
   expect(body('[data-part-finding]').map((el) => el.dataset.partFinding)).toEqual(['eng']);
 
   click(body('[data-part-link="storage"]')[0]);
-  expect(window.location.hash).toBe('#/p/p-a/architecture?part=storage');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture&part=storage');
   // Closing steps back to the entry the sidebar opened, which the browser does a task later.
   click(body('button[aria-label="Close details"]')[0]);
-  await act(() => vi.waitFor(() => expect(window.location.hash).toBe('#/p/p-a/architecture')));
+  await act(() => vi.waitFor(() => expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture')));
   expect(document.body.querySelector('aside[aria-label$="details"]')).toBeNull();
 
   click(node('engine'));
   click(body('[data-part-pattern="one-job"]')[0]);
-  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=patterns&part=engine');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture&tab=patterns&part=engine');
   const card = document.body.querySelector<HTMLElement>('[data-pattern-id="one-job"]')!;
   expect(card.dataset.highlighted).toBe('true');
   expect(document.activeElement).toBe(card);
   press(tab('System Map'));
   click(btn('See details'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=issues&part=engine');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture&tab=issues&part=engine');
   expect(body('[data-finding-key] button[aria-expanded="true"]').map((el) => el.closest<HTMLElement>('[data-finding-key]')!.dataset.findingKey)).toContain('eng');
   expect(document.body.querySelector('[data-finding-key="sub-trouble"] button')?.getAttribute('aria-expanded')).toBe('false');
   press(tab('System Map'));
@@ -533,7 +536,7 @@ test('a failed AI review reads in plain words and offers the Lead model setting'
   await screen.answer('architecture.act', failed);
   openNotices();
   click(btn('Use another model'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?settings=general.lead');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture&settings=general.lead');
 });
 
 type Plan = NonNullable<ArchView['deepPlan']>;
@@ -614,7 +617,7 @@ test('the Update menu links to the audit models in Settings', async () => {
   await screen.answer('architecture.get', sampleView());
   openUpdateMenu();
   click(menuItem('Change audit models…'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?settings=general.lead');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture&settings=general.lead');
 });
 
 test.each([false, true])('a running Deep audit names the working side and the folders read side by side (phone: %s)', async (phone) => {
@@ -1124,22 +1127,41 @@ const fileHeading = () => document.body.querySelector('[aria-label="File"] h2')?
 test.each([false, true])('the header is Code, the mode switch and one action, and switches to Source and back (phone: %s)', async (phone) => {
   const screen = renderPage(phone, '?tab=issues');
   await screen.answer('architecture.get', sampleView());
+  expect(modeSwitch()).toEqual(['Source', 'Architecture*']);
   const header = document.body.querySelector('[data-slot="page-header"]')!;
   expect(header.textContent).toBe(`CodeSourceArchitecture${phone ? '' : 'Update'}`);
   click(segment('Code view', 'Source'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=source&tab=issues');
+  expect(window.location.hash).toBe('#/p/p-a/architecture');
   await screen.show('source', sourceDiff);
   expect(modeSwitch()).toEqual(['Source*', 'Architecture']);
   expect(btn('Update')).toBeUndefined();
   expect(tabLabels()).toEqual([]);
   expect(body('[aria-label="Branch / Worktree: main"]')).toHaveLength(1);
   click(segment('Code view', 'Architecture'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=issues');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture');
   expect(tabLabels()).toHaveLength(3);
 });
 
-test('with Architecture off, Code opens on Source and Architecture stays a switch away', async () => {
-  const screen = renderPage(false);
+test('Code opens on Source by default, and Architecture links land on Architecture', async () => {
+  window.location.hash = '#/p/p-a/architecture';
+  const screen = renderOnWire(<Architecture projectId="p-a" />);
+  await screen.answer('architecture.get', sampleView());
+  await screen.show('source', sourceDiff);
+  expect(modeSwitch()).toEqual(['Source*', 'Architecture']);
+  click(segment('Code view', 'Architecture'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture');
+  expect(modeSwitch()).toEqual(['Source', 'Architecture*']);
+  unmountPages();
+  for (const query of ['?mode=architecture', '?part=engine', '?tab=issues']) {
+    const linked = renderPage(false, query);
+    await linked.answer('architecture.get', sampleView());
+    expect(modeSwitch()).toEqual(['Source', 'Architecture*']);
+    unmountPages();
+  }
+});
+
+test('with Architecture off, Architecture stays a switch away from Source', async () => {
+  const screen = renderPage(false, '?mode=source');
   await screen.answer('architecture.get', emptyView({ enabled: false }));
   await screen.show('source', sourceDiff);
   expect(modeSwitch()).toEqual(['Source*', 'Architecture']);
