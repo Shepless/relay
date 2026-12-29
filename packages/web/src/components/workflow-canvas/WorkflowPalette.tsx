@@ -46,6 +46,8 @@ const CARDS: Readonly<Record<PaletteId, { readonly hint: string; readonly icon: 
 };
 const GROUPS = [{ id: 'ai', title: 'AI steps' }, { id: 'checks', title: 'Checks & control' }] as const;
 
+const DELIVERY_CHECKS_NOTE = 'Checks run inside the merge step, so delivery workflows have no Test card.';
+
 const Dots = ({ entry }: { readonly entry: ListEntry }) => (
   <>
     {entry.unsaved && <StatusDot tone="primary" label="Unsaved changes" />}
@@ -150,6 +152,7 @@ function StepCards({ workflow, onAdd, onDragStart, heading }: StepCardsProps) {
   return GROUPS.map((group) => (
     <section key={group.id} aria-label={group.title} className="flex flex-col gap-0.5">
       {heading(group.title)}
+      {group.id === 'checks' && workflow.kind === 'delivery' && <p className="caption px-2 text-muted-foreground">{DELIVERY_CHECKS_NOTE}</p>}
       {cards.filter((card) => CARDS[card.id].group === group.id).map((card) => (
         <StepCard key={card.id} id={card.id} disabledReason={card.disabledReason} onAdd={onAdd} onDragStart={onDragStart} />
       ))}

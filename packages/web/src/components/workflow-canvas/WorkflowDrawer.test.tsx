@@ -104,6 +104,21 @@ test('Move earlier and Move later report to the screen, each disabled where the 
   renderDrawer({ kind: 'step', step: 'one', label: 'One' }, PROVIDERS, three);
   expect([buttonNamed('Move earlier')?.disabled, buttonNamed('Move later')?.disabled]).toEqual([true, false]);
 });
+test('Check before merge shows on a merge step only, saves off and back on, and the time-limit note follows it', () => {
+  const merge: WorkflowStep = { step_name: 'merge', step_type: 'merge', adapter: 'merge-queue', enabled: true, models: [], max_retries: 3, timeout_ms: 600_000, idle_timeout_ms: null };
+  const drawer = renderDrawer({ kind: 'step', step: 'merge', label: 'Merge' }, PROVIDERS, workflow('feature', [step('build', []), merge]));
+  const row = Array.from(sheet()?.querySelectorAll('label') ?? []).find((label) => label.textContent === 'Check before merge')?.control as HTMLElement;
+  expect(row.getAttribute('aria-checked')).toBe('true');
+  click(row);
+  expect(drawer.drafts.at(-1)?.steps[1]?.checkBeforeMerge).toBe(false);
+  click(row);
+  expect(drawer.drafts.at(-1)?.steps[1]?.checkBeforeMerge).toBe(true);
+  click(fold('Limits'));
+  expect(sheet()?.textContent).toContain('If it runs out of time, the slice pauses for you instead of retrying.');
+  reset();
+  renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
+  expect(labels()).not.toContain('Check before merge');
+});
 test('a step limit saves each valid number as it changes, and blur puts back one it refuses', () => {
   const drawer = renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
   click(fold('Limits'));

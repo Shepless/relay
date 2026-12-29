@@ -153,7 +153,7 @@ test('steps insert before a trailing Merge with a unique name, remove by name, a
 
 test('the palette follows the workflow’s kind and what it already holds', () => {
   const palette = (workflow: WorkflowDefinition) => Object.fromEntries(stepPalette(workflow).map((item) => [item.id, item.disabledReason]));
-  expect(palette(FEATURE)).toEqual({ agent: null, review: null, repair: 'This workflow already has one', check: null, gate: null, merge: 'This workflow already has one' });
+  expect(palette(FEATURE)).toEqual({ agent: null, review: null, repair: 'This workflow already has one', gate: null, merge: 'This workflow already has one' });
   expect(palette(DEFAULT_WORKFLOW_TEMPLATES.research)).toEqual({ agent: null, review: null, repair: 'Delivery only', check: null, gate: null, merge: 'Delivery only' });
   expect(palette(DEFAULT_WORKFLOW_TEMPLATES.release)).toEqual({ agent: null, check: null, release_gate: null, publish: 'This workflow already has one' });
   expect(slugify('  Security Audit (v2)! ')).toBe('security_audit_v2');
@@ -187,7 +187,7 @@ test('every enabled palette card of every kind inserts into a valid workflow and
       inserted += 1;
     }
   }
-  expect(inserted).toBe(5 + 4 + 3); // delivery: agent review repair check gate (merge is taken); thinking: agent review check gate; release: agent check release_gate
+  expect(inserted).toBe(4 + 4 + 3); // delivery: agent review repair gate (merge is taken; checks run inside it, so no Test card); thinking: agent review check gate; release: agent check release_gate
 });
 
 test('each problem the contract adds for a kind’s limits reads in plain English with a quick fix that clears it', () => {

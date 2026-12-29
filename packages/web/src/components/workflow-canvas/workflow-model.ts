@@ -197,7 +197,7 @@ const PALETTE_RULES: Readonly<Record<PaletteId, (workflow: WorkflowDefinition) =
   agent: () => null,
   review: ({ kind }) => (kind === 'release' ? 'hidden' : null),
   repair: ({ kind, steps }) => (kind === 'release' ? 'hidden' : kind === 'thinking' ? DELIVERY_ONLY : already(steps, (step) => step.step_type === 'repair')),
-  check: () => null,
+  check: ({ kind }) => (kind === 'delivery' ? 'hidden' : null),
   gate: ({ kind }) => (kind === 'release' ? 'hidden' : null),
   merge: ({ kind, steps }) => (kind === 'release' ? 'hidden' : kind === 'thinking' ? DELIVERY_ONLY : already(steps, (step) => step.step_type === 'merge')),
   release_gate: ({ kind }) => (kind === 'release' ? null : 'hidden'),

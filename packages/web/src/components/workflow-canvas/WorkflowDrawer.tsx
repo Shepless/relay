@@ -168,12 +168,14 @@ function StepBody({ workflow, step, providers, onChange, onRemove, onMove, onRen
           )}
         </>
       )}
+      {step.step_type === 'merge' && <CheckBeforeMergeRow checking={step.checkBeforeMerge !== false} onChange={(checkBeforeMerge) => edit({ checkBeforeMerge })} />}
       <Collapsible className="flex flex-col gap-2 border-t border-hairline pt-4">
         <FoldTrigger title="Limits" summary={`${step.max_retries} ${step.max_retries === 1 ? 'retry' : 'retries'} · ${stepLimits(step)}`} />
         <CollapsibleContent className="grid grid-cols-3 gap-2">
           <Field label="Max retries" min={0} value={String(step.max_retries)} parse={(text) => wholeAtLeast(text, 0)} onCommit={(value) => edit({ max_retries: value ?? 0 })} />
           <Field label="Time limit (min)" min={1} value={minutesOf(step.timeout_ms)} placeholder="No limit" parse={parseLimitMinutes} onCommit={(timeout_ms) => edit({ timeout_ms })} />
           <Field label="Idle limit (min)" min={1} value={minutesOf(step.idle_timeout_ms)} placeholder="No limit" parse={parseLimitMinutes} onCommit={(idle_timeout_ms) => edit({ idle_timeout_ms })} />
+          {step.step_type === 'merge' && <p className="col-span-3 text-xs text-muted-foreground">The check counts toward the time limit. If it runs out of time, the slice pauses for you instead of retrying.</p>}
         </CollapsibleContent>
       </Collapsible>
       <EnabledRow enabled={step.enabled} onChange={(enabled) => edit({ enabled })} />
@@ -398,6 +400,21 @@ function ParallelModelsRow({ width, onChange }: { readonly width: 1 | 2 | 3; rea
       <p className="text-xs text-muted-foreground">
         {width === 1 ? 'One model runs; the next only steps in if it fails.' : `The top ${width} models run at once and their results are combined.`} Each model is billed separately, and an interrupted round runs again.
       </p>
+    </div>
+  );
+}
+
+/** The merge step's one checks switch: on runs the project's checks on the exact code that lands; off merges without them. */
+function CheckBeforeMergeRow({ checking, onChange }: { readonly checking: boolean; readonly onChange: (checkBeforeMerge: boolean) => void }) {
+  const id = useId();
+  return (
+    <div className="flex flex-col gap-1.5 border-t border-hairline pt-4">
+      <div className="flex items-center justify-between gap-2">
+        <label htmlFor={id} className="text-sm">Check before merge</label>
+        <Switch id={id} checked={checking} onCheckedChange={onChange} />
+      </div>
+      <p className="text-xs text-muted-foreground">Runs the project&apos;s checks on the exact code that will land. A failure is repaired automatically before anything merges.</p>
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><Icon name="flask-conical-off" size={14} />Off: merges without checking. The step then reads Merge with Checks off.</p>
     </div>
   );
 }

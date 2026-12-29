@@ -285,6 +285,20 @@ export const AgentStepNode = memo(function AgentStepNode({ data, selected }: Can
   );
 });
 
+/** The merge step's label: "Check & merge" with a flask while its checks run, "Merge" with a neutral "Checks off" chip when they do not. */
+function MergeUnder({ step, title }: { readonly step: WorkflowStep; readonly title: string }) {
+  const checking = step.checkBeforeMerge !== false;
+  return (
+    <Under
+      title={checking ? 'Check & merge' : title === step.step_name ? 'Merge' : title}
+      caption={checking
+        ? <span className="inline-flex items-center gap-1"><Icon name="flask-conical" size={12} />{step.adapter}</span>
+        : <Badge variant="outline" className="h-4 rounded-full px-1.5 text-[10px] leading-none"><Icon name="flask-conical-off" size={12} />Checks off</Badge>}
+      mono={checking}
+    />
+  );
+}
+
 /** A check, gate, merge or publish step: a rounded square, its title and adapter below. */
 export const AdapterStepNode = memo(function AdapterStepNode({ data, selected }: CanvasNodeProps) {
   const step = stepOf(data);
@@ -297,7 +311,7 @@ export const AdapterStepNode = memo(function AdapterStepNode({ data, selected }:
       </SelectBox>
       {data.optional && <StepSwitch step={step} title={title} />}
       <DeleteButton entity={data.entity} label={`Delete ${title}`} hint="Delete step" />
-      <Under title={title} caption={step.adapter ?? step.step_type} mono />
+      {step.step_type === 'merge' ? <MergeUnder step={step} title={title} /> : <Under title={title} caption={step.adapter ?? step.step_type} mono />}
       <NodeHandles type="adapterStep" />
     </div>
   );

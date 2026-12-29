@@ -82,17 +82,28 @@ test('steps and model circles carry a trash, the Trigger and Pick circles never;
   act(() => button('Enable Human gate').click());
   expect(off.calls.toggle).toHaveBeenCalledWith('human_gate', true);
 });
+test('the merge node reads Check & merge while its checks are on, and Merge with a Checks off chip when they are off', () => {
+  const withMerge = (checkBeforeMerge: boolean): WorkflowDefinition =>
+    ({ ...FEATURE, steps: FEATURE.steps.map((step) => (step.step_type === 'merge' ? { ...step, checkBeforeMerge } : step)) });
+  renderCanvas(FEATURE);
+  expect(document.body.textContent).toContain('Check & merge');
+  expect(document.body.textContent).not.toContain('Checks off');
+  reset();
+  renderCanvas(withMerge(false));
+  expect(document.body.textContent).not.toContain('Check & merge');
+  expect(document.body.textContent).toContain('Checks off');
+});
 test('a step dropped on the canvas is inserted where it lands, and a card the workflow cannot take is refused', () => {
   const { calls } = renderCanvas(FEATURE);
   const pane = document.querySelector('.react-flow') as HTMLElement;
   drop(pane, 'agent');
   drop(document.querySelectorAll('button[aria-label="Add a step here"]')[2] as HTMLElement, 'review');
   drop(button('Step Test'), 'agent');
-  drop(button('Step Merge'), 'check'); // Merge stays last: a drop on it goes before it
+  drop(button('Step Merge'), 'gate'); // Merge stays last: a drop on it goes before it
   drop(pane, 'repair'); // Feature already has one
   drop(pane, 'publish'); // not a Delivery card
   const mergeAt = FEATURE.steps.findIndex((step) => step.step_type === 'merge');
-  expect(calls.insert.mock.calls).toEqual([['agent', undefined], ['review', 2], ['agent', 2], ['check', mergeAt]]);
+  expect(calls.insert.mock.calls).toEqual([['agent', undefined], ['review', 2], ['agent', 2], ['gate', mergeAt]]);
   reset();
   const empty = renderCanvas(triggerOnly(DEFAULT_WORKFLOW_TEMPLATES.research));
   drop(document.querySelector('.react-flow') as HTMLElement, 'check');
