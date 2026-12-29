@@ -3,6 +3,7 @@
 // describes the project's fixed site to it. Chats, pairing workspaces, previews and release commands never ask for one.
 import type { Worktree } from '../git/worktrees';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
@@ -106,21 +107,24 @@ export function readGitIdentity(): BoxSite['gitIdentity'] {
   return { ...(name === undefined ? {} : { name }), ...(email === undefined ? {} : { email }) };
 }
 
-function boxSiteOf(deps: JobBoxDeps): BoxSite {
+function boxSiteOf(deps: JobBoxDeps, extraRecords: readonly string[] = []): BoxSite {
   const { projectDir, repoDir } = deps;
   const realHome = deps.realHome ?? homedir();
   return {
-    homeDir: join(projectDir, 'sandbox', 'home'), tempRoot: join(projectDir, 'sandbox', 'tmp'), gitConfigPath: join(projectDir, 'sandbox', 'gitconfig'),
+    homeDir: join(projectDir, 'sandbox', 'home'), tempRoot: boxTempRoot(projectDir), gitConfigPath: join(projectDir, 'sandbox', 'gitconfig'),
     ...(deps.gitIdentity === undefined ? {} : { gitIdentity: deps.gitIdentity }),
     realHome, dataRoot: deps.dataRoot,
     secretRoots: [join(deps.dataRoot, 'global.db'), join(projectDir, 'project.db'), join(projectDir, 'blobs')],
     sessionRoot: deps.runtimeRoot, protect: checkoutParent(repoDir, realOf(realHome)), read: deps.read,
-    projectRecords: [deps.recordsDir, join(projectDir, 'uploads')], hostEnv: deps.hostEnv ?? process.env,
+    projectRecords: [deps.recordsDir, join(projectDir, 'uploads'), ...extraRecords], hostEnv: deps.hostEnv ?? process.env,
   };
 }
 
-/** Where a boxed step's temp folders live; swept once at engine start. */
-export const boxTempRoot = (projectDir: string): string => join(projectDir, 'sandbox', 'tmp');
+/**
+ * Where a boxed step's temp folders live; swept once at engine start. A short folder in the OS temp directory (hashed
+ * per project) keeps `$TMPDIR/job-XXXXXX/<tool socket>` under Linux's 107-byte Unix socket path limit (Chromium, Playwright).
+ */
+export const boxTempRoot = (projectDir: string): string => join(tmpdir(), `relay-box-${createHash('sha256').update(projectDir).digest('hex').slice(0, 8)}`);
 
 /** The project's switch is on and this host really enforces a box; the host is only probed once the switch is on. */
 const boxApplies = async (deps: JobBoxDeps): Promise<boolean> => deps.enabled() && deps.available();
@@ -153,7 +157,10 @@ export function commandBoxFactory(deps: JobBoxDeps): CommandBoxFactory {
 export function jobBoxFactory(deps: JobBoxDeps): BoxFactory {
   return async (step) => {
     if (!(await boxApplies(deps))) return undefined;
-    const site = boxSiteOf(deps);
+    // Claude Code walks up to Git's common repo root for `.claude/settings.local.json`; a linked worktree must be able
+    // to read it. Never listed where the repo itself is writable: a read-only folder inside a writable one is refused.
+    const linked = deps.ownCheckout !== true && !(step.writable && realOf(step.workDir) === realOf(deps.repoDir));
+    const site = boxSiteOf(deps, linked ? [join(deps.repoDir, '.claude')] : []);
     return ({ command, cwd, sessionDirs }) => {
       const executable = findProgram(command, cwd, process.env.PATH) ?? undefined;
       // a worker's own checkout holds its `.git`: granted with the checkout, never as a read-only folder inside it

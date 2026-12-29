@@ -1,12 +1,14 @@
 // The job box's policy, environment and launch. Unit tests inject a host (no OS enforcement needed); one real-OS test
 // proves native Git and the hidden folders under an enforced box where this machine supports one.
 import { accessOf, concurrencyHints } from '@relay-v3/contract';
-import { realSandboxHost, sandboxCommand, type SandboxHost } from '@relay-v3/storage/sandbox';
+import { realSandboxHost, type SandboxHost } from '@relay-v3/storage/sandbox';
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { canEnforce } from './box.fixture';
+import { boxTempRoot } from './job-box';
 import { boxedLaunch, openBox, sweepBoxTemp, type BoxPlace, type BoxSite, type JobBox } from './box';
 
 // no always-writable folders, so the temp dir the tests live in does not open everything
@@ -313,10 +315,7 @@ describe('boxedLaunch', () => {
 });
 
 // Real OS enforcement, in the user's Home (outside /tmp, which a box always leaves open); skipped where none is available.
-const real = (() => {
-  const probe = sandboxCommand({ protect: [], read: [], write: [] }, '/bin/true', [], {});
-  return probe !== null && !homedir().startsWith(tmpdir()) ? homedir() : null;
-})();
+const real = canEnforce() && !homedir().startsWith(tmpdir()) ? homedir() : null;
 describe.skipIf(real === null)('inside a real OS box', () => {
   let f: Fixture;
   const git = (cwd: string, ...args: string[]) => spawnSync('git', ['-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@t' } });
@@ -361,5 +360,15 @@ describe.skipIf(real === null)('inside a real OS box', () => {
     expect(result.stdout.trim().split('\n')).toEqual(['relay/s1/r1', 'main']);
     expect(git(join(f.base, 'repo'), 'rev-parse', 'refs/heads/main').stdout).not.toBe(git(f.work, 'rev-parse', 'HEAD').stdout);
     expect(lstatSync(join(f.work, 'nested')).isDirectory()).toBe(true);
+  });
+});
+
+describe('nested safety-box handling', () => {
+  test('the job temp root stays short enough for a 50-byte Unix socket suffix, and a nested box is never enforced', () => {
+    const jobTmp = join(boxTempRoot('/data/projects/p1'), 'job-AbCdEf');
+    expect(Buffer.byteLength(jobTmp) + 1 + 50).toBeLessThan(107);
+    vi.stubEnv('RELAY_SANDBOX', '1');
+    expect(canEnforce()).toBe(false);
+    vi.unstubAllEnvs();
   });
 });

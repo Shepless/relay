@@ -33,7 +33,7 @@ function project(enabled: boolean, available = true) {
     enabled: () => readSandbox(conn), projectDir, repoDir, runtimeRoot, recordsDir: make('data', 'projects', 'p1', 'records'),
     dataRoot: join(base, 'data'), read: [make('tools')], available: availability, realHome: make('home'), hostEnv: {}, log,
   };
-  return { repoDir, runtimeRoot, factory: jobBoxFactory(deps), commandFactory: commandBoxFactory(deps), availability, log, make, projectDir };
+  return { deps, repoDir, runtimeRoot, factory: jobBoxFactory(deps), commandFactory: commandBoxFactory(deps), availability, log, make, projectDir };
 }
 const claude = { provider: 'claude', worktree: null, subscriptionEnv: {} } as const;
 
@@ -54,6 +54,25 @@ describe('jobBoxFactory', () => {
     expect(accessOf(box!.policy, join(repoDir, 'src', 'a.ts'))).toBe('read');
     expect(accessOf(box!.policy, join(repoDir, '.git', 'HEAD'))).toBe('read');
     box!.release();
+  });
+
+  test('a linked-worktree step reads the repository\'s own Claude settings but nothing else of it; a worker\'s own checkout is not refused', async () => {
+    const { repoDir, factory, make } = project(true);
+    make('checkouts', 'repo', '.claude');
+    const tree = make('checkouts', 'wt');
+    const boxer = await factory({ ...claude, workDir: tree, writable: true, worktree: { id: 'wt', branch: 'relay/s1' } });
+    const box = boxer?.({ command: 'claude-agent-acp', cwd: tree, sessionDirs: [] });
+    expect(accessOf(box!.policy, join(repoDir, '.claude', 'settings.local.json'))).toBe('read');
+    expect(accessOf(box!.policy, join(repoDir, 'src', 'a.ts'))).toBe('none');
+    box!.release();
+
+    const own = project(true);
+    own.make('checkouts', 'repo', '.claude');
+    const worker = jobBoxFactory({ ...own.deps, ownCheckout: true });
+    const ownBox = (await worker({ ...claude, workDir: own.repoDir, writable: true }))?.({ command: 'claude-agent-acp', cwd: own.repoDir, sessionDirs: [] });
+    expect(ownBox?.boxed).toBe(true);
+    expect(() => boxedLaunch(ownBox!, { file: '/bin/true', args: [], env: {}, cwd: own.repoDir }, ENFORCING)).not.toThrow();
+    ownBox!.release();
   });
 
   test('a build writes only its recorded worktree, never where a rewritten `.git` link points, and reads its session folders', async () => {

@@ -1,12 +1,21 @@
 // Test-only: never imported by a program. A job box hiding nothing real, for launcher tests.
 import { sandboxCommand } from '@relay-v3/storage/sandbox';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openBox, type JobBox } from './box';
 
-/** Whether this machine can enforce a box (a launch is wrapped) rather than run unboxed. */
-export const canEnforce = (): boolean => sandboxCommand({ protect: [], read: [], write: [] }, '/bin/true', [], {}) !== null;
+/**
+ * Whether this machine can enforce a box (a launch is wrapped) rather than run unboxed. False inside a box already
+ * (`RELAY_SANDBOX`) or where a nested `/bin/sh` launch fails: a box cannot be stacked, and the tests would see exit 126.
+ */
+export const canEnforce = (): boolean => {
+  if (process.env.RELAY_SANDBOX === '1') return false;
+  const wrapped = sandboxCommand({ protect: [], read: [], write: [] }, '/bin/sh', ['-c', 'exit 0'], {});
+  if (wrapped === null) return false;
+  return spawnSync(wrapped.file, [...wrapped.args], { env: { ...process.env, ...wrapped.env }, stdio: 'ignore' }).status === 0;
+};
 
 /**
  * A writable box for `workDir`. Its Home, temp folder and git config live in `siteDir` (the caller removes it), outside

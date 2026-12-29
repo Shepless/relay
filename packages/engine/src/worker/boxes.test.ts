@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, test, vi } from 'vitest';
 import { boxedLaunch, type JobBox } from '../sandbox/box';
+import { boxTempRoot } from '../sandbox/job-box';
 import { createWorkerBoxes } from './boxes';
 
 // A Linux host that enforces a box, whatever this machine is (as in `box.test.ts`).
@@ -62,9 +63,12 @@ test('a worker that can enforce one boxes the job in its own checkout and hides 
 });
 
 test('at start, the temp folders a killed worker left in each project\'s box are swept', () => {
-  const left = join(home, 'projects', 'p2', 'sandbox', 'tmp', 'job-1');
+  const root = boxTempRoot(join(home, 'projects', 'p2'));
+  const left = join(root, 'job-1');
   mkdirSync(left, { recursive: true });
+  mkdirSync(join(home, 'projects', 'p2'), { recursive: true });
   boxes(true).sweep();
   expect(existsSync(left)).toBe(false);
-  expect(existsSync(join(home, 'projects', 'p2', 'sandbox', 'tmp'))).toBe(true);
+  expect(existsSync(root)).toBe(true);
+  rmSync(root, { recursive: true, force: true });
 });
