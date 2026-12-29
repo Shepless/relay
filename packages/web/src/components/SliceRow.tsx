@@ -39,11 +39,10 @@ function countsOf({ slice, status }: Entry): string | null {
   return parts.length === 0 ? null : parts.join(' · ');
 }
 
-/** The row's one cue (a step is already in the status word) beside the neutral "Checks off" chip. */
-function RowCue({ cue, checksOff }: { readonly cue: ReturnType<typeof cueOf>; readonly checksOff: boolean }) {
-  const shown = cue !== null && cue.tone !== 'step';
-  if (!shown && !checksOff) return null;
-  return <>{shown && <CueText cue={cue} />}{checksOff && <ChecksOffChip />}</>;
+/** A work row's cue beside the neutral "Checks off" chip; null when it has neither, so the row keeps no empty slot. */
+export function rowCue(text: ReactNode, checksOff: boolean): ReactNode {
+  if (text == null) return checksOff ? <ChecksOffChip /> : null;
+  return checksOff ? <span className="inline-flex items-center gap-2">{text}<ChecksOffChip /></span> : text;
 }
 
 interface SliceRowProps {
@@ -89,8 +88,9 @@ export function SliceRow({ projectId, entry, index, layout, opened, highlighted,
         workType={workTypeFromSlug(slice.workflowSlug)}
         meta={countsOf(entry)}
         link={slice.prUrl ? <PrBadge url={slice.prUrl} number={slice.prNumber} state={slice.prState} /> : null}
-        cue={<RowCue cue={cue} checksOff={live?.checksOff === true} />}
-        badge={statusText(status, cue, live?.mergeActivity)}
+        cue={rowCue(cue === null || cue.tone === 'step' ? null : <CueText cue={cue} />, live?.checksOff === true)}
+        badge={statusText(status, cue, live)}
+        phoneBadgeLine
         actions={quick === null ? null : (
           <Button size="sm" variant={quick === 'Stop' ? 'outline' : 'primary'} disabled={busy} onClick={(event) => void run(event, quick)} className="transition-opacity group-focus-within/slice:opacity-100 group-hover/slice:opacity-100 [@media(hover:hover)]:opacity-0 motion-reduce:transition-none">{quick}</Button>
         )}

@@ -626,6 +626,38 @@ test('quick-list-and-detail / promote-ui-warning: desktop lists it beside the mi
   await openTicket(screen, ticketBadge(card(QUICK)));
 });
 
+test('work-rows-live-phase / work-rows-states-mobile: slice rows and quick tasks say the live merge phase, a slot wait first, the sign-off pause, failing checks and "Checks off"', async () => {
+  const railSlice = (sliceId: SliceId, over: object) => ({
+    sliceId, milestoneId: M1, milestoneCode: 'M6', milestoneTitle: 'Work screen', title: 'Merging', state: 'active', hold: null, nextRetryAt: null,
+    currentStep: 'merge', stepNames: ['build', 'merge'], stepTypes: { build: 'agent', merge: 'merge' }, workflowSlug: 'feature', queuedSeq: null, updatedAt: 0, ...over,
+  });
+  const merging = { state: 'active', currentStep: 'merge' } as const;
+  const screen = await render();
+  await screen.show('plan', { milestones: [{ ...PLAN.milestones[0]!, slices: [
+    slice(RUNNING, 'Engine', merging),
+    slice(QUEUED, 'Tests', merging),
+    slice(GATE, 'Gate card', { ...merging, hold: { code: 'owner_requested', reason: 'Confirm these checks before merging: Empty state copy', since: 1 } }),
+    slice(STOPPED, 'Halted', { ...merging, hold: { code: 'merge_failed', reason: 'The build still fails its tests after 2 repairs.', since: 1 } }),
+  ] }] });
+  await screen.show('workRail', { active: [
+    railSlice(RUNNING, { mergeActivity: { phase: 'queued', count: 2 }, checksOff: true }),
+    railSlice(QUEUED, { mergeActivity: { phase: 'checking' }, waitingFor: 'test_slot' }),
+    railSlice(QUICK, { mergeActivity: { phase: 'rebasing' }, checksOff: true }),
+  ], queued: [], playbooks: [], gates: [] });
+  expect(card(RUNNING).textContent).toContain('Queued behind 2 slices');
+  expect(card(RUNNING).textContent).toContain('Checks off');
+  expect(card(QUEUED).textContent).toContain('Waiting for test slot');
+  expect(card(QUEUED).textContent).not.toContain('Checks off');
+  expect(card(GATE).textContent).toContain('Needs your sign-off');
+  expect(card(STOPPED).textContent).toContain('Checks still failing');
+
+  await go('#/p/p1/work?view=quick');
+  await screen.show('quickTasks', { tasks: [{ ...quickTask, currentStep: 'merge' }] });
+  expect(card(QUICK).textContent).toContain('Rebasing');
+  expect(card(QUICK).textContent).not.toContain('Running');
+  expect(card(QUICK).textContent).toContain('Checks off');
+});
+
 test('quick-list-and-detail: a phone opens the list as its own page, then the task', async () => {
   vi.stubGlobal('matchMedia', PHONE);
   const screen = await render('#/p/p1/work?view=quick');

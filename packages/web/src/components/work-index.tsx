@@ -1,7 +1,7 @@
 import { isDone, sliceStatusOf, type MergeActivity, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { WorkTypeLabel, workTypeFromSlug, type StatusTone } from './relay/Status';
 import { statusWords } from './roadmap-card-model';
-import { duration } from './SliceStepTrack';
+import { duration, slotWaitLabel } from './SliceStepTrack';
 
 /**
  * The index of the plan the Work screen and its Roadmap share: each slice's place and status, its open dependencies and
@@ -117,12 +117,19 @@ export function SliceWorkType({ slug }: { readonly slug: string }) {
   return <WorkTypeLabel type={type} {...(type === 'custom' ? { label: slug } : {})} />;
 }
 
+/** What the live `workRail` adds to a running slice's status word. */
+interface LiveStatus {
+  readonly mergeActivity?: MergeActivity | undefined;
+  readonly waitingFor?: Parameters<typeof slotWaitLabel>[0];
+}
+
 /**
- * The status word of a slice: the live merge phase, the sign-off pause or failing checks in place of the generic word,
- * else the step it is on while it runs or retries (`Running · build`).
+ * The status word of a slice: a wait for a Resource Governor slot first (as on cards and the Lead rail), then the live
+ * merge phase, the sign-off pause or failing checks in place of the generic word, else the step it is on while it runs
+ * or retries (`Running · build`).
  */
-export function statusText(status: SliceStatus, cue: Cue | null, mergeActivity?: MergeActivity): string {
-  const words = statusWords(status, mergeActivity);
+export function statusText(status: SliceStatus, cue: Cue | null, live?: LiveStatus): string {
+  const words = slotWaitLabel(live?.waitingFor, status) ?? statusWords(status, live?.mergeActivity);
   return cue?.tone === 'step' && words === status.label ? `${words} · ${cue.text}` : words;
 }
 

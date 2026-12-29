@@ -13,8 +13,8 @@ import { EmptyState, FlatGroup, FlatList, FlatListRow, StatusRow } from './relay
 import { RailItem } from './relay/Templates';
 import { SLICE_STATUS_TONE, StatusDot } from './relay/Status';
 import { Icon } from './relay/Icon';
-import { WorkStatus } from './SliceRow';
-import { ChecksOffChip, useRailSlice } from './SliceStepTrack';
+import { rowCue, WorkStatus } from './SliceRow';
+import { useRailSlice } from './SliceStepTrack';
 import { TicketLink } from './TicketLink';
 import { ago, statusText } from './work-index';
 
@@ -87,8 +87,9 @@ function QuickTaskRow({ projectId, task, selected, onOpen }: RowProps) {
         icon="wrench"
         title={plainTitle(task.title)}
         link={<TicketLink projectId={projectId} ticket={task.ticket} />}
-        cue={<>{ago(task.updatedAt)}{live?.checksOff && <ChecksOffChip />}</>}
-        badge={<WorkStatus tone={SLICE_STATUS_TONE[status.kind]} word={statusText(status, step === null ? null : { text: step, tone: 'step' }, live?.mergeActivity)} />}
+        cue={rowCue(ago(task.updatedAt), live?.checksOff === true)}
+        badge={<WorkStatus tone={SLICE_STATUS_TONE[status.kind]} word={statusText(status, step === null ? null : { text: step, tone: 'step' }, live)} />}
+        phoneBadgeLine
         actions={phone ? null : promote}
         onClick={() => onOpen(task.sliceId)}
       />

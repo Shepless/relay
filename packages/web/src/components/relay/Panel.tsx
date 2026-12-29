@@ -80,6 +80,8 @@ interface StatusRowProps {
   readonly cue?: ReactNode;
   /** One StatusBadge with icon={false}. */
   readonly badge?: ReactNode;
+  /** On phones the badge takes its own full line under the title (a long live status) instead of sharing one with the details. */
+  readonly phoneBadgeLine?: boolean;
   /** Shown at the far right; on desktop reveal on hover or focus, on touch use a chevron. */
   readonly actions?: ReactNode;
   /** stacked: always 2 lines, for narrow inspector rails. Defaults to dense (1-line desktop, 2-line phone). */
@@ -117,7 +119,7 @@ function StackedStatusRow({ tone, icon, code, title, workType, meta, cue, badge,
 }
 
 /** Flat lists keep the status visible as space narrows. On phones the details move below the title. */
-function DenseStatusRow({ tone, icon, code, title, workType, meta, link, cue, badge, actions, onClick }: StatusRowProps) {
+function DenseStatusRow({ tone, icon, code, title, workType, meta, link, cue, badge, phoneBadgeLine, actions, onClick }: StatusRowProps) {
   return (
     <div
       {...pressable(onClick)}
@@ -132,11 +134,11 @@ function DenseStatusRow({ tone, icon, code, title, workType, meta, link, cue, ba
         <span className="label flex-1 max-md:line-clamp-2 max-md:text-sm max-md:whitespace-normal md:min-w-20 md:truncate">{title}</span>
         {link}
       </div>
-      <div className={cn('col-start-2 row-start-2 flex min-w-0 items-center gap-2 whitespace-nowrap md:max-w-[55%] md:gap-3.5', CAPTION)}>
+      <div className={cn('col-start-2 row-start-2 flex min-w-0 items-center gap-2 whitespace-nowrap md:max-w-[55%] md:gap-3.5', phoneBadgeLine && 'max-md:flex-wrap max-md:gap-y-1', CAPTION)}>
         {workType ? <span className="md:[@media(max-width:1100px)]:hidden"><WorkTypeLabel type={workType} /></span> : null}
         {meta != null ? <span className="truncate md:[@media(max-width:1100px)]:hidden">{meta}</span> : null}
         {cue != null ? <span className="shrink-0">{cue}</span> : null}
-        {badge != null ? <span className="max-md:order-first max-w-[65%] shrink-0 truncate only:max-w-full md:[@media(max-width:1100px)]:max-w-full md:min-w-16 md:text-right">{badge}</span> : null}
+        {badge != null ? <span className={cn('max-md:order-first max-w-[65%] shrink-0 truncate only:max-w-full md:[@media(max-width:1100px)]:max-w-full md:min-w-16 md:text-right', phoneBadgeLine && 'max-md:max-w-full max-md:basis-full max-md:whitespace-normal')}>{badge}</span> : null}
       </div>
       {actions ?? (onClick ? <Icon name="chevron-right" className="col-start-3 row-span-2 row-start-1 text-muted-foreground md:hidden" /> : null)}
     </div>
