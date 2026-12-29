@@ -90,6 +90,7 @@ test('CdpClient correlates replies, filters session events, and fails everything
   await expect(pending).rejects.toThrow(/closed/);
   await expect(waiting).rejects.toThrow(/closed/);
   await expect(client.send('Page.enable')).rejects.toThrow(/closed/);
+  expect(socket.sent).toHaveLength(3); // the refused send never reached the socket
 });
 
 test('a timed-out send rejects only that call: the socket stays open and later commands still succeed', async () => {
