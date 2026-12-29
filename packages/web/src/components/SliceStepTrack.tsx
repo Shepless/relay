@@ -9,7 +9,7 @@ import { Chip } from './relay/Extras';
 import { Icon, type IconName } from './relay/Icon';
 import { ModelBadge } from './relay/StepRunner';
 import { isInFlight, mergeActivityLabel, RESERVED_STEP_NAMES, type MergeActivity, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
-import { SIGNOFF_WORD, stepTitle } from './roadmap-card-model';
+import { isMergeStep, isSignoffHold, SIGNOFF_WORD, stepTitle } from './roadmap-card-model';
 import { S1StepTrack, StepNode } from './StepTrack';
 
 /**
@@ -135,16 +135,16 @@ interface TrackFacts {
   readonly signoffAt: string | undefined;
 }
 
-/** The word a step's tooltip says: its state, or for the active merge step what the merge is doing. */
+/** The word a step's tooltip says: its state, or for the active step a slot wait or retry, else what the merge is doing. */
 function stepWord(entry: Entry, state: TrackState, activeWord: string | undefined, facts: TrackFacts): string {
   if (state !== 'active') return WORD[state];
-  const live = facts.mergeActivity !== undefined && entry.type === 'merge' ? mergeActivityLabel(facts.mergeActivity) : undefined;
-  return live ?? activeWord ?? WORD[state];
+  const live = facts.mergeActivity !== undefined && isMergeStep(entry) ? mergeActivityLabel(facts.mergeActivity) : undefined;
+  return activeWord ?? live ?? WORD[state];
 }
 
 function trackStep(entry: Entry, state: TrackState, activeWord: string | undefined, durations: boolean, facts: TrackFacts) {
   const label = stepTitle(entry.name, entry.type, facts.checksOff);
-  const signoff = facts.signoffAt === entry.name && state === 'needs_user';
+  const signoff = facts.signoffAt === entry.name;
   const word = signoff ? SIGNOFF_WORD : stepWord(entry, state, activeWord, facts);
   const ms = state === 'pending' ? null : entry.ms;
   const time = state === 'done' || state === 'active' || state === 'looped' ? spent(ms) : '';
@@ -190,12 +190,15 @@ export function SliceTrack({ entries, current, status, loopBack, projected, dura
   mergeActivity?: MergeActivity | undefined;
 }) {
   const { steps, loopBack: arrow } = trackLayout(entries, current, status, loopBack, projected);
-  const atMerge = entries.find(entry => entry.name === current)?.type === 'merge';
-  // An owner gate at the merge step is the sign-off pause: the checks passed, so it is amber, never a failure.
-  const signoffAt = atMerge && status.kind === 'waiting_owner' && status.code === 'waiting_owner' && current !== null ? current : undefined;
+  const atMerge = entries.some(entry => entry.name === current && isMergeStep(entry));
+  // The sign-off pause comes after the merge's checks passed. The engine records it as a failed merge attempt, so
+  // the step is painted amber here, never red.
+  const signoffAt = atMerge && isSignoffHold(status) && current !== null ? current : undefined;
   const facts: TrackFacts = { checksOff, mergeActivity, signoffAt };
-  const shown = steps.map(({ entry, state }) => (
-    { ...trackStep(entry, state, status.kind === 'retrying' ? 'Retrying' : waiting, durations, facts), inlineStatus: durations || current === null }));
+  const shown = steps.map(({ entry, state }) => ({
+    ...trackStep(entry, entry.name === signoffAt ? 'needs_user' : state, status.kind === 'retrying' ? 'Retrying' : waiting, durations, facts),
+    inlineStatus: durations || current === null,
+  }));
   return <TooltipProvider><S1StepTrack steps={shown} loopBack={arrow} /></TooltipProvider>;
 }
 

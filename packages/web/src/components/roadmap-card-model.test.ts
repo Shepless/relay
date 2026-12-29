@@ -37,13 +37,22 @@ test('step and status words come from the shared owner labels', () => {
   expect([stepTitle('merge', 'merge', undefined), stepTitle('merge', 'merge', true), stepTitle('fix-review', 'agent', undefined)])
     .toEqual(['Check & merge', 'Merge', 'Fix review']);
 
-  const hold = (code: 'waiting_owner' | 'merge_failed' | 'needs_decision') =>
-    sliceStatusOf({ state: 'active', hold: { code, reason: 'why', since: 1 }, nextRetryAt: null });
+  const hold = (code: 'waiting_owner' | 'owner_requested' | 'merge_failed' | 'needs_decision', reason = 'why') =>
+    sliceStatusOf({ state: 'active', hold: { code, reason, since: 1 }, nextRetryAt: null });
   const building = sliceStatusOf({ state: 'active', hold: null, nextRetryAt: null });
-  expect(statusWords(building, 'merge', { phase: 'queued', count: 2 })).toBe('Queued behind 2 slices');
-  expect(statusWords(building, 'merge')).toBe('Running');
-  expect(statusWords(hold('waiting_owner'), 'merge')).toBe('Needs your sign-off');
-  expect(statusWords(hold('waiting_owner'), 'review')).toBe('At gate');
-  expect(statusWords(hold('merge_failed'), 'merge')).toBe('Checks still failing');
-  expect(statusWords(hold('needs_decision'), 'merge')).toBe('Needs decision');
+  expect(statusWords(building, { phase: 'queued', count: 2 })).toBe('Queued behind 2 slices');
+  expect(statusWords(building)).toBe('Running');
+  expect([
+    statusWords(hold('owner_requested', 'Confirm these checks before merging: Empty state copy')),
+    statusWords(hold('owner_requested', 'Checks not ruled: copy (Empty state copy)')),
+    statusWords(hold('owner_requested', 'Please look at this')),
+    statusWords(hold('waiting_owner')),
+  ]).toEqual(['Needs your sign-off', 'Needs your sign-off', 'Needs you', 'At gate']);
+  expect([
+    statusWords(hold('merge_failed', 'The build still fails its tests after 2 automatic repairs. Fix it on the slice’s branch, then retry the merge.')),
+    statusWords(hold('merge_failed', 'The build fails its tests once it’s brought up to date with the main branch. Fix it on the slice’s branch, then retry the merge.')),
+    statusWords(hold('merge_failed', 'This slice clashes with newer work on the main branch.')),
+    statusWords(hold('merge_failed', 'The slice couldn’t be merged. Open the build to see why, then retry the merge.')),
+  ]).toEqual(['Checks still failing', 'Checks still failing', 'Merge failed', 'Merge failed']);
+  expect(statusWords(hold('needs_decision'))).toBe('Needs decision');
 });

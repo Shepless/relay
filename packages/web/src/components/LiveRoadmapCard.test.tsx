@@ -138,3 +138,31 @@ test('a read-only card follows its slice through the slot queue but offers no de
   await card(false).show('roadmapScope', undecided);
   expect(button(/^Put back$/)).toBeDefined();
 });
+
+test('a merging card says its live merge phase and "Checks off"; a sign-off pause is amber with one tap to confirm and merge', async () => {
+  const card = renderOnWire(<LiveRoadmapCard projectId="p1" items={[item(1, [], [sliceChange(1, 1)])]} onOpenSlice={() => undefined} onOpenRoadmap={() => undefined} />);
+  const built = { name: 'build', type: 'agent', status: 'succeeded' } as const;
+  const steps = [built, { name: 'merge', type: 'merge', status: 'running' } as const];
+  await card.show('roadmapScope', { milestones: [], slices: [live(1, 1, { state: 'active', currentStep: 'merge', steps })] });
+  await card.show('workRail', {
+    active: [{
+      sliceId: sid(1), milestoneId: mid(1), milestoneCode: 'M1', milestoneTitle: 'Milestone 1', title: 'Slice 1', state: 'active', hold: null, nextRetryAt: null,
+      currentStep: 'merge', stepNames: ['build', 'merge'], stepTypes: { build: 'agent', merge: 'merge' }, workflowSlug: 'feature', queuedSeq: null, updatedAt: 0,
+      mergeActivity: { phase: 'batch_checking', count: 3 }, checksOff: true,
+    }],
+    queued: [], playbooks: [], gates: [],
+  });
+  const head = () => document.querySelector('[data-slot="card-head"]')?.textContent;
+  expect(head()).toContain('Batch-checking 3 slices');
+  expect(text()).toContain('Checks off');
+
+  // The engine records the paused merge as a failed attempt; the card still paints it as waiting on the owner.
+  const hold = { code: 'owner_requested', reason: 'Confirm these checks before merging: Empty state copy', since: 1 } as const;
+  await card.show('roadmapScope', { milestones: [], slices: [live(1, 1, { state: 'active', currentStep: 'merge', hold, steps: [built, { name: 'merge', type: 'merge', status: 'failed' }] })] });
+  await card.show('workRail', { active: [], queued: [], playbooks: [], gates: [] });
+  expect(head()).toContain('Needs your sign-off');
+  expect(all('[aria-label]').map((each) => each.getAttribute('aria-label')).filter((label) => label?.startsWith('Check & merge')))
+    .toEqual(['Check & merge · Needs your sign-off · Checks passed']);
+  await click(/^Confirm and merge$/);
+  expect(card.calls('pipeline.resolve')).toEqual([{ sliceId: sid(1), of: 'failure', settle: 'accept' }]);
+});

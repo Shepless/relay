@@ -31,6 +31,7 @@ import { stepTranscriptOf, type TranscriptStep } from './SliceStepTrack';
 import { FailureTail, SliceTabPanel, sliceTabItems, type Run, type SliceDep, type SliceTab } from './SliceTabs';
 import { ExitPresence } from '../ui/presence';
 import { TicketLink } from './TicketLink';
+import { CHECKS_SIGNOFF_PREFIXES } from './roadmap-card-model';
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
@@ -630,13 +631,11 @@ const quota = (detail: HoldDetail | null, { again }: Controls): Way => {
 /** A failure's output, when the hold carries one. */
 const failure = (text: string | undefined): ReactNode => <FailureTail text={text ?? ''} />;
 
-const CHECKS_HOLD_PREFIXES = ['Confirm these checks before merging:', 'Checks not ruled:'] as const;
-
 /** The check descriptions of a sign-off hold (current or stored legacy wording; legacy items are `key (text)`), else null. */
 function uncheckedChecks(reason: string): readonly string[] | null {
-  const prefix = CHECKS_HOLD_PREFIXES.find((candidate) => reason.startsWith(candidate));
+  const prefix = CHECKS_SIGNOFF_PREFIXES.find((candidate) => reason.startsWith(candidate));
   if (prefix === undefined) return null;
-  const legacy = prefix === CHECKS_HOLD_PREFIXES[1];
+  const legacy = prefix === CHECKS_SIGNOFF_PREFIXES[1];
   return reason.slice(prefix.length).split('; ').map((item) => (legacy ? item.trim().replace(/^[\w.-]+ \(([\s\S]*)\)$/, '$1') : item.trim())).filter(Boolean);
 }
 

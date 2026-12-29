@@ -246,8 +246,7 @@ describe('honest labels, live merge phase and sign-off on the track', () => {
     return drawn.props.children.props.steps;
   };
   const rail = (slice: RailSlice, status = building) => stepsOf(RailSliceTrack({ slice, status, elapsedMs: undefined }));
-  const signoff = sliceStatusOf({ state: 'active', hold: { code: 'waiting_owner', reason: 'Confirm', since: 1 }, nextRetryAt: null });
-
+  const signoff = sliceStatusOf({ state: 'active', hold: { code: 'owner_requested', reason: 'Confirm these checks before merging: Empty state copy', since: 1 }, nextRetryAt: null });
   it('names recovery steps from the shared list, keeps old rebase repair as Merge repair, and Merge when checks are off', () => {
     const all = ['build', 'check_repair', 'post_rebase_repair', 'resolve_conflict', 'rebase_repair', 'merge'];
     const slice = railOf('merge', all, { build: 'succeeded', check_repair: 'succeeded', post_rebase_repair: 'succeeded', resolve_conflict: 'succeeded', rebase_repair: 'succeeded' });
@@ -255,15 +254,23 @@ describe('honest labels, live merge phase and sign-off on the track', () => {
     expect(rail({ ...slice, checksOff: true }).at(-1)?.label).toBe('Merge');
   });
 
-  it('says the live merge phase, with its count, in the active merge step tooltip', () => {
+  it('says the live merge phase, with its count, on the merge step tooltip, even before the merge step was dispatched', () => {
     const slice = { ...railOf('merge', names, ran), mergeActivity: { phase: 'batch_checking', count: 3 } } as RailSlice;
     expect(rail(slice).at(-1)?.tooltip).toBe('Check & merge · Batch-checking 3 slices');
+    // A slot wait or a retry still says so first.
+    expect(rail({ ...slice, waitingFor: 'test_slot' }).at(-1)?.tooltip).toBe('Check & merge · Waiting for test slot');
+
+    const detail = { currentStep: 'merge', holdDetail: null, steps: [stepRow('build', 'succeeded')], stepNames: ['build', 'merge'], mergeActivity: { phase: 'queued', count: 2 } } as DetailProp;
+    expect(stepsOf(SliceStepTrack({ detail, status: building, now: 5000 })).at(-1)?.tooltip).toBe('Check & merge · Queued behind 2 slices');
   });
 
-  it('paints a sign-off pause after passed checks amber with "Checks passed", and leaves a failed merge red', () => {
+  it('paints a sign-off pause after passed checks amber with "Checks passed", even over a recorded failed merge, and leaves a failed merge red', () => {
     const slice = railOf('merge', names, ran);
-    const [merge] = rail(slice, signoff).slice(-1);
-    expect(merge).toMatchObject({ state: 'needs_user', duration: 'Checks passed', tooltip: 'Check & merge · Needs your sign-off · Checks passed' });
+    const signedOff = { label: 'Check & merge', state: 'needs_user', duration: 'Checks passed', tooltip: 'Check & merge · Needs your sign-off · Checks passed' };
+    expect(rail(slice, signoff).at(-1)).toMatchObject(signedOff);
     expect(rail(slice, mergeFailed).at(-1)?.state).toBe('failed');
+    // The card's fallback track: roadmapScope attempts, where the paused merge is stored as a failed attempt with no type.
+    const raw = [{ name: 'build', status: 'succeeded' }, { name: 'merge', status: 'failed' }];
+    expect(stepsOf({ props: { entries: raw, current: 'merge', status: signoff } }).at(-1)).toMatchObject(signedOff);
   });
 });

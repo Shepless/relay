@@ -208,27 +208,46 @@ export function stepLabel(name: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** A merge step, also before it ran: the slice's own `merge` step carries no type until it is dispatched. */
+export const isMergeStep = (step: { readonly name: string; readonly type?: string | undefined }): boolean =>
+  step.type === 'merge' || (step.type === undefined && step.name === 'merge');
+
 /**
  * A step's name in the owner's words: the shared label for a recovery step (`rebase_repair` stays "Merge repair" in
  * history), "Check & merge" for a merge step that checks (it reads "Merge" with a "Checks off" chip when they are off).
  */
 export function stepTitle(name: string, type: string | undefined, checksOff: boolean | undefined): string {
   if (RESERVED_STEP_NAMES.some((reserved) => reserved === name)) return ownerLabel('step', name);
-  if (type === 'merge') return checksOff === true ? 'Merge' : 'Check & merge';
+  if (isMergeStep({ name, type })) return checksOff === true ? 'Merge' : 'Check & merge';
   return stepLabel(name);
 }
 
 export const SIGNOFF_WORD = 'Needs your sign-off';
 
+/** How the engine's sign-off hold reason starts: the current wording, then the one older stored holds carry. */
+export const CHECKS_SIGNOFF_PREFIXES = ['Confirm these checks before merging:', 'Checks not ruled:'] as const;
+
+/** Whether the slice is paused for the owner's sign-off once the merge's checks passed (an `owner_requested` hold). */
+export function isSignoffHold(status: SliceStatus): boolean {
+  return status.kind === 'waiting_owner' && status.code === 'owner_requested'
+    && CHECKS_SIGNOFF_PREFIXES.some((prefix) => status.reason.startsWith(prefix));
+}
+
 /**
- * What a slice's badge says: live merge progress in place of "Running", a pause for sign-off after the merge's checks
- * passed (an owner gate at the merge step), and "Checks still failing" for a merge the checks keep failing.
+ * The engine's sentences for a merge held because the build fails its tests (once rebased, or after its repairs ran
+ * out); the other `merge_failed` holds (a clash, an empty build, a push or pull request error) are not about checks.
  */
-export function statusWords(status: SliceStatus, stepType: string | undefined, mergeActivity?: MergeActivity): string {
+const CHECKS_FAILING_HOLD = /^The build (?:still )?fails its tests\b/;
+
+/**
+ * What a slice's badge says: live merge progress in place of "Running", the sign-off pause after the merge's checks
+ * passed, and "Checks still failing" for a merge held on failing tests.
+ */
+export function statusWords(status: SliceStatus, mergeActivity?: MergeActivity): string {
   if (status.kind === 'building' && mergeActivity !== undefined) return mergeActivityLabel(mergeActivity);
-  if (status.kind !== 'waiting_owner') return status.label;
-  if (status.code === 'waiting_owner' && stepType === 'merge') return SIGNOFF_WORD;
-  return status.code === 'merge_failed' ? 'Checks still failing' : status.label;
+  if (isSignoffHold(status)) return SIGNOFF_WORD;
+  return status.kind === 'waiting_owner' && status.code === 'merge_failed' && CHECKS_FAILING_HOLD.test(status.reason)
+    ? 'Checks still failing' : status.label;
 }
 
 type Counts = ScopeMilestone['stateCounts'];
