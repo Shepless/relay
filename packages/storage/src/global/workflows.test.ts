@@ -98,6 +98,16 @@ test('a model step\'s brief and output round-trip, and a save without them clear
   expect(steps('research')?.[0]).not.toHaveProperty('output');
 });
 
+test('a merge step\'s checkBeforeMerge round-trips: off stays off, omitted stays omitted', () => {
+  const { store } = seededHost();
+  const feature = DEFAULT_WORKFLOW_TEMPLATES.feature;
+  const merge = () => store.workflows.list().find((scoped) => scoped.workflow.slug === 'feature')?.workflow.steps.find((step) => step.step_type === 'merge');
+  store.workflows.save({ ...feature, steps: feature.steps.map((step) => (step.step_type === 'merge' ? { ...step, checkBeforeMerge: false } : step)) });
+  expect(merge()?.checkBeforeMerge).toBe(false);
+  store.workflows.save(feature);
+  expect(merge()).not.toHaveProperty('checkBeforeMerge');
+});
+
 test('a review step\'s parallelModels round-trips, and a save without it clears it', () => {
   const { db, store } = seededHost();
   const feature = DEFAULT_WORKFLOW_TEMPLATES.feature;
