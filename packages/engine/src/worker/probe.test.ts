@@ -52,6 +52,7 @@ test('reconnecting reuses a recent probe and redoes an old one, which a sign-in 
 test('the capabilities carry the shared tool probe, the browser, and that this worker can provision', async () => {
   const found = await probeCapabilities({ run, browser: browser(true) });
   expect(found.provision).toBe(true);
+  expect(found.diagnostics).toBe(true);
   expect(found.tools.find((tool) => tool.name === 'codex')).toEqual({ name: 'codex', ready: false, problem: 'not installed' });
   expect([found.browser, found.webgl]).toEqual([{ ready: true }, { ready: true }]);
 });
