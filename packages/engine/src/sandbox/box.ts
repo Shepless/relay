@@ -278,7 +278,7 @@ export function openBox(site: BoxSite, place: BoxPlace, host: SandboxHost = real
 }
 
 /** Where one project command (a check, an install, a tool setup script) runs; it is never an AI step, so no sign-in is granted. */
-export interface CommandPlace {
+interface CommandPlace {
   readonly workDir: string;
   /** The checkout or worktree holding `workDir`: its Git is readable, never writable. */
   readonly root: string;

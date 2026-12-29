@@ -125,13 +125,18 @@ async function build(checkoutDir: string, env: EnvironmentV1, dir: string, marke
     await removeFolder(dir).catch(() => undefined);
     await rm(`${marker}.tmp`, { force: true });
     if (signal?.aborted) throw signal.reason ?? error;
-    if (error instanceof EnvironmentError) throw error;
-    if (isNoSpace(error) || (error instanceof WorktreeSetupError && /no space left on device/i.test(error.outputTail))) {
-      throw new EnvironmentError('disk_full', 'There is not enough free disk space to prepare the project tools.');
-    }
-    if (error instanceof WorktreeSetupError) throw new EnvironmentError('setup_failed', `The project's tool setup failed:\n${error.outputTail}`);
-    throw new EnvironmentError('setup_failed', `The project's tool setup could not run: ${error instanceof Error ? error.message : String(error)}`);
+    throw setupFailure(error);
   }
+}
+
+/** Maps a failed tool build to the error the owner reads. */
+function setupFailure(error: unknown): EnvironmentError {
+  if (error instanceof EnvironmentError) return error;
+  if (isNoSpace(error) || (error instanceof WorktreeSetupError && /no space left on device/i.test(error.outputTail))) {
+    return new EnvironmentError('disk_full', 'There is not enough free disk space to prepare the project tools.');
+  }
+  if (error instanceof WorktreeSetupError) return new EnvironmentError('setup_failed', `The project's tool setup failed:\n${error.outputTail}`);
+  return new EnvironmentError('setup_failed', `The project's tool setup could not run: ${error instanceof Error ? error.message : String(error)}`);
 }
 
 /**
