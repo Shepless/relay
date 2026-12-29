@@ -5,7 +5,7 @@ import { openProjectDatabase } from '@relay-v3/storage';
 import { realSandboxHost, type SandboxHost } from '@relay-v3/storage/sandbox';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { readSandbox, setSandbox } from '../pipeline/sandbox-setting';
 import { boxedLaunch, sweepBoxTemp, type JobBox } from './box';
@@ -36,6 +36,18 @@ function project(enabled: boolean, available = true) {
   return { deps, repoDir, runtimeRoot, factory: jobBoxFactory(deps), commandFactory: commandBoxFactory(deps), availability, log, make, projectDir };
 }
 const claude = { provider: 'claude', worktree: null, subscriptionEnv: {} } as const;
+
+describe('boxTempRoot', () => {
+  test('gives each project its own short root under the temp folder', () => {
+    const [one, two] = [boxTempRoot('/data/projects/p1'), boxTempRoot('/data/projects/p2')];
+    expect(one).not.toBe(two);
+    for (const root of [one, two]) {
+      expect(dirname(root)).toBe(tmpdir());
+      // measured as if under /tmp: the real temp folder differs per host (and inside a box)
+      expect(Buffer.byteLength(join('/tmp', basename(root)))).toBeLessThan(40);
+    }
+  });
+});
 
 describe('jobBoxFactory', () => {
   test('a project with the switch off, or a host that cannot enforce, sets nothing up', async () => {
