@@ -79,7 +79,8 @@ describe('sandboxCommand', () => {
 });
 
 const perl = realSandboxHost.systemBinary('perl');
-const live = process.platform === 'linux'
+// A box cannot be stacked: inside a job's own box (RELAY_SANDBOX=1) the nested launch exits 126.
+const live = process.env.RELAY_SANDBOX === '1' ? false : process.platform === 'linux'
   ? perl !== null && realSandboxHost.landlockAbi(perl) >= 2
   : process.platform === 'darwin' && realSandboxHost.systemBinary('sandbox-exec') !== null;
 
