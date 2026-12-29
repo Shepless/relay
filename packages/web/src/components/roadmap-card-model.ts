@@ -237,7 +237,7 @@ export function isSignoffHold(status: SliceStatus): boolean {
  * The engine's sentences for a merge held because the build fails its tests (once rebased, or after its repairs ran
  * out); the other `merge_failed` holds (a clash, an empty build, a push or pull request error) are not about checks.
  */
-const CHECKS_FAILING_HOLD = /^The build (?:still )?fails its tests\b/;
+const CHECKS_FAILING_HOLD = /^The build (?:still )?fails (?:its tests|the project['’]s checks)\b/i;
 
 /**
  * What a slice's badge says: live merge progress in place of "Running", the sign-off pause after the merge's checks

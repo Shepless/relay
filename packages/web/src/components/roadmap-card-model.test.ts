@@ -51,8 +51,10 @@ test('step and status words come from the shared owner labels', () => {
   expect([
     statusWords(hold('merge_failed', 'The build still fails its tests after 2 automatic repairs. Fix it on the slice’s branch, then retry the merge.')),
     statusWords(hold('merge_failed', 'The build fails its tests once it’s brought up to date with the main branch. Fix it on the slice’s branch, then retry the merge.')),
+    statusWords(hold('merge_failed', "The build still fails the project's checks after 2 automatic repairs. Fix it on the slice’s branch, then retry the merge.")),
+    statusWords(hold('merge_failed', 'The build fails the project’s checks once it’s brought up to date with the main branch.')),
     statusWords(hold('merge_failed', 'This slice clashes with newer work on the main branch.')),
     statusWords(hold('merge_failed', 'The slice couldn’t be merged. Open the build to see why, then retry the merge.')),
-  ]).toEqual(['Checks still failing', 'Checks still failing', 'Merge failed', 'Merge failed']);
+  ]).toEqual(['Checks still failing', 'Checks still failing', 'Checks still failing', 'Checks still failing', 'Merge failed', 'Merge failed']);
   expect(statusWords(hold('needs_decision'))).toBe('Needs decision');
 });
