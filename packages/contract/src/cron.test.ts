@@ -85,6 +85,7 @@ test('nextCronRun finds leap days, including across the non-leap 2100 and steppe
   expect(next('0 0 29 2 */2', '2032-03-01T00:00:00Z')).toBe('2048-02-29T00:00:00.000Z');
   expect(next('0 0 29 2 */7', '2088-03-01T00:00:00Z')).toBe('2128-02-29T00:00:00.000Z');
   expect(next('0 0 */30 2 1', '2027-02-02T00:00:00Z')).toBe('2038-02-01T00:00:00.000Z');
+  expect(next('0 0 29 2 *', '2028-02-28T23:59:59Z')).toBe('2028-02-29T00:00:00.000Z');
 });
 
 test('nextCronRun stays under 1 ms for the worst-case 40-year search', () => {
