@@ -251,8 +251,19 @@ export function replaceSlotModel(slots: readonly StepSlotConfig[], from: Pick<St
   }));
 }
 
-/** The names the engine gives its own recovery steps (`resolve_conflict`, `rebase_repair`, `replan`); a workflow step must never use one. */
-export const RESERVED_STEP_NAMES = ['resolve_conflict', 'rebase_repair', 'replan'] as const;
+/** The names the engine gives its own recovery steps; a workflow step must never use one. */
+export const RECOVERY_STEPS = { resolveConflict: 'resolve_conflict', checkRepair: 'check_repair', postRebaseRepair: 'post_rebase_repair', replan: 'replan' } as const;
+/** Names only older history holds: `rebase_repair` covered every merge-time repair before check failures and post-rebase failures were told apart. */
+export const RETIRED_RECOVERY_STEP_NAMES = ['rebase_repair'] as const;
+/** The recovery steps that fix a failed check at the merge step, including the retired name older records carry. */
+export const MERGE_REPAIR_STEP_NAMES = ['check_repair', 'post_rebase_repair', 'rebase_repair'] as const;
+export const RESERVED_STEP_NAMES = [...Object.values(RECOVERY_STEPS), ...RETIRED_RECOVERY_STEP_NAMES] as const;
+
+/** Where a slice at the merge step is right now, so every screen shows the same live progress. */
+export const MERGE_PHASES = ['queued', 'checking', 'batch_checking', 'rebasing', 'rechecking', 'landing', 'pushing', 'opening_pr'] as const;
+export type MergePhase = (typeof MERGE_PHASES)[number];
+/** `count` is the slices ahead (queued) or in the batch (batch_checking). */
+export interface MergeActivity { readonly phase: MergePhase; readonly count?: number }
 
 type StepProblemCode =
   | 'step_name_missing' | 'step_name_reserved' | 'step_type_unknown'

@@ -4,7 +4,11 @@ import {
   BUILT_IN_WORKFLOW_SLUGS,
   DEFAULT_WORKFLOW_TEMPLATES,
   isModelStepType,
+  MERGE_PHASES,
+  MERGE_REPAIR_STEP_NAMES,
+  RECOVERY_STEPS,
   RESERVED_STEP_NAMES,
+  RETIRED_RECOVERY_STEP_NAMES,
   REVIEW_VERDICTS,
   SLICE_KINDS,
   type ReviewVerdict,
@@ -219,7 +223,11 @@ test('a release never repairs, reviews or asks a human gate, and a model step th
 });
 
 test('a step may never take one of the engine\'s reserved recovery names, and problems carry typed codes alongside their messages', () => {
-  expect([...RESERVED_STEP_NAMES]).toEqual(['resolve_conflict', 'rebase_repair', 'replan']);
+  expect([...RESERVED_STEP_NAMES]).toEqual(['resolve_conflict', 'check_repair', 'post_rebase_repair', 'replan', 'rebase_repair']);
+  expect(RECOVERY_STEPS).toEqual({ resolveConflict: 'resolve_conflict', checkRepair: 'check_repair', postRebaseRepair: 'post_rebase_repair', replan: 'replan' });
+  expect([...RETIRED_RECOVERY_STEP_NAMES]).toEqual(['rebase_repair']);
+  expect([...MERGE_REPAIR_STEP_NAMES]).toEqual(['check_repair', 'post_rebase_repair', 'rebase_repair']);
+  expect([...MERGE_PHASES]).toEqual(['queued', 'checking', 'batch_checking', 'rebasing', 'rechecking', 'landing', 'pushing', 'opening_pr']);
   for (const name of RESERVED_STEP_NAMES) {
     const workflow = { ...research, steps: research.steps.map((s, i) => (i === 0 ? { ...s, step_name: name } : s)) };
     expect(workflowProblemDetails(workflow)).toEqual([{ code: 'step_name_reserved', step: name, message: `${name}: step name is reserved for Relay's own recovery steps` }]);

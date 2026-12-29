@@ -1,8 +1,9 @@
 import { expect, test } from 'vitest';
 import { serverToClient } from './ipc';
 import * as ownerLabels from './owner-labels';
-import { modelLabel, ownerLabel, plainLabel, platformLabel, projectDisplayName, readinessLabel, routeLabel, toolLabel } from './owner-labels';
+import { mergeActivityLabel, modelLabel, ownerLabel, plainLabel, platformLabel, projectDisplayName, readinessLabel, routeLabel, toolLabel } from './owner-labels';
 import { PROBLEM_REASONS, ProblemError, describeProblem, problem, problemPayload, splitDetails, withDetails } from './owner-problems';
+import type { MergeActivity } from './pipeline';
 
 // An identifier leaking through looks like snake_case, a dotted name, a path, or an ID.
 // Relay's own insides, error codes, env vars and schema paths are just as foreign to the owner.
@@ -27,7 +28,12 @@ test('every label map reads as plain English, and unknown stored values fall bac
   expect(plainLabel('plan-review')).toBe('Plan review');
   expect(plainLabel('')).toBe('Unknown');
   expect(ownerLabel('os', 'darwin')).toBe('macOS');
-  expect(ownerLabel('step', 'rebase_repair')).toBe('Rebase repair');
+  expect(['resolve_conflict', 'check_repair', 'post_rebase_repair', 'rebase_repair', 'replan'].map((key) => ownerLabel('step', key)))
+    .toEqual(['Conflict resolution', 'Check repair', 'Post-rebase repair', 'Merge repair', 'Replan']);
+  expect(ownerLabel('timelineEvent', 'check_repair')).toBe('Fixing a failed check');
+  expect(LABEL_MAPS.flatMap((map) => Object.values(map)).filter((label) => /^rebase repair/i.test(label))).toEqual([]);
+  expect([{ phase: 'queued', count: 2 }, { phase: 'queued' }, { phase: 'batch_checking', count: 3 }, { phase: 'rechecking' }, { phase: 'opening_pr' }].map((a) => mergeActivityLabel(a as MergeActivity)))
+    .toEqual(['Queued behind 2 slices', 'Preparing to merge', 'Batch-checking 3 slices', 'Rebasing & re-checking', 'Opening pull request']);
   expect(ownerLabel('aiTool', 'toString')).toBe('To string');
   expect([modelLabel('claude/claude-haiku-4-5@low'), modelLabel('claude-opus-5-6'), modelLabel('mystery_model')]).toEqual(['Haiku 4.5', 'Opus 5.6', 'Mystery model']);
   expect([modelLabel('claude-haiku-4-5-20251001'), modelLabel('gpt-6.3-astra')]).toEqual(['Haiku 4.5', 'GPT-6.3 Astra']);

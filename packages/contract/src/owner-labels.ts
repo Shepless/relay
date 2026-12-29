@@ -1,7 +1,7 @@
 // The owner's words for Relay's stored keys. Every map is a full record over its key list, so a new key without a
 // label fails the type check; a value stored by a newer or older Relay falls back through `plainLabel`.
 import { CHECK_TRIAL_OUTCOMES } from './checks';
-import { EFFORTS, FAILURE_KINDS, RESERVED_STEP_NAMES, STEP_TYPES } from './pipeline';
+import { EFFORTS, FAILURE_KINDS, MERGE_PHASES, RESERVED_STEP_NAMES, STEP_TYPES, type MergeActivity } from './pipeline';
 import { CHECK_PHASES } from './rpc/efficiency';
 import { WORKER_AI_TOOLS } from './worker';
 
@@ -19,10 +19,31 @@ function labelFrom(labels: Labels<string>, key: string): string {
 }
 
 export const RESERVED_STEP_LABELS: Labels<(typeof RESERVED_STEP_NAMES)[number]> = {
-  resolve_conflict: 'Resolve conflict',
-  rebase_repair: 'Rebase repair',
+  resolve_conflict: 'Conflict resolution',
+  check_repair: 'Check repair',
+  post_rebase_repair: 'Post-rebase repair',
+  rebase_repair: 'Merge repair',
   replan: 'Replan',
 };
+
+export const MERGE_PHASE_LABELS: Labels<(typeof MERGE_PHASES)[number]> = {
+  queued: 'Preparing to merge',
+  checking: 'Checking before merge',
+  batch_checking: 'Batch-checking',
+  rebasing: 'Rebasing',
+  rechecking: 'Rebasing & re-checking',
+  landing: 'Landing',
+  pushing: 'Pushing',
+  opening_pr: 'Opening pull request',
+};
+
+/** A live merge phase in the owner's words, with its count where one applies ("Queued behind 2 slices", "Batch-checking 3 slices"). */
+export function mergeActivityLabel({ phase, count }: MergeActivity): string {
+  const slices = count === undefined ? '' : `${count} ${count === 1 ? 'slice' : 'slices'}`;
+  if (phase === 'queued' && count !== undefined && count > 0) return `Queued behind ${slices}`;
+  if (phase === 'batch_checking' && count !== undefined) return `Batch-checking ${slices}`;
+  return MERGE_PHASE_LABELS[phase];
+}
 
 export const STEP_TYPE_LABELS: Labels<(typeof STEP_TYPES)[number]> = {
   agent: 'AI step',
@@ -36,7 +57,7 @@ export const STEP_TYPE_LABELS: Labels<(typeof STEP_TYPES)[number]> = {
 /** Every kind the pipeline writes to a slice's event feed; a kind from an older Relay falls back through `plainLabel`. */
 export const TIMELINE_EVENTS = [
   'queued', 'unqueued', 'start', 'step', 'dispatch', 'complete', 'released', 'hold', 'stopped', 'carry_on', 'retry', 'retry_scheduled',
-  'gate', 'gate_refused', 'gate_changes_requested', 'owner_feedback', 'repair', 'rebase_repair', 'resolve_conflict', 'repair_scope_warning',
+  'gate', 'gate_refused', 'gate_changes_requested', 'owner_feedback', 'repair', 'check_repair', 'post_rebase_repair', 'rebase_repair', 'resolve_conflict', 'repair_scope_warning',
   'review_switch', 'replan', 'replanned', 'put_back', 'promoted',
 ] as const;
 export const TIMELINE_EVENT_LABELS: Labels<(typeof TIMELINE_EVENTS)[number]> = {
@@ -57,7 +78,9 @@ export const TIMELINE_EVENT_LABELS: Labels<(typeof TIMELINE_EVENTS)[number]> = {
   gate_changes_requested: 'You asked for changes',
   owner_feedback: 'Sent back with your notes',
   repair: 'Fixing what was found',
-  rebase_repair: 'Fixing tests after catching up with the main branch',
+  check_repair: 'Fixing a failed check',
+  post_rebase_repair: 'Fixing checks after catching up with newer work',
+  rebase_repair: 'Fixing a failed check before merging',
   resolve_conflict: 'Combining with newer work',
   repair_scope_warning: 'A fix changed files outside its task',
   review_switch: 'Switched to another reviewer',
@@ -181,6 +204,7 @@ export function projectDisplayName(title: string | null | undefined, path?: stri
 
 const LABEL_MAPS = {
   step: RESERVED_STEP_LABELS,
+  mergePhase: MERGE_PHASE_LABELS,
   stepType: STEP_TYPE_LABELS,
   timelineEvent: TIMELINE_EVENT_LABELS,
   checkOutcome: CHECK_OUTCOME_LABELS,

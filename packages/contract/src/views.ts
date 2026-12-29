@@ -5,7 +5,7 @@ import { integrationsListing } from './rpc/integrations';
 import { prState } from './rpc/roadmap';
 import { pairingWorkspaces } from './rpc/workspace';
 import { ABTEST_STEPS } from './abtest';
-import { STEP_OUTPUT_KINDS } from './pipeline';
+import { MERGE_PHASES, STEP_OUTPUT_KINDS } from './pipeline';
 import { count, keptRecord, lifecycleState, milestoneId, name, parallelLane, runId, sessionId, sliceHold, sliceId, stepSlotConfig, timestamp, workKey } from './rpc/common';
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string, type Infer, type Schema } from './schema';
 
@@ -112,6 +112,10 @@ const workRailSlice = object({
   stepTypes: optional(record(name)),
   /** The active return arrow from the recovery/gate/replan origin back to where checks restarted. */
   loopBack: optional(object({ from: name, to: name })),
+  /** Live merge progress while the slice sits at the merge step; absent otherwise. */
+  mergeActivity: optional(object({ phase: oneOf(MERGE_PHASES), count: optional(count) })),
+  /** Present when the project has checks turned off at the merge step. */
+  checksOff: optional(literal(true)),
   /** When the slice's current run started (its last update before it has one): the fixed key the active list is ordered by. */
   runStartedAt: optional(timestamp),
   ...activeDispatch, stepStartedAt: optional(timestamp),
