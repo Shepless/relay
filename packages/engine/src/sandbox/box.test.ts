@@ -361,6 +361,18 @@ describe.skipIf(real === null)('inside a real OS box', () => {
     expect(git(join(f.base, 'repo'), 'rev-parse', 'refs/heads/main').stdout).not.toBe(git(f.work, 'rev-parse', 'HEAD').stdout);
     expect(lstatSync(join(f.work, 'nested')).isDirectory()).toBe(true);
   });
+
+  test('writes Home, its cache and the job temp folder, but not the read-only tools folder, and cannot read the protected sibling folder', () => {
+    writeFileSync(join(f.base, 'other', 'note'), 'n');
+    const result = run([
+      'echo a > "$HOME/w" && echo HOME-OK',
+      'mkdir -p "$XDG_CACHE_HOME" && echo a > "$XDG_CACHE_HOME/w" && echo CACHE-OK',
+      'echo a > "$TMPDIR/w" && echo TMP-OK',
+      `echo a > "${join(f.base, 'tools', 'w')}" 2>/dev/null && echo TOOLS-WRITTEN`,
+      `cat "${join(f.base, 'other', 'note')}" 2>/dev/null && echo OTHER-READ`,
+    ].join('; '));
+    expect(result.stdout.trim().split('\n')).toEqual(['HOME-OK', 'CACHE-OK', 'TMP-OK']);
+  });
 });
 
 describe('nested safety-box handling', () => {
