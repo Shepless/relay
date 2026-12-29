@@ -3,15 +3,12 @@
 // promise settles only once that is done.
 import type { JobId, RunId } from '@relay-v3/contract';
 import type { InstallOptions } from '../execution/workspace-setup';
-import type { createWorkerBoxes } from './boxes';
 import type { Supervise } from './supervision';
 import { prepareRunWorkspace, type RunWorkspace, type WorkspaceInput } from './workspace';
 
 interface JobOptions extends Pick<InstallOptions, 'onOutput' | 'timeoutMs'> {
   /** The connection the job came over: when it ends the job stops. */
   readonly signal: AbortSignal;
-  /** Present when the job's input asked for the safety box: the project it belongs to. */
-  readonly sandbox?: { readonly projectId: string | undefined };
 }
 
 export interface WorkerJobs {
@@ -26,13 +23,13 @@ export interface WorkerJobs {
   active(): number;
 }
 
-export function createWorkerJobs(home: string, supervise?: Supervise, boxes?: Pick<ReturnType<typeof createWorkerBoxes>, 'boxesFor'>): WorkerJobs {
+export function createWorkerJobs(home: string, supervise?: Supervise): WorkerJobs {
   const running = new Map<JobId, AbortController>();
   /** Each run's last queued job, settled or not. */
   const tails = new Map<RunId, Promise<unknown>>();
 
   return {
-    run(input, { signal, sandbox, ...install }, execute) {
+    run(input, { signal, ...install }, execute) {
       const { jobId, runId } = input;
       if (running.has(jobId)) return Promise.reject(new Error(`Job ${jobId} is already running`));
       const own = new AbortController();
@@ -40,7 +37,7 @@ export function createWorkerJobs(home: string, supervise?: Supervise, boxes?: Pi
       const stopped = AbortSignal.any([signal, own.signal]);
       const done = (tails.get(runId) ?? Promise.resolve()).then(async () => {
         stopped.throwIfAborted();
-        const workspace = await prepareRunWorkspace(home, input, { ...install, signal: stopped, onLaunch: supervise, ...(sandbox && boxes ? { boxesFor: boxes.boxesFor(sandbox.projectId) } : {}) });
+        const workspace = await prepareRunWorkspace(home, input, { ...install, signal: stopped, onLaunch: supervise });
         stopped.throwIfAborted();
         return execute({ ...workspace, supervise }, stopped);
       });

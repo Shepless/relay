@@ -33,7 +33,6 @@ import { previewHandlers } from './preview-handlers';
 import { projectHandlers, releasesSource, sliceSource } from './project-handlers';
 import { onboardingHandlers } from './onboarding-handlers';
 import { baselineSource, settingsHandlers } from './settings-handlers';
-import { sandboxSource } from '../pipeline/sandbox-setting';
 import type { ReminderEngine } from '../pipeline/reminders';
 import { baselineFailure, scheduledWork, triggerHandlers, triggersSource, type Triggers } from './triggers-view';
 import { workRailSource } from './work-rail';
@@ -191,10 +190,7 @@ export async function withLease<T>(
 export function placementOf(leases: LeaseClient | undefined, jobs: Partial<CheckJobs> | undefined): CheckPlacement | undefined {
   if (!leases || !jobs?.run || jobs.jobsDir === undefined || jobs.repoDir === undefined) return undefined;
   return {
-    jobs: {
-      run: jobs.run, jobsDir: jobs.jobsDir, repoDir: jobs.repoDir, sandboxOf: jobs.sandboxOf ?? (async () => ({})),
-      ...(jobs.projectId ? { projectId: jobs.projectId } : {}),
-    },
+    jobs: { run: jobs.run, jobsDir: jobs.jobsDir, repoDir: jobs.repoDir },
     lease: (remote, need) => (work, signal) => withLease(leases, 'test', randomUUID(), work, signal, { remote, need }),
   };
 }
@@ -403,7 +399,6 @@ export class EngineSession {
       workRail: ({ runId }) => workRailSource(conn, options.architecture && (() => options.architecture!.railState()), runId),
       ...git.views,
       baseline: () => baselineSource(conn),
-      sandbox: () => sandboxSource(conn),
       releases: () => releasesSource(conn),
       quickTasks: () => quickTasksSource(conn),
       inbox: ({ after }) => inboxSource(conn, this.now, after),

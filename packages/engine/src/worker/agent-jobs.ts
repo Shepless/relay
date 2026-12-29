@@ -66,9 +66,8 @@ export function createAgentJobs({ home, jobs, agents, report = console.error, ..
       await unpackFiles(await fetched(WORKER_AGENT_FILES.staged), input.staged, stagedFilesDir, signal);
       return await jobs.run(
         { jobId, runId, inputCommit, recipe: input.recipe, projectId: input.projectId, bundle: { file: bundle }, stagedFilesDir },
-        { signal, ...(input.sandbox ? { sandbox: { projectId: input.projectId } } : {}) },
-        async ({ dir, env, boxes }, stopped) => {
-          if (boxes.skipped) session.send({ type: 'job.output', jobId, stream: 'stderr', chunk: `${boxes.skipped}\n` });
+        { signal },
+        async ({ dir, env }, stopped) => {
           const inputs = join(dir, '..', 'inputs');
           await rm(inputs, { recursive: true, force: true });
           await mkdir(inputs, { mode: 0o700 });
@@ -94,7 +93,7 @@ export function createAgentJobs({ home, jobs, agents, report = console.error, ..
               .finally(() => shooting.delete(shot));
             shooting.add(shot);
           };
-          const outcome = await turn.run(dir, ending, env, boxes.step).finally(async () => {
+          const outcome = await turn.run(dir, ending, env).finally(async () => {
             job.capture = undefined;
             turnOver.abort();
             await Promise.all(shooting);

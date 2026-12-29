@@ -36,20 +36,3 @@ test('runs each folder on a share of this machine and answers ordered, capped, c
   expect(launched).toBeGreaterThanOrEqual(3); // a failed folder may be tried again alone
   expect(open.size).toBe(0);
 });
-
-test('a job with a command box runs every check through it, in its own checkout, and one without runs them as before', async () => {
-  const dir = join(root, 'boxed');
-  mkdirSync(join(dir, 'a'), { recursive: true });
-  const places: unknown[] = [];
-  const run = (boxes?: Parameters<typeof runWorkerChecks>[0]['boxes']) => runWorkerChecks({
-    dir, logDir: join(root, 'boxed-logs'), timeoutMs: 30_000, signal: new AbortController().signal, parallel: false,
-    checks: [{ cwd: 'a', command: 'true' }], boxes,
-  });
-  const boxed = await run({ command: (place) => (places.push(place), undefined) });
-  expect(boxed.ran.map(({ result }) => result.classification)).toEqual(['passed']);
-  expect(places).toEqual([{ workDir: join(dir, 'a'), root: dir }]);
-  places.length = 0;
-  await run({ skipped: 'The safety box is off for this job: test' });
-  await run();
-  expect(places).toEqual([]);
-});

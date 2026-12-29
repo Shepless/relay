@@ -38,7 +38,6 @@ const row = (label: string) => Array.from(document.querySelectorAll<HTMLElement>
 const pick = (label: string) => click(row(label));
 const button = (text: string) => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.trim() === text) as HTMLButtonElement;
 const click = (element: HTMLElement) => act(async () => element.click());
-const safetyBox = (label: string) => detail(label).querySelector('[aria-label="Safety box"]')?.textContent;
 
 test('join requests are decided at the top, and the machine list shows each status, its jobs and load, and the pause and revoke actions', async () => {
   vi.useFakeTimers();
@@ -297,25 +296,14 @@ test('an online worker is re-probed on request, and its log sheet reads, refresh
   const copied: string[] = [];
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
   const screen = await render();
-  // a worker that has never connected still gets the row, saying it has not checked yet
-  await screen.answer({ ...STATE, workers: [{ ...STATE.workers[0], capabilities: null }] });
-  expect(safetyBox('box')).toBe('Safety boxNot checked yetShown once the machine connects and finishes checking its tools.');
-  await act(async () => vi.advanceTimersByTimeAsync(5000));
   await screen.answer(STATE);
 
-  // a worker from before the safety box still gets the row, saying it has not reported
-  expect(safetyBox('box')).toContain('has not reported its safety box status');
   await click(button('Check tools again'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'reprobe', workerId: BOX });
   expect(button('Check tools again').disabled).toBe(true);
-  const probed = (sandbox: object) => ({ ...STATE, workers: [{ ...STATE.workers[0], capabilities: { ...STATE.workers[0]!.capabilities, cpuCores: 32, sandbox } }] });
-  await screen.answer(probed({ level: 'unavailable', problem: 'This Linux kernel is too old to enforce the safety box.' }));
+  await screen.answer({ ...STATE, workers: [{ ...STATE.workers[0], capabilities: { ...STATE.workers[0]!.capabilities, cpuCores: 32 } }] });
   expect(detail('box').textContent).toContain('32 cores');
-  expect(safetyBox('box')).toBe('Safety boxUnavailableThis Linux kernel is too old to enforce the safety box.');
   expect(button('Check tools again').disabled).toBe(false);
-  await act(async () => vi.advanceTimersByTimeAsync(5000));
-  await screen.answer(probed({ level: 'available', mechanism: 'landlock', note: 'This Linux kernel is a little old.' }));
-  expect(safetyBox('box')).toBe('Safety boxReadyThis Linux kernel is a little old.');
 
   await click(button('Logs'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'logs', workerId: BOX });
@@ -333,7 +321,7 @@ test('an online worker is re-probed on request, and its log sheet reads, refresh
 test('the main host heads the list with its own stats, and offers checking tools again and installing what is missing', async () => {
   vi.useFakeTimers();
   const screen = await render();
-  const capabilities = { ...STATE.workers[0]!.capabilities, provision: true, version: '3.93.0', sandbox: { level: 'available', mechanism: 'seatbelt' } };
+  const capabilities = { ...STATE.workers[0]!.capabilities, provision: true, version: '3.93.0' };
   const localHost = { name: 'mac', version: '3.93.0', running: 2, slots: 8, telemetry: { cpuPercent: 40.2, memUsedMb: 4096, memTotalMb: 16_384, load1m: 1 }, capabilities, provisioning: false, labels: [], uptimeMs: 90_000_000, activeEngines: 2, totalEngines: 5, disk: { freeBytes: 50 * 1024 ** 3, totalBytes: 200 * 1024 ** 3 } };
   const state = { ...STATE, localHost };
   await screen.answer(state);
@@ -341,7 +329,6 @@ test('the main host heads the list with its own stats, and offers checking tools
   for (const fact of ['Main', '2 / 8 jobs']) expect(row('mac').textContent).toContain(fact);
   const card = detail('mac'); // the main computer is open first
   for (const fact of ['Linux · Intel/AMD', 'Relay v3.93.0', '4.0 / 16.0 GB', 'Git2.45', 'Running for1d', 'Projects awake2 of 5', 'Free disk50 GB of 200 GB']) expect(card.textContent).toContain(fact);
-  expect(safetyBox('mac')).toBe('Safety boxReady');
   await click(button('Install all missing'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'provisionLocal', tools: ['browser', 'claude', 'agy'] });
   expect(card.textContent).toContain('Installing tools…');
@@ -350,12 +337,11 @@ test('the main host heads the list with its own stats, and offers checking tools
 
   // an unprobed WebGL alone is not installable, so nothing is left to "install all"; Copilot is no base tool
   const ready = (name: string) => ({ name, ready: true, signedIn: true });
-  const complete = { ...capabilities, sandbox: { level: 'unavailable', problem: 'This Mac has no sandbox-exec, which the safety box needs.' }, tools: ['git', 'python3', 'cargo', 'openscad', 'claude', 'codex', 'agy', 'copilot'].map(ready), browser: { ready: true }, webgl: { ready: false, problem: 'not checked: this computer only looks for a browser' } };
+  const complete = { ...capabilities, tools: ['git', 'python3', 'cargo', 'openscad', 'claude', 'codex', 'agy', 'copilot'].map(ready), browser: { ready: true }, webgl: { ready: false, problem: 'not checked: this computer only looks for a browser' } };
   await click(button('Check tools again'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'reprobeLocal' });
   await screen.answer({ ...state, localHost: { ...localHost, capabilities: complete } });
   expect(button('Install all missing')).toBeUndefined();
-  expect(safetyBox('mac')).toBe('Safety boxUnavailableThis Mac has no sandbox-exec, which the safety box needs.');
   expect(detail('mac').textContent).not.toContain('GitHub Copilot');
   expect(detail('mac').textContent).not.toContain('3D graphics');
 });

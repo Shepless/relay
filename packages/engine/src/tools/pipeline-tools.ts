@@ -10,7 +10,7 @@ import type { RanCheck } from '../execution/check-execution';
 import { runChecksHere } from '../pipeline/remote';
 import type { Worktrees } from '../git/worktrees';
 import type { CheckJobs } from '../pipeline/remote';
-import { checkRepository, insertCheckRun, parallelOf, standaloneBox, standaloneToolsEnv, type CheckBlobs } from '../pipeline/project-check';
+import { checkRepository, insertCheckRun, parallelOf, standaloneToolsEnv, type CheckBlobs } from '../pipeline/project-check';
 import type { Leased } from '../pipeline/containment';
 import { RELEASED } from '../pipeline/revert';
 import { askingTurn, type HandoverStart } from '../views/handover-cutover';
@@ -58,7 +58,7 @@ export interface PipelineToolPlaces {
   readonly post?: (sessionId: string, update: RoadmapChange) => boolean;
   readonly now?: () => number;
   /** Prepares the project's declared tools, so `tests_run` checks see them as a slice's checks do. */
-  readonly worktrees?: Pick<Worktrees, 'toolsEnv' | 'boxFactory'>;
+  readonly worktrees?: Pick<Worktrees, 'toolsEnv'>;
 }
 
 export function text(args: Args, key: string): string {
@@ -165,7 +165,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
   const checkCopy = async (checks: readonly ProjectCheck[], sliceId: string | null, dir: string, lease: Leased, signal?: AbortSignal) => {
     checkAborted(signal);
     const ran = await runChecksHere(
-      { checks, rootDir: dir, signal: signal ?? new AbortController().signal, env: standaloneToolsEnv(places.worktrees, dir, signal), parallel: parallelOf(conn, now), ...standaloneBox(places.worktrees) }, lease,
+      { checks, rootDir: dir, signal: signal ?? new AbortController().signal, env: standaloneToolsEnv(places.worktrees, dir, signal), parallel: parallelOf(conn, now) }, lease,
     );
     checkAborted(signal);
     const at = now();
@@ -181,7 +181,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     for (const { sliceId, dir } of where) {
       checkAborted(signal);
       const runs = dir === repoDir
-        ? (await checkRepository(conn, repoDir, { sliceId, now, blobs, lease, env: standaloneToolsEnv(places.worktrees, repoDir, signal), ...standaloneBox(places.worktrees), ...(placement ? { placement } : {}), ...(signal ? { signal } : {}) })).runs
+        ? (await checkRepository(conn, repoDir, { sliceId, now, blobs, lease, env: standaloneToolsEnv(places.worktrees, repoDir, signal), ...(placement ? { placement } : {}), ...(signal ? { signal } : {}) })).runs
         : await checkCopy(checks, sliceId, dir, lease, signal);
       for (const run of runs) ran.push({ sliceId, where: dir === repoDir ? 'project' : 'copy', run });
     }

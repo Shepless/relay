@@ -43,7 +43,7 @@ test('authenticates first, beats while connected, drops the old session and back
   });
   await vi.advanceTimersByTimeAsync(0);
   const first = sockets[0]!;
-  expect(first.url).toBe('wss://relay.example/api/worker/link?accepts=sandbox');
+  expect(first.url).toBe('wss://relay.example/api/worker/link');
   first.emit('open');
   expect(first.sent).toEqual([{ type: 'auth', protocol: 1, workerId: pairing.workerId, credential: pairing.credential, capabilities }]);
   first.emit('message', { type: 'auth.ok' });
@@ -74,42 +74,6 @@ test('authenticates first, beats while connected, drops the old session and back
   expect(sockets.at(-1)!.closed).toBe(true);
   expect(samplers.map((opened) => opened.disposed)).toEqual(sockets.map(() => true));
   expect(vi.getTimerCount()).toBe(0);
-});
-
-test('the safety box goes only to a server whose sign-in answer accepts it, so an older server never closes on it', async () => {
-  const boxed: WorkerCapabilities = { ...capabilities, sandbox: { level: 'available', mechanism: 'landlock' } };
-  const stop = new AbortController();
-  const sockets: FakeSocket[] = [];
-  const sessions: WorkerSession[] = [];
-  const running = runLink({
-    pairing, capabilities: async () => boxed, signal: stop.signal, log: () => undefined,
-    openTelemetry: () => ({ sample: () => telemetry, dispose: () => undefined }),
-    onFrame: (_frame, session) => void sessions.push(session),
-    open: (url) => { const socket = new FakeSocket(url); sockets.push(socket); return socket as unknown as WebSocket; },
-  });
-  const signIn = async (answer: object) => {
-    await vi.advanceTimersByTimeAsync(0);
-    const socket = sockets.at(-1)!;
-    socket.emit('open');
-    socket.emit('message', answer);
-    socket.emit('message', cancel);
-    sessions.at(-1)!.send({ type: 'reprobed', requestId: 'r1', capabilities: boxed });
-    socket.emit('close');
-    await vi.advanceTimersByTimeAsync(1_000);
-    return socket.sent;
-  };
-  const legacy = { type: 'auth', protocol: 1, workerId: pairing.workerId, credential: pairing.credential, capabilities };
-  // an older server: neither the sign-in nor any later scan carries the field
-  expect(await signIn({ type: 'auth.ok' })).toEqual([legacy, { type: 'reprobed', requestId: 'r1', capabilities }]);
-  // a newer one: the sign-in stays legacy, then the full scan follows at once, and later scans carry it
-  const newer = await signIn({ type: 'auth.ok', accepts: ['sandbox'] });
-  expect(newer[0]).toEqual(legacy);
-  expect(newer.slice(1)).toEqual([
-    { type: 'reprobed', requestId: expect.any(String), capabilities: boxed },
-    { type: 'reprobed', requestId: 'r1', capabilities: boxed },
-  ]);
-  stop.abort();
-  await running;
 });
 
 test('samples CPU as the busy share across every time bucket since the last beat, with memory and load', () => {

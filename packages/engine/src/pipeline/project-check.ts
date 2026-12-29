@@ -7,7 +7,6 @@ import { readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3
 import { rollupOf, type CheckResult, type ParallelRun, type RanCheck } from '../execution/check-execution';
 import { revParse } from '../git/git';
 import type { Worktrees } from '../git/worktrees';
-import type { CommandBoxFactory } from '../sandbox/box';
 import type { Leased } from './containment';
 import { randomUUID } from 'node:crypto';
 import { needAt } from './machine-need';
@@ -149,13 +148,7 @@ interface RepositoryCheckOptions {
   readonly env?: () => Promise<Readonly<Record<string, string>>>;
   /** Sends the checks to a fitting worker when the project's committed tools file needs a machine this computer is not; without it they run here. */
   readonly placement?: CheckPlacement;
-  /** Runs the checks that run here inside the OS safety box when the project switched it on (`standaloneBox`). */
-  readonly boxFactory?: CommandBoxFactory;
 }
-
-/** The safety box a check of `worktrees`' project runs in, as a spread into check options; none without `worktrees`. */
-export const standaloneBox = (worktrees: Pick<Worktrees, 'boxFactory'> | undefined): { boxFactory?: CommandBoxFactory } =>
-  (worktrees?.boxFactory ? { boxFactory: worktrees.boxFactory } : {});
 
 /** How a standalone check of `dir` prepares the project's declared tools, as a slice's checks do; without `worktrees`, it adds none. */
 export function standaloneToolsEnv(worktrees: Pick<Worktrees, 'toolsEnv'> | undefined, dir: string, signal?: AbortSignal): NonNullable<RepositoryCheckOptions['env']> {
@@ -195,7 +188,6 @@ async function checkOnce(conn: SqlConnection, repoDir: string, options: Reposito
   const before = await revParse(repoDir, 'HEAD');
   const ran = await runPlaced(conn, repoDir, options, {
     checks, rootDir: repoDir, signal: signal ?? new AbortController().signal, env: options.env ?? (() => Promise.resolve({})), parallel: parallelOf(conn, now),
-    ...(options.boxFactory ? { boxFactory: options.boxFactory } : {}),
   });
   if (signal?.aborted === true) throw new Error('The check was stopped before it finished');
   const at = now();

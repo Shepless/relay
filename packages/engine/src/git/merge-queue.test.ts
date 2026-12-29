@@ -718,7 +718,7 @@ test.each([1, 2])('remote-merge-retest-binding: a worker pass for %s slice(s) la
   const workerId = randomUUID();
   const tested: string[] = [];
   const remoteJobs: RemoteJobs = {
-    repoDir: repo.repo, jobsDir, sandboxOf: async () => ({}), receive: () => undefined,
+    repoDir: repo.repo, jobsDir, receive: () => undefined,
     offerCapture: () => () => undefined, captureFor: () => undefined,
     open: () => { throw new Error('no AI turn here'); },
     run: ({ start }) => {

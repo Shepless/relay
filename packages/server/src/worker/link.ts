@@ -2,7 +2,7 @@
 // credential in the first frame and then heartbeats; the socket is the session, so nothing of it outlives the socket.
 // No user sign-in applies here: the credential is the only way in.
 import {
-  parseWorkerFrame, WORKER_LIMITS, WORKER_LINK_ACCEPTS, WORKER_LINK_FEATURES, missingInstallableTools, WORKER_BASE_PROVISION_TOOLS, type ServerFrame, type WorkerCapabilities, type WorkerFrame,
+  parseWorkerFrame, WORKER_LIMITS, missingInstallableTools, WORKER_BASE_PROVISION_TOOLS, type ServerFrame, type WorkerCapabilities, type WorkerFrame,
   type WorkerInstallableAiTool, type WorkerJobFrame, type WorkerProvisionableTool, type WorkerTelemetry,
 } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
@@ -109,18 +109,10 @@ const peerAddressOf = (socket: Duplex): string | undefined => {
   return raw?.replace(/^::ffff:/, '') || undefined;
 };
 
-/** The `WORKER_LINK_FEATURES` a worker asked about in its link URL and this server takes; an older worker asks about none. */
-const acceptedFeatures = (url: string | undefined): readonly string[] => {
-  const asked = URL.parse(url ?? '/', 'http://relay')?.searchParams.get(WORKER_LINK_ACCEPTS)?.split(',') ?? [];
-  return WORKER_LINK_FEATURES.filter((feature) => asked.includes(feature));
-};
-
 /** One connection from its upgrade to its end. */
 interface Connection {
   readonly peer: Peer;
   readonly socket: Duplex;
-  /** Named back in `auth.ok`, and only to a worker that asked, so an older worker never reads a field it would reject. */
-  readonly accepts: readonly string[];
   session?: Session;
   /** Provisioning was started for it unasked: once per connection, so a failure never loops. */
   autoProvisioned?: boolean;
@@ -198,7 +190,7 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     sessions.set(workerId, connection);
     if (previous) drop(previous, CLOSE.replaced, 'Replaced by a newer connection');
     armSilence(connection);
-    connection.peer.send(JSON.stringify(connection.accepts.length > 0 ? { type: 'auth.ok', accepts: connection.accepts } : { type: 'auth.ok' }));
+    connection.peer.send(JSON.stringify({ type: 'auth.ok' }));
     // before the writes announce the worker, so no waiting job is placed on it while its tools install
     const known = withAddress(connection, capabilities);
     autoProvision(connection, known);
@@ -230,8 +222,8 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     for (const hear of [...connection.listeners]) hear(frame);
   };
 
-  const open = (peer: Peer, socket: Duplex, accepts: readonly string[]) => {
-    const connection: Connection = { peer, socket, accepts, cancelTimer: () => undefined, gone: new AbortController(), listeners: new Set() };
+  const open = (peer: Peer, socket: Duplex) => {
+    const connection: Connection = { peer, socket, cancelTimer: () => undefined, gone: new AbortController(), listeners: new Set() };
     connections.add(connection);
     // An upgraded socket stays half open when the worker's process dies; without this only the silence timer would notice.
     socket.once('end', () => socket.destroy());
@@ -368,7 +360,7 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     accept(req: IncomingMessage, socket: Duplex, head: Buffer): void {
       if (!workerTransportAllowed(req.headers, req.socket.remoteAddress)) return refuseUpgrade(socket, 403);
       if (pending >= MAX_PENDING) return refuseUpgrade(socket, 503);
-      acceptWebSocket(req, socket, head, (peer) => open(peer, socket, acceptedFeatures(req.url)));
+      acceptWebSocket(req, socket, head, (peer) => open(peer, socket));
     },
     /** The live connection of a signed-in worker; null while it is offline. */
     channel(workerId: string): WorkerChannel | null {

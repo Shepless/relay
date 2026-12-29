@@ -3,7 +3,6 @@
 import type { ProjectCheck } from '@relay-v3/contract';
 import { runChecks, type RanCheck } from '../execution/check-execution';
 import type { Leased } from '../pipeline/containment';
-import type { JobBoxes } from './boxes';
 import { wholeMachineBudget } from './budget';
 import type { Supervise } from './supervision';
 
@@ -23,8 +22,6 @@ export interface WorkerCheckRun {
   readonly supervise?: Supervise | undefined;
   /** The project's prepared tools, from `workspace`. */
   readonly env?: Readonly<Record<string, string>> | undefined;
-  /** The safety boxes of a job that asked for one: its checks run in the command box. */
-  readonly boxes?: JobBoxes | undefined;
 }
 
 export interface WorkerCheckResult {
@@ -35,14 +32,13 @@ export interface WorkerCheckResult {
 }
 
 export async function runWorkerChecks(run: WorkerCheckRun): Promise<WorkerCheckResult> {
-  const { checks, dir, logDir, timeoutMs, signal, idleTimeoutMs, changedFiles, onOutput, parallel, cpuCores, supervise, env, boxes } = run;
+  const { checks, dir, logDir, timeoutMs, signal, idleTimeoutMs, changedFiles, onOutput, parallel, cpuCores, supervise, env } = run;
   let collided = false;
   // shared out between side-by-side folders
   const budget = wholeMachineBudget(cpuCores);
   const wholeMachine: Leased = (work) => work({ leaseId: null, budget, waitMs: 0 });
   const ran = await runChecks({
     checks, rootDir: dir, logDir, timeoutMs, signal, idleTimeoutMs, changedFiles, env, lease: wholeMachine,
-    ...(boxes?.command ? { box: boxes.command } : {}),
     ...(onOutput ? { onOutput } : {}),
     ...(supervise ? { onLaunch: (pid: number | undefined) => supervise(pid, dir) } : {}),
     ...(parallel ? { parallel: () => ({ onCollision: () => { collided = true; } }) } : {}),

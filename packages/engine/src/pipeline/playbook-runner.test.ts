@@ -11,7 +11,6 @@ import { composeTools } from '../tools/actions';
 import { keepRecord } from '../tools/records';
 import { ToolServer } from '../tools/server';
 import { verdictTool } from '../tools/verdict';
-import type { BoxFactory } from '../sandbox/job-box';
 import type { LeaseClient } from '../views/session';
 import { waitUntil } from './assembled.fixture';
 import { PipelineCoordinator } from './coordinator';
@@ -53,9 +52,6 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
   conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 1, 'open', 1, 1)").run(LEAD);
   const prompts: { step: string; text: string }[] = [];
   const mcpServers: { name: string }[][] = [];
-  /** What each step asked the safety box for: where it works and whether it may write there. */
-  const boxed: { writable: boolean; worktree: string | null }[] = [];
-  const box: BoxFactory = async ({ writable, worktree }) => { boxed.push({ writable, worktree: worktree?.id ?? null }); return undefined; };
   const [mailed, created, removed] = [[] as string[], [] as string[], [] as string[]];
   /** Runs inside the runner's mail wake, the moment a run Lead started parks at a gate or ends. */
   const hooks: { onMail?: () => void } = {};
@@ -123,7 +119,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
   /** A runner over the project, as an engine (re)started on it makes one. */
   const start = (): PlaybookRunner => {
     const runner = new PlaybookRunner({
-      conn, blobs: new BlobStore(join(dir, 'blobs')), worktrees, spawn, box, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+      conn, blobs: new BlobStore(join(dir, 'blobs')), worktrees, spawn, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
       snapshots, ...(host.externalMcp ? { externalMcp: host.externalMcp } : {}), ...(host.leases ? { leases: host.leases } : {}), recordsDir: join(dir, 'records'), onMail: (sessionId) => (mailed.push(sessionId), hooks.onMail?.()), now: () => 1_000,
     });
     runners.push(runner);
@@ -134,7 +130,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
     conn.db.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { conn, dir, prompts, mcpServers, boxed, mailed, hooks, created, removed, start, snapshots };
+  return { conn, dir, prompts, mcpServers, mailed, hooks, created, removed, start, snapshots };
 }
 
 test('a playbook step starts with every external MCP server enabled for playbooks: those scoped to Lead and playbooks beside those for all agents', async () => {
@@ -204,8 +200,6 @@ test('a playbook runs its enabled steps in order, each handed what the steps bef
   const stepSessions = h.conn.prepare('SELECT d.step_name AS name, s.id AS sessionId FROM step_dispatches AS d JOIN sessions AS s ON s.dispatch_id = d.id WHERE d.run_id = ? ORDER BY d.rowid').all(runId);
   expect(cardOf(h.conn, runId).card.steps.map(({ name, sessionId }) => ({ name, sessionId }))).toEqual(stepSessions.map((row) => ({ ...row })));
   expect([runRow(h.conn, runId), h.mailed, h.created]).toEqual([{ state: 'completed', kind: 'thinking' }, [LEAD], []]);
-  // a playbook without a copy of its own works in the main checkout, which every step may only read
-  expect(h.boxed).toEqual(Array(3).fill({ writable: false, worktree: null }));
   expect(mailTo(h.conn)).toEqual([expect.stringMatching(new RegExp(`^Playbook "Probe" \\(run ${runId}\\) completed\\.[\\s\\S]*### critique\\nVerdict: approve_with_fixes\\nHolds up\\.\\n- \\[small\\] Cite the profile$`))]);
 
   // the owner's own run of it keeps its card but tells Lead nothing
@@ -268,8 +262,6 @@ test.each([
 
   expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'failed', error: `Step check failed: ${why}`, steps: [{ status: 'succeeded' }, { status: 'failed' }] });
   expect([runRow(h.conn, runId), h.created, h.removed, h.mailed]).toEqual([{ state: 'failed', kind: 'thinking' }, [runId], [runId], []]);
-  // in the run's own copy an agent step may write, a review only read
-  expect(h.boxed).toEqual([{ writable: true, worktree: 'w1' }, { writable: output !== 'verdict', worktree: 'w1' }]);
 });
 
 test('a design step that saves and Visual-QA-checks its mock-up again and again keeps each record once, screenshots included', async () => {

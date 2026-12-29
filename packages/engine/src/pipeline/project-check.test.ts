@@ -1,7 +1,6 @@
 import type { ProjectCheck } from '@relay-v3/contract';
 import { BlobStore, writeProjectChecks } from '@relay-v3/storage';
-import { realSandboxHost } from '@relay-v3/storage/sandbox';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -10,9 +9,7 @@ import type { Leased } from './containment';
 import { testProject } from './fixture';
 import { resolveCheckCwd, runChecks } from '../execution/check-execution';
 import { checkRepository, parallelOf, readParallelChecks, setParallelChecks } from './project-check';
-import { runChecksHere } from './remote';
 import { runCommand } from './run-command';
-import type { JobBox } from '../sandbox/box';
 
 // Every command really runs; the spy shows what each was given and lets a test act when one has ended.
 vi.mock('./run-command', async (original) => {
@@ -105,33 +102,6 @@ test('the root check runs first, then each folder in order (spaces and shell met
   expect(leases).toHaveLength(1);
   expect(existsSync(join(repo.repo, 'ticket fetcher', 'ran.txt'))).toBe(true);
   expect(existsSync(join(repo.repo, 'a;b', 'ran.txt'))).toBe(true);
-});
-
-test('checks run here open one safety box each for their folder (released when it ends) when the project switched it on, and none when it is off', async () => {
-  folder('game');
-  const places: object[] = [];
-  const opened: Array<ReturnType<typeof vi.fn>> = [];
-  // a box on a host that cannot enforce: the command really runs, only the box's lifetime is watched
-  const box = (place: object): JobBox => {
-    places.push(place);
-    const release = vi.fn();
-    opened.push(release);
-    return { boxed: true, host: { ...realSandboxHost, platform: 'win32' }, privateRoots: [], policy: { protect: [], read: [], write: [] }, env: {}, links: [], release };
-  };
-  const lease: Leased = (work) => work({ leaseId: null, budget: undefined, waitMs: 0 });
-  const options = { checks: [{ cwd: 'game', command: 'true' }, { cwd: '.', command: 'true' }], rootDir: repo.repo, signal: new AbortController().signal, env: () => Promise.resolve({}) };
-
-  const ran = await runChecksHere({ ...options, boxFactory: () => Promise.resolve(box) }, lease);
-  const root = realpathSync(repo.repo);
-  expect(ran.map(({ result }) => result.classification)).toEqual(['passed', 'passed']);
-  expect(places).toEqual([{ workDir: root, root }, { workDir: join(root, 'game'), root }]);
-  const sandboxes = vi.mocked(runCommand).mock.calls.map(([call]) => call.sandbox);
-  expect(new Set(sandboxes).size).toBe(2);
-  opened.forEach((release) => expect(release).toHaveBeenCalled());
-
-  vi.mocked(runCommand).mockClear();
-  await runChecksHere({ ...options, boxFactory: () => Promise.resolve(undefined) }, lease);
-  expect(vi.mocked(runCommand).mock.calls.map(([call]) => call.sandbox)).toEqual([undefined, undefined]);
 });
 
 test('a folder that is missing or leaves the repository is did_not_run and spawns nothing, and the checks after it still run', async () => {

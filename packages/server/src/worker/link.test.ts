@@ -40,8 +40,8 @@ async function host() {
   const url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}${WORKER_PATHS.link}`;
 
   /** A worker's side of one connection: `closed` resolves with the server's close code. */
-  const connect = async (query = '') => {
-    const socket = new WebSocket(url + query);
+  const connect = async () => {
+    const socket = new WebSocket(url);
     const received: unknown[] = [];
     socket.addEventListener('message', (event) => received.push(JSON.parse(String(event.data))));
     const closed = new Promise<number>((resolve) => socket.addEventListener('close', (event) => resolve(event.code)));
@@ -71,17 +71,6 @@ test('each worker that signs in is announced with the release it reports', async
   worker.send({ ...auth, capabilities: { ...capabilities, version: '3.90.0' } });
   await vi.waitFor(() => expect(heard).toEqual([[id, '3.90.0']]));
   stop();
-});
-
-test('only a worker that asks is told which newer capability fields this server takes', async () => {
-  const { connect, store } = await host();
-  const newer = await connect('?accepts=sandbox,teleport');
-  newer.send(auth);
-  await vi.waitFor(() => expect(newer.received).toEqual([{ type: 'auth.ok', accepts: ['sandbox'] }]));
-  const sandbox = { level: 'unavailable', problem: 'too old' } as const;
-  newer.send({ type: 'reprobed', requestId: 'r1', capabilities: { ...capabilities, sandbox } });
-  await vi.waitFor(() => expect(store.workers.list()[0]?.capabilities?.sandbox).toEqual(sandbox));
-  newer.close();
 });
 
 test('a worker is let in only by signing in with its first frame, before the deadline', async () => {

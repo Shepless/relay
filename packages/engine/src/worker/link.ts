@@ -1,11 +1,10 @@
 // The worker's side of the wire. Every connection is opened from here (the worker listens on nothing). The socket is
 // the session: when it closes its signal aborts, so whatever that session was asked to do is dropped, never resumed.
 import {
-  parseServerFrame, WORKER_LINK_ACCEPTS, WORKER_LINK_FEATURES, WORKER_PATHS, workerIdentity, workerJoinAnswer, workerJoinRequest, workerPairRequest, type ServerFrame,
+  parseServerFrame, WORKER_PATHS, workerIdentity, workerJoinAnswer, workerJoinRequest, workerPairRequest, type ServerFrame,
   type WorkerCapabilities, type WorkerFrame, type WorkerIdentity, type WorkerJoinAnswer, type WorkerJoinRequest, type WorkerTelemetry,
 } from '@relay-v3/contract';
 import { createMacMemorySampler, type MemorySampler } from '@relay-v3/storage/host-memory';
-import { randomUUID } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 import * as os from 'node:os';
@@ -151,14 +150,6 @@ export interface LinkOptions {
   readonly openTelemetry?: () => TelemetrySampler;
 }
 
-/** `frame` without the capability fields this server has not accepted: one from before them closes the connection on any it does not know. */
-function fitFrame(frame: WorkerFrame, accepts: readonly string[]): WorkerFrame {
-  if (!('capabilities' in frame)) return frame;
-  const capabilities = { ...frame.capabilities };
-  for (const feature of WORKER_LINK_FEATURES) if (!accepts.includes(feature)) delete capabilities[feature];
-  return { ...frame, capabilities };
-}
-
 /** Runs one connection until it ends; true when the server accepted this worker on it. */
 function connect(url: string, capabilities: WorkerCapabilities, options: LinkOptions): Promise<boolean> {
   const { pairing, signal, log } = options;
@@ -166,12 +157,10 @@ function connect(url: string, capabilities: WorkerCapabilities, options: LinkOpt
     const socket = (options.open ?? ((to) => new WebSocket(to)))(url);
     const ended = new AbortController();
     let accepted = false;
-    /** The capability fields this server named in `auth.ok`; none until then. */
-    let accepts: readonly string[] = [];
     let heartbeat: NodeJS.Timeout | undefined;
     const telemetry = (options.openTelemetry ?? createTelemetrySampler)();
     const send = (frame: WorkerFrame): void => {
-      if (!ended.signal.aborted) socket.send(JSON.stringify(fitFrame(frame, accepts)));
+      if (!ended.signal.aborted) socket.send(JSON.stringify(frame));
     };
     const session: WorkerSession = { signal: ended.signal, send };
     const end = (why: string): void => {
@@ -198,11 +187,8 @@ function connect(url: string, capabilities: WorkerCapabilities, options: LinkOpt
       if (accepted) return options.onFrame(read.frame, session);
       if (read.frame.type !== 'auth.ok') return end('The server sent work before accepting this worker');
       accepted = true;
-      accepts = read.frame.accepts ?? [];
       clearTimeout(deadline);
       heartbeat = setInterval(beat, HEARTBEAT_MS);
-      // what the sign-in had to leave out, now that this server takes it
-      if (accepts.some((feature) => feature in capabilities)) send({ type: 'reprobed', requestId: randomUUID(), capabilities });
       log('Connected');
     };
     signal.addEventListener('abort', stop, { once: true });
@@ -235,7 +221,6 @@ export async function runLink(options: LinkOptions): Promise<void> {
       const capabilities = await options.capabilities();
       const url = await serverUrl(options.pairing.server, WORKER_PATHS.link, options.lookup);
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-      url.searchParams.set(WORKER_LINK_ACCEPTS, WORKER_LINK_FEATURES.join(','));
       if (!options.signal.aborted) accepted = await connect(url.href, capabilities, options);
     } catch (error) {
       options.log(error instanceof Error ? error.message : String(error));

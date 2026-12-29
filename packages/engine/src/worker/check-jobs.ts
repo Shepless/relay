@@ -51,14 +51,11 @@ export function createCheckJobs({ home, jobs, ...transfer }: JobFilesOptions & {
       await unpackFiles(await fetched(WORKER_CHECK_FILES.staged), input.staged, stagedFilesDir, signal);
       const { ran, collided } = await jobs.run(
         { jobId, runId, inputCommit, recipe: input.recipe, projectId: input.projectId, bundle: { file: bundle }, stagedFilesDir },
-        { signal, onOutput: () => alive('Setting up\n'), ...(input.sandbox ? { sandbox: { projectId: input.projectId } } : {}) },
-        (workspace, stopped) => {
-          if (workspace.boxes.skipped) session.send({ type: 'job.output', jobId, stream: 'stderr', chunk: `${workspace.boxes.skipped}\n` });
-          return runWorkerChecks({
-            ...workspace, checks: work.checks, timeoutMs: work.timeoutMs, signal: stopped, onOutput: alive,
-            idleTimeoutMs: input.idleTimeoutMs, changedFiles: input.changedFiles, parallel: input.parallel,
-          });
-        },
+        { signal, onOutput: () => alive('Setting up\n') },
+        (workspace, stopped) => runWorkerChecks({
+          ...workspace, checks: work.checks, timeoutMs: work.timeoutMs, signal: stopped, onOutput: alive,
+          idleTimeoutMs: input.idleTimeoutMs, changedFiles: input.changedFiles, parallel: input.parallel,
+        }),
       );
       signal.throwIfAborted(); // a stopped check still ends with a result, which is not one to report
       await files.upload(WORKER_CHECK_FILES.result, JSON.stringify({ ran: ran.map(reported), collided } satisfies WorkerCheckReport));

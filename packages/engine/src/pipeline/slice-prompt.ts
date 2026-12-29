@@ -42,9 +42,6 @@ function describe({ kind, note, source }: SliceAttachment, path: string, present
   return `- ${KIND_LABEL[kind]}: ${path} (from ${source})${present ? '' : ' (missing on disk)'}${note ? ` — ${note}` : ''}`;
 }
 
-/** Told to a step that runs in the safety box, so it does not try what the box cannot allow. */
-const BOX_NOTE = 'You are working inside a safety box: `git stash` and creating extra branches are unavailable here; commit on the branch you are given.';
-
 /** A revert's plan already lists its paths, so only other standalone tasks are told their files here. */
 const QUICK_HINTS = "SELECT lanes_json AS hints FROM slices WHERE id = ? AND milestone_id IS NULL AND slice_kind <> 'revert'";
 
@@ -62,8 +59,8 @@ function fileHintsSection(conn: SqlConnection, sliceId: string): string {
  */
 export async function buildSliceTask(
   conn: SqlConnection, recordsDir: string | undefined,
-  slice: { readonly id: string; readonly title: string; readonly plan: string }, audience: Audience, ask: string, inputs?: JobInputs, boxed = false,
+  slice: { readonly id: string; readonly title: string; readonly plan: string }, audience: Audience, ask: string, inputs?: JobInputs,
 ): Promise<string> {
   const records = recordsDir !== undefined && audience !== 'none' ? await attachmentsSection(conn, recordsDir, slice.id, audience, inputs) : '';
-  return `# Slice: ${slice.title}\n\n${slice.plan.trim()}\n\n${fileHintsSection(conn, slice.id)}${records}# Step\n\n${boxed ? `${BOX_NOTE}\n\n` : ''}${ask}`;
+  return `# Slice: ${slice.title}\n\n${slice.plan.trim()}\n\n${fileHintsSection(conn, slice.id)}${records}# Step\n\n${ask}`;
 }

@@ -6,7 +6,6 @@ import { Chip } from '../relay/Extras';
 import { Input } from '../relay/Form';
 import { StatusIcon } from '../relay/Status';
 import type { Worker } from './model';
-import { SectionLabel } from './SectionLabel';
 
 /** The owner's own labels for a machine, which a project's `requires` is matched against; each add or remove saves the whole list. */
 export function MachineLabels({ labels, onSave }: { readonly labels: readonly string[]; readonly onSave: (labels: string[]) => void }) {
@@ -63,32 +62,5 @@ export function BaseTools({ capabilities }: { readonly capabilities: Worker['cap
         })}
       </div>
     </div>
-  );
-}
-
-/**
- * The safety box row's word, tone and plain reason. A machine with no capabilities yet (Main during its first scan, a
- * worker that has not connected) has not checked; a worker too old to report it says so rather than leaving the owner guessing.
- */
-function safetyBoxState(capabilities: Worker['capabilities']) {
-  if (capabilities === null) return { word: 'Not checked yet', tone: 'planned', why: 'Shown once the machine connects and finishes checking its tools.' } as const;
-  const { sandbox } = capabilities;
-  if (sandbox === undefined) return { word: 'Not reported', tone: 'planned', why: 'This worker has not reported its safety box status. Updating it to the latest Relay will.' } as const;
-  if (sandbox.level === 'available') return { word: 'Ready', tone: 'completed', why: sandbox.note } as const;
-  return { word: 'Unavailable', tone: 'failed', why: sandbox.problem } as const;
-}
-
-/** Whether this machine can enforce the safety box for jobs, with the plain reason when it only partly can, cannot, or has not said. */
-export function SafetyBox({ capabilities }: { readonly capabilities: Worker['capabilities'] }) {
-  const { word, tone, why } = safetyBoxState(capabilities);
-  return (
-    <section aria-label="Safety box" className="flex min-w-0 flex-col gap-1.5">
-      <SectionLabel>Safety box</SectionLabel>
-      <div className="flex min-w-0 items-center gap-1.5 small">
-        <StatusIcon tone={tone} size={14} />
-        <span className="font-medium">{word}</span>
-      </div>
-      {why !== undefined && <p className="small wrap-anywhere text-muted-foreground">{why}</p>}
-    </section>
   );
 }

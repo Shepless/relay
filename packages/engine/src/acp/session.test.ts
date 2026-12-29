@@ -385,21 +385,18 @@ test('a runner whose spawn fails (an error, no exit) still gives its cgroup back
   }
 });
 
-test('a session forwards its resource budget and safety box to spawn when provided, and neither otherwise', async () => {
+test('a session forwards its resource budget to spawn when provided and omits it otherwise', async () => {
   const budget = { cpuCores: 2, nice: 5, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' } as const;
   const given: unknown[] = [];
-  const boxed: unknown[][] = [];
-  const box = { boxed: true } as never;
   for (const maybeBudget of [budget, undefined]) {
     const conn = dispatchProject();
     const acp = await AcpSession.start({
       conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' },
-      agentName: 'Coder', cwd: tmpdir(), command: ['claude'], ...(maybeBudget ? { budget: maybeBudget, box: () => box } : {}),
+      agentName: 'Coder', cwd: tmpdir(), command: ['claude'], ...(maybeBudget ? { budget: maybeBudget } : {}),
       caller: { role: 'worker', sessionId: `w-${maybeBudget ? 'b' : 'u'}`, dispatchId: DISPATCH },
       tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
       spawn: (...args: unknown[]) => {
         given.push(args[4]);
-        boxed.push(args.slice(5));
         return mockRunner(9, { notification: () => undefined, request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't', configOptions: [{ id: 'model', category: 'model' }] } : {}) }).child;
       },
     });
@@ -408,7 +405,6 @@ test('a session forwards its resource budget and safety box to spawn when provid
     conn.db.close();
   }
   expect(given).toEqual([budget, undefined]);
-  expect(boxed).toEqual([[undefined, box], []]);
 });
 
 test('isAcpAuthError and AcpSession.onAuthFailed report -32000 and 401 auth errors once per session while ignoring 429/quota and generic -32603', async () => {
@@ -631,11 +627,8 @@ test('a session\'s credential directories live under the private runtime root, a
   const root = sessionRuntimeRoot(join(dir, 'project'));
   const server = new ToolServer({});
   const exitListeners = process.listenerCount('exit');
-  // the safety box is told of the session's own folders once their credential files are written
-  const boxedWith: string[][] = [];
-  const box: AcpSessionOptions['box'] = ({ sessionDirs }) => { boxedWith.push(sessionDirs.filter((d) => existsSync(join(d, 'mcp.json')))); return undefined; };
   const start = (): Promise<AcpSession> => AcpSession.start({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('copilot'), route: { runner: 'copilot', model: 'gpt' }, agentName: 'lead', cwd: dir, box,
+    conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('copilot'), route: { runner: 'copilot', model: 'gpt' }, agentName: 'lead', cwd: dir,
     command: ['copilot', '--acp'], caller: { role: 'lead', sessionId: 's-run', dispatchId: null },
     tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'], runtimeRoot: root },
     spawn: () => mockRunner(14, {
@@ -653,7 +646,6 @@ test('a session\'s credential directories live under the private runtime root, a
     const session = await start();
     const [held] = readdirSync(root);
     expect(held).toMatch(/^relay-mcp-/);
-    expect(boxedWith).toEqual([[join(root, held!)]]);
     expect(process.listenerCount('exit')).toBe(exitListeners + 1);
     session.kill();
     await session.exited;

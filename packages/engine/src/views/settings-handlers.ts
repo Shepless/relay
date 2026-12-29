@@ -17,8 +17,7 @@ import type { Leased } from '../pipeline/containment';
 import { environmentStatus, type Machine } from '../pipeline/machine-need';
 import { detectProjectChecks } from '../pipeline/detect-check';
 import { resolveCheckCwd } from '../execution/check-execution';
-import { readSandbox, setSandbox } from '../pipeline/sandbox-setting';
-import { checkCommand, checkRepository, type CheckPlacement, readParallelChecks, setParallelChecks, standaloneBox, standaloneToolsEnv, type CheckBlobs } from '../pipeline/project-check';
+import { checkCommand, checkRepository, type CheckPlacement, readParallelChecks, setParallelChecks, standaloneToolsEnv, type CheckBlobs } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
 import { resultOf } from './project-handlers';
 
@@ -121,13 +120,6 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     if (!standing.canOpen) throw new Error(standing.reason ?? 'Pull requests cannot be opened');
     return standing;
   };
-  /** Runs the project's check on the repository now, refusing when the engine lacks what it needs. */
-  const runProjectCheck = async (): Promise<void> => {
-    if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the check cannot run');
-    if (check === undefined) throw new Error('This engine was not told where to keep the check\'s output, so the check cannot run');
-    if (checkCommand(conn) === null) throw new Error('The project has no check command: set one in Project settings');
-    await checkRepository(conn, repoDir, { ...check, env: standaloneToolsEnv(worktrees, repoDir, check.signal), ...standaloneBox(worktrees) });
-  };
   return {
     'roadmap.rules': (input) => {
       if (input.op === 'set') writeRules(input.content);
@@ -140,13 +132,17 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         const checks = checksToSet(input, repoDir);
         conn.transaction(() => writeProjectChecks(conn, checks));
       }
-      if (input.op === 'setSandbox') setSandbox(conn, input.enabled, (check?.now ?? Date.now)());
       if (input.op === 'setParallel') setParallelChecks(conn, input.enabled, (check?.now ?? Date.now)());
-      if (input.op === 'run') await runProjectCheck();
+      if (input.op === 'run') {
+        if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the check cannot run');
+        if (check === undefined) throw new Error('This engine was not told where to keep the check\'s output, so the check cannot run');
+        if (checkCommand(conn) === null) throw new Error('The project has no check command: set one in Project settings');
+        await checkRepository(conn, repoDir, { ...check, env: standaloneToolsEnv(worktrees, repoDir, check.signal) });
+      }
       const checks = readProjectChecks(conn);
       const detectedChecks = repoDir === undefined ? [] : detectProjectChecks(repoDir);
       const environment = await environmentOf();
-      return { checks, parallel: readParallelChecks(conn), sandbox: readSandbox(conn), command: rootCommandOf(checks), standing: readBaseline(conn).standing, detectedChecks, ...detectedCommandOf(detectedChecks), ...(environment ? { environment } : {}) };
+      return { checks, parallel: readParallelChecks(conn), command: rootCommandOf(checks), standing: readBaseline(conn).standing, detectedChecks, ...detectedCommandOf(detectedChecks), ...(environment ? { environment } : {}) };
     },
     'integrations.bindings': async (input) => {
       const store = new ProjectIntegrationsStore(conn);

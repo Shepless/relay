@@ -6,7 +6,6 @@ import { afterEach, expect, test } from 'vitest';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { subscription } from '../routing/fixture';
-import type { BoxFactory } from '../sandbox/job-box';
 import { ToolServer } from '../tools/server';
 import { verdictTool } from '../tools/verdict';
 import { AbTestRunner } from './abtest-runner';
@@ -111,14 +110,11 @@ function harness(turns: Record<string, Turn[]>, flow: Workflow = FEATURE) {
     quota: { subscriptions: [subscription('claude', 0), subscription('codex', 0)] }, agents: null, config: null,
   });
   const mailed: string[] = [];
-  /** What each trial asked the safety box for: a build writes its replay worktree, a review only reads it. */
-  const boxed: { writable: boolean; worktree: boolean }[] = [];
-  const box: BoxFactory = async ({ writable, worktree }) => { boxed.push({ writable, worktree: worktree !== null }); return undefined; };
   const runners: AbTestRunner[] = [];
   /** A runner over the project, as an engine (re)started on it makes one. */
   const start = (): AbTestRunner => {
     const runner = new AbTestRunner({
-      conn, blobs: new BlobStore(join(root, 'blobs')), worktrees: testWorktrees(conn, root, repo), spawn, box, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+      conn, blobs: new BlobStore(join(root, 'blobs')), worktrees: testWorktrees(conn, root, repo), spawn, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
       snapshots, bridge, projectId: 'p1', onMail: (sessionId) => mailed.push(sessionId), now: () => 1_000,
     });
     runners.push(runner);
@@ -131,7 +127,7 @@ function harness(turns: Record<string, Turn[]>, flow: Workflow = FEATURE) {
   });
   const begin = async (runner: AbTestRunner, input: Omit<Extract<RpcInput<'pipeline.abTest'>, { op: 'start' }>, 'op' | 'sessionId'>): Promise<string> =>
     ((await runner.handle({ op: 'start', sessionId: LEAD as never, ...input })) as { runId: string }).runId;
-  return { conn, repo, base, landed1, mainTip, prompts, hostCalls, mailed, boxed, start, begin };
+  return { conn, repo, base, landed1, mainTip, prompts, hostCalls, mailed, start, begin };
 }
 
 type Harness = ReturnType<typeof harness>;
@@ -164,7 +160,6 @@ test('a build replay checks out landed_from detached, builds and checks once wit
     main: h.mainTip, branches: 'refs/heads/main', worktree: [0, false], slice: { met: 0, checks: 0 },
     dispatches: [{ step: `${S1}:build`, attempt: 1, outcome: 'succeeded', kind: null }], mailed: [LEAD],
   });
-  expect(h.boxed).toEqual([{ writable: true, worktree: true }]);
   const card = await cardOf(h, runner, runId);
   expect(card).toMatchObject({
     state: 'completed', stepName: 'build', challenger: GPT, decision: null,
@@ -195,7 +190,6 @@ test('a review replay checks out landed_to without install, reviews landed_from.
 
   const [prompt] = h.prompts;
   expect([prompt?.head, prompt?.text.includes(`Base commit: ${h.base}`), prompt?.text.includes('Changed files:\n- feature.txt\n'), h.mailed]).toEqual([h.landed1, true, true, []]);
-  expect(h.boxed).toEqual([{ writable: false, worktree: true }]);
   expect((await cardOf(h, runner, runId)).trials).toMatchObject([{
     sliceId: S1, status: 'completed',
     control: { route: { runner: 'claude', model: 'sonnet' }, passed: true, verdict: 'changes_needed', findingsCount: 2, durationMs: 30_000, costUsd: 0.2, costSource: 'estimated' },

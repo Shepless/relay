@@ -71,8 +71,6 @@ test('a native Mac keeps the browser sandbox and GPU; Linux drops the sandbox an
   const added = ['--no-sandbox', '--disable-dev-shm-usage', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
   expect(linux.filter((flag) => !mac.includes(flag))).toEqual(added);
   expect(mac.filter((flag) => !linux.includes(flag))).toEqual([]);
-  const boxed = chromiumFlags('/tmp/chrome-stress', {}, 'linux');
-  expect(boxed).toEqual(expect.arrayContaining(['--user-data-dir=/tmp/chrome-stress', '--proxy-bypass-list=<-loopback>']));
   expect(mac).toEqual(expect.arrayContaining(['--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=<-loopback>', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp']));
 });
 

@@ -12,7 +12,6 @@ import { join } from 'node:path';
 import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
 import { externalFor, type ExternalMcp } from '../acp/external-mcp';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
-import type { BoxFactory, SessionBoxer } from '../sandbox/job-box';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths, revParse, runGit } from '../git/git';
 import { reviewerCount, reviewRound } from './dual-review';
@@ -44,7 +43,7 @@ import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
 import { BuildMovedError, openRemoteTurn, placedChecks, runChecksHere, type Overruled, type PlacedCheckOptions, type RemoteTurn, type SecondOpinion } from './remote';
 import { jobInputs, type JobInputs } from './job-inputs';
 import { RemoteJobError, type RemoteJobs } from './remote-jobs';
-import { insertCheckRun, parallelOf, PLACED_TIMEOUT_MS, standaloneBox } from './project-check';
+import { insertCheckRun, parallelOf, PLACED_TIMEOUT_MS } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { CheckoutRefusedError, clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { recordDispatchHandoff, RuntimeStore, type SliceRuntime } from './runtime';
@@ -59,8 +58,6 @@ export interface LiveDeps {
   readonly blobs: BlobStore;
   readonly worktrees: Worktrees;
   readonly spawn: AcpSessionOptions['spawn'];
-  /** Runs the step's AI tool inside the OS safety box when the project switched it on (`job-box.ts`). */
-  readonly box?: BoxFactory;
   readonly tools: RelayMcp;
   /** External MCP servers a delivery worker's session starts with. */
   readonly externalMcp?: ExternalMcp;
@@ -341,7 +338,7 @@ function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId
 
 /** What running the project check reaches: the worktree's changed files, for a docs-only fast pass and to scope the checks to a diff. */
 type CheckDeps = Pick<LiveDeps, 'conn' | 'blobs' | 'now' | 'leases' | 'remoteJobs'> & {
-  readonly worktrees: Pick<Worktrees, 'changedFiles' | 'toolsEnv' | 'boxFactory' | 'setUpIfPending' | 'finishAdoptions'>;
+  readonly worktrees: Pick<Worktrees, 'changedFiles' | 'toolsEnv' | 'setUpIfPending' | 'finishAdoptions'>;
 };
 
 /** What an unrecorded run (an A/B replay) checks like the Control did: the files its build changed and the step whose limits hold it. */
@@ -456,7 +453,6 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   const options = {
     checks: selected, rootDir: cwd, signal, env, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record),
     idleTimeoutMs: limits?.idle_timeout_ms || undefined, timeoutMs: limits?.timeout_ms ?? undefined, onOutput: beating(deps.now, heartbeat),
-    ...standaloneBox(deps.worktrees),
   };
   return executeChecks(deps, record, docs, options, lease, need);
 }
@@ -950,7 +946,7 @@ async function sendTurn(
 interface TurnPlan {
   readonly builds: TurnBuild | undefined;
   readonly buildFiles: readonly string[];
-  readonly task: (inputs?: JobInputs, boxed?: boolean) => Promise<string>;
+  readonly task: (inputs?: JobInputs) => Promise<string>;
 }
 
 async function planTurn(
@@ -964,21 +960,16 @@ async function planTurn(
   const ask = absent ? `${asked}\n\n${NO_TOOLS_HERE}` : asked;
   if (!conflicted) recordDispatchHandoff(deps.conn, deps.blobs, context.dispatchId, { ...handoffOf(deps.conn, context), text: ask });
   const audience = conflicted ? 'none' : context.step.step_type === 'review' ? 'review' : 'build';
-  const task = (inputs?: JobInputs, boxed?: boolean): Promise<string> =>
-    buildSliceTask(deps.conn, deps.recordsDir, { id: context.sliceId, title: source.title, plan: source.plan }, audience, ask, inputs, boxed);
+  const task = (inputs?: JobInputs): Promise<string> =>
+    buildSliceTask(deps.conn, deps.recordsDir, { id: context.sliceId, title: source.title, plan: source.plan }, audience, ask, inputs);
   return { builds, buildFiles: scope.buildFiles, task };
 }
-
-/** The safety box for a local step; the subscription's own env, never what the project prepared. */
-const localBox = (deps: LiveDeps, { launch, providerKey }: RunnerLaunch, place: Workplace) =>
-  deps.box?.({ provider: providerKey, workDir: place.cwd, worktree: place.build ?? null, writable: place.writable, subscriptionEnv: launch.env });
 
 /** The step's ACP session: here, or on the worker its turn was `sent` to. */
 async function startSession(
   deps: LiveDeps, context: StepContext, { route, launch }: Routed,
-  { sent, sessionId, agentName, place, budget, toolsAbsent: absent, box }: {
+  { sent, sessionId, agentName, place, budget, toolsAbsent: absent }: {
     sent: Sent | undefined; sessionId: string; agentName: string; place: Workplace; budget: ResourceBudget | undefined; toolsAbsent: boolean | undefined;
-    box: SessionBoxer | undefined;
   },
 ): Promise<AcpSession> {
   // A worker's own sign-in failing says nothing about this computer's subscription.
@@ -987,7 +978,7 @@ async function startSession(
   // The project's own tools, as a remote worker gets them; a turn sent to a worker is given that worker's.
   const tools = sent || absent ? {} : await deps.worktrees.toolsEnv(place.cwd, { signal: context.signal, onOutput: beating(deps.now, context.heartbeat) });
   return AcpSession.start({
-    conn: deps.conn, blobs: deps.blobs, spawn: sent?.spawn ?? deps.spawn, ...(box ? { box } : {}), tools: deps.tools, toolBridge: launch.toolBridge, route, now: deps.now, cwd: place.cwd, env: { ...launch.launch.env, ...tools }, externalMcp: external.servers,
+    conn: deps.conn, blobs: deps.blobs, spawn: sent?.spawn ?? deps.spawn, tools: deps.tools, toolBridge: launch.toolBridge, route, now: deps.now, cwd: place.cwd, env: { ...launch.launch.env, ...tools }, externalMcp: external.servers,
     dialect: dialectFor(launch.providerKey), agentName, command: [launch.launch.command, ...launch.launch.args],
     // Only a worktree build/repair runner is contained by the `agent` lease's budget; review/replan/main-checkout steps run uncontained.
     caller: { role: 'worker', sessionId, dispatchId: context.dispatchId }, ...(place.writable && budget ? { budget } : {}),
@@ -1017,13 +1008,11 @@ async function runTurn(deps: LiveDeps, context: StepContext, routed: Routed, opt
     ? await sendTurn(deps, context, routed, place.build, placed, { sessionId, instructions: agent.instructions, task: plan.task })
     : undefined;
   try {
-    // A turn sent to a worker is that worker's to box (its own lifecycle); only a local runner is boxed here.
-    const box = sent ? undefined : await localBox(deps, routed.launch, place);
-    const acp = await startSession(deps, context, routed, { sent, sessionId, agentName: agent.name, place, budget, toolsAbsent: absent, box });
+    const acp = await startSession(deps, context, routed, { sent, sessionId, agentName: agent.name, place, budget, toolsAbsent: absent });
     return await whileSession(acp, context.signal, async () => {
       plan ??= await planned();
       sent?.record();
-      const end = await acp.prompt(sent?.prompt ?? await promptOf(deps, { sessionId, instructions: agent.instructions, task: await plan.task(undefined, box !== undefined) }), 'step');
+      const end = await acp.prompt(sent?.prompt ?? await promptOf(deps, { sessionId, instructions: agent.instructions, task: await plan.task() }), 'step');
       sent?.job.lost.throwIfAborted(); // a lost worker ends the turn as failed: that is an interruption, not a failure
       const usage = turnUsage(deps.conn, context.dispatchId, end.usage);
       const ran = { route, usage };

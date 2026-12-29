@@ -16,7 +16,6 @@ import { randomUUID } from 'node:crypto';
 import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
 import { externalFor, type ExternalMcp } from '../acp/external-mcp';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
-import type { BoxFactory } from '../sandbox/job-box';
 import { dialectFor } from '../dialects/registry';
 import type { Worktrees } from '../git/worktrees';
 import type { PromptAssembler } from '../files/prompt';
@@ -45,8 +44,6 @@ interface PlaybookRunnerOptions {
   /** A workflow that `usesWorktree` works in one copy per run, removed when the run stops being driven. */
   readonly worktrees: Pick<Worktrees, 'project' | 'createBuild' | 'buildFor' | 'removeForRun' | 'changedFiles' | 'toolsEnv' | 'setUpIfPending' | 'finishAdoptions'>;
   readonly spawn: AcpSessionOptions['spawn'];
-  /** Runs the step's AI tool inside the OS safety box when the project switched it on (`job-box.ts`). */
-  readonly box?: BoxFactory;
   readonly tools: RelayMcp;
   /** External MCP servers a playbook step's session starts with. */
   readonly externalMcp?: ExternalMcp;
@@ -684,11 +681,8 @@ export class PlaybookRunner {
     this.sessions.set(sessionId, live);
     try {
       const external = await externalFor(this.options.externalMcp, 'playbook');
-      // A playbook without a worktree works in the main checkout, which stays read-only to it, as does any review step.
-      const worktree = run.playbook.usesWorktree ? this.options.worktrees.buildFor(run.runId) ?? null : null;
-      const box = await this.options.box?.({ provider: launch.providerKey, workDir: cwd, worktree, writable: worktree !== null && step.step_type !== 'review', subscriptionEnv: launch.launch.env });
       const acp = await AcpSession.start({
-        conn, blobs, spawn: this.options.spawn, ...(box ? { box } : {}), tools: this.options.tools, toolBridge: launch.toolBridge, route, now: this.now, cwd, env: launch.launch.env, externalMcp: external.servers,
+        conn, blobs, spawn: this.options.spawn, tools: this.options.tools, toolBridge: launch.toolBridge, route, now: this.now, cwd, env: launch.launch.env, externalMcp: external.servers,
         dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
         caller: { role: 'worker', sessionId, dispatchId }, ...(run.playbook.usesWorktree && budget ? { budget } : {}),
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),

@@ -6,9 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { WORKER_JOBS_FOLDER, type EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { ENVIRONMENTS_FOLDER } from '@relay-v3/storage/machine-probe';
-import { probeSandbox } from '@relay-v3/storage/sandbox-probe';
-import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BtwRunner } from './acp/btw-runner';
 import type { AcpSessionOptions } from './acp/session';
@@ -27,13 +25,10 @@ import { liveAdapters } from './pipeline/adapters';
 import { connectedMachines } from './pipeline/machine-need';
 import { PipelineCoordinator } from './pipeline/coordinator';
 import { PlaybookRunner } from './pipeline/playbook-runner';
-import { createRemoteJobs, reportsSandbox } from './pipeline/remote-jobs';
-import { readSandbox } from './pipeline/sandbox-setting';
+import { createRemoteJobs } from './pipeline/remote-jobs';
 import { ReminderEngine } from './pipeline/reminders';
 import { TriggerEngine } from './pipeline/triggers';
 import { acquireProjectLock } from './pipeline/watchdog';
-import { sweepBoxTemp } from './sandbox/box';
-import { boxTempRoot, commandBoxFactory, jobBoxFactory, type JobBoxDeps, readGitIdentity, toolReadRoots } from './sandbox/job-box';
 import { workHandlers } from './sources/handlers';
 import { LocalWorkSource } from './sources/local-work';
 import { WorkService } from './sources/work';
@@ -64,20 +59,6 @@ await migrateKnowledgePacksToDocs(projectDir).catch(fail('migrating knowledge pa
 const conn = openProjectDatabase(join(projectDir, 'project.db'));
 const blobs = new BlobStore(join(projectDir, 'blobs'));
 const recordsDir = join(projectDir, 'records');
-// A box's temp folders left by an engine that was killed; this engine holds the project lock, so none is live.
-sweepBoxTemp(boxTempRoot(projectDir));
-// Local AI delivery steps only (never chats, pairing workspaces, previews or release commands): boxed when the project's
-// switch is on and this host really enforces a box. The host is probed once, on first use.
-let enforced: Promise<boolean> | undefined;
-const boxDeps: JobBoxDeps = {
-  enabled: () => readSandbox(conn), projectDir, repoDir, runtimeRoot, recordsDir,
-  dataRoot: dirname(dirname(projectDir)),
-  read: [join(projectDir, ENVIRONMENTS_FOLDER), ...toolReadRoots(process.env, homedir(), process.execPath, dirname(fileURLToPath(import.meta.url)))],
-  available: () => (enforced ??= probeSandbox().then((capability) => capability.level === 'available')),
-  gitIdentity: readGitIdentity(),
-  log: (message) => console.error(`relay-engine: ${message}`),
-};
-const box = jobBoxFactory(boxDeps);
 // Before anything can write a blob or start a handover: what the last engine was preparing is ended, its chat as it was.
 recoverHandovers(conn, blobs);
 // Once the server has gone, `process.send` throws: what it would have been told is dropped, and the drain still closes.
@@ -114,7 +95,6 @@ const leases: LeaseClient = {
 const jobsDir = join(projectDir, WORKER_JOBS_FOLDER);
 const remoteJobs = createRemoteJobs({
   repoDir, jobsDir, projectId: basename(projectDir), send,
-  sandboxFor: async (workerId) => readSandbox(conn) && reportsSandbox((await bridge.host('global.workers', { op: 'list' })).workers, workerId),
 });
 const onAuthFailed = (subscriptionId: string, reason: string): void => {
   send({ type: 'subscription.authFailed', subscriptionId, reason });
@@ -173,8 +153,7 @@ const worktrees = new Worktrees(conn, {
 }, Date.now, {
   // A build recipe's installs run under a `test` lease, contained by its budget, as the project check does.
   lease: leasedBy(leases, 'test'),
-// The project's own checks, installs and tool setup scripts are boxed too (never given an AI sign-in folder).
-}, commandBoxFactory(boxDeps));
+});
 const architecture = new ArchitectureService({
   conn, blobs, repoDir, recordsDir, worktrees,
   snapshots: () => session.snapshots,
@@ -189,7 +168,7 @@ const architecture = new ArchitectureService({
 const integrations = new ProjectIntegrationsStore(conn);
 // Playbooks: thinking workflows run once on an objective from a chat, their steps' reports kept beside the roadmap's records.
 const playbooks = new PlaybookRunner({
-  conn, blobs, worktrees, spawn: spawnRunner, box, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases, onAuthFailed, onTurnUsage, externalMcp: external,
+  conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases, onAuthFailed, onTurnUsage, externalMcp: external,
   onMail: (sessionId) => scheduler.notify(sessionId),
 });
 // Workflow triggers: playbooks started on their own by Relay's events or a cron schedule, on the host's workflows as last pushed.
@@ -198,7 +177,7 @@ const triggers = new TriggerEngine({ conn, playbooks, recordsDir, workflows: () 
 const reminders = new ReminderEngine({ conn, blobs, onMail: (sessionId) => scheduler.notify(sessionId) });
 // A/B tests: a challenger replayed on completed slices in throwaway worktrees; `apply` saves the winner over the bridge.
 const abTests = new AbTestRunner({
-  conn, blobs, worktrees, spawn: spawnRunner, box, tools: mcp, snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), recordsDir, assemble, leases, onAuthFailed, onTurnUsage,
+  conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), recordsDir, assemble, leases, onAuthFailed, onTurnUsage,
   onMail: (sessionId) => scheduler.notify(sessionId),
 });
 const pipeline = new PipelineCoordinator({
@@ -213,7 +192,7 @@ const pipeline = new PipelineCoordinator({
     triggers.onEvent('release_shipped', { releaseId: release.id, milestoneIds: milestoneIds.join(','), version: release.version });
   },
   ...liveAdapters({
-    conn, blobs, worktrees, spawn: spawnRunner, box, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
+    conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
     deployment: async () => (await integrations.getDeployment(repoDir, process.env)).target, recordsDir, assemble, leases, remoteJobs, bridge, onAuthFailed, onTurnUsage, externalMcp: external,
   }),
 });

@@ -6,7 +6,6 @@ import { randomUUID } from 'node:crypto';
 import { RpcError } from '../acp/rpc';
 import { isAcpAuthError, runnerLaunch, spawnRunner, type RunnerProcess } from '../execution/agent-launch';
 import { wholeMachineBudget } from './budget';
-import type { JobBoxes } from './boxes';
 import type { Supervise } from './supervision';
 import { openToolForward, type ToolForward } from './tool-forward';
 
@@ -31,9 +30,8 @@ export interface AgentTurn {
   /**
    * Runs the tool in `dir` until it exits or `signal` aborts, which ends its whole process group. `projectEnv` is the
    * project's prepared tools: the commands the tool runs see them, the tool itself still starts on this machine's own.
-   * With `box` the tool and what it runs start inside the OS safety box; without it, exactly as before.
    */
-  run(dir: string, signal: AbortSignal, projectEnv?: Readonly<Record<string, string>>, box?: JobBoxes['step']): Promise<AgentOutcome>;
+  run(dir: string, signal: AbortSignal, projectEnv?: Readonly<Record<string, string>>): Promise<AgentOutcome>;
 }
 
 interface AgentTurnInput {
@@ -97,15 +95,6 @@ function refusesSignIn(line: string): boolean {
   return typeof error?.code === 'number' && isAcpAuthError(new RpcError(error.code, String(error.message)));
 }
 
-/** Starts the tool on this machine's own share of it, inside the safety box `open` makes when the job has one (no session folders: Relay writes none here). */
-function startTool(
-  spawn: typeof spawnRunner, { command, args, dir, env }: { command: string; args: readonly string[]; dir: string; env: Readonly<Record<string, string>> },
-  open: ReturnType<NonNullable<JobBoxes['step']>> extends Promise<infer Open> ? Open : never,
-): RunnerProcess {
-  const box = open?.({ command, cwd: dir, sessionDirs: [] });
-  return box === undefined ? spawn(command, args, dir, env, wholeMachineBudget()) : spawn(command, args, dir, env, wholeMachineBudget(), undefined, box);
-}
-
 export function createWorkerAgents({ mcpCommand, lapsed, report = console.error, spawn = spawnRunner, supervise }: AgentOptions) {
   /** AI tools whose sign-in failed here, until `signedIn` or a restart of the worker clears them. */
   const signedOut = new Set<string>();
@@ -129,7 +118,7 @@ export function createWorkerAgents({ mcpCommand, lapsed, report = console.error,
     let feed: (chunk: string) => void = () => undefined;
     let forward: ToolForward | undefined;
 
-    const execute = async (dir: string, signal: AbortSignal, projectEnv: Readonly<Record<string, string>> = {}, box?: JobBoxes['step']): Promise<AgentOutcome> => {
+    const execute = async (dir: string, signal: AbortSignal, projectEnv: Readonly<Record<string, string>> = {}): Promise<AgentOutcome> => {
       const failed = (error: string): AgentOutcome => ({ status: 'failed', exitCode: null, error });
       if (signedOut.has(runner)) return failed(problem(runner));
       const found = runnerLaunch(runner, null);
@@ -139,13 +128,10 @@ export function createWorkerAgents({ mcpCommand, lapsed, report = console.error,
       let child: RunnerProcess;
       try {
         signal.throwIfAborted();
-        // opened before the check below, which must be followed by nothing awaited: input past the bound is dropped
-        const open = await box?.(runner);
-        signal.throwIfAborted();
         // checked here, with nothing awaited before the tool starts, as input past the bound was dropped
         if (heldSize > MAX_HELD) throw new Error('too much input arrived before the AI tool started');
         const { command, args, env } = found.launch;
-        child = startTool(spawn, { command, args, dir, env: { ...projectEnv, ...env } }, open);
+        child = spawn(command, args, dir, { ...projectEnv, ...env }, wholeMachineBudget());
       } catch (error) {
         tools.close();
         return signal.aborted ? { status: 'cancelled', exitCode: null } : failed(error instanceof Error ? error.message : String(error));

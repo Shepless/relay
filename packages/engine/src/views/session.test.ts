@@ -4,7 +4,7 @@ import { withinBudget } from '@relay-v3/storage/testing';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { rpc, testEngine } from './fixture';
-import { EngineSession, placementOf, withLease } from './session';
+import { EngineSession, withLease } from './session';
 
 const made: { remove: () => void | Promise<void> }[] = [];
 afterEach(async () => {
@@ -389,14 +389,6 @@ test.each([
   } finally {
     vi.useRealTimers();
   }
-});
-
-test('a standalone check placed on a worker keeps its project, so a worker can box it; without a worker link it stays here', () => {
-  const { session } = engine();
-  const sandboxOf = async () => ({ sandbox: true as const });
-  const jobs = { run: vi.fn(), jobsDir: '/j', repoDir: '/r', projectId: 'p1', sandboxOf };
-  expect(placementOf(session, jobs)?.jobs).toEqual(jobs);
-  expect(placementOf(session, { jobsDir: '/j', repoDir: '/r', projectId: 'p1', sandboxOf })).toBeUndefined();
 });
 
 test('a strict lease whose work finishes mid-renewal keeps the result and releases the late grant', async () => {

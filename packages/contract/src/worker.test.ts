@@ -74,9 +74,6 @@ test('capability profiles are strict', () => {
     { ...capabilities, cloud: 'some-vendor' }, { ...capabilities, tools: [tool, tool] }, { ...capabilities, tools: [{ ...tool, name: 'webgl' }] },
     { ...capabilities, browser: undefined },
   ]) expect(fromWorker({ ...auth, capabilities: bad }).ok, JSON.stringify(bad)).toBe(false);
-  // an older daemon reports no safety box at all; a newer one reports it
-  expect(fromWorker({ ...auth, capabilities }).ok).toBe(true);
-  expect(fromWorker({ ...auth, capabilities: { ...capabilities, sandbox: { level: 'unavailable', problem: 'too old' } } }).ok).toBe(true);
 });
 
 test('what is missing counts only the allowed tools that failed their probe', () => {

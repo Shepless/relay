@@ -32,8 +32,6 @@ interface RemoteJobsOptions {
   /** The project these jobs are for, sent so a worker can name the tools it saves. */
   readonly projectId?: string | undefined;
   readonly send: (message: EngineToServer) => void;
-  /** Whether a job on this worker is to run in the OS safety box: the project's switch is on and the worker reported it can enforce one. */
-  readonly sandboxFor?: (workerId: string) => Promise<boolean>;
 }
 
 /** As `runVisualQa` answers, its screenshots written into `request.outDir`; `design` says the target is a saved record. */
@@ -53,14 +51,7 @@ export interface AgentLink extends WorkerJobLink {
 
 export type RemoteJobs = ReturnType<typeof createRemoteJobs>;
 
-/**
- * Whether worker `workerId` reported it can box a job. Only such a worker is asked to: an older daemon reports no
- * `sandbox` capability and rejects the unknown `sandbox` key in a job's input.
- */
-export const reportsSandbox = (workers: readonly { readonly id: string; readonly capabilities?: { readonly sandbox?: unknown } | null | undefined }[], workerId: string): boolean =>
-  workers.some((worker) => worker.id === workerId && worker.capabilities?.sandbox !== undefined);
-
-export function createRemoteJobs({ repoDir, jobsDir, projectId, send, sandboxFor }: RemoteJobsOptions) {
+export function createRemoteJobs({ repoDir, jobsDir, projectId, send }: RemoteJobsOptions) {
   const running = new Map<string, (frame: JobMessage['frame']) => void>();
   /** The `visual_qa` of each step now on a worker, by its dispatch. */
   const captures = new Map<string, RemoteCapture>();
@@ -68,10 +59,6 @@ export function createRemoteJobs({ repoDir, jobsDir, projectId, send, sandboxFor
     repoDir,
     jobsDir,
     ...(projectId ? { projectId } : {}),
-    /** `{ sandbox: true }` for a job's input when it is to be boxed on `workerId`, else nothing. */
-    async sandboxOf(workerId: string | undefined): Promise<{ sandbox?: true }> {
-      return workerId !== undefined && (await sandboxFor?.(workerId)) ? { sandbox: true } : {};
-    },
     /** Offers `capture` to dispatch `dispatchId`'s tool calls until the returned function is called. */
     offerCapture(dispatchId: string, capture: RemoteCapture): () => void {
       captures.set(dispatchId, capture);

@@ -19,7 +19,7 @@ import { liveAdapters, runCheck } from './adapters';
 import { addSlice, testProject, workflow } from './fixture';
 import { RuntimeStore } from './runtime';
 import { AGENT, SERVER } from './remote.fixture';
-import { createRemoteJobs, reportsSandbox, type RemoteJobs } from './remote-jobs';
+import { createRemoteJobs, type RemoteJobs } from './remote-jobs';
 
 /** Runs on, even past its killed worker, until its folder is removed. */
 const HANGS = ` && node -e "setInterval(() => require('node:fs').existsSync('change.txt') || process.exit(), 50)"`;
@@ -253,11 +253,8 @@ function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<Ret
   writeFileSync(join(repo, '.git/info/exclude'), '.env\nconfig\n'); // the recipe's files are never part of a build
   const catalog = [{ runner: 'claude', model: 'opus', available: true }];
   const tools = new ToolServer({ verdict: verdictTool(conn), task_done: cut });
-  /** The turns that asked this computer's safety box: a turn sent to a worker is that worker's to box. */
-  const boxed: { writable: boolean; worktree: string | null }[] = [];
   const adapters = liveAdapters({
     conn, blobs, worktrees, leases, remoteJobs: jobsFor(repo), recordsDir: join(dir, 'records'), now: Date.now,
-    box: async ({ writable, worktree }) => { boxed.push({ writable, worktree: worktree?.id ?? null }); return undefined; },
     deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     tools: { server: tools, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
@@ -277,7 +274,7 @@ function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<Ret
     // as the runner ends it
     if (result.outcome === 'requeue') new RuntimeStore(conn).endDispatches([dispatchId], 'interrupted', result.summary ?? '', 1);
     return { ...result, ranOn: (conn.prepare('SELECT worker_id AS id FROM step_dispatches WHERE id = ?').get(dispatchId) as { id: string | null }).id };
-  }, { beats, boxed });
+  }, { beats });
 }
 
 test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
@@ -307,7 +304,6 @@ test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
     expect(await run('repair', '[cut]', true)).toMatchObject({ outcome: 'failed', summary: expect.stringContaining(HERE), ranOn: null });
     // each turn that may travel names its own AI tool
     expect(built.asked).toEqual([...Array<string>(5).fill('claude'), false]);
-    expect(run.boxed).toEqual([{ writable: true, worktree: worktree.id }]);
     expect(sh(worktree.path, 'rev-parse', 'HEAD')).toBe(build.headCommit);
     expect(readdirSync(jobsDir)).toEqual([]);
   } finally {
@@ -438,12 +434,3 @@ test('a first-time tool setup that is still running does not fail the AI turn wa
     built.close();
   }
 }, 30_000);
-
-test('a job asks for the safety box only on a worker that reported it can box, and only while the project\'s switch is on', async () => {
-  const workers = [{ id: 'new', capabilities: { sandbox: { level: 'unavailable' } } }, { id: 'legacy', capabilities: {} }, { id: 'unprobed', capabilities: null }];
-  const jobs = (on: boolean) => createRemoteJobs({ repoDir: '/r', jobsDir: '/j', send: () => undefined, sandboxFor: async (id) => on && reportsSandbox(workers, id) });
-  // the worker itself decides whether it can enforce one; it is sent the request whenever it knows the key
-  expect(await jobs(true).sandboxOf('new')).toEqual({ sandbox: true });
-  for (const id of ['legacy', 'unprobed', 'gone', undefined]) expect(await jobs(true).sandboxOf(id)).toEqual({});
-  expect(await jobs(false).sandboxOf('new')).toEqual({});
-});

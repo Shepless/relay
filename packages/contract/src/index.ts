@@ -63,7 +63,7 @@ export {
   isLoopbackUrl, mcpIpProblem, mcpSlugOf, mcpUrlProblem, oauthUrlProblem, resolvedMcpServer, type McpRoleScope, type McpServer, type McpSessionKind, type ResolvedMcpServer,
 } from './mcp';
 export {
-  isWorkerToolReady, missingInstallableTools, parseServerFrame, parseWorkerFrame, RELAY_SUDOERS, WORKER_AI_TOOLS, WORKER_BASE_PROVISION_TOOLS, WORKER_HOME, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, WORKER_LINK_ACCEPTS, WORKER_LINK_FEATURES, WORKER_PATHS, WORKER_PROVISIONABLE_TOOLS, WORKER_RUNNABLE_AI_TOOLS, WORKER_SIGN_IN_COMMANDS, WORKER_TOOL_PATHS, workerChunks, workerIdentity, workerIgnoredTools,
+  isWorkerToolReady, missingInstallableTools, parseServerFrame, parseWorkerFrame, RELAY_SUDOERS, WORKER_AI_TOOLS, WORKER_BASE_PROVISION_TOOLS, WORKER_HOME, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, WORKER_PATHS, WORKER_PROVISIONABLE_TOOLS, WORKER_RUNNABLE_AI_TOOLS, WORKER_SIGN_IN_COMMANDS, WORKER_TOOL_PATHS, workerChunks, workerIdentity, workerIgnoredTools,
   workerJoinAnswer, workerJoinRequest, workerPairRequest, type WorkerTelemetry,
   WORKER_AGENT_FILES, workerAgentInput, WORKER_CHECK_FILES, WORKER_JOBS_FOLDER, workerCheckInput, workerCaptureFile, workerCaptureReport, WORKER_CAPTURE_LIMITS, type WorkerCaptureReport, type WorkerCaptureRequest, workerCheckReport,
   type ServerFrame, type WorkerAiTool, type WorkerCapabilities, type WorkerFrame, type WorkerIdentity, type WorkerInstallableAiTool, type WorkerJoinAnswer, type WorkerJoinRequest, type WorkerProvisionableTool, type WorkerRunnableAiTool, type WorkerToolPath,
@@ -73,4 +73,3 @@ export * from './environment';
 export * from './owner-labels';
 export * from './owner-problems';
 export * from './architecture-schedule';
-export * from './sandbox';

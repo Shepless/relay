@@ -14,7 +14,6 @@ import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
-import type { BoxFactory } from '../sandbox/job-box';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths } from '../git/git';
 import type { Worktree, Worktrees } from '../git/worktrees';
@@ -47,8 +46,6 @@ interface AbTestRunnerOptions {
   /** Each trial's throwaway worktree, made and removed around it; a run's leftovers are removed when it is driven again. */
   readonly worktrees: Pick<Worktrees, 'createReplay' | 'remove' | 'removeForRun' | 'changedFiles' | 'toolsEnv' | 'setUpIfPending' | 'finishAdoptions'>;
   readonly spawn: AcpSessionOptions['spawn'];
-  /** Runs the step's AI tool inside the OS safety box when the project switched it on (`job-box.ts`). */
-  readonly box?: BoxFactory;
   readonly tools: RelayMcp;
   /** The host's latest pushes: the project's workflows, the subscriptions and the agents. */
   readonly snapshots: () => Snapshots;
@@ -504,7 +501,7 @@ export class AbTestRunner {
     let turn: StepResult;
     try {
       turn = await withLease(this.options.leases, 'agent', run.runId, ({ budget }) =>
-        this.turn(slice, step, dispatchId, challenger, replay.launch, worktree, builds, task, signal, builds ? budget : undefined, (id) => {
+        this.turn(slice, step, dispatchId, challenger, replay.launch, worktree.path, task, signal, builds ? budget : undefined, (id) => {
           opened.sessionId = id;
           replay.onSession(id as SessionId);
         }), signal);
@@ -534,16 +531,14 @@ export class AbTestRunner {
 
   /** One turn of a fresh ACP session in the replay's worktree, ended (and its runner gone) before this settles; a build is contained by `budget`. */
   private async turn(
-    slice: SliceSource, step: WorkflowStep, dispatchId: DispatchId, route: StepSlotConfig, launch: RunnerLaunch, worktree: Worktree, writable: boolean, task: string,
+    slice: SliceSource, step: WorkflowStep, dispatchId: DispatchId, route: StepSlotConfig, launch: RunnerLaunch, cwd: string, task: string,
     signal: AbortSignal, budget: ResourceBudget | undefined, onSession: (sessionId: string) => void,
   ): Promise<StepResult> {
     const { conn, blobs } = this.options;
-    const cwd = worktree.path;
     const agent = stepIdentity(step, true); // a replay is always of a delivery build or its review
     const sessionId = randomUUID();
-    const box = await this.options.box?.({ provider: launch.providerKey, workDir: cwd, worktree, writable, subscriptionEnv: launch.launch.env });
     const acp = await AcpSession.start({
-      conn, blobs, spawn: this.options.spawn, ...(box ? { box } : {}), tools: this.options.tools, toolBridge: launch.toolBridge, route, now: this.now, cwd, env: launch.launch.env,
+      conn, blobs, spawn: this.options.spawn, tools: this.options.tools, toolBridge: launch.toolBridge, route, now: this.now, cwd, env: launch.launch.env,
       dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
       caller: { role: 'worker', sessionId, dispatchId }, ...(budget ? { budget } : {}),
       ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),

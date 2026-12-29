@@ -17,17 +17,14 @@ import { createBundle, JOB_REF } from '../git/bundle';
 import { revParse, runGit } from '../git/git';
 import { readBuildRecipe } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
-import type { CommandBoxFactory } from '../sandbox/box';
 import type { LeaseGrant, Leased } from './containment';
 import { NoMachineError } from './machine-need';
 import { remoteCapture } from './remote-capture';
 import { RemoteJobError, type RemoteJobs } from './remote-jobs';
 
 /** Checks to run here or on a worker; `env` prepares the project's tools, and is asked only when they run here. */
-export type PlacedCheckOptions = Omit<Parameters<typeof runChecks>[0], 'env' | 'lease' | 'box'> & {
+export type PlacedCheckOptions = Omit<Parameters<typeof runChecks>[0], 'env' | 'lease'> & {
   signal: AbortSignal; env: () => Promise<Readonly<Record<string, string>>>;
-  /** Boxes the checks that run on this computer (a check sent to a worker is that worker's to box). */
-  boxFactory?: CommandBoxFactory | undefined;
 };
 type Options = PlacedCheckOptions & { timeoutMs: number };
 
@@ -45,12 +42,7 @@ export interface Overruled { readonly workerId: string; readonly ran: readonly R
 
 /** Runs the checks on this computer under `lease`, the project's tools prepared once it is granted (so under its budget and turn). */
 export function runChecksHere(options: PlacedCheckOptions, lease: Leased): Promise<RanCheck[]> {
-  const { boxFactory, ...rest } = options;
-  return lease(async grant => {
-    const env = await options.env();
-    const box = await boxFactory?.();
-    return runChecks({ ...rest, env, ...(box ? { box } : {}), lease: work => work(grant) });
-  }, options.signal);
+  return lease(async grant => runChecks({ ...options, env: await options.env(), lease: work => work(grant) }), options.signal);
 }
 
 /** The worktree left the commit under test, so no result of that run can be trusted. */
@@ -93,7 +85,7 @@ async function readReport(dir: string): Promise<WorkerCheckReport> {
 }
 
 /** What a check sent to a worker needs of the remote jobs: where its files go, and the link to run it. */
-export type CheckJobs = Pick<RemoteJobs, 'run' | 'jobsDir' | 'repoDir' | 'projectId' | 'sandboxOf'>;
+export type CheckJobs = Pick<RemoteJobs, 'run' | 'jobsDir' | 'repoDir' | 'projectId'>;
 
 const projectOf = ({ projectId }: Pick<CheckJobs, 'projectId'>): { projectId?: string } => (projectId ? { projectId } : {});
 
@@ -113,7 +105,7 @@ async function dispatch(remote: CheckJobs, conn: SqlConnection, runId: string, o
       await createBundle(rootDir, { file: join(dir, WORKER_CHECK_FILES.bundle), ref: JOB_REF(jobId), tip: inputCommit }, signal);
       const staged = await packFiles(remote.repoDir, recipe, join(dir, WORKER_CHECK_FILES.staged), signal);
       const input: WorkerCheckInput = {
-        parallel: parallel !== undefined, ...projectOf(remote), ...(await remote.sandboxOf(workerId)), recipe, staged,
+        parallel: parallel !== undefined, ...projectOf(remote), recipe, staged,
         ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }), ...(changedFiles ? { changedFiles } : {}),
       };
       await writeFile(join(dir, WORKER_CHECK_FILES.input), JSON.stringify(input), { mode: 0o600 });
@@ -265,7 +257,7 @@ export async function openRemoteTurn(remote: RemoteJobs, { conn, build, runId, d
       const recipe = readBuildRecipe(conn);
       await createBundle(build.path, { file: join(dir, WORKER_AGENT_FILES.bundle), ref: JOB_REF(jobId), tip: inputCommit }, signal);
       const staged = await packFiles(remote.repoDir, recipe, join(dir, WORKER_AGENT_FILES.staged), signal);
-      const input: WorkerAgentInput = { ...projectOf(remote), ...(await remote.sandboxOf(grant.workerId)), recipe, staged, inputs, ...(commit ? { commit } : {}) };
+      const input: WorkerAgentInput = { ...projectOf(remote), recipe, staged, inputs, ...(commit ? { commit } : {}) };
       await writeFile(join(dir, WORKER_AGENT_FILES.input), JSON.stringify(input), { mode: 0o600 });
       keeps = commit !== undefined;
       withdraw = remote.offerCapture(dispatchId, remoteCapture({ link, dir, over: () => over || gone.aborted || signal.aborted }));

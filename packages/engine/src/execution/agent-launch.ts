@@ -3,13 +3,13 @@
 // `npx -y`). Always a program and its arguments, never through a shell, contained by a budget when given one, in its own
 // process group. The same for the main computer and a remote worker.
 import { effectiveProviderKey, isValidRunnerId, launchConfigProblems, type LaunchConfig, type RunnerKind, type Subscription, type ToolBridge, type WorkerRunnableAiTool } from '@relay-v3/contract';
-import { signalProcessGroup } from '@relay-v3/storage/cdp';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
+import { isExecutableFile, signalProcessGroup } from '@relay-v3/storage/cdp';
+import { spawn } from 'node:child_process';
+import { closeSync, openSync, readSync } from 'node:fs';
+import { delimiter, dirname, join, sep } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { RpcError } from '../acp/rpc';
-import { boxedLaunch, findProgram, firstLine, type JobBox } from '../sandbox/box';
-import { contain, type Contained, type ContainmentEnvironment, type ResourceBudget } from '../pipeline/containment';
+import { contain, type ContainmentEnvironment, type ResourceBudget } from '../pipeline/containment';
 
 /** The runner child process, as much of it as a session uses (a `ChildProcess` is one). */
 export interface RunnerProcess {
@@ -38,12 +38,21 @@ export interface RunnerLaunch {
   readonly toolBridge: ToolBridge;
 }
 
+/** `program`'s file: as given when it names a path, else the first executable of that name in `path`'s folders; null when none. */
+function findProgram(program: string, path: string): string | null {
+  if (program.includes('/') || program.includes(sep)) return program;
+  for (const folder of path.split(delimiter)) {
+    if (folder !== '' && isExecutableFile(join(folder, program))) return join(folder, program);
+  }
+  return null;
+}
+
 /** Built-in tool `runner`'s default launch: the installed one on `path`, else through `npx -y`; null for any other tool. */
 function defaultLaunchFor(runner: RunnerKind, path = process.env.PATH ?? ''): LaunchConfig | null {
   const known = Object.hasOwn(BUILT_IN_LAUNCHES, runner) ? BUILT_IN_LAUNCHES[runner as WorkerRunnableAiTool] : undefined;
   if (!known) return null;
   const { installed, npx } = known;
-  const [command = '', ...args] = npx === null || findProgram(installed[0] ?? '', process.cwd(), path) !== null ? installed : ['npx', '-y', npx];
+  const [command = '', ...args] = npx === null || findProgram(installed[0] ?? '', path) !== null ? installed : ['npx', '-y', npx];
   return { command, args, env: {} };
 }
 
@@ -72,15 +81,18 @@ export function runnerLaunch(
   return { launch, ...providerAndBridge(runner, subscription) };
 }
 
-/**
- * The interpreter a `#!/usr/bin/env <name>` script starts with; null for any other file (or one that is unreadable, not
- * a regular file, or passes `env` options). `env -S` splits its string with its own quoting, escapes and `#` comments,
- * which only `env` itself reads right, so such a script always runs natively.
- */
+/** The interpreter and its flags a `#!/usr/bin/env <name>` script starts with; null for any other file. */
 function envInterpreter(file: string): readonly string[] | null {
-  const line = /^#!\s*\S*\/env\s+(\S.*)$/.exec(firstLine(file) ?? '');
-  if (!line?.[1] || line[1].startsWith('-')) return null;
-  return line[1].trim().split(/\s+/);
+  const head = Buffer.alloc(256);
+  let read = 0;
+  try {
+    const fd = openSync(file, 'r');
+    try { read = readSync(fd, head, 0, head.length, 0); } finally { closeSync(fd); }
+  } catch {
+    return null; // unreadable here: spawn reports the real error
+  }
+  const line = /^#!\s*\S*\/env\s+(?:-S\s+)?(\S.*)$/.exec(head.toString('utf8', 0, read).split('\n')[0] ?? '');
+  return line?.[1] ? line[1].trim().split(/\s+/) : null;
 }
 
 /**
@@ -88,59 +100,36 @@ function envInterpreter(file: string): readonly string[] | null {
  * for found there too, so a project pinning an old Node cannot break the AI tool. The tool's own env keeps the
  * project-first PATH, so the commands it runs still get the project's tools. As given when the machine has neither.
  */
-function onMachine(command: string, args: readonly string[], machinePath: string, cwd: string): { file: string; args: readonly string[] } {
-  const file = findProgram(command, cwd, machinePath);
+function onMachine(command: string, args: readonly string[], machinePath: string): { file: string; args: readonly string[] } {
+  const file = findProgram(command, machinePath);
   if (file === null) return { file: command, args };
-  const [name, ...flags] = envInterpreter(resolve(cwd, file)) ?? [];
-  const interpreter = name === undefined ? null : findProgram(name, cwd, machinePath);
+  const [name, ...flags] = envInterpreter(file) ?? [];
+  const interpreter = name === undefined ? null : findProgram(name, machinePath);
   return interpreter === null ? { file, args } : { file: interpreter, args: [...flags, file, ...args] };
 }
 
 /** How long a runner process group gets after SIGTERM before SIGKILL escalation. */
 const KILL_GRACE_MS = 2_000;
 
-/** Checks, contains, boxes and spawns a runner; anything that throws on the way releases the box and cgroup first. */
-function startRunner(
-  { command, args, cwd, env, budget, containment, sandbox }:
-  { command: string; args: readonly string[]; cwd: string; env: Readonly<Record<string, string>>; budget: ResourceBudget | undefined; containment: ContainmentEnvironment | undefined; sandbox: JobBox | undefined },
-): { child: ChildProcess; cgroup: Contained['cgroup'] } {
-  // set by `wrap`, which runs inside `boxedLaunch`: a holder, as a plain variable assigned in a closure is not tracked
-  const held: { cgroup: Contained['cgroup'] } = { cgroup: null };
-  // containment wraps the environment a box lets in, so its caps never carry an inherited variable the box drops
-  const wrap = (file: string, wrapped: readonly string[], merged: NodeJS.ProcessEnv) => {
-    if (budget === undefined) return { file, args: wrapped, env: merged };
-    const run = contain(file, wrapped, merged, budget, containment);
-    held.cgroup = run.cgroup;
-    return run;
-  };
-  try {
-    const problems = launchConfigProblems({ command, args, env });
-    if (problems.length > 0) throw new Error(`"${command}" cannot be started safely: ${problems.join('; ')}`);
-    const merged: NodeJS.ProcessEnv = { ...process.env, ...env };
-    const machinePath = process.env.PATH ?? '';
-    const start = env.PATH === undefined || env.PATH === machinePath ? { file: command, args } : onMachine(command, args, machinePath, cwd);
-    const launch = sandbox === undefined ? wrap(start.file, start.args, merged) : boxedLaunch(sandbox, { ...start, env: merged, cwd, authorized: env, wrap });
-    return { child: spawn(launch.file, launch.args, { cwd, env: launch.env, detached: true, shell: false, stdio: ['pipe', 'pipe', 'inherit'] }), cgroup: held.cgroup };
-  } catch (error) {
-    sandbox?.release();
-    held.cgroup?.release();
-    throw error;
-  }
-}
-
 /**
  * Starts `command` with `args` in `cwd`, never through a shell, in its own detached process group so `kill()` can
  * terminate the whole group with SIGTERM -> SIGKILL escalation and restart reaping can clean up survivors.
- * The launch is checked (`launchConfigProblems`) as given, and a `budget` wraps it in `taskset`/`nice`/`ionice`. A
- * `sandbox` then runs it inside the OS safety box when this host enforces one (else exactly as without); its temp
- * folder is released when the runner exits, fails to start, or this throws.
+ * The launch is checked (`launchConfigProblems`) as given, and a `budget` wraps it in `taskset`/`nice`/`ionice`.
  */
 export function spawnRunner(
   command: string, args: readonly string[], cwd: string, env: Readonly<Record<string, string>> = {}, budget?: ResourceBudget,
-  containment?: ContainmentEnvironment, sandbox?: JobBox,
+  containment?: ContainmentEnvironment,
 ): RunnerProcess {
-  const { child, cgroup } = startRunner({ command, args, cwd, env, budget, containment, sandbox });
-  cgroup?.attach(child.pid);
+  const problems = launchConfigProblems({ command, args, env });
+  if (problems.length > 0) throw new Error(`"${command}" cannot be started safely: ${problems.join('; ')}`);
+  const merged: NodeJS.ProcessEnv = { ...process.env, ...env };
+  const machinePath = process.env.PATH ?? '';
+  const start = env.PATH === undefined || env.PATH === machinePath ? { file: command, args } : onMachine(command, args, machinePath);
+  const run = budget === undefined
+    ? { file: start.file, args: start.args, env: merged, cgroup: null }
+    : contain(start.file, start.args, merged, budget, containment);
+  const child = spawn(run.file, run.args, { cwd, env: run.env, detached: true, shell: false, stdio: ['pipe', 'pipe', 'inherit'] });
+  run.cgroup?.attach(child.pid);
   let escalation: NodeJS.Timeout | undefined;
   let exited = false;
   child.once('exit', () => {
@@ -148,11 +137,10 @@ export function spawnRunner(
     clearTimeout(escalation);
     escalation = undefined;
     if (child.pid !== undefined) signalProcessGroup(child.pid, 'SIGKILL', false);
-    cgroup?.release();
-    sandbox?.release();
+    run.cgroup?.release();
   });
-  // a runner that never started (or whose spawn failed) may emit no `exit`: its cgroup and temp folder are not left behind
-  child.once('error', () => { cgroup?.release(); sandbox?.release(); });
+  // a runner that never started (or whose spawn failed) may emit no `exit`: its cgroup is not left behind
+  child.once('error', () => run.cgroup?.release());
   return {
     get pid() { return child.pid; },
     stdin: child.stdin!,
