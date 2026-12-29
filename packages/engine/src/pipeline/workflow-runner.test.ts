@@ -791,8 +791,8 @@ describe('dual parallel review', () => {
     // Flush microtasks so lane 0 finishes and closes its dispatch while lane 1 is still running.
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_name = 'review' AND ended_at IS NOT NULL").get()).toEqual({ n: 1 });
-    // Advance past the 10 min default idle timeout; lane 1 heartbeats, lane 0 is already closed and must not be reaped.
-    clock.add(8 * 60_000);
+    // Advance past the 20 min default idle timeout; lane 1 heartbeats, lane 0 is already closed and must not be reaped.
+    clock.add(18 * 60_000);
     peerContext.heartbeat();
     clock.add(4 * 60_000);
     expect(sweepStaleDispatches(conn, clock.now())).toEqual([]);

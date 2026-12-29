@@ -455,7 +455,7 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   };
   const options = {
     checks: selected, rootDir: cwd, signal, env, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record),
-    idleTimeoutMs: limits?.idle_timeout_ms || undefined, timeoutMs: limits?.timeout_ms, onOutput: beating(deps.now, heartbeat),
+    idleTimeoutMs: limits?.idle_timeout_ms || undefined, timeoutMs: limits?.timeout_ms ?? undefined, onOutput: beating(deps.now, heartbeat),
     ...standaloneBox(deps.worktrees),
   };
   return executeChecks(deps, record, docs, options, lease, need);

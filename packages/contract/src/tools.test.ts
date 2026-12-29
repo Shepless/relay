@@ -129,19 +129,20 @@ test('files_read lists by kind and reads a doc by path; files saves a doc from a
 
 test('workflow save holds a workflow\'s nested steps to their models (effort, speed) and limits', () => {
   const step = {
-    step_name: 'build', step_type: 'agent', enabled: true, max_retries: 1, timeout_ms: 600000, token_or_cost_cap: 2.5,
+    step_name: 'build', step_type: 'agent', enabled: true, max_retries: 1, token_or_cost_cap: 2.5,
     models: [{ runner: 'claude', model: 'opus', effort: 'high', speed: 'fast' }, { runner: 'codex', model: 'gpt' }],
   };
   const workflow = { slug: 'quick', title: 'Quick', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only', steps: [step] };
   const save = (given: unknown) => issues('workflow', { action: 'save', workflow: given });
   expect(issues('workflow', { action: 'save', workflow, projectScoped: true })).toBeNull();
   expect(issues('workflow', { action: 'reset', slug: 'feature' })).toBeNull();
+  expect(save({ ...workflow, steps: [{ ...step, timeout_ms: null }] })).toBeNull();
   expect(save({ ...workflow, steps: [] })).toEqual(['workflow.steps: expected at least 1 items, got 0']);
   for (const effort of ['default', 'xhigh', 'max']) {
     expect(save({ ...workflow, steps: [{ ...step, models: [{ runner: 'claude', model: 'opus', effort }] }] }), effort).toBeNull();
   }
   expect(save({ ...workflow, steps: [{ ...step, models: [{ runner: 'claude', model: 'opus', effort: 'ultra' }] }] })).toEqual(['workflow.steps[0].models[0].effort: expected one of default, low, medium, high, xhigh, max, got "ultra"']);
-  expect(save({ ...workflow, steps: [{ ...step, timeout_ms: '10m' }] })).toEqual(['workflow.steps[0].timeout_ms: expected integer, got string']);
+  expect(save({ ...workflow, steps: [{ ...step, timeout_ms: '10m' }] })).toEqual(['workflow.steps[0].timeout_ms: expected integer or null, got string']);
   expect(save({ ...workflow, steps: [{ ...step, step_type: undefined }] })).toEqual(['workflow.steps[0].step_type: missing']);
   expect(save({ ...workflow, steps: [{ ...step, role: 'Coder' }] })).toEqual(['workflow.steps[0].role: unknown field']);
 });

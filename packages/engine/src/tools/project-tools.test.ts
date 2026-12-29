@@ -290,11 +290,11 @@ test('relay_health uses watchdog deadlines and reports orphaned processes, stuck
       (${process.pid}, 'runner', 'patient', 'sess-live', 'claude', 1),
       (999999, 'runner', 'patient', 'sess-live', 'claude', 2),
       (${process.ppid}, 'runner', 'done-disp', 'sess-ended', 'claude', 3);
-    -- Turns: 90m turn on 120m-timeout 'patient' is healthy; closed session, 15m chat with no active process, and 6m turn on 5m-timeout 'short-wall' are stuck.
+    -- Turns: 90m turn on 120m-timeout 'patient' is healthy; closed session, 25m chat with no active process, and 6m turn on 5m-timeout 'short-wall' are stuck.
     INSERT INTO turns (session_id, dispatch_id, ordinal, source, state, created_at, started_at) VALUES
       ('sess-live', 'patient', 1, 'user', 'running', ${at - 90 * 60_000}, ${at - 90 * 60_000}),
       ('sess-ended', 'done-disp', 1, 'user', 'running', ${at - 10_000}, ${at - 10_000}),
-      ('sess-orphan-turn', NULL, 1, 'user', 'running', ${at - 15 * 60_000}, ${at - 15 * 60_000}),
+      ('sess-orphan-turn', NULL, 1, 'user', 'running', ${at - 25 * 60_000}, ${at - 25 * 60_000}),
       ('sess-short-wall', 'short-wall', 1, 'user', 'running', ${at - 6 * 60_000}, ${at - 6 * 60_000});
     -- Build worktrees: ended run and missing path are leaked; existing path and in-progress 'creating' worktree are healthy.
     INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES
@@ -334,11 +334,13 @@ test('relay_health uses watchdog deadlines and reports orphaned processes, stuck
   });
 
   conn.db.exec(`
+    UPDATE step_dispatches SET config_json = json_set(config_json, '$.timeoutMs', NULL) WHERE id = 'patient';
     UPDATE step_dispatches SET runner_kind = 'codex', model_id = 'gpt-x', effort = 'high' WHERE id = 'expired';
     UPDATE step_dispatches SET ended_at = ${at} WHERE id = 'short-wall';
   `);
-  expect(((await call(tools, 'relay_health')) as { openRuns: { currentDispatch: unknown }[] }).openRuns[0]?.currentDispatch)
-    .toEqual({ step: 'review', runner: 'codex', model: 'gpt-x', effort: 'high', startedAt: at - 6 * 60_000, elapsedMs: 6 * 60_000 });
+  const updated = await call(tools, 'relay_health') as { openRuns: { currentDispatch: unknown }[]; stuckTurns: { sessionId: string }[] };
+  expect(updated.stuckTurns.map((turn) => turn.sessionId)).not.toContain('sess-live');
+  expect(updated.openRuns[0]?.currentDispatch).toEqual({ step: 'review', runner: 'codex', model: 'gpt-x', effort: 'high', startedAt: at - 6 * 60_000, elapsedMs: 6 * 60_000 });
   conn.db.exec(`UPDATE step_dispatches SET ended_at = ${at} WHERE id IN ('patient', 'expired')`);
   expect(((await call(tools, 'relay_health')) as { openRuns: { currentDispatch: unknown }[] }).openRuns[0]?.currentDispatch).toBeNull();
 

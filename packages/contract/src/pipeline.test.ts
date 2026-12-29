@@ -32,6 +32,12 @@ test('all nine built-in workflows validate, and only the delivery ones merge', (
     for (const each of workflow.steps) {
       expect(each, `${slug}/${each.step_name}`).not.toHaveProperty('role');
       expect(['knowledge', 'post_release_verify']).not.toContain(each.step_name);
+      if (isModelStepType(each.step_type)) expect(each).toMatchObject({ timeout_ms: null, idle_timeout_ms: 1_200_000 });
+      else {
+        const checkMinutes = ['feature', 'bugfix'].includes(slug) ? 20 : 15;
+        const minutes: Record<string, number> = { test: checkMinutes, verify: 20, merge: 10, publish: 30, human_gate: 1440, release_gate: 1440 };
+        expect(each).toMatchObject({ timeout_ms: minutes[each.step_name]! * 60_000, idle_timeout_ms: null });
+      }
       // release notes are deterministic, so only the other model steps carry a craft brief
       if (isModelStepType(each.step_type) && slug !== 'release') expect(each.brief?.trim(), `${slug}/${each.step_name}`).toBeTruthy();
     }
@@ -76,7 +82,7 @@ test('a step is refused when routed the wrong way, with bad models or with bad l
   const gate: WorkflowStep = { ...agent, step_name: 'gate', step_type: 'gate', role: 'reviewer', adapter: '', models: [{ runner: 'codex', model: 'x' }], max_retries: 0, timeout_ms: 1, idle_timeout_ms: null, token_or_cost_cap: 1 };
   expect(workflowProblems({ ...research, steps: [agent, gate] })).toEqual([
     'investigate: must not name an adapter', 'investigate: model 2: invalid runner Bad Runner!', 'investigate: model 2: needs a model',
-    'investigate: models must not repeat', 'investigate: max_retries must be a whole number of 0 or more', 'investigate: timeout_ms must be a whole number above 0',
+    'investigate: models must not repeat', 'investigate: max_retries must be a whole number of 0 or more', 'investigate: timeout_ms must be null or a whole number above 0',
     'investigate: idle_timeout_ms must be null or a whole number above 0', 'investigate: token_or_cost_cap must be a finite number above 0',
     'gate: needs an adapter', 'gate: must not list models',
   ]);

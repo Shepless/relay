@@ -1,4 +1,4 @@
-import { isModelStepType, RESERVED_STEP_NAMES, type WorkflowDefinition, type WorkflowProblem, type WorkflowStep } from '@relay-v3/contract';
+import { DEFAULT_STEP_IDLE_TIMEOUT_MS, isModelStepType, RESERVED_STEP_NAMES, type WorkflowDefinition, type WorkflowProblem, type WorkflowStep } from '@relay-v3/contract';
 
 /**
  * The Workflows canvas's pure model: where every node of a workflow sits, what its problems say in plain English
@@ -150,16 +150,29 @@ export function layoutWorkflow(workflow: WorkflowDefinition): { readonly nodes: 
 type PaletteId = 'agent' | 'review' | 'repair' | 'check' | 'gate' | 'merge' | 'release_gate' | 'publish';
 
 const MINUTE = 60_000;
-const modelStep = (step_name: string, step_type: 'agent' | 'review' | 'repair', retries: number, wall: number): WorkflowStep =>
-  ({ step_name, step_type, adapter: null, enabled: true, models: [], max_retries: retries, timeout_ms: wall * MINUTE, idle_timeout_ms: 10 * MINUTE });
+export function parseLimitMinutes(text: string): number | null | undefined {
+  if (text === '') return null;
+  const ms = Number(text) * MINUTE;
+  return /^\d+$/.test(text) && Number.isSafeInteger(ms) && ms > 0 ? ms : undefined;
+}
+
+export function stepLimits({ timeout_ms, idle_timeout_ms }: WorkflowStep): string {
+  const duration = (ms: number) => ms < MINUTE ? '<1m' : `${Math.round(ms / MINUTE)}m`;
+  const wall = timeout_ms === null ? '' : duration(timeout_ms);
+  const idle = idle_timeout_ms === null ? '' : `${duration(idle_timeout_ms)} idle`;
+  return [wall, idle].filter(Boolean).join(' · ') || 'No limit';
+}
+
+const modelStep = (step_name: string, step_type: 'agent' | 'review' | 'repair', retries: number): WorkflowStep =>
+  ({ step_name, step_type, adapter: null, enabled: true, models: [], max_retries: retries, timeout_ms: null, idle_timeout_ms: DEFAULT_STEP_IDLE_TIMEOUT_MS });
 const adapterStep = (step_name: string, step_type: 'command' | 'gate' | 'merge', adapter: string, retries: number, wall: number): WorkflowStep =>
   ({ step_name, step_type, adapter, enabled: true, models: [], max_retries: retries, timeout_ms: wall * MINUTE, idle_timeout_ms: null });
 
 /** What each palette card adds, with the built-ins' own defaults. */
 const PALETTE: Readonly<Record<PaletteId, WorkflowStep>> = {
-  agent: modelStep('agent', 'agent', 1, 30),
-  review: modelStep('review', 'review', 1, 30),
-  repair: modelStep('repair', 'repair', 2, 45),
+  agent: modelStep('agent', 'agent', 1),
+  review: modelStep('review', 'review', 1),
+  repair: modelStep('repair', 'repair', 2),
   check: adapterStep('test', 'command', 'project-check', 0, 20),
   gate: adapterStep('human_gate', 'gate', 'owner-gate', 0, 1440),
   merge: adapterStep('merge', 'merge', 'merge-queue', 3, 10),
@@ -395,7 +408,7 @@ type FixedStepCode = Exclude<StepProblem['code'], 'brief_too_long' | 'model_need
 /** Each step problem that carries no extra fields, in plain words. */
 const STEP_WORDS: { readonly [C in FixedStepCode]: string } = {
   max_retries_invalid: 'Max retries must be a whole number, 0 or more',
-  timeout_invalid: 'Time limit must be a whole number of milliseconds above 0',
+  timeout_invalid: 'Time limit must be empty or a whole number of milliseconds above 0',
   idle_timeout_invalid: 'Idle limit must be empty or a whole number of milliseconds above 0',
   cap_invalid: 'Cap must be a number above 0',
   step_name_missing: 'Give this step a name',

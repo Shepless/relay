@@ -117,7 +117,7 @@ export interface LaneTag {
 
 /** The deadlines a dispatch carries in `config_json`, so the watchdog judges it without its workflow. */
 export interface DispatchDeadlines {
-  readonly timeoutMs: number;
+  readonly timeoutMs: number | null;
   readonly idleTimeoutMs: number | null;
 }
 

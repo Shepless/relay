@@ -172,14 +172,15 @@ const stepModel = obj({ runner: text('The subscription it runs on.'), model: tex
     + 'advertises (its thought_level option in ai_tools), as "xhigh" and "max" are only on some runners.'),
   speed: choice(SPEEDS, 'How fast it answers. Default: the runner\'s.'),
 });
-/** One workflow step: what runs it (a role and its models, or an adapter) and its limits. Absent role, adapter or idle limit: none. */
+/** One workflow step: what runs it (a role and its models, or an adapter) and its limits. Absent adapter or time limit: none. */
 const workflowStep = obj({
   step_name: text('The step\'s name, unique in its workflow.'), step_type: choice(STEP_TYPES, 'What kind of step it is.'),
   enabled: bool('A disabled step keeps its models but is skipped.'),
   models: list(stepModel, 'Ordered fallbacks for an agent, review or repair step; [] for an adapter step.'),
-  max_retries: int('Retries after a failure.', 0), timeout_ms: int('The step\'s time limit in milliseconds.', 1),
+  max_retries: int('Retries after a failure.', 0),
 }, {
   adapter: str('What an adapter step runs (omit when none).'),
+  timeout_ms: { type: ['integer', 'null'], minimum: 1, description: 'Total time in milliseconds. Omit or set to null for no limit.' },
   idle_timeout_ms: int('How long in milliseconds the step may go quiet (omit when none).', 1), token_or_cost_cap: num('The step\'s spending cap, above 0.'),
   brief: str(`A model step's playbook: instructions its task carries, at most ${STEP_BRIEF_MAX_CHARS} characters. Omit to keep the saved one; "" clears it.`),
   output: choice(STEP_OUTPUT_KINDS, 'What a model step leaves behind (omit for what its type implies): "verdict" on a review step only.'),

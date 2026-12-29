@@ -138,7 +138,7 @@ function enabledStep(workflow: Workflow, type: WorkflowStep['step_type']): Workf
 function withDeadline(workflow: Workflow, step: WorkflowStep): WorkflowStep {
   if (step.step_type !== 'merge') return step;
   const check = workflow.steps.find((candidate) => candidate.enabled && candidate.step_type === 'command');
-  return check && check.timeout_ms > step.timeout_ms ? { ...step, timeout_ms: check.timeout_ms } : step;
+  return check && step.timeout_ms !== null && (check.timeout_ms === null || check.timeout_ms > step.timeout_ms) ? { ...step, timeout_ms: check.timeout_ms } : step;
 }
 
 /** What a failed dispatch says about itself, before the failure policy adds what the slice has spent. */

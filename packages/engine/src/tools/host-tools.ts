@@ -363,7 +363,7 @@ function triggerActions(triggers: HostToolPlaces['triggers']): Record<string, To
 export const scopeOf = (args: Args, projectId: string): { projectId?: string } => (args.projectScoped === true ? { projectId } : {});
 
 /**
- * `workflow` as the host takes it: a step's role, adapter or idle limit left out is none (null), and a model's effort
+ * `workflow` as the host takes it: a step's role, adapter or either time limit left out is none (null), and a model's effort
  * `default` (the runner's own) is stored as none, as the workflow editor stores it. A step saved without a `brief`
  * keeps the one already saved (so a round trip of `ai_tools` output, which leaves briefs out, never wipes playbooks);
  * a blank `brief` clears it.
@@ -376,8 +376,8 @@ function withNulls(workflow: Workflow, saved: readonly Workflow[] | undefined): 
     return kept === undefined ? rest : { ...rest, brief: kept };
   };
   const slot = ({ effort, ...rest }: WorkflowStep['models'][number]) => (effort === undefined || effort === 'default' ? rest : { ...rest, effort });
-  const step = (each: Partial<WorkflowStep> & Omit<WorkflowStep, 'role' | 'adapter' | 'idle_timeout_ms'>): WorkflowStep =>
-    ({ ...each, models: each.models.map(slot), role: each.role ?? null, adapter: each.adapter ?? null, idle_timeout_ms: each.idle_timeout_ms ?? null });
+  const step = (each: Partial<WorkflowStep> & Omit<WorkflowStep, 'role' | 'adapter' | 'timeout_ms' | 'idle_timeout_ms'>): WorkflowStep =>
+    ({ ...each, models: each.models.map(slot), role: each.role ?? null, adapter: each.adapter ?? null, timeout_ms: each.timeout_ms ?? null, idle_timeout_ms: each.idle_timeout_ms ?? null });
   return { ...workflow, steps: workflow.steps.map((each) => step(withBrief(each))) };
 }
 

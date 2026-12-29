@@ -14,7 +14,7 @@ import { WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
 import { formatEffortName } from '../relay/StepRunner';
 import { slotLabels } from './SortableModelList';
 import { shownOutput, STEP_OUTPUT } from './step-output';
-import type { layoutWorkflow, stepPalette } from './workflow-model';
+import { stepLimits, type layoutWorkflow, type stepPalette } from './workflow-model';
 
 /**
  * The Workflows canvas's custom nodes. Each node draws one entity of the laid-out workflow; a click on it only tells
@@ -225,14 +225,13 @@ const STEP_ICON: Readonly<Record<WorkflowStep['step_type'], IconName>> = { agent
 const ADAPTER_ICON: Readonly<Record<string, IconName>> = { 'project-check': 'flask-conical', 'release-gate': 'shield', 'release-publish': 'rocket' };
 
 const stepIcon = (step: WorkflowStep): IconName => ADAPTER_ICON[step.adapter ?? ''] ?? STEP_ICON[step.step_type];
-const minutes = (ms: number): string => `${Math.round(ms / 60_000)}m`;
 
 /** The meta pills on an AI step's card: retries, time limit, a brief cue, and "no model" while an active step has none. */
 function StepMeta({ step }: { readonly step: WorkflowStep }) {
   return (
     <span className="flex items-center gap-1 text-[10px] text-muted-foreground tabular-nums">
       <span>{step.max_retries} {step.max_retries === 1 ? 'retry' : 'retries'}</span>
-      <span>{minutes(step.timeout_ms)}</span>
+      <span>{stepLimits(step)}</span>
       {step.parallelModels !== undefined && step.parallelModels > 1 && (
         <Badge variant="outline" title={`${step.parallelModels} parallel models`} className="h-4 rounded-full px-1 text-[10px] leading-none">{step.parallelModels}×</Badge>
       )}

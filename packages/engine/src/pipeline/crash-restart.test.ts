@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileS
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { spawnRunner } from '../acp/spawn';
 import { MergeQueue, reconcileAfterRestart, sweepStaleDispatches, Worktrees, type StepAdapters, type StepContext } from '../index';
 import { subscription } from '../routing/fixture';
@@ -198,16 +198,18 @@ async function spawnGroupWithChild(trapTerm: boolean): Promise<{ child: ReturnTy
   return { child, grandchildPid };
 }
 
-test('watchdog applies fallback deadlines when omitted, sweeps slice and release dispatches on its interval, and clears on close', async () => {
+test('watchdog applies fallback deadlines when omitted, sweeps slice and release dispatches on its interval, and clears on close', async ({ onTestFinished }) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  onTestFinished(() => { vi.useRealTimers(); });
   const clock = testClock();
   const conn = testProject();
   addSlice(conn, 's1', 'active');
-  // A dispatch whose config_json omits explicit timeoutMs/idleTimeoutMs still gets default 10 min idle / 60 min wall deadlines.
+  // A dispatch whose config_json omits explicit timeoutMs/idleTimeoutMs still gets default 20 min idle / 60 min wall deadlines.
   conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at)
       VALUES ('r-fallback', 's1', 'Fallback', '[]', 'active', ${clock.now()}, ${clock.now()});
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, config_json, created_at, updated_at)
       VALUES ('d-fallback', 'r-fallback', 'build', 'agent', 'running', '{}', ${clock.now()}, ${clock.now()});`);
-  clock.add(9 * MINUTE);
+  clock.add(19 * MINUTE);
   expect(sweepStaleDispatches(conn, clock.now())).toEqual([]);
   clock.add(MINUTE);
   expect(sweepStaleDispatches(conn, clock.now())).toEqual([{ id: 'd-fallback', runId: 'r-fallback', reason: 'idle_timeout' }]);
@@ -228,13 +230,13 @@ test('watchdog applies fallback deadlines when omitted, sweeps slice and release
     config: null,
   });
   const worktrees = new Worktrees(coordConn, { repoDir: folder, mainBranch: 'main', worktreeRoot: join(folder, 'wt') });
-  let sliceAborted = false;
-  let releaseAborted = false;
+  let startSlice!: (signal: AbortSignal) => void;
+  let startRelease!: (signal: AbortSignal) => void;
+  const sliceStarted = new Promise<AbortSignal>((resolve) => { startSlice = resolve; });
+  const releaseStarted = new Promise<AbortSignal>((resolve) => { startRelease = resolve; });
   const { adapters } = scriptedAdapters();
   const hangingAgent = {
-    run: (ctx: StepContext) => new Promise<never>(() => {
-      ctx.signal.addEventListener('abort', () => { sliceAborted = true; }, { once: true });
-    }),
+    run: (ctx: StepContext) => new Promise<never>(() => startSlice(ctx.signal)),
   };
   const coordinator = new PipelineCoordinator({
     conn: coordConn,
@@ -242,9 +244,7 @@ test('watchdog applies fallback deadlines when omitted, sweeps slice and release
     mergeQueue: new MergeQueue({ conn: coordConn, worktrees, retest: () => Promise.resolve({ passed: true, summary: 'ok' }) }),
     worktrees,
     release: {
-      notes: (ctx) => new Promise<never>(() => {
-        ctx.signal.addEventListener('abort', () => { releaseAborted = true; }, { once: true });
-      }),
+      notes: (ctx) => new Promise<never>(() => startRelease(ctx.signal)),
       check: () => Promise.resolve(),
       publish: { publish: () => Promise.resolve({ version: '1.0.0', commitId: null }) },
     },
@@ -259,12 +259,13 @@ test('watchdog applies fallback deadlines when omitted, sweeps slice and release
     VALUES ('rel-1', 'm1', 'm1:1', 'M1', 'none', 'pending', ${coordClock.now()}, ${coordClock.now()});`);
   coordinator.resume();
   await coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's1' as never });
-  await waitUntil(() => (coordConn.prepare('SELECT count(*) AS n FROM step_dispatches WHERE ended_at IS NULL').get() as { n: number }).n === 2);
+  const signals = await Promise.all([sliceStarted, releaseStarted]);
 
   // Advance past both idle timeouts; the 20 ms watchdog interval sweeps and aborts both.
-  coordClock.add(15 * MINUTE);
-  await waitUntil(() => sliceAborted && releaseAborted);
-  await waitUntil(() => (coordConn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE outcome = 'timed_out'").get() as { n: number }).n === 2);
+  coordClock.add(21 * MINUTE);
+  await vi.advanceTimersByTimeAsync(20);
+  expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
+  expect(coordConn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE outcome = 'timed_out'").get()).toEqual({ n: 2 });
   expect((coordConn.prepare("SELECT state FROM releases WHERE id = 'rel-1'").get() as { state: string }).state).toBe('held');
 
   await coordinator.close();
@@ -272,7 +273,7 @@ test('watchdog applies fallback deadlines when omitted, sweeps slice and release
   coordConn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, config_json, created_at, updated_at)
     SELECT 'd-after-close', id, 'after_close', 'agent', 1, 'running', '{}', ${coordClock.now()}, ${coordClock.now()} FROM runs LIMIT 1;`);
   coordClock.add(20 * MINUTE);
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await vi.advanceTimersByTimeAsync(60);
   expect(coordConn.prepare("SELECT outcome FROM step_dispatches WHERE id = 'd-after-close'").get()).toEqual({ outcome: null });
   coordConn.db.close();
 });

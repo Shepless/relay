@@ -114,6 +114,8 @@ test('a step limit saves each valid number as it changes, and blur puts back one
   expect(drawer.drafts).toHaveLength(1);
   act(() => void timeLimit?.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
   expect(timeLimit?.value).toBe('45');
+  type(timeLimit, '');
+  expect(drawer.drafts.at(-1)?.steps[0]).toMatchObject({ timeout_ms: null, idle_timeout_ms: 600_000 });
 });
 test('a step brief folds behind a peek, counts to 4,000, commits blank as none, and one too long blocks Save until cut back', () => {
   const drawer = renderDrawer({ kind: 'step', step: 'build', label: 'Build' });

@@ -277,7 +277,7 @@ const turnStuckReason = (row: RunningTurnRow, liveProcessSessions: ReadonlySet<s
   const noProcessMs = limits.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const since = row.startedAt ?? row.createdAt;
   if (!liveProcessSessions.has(row.sessionId) && since <= at - noProcessMs) return 'no_active_process';
-  return since <= at - limits.timeoutMs ? 'wall_timeout' : null;
+  return limits.timeoutMs !== null && since <= at - limits.timeoutMs ? 'wall_timeout' : null;
 };
 
 /** Finds running `turns` whose session/dispatch ended, whose process vanished past idle timeout, or that hit wall timeout. */

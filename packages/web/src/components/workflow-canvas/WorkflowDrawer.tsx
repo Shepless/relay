@@ -14,7 +14,7 @@ import { Button } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { Sheet } from '../relay/Templates';
 import { STEP_OUTPUT } from './step-output';
-import { moveWorkflowStep, renameWorkflowStep, reorderStepModels, stepNameProblem, stepSlug } from './workflow-model';
+import { moveWorkflowStep, parseLimitMinutes, stepLimits, renameWorkflowStep, reorderStepModels, stepNameProblem, stepSlug } from './workflow-model';
 import { SlotModelPicker, slotLabels, SlotTuning, SortableModelList } from './SortableModelList';
 import { ExitPresence } from '../../ui/presence';
 
@@ -169,11 +169,11 @@ function StepBody({ workflow, step, providers, onChange, onRemove, onMove, onRen
         </>
       )}
       <Collapsible className="flex flex-col gap-2 border-t border-hairline pt-4">
-        <FoldTrigger title="Limits" summary={`${step.max_retries} ${step.max_retries === 1 ? 'retry' : 'retries'} · ${minutesOf(step.timeout_ms)}m`} />
+        <FoldTrigger title="Limits" summary={`${step.max_retries} ${step.max_retries === 1 ? 'retry' : 'retries'} · ${stepLimits(step)}`} />
         <CollapsibleContent className="grid grid-cols-3 gap-2">
           <Field label="Max retries" min={0} value={String(step.max_retries)} parse={(text) => wholeAtLeast(text, 0)} onCommit={(value) => edit({ max_retries: value ?? 0 })} />
-          <Field label="Time limit (min)" min={1} value={minutesOf(step.timeout_ms)} parse={(text) => wholeAtLeast(text, 1)} onCommit={(value) => edit({ timeout_ms: (value ?? 1) * MINUTE })} />
-          <Field label="Idle limit (min)" min={1} value={minutesOf(step.idle_timeout_ms)} parse={(text) => (text === '' ? null : wholeAtLeast(text, 1))} onCommit={(value) => edit({ idle_timeout_ms: value === null ? null : value * MINUTE })} />
+          <Field label="Time limit (min)" min={1} value={minutesOf(step.timeout_ms)} placeholder="No limit" parse={parseLimitMinutes} onCommit={(timeout_ms) => edit({ timeout_ms })} />
+          <Field label="Idle limit (min)" min={1} value={minutesOf(step.idle_timeout_ms)} placeholder="No limit" parse={parseLimitMinutes} onCommit={(idle_timeout_ms) => edit({ idle_timeout_ms })} />
         </CollapsibleContent>
       </Collapsible>
       <EnabledRow enabled={step.enabled} onChange={(enabled) => edit({ enabled })} />
@@ -342,6 +342,7 @@ const Section = ({ title, children }: { readonly title: string; readonly childre
 );
 
 interface FieldProps {
+  readonly placeholder?: string;
   readonly label: string;
   /** The least whole number the field takes; its arrows stop there. */
   readonly min: number;
@@ -354,7 +355,7 @@ interface FieldProps {
  * A whole-number picker that commits each valid value as it is typed or stepped by its arrows; on blur, text `parse`
  * refuses (or the browser cannot read as a number) puts the saved value back.
  */
-function Field({ label, min, value, parse, onCommit }: FieldProps) {
+function Field({ label, placeholder, min, value, parse, onCommit }: FieldProps) {
   const id = useId();
   const [text, setText] = useState(value);
   const [shown, setShown] = useState(value);
@@ -377,7 +378,7 @@ function Field({ label, min, value, parse, onCommit }: FieldProps) {
     <div className="flex min-w-0 flex-col gap-1">
       <label htmlFor={id} className="truncate text-[11px] text-muted-foreground">{label}</label>
       <Input
-        id={id} type="number" min={min} step={1} inputMode="numeric" value={text} className="h-8 text-base md:text-xs"
+        id={id} type="number" placeholder={placeholder} min={min} step={1} inputMode="numeric" value={text} className="h-8 text-base md:text-xs"
         onChange={(event) => change(event.currentTarget)} onBlur={(event) => blur(event.currentTarget)}
       />
     </div>

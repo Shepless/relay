@@ -89,7 +89,7 @@ export interface WorkflowStep {
   readonly enabled: boolean;
   readonly models: readonly StepSlotConfig[];
   readonly max_retries: number;
-  readonly timeout_ms: number;
+  readonly timeout_ms: number | null;
   readonly idle_timeout_ms: number | null;
   readonly token_or_cost_cap?: number;
   /** A model step's playbook: extra instructions its task carries. Absent: none. */
@@ -151,11 +151,12 @@ export function workflowMerges(workflow: Pick<WorkflowDefinition, 'steps'>): boo
 }
 
 const MINUTE = 60_000;
+export const DEFAULT_STEP_IDLE_TIMEOUT_MS = 20 * MINUTE;
 
 function modelStep(
-  step_name: string, step_type: 'agent' | 'review' | 'repair', max_retries: number, wall: number, idle: number, brief?: string, output?: StepOutputKind,
+  step_name: string, step_type: 'agent' | 'review' | 'repair', max_retries: number, brief?: string, output?: StepOutputKind,
 ): WorkflowStep {
-  const step: WorkflowStep = { step_name, step_type, adapter: null, enabled: true, models: [], max_retries, timeout_ms: wall * MINUTE, idle_timeout_ms: idle * MINUTE };
+  const step: WorkflowStep = { step_name, step_type, adapter: null, enabled: true, models: [], max_retries, timeout_ms: null, idle_timeout_ms: DEFAULT_STEP_IDLE_TIMEOUT_MS };
   return { ...step, ...(brief === undefined ? {} : { brief }), ...(output === undefined ? {} : { output }) };
 }
 
@@ -175,10 +176,10 @@ const RESEARCH_BRIEF = `Scope the question by the decision that depends on it. H
 const ARCHITECTURE_BRIEF = `Never write implementation code or edit files. Inspect the real code, schemas and patterns first, and honour any stop rule on a diagnosis. Weigh the viable shapes on complexity, failure modes, migration cost and testability, then commit to one recommendation. Define the exact contracts, disjoint file ownership, state transitions, errors, invariants and verifiable acceptance checks, giving each spec as a fenced Markdown block.`;
 const UI_DESIGN_BRIEF = `Never edit project source files. Read the spec, the design tokens and the component library so the new view feels native: extend existing primitives and use semantic tokens. Show realistic content and every applicable state (default, hover, focus, disabled, empty, loading, error). After saving and verifying the mock-up with visual_qa, give a concise spec of the primitives, tokens, responsive layout down to 390px and accessibility notes.`;
 
-const build = (retries: number, wall: number, brief = BUILD_BRIEF): WorkflowStep => modelStep('build', 'agent', retries, wall, 10, brief);
+const build = (retries: number, brief = BUILD_BRIEF): WorkflowStep => modelStep('build', 'agent', retries, brief);
 const test = (wall: number, enabled = false): WorkflowStep => adapterStep('test', 'command', 'project-check', enabled, 0, wall);
-const repair = (retries: number, wall: number): WorkflowStep => modelStep('repair', 'repair', retries, wall, 10, REPAIR_BRIEF);
-const REVIEW = modelStep('review', 'review', 1, 30, 10, REVIEW_BRIEF);
+const repair = (retries: number): WorkflowStep => modelStep('repair', 'repair', retries, REPAIR_BRIEF);
+const REVIEW = modelStep('review', 'review', 1, REVIEW_BRIEF);
 const MERGE = adapterStep('merge', 'merge', 'merge-queue', true, 3, 10);
 
 type Template = Omit<Workflow, 'id'>;
@@ -197,19 +198,19 @@ const thinking = (slug: string, title: string, usesWorktree: boolean, steps: Wor
  */
 export const DEFAULT_WORKFLOW_TEMPLATES: Readonly<Record<BuiltInWorkflowSlug, Template>> = {
   feature: delivery('feature', 'Feature', 'repair_then_replan', [
-    build(2, 60), test(20), REVIEW, repair(2, 45), adapterStep('human_gate', 'gate', 'owner-gate', false, 0, 1440), MERGE,
+    build(2), test(20), REVIEW, repair(2), adapterStep('human_gate', 'gate', 'owner-gate', false, 0, 1440), MERGE,
   ]),
-  bugfix: delivery('bugfix', 'Bug fix', 'repair_then_replan', [build(1, 60), test(20, true), REVIEW, repair(2, 45), MERGE]),
-  docs: delivery('docs', 'Documentation', 'repair_only', [build(1, 30, DOCS_BRIEF), test(15), repair(1, 20), MERGE]),
-  revert: delivery('revert', 'Revert', 'repair_only', [build(1, 30, REVERT_BRIEF), test(15), repair(1, 20), MERGE]),
-  quick: delivery('quick', 'Quick task', 'repair_only', [build(1, 30, QUICK_BRIEF), test(15), repair(1, 20), MERGE]),
-  research: thinking('research', 'Research', false, [modelStep('investigate', 'agent', 1, 30, 10, RESEARCH_BRIEF, 'report')]),
-  architecture: thinking('architecture', 'Architecture', false, [modelStep('design', 'agent', 1, 45, 10, ARCHITECTURE_BRIEF, 'report')]),
-  ui_design: thinking('ui_design', 'UI Design', false, [modelStep('design', 'agent', 1, 45, 10, UI_DESIGN_BRIEF, 'design')]),
+  bugfix: delivery('bugfix', 'Bug fix', 'repair_then_replan', [build(1), test(20, true), REVIEW, repair(2), MERGE]),
+  docs: delivery('docs', 'Documentation', 'repair_only', [build(1, DOCS_BRIEF), test(15), repair(1), MERGE]),
+  revert: delivery('revert', 'Revert', 'repair_only', [build(1, REVERT_BRIEF), test(15), repair(1), MERGE]),
+  quick: delivery('quick', 'Quick task', 'repair_only', [build(1, QUICK_BRIEF), test(15), repair(1), MERGE]),
+  research: thinking('research', 'Research', false, [modelStep('investigate', 'agent', 1, RESEARCH_BRIEF, 'report')]),
+  architecture: thinking('architecture', 'Architecture', false, [modelStep('design', 'agent', 1, ARCHITECTURE_BRIEF, 'report')]),
+  ui_design: thinking('ui_design', 'UI Design', false, [modelStep('design', 'agent', 1, UI_DESIGN_BRIEF, 'design')]),
   release: {
     slug: 'release', title: 'Release', kind: 'release', usesWorktree: false, onFailure: 'pause_owner', builtIn: true,
     steps: [
-      modelStep('release_notes', 'agent', 1, 15, 5),
+      modelStep('release_notes', 'agent', 1),
       adapterStep('verify', 'command', 'project-check', true, 0, 20),
       adapterStep('release_gate', 'gate', 'release-gate', true, 0, 1440),
       adapterStep('publish', 'command', 'release-publish', true, 1, 30),
@@ -219,7 +220,7 @@ export const DEFAULT_WORKFLOW_TEMPLATES: Readonly<Record<BuiltInWorkflowSlug, Te
 
 const includes = (values: readonly string[], value: unknown): boolean => typeof value === 'string' && values.includes(value);
 const isBlank = (value: string | null): boolean => value === null || value.trim() === '';
-const isPositiveInteger = (n: number): boolean => Number.isInteger(n) && n > 0;
+const validTimeout = (ms: number | null): boolean => ms === null || (Number.isInteger(ms) && ms > 0);
 
 /** A slot's identity: effort `default` is the runner's own, the same as none. */
 const slotKey = (slot: StepSlotConfig): string =>
@@ -352,8 +353,8 @@ function routeProblems(step: WorkflowStep, workflow: WorkflowDefinition): Workfl
 function limitProblems(step: WorkflowStep): WorkflowProblem[] {
   const problems: WorkflowProblem[] = [];
   if (!Number.isInteger(step.max_retries) || step.max_retries < 0) problems.push(stepProblem(step, 'max_retries_invalid', 'max_retries must be a whole number of 0 or more'));
-  if (!isPositiveInteger(step.timeout_ms)) problems.push(stepProblem(step, 'timeout_invalid', 'timeout_ms must be a whole number above 0'));
-  if (step.idle_timeout_ms !== null && !isPositiveInteger(step.idle_timeout_ms)) problems.push(stepProblem(step, 'idle_timeout_invalid', 'idle_timeout_ms must be null or a whole number above 0'));
+  if (!validTimeout(step.timeout_ms)) problems.push(stepProblem(step, 'timeout_invalid', 'timeout_ms must be null or a whole number above 0'));
+  if (!validTimeout(step.idle_timeout_ms)) problems.push(stepProblem(step, 'idle_timeout_invalid', 'idle_timeout_ms must be null or a whole number above 0'));
   if (step.token_or_cost_cap !== undefined && !(Number.isFinite(step.token_or_cost_cap) && step.token_or_cost_cap > 0)) {
     problems.push(stepProblem(step, 'cap_invalid', 'token_or_cost_cap must be a finite number above 0'));
   }

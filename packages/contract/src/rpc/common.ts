@@ -112,7 +112,7 @@ const workflowStep: Schema<WorkflowStep> = object({
   enabled: boolean(),
   models: array(stepSlotConfig),
   max_retries: count,
-  timeout_ms: number({ integer: true, min: 1 }),
+  timeout_ms: nullable(number({ integer: true, min: 1 })),
   idle_timeout_ms: nullable(number({ integer: true, min: 1 })),
   token_or_cost_cap: optional(number({ min: 0 })),
   brief: optional(string()),

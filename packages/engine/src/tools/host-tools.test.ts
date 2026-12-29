@@ -24,7 +24,8 @@ const STATUS = {
   targets: [{ branch: 'main', path: '/project' }, { branch: 'slice/7', path: '/worktrees/7' }],
 };
 const REGISTRY = { presets: [], registry: [], fetchedAt: null };
-const STEP = { step_name: 'build', step_type: 'agent', enabled: true, models: [{ runner: 'claude', model: 'opus', effort: 'high' }], max_retries: 1, timeout_ms: 60000 };
+const UNCAPPED_STEP = { step_name: 'build', step_type: 'agent', enabled: true, models: [{ runner: 'claude', model: 'opus', effort: 'high' }], max_retries: 1 };
+const STEP = { ...UNCAPPED_STEP, timeout_ms: 60000 };
 const QUICK = { slug: 'quick', title: 'Quick', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only', steps: [STEP] };
 /** The host's workflows: a built-in one, a custom one, and this project's override of the built-in. */
 const WORKFLOWS = [
@@ -302,10 +303,10 @@ test('workflow save holds each model\'s effort to what its subscription advertis
 
 test('workflow save carries a model step\'s playbook brief and output to the host, refusing an unknown output', async () => {
   const { call } = lead();
-  const briefed = { ...QUICK, steps: [{ ...STEP, brief: 'Keep it small.', output: 'code' }] };
+  const briefed = { ...QUICK, steps: [{ ...UNCAPPED_STEP, brief: 'Keep it small.', output: 'code' }] };
   const { sent } = await call('workflow', { action: 'save', workflow: briefed });
   expect(sent).toEqual([{ name: 'global.workflows.change', input: {
-    op: 'save', workflow: { ...briefed, steps: [{ ...briefed.steps[0], role: null, adapter: null, idle_timeout_ms: null }] },
+    op: 'save', workflow: { ...briefed, steps: [{ ...briefed.steps[0], timeout_ms: null, role: null, adapter: null, idle_timeout_ms: null }] },
   } }]);
   await expect(call('workflow', { action: 'save', workflow: { ...QUICK, steps: [{ ...STEP, output: 'essay' }] } }))
     .rejects.toThrow('workflow.steps[0].output: expected one of none, report, design, verdict, slices, code, got "essay"');

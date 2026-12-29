@@ -1,7 +1,7 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, FAILURE_POLICIES, isModelStepType, workflowProblemDetails, workflowProblems, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import {
-  applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, moveWorkflowStep, removeWorkflowStep, renameWorkflowStep, reorderStepModels, slugify, stepNameProblem, stepPalette, PALETTE_TITLE,
+  applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, moveWorkflowStep, parseLimitMinutes, removeWorkflowStep, renameWorkflowStep, reorderStepModels, slugify, stepLimits, stepNameProblem, stepPalette, PALETTE_TITLE,
 } from './workflow-model';
 import { STEP_OUTPUT } from './step-output';
 
@@ -163,6 +163,12 @@ test('the palette follows the workflow’s kind and what it already holds', () =
   expect(STEP_OUTPUT.slices.description).toBe('A report proposing slices, written for Lead to take on.');
 });
 
+test('step summaries distinguish a custom cap from unlimited time', () => {
+  const build = step(FEATURE, 'build');
+  expect(stepLimits({ ...build, timeout_ms: parseLimitMinutes('45')! })).toBe('45m · 20m idle');
+  expect(stepLimits({ ...build, idle_timeout_ms: null })).toBe('No limit');
+});
+
 test('every enabled palette card of every kind inserts into a valid workflow and leaves it valid', () => {
   const bases: readonly WorkflowDefinition[] = [
     { ...FEATURE, onFailure: 'pause_owner', steps: FEATURE.steps.filter((each) => each.step_type !== 'repair') },
@@ -175,7 +181,9 @@ test('every enabled palette card of every kind inserts into a valid workflow and
     for (const { id } of stepPalette(base).filter((card) => card.disabledReason === null)) {
       const added = insertWorkflowStep(base, id);
       expect(workflowProblems(added), `${base.kind}/${id}`).toEqual([]);
-      expect(added.steps.find((each) => !base.steps.includes(each)) as WorkflowStep).not.toHaveProperty('role');
+      const step = added.steps.find((each) => !base.steps.includes(each))!;
+      expect(step).not.toHaveProperty('role');
+      if (isModelStepType(step.step_type)) expect(stepLimits(step)).toBe('20m idle');
       inserted += 1;
     }
   }

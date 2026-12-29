@@ -37,7 +37,7 @@ interface StepRow {
   adapter: string | null;
   enabled: number;
   max_retries: number;
-  timeout_ms: number;
+  timeout_ms: number | null;
   idle_timeout_ms: number | null;
   token_or_cost_cap: number | null;
   brief: string | null;

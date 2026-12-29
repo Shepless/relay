@@ -1,6 +1,7 @@
 // The dual watchdog, restart process-group reaper, and per-project engine lock.
 // A running dispatch is reaped when it outlives its step's wall timeout, or when it has shown no sign of life for its
 // step's idle timeout (falling back to default limits when a dispatch omits them).
+import { DEFAULT_STEP_IDLE_TIMEOUT_MS } from '@relay-v3/contract';
 import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
 import { signalProcessGroup } from '@relay-v3/storage/cdp';
 import { randomUUID } from 'node:crypto';
@@ -22,7 +23,7 @@ export interface ProjectLock {
 }
 
 const DEFAULT_TIMEOUT_MS = 60 * 60_000;
-export const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;
+export const DEFAULT_IDLE_TIMEOUT_MS = DEFAULT_STEP_IDLE_TIMEOUT_MS;
 const REAP_POLL_MS = 25;
 const LOCK_FILE = 'engine.lock';
 
@@ -41,14 +42,14 @@ const positiveMs = (value: unknown): number | null =>
 
 /** Normalizes a dispatch's stored deadlines, applying fallback limits when omitted. */
 export function effectiveDeadlines(raw: Partial<DispatchDeadlines> | undefined): DispatchDeadlines {
-  const timeoutMs = positiveMs(raw?.timeoutMs) ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = raw?.timeoutMs === null ? null : (positiveMs(raw?.timeoutMs) ?? DEFAULT_TIMEOUT_MS);
   const idleTimeoutMs = raw?.idleTimeoutMs === null ? null : (positiveMs(raw?.idleTimeoutMs) ?? DEFAULT_IDLE_TIMEOUT_MS);
   return { timeoutMs, idleTimeoutMs };
 }
 
 /** Which timeout `dispatch` has broken at `now`, if any. */
 function broken(dispatch: Running, deadlines: DispatchDeadlines, now: number): Reaped['reason'] | null {
-  if (dispatch.createdAt + deadlines.timeoutMs <= now) return 'wall_timeout';
+  if (deadlines.timeoutMs !== null && dispatch.createdAt + deadlines.timeoutMs <= now) return 'wall_timeout';
   const lastSign = dispatch.lastHeartbeatAt ?? dispatch.createdAt;
   if (deadlines.idleTimeoutMs !== null && lastSign + deadlines.idleTimeoutMs <= now) return 'idle_timeout';
   return null;
@@ -56,10 +57,8 @@ function broken(dispatch: Running, deadlines: DispatchDeadlines, now: number): R
 
 type StaleDispatch = ReturnType<EfficiencyStore['findStaleDispatches']>[number];
 
-interface ExpiredDispatch extends StaleDispatch {
+interface ExpiredDispatch extends StaleDispatch, DispatchDeadlines {
   readonly reason: Reaped['reason'];
-  readonly timeoutMs: number;
-  readonly idleTimeoutMs: number | null;
 }
 
 /** Finds every running dispatch that has broken its step's wall or idle timeout at `now`, without modifying state. */

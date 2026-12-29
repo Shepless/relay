@@ -47,6 +47,7 @@ import flatUsageCosts from './045_flat_usage_costs';
 import workerLabels from './046_worker_labels';
 import workerIgnoredTools from './047_worker_ignored_tools';
 import parallelModelsStep from './048_parallel_models';
+import optionalStepTimeout from './049_optional_step_timeout';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -98,4 +99,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 46, name: 'worker_labels', sql: workerLabels },
   { version: 47, name: 'worker_ignored_tools', sql: workerIgnoredTools },
   { version: 48, name: 'parallel_models', sql: parallelModelsStep },
+  { version: 49, name: 'optional_step_timeout', sql: optionalStepTimeout },
 ];
