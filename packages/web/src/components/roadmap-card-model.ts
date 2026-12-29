@@ -1,4 +1,4 @@
-import { isDone, sliceStatusOf, type MilestoneId, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { isDone, mergeActivityLabel, ownerLabel, RESERVED_STEP_NAMES, sliceStatusOf, type MergeActivity, type MilestoneId, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import type { ViewValue } from '../transport/ws';
 import type { RoadmapItem } from './chat-exchanges';
 
@@ -206,6 +206,29 @@ export function timingLine({ timing }: ScopeSlice, status: SliceStatus, now: num
 export function stepLabel(name: string): string {
   const words = name.replace(/[-_]+/g, ' ').trim();
   return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * A step's name in the owner's words: the shared label for a recovery step (`rebase_repair` stays "Merge repair" in
+ * history), "Check & merge" for a merge step that checks (it reads "Merge" with a "Checks off" chip when they are off).
+ */
+export function stepTitle(name: string, type: string | undefined, checksOff: boolean | undefined): string {
+  if (RESERVED_STEP_NAMES.some((reserved) => reserved === name)) return ownerLabel('step', name);
+  if (type === 'merge') return checksOff === true ? 'Merge' : 'Check & merge';
+  return stepLabel(name);
+}
+
+export const SIGNOFF_WORD = 'Needs your sign-off';
+
+/**
+ * What a slice's badge says: live merge progress in place of "Running", a pause for sign-off after the merge's checks
+ * passed (an owner gate at the merge step), and "Checks still failing" for a merge the checks keep failing.
+ */
+export function statusWords(status: SliceStatus, stepType: string | undefined, mergeActivity?: MergeActivity): string {
+  if (status.kind === 'building' && mergeActivity !== undefined) return mergeActivityLabel(mergeActivity);
+  if (status.kind !== 'waiting_owner') return status.label;
+  if (status.code === 'waiting_owner' && stepType === 'merge') return SIGNOFF_WORD;
+  return status.code === 'merge_failed' ? 'Checks still failing' : status.label;
 }
 
 type Counts = ScopeMilestone['stateCounts'];

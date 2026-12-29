@@ -1,7 +1,7 @@
-import type { MilestoneId, SliceId } from '@relay-v3/contract';
+import { sliceStatusOf, type MilestoneId, type SliceId } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import type { ViewValue } from '../transport/ws';
-import { cardGroups, cardMode, scopeIds, type Changes } from './roadmap-card-model';
+import { cardGroups, cardMode, scopeIds, statusWords, stepTitle, type Changes } from './roadmap-card-model';
 
 type Scope = ViewValue<'roadmapScope'>;
 const sid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}` as SliceId;
@@ -29,4 +29,21 @@ test('quick tasks name no milestone: none is subscribed to, and they group last 
     [M1, '', null, ['— · 2']],
     [null, 'Quick tasks', null, [null]],
   ]);
+});
+
+test('step and status words come from the shared owner labels', () => {
+  expect(['resolve_conflict', 'check_repair', 'post_rebase_repair', 'rebase_repair'].map((name) => stepTitle(name, 'repair', undefined)))
+    .toEqual(['Conflict resolution', 'Check repair', 'Post-rebase repair', 'Merge repair']);
+  expect([stepTitle('merge', 'merge', undefined), stepTitle('merge', 'merge', true), stepTitle('fix-review', 'agent', undefined)])
+    .toEqual(['Check & merge', 'Merge', 'Fix review']);
+
+  const hold = (code: 'waiting_owner' | 'merge_failed' | 'needs_decision') =>
+    sliceStatusOf({ state: 'active', hold: { code, reason: 'why', since: 1 }, nextRetryAt: null });
+  const building = sliceStatusOf({ state: 'active', hold: null, nextRetryAt: null });
+  expect(statusWords(building, 'merge', { phase: 'queued', count: 2 })).toBe('Queued behind 2 slices');
+  expect(statusWords(building, 'merge')).toBe('Running');
+  expect(statusWords(hold('waiting_owner'), 'merge')).toBe('Needs your sign-off');
+  expect(statusWords(hold('waiting_owner'), 'review')).toBe('At gate');
+  expect(statusWords(hold('merge_failed'), 'merge')).toBe('Checks still failing');
+  expect(statusWords(hold('needs_decision'), 'merge')).toBe('Needs decision');
 });

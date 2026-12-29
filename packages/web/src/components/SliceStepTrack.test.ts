@@ -239,3 +239,31 @@ it('says which slot a running step is queued for instead of "Running", on the ra
   expect(overview('agent_slot', 'build')).toBe('Test · Running');
   expect(slotWaitLabel('test_slot', stopped)).toBeUndefined();
 });
+
+describe('honest labels, live merge phase and sign-off on the track', () => {
+  const stepsOf = (track: unknown) => {
+    const drawn = SliceTrack((track as TrackElement).props) as { props: { children: { props: Parameters<typeof S1StepTrack>[0] } } };
+    return drawn.props.children.props.steps;
+  };
+  const rail = (slice: RailSlice, status = building) => stepsOf(RailSliceTrack({ slice, status, elapsedMs: undefined }));
+  const signoff = sliceStatusOf({ state: 'active', hold: { code: 'waiting_owner', reason: 'Confirm', since: 1 }, nextRetryAt: null });
+
+  it('names recovery steps from the shared list, keeps old rebase repair as Merge repair, and Merge when checks are off', () => {
+    const all = ['build', 'check_repair', 'post_rebase_repair', 'resolve_conflict', 'rebase_repair', 'merge'];
+    const slice = railOf('merge', all, { build: 'succeeded', check_repair: 'succeeded', post_rebase_repair: 'succeeded', resolve_conflict: 'succeeded', rebase_repair: 'succeeded' });
+    expect(rail(slice).map(step => step.label)).toEqual(['Build', 'Check repair', 'Post-rebase repair', 'Conflict resolution', 'Merge repair', 'Check & merge']);
+    expect(rail({ ...slice, checksOff: true }).at(-1)?.label).toBe('Merge');
+  });
+
+  it('says the live merge phase, with its count, in the active merge step tooltip', () => {
+    const slice = { ...railOf('merge', names, ran), mergeActivity: { phase: 'batch_checking', count: 3 } } as RailSlice;
+    expect(rail(slice).at(-1)?.tooltip).toBe('Check & merge · Batch-checking 3 slices');
+  });
+
+  it('paints a sign-off pause after passed checks amber with "Checks passed", and leaves a failed merge red', () => {
+    const slice = railOf('merge', names, ran);
+    const [merge] = rail(slice, signoff).slice(-1);
+    expect(merge).toMatchObject({ state: 'needs_user', duration: 'Checks passed', tooltip: 'Check & merge · Needs your sign-off · Checks passed' });
+    expect(rail(slice, mergeFailed).at(-1)?.state).toBe('failed');
+  });
+});

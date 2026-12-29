@@ -1,6 +1,6 @@
 import { navigate, projectHref } from '../layouts/nav';
 import { displaySubject, plainTitle } from './display-subject';
-import { isInFlight, needsOwner, sliceStatusOf, type RunId, type SessionId, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { isInFlight, mergeActivityLabel, needsOwner, sliceStatusOf, type RunId, type SessionId, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { Children, isValidElement, useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { useMediaQuery } from '../ui/use-media-query';
 import { useLastReady, useTransport, useView } from '../transport/react';
@@ -20,7 +20,7 @@ import { StatusRow } from './relay/Panel';
 import { SliceStatusIcon, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { HostBadge, ModelBadge, StepRunner } from './relay/StepRunner';
 import { S1StepTrack, StepNode } from './StepTrack';
-import { duration, RailSliceTrack, slotWaitLabel, StepGlyph } from './SliceStepTrack';
+import { ChecksOffChip, duration, RailSliceTrack, slotWaitLabel, StepGlyph } from './SliceStepTrack';
 import { useMachineName, useWorkerNames } from './worker-names';
 
 type WorkRailSlice = ViewValue<'workRail'>['active'][number];
@@ -130,10 +130,16 @@ function sliceElapsedMs(now: number | undefined, start: number | undefined) {
   return now !== undefined && start !== undefined ? now - start : undefined;
 }
 
+/** Said of the live step in place of the runner: a slot it still waits for, else what the merge is doing. */
+function waitingWords(slice: WorkRailSlice, status: SliceStatus): string | undefined {
+  return slotWaitLabel(slice.waitingFor, status) ?? (slice.mergeActivity && status.kind === 'building' ? mergeActivityLabel(slice.mergeActivity) : undefined);
+}
+
 function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode, worker, machineName }: SliceCardProps) {
   const elapsedMs = sliceElapsedMs(now, slice.stepStartedAt);
   const showSteps = now !== undefined && slice.currentStep;
-  const waiting = slotWaitLabel(slice.waitingFor, status);
+  const slot = slotWaitLabel(slice.waitingFor, status);
+  const waiting = waitingWords(slice, status);
   return (
     <ItemCard singleLine kind="slice" title={sliceTitle(slice)} cue={cue ?? (elapsedMs === undefined ? undefined : duration(elapsedMs))} onClick={() => onOpenSlice(slice.sliceId)}
       indicator={showSteps ? null : <SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-foreground' : ''} />}
@@ -141,7 +147,7 @@ function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode, worker, m
       <WorkMetadata stepType={currentStepType(slice)} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort} waiting={waiting}
         workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />}
         // Between retries or queued for a slot, the step is on no machine yet.
-        host={showSteps && status.kind === 'building' && !waiting && <HostBadge worker={worker} machineName={machineName} />} />
+        host={<>{slice.checksOff && <ChecksOffChip />}{showSteps && status.kind === 'building' && !slot && <HostBadge worker={worker} machineName={machineName} />}</>} />
       {showSteps && <RailSliceTrack elapsedMs={elapsedMs} slice={slice} status={status} />}
     </ItemCard>
   );

@@ -8,8 +8,8 @@ import { Button } from './relay/Button';
 import { Chip } from './relay/Extras';
 import { Icon, type IconName } from './relay/Icon';
 import { ModelBadge } from './relay/StepRunner';
-import { isInFlight, RESERVED_STEP_NAMES, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
-import { stepLabel } from './roadmap-card-model';
+import { isInFlight, mergeActivityLabel, RESERVED_STEP_NAMES, type MergeActivity, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { SIGNOFF_WORD, stepTitle } from './roadmap-card-model';
 import { S1StepTrack, StepNode } from './StepTrack';
 
 /**
@@ -76,7 +76,7 @@ export function stepTranscriptOf(title: string, step: TranscriptStep | null): Tr
 }
 
 interface SliceStepTrackProps {
-  readonly detail: Pick<Detail, 'currentStep' | 'stepNames' | 'stepOutcomes' | 'loopBack' | 'steps' | 'holdDetail'>;
+  readonly detail: Pick<Detail, 'currentStep' | 'stepNames' | 'stepOutcomes' | 'loopBack' | 'steps' | 'holdDetail'> & Partial<Pick<Detail, 'checksOff' | 'mergeActivity'>>;
   /** Where the slice stands, from `sliceStatusOf`. */
   readonly status: SliceStatus;
   readonly now: number;
@@ -127,12 +127,29 @@ export function slotWaitLabel(waitingFor: keyof typeof SLOT_WAIT | null | undefi
   return waitingFor && status.kind === 'building' ? SLOT_WAIT[waitingFor] : undefined;
 }
 
-function trackStep(entry: Entry, state: TrackState, activeWord: string | undefined, durations: boolean) {
-  const label = stepLabel(entry.name);
-  const word = (state === 'active' ? activeWord : undefined) ?? WORD[state];
+/** What a track says beyond each step's own state: the merge step's live phase and whether checks run at all. */
+interface TrackFacts {
+  readonly checksOff: boolean | undefined;
+  readonly mergeActivity: MergeActivity | undefined;
+  /** The step the slice is on, when it is paused for the owner's sign-off after the merge's checks passed. */
+  readonly signoffAt: string | undefined;
+}
+
+/** The word a step's tooltip says: its state, or for the active merge step what the merge is doing. */
+function stepWord(entry: Entry, state: TrackState, activeWord: string | undefined, facts: TrackFacts): string {
+  if (state !== 'active') return WORD[state];
+  const live = facts.mergeActivity !== undefined && entry.type === 'merge' ? mergeActivityLabel(facts.mergeActivity) : undefined;
+  return live ?? activeWord ?? WORD[state];
+}
+
+function trackStep(entry: Entry, state: TrackState, activeWord: string | undefined, durations: boolean, facts: TrackFacts) {
+  const label = stepTitle(entry.name, entry.type, facts.checksOff);
+  const signoff = facts.signoffAt === entry.name && state === 'needs_user';
+  const word = signoff ? SIGNOFF_WORD : stepWord(entry, state, activeWord, facts);
   const ms = state === 'pending' ? null : entry.ms;
   const time = state === 'done' || state === 'active' || state === 'looped' ? spent(ms) : '';
-  return { label, state, tooltip: `${label} · ${word}${time}`, ...(durations ? { duration: ms == null ? '—' : elapsed(ms) } : {}) };
+  const duration = signoff ? 'Checks passed' : durations ? (ms == null ? '—' : elapsed(ms)) : undefined;
+  return { label, state, tooltip: `${label} · ${word}${signoff ? ' · Checks passed' : time}`, ...(duration === undefined ? {} : { duration }) };
 }
 
 function loopIndices(shown: readonly Entry[], loopBack: TrackLoopBack | undefined) {
@@ -165,14 +182,20 @@ export function trackLayout(
   return { steps, loopBack: arrow };
 }
 
-export function SliceTrack({ entries, current, status, loopBack, projected, durations = false, waiting }: {
+export function SliceTrack({ entries, current, status, loopBack, projected, durations = false, waiting, checksOff, mergeActivity }: {
   entries: readonly Entry[]; current: string | null; status: SliceStatus; loopBack?: TrackLoopBack | undefined; projected?: boolean; durations?: boolean;
   /** Said of the active step in place of "Running" (`slotWaitLabel`). */
   waiting?: string | undefined;
+  checksOff?: boolean | undefined;
+  mergeActivity?: MergeActivity | undefined;
 }) {
   const { steps, loopBack: arrow } = trackLayout(entries, current, status, loopBack, projected);
+  const atMerge = entries.find(entry => entry.name === current)?.type === 'merge';
+  // An owner gate at the merge step is the sign-off pause: the checks passed, so it is amber, never a failure.
+  const signoffAt = atMerge && status.kind === 'waiting_owner' && status.code === 'waiting_owner' && current !== null ? current : undefined;
+  const facts: TrackFacts = { checksOff, mergeActivity, signoffAt };
   const shown = steps.map(({ entry, state }) => (
-    { ...trackStep(entry, state, status.kind === 'retrying' ? 'Retrying' : waiting, durations), inlineStatus: durations || current === null }));
+    { ...trackStep(entry, state, status.kind === 'retrying' ? 'Retrying' : waiting, durations, facts), inlineStatus: durations || current === null }));
   return <TooltipProvider><S1StepTrack steps={shown} loopBack={arrow} /></TooltipProvider>;
 }
 
@@ -217,7 +240,7 @@ export function RailSliceTrack({ slice, status, elapsedMs }: {
 }) {
   if (!slice.currentStep) return null;
   return <SliceTrack entries={railEntries(slice, status, elapsedMs)} current={slice.currentStep} status={status} loopBack={slice.loopBack} projected
-    waiting={slotWaitLabel(slice.waitingFor, status)} />;
+    waiting={slotWaitLabel(slice.waitingFor, status)} checksOff={slice.checksOff} mergeActivity={slice.mergeActivity} />;
 }
 
 function detailEntryStatus(
@@ -252,7 +275,8 @@ export function SliceStepTrack({ detail, status, now, durations = true, live }: 
   // The two views arrive separately: a wait of the step before must not be said of this one.
   const waitingFor = live?.currentStep === detail.currentStep ? live.waitingFor : undefined;
   return <SliceTrack entries={entries} current={detail.currentStep} status={status} loopBack={detail.loopBack}
-    projected={detail.stepOutcomes !== undefined} durations={durations} waiting={slotWaitLabel(waitingFor, status)} />;
+    projected={detail.stepOutcomes !== undefined} durations={durations} waiting={slotWaitLabel(waitingFor, status)}
+    checksOff={detail.checksOff} mergeActivity={detail.mergeActivity} />;
 }
 
 const GLYPHS = new Map<string, IconName>([
@@ -260,6 +284,11 @@ const GLYPHS = new Map<string, IconName>([
   ['review', 'eye'], ['test', 'flask-conical'], ['tests', 'flask-conical'], ['check', 'flask-conical'], ['repair', 'first-aid'],
   ['research', 'binoculars'], ['merge', 'git-merge'], ['release', 'rocket'],
 ]);
+
+/** The neutral marker beside a slice whose project merges without checks. */
+export function ChecksOffChip() {
+  return <Chip icon="flask-conical">Checks off</Chip>;
+}
 
 export function StepGlyph({ name, type }: { readonly name: string; readonly type?: string }) {
   const glyph = GLYPHS.get(name.toLowerCase().replace(/[ -]/g, '_')) ?? GLYPHS.get(type ?? '') ?? 'workflow';
