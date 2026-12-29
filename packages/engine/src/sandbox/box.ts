@@ -39,6 +39,8 @@ export interface BoxPlace {
   readonly writable: boolean;
   /** A writable folder that is not a worktree (for example a merge or setup staging area); Git is then read-only. */
   readonly stagingDir?: string;
+  /** Git stays read-only even though `workDir` is writable (a project command in a worktree: it never commits). */
+  readonly gitReadOnly?: boolean;
   /** From Relay's worktree records. `branch` is null for a look clone or main-checkout step. */
   readonly git?: { readonly commonDir: string; readonly worktreeDir: string; readonly branch: string | null };
   /** An AI step's tool; one without a known sign-in entry runs unboxed. */
@@ -171,7 +173,7 @@ function signIn(site: BoxSite, place: BoxPlace, provider: string, host: SandboxH
 function gitGrants(place: BoxPlace): { read: string[]; write: string[] } {
   const git = place.git;
   if (git === undefined) return { read: [], write: [] };
-  const lookOnly = !place.writable || place.stagingDir !== undefined;
+  const lookOnly = !place.writable || place.stagingDir !== undefined || place.gitReadOnly === true;
   if (lookOnly) return { read: [git.commonDir, git.worktreeDir], write: [] };
   const write = [join(git.commonDir, 'objects'), git.worktreeDir];
   const slice = git.branch === null ? null : SLICE_BRANCH.exec(git.branch)?.[1];
@@ -274,6 +276,24 @@ export function openBox(site: BoxSite, place: BoxPlace, host: SandboxHost = real
     },
   };
 }
+
+/** Where one project command (a check, an install, a tool setup script) runs; it is never an AI step, so no sign-in is granted. */
+export interface CommandPlace {
+  readonly workDir: string;
+  /** The checkout or worktree holding `workDir`: its Git is readable, never writable. */
+  readonly root: string;
+  /**
+   * A separate folder the command writes instead of `root` (a tool setup script's staging folder); `root` is then
+   * read-only. Without it a worktree's `root` is writable and the main checkout stays read-only.
+   */
+  readonly stagingDir?: string;
+}
+
+/** Opens one launch's box; the command runner releases it when the run is over. */
+export type CommandBoxer = (place: CommandPlace) => JobBox | undefined;
+
+/** Resolves once per use to the boxer, or undefined when the project's switch is off or this host cannot enforce a box. */
+export type CommandBoxFactory = () => Promise<CommandBoxer | undefined>;
 
 /** At start: removes every launch temp folder an earlier process left in `tempRoot`. Never throws. */
 export function sweepBoxTemp(tempRoot: string): void {

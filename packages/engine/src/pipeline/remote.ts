@@ -17,14 +17,17 @@ import { createBundle, JOB_REF } from '../git/bundle';
 import { revParse, runGit } from '../git/git';
 import { readBuildRecipe } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
+import type { CommandBoxFactory } from '../sandbox/box';
 import type { LeaseGrant, Leased } from './containment';
 import { NoMachineError } from './machine-need';
 import { remoteCapture } from './remote-capture';
 import { RemoteJobError, type RemoteJobs } from './remote-jobs';
 
 /** Checks to run here or on a worker; `env` prepares the project's tools, and is asked only when they run here. */
-export type PlacedCheckOptions = Omit<Parameters<typeof runChecks>[0], 'env' | 'lease'> & {
+export type PlacedCheckOptions = Omit<Parameters<typeof runChecks>[0], 'env' | 'lease' | 'box'> & {
   signal: AbortSignal; env: () => Promise<Readonly<Record<string, string>>>;
+  /** Boxes the checks that run on this computer (a check sent to a worker is that worker's to box). */
+  boxFactory?: CommandBoxFactory | undefined;
 };
 type Options = PlacedCheckOptions & { timeoutMs: number };
 
@@ -42,7 +45,12 @@ export interface Overruled { readonly workerId: string; readonly ran: readonly R
 
 /** Runs the checks on this computer under `lease`, the project's tools prepared once it is granted (so under its budget and turn). */
 export function runChecksHere(options: PlacedCheckOptions, lease: Leased): Promise<RanCheck[]> {
-  return lease(async grant => runChecks({ ...options, env: await options.env(), lease: work => work(grant) }), options.signal);
+  const { boxFactory, ...rest } = options;
+  return lease(async grant => {
+    const env = await options.env();
+    const box = await boxFactory?.();
+    return runChecks({ ...rest, env, ...(box ? { box } : {}), lease: work => work(grant) });
+  }, options.signal);
 }
 
 /** The worktree left the commit under test, so no result of that run can be trusted. */

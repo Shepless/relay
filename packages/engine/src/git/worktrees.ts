@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { backToBranch, changedPaths, clearRunRefs, currentBranch, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
+import type { CommandBoxFactory } from '../sandbox/box';
 import { isDependencyFile, type BuildRecipe, type InstallOptions } from '../execution/workspace-setup';
 import { adoptReturned, dropAdoptions, finishAdoption, isUnfinished, pendingAdoptions, type Adoption, type AdoptTarget, type ReturnedWork } from './adopt';
 import { RepoEventBus } from './events';
@@ -105,6 +106,8 @@ export class Worktrees {
     private readonly now: () => number = Date.now,
     /** How a build recipe's install commands run: under a `test` lease, contained, timed out. */
     private readonly install: InstallOptions = {},
+    /** Boxes the project's own commands (installs, tool setup, and the checks that ask for it) when its Safety Box switch is on. */
+    readonly boxFactory?: CommandBoxFactory,
   ) {}
 
   /** The commit `main` is on now. */
@@ -182,12 +185,15 @@ export class Worktrees {
   /** Sets `path` up by `recipe` on this computer, its installs seeing the project's prepared tools. */
   private async installHere(path: string, recipe: BuildRecipe, options: Pick<InstallOptions, 'signal' | 'onOutput'>): Promise<void> {
     const tools = await this.toolsEnv(path, options);
-    await prepareWorktree(this.project.repoDir, path, recipe, { ...this.install, ...options, env: { ...this.install.env, ...tools } });
+    const box = await this.boxFactory?.();
+    await prepareWorktree(this.project.repoDir, path, recipe, { ...this.install, ...options, env: { ...this.install.env, ...tools }, ...(box ? { box } : {}) });
   }
 
   /** The project's declared tools as commands run in `path` should see them: prepared on first use, then found in the cache. */
-  toolsEnv(path: string, options: Pick<InstallOptions, 'signal' | 'onOutput'> = {}): Promise<Readonly<Record<string, string>>> {
-    return projectToolsEnv(path, this.project.toolsRoot, { ...options, onLaunch: this.install.onLaunch });
+  async toolsEnv(path: string, options: Pick<InstallOptions, 'signal' | 'onOutput'> = {}): Promise<Readonly<Record<string, string>>> {
+    // asked only when the project declares tools to set up: a cache hit never needs it
+    const box = this.project.toolsRoot === undefined ? undefined : await this.boxFactory?.();
+    return projectToolsEnv(path, this.project.toolsRoot, { ...options, onLaunch: this.install.onLaunch, ...(box ? { box } : {}) });
   }
 
   private setSetupPending(worktree: Worktree, pending: boolean): void {

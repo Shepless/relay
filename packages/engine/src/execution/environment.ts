@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
 import { parseEnvironment, type EnvironmentV1 } from '@relay-v3/contract';
+import type { CommandBoxer } from '../sandbox/box';
 import { runInstall, WorktreeSetupError } from './workspace-setup';
 
 const FORMAT_VERSION = '1';
@@ -38,6 +39,8 @@ export interface PrepareOptions {
   readonly projectId?: string | undefined;
   /** The clock, injected so use times and pruning are testable. */
   readonly now?: (() => number) | undefined;
+  /** Runs the project's setup script inside the OS safety box, free to write only its tools folder and temp space. */
+  readonly box?: CommandBoxer | undefined;
 }
 
 export interface PreparedEnvironment {
@@ -105,12 +108,15 @@ async function isReady(toolsRoot: string, key: string): Promise<boolean> {
 const readyMarker = (projectId: string | undefined): string => (projectId ? JSON.stringify({ projectId }) : '');
 
 async function build(checkoutDir: string, env: EnvironmentV1, dir: string, marker: string, options: PrepareOptions): Promise<void> {
-  const { signal, onOutput, onLaunch } = options;
+  const { signal, onOutput, onLaunch, box } = options;
   try {
     await removeFolder(dir);
     await mkdir(dir, { recursive: true });
     if (env.setup !== undefined) {
-      await runInstall(checkoutDir, `RELAY_TOOLS=${quote(dir)} sh ${quote(env.setup)}`, { timeoutMs: SETUP_TIMEOUT_MS, signal, onOutput, onLaunch });
+      await runInstall(checkoutDir, `RELAY_TOOLS=${quote(dir)} sh ${quote(env.setup)}`, {
+        timeoutMs: SETUP_TIMEOUT_MS, signal, onOutput, onLaunch,
+        ...(box ? { box: (place) => box({ ...place, stagingDir: dir }) } : {}),
+      });
     }
     await makeReadOnly(dir);
     await writeFile(`${marker}.tmp`, readyMarker(options.projectId));

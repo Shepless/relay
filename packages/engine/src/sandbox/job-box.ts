@@ -8,7 +8,7 @@ import { realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { readSandbox } from '../pipeline/sandbox-setting';
-import { findProgram, openBox, type BoxSite, type JobBox } from './box';
+import { findProgram, openBox, type BoxSite, type CommandBoxFactory, type JobBox } from './box';
 
 /** One AI step as its caller knows it: the box depends on the tool, where it works and whether it may write. */
 interface BoxedStep {
@@ -121,9 +121,36 @@ function boxSiteOf(deps: JobBoxDeps): BoxSite {
 /** Where a boxed step's temp folders live; swept once at engine start. */
 export const boxTempRoot = (projectDir: string): string => join(projectDir, 'sandbox', 'tmp');
 
+/** The project's switch is on and this host really enforces a box; the host is only probed once the switch is on. */
+const boxApplies = async (deps: JobBoxDeps): Promise<boolean> => readSandbox(deps.conn) && deps.available();
+
+/**
+ * Boxes for the project's own commands: checks, dependency installs and tool setup scripts. They share the AI steps'
+ * policy builder, but are given no AI sign-in folder and may write only their staging folder, the scratch Home and temp.
+ */
+export function commandBoxFactory(deps: JobBoxDeps): CommandBoxFactory {
+  return async () => {
+    if (!(await boxApplies(deps))) return undefined;
+    const site = boxSiteOf(deps);
+    return ({ workDir, root, stagingDir }) => {
+      const inMain = realOf(root) === realOf(deps.repoDir);
+      const git = gitOf(deps.repoDir, inMain ? null : { id: basename(root), branch: null });
+      // A writable folder may hold no read-only one (the OS box cannot carve it out), so the whole checkout is the
+      // unit: a staging folder beside it, a worktree written as a whole with its Git read-only, or the main checkout
+      // (its `.git` inside it) read-only.
+      const place = stagingDir !== undefined ? { workDir, writable: true, stagingDir, git }
+        : { workDir: root, writable: !inMain, gitReadOnly: true, git };
+      const box = openBox(site, place);
+      if (box.boxed) return box;
+      deps.log?.(box.reason);
+      return undefined;
+    };
+  };
+}
+
 export function jobBoxFactory(deps: JobBoxDeps): BoxFactory {
   return async (step) => {
-    if (!readSandbox(deps.conn) || !(await deps.available())) return undefined;
+    if (!(await boxApplies(deps))) return undefined;
     const site = boxSiteOf(deps);
     return ({ command, cwd, sessionDirs }) => {
       const executable = findProgram(command, cwd, process.env.PATH) ?? undefined;

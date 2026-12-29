@@ -5,6 +5,7 @@ import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { checkBudget, parseCpuSet, partitionCpuSet, type LeaseGrant, type Leased, type ResourceBudget } from '../pipeline/containment';
+import type { CommandBoxer } from '../sandbox/box';
 import { runCommand, type CommandOptions, type CommandResult } from '../pipeline/run-command';
 
 /**
@@ -83,6 +84,8 @@ interface RunChecksOptions {
   readonly changedFiles?: readonly string[] | undefined;
   /** The project's prepared tools (`PATH` and the like), added to every check's environment. */
   readonly env?: Readonly<Record<string, string>> | undefined;
+  /** Runs each check inside the OS safety box (`sandbox/job-box.ts`); absent, they run as they always did. */
+  readonly box?: CommandBoxer | undefined;
 }
 
 /** A check opts in to the changed-file list by naming this variable in its command; it holds the path of a file of NUL-separated repository paths. */
@@ -332,6 +335,7 @@ async function runOne(
       const apart = overlaps?.start(index);
       return () => { apart?.(); over?.(); };
     },
+    sandbox: options.box?.({ workDir: folder.dir, root: folder.root }),
     ...logAt(options.logDir, index, probe),
     env: { ...options.env, ...listEnv(check, listFile).env },
     ...limitsOf(remaining, idleTimeoutMs, onOutput),

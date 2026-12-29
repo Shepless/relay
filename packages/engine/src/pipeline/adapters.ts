@@ -44,7 +44,7 @@ import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
 import { BuildMovedError, openRemoteTurn, placedChecks, runChecksHere, type Overruled, type PlacedCheckOptions, type RemoteTurn, type SecondOpinion } from './remote';
 import { jobInputs, type JobInputs } from './job-inputs';
 import { RemoteJobError, type RemoteJobs } from './remote-jobs';
-import { insertCheckRun, parallelOf, PLACED_TIMEOUT_MS } from './project-check';
+import { insertCheckRun, parallelOf, PLACED_TIMEOUT_MS, standaloneBox } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { CheckoutRefusedError, clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { recordDispatchHandoff, RuntimeStore, type SliceRuntime } from './runtime';
@@ -341,7 +341,7 @@ function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId
 
 /** What running the project check reaches: the worktree's changed files, for a docs-only fast pass and to scope the checks to a diff. */
 type CheckDeps = Pick<LiveDeps, 'conn' | 'blobs' | 'now' | 'leases' | 'remoteJobs'> & {
-  readonly worktrees: Pick<Worktrees, 'changedFiles' | 'toolsEnv' | 'setUpIfPending' | 'finishAdoptions'>;
+  readonly worktrees: Pick<Worktrees, 'changedFiles' | 'toolsEnv' | 'boxFactory' | 'setUpIfPending' | 'finishAdoptions'>;
 };
 
 /** What an unrecorded run (an A/B replay) checks like the Control did: the files its build changed and the step whose limits hold it. */
@@ -456,6 +456,7 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   const options = {
     checks: selected, rootDir: cwd, signal, env, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record),
     idleTimeoutMs: limits?.idle_timeout_ms || undefined, timeoutMs: limits?.timeout_ms, onOutput: beating(deps.now, heartbeat),
+    ...standaloneBox(deps.worktrees),
   };
   return executeChecks(deps, record, docs, options, lease, need);
 }

@@ -41,7 +41,7 @@ export async function declaresEnvironment(dir: string, commit: string): Promise<
  * it declares none or this computer keeps no tools folder.
  */
 export async function projectToolsEnv(
-  checkoutDir: string, toolsRoot: string | undefined, options: Pick<InstallOptions, 'signal' | 'onOutput' | 'onLaunch'> = {},
+  checkoutDir: string, toolsRoot: string | undefined, options: Pick<InstallOptions, 'signal' | 'onOutput' | 'onLaunch' | 'box'> = {},
 ): Promise<Readonly<Record<string, string>>> {
   if (toolsRoot === undefined) return {};
   const prepared = await prepareEnvironment(checkoutDir, { toolsRoot, platform: process.platform, arch: process.arch, ...options });

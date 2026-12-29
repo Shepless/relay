@@ -53,7 +53,7 @@ export interface CommandOptions {
   /** How the process tree is sampled (tests replace it). */
   readonly sampling?: SamplerOptions;
   /** Runs the shell inside the OS safety box when this host enforces one; its temp folder is released when the run is over. */
-  readonly sandbox?: JobBox;
+  readonly sandbox?: JobBox | undefined;
 }
 
 /** What a run used and was given: its lease wait and CPU budget, and what its process tree used; each null when unknown. */

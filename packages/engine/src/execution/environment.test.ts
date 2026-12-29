@@ -77,6 +77,13 @@ describe('prepareEnvironment', () => {
     expect(await runs()).toBe(3);
   });
 
+  test('the setup script is boxed to write only the tools folder, reading the checkout', async () => {
+    await withSetup();
+    const places: object[] = [];
+    const prepared = await prepareEnvironment(checkout, options({ box: (place: object) => (places.push(place), undefined) }));
+    expect(places).toEqual([{ workDir: checkout, root: checkout, stagingDir: join(toolsRoot, prepared!.key) }]);
+  });
+
   test('concurrent callers share one build', async () => {
     await withSetup();
     await Promise.all([prepareEnvironment(checkout, options()), prepareEnvironment(checkout, options())]);

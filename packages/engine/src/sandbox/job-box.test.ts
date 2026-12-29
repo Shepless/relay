@@ -8,8 +8,8 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { setSandbox } from '../pipeline/sandbox-setting';
-import { boxedLaunch } from './box';
-import { checkoutParent, jobBoxFactory, toolReadRoots } from './job-box';
+import { boxedLaunch, type JobBox } from './box';
+import { checkoutParent, commandBoxFactory, jobBoxFactory, toolReadRoots } from './job-box';
 
 // A Linux host that enforces a box, whatever this machine is (as in `box.test.ts`).
 const ENFORCING: SandboxHost = { ...realSandboxHost, platform: 'linux', arch: 'x64', tmpdir: () => '/nonexistent-relay', systemBinary: () => '/usr/bin/perl', landlockAbi: () => 3 };
@@ -29,11 +29,11 @@ function project(enabled: boolean, available = true) {
   const availability = vi.fn(async () => available);
   const log = vi.fn();
   const runtimeRoot = make('data', 'projects', 'p1', 'runtime');
-  const factory = jobBoxFactory({
+  const deps = {
     conn, projectDir, repoDir, runtimeRoot, recordsDir: make('data', 'projects', 'p1', 'records'),
     dataRoot: join(base, 'data'), read: [make('tools')], available: availability, realHome: make('home'), hostEnv: {}, log,
-  });
-  return { repoDir, runtimeRoot, factory, availability, log, make };
+  };
+  return { repoDir, runtimeRoot, factory: jobBoxFactory(deps), commandFactory: commandBoxFactory(deps), availability, log, make, projectDir };
 }
 const claude = { provider: 'claude', worktree: null, subscriptionEnv: {} } as const;
 
@@ -88,6 +88,74 @@ describe('jobBoxFactory', () => {
     const boxer = await factory({ ...claude, provider: 'mystery', workDir: repoDir, writable: true });
     expect(boxer?.({ command: 'mystery', cwd: repoDir, sessionDirs: [] })).toBeUndefined();
     expect(log).toHaveBeenCalledOnce();
+  });
+});
+
+describe('commandBoxFactory', () => {
+  test('a project with the switch off, or a host that cannot enforce, leaves its checks and installs unchanged', async () => {
+    expect(await project(false).commandFactory()).toBeUndefined();
+    expect(await project(true, false).commandFactory()).toBeUndefined();
+  });
+
+  // Each box is launched on an enforcing host: a read-only folder inside a writable one would be refused there.
+  const launches = (box: JobBox, cwd: string) => () => boxedLaunch(box, { file: 'sh', args: ['-c', 'true'], env: { PATH: '/usr/bin:/bin' }, cwd }, ENFORCING);
+
+  test('checks and installs in a worktree write it whole and the project scratch Home, read Git, and see no AI sign-in or database', async () => {
+    const { repoDir, commandFactory, make, projectDir } = project(true);
+    make('checkouts', 'repo', '.git', 'worktrees', 'w1');
+    const workDir = make('worktrees', 'build', 'w1');
+    const sub = make('worktrees', 'build', 'w1', 'game');
+    for (const entry of ['.claude', '.codex', '.gemini', '.ssh']) make('home', entry);
+    const boxer = (await commandFactory())!;
+    for (const cwd of [workDir, sub]) {
+      const box = boxer({ workDir: cwd, root: workDir })!;
+      expect(launches(box, cwd)).not.toThrow();
+      expect(accessOf(box.policy, join(workDir, 'src', 'a.ts'))).toBe('write');
+      expect(accessOf(box.policy, join(projectDir, 'sandbox', 'home', '.cache', 'x'))).toBe('write');
+      expect(accessOf(box.policy, join(repoDir, '.git', 'worktrees', 'w1', 'HEAD'))).toBe('read');
+      expect(accessOf(box.policy, join(repoDir, '.git', 'objects', 'ab'))).toBe('read');
+      expect(accessOf(box.policy, join(repoDir, '.git', 'refs', 'heads', 'main'))).toBe('read');
+      for (const hidden of ['.claude', '.codex', '.gemini', '.ssh']) expect(accessOf(box.policy, join(box.policy.protect[0]!, hidden, 'token'))).toBe('none');
+      expect(accessOf(box.policy, join(projectDir, 'project.db'))).toBe('none');
+      expect(box.links).toEqual([]);
+      expect(box.env.RELAY_SANDBOX).toBe('1');
+      box.release();
+    }
+  });
+
+  test('a check of the main checkout reads it and its Git without changing either, and sees no AI sign-in or database', async () => {
+    const { repoDir, commandFactory, make, projectDir } = project(true);
+    make('home', '.claude');
+    const sub = make('checkouts', 'repo', 'game');
+    const boxer = (await commandFactory())!;
+    for (const cwd of [repoDir, sub]) {
+      const box = boxer({ workDir: cwd, root: repoDir })!;
+      expect(launches(box, cwd)).not.toThrow();
+      expect(accessOf(box.policy, join(repoDir, 'src', 'a.ts'))).toBe('read');
+      expect(accessOf(box.policy, join(repoDir, '.git', 'hooks', 'pre-commit'))).toBe('read');
+      expect(accessOf(box.policy, join(repoDir, '.git', 'refs', 'heads', 'main'))).toBe('read');
+      expect(accessOf(box.policy, join(projectDir, 'sandbox', 'home', '.cache', 'x'))).toBe('write');
+      expect(accessOf(box.policy, join(box.policy.protect[0]!, '.claude', 'token'))).toBe('none');
+      expect(accessOf(box.policy, join(projectDir, 'project.db'))).toBe('none');
+      box.release();
+    }
+  });
+
+  test('a tool setup script writes only its tools folder, reading the checkout it is set up from', async () => {
+    const { repoDir, commandFactory, make, projectDir } = project(true);
+    make('home', '.claude');
+    const tools = make('data', 'projects', 'p1', 'environments', 'key1');
+    const other = make('data', 'projects', 'p1', 'environments', 'key2');
+    const box = (await commandFactory())!({ workDir: repoDir, root: repoDir, stagingDir: tools })!;
+    expect(launches(box, repoDir)).not.toThrow();
+    expect(accessOf(box.policy, join(tools, 'bin', 'tool'))).toBe('write');
+    expect(accessOf(box.policy, join(other, 'bin', 'tool'))).not.toBe('write');
+    expect(accessOf(box.policy, join(repoDir, 'src', 'a.ts'))).toBe('read');
+    expect(accessOf(box.policy, join(repoDir, '.git', 'HEAD'))).toBe('read');
+    expect(accessOf(box.policy, join(box.policy.protect[0]!, '.claude', 'token'))).toBe('none');
+    expect(accessOf(box.policy, join(projectDir, 'project.db'))).toBe('none');
+    expect(box.links).toEqual([]);
+    box.release();
   });
 });
 

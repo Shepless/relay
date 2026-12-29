@@ -12,6 +12,7 @@ import { dirname, isAbsolute, join, normalize, posix, relative, sep } from 'node
 import { runGit } from '../git/git';
 import type { Leased, ResourceBudget } from '../pipeline/containment';
 import { runCommand } from '../pipeline/run-command';
+import type { CommandBoxer } from '../sandbox/box';
 
 /** The parts of the saved build recipe (`recipe:build`) that set a worktree up. */
 export interface BuildRecipe {
@@ -34,6 +35,8 @@ export interface InstallOptions {
   readonly onLaunch?: ((pid: number | undefined, cwd: string) => () => void) | undefined;
   /** The project's prepared tools (`PATH` and the like), added to each install's environment. */
   readonly env?: Readonly<Record<string, string>> | undefined;
+  /** Runs each install inside the OS safety box, free to write only the worktree (`sandbox/job-box.ts`); absent, it runs as it always did. */
+  readonly box?: CommandBoxer | undefined;
 }
 
 /** How long one install command may run before it is stopped. */
@@ -354,11 +357,11 @@ async function linkIn(repoDir: string, worktreePath: string, path: string): Prom
 }
 
 /** Runs one install command through the shared runner (its own process group, contained, timed out), under the lease when given. An abort throws its reason, not a setup error. */
-export async function runInstall(worktreePath: string, command: string, { lease, timeoutMs = INSTALL_TIMEOUT_MS, signal, onOutput, onLaunch, env }: InstallOptions = {}): Promise<void> {
+export async function runInstall(worktreePath: string, command: string, { lease, timeoutMs = INSTALL_TIMEOUT_MS, signal, onOutput, onLaunch, env, box }: InstallOptions = {}): Promise<void> {
   // `runCommand` drops the runtime's production `NODE_ENV`, which would leave out the dev dependencies a build needs.
   const once = (budget?: ResourceBudget, leaseWaitMs?: number): ReturnType<typeof runCommand> =>
     // CI mode is for checks: an install under it refuses to update a lockfile (pnpm, yarn), which a build may need to.
-    runCommand({ command, cwd: worktreePath, env: { ...env, CI: process.env.CI }, timeoutMs, budget, leaseWaitMs, signal, onOutput: () => onOutput?.(), ...(onLaunch ? { onLaunch: (pid: number | undefined) => onLaunch(pid, worktreePath) } : {}) });
+    runCommand({ command, cwd: worktreePath, env: { ...env, CI: process.env.CI }, timeoutMs, budget, leaseWaitMs, signal, onOutput: () => onOutput?.(), sandbox: box?.({ workDir: worktreePath, root: worktreePath }), ...(onLaunch ? { onLaunch: (pid: number | undefined) => onLaunch(pid, worktreePath) } : {}) });
   const result = lease === undefined ? await once() : await lease(({ budget, waitMs }) => once(budget, waitMs), signal).catch((error: unknown) => {
     signal?.throwIfAborted();
     throw new WorktreeSetupError(command, error instanceof Error ? error.message : String(error)); // the lease was refused: nothing ran

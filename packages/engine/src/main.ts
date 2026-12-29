@@ -32,7 +32,7 @@ import { ReminderEngine } from './pipeline/reminders';
 import { TriggerEngine } from './pipeline/triggers';
 import { acquireProjectLock } from './pipeline/watchdog';
 import { sweepBoxTemp } from './sandbox/box';
-import { boxTempRoot, jobBoxFactory, readGitIdentity, toolReadRoots } from './sandbox/job-box';
+import { boxTempRoot, commandBoxFactory, jobBoxFactory, type JobBoxDeps, readGitIdentity, toolReadRoots } from './sandbox/job-box';
 import { workHandlers } from './sources/handlers';
 import { LocalWorkSource } from './sources/local-work';
 import { WorkService } from './sources/work';
@@ -68,14 +68,15 @@ sweepBoxTemp(boxTempRoot(projectDir));
 // Local AI delivery steps only (never chats, pairing workspaces, previews or release commands): boxed when the project's
 // switch is on and this host really enforces a box. The host is probed once, on first use.
 let enforced: Promise<boolean> | undefined;
-const box = jobBoxFactory({
+const boxDeps: JobBoxDeps = {
   conn, projectDir, repoDir, runtimeRoot, recordsDir,
   dataRoot: dirname(dirname(projectDir)),
   read: [join(projectDir, ENVIRONMENTS_FOLDER), ...toolReadRoots(process.env, homedir(), process.execPath, dirname(fileURLToPath(import.meta.url)))],
   available: () => (enforced ??= probeSandbox().then((capability) => capability.level === 'available')),
   gitIdentity: readGitIdentity(),
   log: (message) => console.error(`relay-engine: ${message}`),
-});
+};
+const box = jobBoxFactory(boxDeps);
 // Before anything can write a blob or start a handover: what the last engine was preparing is ended, its chat as it was.
 recoverHandovers(conn, blobs);
 // Once the server has gone, `process.send` throws: what it would have been told is dropped, and the drain still closes.
@@ -170,7 +171,8 @@ const worktrees = new Worktrees(conn, {
 }, Date.now, {
   // A build recipe's installs run under a `test` lease, contained by its budget, as the project check does.
   lease: leasedBy(leases, 'test'),
-});
+// The project's own checks, installs and tool setup scripts are boxed too (never given an AI sign-in folder).
+}, commandBoxFactory(boxDeps));
 const architecture = new ArchitectureService({
   conn, blobs, repoDir, recordsDir, worktrees,
   snapshots: () => session.snapshots,

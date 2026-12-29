@@ -147,6 +147,14 @@ test('with no seed repository, copies and links are both copied from the staged 
   expect(read(repo.root, 'npm.log')).toBe('ci\n');
 });
 
+test('each install asks the safety box for the worktree it may write', async () => {
+  fakeNpm();
+  const worktree = worktreeOf({ [`${FOLDER}/package.json`]: '{}' });
+  const places: object[] = [];
+  await prepareWorkspace(worktree, { install: ['npm ci'], copy: [], link: [] }, { box: (place) => (places.push(place), undefined) });
+  expect(places).toEqual([{ workDir: worktree, root: worktree }]);
+});
+
 test('validateRecipePaths accepts repository-relative paths and names what is wrong with the rest', () => {
   expect(() => validateRecipePaths('copy', ['.env', 'config/local.json'])).not.toThrow();
   expect(() => validateRecipePaths('copy', ['node_modules'])).not.toThrow(); // only a link of it is refused
