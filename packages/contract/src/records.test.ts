@@ -32,4 +32,5 @@ test('uploads stay in the project\'s uploads folder, so their URL names it, not 
 test('only screenshots and uploads with a browser image extension are image records', () => {
   expect(['qa/a.png', 'qa/a.jpg', 'uploads/a.JPEG', 'uploads/a.webp', 'uploads/a.pdf', 'uploads/a.svg', 'reports/a.md', 'uploads/.png'].map(isImageRecordPath))
     .toEqual([true, true, true, true, false, false, false, false]);
+  expect(isImageRecordPath('docs/a.png')).toBe(false);
 });
