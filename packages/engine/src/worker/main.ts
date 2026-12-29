@@ -3,13 +3,14 @@
 import { WORKER_LIMITS, type ServerFrame, type WorkerAiTool, type WorkerCapabilities, type WorkerFrame } from '@relay-v3/contract';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { delimiter, join as joinPath } from 'node:path';
+import { delimiter, dirname, join as joinPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { relayMcpCommand } from '../execution/agent-launch';
 import { createWorkerAgents } from './agent';
 import { createAdminDrop } from './admin';
 import { createAgentJobs } from './agent-jobs';
 import { createCheckJobs } from './check-jobs';
+import { createWorkerBoxes } from './boxes';
 import { createWorkerJobs } from './jobs';
 import { BUSY, RESTART_EXIT_CODE, selfUpdate, type SelfUpdateOptions } from './self-update';
 import { createToolInstalls, type ToolInstallOptions } from './install';
@@ -162,7 +163,16 @@ async function run(deps: WorkerDeps): Promise<number> {
     const adminDrop = createAdminDrop({ capabilities, whenIdle: installs.whenIdle, log });
     const signIns = createSignInHost({ report, ...deps.signIn, capabilities, supervise: supervision.track });
     // one per machine: a run's checks and turns share its folder, so they take turns in it
-    const jobs = createWorkerJobs(deps.home, supervision.track);
+    // Kernel support for a box does not change while the worker runs: asked once (again only after a failed probe),
+    // so a job never waits on the full hourly capability rescan.
+    let enforced: Promise<boolean> | undefined;
+    const enforces = (): Promise<boolean> => (enforced ??= capabilities().then((found) => found.sandbox?.level === 'available', (error: unknown) => {
+      enforced = undefined;
+      throw error;
+    }));
+    const boxes = createWorkerBoxes({ home: deps.home, programDir: dirname(fileURLToPath(import.meta.url)), log: (line) => ring.add(line), enforces });
+    boxes.sweep(); // before any job: no box of an earlier worker is live
+    const jobs = createWorkerJobs(deps.home, supervision.track, boxes);
     const transfer = { home: deps.home, jobs, pairing, fetch: deps.fetch, lookup: deps.lookup };
     const agentJobs = createAgentJobs({ ...transfer, agents, report });
     const checkJobs = createCheckJobs(transfer);

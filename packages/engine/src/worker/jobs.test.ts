@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { afterAll, expect, test } from 'vitest';
+import { afterAll, expect, test, vi } from 'vitest';
 import { commit, read, sh, tempRepo } from '../git/fixture';
 import { createBundle, JOB_REF } from '../git/bundle';
 import { createWorkerJobs } from './jobs';
@@ -8,7 +8,10 @@ import { hostSystem } from './supervision';
 import type { WorkspaceInput } from './workspace';
 
 const { root, repo, cleanup } = tempRepo();
-afterAll(cleanup);
+afterAll(() => {
+  execFileSync('chmod', ['-R', 'u+w', root]); // a prepared tools folder is read-only
+  cleanup();
+});
 const runId = '11111111-1111-4111-8111-111111111111' as WorkspaceInput['runId'];
 const jobId = (n: number) => `22222222-2222-4222-8222-22222222222${n}` as WorkspaceInput['jobId'];
 
@@ -58,4 +61,26 @@ test('a cancel ends the whole install or git step before it settles, drops queue
   await expect(checkout).rejects.toThrow(/abort/i);
   expect(hostSystem().members(filter)).toEqual([]);
   expect(ran).toEqual([3]);
+});
+
+test('a job that asked for the safety box has its installs and tool setup boxed in the run\'s checkout and is handed the boxes, a job that did not is handed none', async () => {
+  const tip = commit(repo, {
+    'setup.sh': 'mkdir -p "$RELAY_TOOLS/bin"',
+    'relay.environment.json': JSON.stringify({ version: 1, os: ['linux', 'darwin'], setup: 'setup.sh', path: ['bin'] }),
+  });
+  const file = join(root, 'boxed.bundle');
+  const run = '33333333-3333-4333-8333-333333333333' as WorkspaceInput['runId'];
+  await createBundle(repo, { file, ref: JOB_REF(jobId(5)), tip });
+  const places: unknown[] = [];
+  const boxesFor = vi.fn((projectId: string | undefined) => async () => ({ skipped: `off ${projectId}`, command: (place: unknown) => (places.push(place), undefined) }));
+  const input = (n: number): WorkspaceInput =>
+    ({ runId: run, jobId: jobId(n), inputCommit: tip, recipe: { install: ['true'], copy: [], link: [] }, ...(n === 5 ? { bundle: { file } } : {}) });
+  const signal = new AbortController().signal;
+  const home = join(root, 'boxed-home');
+  const jobs = createWorkerJobs(home, undefined, { boxesFor });
+  expect(await jobs.run(input(5), { signal, sandbox: { projectId: 'p1' } }, async ({ boxes }) => boxes.skipped)).toBe('off p1');
+  expect(boxesFor).toHaveBeenCalledWith('p1');
+  const tree = join(home, 'jobs', 'runs', run, 'tree');
+  expect(places).toEqual([{ workDir: tree, root: tree, stagingDir: expect.stringContaining(join(home, 'environments')) }, { workDir: tree, root: tree }]);
+  expect(await jobs.run(input(6), { signal }, async ({ boxes }) => boxes)).toEqual({});
 });

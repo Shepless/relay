@@ -27,7 +27,8 @@ import { liveAdapters } from './pipeline/adapters';
 import { connectedMachines } from './pipeline/machine-need';
 import { PipelineCoordinator } from './pipeline/coordinator';
 import { PlaybookRunner } from './pipeline/playbook-runner';
-import { createRemoteJobs } from './pipeline/remote-jobs';
+import { createRemoteJobs, reportsSandbox } from './pipeline/remote-jobs';
+import { readSandbox } from './pipeline/sandbox-setting';
 import { ReminderEngine } from './pipeline/reminders';
 import { TriggerEngine } from './pipeline/triggers';
 import { acquireProjectLock } from './pipeline/watchdog';
@@ -69,7 +70,7 @@ sweepBoxTemp(boxTempRoot(projectDir));
 // switch is on and this host really enforces a box. The host is probed once, on first use.
 let enforced: Promise<boolean> | undefined;
 const boxDeps: JobBoxDeps = {
-  conn, projectDir, repoDir, runtimeRoot, recordsDir,
+  enabled: () => readSandbox(conn), projectDir, repoDir, runtimeRoot, recordsDir,
   dataRoot: dirname(dirname(projectDir)),
   read: [join(projectDir, ENVIRONMENTS_FOLDER), ...toolReadRoots(process.env, homedir(), process.execPath, dirname(fileURLToPath(import.meta.url)))],
   available: () => (enforced ??= probeSandbox().then((capability) => capability.level === 'available')),
@@ -113,6 +114,7 @@ const leases: LeaseClient = {
 const jobsDir = join(projectDir, WORKER_JOBS_FOLDER);
 const remoteJobs = createRemoteJobs({
   repoDir, jobsDir, projectId: basename(projectDir), send,
+  sandboxFor: async (workerId) => readSandbox(conn) && reportsSandbox((await bridge.host('global.workers', { op: 'list' })).workers, workerId),
 });
 const onAuthFailed = (subscriptionId: string, reason: string): void => {
   send({ type: 'subscription.authFailed', subscriptionId, reason });

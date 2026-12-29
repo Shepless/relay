@@ -191,7 +191,10 @@ export async function withLease<T>(
 export function placementOf(leases: LeaseClient | undefined, jobs: Partial<CheckJobs> | undefined): CheckPlacement | undefined {
   if (!leases || !jobs?.run || jobs.jobsDir === undefined || jobs.repoDir === undefined) return undefined;
   return {
-    jobs: { run: jobs.run, jobsDir: jobs.jobsDir, repoDir: jobs.repoDir },
+    jobs: {
+      run: jobs.run, jobsDir: jobs.jobsDir, repoDir: jobs.repoDir, sandboxOf: jobs.sandboxOf ?? (async () => ({})),
+      ...(jobs.projectId ? { projectId: jobs.projectId } : {}),
+    },
     lease: (remote, need) => (work, signal) => withLease(leases, 'test', randomUUID(), work, signal, { remote, need }),
   };
 }

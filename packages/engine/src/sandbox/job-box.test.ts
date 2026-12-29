@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { setSandbox } from '../pipeline/sandbox-setting';
+import { readSandbox, setSandbox } from '../pipeline/sandbox-setting';
 import { boxedLaunch, type JobBox } from './box';
 import { checkoutParent, commandBoxFactory, jobBoxFactory, toolReadRoots } from './job-box';
 
@@ -30,7 +30,7 @@ function project(enabled: boolean, available = true) {
   const log = vi.fn();
   const runtimeRoot = make('data', 'projects', 'p1', 'runtime');
   const deps = {
-    conn, projectDir, repoDir, runtimeRoot, recordsDir: make('data', 'projects', 'p1', 'records'),
+    enabled: () => readSandbox(conn), projectDir, repoDir, runtimeRoot, recordsDir: make('data', 'projects', 'p1', 'records'),
     dataRoot: join(base, 'data'), read: [make('tools')], available: availability, realHome: make('home'), hostEnv: {}, log,
   };
   return { repoDir, runtimeRoot, factory: jobBoxFactory(deps), commandFactory: commandBoxFactory(deps), availability, log, make, projectDir };

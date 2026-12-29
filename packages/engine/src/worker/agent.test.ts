@@ -9,6 +9,7 @@ import { remoteSpawn, type WorkerJobLink } from '../acp/remote-process';
 import { AcpSession } from '../acp/session';
 import { dialectFor } from '../dialects/registry';
 import { spawnRunner } from '../execution/agent-launch';
+import type { JobBox } from '../sandbox/box';
 import { ToolServer } from '../tools/server';
 import { createWorkerAgents, type AgentOutcome } from './agent';
 
@@ -175,4 +176,17 @@ process.stdout.write(execFileSync('projectcc', { encoding: 'utf8' }) + pinned.st
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+test('a turn that is given a safety box starts its tool inside it, and one without starts exactly as before', async () => {
+  const jobId = '44444444-4444-4444-8444-444444444447' as JobId;
+  const spawn = vi.fn<typeof spawnRunner>(() => { throw new Error('stop here'); });
+  const turn = createWorkerAgents({ mcpCommand: ['worker-mcp'], lapsed: async () => capabilities, spawn }).turn({ jobId, runner: 'codex', send: vi.fn() });
+  const box = { boxed: true } as unknown as JobBox;
+  const open = vi.fn(() => box);
+  await turn.run(root, new AbortController().signal, {}, async (provider) => (provider === 'codex' ? open : undefined));
+  expect(open).toHaveBeenCalledWith({ command: expect.any(String), cwd: root, sessionDirs: [] });
+  expect(spawn.mock.calls[0]![6]).toBe(box);
+  await turn.run(root, new AbortController().signal, {}, async () => undefined);
+  expect(spawn.mock.calls[1]![6]).toBeUndefined();
 });

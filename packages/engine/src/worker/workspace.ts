@@ -10,6 +10,7 @@ import { prepareEnvironment, type PreparedEnvironment } from '../execution/envir
 import { isDependencyFile, prepareWorkspace, validateRecipePaths, type BuildRecipe, type InstallOptions } from '../execution/workspace-setup';
 import { JOB_REF, unpackBundle } from '../git/bundle';
 import { runGit } from '../git/git';
+import type { BoxesFor, JobBoxes } from './boxes';
 import type { Supervise } from './supervision';
 
 /** What earlier jobs left in the run's folder, kept beside the checkout. */
@@ -42,12 +43,16 @@ export interface RunWorkspace {
   readonly supervise?: Supervise | undefined;
   /** The project's prepared tools, for the job's commands. */
   readonly env: Readonly<Record<string, string>>;
+  /** The safety boxes this job's processes run in; empty for a job that did not ask for one. */
+  readonly boxes: JobBoxes;
 }
 
 /** This machine's facts, replaceable so the tool cache's routing is testable. */
 export interface WorkspaceOptions extends InstallOptions {
   readonly platform?: string | undefined;
   readonly arch?: string | undefined;
+  /** Makes the job's safety boxes once its checkout folder is known; absent for an unboxed job. */
+  readonly boxesFor?: BoxesFor | undefined;
 }
 
 /**
@@ -61,7 +66,7 @@ export async function prepareRunWorkspace(
 ): Promise<RunWorkspace> {
   const { runId, jobId, inputCommit, recipe, bundle, stagedFilesDir, projectId } = input;
   if (!isId('run', runId) || !isId('job', jobId)) throw new Error('Not a run or job ID');
-  const { platform, arch, ...install } = options;
+  const { platform, arch, boxesFor, ...install } = options;
   const { signal } = install;
   const run = join(home, 'jobs', 'runs', runId);
   const dir = join(run, 'tree');
@@ -82,18 +87,25 @@ export async function prepareRunWorkspace(
   await writeFile(stateFile, JSON.stringify({ placed: supplied, installed } satisfies WarmState));
   await prepareWorkspace(dir, { ...recipe, install: [] }, { ...install, stagedFilesDir });
 
+  const { boxes, boxed } = await boxedOptions(dir, install, boxesFor);
   // Before any install: the tools may be what installs need (a compiler, a package manager).
-  const tools = await prepareTools(dir, home, { ...install, platform, arch, projectId });
+  const tools = await prepareTools(dir, home, { ...boxed, platform, arch, projectId });
   const env = tools?.env ?? {};
   const fingerprint = await installFingerprint(dir, recipe, tools, signal);
   if (installed?.fingerprint !== fingerprint || !(await allExist(dir, installed.outputs))) {
     await writeFile(stateFile, JSON.stringify({ placed: supplied } satisfies WarmState));
-    await prepareWorkspace(dir, { install: recipe.install, copy: [], link: [] }, { ...install, env });
+    await prepareWorkspace(dir, { install: recipe.install, copy: [], link: [] }, { ...boxed, env });
     // A folder with nothing tracked in it (`node_modules/`) is listed as one path.
     const outputs = (await runGit(dir, ['ls-files', '--others', '--directory', '-z'], signal)).split('\0').filter(Boolean);
     await writeFile(stateFile, JSON.stringify({ placed: supplied, installed: { fingerprint, outputs } } satisfies WarmState));
   }
-  return { dir, logDir: join(run, 'logs'), env };
+  return { dir, logDir: join(run, 'logs'), env, boxes };
+}
+
+/** The job's safety boxes, and `install` with the one its installs and tool setup run in. */
+async function boxedOptions(dir: string, install: InstallOptions, boxesFor: BoxesFor | undefined): Promise<{ boxes: JobBoxes; boxed: InstallOptions }> {
+  const boxes = await boxesFor?.(dir) ?? {};
+  return { boxes, boxed: boxes.command ? { ...install, box: boxes.command } : install };
 }
 
 /** The saved state; none yet, or one cut short by a crash, means installing again. */
@@ -122,9 +134,9 @@ async function suppliedFiles({ copy, link }: BuildRecipe, stagedFilesDir: string
 
 /** The project's declared tools, built or found in the worker's cache; null when it declares none. */
 function prepareTools(
-  dir: string, home: string, { platform = process.platform, arch = process.arch, signal, onOutput, onLaunch, projectId }: WorkspaceOptions & { readonly projectId?: string | undefined },
+  dir: string, home: string, { platform = process.platform, arch = process.arch, signal, onOutput, onLaunch, projectId, box }: WorkspaceOptions & { readonly projectId?: string | undefined },
 ): Promise<PreparedEnvironment | null> {
-  return prepareEnvironment(dir, { toolsRoot: join(home, ENVIRONMENTS_FOLDER), platform, arch, signal, onOutput, onLaunch, projectId });
+  return prepareEnvironment(dir, { toolsRoot: join(home, ENVIRONMENTS_FOLDER), platform, arch, signal, onOutput, onLaunch, projectId, ...(box ? { box } : {}) });
 }
 
 /**

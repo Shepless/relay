@@ -1,13 +1,11 @@
 // Whether and how one local AI delivery step runs inside the OS safety box. Everything filesystem-related lives in
 // `box.ts`; this file only decides if a box applies (the project's switch AND a host that really enforces one) and
 // describes the project's fixed site to it. Chats, pairing workspaces, previews and release commands never ask for one.
-import type { SqlConnection } from '@relay-v3/storage';
 import type { Worktree } from '../git/worktrees';
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import { readSandbox } from '../pipeline/sandbox-setting';
 import { findProgram, openBox, type BoxSite, type CommandBoxFactory, type JobBox } from './box';
 
 /** One AI step as its caller knows it: the box depends on the tool, where it works and whether it may write. */
@@ -37,7 +35,10 @@ export type SessionBoxer = (request: SessionBoxRequest) => JobBox | undefined;
 export type BoxFactory = (step: BoxedStep) => Promise<SessionBoxer | undefined>;
 
 export interface JobBoxDeps {
-  readonly conn: SqlConnection;
+  /** The project's switch, read at each use (the engine reads its database; a worker is told per job). */
+  readonly enabled: () => boolean;
+  /** True where `repoDir` is a disposable checkout the jobs may write whole (a worker's run folder), not a main checkout kept read-only. */
+  readonly ownCheckout?: boolean;
   readonly projectDir: string;
   readonly repoDir: string;
   readonly runtimeRoot: string;
@@ -122,7 +123,7 @@ function boxSiteOf(deps: JobBoxDeps): BoxSite {
 export const boxTempRoot = (projectDir: string): string => join(projectDir, 'sandbox', 'tmp');
 
 /** The project's switch is on and this host really enforces a box; the host is only probed once the switch is on. */
-const boxApplies = async (deps: JobBoxDeps): Promise<boolean> => readSandbox(deps.conn) && deps.available();
+const boxApplies = async (deps: JobBoxDeps): Promise<boolean> => deps.enabled() && deps.available();
 
 /**
  * Boxes for the project's own commands: checks, dependency installs and tool setup scripts. They share the AI steps'
@@ -133,13 +134,14 @@ export function commandBoxFactory(deps: JobBoxDeps): CommandBoxFactory {
     if (!(await boxApplies(deps))) return undefined;
     const site = boxSiteOf(deps);
     return ({ workDir, root, stagingDir }) => {
-      const inMain = realOf(root) === realOf(deps.repoDir);
-      const git = gitOf(deps.repoDir, inMain ? null : { id: basename(root), branch: null });
+      const inMain = deps.ownCheckout !== true && realOf(root) === realOf(deps.repoDir);
+      // A worker's own checkout is granted as a whole (its `.git` inside it), so it names no separate Git folders.
+      const git = deps.ownCheckout === true ? undefined : gitOf(deps.repoDir, inMain ? null : { id: basename(root), branch: null });
       // A writable folder may hold no read-only one (the OS box cannot carve it out), so the whole checkout is the
       // unit: a staging folder beside it, a worktree written as a whole with its Git read-only, or the main checkout
       // (its `.git` inside it) read-only.
-      const place = stagingDir !== undefined ? { workDir, writable: true, stagingDir, git }
-        : { workDir: root, writable: !inMain, gitReadOnly: true, git };
+      const place = stagingDir !== undefined ? { workDir, writable: true, stagingDir, ...(git === undefined ? {} : { git }) }
+        : { workDir: root, writable: !inMain, gitReadOnly: true, ...(git === undefined ? {} : { git }) };
       const box = openBox(site, place);
       if (box.boxed) return box;
       deps.log?.(box.reason);
@@ -154,8 +156,10 @@ export function jobBoxFactory(deps: JobBoxDeps): BoxFactory {
     const site = boxSiteOf(deps);
     return ({ command, cwd, sessionDirs }) => {
       const executable = findProgram(command, cwd, process.env.PATH) ?? undefined;
+      // a worker's own checkout holds its `.git`: granted with the checkout, never as a read-only folder inside it
+      const ownGit = deps.ownCheckout === true && step.worktree === null;
       const box = openBox(site, {
-        workDir: step.workDir, writable: step.writable, git: gitOf(deps.repoDir, step.worktree), provider: step.provider,
+        workDir: step.workDir, writable: step.writable, ...(ownGit ? {} : { git: gitOf(deps.repoDir, step.worktree) }), provider: step.provider,
         ...(executable === undefined ? {} : { executable }), subscriptionEnv: step.subscriptionEnv,
         // the session's credential files are written before launch: the tool only reads them
         sessionDirs, extraRead: sessionDirs,

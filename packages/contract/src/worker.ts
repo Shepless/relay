@@ -230,6 +230,8 @@ export const WORKER_JOBS_FOLDER = 'worker-jobs';
 const jobSetup = {
   /** The project the job belongs to, so the worker can name the tools it saves. */
   projectId: optional(text(64)),
+  /** Set only when the project's safety-box switch is on and this worker reported it can enforce one (an older worker rejects the key). */
+  sandbox: optional(boolean()),
   recipe: object({ install: array(string()), link: array(string()), copy: array(string()) }),
   /** The recipe's `copy` and `link` files, in the order their contents follow each other in the `staged` file. */
   staged: array(object({ path: string(1), kind: oneOf(['file', 'executable', 'folder']), size: count })),

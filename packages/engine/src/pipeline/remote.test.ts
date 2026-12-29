@@ -19,7 +19,7 @@ import { liveAdapters, runCheck } from './adapters';
 import { addSlice, testProject, workflow } from './fixture';
 import { RuntimeStore } from './runtime';
 import { AGENT, SERVER } from './remote.fixture';
-import { createRemoteJobs, type RemoteJobs } from './remote-jobs';
+import { createRemoteJobs, reportsSandbox, type RemoteJobs } from './remote-jobs';
 
 /** Runs on, even past its killed worker, until its folder is removed. */
 const HANGS = ` && node -e "setInterval(() => require('node:fs').existsSync('change.txt') || process.exit(), 50)"`;
@@ -438,3 +438,12 @@ test('a first-time tool setup that is still running does not fail the AI turn wa
     built.close();
   }
 }, 30_000);
+
+test('a job asks for the safety box only on a worker that reported it can box, and only while the project\'s switch is on', async () => {
+  const workers = [{ id: 'new', capabilities: { sandbox: { level: 'unavailable' } } }, { id: 'legacy', capabilities: {} }, { id: 'unprobed', capabilities: null }];
+  const jobs = (on: boolean) => createRemoteJobs({ repoDir: '/r', jobsDir: '/j', send: () => undefined, sandboxFor: async (id) => on && reportsSandbox(workers, id) });
+  // the worker itself decides whether it can enforce one; it is sent the request whenever it knows the key
+  expect(await jobs(true).sandboxOf('new')).toEqual({ sandbox: true });
+  for (const id of ['legacy', 'unprobed', 'gone', undefined]) expect(await jobs(true).sandboxOf(id)).toEqual({});
+  expect(await jobs(false).sandboxOf('new')).toEqual({});
+});
