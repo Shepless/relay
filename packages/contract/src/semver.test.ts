@@ -6,6 +6,7 @@ test('parseSemver reads v-prefixed and bare versions and rejects anything else',
   expect(parseSemver(' 3.20.1 ')).toEqual([3, 20, 1]);
   expect(parseSemver('3.20.1-rc.1')).toBeNull();
   expect(parseSemver('sha256:0123')).toBeNull();
+  expect(parseSemver('3.20')).toBeNull();
 });
 
 test('compareSemver orders numerically and formatSemver round-trips', () => {
