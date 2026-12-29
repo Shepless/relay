@@ -1,7 +1,7 @@
 // The owner's words for Relay's stored keys. Every map is a full record over its key list, so a new key without a
 // label fails the type check; a value stored by a newer or older Relay falls back through `plainLabel`.
 import { CHECK_TRIAL_OUTCOMES } from './checks';
-import { EFFORTS, FAILURE_KINDS, MERGE_PHASES, RESERVED_STEP_NAMES, STEP_TYPES, type MergeActivity } from './pipeline';
+import { EFFORTS, FAILURE_KINDS, RESERVED_STEP_NAMES, STEP_TYPES, type MergeActivity, type MergePhase } from './pipeline';
 import { CHECK_PHASES } from './rpc/efficiency';
 import { WORKER_AI_TOOLS } from './worker';
 
@@ -26,7 +26,7 @@ export const RESERVED_STEP_LABELS: Labels<(typeof RESERVED_STEP_NAMES)[number]> 
   replan: 'Replan',
 };
 
-export const MERGE_PHASE_LABELS: Labels<(typeof MERGE_PHASES)[number]> = {
+export const MERGE_PHASE_LABELS: Labels<MergePhase> = {
   queued: 'Preparing to merge',
   checking: 'Checking before merge',
   batch_checking: 'Batch-checking',
