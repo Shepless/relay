@@ -79,6 +79,7 @@ test('remote-visual-qa-capture: the worker captures its own folder, or a design 
 
   expect(await main.capture({ target: 'nope.html', root: '/main/repo', outDir }, false)).toMatchObject({ ok: false, error: 'invalid_request' });
   expect(await main.capture({ target: 'designs/missing.html', root: main.records, outDir }, true)).toMatchObject({ ok: false, error: 'invalid_request' });
+  expect(readdirSync(main.scratch)).toEqual([]);
 });
 
 test('remote-visual-qa-cutoff: nothing is kept once the step is finishing or its job has ended, nor anything that is no PNG', async () => {
