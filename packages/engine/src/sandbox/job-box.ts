@@ -77,7 +77,7 @@ function gitOf(repoDir: string, worktree: BoxedStep['worktree']): NonNullable<Pa
   const commonDir = join(repoDir, '.git');
   if (worktree === null) return { commonDir, worktreeDir: commonDir, branch: null };
   if (worktree.id === '' || worktree.id === '.' || worktree.id === '..' || basename(worktree.id) !== worktree.id) {
-    throw new Error(`The safety box refused the worktree id ${JSON.stringify(worktree.id)}: not a single folder name`);
+    throw new Error('The safety box refused a worktree whose recorded name is not a single folder name');
   }
   return { commonDir, worktreeDir: join(commonDir, 'worktrees', worktree.id), branch: worktree.branch };
 }
