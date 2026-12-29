@@ -96,7 +96,7 @@ test('checkBeforeMerge is a merge-step switch: refused elsewhere, optional (on) 
   expect(step(feature, 'merge')).not.toHaveProperty('checkBeforeMerge');
   const plain: WorkflowDefinition = { ...feature };
   delete (plain as { builtIn?: boolean }).builtIn;
-  const merge = (checkBeforeMerge: boolean | undefined): WorkflowDefinition => ({ ...plain, steps: feature.steps.map((each) => (each.step_type === 'merge' ? { ...each, checkBeforeMerge } : each)) });
+  const merge = (checkBeforeMerge: boolean): WorkflowDefinition => ({ ...plain, steps: feature.steps.map((each) => (each.step_type === 'merge' ? { ...each, checkBeforeMerge } : each)) });
   for (const value of [true, false]) {
     expect(workflowProblems(merge(value))).toEqual([]);
     expect(workflowDefinition.parse(merge(value)).steps.find((each) => each.step_type === 'merge')?.checkBeforeMerge).toBe(value);
