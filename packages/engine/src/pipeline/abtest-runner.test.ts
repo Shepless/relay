@@ -284,6 +284,21 @@ test('a build replay with no command step is held to the merge step\'s limits', 
   expect(await cardOf(h, runner, runId)).toMatchObject({ trials: [{ challenger: { route: GPT, passed: false } }] });
 });
 
+test.each([
+  { title: 'a merge that failed its project checks fails it', kind: 'tests_failed', passed: false },
+  { title: 'a merge that failed for another reason is skipped for the next', kind: 'merge_conflict', passed: true },
+])('the Control\'s first check may run inside Merge: $title', async ({ kind, passed }) => {
+  const h = harness({ S1: ['build'] });
+  h.conn.db.exec(`UPDATE step_dispatches SET step_name = 'merge', step_type = 'merge', failure_kind = '${kind}' WHERE id = 'd2';
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, created_at, updated_at, ended_at)
+      VALUES ('d5', '${CONTROL_RUN}', 'merge', 'merge', 2, 'ended', 'succeeded', 7, 7, 8);`);
+  const runner = h.start();
+  const runId = await h.begin(runner, { workflowSlug: 'feature', stepName: 'build', challenger: GPT, sliceIds: [S1 as never], initiatedBy: 'lead' });
+  await waitUntil(ended(h, runId));
+
+  expect(await cardOf(h, runner, runId)).toMatchObject({ trials: [{ control: { route: OPUS, passed } }] });
+});
+
 test('a card update that throws as a trial session opens still stops its runner', async () => {
   const h = harness({});
   h.conn.db.exec(`CREATE TRIGGER card_fails BEFORE UPDATE OF pipeline_json ON runs
