@@ -5,7 +5,9 @@ import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isAccountError, isAcpAuthError, refusesAccount, type RunnerProcess } from '../execution/agent-launch';
-import type { ResourceBudget } from '../pipeline/containment';
+import type { ContainmentEnvironment, ResourceBudget } from '../pipeline/containment';
+import type { SessionBoxer } from '../sandbox/job-box';
+import type { JobBox } from '../sandbox/box';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { ToolCaller, ToolServer } from '../tools/server';
 import { cliToolGuide, writeCliBridge } from './cli-bridge';
@@ -18,7 +20,7 @@ import { holdTurnActive, minActiveTurnId } from './usage-sync';
 
 /** Starts a runner, with `env` over the engine's environment and contained by `budget` (`spawnRunner`). */
 export interface SpawnRunner {
-  (command: string, args: readonly string[], cwd: string, env?: Readonly<Record<string, string>>, budget?: ResourceBudget): RunnerProcess;
+  (command: string, args: readonly string[], cwd: string, env?: Readonly<Record<string, string>>, budget?: ResourceBudget, containment?: ContainmentEnvironment, sandbox?: JobBox): RunnerProcess;
   /** The runner starts on a remote worker (`remoteSpawn`), out of reach of this computer's files and secrets. */
   readonly remote?: true;
 }
@@ -82,6 +84,8 @@ export interface AcpSessionOptions {
   readonly deferThreadSave?: boolean;
   /** The `agent` lease's budget: a writable runner is contained by it (`containment`). */
   readonly budget?: ResourceBudget | undefined;
+  /** Runs the runner inside the OS safety box (`job-box.ts`); absent or answering nothing, it starts unboxed. */
+  readonly box?: SessionBoxer | undefined;
   /** The global lease the session's work holds, renewed over IPC while it streams. */
   readonly lease?: { readonly leaseId: string; readonly kind: 'agent' | 'test'; readonly send: (message: EngineToServer) => void };
   /** Told when a turn ends, so a waiting wake can be delivered. */
@@ -231,7 +235,7 @@ export class AcpSession {
     let child: RunnerProcess;
     let done = false;
     try {
-      child = options.spawn(program, [...args, ...this.writeMcpConfig(), ...this.writeNoToolsSettings()], options.cwd, this.writeCliBridge() ?? this.launchEnv(), options.budget);
+      child = this.startRunner(program, args);
     } catch (error) {
       this.releaseLaunch();
       throw error;
@@ -500,6 +504,16 @@ export class AcpSession {
     const { env } = this.options;
     const extra = this.noTools?.env?.({ ...process.env, ...env });
     return extra ? { ...env, ...extra } : env;
+  }
+
+  /** Writes the session's credential files, then starts the runner, in the safety box when the session was given one. */
+  private startRunner(program: string, args: readonly string[]): RunnerProcess {
+    const { spawn, cwd, budget, box: boxer } = this.options;
+    const launchArgs = [...args, ...this.writeMcpConfig(), ...this.writeNoToolsSettings()];
+    const env = this.writeCliBridge() ?? this.launchEnv();
+    // Opened last: the box must be told of the credential folders the session has just written.
+    const box = boxer?.({ command: program, cwd, sessionDirs: [this.configDir, this.cliDir].filter((dir): dir is string => dir !== null) });
+    return box === undefined ? spawn(program, launchArgs, cwd, env, budget) : spawn(program, launchArgs, cwd, env, budget, undefined, box);
   }
 
   /** Tells the host's token ledger of a finished turn; a failure to is logged, never the turn's. */

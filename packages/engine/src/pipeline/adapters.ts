@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
 import { externalFor, type ExternalMcp } from '../acp/external-mcp';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
+import type { BoxFactory } from '../sandbox/job-box';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths, revParse, runGit } from '../git/git';
 import { reviewerCount, reviewRound } from './dual-review';
@@ -58,6 +59,8 @@ export interface LiveDeps {
   readonly blobs: BlobStore;
   readonly worktrees: Worktrees;
   readonly spawn: AcpSessionOptions['spawn'];
+  /** Runs the step's AI tool inside the OS safety box when the project switched it on (`job-box.ts`). */
+  readonly box?: BoxFactory;
   readonly tools: RelayMcp;
   /** External MCP servers a delivery worker's session starts with. */
   readonly externalMcp?: ExternalMcp;
@@ -965,6 +968,10 @@ async function planTurn(
   return { builds, buildFiles: scope.buildFiles, task };
 }
 
+/** The safety box for a local step; the subscription's own env, never what the project prepared. */
+const localBox = (deps: LiveDeps, { launch, providerKey }: RunnerLaunch, place: Workplace) =>
+  deps.box?.({ provider: providerKey, workDir: place.cwd, worktree: place.build ?? null, writable: place.writable, subscriptionEnv: launch.env });
+
 /** The step's ACP session: here, or on the worker its turn was `sent` to. */
 async function startSession(
   deps: LiveDeps, context: StepContext, { route, launch }: Routed,
@@ -977,8 +984,10 @@ async function startSession(
   const external = sent ? { servers: [] } : await externalFor(deps.externalMcp, 'delivery');
   // The project's own tools, as a remote worker gets them; a turn sent to a worker is given that worker's.
   const tools = sent || absent ? {} : await deps.worktrees.toolsEnv(place.cwd, { signal: context.signal, onOutput: beating(deps.now, context.heartbeat) });
+  // A turn sent to a worker is that worker's to box (its own lifecycle); only a local runner is boxed here.
+  const box = sent ? undefined : await localBox(deps, launch, place);
   return AcpSession.start({
-    conn: deps.conn, blobs: deps.blobs, spawn: sent?.spawn ?? deps.spawn, tools: deps.tools, toolBridge: launch.toolBridge, route, now: deps.now, cwd: place.cwd, env: { ...launch.launch.env, ...tools }, externalMcp: external.servers,
+    conn: deps.conn, blobs: deps.blobs, spawn: sent?.spawn ?? deps.spawn, ...(box ? { box } : {}), tools: deps.tools, toolBridge: launch.toolBridge, route, now: deps.now, cwd: place.cwd, env: { ...launch.launch.env, ...tools }, externalMcp: external.servers,
     dialect: dialectFor(launch.providerKey), agentName, command: [launch.launch.command, ...launch.launch.args],
     // Only a worktree build/repair runner is contained by the `agent` lease's budget; review/replan/main-checkout steps run uncontained.
     caller: { role: 'worker', sessionId, dispatchId: context.dispatchId }, ...(place.writable && budget ? { budget } : {}),

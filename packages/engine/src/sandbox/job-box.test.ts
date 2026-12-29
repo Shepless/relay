@@ -1,0 +1,125 @@
+// Which local AI steps run in a box, and what the box is told: the switch and the host gate, read-only main checkouts,
+// the subscription's own env, and the checkout parent's canonical overlap with Home and temp folders.
+import { accessOf } from '@relay-v3/contract';
+import { openProjectDatabase } from '@relay-v3/storage';
+import { realSandboxHost, type SandboxHost } from '@relay-v3/storage/sandbox';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { setSandbox } from '../pipeline/sandbox-setting';
+import { boxedLaunch } from './box';
+import { checkoutParent, jobBoxFactory, toolReadRoots } from './job-box';
+
+// A Linux host that enforces a box, whatever this machine is (as in `box.test.ts`).
+const ENFORCING: SandboxHost = { ...realSandboxHost, platform: 'linux', arch: 'x64', tmpdir: () => '/nonexistent-relay', systemBinary: () => '/usr/bin/perl', landlockAbi: () => 3 };
+
+const dirs: string[] = [];
+afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+function project(enabled: boolean, available = true) {
+  const base = realpathSync(mkdtempSync(join(homedir(), '.relay-jobbox-')));
+  dirs.push(base);
+  const make = (...parts: string[]): string => { mkdirSync(join(base, ...parts), { recursive: true }); return join(base, ...parts); };
+  const projectDir = make('data', 'projects', 'p1');
+  const repoDir = make('checkouts', 'repo');
+  make('checkouts', 'repo', '.git');
+  const conn = openProjectDatabase(join(projectDir, 'project.db'));
+  if (enabled) setSandbox(conn, true);
+  const availability = vi.fn(async () => available);
+  const log = vi.fn();
+  const runtimeRoot = make('data', 'projects', 'p1', 'runtime');
+  const factory = jobBoxFactory({
+    conn, projectDir, repoDir, runtimeRoot, recordsDir: make('data', 'projects', 'p1', 'records'),
+    dataRoot: join(base, 'data'), read: [make('tools')], available: availability, realHome: make('home'), hostEnv: {}, log,
+  });
+  return { repoDir, runtimeRoot, factory, availability, log, make };
+}
+const claude = { provider: 'claude', worktree: null, subscriptionEnv: {} } as const;
+
+describe('jobBoxFactory', () => {
+  test('a project with the switch off, or a host that cannot enforce, sets nothing up', async () => {
+    const off = project(false);
+    expect(await off.factory({ ...claude, workDir: off.repoDir, writable: true })).toBeUndefined();
+    expect(off.availability).not.toHaveBeenCalled();
+    const bare = project(true, false);
+    expect(await bare.factory({ ...claude, workDir: bare.repoDir, writable: true })).toBeUndefined();
+  });
+
+  test('a read-only main-checkout step may read the repository but not change it', async () => {
+    const { repoDir, factory } = project(true);
+    const boxer = await factory({ ...claude, workDir: repoDir, writable: false });
+    const box = boxer?.({ command: 'claude-agent-acp', cwd: repoDir, sessionDirs: [] });
+    expect(box?.boxed).toBe(true);
+    expect(accessOf(box!.policy, join(repoDir, 'src', 'a.ts'))).toBe('read');
+    expect(accessOf(box!.policy, join(repoDir, '.git', 'HEAD'))).toBe('read');
+    box!.release();
+  });
+
+  test('a build writes only its recorded worktree, never where a rewritten `.git` link points, and reads its session folders', async () => {
+    const { repoDir, runtimeRoot, factory, make } = project(true);
+    const admin = make('checkouts', 'repo', '.git', 'worktrees', 'w1');
+    const workDir = make('worktrees', 'build', 'w1');
+    const elsewhere = make('home', 'Documents');
+    // an earlier boxed turn rewrote the worktree's link to reach outside it
+    writeFileSync(join(workDir, '.git'), `gitdir: ${elsewhere}\n`);
+    const override = make('claude-config');
+    const session = make('data', 'projects', 'p1', 'runtime', 's1');
+    const boxer = await factory({ ...claude, workDir, worktree: { id: 'w1', branch: 'relay/s1/abcd1234' }, writable: true, subscriptionEnv: { CLAUDE_CONFIG_DIR: override } });
+    const box = boxer?.({ command: 'claude-agent-acp', cwd: workDir, sessionDirs: [session] });
+    expect(accessOf(box!.policy, join(workDir, 'src', 'a.ts'))).toBe('write');
+    expect(accessOf(box!.policy, join(admin, 'HEAD'))).toBe('write');
+    expect(accessOf(box!.policy, join(repoDir, '.git', 'refs', 'heads', 'relay', 's1', 'abcd1234'))).toBe('write');
+    expect(accessOf(box!.policy, join(repoDir, '.git', 'refs', 'heads', 'main'))).toBe('read');
+    expect(accessOf(box!.policy, join(elsewhere, 'x'))).toBe('none');
+    expect(accessOf(box!.policy, join(session, 'mcp.json'))).toBe('read');
+    expect(accessOf(box!.policy, join(runtimeRoot, 's2', 'mcp.json'))).toBe('none');
+    // the subscription's own env, on its own
+    expect(accessOf(box!.policy, join(override, 'token'))).toBe('write');
+    expect(box!.env.CLAUDE_CONFIG_DIR).toBe(override);
+    expect(() => boxedLaunch(box!, { file: 'sh', args: [], env: {}, cwd: workDir }, ENFORCING)).not.toThrow();
+    box!.release();
+    await expect(factory({ ...claude, workDir, worktree: { id: '../w1', branch: null }, writable: true }).then((b) => b?.({ command: 'sh', cwd: workDir, sessionDirs: [] })))
+      .rejects.toThrow(/not a single folder name/);
+  });
+
+  test('a tool Relay has no sign-in entry for runs unboxed and says so', async () => {
+    const { repoDir, factory, log } = project(true);
+    const boxer = await factory({ ...claude, provider: 'mystery', workDir: repoDir, writable: true });
+    expect(boxer?.({ command: 'mystery', cwd: repoDir, sessionDirs: [] })).toBeUndefined();
+    expect(log).toHaveBeenCalledOnce();
+  });
+});
+
+describe('checkoutParent', () => {
+  test('hides a checkout folder of its own, but never Home, a temp folder or what contains one', () => {
+    const base = realpathSync(mkdtempSync(join(homedir(), '.relay-parent-')));
+    dirs.push(base);
+    const home = join(base, 'home');
+    mkdirSync(join(home, 'repo'), { recursive: true });
+    mkdirSync(join(base, 'work', 'repo'), { recursive: true });
+    expect(checkoutParent(join(home, 'repo'), home)).toEqual([]);
+    expect(checkoutParent(join(base, 'work', 'repo'), home)).toEqual([join(base, 'work')]);
+    expect(checkoutParent(join(tmpdir(), 'repo'), home)).toEqual([]);
+    // a link to the temp folder is judged by where it leads (macOS /var/folders -> /private/var/folders)
+    symlinkSync(realpathSync(tmpdir()), join(base, 'tmp-link'));
+    expect(checkoutParent(join(base, 'tmp-link', 'repo'), home)).toEqual([]);
+    expect(checkoutParent(join(home, '..', 'home', 'repo'), join(base, 'home'))).toEqual([]);
+  });
+});
+
+describe('toolReadRoots', () => {
+  test('reads Relay-managed AI tool installs and Node by its real folder, never the whole disk', () => {
+    const base = realpathSync(mkdtempSync(join(homedir(), '.relay-tools-')));
+    dirs.push(base);
+    mkdirSync(join(base, 'opt', 'node', 'bin'), { recursive: true });
+    writeFileSync(join(base, 'opt', 'node', 'bin', 'node'), '');
+    mkdirSync(join(base, 'bin'));
+    symlinkSync(join(base, 'opt', 'node', 'bin', 'node'), join(base, 'bin', 'node'));
+    const home = join(base, 'home');
+    expect(toolReadRoots({ RELAY_TOOLS: '/srv/tools' }, home, join(base, 'bin', 'node'), '/app')).toEqual([
+      '/app', join(base, 'opt', 'node'), '/srv/tools', join(home, '.relay', 'tools'), join(home, '.npm-global'),
+    ]);
+    expect(toolReadRoots({ RELAY_INSTALL_DIR: '/opt/relay' }, home, '/relay-missing/node', '/app')).toEqual(['/app', '/opt/relay/tools', join(home, '.npm-global')]);
+  });
+});

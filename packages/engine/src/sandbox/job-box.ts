@@ -1,0 +1,141 @@
+// Whether and how one local AI delivery step runs inside the OS safety box. Everything filesystem-related lives in
+// `box.ts`; this file only decides if a box applies (the project's switch AND a host that really enforces one) and
+// describes the project's fixed site to it. Chats, pairing workspaces, previews and release commands never ask for one.
+import type { SqlConnection } from '@relay-v3/storage';
+import type { Worktree } from '../git/worktrees';
+import { execFileSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join, resolve, sep } from 'node:path';
+import { readSandbox } from '../pipeline/sandbox-setting';
+import { findProgram, openBox, type BoxSite, type JobBox } from './box';
+
+/** One AI step as its caller knows it: the box depends on the tool, where it works and whether it may write. */
+interface BoxedStep {
+  /** The runner's provider key (`claude`, `codex`, `agy`); a tool without a sign-in entry runs unboxed. */
+  readonly provider: string;
+  readonly workDir: string;
+  /** Relay's own record of the step's worktree; null for the main checkout. */
+  readonly worktree: Pick<Worktree, 'id' | 'branch'> | null;
+  /** False for reviews and read-only main-checkout steps. */
+  readonly writable: boolean;
+  /** The subscription's own launch env, never merged with what the project prepared. */
+  readonly subscriptionEnv: Readonly<Record<string, string>>;
+}
+
+/** What only the session knows once it has written its credential files. */
+interface SessionBoxRequest {
+  readonly command: string;
+  readonly cwd: string;
+  readonly sessionDirs: readonly string[];
+}
+
+/** Opens the launch's box once the session's own folders exist; undefined runs the tool unboxed. */
+export type SessionBoxer = (request: SessionBoxRequest) => JobBox | undefined;
+
+/** Null (not async work) for a project whose switch is off or a host that cannot enforce: nothing is set up then. */
+export type BoxFactory = (step: BoxedStep) => Promise<SessionBoxer | undefined>;
+
+export interface JobBoxDeps {
+  readonly conn: SqlConnection;
+  readonly projectDir: string;
+  readonly repoDir: string;
+  readonly runtimeRoot: string;
+  readonly recordsDir: string;
+  /** Relay's data root: the folder holding `global.db` and every project's folder. */
+  readonly dataRoot: string;
+  /** Read-only folders every job needs: `$RELAY_TOOLS`, Relay's program folder, Node. */
+  readonly read: readonly string[];
+  /** Resolves true once this host is known to enforce a box (the cached `probeSandbox`). */
+  readonly available: () => Promise<boolean>;
+  readonly gitIdentity?: BoxSite['gitIdentity'];
+  readonly realHome?: string;
+  readonly hostEnv?: NodeJS.ProcessEnv;
+  readonly log?: (message: string) => void;
+}
+
+const SYSTEM_TEMP = ['/tmp', '/var/tmp', '/private/tmp', '/var/folders', '/private/var/folders'];
+
+const realOf = (path: string): string => {
+  try { return realpathSync(path); } catch { return resolve(path); }
+};
+const within = (root: string, path: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
+
+/** The folder holding the repository, hidden so other checkouts are out of reach; none when it is Home, a temp folder, or contains one. */
+export function checkoutParent(repoDir: string, realHome: string): string[] {
+  const parent = realOf(dirname(repoDir));
+  const shared = [realHome, tmpdir(), ...SYSTEM_TEMP].map(realOf);
+  return shared.some((root) => within(root, parent) || within(parent, root)) ? [] : [parent];
+}
+
+/**
+ * Relay's recorded git folders for a step. A worktree's admin folder is derived from its record (Relay names each
+ * worktree's folder by its id, so git names its admin folder the same), never from the `.git` link inside the folder
+ * the job may rewrite.
+ */
+function gitOf(repoDir: string, worktree: BoxedStep['worktree']): NonNullable<Parameters<typeof openBox>[1]['git']> {
+  const commonDir = join(repoDir, '.git');
+  if (worktree === null) return { commonDir, worktreeDir: commonDir, branch: null };
+  if (worktree.id === '' || worktree.id === '.' || worktree.id === '..' || basename(worktree.id) !== worktree.id) {
+    throw new Error(`The safety box refused the worktree id ${JSON.stringify(worktree.id)}: not a single folder name`);
+  }
+  return { commonDir, worktreeDir: join(commonDir, 'worktrees', worktree.id), branch: worktree.branch };
+}
+
+/**
+ * Read-only folders every boxed AI tool needs: Relay's own program folder, Node's install (by its real path, never `/`),
+ * `$RELAY_TOOLS`, and the AI tool installs Relay manages under Home (`~/.relay/tools` or `$RELAY_INSTALL_DIR/tools`,
+ * `~/.npm-global`). Folders that do not exist are dropped by the box.
+ */
+export function toolReadRoots(env: NodeJS.ProcessEnv, home: string, execPath: string, programDir: string): string[] {
+  const nodeRoot = dirname(dirname(realOf(execPath)));
+  return [
+    programDir, ...(nodeRoot === dirname(nodeRoot) ? [] : [nodeRoot]), ...(env.RELAY_TOOLS ? [env.RELAY_TOOLS] : []),
+    join(env.RELAY_INSTALL_DIR || join(home, '.relay'), 'tools'), join(home, '.npm-global'),
+  ];
+}
+
+/** The owner's git name and email, read once; either may be absent. */
+export function readGitIdentity(): BoxSite['gitIdentity'] {
+  const get = (key: string): string | undefined => {
+    try { return execFileSync('git', ['config', '--get', key], { encoding: 'utf8', timeout: 5_000 }).trim() || undefined; } catch { return undefined; }
+  };
+  const name = get('user.name');
+  const email = get('user.email');
+  return { ...(name === undefined ? {} : { name }), ...(email === undefined ? {} : { email }) };
+}
+
+function boxSiteOf(deps: JobBoxDeps): BoxSite {
+  const { projectDir, repoDir } = deps;
+  const realHome = deps.realHome ?? homedir();
+  return {
+    homeDir: join(projectDir, 'sandbox', 'home'), tempRoot: join(projectDir, 'sandbox', 'tmp'), gitConfigPath: join(projectDir, 'sandbox', 'gitconfig'),
+    ...(deps.gitIdentity === undefined ? {} : { gitIdentity: deps.gitIdentity }),
+    realHome, dataRoot: deps.dataRoot,
+    secretRoots: [join(deps.dataRoot, 'global.db'), join(projectDir, 'project.db'), join(projectDir, 'blobs')],
+    sessionRoot: deps.runtimeRoot, protect: checkoutParent(repoDir, realOf(realHome)), read: deps.read,
+    projectRecords: [deps.recordsDir, join(projectDir, 'uploads')], hostEnv: deps.hostEnv ?? process.env,
+  };
+}
+
+/** Where a boxed step's temp folders live; swept once at engine start. */
+export const boxTempRoot = (projectDir: string): string => join(projectDir, 'sandbox', 'tmp');
+
+export function jobBoxFactory(deps: JobBoxDeps): BoxFactory {
+  return async (step) => {
+    if (!readSandbox(deps.conn) || !(await deps.available())) return undefined;
+    const site = boxSiteOf(deps);
+    return ({ command, cwd, sessionDirs }) => {
+      const executable = findProgram(command, cwd, process.env.PATH) ?? undefined;
+      const box = openBox(site, {
+        workDir: step.workDir, writable: step.writable, git: gitOf(deps.repoDir, step.worktree), provider: step.provider,
+        ...(executable === undefined ? {} : { executable }), subscriptionEnv: step.subscriptionEnv,
+        // the session's credential files are written before launch: the tool only reads them
+        sessionDirs, extraRead: sessionDirs,
+      });
+      if (box.boxed) return box;
+      deps.log?.(box.reason);
+      return undefined;
+    };
+  };
+}

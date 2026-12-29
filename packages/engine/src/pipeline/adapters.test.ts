@@ -548,15 +548,22 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
     releaseLease: () => undefined,
   };
   let setUps = 0;
-  const spawned: { budget: unknown; setUps: number; tools: unknown }[] = [];
+  const spawned: { budget: unknown; setUps: number; tools: unknown; box: unknown }[] = [];
+  const jobBox = { boxed: true } as never;
+  /** What each local step asked the safety box for; its subscription env stays apart from the project's prepared tools. */
+  const boxed: { writable: boolean; worktree: string | null; prepared: boolean }[] = [];
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), setUpIfPending: async () => { setUps += 1; }, changedFiles: async () => [], toolsEnv: async () => ({ RELAY_TOOLS_MARK: 'prepared' }) } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     leases,
+    box: async ({ writable, worktree, subscriptionEnv }) => {
+      boxed.push({ writable, worktree: worktree?.id ?? null, prepared: 'RELAY_TOOLS_MARK' in subscriptionEnv });
+      return () => jobBox;
+    },
     spawn: (...args: unknown[]) => {
-      spawned.push({ budget: args[4], setUps, tools: (args[3] as Record<string, string> | undefined)?.RELAY_TOOLS_MARK });
+      spawned.push({ budget: args[4], setUps, tools: (args[3] as Record<string, string> | undefined)?.RELAY_TOOLS_MARK, box: args[6] });
       return mockRunner(8, {
         notification: () => undefined,
         request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' }),
@@ -574,7 +581,9 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
   await adapters.steps.agent.run(context(build));
   // The review step runs uncontained; the worktree build step is contained by the agent lease's budget, and each starts only once its worktree is
   // set up. Both local runners see the project's prepared tools.
-  expect(spawned).toEqual([{ budget: undefined, setUps: 1, tools: 'prepared' }, { budget, setUps: 2, tools: 'prepared' }]);
+  expect(spawned).toEqual([{ budget: undefined, setUps: 1, tools: 'prepared', box: jobBox }, { budget, setUps: 2, tools: 'prepared', box: jobBox }]);
+  // In the safety box the review may only read the build's worktree; the build writes it.
+  expect(boxed).toEqual([{ writable: false, worktree: 'w1', prepared: false }, { writable: true, worktree: 'w1', prepared: false }]);
 
   expect(await adapters.steps.command.run(context(steps.find((s) => s.step_type === 'command') as WorkflowStep))).toMatchObject({ outcome: 'succeeded' });
   expect(conn.prepare('SELECT cpu_budget AS cpu, lease_wait_ms >= 0 AS waited FROM check_runs').all()).toEqual([{ cpu: 2, waited: 1 }]);
