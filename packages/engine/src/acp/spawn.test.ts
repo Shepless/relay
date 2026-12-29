@@ -9,7 +9,10 @@ import { canEnforce, testBox } from '../sandbox/box.fixture';
 import { spawnRunner } from './spawn';
 
 const dirs: string[] = [];
-afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true }));
+});
 
 /** Everything the runner printed and its exit code. */
 function finished(child: ReturnType<typeof spawnRunner>): Promise<{ out: string; code: number | null }> {
@@ -41,12 +44,15 @@ test('spawnRunner composes under M43 containment: wrappers outermost, concurrenc
 test('a boxed runner is wrapped only where the OS can enforce it, and its temp folder goes when it ends, fails to start or is refused', async () => {
   const base = mkdtempSync(join(tmpdir(), 'relay-spawn-box-'));
   dirs.push(base);
+  const enforced = canEnforce();
   const box = testBox(base);
   dirs.push(box.siteDir);
+  // an outer box (Relay checking itself) sets this too: cleared, an unboxed child proves the inner box did not set it
+  vi.stubEnv('RELAY_SANDBOX', undefined);
   const child = spawnRunner(process.execPath, ['-e', 'process.stdout.write(process.env.RELAY_SANDBOX ?? "unboxed")'], base, {}, undefined, undefined, box);
   expect(existsSync(box.env.TMPDIR!)).toBe(true);
   const { out, code } = await finished(child);
-  expect([out, code]).toEqual([canEnforce() ? '1' : 'unboxed', 0]);
+  expect([out, code]).toEqual([enforced ? '1' : 'unboxed', 0]);
   expect(existsSync(box.env.TMPDIR!)).toBe(false);
 
   const missing = testBox(base);

@@ -3,13 +3,13 @@
 import { accessOf } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { realSandboxHost, type SandboxHost } from '@relay-v3/storage/sandbox';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { readSandbox, setSandbox } from '../pipeline/sandbox-setting';
-import { boxedLaunch, type JobBox } from './box';
-import { checkoutParent, commandBoxFactory, jobBoxFactory, toolReadRoots } from './job-box';
+import { boxedLaunch, sweepBoxTemp, type JobBox } from './box';
+import { boxTempRoot, checkoutParent, commandBoxFactory, jobBoxFactory, toolReadRoots } from './job-box';
 
 // A Linux host that enforces a box, whatever this machine is (as in `box.test.ts`).
 const ENFORCING: SandboxHost = { ...realSandboxHost, platform: 'linux', arch: 'x64', tmpdir: () => '/nonexistent-relay', systemBinary: () => '/usr/bin/perl', landlockAbi: () => 3 };
@@ -46,14 +46,25 @@ describe('jobBoxFactory', () => {
     expect(await bare.factory({ ...claude, workDir: bare.repoDir, writable: true })).toBeUndefined();
   });
 
-  test('a read-only main-checkout step may read the repository but not change it', async () => {
-    const { repoDir, factory } = project(true);
+  test('a read-only main-checkout step may read the repository but not change it, with temp in its project\'s own short root', async () => {
+    const { repoDir, factory, projectDir } = project(true);
     const boxer = await factory({ ...claude, workDir: repoDir, writable: false });
     const box = boxer?.({ command: 'claude-agent-acp', cwd: repoDir, sessionDirs: [] });
     expect(box?.boxed).toBe(true);
     expect(accessOf(box!.policy, join(repoDir, 'src', 'a.ts'))).toBe('read');
     expect(accessOf(box!.policy, join(repoDir, '.git', 'HEAD'))).toBe('read');
+    expect(dirname(box!.env.TMPDIR!)).toBe(boxTempRoot(projectDir));
+
+    // a start-up sweep of one project leaves another project's running job alone
+    const other = project(true);
+    const otherBox = (await other.factory({ ...claude, workDir: other.repoDir, writable: false }))?.({ command: 'claude-agent-acp', cwd: other.repoDir, sessionDirs: [] });
+    dirs.push(boxTempRoot(projectDir), boxTempRoot(other.projectDir));
+    expect(boxTempRoot(other.projectDir)).not.toBe(boxTempRoot(projectDir));
+    sweepBoxTemp(boxTempRoot(projectDir));
+    expect(existsSync(box!.env.TMPDIR!)).toBe(false);
+    expect(existsSync(otherBox!.env.TMPDIR!)).toBe(true);
     box!.release();
+    otherBox!.release();
   });
 
   test('a linked-worktree step reads the repository\'s own Claude settings but nothing else of it; a worker\'s own checkout is not refused', async () => {

@@ -365,6 +365,10 @@ describe.skipIf(real === null)('inside a real OS box', () => {
 
 describe('nested safety-box handling', () => {
   test('the job temp root stays short enough for a 50-byte Unix socket suffix, and a nested box is never enforced', () => {
+    // Linux's own temp folder, not this host's (a Mac's or an outer box's is longer)
+    vi.stubEnv('TMPDIR', '/tmp');
+    vi.stubEnv('TMP', undefined);
+    vi.stubEnv('TEMP', undefined);
     const jobTmp = join(boxTempRoot('/data/projects/p1'), 'job-AbCdEf');
     expect(Buffer.byteLength(jobTmp) + 1 + 50).toBeLessThan(107);
     vi.stubEnv('RELAY_SANDBOX', '1');

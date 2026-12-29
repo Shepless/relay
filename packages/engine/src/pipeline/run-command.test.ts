@@ -216,10 +216,13 @@ describe('safety box', () => {
   test('a boxed run swaps Home and temp only where the OS enforces, keeps containment caps, and always releases its temp folder', async () => {
     vi.stubEnv('VITEST_MAX_WORKERS', '3'); // inherited, and equal to the cap: still the job's
     vi.stubEnv('MAKEFLAGS', 'DEPLOY_TOKEN=mk'); // an inherited Make assignment: a box drops it before the cap is added
+    const enforced = canEnforce();
     const box = boxed();
+    // an outer box (Relay checking itself) sets this too: cleared, an unboxed run proves the inner box did not set it
+    vi.stubEnv('RELAY_SANDBOX', undefined);
     const budget = { cpuCores: 3, nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' } as const;
     const result = await runCommand({ command: 'printf %s "${RELAY_SANDBOX-unboxed} $VITEST_MAX_WORKERS $MAKEFLAGS"', cwd: dir, budget, sandbox: box });
-    expect(result).toMatchObject({ passed: true, output: canEnforce() ? '1 3 -j3' : 'unboxed 3 DEPLOY_TOKEN=mk -j3' });
+    expect(result).toMatchObject({ passed: true, output: enforced ? '1 3 -j3' : 'unboxed 3 DEPLOY_TOKEN=mk -j3' });
     expect(existsSync(box.env.TMPDIR!)).toBe(false);
     box.release();
   });
