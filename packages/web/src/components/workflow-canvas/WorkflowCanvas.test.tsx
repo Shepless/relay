@@ -85,13 +85,18 @@ test('steps and model circles carry a trash, the Trigger and Pick circles never;
 test('the merge node reads Check & merge while its checks are on, and Merge with a Checks off chip when they are off', () => {
   const withMerge = (checkBeforeMerge: boolean): WorkflowDefinition =>
     ({ ...FEATURE, steps: FEATURE.steps.map((step) => (step.step_type === 'merge' ? { ...step, checkBeforeMerge } : step)) });
+  const mergeNode = () => button('Step Merge').parentElement as HTMLElement;
+  const checksOnBadge = () => mergeNode().querySelector('[title="Checks on"]');
   renderCanvas(FEATURE);
-  expect(document.body.textContent).toContain('Check & merge');
-  expect(document.body.textContent).not.toContain('Checks off');
+  expect(mergeNode().textContent).toContain('Check & merge');
+  expect(mergeNode().textContent).not.toContain('Checks off');
+  expect(checksOnBadge()).not.toBeNull();
   reset();
   renderCanvas(withMerge(false));
-  expect(document.body.textContent).not.toContain('Check & merge');
-  expect(document.body.textContent).toContain('Checks off');
+  expect(mergeNode().textContent).toContain('Merge');
+  expect(mergeNode().textContent).not.toContain('Check & merge');
+  expect(mergeNode().textContent).toContain('Checks off');
+  expect(checksOnBadge()).toBeNull();
 });
 test('a step dropped on the canvas is inserted where it lands, and a card the workflow cannot take is refused', () => {
   const { calls } = renderCanvas(FEATURE);

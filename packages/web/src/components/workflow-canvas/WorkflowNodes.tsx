@@ -285,17 +285,31 @@ export const AgentStepNode = memo(function AgentStepNode({ data, selected }: Can
   );
 });
 
-/** The merge step's label: "Check & merge" with a flask while its checks run, "Merge" with a neutral "Checks off" chip when they do not. */
+/** The merge step's label: "Check & merge" while its checks run, "Merge" with a neutral "Checks off" chip when they do not. */
 function MergeUnder({ step, title }: { readonly step: WorkflowStep; readonly title: string }) {
   const checking = step.checkBeforeMerge !== false;
   return (
     <Under
       title={checking ? 'Check & merge' : title === step.step_name ? 'Merge' : title}
       caption={checking
-        ? <span className="inline-flex items-center gap-1"><Icon name="flask-conical" size={12} />{step.adapter}</span>
+        ? step.adapter ?? step.step_type
         : <Badge variant="outline" className="h-4 rounded-full px-1.5 text-[10px] leading-none"><Icon name="flask-conical-off" size={12} />Checks off</Badge>}
       mono={checking}
     />
+  );
+}
+
+/** The flask in a checking merge step's top-right corner; it gives that corner to the trash while the node is hovered or focused. */
+function ChecksOnBadge() {
+  return (
+    <span
+      role="img"
+      aria-label="Checks on"
+      title="Checks on"
+      className="pointer-events-none absolute -top-2 -right-2 grid size-5 place-items-center rounded-full border border-raised-edge bg-sidebar-accent text-foreground group-focus-within:opacity-0 group-hover:opacity-0"
+    >
+      <Icon name="flask-conical" size={12} />
+    </span>
   );
 }
 
@@ -310,6 +324,7 @@ export const AdapterStepNode = memo(function AdapterStepNode({ data, selected }:
         <Icon name={glyph} size={20} className="text-muted-foreground" />
       </SelectBox>
       {data.optional && <StepSwitch step={step} title={title} />}
+      {step.step_type === 'merge' && step.checkBeforeMerge !== false && <ChecksOnBadge />}
       <DeleteButton entity={data.entity} label={`Delete ${title}`} hint="Delete step" />
       {step.step_type === 'merge' ? <MergeUnder step={step} title={title} /> : <Under title={title} caption={step.adapter ?? step.step_type} mono />}
       <NodeHandles type="adapterStep" />

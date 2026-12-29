@@ -165,10 +165,15 @@ test('with no workflow at all, the empty state still offers New, which opens the
   createWorkflow('Hotfix');
   expect(shown()).toBe('HotfixCustom');
 });
-test('a Release palette holds no Merge, and a custom workflow is deleted and created', async () => {
+test('a delivery palette holds no Test card, a Release palette holds no Merge, and a custom workflow is deleted and created', async () => {
   const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE, SPIKE]);
+  const checksNote = 'Checks run inside the merge step, so delivery workflows have no Test card.';
+  // A delivery workflow checks inside its merge step, so its palette has no Test card and says why.
+  expect(all('[aria-label="Add Test / Check"]', rail())).toEqual([]);
+  expect(rail().textContent).toContain(checksNote);
   click(railItem('Release'));
   expect(all('[aria-label^="Add "]', rail()).map((each) => each.getAttribute('aria-label'))).toEqual(['Add AI step', 'Add Test / Check', 'Add Release gate']);
+  expect(rail().textContent).not.toContain(checksNote);
   expect(all('[aria-label^="Merge"]', rail())).toEqual([]);
   // Deleting a saved custom workflow removes it on the server, host-wide, and the canvas moves off it only once that ends.
   click(railItem('Spike'));
