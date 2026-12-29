@@ -265,12 +265,13 @@ test('counts only repairs that followed a failed test, per slice, with worktree 
       ${[
         dispatch('b1', 'r1', 'build', 'agent', 1, 'succeeded'), dispatch('t1', 'r1', 'test', 'command', 1, 'failed'),
         dispatch('d1', 'r1', 'repair', 'repair', 1, 'failed'), dispatch('d2', 'r1', 'repair', 'repair', 2, 'succeeded'),
-        dispatch('t2', 'r2', 'test', 'command', 1, 'failed'), dispatch('d-session', 'r2', 'repair', 'repair', 1, 'succeeded'),
+        dispatch('t2', 'r2', 'merge', 'merge', 1, 'failed'), dispatch('d-session', 'r2', 'repair', 'repair', 1, 'succeeded'),
         dispatch('t3', 'r3', 'test', 'command', 1, 'succeeded'), dispatch('v3', 'r3', 'review', 'review', 1, 'succeeded'),
         dispatch('d3', 'r3', 'repair', 'repair', 1, 'succeeded'),
         dispatch('t4', 'r4', 'test', 'command', 1, 'failed'), dispatch('d4', 'r4', 'repair', 'repair', 1, 'succeeded'),
         dispatch('t5', 'r5', 'test', 'command', 1, 'failed'), dispatch('d5', 'r5', 'repair', 'repair', 1, 'succeeded'),
       ].join(',')};
+    UPDATE step_dispatches SET failure_kind = 'tests_failed' WHERE id = 't2';
     INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at)
       VALUES ('w', 'Coder', 'codex', 'open', 1, 1);
     INSERT INTO turns (id, session_id, dispatch_id, ordinal, source, state, created_at)

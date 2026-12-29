@@ -274,6 +274,16 @@ test('a build replay holds the project check to the workflow\'s command step lim
   expect(await cardOf(h, runner, runId)).toMatchObject({ trials: [{ challenger: { route: GPT, passed: false } }] });
 });
 
+test('a build replay with no command step is held to the merge step\'s limits', async () => {
+  const h = harness({ S1: ['build'] }, workflow('feature', {}, { test: { enabled: false }, merge: { timeout_ms: 200 }, build: { timeout_ms: 600_000, idle_timeout_ms: 600_000 } }));
+  h.conn.db.exec("DELETE FROM project_checks; INSERT INTO project_checks (position, command) VALUES (0, 'sleep 30')");
+  const runner = h.start();
+  const runId = await h.begin(runner, { workflowSlug: 'feature', stepName: 'build', challenger: GPT, sliceIds: [S1 as never], initiatedBy: 'lead' });
+  await waitUntil(ended(h, runId), 20_000);
+
+  expect(await cardOf(h, runner, runId)).toMatchObject({ trials: [{ challenger: { route: GPT, passed: false } }] });
+});
+
 test('a card update that throws as a trial session opens still stops its runner', async () => {
   const h = harness({});
   h.conn.db.exec(`CREATE TRIGGER card_fails BEFORE UPDATE OF pipeline_json ON runs

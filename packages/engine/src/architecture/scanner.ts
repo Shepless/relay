@@ -232,7 +232,7 @@ const FAILED_BUILDS_SQL = `
   ), blame_dispatches(slice_id, dispatch_id) AS MATERIALIZED (
     SELECT r.slice_id, d.id FROM recent AS d JOIN runs AS r ON r.id = d.run_id
     WHERE d.step_type = 'repair' AND (
-      SELECT p.step_type = 'command' AND p.outcome = 'failed' FROM step_dispatches AS p
+      SELECT p.outcome = 'failed' AND (p.step_type = 'command' OR (p.step_type = 'merge' AND p.failure_kind = 'tests_failed')) FROM step_dispatches AS p
       WHERE p.run_id = d.run_id AND p.step_type <> 'repair' AND (p.created_at, p.rowid) < (d.created_at, d.seq)
       ORDER BY p.created_at DESC, p.rowid DESC LIMIT 1
     )

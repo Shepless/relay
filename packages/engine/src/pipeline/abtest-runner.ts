@@ -131,8 +131,9 @@ const ARM = `SELECT d.id, d.rowid AS seq, d.outcome, d.verdict, d.summary, d.fin
 const CONTROL_BUILD = `${ARM} WHERE d.run_id = ? AND d.step_name = ? AND d.outcome IN ('succeeded', 'failed') ORDER BY d.rowid LIMIT 1`;
 const CONTROL_REVIEW = `${ARM} WHERE d.run_id = ? AND d.step_name = ? AND d.outcome IN ('succeeded', 'failed') AND d.verdict IS NOT NULL ORDER BY d.rowid DESC LIMIT 1`;
 const CHALLENGER = `${ARM} WHERE d.id = ?`;
-/** The first check the Control's run made after its build. */
-const FIRST_CHECK = "SELECT outcome FROM step_dispatches WHERE run_id = ? AND step_type = 'command' AND rowid > ? AND outcome IN ('succeeded', 'failed') ORDER BY rowid LIMIT 1";
+/** The first check the Control's run made after its build: a legacy `command` step, or the project checks inside `merge` (a merge failing for another reason made none). */
+const FIRST_CHECK = `SELECT outcome FROM step_dispatches WHERE run_id = ? AND rowid > ? AND outcome IN ('succeeded', 'failed')
+  AND (step_type = 'command' OR (step_type = 'merge' AND (outcome = 'succeeded' OR failure_kind = 'tests_failed'))) ORDER BY rowid LIMIT 1`;
 const REPAIRS = "SELECT count(*) AS n FROM step_dispatches WHERE run_id = ? AND step_type = 'repair' AND outcome IN ('succeeded', 'failed')";
 const OPEN_CHAT = 'SELECT 1 AS yes FROM sessions WHERE id = ? AND ended_at IS NULL';
 const ADD_RUN = `INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
@@ -518,14 +519,14 @@ export class AbTestRunner {
 
   /**
    * A replayed build's outcome: refused when it changed nothing, else the project check on it, recorded nowhere on the slice.
-   * The check is held to the workflow's enabled `command` step's limits, as the Control's was; the build's own idle limit is
+   * The check is held to the workflow's enabled `command` step's (else `merge` step's) limits, as the Control's were; the build's own idle limit is
    * far shorter than a test run's. A workflow with no such step falls back to `step`.
    */
   private async checked(workflow: Workflow, worktree: Worktree, step: WorkflowStep, dispatchId: string, signal: AbortSignal): Promise<StepResult> {
     const changed = await this.options.worktrees.changedFiles(worktree);
     if (changed.length === 0) return { ...failed('The build made no changes: an empty build is not a build'), failureKind: 'empty_build' };
     const { conn, blobs, worktrees, leases } = this.options;
-    const ran = await runCheck({ conn, blobs, worktrees, now: this.now, ...(leases ? { leases } : {}) }, worktree.path, signal, () => this.store.heartbeat(dispatchId, this.now()), undefined, { changedFiles: changed, step: workflow.steps.find((s) => s.enabled && s.step_type === 'command') ?? step });
+    const ran = await runCheck({ conn, blobs, worktrees, now: this.now, ...(leases ? { leases } : {}) }, worktree.path, signal, () => this.store.heartbeat(dispatchId, this.now()), undefined, { changedFiles: changed, step: workflow.steps.find((s) => s.enabled && s.step_type === 'command') ?? workflow.steps.find((s) => s.enabled && s.step_type === 'merge') ?? step });
     return ran.passed ? { outcome: 'succeeded', summary: `${changed.length} files changed; ${ran.summary}` } : { ...failed(ran.summary), ...(ran.failureKind ? { failureKind: ran.failureKind } : {}) };
   }
 
