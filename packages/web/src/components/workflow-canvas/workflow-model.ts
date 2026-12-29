@@ -419,6 +419,7 @@ const STEP_WORDS: { readonly [C in FixedStepCode]: string } = {
   models_forbidden: 'This step runs an adapter, not models',
   brief_forbidden: 'Only model steps take a brief',
   output_forbidden: 'Only model steps have an output',
+  check_forbidden: 'Only a Merge step can check before merging',
   brief_blank: 'The brief can’t be blank',
   output_unknown: 'This output isn’t one Relay knows',
   output_review_verdict: 'A Review step’s output is its verdict',

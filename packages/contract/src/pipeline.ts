@@ -91,6 +91,8 @@ export interface WorkflowStep {
   readonly max_retries: number;
   readonly timeout_ms: number | null;
   readonly idle_timeout_ms: number | null;
+  /** A merge step only: run the project's checks before merging. Absent: true. */
+  readonly checkBeforeMerge?: boolean;
   readonly token_or_cost_cap?: number;
   /** A model step's playbook: extra instructions its task carries. Absent: none. */
   readonly brief?: string;
@@ -180,7 +182,7 @@ const build = (retries: number, brief = BUILD_BRIEF): WorkflowStep => modelStep(
 const test = (wall: number, enabled = false): WorkflowStep => adapterStep('test', 'command', 'project-check', enabled, 0, wall);
 const repair = (retries: number): WorkflowStep => modelStep('repair', 'repair', retries, REPAIR_BRIEF);
 const REVIEW = modelStep('review', 'review', 1, REVIEW_BRIEF);
-const MERGE = adapterStep('merge', 'merge', 'merge-queue', true, 3, 10);
+const MERGE = adapterStep('merge', 'merge', 'merge-queue', true, 3, 20);
 
 type Template = Omit<Workflow, 'id'>;
 
@@ -254,7 +256,7 @@ export const RESERVED_STEP_NAMES = ['resolve_conflict', 'rebase_repair', 'replan
 
 type StepProblemCode =
   | 'step_name_missing' | 'step_name_reserved' | 'step_type_unknown'
-  | 'adapter_forbidden' | 'adapter_missing' | 'models_forbidden' | 'brief_forbidden' | 'output_forbidden'
+  | 'adapter_forbidden' | 'adapter_missing' | 'models_forbidden' | 'brief_forbidden' | 'output_forbidden' | 'check_forbidden'
   | 'models_repeat' | 'brief_blank' | 'output_unknown' | 'output_review_verdict' | 'output_verdict_only_review'
   | 'output_repair_code' | 'parallel_models_invalid' | 'output_code_worktree' | 'output_release_report'
   | 'max_retries_invalid' | 'timeout_invalid' | 'idle_timeout_invalid' | 'cap_invalid';
@@ -355,6 +357,7 @@ function limitProblems(step: WorkflowStep): WorkflowProblem[] {
   if (!Number.isInteger(step.max_retries) || step.max_retries < 0) problems.push(stepProblem(step, 'max_retries_invalid', 'max_retries must be a whole number of 0 or more'));
   if (!validTimeout(step.timeout_ms)) problems.push(stepProblem(step, 'timeout_invalid', 'timeout_ms must be null or a whole number above 0'));
   if (!validTimeout(step.idle_timeout_ms)) problems.push(stepProblem(step, 'idle_timeout_invalid', 'idle_timeout_ms must be null or a whole number above 0'));
+  if (step.checkBeforeMerge !== undefined && step.step_type !== 'merge') problems.push(stepProblem(step, 'check_forbidden', 'only a merge step can check before merging'));
   if (step.token_or_cost_cap !== undefined && !(Number.isFinite(step.token_or_cost_cap) && step.token_or_cost_cap > 0)) {
     problems.push(stepProblem(step, 'cap_invalid', 'token_or_cost_cap must be a finite number above 0'));
   }

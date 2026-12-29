@@ -182,6 +182,7 @@ const workflowStep = obj({
   adapter: str('What an adapter step runs (omit when none).'),
   timeout_ms: { type: ['integer', 'null'], minimum: 1, description: 'Total time in milliseconds. Omit or set to null for no limit.' },
   idle_timeout_ms: int('How long in milliseconds the step may go quiet (omit when none).', 1), token_or_cost_cap: num('The step\'s spending cap, above 0.'),
+  checkBeforeMerge: bool('A merge step only: run the project\'s checks before merging. Omit for on.'),
   brief: str(`A model step's playbook: instructions its task carries, at most ${STEP_BRIEF_MAX_CHARS} characters. Omit to keep the saved one; "" clears it.`),
   output: choice(STEP_OUTPUT_KINDS, 'What a model step leaves behind (omit for what its type implies): "verdict" on a review step only.'),
   parallelModels: int('2 or 3 run that many of the top models at once; 1 (default) runs one. Only a review step, or a thinking step that outputs a report, slices or nothing, may use 2 or 3.', 1, 3),

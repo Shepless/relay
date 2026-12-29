@@ -15,6 +15,8 @@ import {
   type WorkflowDefinition,
   type WorkflowStep,
 } from './index';
+import { workflowDefinition } from './rpc/common';
+import { validateToolArgs } from './tool-schemas';
 
 const { feature, research, release, architecture, ui_design: ui } = DEFAULT_WORKFLOW_TEMPLATES;
 const step = (workflow: WorkflowDefinition, name: string): WorkflowStep => workflow.steps.find((s) => s.step_name === name)!;
@@ -35,7 +37,7 @@ test('all nine built-in workflows validate, and only the delivery ones merge', (
       if (isModelStepType(each.step_type)) expect(each).toMatchObject({ timeout_ms: null, idle_timeout_ms: 1_200_000 });
       else {
         const checkMinutes = ['feature', 'bugfix'].includes(slug) ? 20 : 15;
-        const minutes: Record<string, number> = { test: checkMinutes, verify: 20, merge: 10, publish: 30, human_gate: 1440, release_gate: 1440 };
+        const minutes: Record<string, number> = { test: checkMinutes, verify: 20, merge: 20, publish: 30, human_gate: 1440, release_gate: 1440 };
         expect(each).toMatchObject({ timeout_ms: minutes[each.step_name]! * 60_000, idle_timeout_ms: null });
       }
       // release notes are deterministic, so only the other model steps carry a craft brief
@@ -86,6 +88,23 @@ test('a step is refused when routed the wrong way, with bad models or with bad l
     'investigate: idle_timeout_ms must be null or a whole number above 0', 'investigate: token_or_cost_cap must be a finite number above 0',
     'gate: needs an adapter', 'gate: must not list models',
   ]);
+});
+
+test('checkBeforeMerge is a merge-step switch: refused elsewhere, optional (on) on merge, accepted by the RPC and tool schemas', () => {
+  const withMerge = (change: object): WorkflowDefinition => ({ ...feature, steps: feature.steps.map((each) => (each.step_type === 'merge' || each.step_name === 'review' ? { ...each, ...change } : each)) });
+  expect(workflowProblems(withMerge({ checkBeforeMerge: false }))).toEqual(['review: only a merge step can check before merging']);
+  expect(step(feature, 'merge')).not.toHaveProperty('checkBeforeMerge');
+  const plain: WorkflowDefinition = { ...feature };
+  delete (plain as { builtIn?: boolean }).builtIn;
+  const merge = (checkBeforeMerge: boolean | undefined): WorkflowDefinition => ({ ...plain, steps: feature.steps.map((each) => (each.step_type === 'merge' ? { ...each, checkBeforeMerge } : each)) });
+  for (const value of [true, false]) {
+    expect(workflowProblems(merge(value))).toEqual([]);
+    expect(workflowDefinition.parse(merge(value)).steps.find((each) => each.step_type === 'merge')?.checkBeforeMerge).toBe(value);
+    const toolStep = { step_name: 'merge', step_type: 'merge', enabled: true, models: [], max_retries: 3, adapter: 'merge-queue', checkBeforeMerge: value };
+    expect(validateToolArgs('workflow', { action: 'save', workflow: { slug: 'x', title: 'X', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only', steps: [toolStep] } })).toBeNull();
+  }
+  expect(workflowDefinition.safeParse(plain).ok).toBe(true);
+  expect(workflowDefinition.safeParse(merge('no' as unknown as boolean)).ok).toBe(false);
 });
 
 test('parallelModels: 1 anywhere, 2 or 3 only on review steps and read-only thinking steps', () => {

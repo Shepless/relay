@@ -114,6 +114,7 @@ const workflowStep: Schema<WorkflowStep> = object({
   max_retries: count,
   timeout_ms: nullable(number({ integer: true, min: 1 })),
   idle_timeout_ms: nullable(number({ integer: true, min: 1 })),
+  checkBeforeMerge: optional(boolean()),
   token_or_cost_cap: optional(number({ min: 0 })),
   brief: optional(string()),
   output: optional(oneOf(STEP_OUTPUT_KINDS)),
