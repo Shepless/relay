@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
 import { externalFor, type ExternalMcp } from '../acp/external-mcp';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
-import type { BoxFactory } from '../sandbox/job-box';
+import type { BoxFactory, SessionBoxer } from '../sandbox/job-box';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths, revParse, runGit } from '../git/git';
 import { reviewerCount, reviewRound } from './dual-review';
@@ -950,7 +950,7 @@ async function sendTurn(
 interface TurnPlan {
   readonly builds: TurnBuild | undefined;
   readonly buildFiles: readonly string[];
-  readonly task: (inputs?: JobInputs) => Promise<string>;
+  readonly task: (inputs?: JobInputs, boxed?: boolean) => Promise<string>;
 }
 
 async function planTurn(
@@ -964,8 +964,8 @@ async function planTurn(
   const ask = absent ? `${asked}\n\n${NO_TOOLS_HERE}` : asked;
   if (!conflicted) recordDispatchHandoff(deps.conn, deps.blobs, context.dispatchId, { ...handoffOf(deps.conn, context), text: ask });
   const audience = conflicted ? 'none' : context.step.step_type === 'review' ? 'review' : 'build';
-  const task = (inputs?: JobInputs): Promise<string> =>
-    buildSliceTask(deps.conn, deps.recordsDir, { id: context.sliceId, title: source.title, plan: source.plan }, audience, ask, inputs);
+  const task = (inputs?: JobInputs, boxed?: boolean): Promise<string> =>
+    buildSliceTask(deps.conn, deps.recordsDir, { id: context.sliceId, title: source.title, plan: source.plan }, audience, ask, inputs, boxed);
   return { builds, buildFiles: scope.buildFiles, task };
 }
 
@@ -976,8 +976,9 @@ const localBox = (deps: LiveDeps, { launch, providerKey }: RunnerLaunch, place: 
 /** The step's ACP session: here, or on the worker its turn was `sent` to. */
 async function startSession(
   deps: LiveDeps, context: StepContext, { route, launch }: Routed,
-  { sent, sessionId, agentName, place, budget, toolsAbsent: absent }: {
+  { sent, sessionId, agentName, place, budget, toolsAbsent: absent, box }: {
     sent: Sent | undefined; sessionId: string; agentName: string; place: Workplace; budget: ResourceBudget | undefined; toolsAbsent: boolean | undefined;
+    box: SessionBoxer | undefined;
   },
 ): Promise<AcpSession> {
   // A worker's own sign-in failing says nothing about this computer's subscription.
@@ -985,8 +986,6 @@ async function startSession(
   const external = sent ? { servers: [] } : await externalFor(deps.externalMcp, 'delivery');
   // The project's own tools, as a remote worker gets them; a turn sent to a worker is given that worker's.
   const tools = sent || absent ? {} : await deps.worktrees.toolsEnv(place.cwd, { signal: context.signal, onOutput: beating(deps.now, context.heartbeat) });
-  // A turn sent to a worker is that worker's to box (its own lifecycle); only a local runner is boxed here.
-  const box = sent ? undefined : await localBox(deps, launch, place);
   return AcpSession.start({
     conn: deps.conn, blobs: deps.blobs, spawn: sent?.spawn ?? deps.spawn, ...(box ? { box } : {}), tools: deps.tools, toolBridge: launch.toolBridge, route, now: deps.now, cwd: place.cwd, env: { ...launch.launch.env, ...tools }, externalMcp: external.servers,
     dialect: dialectFor(launch.providerKey), agentName, command: [launch.launch.command, ...launch.launch.args],
@@ -1018,11 +1017,13 @@ async function runTurn(deps: LiveDeps, context: StepContext, routed: Routed, opt
     ? await sendTurn(deps, context, routed, place.build, placed, { sessionId, instructions: agent.instructions, task: plan.task })
     : undefined;
   try {
-    const acp = await startSession(deps, context, routed, { sent, sessionId, agentName: agent.name, place, budget, toolsAbsent: absent });
+    // A turn sent to a worker is that worker's to box (its own lifecycle); only a local runner is boxed here.
+    const box = sent ? undefined : await localBox(deps, routed.launch, place);
+    const acp = await startSession(deps, context, routed, { sent, sessionId, agentName: agent.name, place, budget, toolsAbsent: absent, box });
     return await whileSession(acp, context.signal, async () => {
       plan ??= await planned();
       sent?.record();
-      const end = await acp.prompt(sent?.prompt ?? await promptOf(deps, { sessionId, instructions: agent.instructions, task: await plan.task() }), 'step');
+      const end = await acp.prompt(sent?.prompt ?? await promptOf(deps, { sessionId, instructions: agent.instructions, task: await plan.task(undefined, box !== undefined) }), 'step');
       sent?.job.lost.throwIfAborted(); // a lost worker ends the turn as failed: that is an interruption, not a failure
       const usage = turnUsage(deps.conn, context.dispatchId, end.usage);
       const ran = { route, usage };

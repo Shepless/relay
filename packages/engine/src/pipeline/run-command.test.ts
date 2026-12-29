@@ -224,6 +224,22 @@ describe('safety box', () => {
     box.release();
   });
 
+  test('a run the enforced box refused a path is a plain-English did_not_run naming it, never a failure to repair; unboxed it stays a failure', async () => {
+    const box = boxed();
+    // Relay may change the box's real Home, which the box keeps from its jobs
+    const blocked = join(box.siteDir, 'real-home', 'secret.txt');
+    const command = `echo "EACCES: permission denied, open '${blocked}'" >&2; exit 1`;
+    const denied = await runCommand({ command, cwd: dir, sandbox: box });
+    if (canEnforce()) {
+      expect(denied.classification).toBe('did_not_run');
+      expect(denied.summary).toContain(blocked);
+      expect(denied.output).toContain('safety box blocked');
+      // an install or setup script failing reports only the tail: the message is kept at its end
+      expect(denied.outputTail.slice(-4000)).toContain(`safety box blocked this command from using ${blocked}`);
+    } else expect(denied.classification).toBe('tests_failed'); // an unenforced box cannot have refused anything
+    expect((await runCommand({ command, cwd: dir })).classification).toBe('tests_failed');
+  });
+
   test('a run that cannot start, is stopped first or lacks its install still releases the box', async () => {
     const stopped = new AbortController();
     stopped.abort();

@@ -9,6 +9,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { boxedLaunch, type JobBox } from '../sandbox/box';
+import { boxDenial, denialMessage } from '../sandbox/denial';
 import { checkBudget, contain, type Contained, type ContainmentEnvironment, type ResourceBudget } from './containment';
 import { excerptFailures, excerptWithVerdicts, stripAnsi } from './log-excerpt';
 import { OutputTap, type TestCounts } from './output-tap';
@@ -203,7 +204,9 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
     if (spawnError !== null) output.add(`\n${spawnError.message}`);
     tap.end();
     const text = output.text();
-    const classification = classify(exit.code, ended, spawnError, { text, tap, cwd: options.cwd });
+    // a boxed command the box refused a path is not a fault in the code
+    const denied = options.sandbox !== undefined && ended === null && spawnError === null && exit.code !== 0 ? boxDenial(text, options.sandbox) : null;
+    const classification = denied === null ? classify(exit.code, ended, spawnError, { text, tap, cwd: options.cwd }) : 'did_not_run';
     const passed = classification === 'passed';
     const durationMs = Date.now() - started;
     const kept = passed || log === null ? Promise.resolve(null) : writeLog(options.logPath, log.text());
@@ -215,12 +218,12 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
         classification,
         exitCode: exit.code,
         signal: exit.signal,
-        output: passed ? excerptFailures(text, OUTPUT_CHARS) : excerptWithVerdicts(text, tap.verdicts(), OUTPUT_CHARS),
-        outputTail: output.tail(),
+        output: passed ? excerptFailures(text, OUTPUT_CHARS) : withDenial(excerptWithVerdicts(text, tap.verdicts(), OUTPUT_CHARS), denied),
+        outputTail: denied === null ? output.tail() : `${output.tail().slice(-(TAIL_CHARS / 2))}\n\n${denialMessage(denied)}`,
         counts: tap.counts(exit.code),
         logPath,
         durationMs,
-        summary: summarise(classification, exit, ended, spawnError),
+        summary: denied === null ? summarise(classification, exit, ended, spawnError) : denialMessage(denied),
         telemetry: telemetryOf(options, metrics),
       });
     });
@@ -380,6 +383,9 @@ function telemetryOf(options: Pick<CommandOptions, 'budget' | 'leaseWaitMs'>, me
     ...metrics,
   };
 }
+
+/** A box denial leads the output, so it is the first thing read. */
+const withDenial = (output: string, denied: string | null): string => (denied === null ? output : `${denialMessage(denied)}\n\n${output}`);
 
 function notRun(summary: string, started: number, options: Pick<CommandOptions, 'budget' | 'leaseWaitMs'> = {}): CommandResult {
   return {

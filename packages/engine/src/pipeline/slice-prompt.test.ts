@@ -60,3 +60,11 @@ test('attached records are named by absolute path, kind, source and note, a miss
   expect(await buildSliceTask(conn, recordsDir, slice, 'review', 'Review.')).toContain('check it against them');
   expect(await buildSliceTask(conn, recordsDir, slice, 'none', 'Resolve.')).toBe('# Slice: Slice s1\n\nBuild the thing.\n\n# Step\n\nResolve.');
 });
+
+test('a boxed step is told, in one line, that stash and extra branches are unavailable; an unboxed one is not', async () => {
+  const { conn, recordsDir } = project();
+  const boxed = await buildSliceTask(conn, recordsDir, slice, 'build', 'Do it.', undefined, true);
+  expect(boxed).toMatch(/safety box.*git stash.*branches/);
+  expect(boxed.endsWith('# Step\n\n' + boxed.split('# Step\n\n')[1])).toBe(true);
+  expect(await buildSliceTask(conn, recordsDir, slice, 'build', 'Do it.')).not.toContain('safety box');
+});
