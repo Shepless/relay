@@ -42,6 +42,7 @@ test('text that is not JSON is refused as such', () => {
   const result = parseChartSpec('{ type: bar');
   expect(result.ok).toBe(false);
   if (!result.ok) expect(result.reason).toMatch(/^chart spec is not valid JSON: /);
+  expect(parseChartSpec('').ok).toBe(false);
 });
 
 test('row-based and parallel-array shorthands are read as the canonical spec', () => {
