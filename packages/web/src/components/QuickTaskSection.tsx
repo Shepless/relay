@@ -14,6 +14,7 @@ import { RailItem } from './relay/Templates';
 import { SLICE_STATUS_TONE, StatusDot } from './relay/Status';
 import { Icon } from './relay/Icon';
 import { WorkStatus } from './SliceRow';
+import { ChecksOffChip, useRailSlice } from './SliceStepTrack';
 import { TicketLink } from './TicketLink';
 import { ago, statusText } from './work-index';
 
@@ -72,6 +73,7 @@ function QuickTaskRow({ projectId, task, selected, onOpen }: RowProps) {
   const phone = useMediaQuery(BELOW_MD);
   const [error, setError] = useState<string | null>(null);
   const status = sliceStatusOf(task);
+  const live = useRailSlice(projectId, task.sliceId);
   const step = status.kind === 'building' || status.kind === 'retrying' ? task.currentStep : null;
   const promote = promotionOf(task) === null ? null : (
     <>
@@ -85,8 +87,8 @@ function QuickTaskRow({ projectId, task, selected, onOpen }: RowProps) {
         icon="wrench"
         title={plainTitle(task.title)}
         link={<TicketLink projectId={projectId} ticket={task.ticket} />}
-        cue={ago(task.updatedAt)}
-        badge={<WorkStatus tone={SLICE_STATUS_TONE[status.kind]} word={statusText(status, step === null ? null : { text: step, tone: 'step' })} />}
+        cue={<>{ago(task.updatedAt)}{live?.checksOff && <ChecksOffChip />}</>}
+        badge={<WorkStatus tone={SLICE_STATUS_TONE[status.kind]} word={statusText(status, step === null ? null : { text: step, tone: 'step' }, live?.mergeActivity)} />}
         actions={phone ? null : promote}
         onClick={() => onOpen(task.sliceId)}
       />

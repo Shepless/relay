@@ -1,5 +1,6 @@
-import { isDone, sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { isDone, sliceStatusOf, type MergeActivity, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { WorkTypeLabel, workTypeFromSlug, type StatusTone } from './relay/Status';
+import { statusWords } from './roadmap-card-model';
 import { duration } from './SliceStepTrack';
 
 /**
@@ -116,8 +117,14 @@ export function SliceWorkType({ slug }: { readonly slug: string }) {
   return <WorkTypeLabel type={type} {...(type === 'custom' ? { label: slug } : {})} />;
 }
 
-/** The status word of a slice, with the step it is on while it runs or retries: `Running · build`. */
-export const statusText = (status: SliceStatus, cue: Cue | null): string => (cue?.tone === 'step' ? `${status.label} · ${cue.text}` : status.label);
+/**
+ * The status word of a slice: the live merge phase, the sign-off pause or failing checks in place of the generic word,
+ * else the step it is on while it runs or retries (`Running · build`).
+ */
+export function statusText(status: SliceStatus, cue: Cue | null, mergeActivity?: MergeActivity): string {
+  const words = statusWords(status, mergeActivity);
+  return cue?.tone === 'step' && words === status.label ? `${words} · ${cue.text}` : words;
+}
 
 export type LaneId = 'needs' | 'running' | 'held' | 'queued' | 'planned' | 'done';
 interface Lane {

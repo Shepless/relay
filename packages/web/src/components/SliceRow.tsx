@@ -2,6 +2,7 @@ import { isDone, type SliceId } from '@relay-v3/contract';
 import { useState, type MouseEvent, type ReactNode } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
+import { useRailSlice, ChecksOffChip } from './SliceStepTrack';
 import { PrBadge } from './PrBadge';
 import { Button } from './relay/Button';
 import { FlatList, FlatListRow, StatusRow } from './relay/Panel';
@@ -38,6 +39,13 @@ function countsOf({ slice, status }: Entry): string | null {
   return parts.length === 0 ? null : parts.join(' · ');
 }
 
+/** The row's one cue (a step is already in the status word) beside the neutral "Checks off" chip. */
+function RowCue({ cue, checksOff }: { readonly cue: ReturnType<typeof cueOf>; readonly checksOff: boolean }) {
+  const shown = cue !== null && cue.tone !== 'step';
+  if (!shown && !checksOff) return null;
+  return <>{shown && <CueText cue={cue} />}{checksOff && <ChecksOffChip />}</>;
+}
+
 interface SliceRowProps {
   readonly projectId: string;
   readonly entry: Entry;
@@ -57,6 +65,7 @@ export function SliceRow({ projectId, entry, index, layout, opened, highlighted,
   const { slice, code, status } = entry;
   const selected = opened === slice.sliceId;
   const cue = cueOf(entry, index);
+  const live = useRailSlice(projectId, slice.sliceId);
   const quick = layout === 'inline' ? quickOf(entry, index) : null;
   const run = async (event: MouseEvent, act: Quick) => {
     // a click on the action must not also open the row
@@ -80,8 +89,8 @@ export function SliceRow({ projectId, entry, index, layout, opened, highlighted,
         workType={workTypeFromSlug(slice.workflowSlug)}
         meta={countsOf(entry)}
         link={slice.prUrl ? <PrBadge url={slice.prUrl} number={slice.prNumber} state={slice.prState} /> : null}
-        cue={cue === null || cue.tone === 'step' ? null : <CueText cue={cue} />}
-        badge={statusText(status, cue)}
+        cue={<RowCue cue={cue} checksOff={live?.checksOff === true} />}
+        badge={statusText(status, cue, live?.mergeActivity)}
         actions={quick === null ? null : (
           <Button size="sm" variant={quick === 'Stop' ? 'outline' : 'primary'} disabled={busy} onClick={(event) => void run(event, quick)} className="transition-opacity group-focus-within/slice:opacity-100 group-hover/slice:opacity-100 [@media(hover:hover)]:opacity-0 motion-reduce:transition-none">{quick}</Button>
         )}
