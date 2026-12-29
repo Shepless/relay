@@ -18,7 +18,7 @@ test('049 uncaps AI steps and raises short idle limits while preserving model li
     INSERT INTO workflow_step_models (step_id, position, runner, model) VALUES (10, 0, 'claude', 'opus');
   `);
 
-  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 49));
 
   expect(db.prepare('SELECT id, timeout_ms AS wall, idle_timeout_ms AS idle FROM workflow_steps ORDER BY id').all()).toEqual([
     { id: 10, wall: null, idle: 1_200_000 },
