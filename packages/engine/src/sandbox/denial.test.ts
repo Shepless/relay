@@ -55,3 +55,8 @@ test('the message names the blocked path in plain words', () => {
   expect(denialMessage('/home/me/.npmrc')).toContain('/home/me/.npmrc');
   expect(denialMessage('/home/me/.npmrc')).toMatch(/safety box blocked/);
 });
+
+test('a path that only reaches a protected root through a symlink is still a box denial', () => {
+  const linked = { ...box, host: { ...enforcing, realpath: (path: string) => path.replace(/^\/tmp\/sym(?=\/|$)/, '/home/me/.ssh') } };
+  expect(denial('cat: /tmp/sym/id_rsa: Permission denied', linked)).toBe('/tmp/sym/id_rsa');
+});
