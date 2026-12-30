@@ -261,7 +261,8 @@ test('the toolchain key changes with the lockfile, a config or the Node version,
   assert.equal(base, toolchainKey('v22.20.0', read(files)));
   assert.equal(cacheIsStale(base, base), false);
   for (const changed of [toolchainKey('v22.21.0', read(files)), toolchainKey('v22.20.0', read({ ...files, 'package-lock.json': 'c' })),
-    toolchainKey('v22.20.0', read({ ...files, 'tsconfig.test.node.json': '{}' })), toolchainKey('v22.20.0', read({ ...files, 'tsconfig.test.web.json': '{}' })), toolchainKey('v22.20.0', read({ ...files, 'packages/web/tsconfig.json': '{}' }))]) {
+    toolchainKey('v22.20.0', read({ ...files, 'tsconfig.test.node.json': '{}' })), toolchainKey('v22.20.0', read({ ...files, 'tsconfig.test.web.json': '{}' })), toolchainKey('v22.20.0', read({ ...files, 'packages/web/tsconfig.json': '{}' })),
+    toolchainKey('v22.20.0', read({ ...files, 'node_modules/typescript-native/package.json': '7.1.2' }))]) {
     assert.equal(cacheIsStale(base, changed), true);
   }
   assert.equal(cacheIsStale(null, base), true);

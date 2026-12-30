@@ -1,7 +1,9 @@
 {
   "name": "relay-v3",
   "version": "3.32.0",
-  "bin": { "relay": "./dist/relay-cli.mjs" },
+  "bin": {
+    "relay": "./dist/relay-cli.mjs"
+  },
   "private": true,
   "type": "module",
   "engines": {
@@ -12,9 +14,9 @@
   ],
   "scripts": {
     "typecheck": "npm run --silent typecheck:refs && npm run --silent typecheck:tests",
-    "typecheck:refs": "tsc -b",
-    "typecheck:tests": "tsc -b tsconfig.test.node.json tsconfig.test.web.json",
-    "typecheck:tests:web": "tsc -b tsconfig.test.web.json",
+    "typecheck:refs": "./node_modules/typescript-native/bin/tsc -b",
+    "typecheck:tests": "./node_modules/typescript-native/bin/tsc -b tsconfig.test.node.json tsconfig.test.web.json",
+    "typecheck:tests:web": "./node_modules/typescript-native/bin/tsc -b tsconfig.test.web.json",
     "build": "node scripts/build.mjs",
     "test": "vitest run",
     "test:related": "vitest related --run",
@@ -39,6 +41,7 @@
     "knip": "^6.53.0",
     "typescript": "~5.9.2",
     "typescript-eslint": "^8.74.0",
+    "typescript-native": "npm:typescript@^7.1.2",
     "vite": "^7.1.0",
     "vitest": "^3.2.0"
   }

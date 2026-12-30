@@ -3,6 +3,7 @@
   "includeEntryExports": true,
   "ignore": ["fitness/fixtures/**"],
   "ignoreBinaries": ["vm_stat"],
+  "ignoreDependencies": ["typescript-native"],
   "workspaces": {
     ".": {
       "entry": ["scripts/*.mjs", "fitness/*.test.mjs"],

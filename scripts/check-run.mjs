@@ -238,7 +238,7 @@ export function finalReport({ results, skipped }, seconds) {
  * `exports`). Measured (cold / unchanged / one-file edit): the former single `typecheck:tests` 20.1 / 3.7 / 4.6 s for a web leaf, but 19.3 s for
  * a contract edit, whose dependents all re-check; `lint:paths packages/web` 13.5 / 1.0 / 3.9 s (reports/per-worktree-check-caches-cache-timing-measurements.md).
  */
-const TOOLCHAIN_FILES = ['package.json', 'package-lock.json', 'eslint.config.mjs', 'tsconfig.json', 'tsconfig.base.json', 'tsconfig.test.node.json',
+const TOOLCHAIN_FILES = ['package.json', 'package-lock.json', 'node_modules/typescript-native/package.json', 'eslint.config.mjs', 'tsconfig.json', 'tsconfig.base.json', 'tsconfig.test.node.json',
   'tsconfig.test.web.json',
   ...SCOPE_PACKAGES.flatMap((pkg) => [`packages/${pkg}/package.json`, `packages/${pkg}/tsconfig.json`])];
 
