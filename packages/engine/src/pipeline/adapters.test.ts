@@ -1318,11 +1318,12 @@ test('under milestone_branch delivery a slice build starts from its milestone br
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   });
   await run('rb');
-  expect(worktrees.buildFor('rb')?.baseCommit).toBe(tip);
+  expect(worktrees.buildFor('rb')).toMatchObject({ baseCommit: tip, branch: 'quick/slice-s1' });
   conn.prepare("UPDATE project_settings SET delivery_mode = 'direct' WHERE id = 1").run();
   conn.db.exec("INSERT INTO runs (id, slice_id, objective, workflow_slug, workflow_kind, pipeline_json, state, created_at, updated_at) VALUES ('rd', 's1', 'Build', 'feature', 'delivery', '{\"usesWorktree\":1}', 'active', 1, 1)");
   await run('rd');
-  expect(worktrees.buildFor('rd')?.baseCommit).toBe(sh(repo, 'rev-parse', 'main'));
+  // A second build of the same slice never reuses a branch still checked out.
+  expect(worktrees.buildFor('rd')).toMatchObject({ baseCommit: sh(repo, 'rev-parse', 'main'), branch: 'quick/slice-s1-2' });
 
   // A pull request alert's fix starts from that pull request's branch as origin has it now (fetched, never a stale copy),
   // and is refused rather than built on main when origin has no such branch.
@@ -1358,6 +1359,22 @@ test('under milestone_branch delivery a slice build starts from its milestone br
   conn.db.exec("INSERT INTO runs (id, slice_id, objective, workflow_slug, workflow_kind, pipeline_json, state, created_at, updated_at) VALUES ('rh', 's1', 'Build', 'feature', 'delivery', '{\"usesWorktree\":1}', 'active', 1, 1)");
   await run('rh');
   expect([worktrees.buildFor('rh')?.baseCommit, sh(repo, 'rev-parse', 'main')]).toEqual([theirs, theirs]);
+
+  // Build branches read as the work: the milestone's code and the slice's place, then its own ticket, then the milestone's epic over its code.
+  const branchOf = async (runId: string): Promise<string | null | undefined> => {
+    conn.prepare(`INSERT INTO runs (id, slice_id, objective, workflow_slug, workflow_kind, pipeline_json, state, created_at, updated_at)
+      VALUES (?, 's1', 'Build', 'feature', 'delivery', '{"usesWorktree":1}', 'active', 1, 1)`).run(runId);
+    await run(runId);
+    return worktrees.buildFor(runId)?.branch;
+  };
+  conn.db.exec("UPDATE milestones SET code = 'M42' WHERE id = 'm1'");
+  expect(await branchOf('rn')).toBe('M42/01-slice-s1');
+  conn.db.exec(`INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, slice_id, milestone_id, updated_at)
+    VALUES ('t1', 'jira', 'ENG', 'ticket', 'x1', 'eng-1', 'u', 't', 's1', NULL, 1)`);
+  expect(await branchOf('rt')).toBe('M42/ENG-1/slice-s1');
+  conn.db.exec(`INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, slice_id, milestone_id, updated_at)
+    VALUES ('e1', 'jira', 'ENG', 'ticket', 'x9', 'EPIC-9', 'u', 't', NULL, 'm1', 1)`);
+  expect(await branchOf('re')).toBe('EPIC-9/ENG-1/slice-s1');
 });
 
 test.each([

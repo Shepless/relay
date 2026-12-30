@@ -44,6 +44,13 @@ test('a new milestone branch is named for its epic, else its code, and a saved n
   conn.db.exec("INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, milestone_id, updated_at) VALUES ('e1', 'github', 'o/r', 'issue', 'I_9', '#9', 'u', 't', 'm2', 1)");
   expect((await ensureMilestoneBranch(conn, names, { id: 'm2', code: 'M2', branchName: null })).branch).toBe('gh-9/names');
   expect((await ensureMilestoneBranch(conn, names, { id: 'm3', code: 'M3', branchName: 'relay/milestone-M3' })).branch).toBe('relay/milestone-M3');
+  // A caller holding a stale row (branchName null) while a parallel first use already saved, or is still making, the
+  // branch gets that branch, never a `-2` name picked past it that nothing ever created.
+  expect((await ensureMilestoneBranch(conn, names, { id: 'm2', code: 'M2', branchName: null })).branch).toBe('gh-9/names');
+  conn.db.exec("INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES ('m4', 'M4', 'Racing', 4, 1, 1)");
+  await names.ensureMilestoneWorktree('m4', 'M4/racing', sh(repo.repo, 'rev-parse', 'main'));
+  expect((await ensureMilestoneBranch(conn, names, { id: 'm4', code: 'M4', branchName: null })).branch).toBe('M4/racing');
+  expect(conn.prepare("SELECT branch_name AS branch FROM milestones WHERE id = 'm4'").get()).toEqual({ branch: 'M4/racing' });
   const first = repo.repo;
   const from = sh(first, 'rev-parse', 'main');
   sh(first, 'checkout', '--quiet', '-b', 'side');

@@ -137,7 +137,8 @@ test('under milestone_branch delivery, conflict resolution and rebase repair rep
       if (prompt.includes('where its tests now fail')) return writeIn(cwd, 'heal.txt', 'api v2\n');
       if (conflicts) return writeIn(cwd, 'shared.txt', 'one\nBOTH\nthree\n');
       // A sibling lands on the milestone branch while this slice builds; main never moves.
-      milestoneDir = String((engine.conn.prepare("SELECT path FROM worktrees WHERE branch = 'relay/milestone-m1'").get() as { path: string }).path);
+      // Milestone m1 ('Delivery', no code) gets a human-friendly branch on first use.
+      milestoneDir = String((engine.conn.prepare("SELECT path FROM worktrees WHERE branch = 'milestone-m1/delivery'").get() as { path: string }).path);
       if (prompt.includes('Slice s-clash')) {
         writeIn(cwd, 'shared.txt', 'one\nSLICE\nthree\n');
         commit(milestoneDir, { 'shared.txt': 'one\nSIBLING\nthree\n' }, 'sibling edits shared');
@@ -167,7 +168,7 @@ test('under milestone_branch delivery, conflict resolution and rebase repair rep
   // The replayed, resolved tree was set up once, before the merge checked it.
   expect(read(root, 'setups.at-check')!.split('\n').filter((line) => line === 'BOTH')).toEqual(['BOTH']);
   expect(engine.conn.prepare("SELECT last_error AS why FROM step_dispatches WHERE failure_kind = 'merge_conflict'").get())
-    .toEqual({ why: expect.stringContaining('conflicts with relay/milestone-m1 at') });
+    .toEqual({ why: expect.stringContaining('conflicts with milestone-m1/delivery at') });
   expect(await run('s-heal')).toEqual(['build', 'merge', 'post_rebase_repair', 'merge']);
   expect([read(milestoneDir, 'heal.txt'), read(milestoneDir, 'api-heal.txt')]).toEqual(['api v2\n', 'v2\n']);
   expect(sh(repo, 'rev-parse', 'main')).toBe(main);
@@ -223,8 +224,11 @@ test('under pull_request delivery, conflict resolution and rebase repair replay 
     return engine.conn.prepare(`SELECT d.step_name FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id
       WHERE r.slice_id = ? ORDER BY d.rowid`).all(id).map((row) => (row as { step_name: string }).step_name);
   };
-  const pushed = (id: string, file: string): string =>
-    sh(origin, 'show', `relay/slice-${id}:${file}`);
+  // The pull request's branch is the build's own human-friendly one, never a `-2` copy of it.
+  const pushed = (id: string, file: string): string => {
+    expect(engine.conn.prepare('SELECT delivery_branch AS branch FROM slices WHERE id = ?').get(id)).toEqual({ branch: `quick/slice-${id}` });
+    return sh(origin, 'show', `quick/slice-${id}:${file}`);
+  };
 
   expect(await run('s-clash')).toEqual(['build', 'merge', 'resolve_conflict', 'merge']);
   expect(pushed('s-clash', 'shared.txt')).toBe('one\nBOTH\nthree');

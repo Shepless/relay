@@ -8,31 +8,40 @@ const LIST_MS = 10_000;
 export function gitWorktrees(folder: string): Promise<PreviewTarget[]> {
   return new Promise((resolve) => {
     execFile('git', ['-C', folder, 'worktree', 'list', '--porcelain'], { timeout: LIST_MS }, (error, stdout) => {
-      resolve(error ? [] : Promise.all(parseWorktrees(stdout).map(withSlice)));
+      // The own checkout (listed first) holds every landed slice's commits, so it never names one.
+      resolve(error ? [] : Promise.all(parseWorktrees(stdout).map((target, index) => (index === 0 ? target : withSlice(target)))));
     });
   });
 }
 
-/** `relay/<slice uuid>/<run>` (a build worktree) or `relay/slice-<id prefix>` (its pull-request branch). */
-const SLICE_BRANCH = /^relay\/(?:slice-([0-9a-f]{8})$|([0-9a-f]{8}-[0-9a-f-]{27})\/)/;
+/** An older Relay's `relay/<slice uuid>/<run>` (a build worktree) or `relay/slice-<id prefix>` (its pull-request branch). */
+const LEGACY_SLICE_BRANCH = /^relay\/(?:slice-([0-9a-f]{8})$|([0-9a-f]{8}-[0-9a-f-]{27})\/)/;
 
 /**
- * A slice's worktree names its slice (from the branch alone, so the server never opens `project.db`) and, when its newest
- * commit carries that slice's `Slice:` trailer, labels it with the commit's subject; other worktrees pass through.
+ * A slice's worktree names its slice without the server opening `project.db`: an older Relay's branch says it outright;
+ * a human-friendly branch (`quick/fix-the-header`, `M42/ENG-1/...`) by the `Slice:` trailer of its newest commit found on no
+ * other branch, so a fresh build still sitting on its base names nothing. A matching trailer also labels it with that commit's subject.
  */
 async function withSlice(target: PreviewTarget): Promise<PreviewTarget> {
-  const match = target.branch === null ? null : SLICE_BRANCH.exec(target.branch);
+  if (target.branch === null) return target;
+  const match = LEGACY_SLICE_BRANCH.exec(target.branch);
   const fromBranch = match?.[1] ?? match?.[2];
-  if (fromBranch === undefined) return target;
-  const commit = await lastCommit(target.path);
-  const trailed = commit?.sliceId.startsWith(fromBranch) === true;
-  return { ...target, sliceId: trailed ? commit.sliceId : fromBranch, ...(trailed && commit.subject !== '' ? { label: commit.subject } : {}) };
+  const commit = await lastCommit(target.path, fromBranch === undefined ? target.branch : null);
+  const trailed = commit !== null && (fromBranch === undefined || commit.sliceId.startsWith(fromBranch));
+  const sliceId = trailed ? commit.sliceId : fromBranch;
+  if (sliceId === undefined) return target;
+  return { ...target, sliceId, ...(trailed && commit.subject !== '' ? { label: commit.subject } : {}) };
 }
 
-/** The newest commit's subject and `Slice:` trailer, or null when there is no commit or trailer yet. */
-function lastCommit(folder: string): Promise<{ readonly subject: string; readonly sliceId: string } | null> {
+/**
+ * The newest commit's subject and `Slice:` trailer, or null when there is no commit or trailer yet. Given `ownBranch`, only
+ * commits on no other local branch (or remote copy of one) count, so a base inherited from the target branch is not read as the slice's.
+ */
+function lastCommit(folder: string, ownBranch: string | null): Promise<{ readonly subject: string; readonly sliceId: string } | null> {
+  // `--exclude` before `--branches`/`--remotes` takes names relative to `refs/heads/` and `refs/remotes/`.
+  const only = ownBranch === null ? [] : ['--not', `--exclude=${ownBranch}`, '--branches', `--exclude=*/${ownBranch}`, '--remotes'];
   return new Promise((resolve) => {
-    execFile('git', ['-C', folder, 'log', '-1', '--format=%s%x00%(trailers:key=Slice,valueonly,separator=%x00)'], { timeout: LIST_MS }, (error, stdout) => {
+    execFile('git', ['-C', folder, 'log', '-1', '--format=%s%x00%(trailers:key=Slice,valueonly,separator=%x00)', 'HEAD', ...only], { timeout: LIST_MS }, (error, stdout) => {
       const [subject = '', sliceId = ''] = error ? [] : stdout.split('\0').map((part) => part.trim());
       resolve(sliceId === '' ? null : { subject, sliceId });
     });

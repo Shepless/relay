@@ -41,12 +41,16 @@ const SET_MILESTONE_PR_STATE = 'UPDATE milestones SET pr_state = ? WHERE id = ?'
 export async function ensureMilestoneBranch(
   conn: SqlConnection, worktrees: Worktrees, milestone: { readonly id: string; readonly code: string | null; readonly branchName: string | null },
 ): Promise<{ readonly branch: string; readonly worktree: Worktree }> {
-  // A saved name is kept verbatim: its pull request and checkouts already use it.
-  const branch = milestone.branchName ?? await pickAvailableBranch(
+  // A saved name is kept verbatim: its pull request and checkouts already use it. Re-read, since the caller's row may predate a parallel first use.
+  const saved = milestone.branchName ?? (conn.prepare(MILESTONE).get(milestone.id) as { branchName: string | null } | undefined)?.branchName ?? null;
+  const picked = saved ?? await pickAvailableBranch(
     worktrees.project.repoDir,
     formatMilestoneBranch({ ...resolveBranchContext(conn, { milestoneId: milestone.id }), fallbackId: milestone.id }),
   );
-  const worktree = await worktrees.ensureMilestoneWorktree(milestone.id, branch, await worktrees.mainHead());
+  const worktree = await worktrees.ensureMilestoneWorktree(milestone.id, picked, await worktrees.mainHead());
+  // A first use already in flight (or a live worktree) hands back its own branch, which seeing it in `refs/heads` made us
+  // pick past: that branch is the milestone's, never the unmade one we picked.
+  const branch = worktree.branch ?? picked;
   conn.transaction(() => (conn.prepare(SET_BRANCH).run(branch, milestone.id), conn.changed('milestones', milestone.id)));
   return { branch, worktree };
 }

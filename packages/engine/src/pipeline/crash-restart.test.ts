@@ -259,7 +259,9 @@ test('a build whose merge check passed before a crash lands on restart as that c
     expect(interrupted).toEqual({ outcome: 'interrupted', phase: 'pushing', basis: 'as_built', checked: 1, commitId: tested });
 
     expect(await resumeMerge(repo, after, clock, github.run)).toBe(0);
-    expect(sh(origin, 'rev-parse', 'relay/slice-s1')).toBe(tested);
+    // A build from an older Relay (`relay/s1`) delivers on a fresh human-friendly branch, saved for retries.
+    expect(sh(origin, 'rev-parse', 'quick/slice-s1')).toBe(tested);
+    expect(after.prepare("SELECT delivery_branch AS branch FROM slices WHERE id = 's1'").get()).toEqual({ branch: 'quick/slice-s1' });
     expect(after.prepare("SELECT pr_number AS number FROM slices WHERE id = 's1'").get()).toEqual({ number: 7 });
     after.db.close();
   } finally {

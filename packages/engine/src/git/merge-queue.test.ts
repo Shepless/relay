@@ -577,7 +577,7 @@ test('pull_request mode pushes the slice, opens, edits and auto-merges its pull 
   const merged = sh(github, 'rev-parse', 'HEAD');
   expect([sh(repo.repo, 'rev-parse', 'main'), read(repo.repo, 'c.txt')]).toEqual([merged, 'c']);
   expect(landed).toEqual([{ sliceId: 's3', from: main, to: merged, paths: ['c.txt'], retested: false }]);
-  expect(sh(repo.repo, 'branch', '--list', 'relay/slice-*')).toBe('');
+  expect(sh(repo.repo, 'branch', '--list', 'quick/slice-*')).toBe('');
   expect(worktrees.buildFor(String(runtimeRow(conn, 's1').run_id))).toBeUndefined();
 
   // Hold each response until the watchdog has closed the dispatch, including both list outcomes.
@@ -727,7 +727,7 @@ test.each(['pull_request', 'milestone_branch'])('a quick task in a %s project op
   expect(sh(repo.repo, 'rev-parse', 'main')).toBe(main);
 });
 
-test('a retried pull request keeps the branch saved on the slice, even an old relay/ one', async () => {
+test('a pull request goes out on its build\'s human-friendly branch, and a retry keeps the branch saved on the slice, even an old relay/ one', async () => {
   addOrigin(repo.root, repo.repo);
   const conn = testProject();
   setSettings(conn, "delivery_mode = 'pull_request'");
@@ -741,6 +741,19 @@ test('a retried pull request keeps the branch saved on the slice, even an old re
   expect(await runner.run('q')).toEqual({ status: 'done' });
   expect(github.calls).toContainEqual(expect.stringContaining('pr create --head relay/slice-q --base main'));
   expect(conn.prepare("SELECT delivery_branch AS branch FROM slices WHERE id = 'q'").get()).toEqual({ branch: 'relay/slice-q' });
+
+  // A milestone slice linked to a ticket, built (as `workplace` names it) on `M42/ENG-1/...`: its pull request uses that
+  // very branch, never a `-2` copy picked past the build's own still-checked-out branch.
+  conn.db.exec(`UPDATE milestones SET code = 'M42' WHERE id = 'm1'`);
+  addSlice(conn, 's1');
+  conn.db.exec(`INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, slice_id, milestone_id, updated_at)
+    VALUES ('t1', 'jira', 'ENG', 'ticket', 'x1', 'ENG-1', 'u', 't', 's1', NULL, 1)`);
+  runner.start('s1', FLOW);
+  const build = await worktrees.createBuild(String(runtimeRow(conn, 's1').run_id), 'M42/ENG-1/slice-s1');
+  commit(build.path, { 'a.txt': 'a' }, 's1');
+  expect(await runner.run('s1')).toEqual({ status: 'done' });
+  expect(github.calls).toContainEqual(expect.stringContaining('pr create --head M42/ENG-1/slice-s1 --base main'));
+  expect(conn.prepare("SELECT delivery_branch AS branch FROM slices WHERE id = 's1'").get()).toEqual({ branch: 'M42/ENG-1/slice-s1' });
 });
 
 test('a quick task that cannot open a pull request in a milestone_branch project holds with what to do', async () => {

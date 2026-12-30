@@ -716,7 +716,11 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const body = [intent, `Slice: ${context.sliceId}`, 'Opened by Relay.'].filter(Boolean).join('\n\n');
     const last = conn.prepare(PUSHED).get(context.sliceId) as { prNumber: number | null; pushedSha: string | null; deliveryBranch: string | null };
     // A branch saved by an earlier push (or an older Relay) is reused verbatim so a retry updates the same pull request.
-    const branch = last.deliveryBranch ?? await pickAvailableBranch(repo, formatSliceBranch(resolveBranchContext(conn, { sliceId: context.sliceId })));
+    // Otherwise the build's own branch already carries the slice's human-friendly name (picking again would only see it
+    // taken and add `-2`); a build from an older Relay (`relay/...`) gets a fresh name.
+    const branch = last.deliveryBranch ?? (build.branch !== null && !build.branch.startsWith('relay/')
+      ? build.branch
+      : await pickAvailableBranch(repo, formatSliceBranch(resolveBranchContext(conn, { sliceId: context.sliceId }))));
     this.record(context, 'pushing');
     const pushed = await pushBranch(repo, run, branch, tip, pushLeaseFor(last.pushedSha, last.prNumber));
     if (!pushed.ok) return refused(lane, `Could not push ${branch}: ${pushed.reason}`);
