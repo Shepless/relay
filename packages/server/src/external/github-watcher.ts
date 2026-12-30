@@ -1,7 +1,7 @@
 import {
   ciFingerprint, conflictFingerprint, GITHUB_PR_DETAIL_QUERY, GITHUB_VIEWER_PULLS_QUERY, parsePrDetailResponse, parsePrStatusResponse, parseViewerPullsResponse,
   prStatusQuery, reviewFingerprint,
-  settleConflict, type GithubPrDetail, type GithubPrStatus,
+  settleConflict, type GithubPrDetail, type GithubWebhookTarget, type GithubPrStatus,
 } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { runProgram } from '../providers/launch';
@@ -18,6 +18,12 @@ export interface GithubWatcherOptions {
   readonly now: () => number;
   /** How often the timer looks for due pull requests. */
   readonly tickMs?: number;
+  /** Repositories whose webhook is verified: they fall back to slow safety checks. Read fresh at each use. */
+  readonly instantRepos?: () => ReadonlySet<string>;
+  /** Starts a one-shot timer and returns its cancel; injected so tests never wait on real time. */
+  readonly schedule?: (fn: () => void, ms: number) => () => void;
+  /** Called when a linked Relay pull request is seen merged or closed, so its project can be told without waiting. */
+  readonly onLinkedPrSettled?: (projectId: string) => void;
 }
 
 const TICK_MS = 30_000;
@@ -25,6 +31,15 @@ const GH_TIMEOUT_MS = 30_000;
 /** A healthy pull request is looked at about this often; GitHub's limit is 5,000 points an hour and a batch costs one. */
 const POLL_MS = 2 * 60_000;
 /** A pull request GitHub no longer shows (deleted or inaccessible) is looked at hourly until its project reports it gone. */
+/** A repository with a verified webhook is only re-read this often, as a silent safety net. */
+const INSTANT_POLL_MS = 10 * 60_000;
+/** After a read that a webhook caused, one more read follows this much later to catch a state GitHub had not settled yet. */
+const FOLLOW_UP_MS = 20_000;
+/** A burst of webhooks is read once: after this much quiet, or at most this long after the first. */
+const NUDGE_QUIET_MS = 1_000;
+const NUDGE_CAP_MS = 5_000;
+/** Webhooks announcing new pull requests trigger a discovery at most this often. */
+const NUDGE_DISCOVER_MIN_MS = 15_000;
 const GONE_POLL_MS = 60 * 60_000;
 const BACKOFF_BASE_MS = 60_000;
 const BACKOFF_MAX_MS = 60 * 60_000;
@@ -33,6 +48,8 @@ const BATCH = 20;
 const DUE_LIMIT = 100;
 /** The signed-in user's own pull requests are looked for this often, in at most three pages of a hundred. */
 const DISCOVER_MS = 5 * 60_000;
+/** With every watched repository verified, new pull requests also arrive by webhook, so discovery is only a safety net. */
+const DISCOVER_INSTANT_MS = 30 * 60_000;
 const DISCOVER_PAGES = 3;
 const DISCOVER_PAGE_SIZE = 100;
 /** Below this many GitHub points left, discovery waits for the reset so the status checks of owned pull requests keep their budget. */
@@ -64,6 +81,14 @@ export class GithubWatcher {
   private pausedUntil = 0;
   /** When the next look for the user's own pull requests is due. */
   private discoverAt = 0;
+  private lastNudgeDiscoverAt = -Infinity;
+  /** The wake timer of a nudge burst, and when that burst began (for the cap). */
+  private cancelWake: (() => void) | undefined;
+  private burstStart = 0;
+  /** A nudge landed during a look: it runs once more, and the rows the nudge touched are made due again first. */
+  private again = false;
+  private lateNudges: Parameters<GlobalStore['githubPulls']['nudge']>[] = [];
+  private cancelFollowUp: (() => void) | undefined;
 
   constructor(private readonly options: GithubWatcherOptions) {}
 
@@ -82,7 +107,43 @@ export class GithubWatcher {
     this.armed = false;
     clearTimeout(this.timer);
     this.timer = undefined;
+    this.cancelWake?.();
+    this.cancelWake = undefined;
+    this.cancelFollowUp?.();
+    this.cancelFollowUp = undefined;
     await this.running;
+  }
+
+  /** A webhook arrived for `target.repo`: the affected pull requests become due and one look follows once the burst settles. */
+  nudge(target: GithubWebhookTarget): void {
+    const { store, now } = this.options;
+    if (target.repo === null || this.stopped) return;
+    const rows = { prNumbers: target.prNumbers, ...(target.headSha === null ? {} : { headSha: target.headSha }), wholeRepo: target.wholeRepo };
+    store.githubPulls.nudge(target.repo, rows);
+    if (target.discover && now() - this.lastNudgeDiscoverAt >= NUDGE_DISCOVER_MIN_MS) {
+      this.lastNudgeDiscoverAt = now();
+      this.discoverAt = 0;
+    }
+    if (this.running) {
+      // the row being read would have its nudge overwritten when its check is stored, so it is re-applied afterwards
+      this.again = true;
+      this.lateNudges.push([target.repo, rows]);
+      return;
+    }
+    this.burstStart = this.cancelWake === undefined ? now() : this.burstStart;
+    this.cancelWake?.();
+    const wait = Math.max(0, Math.min(NUDGE_QUIET_MS, this.burstStart + NUDGE_CAP_MS - now()));
+    this.cancelWake = this.schedule(() => {
+      this.cancelWake = undefined;
+      void this.tick();
+    }, wait);
+  }
+
+  private schedule(fn: () => void, ms: number): () => void {
+    if (this.options.schedule) return this.options.schedule(fn, ms);
+    const handle = setTimeout(fn, ms);
+    handle.unref();
+    return () => clearTimeout(handle);
   }
 
   /** One look at every due pull request; also what the timer runs. Never throws and never overlaps itself. */
@@ -90,6 +151,11 @@ export class GithubWatcher {
     this.running ??= this.look().finally(() => {
       this.running = undefined;
       if (this.armed) this.start();
+      if (this.again && !this.stopped) {
+        this.again = false;
+        for (const [repo, rows] of this.lateNudges.splice(0)) this.options.store.githubPulls.nudge(repo, rows);
+        void this.tick();
+      }
     });
     return this.running;
   }
@@ -118,7 +184,7 @@ export class GithubWatcher {
   private async discover(): Promise<void> {
     const { store, now } = this.options;
     if (now() < this.discoverAt || store.githubPulls.watchedRepos().length === 0) return;
-    this.discoverAt = now() + DISCOVER_MS;
+    this.discoverAt = now() + (this.allInstant() ? DISCOVER_INSTANT_MS : DISCOVER_MS);
     let after: string | null = null;
     for (let page = 0; page < DISCOVER_PAGES && !this.stopped; page++) {
       const found = await this.discoverPage(after);
@@ -127,6 +193,11 @@ export class GithubWatcher {
       if (found.lowBudget || found.nextCursor === null) return;
       after = found.nextCursor;
     }
+  }
+
+  private allInstant(): boolean {
+    const instant = this.options.instantRepos?.();
+    return instant !== undefined && this.options.store.githubPulls.watchedRepos().every((w) => instant.has(w.repo));
   }
 
   /** One page of the user's pull requests, or null after a failure; low budget moves the next discovery to GitHub's reset. */
@@ -169,21 +240,49 @@ export class GithubWatcher {
     // a closed or merged pull request nobody's slice owns has nothing left to watch; a linked one waits for its project's report
     const { ci, review, conflict } = fingerprints(status, conflicting);
     const changed = ci !== due.ci || review !== due.review || conflict !== due.conflict;
-    let detail = prior.detail;
-    if (changed && (ci ?? review ?? conflict) !== null) {
-      const reply = await this.ask(repo, GITHUB_PR_DETAIL_QUERY, due.prNumber);
-      const parsed = reply.ok ? parsePrDetailResponse(reply.value) : reply;
-      if (!parsed.ok) {
-        // Nothing is recorded, so the fingerprints still differ and the next look tries the detail again.
-        this.fail([due], parsed, reply.resetAt);
-        return parsed.code !== 'rate_limited';
-      }
-      detail = summarize(parsed.value);
-    } else if (changed) detail = null;
+    const fetched = await this.detailFor(repo, due, prior.detail, changed && (ci ?? review ?? conflict) !== null, changed);
+    if ('stop' in fetched) return !fetched.stop;
+    const { detail } = fetched;
     store.githubPulls.recordObservation(due.projectId, due.prNumber, {
-      headSha: status.headOid, ci, review, conflict, summary: { conflicting, state: status.state, detail }, nextAt: now() + (open ? POLL_MS : GONE_POLL_MS),
+      headSha: status.headOid, ci, review, conflict, summary: { conflicting, state: status.state, detail }, nextAt: now() + this.pollMs(repo, due.nudged, open),
     }, { baselineReview: isHistory(due, status) });
+    this.afterRecord(due, open, prior.state);
     return true;
+  }
+
+  private afterRecord(due: Due, open: boolean, priorState: string | null): void {
+    if (open) {
+      if (due.nudged) this.followUp();
+    } else if (due.linked && priorState !== 'MERGED' && priorState !== 'CLOSED') this.options.onLinkedPrSettled?.(due.projectId);
+  }
+
+  /** The alert detail to keep: fetched when a fingerprint moved to something alertable, else kept or cleared. `stop` says whether the failure was a rate limit that holds back the rest of the batch. */
+  private async detailFor(repo: string, due: Due, prior: unknown, alertable: boolean, changed: boolean): Promise<{ detail: unknown } | { stop: boolean }> {
+    if (!alertable) return { detail: changed ? null : prior };
+    const reply = await this.ask(repo, GITHUB_PR_DETAIL_QUERY, due.prNumber);
+    const parsed = reply.ok ? parsePrDetailResponse(reply.value) : reply;
+    if (!parsed.ok) {
+      // Nothing is recorded, so the fingerprints still differ and the next look tries the detail again.
+      this.fail([due], parsed, reply.resetAt);
+      return { stop: parsed.code === 'rate_limited' };
+    }
+    return { detail: summarize(parsed.value) };
+  }
+
+  /** The wait until a healthy open pull request is read again: a nudged one is read once more shortly, to catch what GitHub had not settled. */
+  private pollMs(repo: string, nudged: boolean, open: boolean): number {
+    if (!open) return GONE_POLL_MS;
+    if (nudged) return FOLLOW_UP_MS;
+    return this.options.instantRepos?.().has(repo) ? INSTANT_POLL_MS : POLL_MS;
+  }
+
+  /** The follow-up read is woken by its own timer, since the ordinary tick is slower than twenty seconds. */
+  private followUp(): void {
+    if (this.cancelFollowUp !== undefined) return;
+    this.cancelFollowUp = this.schedule(() => {
+      this.cancelFollowUp = undefined;
+      void this.tick();
+    }, FOLLOW_UP_MS);
   }
 
   /** An unlinked pull request that closed or merged has nothing left to watch; */
@@ -250,12 +349,12 @@ function fingerprints(status: GithubPrStatus, conflicting: boolean | null): { ci
   return { ci: ciFingerprint(status), review: reviewFingerprint(status), conflict: conflictFingerprint({ headOid: status.headOid, conflicting }) };
 }
 
-function parseSummary(json: string): { conflicting: boolean | null; detail: unknown } {
+function parseSummary(json: string): { conflicting: boolean | null; detail: unknown; state: string | null } {
   try {
-    const value = JSON.parse(json) as { conflicting?: unknown; detail?: unknown };
-    return { conflicting: typeof value.conflicting === 'boolean' ? value.conflicting : null, detail: value.detail ?? null };
+    const value = JSON.parse(json) as { conflicting?: unknown; detail?: unknown; state?: unknown };
+    return { conflicting: typeof value.conflicting === 'boolean' ? value.conflicting : null, detail: value.detail ?? null, state: typeof value.state === 'string' ? value.state : null };
   } catch {
-    return { conflicting: null, detail: null };
+    return { conflicting: null, detail: null, state: null };
   }
 }
 

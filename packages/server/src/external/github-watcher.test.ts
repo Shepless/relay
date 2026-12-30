@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test, vi } from 'vitest';
 import { controlStore, testGovernor } from '../control/fixture';
 import { EngineSupervisor, LeaseArbiter } from '../index';
-import { GithubWatcher, type RunGh } from './github-watcher';
+import { GithubWatcher, type GithubWatcherOptions, type RunGh } from './github-watcher';
 
 const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(`../../../contract/src/fixtures/github/${name}.json`, import.meta.url), 'utf8'));
 const BATCH = fixture('pr-status-batch') as { data: { repository: Record<string, { headRefOid: string } | null> } };
@@ -107,7 +107,7 @@ test('switching pull-request alerts off clears the watched pull requests, so not
 const VIEWER = fixture('viewer-pulls') as { data: { rateLimit: { remaining: number; resetAt: string }; viewer: { login: string; pullRequests: { nodes: { number: number; repository: { nameWithOwner: string }; isCrossRepository: boolean }[] } } } };
 
 /** One project watching `cli/cli`; the user's own pull requests are 15247 (opened from a fork) and one in a repository nobody watches. */
-function discovery(startAt = 1_000_000) {
+function discovery(startAt = 1_000_000, extra: Partial<GithubWatcherOptions> = {}) {
   const clock = { now: startAt };
   const store = controlStore(clock);
   store.projects.add({ id: 'w0', name: 'w0', path: '/w/w0', position: 2 });
@@ -121,7 +121,7 @@ function discovery(startAt = 1_000_000) {
     calls.push(kind);
     return reply(kind === 'discover' ? viewer : kind === 'detail' ? DETAIL : status);
   };
-  const watcher = new GithubWatcher({ store, run, now: () => clock.now });
+  const watcher = new GithubWatcher({ store, run, now: () => clock.now, ...extra });
   return { clock, store, viewer, calls, watcher, setStatus: (next: unknown) => { status = next; } };
 }
 
@@ -192,4 +192,105 @@ test('a closed taken-over pull request resolves, a merged linked one waits for i
   t.calls.length = 0;
   await t.watcher.tick();
   expect(t.calls[0]).toBe('discover');
+});
+
+/** A manual timer: `fire` runs what is due, so no test waits on real time. */
+function manualTimers() {
+  const pending: { fn: () => void; at: number; live: boolean }[] = [];
+  let at = 0;
+  return {
+    schedule: (fn: () => void, ms: number) => { const t = { fn, at: at + ms, live: true }; pending.push(t); return () => { t.live = false; }; },
+    live: () => pending.filter((t) => t.live).map((t) => t.at - at),
+    advance: async (ms: number) => { at += ms; for (const t of pending.filter((p) => p.live && p.at <= at)) { t.live = false; t.fn(); } await Promise.resolve(); },
+  };
+}
+
+const TARGET = { repo: 'cli/cli', hookId: 1, ping: false, prNumbers: [15247], headSha: null, wholeRepo: false, discover: false };
+
+function nudging(instant: string[] = []) {
+  const timers = manualTimers();
+  const settled: string[] = [];
+  const t = discovery(1_000_000, { schedule: timers.schedule, instantRepos: () => new Set(instant), onLinkedPrSettled: (p) => settled.push(p) });
+  return { ...t, timers, settled };
+}
+
+test('a burst of webhooks is read once, then once more 20 seconds later', async () => {
+  const t = nudging();
+  await t.watcher.tick(); // first sight is also a nudged read, so its own follow-up is pending
+  await t.timers.advance(20_000);
+  t.clock.now += 20_000;
+  await t.watcher.tick();
+  t.calls.length = 0;
+  for (let i = 0; i < 6; i++) { t.watcher.nudge(TARGET); await t.timers.advance(400); }
+  await t.timers.advance(1_000); // the quiet window ends: one read for all six
+  await t.watcher.tick(); // joins the read the timer started
+  expect(t.calls.filter((c) => c === 'status')).toHaveLength(1);
+  expect(t.store.githubPulls.listDue(t.clock.now + 19_000, 10)).toHaveLength(0);
+  expect(t.store.githubPulls.listDue(t.clock.now + 20_000, 10)).toHaveLength(1); // the follow-up, not the 2-minute pace
+});
+
+test('a nudge that lands while a read is under way makes one more read', async () => {
+  const t = nudging();
+  await t.watcher.tick();
+  t.calls.length = 0;
+  t.watcher.nudge(TARGET);
+  const first = t.watcher.tick();
+  t.watcher.nudge(TARGET); // arrives mid-read
+  t.watcher.nudge(TARGET);
+  await first;
+  await t.watcher.stop();
+  expect(t.calls.filter((c) => c === 'status').length).toBe(2);
+});
+
+test('a verified repository is next checked in 10 minutes and any other in 2, and discovery slows when all are verified', async () => {
+  const slow = nudging(['cli/cli']);
+  await slow.watcher.tick();
+  slow.clock.now += 20_000; // first sight is read again after the follow-up
+  await slow.watcher.tick();
+  expect(slow.store.githubPulls.listDue(slow.clock.now + 9 * MIN, 10)).toEqual([]);
+  expect(slow.store.githubPulls.listDue(slow.clock.now + 10 * MIN, 10)).toHaveLength(1);
+  slow.clock.now += 10 * MIN; slow.calls.length = 0;
+  await slow.watcher.tick();
+  expect(slow.calls).toEqual(['status']); // discovery waits 30 minutes
+  slow.clock.now += 21 * MIN; slow.calls.length = 0;
+  await slow.watcher.tick();
+  expect(slow.calls[0]).toBe('discover');
+
+  const plain = nudging();
+  await plain.watcher.tick();
+  plain.clock.now += 20_000;
+  await plain.watcher.tick();
+  expect(plain.store.githubPulls.listDue(plain.clock.now + 2 * MIN, 10)).toHaveLength(1);
+});
+
+test('only an announced new pull request triggers discovery, and at most once per 15 seconds', async () => {
+  const t = nudging();
+  await t.watcher.tick();
+  t.watcher.nudge({ ...TARGET, prNumbers: [999] }); // opened by someone else: nothing new for us to find
+  t.clock.now += 1_000; t.calls.length = 0;
+  await t.watcher.tick();
+  expect(t.calls).not.toContain('discover');
+  t.watcher.nudge({ ...TARGET, discover: true });
+  t.watcher.nudge({ ...TARGET, discover: true });
+  t.clock.now += 1_000; t.calls.length = 0;
+  await t.watcher.tick();
+  expect(t.calls.filter((c) => c === 'discover')).toHaveLength(1);
+});
+
+test('only a linked pull request turning merged or closed is announced, never an alert', async () => {
+  const t = nudging();
+  t.store.githubPulls.syncProjectPulls('w0', [{ repo: 'cli/cli', prNumber: 15453, prKind: 'slice', localId: 's', title: 'T', url: 'https://github.com/cli/cli/pull/15453', branch: 'relay/s' }]);
+  await t.watcher.tick();
+  expect(t.settled).toEqual([]); // alerts for check, review and conflict state fired nothing
+
+  const done = structuredClone(BATCH);
+  done.data.repository.pr15453 = { ...done.data.repository.pr15453!, state: 'MERGED' } as never;
+  done.data.repository.pr15247 = { ...done.data.repository.pr15247!, state: 'CLOSED' } as never; // not linked
+  t.setStatus(done);
+  t.clock.now += 3 * MIN;
+  await t.watcher.tick();
+  expect(t.settled).toEqual(['w0']);
+  t.clock.now += 61 * MIN;
+  await t.watcher.tick();
+  expect(t.settled).toEqual(['w0']); // reported once
 });
