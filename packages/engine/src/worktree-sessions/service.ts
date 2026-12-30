@@ -73,8 +73,9 @@ export class WorktreeSessionService {
     const live = existing?.discardedAt === null ? this.findLive(sessionId) : undefined;
     if (live && inTx) throw new Error('This conversation already has a pairing workspace');
     if (live) return live;
-    const names = resolveBranchContext(this.conn, { ...link, sessionId });
-    const branch = await pickAvailableBranch(this.worktrees.project.repoDir, formatPairBranch({ ...names, sessionId }));
+    // Named after registration and `inTx`, so a ticket link written there gives the ticket key.
+    const branch = async (): Promise<string> =>
+      pickAvailableBranch(this.worktrees.project.repoDir, formatPairBranch({ ...resolveBranchContext(this.conn, { ...link, sessionId }), sessionId }));
     return this.worktrees.createPair(sessionId, link, baseCommit ?? await freshTargetBase(this.worktrees, runCommand), inTx, branch);
   }
 

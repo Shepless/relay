@@ -130,14 +130,16 @@ export class Worktrees {
    * no run, recorded in `worktree_sessions` (with the milestone or slice it is for). A run later takes it over and
    * lets go of it again without it being deleted; only `discardPair` removes it.
    */
-  async createPair(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, baseCommit?: string, inTx?: () => void, branch: string = `pair/${sessionId}`): Promise<Worktree> {
+  async createPair(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, baseCommit?: string, inTx?: () => void, branch: string | (() => Promise<string>) = `pair/${sessionId}`): Promise<Worktree> {
     if (this.conn.prepare(LIVE_BY_ID).get(`${PAIR_PREFIX}${sessionId}`)) throw new Error('This conversation already has a pairing workspace');
     // `inTx` (a work link) is reserved with the row, before git runs, so a crash leaves both or neither.
     this.conn.transaction(() => {
       registerWorktreeSession(this.conn, { sessionId, ...link }, this.now());
       inTx?.();
     });
-    return this.makeBuild({ id: `${PAIR_PREFIX}${sessionId}`, kind: 'build', runId: null, branch }, baseCommit, false);
+    // A naming callback runs only now, so it sees the links `inTx` wrote (a ticket key) and the registration's own link.
+    const name = typeof branch === 'string' ? branch : await branch();
+    return this.makeBuild({ id: `${PAIR_PREFIX}${sessionId}`, kind: 'build', runId: null, branch: name }, baseCommit, false);
   }
 
   /** Deletes the pairing workspace's folder and branch, on the owner's say-so; recovery sweeps a discarded one's folder. Safe to run again. */

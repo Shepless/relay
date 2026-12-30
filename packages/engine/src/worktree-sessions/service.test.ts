@@ -6,7 +6,7 @@ import { addOrigin, colleaguePush, sh, tempRepo, testWorktrees } from '../git/fi
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { testProject, workflow } from '../pipeline/fixture';
 import type { Snapshots } from '../views/session';
-import { ExternalLinksStore, RoadmapStore, writeSetup } from '@relay-v3/storage';
+import { ExternalLinksStore, insertWorkLink, RoadmapStore, writeSetup } from '@relay-v3/storage';
 import { externalLinkId } from '../external/link-id';
 import { WorkStarter } from '../sources/start';
 import { worktreeHandlers, worktreesSource } from './handlers';
@@ -122,16 +122,22 @@ test('a new pairing workspace is named for its milestone or readable title, is l
   const add = (id: string, title: string): string => (conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${id}', 'Pair', 'claude', '${title}', 'open', 1, 1)`), id);
   const linked = await service.start(add('a0000000-0000-4000-8000-000000000002', 'Tidy invoices'), { milestoneId: 'm-1' });
   expect(linked.branch).toMatch(new RegExp(`^${code.toLowerCase()}/.*tidy-invoices`, 'i'));
+  // A ticket link is written in the registration's transaction (as `WorkStarter.startPair` does), yet still names the branch.
+  const ticketId = add('a0000000-0000-4000-8000-000000000004', 'Fix login');
+  const ticket = await service.start(ticketId, {}, () => insertWorkLink(conn, { source: 'jira', namespace: 'ENG', remoteId: 'ENG-142', id: 'wl-142', requestId: 'r-142', requestDigest: 'd', kind: 'pair', owner: { sessionId: ticketId } }, 5));
+  expect(ticket.branch).toMatch(/^ENG-142\/.*fix-login/i);
   const legacyId = add('a0000000-0000-4000-8000-000000000003', 'Old style') as SessionId;
   const legacy = await worktrees.createPair(legacyId);
   expect(legacy.branch).toBe(`pair/${legacyId}`);
   writeFileSync(join(legacy.path, 'a.txt'), 'x');
   await expect(service.handOff(legacyId)).resolves.toMatchObject({ alreadyHandedOff: false });
+  writeFileSync(join(ticket.path, 'c.txt'), 'x');
+  await expect(service.handOff(ticketId as SessionId)).resolves.toMatchObject({ alreadyHandedOff: false });
   writeFileSync(join(linked.path, 'b.txt'), 'x');
   sh(linked.path, 'checkout', '--quiet', '-b', 'elsewhere');
   await expect(service.handOff('a0000000-0000-4000-8000-000000000002' as SessionId)).rejects.toThrow(`not its own branch ${linked.branch}`);
   const { workspaces } = worktreesSource(conn).load();
-  expect(workspaces.map((w) => [w.sessionId, w.branch]).sort()).toEqual([[legacyId, `pair/${legacyId}`], [SESSION, 'pair/fix-the-header'], ['a0000000-0000-4000-8000-000000000002', linked.branch]].sort());
+  expect(workspaces.map((w) => [w.sessionId, w.branch]).sort()).toEqual([[legacyId, `pair/${legacyId}`], [SESSION, 'pair/fix-the-header'], ['a0000000-0000-4000-8000-000000000002', linked.branch], [ticketId, ticket.branch]].sort());
 });
 
 test('discard refuses during a reply, removes the workspace, and can be repeated', async () => {
