@@ -103,14 +103,17 @@ test('checkStats() splits one command by the phase it ran in and leaves out the 
   const db = migratedProjectDb();
   db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r', 'Build', '[]', 'active', 1, 1);
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at, ended_at)
-      VALUES ('test', 'r', 'test', 'command', 1, 'done', 4000, 4000, 4001), ('merge', 'r', 'merge', 'merge', 1, 'done', 4000, 4000, 4001);
+      VALUES ('test', 'r', 'test', 'command', 1, 'done', 4000, 4000, 4001), ('merge', 'r', 'merge', 'merge', 1, 'done', 4000, 4000, 4001),
+      ('built', 'r', 'merge', 'merge', 2, 'done', 4000, 4000, 4001);
     INSERT INTO check_runs (command, outcome, classification, duration_ms, dispatch_id, created_at) VALUES
       ('npm test', 'passed', 'passed', 300, 'test', 4100), ('npm test', 'failed', 'tests_failed', 200, 'merge', 4100),
       ('npm test', 'failed', 'tests_failed', 100, 'merge', 4100), ('npm test', 'passed', 'passed', 50, NULL, 4100),
-      ('docs-scoped-check', 'passed', 'passed', 0, 'test', 4100);`);
+      ('npm test', 'passed', 'passed', 70, 'built', 4100), ('docs-scoped-check', 'passed', 'passed', 0, 'test', 4100);`);
+  db.exec(`UPDATE step_dispatches SET config_json = json_object('mergeCheck', json_object('basis', 'as_built')) WHERE id = 'built';
+    UPDATE step_dispatches SET config_json = json_object('mergeCheck', json_object('basis', 'rebased')) WHERE id = 'merge'`);
   const rows = new EfficiencyStore(plainConnection(db)).checkStats(WINDOW);
   expect(rows.map(({ command, phase, runs, failed, totalDurationMs }) => ({ command, phase, runs, failed, totalDurationMs }))).toEqual([
-    { command: 'npm test', phase: 'initial', runs: 1, failed: 0, totalDurationMs: 300 },
+    { command: 'npm test', phase: 'initial', runs: 2, failed: 0, totalDurationMs: 370 },
     { command: 'npm test', phase: 'merge_retest', runs: 2, failed: 2, totalDurationMs: 300 },
     { command: 'npm test', phase: 'baseline', runs: 1, failed: 0, totalDurationMs: 50 },
   ]);
@@ -217,6 +220,10 @@ test('unchangedRepairs() reads only failed checks whose own command passed next,
   const FAILED = ['api', 'pytest', 'tests_failed'] as const;
   add('build', 'c1');
   const sameHead = cycle([FAILED], 'c1', [API]);
+  // A merge step's check failure answered by a repair counts like a legacy test step's.
+  const viaMerge = add('merge', null, [FAILED]);
+  add('repair', 'c1');
+  add('merge', null, [API]);
   const besideAnother = cycle([FAILED, ['web', 'npm test', 'tests_failed']], null, [API, ['web', 'npm test', 'tests_failed']]);
   add('review');
   cycle([FAILED], null, [['web', 'npm test']]); // skipped: only another folder's check ran next
@@ -233,7 +240,7 @@ test('unchangedRepairs() reads only failed checks whose own command passed next,
   db.prepare(`UPDATE step_dispatches SET config_json = json_object('overruled', json_object('v', 1, 'workerId', 'w')) WHERE id = ?`).run(`d${overruled}`);
 
   const { rows, sql } = readAndPlan(db, (store) => store.unchangedRepairs({ after: 0, last: 1_000 }, 0));
-  expect(rows).toEqual([besideAnother, sameHead].map((failedAt) => ({ cwd: 'api', workId: 'r', outputHash: String(failedAt).padStart(64, '0'), createdAt: failedAt })));
+  expect(rows).toEqual([besideAnother, viaMerge, sameHead].map((failedAt) => ({ cwd: 'api', workId: 'r', outputHash: String(failedAt).padStart(64, '0'), createdAt: failedAt })));
   const plan = planOf(db, sql[0] ?? '', [0, 1_000, 0]);
   expect(plan).toMatch(/^SEARCH p USING INTEGER PRIMARY KEY/);
   expect(plan).not.toMatch(/^SCAN|AUTOMATIC|TEMP B-TREE/m);

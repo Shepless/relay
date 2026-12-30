@@ -228,10 +228,18 @@ type RankingRow = Omit<StepRanking, 'costSource' | 'effectiveCostUsd'> & {
 };
 
 /**
- * A check run's phase from the step that ran it (`step_dispatches AS d` left-joined to `check_runs AS c`): a `merge`
- * step's is the retest after merging main, no dispatch at all is a baseline of main, anything else an initial check.
+ * Whether a check ran as a slice's first as-built check at Merge: a `merge` dispatch (aliased `alias`) whose
+ * `$.mergeCheck.basis` is `as_built`. A `rebased` or legacy merge check (no basis) is the retest after merging main.
  */
-export const CHECK_PHASE = "CASE WHEN d.step_type = 'merge' THEN 'merge_retest' WHEN d.id IS NULL THEN 'baseline' ELSE 'initial' END";
+export const asBuiltMergeCheck = (alias: string, stepType = `${alias}.step_type`): string =>
+  `(${stepType} = 'merge' AND json_extract(${alias}.config_json, '$.mergeCheck.basis') = 'as_built')`;
+
+/**
+ * A check run's phase from the step that ran it (`step_dispatches AS d` left-joined to `check_runs AS c`): an as-built
+ * merge check is an initial check, any other `merge` check is the retest after merging main, no dispatch at all is a
+ * baseline of main, anything else an initial check.
+ */
+export const CHECK_PHASE = `CASE WHEN ${asBuiltMergeCheck('d')} THEN 'initial' WHEN d.step_type = 'merge' THEN 'merge_retest' WHEN d.id IS NULL THEN 'baseline' ELSE 'initial' END`;
 /** Check runs that ran a command: the synthetic `docs-scoped-check` a docs-only slice records ran nothing. */
 export const RAN_A_COMMAND = "c.command <> 'docs-scoped-check'";
 
@@ -324,9 +332,9 @@ const BETWEEN = `FROM step_dispatches AS x INDEXED BY step_dispatches_run_create
  */
 const SELECT_UNCHANGED_REPAIRS = `SELECT c.cwd AS cwd, coalesce(c.slice_id, f.run_id) AS workId, c.output_hash AS outputHash, f.created_at AS createdAt
   FROM check_runs AS p
-  CROSS JOIN step_dispatches AS n ON n.id = p.dispatch_id AND n.step_type = 'command'
+  CROSS JOIN step_dispatches AS n ON n.id = p.dispatch_id AND n.step_type IN ('command', 'merge')
   CROSS JOIN step_dispatches AS f ON f.id = (SELECT x.id FROM step_dispatches AS x INDEXED BY step_dispatches_run_created
-    WHERE x.run_id = n.run_id AND (x.created_at, x.rowid) < (n.created_at, n.rowid) AND x.step_type = 'command'
+    WHERE x.run_id = n.run_id AND (x.created_at, x.rowid) < (n.created_at, n.rowid) AND x.step_type IN ('command', 'merge')
     ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1)
   CROSS JOIN check_runs AS c INDEXED BY check_runs_dispatch ON c.dispatch_id = f.id AND c.cwd = p.cwd AND c.command = p.command
   WHERE p.id > ? AND p.id <= ? AND p.outcome = 'passed' AND f.created_at >= ?

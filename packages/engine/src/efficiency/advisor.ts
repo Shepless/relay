@@ -224,7 +224,7 @@ const mergeRetestOverhead = (checks: readonly CheckStat[]): Suggestion[] => wors
     && (failShare(check) >= RETEST_FAIL_SHARE || check.totalDurationMs >= RETEST_TOTAL_MS),
   (check) => check.totalDurationMs,
   (check) => aboutCheck('merge_retest_overhead', check,
-    `${check.runs} re-runs before merging failed ${check.failed} (${percent(failShare(check))}) and took ${seconds(check.totalDurationMs)} in all. Merge slices that touch the same files one after another, or keep slices smaller.`,
+    `${check.runs} checks after merging main failed ${check.failed} (${percent(failShare(check))}) and took ${seconds(check.totalDurationMs)} in all. Merge slices that touch the same files one after another, or keep slices smaller.`,
     check.totalDurationMs));
 
 function runnerAbortRate(aborts: readonly RunnerAbortStat[]): Suggestion[] {

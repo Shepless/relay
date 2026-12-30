@@ -82,7 +82,7 @@ test('each bad-actor rule fires on its own signal, with an actionable detail', (
   expect(found[2]?.detail).toContain('Timed out 3 of 10');
   expect(found[3]?.detail).toContain('6000 MB');
   expect(found[4]?.detail).toContain('400s');
-  expect(found[5]?.detail).toMatch(/^Re-run before merging: 4 re-runs before merging failed 2 \(50%\)/);
+  expect(found[5]?.detail).toMatch(/^Re-run before merging: 4 checks after merging main failed 2 \(50%\)/);
   expect(found[6]?.detail).toContain('Stopped early on 4 of 10 runs.');
   for (const { detail } of found) expect(detail).not.toMatch(/[Dd]ispatch|[Ll]ease|[A-Z]+_[A-Z_]+|\w\/\w|@/);
 });
