@@ -1,14 +1,12 @@
-import type { InspectedEnvironment, LegacyRelay, ProjectCheck, ProjectSetupInput } from '@relay-v3/contract';
+import type { LegacyRelay, ProjectSetupInput } from '@relay-v3/contract';
 import type { ReactNode, Ref } from 'react';
 import { Badge } from './relay/Badge';
-import { Button } from './relay/Button';
 import { ChoiceCards } from './relay/ChoiceCards';
 import { Callout, Skeleton } from './relay/Extras';
 import { Checkbox, Select, Switch } from './relay/Form';
 import { FlatGroup, FlatList, FlatListRow } from './relay/Panel';
 import { StepHeading } from './AddProjectStepStart';
 import type { RepositoryInspection } from './FolderInspectionCallout';
-import type { CheckTrialRun, CheckTrialState } from './useCheckTrial';
 
 type LegacyMode = NonNullable<ProjectSetupInput['legacyRelayMode']>;
 
@@ -20,12 +18,7 @@ export interface ReviewChoices {
   readonly importAiDoc: boolean;
   readonly onboarding: boolean;
   readonly legacyMode: LegacyMode;
-  /** Turn on the checks that have not passed a try too. */
-  readonly keepUnpassed: boolean;
 }
-
-/** The try of the detected checks; `offered` when this repository's can be run at all. */
-type ReviewTrial = CheckTrialRun & { readonly offered: boolean };
 
 export function defaultChoices(found: RepositoryInspection): ReviewChoices {
   return {
@@ -33,9 +26,8 @@ export function defaultChoices(found: RepositoryInspection): ReviewChoices {
     copyEnvFiles: found.envFiles.length > 0,
     architecture: false,
     importAiDoc: found.aiDocFiles.length > 0,
-    onboarding: false,
+    onboarding: true,
     legacyMode: 'modernize',
-    keepUnpassed: false,
   };
 }
 
@@ -45,21 +37,11 @@ const keepsRules = (found: RepositoryInspection, choices: ReviewChoices): boolea
 /** A legacy repository starts onboarding by modernizing; any other when the owner ticks it. */
 export const startsOnboarding = (found: RepositoryInspection, choices: ReviewChoices): boolean => (found.legacyRelay === null ? choices.onboarding : choices.legacyMode === 'modernize');
 
-const sameCheck = (a: ProjectCheck, b: ProjectCheck): boolean => a.cwd === b.cwd && a.command === b.command;
-
-/** How `check` ended its try, or undefined while there is no answer. */
-const outcomeOf = (trial: CheckTrialState, check: ProjectCheck) => (trial.status === 'done' ? trial.trials.find((each) => sameCheck(each, check))?.outcome : undefined);
-
-/** A repository with an environment file brings its own tools, so its checks cannot be tried before they are prepared and none is dropped. */
-const bringsEnvironment = (found: RepositoryInspection): boolean => found.environment !== undefined;
-
 /** The reviewed choices as `global.projects.add` writes them into the new project. */
-export function setupOf(found: RepositoryInspection, choices: ReviewChoices, trial: CheckTrialState): ProjectSetupInput {
-  const checks = found.detectedChecks.filter((check) => choices.keepUnpassed || bringsEnvironment(found) || outcomeOf(trial, check) === 'passed');
+export function setupOf(found: RepositoryInspection, choices: ReviewChoices): ProjectSetupInput {
   const [aiDoc] = found.aiDocFiles;
   return {
     ...(choices.targetBranch === null ? {} : { targetBranch: choices.targetBranch }),
-    ...(found.detectedChecks.length === 0 ? {} : { checks }),
     copyEnvFiles: choices.copyEnvFiles,
     ...(aiDoc !== undefined && choices.importAiDoc && !keepsRules(found, choices) ? { importAiDoc: aiDoc } : {}),
     ...(found.legacyRelay === null ? {} : { legacyRelayMode: choices.legacyMode }),
@@ -73,7 +55,7 @@ interface ReviewStepProps {
   /** What to call the folder until its repository has been read. */
   readonly name: string;
   /** The repository and the choices made for it; null while it is being read or once that failed. */
-  readonly review: { readonly found: RepositoryInspection; readonly choices: ReviewChoices; readonly trial: ReviewTrial } | null;
+  readonly review: { readonly found: RepositoryInspection; readonly choices: ReviewChoices } | null;
   /** Why the folder could not be read. */
   readonly problem: string | null;
   readonly onChange: (change: Partial<ReviewChoices>) => void;
@@ -102,11 +84,11 @@ export function ReviewStep(props: ReviewStepProps) {
 }
 
 /** Only what Relay found is listed, already filled in. */
-function ReviewFields({ found, choices, trial, disabled, onChange }: ChoiceProps & { readonly trial: ReviewTrial }) {
+function ReviewFields({ found, choices, disabled, onChange }: ChoiceProps) {
   return (
     <>
       {found.legacyRelay !== null && <LegacyChoice legacy={found.legacyRelay} mode={choices.legacyMode} disabled={disabled} onMode={(legacyMode) => onChange({ legacyMode })} />}
-      <Detected found={found} choices={choices} trial={trial} disabled={disabled} onChange={onChange} />
+      <Detected found={found} choices={choices} disabled={disabled} onChange={onChange} />
       <Settings found={found} choices={choices} disabled={disabled} onChange={onChange} />
       <OneTime found={found} choices={choices} disabled={disabled} onChange={onChange} />
     </>
@@ -144,103 +126,12 @@ function ReviewRow({ title, note, control }: { readonly title: ReactNode; readon
   );
 }
 
-const OUTCOME_NOTES = { passed: 'Passes', failed: 'Fails today', did_not_run: 'Could not run here', timed_out: 'Too slow to try' } as const;
-
-/** Which of the detected checks adding the project turns on, and why not the others. */
-function checksNote(trial: ReviewTrial, unpassed: number, keepUnpassed: boolean, environment: InspectedEnvironment | undefined): string {
-  if (environment?.status === 'invalid') return 'All of them are turned on. They cannot be tried until the environment file is fixed.';
-  if (environment !== undefined) return 'All of them are turned on. They are not tried until the tools this project sets up are ready.';
-  if (trial.state.status === 'running') return 'Trying each one once.';
-  if (unpassed === 0) return 'Relay runs these after every build.';
-  if (keepUnpassed) return 'All of them are turned on. One that fails blocks every build.';
-  return `${trial.offered ? '' : 'A fresh clone has nothing installed to try them with. '}Only checks that pass a try are turned on; add the others in Project settings.`;
-}
-
-const NOT_TRIED = 'Not tried yet';
-
-function CheckList({ found, trial }: { readonly found: RepositoryInspection; readonly trial: CheckTrialState }) {
-  return (
-    <span className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 font-mono text-xs">
-      {found.detectedChecks.map((check) => {
-        const outcome = outcomeOf(trial, check);
-        const note = outcome !== undefined ? OUTCOME_NOTES[outcome] : trial.status === 'running' ? null : bringsEnvironment(found) ? NOT_TRIED : 'Not tried';
-        return (
-          <span key={`${check.cwd}\n${check.command}`} className="contents">
-            <span>{check.cwd === '.' ? 'root' : check.cwd}</span>
-            <span className="text-foreground wrap-anywhere">
-              {check.command}
-              {note === null ? null : <span className={outcome === 'failed' ? 'ml-2 text-destructive' : 'ml-2 text-muted-foreground'}>{note}</span>}
-            </span>
-          </span>
-        );
-      })}
-    </span>
-  );
-}
-
-/** Running a repository's scripts is the owner's call: what it does is said beside the button that starts it. */
-function TryChecks({ path, trial, disabled }: { readonly path: string; readonly trial: ReviewTrial; readonly disabled: boolean }) {
-  const { state, run, skip } = trial;
-  const running = state.status === 'running';
-  return (
-    <ReviewRow
-      title="Try these checks"
-      note={
-        <>
-          <span className="block wrap-anywhere">Runs this repository's own scripts on the host, directly in {path}. They can change files there, so only run code you trust.</span>
-          {state.status === 'unavailable' ? <span role="alert" className="block text-destructive wrap-anywhere">{state.message}</span> : null}
-        </>
-      }
-      control={<Button size="sm" className="shrink-0" disabled={disabled} onClick={running ? skip : run}>{running ? 'Skip' : state.status === 'idle' ? 'Run checks' : 'Run again'}</Button>}
-    />
-  );
-}
-
-const OS_NAMES = { linux: 'Linux', darwin: 'macOS', win32: 'Windows' } as const;
-
-/** Where the project runs and which script prepares its tools, or why its environment file cannot be used. */
-function EnvironmentRow({ environment }: { readonly environment: InspectedEnvironment }) {
-  if (environment.status === 'invalid') return <ReviewRow title="Environment file has a problem" note={<span role="alert" className="text-destructive wrap-anywhere">{environment.reason}</span>} />;
-  const arch = environment.arch?.length ? ` (${environment.arch.join(', ')})` : '';
-  return (
-    <ReviewRow
-      title="Brings its own environment"
-      note={
-        <>
-          <span className="block">Runs on {environment.os.map((os) => OS_NAMES[os]).join(', ')}{arch}</span>
-          <span className="block wrap-anywhere">{environment.setup === undefined ? 'No setup script.' : `Setup script: ${environment.setup}`}</span>
-        </>
-      }
-    />
-  );
-}
-
-function Detected({ found, choices, trial, disabled, onChange }: ChoiceProps & { readonly trial: ReviewTrial }) {
-  const checks = found.detectedChecks;
+function Detected({ found, choices, disabled, onChange }: ChoiceProps) {
   const branch = choices.targetBranch;
-  const unpassed = checks.filter((check) => outcomeOf(trial.state, check) !== 'passed').length;
+  if (branch === null) return null;
   return (
     <Group label="Detected">
-      {branch === null ? null : (
-        <ReviewRow title="Target branch" control={<Select size="sm" aria-label="Target branch" className="max-w-48 font-mono" disabled={disabled} value={branch} onValueChange={(targetBranch) => onChange({ targetBranch })} options={found.branches.map((name) => ({ value: name, label: name }))} />} />
-      )}
-      <ReviewRow
-        title={checks.length === 0 ? 'No checks detected' : `${checks.length} ${checks.length === 1 ? 'check' : 'checks'}`}
-        note={checks.length === 0 ? 'You can add one in Project settings.' : (
-          <>
-            {checksNote(trial, unpassed, choices.keepUnpassed, found.environment)}
-            <CheckList found={found} trial={trial.state} />
-          </>
-        )}
-      />
-      {found.environment === undefined ? null : <EnvironmentRow environment={found.environment} />}
-      {checks.length > 0 && trial.offered && !bringsEnvironment(found) ? <TryChecks path={found.path} trial={trial} disabled={disabled} /> : null}
-      {unpassed > 0 && !bringsEnvironment(found) && trial.state.status !== 'running' ? (
-        <ReviewRow
-          title="Turn on checks that have not passed"
-          control={<Switch aria-label="Turn on checks that have not passed" disabled={disabled} checked={choices.keepUnpassed} onCheckedChange={(keepUnpassed) => onChange({ keepUnpassed })} />}
-        />
-      ) : null}
+      <ReviewRow title="Target branch" control={<Select size="sm" aria-label="Target branch" className="max-w-48 font-mono" disabled={disabled} value={branch} onValueChange={(targetBranch) => onChange({ targetBranch })} options={found.branches.map((name) => ({ value: name, label: name }))} />} />
     </Group>
   );
 }
@@ -290,8 +181,8 @@ function OneTime({ found, choices, disabled, onChange }: ChoiceProps) {
       {found.legacyRelay !== null ? null : (
         <Checkbox checked={choices.onboarding} disabled={disabled} onCheckedChange={(onboarding) => onChange({ onboarding })}>
           <span className="flex min-w-0 flex-col py-1">
-            <span className="label">Start Lead with a quick project onboarding</span>
-            <span className="small text-muted-foreground">Lead reads the code and drafts Living Docs.</span>
+            <span className="label">Start onboarding with Lead</span>
+            <span className="small text-muted-foreground">Lead reads the code, drafts Living Docs and helps you set up checks.</span>
           </span>
         </Checkbox>
       )}

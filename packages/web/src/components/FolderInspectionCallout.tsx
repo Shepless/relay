@@ -1,4 +1,4 @@
-import type { ProjectCheck, RpcOutput } from '@relay-v3/contract';
+import type { RpcOutput } from '@relay-v3/contract';
 import { useEffect, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -7,8 +7,6 @@ import { Callout } from './relay/Extras';
 import { Text } from './relay/Layout';
 
 const INSPECT_DELAY_MS = 300;
-/** Checks named in the summary before the rest fold into "+k more", so a monorepo never floods the callout. */
-const SHOWN_CHECKS = 3;
 
 /** What `global.projects.browse` says of a repository. */
 export type RepositoryInspection = NonNullable<RpcOutput<'global.projects.browse'>['inspection']>;
@@ -58,22 +56,9 @@ export function useFolderInspection(path: string, active: boolean): FolderInspec
   return result;
 }
 
-/** `command` for the repository root, `folder: command` for a subfolder, which may hold spaces. */
-const labelOf = (check: ProjectCheck): string => (check.cwd === '.' ? check.command : `${check.cwd}: ${check.command}`);
-
-/** The detected checks as one phrase: none, the single check, or a count with the first few named. */
-function formatDetectedChecks(checks: readonly ProjectCheck[]): string {
-  const [only] = checks;
-  if (only === undefined) return 'no checks detected';
-  if (checks.length === 1) return `check ${labelOf(only)}`;
-  const more = checks.length - SHOWN_CHECKS;
-  const named = checks.slice(0, SHOWN_CHECKS).map(labelOf).join(', ');
-  return `${checks.length} checks detected (${named}${more > 0 ? `, +${more} more` : ''})`;
-}
-
-/** What inspecting a folder found: the repository and its checks, or why it is not one. Nothing while idle or checking. */
+/** What inspecting a folder found: the repository, or why it is not one. Nothing while idle or checking. */
 export function FolderInspectionCallout({ inspection }: { readonly inspection: FolderInspection }) {
   if (inspection.status === 'error') return <Text variant="small" className="text-destructive">{inspection.message}</Text>;
   if (inspection.status !== 'found') return null;
-  return <Callout tone="neutral" icon="circle-check" title={`Found ${inspection.name}`} description={`Branch ${inspection.branch ?? 'unknown'} · ${formatDetectedChecks(inspection.detectedChecks)}`} />;
+  return <Callout tone="neutral" icon="circle-check" title={`Found ${inspection.name}`} description={`Branch ${inspection.branch ?? 'unknown'}`} />;
 }
