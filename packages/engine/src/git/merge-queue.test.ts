@@ -38,8 +38,6 @@ interface Retested {
   readonly branch: string | null;
   readonly files: string[];
   readonly installed: boolean;
-  /** The saved workspace setup had run in the worktree by the time its check started. */
-  readonly setUp: boolean;
 }
 
 /**
@@ -50,16 +48,11 @@ function testQueue(conn: SqlConnection, worktrees: Worktrees, answers: boolean[]
   { queue: MergeQueue; landed: Landed[]; retested: Retested[] } {
   const landed: Landed[] = [];
   const retested: Retested[] = [];
-  const retest = async (worktree: Worktree, context: StepContext): Promise<{ passed: boolean; summary: string }> => {
-    // As a real check does: a rebased tree owes the saved setup before it is tested.
-    await worktrees.setUpIfPending(worktree);
-    retested.push({
-      branch: worktree.branch, files: sh(worktree.path, 'ls-files').split('\n'), installed: existsSync(join(worktree.path, 'node_modules')),
-      setUp: existsSync(join(worktree.path, 'node_modules', 'setup-ran.marker')),
-    });
+  const retest = (worktree: Worktree, context: StepContext): Promise<{ passed: boolean; summary: string }> => {
+    retested.push({ branch: worktree.branch, files: sh(worktree.path, 'ls-files').split('\n'), installed: existsSync(join(worktree.path, 'node_modules')) });
     during?.(context);
     const passed = answers.shift() ?? true;
-    return { passed, summary: passed ? 'passed' : '1 test failed' };
+    return Promise.resolve({ passed, summary: passed ? 'passed' : '1 test failed' });
   };
   const queue = new MergeQueue({ conn, worktrees, retest, ...(run ? { run } : {}) });
   queue.on('landed', (event) => landed.push(event));
@@ -145,7 +138,6 @@ test('a tested build lands by fast-forward with no re-test; one behind a moved m
   mkdirSync(join(s2Path, 'node_modules'));
   writeFileSync(join(s2Path, 'node_modules', 'dep.js'), 'installed');
   setCheck(conn);
-  conn.transaction(() => writeSetup(conn, { workspaceCommand: 'mkdir -p node_modules && touch node_modules/setup-ran.marker' }));
   // Whether a merge is worth holding back for a neighbour: only once it has to be tested again, on a local branch.
   const shares = (id: string): Promise<boolean> => queue.awaitsSharedCheck(id, String(runtimeRow(conn, id).run_id), 'merge');
   await checkedAtMerge(conn, runner, worktrees, 's1');
@@ -165,7 +157,7 @@ test('a tested build lands by fast-forward with no re-test; one behind a moved m
     .all(String(runtimeRow(conn, 's2').run_id))).toEqual([
     { outcome: 'failed', error: 'Tests failed when re-tested before merging: 1 test failed' }, { outcome: 'succeeded', error: null },
   ]);
-  const rebased = { branch: 'relay/s2', files: ['.gitignore', 'a.txt', 'b.txt', 'shared.txt'], installed: true, setUp: true };
+  const rebased = { branch: 'relay/s2', files: ['.gitignore', 'a.txt', 'b.txt', 'shared.txt'], installed: true };
   expect(retested).toEqual([rebased, rebased]);
   expect(landed.map(({ sliceId, retested: again, paths }) => ({ sliceId, again, paths })))
     .toEqual([{ sliceId: 's1', again: false, paths: ['a.txt'] }, { sliceId: 's2', again: true, paths: ['b.txt'] }]);
@@ -794,7 +786,10 @@ test.each(['direct', 'milestone_branch'])('slices queued on one %s lane merge in
   const preview = mode === 'direct' ? repo.repo : (await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', sh(repo.repo, 'rev-parse', 'main'))).path;
   const branch = mode === 'direct' ? 'main' : 'relay/milestone-m1';
   const seen = join(repo.root, 'checked');
-  setCheck(conn, `cat "$RELAY_CHANGED_FILES" >> '${seen}'`);
+  // Each setup logs the slice files its tree holds; the check copies that log, so it shows what had run by then.
+  const setups = join(repo.root, 'setups');
+  conn.transaction(() => writeSetup(conn, { workspaceCommand: `echo $(ls a.txt package-lock.json 2>/dev/null) >> '${setups}'` }));
+  setCheck(conn, `cat "$RELAY_CHANGED_FILES" >> '${seen}' && cp '${setups}' '${setups}.at-check'`);
   const live = liveOn(conn, worktrees);
   const landed: Landed[] = [];
   live.mergeQueue.on('landed', (event) => landed.push(event));
@@ -803,14 +798,17 @@ test.each(['direct', 'milestone_branch'])('slices queued on one %s lane merge in
   const origin = addOrigin(repo.root, repo.repo);
   sh(origin, 'config', 'core.logAllRefUpdates', 'always');
   const watched = watchMerges(conn);
-  const { runner, go } = await lineUp(conn, worktrees, live.steps.merge, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' }, ...quick }, { lands: preview });
+  const { runner, go } = await lineUp(conn, worktrees, live.steps.merge, { s1: { 'a.txt': 'a' }, s2: { 'package-lock.json': 'b' }, ...quick }, { lands: preview });
   // Both took their queue positions before any merge ran, and live views heard of each at once.
   expect([watched.announced('s1').took, watched.announced('s2').took]).toEqual([true, true]);
 
   await go();
   expect(await runner.run('s2')).toEqual({ status: 'done' });
 
-  expect(read(repo.root, 'checked')!.split(/[\0\s]+/).filter(Boolean)).toEqual(['a.txt', 'b.txt']);
+  expect(read(repo.root, 'checked')!.split(/[\0\s]+/).filter(Boolean)).toEqual(['a.txt', 'package-lock.json']);
+  // A follower changing a lockfile still joins; the stacked tree is set up exactly once, before its check, and never again.
+  const stacked = (log: string): number => read(repo.root, log)!.split('\n').filter((line) => line === 'a.txt package-lock.json').length;
+  expect([stacked('setups.at-check'), stacked('setups')]).toEqual([1, 1]);
   // The head's merge moves through each phase in order; s2, landed by it, settles with none and frees its place.
   expect(watched.phasesOf('s1')).toEqual([['rebasing', 'batch_checking', 'landing', 'pushing']]);
   expect(watched.phasesOf('s2')).toEqual([]);
@@ -819,7 +817,7 @@ test.each(['direct', 'milestone_branch'])('slices queued on one %s lane merge in
   expect(conn.prepare('SELECT slice_id AS sliceId FROM check_runs').all()).toEqual([{ sliceId: 's1' }]);
   expect(new EfficiencyStore(conn).checkStats({ since: 0, until: 10 })).toMatchObject([{ phase: 'merge_retest', runs: 1 }]);
   expect(conn.prepare("SELECT landed_branch AS branch, landed_paths_json AS paths FROM slices WHERE id IN ('s1', 's2') ORDER BY id").all())
-    .toEqual([{ branch, paths: '["a.txt"]' }, { branch, paths: '["b.txt"]' }]);
+    .toEqual([{ branch, paths: '["a.txt"]' }, { branch, paths: '["package-lock.json"]' }]);
   expect(landed.map(({ sliceId }) => sliceId)).toEqual(mode === 'direct' ? ['s1', 's2'] : []);
   expect(conn.prepare("SELECT summary FROM step_dispatches WHERE step_name = 'merge' AND outcome = 'succeeded' ORDER BY rowid DESC LIMIT 1").get())
     .toEqual({ summary: expect.stringContaining('Merged in batch with Slice s1') });

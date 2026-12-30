@@ -3,8 +3,9 @@
 // fast-forwarded untested, and either lands with its rollback refs cleared or holds cleanly at the merge for the owner,
 // whose retry re-tests at the merge and repairs the rebased build again if it still fails.
 import type { SliceId } from '@relay-v3/contract';
+import { writeSetup } from '@relay-v3/storage';
 import { chmodSync } from 'node:fs';
-import { delimiter } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { addOrigin, commit, read, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { addPlannedSlice, assembleEngine, seedProject, twoFamilyFlow, waitUntil, writeIn } from './assembled.fixture';
@@ -147,7 +148,10 @@ test('under milestone_branch delivery, conflict resolution and rebase repair rep
     },
   });
   cleanups.push(() => engine.close());
-  seedProject(engine.conn, CHECK);
+  // Each setup logs the shared line its tree holds; each check copies that log, so it shows what had run by then.
+  const setups = join(root, 'setups');
+  seedProject(engine.conn, `${CHECK}; cp '${setups}' '${setups}.at-check'`);
+  engine.conn.transaction(() => writeSetup(engine.conn, { workspaceCommand: `sed -n 2p shared.txt >> '${setups}' 2>/dev/null; true` }));
   engine.conn.db.exec("UPDATE project_settings SET delivery_mode = 'milestone_branch' WHERE id = 1");
   const main = sh(repo, 'rev-parse', 'main');
   const run = async (id: string): Promise<unknown[]> => {
@@ -160,6 +164,8 @@ test('under milestone_branch delivery, conflict resolution and rebase repair rep
 
   expect(await run('s-clash')).toEqual(['build', 'merge', 'resolve_conflict', 'merge']);
   expect(read(milestoneDir, 'shared.txt')).toBe('one\nBOTH\nthree\n');
+  // The replayed, resolved tree was set up once, before the merge checked it.
+  expect(read(root, 'setups.at-check')!.split('\n').filter((line) => line === 'BOTH')).toEqual(['BOTH']);
   expect(engine.conn.prepare("SELECT last_error AS why FROM step_dispatches WHERE failure_kind = 'merge_conflict'").get())
     .toEqual({ why: expect.stringContaining('conflicts with relay/milestone-m1 at') });
   expect(await run('s-heal')).toEqual(['build', 'merge', 'post_rebase_repair', 'merge']);

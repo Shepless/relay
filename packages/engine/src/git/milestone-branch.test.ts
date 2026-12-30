@@ -8,7 +8,7 @@ import { addOrigin, colleaguePush, commit, fakeGitHub, read, sh, tempRepo, testW
 import type { RunCommand } from './github';
 import { MergeQueue } from './merge-queue';
 import { ensureMilestoneBranch, fastForwardBranch, landMilestoneBranch, milestoneBranchName, pushIfConfigured, syncOpenPrStates } from './milestone-branch';
-import type { Worktrees } from './worktrees';
+import type { Worktree, Worktrees } from './worktrees';
 
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
@@ -22,8 +22,9 @@ const never = new AbortController().signal;
 const now = (): number => 7;
 
 /** A project whose milestone `m1` has a branch holding one completed slice's commit. */
-async function milestone(run: RunCommand, passes = true): Promise<{ conn: SqlConnection; worktrees: Worktrees; deps: Parameters<typeof landMilestoneBranch>[0]; preview: string }> {
+async function milestone(run: RunCommand, passes = true, workspaceCommand?: string): Promise<{ conn: SqlConnection; worktrees: Worktrees; deps: Parameters<typeof landMilestoneBranch>[0]; preview: string }> {
   const conn = testProject();
+  if (workspaceCommand !== undefined) saveSetup(conn, workspaceCommand);
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   addSlice(conn, 's1', 'completed');
   const { worktree } = await ensureMilestoneBranch(conn, worktrees, { id: 'm1', code: null, branchName: null });
@@ -130,21 +131,27 @@ test('landing directly rebases onto a moved target and tests again; a failing te
   expect(sh(repo.repo, 'log', '--format=%s', '-2', 'main')).toBe('milestone work\nraced');
 });
 
-test('a rebased landing sets the milestone worktree up before testing it again', async () => {
-  commit(repo.repo, { '.gitignore': 'node_modules\n', 'package.json': '{}' });
+test('a rebased landing sets the already set-up milestone worktree up again before testing it', async () => {
+  commit(repo.repo, { '.gitignore': 'node_modules\nsetup.log\n', 'package.json': '{}' });
   mkdirSync(join(repo.repo, 'node_modules/dep'), { recursive: true });
   writeFileSync(join(repo.repo, 'node_modules/dep/index.js'), 'dep');
-  const moved = await milestone(fakeGitHub(() => undefined).run);
-  saveSetup(moved.conn, 'mkdir -p node_modules/dep && cp "$PROJECT_ROOT/node_modules/dep/index.js" node_modules/dep/');
+  const moved = await milestone(fakeGitHub(() => undefined).run, true,
+    'echo ran >> setup.log && mkdir -p node_modules/dep && cp "$PROJECT_ROOT/node_modules/dep/index.js" node_modules/dep/');
+  const runs = (): number => (read(moved.preview, 'setup.log') ?? '').split('\n').filter(Boolean).length;
+  // Brought up to date with its own work, the worktree is set up: asking again runs nothing.
+  await moved.worktrees.prepareMilestoneWorktree({ path: moved.preview } as Worktree, never);
+  const before = runs();
+  await moved.worktrees.prepareMilestoneWorktree({ path: moved.preview } as Worktree, never);
+  expect(runs()).toBe(before);
   commit(repo.repo, { 'other.txt': 'o' }, 'someone else');
-  // The worktree was made before this setup was saved, so it is owed it before testing again.
   let seen: unknown[] = [];
   const retest = () => {
-    seen = [read(moved.preview, 'node_modules/dep/index.js'), existsSync(join(moved.preview, 'node_modules/node_modules'))];
+    seen = [runs(), read(moved.preview, 'node_modules/dep/index.js'), existsSync(join(moved.preview, 'node_modules/node_modules'))];
     return Promise.resolve({ passed: true, summary: 'passed' });
   };
   expect(await landMilestoneBranch({ ...moved.deps, retest }, 'm1', 'direct', never)).toMatchObject({ ok: true });
-  expect(seen).toEqual(['dep', false]);
+  // The rebase moved it, so its setup ran once more before the test.
+  expect(seen).toEqual([before + 1, 'dep', false]);
 });
 
 const saveSetup = (conn: SqlConnection, workspaceCommand: string): void => conn.transaction(() => writeSetup(conn, { workspaceCommand }));
