@@ -300,7 +300,7 @@ test('in This Project scope a save, a project-only delete and Replace model all 
   click(byLabel('Delete Review')); // Feature is inherited: this draft is the project's own
   click(byText('Save'));
   const saved = screen.calls('global.workflows.change')[0] as { op: string; projectId: string; workflow: WorkflowDefinition };
-  expect([saved.op, saved.projectId, saved.workflow.slug, saved.workflow.steps.some((step) => step.step_name === 'test')]).toEqual(['save', 'p1', 'feature', false]);
+  expect([saved.op, saved.projectId, saved.workflow.slug, saved.workflow.steps.some((step) => step.step_name === 'review')]).toEqual(['save', 'p1', 'feature', false]);
   await screen.answer('global.workflows.change', { ok: true });
   screen.showProject([scoped({ ...FEATURE, id: 'wf-feature-p1', steps: saved.workflow.steps }, 'project', true), scoped(OVERRIDE, 'project', true), scoped(HOTFIX, 'project')]);
   expect(document.querySelector('section[aria-label="Project override"]')).not.toBeNull();
