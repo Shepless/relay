@@ -116,8 +116,9 @@ export class EngineLink {
     'lifecycle.ready': () => this.events.ready(),
     // The drain's end is the process exiting, which the supervisor watches: a failed drain sends no `drained` but still exits.
     'lifecycle.drained': () => undefined,
-    'sync.summary': ({ summary, openPulls }) => {
+    'sync.summary': ({ summary, openPulls, githubRepo }) => {
       writeSummary(this.options.store, this.projectId, summary);
+      if (githubRepo !== undefined) this.options.store.githubPulls.setProjectRepo(this.projectId, githubRepo);
       // The whole open set replaces the stored one, so the server's watcher stays right while this engine sleeps.
       if (openPulls) this.options.store.githubPulls.syncProjectPulls(this.projectId, openPulls);
     },

@@ -74,6 +74,14 @@ test('a hibernated project serves its last synced summary from global.db with no
   await holdReady('p-a');
   engine('p-a').say({ type: 'sync.summary', summary: { ...summary, title: 'folder-name' } });
   expect(store.projects.get('p-a')?.summary.title).toBe('Renamed');
+
+  // repo three-state: omitted keeps the watch (done above by openPulls alone), a name sets it, null stops watching and clears rows
+  engine('p-a').say({ type: 'sync.summary', summary, githubRepo: 'o/r' });
+  expect(store.githubPulls.listDue(1_000, 10)).toMatchObject([{ projectId: 'p-a', repo: 'o/r', prNumber: 7 }]);
+  engine('p-a').say({ type: 'sync.summary', summary });
+  expect(store.githubPulls.listDue(1_000, 10)).toHaveLength(1);
+  engine('p-a').say({ type: 'sync.summary', summary, githubRepo: null });
+  expect(store.githubPulls.listDue(1_000, 10)).toEqual([]);
 });
 
 test('checked by type alone, a relayed frame is passed on as it came, while a host call outside the allowlist is still refused', async () => {

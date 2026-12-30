@@ -354,6 +354,8 @@ export const engineToServer = discriminated(
   /** `openPulls` (absent from an engine that does not report it) is the project's whole open set, empty when its pull-request alerts are off. */
   object({
     type: literal('sync.summary'), summary: projectSummary,
+    /** Watched GitHub repository: a name = alerts on with a GitHub remote, `null` = alerts off or no GitHub remote, absent = remote unreadable or older engine (host keeps what it has). */
+    githubRepo: optional(nullable(name)),
     openPulls: optional(refine(array(openPull), (pulls) => (pulls.length > OPEN_PULLS_MAX ? `expected at most ${OPEN_PULLS_MAX} pull requests` : null))),
   }),
   /** The project's Inbox as the host keeps it while this engine sleeps: each replaces the one before. */
