@@ -88,7 +88,7 @@ function CodeAndPrs({ projectId, answer: { settings, status }, target, busy, set
       <DeliveryMode settings={settings} target={target} github={github} busy={busy} set={set} />
       <AutoPush settings={settings} busy={busy} set={set} />
       <div className="border-t border-edge"><PrAlertsRow state={alerts} connected={github?.connected ?? false} /></div>
-      <InstantAlertsRow projectId={projectId} enabled={(github?.connected ?? false) && (alerts.remote.value?.githubPrAlerts ?? true)} />
+      <InstantAlertsRow projectId={projectId} enabled={(github?.connected ?? false) && alerts.remote.value?.githubPrAlerts === true} />
       <SettingRow label="GitHub"><GithubStatus github={github} gh={gh} /></SettingRow>
     </>
   );

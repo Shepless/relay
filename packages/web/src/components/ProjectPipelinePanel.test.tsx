@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { act } from 'react';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { ProjectPipelinePanel } from './ProjectPipelinePanel';
 Element.prototype.scrollIntoView = () => undefined;
 function render() {
@@ -55,7 +55,7 @@ const pick = (label: string, text: string) => {
   act(() => void combobox(label).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
   act(() => (options().find((option) => option.textContent?.startsWith(text)) as HTMLElement).click());
 };
-afterEach(() => { unmountPages(); window.location.hash = ''; });
+afterEach(() => { unmountPages(); vi.useRealTimers(); window.location.hash = ''; });
 test('Code saves each pick at once and the target branch through the Save bar, badges gh, shows the HEAD mismatch and locks pull requests until gh is signed in', async () => {
   const screen = await setup();
   expect([radio('Merge method', 'Pull request').disabled, document.body.textContent]).toEqual([true, expect.stringContaining('Sign in to gh')]);
@@ -339,8 +339,9 @@ test('Pull request alerts save at once, and the Instant alerts row under them sh
   expect(document.body.textContent).toContain('Instant alerts active');
   expect(document.body.textContent).toContain('Shared with 2 projects');
   act(() => button('Re-register').click());
-  await screen.answer('external.items', { op: 'webhook', webhook: { ...HOOK, state: 'blocked', problem: 'delivery_blocked', instant: false } });
+  await screen.answer('external.items', { op: 'webhook', webhook: { ...HOOK, state: 'registered', problem: 'delivery_blocked', instant: false } });
   expect(document.body.textContent).toContain('Blocked by sign-in');
+  expect(document.body.textContent).not.toContain('Checking');
   expect(button('Check again')).toBeDefined();
   act(() => button('Check again').click());
   await screen.answer('external.items', { op: 'webhook', webhook: HOOK });

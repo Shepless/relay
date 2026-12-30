@@ -64,13 +64,16 @@ function useWebhook(projectId: string) {
   const remote = useRemote<Webhook>(() => send({ op: 'webhook_get' }));
   const [reads, setReads] = useState(0);
   const state = remote.value?.state;
-  const waiting = state === 'pending' || state === 'registered';
-  const { run } = remote;
+  // a stored problem keeps the hook 'registered' or 'pending', so only a problem-free one is still waiting on GitHub
+  const pending = (state === 'pending' || state === 'registered') && remote.value?.problem === null;
+  const { run, busy } = remote;
+  // a read still in flight counts as waiting; once the bounded reads are spent the row shows its warning and actions
+  const waiting = pending && (reads < WAIT_READS || busy);
   useEffect(() => {
-    if (!waiting || reads >= WAIT_READS) return undefined;
+    if (!pending || busy || reads >= WAIT_READS) return undefined;
     const timer = setTimeout(() => { setReads((n) => n + 1); void run(() => send({ op: 'webhook_get', refresh: true }), 'Could not read'); }, WAIT_MS);
     return () => clearTimeout(timer);
-  }, [waiting, reads, run]);
+  }, [pending, busy, reads, run]);
   const ask = (input: WebhookOp, failure: string) => { setReads(0); return remote.run(() => send(input), failure); };
   return { remote, waiting, ask };
 }
