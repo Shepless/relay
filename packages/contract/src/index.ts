@@ -74,3 +74,4 @@ export * from './owner-labels';
 export * from './owner-problems';
 export * from './architecture-schedule';
 export * from './github-external';
+export * from './github-webhooks';
