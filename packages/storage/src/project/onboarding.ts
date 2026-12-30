@@ -3,6 +3,7 @@
 import type { LegacyRelayMode, ProjectCheck } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
 import { writeProjectChecks } from './checks';
+import { markLegacySetupImported, writeSetup } from './setup';
 
 interface OnboardingState {
   /** What the owner chose for a legacy `.relay/` folder while adding the project; null when it had none. */
@@ -43,16 +44,14 @@ export interface ProjectSetup {
 }
 
 /** Writes a new project's reviewed setup in one transaction: all of it, or none. */
-export function writeProjectSetup(conn: SqlConnection, setup: ProjectSetup, at: number): void {
+export function writeProjectSetup(conn: SqlConnection, setup: ProjectSetup): void {
   conn.transaction(() => {
     conn.prepare('UPDATE project_settings SET target_branch = ?, house_rules = ?, architecture_enabled = ? WHERE id = 1')
       .run(setup.targetBranch ?? null, setup.houseRules ?? null, setup.architectureEnabled ? 1 : 0);
     if (setup.checks !== undefined) writeProjectChecks(conn, setup.checks);
-    if (setup.copy.length > 0) {
-      conn.prepare('INSERT INTO standing_consents (key, label, value, created_at) VALUES (?, ?, ?, ?)')
-        .run('recipe:build', 'Build recipe', JSON.stringify({ copy: setup.copy }), at);
-      conn.changed('standing_consents', 'recipe:build');
-    }
+    if (setup.copy.length > 0) writeSetup(conn, { localFiles: setup.copy });
+    // A brand-new project has no hidden recipe or environment file to carry over, so it never imports one.
+    markLegacySetupImported(conn);
     writeOnboarding(conn, { mode: setup.legacyRelayMode, state: setup.onboarding });
   });
 }

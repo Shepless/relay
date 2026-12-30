@@ -3,7 +3,7 @@ import type { EngineToServer, RpcInput, RpcOutput, DispatchId, SliceId } from '@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readOnboarding, RoadmapStore, writeOnboarding } from '@relay-v3/storage';
+import { readOnboarding, RoadmapStore, writeOnboarding, writeSetup } from '@relay-v3/storage';
 import { afterEach, expect, test, vi } from 'vitest';
 import { addOrigin, commit, fakeGitHub, sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { RunCommand } from '../git/github';
@@ -323,7 +323,7 @@ test('project.onboarding reads live readiness, waits on a paused legacy folder, 
   mkdirSync(join(engine.dir, '.relay', 'knowledge', 'ui'), { recursive: true });
   writeFileSync(join(engine.dir, '.relay', 'knowledge', 'ui', 'topic.md'), 'x');
   writeFileSync(join(engine.dir, '.relay', 'release.json'), '{}');
-  engine.conn.db.exec(`INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', '{"copy":["apps/web/.env.local"]}', 1)`);
+  engine.conn.transaction(() => writeSetup(engine.conn, { localFiles: ['apps/web/.env.local'] }));
   await rpc(engine, 'pipeline.tests', { op: 'set', command: 'true' });
   expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({
     checksCount: 1, worktreeEnv: true, migrationPending: true, pending: true,

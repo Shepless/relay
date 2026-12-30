@@ -106,7 +106,7 @@ test('add expands ~ and writes the reviewed setup into the new project before an
   try {
     expect(conn.db.prepare('SELECT target_branch AS branch, house_rules AS rules, architecture_enabled AS arch FROM project_settings').get()).toEqual({ branch: 'main', rules: 'Be plain.', arch: 1 });
     expect(readProjectChecks(conn)).toEqual([{ cwd: 'web', command: 'npm test' }]);
-    expect(conn.db.prepare("SELECT value FROM standing_consents WHERE key = 'recipe:build'").get()).toEqual({ value: '{"copy":[".env"]}' });
+    expect(conn.db.prepare('SELECT local_files_json AS files, legacy_setup AS legacy FROM project_settings').get()).toEqual({ files: '[".env"]', legacy: 'imported' });
     expect(readOnboarding(conn)).toMatchObject({ mode: 'paused', state: { legacyChoice: 'modernize', startOnboarding: true } });
   } finally {
     conn.db.close();

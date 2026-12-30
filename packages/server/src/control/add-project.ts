@@ -109,7 +109,7 @@ export function addProjectHandlers({ store, projectsDir, home, governor, machine
     mkdirSync(dataDir, { recursive: true });
     const conn = openProjectDatabase(join(dataDir, 'project.db'), now);
     try {
-      writeProjectSetup(conn, setup, now());
+      writeProjectSetup(conn, setup);
     } finally {
       conn.db.close();
     }

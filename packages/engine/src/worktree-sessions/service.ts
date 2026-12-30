@@ -4,11 +4,10 @@
 // committed branch that a retry simply finds clean, and a crash after it leaves a finished hand-off a retry reports.
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { ExternalLinksStore, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
+import { ExternalLinksStore, readSetup, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { externalLinkId } from '../external/link-id';
 import { currentBranch, gitTest, runGit } from '../git/git';
 import { sliceCommitMessage } from '../git/merge-queue';
-import { readBuildRecipe } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { PipelineCoordinator } from '../pipeline/coordinator';
 import { quickIntent, quickTaskId, quickTitle } from '../pipeline/quick-task';
@@ -192,7 +191,7 @@ export class WorktreeSessionService {
       if (existsSync(resolve(worktree.path, where))) throw new Error('The workspace has an unfinished rebase: finish or abort it first');
     }
     // `changed` is every change since the base, committed, staged or loose: the agent may have run `git add -A` or committed.
-    for (const path of readBuildRecipe(this.conn).copy) {
+    for (const path of readSetup(this.conn).localFiles) {
       const prefix = `${path.replace(/\/+$/, '')}/`;
       if (changed.some((file) => file === path || file.startsWith(prefix))) {
         throw new Error(`${path} was copied in for setup and is among this workspace's changes, so handing off would commit it: unstage or remove it from the branch and add it to .gitignore first`);

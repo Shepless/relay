@@ -1,10 +1,9 @@
 // `project.onboarding`: how ready the project is for its first real work, what its legacy `.relay/` folder holds and
 // whether Relay reads it. Read live on each ask (keyed rows, the check list and one folder of docs), so nothing goes stale.
 import type { LegacyRelay, RpcHandlerMap, RpcInput, RpcOutput } from '@relay-v3/contract';
-import { readLegacyRelay, readOnboarding, readProjectChecks, writeOnboarding, type SqlConnection } from '@relay-v3/storage';
+import { readLegacyRelay, readOnboarding, readProjectChecks, readSetup, writeOnboarding, type SqlConnection } from '@relay-v3/storage';
 import { listProjectFiles } from '../files/store';
 import { runGit } from '../git/git';
-import { readBuildRecipe } from '../git/worktree-setup';
 
 type Onboarding = RpcOutput<'project.onboarding'>;
 
@@ -18,7 +17,7 @@ async function branchOf(conn: SqlConnection, repoDir: string | undefined): Promi
   return head === '' || head === 'HEAD' ? null : head;
 }
 
-const copiesEnv = (conn: SqlConnection): boolean => readBuildRecipe(conn).copy.some((path) => /(^|\/)\.env(\.[^/]*)?$/.test(path));
+const copiesEnv = (conn: SqlConnection): boolean => readSetup(conn).localFiles.some((path) => /(^|\/)\.env(\.[^/]*)?$/.test(path));
 
 const inventory = (legacy: LegacyRelay | null): Onboarding['legacyRelay'] => (legacy === null ? null : { ...legacy, files: [...legacy.files] });
 

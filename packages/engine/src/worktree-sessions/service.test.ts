@@ -6,7 +6,7 @@ import { sh, tempRepo, testWorktrees } from '../git/fixture';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { testProject, workflow } from '../pipeline/fixture';
 import type { Snapshots } from '../views/session';
-import { ExternalLinksStore, RoadmapStore } from '@relay-v3/storage';
+import { ExternalLinksStore, RoadmapStore, writeSetup } from '@relay-v3/storage';
 import { externalLinkId } from '../external/link-id';
 import { WorkStarter } from '../sources/start';
 import { worktreeHandlers, worktreesSource } from './handlers';
@@ -18,10 +18,10 @@ afterEach(() => repo.cleanup());
 
 const SESSION = 'a0000000-0000-4000-8000-000000000001' as SessionId;
 
-async function setup(recipe?: Record<string, unknown>, stopped: string[] = []) {
+async function setup(localFiles?: string[], stopped: string[] = []) {
   const conn = testProject();
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${SESSION}', 'Pair', 'claude', 'Fix the header', 'open', 1, 1)`);
-  if (recipe) conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', ?, 1)").run(JSON.stringify(recipe));
+  if (localFiles) conn.transaction(() => writeSetup(conn, { localFiles }));
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   // Quota with no subscription: a pump holds what it starts (no model can run), which shows the pump ran.
   const pipeline = new PipelineCoordinator({
@@ -37,7 +37,7 @@ const turn = (conn: ReturnType<typeof testProject>, state: string): void =>
   void conn.db.exec(`INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES ('${SESSION}', 1, 'owner', '${state}', 1)`);
 
 test('hand-off refuses a running reply, an open question, nothing changed, the wrong branch and a copied secret, loose, staged or committed', async () => {
-  const { conn, service, worktree, edit } = await setup({ copy: ['.env'] });
+  const { conn, service, worktree, edit } = await setup(['.env']);
   await expect(service.handOff(SESSION)).rejects.toThrow(/Nothing has changed/);
   edit();
   for (const state of ['running', 'queued']) {
@@ -73,7 +73,7 @@ test('hand-off refuses an unfinished merge', async () => {
 
 test('hand-off commits, queues and locks in one step, and a repeat after a lost answer reports the same slice', async () => {
   const stopped: string[] = [];
-  const { conn, service, worktree, edit } = await setup({ copy: ['.env'] }, stopped);
+  const { conn, service, worktree, edit } = await setup(['.env'], stopped);
   writeFileSync(join(worktree.path, '.gitignore'), '.env\n');
   writeFileSync(join(worktree.path, '.env'), 'SECRET=1');
   edit();
