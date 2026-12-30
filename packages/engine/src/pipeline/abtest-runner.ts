@@ -519,14 +519,14 @@ export class AbTestRunner {
 
   /**
    * A replayed build's outcome: refused when it changed nothing, else the project check on it, recorded nowhere on the slice.
-   * The check is held to the workflow's enabled `command` step's (else `merge` step's) limits, as the Control's were; the build's own idle limit is
+   * The check is held to the workflow's enabled `merge` step's limits, as the Control's were; the build's own idle limit is
    * far shorter than a test run's. A workflow with no such step falls back to `step`.
    */
   private async checked(workflow: Workflow, worktree: Worktree, step: WorkflowStep, dispatchId: string, signal: AbortSignal): Promise<StepResult> {
     const changed = await this.options.worktrees.changedFiles(worktree);
     if (changed.length === 0) return { ...failed('The build made no changes: an empty build is not a build'), failureKind: 'empty_build' };
     const { conn, blobs, worktrees, leases } = this.options;
-    const ran = await runCheck({ conn, blobs, worktrees, now: this.now, ...(leases ? { leases } : {}) }, worktree.path, signal, () => this.store.heartbeat(dispatchId, this.now()), undefined, { changedFiles: changed, step: workflow.steps.find((s) => s.enabled && s.step_type === 'command') ?? workflow.steps.find((s) => s.enabled && s.step_type === 'merge') ?? step });
+    const ran = await runCheck({ conn, blobs, worktrees, now: this.now, ...(leases ? { leases } : {}) }, worktree.path, signal, () => this.store.heartbeat(dispatchId, this.now()), undefined, { changedFiles: changed, step: workflow.steps.find((s) => s.enabled && s.step_type === 'merge') ?? step });
     return ran.passed ? { outcome: 'succeeded', summary: `${changed.length} files changed; ${ran.summary}` } : { ...failed(ran.summary), ...(ran.failureKind ? { failureKind: ran.failureKind } : {}) };
   }
 

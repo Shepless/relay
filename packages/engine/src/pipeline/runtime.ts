@@ -6,7 +6,7 @@ import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/s
 import { randomUUID } from 'node:crypto';
 import { approves, type CheckRuling, type LookClosely } from './dual-review';
 import { MERGE_REPAIR_STEP_NAMES } from '@relay-v3/contract';
-import { RESOLVE_CONFLICT, type RepairLane } from './policy';
+import type { RepairLane } from './policy';
 
 /**
  * A route a step was dispatched on, kept so a retry or repair moves on to the next model in its fallback list;

@@ -736,7 +736,7 @@ export class WorkflowRunner {
     const base = { sliceId: rt.sliceId, runId: rt.runId, dispatchId: failure.dispatchId, at };
     switch (action.kind) {
       case 'retry': {
-        const retrying = { ...counters, retryCount: rt.retryCount + 1, lastRetryAt: at, nextRetryAt: at + (action.immediate ? 0 : backoff(rt.retryCount)) };
+        const retrying = { ...counters, retryCount: rt.retryCount + 1, lastRetryAt: at, nextRetryAt: at + backoff(rt.retryCount) };
         this.store.saveCounters(rt.sliceId, retrying, at);
         this.write({ ...base, event: 'retry_scheduled', hold: null, data: { until: retrying.nextRetryAt } });
         return;

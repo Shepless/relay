@@ -5,8 +5,8 @@ import { holdOf, type HoldDetail, type UnifiedHold } from './fsm';
 
 /** What the runner does next about a failed step. */
 export type FailureAction =
-  /** Runs the step again: after a backoff, or at once (`immediate`) as the one rerun a failed test run gets. */
-  | { readonly kind: 'retry'; readonly immediate?: true }
+  /** Runs the step again after a backoff. */
+  | { readonly kind: 'retry' }
   /** A review its runner could not run (no verdict): its route is marked failed and the next reviewer runs at once. */
   | { readonly kind: 'switch' }
   /** A merge that conflicted with main: the slice gives up its queue place and a Coder resolves it, a bounded number of times. */
@@ -133,9 +133,8 @@ function mergeRepairStep(workflow: Workflow, name: string): WorkflowStep | undef
  * and no paid repair; a merge conflict is resolved up to three times (sibling merges can outrace a resolution) and then
  * holds; an empty build holds at once, as does a repair that changed nothing; a merge whose checks fail on a build
  * that never moved gets a check repair in place (1 + the repair step's retries), one that fails once rebased a post-rebase repair, up to twice; a repair that failed runs again within its
- * budget; once spent the owner decides, never a replan of reviewed code, and never a blind retry; tests that
- * failed rerun once at once, and no more; any other failed dispatch (not a verdict) retries while its step has retries
- * left; `pause_owner` stops there, as does a merge (its failure holds); a repairable failure runs the repair step while
+ * budget; once spent the owner decides, never a replan of reviewed code, and never a blind retry; any other failed
+ * dispatch (not a verdict) retries while its step has retries left; `pause_owner` stops there, as does a merge (its failure holds); a repairable failure runs the repair step while
  * it has attempts left (1 + its `max_retries` per lane, check and review counted apart); `repair_then_replan` then
  * replans once, but only a failed check or build whose tests never passed; anything left goes to the owner with its
  * worktree intact.
@@ -194,9 +193,9 @@ function emptyBuild(failure: Failure): FailureAction {
   return failure.step.step_type === 'repair' ? idleRepair(failure) : mergeFailed(failure);
 }
 
-/** An idle merge repair holds at the merge; an idle check-lane repair holds at the check that failed it; any other holds at the repair. */
+/** An idle merge repair holds at the merge; any other holds at the repair. */
 function idleRepair(failure: Failure): FailureAction {
-  const { step, error, workflow } = failure;
+  const { step, error } = failure;
   if (isMergeRepair(step.step_name)) return mergeFailed(failure, IDLE_MERGE_REPAIR_HOLD);
   const hold = holdOf({ code: 'escalation_exhausted', stepName: step.step_name, attempts: failure.attempt, lastError: error });
   return { kind: 'owner', hold };
@@ -254,12 +253,11 @@ export function stepNamed(workflow: Workflow, name: string | null, replanStep: W
 }
 
 /**
- * A failed dispatch retries while its step has `max_retries` left. Failed tests rerun at once (a flaky test passes on its
- * own); any other failed dispatch (not a verdict) backs off. A step with `max_retries` 0 goes straight on to repair.
+ * A failed dispatch (not a verdict) retries after a backoff while its step has `max_retries` left. A step with
+ * `max_retries` 0 goes straight on to repair.
  */
-function retry({ step, verdict, failureKind, retriesUsed }: Failure): FailureAction | null {
+function retry({ step, verdict, retriesUsed }: Failure): FailureAction | null {
   if (retriesUsed >= step.max_retries) return null;
-  if (failureKind === 'tests_failed') return { kind: 'retry', immediate: true };
   return verdict === null && step.step_type !== 'repair' ? { kind: 'retry' } : null;
 }
 

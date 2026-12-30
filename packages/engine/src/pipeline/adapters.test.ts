@@ -702,7 +702,7 @@ test('every failing check is told to the repair, and one that could not run (a m
 test('a multi-check project is named to a build, and a review sees every check of the latest passing step', async () => {
   const { conn, run } = checkStepOver([{ cwd: 'game', command: 'npm run lint' }, { cwd: 'ticket fetcher', command: 'npm test' }], () => []);
   conn.transaction(() => writeProjectChecks(conn, [{ cwd: 'game', command: 'true' }, { cwd: 'ticket fetcher', command: 'true' }]));
-  expect(askFor(conn, 'build', true)).toContain('The project checks are `game: true`, `ticket fetcher: true`; Relay runs them right after your turn.');
+  expect(askFor(conn, 'build', true)).toContain('The project checks are `game: true`, `ticket fetcher: true`; Relay runs them at Merge, not right after your turn.');
   await run();
   expect(askFor(conn, 'review', false)).toMatch(/Latest project check: passed: `game: true` \(took \d+ s\); `ticket fetcher: true` \(took \d+ s\)/);
   expect(askFor(conn, 'build', true)).toMatch(/Recent passing run took `game: true` \d+ s, `ticket fetcher: true` \d+ s;/);
@@ -987,7 +987,7 @@ test.each(['build', 'repair'])('a %s step names the project check whatever its s
   const conn = reviewRun();
   conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'pytest -q')").run();
   const ask = askFor(conn, name, true);
-  expect(ask).toContain('The project check is `pytest -q`; Relay runs it right after your turn.');
+  expect(ask).toContain('The project check is `pytest -q`; Relay runs it at Merge, not right after your turn.');
   expect(ask).toContain('never the full project check, a full build, lint or dead-code run, and never in a throwaway worktree');
 
   // With no check set there is no command to name, but the boundary stays.
@@ -1028,7 +1028,7 @@ test('a review is told what Relay already verified, the latest passing check wit
   const reviewed = { baseCommit: 'abc123', changedFiles: ['src/a.py', 'tests/test_a.py'] };
 
   const none = askFor(conn, 'review', false, [], reviewed);
-  expect(none).toContain('Already verified by Relay:\nBase commit: abc123\nChanged files:\n- src/a.py\n- tests/test_a.py\nLatest project check: none has passed yet');
+  expect(none).toContain('Already verified by Relay:\nBase commit: abc123\nChanged files:\n- src/a.py\n- tests/test_a.py\nProject check: runs in the Merge step after review approval.');
   expect(none).toContain('Do not re-run checks, builds, linters or tests: Relay runs them.');
 
   record('passed', 1, 12, 0);
@@ -1042,7 +1042,7 @@ test('a review is told what Relay already verified, the latest passing check wit
 test.each([
   { how: 'git could not list the files', reviewed: { baseCommit: 'abc123', changedFiles: undefined }, has: ['Base commit: abc123', 'could not be listed; inspect the diff'], lacks: ['Changed files: none'] },
   { how: 'the build changed nothing', reviewed: { baseCommit: 'abc123', changedFiles: [] }, has: ['Changed files: none'], lacks: ['could not be listed'] },
-  { how: 'there is no build worktree', reviewed: undefined, has: ['Already verified by Relay:\nLatest project check:'], lacks: ['Base commit', 'Changed files', 'unknown'] },
+  { how: 'there is no build worktree', reviewed: undefined, has: ['Already verified by Relay:\nProject check:'], lacks: ['Base commit', 'Changed files', 'unknown'] },
 ])('a review says only what it knows when $how', ({ reviewed, has, lacks }) => {
   const ask = askFor(reviewRun(), 'review', false, [], reviewed);
   for (const text of has) expect(ask).toContain(text);
@@ -1261,7 +1261,7 @@ test('under milestone_branch delivery a slice build starts from its milestone br
 
 test.each([
   { mergeChecks: true, review: 'Project check: runs in the Merge step after review approval', build: 'at Merge, not right after your turn', mergeRepair: 'at Merge, not right after your turn' },
-  { mergeChecks: false, review: 'Project check: off on this workflow', build: 'never on this workflow: no test step is enabled before review and checks are off at Merge', mergeRepair: 'never on this workflow' },
+  { mergeChecks: false, review: 'Project check: off on this workflow', build: 'never on this workflow: checks are off at Merge', mergeRepair: 'never on this workflow' },
 ])('review, build and merge-repair prompts say when the project check runs (merge checks: $mergeChecks)', ({ mergeChecks, review, build, mergeRepair }) => {
   const conn = reviewRun();
   conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'pytest -q')").run();
@@ -1276,7 +1276,7 @@ test.each([
   expect(reviewAsk).toContain('Do not block approval waiting for a recorded project check run');
   // Checks off: the reviewer is never told check-backed items are verified at Merge, nor that Relay runs them.
   if (!mergeChecks) expect(reviewAsk).not.toMatch(/verified at Merge|Relay runs them/);
-  // A merge repair returns to the merge, whatever command step the workflow runs before review.
+  // A merge repair returns to the merge, so it is told the merge's timing.
   for (const name of ['check_repair', 'post_rebase_repair']) {
     expect(askFor(conn, 'repair', true, [], undefined, {}, name)).toContain(mergeRepair);
   }
