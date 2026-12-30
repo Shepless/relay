@@ -88,7 +88,9 @@ export class GithubWatcher {
   /** A nudge landed during a look: it runs once more, and the rows the nudge touched are made due again first. */
   private again = false;
   private lateNudges: Parameters<GlobalStore['githubPulls']['nudge']>[] = [];
-  private cancelFollowUp: (() => void) | undefined;
+  /** One follow-up timer per look that read nudged rows, so a later nudged check never waits behind an earlier one's timer. */
+  private readonly followUps = new Set<() => void>();
+  private followUpArmed = false;
 
   constructor(private readonly options: GithubWatcherOptions) {}
 
@@ -109,8 +111,8 @@ export class GithubWatcher {
     this.timer = undefined;
     this.cancelWake?.();
     this.cancelWake = undefined;
-    this.cancelFollowUp?.();
-    this.cancelFollowUp = undefined;
+    for (const cancel of this.followUps) cancel();
+    this.followUps.clear();
     await this.running;
   }
 
@@ -162,6 +164,7 @@ export class GithubWatcher {
 
   private async look(): Promise<void> {
     const { store, now } = this.options;
+    this.followUpArmed = false;
     if (now() < this.pausedUntil) return;
     try {
       await this.discover();
@@ -276,13 +279,20 @@ export class GithubWatcher {
     return this.options.instantRepos?.().has(repo) ? INSTANT_POLL_MS : POLL_MS;
   }
 
-  /** The follow-up read is woken by its own timer, since the ordinary tick is slower than twenty seconds. */
+  /**
+   * The follow-up read is woken by its own timer, since the ordinary tick is slower than twenty seconds. Rows nudged in one
+   * look share their timer; each look arms its own, so overlapping nudged checks each get theirs on time. A timer that fires
+   * during a look asks for one more look afterwards, so the rows it was set for are not skipped.
+   */
   private followUp(): void {
-    if (this.cancelFollowUp !== undefined) return;
-    this.cancelFollowUp = this.schedule(() => {
-      this.cancelFollowUp = undefined;
-      void this.tick();
+    if (this.followUpArmed) return;
+    this.followUpArmed = true;
+    const cancel = this.schedule(() => {
+      this.followUps.delete(cancel);
+      if (this.running) this.again = true;
+      else void this.tick();
     }, FOLLOW_UP_MS);
+    this.followUps.add(cancel);
   }
 
   /** An unlinked pull request that closed or merged has nothing left to watch; */

@@ -194,39 +194,66 @@ test('a closed taken-over pull request resolves, a merged linked one waits for i
   expect(t.calls[0]).toBe('discover');
 });
 
-/** A manual timer: `fire` runs what is due, so no test waits on real time. */
-function manualTimers() {
+/** A manual timer on the test clock: `advance` moves the clock, runs what is due and lets the looks it started finish, so no test waits on real time. */
+function manualTimers(clock: { now: number }) {
   const pending: { fn: () => void; at: number; live: boolean }[] = [];
-  let at = 0;
   return {
-    schedule: (fn: () => void, ms: number) => { const t = { fn, at: at + ms, live: true }; pending.push(t); return () => { t.live = false; }; },
-    live: () => pending.filter((t) => t.live).map((t) => t.at - at),
-    advance: async (ms: number) => { at += ms; for (const t of pending.filter((p) => p.live && p.at <= at)) { t.live = false; t.fn(); } await Promise.resolve(); },
+    schedule: (fn: () => void, ms: number) => { const t = { fn, at: clock.now + ms, live: true }; pending.push(t); return () => { t.live = false; }; },
+    advance: async (ms: number) => {
+      clock.now += ms;
+      for (const t of pending.filter((p) => p.live && p.at <= clock.now)) { t.live = false; t.fn(); }
+      await new Promise<void>((resolve) => setImmediate(resolve)); // the fake `gh` answers in microtasks, all drained before this
+    },
   };
 }
 
 const TARGET = { repo: 'cli/cli', hookId: 1, ping: false, prNumbers: [15247], headSha: null, wholeRepo: false, discover: false };
 
 function nudging(instant: string[] = []) {
-  const timers = manualTimers();
   const settled: string[] = [];
-  const t = discovery(1_000_000, { schedule: timers.schedule, instantRepos: () => new Set(instant), onLinkedPrSettled: (p) => settled.push(p) });
-  return { ...t, timers, settled };
+  const late: { timers?: ReturnType<typeof manualTimers> } = {}; // the timers run on the clock `discovery` makes
+  const t = discovery(1_000_000, { schedule: (fn, ms) => late.timers!.schedule(fn, ms), instantRepos: () => new Set(instant), onLinkedPrSettled: (p) => settled.push(p) });
+  const timers = (late.timers = manualTimers(t.clock));
+  return { ...t, timers, settled, statuses: () => t.calls.filter((c) => c === 'status').length };
 }
 
-test('a burst of webhooks is read once, then once more 20 seconds later', async () => {
+test('a burst of webhooks is read once after a quiet second or at most five seconds, then once more 20 seconds later', async () => {
   const t = nudging();
   await t.watcher.tick(); // first sight is also a nudged read, so its own follow-up is pending
   await t.timers.advance(20_000);
-  t.clock.now += 20_000;
-  await t.watcher.tick();
   t.calls.length = 0;
   for (let i = 0; i < 6; i++) { t.watcher.nudge(TARGET); await t.timers.advance(400); }
-  await t.timers.advance(1_000); // the quiet window ends: one read for all six
-  await t.watcher.tick(); // joins the read the timer started
-  expect(t.calls.filter((c) => c === 'status')).toHaveLength(1);
-  expect(t.store.githubPulls.listDue(t.clock.now + 19_000, 10)).toHaveLength(0);
-  expect(t.store.githubPulls.listDue(t.clock.now + 20_000, 10)).toHaveLength(1); // the follow-up, not the 2-minute pace
+  expect(t.statuses()).toBe(0);
+  await t.timers.advance(600); // the quiet window ends: one read for all six
+  expect(t.statuses()).toBe(1);
+  await t.timers.advance(19_999);
+  expect(t.statuses()).toBe(1);
+  await t.timers.advance(1); // the follow-up timer itself reads again
+  expect(t.statuses()).toBe(2);
+
+  // nudges every 0.9s never leave a quiet second, so the cap reads them 5s after the first
+  for (let i = 0; i < 6; i++) { t.watcher.nudge(TARGET); await t.timers.advance(i === 5 ? 499 : 900); }
+  expect(t.statuses()).toBe(2);
+  await t.timers.advance(1);
+  expect(t.statuses()).toBe(3);
+});
+
+test('overlapping nudged checks each get their own 20-second follow-up', async () => {
+  const t = nudging();
+  t.store.githubPulls.syncProjectPulls('w0', [{ repo: 'cli/cli', prNumber: 15453, prKind: 'slice', localId: 's', title: 'T', url: 'https://github.com/cli/cli/pull/15453', branch: 'relay/s' }]);
+  await t.watcher.tick();
+  await t.timers.advance(20_000);
+  t.calls.length = 0;
+  t.watcher.nudge(TARGET);
+  await t.timers.advance(1_000); // 15247 read; its follow-up is due 20s on
+  await t.timers.advance(10_000);
+  t.watcher.nudge({ ...TARGET, prNumbers: [15453] });
+  await t.timers.advance(1_000); // 15453 read 11s later
+  expect(t.statuses()).toBe(2);
+  await t.timers.advance(9_000);
+  expect(t.statuses()).toBe(3); // 15247's follow-up
+  await t.timers.advance(11_000);
+  expect(t.statuses()).toBe(4); // 15453's follow-up, on time rather than at the next 30-second tick
 });
 
 test('a nudge that lands while a read is under way makes one more read', async () => {
@@ -238,8 +265,9 @@ test('a nudge that lands while a read is under way makes one more read', async (
   t.watcher.nudge(TARGET); // arrives mid-read
   t.watcher.nudge(TARGET);
   await first;
-  await t.watcher.stop();
-  expect(t.calls.filter((c) => c === 'status').length).toBe(2);
+  await t.watcher.tick(); // joins the re-run, which records its read
+  expect(t.statuses()).toBe(2);
+  expect(t.store.githubPulls.listDue(t.clock.now + 20_000, 10)).toHaveLength(1); // the re-run's nudged read has its follow-up
 });
 
 test('a verified repository is next checked in 10 minutes and any other in 2, and discovery slows when all are verified', async () => {
