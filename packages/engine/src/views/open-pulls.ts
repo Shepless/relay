@@ -10,7 +10,8 @@ const PULL_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+/;
 const MAX = 100;
 
 const SLICE_PULLS = `SELECT 'slice' AS prKind, id AS localId, pr_number AS prNumber, pr_url AS url, title,
-  coalesce(delivery_branch, '') AS branch, pr_pushed_sha AS headSha FROM slices WHERE pr_state = 'open' AND pr_number IS NOT NULL AND pr_url IS NOT NULL`;
+  coalesce(delivery_branch, '') AS branch, pr_pushed_sha AS headSha FROM slices WHERE NOT EXISTS (SELECT 1 FROM external_links WHERE external_links.slice_id = slices.id AND external_links.kind = 'pr_fix')
+  AND pr_state = 'open' AND pr_number IS NOT NULL AND pr_url IS NOT NULL`;
 const MILESTONE_PULLS = `SELECT 'milestone' AS prKind, id AS localId, pr_number AS prNumber, pr_url AS url, title,
   coalesce(branch_name, '') AS branch, pr_pushed_sha AS headSha FROM milestones WHERE pr_state = 'open' AND pr_number IS NOT NULL AND pr_url IS NOT NULL`;
 

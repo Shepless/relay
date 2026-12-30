@@ -31,6 +31,7 @@ import { ReminderEngine } from './pipeline/reminders';
 import { TriggerEngine } from './pipeline/triggers';
 import { acquireProjectLock } from './pipeline/watchdog';
 import { GithubActions } from './external/github-actions';
+import { readGithubRepo } from './external/github-api';
 import { runCommand } from './git/github';
 import { fetchRemoteBranch } from './git/merge-queue';
 import { externalHandlers } from './sources/external-handlers';
@@ -236,12 +237,15 @@ const loopback = await serveLoopback(tools);
 // Before anything is dispatched: what the last engine left running is ended as interrupted, and its worktrees tidied.
 await pipeline.recover();
 architecture.recover();
+// Read once: a remote that cannot be read now stays unreported (the host keeps what it has) rather than being called non-GitHub.
+const githubRepo = await readGithubRepo(runCommand, repoDir);
 const session: EngineSession = new EngineSession({
   // The server is our own parent process: production checks only each message's type; dev and tests check it in full.
   checkInFull: process.env['NODE_ENV'] !== 'production',
   conn,
   blobs,
   runner,
+  ...(githubRepo === undefined ? {} : { githubRepo }),
   // The owner's `/btw` side questions to Lead: hidden one-shot sessions on the Lead chat's route, with no Relay tools.
   btw: new BtwRunner({ conn, blobs, spawn: spawnRunner, cwd: repoDir, subscriptions: () => session.snapshots.quota?.subscriptions ?? null, secrets: () => session.snapshots.secrets ?? {}, leases, onAuthFailed, onTurnUsage }),
   pipeline,

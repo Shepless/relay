@@ -271,6 +271,8 @@ export interface EngineSessionOptions {
   readonly sendFlushed?: (message: EngineToServer) => Promise<void>;
   /** The project's repository: without it, `chat.files` stays unanswered, and the repository's own rules file, Dockerfiles and pull requests are not found. */
   readonly repoDir?: string;
+  /** The project's GitHub repository, read once at startup: `null` = origin is not on GitHub, `undefined` = it could not be read (nothing is reported). */
+  readonly githubRepo?: string | null;
   /** The project's worktrees: with them, reading the pull requests settles the open ones GitHub has merged or closed. */
   readonly worktrees?: Worktrees;
   /** The project's kept records (`records/`): what `roadmap.attach` attaches must be a file there; without it, attaching is refused. */
@@ -757,7 +759,11 @@ export class EngineSession {
 
   /** The summary plus the open pull requests, so the host keeps watching them (or stops) while this engine sleeps. */
   private summaryFrame(): Extract<EngineToServer, { type: 'sync.summary' }> {
-    return { type: 'sync.summary', summary: this.summary(), openPulls: openPulls(this.options.conn) };
+    const pulls = openPulls(this.options.conn);
+    const { githubRepo } = this.options;
+    // Alerts off (no pulls are watched) or a non-GitHub remote reports none; an unreadable remote reports nothing so the host keeps what it has.
+    const alertsOn = (this.options.conn.prepare('SELECT github_pr_alerts AS on_ FROM project_settings WHERE id = 1').get() as { on_: number } | undefined)?.on_ === 1;
+    return { type: 'sync.summary', summary: this.summary(), ...(githubRepo === undefined ? {} : { githubRepo: alertsOn ? githubRepo : null }), openPulls: pulls };
   }
 
   private summary(): Extract<EngineToServer, { type: 'sync.summary' }>['summary'] {

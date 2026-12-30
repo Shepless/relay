@@ -15,6 +15,7 @@ import { derivedUuid } from '../pipeline/quick-task';
 import type { WorkStarter } from '../sources/start';
 import type { ChatWrites } from '../views/chat-writes';
 import { writeRecord } from '../tools/records';
+import { ghGraphql, githubRepoOf } from './github-api';
 import { externalLinkId } from './link-id';
 import { issueSnapshot, prSnapshot, type PrAlertKind, type Snapshot } from './github-snapshot';
 
@@ -44,7 +45,6 @@ export interface GithubActionsDeps {
 
 const LIST_LIMIT = 30;
 const TITLE_CHARS = 200;
-const GITHUB_REMOTE = /^(?:https:\/\/|ssh:\/\/git@|git@)github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/;
 const fault = (code: Fault['fault']['code'], message: string): Fault => ({ op: 'fault', fault: { code, message } });
 const clip = (text: string): string => (text.length > TITLE_CHARS ? `${text.slice(0, TITLE_CHARS)}…` : text);
 const isFault = (value: unknown): value is Fault => (value as { op?: string }).op === 'fault';
@@ -313,21 +313,14 @@ export class GithubActions {
   /** `owner/name` of the project's GitHub `origin`. */
   private async repo(): Promise<string | Fault> {
     const remote = await this.deps.run('git', ['remote', 'get-url', 'origin'], this.deps.repoDir);
-    const repo = remote.ok ? GITHUB_REMOTE.exec(remote.stdout.trim())?.[1] : undefined;
+    const repo = remote.ok ? githubRepoOf(remote.stdout) : undefined;
     return repo ?? fault('unsupported', 'This project has no GitHub remote named origin.');
   }
 
-  /** One GraphQL call through the host's own `gh`: strings go as `-f`, numbers as `-F`, never through a shell. */
   private async graphql(query: string, strings: readonly (readonly [string, string])[], numbers: Record<string, string | number> = {}): Promise<{ raw: unknown } | Fault> {
-    const args = ['api', '--hostname', 'github.com', 'graphql', '-f', `query=${query}`, ...strings.flatMap(([k, v]) => ['-f', `${k}=${v}`]),
-      ...Object.entries(numbers).flatMap(([k, v]) => (typeof v === 'number' ? ['-F', `${k}=${v}`] : ['-f', `${k}=${v}`]))];
-    const ran = await this.deps.run('gh', args, this.deps.repoDir);
-    if (!ran.ok) return failure(ran.reason);
-    try {
-      return { raw: JSON.parse(ran.stdout) as unknown };
-    } catch {
-      return fault('offline', 'GitHub sent an answer that could not be read.');
-    }
+    const reply = await ghGraphql(this.deps.run, this.deps.repoDir, query, strings, numbers);
+    if ('raw' in reply) return reply;
+    return reply.failed === '' ? fault('offline', 'GitHub sent an answer that could not be read.') : failure(reply.failed);
   }
 }
 

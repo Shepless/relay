@@ -322,6 +322,37 @@ test('EngineSession emits a debounced sync.summary on slice, release and run cha
     });
     await vi.advanceTimersByTimeAsync(300);
     expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toMatchObject({ openPulls: [] });
+
+    // A fix slice linked to an open pull request is never reported as a second owner of it.
+    conn.transaction(() => {
+      conn.db.exec(`UPDATE project_settings SET github_pr_alerts = 1 WHERE id = 1;
+        INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, slice_id, pr_number, pr_branch, updated_at)
+        VALUES ('l1', 'github', 'o/r', 'pr_fix', 'pr:7:github_ci', '#7', 'https://github.com/o/r/pull/7', 'PR', 's1', 7, 'relay/s1', 1)`);
+      conn.changed('project_settings', 1);
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    expect((sent.filter((m) => m.type === 'sync.summary').at(-1) as { openPulls: { prKind: string }[] }).openPulls.map((p) => p.prKind)).toEqual(['milestone']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('sync.summary reports the watched repository only while alerts are on, none when off or not GitHub, and omits it when unreadable', async () => {
+  vi.useFakeTimers();
+  try {
+    const frames = async (repo: string | null | undefined, alerts: 0 | 1): Promise<EngineToServer[]> => {
+      const { conn, sent } = engine({}, undefined, undefined, undefined, undefined, undefined, undefined, repo);
+      conn.transaction(() => {
+        conn.db.exec(`UPDATE project_settings SET github_pr_alerts = ${alerts} WHERE id = 1`);
+        conn.changed('project_settings', 1);
+      });
+      await vi.advanceTimersByTimeAsync(300);
+      return sent.filter((m) => m.type === 'sync.summary');
+    };
+    expect((await frames('o/r', 1)).at(-1)).toMatchObject({ githubRepo: 'o/r' });
+    expect((await frames('o/r', 0)).at(-1)).toMatchObject({ githubRepo: null });
+    expect((await frames(null, 1)).at(-1)).toMatchObject({ githubRepo: null });
+    expect((await frames(undefined, 1)).at(-1)).not.toHaveProperty('githubRepo');
   } finally {
     vi.useRealTimers();
   }
