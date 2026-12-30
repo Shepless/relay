@@ -23,7 +23,9 @@ const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(`../.
 const PR_DETAIL = fixture('pr-detail');
 const PR_REPLY = (() => {
   const reply = structuredClone(PR_DETAIL) as { data: { repository: { pullRequest: Record<string, unknown> } } };
-  reply.data.repository.pullRequest.headRefName = 'fix-branch';
+  // The captured pull request is a fork's; this one is a teammate's own-repository branch into main, which a fix may be pushed to.
+  Object.assign(reply.data.repository, { viewerPermission: 'WRITE' });
+  Object.assign(reply.data.repository.pullRequest, { headRefName: 'fix-branch', baseRefName: 'main', isCrossRepository: false, authorAssociation: 'MEMBER' });
   return reply;
 })();
 const searchNode = (fixture('issue-search') as { data: { search: { nodes: Record<string, unknown>[] } } }).data.search.nodes[2]!;
@@ -77,6 +79,8 @@ async function subject() {
   const github = new GithubActions({
     conn, recordsDir: join(records, 'records'), repoDir: repo.repo, now: () => 5, run, starter: new WorkStarter(conn, pipeline, () => null, () => 5, service),
     chats: new ChatWrites(conn, new ChatQueue(conn, {} as never, () => 5), () => 5), kick: () => undefined, fetchBranch,
+    projectId: 'p1', mainBranch: () => 'main',
+    pulls: () => Promise.resolve({ op: 'observed', watching: true, owners: [{ projectId: 'p1', prNumber: 15247, linked: false, adopted: true }] }),
   });
   return { conn, service, github, prHead, origin, calls };
 }

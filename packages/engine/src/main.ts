@@ -219,6 +219,7 @@ const githubHandlers = externalHandlers(new GithubActions({
     runner.sent(sessionId).catch((error: unknown) => console.error(`relay-engine: running chat ${sessionId}:`, error));
   },
   fetchBranch: (branch) => fetchRemoteBranch(worktrees, runCommand, branch),
+  projectId: basename(projectDir), mainBranch: () => target?.mainBranch ?? 'main', pulls: (input) => bridge.host('host.github.pulls', input),
 }));
 // Ends a live diff's git commands when the engine closes (each is also bounded by its own timeout).
 const workspaceGit = new AbortController();

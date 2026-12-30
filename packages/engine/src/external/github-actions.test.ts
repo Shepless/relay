@@ -11,7 +11,7 @@ import { WorkStarter } from '../sources/start';
 import { ChatQueue } from '../views/chat-queue';
 import { ChatWrites } from '../views/chat-writes';
 import type { Snapshots } from '../views/session';
-import { GithubActions } from './github-actions';
+import { GithubActions, type GithubActionsDeps } from './github-actions';
 import { readGithubRepo } from './github-api';
 
 // Replies are the verbatim captures in the contract's fixtures (cli/cli). GitHub's single-issue reply was not captured, so
@@ -21,7 +21,9 @@ const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(`../.
 const PR_DETAIL = fixture('pr-detail');
 const PR_REPLY = (() => {
   const reply = structuredClone(PR_DETAIL) as { data: { repository: { pullRequest: Record<string, unknown> } } };
-  reply.data.repository.pullRequest.headRefName = 'fix-branch';
+  // The captured pull request is a fork's; this one is a teammate's own-repository branch into main, which a fix may be pushed to.
+  Object.assign(reply.data.repository, { viewerPermission: 'WRITE' });
+  Object.assign(reply.data.repository.pullRequest, { headRefName: 'fix-branch', baseRefName: 'main', isCrossRepository: false, authorAssociation: 'MEMBER' });
   return reply;
 })();
 const searchNode = (fixture('issue-search') as { data: { search: { nodes: Record<string, unknown>[] } } }).data.search.nodes[2]!;
@@ -34,7 +36,13 @@ const REPO = '/repo';
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-function subject(opts: { online?: boolean; association?: string; origin?: string } = {}) {
+type PullReply = { data: { repository: { viewerPermission: string; pullRequest: Record<string, unknown> } } };
+type Owners = Extract<Awaited<ReturnType<GithubActionsDeps['pulls']>>, { op: 'observed' }>['owners'];
+const ownedHere: Owners = [{ projectId: 'p1', prNumber: 15247, linked: false, adopted: true }];
+
+function subject(opts: { online?: boolean; association?: string; origin?: string; pull?: (reply: PullReply) => void; owners?: Owners } = {}) {
+  const prReply = structuredClone(PR_REPLY) as PullReply;
+  opts.pull?.(prReply);
   dir = mkdtempSync(join(tmpdir(), 'github-actions-'));
   const conn = openProjectDatabase(':memory:', () => 1);
   const state = { online: opts.online ?? true, association: opts.association ?? 'NONE', calls: 0, args: [] as (readonly string[])[], branchHead: 'f'.repeat(40) as string | null };
@@ -44,7 +52,7 @@ function subject(opts: { online?: boolean; association?: string; origin?: string
     state.args.push(args);
     if (!state.online) return Promise.resolve({ ok: false, reason: 'dial tcp: network is unreachable' });
     const query = args.find((a) => a.startsWith('query=')) ?? '';
-    const reply = query.includes('pullRequest(number') ? PR_REPLY : query.includes('node(id') ? issueReply(state.association) : fixture('issue-search');
+    const reply = query.includes('pullRequest(number') ? prReply : query.includes('node(id') ? issueReply(state.association) : fixture('issue-search');
     return Promise.resolve({ ok: true, stdout: JSON.stringify(reply) });
   };
   const pipeline = new PipelineCoordinator({
@@ -61,6 +69,8 @@ function subject(opts: { online?: boolean; association?: string; origin?: string
     // A chat is run only once what it works in exists: a pairing chat's turn after its workspace.
     kick: (sessionId) => void kicked.push(paired.includes(sessionId) ? `${sessionId} in its workspace` : sessionId),
     fetchBranch: (branch) => Promise.resolve(branch === 'fix-branch' ? state.branchHead : null),
+    projectId: 'p1', mainBranch: () => 'main',
+    pulls: () => Promise.resolve({ op: 'observed', watching: true, owners: opts.owners ?? ownedHere }),
   });
   const count = (table: string): number => (conn.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
   const snapshot = (path: string): string => readFileSync(join(dir, 'records', path), 'utf8');
@@ -225,4 +235,73 @@ test('review alerts keep outsider comments out unless ticked, and ticking one se
   const ticked = await run([outsider.id]);
   expect(ticked.workflow).toBe('bugfix');
   expect(ticked.text).toContain(firstLine);
+});
+
+const ciReact = (github: GithubActions, action: 'quick' | 'worktree' | 'lead', requestId = 'g1') => {
+  const fingerprint = ciFingerprint((parsePrDetailResponse(PR_DETAIL) as { ok: true; value: Parameters<typeof ciFingerprint>[0] }).value) as string;
+  return github.reactToPullAlert({ requestId, prNumber: 15247, alertKind: 'github_ci', fingerprint, action, includeOutsiderCommentIds: [] });
+};
+const TABLES = ['slices', 'external_links', 'record_attachments'];
+
+test('a fix is refused with its reason on a fork, a read-only repository, the main branch, another base branch and a pull request not owned here, writes nothing, and Ask Lead still starts', async () => {
+  const cases: [string, NonNullable<Parameters<typeof subject>[0]>, RegExp][] = [
+    ['fork', { pull: (r) => void (r.data.repository.pullRequest.isCrossRepository = true) }, /comes from a fork/],
+    ['read-only', { pull: (r) => void (r.data.repository.viewerPermission = 'READ') }, /cannot push to this repository/],
+    ['main branch', { pull: (r) => void (r.data.repository.pullRequest.headRefName = 'main') }, /project's main branch, which Relay never pushes/],
+    ['other base', { pull: (r) => void (r.data.repository.pullRequest.baseRefName = 'release') }, /other than the project's main branch/],
+    ['not owned', { owners: [] }, /Own this pull request/],
+    ['owned elsewhere', { owners: [{ projectId: 'other', prNumber: 15247, linked: false, adopted: true }] }, /Another project/],
+  ];
+  for (const [, opts, reason] of cases) {
+    const s = subject(opts);
+    for (const action of ['quick', 'worktree'] as const) {
+      expect(await ciReact(s.github, action)).toMatchObject({ op: 'fault', fault: { code: 'unsupported', message: expect.stringMatching(reason) } });
+    }
+    expect(TABLES.map(s.count)).toEqual([0, 0, 0]);
+    expect(s.paired).toEqual([]);
+  }
+  const blocked = subject(cases[0]![1]);
+  expect(started(await ciReact(blocked.github, 'lead'))).toMatchObject({ kind: 'pr_fix' });
+});
+
+test('a fix on a taken-over pull request starts a Quick task linked to its branch', async () => {
+  const { github, link, count } = subject();
+  expect(started(await ciReact(github, 'quick'))).toMatchObject({ kind: 'quick', repeated: false });
+  expect(link()).toMatchObject({ kind: 'pr_fix', pr: 15247, branch: 'fix-branch' });
+  expect(count('slices')).toBe(1);
+});
+
+test('a pull request opened by an outside contributor keeps its title out of the brief and goes through review', async () => {
+  const { conn, github, snapshot, link } = subject({ pull: (r) => void (r.data.repository.pullRequest.authorAssociation = 'NONE') });
+  await ciReact(github, 'quick');
+  const text = snapshot(link().path as string);
+  expect(text).not.toContain('featureflags');
+  expect(text).toContain('# GitHub pull request #15247\n');
+  expect(conn.prepare('SELECT title, workflow_slug AS w FROM slices').get()).toEqual({ title: 'GitHub pull request #15247', w: 'bugfix' });
+});
+
+test('the link that sends a fix to its pull request cannot be removed, while one with no slice can', async () => {
+  const { conn, github } = subject();
+  const { linkId } = started(await ciReact(github, 'quick'));
+  expect(conn.prepare('SELECT slice_id AS s FROM external_links').get()).toEqual({ s: expect.any(String) });
+  expect(github.unlink(linkId)).toMatchObject({ op: 'fault', fault: { code: 'unsupported', message: 'This link sends the fix to its pull request and stays with it.' } });
+  expect(conn.prepare('SELECT count(*) AS n FROM external_links').get()).toEqual({ n: 1 });
+  conn.db.exec('UPDATE external_links SET slice_id = NULL');
+  expect(github.unlink(linkId)).toEqual({ op: 'unlinked', ok: true });
+});
+
+test('a review alert on a reply deep in a long thread can still be acted on', async () => {
+  const long = fixture('pr-detail-long-thread');
+  const detail = (parsePrDetailResponse(long) as { ok: true; value: { number: number; items: { id: string; editedAt: string | null }[] } }).value;
+  const last = detail.items.at(-1)!;
+  const { github } = subject({
+    pull: (r) => {
+      Object.assign(r, structuredClone(long));
+      r.data.repository.viewerPermission = 'WRITE';
+      r.data.repository.pullRequest.isCrossRepository = false;
+    },
+    owners: [{ projectId: 'p1', prNumber: detail.number, linked: false, adopted: true }],
+  });
+  const out = await github.reactToPullAlert({ requestId: 'l1', prNumber: detail.number, alertKind: 'github_review', fingerprint: `${last.id}@${last.editedAt ?? ''}`, action: 'quick', includeOutsiderCommentIds: [] });
+  expect(out).toMatchObject({ op: 'started' });
 });

@@ -39,18 +39,20 @@ export type PrAlertKind = 'github_ci' | 'github_review' | 'github_conflict';
 const RECENT_ITEMS = 20;
 
 export function prSnapshot(detail: GithubPrDetail, kind: PrAlertKind, include: ReadonlySet<string>): Snapshot {
-  const head = [`# GitHub pull request #${detail.number}: ${detail.title}`, UNTRUSTED, `${detail.url ?? ''}\nBranch: ${detail.branch ?? 'unknown'}. Head: ${detail.headOid.slice(0, 10)}.`.trim()];
+  // An outside contributor's title is text they chose, so it stays out of what the agent reads unless they are the only way to name the pull request.
+  const outsider = detail.author.outsider;
+  const head = [`# GitHub pull request #${detail.number}${outsider ? '' : `: ${detail.title}`}`, UNTRUSTED, `${detail.url ?? ''}\nBranch: ${detail.branch ?? 'unknown'}. Head: ${detail.headOid.slice(0, 10)}.`.trim()];
   if (kind === 'github_conflict') {
-    return { markdown: [...head, '## Merge conflict', 'This pull request cannot merge cleanly into its base branch. Update the branch so it merges, keeping both sides\' intent.'].join('\n\n'), outsiderText: false };
+    return { markdown: [...head, '## Merge conflict', 'This pull request cannot merge cleanly into its base branch. Update the branch so it merges, keeping both sides\' intent.'].join('\n\n'), outsiderText: outsider };
   }
   if (kind === 'github_ci') {
     const checks = detail.failedChecks.map((c) => [
       `### ${c.name}${c.url ? `\n${c.url}` : ''}`,
       ...c.annotations.map((a) => `- ${a.path}${a.line === null ? '' : `:${a.line}`}: ${a.message}`),
     ].join('\n'));
-    return { markdown: [...head, '## Failing checks', ...(checks.length ? checks : ['(none are failing any more)'])].join('\n\n'), outsiderText: false };
+    return { markdown: [...head, '## Failing checks', ...(checks.length ? checks : ['(none are failing any more)'])].join('\n\n'), outsiderText: outsider };
   }
   const { kept, left, outsiderKept } = keep(detail.items.slice(-RECENT_ITEMS), include);
   const items = kept.map((i) => `**${who(i.author)}** (${i.kind}${i.path ? `, ${i.path}` : ''})\n\n${quote(i.body || '(no text)')}`);
-  return { markdown: [...head, '## Review comments', ...(items.length ? items : ['(nothing to show)']), ...leftOut(left)].join('\n\n'), outsiderText: outsiderKept };
+  return { markdown: [...head, '## Review comments', ...(items.length ? items : ['(nothing to show)']), ...leftOut(left)].join('\n\n'), outsiderText: outsider || outsiderKept };
 }
