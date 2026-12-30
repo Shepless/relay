@@ -100,6 +100,22 @@ export class ExternalLinksStore {
     });
   }
 
+  /**
+   * Inside a pairing hand-off's transaction: the link a pairing chat carried follows its work onto the slice, and a pull-request
+   * fix on a milestone's own pull request names that milestone too, so delivery pushes onto that pull request's branch.
+   * Returns the moved link, or undefined when there is none.
+   */
+  moveToSliceInTx(id: string, sliceId: string): ExternalLink | undefined {
+    const moved = this.conn.prepare(
+      `UPDATE external_links SET slice_id = ?, updated_at = ?,
+         milestone_id = CASE WHEN kind = 'pr_fix' THEN (SELECT m.id FROM milestones AS m WHERE m.pr_number = external_links.pr_number) ELSE milestone_id END
+       WHERE id = ? RETURNING id`,
+    ).get(sliceId, this.now(), id) as { id: string } | undefined;
+    if (!moved) return undefined;
+    this.conn.changed('external_links', id);
+    return this.get(id);
+  }
+
   remove(id: string): boolean {
     return this.conn.transaction(() => {
       const result = this.conn.prepare('DELETE FROM external_links WHERE id = ?').run(id);
@@ -113,10 +129,13 @@ export class ExternalLinksStore {
   }
 
   writeWorkSource(source: WorkSource): void {
-    this.conn.transaction(() => {
-      this.conn.prepare('UPDATE project_settings SET work_source = ? WHERE id = 1').run(source);
-      this.conn.changed('project_settings', 1);
-    });
+    this.conn.transaction(() => this.writeWorkSourceInTx(source));
+  }
+
+  /** `writeWorkSource` for a caller already inside a transaction. */
+  writeWorkSourceInTx(source: WorkSource): void {
+    this.conn.prepare('UPDATE project_settings SET work_source = ? WHERE id = 1').run(source);
+    this.conn.changed('project_settings', 1);
   }
 
   readGithub(): GithubSettings {
@@ -125,9 +144,12 @@ export class ExternalLinksStore {
   }
 
   writeGithub(settings: GithubSettings): void {
-    this.conn.transaction(() => {
-      this.conn.prepare('UPDATE project_settings SET github_pr_alerts = ?, github_issue_filter_json = ? WHERE id = 1').run(settings.prAlerts ? 1 : 0, settings.issueFilterJson);
-      this.conn.changed('project_settings', 1);
-    });
+    this.conn.transaction(() => this.writeGithubInTx(settings));
+  }
+
+  /** `writeGithub` for a caller already inside a transaction. */
+  writeGithubInTx(settings: GithubSettings): void {
+    this.conn.prepare('UPDATE project_settings SET github_pr_alerts = ?, github_issue_filter_json = ? WHERE id = 1').run(settings.prAlerts ? 1 : 0, settings.issueFilterJson);
+    this.conn.changed('project_settings', 1);
   }
 }

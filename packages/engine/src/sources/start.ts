@@ -25,7 +25,11 @@ export type StartRequest = Common & (
 );
 
 /** A backlog item started as an interactive pairing chat in its own Git workspace. */
-export interface PairRequest extends Common { readonly sessionId: string }
+export interface PairRequest extends Common {
+  readonly sessionId: string;
+  /** The commit the workspace starts from (a pull request's head), instead of the target branch. */
+  readonly baseCommit?: string;
+}
 
 export interface Started {
   readonly link: WorkLink;
@@ -76,7 +80,7 @@ export class WorkStarter {
       if (linkForOwner(this.conn, owner)) throw new Error('This conversation is already linked to a backlog item');
       insertWorkLink(this.conn, { ...link, kind: 'pair', owner }, this.now());
       request.alsoInTx?.(owner);
-    });
+    }, request.baseCommit);
     return { link: linkForRequest(this.conn, request.requestId) as WorkLink, repeated: served !== undefined };
   }
 

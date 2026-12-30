@@ -31,6 +31,7 @@ import { TriggerEngine } from './pipeline/triggers';
 import { acquireProjectLock } from './pipeline/watchdog';
 import { GithubActions } from './external/github-actions';
 import { runCommand } from './git/github';
+import { fetchRemoteBranch } from './git/merge-queue';
 import { externalHandlers } from './sources/external-handlers';
 import { workHandlers } from './sources/handlers';
 import { LocalWorkSource } from './sources/local-work';
@@ -209,6 +210,10 @@ const work = workHandlers(new WorkService(integrations, { 'relay-local': () => n
 // GitHub Issues and pull-request alerts start work through the same starter; the chats they open are written as the owner's window writes them.
 const githubHandlers = externalHandlers(new GithubActions({
   conn, recordsDir, repoDir, now: Date.now, run: runCommand, starter: workStarter, chats: new ChatWrites(conn, new ChatQueue(conn, blobs, Date.now), Date.now),
+  kick: (sessionId) => {
+    runner.sent(sessionId).catch((error: unknown) => console.error(`relay-engine: running chat ${sessionId}:`, error));
+  },
+  fetchBranch: (branch) => fetchRemoteBranch(worktrees, runCommand, branch),
 }));
 // Ends a live diff's git commands when the engine closes (each is also bounded by its own timeout).
 const workspaceGit = new AbortController();

@@ -4,7 +4,8 @@
 // committed branch that a retry simply finds clean, and a crash after it leaves a finished hand-off a retry reports.
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { SqlConnection } from '@relay-v3/storage';
+import { ExternalLinksStore, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
+import { externalLinkId } from '../external/link-id';
 import { currentBranch, gitTest, runGit } from '../git/git';
 import { sliceCommitMessage } from '../git/merge-queue';
 import { readBuildRecipe } from '../git/worktree-setup';
@@ -22,7 +23,7 @@ const OPEN_QUESTION = `SELECT 1 FROM items INDEXED BY items_open_questions WHERE
 // would change its tool scope for good.
 const NOT_PAIRABLE = `SELECT 1 FROM sessions WHERE id = ? AND (is_primary_lead = 1 OR lower(agent_name) = 'lead' OR dispatch_id IS NOT NULL)`;
 // The work link follows the work: from the chat (which may be deleted) onto the slice it handed off.
-const MOVE_LINK = 'UPDATE work_links SET session_id = NULL, slice_id = ? WHERE session_id = ? RETURNING id';
+const MOVE_LINK = 'UPDATE work_links SET session_id = NULL, slice_id = ? WHERE session_id = ? RETURNING id, request_id AS requestId';
 const LINK_SLICE = 'UPDATE worktree_sessions SET slice_id = ? WHERE session_id = ?';
 /** Git's marks of a merge, pick, revert or rebase left unfinished in a checkout. */
 const UNFINISHED = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD'] as const;
@@ -59,17 +60,18 @@ export class WorktreeSessionService {
   ) {}
 
   /**
-   * Opens the pairing workspace of conversation `sessionId`, on its own branch from `main`. `inTx` (reserving a work link)
+   * Opens the pairing workspace of conversation `sessionId`, on its own branch from `main` (or from `baseCommit`, a pull
+   * request's head when fixing it). `inTx` (reserving a work link)
    * runs with the registration, before git. A repeat finishes or returns the same workspace; a handed-off one is refused,
    * and so is a new reservation on a workspace already open (it would be skipped and leave the item unlinked).
    */
-  async start(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, inTx?: () => void): Promise<Worktree> {
+  async start(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, inTx?: () => void, baseCommit?: string): Promise<Worktree> {
     if (this.conn.prepare(NOT_PAIRABLE).get(sessionId)) throw new Error('A Lead chat or a chat a run started cannot pair in a workspace: start one from its own conversation');
     const existing = this.conn.prepare(SESSION).get(sessionId) as SessionRow | undefined;
     if (existing?.handedOffAt != null) throw new Error('This workspace was already handed off, so it cannot be started again');
     const live = existing?.discardedAt === null ? this.findLive(sessionId) : undefined;
     if (live && inTx) throw new Error('This conversation already has a pairing workspace');
-    return live ?? this.worktrees.createPair(sessionId, link, undefined, inTx);
+    return live ?? this.worktrees.createPair(sessionId, link, baseCommit, inTx);
   }
 
   /**
@@ -136,9 +138,21 @@ export class WorktreeSessionService {
     if (current.discardedAt !== null) throw new Error(DISCARDED);
     this.assertQuiet(sessionId);
     this.conn.prepare(LINK_SLICE).run(sliceId, sessionId);
-    const moved = this.conn.prepare(MOVE_LINK).get(sliceId, sessionId) as { id: string } | undefined;
-    if (moved) this.conn.changed('work_links', moved.id);
+    const moved = this.conn.prepare(MOVE_LINK).get(sliceId, sessionId) as { id: string; requestId: string } | undefined;
+    if (moved) {
+      this.conn.changed('work_links', moved.id);
+      this.moveExternalLink(moved.requestId, sliceId);
+    }
     this.conn.changed('worktree_sessions', sessionId);
+  }
+
+  /** The GitHub link started with the same request follows onto the slice, with its saved evidence attached for the builder. */
+  private moveExternalLink(requestId: string, sliceId: string): void {
+    const now = Date.now;
+    const link = new ExternalLinksStore(this.conn, now).moveToSliceInTx(externalLinkId(requestId), sliceId);
+    if (!link?.recordPath) return;
+    const { revision } = this.conn.prepare('SELECT revision FROM slices WHERE id = ?').get(sliceId) as { revision: number };
+    new RoadmapStore(this.conn, now).attachRecordInTx('slices', sliceId, revision, link.recordPath, 'Saved from GitHub');
   }
 
   /** The answer for a workspace already handed off; its slice may since have been deleted, but the lock stays. */

@@ -15,6 +15,7 @@ import { derivedUuid } from '../pipeline/quick-task';
 import type { WorkStarter } from '../sources/start';
 import type { ChatWrites } from '../views/chat-writes';
 import { writeRecord } from '../tools/records';
+import { externalLinkId } from './link-id';
 import { issueSnapshot, prSnapshot, type PrAlertKind, type Snapshot } from './github-snapshot';
 
 type Items = RpcInput<'external.items'>;
@@ -35,6 +36,10 @@ export interface GithubActionsDeps {
   readonly run: RunCommand;
   readonly starter: Pick<WorkStarter, 'start' | 'startPair'>;
   readonly chats: Pick<ChatWrites, 'open'>;
+  /** Runs the first turn of a chat opened here, as `chat.open` does; called once whatever it needs (its workspace, its milestone) exists. */
+  readonly kick: (sessionId: string) => void;
+  /** Fetches `origin`'s branch and answers its head, or null when it is gone: a pull request's fix pairs on it. */
+  readonly fetchBranch: (branch: string) => Promise<string | null>;
 }
 
 const LIST_LIMIT = 30;
@@ -80,10 +85,10 @@ export class GithubActions {
 
   setSettings(input: Extract<Items, { op: 'settings_set' }>): Settings {
     this.deps.conn.transaction(() => {
-      if (input.workSource !== undefined) this.links.writeWorkSource(input.workSource);
+      if (input.workSource !== undefined) this.links.writeWorkSourceInTx(input.workSource);
       if (input.githubPrAlerts !== undefined || input.githubIssueFilter !== undefined) {
         const now = this.links.readGithub();
-        this.links.writeGithub({ prAlerts: input.githubPrAlerts ?? now.prAlerts, issueFilterJson: input.githubIssueFilter === undefined ? now.issueFilterJson : JSON.stringify(input.githubIssueFilter) });
+        this.links.writeGithubInTx({ prAlerts: input.githubPrAlerts ?? now.prAlerts, issueFilterJson: input.githubIssueFilter === undefined ? now.issueFilterJson : JSON.stringify(input.githubIssueFilter) });
       }
     });
     return this.settings();
@@ -182,10 +187,8 @@ export class GithubActions {
     return this.once(input.requestId, async () => {
       const repo = await this.repo();
       if (isFault(repo)) return repo;
-      const reply = await this.graphql(GITHUB_PR_DETAIL_QUERY, [], { number: input.prNumber });
-      const parsed = 'raw' in reply ? parsePrDetailResponse(reply.raw) : undefined;
-      if (!parsed?.ok) return parsed ? parseFailure(parsed) : (reply as Fault);
-      const detail = parsed.value;
+      const detail = await this.pullRequest(repo, input.prNumber);
+      if (isFault(detail)) return detail;
       if (detail.state !== 'OPEN' || !alertStillHolds(detail, input.alertKind, input.fingerprint)) {
         return fault('not_found', 'This alert has changed or been resolved on GitHub since you saw it. Look at the pull request again.');
       }
@@ -203,14 +206,23 @@ export class GithubActions {
     });
   }
 
-  // ---------- one start ----------
+  /** One pull request of `owner/name`, with its checks, reviews and comments. */
+  private async pullRequest(repo: string, prNumber: number): Promise<GithubPrDetail | Fault> {
+    const [owner = '', name = ''] = repo.split('/');
+    const reply = await this.graphql(GITHUB_PR_DETAIL_QUERY, [['owner', owner], ['name', name]], { number: prNumber });
+    const parsed = 'raw' in reply ? parsePrDetailResponse(reply.raw) : undefined;
+    if (!parsed?.ok) return parsed ? parseFailure(parsed) : (reply as Fault);
+    return parsed.value;
+  }
+
+    // ---------- one start ----------
 
   /** A repeat of a request in flight shares its answer; a repeat of one served answers the work already made. */
   private once(requestId: string, work: () => Promise<Started | Fault>): Promise<Started | Fault> {
     const served = linkForRequest(this.deps.conn, requestId);
     if (served) return Promise.resolve(startedOf(served, true));
     // A Lead chat has no work link; its backlink is the record that the request was served.
-    const id = derivedUuid(`external-link:${requestId}`);
+    const id = externalLinkId(requestId);
     if (this.links.get(id)) return Promise.resolve(this.startedFromLink(id, true));
     const running = this.inFlight.get(requestId);
     if (running) return running;
@@ -237,10 +249,17 @@ export class GithubActions {
       // A Lead chat is no pairing workspace, so no work link can name it: the backlog link carries it.
       const { sessionId } = this.deps.chats.open({ kind: 'askLead', topic: job.subject, note: brief });
       this.deps.conn.transaction(() => this.record(job, path, { sessionId }, sessionId));
-      return this.startedFromLink(derivedUuid(`external-link:${requestId}`), false);
+      this.deps.kick(sessionId);
+      return this.startedFromLink(externalLinkId(requestId), false);
     }
+    // A pull request's fix pairs on its own branch, never on the target: a branch that is gone refuses rather than guessing.
+    const prBranch = job.link.pr?.branch;
+    const baseCommit = job.link.pr ? (prBranch ? await this.deps.fetchBranch(prBranch) : null) : undefined;
+    if (baseCommit === null) return fault('not_found', `The branch ${prBranch ?? ''} of this pull request could not be fetched from GitHub.`);
     const { sessionId } = this.deps.chats.open({ kind: 'agent', agent: 'Pair', prompt: brief });
-    const { link: made, repeated } = await this.deps.starter.startPair({ key, requestId, sessionId, alsoInTx: (owner) => alsoInTx(owner, sessionId) });
+    const { link: made, repeated } = await this.deps.starter.startPair({ key, requestId, sessionId, ...(baseCommit ? { baseCommit } : {}), alsoInTx: (owner) => alsoInTx(owner, sessionId) });
+    // Only now does the workspace exist, so the first turn runs inside it.
+    this.deps.kick(sessionId);
     return startedOf(made, repeated);
   }
 
@@ -249,12 +268,13 @@ export class GithubActions {
     const { requestId, key } = job;
     const milestoneId = derivedUuid(`github-milestone:${requestId}`) as MilestoneId;
     const digest = createHash('sha256').update(JSON.stringify([key, 'milestone', job.snapshot.markdown])).digest('hex');
-    // Lead's note first: opening a chat is its own transaction, and a repeat after a failure here is served only once the milestone exists.
-    this.deps.chats.open({ kind: 'askLead', topic: job.subject, milestoneId, note: `${job.subject} was imported as a new milestone with its text attached. Break it into slices.` });
     this.roadmap.addMilestonePlan({ id: milestoneId, title: job.subject, ...this.roadmap.nextMilestone() }, [], () => {
       insertWorkLink(this.deps.conn, { ...key, id: derivedUuid(`work-link:${requestId}`), kind: 'plan', requestId, requestDigest: digest, owner: { milestoneId } }, this.deps.now());
       alsoInTx({ milestoneId });
     });
+    // Lead is asked only once the milestone it reads exists; opening a chat is its own transaction.
+    const { sessionId } = this.deps.chats.open({ kind: 'askLead', topic: job.subject, milestoneId, note: `${job.subject} was imported as a new milestone with its text attached. Break it into slices.` });
+    this.deps.kick(sessionId);
     return startedOf(linkForRequest(this.deps.conn, requestId) as WorkLink, false);
   }
 
@@ -270,7 +290,7 @@ export class GithubActions {
     const ownerMilestone = 'milestoneId' in owner ? owner.milestoneId : null;
     const milestoneId = ownerMilestone ?? (ownerSlice ? this.prMilestone(link.pr?.number) : null);
     this.links.insertInTx({
-      id: derivedUuid(`external-link:${job.requestId}`), provider: 'github', scopeId: repo, kind: link.kind, remoteId: link.remoteId, externalKey: link.key, url: link.url,
+      id: externalLinkId(job.requestId), provider: 'github', scopeId: repo, kind: link.kind, remoteId: link.remoteId, externalKey: link.key, url: link.url,
       titleCache: link.title, statusCache: link.status, recordPath: path, sliceId: ownerSlice, milestoneId,
       ...(link.pr ? { prNumber: link.pr.number, prBranch: link.pr.branch, prHeadSha: link.pr.headSha } : {}),
       metaJson: JSON.stringify({ ...link.meta, ...(sessionId ? { sessionId } : {}) }),
@@ -282,13 +302,10 @@ export class GithubActions {
     }
   }
 
-  /** The milestone whose pull request this is, or that of the slice whose pull request it is; null for a standalone task's. */
+  /** The milestone whose own pull request this is; null otherwise (a slice's own pull request inside a milestone is not the milestone's). */
   private prMilestone(prNumber: number | undefined): string | null {
     if (prNumber === undefined) return null;
-    const { conn } = this.deps;
-    const own = conn.prepare('SELECT id FROM milestones WHERE pr_number = ?').get(prNumber) as { id: string } | undefined;
-    if (own) return own.id;
-    return (conn.prepare('SELECT milestone_id AS id FROM slices WHERE pr_number = ?').get(prNumber) as { id: string | null } | undefined)?.id ?? null;
+    return (this.deps.conn.prepare('SELECT id FROM milestones WHERE pr_number = ?').get(prNumber) as { id: string } | undefined)?.id ?? null;
   }
 
   // ---------- GitHub ----------
@@ -342,7 +359,7 @@ const rowOf = (i: GithubIssueDetail['issue'], linkId: string | null): Row => ({
 });
 
 const startedOf = (link: WorkLink, repeated: boolean): Started => ({
-  op: 'started', started: { linkId: link.id, kind: link.kind, sliceId: link.sliceId as Started['started']['sliceId'], sessionId: link.sessionId as Started['started']['sessionId'], milestoneId: link.milestoneId as Started['started']['milestoneId'], repeated },
+  op: 'started', started: { linkId: externalLinkId(link.requestId), kind: link.kind, sliceId: link.sliceId as Started['started']['sliceId'], sessionId: link.sessionId as Started['started']['sessionId'], milestoneId: link.milestoneId as Started['started']['milestoneId'], repeated },
 });
 
 /** Whether the alert the owner saw is still what GitHub shows: a review alert names a comment, the others the head and what is wrong with it. */

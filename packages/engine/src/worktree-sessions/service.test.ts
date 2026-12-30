@@ -6,6 +6,8 @@ import { sh, tempRepo, testWorktrees } from '../git/fixture';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { testProject, workflow } from '../pipeline/fixture';
 import type { Snapshots } from '../views/session';
+import { ExternalLinksStore, RoadmapStore } from '@relay-v3/storage';
+import { externalLinkId } from '../external/link-id';
 import { WorkStarter } from '../sources/start';
 import { worktreeHandlers, worktreesSource } from './handlers';
 import { WorktreeSessionService } from './service';
@@ -169,12 +171,21 @@ test('the one workspace procedure and its view list, diff live, start, hand off 
   await expect(act({ op: 'discard', sessionId: SESSION })).rejects.toThrow(/handed off/);
 });
 
-test('a backlog start reserves its link before git, a restart finishes it once, and the link moves to the slice at hand-off and outlives the chat', async () => {
+test('a backlog start reserves its link before git, a restart finishes it once on its base commit, and both links move to the slice at hand-off and outlive the chat', async () => {
   const { conn, service, worktrees } = await setup();
   const other = 'a0000000-0000-4000-8000-000000000002';
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${other}', 'Pair', 'claude', 'From a ticket', 'open', 1, 1)`);
   const starter = new WorkStarter(conn, {} as never, () => null, () => 5, service);
-  const request = { key: { source: 'relay-local', namespace: '', remoteId: 'item-1' }, requestId: 'p1', sessionId: other };
+  // A pull request's fix: paired on the PR's head (a commit off main), its GitHub link written with the reservation.
+  const baseCommit = sh(repo.repo, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'pr head');
+  const roadmap = new RoadmapStore(conn, () => 5);
+  roadmap.addMilestonePlan({ id: 'm-pr', title: 'Milestone PR', ...roadmap.nextMilestone() }, []);
+  conn.db.exec("UPDATE milestones SET pr_number = 7 WHERE id = 'm-pr'");
+  const githubLink = externalLinkId('p1');
+  const alsoInTx = (): void => new ExternalLinksStore(conn, () => 5).insertInTx({
+    id: githubLink, provider: 'github', scopeId: 'o/r', kind: 'pr_fix', remoteId: 'pr:7:github_ci', externalKey: '#7', url: '', titleCache: 'PR', recordPath: 'reports/external_x.md', prNumber: 7, prBranch: 'fix', prHeadSha: baseCommit,
+  });
+  const request = { key: { source: 'relay-local', namespace: '', remoteId: 'item-1' }, requestId: 'p1', sessionId: other, baseCommit, alsoInTx };
   const links = (): unknown[] => conn.prepare('SELECT slice_id AS sliceId, session_id AS sessionId FROM work_links').all();
 
   vi.spyOn(worktrees as unknown as { makeBuild: () => Promise<never> }, 'makeBuild').mockRejectedValueOnce(new Error('git down'));
@@ -184,6 +195,7 @@ test('a backlog start reserves its link before git, a restart finishes it once, 
 
   const resumed = await starter.startPair(request);
   expect(resumed.repeated).toBe(true);
+  expect(sh(service.liveWorkspace(other).path, 'rev-parse', 'HEAD')).toBe(baseCommit);
   const view = worktreesSource(conn);
   const ticketOf = (listing: ReturnType<typeof view.load>) => listing.workspaces.find((each) => each.sessionId === other)?.ticket;
   const listed = view.load();
@@ -197,6 +209,8 @@ test('a backlog start reserves its link before git, a restart finishes it once, 
   writeFileSync(join(service.liveWorkspace(other).path, 'work.txt'), 'x');
   const { sliceId } = await service.handOff(other);
   expect(links()).toEqual([{ sliceId, sessionId: null }]);
+  expect(new ExternalLinksStore(conn, () => 5).get(githubLink)).toMatchObject({ sliceId, milestoneId: 'm-pr' });
+  expect(conn.prepare('SELECT path FROM record_attachments WHERE slice_id = ?').all(sliceId)).toEqual([{ path: 'reports/external_x.md' }]);
   // handed off, the workspace keeps the item through its slice's link
   expect(ticketOf(view.update(listed, new Map([['work_links', new Set([resumed.link.id])]])))).toEqual(request.key);
   await expect(starter.startPair(request)).rejects.toThrow('already handed off');
