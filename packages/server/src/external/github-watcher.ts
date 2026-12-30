@@ -377,5 +377,5 @@ function summarize(detail: GithubPrDetail): unknown {
   };
 }
 
-/** The host's own `gh`, signed in by the owner; secrets of the sidecar are stripped from its environment. */
-export const runGh: RunGh = (args, stdin) => runProgram('gh', args, GH_TIMEOUT_MS, {}, stdin);
+/** The host's own `gh`, signed in by the owner; secrets of the sidecar are stripped from its environment. `env` is laid over it so callers sending secrets can switch `gh`'s debug trace off. */
+export const runGh = (args: readonly string[], stdin: string, env: Readonly<Record<string, string>> = {}): Promise<GhOutput> => runProgram('gh', args, GH_TIMEOUT_MS, env, stdin);
