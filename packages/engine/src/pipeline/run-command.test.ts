@@ -74,41 +74,10 @@ describe('classification', () => {
     expect(result).toMatchObject({ classification: 'tests_failed', exitCode: 1 });
   });
 
-  test('a missing install is did_not_run and the command never starts', async () => {
+  test('a command beside a manifest with no install simply runs', async () => {
     writeFileSync(join(dir, 'package.json'), '{}');
-    const result = await runCommand({ command: 'touch ran', cwd: dir, checkDeps: true });
-    expect(result.classification).toBe('did_not_run');
-    expect(existsSync(join(dir, 'ran'))).toBe(false);
-
-    mkdirSync(join(dir, 'node_modules'));
-    expect((await runCommand({ command: 'touch ran', cwd: dir, checkDeps: true })).classification).toBe('passed');
-  });
-
-  test('a hoisted workspace install in an ancestor counts only up to repoRoot', async () => {
-    const pkg = join(dir, 'repo', 'packages', 'app');
-    mkdirSync(pkg, { recursive: true });
-    writeFileSync(join(pkg, 'package.json'), '{}');
-    const check = (repoRoot: string) => runCommand({ command: 'touch ran', cwd: pkg, checkDeps: true, repoRoot }).then((result) => result.classification);
-
-    mkdirSync(join(dir, 'node_modules')); // above repoRoot: never counted
-    expect(await check(join(dir, 'repo'))).toBe('did_not_run');
-
-    mkdirSync(join(dir, 'repo', 'node_modules'));
-    expect(await check(join(dir, 'repo'))).toBe('passed');
-    expect(await check(join(dir, 'repo', 'packages'))).toBe('did_not_run'); // the hoisted folder is above this root
-  });
-
-  test('a monorepo check without a root install still runs: in a subfolder it switches to, or one with its own install', async () => {
-    writeFileSync(join(dir, 'package.json'), '{}');
-    mkdirSync(join(dir, 'app'));
-    expect((await runCommand({ command: 'cd app && touch ran', cwd: dir, checkDeps: true })).classification).toBe('passed');
-    expect((await runCommand({ command: ' cd app && touch ran-padded', cwd: dir, checkDeps: true })).classification).toBe('passed');
-    expect((await runCommand({ command: 'touch ran-prefix', cwd: dir, checkDeps: true })).classification).toBe('did_not_run');
-    expect((await runCommand({ command: 'echo --prefix app', cwd: dir, checkDeps: true })).classification).toBe('passed');
-
-    mkdirSync(join(dir, 'app', 'node_modules'));
-    expect((await runCommand({ command: 'touch ran-prefix', cwd: dir, checkDeps: true })).classification).toBe('passed');
-    expect([existsSync(join(dir, 'app', 'ran')), existsSync(join(dir, 'ran-prefix'))]).toEqual([true, true]);
+    expect((await runCommand({ command: 'touch ran', cwd: dir })).classification).toBe('passed');
+    expect(existsSync(join(dir, 'ran'))).toBe(true);
   });
 
   test('a missing folder (spawn ENOENT) is did_not_run', async () => {

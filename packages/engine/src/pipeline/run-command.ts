@@ -6,7 +6,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkBudget, contain, type ContainmentEnvironment, type ResourceBudget } from './containment';
 import { excerptFailures, excerptWithVerdicts, stripAnsi } from './log-excerpt';
@@ -36,13 +36,6 @@ export interface CommandOptions {
   readonly onOutput?: (chunk: string) => void;
   /** Called as the process is launched; what it answers is called once the process is over, before its log is written. */
   readonly onLaunch?: (pid: number | undefined) => () => void;
-  /**
-   * Refuses to run when `package.json` is in `cwd` but `node_modules` is not (the install is missing), unless the command
-   * runs in a subfolder (`cd …`, `--prefix …`) or a subfolder holds its own install (a monorepo): `classify` judges those.
-   */
-  readonly checkDeps?: boolean;
-  /** With `checkDeps`: the repository's top folder, up to which a hoisted workspace `node_modules` in an ancestor of `cwd` counts as installed. */
-  readonly repoRoot?: string;
   /** The lease's budget: the run is contained by it (`containment`) and given its concurrency hints. */
   readonly budget?: ResourceBudget | undefined;
   /** How long the run waited for its lease, kept with its telemetry. */
@@ -120,9 +113,6 @@ const OWN_SOURCE = /^(?:\.{1,2}\/|src\/|packages\/|\/(?!.*\/node_modules\/))/;
 export function runCommand(options: CommandOptions): Promise<CommandResult> {
   const started = Date.now();
   if (options.signal?.aborted === true) return Promise.resolve(notRun('The command was stopped before it started', started, options));
-  if (options.checkDeps === true && missingInstall(options.cwd, options.command, options.repoRoot)) {
-    return Promise.resolve(notRun(`The dependencies are not installed: ${options.cwd} has package.json but no node_modules`, started, options));
-  }
   return new Promise((resolve) => spawnRun(options, started, resolve));
 }
 
@@ -229,26 +219,6 @@ function commandEnv(extra: CommandOptions['env'] = {}): NodeJS.ProcessEnv {
   if (!('NODE_ENV' in extra) && env.NODE_ENV === 'production') delete env.NODE_ENV;
   if (!('CI' in extra)) env.CI ??= '1';
   return env;
-}
-
-/** A command that switches to a subfolder first (`cd dir && …`, `(cd dir; …)`) or points npm at one (`--prefix dir`). */
-const RUNS_ELSEWHERE = /(?:^|[;&|(])\s*cd\s|--prefix[\s=]/;
-
-function missingInstall(cwd: string, command: string, repoRoot?: string): boolean {
-  if (!existsSync(join(cwd, 'package.json')) || existsSync(join(cwd, 'node_modules')) || RUNS_ELSEWHERE.test(command)) return false;
-  if (repoRoot !== undefined && hasHoistedInstall(cwd, repoRoot)) return false;
-  return !readdirSync(cwd, { withFileTypes: true }).some((entry) => entry.isDirectory() && existsSync(join(cwd, entry.name, 'node_modules')));
-}
-
-/** Whether an ancestor of `cwd`, up to and including `repoRoot` but never above it, holds the `node_modules` a workspace hoists. */
-function hasHoistedInstall(cwd: string, repoRoot: string): boolean {
-  const root = resolve(repoRoot);
-  for (let at = dirname(resolve(cwd)); ; at = dirname(at)) {
-    const inside = relative(root, at);
-    if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return false;
-    if (existsSync(join(at, 'node_modules'))) return true;
-    if (at === root || at === dirname(at)) return false;
-  }
 }
 
 function classify(

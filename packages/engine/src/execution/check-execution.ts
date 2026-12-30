@@ -19,8 +19,8 @@ export type CheckResult = Pick<CommandResult, 'passed' | 'output' | 'durationMs'
  * a `test` lease and runs contained by its budget. Resolves however it exits (a refused lease rejects).
  */
 export function runCheck(command: string, cwd: string, signal?: AbortSignal, lease?: Leased): Promise<CheckResult> {
-  if (lease === undefined) return runCommand({ command, cwd, signal, checkDeps: true });
-  return lease(({ budget, waitMs }) => runCommand({ command, cwd, signal, checkDeps: true, budget, leaseWaitMs: waitMs }), signal);
+  if (lease === undefined) return runCommand({ command, cwd, signal });
+  return lease(({ budget, waitMs }) => runCommand({ command, cwd, signal, budget, leaseWaitMs: waitMs }), signal);
 }
 
 export interface ParallelRun {
@@ -326,7 +326,7 @@ async function runOne(
   if (remaining !== undefined && remaining <= 0) return { result: notRun('timed_out', 'The time for the checks ran out before this one started'), last: true };
   if (!folder.ok) return { result: notRun('did_not_run', folder.reason), last: false };
   const result = await runCommand({
-    command: check.command, cwd: folder.dir, repoRoot: folder.root, checkDeps: true, signal, budget, leaseWaitMs: takeWait(),
+    command: check.command, cwd: folder.dir, signal, budget, leaseWaitMs: takeWait(),
     onLaunch: (pid) => {
       const over = options.onLaunch?.(pid);
       const apart = overlaps?.start(index);
