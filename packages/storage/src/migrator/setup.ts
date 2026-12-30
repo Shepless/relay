@@ -7,6 +7,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import type { SqlConnection } from '../migrations/runner';
 import { readProjectChecks, writeProjectChecks } from '../project/checks';
+import { convertLegacyRecipe } from '../project/legacy-recipe';
+import { readSetup, writeSetup } from '../project/setup';
 import { isSecretKey } from './secret-key';
 import { attachReadOnly, readJson, tablesOf } from './source';
 
@@ -159,7 +161,7 @@ export function writeV2ProjectSetup(conn: SqlConnection, setup: V2ProjectSetup, 
   apply('merge_pull_requests', flag(setup.pullRequests), false, 'merge pull requests', 'merge pull requests (v2 leaves it unset)');
   apply('release_target', setup.recipe, false, setup.recipe === '{"kind":"none"}' ? 'release recipe (none: a merge alone)' : 'release recipe', 'release recipe (v2 saved none)');
   keep(conn, 'recipe:run', 'Run recipe', setup.run, options);
-  keep(conn, 'recipe:build', 'Build recipe', setup.build, options);
+  applyBuild(conn, setup.build, options);
   conn.prepare(UPSERT_CONSENT).run(PROVENANCE, 'Imported from v2', String(at), at);
   conn.changed('project_settings', 1);
   conn.changed('standing_consents', PROVENANCE);
@@ -187,6 +189,20 @@ function keep(conn: SqlConnection, key: string, label: string, value: Record<str
   else conn.prepare(UPSERT_CONSENT).run(key, label, JSON.stringify(value), options.at);
   conn.changed('standing_consents', key);
   said(options.lines, value !== null, name, `${name} (v2 has none)`);
+}
+
+/**
+ * v2's build recipe as the project's Workspace setup and local files (its test is already the project check, written above).
+ * Replace sets or clears them as v2 has it; fill only sets them while v3 holds neither.
+ */
+function applyBuild(conn: SqlConnection, build: Record<string, unknown> | null, options: { mode: SetupMode; lines: SetupLines }): void {
+  const { lines } = options;
+  if (build === null && options.mode === 'fillMissing') return void lines.skipped.push('build recipe (v2 has none)');
+  const held = readSetup(conn);
+  if (options.mode === 'fillMissing' && (held.workspaceCommand !== null || held.localFiles.length > 0)) return void lines.skipped.push('build recipe (v3 already has it)');
+  const { workspaceCommand, localFiles } = convertLegacyRecipe(build ?? {}, { hasChecks: true });
+  writeSetup(conn, { workspaceCommand, localFiles });
+  said(lines, build !== null, 'build recipe', 'build recipe (v2 has none)');
 }
 
 /** One report line: `copied` when v2 had the thing, `missing` (as skipped) when it did not. */

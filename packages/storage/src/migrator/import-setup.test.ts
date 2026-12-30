@@ -38,8 +38,8 @@ const RECIPE = {
 const BASELINES = `CREATE TABLE baselines (project TEXT PRIMARY KEY, state TEXT NOT NULL, recipe_json TEXT, inputs TEXT, commit_sha TEXT, at INTEGER,
   took_ms INTEGER, tail TEXT, missing_json TEXT NOT NULL DEFAULT '[]', hooks_json TEXT NOT NULL DEFAULT '[]', running_since INTEGER);
 INSERT INTO baselines (project, state, recipe_json, at) VALUES ('/home/relay/Development/relay', 'passed', '${JSON.stringify(RECIPE)}', 1796588182079);`;
-/** The recipe as v3's build recipe keeps it: every key but v2's own `source`. */
-const BUILD = Object.fromEntries(Object.entries(RECIPE).filter(([key]) => key !== 'source'));
+/** The recipe's install commands as the project's Workspace setup: joined, as the importer states it. */
+const WORKSPACE = `( ${RECIPE.install[0]} ) && ( ${RECIPE.install[1]} )`;
 // The live v3-architecture README's head, its body quoting a `verified:` line as an example.
 const V3_ARCHITECTURE = '---\ntitle: v3-architecture\ndescription: "Relay v3\'s locked architecture."\ninclude: [relay-v3]\neveryone: true\n---\n'
   + '# v3-architecture\n\nRelay v3\'s locked architecture.\nverified: 0114675\n\n<!-- Contents below are kept up to date by Relay -->\n\n## Contents\n';
@@ -86,8 +86,9 @@ test('imports the house rules, knowledge areas as Living Docs, check and recipes
   expect(db.prepare(`SELECT house_rules, ${CHECK}, release_target, release_by_itself FROM project_settings`).get())
     .toEqual({ house_rules: RULES, check_: RECIPE.test, release_target: '{"kind":"tag"}', release_by_itself: 0 });
   const consents = Object.fromEntries(db.prepare('SELECT key, value FROM standing_consents').all().map((row) => [row['key'], row['value']]));
+  expect(db.prepare('SELECT workspace_setup_command AS command FROM project_settings').get()).toEqual({ command: WORKSPACE });
   db.close();
-  expect(consents).toEqual({ 'import:v2': '5000', 'import:v2:merge_pull_requests': '5000', 'import:v2:release_by_itself': '5000', 'recipe:run': JSON.stringify(RUN), 'recipe:build': JSON.stringify(BUILD) });
+  expect(consents).toEqual({ 'import:v2': '5000', 'import:v2:merge_pull_requests': '5000', 'import:v2:release_by_itself': '5000', 'recipe:run': JSON.stringify(RUN) });
 
   const docs = join(v3, 'projects', 'p1', 'records', 'docs');
   expect(readdirSync(docs).sort()).toEqual(['checked.md', 'dated.md', 'foundation-register.md', 'layers.md', 'v3-architecture.md']);
@@ -118,8 +119,9 @@ test('a second import replaces the first outright: no baseline falls back to the
   expect(second.skipped).toContain('run recipe (v2 has none)');
   const db = projectDb(v3);
   expect(db.prepare('SELECT key, value FROM standing_consents ORDER BY key').all().map((row) => [row['key'], row['value']])).toEqual([
-    ['import:v2', '9000'], ['import:v2:merge_pull_requests', '9000'], ['import:v2:release_by_itself', '9000'], ['recipe:build', JSON.stringify({ ...WORKTREES, test: 'npm run check' })],
+    ['import:v2', '9000'], ['import:v2:merge_pull_requests', '9000'], ['import:v2:release_by_itself', '9000'],
   ]);
+  expect(db.prepare('SELECT workspace_setup_command AS command FROM project_settings').get()).toEqual({ command: null });
   expect(db.prepare('SELECT cwd, command FROM project_checks').all()).toEqual([{ cwd: '.', command: 'npm run check' }]);
   db.close();
   const register = readFileSync(join(v3, 'projects', 'p1', 'records', 'docs', 'foundation-register.md'), 'utf8');
@@ -152,7 +154,7 @@ test('the full migration carries the whole v2 set-up: house rules, check, releas
   const db = projectDb(v3);
   expect(db.prepare(SETUP_ROW).get()).toEqual({ house_rules: RULES, check_: RECIPE.test, release_target: '{"kind":"tag"}',
     release_by_itself: 0, release_policy: 'manual', merge_pull_requests: 1, delivery_mode: 'pull_request' });
-  expect(consentsOf(db)).toEqual({ 'import:v2': '5000', 'import:v2:merge_pull_requests': '5000', 'import:v2:release_by_itself': '5000', push: 'no', 'recipe:build': JSON.stringify(BUILD), 'recipe:run': JSON.stringify(RUN) });
+  expect(consentsOf(db)).toEqual({ 'import:v2': '5000', 'import:v2:merge_pull_requests': '5000', 'import:v2:release_by_itself': '5000', push: 'no', 'recipe:run': JSON.stringify(RUN) });
   db.close();
   // The set-up's own v2 tables are read, not reported as left behind; settings v3 does not carry are named.
   expect(report.projects[0]?.notCarried).not.toEqual(expect.arrayContaining(['baselines']));
@@ -178,7 +180,8 @@ test('--setup-only fills only what the v3 home lacks, keeps what was edited in v
   const edit = new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'));
   edit.exec(`UPDATE project_settings SET house_rules = NULL, release_target = NULL, release_by_itself = 0,
     release_policy = 'manual', merge_pull_requests = 0, delivery_mode = 'direct'; INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'npm test');
-    DELETE FROM standing_consents WHERE key IN ('import:v2', 'recipe:build') OR key LIKE 'import:v2:%';
+    UPDATE project_settings SET workspace_setup_command = NULL;
+    DELETE FROM standing_consents WHERE key IN ('import:v2') OR key LIKE 'import:v2:%';
     UPDATE standing_consents SET value = '{"start":"edited"}' WHERE key = 'recipe:run';`);
   edit.close();
   const before = snapshot(v2);
@@ -201,7 +204,7 @@ test('--setup-only fills only what the v3 home lacks, keeps what was edited in v
   const filled = read();
   expect(filled.settings).toEqual({ house_rules: RULES, check_: 'npm test', release_target: '{"kind":"tag"}', release_by_itself: 0, release_policy: 'manual',
     merge_pull_requests: 1, delivery_mode: 'pull_request' });
-  expect(filled.consents).toEqual({ 'import:v2': '7000', 'import:v2:merge_pull_requests': '7000', 'import:v2:release_by_itself': '7000', push: 'no', 'recipe:build': JSON.stringify(BUILD), 'recipe:run': '{"start":"edited"}' });
+  expect(filled.consents).toEqual({ 'import:v2': '7000', 'import:v2:merge_pull_requests': '7000', 'import:v2:release_by_itself': '7000', push: 'no', 'recipe:run': '{"start":"edited"}' });
 
   // Once imported, a flag turned off in v3 stays off; every field is held, so a second run changes nothing but the stamp.
   const off = new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'));

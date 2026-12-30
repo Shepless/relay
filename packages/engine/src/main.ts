@@ -14,6 +14,7 @@ import { migrateKnowledgePacksToDocs } from './files/migrate';
 import { promptAssembler } from './files/prompt';
 import { ArchitectureService } from './architecture/service';
 import { resolveTargetBranch } from './git/target-branch';
+import { importLegacySetup } from './setup/legacy-import';
 import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from './index';
 import { externalMcp } from './acp/external-mcp';
 import { HandoverRunner } from './acp/handover-runner';
@@ -151,6 +152,9 @@ const target = await resolveTargetBranch(conn, repoDir).catch((error: unknown) =
   fail('resolving the target branch')(error);
   return null;
 });
+// An upgraded project's old build recipe and committed environment file become its Project Settings once, before any
+// worktree is set up; a repository that cannot be read leaves it pending for the next start.
+if (target) await importLegacySetup(conn, repoDir, target.mainBranch).catch(fail('importing the legacy setup'));
 const worktrees = new Worktrees(conn, {
   repoDir, worktreeRoot: join(projectDir, 'worktrees'), toolsRoot: join(projectDir, ENVIRONMENTS_FOLDER),
   get mainBranch(): string { return target?.mainBranch ?? 'main'; },

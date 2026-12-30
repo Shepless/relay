@@ -16,6 +16,7 @@ export { createLocalItem, editLocalItem, listOpenLocalItems, readLocalItem, type
 export { insertWorkLink, linkedKeyColumn, linkedKeyOf, linkForOwner, linkForRequest, moveLinkToPlan, type WorkItemKey, type WorkLink, type WorkLinkOwner } from './project/work-links';
 export { discardWorktreeSession, isWorktreeSessionDiscarded, pairedSessionSql, registerWorktreeSession } from './project/worktree-sessions';
 export { readOnboarding, readsLegacyRelay, writeOnboarding, writeProjectSetup, type ProjectSetup } from './project/onboarding';
+export { convertLegacyRecipe } from './project/legacy-recipe';
 export { markLegacySetupImported, readLegacySetupState, readSetup, writeSetup } from './project/setup';
 export { EfficiencyStore, type HealthRun } from './project/efficiency';
 export { ExternalLinksStore, type ExternalLink, type NewExternalLink } from './project/external-links';
