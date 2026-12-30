@@ -194,13 +194,18 @@ function useProjectNaming(projectId: string) {
 /** The project's display name, saved from the Save bar; with a preview domain, the address that follows it. */
 function ProjectNameRow({ projectId, report }: { readonly projectId: string; readonly report: ReportSection }) {
   const socket = useTransport();
-  const { saved, addressOf } = useProjectNaming(projectId);
+  const { saved: live, addressOf } = useProjectNaming(projectId);
+  const [override, setOverride] = useState<{ readonly of: string | undefined; readonly name: string } | null>(null);
+  // the name the server stored stands in until the projects view catches up to it
+  const saved = override !== null && override.of === live ? override.name : live;
   const [draft, setDraft] = useDraft(saved ?? '');
-  const address = addressOf(draft.trim());
-  useReportSection(report, 'Name', saved !== undefined && draft !== saved, draft.trim() === '',
+  const trimmed = draft.trim();
+  const address = addressOf(trimmed);
+  useReportSection(report, 'Name', saved !== undefined && trimmed !== saved, trimmed === '',
     async () => {
       try {
-        await socket.call('global.projects.rename', { projectId, name: draft });
+        const { name } = await socket.call('global.projects.rename', { projectId, name: trimmed });
+        setOverride({ of: live, name });
         return null;
       } catch (error) {
         return messageOf(error);
@@ -302,7 +307,6 @@ function Backups({ projectId }: { readonly projectId: string }) {
         title="Backups"
         actions={<>
           {backups.value !== null && <span className="text-xs tabular-nums text-muted-foreground">{list.length}</span>}
-          <span className="flex-1" />
           <Button size="sm" icon="archive" loading={creating} disabled={backups.busy} onClick={create}>{creating ? 'Backing up…' : 'Back up now'}</Button>
         </>}
       >

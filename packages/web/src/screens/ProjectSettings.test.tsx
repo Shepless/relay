@@ -55,7 +55,7 @@ const type = (label: string, text: string, at = 0) =>
   });
 afterEach(() => { unmountPages(); vi.unstubAllGlobals(); window.location.hash = ''; });
 test('General links house rules to Documents, and the tabs swap their panels and live in the URL with old links still opening', async () => {
-  renderSettings();
+  const screen = renderSettings();
   expect(tabs()).toEqual(['General*', 'Setup', 'Delivery', 'Agent tools', 'Advanced']);
   expect(field('House rules')).toBeNull(); // edited once, in Documents
   click('Edit in Documents', region('Work') as HTMLElement);
@@ -63,6 +63,10 @@ test('General links house rules to Documents, and the tabs swap their panels and
   openTab('Setup');
   expect(window.location.hash).toBe(`${SETTINGS}?tab=setup`);
   expect(region('Project')).toBeNull();
+  expect([screen.calls('project.setup').length, screen.calls('pipeline.tests').length].map(Boolean)).toEqual([true, true]);
+  openTab('Agent tools');
+  expect(window.location.hash).toBe(`${SETTINGS}?tab=tools`);
+  expect(screen.calls('integrations.mcpBindings').length).toBeGreaterThan(0);
   openTab('Delivery');
   expect(window.location.hash).toBe(`${SETTINGS}?tab=delivery`);
   openTab('Advanced');
@@ -86,7 +90,7 @@ test('General renames the project from the Save bar, previewing its new address,
   const project = region('Project') as HTMLElement;
   expect(field('Project name').value).toBe('Old app');
   expect(() => button('Save')).toThrow(); // nothing edited
-  type('Project name', 'New App');
+  type('Project name', 'New App ');
   expect(project.textContent).toContain('https://preview-new-app.example.test/');
   click('Save');
   await screen.fail('global.projects.rename', 'A project name may be at most 80 characters');
@@ -94,6 +98,7 @@ test('General renames the project from the Save bar, previewing its new address,
   click('Save');
   await screen.answer('global.projects.rename', { name: 'New App', previewUrl: null });
   expect(screen.calls('global.projects.rename').at(-1)).toEqual({ projectId: 'p1', name: 'New App' });
+  expect(() => button('Save')).toThrow(); // saved before the projects view catches up
 });
 test('Work source saves at once and shows the issue filters only for GitHub Issues, saving them from the Save bar', async () => {
   const screen = renderSettings();
@@ -172,6 +177,7 @@ test('on a phone the tabs sit in the shared bar under the header', () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined }));
   renderSettings();
   expect(document.querySelector('[data-slot="mobile-tab-bar"] [role="tablist"]')).not.toBeNull();
+  expect(tabs()).toEqual(['General*', 'Setup', 'Delivery', 'Tools', 'Advanced']);
 });
 
 test('Advanced lists snapshots newest first, takes one, restores one and removes the project only after asking; files are kept unless ticked', async () => {
