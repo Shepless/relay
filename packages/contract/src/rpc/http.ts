@@ -54,6 +54,8 @@ export const HTTP_ROUTES = {
   '/api/push/unsubscribe': json('POST', object({ endpoint: name }), done),
   '/api/push/test': json('POST', none, done),
   '/api/mcp/oauth/callback': raw('bytes', 'GET'),
+  /** GitHub's signed deliveries: served ahead of sign-in, authenticated by the hook's own HMAC signature. */
+  '/api/webhooks/github': raw('bytes', 'POST'),
   /** A worker machine trades its single-use pairing code for its identity; it has no user sign-in. */
   [WORKER_PATHS.pair]: json('POST', workerPairRequest, workerIdentity),
   /** A machine asks to join and waits for the owner's approval; it has no user sign-in either. */

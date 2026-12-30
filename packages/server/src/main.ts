@@ -42,6 +42,7 @@ import { handoverRoutes, recoverImports } from './http/handover';
 import { LiveHttpServer } from './http/live-server';
 import { ENVIRONMENTS_FOLDER } from '@relay-v3/storage/machine-probe';
 import { projectDataDir } from './http/layout';
+import { githubWebhookRoutes } from './http/github-webhook';
 import { mcpOAuthRoutes } from './http/mcp-oauth';
 import { NotificationService } from './http/notifications';
 import { loadVapidKeys, pushRoutes, WebPush } from './http/push';
@@ -726,6 +727,7 @@ const routes = router(
     ...pushRoutes(store, push, vapid.publicKey),
     ...projectIconRoutes(store.projects, home),
     ...mcpOAuthRoutes(mcpOAuth),
+    ...githubWebhookRoutes({ webhooks: githubWebhooks, store, watcher: githubWatcher, now: Date.now }),
     ...workerControl.routes,
     '/preview/:id/*': previews.pathRoute,
     ...spaRoutes(webDir),

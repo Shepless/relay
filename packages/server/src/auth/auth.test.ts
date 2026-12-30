@@ -282,3 +282,22 @@ test('guardedHandler serves exact public PWA manifest and icon paths unauthentic
   // public files never pass through the preview layer in front of `serve`, and nothing unauthenticated reaches it
   expect(new Set(reached)).toEqual(new Set(['public']));
 });
+
+test('GitHub\'s webhook POST is served ahead of sign-in on Relay\'s host but never on a preview host or by another method', async () => {
+  const PREVIEW = 'preview-app.relay.example.com';
+  const reached: string[] = [];
+  const run = async (method: string, url: string, host: string): Promise<number> => {
+    let status = 0;
+    const res = Object.assign(new EventEmitter(), { setHeader: () => res, writeHead(code: number) { status = code; return res; }, end: () => res });
+    const req = { method, url, headers: { host }, socket: { remoteAddress: '203.0.113.9' } } as unknown as IncomingMessage;
+    const publicAssets = { serve: (_req: IncomingMessage, out: ServerResponse) => { reached.push('public'); serve(_req, out); }, isPreviewHost: (h: string | undefined) => h === PREVIEW };
+    await guardedHandler({ db: openDatabase(':memory:'), auth: cloudflare, version: '3.0.0', bootId: 'b', serve: () => void reached.push('serve'), publicAssets })(req, res as unknown as ServerResponse);
+    return status;
+  };
+  expect(await run('POST', '/api/webhooks/github', 'relay.example.com')).toBe(200);
+  expect(await run('POST', '/api/webhooks/github?x=1', 'relay.example.com')).toBe(200);
+  expect(await run('POST', '/api/webhooks/github', PREVIEW)).toBe(401);
+  expect(await run('GET', '/api/webhooks/github', 'relay.example.com')).toBe(401);
+  expect(await run('POST', '/api/webhooks/github/', 'relay.example.com')).toBe(401);
+  expect(reached).toEqual(['public', 'public']);
+});

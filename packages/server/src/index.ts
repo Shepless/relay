@@ -1,4 +1,4 @@
-import { WORKER_PATHS } from '@relay-v3/contract';
+import { githubWebhookUrl, WORKER_PATHS } from '@relay-v3/contract';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -117,6 +117,12 @@ const PUBLIC_PWA_PATHS = new Set([
 const isPublicPwaAsset = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
   (req.method === 'GET' || req.method === 'HEAD') && (PUBLIC_PWA_PATHS.has(path) || MONOGRAM_PATH.test(path) || assets.isProjectIcon?.(path) === true) && !assets.isPreviewHost(req.headers.host);
 
+/** GitHub cannot sign in: its deliveries carry the hook's own HMAC, checked by the route. Never on a preview host. */
+const isGithubWebhook = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
+  req.method === 'POST' && path === GITHUB_WEBHOOK_PATH && !assets.isPreviewHost(req.headers.host);
+
+const GITHUB_WEBHOOK_PATH = githubWebhookUrl('');
+
 const isWorkerEntry = (path: string): boolean => path === WORKER_PATHS.pair || path === WORKER_PATHS.join;
 const isWorkerPairing = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
   req.method === 'POST' && isWorkerEntry(path) && !assets.isPreviewHost(req.headers.host);
@@ -126,11 +132,11 @@ const isWorkerFile = (assets: PublicAssets, req: IncomingMessage, path: string):
   WORKER_FILE_PATH.test(path) && !assets.isPreviewHost(req.headers.host);
 
 /**
- * What is served ahead of sign-in: the PWA files, a worker machine's pairing (by single-use code) or knock-to-join (inert
+ * What is served ahead of sign-in: the PWA files, GitHub's signed webhook, a worker machine's pairing (by single-use code) or knock-to-join (inert
  * until the owner approves), and a worker's job files.
  */
 const isPublicRoute = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
-  isPublicPwaAsset(assets, req, path) || isWorkerPairing(assets, req, path) || isWorkerFile(assets, req, path);
+  isPublicPwaAsset(assets, req, path) || isGithubWebhook(assets, req, path) || isWorkerPairing(assets, req, path) || isWorkerFile(assets, req, path);
 
 /** A pairing code and the credential it buys are taken only over a transport safe to carry them. */
 function servePublic(assets: PublicAssets, req: IncomingMessage, res: ServerResponse, path: string): void | Promise<void> {
