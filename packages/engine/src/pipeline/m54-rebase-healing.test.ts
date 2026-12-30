@@ -230,7 +230,11 @@ test('under pull_request delivery, conflict resolution and rebase repair replay 
   expect(pushed('s-clash', 'shared.txt')).toBe('one\nBOTH\nthree');
   expect(await run('s-heal')).toEqual(['build', 'merge', 'post_rebase_repair', 'merge']);
   expect([pushed('s-heal', 'heal.txt'), pushed('s-heal', 'api-heal.txt')]).toEqual(['api v2', 'v2']);
-  expect(sh(repo, 'rev-parse', 'main')).toBe(main);
+  // Each new build starts from origin's main, so local main followed it as s-heal started (taking s-clash's teammate
+  // commit), stays behind what was pushed during s-heal, and never takes either slice's own commits.
+  expect(sh(repo, 'rev-parse', 'main')).toBe(sh(origin, 'rev-parse', 'main~1'));
+  expect(sh(repo, 'merge-base', '--is-ancestor', main, 'main')).toBe('');
+  expect(sh(repo, 'ls-tree', '--name-only', 'main')).not.toMatch(/heal\.txt/);
 }, 30_000);
 
 test('a recovery replays onto the local main under direct delivery, and under pull_request delivery with no origin to read', async () => {

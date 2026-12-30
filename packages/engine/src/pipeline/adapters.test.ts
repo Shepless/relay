@@ -1331,6 +1331,9 @@ test('under milestone_branch delivery a slice build starts from its milestone br
   sh(root, 'clone', '--quiet', origin, clone);
   sh(clone, 'config', 'user.name', 'Colleague');
   sh(clone, 'config', 'user.email', 'colleague@relay.invalid');
+  // A teammate's commit reaches origin's main only: explicit bases (the pull request's branch, the milestone's) still win.
+  const theirs = commit(clone, { 'theirs.txt': 'teammate work' });
+  sh(clone, 'push', '--quiet', 'origin', 'main');
   sh(clone, 'switch', '--quiet', '-c', 'relay/slice-pr');
   const prHead = commit(clone, { 'pr.txt': 'pr work' });
   sh(clone, 'push', '--quiet', 'origin', 'relay/slice-pr');
@@ -1343,6 +1346,18 @@ test('under milestone_branch delivery a slice build starts from its milestone br
   conn.db.exec("INSERT INTO runs (id, slice_id, objective, workflow_slug, workflow_kind, pipeline_json, state, created_at, updated_at) VALUES ('rg', 's1', 'Build', 'feature', 'delivery', '{\"usesWorktree\":1}', 'active', 1, 1)");
   expect(await run('rg')).toMatchObject({ outcome: 'failed', summary: expect.stringContaining('Could not read relay/slice-pr from origin') });
   expect(worktrees.buildFor('rg')).toBeUndefined();
+  conn.prepare("UPDATE project_settings SET delivery_mode = 'milestone_branch' WHERE id = 1").run();
+  conn.db.exec("DELETE FROM external_links WHERE id = 'l1'");
+  conn.db.exec("INSERT INTO runs (id, slice_id, objective, workflow_slug, workflow_kind, pipeline_json, state, created_at, updated_at) VALUES ('rm', 's1', 'Build', 'feature', 'delivery', '{\"usesWorktree\":1}', 'active', 1, 1)");
+  await run('rm');
+  expect(worktrees.buildFor('rm')?.baseCommit).toBe(sh(repo, 'rev-parse', 'relay/milestone-m1'));
+  expect(sh(repo, 'rev-parse', 'main')).not.toBe(theirs);
+
+  // With no explicit base, a new build fetches origin and starts from the teammate's commit, and local main follows it.
+  conn.prepare("UPDATE project_settings SET delivery_mode = 'direct' WHERE id = 1").run();
+  conn.db.exec("INSERT INTO runs (id, slice_id, objective, workflow_slug, workflow_kind, pipeline_json, state, created_at, updated_at) VALUES ('rh', 's1', 'Build', 'feature', 'delivery', '{\"usesWorktree\":1}', 'active', 1, 1)");
+  await run('rh');
+  expect([worktrees.buildFor('rh')?.baseCommit, sh(repo, 'rev-parse', 'main')]).toEqual([theirs, theirs]);
 });
 
 test.each([

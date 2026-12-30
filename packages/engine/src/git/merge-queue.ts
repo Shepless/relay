@@ -102,19 +102,37 @@ export async function fetchRemoteTarget({ project }: Worktrees, run: RunCommand)
   return refOf(project.repoDir, `refs/remotes/origin/${project.mainBranch}`);
 }
 
+/** In-flight `freshTargetBase` refreshes by repository folder: concurrent starts share one fetch and fast-forward. */
+const refreshing = new Map<string, Promise<string | undefined>>();
+
 /**
  * Where new work on the target branch should start: origin's newest commit when it is cleanly ahead of the local target
  * branch (which is then fast-forwarded, so the owner's checkout follows), else undefined for the local branch to stand in.
- * Best effort and never destructive: offline, no remote, unpushed local commits, divergence, or a checkout with
- * uncommitted edits in the way all leave the local branch untouched.
+ * Best effort and never destructive: offline, no remote, unpushed local commits, divergence, a checkout with uncommitted
+ * edits in the way, or any git failure all leave the local branch untouched. Concurrent calls for one repository share a
+ * single refresh, since parallel fast-forwards of one ref (or one checkout's index) would race and fail.
  */
-export async function freshTargetBase(worktrees: Worktrees, run: RunCommand): Promise<string | undefined> {
+export function freshTargetBase(worktrees: Worktrees, run: RunCommand): Promise<string | undefined> {
+  const { repoDir } = worktrees.project;
+  const inFlight = refreshing.get(repoDir);
+  if (inFlight) return inFlight;
+  const refresh = refreshTarget(worktrees, run).finally(() => refreshing.delete(repoDir));
+  refreshing.set(repoDir, refresh);
+  return refresh;
+}
+
+async function refreshTarget(worktrees: Worktrees, run: RunCommand): Promise<string | undefined> {
   const { repoDir, mainBranch } = worktrees.project;
-  const remote = await fetchRemoteTarget(worktrees, run);
-  if (remote === null) return undefined;
-  const local = await worktrees.mainHead();
-  if (local === remote || !(await isAncestor(repoDir, local, remote))) return undefined;
-  return (await fastForwardBranch(repoDir, mainBranch, local, remote)) === null ? remote : undefined;
+  try {
+    const remote = await fetchRemoteTarget(worktrees, run);
+    if (remote === null) return undefined;
+    const local = await worktrees.mainHead();
+    if (local === remote || !(await isAncestor(repoDir, local, remote))) return undefined;
+    return (await fastForwardBranch(repoDir, mainBranch, local, remote)) === null ? remote : undefined;
+  } catch {
+    // Starting from the local branch is always safe; the merge step rebases onto origin anyway.
+    return undefined;
+  }
 }
 
 /**

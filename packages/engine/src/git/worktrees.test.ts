@@ -462,7 +462,7 @@ test('a pairing workspace can be made again after a crash left it half made, or 
 // Real git against a bare origin: what a teammate pushed is the base for new work, and nothing local is ever lost.
 test.each([
   ['teammate commits are fetched and main follows', async () => { /* origin ahead only */ }, 'ahead'],
-  ['an uncommitted file in the way keeps local main', async () => writeFileSync(join(repo.repo, 'theirs.txt'), 'mine'), 'local'],
+  ['an uncommitted file in the way keeps local main', async () => writeFileSync(join(repo.repo, 'theirs.txt'), 'mine'), 'dirty'],
   ['unpushed local commits are preserved', async () => void commit(repo.repo, { 'mine.txt': 'mine' }, 'local work'), 'local'],
 ])('new work base: %s', async (_name, prepare, expected) => {
   const { worktrees } = setup();
@@ -480,7 +480,17 @@ test.each([
   } else {
     expect(base).toBeUndefined();
     expect(sh(repo.repo, 'rev-parse', 'main')).toBe(local);
+    if (expected === 'dirty') expect(read(repo.repo, 'theirs.txt')).toBe('mine');
   }
+});
+
+test('new work base: concurrent starts with the repository off main share one refresh', async () => {
+  const { worktrees } = setup();
+  const origin = addOrigin(repo.root, repo.repo);
+  const theirs = colleaguePush(repo.root, repo.repo, origin, 'main', false);
+  sh(repo.repo, 'switch', '--quiet', '-c', 'elsewhere');
+  expect(await Promise.all([freshTargetBase(worktrees, runCommand), freshTargetBase(worktrees, runCommand)])).toEqual([theirs, theirs]);
+  expect(sh(repo.repo, 'rev-parse', 'main')).toBe(theirs);
 });
 
 test('new work base: no remote or an unreachable one falls back to local main', async () => {

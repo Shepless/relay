@@ -2,7 +2,7 @@ import type { SessionId } from '@relay-v3/contract';
 import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { sh, tempRepo, testWorktrees } from '../git/fixture';
+import { addOrigin, colleaguePush, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { testProject, workflow } from '../pipeline/fixture';
 import type { Snapshots } from '../views/session';
@@ -178,6 +178,8 @@ test('a backlog start reserves its link before git, a restart finishes it once o
   const starter = new WorkStarter(conn, {} as never, () => null, () => 5, service);
   // A pull request's fix: paired on the PR's head (a commit off main), its GitHub link written with the reservation.
   const baseCommit = sh(repo.repo, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'pr head');
+  // A teammate's commit on origin's main never replaces an explicit base, but is where a plain pairing starts.
+  const theirs = colleaguePush(repo.root, repo.repo, addOrigin(repo.root, repo.repo), 'main', false);
   const roadmap = new RoadmapStore(conn, () => 5);
   roadmap.addMilestonePlan({ id: 'm-pr', title: 'Milestone PR', ...roadmap.nextMilestone() }, []);
   conn.db.exec("UPDATE milestones SET pr_number = 7 WHERE id = 'm-pr'");
@@ -196,6 +198,10 @@ test('a backlog start reserves its link before git, a restart finishes it once o
   const resumed = await starter.startPair(request);
   expect(resumed.repeated).toBe(true);
   expect(sh(service.liveWorkspace(other).path, 'rev-parse', 'HEAD')).toBe(baseCommit);
+  const plain = 'a0000000-0000-4000-8000-000000000004' as SessionId;
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${plain}', 'Pair', 'claude', 'Plain', 'open', 1, 1)`);
+  expect(sh((await service.start(plain)).path, 'rev-parse', 'HEAD')).toBe(theirs);
+  expect(sh(repo.repo, 'rev-parse', 'main')).toBe(theirs);
   const view = worktreesSource(conn);
   const ticketOf = (listing: ReturnType<typeof view.load>) => listing.workspaces.find((each) => each.sessionId === other)?.ticket;
   const listed = view.load();
