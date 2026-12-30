@@ -22,7 +22,7 @@ interface Entry {
 
 /** The `global.db` tables whose every write can change a host item, or what was done with one; removing a project does too. */
 export const HOST_INBOX_TABLES: ReadonlySet<string> = new Set([
-  'host_inbox_state', 'subscriptions', 'previews', 'inbox_head',
+  'host_inbox_state', 'subscriptions', 'previews', 'inbox_head', 'github_pulls',
 ]);
 
 /** The furthest ahead an item may be snoozed. */
@@ -49,9 +49,20 @@ interface ItemFacts {
 function itemOf({ kind, ...facts }: ItemFacts): InboxItem {
   // a waiting machine is an approval of the host's own
   const rule = kind === 'worker_join' ? { ...INBOX_TYPES.approval, badge: 'Worker request' } : INBOX_TYPES[kind];
-  const { priority, badge, blocker, alertKey } = rule;
-  return { kind, ...facts, readAt: null, priority, badge, alertKey, canDismiss: !blocker, canSnooze: true };
+  const { priority, badge, blocker, snoozable, alertKey } = rule;
+  return { kind, ...facts, readAt: null, priority, badge, alertKey, canDismiss: !blocker, canSnooze: snoozable };
 }
+
+/** A GitHub alert is one pull request's: `<project>#<number>`, so the owner's dismissal can name it without the view. */
+const pullEntity = (projectId: string, prNumber: number) => `${projectId}#${prNumber}`;
+function pullOf(entityId: string, projectId: string | null): number | null {
+  const at = entityId.lastIndexOf('#');
+  const prNumber = Number(entityId.slice(at + 1));
+  return at > 0 && entityId.slice(0, at) === projectId && Number.isSafeInteger(prNumber) && prNumber > 0 ? prNumber : null;
+}
+
+const GITHUB_KIND_OF = { ci: 'github_ci', review: 'github_review', conflict: 'github_conflict' } as const;
+const PULL_KIND_OF: Readonly<Record<string, 'ci' | 'review' | 'conflict'>> = { github_ci: 'ci', github_review: 'review', github_conflict: 'conflict' };
 
 const action = (verb: Action['verb'], label: string): Action => ({ verb, label });
 
@@ -85,6 +96,7 @@ export class HostInbox {
   /** The owner's snooze of one item, named as the view listed it: refused once it changed. */
   triage(input: RpcInput<'global.inbox.triage'>): void {
     const { hostInbox } = this.options.store;
+    if (input.op === 'dismiss' || input.op === 'undismiss') return this.triagePull(input);
     const entry = this.entries().find(({ item }) => inboxKey(item) === inboxKey(input));
     if (entry === undefined) throw new CodedError('conflict', GONE);
     const ref = { kind: input.kind, entityId: input.entityId, occurrence: input.occurrence, projectId: entry.projectId ?? null };
@@ -93,6 +105,22 @@ export class HostInbox {
       if (input.until <= now || input.until > now + MAX_SNOOZE_MS) throw new CodedError('invalid', 'Snooze until a time within the next year.');
       hostInbox.snooze(ref, input.until);
     } else hostInbox.unsnooze(ref);
+  }
+
+  /**
+   * Puts a GitHub alert away or back. A dismissal names the version the owner saw, so it is refused once that changed;
+   * the undo needs no listed entry, since the dismissed alert is not listed.
+   */
+  private triagePull(input: Extract<RpcInput<'global.inbox.triage'>, { op: 'dismiss' | 'undismiss' }>): void {
+    const { githubPulls } = this.options.store;
+    const kind = PULL_KIND_OF[input.kind]!;
+    const projectId = input.entityId.slice(0, Math.max(input.entityId.lastIndexOf('#'), 0)) || null;
+    const prNumber = pullOf(input.entityId, projectId);
+    if (projectId === null || prNumber === null) throw new CodedError('conflict', GONE);
+    if (input.op === 'undismiss') return githubPulls.undismissAlert(projectId, prNumber, kind);
+    const live = githubPulls.listActiveAlerts(projectId).some((a) => a.prNumber === prNumber && a.kind === kind && a.fingerprint === input.occurrence);
+    if (!live) throw new CodedError('conflict', GONE);
+    githubPulls.dismissAlert(projectId, prNumber, kind, input.occurrence);
   }
 
   /** The soonest host or project snooze still ahead, for the server's one timer. */
@@ -168,7 +196,7 @@ export class HostInbox {
   }
 
   private entries(): Entry[] {
-    return [...this.signIns(), ...this.previews(), ...this.workerJoins()];
+    return [...this.signIns(), ...this.previews(), ...this.workerJoins(), ...this.pullAlerts()];
   }
 
   private signIns(): Entry[] {
@@ -189,6 +217,29 @@ export class HostInbox {
         actions: [action('restart_preview', 'Restart'), action('open', 'Open preview')],
       }),
     }));
+  }
+
+  /** Each open alert of a project's GitHub pull requests; read from the server's own table, so no engine wakes for it. */
+  private pullAlerts(): Entry[] {
+    const now = this.now();
+    return this.options.store.githubPulls.listActiveAlerts().map(({ projectId, prNumber, kind, fingerprint, title, resolvedAt }) => {
+      const pull = `pull request #${prNumber}`;
+      const closed = resolvedAt !== null;
+      const [headline, fix] = ({
+        ci: [`Checks failed on ${pull}`, 'Fix'],
+        review: [`New review comment on ${pull}`, 'Open'],
+        conflict: [`${pull[0]!.toUpperCase()}${pull.slice(1)} has a merge conflict`, 'Fix'],
+      } as const)[kind];
+      return {
+        projectId,
+        item: itemOf({
+          kind: GITHUB_KIND_OF[kind], entityId: pullEntity(projectId, prNumber), occurrence: fingerprint, title: headline,
+          // GitHub names no conflicting files, so none are listed
+          subtitle: closed ? `Closed or merged, nothing left to do · ${title}` : title, occurredAt: resolvedAt ?? now,
+          actions: [action('open', closed ? 'Open' : fix)],
+        }),
+      };
+    });
   }
 
   private workerJoins(): Entry[] {

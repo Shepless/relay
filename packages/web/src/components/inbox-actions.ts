@@ -1,4 +1,4 @@
-import type { InboxItem } from '@relay-v3/contract';
+import type { InboxItem, RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { navigate } from '../layouts/nav';
 import { useTransport } from '../transport/react';
@@ -70,9 +70,12 @@ export function useInboxActions() {
       ? socket.call('global.inbox.triage', input)
       : socket.call('chat.inbox', input, target.projectId);
   };
-  /** Only a project's own items can be dismissed: every host one still stops work. */
-  const dismissing = (target: InboxTarget, item: InboxItem, op: 'archive' | 'unarchive') =>
-    socket.call('chat.inbox', { op, ...inboxRefOf(item) }, target.projectId!);
+  /** A project's own items are put away in its engine; a host one (only a GitHub pull-request alert may be) on the server. */
+  const dismissing = (target: InboxTarget, item: InboxItem, op: 'archive' | 'unarchive') => {
+    if (!target.host && target.projectId !== null) return socket.call('chat.inbox', { op, ...inboxRefOf(item) }, target.projectId);
+    const kind = item.kind as Extract<RpcInput<'global.inbox.triage'>, { op: 'dismiss' }>['kind'];
+    return socket.call('global.inbox.triage', { op: op === 'archive' ? 'dismiss' : 'undismiss', ...inboxRefOf(item), kind });
+  };
   /** Takes back a move: the item is listed again at once, and the server is told. */
   const restore = (target: InboxTarget, item: InboxItem, call: () => Promise<unknown>) => {
     move(moveKey(target, item), null);

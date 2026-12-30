@@ -154,3 +154,34 @@ test('a machine asking to join is a High item with its check code, sent once and
   waiting = [];
   expect(inbox.view().items).toEqual([]);
 });
+
+test('GitHub pull-request alerts list for their project, dismiss and undo by version, resurface on a new fingerprint and never snooze', () => {
+  const { store, inbox } = host();
+  const pull = { repo: 'o/r', prNumber: 7, prKind: 'slice', localId: 's', title: 'Add login', url: 'https://github.com/o/r/pull/7', branch: 'relay/s' } as const;
+  const seen = (ci: string | null, conflict: string | null) => ({ headSha: 'h', ci, review: null, conflict, summary: {}, nextAt: 1 });
+  store.githubPulls.syncProjectPulls('p-a', [pull]);
+  store.githubPulls.recordObservation('p-a', 7, seen('h1|lint#1', 'h1'));
+
+  expect(sent(inbox.sweep()).sort()).toEqual(['p-a:github_ci:highGithubCi', 'p-a:github_conflict:highGithubConflict']);
+  const items = inbox.view().items.map(({ item }) => item);
+  expect(items.map(({ canDismiss, canSnooze }) => [canDismiss, canSnooze])).toEqual([[true, false], [true, false]]);
+  // GitHub names no conflicting files, so the copy never does
+  expect(items.find(({ kind }) => kind === 'github_conflict')).toMatchObject({ title: 'Pull request #7 has a merge conflict', subtitle: 'Add login' });
+  const ci = refOf(inbox, 'github_ci');
+  expect(() => inbox.triage({ op: 'snooze', ...ci, kind: 'sign_in', until: NOW + 1 } as never)).toThrow('no longer there');
+
+  inbox.triage({ op: 'dismiss', ...ci, kind: 'github_ci' });
+  expect(listed(inbox)).toEqual(['github_conflict']);
+  expect(() => inbox.triage({ op: 'dismiss', ...ci, kind: 'github_ci' })).toThrow('no longer there');
+  inbox.triage({ op: 'undismiss', ...ci, kind: 'github_ci' });
+  expect(listed(inbox)).toEqual(['github_ci', 'github_conflict']);
+
+  inbox.triage({ op: 'dismiss', ...ci, kind: 'github_ci' });
+  store.githubPulls.recordObservation('p-a', 7, seen('h2|lint#2', 'h1'));
+  expect(sent(inbox.sweep())).toEqual(['p-a:github_ci:highGithubCi']);
+
+  // closed or merged: still listed as resolved, with only Open left to do
+  store.githubPulls.syncProjectPulls('p-a', []);
+  expect(inbox.view().items.map(({ item }) => item.subtitle)).toEqual([expect.stringContaining('Closed or merged'), expect.stringContaining('Closed or merged')]);
+  expect(inbox.view().items.map(({ item }) => item.actions)).toEqual([[{ verb: 'open', label: 'Open' }], [{ verb: 'open', label: 'Open' }]]);
+});

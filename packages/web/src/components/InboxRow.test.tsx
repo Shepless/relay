@@ -14,6 +14,7 @@ const item = (over: Partial<InboxItem>): InboxItem => ({
 const ROWS: readonly InboxRowData[] = [
   { projectId: 'p1', item: item({ sliceId: SLICE as NonNullable<InboxItem['sliceId']>, actions: [{ verb: 'retry', label: 'Try again' }, { verb: 'open', label: 'Open build' }] }) },
   { projectId: 'p1', item: item({ kind: 'playbook', entityId: 'c', title: 'Audit', badge: 'Failed run', canDismiss: true, alertKey: 'highFailedRun', actions: [{ verb: 'retry', label: 'Run again' }] }) },
+  { projectId: 'p1', host: true, item: item({ kind: 'github_ci', entityId: 'p1#7', occurrence: 'h1|lint#1', title: 'Checks failed on pull request #7', badge: 'GitHub checks failed', canDismiss: true, canSnooze: false, alertKey: 'highGithubCi', actions: [{ verb: 'open', label: 'Fix' }] }) },
   { projectId: null, project: 'Host', item: item({ kind: 'sign_in', entityId: 'claude', title: 'Expired', badge: 'Sign-in expired', alertKey: 'highSignIn', actions: [{ verb: 'sign_in', label: 'Sign in' }] }) },
 ];
 
@@ -38,9 +39,11 @@ test('every waiting item is a card with its reason and its buttons, and a live b
   renderOnWire(<List />);
   expect(buttons('Build one')).toEqual(['Try again', 'Open build', SNOOZE]);
   expect(buttons('Audit')).toEqual(['Run again', SNOOZE, 'Dismiss']);
+  // a GitHub alert may be dismissed, never snoozed
+  expect(buttons('Checks failed on pull request #7')).toEqual(['Fix', 'Dismiss']);
   expect(card('Build one')!.textContent).toContain('Held build');
   expect(card('Build one')!.querySelector('p')!.textContent).toBe('On hold');
-  expect(document.querySelectorAll('[aria-label="Unread"]')).toHaveLength(3);
+  expect(document.querySelectorAll('[aria-label="Unread"]')).toHaveLength(4);
 });
 
 test('a snoozed row says when it is back, opens on press and can be brought back now', () => {
@@ -69,9 +72,14 @@ test('each button does what it declares, a host item is triaged by the server, a
   expect(wire.calls('chat.inbox')).toEqual([{ op: 'archive', kind: 'playbook', entityId: 'c', occurrence: '1' }]);
   expect(card('Audit')).toBeUndefined();
 
+  await press('Checks failed on pull request #7', 'Dismiss');
+  expect(wire.calls('global.inbox.triage')).toEqual([{ op: 'dismiss', kind: 'github_ci', entityId: 'p1#7', occurrence: 'h1|lint#1' }]);
+  expect(wire.calls('chat.inbox')).toHaveLength(1);
+  expect(card('Checks failed on pull request #7')).toBeUndefined();
+
   await press('Expired', 'Sign in');
   expect(window.location.hash).toContain('settings=subscriptions');
   await press('Expired', SNOOZE);
-  expect(wire.calls('global.inbox.triage')).toMatchObject([{ op: 'snooze', kind: 'sign_in', entityId: 'claude', occurrence: '1' }]);
+  expect(wire.calls('global.inbox.triage')).toMatchObject([{ op: 'dismiss' }, { op: 'snooze', kind: 'sign_in', entityId: 'claude', occurrence: '1' }]);
   expect(card('Expired')).toBeUndefined();
 });
