@@ -18,7 +18,8 @@ function safeRefPart(text: string): string {
 export function normalizeTicketKey(provider: TicketProvider, externalKey: string): string {
   const key = externalKey.trim();
   if (provider === 'github') {
-    const number = /(\d+)\s*$/.exec(key)?.[1];
+    // Only a bare or `#`/`/`/`gh-`-led number is an issue number; an opaque node ID that merely ends in digits is not.
+    const number = /(?:^|#|\/|gh-)(\d+)$/i.exec(key)?.[1];
     return number === undefined ? safeRefPart(key).toLowerCase() : `gh-${Number(number)}`;
   }
   return safeRefPart(provider === 'jira' ? key.toUpperCase() : key);
@@ -105,16 +106,23 @@ export interface BranchContext extends SliceNames {
 
 interface KeyRow { provider: string; key: string }
 
-/** Link keys for one owner column; GitHub/Jira only (a Local backlog item has no ticket), `pr_fix` links never name work. */
+/**
+ * The ticket key one owner is linked to; GitHub/Jira only (a Local backlog item has no ticket), `pr_fix` links never name work.
+ * An `external_links` row carries the human key (`#142`), so it always wins over a `work_links` row, whose `remote_id` is the
+ * provider's own ID (a GitHub node ID). A work link (the only link a pairing chat has) is read through the external link it was
+ * started with, matched on its item key; a GitHub work link with no such row has no human key and names nothing.
+ */
 function keyOf(conn: SqlConnection, column: 'slice_id' | 'milestone_id' | 'session_id', id: string): string | null {
   const rows = conn.prepare(
     `SELECT provider, key FROM (
-       SELECT provider, external_key AS key, updated_at AS at FROM external_links
+       SELECT 0 AS rank, provider, external_key AS key, updated_at AS at FROM external_links
         WHERE ${column === 'session_id' ? '0' : `${column} = ?1`} AND kind <> 'pr_fix' AND provider IN ('github', 'jira')
        UNION ALL
-       SELECT source AS provider, remote_id AS key, created_at AS at FROM work_links
-        WHERE ${column} = ?1 AND ended_at IS NULL AND source IN ('github', 'jira')
-     ) ORDER BY at, key LIMIT 1`,
+       SELECT 1, w.source, coalesce(e.external_key, w.remote_id), w.created_at FROM work_links w
+         LEFT JOIN external_links e ON e.provider = w.source AND e.scope_id = w.namespace AND e.remote_id = w.remote_id
+        WHERE w.${column} = ?1 AND w.ended_at IS NULL AND w.source IN ('github', 'jira')
+          AND coalesce(e.kind, '') <> 'pr_fix' AND (w.source <> 'github' OR e.id IS NOT NULL)
+     ) ORDER BY rank, at, key LIMIT 1`,
   ).all(id) as unknown as KeyRow[];
   const row = rows[0];
   return row === undefined ? null : normalizeTicketKey(row.provider, row.key) || null;
