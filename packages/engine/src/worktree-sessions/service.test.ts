@@ -114,6 +114,26 @@ test('a crash after the commit but before the queueing is finished by a retry wi
   expect(conn.prepare('SELECT state FROM slices WHERE id = ?').get(made.sliceId)).toEqual({ state: 'queued' });
 });
 
+test('a new pairing workspace is named for its milestone or readable title, is listed under that branch, and hands off from it; a legacy pair/<id> one still does', async () => {
+  const { conn, service, worktrees } = await setup();
+  const roadmap = new RoadmapStore(conn, () => 5);
+  roadmap.addMilestonePlan({ id: 'm-1', title: 'Billing overhaul', ...roadmap.nextMilestone() }, []);
+  const code = (conn.prepare("SELECT code FROM milestones WHERE id = 'm-1'").get() as { code: string }).code;
+  const add = (id: string, title: string): string => (conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${id}', 'Pair', 'claude', '${title}', 'open', 1, 1)`), id);
+  const linked = await service.start(add('a0000000-0000-4000-8000-000000000002', 'Tidy invoices'), { milestoneId: 'm-1' });
+  expect(linked.branch).toMatch(new RegExp(`^${code.toLowerCase()}/.*tidy-invoices`, 'i'));
+  const legacyId = add('a0000000-0000-4000-8000-000000000003', 'Old style') as SessionId;
+  const legacy = await worktrees.createPair(legacyId);
+  expect(legacy.branch).toBe(`pair/${legacyId}`);
+  writeFileSync(join(legacy.path, 'a.txt'), 'x');
+  await expect(service.handOff(legacyId)).resolves.toMatchObject({ alreadyHandedOff: false });
+  writeFileSync(join(linked.path, 'b.txt'), 'x');
+  sh(linked.path, 'checkout', '--quiet', '-b', 'elsewhere');
+  await expect(service.handOff('a0000000-0000-4000-8000-000000000002' as SessionId)).rejects.toThrow(`not its own branch ${linked.branch}`);
+  const { workspaces } = worktreesSource(conn).load();
+  expect(workspaces.map((w) => [w.sessionId, w.branch]).sort()).toEqual([[legacyId, `pair/${legacyId}`], [SESSION, 'pair/fix-the-header'], ['a0000000-0000-4000-8000-000000000002', linked.branch]].sort());
+});
+
 test('discard refuses during a reply, removes the workspace, and can be repeated', async () => {
   const stopped: string[] = [];
   const { conn, service, worktree } = await setup(undefined, stopped);
@@ -125,7 +145,7 @@ test('discard refuses during a reply, removes the workspace, and can be repeated
   expect(stopped).toEqual([worktree.path]);
   await service.discard(SESSION);
   expect(conn.prepare('SELECT discarded_at AS at FROM worktree_sessions').get()).toEqual({ at: 1 });
-  expect(() => sh(repo.repo, 'rev-parse', '--verify', 'refs/heads/pair/' + SESSION)).toThrow();
+  expect(() => sh(repo.repo, 'rev-parse', '--verify', 'refs/heads/pair/fix-the-header')).toThrow();
   await expect(service.handOff(SESSION)).rejects.toThrow(/discarded/);
 });
 
@@ -133,7 +153,7 @@ test('the one workspace procedure and its view list, diff live, start, hand off 
   const { conn, service, worktrees, edit } = await setup();
   const { 'git.workspace': act } = worktreeHandlers(conn, service, { conn, repoDir: repo.repo, worktrees, signal: new AbortController().signal });
   const view = worktreesSource(conn);
-  const working = { sessionId: SESSION, title: 'Fix the header', state: 'working', branch: `pair/${SESSION}`, milestoneId: null, sliceId: null, createdAt: expect.any(Number), handedOffAt: null, discardedAt: null };
+  const working = { sessionId: SESSION, title: 'Fix the header', state: 'working', branch: 'pair/fix-the-header', milestoneId: null, sliceId: null, createdAt: expect.any(Number), handedOffAt: null, discardedAt: null };
   let current = view.load();
   expect(current).toEqual({ workspaces: [working] });
   // A change to a conversation the view does not list leaves it alone.

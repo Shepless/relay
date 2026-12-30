@@ -9,14 +9,15 @@ import type { WorktreeSessionService } from './service';
 
 type Workspaces = Extract<RpcOutput<'git.workspace'>, { op: 'list' }>['workspaces'];
 type Listing = { readonly workspaces: Workspaces };
-type Row = Omit<Workspaces[number], 'state' | 'branch' | 'ticket'> & { readonly ticketJson: string | null };
+type Row = Omit<Workspaces[number], 'state' | 'ticket'> & { readonly ticketJson: string | null };
 
 /** Finished workspaces listed beside the ones being worked in. */
 const FINISHED_LISTED = 20;
 const COLUMNS = `SELECT w.session_id AS sessionId, coalesce(s.title, '') AS title, w.milestone_id AS milestoneId, w.slice_id AS sliceId,
-  w.created_at AS createdAt, w.handed_off_at AS handedOffAt, w.discarded_at AS discardedAt,
+  coalesce(x.branch, 'pair/' || w.session_id) AS branch, w.created_at AS createdAt, w.handed_off_at AS handedOffAt, w.discarded_at AS discardedAt,
   coalesce(${linkedKeyColumn('session_id', 'w.session_id')}, ${linkedKeyColumn('slice_id', 'w.slice_id')}) AS ticketJson
-  FROM worktree_sessions AS w JOIN sessions AS s ON s.id = w.session_id`;
+  FROM worktree_sessions AS w JOIN sessions AS s ON s.id = w.session_id
+  LEFT JOIN worktrees AS x ON x.id = 'pair-' || w.session_id`;
 const WORKING = `${COLUMNS} WHERE w.handed_off_at IS NULL AND w.discarded_at IS NULL ORDER BY w.created_at DESC, w.session_id`;
 const FINISHED = `${COLUMNS} WHERE w.handed_off_at IS NOT NULL OR w.discarded_at IS NOT NULL ORDER BY w.created_at DESC, w.session_id LIMIT ${FINISHED_LISTED}`;
 
@@ -27,7 +28,7 @@ function listWorkspaces(conn: Pick<SqlConnection, 'prepare'>): Listing {
   return {
     workspaces: rows.map(({ ticketJson, ...row }) => {
       const ticket = linkedKeyOf(ticketJson);
-      return { ...row, state: stateOf(row), branch: `pair/${row.sessionId}`, ...(ticket === undefined ? {} : { ticket }) };
+      return { ...row, state: stateOf(row), ...(ticket === undefined ? {} : { ticket }) };
     }),
   };
 }
@@ -35,11 +36,11 @@ function listWorkspaces(conn: Pick<SqlConnection, 'prepare'>): Listing {
 /** The `worktrees` view: re-read only when a workspace row or link, or the title of a conversation it lists, changed. */
 export function worktreesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource<Listing> {
   return {
-    tables: new Set(['worktree_sessions', 'sessions', 'work_links']),
+    tables: new Set(['worktree_sessions', 'sessions', 'work_links', 'worktrees']),
     load: () => listWorkspaces(conn),
     update(current, changes) {
       const titles = [...(changes.get('sessions') ?? [])].map(String);
-      if (!changes.has('worktree_sessions') && !changes.has('work_links') && !current.workspaces.some((each) => titles.includes(each.sessionId))) return current;
+      if (!changes.has('worktree_sessions') && !changes.has('work_links') && !changes.has('worktrees') && !current.workspaces.some((each) => titles.includes(each.sessionId))) return current;
       const next = listWorkspaces(conn);
       return isDeepStrictEqual(next, current) ? current : next;
     },

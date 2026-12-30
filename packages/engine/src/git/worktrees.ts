@@ -69,7 +69,7 @@ const ANY_BY_ID = 'SELECT removed_at FROM worktrees WHERE id = ?';
 const DETACH = 'UPDATE worktrees SET run_id = NULL WHERE id = ? AND removed_at IS NULL';
 
 const MILESTONE_PREFIX = 'milestone-';
-/** A pairing workspace: the id `pair-<chat id>` and the branch `pair/<chat id>`. It belongs to its chat, never to a run. */
+/** A pairing workspace: the id `pair-<chat id>`; its branch is recorded on the row (`pair/<chat id>` for older ones). It belongs to its chat, never to a run. */
 const PAIR_PREFIX = 'pair-';
 const isPair = (worktree: Pick<Worktree, 'id'>): boolean => worktree.id.startsWith(PAIR_PREFIX);
 
@@ -126,18 +126,18 @@ export class Worktrees {
   }
 
   /**
-   * The pairing workspace of chat `sessionId`: a build worktree `pair-<id>` on its own new branch `pair/<id>`, tied to
+   * The pairing workspace of chat `sessionId`: a build worktree `pair-<id>` on its own new `branch` (`pair/<id>` unless the caller names one), tied to
    * no run, recorded in `worktree_sessions` (with the milestone or slice it is for). A run later takes it over and
    * lets go of it again without it being deleted; only `discardPair` removes it.
    */
-  async createPair(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, baseCommit?: string, inTx?: () => void): Promise<Worktree> {
+  async createPair(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, baseCommit?: string, inTx?: () => void, branch: string = `pair/${sessionId}`): Promise<Worktree> {
     if (this.conn.prepare(LIVE_BY_ID).get(`${PAIR_PREFIX}${sessionId}`)) throw new Error('This conversation already has a pairing workspace');
     // `inTx` (a work link) is reserved with the row, before git runs, so a crash leaves both or neither.
     this.conn.transaction(() => {
       registerWorktreeSession(this.conn, { sessionId, ...link }, this.now());
       inTx?.();
     });
-    return this.makeBuild({ id: `${PAIR_PREFIX}${sessionId}`, kind: 'build', runId: null, branch: `pair/${sessionId}` }, baseCommit, false);
+    return this.makeBuild({ id: `${PAIR_PREFIX}${sessionId}`, kind: 'build', runId: null, branch }, baseCommit, false);
   }
 
   /** Deletes the pairing workspace's folder and branch, on the owner's say-so; recovery sweeps a discarded one's folder. Safe to run again. */

@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { ExternalLinksStore, readSetup, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { externalLinkId } from '../external/link-id';
 import { currentBranch, gitTest, runGit } from '../git/git';
+import { formatPairBranch, pickAvailableBranch, resolveBranchContext } from '../git/branch-name';
 import { freshTargetBase, sliceCommitMessage } from '../git/merge-queue';
 import { runCommand } from '../git/github';
 import type { Worktree, Worktrees } from '../git/worktrees';
@@ -71,7 +72,10 @@ export class WorktreeSessionService {
     if (existing?.handedOffAt != null) throw new Error('This workspace was already handed off, so it cannot be started again');
     const live = existing?.discardedAt === null ? this.findLive(sessionId) : undefined;
     if (live && inTx) throw new Error('This conversation already has a pairing workspace');
-    return live ?? this.worktrees.createPair(sessionId, link, baseCommit ?? await freshTargetBase(this.worktrees, runCommand), inTx);
+    if (live) return live;
+    const names = resolveBranchContext(this.conn, { ...link, sessionId });
+    const branch = await pickAvailableBranch(this.worktrees.project.repoDir, formatPairBranch({ ...names, sessionId }));
+    return this.worktrees.createPair(sessionId, link, baseCommit ?? await freshTargetBase(this.worktrees, runCommand), inTx, branch);
   }
 
   /**
@@ -181,8 +185,9 @@ export class WorktreeSessionService {
   /** The branch is the workspace's own, nothing is half merged, and no copied setup file (a `.env`) would be committed. */
   private async assertSafe(worktree: Worktree, sessionId: string, changed: readonly string[]): Promise<void> {
     const branch = await currentBranch(worktree.path);
-    if (branch !== `refs/heads/pair/${sessionId}`) {
-      throw new Error(`The workspace is ${branch === null ? 'on no branch (detached)' : `on branch ${branch.replace('refs/heads/', '')}`}, not its own branch pair/${sessionId}: switch back before handing off`);
+    const own = worktree.branch ?? `pair/${sessionId}`;
+    if (branch !== `refs/heads/${own}`) {
+      throw new Error(`The workspace is ${branch === null ? 'on no branch (detached)' : `on branch ${branch.replace('refs/heads/', '')}`}, not its own branch ${own}: switch back before handing off`);
     }
     for (const mark of UNFINISHED) {
       if (await gitTest(worktree.path, ['rev-parse', '-q', '--verify', mark])) throw new Error(`The workspace has an unfinished merge or rebase (${mark}): finish or abort it first`);
