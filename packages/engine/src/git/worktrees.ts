@@ -179,18 +179,10 @@ export class Worktrees {
     await this.installHere(worktree.path, options, grant);
   }
 
-  /** Sets `path` up by the project's saved Setup on this computer, under a `test` lease unless `grant` already holds one. */
+  /** Sets `path` up by the project's saved Setup on this computer, under a `test` lease (only when owed) unless `grant` already holds one. */
   private async installHere(path: string, options: Pick<InstallOptions, 'signal' | 'onOutput'>, grant?: LeaseGrant): Promise<void> {
     const input = await workspaceInput(this.conn, this.project, path);
-    const run = (): Promise<unknown> => ensureWorkspace(input, { ...options, onLaunch: this.install.onLaunch });
-    if (grant || !this.install.lease) await run();
-    else {
-      // A lease wait cut short by the caller's stop ends with that stop, not with the lease's own refusal.
-      await this.install.lease(run, options.signal).catch((error: unknown) => {
-        options.signal?.throwIfAborted();
-        throw error;
-      });
-    }
+    await ensureWorkspace(input, { ...options, onLaunch: this.install.onLaunch, lease: grant ? undefined : this.install.lease });
   }
 
   /** The project's declared tools as commands run in `path` should see them: prepared on first use, then found in the cache. */

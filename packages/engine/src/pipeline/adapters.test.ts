@@ -11,7 +11,7 @@ import type { Worktrees } from '../git/worktrees';
 import { promptAssembler } from '../files/prompt';
 import { subscription } from '../routing/fixture';
 import { ToolServer } from '../tools/server';
-import type { LeaseClient } from '../views/session';
+import { leasedBy, type LeaseClient } from '../views/session';
 import type { DeploymentTarget, ReleaseJobOutput } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
@@ -164,39 +164,75 @@ test('a delivery step starts with only the external MCP servers enabled for all 
   expect(attached).toEqual([['relay-worker', 'everyone']]);
 });
 
-test('liveAdapters acquires and releases agent leases for model steps and test leases for merge checks', async () => {
+test.each([
+  { agent: 'leaves its work uncommitted', selfCommits: false },
+  { agent: 'commits its own work', selfCommits: true },
+])('a local build whose agent $agent is set up once, its check runs any owed setup in its one test slot, and a check that could not run owes setup again', async ({ selfCommits }) => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
   const conn = reviewRun();
-  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-lease-'));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  conn.db.exec(`UPDATE runs SET pipeline_json = '{"usesWorktree":true}'; UPDATE step_dispatches SET step_type = 'agent' WHERE id = '${DISPATCH}';`);
   conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'true')").run();
+  const log = join(root, 'setup.log');
+  conn.transaction(() => writeSetup(conn, { workspaceCommand: `echo ran >> '${log}'` }));
+  const setUps = () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0);
   const events: string[] = [];
   let seq = 0;
+  // One host for the worktrees' own setups and for the steps and checks, as in the engine.
   const leases: LeaseClient = {
     requestLease: async (kind) => { const id = `${kind}:${++seq}`; events.push(`req:${id}`); return { granted: true, leaseId: id }; },
     renewLease: async () => 'granted',
     releaseLease: (id) => { events.push(`rel:${id}`); },
   };
+  const worktrees = testWorktrees(conn, root, repo, { lease: leasedBy(leases, 'test') });
   const deps: LiveDeps = {
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }), setUpIfPending: async () => void events.push('setup'), finishAdoptions: async () => undefined, invalidateSetup: async () => undefined, changedFiles: async () => [], toolsEnv: async () => ({}) } as unknown as Worktrees,
+    conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     leases,
     spawn: () => mockRunner(8, {
       notification: () => undefined,
-      request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' }),
+      request: (method) => {
+        const path = worktrees.buildFor('r1')?.path;
+        if (method === 'session/prompt' && path) {
+          if (selfCommits) commit(path, { 'app.js': 'built\n' });
+          else writeIn(path, 'app.js', 'built\n');
+        }
+        return Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' });
+      },
     }).child,
   };
   const adapters = liveAdapters(deps);
-
-  await adapters.steps.review.run({
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: review, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
+  const context = (step: WorkflowStep) => ({
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   });
-  const checked = await mergeCheck(deps, { id: 'w1', path: dir });
-  expect(checked.outcome).toBe('succeeded');
-  // The setup a build copy still owes runs inside the check's own test slot: one request, never a second nested one.
-  expect(events).toEqual(['req:agent:1', 'rel:agent:1', 'req:test:2', 'setup', 'rel:test:2']);
+  const build = { ...(workflow('feature').steps.find((s) => s.step_name === 'build') as WorkflowStep), models: [OPUS] };
+  const taken = () => events.splice(0).filter((event) => event.startsWith('req:')).map((event) => event.replace(/:\d+$/, ''));
+
+  expect(await adapters.steps.agent.run(context(build))).toMatchObject({ outcome: 'succeeded' });
+  expect([setUps(), taken()]).toEqual([1, ['req:agent', 'req:test']]);
+  const tree = worktrees.buildFor('r1') as NonNullable<ReturnType<Worktrees['buildFor']>>;
+  // The build's own commit owes no second setup: the check takes its one slot and nothing else.
+  expect(await mergeCheck(deps, tree)).toMatchObject({ outcome: 'succeeded' });
+  expect([setUps(), taken()]).toEqual([1, ['req:test']]);
+  // A turn on a copy already set up asks for no test slot.
+  await adapters.steps.review.run(context(review));
+  expect(taken()).toEqual(['req:agent']);
+
+  // A check that could not run leaves setup owed: the next one sets up first, in its own single slot.
+  conn.prepare("UPDATE project_checks SET cwd = 'nowhere'").run();
+  expect(await mergeCheck(deps, tree)).toMatchObject({ outcome: 'failed', failureKind: 'did_not_run' });
+  conn.prepare("UPDATE project_checks SET cwd = '.'").run();
+  expect(await mergeCheck(deps, tree)).toMatchObject({ outcome: 'succeeded' });
+  expect([setUps(), taken()]).toEqual([2, ['req:test', 'req:test']]);
+
+  // A setup that fails inside a check ends it as did_not_run (never thrown), and owes setup again.
+  conn.transaction(() => writeSetup(conn, { workspaceCommand: 'echo boom; exit 3' }));
+  expect(await mergeCheck(deps, tree)).toMatchObject({ outcome: 'failed', failureKind: 'did_not_run', summary: expect.stringContaining('boom') });
+  conn.transaction(() => writeSetup(conn, { workspaceCommand: `echo ran >> '${log}'` }));
+  expect(await mergeCheck(deps, tree)).toMatchObject({ outcome: 'succeeded' });
+  expect([setUps(), taken()]).toEqual([3, ['req:test', 'req:test']]);
 });
 
 test('a check queued for its test lease is marked as waiting on its dispatch until the lease is granted or cancelled', async () => {

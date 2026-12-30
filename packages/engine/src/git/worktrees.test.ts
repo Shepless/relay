@@ -139,6 +139,10 @@ test('a setup runs under a test lease, which a caller already holding one does n
   await worktrees.invalidateSetup(build);
   await worktrees.setUpIfPending(build, { grant: { leaseId: 'test:2', budget: undefined, waitMs: 0 } });
   expect([events, installs()]).toEqual([['acquired', 'released'], 2]);
+
+  // A copy already set up asks for no slot at all: turns that owe nothing never queue behind a check.
+  await worktrees.setUpIfPending(build);
+  expect([events, installs()]).toEqual([['acquired', 'released'], 2]);
 });
 
 test('a setup whose lease is refused fails without running', async () => {

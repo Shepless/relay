@@ -464,8 +464,9 @@ async function endCheck(deps: CheckDeps, record: CheckRecord | undefined, runnin
   try {
     result = await running;
   } catch (error) {
-    if (record && error instanceof SetupError) await deps.worktrees.invalidateSetup(record.worktree);
-    throw error;
+    if (!(error instanceof SetupError)) throw error;
+    // Never thrown on: callers (a merge retest, a batch) then end as a check that could not run, not as a crash to retry.
+    result = { passed: false, failureKind: 'did_not_run', summary: reasonOf(error) };
   }
   if (record && !result.passed && result.failureKind === 'did_not_run') await deps.worktrees.invalidateSetup(record.worktree);
   return result;
@@ -739,7 +740,7 @@ async function rebaseRepair(deps: LiveDeps, context: StepContext): Promise<StepR
     // Nothing ran on the rebased build: it is kept for when a machine fits.
     if (error instanceof NoMachineError) return heldForMachine(error);
     const undone = await undoRecovery(deps, context.runId, build, error);
-    return failed(`Could not repair the rebased build (${undone}): ${reasonOf(error)}`, error instanceof RecoveryError ? error.route : undefined);
+    return failed(`Could not repair the rebased build (${undone}): ${reasonOf(error)}`, error instanceof RecoveryError ? error.route : undefined, error instanceof SetupError ? 'did_not_run' : undefined);
   }
 }
 
@@ -996,7 +997,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, routed: Routed, opt
       if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route, abortKind(context, 'runner_error')), ...ran };
       const said = lastWords(new ChatReads(deps.conn, (hash) => deps.blobs.read(hash)), sessionId);
       await sent?.job.collect(deps.worktrees);
-      return { ...withLastWords(await turnOutcome(deps, context, source, { builds: plan.builds, buildFiles: plan.buildFiles, conflicted: recovery?.conflicted }), said), ...ran };
+      return { ...withLastWords(await turnOutcome(deps, context, source, { builds: plan.builds, buildFiles: plan.buildFiles, conflicted: recovery?.conflicted, local: sent === undefined }), said), ...ran };
     });
   } finally {
     await sent?.job.close();
@@ -1052,11 +1053,18 @@ async function milestoneBase(conn: SqlConnection, worktrees: Worktrees, sliceId:
   return revParse(worktrees.project.repoDir, `refs/heads/${branch}`);
 }
 
-/** A delivery build or repair: refused when it changed nothing, else its work committed, so the branch tip is what it built. */
-async function commitBuild(worktrees: Worktrees, build: Worktree, { sliceId, step }: StepContext, title: string): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId'>> {
+/**
+ * A delivery build or repair: refused when it changed nothing, else its work committed, so the branch tip is what it built.
+ * A `local` turn's commits (the agent's own, or made here) were built on this copy's setup, so they owe no new one; a
+ * worker's adopted commits stay owed until something here uses them.
+ */
+async function commitBuild(
+  worktrees: Worktrees, build: Worktree, { sliceId, step }: StepContext, title: string, local: boolean,
+): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId'>> {
   const changed = await worktrees.changedFiles(build);
   if (changed.length === 0) return { outcome: 'failed', summary: `Step ${step.step_name} made no changes: an empty build is not a build` };
   await worktrees.commitPending(build, sliceCommitMessage(title, sliceId));
+  if (local) await worktrees.checkpointSetup(build);
   const headCommit = await revParse(build.path, 'HEAD');
   return { outcome: 'succeeded', summary: `${changed.length} files changed, committed at ${headCommit.slice(0, 12)}`, headCommit, worktreeId: build.id };
 }
@@ -1373,10 +1381,10 @@ type TurnBuild = Worktree & { readonly preTurnHead: string };
  */
 async function turnOutcome(
   deps: LiveDeps, context: StepContext, source: StepSource,
-  { builds, buildFiles, conflicted }: { builds: TurnBuild | undefined; buildFiles: readonly string[]; conflicted: readonly string[] | undefined },
+  { builds, buildFiles, conflicted, local }: { builds: TurnBuild | undefined; buildFiles: readonly string[]; conflicted: readonly string[] | undefined; local: boolean },
 ): Promise<Pick<StepResult, 'outcome' | 'summary' | 'verdict' | 'findings' | 'headCommit' | 'worktreeId' | 'failureKind' | 'scopeWarning'>> {
   if (conflicted) return { outcome: 'succeeded' };
-  if (builds) return finishBuild(deps, builds, context, source, buildFiles);
+  if (builds) return finishBuild(deps, builds, context, source, { buildFiles, local });
   return context.step.step_type === 'review' ? reviewResult(new RuntimeStore(deps.conn), context.dispatchId) : { outcome: 'succeeded' };
 }
 
@@ -1417,8 +1425,10 @@ function hasEnabledReview(pipelineJson: string | null): boolean {
  * the workflow has no enabled `review` step) has its commits and edits rolled back and fails as `scope_violation`; any
  * other out-of-scope edit is committed with a `scopeWarning` so the reviewer audits it.
  */
-async function finishBuild(deps: LiveDeps, build: TurnBuild, context: StepContext, source: StepSource, buildFiles: readonly string[]): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId' | 'failureKind' | 'scopeWarning'>> {
-  if (context.step.step_type !== 'repair') return commitBuild(deps.worktrees, build, context, source.title);
+async function finishBuild(
+  deps: LiveDeps, build: TurnBuild, context: StepContext, source: StepSource, { buildFiles, local }: { buildFiles: readonly string[]; local: boolean },
+): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId' | 'failureKind' | 'scopeWarning'>> {
+  if (context.step.step_type !== 'repair') return commitBuild(deps.worktrees, build, context, source.title, local);
   // Judged on this turn alone: the slice's earlier files would make an idle repair look like work, and be checked again.
   const changed = await repairedFiles(build);
   if (changed.length === 0) return { outcome: 'failed', summary: `Step ${context.step.step_name} made no changes: there is nothing new to check`, failureKind: 'empty_build' };
@@ -1433,7 +1443,7 @@ async function finishBuild(deps: LiveDeps, build: TurnBuild, context: StepContex
     await runGit(build.path, ['clean', '-fd', '--quiet']);
     return { outcome: 'failed', summary: `${ruling.reason}; its edits were reverted`, failureKind: 'scope_violation' };
   }
-  const committed = await commitBuild(deps.worktrees, build, context, source.title);
+  const committed = await commitBuild(deps.worktrees, build, context, source.title, local);
   return ruling.kind === 'warn' && committed.outcome === 'succeeded' ? { ...committed, scopeWarning: ruling.unrelated } : committed;
 }
 
