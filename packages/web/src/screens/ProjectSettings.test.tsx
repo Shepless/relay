@@ -281,14 +281,15 @@ test('General uploads, detects and resets the project icon, refusing a file over
 test('a preview restart that fails after the save says the settings were saved; any other failure says they were not', async () => {
   const screen = renderSettings(`${SETTINGS}?tab=pipeline`);
   await screen.show('preview', { state: 'stopped', surface: 'web', capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities, config: null, url: null, pinned: false, services: [], adapter: 'web-process', target: null, targets: [] });
-  click('Local dev server');
+  click('Local', document.querySelector('[aria-label="Preview type"]') ?? document);
   type('Run command', 'npm run dev');
-  click('Save', region('Preview') ?? document);
+  click('Save');
   await screen.fail('preview.configure', 'disk full');
   expect(document.body.textContent).toContain('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.');
-  click('Save', region('Preview') ?? document);
+  click('Save');
   await screen.fail('preview.configure', 'Saved, but the preview couldn’t restart. “web” stopped.', { reason: 'preview_restart_failed', params: { cause: '“web” stopped.' }, detail: 'The web service exited with 4' });
   expect(document.body.textContent).toContain('Saved, but the preview couldn’t restart. “web” stopped.');
   expect(document.body.textContent).not.toContain('Not saved');
-  expect(button('Save', region('Preview') ?? document).disabled).toBe(true);
+  // the tab's Save bar leaves once nothing is unsaved
+  expect(() => button('Save')).toThrow();
 });
