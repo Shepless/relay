@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  ciFingerprint, conflictFingerprint, GITHUB_ISSUES_QUERY, GITHUB_PR_DETAIL_QUERY, githubAuthor, type GithubResult, issueSearchString,
-  parseIssuesResponse, parsePrDetailResponse, parsePrStatusResponse, prStatusQuery, reviewFingerprint, sanitizeGithubText, settleConflict,
+  ciFingerprint, conflictFingerprint, GITHUB_ISSUES_QUERY, GITHUB_PR_DETAIL_QUERY, GITHUB_REPO_PULLS_QUERY, GITHUB_VIEWER_PULLS_QUERY, githubAuthor,
+  type GithubResult, issueSearchString, parseIssuesResponse, parsePrDetailResponse, parsePrStatusResponse, parseRepoPullsResponse, parseViewerPullsResponse,
+  prStatusQuery, pullFixBlock, pullOwnership, reviewFingerprint, sanitizeGithubText, settleConflict,
 } from './github-external';
 
 // Verbatim `gh api graphql` replies from the public cli/cli repository (captured 2026-12-30) to the exact query text in
@@ -154,6 +155,66 @@ describe('pull-request detail', () => {
     const parsed = value(parsePrDetailResponse(raw));
     expect(parsed.title).toBe('Fix bug');
     expect(parsed.items.find((i) => i.id === comment.id)!.body).toBe('hi');
+  });
+});
+
+describe('open pull requests and fix safety', () => {
+  const REPO_PULLS = fixture<unknown>('repo-pulls');
+  const VIEWER_PULLS = fixture<unknown>('viewer-pulls');
+  const FORK = fixture<unknown>('pr-detail-fork');
+  const LONG_THREAD = fixture<unknown>('pr-detail-long-thread');
+  const safe = { fork: false, canPush: true, branch: 'feat/x', baseBranch: 'main' };
+
+  it('reads a page of open pull requests with author, checks, review, conflict, fork and base facts', () => {
+    expect(GITHUB_REPO_PULLS_QUERY).toContain('viewerPermission');
+    const page = value(parseRepoPullsResponse(REPO_PULLS));
+    expect(page).toMatchObject({ viewer: 'Chris-Dev', canPush: true, total: 4, nextCursor: 'Y3Vyc29yOjQ=' });
+    const by = (n: number) => page.pulls.find((p) => p.number === n)!;
+    expect(by(41)).toMatchObject({ mine: true, checks: 'SUCCESS', reviewDecision: 'APPROVED', conflicting: false, fork: false, baseBranch: 'main' });
+    expect(by(40)).toMatchObject({ mine: false, draft: true, checks: 'FAILURE', conflicting: true, author: { kind: 'team' } });
+    expect(by(39)).toMatchObject({ fork: true, conflicting: null, author: { outsider: true } });
+    expect(by(38)).toMatchObject({ baseBranch: 'release/1.x', checks: null });
+    expect(parseRepoPullsResponse({ data: { viewer: { login: 'x' }, repository: null } })).toMatchObject({ ok: false, code: 'github_error' });
+  });
+
+  it('reads the signed-in user\'s pull requests with a lower-cased base repository', () => {
+    expect(GITHUB_VIEWER_PULLS_QUERY).toContain('nameWithOwner');
+    expect(value(parseViewerPullsResponse(VIEWER_PULLS))).toMatchObject({
+      viewer: 'Chris-Dev', nextCursor: null, remaining: 4990, resetAt: '2026-12-30T18:00:00Z',
+      pulls: [{ repo: 'acme/widgets', number: 41, fork: false }, { repo: 'other/lib', number: 7, branch: 'main', fork: true }],
+    });
+  });
+
+  it('blocks in the order fork, read-only, main branch, other base, and counts missing facts as blocked', () => {
+    expect(pullFixBlock(safe, 'main')).toBeNull();
+    expect(pullFixBlock({ fork: true, canPush: false, branch: 'main', baseBranch: 'x' }, 'main')).toBe('fork');
+    expect(pullFixBlock({ ...safe, canPush: false, branch: 'main', baseBranch: 'x' }, 'main')).toBe('read_only');
+    expect(pullFixBlock({ ...safe, branch: 'main', baseBranch: 'x' }, 'main')).toBe('target_branch');
+    expect(pullFixBlock({ ...safe, baseBranch: 'release/1.x' }, 'main')).toBe('other_base');
+    expect(pullFixBlock({ fork: null, canPush: true, branch: 'a', baseBranch: 'main' }, 'main')).toBe('fork');
+    expect(pullFixBlock({ ...safe, canPush: null }, 'main')).toBe('read_only');
+    expect(pullFixBlock({ ...safe, baseBranch: null }, 'main')).toBe('other_base');
+    // A detail answer from before these facts existed is blocked, never offered a fix.
+    const old = value(parsePrDetailResponse(DETAIL));
+    expect(pullFixBlock(old, 'main')).toBe('fork');
+  });
+
+  it('blocks a fork pull request whose branch is named like the main branch as a fork, and a writable one into main passes', () => {
+    const fork = value(parsePrDetailResponse(FORK));
+    expect(fork).toMatchObject({ fork: true, canPush: false, mine: false, baseBranch: 'main', branch: 'main', author: { login: 'outsider1', outsider: true } });
+    expect(pullFixBlock(fork, 'main')).toBe('fork');
+    expect(pullFixBlock(value(parsePrDetailResponse(LONG_THREAD)), 'main')).toBe('target_branch');
+  });
+
+  it('asks for the newest ten replies of each thread and keeps the newest one', () => {
+    expect(GITHUB_PR_DETAIL_QUERY).toContain('comments(last: 10)');
+    const ids = value(parsePrDetailResponse(LONG_THREAD)).items.map((i) => i.id);
+    expect(ids).toHaveLength(10);
+    expect(ids.at(-1)).toBe('c14');
+  });
+
+  it('names ownership by who holds the pull request', () => {
+    expect([pullOwnership({ linked: true, adopted: true }), pullOwnership({ linked: false, adopted: true }), pullOwnership({ linked: false, adopted: false })]).toEqual(['relay', 'adopted', 'authored']);
   });
 });
 

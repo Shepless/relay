@@ -81,14 +81,15 @@ export function prStatusQuery(numbers: readonly number[]): string {
 }
 
 export const GITHUB_PR_DETAIL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    number title state url headRefName headRefOid mergeable
+  viewer { login }
+  repository(owner: $owner, name: $name) { viewerPermission pullRequest(number: $number) {
+    number title state url headRefName headRefOid mergeable isDraft isCrossRepository baseRefName ${AUTHOR}
     commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
       __typename ... on CheckRun { name databaseId status conclusion detailsUrl
         annotations(first: 10) { nodes { path message annotationLevel location { start { line } } } } }
       ... on StatusContext { context state targetUrl } } } } } } }
     reviews(last: 20) { nodes { id ${AUTHOR} state body createdAt submittedAt lastEditedAt } }
-    reviewThreads(last: 20) { nodes { id isResolved path comments(first: 10) { nodes { id ${AUTHOR} body createdAt lastEditedAt } } } }
+    reviewThreads(last: 20) { nodes { id isResolved path comments(last: 10) { nodes { id ${AUTHOR} body createdAt lastEditedAt } } } }
     comments(last: 20) { nodes { id ${AUTHOR} body createdAt lastEditedAt } }
   } } }`;
 
@@ -172,6 +173,9 @@ function latestActivity(pr: Json): GithubReviewMark | null {
   return best;
 }
 
+/** `null` while GitHub is still working it out. */
+const conflictOf = (mergeable: string | null): boolean | null => (mergeable === 'CONFLICTING' ? true : mergeable === 'MERGEABLE' ? false : null);
+
 const PR_STATES = new Set(['OPEN', 'CLOSED', 'MERGED']);
 
 function prStatus(pr: Json | null): GithubPrStatus | null {
@@ -182,7 +186,7 @@ function prStatus(pr: Json | null): GithubPrStatus | null {
   const mergeable = str(pr.mergeable);
   return {
     number, state, headOid,
-    conflicting: mergeable === 'CONFLICTING' ? true : mergeable === 'MERGEABLE' ? false : null,
+    conflicting: conflictOf(mergeable),
     failedChecks: failedChecks(pr, headOid),
     latestReview: latestActivity(pr),
   };
@@ -221,6 +225,11 @@ interface GithubTextItem { id: string; author: GithubAuthor; body: string; at: s
 interface GithubCheckDetail { name: string; runId: number | null; url: string | null; annotations: { path: string; line: number | null; level: string; message: string }[] }
 export interface GithubPrDetail {
   number: number; title: string; state: string; url: string | null; branch: string | null; headOid: string;
+  author: GithubAuthor;
+  /** The signed-in user opened it. */
+  mine: boolean;
+  /** Missing facts read as the unsafe answer (`fork: true`, `canPush: false`, `baseBranch: null`) so a fix is never offered on a guess. */
+  fork: boolean; baseBranch: string | null; canPush: boolean;
   /** `null` while GitHub is still working it out. */
   conflicting: boolean | null; failedChecks: GithubCheckDetail[]; items: GithubTextItem[];
 }
@@ -248,7 +257,9 @@ function checkDetail(c: Json): GithubCheckDetail | null {
 export function parsePrDetailResponse(raw: unknown): GithubResult<GithubPrDetail> {
   const failure = bodyFailure(raw);
   if (failure) return failure;
-  const pr = obj(obj(obj(obj(raw)!.data)!.repository)?.pullRequest);
+  const data = obj(obj(raw)!.data)!;
+  const repository = obj(data.repository);
+  const pr = obj(repository?.pullRequest);
   const number = num(pr?.number);
   const headOid = str(pr?.headRefOid);
   if (!pr || number === null || !headOid) return { ok: false, code: 'github_error', message: 'GitHub could not find that pull request.' };
@@ -258,9 +269,126 @@ export function parsePrDetailResponse(raw: unknown): GithubResult<GithubPrDetail
     ...nodes(pr.reviewThreads).flatMap((t) => nodes(t.comments).map((n) => textItem(n, 'thread', str(t.path)))),
     ...nodes(pr.comments).map((n) => textItem(n, 'comment', null)),
   ].filter((x): x is GithubTextItem => x !== null).sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
-  const mergeable = str(pr.mergeable);
-  const conflicting = mergeable === 'CONFLICTING' ? true : mergeable === 'MERGEABLE' ? false : null;
-  return { ok: true, value: { number, title: sanitizeGithubText(str(pr.title) ?? ''), state: str(pr.state) ?? 'OPEN', url: str(pr.url), branch: str(pr.headRefName), headOid, conflicting, failedChecks: checks.sort((a, b) => a.name.localeCompare(b.name)), items } };
+  const conflicting = conflictOf(str(pr.mergeable));
+  const author = githubAuthor(pr as AuthoredNode);
+  const viewer = str(obj(data.viewer)?.login);
+  return { ok: true, value: {
+    number, title: sanitizeGithubText(str(pr.title) ?? ''), state: str(pr.state) ?? 'OPEN', url: str(pr.url), branch: str(pr.headRefName), headOid,
+    author, mine: isViewer(author.login, viewer), fork: pr.isCrossRepository !== false, baseBranch: str(pr.baseRefName),
+    canPush: canPushWith(str(repository?.viewerPermission)), conflicting, failedChecks: checks.sort((a, b) => a.name.localeCompare(b.name)), items,
+  } };
+}
+
+// ---------- ownership and fix safety ----------
+
+/** `authored` = the signed-in user opened it; `adopted` = taken over from someone else; `relay` = Relay's own fix slice owns it. */
+export const PULL_OWNERSHIPS = ['relay', 'adopted', 'authored'] as const;
+export type PullOwnership = (typeof PULL_OWNERSHIPS)[number];
+export const pullOwnership = ({ linked, adopted }: { linked: boolean; adopted: boolean }): PullOwnership => (linked ? 'relay' : adopted ? 'adopted' : 'authored');
+
+/** One source for every refusal sentence. */
+export const PULL_BLOCKS = {
+  fork: 'This pull request comes from a fork, so Relay cannot push fixes to its branch.',
+  read_only: 'This GitHub sign-in cannot push to this repository.',
+  target_branch: "This pull request's branch is the project's main branch, which Relay never pushes fixes onto.",
+  other_base: "This pull request merges into a branch other than the project's main branch, and Relay can only push fixes onto pull requests that merge into the main branch.",
+  alerts_off: 'Turn on GitHub pull-request alerts for this project to own pull requests.',
+  owned_elsewhere: 'Another project on this computer already watches this pull request.',
+  not_owned: 'Own this pull request before starting a fix on it.',
+} as const;
+export type PullBlock = keyof typeof PULL_BLOCKS;
+export type PullFixBlock = Extract<PullBlock, 'fork' | 'read_only' | 'target_branch' | 'other_base'>;
+
+/** First safety rule that fails, in a fixed order. A missing fact (`null`) counts as the unsafe answer. */
+export function pullFixBlock(
+  pull: { fork: boolean | null; canPush: boolean | null; branch: string | null; baseBranch: string | null }, mainBranch: string,
+): PullFixBlock | null {
+  if (pull.fork !== false) return 'fork';
+  if (pull.canPush !== true) return 'read_only';
+  if (!pull.branch || pull.branch === mainBranch) return 'target_branch';
+  if (pull.baseBranch !== mainBranch) return 'other_base';
+  return null;
+}
+
+const PUSH_PERMISSIONS = new Set(['WRITE', 'MAINTAIN', 'ADMIN']);
+const canPushWith = (permission: string | null): boolean => PUSH_PERMISSIONS.has(permission ?? '');
+const isViewer = (login: string, viewer: string | null): boolean => viewer !== null && login.toLowerCase() === viewer.toLowerCase();
+
+// ---------- open pull requests ----------
+
+export const GITHUB_REPO_PULLS_QUERY = `query($owner: String!, $name: String!, $first: Int!, $after: String) {
+  rateLimit { cost remaining resetAt }
+  viewer { login }
+  repository(owner: $owner, name: $name) { viewerPermission
+    pullRequests(states: OPEN, first: $first, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      totalCount pageInfo { hasNextPage endCursor }
+      nodes { number title url isDraft isCrossRepository headRefName baseRefName headRefOid mergeable reviewDecision updatedAt ${AUTHOR}
+        commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } } } } } }`;
+
+export const GITHUB_VIEWER_PULLS_QUERY = `query($first: Int!, $after: String) {
+  rateLimit { cost remaining resetAt }
+  viewer { login pullRequests(states: OPEN, first: $first, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) {
+    pageInfo { hasNextPage endCursor }
+    nodes { number title url headRefName isCrossRepository repository { nameWithOwner } } } } }`;
+
+export interface GithubRepoPull {
+  number: number; title: string; url: string; draft: boolean; fork: boolean; branch: string; baseBranch: string; headOid: string;
+  conflicting: boolean | null; reviewDecision: string | null; updatedAt: string; author: GithubAuthor; mine: boolean;
+  /** Rolled-up check state of the head commit; `null` when it has none or the rollup is for another commit. */
+  checks: string | null;
+}
+export interface GithubRepoPulls { viewer: string; canPush: boolean; pulls: GithubRepoPull[]; total: number; nextCursor: string | null }
+
+function repoPull(n: Json, viewer: string): GithubRepoPull | null {
+  const [number, url, branch, baseBranch, headOid] = [num(n.number), str(n.url), str(n.headRefName), str(n.baseRefName), str(n.headRefOid)];
+  if (number === null || !url || !branch || !baseBranch || !headOid) return null;
+  const commit = obj(nodes(n.commits)[0]?.commit);
+  const author = githubAuthor(n as AuthoredNode);
+  return {
+    number, title: sanitizeGithubText(str(n.title) ?? ''), url, draft: n.isDraft === true, fork: n.isCrossRepository !== false, branch, baseBranch, headOid,
+    conflicting: conflictOf(str(n.mergeable)), reviewDecision: str(n.reviewDecision),
+    updatedAt: str(n.updatedAt) ?? '', author, mine: isViewer(author.login, viewer),
+    checks: commit?.oid === headOid ? str(obj(commit.statusCheckRollup)?.state) : null,
+  };
+}
+
+/** One page of a repository's open pull requests, newest activity first. */
+export function parseRepoPullsResponse(raw: unknown): GithubResult<GithubRepoPulls> {
+  const failure = bodyFailure(raw);
+  if (failure) return failure;
+  const data = obj(obj(raw)!.data)!;
+  const viewer = str(obj(data.viewer)?.login);
+  const repo = obj(data.repository);
+  const list = obj(repo?.pullRequests);
+  if (!viewer || !repo || !list) return { ok: false, code: 'github_error', message: 'GitHub could not find that repository.' };
+  const pulls = nodes(list).map((n) => repoPull(n, viewer)).filter((p): p is GithubRepoPull => p !== null);
+  const page = obj(list.pageInfo);
+  return { ok: true, value: {
+    viewer, canPush: canPushWith(str(repo.viewerPermission)), pulls, total: num(list.totalCount) ?? pulls.length,
+    nextCursor: page?.hasNextPage === true ? str(page.endCursor) : null,
+  } };
+}
+
+export interface GithubViewerPull { repo: string; number: number; title: string; url: string; branch: string; fork: boolean }
+export interface GithubViewerPulls { viewer: string; pulls: GithubViewerPull[]; nextCursor: string | null; remaining: number | null; resetAt: string | null }
+
+/** The signed-in user's open pull requests across GitHub; `repo` is the base repository, lower-cased. */
+export function parseViewerPullsResponse(raw: unknown): GithubResult<GithubViewerPulls> {
+  const failure = bodyFailure(raw);
+  if (failure) return failure;
+  const data = obj(obj(raw)!.data)!;
+  const viewer = obj(data.viewer);
+  const login = str(viewer?.login);
+  const list = obj(viewer?.pullRequests);
+  if (!login || !list) return { ok: false, code: 'invalid_response', message: 'GitHub sent an answer without pull requests.' };
+  const pulls = nodes(list).flatMap((n): GithubViewerPull[] => {
+    const [number, url, branch, repo] = [num(n.number), str(n.url), str(n.headRefName), str(obj(n.repository)?.nameWithOwner)];
+    if (number === null || !url || !branch || !repo) return [];
+    return [{ repo: repo.toLowerCase(), number, title: sanitizeGithubText(str(n.title) ?? ''), url, branch, fork: n.isCrossRepository !== false }];
+  });
+  const page = obj(list.pageInfo);
+  const limit = obj(data.rateLimit);
+  return { ok: true, value: { viewer: login, pulls, nextCursor: page?.hasNextPage === true ? str(page.endCursor) : null, remaining: num(limit?.remaining), resetAt: str(limit?.resetAt) } };
 }
 
 // ---------- issues ----------
