@@ -54,6 +54,8 @@ export class GithubWebhooks {
   private again = false;
   private stopped = false;
   private pausedUntil = 0;
+  /** The webhook address every hook was last moved to; a new public address moves hooks at once instead of at their own pace. */
+  private movedTo: string | undefined;
   /** The secret a hook had before its last re-register, until `until`. Memory only: it is worth one minute. */
   private readonly previous = new Map<number, { secret: string; until: number }>();
 
@@ -190,10 +192,23 @@ export class GithubWebhooks {
       if (!wanted.has(row.repo)) await this.dropUnwanted(row);
     }
     if (publicUrl === null) return;
-    for (const row of githubWebhooks.listDue(this.options.now(), DUE_LIMIT)) {
+    const due = githubWebhooks.listDue(this.options.now(), DUE_LIMIT);
+    for (const row of [...due, ...this.movedRows(githubWebhookUrl(publicUrl), rows, wanted, due)]) {
       if (this.stopped) return;
       if (wanted.has(row.repo)) await this.sync(row.repo);
     }
+  }
+
+  /**
+   * Once per address (and per start): hooks still pointing at an old address would keep delivering there for hours otherwise.
+   * More than fit in one pass are picked up by the next one.
+   */
+  private movedRows(url: string, rows: readonly Row[], wanted: ReadonlySet<string>, due: readonly Row[]): Row[] {
+    if (this.movedTo === url) return [];
+    const room = Math.max(0, DUE_LIMIT - due.length);
+    const moved = rows.filter((r) => wanted.has(r.repo) && r.hookUrl !== null && r.hookUrl !== url && !due.some((d) => d.repo === r.repo));
+    if (moved.length <= room) this.movedTo = url;
+    return moved.slice(0, room);
   }
 
   /** Nobody watches this repository (or there is no public address): its hook goes, then its row. */
@@ -232,7 +247,7 @@ export class GithubWebhooks {
     const url = githubWebhookUrl(publicUrl);
     const listed = await this.call(() => listHooks(this.client(), repo));
     if (!listed.ok) return this.fail(repo, row, listed);
-    const ours = listed.value.filter((h) => h.url === url || h.url === row.hookUrl || h.id === row.hookId);
+    const ours = listed.value.filter((h) => h.url === url || (row.hookUrl !== null && h.url === row.hookUrl) || h.id === row.hookId);
     const keep = ours.find((h) => h.id === row.hookId) ?? ours.toSorted((a, b) => a.id - b.id)[0];
     // Duplicates are best effort: a failed delete is simply retried by the next sync.
     for (const extra of ours) if (extra.id !== keep?.id) await this.call(() => deleteHook(this.client(), repo, extra.id));
@@ -270,7 +285,8 @@ export class GithubWebhooks {
       this.fail(repo, row, { ok: false, problem, message: hook.lastResponse?.message ?? '', resetAt: null }, hook.lastResponse?.code ?? null);
       // The hooks of other repositories share this address, so they are read back now rather than at their own pace.
       if (row.state === 'verified' && this.options.store.githubWebhooks.markDueForRecheck('verified') > 0) this.reconcileSoon();
-      return;
+      // GitHub never redelivers by itself and `last_response` only changes with a new delivery: without a ping, a fixed route would read as broken forever.
+      return this.ping(repo, hook.id);
     }
     this.save(repo, row, hook.id, url, secret, { proven: true, code: hook.lastResponse?.code ?? null });
     if (row.state !== 'verified') await this.ping(repo, hook.id);

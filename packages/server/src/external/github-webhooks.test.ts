@@ -17,6 +17,7 @@ function fakeGithub(initial: Record<string, FakeHook[]> = {}) {
   const hooks = new Map<string, FakeHook[]>(Object.entries(initial));
   const denied = new Set<string>();
   const calls: string[] = [];
+  const on: { call?: (call: string) => void } = {};
   let nextId = 100;
   const reply = (status: number, body: unknown) => ({ code: status < 300 ? 0 : 1, stdout: `HTTP/2.0 ${status} X\r\n\r\n${body === null ? '' : JSON.stringify(body)}` });
   const run: RunHookGh = async (args, stdin) => {
@@ -25,6 +26,7 @@ function fakeGithub(initial: Record<string, FakeHook[]> = {}) {
     const full = `${owner}/${name}`;
     const list = hooks.get(full) ?? [];
     calls.push(`${method} ${full}${id ? ` #${id}` : ''}${tail ? ` ${tail}` : ''}`);
+    on.call?.(calls.at(-1) as string);
     if (denied.has(full)) return reply(404, { message: 'Not Found', status: '404' });
     const body = stdin === '' ? {} : (JSON.parse(stdin) as { config?: FakeHook['config']; events?: string[] });
     if (method === 'GET') return reply(200, list);
@@ -43,7 +45,7 @@ function fakeGithub(initial: Record<string, FakeHook[]> = {}) {
     found.config = { ...found.config, ...body.config };
     return reply(200, found);
   };
-  return { run, hooks, denied, calls };
+  return { run, hooks, denied, calls, on };
 }
 
 function setup(initial: Record<string, FakeHook[]> = {}, repos: string[] = ['o/r']) {
@@ -61,9 +63,11 @@ function setup(initial: Record<string, FakeHook[]> = {}, repos: string[] = ['o/r
 
 test('webhook-service-reconcile: syncing creates one hook, saves its sealed secret before pinging, and a second sync adds nothing', async () => {
   const { service, github, row, store } = setup();
+  const atPing: unknown[] = [];
+  github.on.call = (call) => { if (call.endsWith('pings')) atPing.push(service.secretForHook(100)); };
   await service.reconcile();
   expect(github.calls).toEqual(['GET o/r', 'POST o/r', 'POST o/r #100 pings']);
-  expect(github.calls.indexOf('POST o/r')).toBeLessThan(github.calls.indexOf('POST o/r #100 pings'));
+  expect(atPing).toEqual([['secret-1']]); // the sealed secret is saved before GitHub is asked to ping
   expect(row()).toMatchObject({ state: 'registered', hookId: 100, hookUrl: URL_ });
   expect(service.secretForHook(100)).toEqual(['secret-1']);
   expect(Buffer.from(row()?.secretBlob ?? []).includes('secret-1')).toBe(false); // sealed, never plain
@@ -99,6 +103,21 @@ test('webhook-service-reconcile: hooks of repositories nobody watches are delete
   expect(github.hooks.get('o/r')).toEqual([]);
   expect(row('o/r')).toBeUndefined();
   expect(await service.statusForProject('p-a')).toMatchObject({ state: 'no_public_url', instant: false });
+});
+
+test('webhook-service-reconcile: a new public address moves a verified hook at once, long before it is due', async () => {
+  const { service, github, row, store, clock } = setup();
+  await service.reconcile();
+  service.delivered(100, clock.now);
+  const nudge = vi.spyOn(store.githubPulls, 'nudge');
+  store.hostAccess.save({ publicUrl: 'https://new.example.com' });
+  github.calls.length = 0;
+  await service.reconcile();
+  const moved = 'https://new.example.com/api/webhooks/github';
+  expect(github.calls).toEqual(['GET o/r', 'PATCH o/r #100', 'POST o/r #100 pings']);
+  expect(github.hooks.get('o/r')?.map((h) => h.config.url)).toEqual([moved]);
+  expect(row()).toMatchObject({ hookId: 100, hookUrl: moved, state: 'registered' });
+  expect(nudge).toHaveBeenCalledWith('o/r', { wholeRepo: true }); // not instant until the new address proves itself
 });
 
 test('webhook-service-recovery: no admin access blocks only that repository, keeps its alerts on background checks and is retried only after hours or a re-check', async () => {
@@ -150,6 +169,12 @@ test('webhook-service-recovery: a hook leaving verified makes its pull requests 
   expect(store.githubWebhooks.listDue(clock.now, 10).map((r) => r.repo)).toContain('o/two'); // sibling due for a read-back now
   expect(soon).toHaveBeenCalled();
   expect(await service.statusForProject('p-a')).toMatchObject({ state: 'registered', problem: 'delivery_blocked', instant: false });
+  expect(github.calls.at(-1)).toBe('POST o/r #100 pings'); // GitHub never redelivers: a broken hook is pinged so a fixed route can prove itself
+  github.calls.length = 0;
+  await service.recheckAll(); // the owner fixed the route and clicks "Check again": the stale 403 is still GitHub's last record
+  expect(github.calls.filter((c) => c.startsWith('POST o/r #100'))).toEqual(['POST o/r #100 pings']);
+  expect(service.delivered(100, clock.now)).toBe(true);
+  expect(row()?.state).toBe('verified');
 });
 
 test('webhook-service-recovery: removing deletes the hook and is never undone by reconcile; a rate limit pauses every call until it lifts', async () => {
