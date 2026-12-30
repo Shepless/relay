@@ -12,6 +12,7 @@ import { ChatQueue } from '../views/chat-queue';
 import { ChatWrites } from '../views/chat-writes';
 import type { Snapshots } from '../views/session';
 import { GithubActions } from './github-actions';
+import { readGithubRepo } from './github-api';
 
 // Replies are the verbatim captures in the contract's fixtures (cli/cli). GitHub's single-issue reply was not captured, so
 // it is the captured search node of issue #10881 plus the `body` and `comments` the detail query asks for; the captured pull
@@ -33,12 +34,12 @@ const REPO = '/repo';
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-function subject(opts: { online?: boolean; association?: string } = {}) {
+function subject(opts: { online?: boolean; association?: string; origin?: string } = {}) {
   dir = mkdtempSync(join(tmpdir(), 'github-actions-'));
   const conn = openProjectDatabase(':memory:', () => 1);
   const state = { online: opts.online ?? true, association: opts.association ?? 'NONE', calls: 0, args: [] as (readonly string[])[], branchHead: 'f'.repeat(40) as string | null };
   const run: RunCommand = (command, args) => {
-    if (command === 'git') return Promise.resolve({ ok: true, stdout: 'git@github.com:cli/cli.git\n' });
+    if (command === 'git') return Promise.resolve({ ok: true, stdout: `${opts.origin ?? 'git@github.com:cli/cli.git'}\n` });
     state.calls += 1;
     state.args.push(args);
     if (!state.online) return Promise.resolve({ ok: false, reason: 'dial tcp: network is unreachable' });
@@ -73,7 +74,7 @@ const importOf = (destination: 'quick' | 'worktree' | 'milestone', requestId = '
 const started = (out: unknown) => (out as Extract<RpcOutput<'external.react'>, { op: 'started' }>).started;
 
 test('lists issues without pull requests, inspects one with comments labelled, and serves saved snapshots when GitHub is unreachable', async () => {
-  const { github, state, snapshot, link } = subject();
+  const { conn, github, state, snapshot, link } = subject({ origin: 'git@github.com:Cli/CLI.git' });
   const list = await github.list({ op: 'list' });
   expect(list).toMatchObject({ op: 'list', total: 173, next: 'Y3Vyc29yOjQ=' });
   expect((list as Extract<typeof list, { op: 'list' }>).rows.map((r) => r.number)).toEqual([10881, 9740]);
@@ -93,6 +94,16 @@ test('lists issues without pull requests, inspects one with comments labelled, a
   expect(offline).toMatchObject({ offline: { code: 'offline' } });
   expect(await github.inspect(issue)).toMatchObject({ op: 'inspect', body: expect.stringContaining('Shows the wrong branch.') });
   expect(snapshot(link().path as string)).toContain('Shows the wrong branch.');
+  // saved links keep the remote's case, so links made before the summary lowercased its repository still match
+  expect(conn.prepare('SELECT scope_id AS s FROM external_links').get()).toEqual({ s: 'Cli/CLI' });
+});
+
+test('the summary\'s repository is the lowercased GitHub origin, none for another host, and unknown when git cannot read it', async () => {
+  const origin = (reply: { ok: true; stdout: string } | { ok: false; reason: string }): Promise<string | null | undefined> => readGithubRepo(() => Promise.resolve(reply), REPO);
+  expect(await origin({ ok: true, stdout: 'https://github.com/MyOrg/My.Repo.git\n' })).toBe('myorg/my.repo');
+  expect(await origin({ ok: true, stdout: 'ssh://git@github.com/MyOrg/MyRepo/\n' })).toBe('myorg/myrepo');
+  expect(await origin({ ok: true, stdout: 'git@gitlab.com:MyOrg/MyRepo.git\n' })).toBeNull();
+  expect(await origin({ ok: false, reason: "error: No such remote 'origin'" })).toBeUndefined();
 });
 
 test('a quick import saves the snapshot once however often it is pressed, leaves outsider comments out unless ticked, and sends outsider work through Bug fix', async () => {

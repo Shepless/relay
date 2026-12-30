@@ -761,9 +761,10 @@ export class EngineSession {
   private summaryFrame(): Extract<EngineToServer, { type: 'sync.summary' }> {
     const pulls = openPulls(this.options.conn);
     const { githubRepo } = this.options;
-    // Alerts off (no pulls are watched) or a non-GitHub remote reports none; an unreadable remote reports nothing so the host keeps what it has.
+    // Alerts off (no pulls are watched, even if the remote was unreadable) or a non-GitHub remote reports none; an unreadable remote with alerts on reports nothing so the host keeps what it has.
     const alertsOn = (this.options.conn.prepare('SELECT github_pr_alerts AS on_ FROM project_settings WHERE id = 1').get() as { on_: number } | undefined)?.on_ === 1;
-    return { type: 'sync.summary', summary: this.summary(), ...(githubRepo === undefined ? {} : { githubRepo: alertsOn ? githubRepo : null }), openPulls: pulls };
+    const watched = alertsOn ? githubRepo : null;
+    return { type: 'sync.summary', summary: this.summary(), ...(watched === undefined ? {} : { githubRepo: watched }), openPulls: pulls };
   }
 
   private summary(): Extract<EngineToServer, { type: 'sync.summary' }>['summary'] {

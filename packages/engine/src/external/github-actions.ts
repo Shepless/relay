@@ -15,7 +15,7 @@ import { derivedUuid } from '../pipeline/quick-task';
 import type { WorkStarter } from '../sources/start';
 import type { ChatWrites } from '../views/chat-writes';
 import { writeRecord } from '../tools/records';
-import { ghGraphql, githubRepoOf } from './github-api';
+import { ghGraphql, githubRemoteRepo } from './github-api';
 import { externalLinkId } from './link-id';
 import { issueSnapshot, prSnapshot, type PrAlertKind, type Snapshot } from './github-snapshot';
 
@@ -313,7 +313,7 @@ export class GithubActions {
   /** `owner/name` of the project's GitHub `origin`. */
   private async repo(): Promise<string | Fault> {
     const remote = await this.deps.run('git', ['remote', 'get-url', 'origin'], this.deps.repoDir);
-    const repo = remote.ok ? githubRepoOf(remote.stdout) : undefined;
+    const repo = remote.ok ? githubRemoteRepo(remote.stdout) : undefined;
     return repo ?? fault('unsupported', 'This project has no GitHub remote named origin.');
   }
 

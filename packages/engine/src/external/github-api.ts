@@ -3,14 +3,17 @@ import type { RunCommand } from '../git/github';
 
 const GITHUB_REMOTE = /^(?:https:\/\/|ssh:\/\/git@|git@)github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/;
 
-/** Lowercase `owner/name` of a GitHub remote URL (GitHub treats names case-insensitively); undefined when it is not on GitHub. */
-export const githubRepoOf = (remoteUrl: string): string | undefined => GITHUB_REMOTE.exec(remoteUrl.trim())?.[1]?.toLowerCase();
+/**
+ * `owner/name` of a GitHub remote URL exactly as written; undefined when it is not on GitHub. Case is kept because saved
+ * issue links (`external_links.scope_id`) and their work keys were stored with it, and are matched case-sensitively.
+ */
+export const githubRemoteRepo = (remoteUrl: string): string | undefined => GITHUB_REMOTE.exec(remoteUrl.trim())?.[1];
 
-/** The project's GitHub repository: `null` when `origin` is definitely not on GitHub, `undefined` when it could not be read. */
+/** The project's GitHub repository, lowercased as the host keys it (GitHub names are case-insensitive): `null` when `origin` is definitely not on GitHub, `undefined` when it could not be read. */
 export async function readGithubRepo(run: RunCommand, repoDir: string): Promise<string | null | undefined> {
   const remote = await run('git', ['remote', 'get-url', 'origin'], repoDir);
   if (!remote.ok) return undefined;
-  return githubRepoOf(remote.stdout) ?? null;
+  return githubRemoteRepo(remote.stdout)?.toLowerCase() ?? null;
 }
 
 /** One GraphQL call through `gh`: strings go as `-f`, numbers as `-F`, never through a shell. */

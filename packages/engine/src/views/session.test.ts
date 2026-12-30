@@ -331,7 +331,7 @@ test('EngineSession emits a debounced sync.summary on slice, release and run cha
       conn.changed('project_settings', 1);
     });
     await vi.advanceTimersByTimeAsync(300);
-    expect((sent.filter((m) => m.type === 'sync.summary').at(-1) as { openPulls: { prKind: string }[] }).openPulls.map((p) => p.prKind)).toEqual(['milestone']);
+    expect((sent.filter((m) => m.type === 'sync.summary').at(-1) as { openPulls: readonly { prKind: string }[] }).openPulls.map((p) => p.prKind)).toEqual(['milestone']);
   } finally {
     vi.useRealTimers();
   }
@@ -353,6 +353,7 @@ test('sync.summary reports the watched repository only while alerts are on, none
     expect((await frames('o/r', 0)).at(-1)).toMatchObject({ githubRepo: null });
     expect((await frames(null, 1)).at(-1)).toMatchObject({ githubRepo: null });
     expect((await frames(undefined, 1)).at(-1)).not.toHaveProperty('githubRepo');
+    expect((await frames(undefined, 0)).at(-1)).toMatchObject({ githubRepo: null });
   } finally {
     vi.useRealTimers();
   }
