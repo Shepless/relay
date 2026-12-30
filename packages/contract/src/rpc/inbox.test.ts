@@ -49,10 +49,13 @@ test('Home lists host and preview items and triages them by the version it liste
 
   const triage = RPC_CATALOG['global.inbox.triage'].input;
   const ref = { kind: 'sign_in', entityId: 'claude', occurrence: '3' };
-  for (const input of [{ op: 'snooze', ...ref, until: 9 }, { op: 'unsnooze', ...ref }]) {
+  const github = { kind: 'github_ci', entityId: 'pr-7', occurrence: 'abc' };
+  for (const input of [{ op: 'snooze', ...ref, until: 9 }, { op: 'unsnooze', ...ref }, { op: 'dismiss', ...github }, { op: 'undismiss', ...github }]) {
     expect(triage.parse(input)).toEqual(input);
   }
-  // every host item stops work, so none can be put away
+  // only a GitHub alert may be put away
+  expect(triage.safeParse({ op: 'dismiss', ...ref }).ok).toBe(false);
+  // every other host item stops work, so none can be put away
   expect(triage.safeParse({ op: 'archive', ...ref }).ok).toBe(false);
   expect(RPC_CATALOG['chat.inbox'].input.safeParse({ op: 'markRead', ...ref, upToOrdinal: 12 }).ok).toBe(true);
 

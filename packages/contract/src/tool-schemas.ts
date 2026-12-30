@@ -5,7 +5,7 @@
  * from the tools that change things, so a runner may make read calls side by side.
  */
 import { AUDIT_EVENTS } from './architecture-schedule';
-import { INBOX_ALERT_KEYS } from './inbox-policy';
+import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS } from './inbox-policy';
 import { CANONICAL_UUID } from './ids';
 import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest';
 import { INTEGRATION_AREAS, INTEGRATION_KEYS } from './integrations';
@@ -15,6 +15,7 @@ import { MCP_ROLE_SCOPES } from './mcp';
 import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_BATCH_MAX, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
+import { EXTERNAL_DESTINATIONS, EXTERNAL_REACT_ACTIONS } from './rpc/external';
 import { ARCHITECTURE_FINDING_AREAS, ARCHITECTURE_WINDOW_DAYS } from './rpc/architecture';
 import { ENVIRONMENT_LIMITS } from './environment';
 import { CLEANUP_BUCKETS, FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
@@ -286,6 +287,33 @@ const BATCH_SLICE = obj({ title: text(`The slice\'s title, ${OWNER_WORDS}.`), pl
   workflowSlug: strOrNull('The workflow the slice is built with, when not the one its kind names; null or "" for that one.'),
   deps: texts('Keys of other slices in the batch, or ids of existing slices, that must be merged before this one is built: only where this one needs their merged code or edits the same files.'),
 });
+
+/** The fields `external_read` and `external` share, so a field is described and bounded once. */
+const EXTERNAL_FIELDS: Fields = {
+  remoteId: text('The GitHub issue\'s id, as "list" answers it.'),
+  search: str('Words to search the issues\' titles and text for ("list").'),
+  filter: choice(['open', 'started', 'mine'], 'Which issues: all open ones (default), those work has started from, or those assigned to the signed-in GitHub user ("list").'),
+  cursor: str('The "next" a previous "list" answered, to read the page after it.'),
+  limit: int('How many issues one page lists (default 30).', 1, 100),
+  sliceId: text('Only the links of this slice ("links").'),
+  milestoneId: text('Only the links of this milestone ("links").'),
+  sessionId: text('Only the links of this pairing conversation ("links").'),
+  workSource: choice(['relay-local', 'github'], 'Where the project\'s backlog lives: Relay\'s own or GitHub Issues ("set_settings").'),
+  githubPrAlerts: bool('Whether GitHub pull-request alerts (failed checks, reviews, merge conflicts) reach the Inbox ("set_settings").'),
+  githubIssueFilter: { description: 'The saved GitHub issue search: any of state, mine, label, milestone and text ("set_settings").', ...obj({}, {
+    state: choice(['open', 'closed', 'all'], 'Which issues by state.'), mine: bool('Only issues assigned to the signed-in user.'),
+    label: str('Only this label.'), milestone: str('Only this GitHub milestone.'), text: str('Only issues matching these words.'),
+  }) },
+  requestId: text('Your own id for this start: sending it again answers the work already made instead of making more ("import", "react").'),
+  destination: choice(EXTERNAL_DESTINATIONS, 'What to start from the issue: a Quick task, a pairing workspace, or a milestone to plan ("import").'),
+  includeOutsiderCommentIds: texts('Ids of outside contributors\' comments to share with the agent; none are shared unless named ("import", "react").'),
+  linkId: text('The link between an issue and the work started from it, as "links" or "inspect" answers it ("unlink").'),
+  prNumber: int('The pull request\'s number ("react").', 1),
+  alertKind: choice(GITHUB_ALERT_KINDS, 'Which alert: github_ci (failed checks), github_review or github_conflict ("react").'),
+  fingerprint: text('The alert\'s fingerprint from the Inbox; an alert that has since changed is refused ("react").'),
+  reaction: choice(EXTERNAL_REACT_ACTIONS, 'What to start from the alert: a Quick task, a pairing workspace on the pull request\'s branch, or a turn of Lead\'s ("react").'),
+};
+const externalFields = (...names: readonly string[]): Fields => Object.fromEntries(names.map((field) => [field, EXTERNAL_FIELDS[field] as JsonSchema]));
 
 const ACTION_SETS = {
   roadmap: {
@@ -832,6 +860,24 @@ const ACTION_SETS = {
       pair: { does: 'Start a pairing conversation from an item, in its own workspace, linked to the item. The same requestId starts it once.', needs: ['source', 'remoteId', 'requestId', 'sessionId'], takes: ['namespace', 'previewDigest'] },
     },
   },
+  external_read: {
+    fields: externalFields('remoteId', 'search', 'filter', 'cursor', 'limit', 'sliceId', 'milestoneId', 'sessionId'),
+    actions: {
+      settings: { does: 'The project\'s Work Source, whether GitHub pull-request alerts are on, and the saved GitHub issue search.' },
+      list: { does: 'One page of GitHub issues, with whether work has started from each.', takes: ['search', 'filter', 'cursor', 'limit'] },
+      inspect: { does: 'One issue in full, as cleaned text, with its team and outside-contributor comments (marked as such) and the work already started from it.', needs: ['remoteId'] },
+      links: { does: 'The links between issues and work: those of one slice, milestone or pairing conversation, or every one when none is given.', takes: ['sliceId', 'milestoneId', 'sessionId'] },
+    },
+  },
+  external: {
+    fields: externalFields('workSource', 'githubPrAlerts', 'githubIssueFilter', 'remoteId', 'requestId', 'destination', 'includeOutsiderCommentIds', 'linkId', 'prNumber', 'alertKind', 'fingerprint', 'reaction'),
+    actions: {
+      set_settings: { does: 'Change the Work Source, turn GitHub pull-request alerts on or off, or save the GitHub issue search; give at least one.', takes: ['workSource', 'githubPrAlerts', 'githubIssueFilter'] },
+      import: { does: 'Start work from a GitHub issue, linked to it. The same requestId starts it once. Outside contributors\' comments are shared only when named.', needs: ['remoteId', 'requestId', 'destination'], takes: ['includeOutsiderCommentIds'] },
+      unlink: { does: 'Remove the link between an issue and the work started from it; the work itself stays.', needs: ['linkId'] },
+      react: { does: 'Act on a GitHub pull-request alert: start a Quick task or pairing workspace on its branch, or hand it to Lead. The same requestId starts it once.', needs: ['requestId', 'prNumber', 'alertKind', 'fingerprint', 'reaction'], takes: ['includeOutsiderCommentIds'] },
+    },
+  },
 } satisfies Readonly<Record<string, ActionSet>>;
 
 type ActionTool = keyof typeof ACTION_SETS;
@@ -888,6 +934,8 @@ export const TOOL_SCHEMAS = {
   preview: actionTool('Preview', 'Start, stop, restart, rebuild, refresh or pin the running product, set what it runs, or restart, write to or run a command in one of its services.', ACTION_SETS.preview),
   workspace: actionTool('Pairing workspace', 'List, start and read the live changes of pairing workspaces (a conversation working in its own checkout), and ask the owner to hand one to review and merge or to discard it.', ACTION_SETS.workspace),
   work: actionTool('Work backlog', 'Browse the project\'s backlog (Relay\'s own or a connected tracker), read and, where it can be edited here, add or change items, and start a Quick task, a Build Plan or a pairing conversation from one.', ACTION_SETS.work),
+  external_read: actionTool('Read GitHub', 'Read the project\'s GitHub setup and Issues: its Work Source settings, a page of issues, one issue in full, and the links between issues and work.', ACTION_SETS.external_read),
+  external: actionTool('GitHub', 'Change the Work Source and GitHub alert settings, start work from an issue, remove an issue link, and act on a GitHub pull-request alert.', ACTION_SETS.external),
   recipe: actionTool('Recipe', 'Save how the product is run or built.', ACTION_SETS.recipe),
   // Settings, set-up and the host's AI tools
   project: actionTool('Project', 'The project\'s settings, set-up items and house rules, how the host listens and signs people in, and asking the owner to remove it.', ACTION_SETS.project),

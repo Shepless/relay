@@ -6,7 +6,7 @@ import { actionSchema, actionsOf, TOOL_SCHEMAS } from './tool-schemas';
 
 
 /** The tools that only look: every other tool sends, saves, starts, stops or removes something. */
-const LOOK_ONLY = ['ai_tools', 'architecture_read', 'chat_history', 'efficiency_report', 'files_read', 'git_status', 'preview_read', 'roadmap', 'worker_read'];
+const LOOK_ONLY = ['ai_tools', 'architecture_read', 'chat_history', 'efficiency_report', 'external_read', 'files_read', 'git_status', 'preview_read', 'roadmap', 'worker_read'];
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
@@ -296,7 +296,7 @@ test('every tool has a title and complete MCP hints, every parameter a descripti
     expect(Object.keys(tool.annotations).sort(), name).toEqual(['destructiveHint', 'idempotentHint', 'openWorldHint', 'readOnlyHint']);
     expect(fieldsOf(tool.inputSchema).filter(([, field]) => !field.description?.trim()).map(([path]) => path), name).toEqual([]);
   }
-  expect(tools.filter(([, tool]) => tool.annotations.openWorldHint).map(([name]) => name).sort()).toEqual(['artifact', 'command_run', 'integration', 'milestone', 'preview', 'release', 'subscription', 'tests_run']);
+  expect(tools.filter(([, tool]) => tool.annotations.openWorldHint).map(([name]) => name).sort()).toEqual(['artifact', 'command_run', 'external', 'external_read', 'integration', 'milestone', 'preview', 'release', 'subscription', 'tests_run']);
 });
 
 /** A valid input for each host procedure an engine may call. */

@@ -7,7 +7,7 @@ import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
-const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'preview', 'release', 'efficiency', 'triggers', 'files', 'integrations', 'git', 'terminal', 'architecture', 'project', 'work'];
+const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'preview', 'release', 'efficiency', 'triggers', 'files', 'integrations', 'git', 'terminal', 'architecture', 'project', 'work', 'external'];
 
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
 const TRIGGER = '7a1c0b52-3d4e-4f60-8a9b-0c1d2e3f4a5b';
@@ -51,7 +51,7 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
 test('the rpc catalog stays within its size bounds and covers exactly the declared namespaces', () => {
   const names = Object.keys(RPC_CATALOG);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(117);
+  expect(names.length).toBeLessThanOrEqual(119);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -453,7 +453,25 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     output: { op: 'started', started: { linkId: 'l1', kind: 'plan', sliceId: null, sessionId: null, milestoneId: SLICE, repeated: false } },
     bad: { op: 'quick', key: { source: 'relay-local', namespace: '', remoteId: 'i1' }, intent: 'Do it' }, badPath: '$.requestId',
   },
+  {
+    name: 'external.items', input: { op: 'import', requestId: 'r1', remoteId: 'I_1', destination: 'worktree', includeOutsiderCommentIds: ['c1'] },
+    output: { op: 'started', started: { linkId: 'l1', kind: 'worktree', sliceId: null, sessionId: SESSION, milestoneId: null, repeated: false } },
+    bad: { op: 'import', requestId: 'r1', remoteId: 'I_1', destination: 'elsewhere', includeOutsiderCommentIds: [] }, badPath: '$.destination',
+  },
+  {
+    name: 'external.react', input: { requestId: 'r1', prNumber: 7, alertKind: 'github_ci', fingerprint: 'abc', action: 'lead', includeOutsiderCommentIds: [] },
+    output: { op: 'fault', fault: { code: 'offline', message: 'GitHub is not reachable.' } },
+    bad: { requestId: 'r1', prNumber: 0, alertKind: 'github_ci', fingerprint: 'abc', action: 'lead', includeOutsiderCommentIds: [] }, badPath: '$.prNumber',
+  },
 ];
+
+test('external.items refuses a settings change that changes nothing and a link lookup for two things at once', () => {
+  const { input } = RPC_CATALOG['external.items'];
+  expect(input.safeParse({ op: 'settings_set' })).toMatchObject({ ok: false });
+  expect(input.safeParse({ op: 'settings_set', githubPrAlerts: false }).ok).toBe(true);
+  expect(input.safeParse({ op: 'links', sliceId: SLICE, sessionId: SESSION })).toMatchObject({ ok: false });
+  expect(input.safeParse({ op: 'links' }).ok).toBe(true);
+});
 
 test('architecture findings take optional area, support and plan fields, and older ones without them still parse', () => {
   const { input, output } = RPC_CATALOG['architecture.get'];
@@ -1093,8 +1111,8 @@ test('global.subscriptions.change takes a mcp or cli tool bridge on add and edit
   expect(input.safeParse({ op: 'edit', id: 'claude', toolBridge: 'http' })).toMatchObject({ ok: false, issues: [{ path: '$.toolBridge' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 117, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(117);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 119, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(119);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

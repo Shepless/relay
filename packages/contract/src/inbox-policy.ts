@@ -30,9 +30,12 @@ interface InboxTypeRule {
 export const INBOX_TYPES = {
   question: { priority: 'high', badge: 'Question', blocker: true, group: 'decisions', alertKey: 'highQuestion' },
   approval: { priority: 'high', badge: 'Approval', blocker: true, group: 'decisions', alertKey: 'highApproval' },
+  github_review: { priority: 'high', badge: 'GitHub review', blocker: false, group: 'decisions', alertKey: 'highGithubReview' },
   release: { priority: 'high', badge: 'Release ready', blocker: true, group: 'releases', alertKey: 'highRelease' },
   held_build: { priority: 'high', badge: 'Held build', blocker: true, group: 'blocked', alertKey: 'highHeldBuild' },
   failed_run: { priority: 'high', badge: 'Failed run', blocker: false, group: 'blocked', alertKey: 'highFailedRun' },
+  github_ci: { priority: 'high', badge: 'GitHub checks failed', blocker: false, group: 'blocked', alertKey: 'highGithubCi' },
+  github_conflict: { priority: 'high', badge: 'GitHub merge conflict', blocker: false, group: 'blocked', alertKey: 'highGithubConflict' },
   sign_in: { priority: 'high', badge: 'Sign-in expired', blocker: true, group: 'system', alertKey: 'highSignIn' },
   preview_down: { priority: 'high', badge: 'Preview down', blocker: true, group: 'system', alertKey: 'highPreviewDown' },
   reminder: { priority: 'high', badge: 'Reminder', blocker: false, group: 'reminders', alertKey: 'highReminder' },
@@ -52,6 +55,9 @@ const BLOCKING = new Set<InboxAlertKey>(Object.values(INBOX_TYPES).filter((rule)
 
 /** Whether an item of this type still stops work. */
 export const isBlockingAlert = (alertKey: InboxAlertKey): boolean => BLOCKING.has(alertKey);
+
+/** Host-sourced GitHub pull-request alerts: dismissible and undoable, never snoozed (the PR changing is what brings one back). */
+export const GITHUB_ALERT_KINDS = ['github_ci', 'github_review', 'github_conflict'] as const;
 
 /** Whether the owner may put the item away: only when it says so, and never a live blocker whatever it says. */
 export const canDismiss = (item: { readonly canDismiss: boolean; readonly alertKey: InboxAlertKey }): boolean =>

@@ -145,6 +145,9 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   workspace: destroy(LEAD, ['git.workspace'], {}, { hand_off: OWNER, discard: OWNER }),
   // The project's backlog: Lead's alone, so no step of a slice, playbook or remote worker is offered it
   work: change(LEAD, ['work.get', 'work.act']),
+  // GitHub issues and pull-request alerts, Lead's alone
+  external_read: { ...look(LEAD, ['external.items']), annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } },
+  external: destroy(LEAD, ['external.items', 'external.react'], OUTSIDE),
   relay_health: change(CHAT, ['global.server.status', 'global.host.environment'], SAME),
   efficiency_report: look(CHAT, ['efficiency.report', 'efficiency.releaseSlices', 'efficiency.sliceWaterfall', 'efficiency.runMeasures', 'efficiency.stepRankings']),
   architecture_read: look(ANY, ['architecture.get']),

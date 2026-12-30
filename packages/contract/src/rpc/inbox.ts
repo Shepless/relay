@@ -1,4 +1,4 @@
-import { INBOX_ALERT_KEYS, INBOX_PRIORITIES, isBlockingAlert, type InboxAlertKey } from '../inbox-policy';
+import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS, INBOX_PRIORITIES, isBlockingAlert, type InboxAlertKey } from '../inbox-policy';
 import { isRecordPath } from '../records';
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, refine, string, type Infer } from '../schema';
 import { count, done, milestoneId, name, procedure, runId, sessionId, sliceId, timestamp } from './common';
@@ -126,13 +126,16 @@ export const INBOX_PROCEDURES = {
   /**
    * The owner's triage of one host or preview item on Home, named as the `globalInbox` view listed it and refused once
    * it has changed: `snooze` until a time within the next year, and `unsnooze` to take that back. Each still stops
-   * work, so none can be dismissed.
+   * work, so none can be dismissed; only a GitHub pull-request alert (never snoozed) is put away with `dismiss` and
+   * brought back with `undismiss`.
    */
   'global.inbox.triage': procedure(
     discriminated(
       'op',
       object({ op: literal('snooze'), ...triageRef, until: timestamp }),
       object({ op: literal('unsnooze'), ...triageRef }),
+      object({ op: literal('dismiss'), ...triageRef, kind: oneOf(GITHUB_ALERT_KINDS) }),
+      object({ op: literal('undismiss'), ...triageRef, kind: oneOf(GITHUB_ALERT_KINDS) }),
     ),
     done,
   ),

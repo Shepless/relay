@@ -21,16 +21,17 @@ test('every type rings a switch grouped under its own priority, and no live bloc
   }
   expect(Object.entries(INBOX_TYPES).filter(([, rule]) => rule.blocker).map(([type]) => type))
     .toEqual(['question', 'approval', 'release', 'held_build', 'sign_in', 'preview_down']);
+  for (const type of ['github_ci', 'github_review', 'github_conflict'] as const) expect(INBOX_TYPES[type]).toMatchObject({ priority: 'high', blocker: false });
   expect(canDismiss({ canDismiss: false, alertKey: 'highFailedRun' })).toBe(false);
 });
 
-test('the Inbox has exactly the eight action types, each in its group, shown in one fixed order', () => {
+test('the Inbox has exactly the eleven action types, each in its group, shown in one fixed order', () => {
   const grouped: Partial<Record<InboxGroup, string[]>> = {};
   for (const [type, rule] of Object.entries(INBOX_TYPES)) (grouped[inboxGroupOf(rule.alertKey)] ??= []).push(type);
   expect(INBOX_GROUPS.map((group) => [INBOX_GROUP_LABELS[group], grouped[group]])).toEqual([
-    ['Decisions & approvals', ['question', 'approval']],
+    ['Decisions & approvals', ['question', 'approval', 'github_review']],
     ['Releases', ['release']],
-    ['Blocked work', ['held_build', 'failed_run']],
+    ['Blocked work', ['held_build', 'failed_run', 'github_ci', 'github_conflict']],
     ['System & access', ['sign_in', 'preview_down']],
     ['Reminders', ['reminder']],
   ]);

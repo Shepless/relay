@@ -1,0 +1,84 @@
+import { GITHUB_ALERT_KINDS } from '../inbox-policy';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string } from '../schema';
+import { count, limit, milestoneId, name, procedure, sessionId, sliceId, timestamp } from './common';
+
+/** Where an imported issue starts: a Quick task, a pairing workspace, or a milestone to plan. */
+export const EXTERNAL_DESTINATIONS = ['quick', 'worktree', 'milestone'] as const;
+/** What a pull-request alert may start: a Quick task, a pairing workspace, or a turn of Lead's. */
+export const EXTERNAL_REACT_ACTIONS = ['quick', 'worktree', 'lead'] as const;
+
+/** Which issues the list shows: all open ones, those already started in Relay, or those assigned to the signed-in user. */
+const listFilter = oneOf(['open', 'started', 'mine']);
+const workSource = oneOf(['relay-local', 'github']);
+/** The saved issue search; each part is optional and rebuilt into a safe GitHub search on the server. */
+const issueFilter = object({
+  state: optional(oneOf(['open', 'closed', 'all'])),
+  mine: optional(boolean()),
+  label: optional(string()),
+  milestone: optional(string()),
+  text: optional(string()),
+});
+const settings = object({ workSource, githubPrAlerts: boolean(), githubIssueFilter: issueFilter });
+
+/** Comment ids the owner chose to share with the agent: outside contributors' text is never included by default. */
+const commentIds = array(name);
+const request = { requestId: name, includeOutsiderCommentIds: commentIds };
+
+const row = object({
+  remoteId: name, number: count, title: string(), state: oneOf(['open', 'closed']), url: string(),
+  labels: array(string()), author: string(), updatedAt: timestamp, commentCount: count,
+  /** Set when work already started from this issue. */
+  linkId: nullable(name),
+});
+const comment = object({ id: name, author: string(), team: boolean(), outsider: boolean(), label: nullable(string()), body: string(), createdAt: timestamp });
+const link = object({ linkId: name, remoteId: name, number: count, title: string(), url: string(), sliceId: nullable(sliceId), sessionId: nullable(sessionId), milestoneId: nullable(milestoneId) });
+const started = object({ linkId: name, kind: string(), sliceId: nullable(sliceId), sessionId: nullable(sessionId), milestoneId: nullable(milestoneId), repeated: boolean() });
+const fault = object({ code: oneOf(['offline', 'signed_out', 'not_found', 'rate_limited', 'unsupported']), message: string() });
+
+/** The rules over a whole input that its parts cannot state alone: a setting to change, and at most one thing to look links up for (none lists every link, as the Work screen does). */
+const inputProblem = (input: { readonly op: string; readonly [key: string]: unknown }): string | null => {
+  if (input.op === 'settings_set' && input['workSource'] === undefined && input['githubPrAlerts'] === undefined && input['githubIssueFilter'] === undefined) return 'give a setting to change';
+  if (input.op === 'links' && [input['sliceId'], input['milestoneId'], input['sessionId']].filter((id) => id !== undefined).length > 1) return 'look up links for one thing at a time';
+  return null;
+};
+
+export const EXTERNAL_PROCEDURES = {
+  /**
+   * The project's GitHub Issues and Work Source settings, as one read and write: read or change the settings, list and
+   * inspect issues, import one as work (one `requestId` is one start), find the links work holds and remove one.
+   * `inspect` answers sanitized text and marks outside contributors' comments, which `import` passes on only when named.
+   */
+  'external.items': procedure(
+    refine(discriminated(
+      'op',
+      object({ op: literal('settings_get') }),
+      object({ op: literal('settings_set'), workSource: optional(workSource), githubPrAlerts: optional(boolean()), githubIssueFilter: optional(issueFilter) }),
+      object({ op: literal('list'), search: optional(string()), filter: optional(listFilter), cursor: optional(nullable(string())), limit: optional(limit) }),
+      object({ op: literal('inspect'), remoteId: name }),
+      object({ op: literal('import'), ...request, remoteId: name, destination: oneOf(EXTERNAL_DESTINATIONS) }),
+      object({ op: literal('links'), sliceId: optional(sliceId), milestoneId: optional(milestoneId), sessionId: optional(sessionId) }),
+      object({ op: literal('unlink'), linkId: name }),
+    ), inputProblem),
+    discriminated(
+      'op',
+      object({ op: literal('settings'), settings }),
+      object({ op: literal('list'), rows: array(row), next: nullable(string()), total: nullable(count) }),
+      object({ op: literal('inspect'), row, body: string(), comments: array(comment), link: nullable(link) }),
+      object({ op: literal('started'), started }),
+      object({ op: literal('links'), links: array(link) }),
+      object({ op: literal('unlinked'), ok: literal(true) }),
+      object({ op: literal('fault'), fault }),
+    ),
+  ),
+  /**
+   * Acts on one GitHub pull-request alert: start a Quick task or a pairing workspace on the pull request's branch, or
+   * hand it to Lead. `fingerprint` names the version of the alert acted on, so a stale one is refused; one `requestId` is one start.
+   */
+  'external.react': procedure(
+    object({
+      ...request, prNumber: number({ integer: true, min: 1 }), alertKind: oneOf(GITHUB_ALERT_KINDS), fingerprint: name,
+      action: oneOf(EXTERNAL_REACT_ACTIONS),
+    }),
+    discriminated('op', object({ op: literal('started'), started }), object({ op: literal('fault'), fault })),
+  ),
+} as const;
