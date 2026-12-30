@@ -70,6 +70,7 @@ export {
   type ServerJobFrame, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport, type WorkerJobFrame,
 } from './worker';
 export * from './environment';
+export * from './setup';
 export * from './owner-labels';
 export * from './owner-problems';
 export * from './architecture-schedule';

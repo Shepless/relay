@@ -24,8 +24,8 @@ function pathProblem(value: string): string | null {
   return null;
 }
 
-const relativePath = refine(string(1), pathProblem);
-const limited = <T>(item: Parameters<typeof array<T>>[0], max: number) =>
+export const relativePath = refine(string(1), pathProblem);
+export const limited = <T>(item: Parameters<typeof array<T>>[0], max: number) =>
   refine(array(item), (items) => (items.length > max ? `at most ${max} entries` : null));
 const envName = refine(string(1), (name) => {
   if (!ENV_NAME.test(name)) return `${name} must be an uppercase variable name`;
