@@ -477,7 +477,7 @@ test('external.items takes and answers every op, and refuses what no op allows',
   const filter = { state: 'open', mine: true, label: 'bug', milestone: 'v1', text: 'crash' };
   for (const given of [
     { op: 'settings_get' }, { op: 'settings_set', workSource: 'local', githubPrAlerts: false, githubIssueFilter: filter },
-    { op: 'list', search: 'crash', filter: 'mine', cursor: null, limit: 100 }, { op: 'pulls', cursor: 'c1', limit: 100 }, { op: 'own', prNumber: 7 }, { op: 'inspect', remoteId: 'I_1' },
+    { op: 'list', search: 'crash', filter: 'mine', cursor: null, limit: 100 }, { op: 'pulls', cursor: 'c1', limit: 100 }, { op: 'own', prNumber: 7 }, { op: 'webhook_get' }, { op: 'webhook_get', refresh: true }, { op: 'webhook_register' }, { op: 'webhook_remove' }, { op: 'inspect', remoteId: 'I_1' },
     { op: 'import', requestId: 'r1', remoteId: 'I_1', destination: 'milestone', includeOutsiderCommentIds: [] },
     { op: 'links' }, { op: 'links', milestoneId: SLICE }, { op: 'unlink', linkId: 'l1' },
   ]) expect(input.parse(given), given.op).toEqual(given);
@@ -493,6 +493,7 @@ test('external.items takes and answers every op, and refuses what no op allows',
     { op: 'inspect', row, body: 'It crashes', comments: [{ id: 'c1', author: 'bob', team: false, outsider: true, label: null, body: 'Me too', createdAt: 2 }], link },
     { op: 'links', links: [link] }, { op: 'unlinked', ok: true },
     { op: 'pulls', rows: [pull], next: null, total: 1, alertsOn: false }, { op: 'owned', prNumber: 7, ownership: 'adopted' },
+    { op: 'webhook', webhook: { repo: 'o/r', state: 'verified', instant: true, problem: null, detail: null, webhookUrl: 'https://r.example/api/webhooks/github', bypassPath: '/api/webhooks/github', hookId: 1, lastDeliveryAt: 1, lastSyncAt: 1, lastResponseCode: 202, sharedProjects: 1 } },
   ]) expect(output.parse(answer), answer.op).toEqual(answer);
   for (const [why, refused] of Object.entries({
     'a settings change that changes nothing': { op: 'settings_set' },

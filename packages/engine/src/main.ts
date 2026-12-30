@@ -225,7 +225,7 @@ const githubHandlers = externalHandlers(new GithubActions({
 }), new GithubPullList({
   run: runCommand, repoDir, projectId: basename(projectDir), mainBranch: () => target?.mainBranch ?? 'main', pulls: (input) => bridge.host('host.github.pulls', input),
   alertsOn: () => githubLinks.readGithub().prAlerts,
-}));
+}), (input) => bridge.host('host.github.webhook', input));
 // Ends a live diff's git commands when the engine closes (each is also bounded by its own timeout).
 const workspaceGit = new AbortController();
 // Every Lead tool (the registry gives each session only those its role may call), and a reviewer's `verdict`. A tool

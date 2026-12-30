@@ -22,6 +22,7 @@ export function externalTools(procedures: Procedures): ToolParts {
       settings: () => items(procedures, 'settings_get', {}),
       list: (args) => items(procedures, 'list', args, 'search', 'filter', 'cursor', 'limit'),
       pulls: (args) => items(procedures, 'pulls', args, 'cursor', 'limit'),
+      webhook: (args) => items(procedures, 'webhook_get', args, 'refresh'),
       inspect: (args) => items(procedures, 'inspect', args, 'remoteId'),
       links: (args) => items(procedures, 'links', args, 'sliceId', 'milestoneId', 'sessionId'),
     },
@@ -29,6 +30,8 @@ export function externalTools(procedures: Procedures): ToolParts {
       set_settings: (args) => items(procedures, 'settings_set', args, 'workSource', 'githubPrAlerts', 'githubIssueFilter'),
       import: (args) => items(procedures, 'import', { includeOutsiderCommentIds: [], ...args }, 'requestId', 'remoteId', 'destination', 'includeOutsiderCommentIds'),
       own: (args) => items(procedures, 'own', args, 'prNumber'),
+      webhook_register: () => items(procedures, 'webhook_register', {}),
+      webhook_remove: () => items(procedures, 'webhook_remove', {}),
       unlink: (args) => items(procedures, 'unlink', args, 'linkId'),
       // the tool's `action` names what it does, so the alert's own choice travels as `reaction`
       react: (args) => procedures['external.react'](RPC_CATALOG['external.react'].input.parse({

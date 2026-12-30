@@ -1,4 +1,5 @@
 import { PULL_OWNERSHIPS } from '../github-external';
+import { webhookStatus } from '../github-webhooks';
 import { GITHUB_ALERT_KINDS } from '../inbox-policy';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string } from '../schema';
 import { count, milestoneId, name, procedure, sessionId, sliceId, timestamp } from './common';
@@ -81,6 +82,9 @@ export const EXTERNAL_PROCEDURES = {
       object({ op: literal('inspect'), remoteId: name }),
       object({ op: literal('pulls'), cursor: optional(nullable(string())), limit: optional(number({ integer: true, min: 1, max: 100 })) }),
       object({ op: literal('own'), prNumber: number({ integer: true, min: 1 }) }),
+      object({ op: literal('webhook_get'), refresh: optional(boolean()) }),
+      object({ op: literal('webhook_register') }),
+      object({ op: literal('webhook_remove') }),
       object({ op: literal('import'), ...request, remoteId: name, destination: oneOf(EXTERNAL_DESTINATIONS) }),
       object({ op: literal('links'), sliceId: optional(sliceId), milestoneId: optional(milestoneId), sessionId: optional(sessionId) }),
       object({ op: literal('unlink'), linkId: name }),
@@ -94,6 +98,8 @@ export const EXTERNAL_PROCEDURES = {
       object({ op: literal('pulls'), rows: array(pullRow), next: nullable(string()), total: count, alertsOn: boolean() }),
       /** The pull request is now watched here; there is deliberately no way to stop. */
       object({ op: literal('owned'), prNumber: count, ownership: oneOf(PULL_OWNERSHIPS) }),
+      /** This project's repository webhook for instant pull-request alerts. */
+      object({ op: literal('webhook'), webhook: webhookStatus }),
       object({ op: literal('inspect'), row, body: string(), comments: array(comment), link: nullable(link) }),
       object({ op: literal('started'), started }),
       object({ op: literal('links'), links: array(link) }),

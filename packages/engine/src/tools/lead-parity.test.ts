@@ -494,23 +494,25 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'external_read',
     calls: () => [
-      ...acts('settings', {}), ...acts('list', { search: 'crash', filter: 'mine', cursor: 'c', limit: 5 }), ...acts('pulls', { cursor: 'c', limit: 5 }), ...acts('inspect', { remoteId: 'I_1' }),
+      ...acts('settings', {}), ...acts('list', { search: 'crash', filter: 'mine', cursor: 'c', limit: 5 }), ...acts('pulls', { cursor: 'c', limit: 5 }), ...acts('webhook', { refresh: true }), ...acts('inspect', { remoteId: 'I_1' }),
       ...acts('links', { sliceId: S1 }, { milestoneId: M1 }, { sessionId: CHAT }),
     ],
-    proves: () => expect(reached.filter(({ name }) => name === 'external.items').slice(-7).map(({ input }) => (input as { op: string }).op))
-      .toEqual(['settings_get', 'list', 'pulls', 'inspect', 'links', 'links', 'links']),
+    proves: () => expect(reached.filter(({ name }) => name === 'external.items').slice(-8).map(({ input }) => (input as { op: string }).op))
+      .toEqual(['settings_get', 'list', 'pulls', 'webhook_get', 'inspect', 'links', 'links', 'links']),
   },
   {
     tool: 'external',
     calls: () => [
       ...acts('set_settings', { workSource: 'github', githubPrAlerts: false, githubIssueFilter: { state: 'open', mine: true, label: 'bug', milestone: 'v1', text: 'crash' } }),
-      ...acts('import', { requestId: 'r1', remoteId: 'I_1', destination: 'milestone', includeOutsiderCommentIds: ['c1'] }), ...acts('own', { prNumber: 7 }), ...acts('unlink', { linkId: 'l1' }),
+      ...acts('import', { requestId: 'r1', remoteId: 'I_1', destination: 'milestone', includeOutsiderCommentIds: ['c1'] }), ...acts('own', { prNumber: 7 }), ...acts('webhook_register', {}), ...acts('webhook_remove', {}), ...acts('unlink', { linkId: 'l1' }),
       ...acts('react', { requestId: 'r2', prNumber: 7, alertKind: 'github_ci', fingerprint: 'f1', reaction: 'lead', includeOutsiderCommentIds: ['c2'] }),
     ],
-    proves: () => expect(reached.slice(-5)).toEqual([
+    proves: () => expect(reached.slice(-7)).toEqual([
       { name: 'external.items', input: { op: 'settings_set', workSource: 'github', githubPrAlerts: false, githubIssueFilter: { state: 'open', mine: true, label: 'bug', milestone: 'v1', text: 'crash' } } },
       { name: 'external.items', input: { op: 'import', requestId: 'r1', remoteId: 'I_1', destination: 'milestone', includeOutsiderCommentIds: ['c1'] } },
       { name: 'external.items', input: { op: 'own', prNumber: 7 } },
+      { name: 'external.items', input: { op: 'webhook_register' } },
+      { name: 'external.items', input: { op: 'webhook_remove' } },
       { name: 'external.items', input: { op: 'unlink', linkId: 'l1' } },
       { name: 'external.react', input: { requestId: 'r2', prNumber: 7, alertKind: 'github_ci', fingerprint: 'f1', action: 'lead', includeOutsiderCommentIds: ['c2'] } },
     ]),
