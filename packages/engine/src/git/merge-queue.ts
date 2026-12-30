@@ -117,15 +117,16 @@ interface AutoMerged {
   /** The local target's move onto the merged commits. */
   readonly moved?: { readonly from: string; readonly to: string } | null;
 }
+/** Stops a merge whose dispatch was aborted or already ended, before it reaches phase or write `next`. */
+function endedBefore(signal: AbortSignal, next: string): never {
+  signal.throwIfAborted();
+  throw new Error(`The merge step ended before it reached ${next}`);
+}
+
 /**
  * Asks GitHub to merge pull request `number`, and says how the step reads. One merged at once counts as merged only when
  * the local target could be brought up to it; else it stays open, for the pull request sync to settle.
  */
-function endedBefore(dispatchId: string, signal: AbortSignal, next: string): never {
-  signal.throwIfAborted();
-  throw new Error(`Merge dispatch ${dispatchId} ended before it reached ${next}`);
-}
-
 async function autoMergeOutcome(repo: string, run: RunCommand, number: number, target: string): Promise<AutoMerged> {
   const auto = await enableAutoMerge(repo, run, number);
   const opened = `Opened pull request #${number}`;
@@ -401,12 +402,12 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
       conn.changed('step_dispatches', dispatchId);
       return true;
     });
-    if (!open) endedBefore(dispatchId, signal, phase);
+    if (!open) endedBefore(signal, phase);
   }
 
   /** Stops the merge before its next outside write once its dispatch has ended or been aborted (a watchdog's timeout, a stop). */
   private assertOpen({ dispatchId, signal }: StepContext, next: string): void {
-    if (signal.aborted || !this.options.conn.prepare(DISPATCH_OPEN).get(dispatchId)) endedBefore(dispatchId, signal, next);
+    if (signal.aborted || !this.options.conn.prepare(DISPATCH_OPEN).get(dispatchId)) endedBefore(signal, next);
   }
 
   /**
