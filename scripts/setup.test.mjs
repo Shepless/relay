@@ -62,3 +62,19 @@ test('reuses PROJECT_ROOT node_modules when its lockfile matches, and installs w
   const other = checkout('other', '{"v":2}');
   assert.deepEqual(run(other, { PROJECT_ROOT: main }), ['ci --no-audit --no-fund']);
 });
+
+test('installs instead of reusing PROJECT_ROOT node_modules that were not reinstalled for its lockfile', () => {
+  const lock = JSON.stringify({ packages: { '': {}, 'node_modules/dep': { version: '2.0.0', resolved: 'r2' } } });
+  const main = checkout('stale-main', lock, true);
+  // No setup marker: npm's own record decides, and it still lists the version installed before the lockfile changed.
+  const record = join(main, 'node_modules', '.package-lock.json');
+  writeFileSync(record, JSON.stringify({ packages: { 'node_modules/dep': { version: '1.0.0', resolved: 'r1' } } }));
+  assert.deepEqual(run(checkout('stale-new', lock), { PROJECT_ROOT: main }), ['ci --no-audit --no-fund']);
+
+  writeFileSync(record, JSON.stringify({ packages: { 'node_modules/dep': { version: '2.0.0', resolved: 'r2' } } }));
+  assert.deepEqual(run(checkout('fresh-new', lock), { PROJECT_ROOT: main }), []);
+
+  // A marker left by an earlier install of another lockfile is just as stale.
+  writeFileSync(join(main, 'node_modules', '.setup-hash'), 'old');
+  assert.deepEqual(run(checkout('marked-new', lock), { PROJECT_ROOT: main }), ['ci --no-audit --no-fund']);
+});
