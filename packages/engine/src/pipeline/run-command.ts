@@ -1,12 +1,11 @@
 // The one runner for shell checks: spawns `sh -c <command>` as its own process group, keeps the failure blocks and end of its
 // output (`log-excerpt`), reads the test runners' verdicts and pass/fail counts as it streams (`output-tap`), and says how the run ended — passed, tests failed, the command could not run
-// (a missing tool, package, install or service; a broken import of the project's own code is a failure), or it timed out. Stopping or timing out kills the whole group, so no subshell or
+// (a missing command; a broken import or missing package is a failure that Check repair can fix), or it timed out. Stopping or timing out kills the whole group, so no subshell or
 // background process outlives the run. Given a lease's budget, the shell is contained (`containment`: `taskset`, `nice`,
 // `ionice`, concurrency hints, `shell: false` wrappers) and its process tree sampled (`proc-metrics`) for `check_runs`.
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkBudget, contain, type ContainmentEnvironment, type ResourceBudget } from './containment';
 import { excerptFailures, excerptWithVerdicts, stripAnsi } from './log-excerpt';
@@ -87,27 +86,6 @@ const GONE_WAIT_MS = 1_000;
 
 /** Output that means the shell could not find the command itself. */
 const MISSING_COMMAND = /command not found|: not found/;
-/** Output that means a virtualenv, the Docker daemon or a Rust or Go toolchain is not there. */
-const MISSING_ENVIRONMENT = new RegExp([
-  String.raw`venv/bin/[\w.]+.*(?:No such file|cannot open)`,
-  'No virtual environment found',
-  'Cannot connect to the Docker daemon',
-  'permission denied while trying to connect to the Docker daemon',
-  'failed to connect to the docker API',
-  'rustup could not choose a version of',
-  String.raw`toolchain '[^']+' is not installed`,
-  'error: no such command:',
-  'go: cannot find GOROOT',
-  String.raw`go\.mod requires go >= .*GOTOOLCHAIN`,
-  'go: toolchain not available',
-  String.raw`go: download go\S+.*toolchain not available`,
-].join('|'));
-/** The module Python could not import (`ModuleNotFoundError: …`, `/usr/bin/python3: No module named pytest`). */
-const MISSING_PYTHON_MODULE = /(?:ModuleNotFoundError:|python[\d.]*:) No module named '?([\w.]+)/g;
-/** The specifier of each module Node could not resolve (`Cannot find module './x'`, `Cannot find package 'y' imported from …`). */
-const MISSING_MODULE = /Cannot find (?:module|package) '([^']+)'/g;
-/** A specifier in the project's own source (relative, a workspace path, or a resolved path outside `node_modules`): the code is broken, not the install. */
-const OWN_SOURCE = /^(?:\.{1,2}\/|src\/|packages\/|\/(?!.*\/node_modules\/))/;
 
 /** Runs `command` and resolves however it ends; it never rejects. */
 export function runCommand(options: CommandOptions): Promise<CommandResult> {
@@ -173,7 +151,7 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
     if (spawnError !== null) output.add(`\n${spawnError.message}`);
     tap.end();
     const text = output.text();
-    const classification = classify(exit.code, ended, spawnError, { text, tap, cwd: options.cwd });
+    const classification = classify(exit.code, ended, spawnError, { text, tap });
     const passed = classification === 'passed';
     const durationMs = Date.now() - started;
     const kept = passed || log === null ? Promise.resolve(null) : writeLog(options.logPath, log.text());
@@ -223,33 +201,14 @@ function commandEnv(extra: CommandOptions['env'] = {}): NodeJS.ProcessEnv {
 
 function classify(
   code: number | null, ended: 'timed_out' | 'stopped' | null, spawnError: NodeJS.ErrnoException | null,
-  { text, tap, cwd }: { text: string; tap: OutputTap; cwd: string },
+  { text, tap }: { text: string; tap: OutputTap },
 ): CommandClassification {
   if (ended === 'timed_out') return 'timed_out';
   if (ended === 'stopped' || spawnError !== null) return 'did_not_run';
   if (code === 0) return 'passed';
   if (code === 126 || code === 127) return 'did_not_run';
   if (tap.failures() > 0) return 'tests_failed';
-  return missingToolOrDependency(text, cwd) ? 'did_not_run' : 'tests_failed';
-}
-
-/** A command, package, toolchain or service is missing; an import of the project's own source that fails is a code fault instead. */
-function missingToolOrDependency(text: string, cwd: string): boolean {
-  if (MISSING_COMMAND.test(text) || MISSING_ENVIRONMENT.test(text)) return true;
-  if ([...text.matchAll(MISSING_PYTHON_MODULE)].some(([, module = '']) => !ownPythonModule(cwd, module))) return true;
-  const specifiers = [...text.matchAll(MISSING_MODULE)].map(([, specifier = '']) => specifier);
-  if (specifiers.length === 0) return text.includes('ERR_MODULE_NOT_FOUND');
-  return specifiers.some((specifier) => !OWN_SOURCE.test(specifier));
-}
-
-/** Whether the module's top package is in the project: in `cwd`, a folder of it, or either one's `src`. */
-function ownPythonModule(cwd: string, module: string): boolean {
-  const [top = ''] = module.split('.');
-  if (!existsSync(cwd)) return false;
-  const folders = readdirSync(cwd, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules')
-    .map((entry) => join(cwd, entry.name));
-  return [cwd, ...folders].some((folder) => [folder, join(folder, 'src')].some((at) => existsSync(join(at, top)) || existsSync(join(at, `${top}.py`))));
+  return MISSING_COMMAND.test(text) ? 'did_not_run' : 'tests_failed';
 }
 
 function summarise(
@@ -261,7 +220,7 @@ function summarise(
   if (ended === 'stopped') return 'The command was stopped before it finished';
   const how = exit.code === null ? `was killed by ${exit.signal ?? 'a signal'}` : `exited ${exit.code}`;
   if (classification === 'passed') return 'The command passed';
-  if (classification === 'did_not_run') return `The command could not run (a tool, module or install is missing): it ${how}`;
+  if (classification === 'did_not_run') return `The command could not run (a command is missing): it ${how}`;
   return `The command failed: it ${how}`;
 }
 

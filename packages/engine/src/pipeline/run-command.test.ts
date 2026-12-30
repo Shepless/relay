@@ -1,5 +1,5 @@
 // The shared command runner: process-group teardown, outcome classification, vitest counts and the production env.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -7,7 +7,7 @@ import type { Leased } from './containment';
 import { runCheck } from '../execution/check-execution';
 import { processState } from './process-state.fixture';
 import { runCommand } from './run-command';
-import { CARGO_FAILED, GO_FAILED, NO_ENVIRONMENT, PYTEST_FAILED, PYTEST_NO_MODULE, TAP_FAILED, VITEST_FAILED, VITEST_REPORT } from './run-command.fixture';
+import { CARGO_FAILED, GO_FAILED, PYTEST_FAILED, TAP_FAILED, VITEST_FAILED, VITEST_REPORT } from './run-command.fixture';
 
 let dir: string;
 beforeEach(() => {
@@ -59,18 +59,18 @@ describe('classification', () => {
   test.each([
     ['exit 127 (missing command)', 'missing-tool-xyz .', 127],
     ['`not found` output', 'sh -c "eslint-missing-xyz ." || exit 1', 1],
-    ['ERR_MODULE_NOT_FOUND', `node --input-type=module -e "import 'no-such-package-xyz'"`, 1],
   ])('%s is did_not_run', async (_name, command, exitCode) => {
     const result = await runCommand({ command, cwd: dir });
     expect(result).toMatchObject({ classification: 'did_not_run', passed: false, exitCode });
   });
 
   test.each([
+    ['a missing package', `node --input-type=module -e "import 'no-such-package-xyz'"`],
     ['an ESM relative import', `node --input-type=module -e "import './missing-xyz.js'"`],
     ['a CommonJS relative require', `node -e "require('./missing-xyz')"`],
-  ])('%s of missing own code is tests_failed', async (_name, command) => {
+  ])('%s of missing code is tests_failed', async (_name, command) => {
     const result = await runCommand({ command, cwd: dir });
-    expect(result.output).toMatch(/Cannot find module/);
+    expect(result.output).toMatch(/Cannot find (module|package)/);
     expect(result).toMatchObject({ classification: 'tests_failed', exitCode: 1 });
   });
 
@@ -144,19 +144,6 @@ describe('failure capture', () => {
 
   test('a failed run whose summaries name no failure has no counts, never 0 failed', async () => {
     expect((await runCommand({ command: prints(VITEST_PASSED, 1), cwd: dir })).counts).toBeNull();
-  });
-});
-
-describe('missing environment', () => {
-  test.each(Object.entries(NO_ENVIRONMENT))('%s is did_not_run', async (_name, output) => {
-    expect((await runCommand({ command: prints(output, 1), cwd: dir })).classification).toBe('did_not_run');
-  });
-
-  test('a Python import is did_not_run when not installed, and a failure when it is the project\'s own', async () => {
-    const command = prints(PYTEST_NO_MODULE, 2);
-    expect((await runCommand({ command, cwd: dir })).classification).toBe('did_not_run');
-    mkdirSync(join(dir, 'backend', 'nosuchpkg_xyz'), { recursive: true });
-    expect((await runCommand({ command, cwd: dir })).classification).toBe('tests_failed');
   });
 });
 
