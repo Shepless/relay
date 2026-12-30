@@ -124,11 +124,15 @@ function defined<T extends Record<string, unknown>>(fields: T): { [K in keyof T]
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as { [K in keyof T]?: Exclude<T[K], undefined> };
 }
 
-/** The `global.host.access` call for `host_access`: a Cloudflare certs test, a preview wildcard-route test, or a plain read. */
+/** The `global.host.access` call for `host_access`: a Cloudflare certs test, a preview wildcard-route test, a webhook page or re-check, or a plain read. */
 function hostAccessInput(args: Args): HostInput<'global.host.access'> {
   if (args.testCloudflareDomain !== undefined && args.testPreviewDomain !== undefined) throw new Error('Give either testCloudflareDomain or testPreviewDomain, not both');
   if (args.testPreviewDomain !== undefined) return { op: 'testPreviewRoute', domain: text(args, 'testPreviewDomain') };
   if (args.testCloudflareDomain !== undefined) return { op: 'testCloudflareCerts', teamDomain: text(args, 'testCloudflareDomain') };
+  if (args.recheckWebhooks === true) return { op: 'recheckWebhooks' };
+  if (args.connectedWebhooks === true) {
+    return { op: 'connectedWebhooks', ...defined({ query: typeof args.webhookQuery === 'string' ? args.webhookQuery : undefined, offset: typeof args.webhookOffset === 'number' ? args.webhookOffset : undefined, limit: typeof args.webhookLimit === 'number' ? args.webhookLimit : undefined }) };
+  }
   return { op: 'get' };
 }
 

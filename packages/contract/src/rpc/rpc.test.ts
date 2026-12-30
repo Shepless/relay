@@ -1098,12 +1098,13 @@ test('a trigger save names exactly one way to fire, and the triggers view is a p
 
 test('global.host.access takes each op and answers the access with a token only beside reveal and rotate', () => {
   const { input, output } = RPC_CATALOG['global.host.access'];
-  for (const value of [{ op: 'get' }, { op: 'set', port: 4170, previewDomain: null, publicUrl: 'https://relay.example.com' }, { op: 'revealToken' }, { op: 'rotateToken' }, { op: 'testCloudflareCerts', teamDomain: 'team.cloudflareaccess.com' }, { op: 'testPreviewRoute', domain: 'example.com' }]) {
+  for (const value of [{ op: 'get' }, { op: 'set', port: 4170, previewDomain: null, publicUrl: 'https://relay.example.com' }, { op: 'revealToken' }, { op: 'rotateToken' }, { op: 'testCloudflareCerts', teamDomain: 'team.cloudflareaccess.com' }, { op: 'testPreviewRoute', domain: 'example.com' }, { op: 'connectedWebhooks' }, { op: 'connectedWebhooks', query: 'cli', offset: 100, limit: 50 }, { op: 'recheckWebhooks' }]) {
     expect(input.safeParse(value), value.op).toMatchObject({ ok: true });
   }
+  expect(input.safeParse({ op: 'connectedWebhooks', limit: 51 })).toMatchObject({ ok: false });
   expect(input.safeParse({ op: 'set', port: 70_000 })).toMatchObject({ ok: false });
   expect(input.safeParse({ op: 'set', publicUrl: 'https://relay.example.com/app' })).toMatchObject({ ok: false });
-  const access = { listenMode: 'local', bindHost: '127.0.0.1', port: 4170, authMode: 'local', tokenHint: null, activeSessionCount: 0, cloudflare: null, previewDomain: null, publicUrl: null, envManaged: { any: false, port: false, host: false, cloudflare: false, previewDomain: false, vars: [] } };
+  const access = { listenMode: 'local', bindHost: '127.0.0.1', port: 4170, authMode: 'local', tokenHint: null, activeSessionCount: 0, cloudflare: null, previewDomain: null, publicUrl: null, webhooks: { url: null, bypassPath: '/api/webhooks/github', state: 'no_public_url', totalCount: 0, verifiedCount: 0, attentionCount: 0, attention: [] }, envManaged: { any: false, port: false, host: false, cloudflare: false, previewDomain: false, vars: [] } };
   expect(output.safeParse({ access, token: 'rly_x' })).toMatchObject({ ok: true });
   expect(output.safeParse({ access, previewRouteTest: { ok: false, url: 'https://preview-relay-check.example.com/__relay_preview_ping', status: 302, error: 'redirected' } })).toMatchObject({ ok: true });
   expect(input.safeParse({ op: 'testPreviewRoute' })).toMatchObject({ ok: false });

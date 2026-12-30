@@ -586,7 +586,7 @@ const handlers = {
   }),
   ...integrationHandlers(integrations, mcpServers),
   ...mcpHandlers(mcpServers, mcpOAuth),
-  ...hostAccessHandlers(() => access),
+  ...hostAccessHandlers(() => access, () => ({ store: store.githubWebhooks, recheckAll: () => githubWebhooks.recheckAll() })),
   ...environment.handlers,
   ...workerControl.handlers,
 };

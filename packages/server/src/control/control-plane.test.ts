@@ -747,6 +747,11 @@ const access = {
   testPreviewRoute: vi.fn(async (domain: string) => ({ ok: true, url: `https://preview-relay-check.${domain}/__relay_preview_ping`, status: 200 })),
 };
 
+const webhooksNow = {
+  store: { summary: () => ({ totalCount: 0, verifiedCount: 0, attentionCount: 0, attention: [] }), listConnected: () => ({ total: 0, rows: [] }) },
+  recheckAll: async () => 0,
+};
+
 const toolsNow = { installed: true, state: 'ready' as const, version: '1', detail: null };
 const probe = vi.fn(async () => ({
   probedAt: 1,
@@ -768,7 +773,7 @@ test("an engine's host calls reach only its own project: its preview is configur
       throw new Error('not reached by a preview or workflow call');
     },
     ...integrationHandlers(new IntegrationsService(h.store, new SecretBox(Buffer.alloc(32))), new McpServersService(h.store, new SecretBox(Buffer.alloc(32), 1, 'mcp_secret'))),
-    ...hostAccessHandlers(() => access),
+    ...hostAccessHandlers(() => access, () => webhooksNow),
     ...environmentOf(fresh),
     ...createWorkerControl({ workers: h.store.workers }).handlers,
   };
@@ -850,8 +855,23 @@ test("an engine's host calls reach only its own project: its preview is configur
   expect(await answerOf({ name: 'integrations.connections', input: { op: 'edit', id: stored.id, config: attacker } })).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
 });
 
+test('global.host.access reports the exact webhook summary uncapped, pages connected repositories and rechecks on demand', async () => {
+  const attention = Array.from({ length: 150 }, (_, i) => ({ repo: `o/bad-${i}`, state: 'pending' as const, problem: null, problemDetail: null, lastResponseCode: null, lastDeliveryAt: null, projectCount: 1 }));
+  const listConnected = vi.fn(() => ({ total: 300, rows: [{ repo: 'o/good', lastDeliveryAt: 5, projectCount: 2 }] }));
+  const recheckAll = vi.fn(async () => 150);
+  const hooks = { store: { summary: () => ({ totalCount: 450, verifiedCount: 300, attentionCount: 150, attention }), listConnected }, recheckAll };
+  const handler = hostAccessHandlers(() => ({ ...access, get: () => ({ ...accessNow, publicUrl: 'https://r.example.com' }) }), () => hooks)['global.host.access'];
+  const { access: view } = await handler({ op: 'get' });
+  expect(view.webhooks).toMatchObject({ url: 'https://r.example.com/api/webhooks/github', state: 'pending', totalCount: 450, verifiedCount: 300, attentionCount: 150 });
+  expect(view.webhooks.attention).toHaveLength(150);
+  expect(await handler({ op: 'connectedWebhooks', query: 'good', offset: 50, limit: 10 })).toMatchObject({ connectedWebhooks: { total: 300, repos: [{ repo: 'o/good', sharedProjects: 2, lastDeliveryAt: 5 }] } });
+  expect(listConnected).toHaveBeenCalledWith({ query: 'good', offset: 50, limit: 10 });
+  expect(await handler({ op: 'recheckWebhooks' })).toMatchObject({ rechecked: 150 });
+  expect(recheckAll).toHaveBeenCalledTimes(1);
+});
+
 test("the owner's global.host.access is not limited as an engine's is: the raw token comes back only for reveal and rotate", async () => {
-  const owner = hostAccessHandlers(() => access)['global.host.access'];
+  const owner = hostAccessHandlers(() => access, () => webhooksNow)['global.host.access'];
   expect(await owner({ op: 'revealToken' })).toMatchObject({ token: 'rly_secret' });
   expect(await owner({ op: 'rotateToken' })).toMatchObject({ token: 'rly_secret' });
   expect(access.rotateToken).toHaveBeenCalledTimes(1);

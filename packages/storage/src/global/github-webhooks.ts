@@ -33,6 +33,7 @@ interface WebhookAttention {
   readonly problem: string | null;
   readonly problemDetail: string | null;
   readonly lastResponseCode: number | null;
+  readonly lastDeliveryAt: number | null;
   readonly projectCount: number;
 }
 
@@ -254,7 +255,7 @@ export class GithubWebhooksStore {
       .get() as { total: number; verified: number };
     const attention = this.conn
       .prepare(
-        `SELECT g.repo, g.state, g.problem, g.problem_detail AS problemDetail, g.last_response_code AS lastResponseCode, ${PROJECTS_OF} AS projectCount
+        `SELECT g.repo, g.state, g.problem, g.problem_detail AS problemDetail, g.last_response_code AS lastResponseCode, g.last_delivery_at AS lastDeliveryAt, ${PROJECTS_OF} AS projectCount
          FROM github_webhooks g WHERE g.state NOT IN ('verified', 'removed') ORDER BY g.repo`,
       )
       .all() as unknown as WebhookAttention[];

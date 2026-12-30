@@ -1,6 +1,6 @@
 import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { machineLabels } from '../environment';
-import { normalizePublicUrl } from '../github-webhooks';
+import { GITHUB_WEBHOOK_STATES, normalizePublicUrl } from '../github-webhooks';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
 import { WORKER_ADMIN_STATES, WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerFleetFields, workerIgnoredTools, workerId, workerLogCount, workerLogFields, workerName, workerProvisionResults, workerProvisionTools, workerTelemetry } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
@@ -163,6 +163,20 @@ const publicUrl = refine(string(), (value) => {
   return result.ok ? null : result.problem;
 });
 
+/** Host-wide webhook health: exact counts and every repository needing attention; healthy repositories are paged by `connectedWebhooks`. */
+const hostWebhooksView = object({
+  url: nullable(string()),
+  bypassPath: string(),
+  state: oneOf(GITHUB_WEBHOOK_STATES),
+  totalCount: count,
+  verifiedCount: count,
+  attentionCount: count,
+  attention: array(object({
+    repo: string(), state: oneOf(GITHUB_WEBHOOK_STATES), problem: nullable(string()), detail: nullable(string()),
+    lastResponseCode: nullable(count), lastDeliveryAt: nullable(timestamp), sharedProjects: count,
+  })),
+});
+
 const hostAccessView = object({
   listenMode,
   bindHost: name,
@@ -173,6 +187,7 @@ const hostAccessView = object({
   cloudflare: nullable(cloudflareConfig),
   previewDomain: nullable(name),
   publicUrl: nullable(string()),
+  webhooks: hostWebhooksView,
   /** What the environment fixes (and so the panel shows read-only), with the variables that fix it. */
   envManaged: object({ any: boolean(), port: boolean(), host: boolean(), cloudflare: boolean(), previewDomain: boolean(), vars: array(name) }),
 });
@@ -369,9 +384,13 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('rotateToken') }),
       object({ op: literal('testCloudflareCerts'), teamDomain: name }),
       object({ op: literal('testPreviewRoute'), domain: name }),
+      object({ op: literal('connectedWebhooks'), query: optional(string()), offset: optional(count), limit: optional(number({ integer: true, min: 1, max: 50 })) }),
+      object({ op: literal('recheckWebhooks') }),
     ),
     object({
       access: hostAccessView,
+      connectedWebhooks: optional(object({ total: count, repos: array(object({ repo: string(), sharedProjects: count, lastDeliveryAt: nullable(timestamp) })) })),
+      rechecked: optional(count),
       token: optional(name),
       certTest: optional(object({ ok: boolean(), url: string(), keyCount: optional(count), error: optional(string()) })),
       previewRouteTest: optional(object({ ok: boolean(), url: string(), status: optional(count), error: optional(string()) })),

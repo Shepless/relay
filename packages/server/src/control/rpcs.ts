@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, isNewerVersion, type EngineToServer, type ReleaseJobOutput, type ResolvedMcpServer, type RpcHandler, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToEngine, type ViewPatch } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, githubWebhookUrl, isNewerVersion, type EngineToServer, type ReleaseJobOutput, type ResolvedMcpServer, type RpcHandler, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToEngine, type ViewPatch } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -349,40 +349,68 @@ type HostAccessView = RpcOutput<'global.host.access'>['access'];
 /** The part of {@link HostAccessService} the procedure runs. */
 type HostAccessApi = Pick<HostAccessService, 'get' | 'set' | 'revealToken' | 'rotateToken' | 'testCertificates' | 'testPreviewRoute'>;
 
+/** The host-wide webhook figures: the store's counts and pages, and the "Check again" that reads every unverified hook back. */
+export interface HostWebhooksApi {
+  readonly store: Pick<GlobalStore['githubWebhooks'], 'summary' | 'listConnected'>;
+  recheckAll(): Promise<number>;
+}
+
+type HostWebhooksView = HostAccessView['webhooks'];
+
+/** One overall state for the panel's headline: off until a repository is watched, then the worst thing wrong. */
+function webhooksView(publicUrl: string | null, { store }: HostWebhooksApi): HostWebhooksView {
+  const { totalCount, verifiedCount, attentionCount, attention } = store.summary();
+  const state: HostWebhooksView['state'] = publicUrl === null ? 'no_public_url' : totalCount === 0 ? 'off'
+    : attentionCount === 0 ? 'verified' : attention.every((row) => row.state === 'blocked') ? 'blocked' : 'pending';
+  return {
+    url: publicUrl === null ? null : githubWebhookUrl(publicUrl), bypassPath: githubWebhookUrl(''), state, totalCount, verifiedCount, attentionCount,
+    attention: attention.map((row) => ({ repo: row.repo, state: row.state, problem: row.problem, detail: row.problemDetail, lastResponseCode: row.lastResponseCode, lastDeliveryAt: row.lastDeliveryAt, sharedProjects: row.projectCount })),
+  };
+}
+
 /** What the Access panel shows of the host's access: the token only as a hint, and never what the panel does not show. */
-function accessView(access: ReturnType<HostAccessService['get']>): HostAccessView {
+function accessView(access: ReturnType<HostAccessService['get']>, webhooks: HostWebhooksApi): HostAccessView {
   const { listenMode, bindHost, port, authMode, tokenHint, activeSessionCount, previewDomain, publicUrl, envManaged } = access;
   const cloudflare = access.cloudflare && { teamDomain: access.cloudflare.teamDomain, audience: [...access.cloudflare.audience], allowedEmails: [...access.cloudflare.allowedEmails] };
-  return { listenMode, bindHost, port, authMode, tokenHint, activeSessionCount, cloudflare, previewDomain, publicUrl, envManaged: { ...envManaged, vars: [...envManaged.vars] } };
+  return { listenMode, bindHost, port, authMode, tokenHint, activeSessionCount, cloudflare, previewDomain, publicUrl, webhooks: webhooksView(publicUrl, webhooks), envManaged: { ...envManaged, vars: [...envManaged.vars] } };
 }
 
 /**
  * `global.host.access`: every op answers the access as it now stands; the raw token comes back only from `revealToken`
  * and `rotateToken`. The service is read when a call arrives, since it needs the multiplexer these handlers serve.
  */
-export function hostAccessHandlers(service: () => HostAccessApi): { readonly 'global.host.access': RpcHandler<'global.host.access'> } {
+export function hostAccessHandlers(service: () => HostAccessApi, hooks: () => HostWebhooksApi): { readonly 'global.host.access': RpcHandler<'global.host.access'> } {
   return {
     'global.host.access': async (input) => {
       const access = service();
+      const view = (): HostAccessView => accessView(access.get(), hooks());
       switch (input.op) {
         case 'get':
-          return { access: accessView(access.get()) };
+          return { access: view() };
         case 'set': {
           // `rest` keeps `op`, which the service ignores: it reads only the access fields it knows.
           const { cloudflare, ...rest } = input;
           const cf = cloudflare === undefined ? {} : { cfTeamDomain: cloudflare.teamDomain, cfAudience: cloudflare.audience, cfAllowedEmails: cloudflare.allowedEmails };
-          return { access: accessView(await access.set({ ...rest, ...cf })) };
+          return { access: accessView(await access.set({ ...rest, ...cf }), hooks()) };
         }
         case 'revealToken': {
           const token = access.revealToken();
-          return { access: accessView(access.get()), token };
+          return { access: view(), token };
         }
         case 'rotateToken':
-          return { access: accessView(await access.rotateToken()), token: access.revealToken() };
+          return { access: accessView(await access.rotateToken(), hooks()), token: access.revealToken() };
         case 'testCloudflareCerts':
-          return { access: accessView(access.get()), certTest: await access.testCertificates(input.teamDomain) };
+          return { access: view(), certTest: await access.testCertificates(input.teamDomain) };
         case 'testPreviewRoute':
-          return { access: accessView(access.get()), previewRouteTest: await access.testPreviewRoute(input.domain) };
+          return { access: view(), previewRouteTest: await access.testPreviewRoute(input.domain) };
+        case 'connectedWebhooks': {
+          const { total, rows } = hooks().store.listConnected({ ...(input.query === undefined ? {} : { query: input.query }), ...(input.offset === undefined ? {} : { offset: input.offset }), ...(input.limit === undefined ? {} : { limit: input.limit }) });
+          return { access: view(), connectedWebhooks: { total, repos: rows.map((row) => ({ repo: row.repo, sharedProjects: row.projectCount, lastDeliveryAt: row.lastDeliveryAt })) } };
+        }
+        case 'recheckWebhooks': {
+          const rechecked = await hooks().recheckAll();
+          return { access: view(), rechecked };
+        }
       }
     },
   };
