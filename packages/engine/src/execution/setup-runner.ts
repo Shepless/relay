@@ -87,9 +87,10 @@ function isOwed(setup: SetupConfig, stamp: Stamp | null, fingerprint: string, he
 
 async function runSetup(input: WorkspaceInput, options: WorkspaceOptions, env: Record<string, string>, placedBefore: readonly string[]): Promise<string[]> {
   const { setup, dir } = input;
-  const source = input.localFilesFrom ?? input.projectRoot;
-  if (source === undefined && setup.localFiles.length > 0) throw new Error('Local files are listed but there is no folder to copy them from.');
-  const placed = source === undefined ? [] : await placeLocalFiles({ source, target: dir, files: setup.localFiles, previouslyPlaced: placedBefore });
+  // Runs even with nothing listed now, so files an earlier run placed are still removed (a worker gets no staged folder then).
+  const placed = setup.localFiles.length > 0 || placedBefore.length > 0
+    ? await placeLocalFiles({ source: input.localFilesFrom ?? input.projectRoot, target: dir, files: setup.localFiles, previouslyPlaced: placedBefore })
+    : [];
   if (setup.workspaceCommand === null) return placed;
   const { onLaunch } = options;
   await runSetupCommand({

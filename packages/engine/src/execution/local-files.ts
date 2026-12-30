@@ -7,7 +7,8 @@ import { runGit } from '../git/git';
 import { SetupError } from './setup-command';
 
 export interface LocalFilesInput {
-  readonly source: string;
+  /** Where listed files come from; may be absent only when nothing is listed (stale files are still removed). */
+  readonly source?: string | undefined;
   readonly target: string;
   /** Relative paths to place now. */
   readonly files: readonly string[];
@@ -64,9 +65,11 @@ async function placeOne(path: string, source: string, target: string, realSource
 export async function placeLocalFiles(input: LocalFilesInput): Promise<string[]> {
   const { source, target, files } = input;
   const tracked = await trackedAtHead(target);
-  const realSource = await realpath(source);
   const realTarget = await realpath(target);
   await removeStale(input, tracked, realTarget);
+  if (files.length === 0) return [];
+  if (source === undefined) throw new SetupError('local_files_failed', 'Local files are listed but there is no folder to copy them from.');
+  const realSource = await realpath(source);
   const placed: string[] = [];
   for (const path of files) {
     if (isAbsolute(path) || path.split(/[\\/]/).includes('..')) throw fail(path, 'it points outside the project');

@@ -70,11 +70,13 @@ test('a failed or stopped setup stays owed', async () => {
   expect((await ensureWorkspace(input)).ranSetup).toBe(true);
 });
 
-test('local files are placed and removed with the list; nothing to do runs nothing', async () => {
+test('local files are placed and removed with the list, even with no folder left to copy from; nothing to do runs nothing', async () => {
   await writeFile(join(main, '.env'), 'x');
+  input = { ...input, projectRoot: undefined, localFilesFrom: main }; // a remote worker: only a staged folder, sent while files are listed
   use(config({ workspaceCommand: null, localFiles: ['.env'] }));
   expect((await ensureWorkspace(input)).ranSetup).toBe(true);
   expect(await readFile(join(dir, '.env'), 'utf8')).toBe('x');
+  input = { ...input, localFilesFrom: undefined };
   use(config({ workspaceCommand: null }));
   expect((await ensureWorkspace(input)).ranSetup).toBe(true);
   expect(await readFile(join(dir, '.env')).catch(() => null)).toBeNull();
