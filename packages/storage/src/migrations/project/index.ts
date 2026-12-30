@@ -55,6 +55,7 @@ import archiveSlices from './053_archive_slices';
 import renameParallelModels from './054_rename_parallel_models';
 import work from './055_work';
 import architectureSchedule from './056_architecture_schedule';
+import checkAtMergeInFlight from './057_check_at_merge_in_flight';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -114,4 +115,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 54, name: 'rename_parallel_models', sql: renameParallelModels },
   { version: 55, name: 'work', sql: work },
   { version: 56, name: 'architecture_schedule', sql: architectureSchedule },
+  { version: 57, name: 'check_at_merge_in_flight', sql: checkAtMergeInFlight },
 ];
