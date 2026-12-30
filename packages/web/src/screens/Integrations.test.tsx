@@ -158,7 +158,7 @@ test('a blocked Sign in tab shows the URL as a link and a paste field that finis
   expect(screen.calls('integrations.mcp').at(-1)).toEqual({ op: 'oauthFinish', id: 'notion', callbackUrl: 'http://localhost/cb?code=1' });
 });
 test('Add connection opens the catalog: Docker / OCI registry opens the registry modal, a preset or Custom opens the MCP form', async () => {
-  const screen = renderIntegrations();
+  renderIntegrations();
   click('Add connection');
   entry('Docker / OCI registry');
   expect(dialog()).not.toBeNull();

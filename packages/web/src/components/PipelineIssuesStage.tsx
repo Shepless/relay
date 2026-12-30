@@ -12,7 +12,7 @@ import { ghHint, useHostTools } from './host-tools';
 import { useDraft, useRemote } from './SettingsPanel';
 
 type Items = RpcOutput<'external.items'>;
-export type GithubSettings = Extract<Items, { op: 'settings' }>['settings'];
+type GithubSettings = Extract<Items, { op: 'settings' }>['settings'];
 type Change = Omit<Extract<RpcInput<'external.items'>, { op: 'settings_set' }>, 'op'>;
 type WorkSource = GithubSettings['workSource'];
 
