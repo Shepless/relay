@@ -369,15 +369,47 @@ function beating(now: () => number, heartbeat: () => void): () => void {
   };
 }
 
-/** Runs the setup a build's worktree still owes, if any, before a step uses it here; its output beats the step's heartbeat. */
-const setUpBuild = ({ worktrees, now }: { readonly worktrees: Pick<Worktrees, 'setUpIfPending'>; readonly now: () => number }, build: Worktree, { signal, heartbeat }: Pick<StepContext, 'signal' | 'heartbeat'>): Promise<void> =>
-  worktrees.setUpIfPending(build, { signal, onOutput: beating(now, heartbeat) });
+/**
+ * Runs the setup a build's worktree still owes, if any, before a step uses it here; its output beats the step's heartbeat.
+ * The dispatch shows `setup` from the first output of a setup that really runs, so a build owing nothing never flickers.
+ */
+export async function setUpBuild({ conn, worktrees, now }: { readonly conn: SqlConnection; readonly worktrees: Pick<Worktrees, 'setUpIfPending'>; readonly now: () => number }, build: Worktree, { dispatchId, signal, heartbeat }: Pick<StepContext, 'dispatchId' | 'signal' | 'heartbeat'>): Promise<void> {
+  const beat = beating(now, heartbeat);
+  let marked = false;
+  try {
+    await worktrees.setUpIfPending(build, {
+      signal,
+      onOutput: () => {
+        if (!marked) {
+          marked = true;
+          setWaiting(conn, dispatchId, 'setup');
+        }
+        beat();
+      },
+    });
+  } finally {
+    if (marked) clearWaiting(conn, dispatchId);
+  }
+}
 
 /** Marks the dispatch whose worker's failure this computer overruled, for the Check Health finding that names the machine. */
 const MARK_OVERRULED = `UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.overruled', json_object('v', 1, 'workerId', ?)) WHERE id = ?`;
 const SET_WAITING = `UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.waitingFor', ?) WHERE id = ?`;
 const CLEAR_WAITING = `UPDATE step_dispatches SET config_json = json_remove(config_json, '$.waitingFor')
   WHERE id = ? AND json_extract(config_json, '$.waitingFor') IS NOT NULL`;
+
+function setWaiting(conn: SqlConnection, dispatchId: string, slot: 'test_slot' | 'agent_slot' | 'setup'): void {
+  conn.transaction(() => {
+    conn.prepare(SET_WAITING).run(slot, dispatchId);
+    conn.changed('step_dispatches', dispatchId);
+  });
+}
+
+function clearWaiting(conn: SqlConnection, dispatchId: string): void {
+  conn.transaction(() => {
+    if (conn.prepare(CLEAR_WAITING).run(dispatchId).changes !== 0) conn.changed('step_dispatches', dispatchId);
+  });
+}
 
 /**
  * Readies the build a check is about to read, and answers what machine the check needs. Landing returned work finishes
@@ -395,15 +427,10 @@ function markingWait(conn: SqlConnection, dispatchId: string, slot: 'test_slot' 
     let waiting = true;
     const clear = (): void => {
       if (!waiting) return;
-      conn.transaction(() => {
-        if (conn.prepare(CLEAR_WAITING).run(dispatchId).changes !== 0) conn.changed('step_dispatches', dispatchId);
-      });
+      clearWaiting(conn, dispatchId);
       waiting = false;
     };
-    conn.transaction(() => {
-      conn.prepare(SET_WAITING).run(slot, dispatchId);
-      conn.changed('step_dispatches', dispatchId);
-    });
+    setWaiting(conn, dispatchId, slot);
     try {
       return await lease((grant) => {
         clear();
@@ -1033,7 +1060,7 @@ async function workplace({ conn, worktrees, now }: LiveDeps, context: StepContex
     ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`, await milestoneBase(conn, worktrees, source.sliceId), { deferSetup: elsewhere });
   // Work run elsewhere, or on a replay in conflict, needs no setup now: it stays owed until something on this computer uses the folder.
   if (elsewhere) await worktrees.finishAdoptions(build);
-  else await setUpBuild({ worktrees, now }, build, context);
+  else await setUpBuild({ conn, worktrees, now }, build, context);
   return { cwd: build.path, writable: context.step.step_type !== 'review' && context.step.step_name !== REPLAN, build };
 }
 

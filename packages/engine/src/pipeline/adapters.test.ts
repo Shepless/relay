@@ -21,7 +21,7 @@ import { ReleaseRunner } from '../release/runner';
 import { computePublishPlan } from '../release/publish-plan';
 import { OPEN_VERSIONS, ReleaseStore } from '../release/store';
 import type { SliceId } from '@relay-v3/contract';
-import { liveAdapters, releaseNotes, runCheck, stepTask, type LiveDeps } from './adapters';
+import { liveAdapters, releaseNotes, runCheck, setUpBuild, stepTask, type LiveDeps } from './adapters';
 import { CHANGED_FILES_ENV } from '../execution/check-execution';
 import { addPlannedSlice, assembleEngine, seedProject, waitUntil, writeIn } from './assembled.fixture';
 import { addSlice, sliceRow, testProject, workflow } from './fixture';
@@ -263,6 +263,24 @@ test('a check queued for its test lease is marked as waiting on its dispatch unt
   await expect(check(cancel.signal)).rejects.toThrow('cancelled');
 
   expect(seen).toEqual(['test_slot', null, 'test_slot']);
+  expect(waiting()).toBeNull();
+});
+
+test('a dispatch shows setup from the first output of a setup that runs, and clears it when the setup ends or fails', async () => {
+  const conn = reviewRun();
+  const waiting = () => (conn.prepare("SELECT json_extract(config_json, '$.waitingFor') AS slot FROM step_dispatches WHERE id = ?").get(DISPATCH) as { slot: string | null }).slot;
+  const seen: (string | null)[] = [];
+  const context = { dispatchId: DISPATCH, signal: new AbortController().signal, heartbeat: () => undefined };
+  const setUp = (run: (onOutput: () => void) => Promise<void>) => setUpBuild(
+    { conn, now: () => 5, worktrees: { setUpIfPending: async (_build, options) => run(() => options?.onOutput?.()) } },
+    { id: 'w1', path: '/wt' } as never, context);
+
+  await setUp(async () => { seen.push(waiting()); });
+  await setUp(async (output) => { output(); seen.push(waiting()); });
+  expect(waiting()).toBeNull();
+  await expect(setUp(async (output) => { output(); throw new Error('install failed'); })).rejects.toThrow('install failed');
+
+  expect(seen).toEqual([null, 'setup']);
   expect(waiting()).toBeNull();
 });
 

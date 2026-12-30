@@ -120,7 +120,7 @@ function visible(step: Entry, current: string | null) {
   return current === null ? mark !== 'pending' && mark !== undefined : mark === 'done' || mark === 'pending';
 }
 
-const SLOT_WAIT = { test_slot: 'Waiting for test slot', agent_slot: 'Waiting for build slot' };
+const SLOT_WAIT = { test_slot: 'Waiting for test slot', agent_slot: 'Waiting for build slot', setup: 'Setting up' };
 
 /** What a running slice says instead of "Running" while its step is queued on the Resource Governor. */
 export function slotWaitLabel(waitingFor: keyof typeof SLOT_WAIT | null | undefined, status: SliceStatus): string | undefined {

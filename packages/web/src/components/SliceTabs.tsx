@@ -453,7 +453,7 @@ const workerIdsOf = (runs: readonly Run[] | null) => (runs ?? []).flatMap((run) 
  * running one records no worker until its slot is granted, so nothing is said of it while the slice waits for a slot.
  */
 const isPlaced = (step: RunStep, waitingFor: string | null | undefined): boolean =>
-  step.dispatchId != null && !(step.status === 'running' && step.workerId == null && waitingFor != null);
+  step.dispatchId != null && !(step.status === 'running' && step.workerId == null && (waitingFor === 'test_slot' || waitingFor === 'agent_slot'));
 
 /** An event's detail with the instant the engine records ("until 2026-12-27T23:00:00.000Z") shown as a local time. */
 const readableTimes = (detail: string): string => detail.replace(/until (\d{4}-\d\d-\d\dT[\d:.]+Z)/, (_, iso: string) => `until ${when(Date.parse(iso))}`);
