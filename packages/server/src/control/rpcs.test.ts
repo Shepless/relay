@@ -267,7 +267,7 @@ test('an engine changes connectors but never the program one launches', async ()
   expect(change).toHaveBeenCalledTimes(allowed.length);
 });
 
-test("projects.browse 'inspect' reads a repository's name, branch and checks, and refuses a plain folder", async () => {
+test("projects.browse 'inspect' reads a repository's name and branch, and refuses a plain folder", async () => {
   dir = mkdtempSync(join(tmpdir(), 'rpcs-'));
   const root = join(dir, 'app');
   execFileSync('git', ['init', '--quiet', '-b', 'main', root]);
@@ -275,7 +275,7 @@ test("projects.browse 'inspect' reads a repository's name, branch and checks, an
   writeFileSync(join(root, 'go.mod'), 'module example.test/app\n');
   const path = realpathSync(root);
   const answer = await handlers(undefined)['global.projects.browse']({ op: 'inspect', path: root });
-  expect(answer).toMatchObject({ path, homeDir: homedir(), isGitRepo: true, entries: [{ name: '.git', isDir: true, isGitRepo: false }, { name: 'go.mod', isDir: false }], inspection: { path, name: 'app', branch: 'main', detectedChecks: [{ cwd: '.', command: 'go test ./...' }] } });
+  expect(answer).toMatchObject({ path, homeDir: homedir(), isGitRepo: true, entries: [{ name: '.git', isDir: true, isGitRepo: false }, { name: 'go.mod', isDir: false }], inspection: { path, name: 'app', branch: 'main' } });
   await expect(handlers(undefined)['global.projects.browse']({ op: 'inspect', path: dir })).rejects.toThrow();
 });
 

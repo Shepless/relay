@@ -1,5 +1,4 @@
 import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
-import { CHECK_TRIAL_OUTCOMES } from '../checks';
 import { environmentArch, environmentOs, machineLabels } from '../environment';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
 import { WORKER_ADMIN_STATES, WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerFleetFields, workerIgnoredTools, workerId, workerLogCount, workerLogFields, workerName, workerProvisionResults, workerProvisionTools, workerTelemetry } from '../worker';
@@ -199,7 +198,6 @@ const addingText = optional(string());
 /** What the add-project wizard reviewed, written into the new project as it is added; a field left out is left at its default. */
 const projectSetup = object({
   targetBranch: optional(name),
-  checks: optional(array(object({ cwd: optional(string()), command: name }))),
   /** Copy the repository's `.env*` files into slice worktrees. */
   copyEnvFiles: optional(boolean()),
   /** The AI tool instruction file whose text becomes the project's House rules. */
@@ -212,14 +210,6 @@ export type ProjectSetupInput = Infer<typeof projectSetup>;
 
 /** What a valid `relay.environment.json` asks of a machine. */
 export const environmentAsks = { os: array(environmentOs), arch: optional(array(environmentArch)), requires: optional(array(name)), setup: optional(name) };
-
-/** What a repository's `relay.environment.json` asks for, or why it cannot be used. */
-const inspectedEnvironment = discriminated(
-  'status',
-  object({ status: literal('valid'), ...environmentAsks }),
-  object({ status: literal('invalid'), reason: name }),
-);
-export type InspectedEnvironment = Infer<typeof inspectedEnvironment>;
 
 /** Where a workflow is defined: `global` for the host's own, `project` for one project's override of it. */
 const scope = { projectId: optional(name) };
@@ -267,10 +257,7 @@ export const GLOBAL_PROCEDURES = {
   ),
   /**
    * The folder picker: lists or makes a folder, inspects a repository, clones one into the projects folder without
-   * adding it (`clone`, answered with its inspection), or deletes such a clone again (`discardClone`). `trial` runs
-   * each check the repository suggests once, in place, and answers how each ended; `checks` is the list the owner
-   * reviewed, and nothing runs (`conflict`) unless the repository still suggests exactly that. On a computer the
-   * environment file's `os`/`arch` rule out, nothing runs and `trials` is empty.
+   * adding it (`clone`, answered with its inspection), or deletes such a clone again (`discardClone`).
    */
   'global.projects.browse': procedure(
     discriminated(
@@ -280,7 +267,6 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('inspect'), path: name }),
       object({ op: literal('clone'), url: name, folder: optional(name), branch: optional(name) }),
       object({ op: literal('discardClone'), path: name }),
-      object({ op: literal('trial'), path: name, checks: array(object({ cwd: name, command: name })) }),
     ),
     object({
       path: name,
@@ -299,8 +285,6 @@ export const GLOBAL_PROCEDURES = {
           path: name,
           name,
           branch: nullable(name),
-          /** Every detected check: the root's, then its subfolders' by folder, each fastest to fail first; [] when none. */
-          detectedChecks: array(object({ cwd: name, command: name })),
           /** The repository's local branches, the checked-out one always among them; a long list is cut. */
           branches: array(name),
           /** Its gitignored `.env*` files, as paths within it. */
@@ -308,12 +292,8 @@ export const GLOBAL_PROCEDURES = {
           /** Which of the AI tool instruction files it has at its root. */
           aiDocFiles: array(oneOf(AI_DOC_FILES)),
           legacyRelay: nullable(legacyRelaySchema),
-          /** Absent when the repository has no environment file; its setup script is never run here. */
-          environment: optional(inspectedEnvironment),
         }),
       ),
-      /** Only for `trial`: how each detected check ended. */
-      trials: optional(array(object({ cwd: name, command: name, outcome: oneOf(CHECK_TRIAL_OUTCOMES) }))),
     }),
   ),
   /**

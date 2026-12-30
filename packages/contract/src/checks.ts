@@ -20,12 +20,7 @@ export interface ProjectCheck {
   readonly command: string;
 }
 
-/** How the one try of a suggested check during project setup ended. Only `failed` says the code itself does not pass it. */
 export const CHECK_TRIAL_OUTCOMES = ['passed', 'failed', 'did_not_run', 'timed_out'] as const;
-
-export interface CheckTrial extends ProjectCheck {
-  readonly outcome: (typeof CHECK_TRIAL_OUTCOMES)[number];
-}
 
 const ROOT = '.';
 

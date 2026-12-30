@@ -130,25 +130,6 @@ export class LeaseArbiter {
     this.release(projectId, message.leaseId);
   }
 
-  /**
-   * Runs `work` on a test slot for the host itself, queued with the engines' test runs, within the budget it is handed.
-   * The slot is given back however `work` ends; rejects, never running it, when none comes free in time.
-   */
-  async withHostTestSlot<T>(work: (budget: ResourceBudget | undefined) => Promise<T>, maxWaitMs: number = HOST_MAX_WAIT_MS): Promise<T> {
-    const { leaseId, resourceBudget } = await new Promise<Extract<Answer, { type: 'lease.grant' }>>((resolve, reject) => {
-      const reply = (answer: Answer): void => {
-        if (answer.type === 'lease.grant') resolve(answer);
-        else reject(new Error(answer.reason === 'disk' ? 'This host is almost out of disk space, so no checks can run' : 'This host is busy with other test runs; try again in a few minutes'));
-      };
-      this.request({ projectId: HOST, requestId: randomUUID(), remote: false, host: { reply, maxWaitMs } }, 'test');
-    });
-    try {
-      return await work(resourceBudget);
-    } finally {
-      this.release(HOST, leaseId);
-    }
-  }
-
   private release(projectId: string, leaseId: string): void {
     const lease = this.held.get(leaseId);
     // a lease this server never granted to this project is not this engine's to give back

@@ -47,7 +47,7 @@ interface ControlPlane {
   readonly engines: ActiveEngines;
   readonly subscriptions: SubscriptionService;
   /** The live resource governor: re-partitioned the moment a governor setting is saved, and lending the slot suggested checks are tried on. */
-  readonly governor?: Pick<LeaseArbiter, 'reconfigure' | 'maxParallelSlices' | 'withHostTestSlot'>;
+  readonly governor?: Pick<LeaseArbiter, 'reconfigure' | 'maxParallelSlices'> ;
   /** The folder `clone` puts repositories in; without it the host refuses to clone. */
   readonly projectsDir?: string | undefined;
   /** Relay's home: where a new project's setup is written and staged clones are listed. */

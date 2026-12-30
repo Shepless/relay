@@ -1206,14 +1206,12 @@ test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG 
   ] as const) expect(isAllowedAuthUrl(provider, url), `${provider} ${url}`).toBe(false);
 });
 
-test('M106: a folder inspection must carry its detected checks', () => {
-  const output = RPC_CATALOG['global.projects.browse'].output;
-  const inspection = { path: '/r', name: 'r', branch: 'main', detectedChecks: [{ cwd: 'ticket fetcher', command: 'npm test' }], branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null };
+test('browse rejects the retired trial op and inspections carry no detected checks', () => {
+  const { input, output } = RPC_CATALOG['global.projects.browse'];
+  expect(input.safeParse({ op: 'trial', path: '/r', checks: [{ cwd: '.', command: 'npm test' }] }).ok).toBe(false);
+  expect(input.safeParse({ op: 'inspect', path: '/r' }).ok).toBe(true);
+  const inspection = { path: '/r', name: 'r', branch: 'main', branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null };
   expect(output.safeParse({ path: '/r', entries: [], inspection }).ok).toBe(true);
-  expect(output.safeParse({ path: '/r', entries: [], inspection: { ...inspection, detectedChecks: [] } }).ok).toBe(true);
-  const legacy = { ...inspection, detectedChecks: undefined };
-  expect(output.safeParse({ path: '/r', entries: [], inspection: legacy })).toMatchObject({ ok: false, issues: [{ path: '$.inspection.detectedChecks' }] });
-  expect(output.safeParse({ path: '/r', entries: [], inspection: { ...inspection, detectedChecks: [{ cwd: '.', command: '' }] } }).ok).toBe(false);
 });
 
 test('M106: pipeline.tests sets an ordered list of checks or the legacy command, and answers both views with the detected checks', () => {

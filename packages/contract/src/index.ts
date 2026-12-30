@@ -8,7 +8,7 @@ export { normalizeImage, normalizeRegistry } from './registry';
 export {
   detectDirectory, planProjectChecks, subfolderSearch, findSubfolders, CONVENTIONAL_FOLDERS, concurrencyHints, isDetectionMarker, DETECTION_TEXT_FILES, isProjectFolder, MONOREPO_FOLDERS, formatCheckLabel, MAX_PROJECT_CHECKS, normalizeCheckCwd,
   normalizeProjectChecks, selectChecksForDiff, type DirectoryFiles, type ProjectCheck,
-  type CheckTrial, type FolderSearch, type FoundFolders,
+  type FolderSearch, type FoundFolders,
 } from './checks';
 export * from './pipeline';
 export * from './work';
@@ -22,7 +22,7 @@ export { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsF
 export { ABTEST_MAX_SLICES, type AbTestArm, type AbTestCandidate, type AbTestCard, type AbTestTrial } from './abtest';
 export { SchemaError } from './schema';
 export { AI_DOC_FILES, type LegacyRelay, type LegacyRelayMode } from './rpc/project';
-export type { InspectedEnvironment, ProjectSetupInput } from './rpc/global';
+export type { ProjectSetupInput } from './rpc/global';
 export { ANNOTATE_LIMITS } from './rpc/preview';
 export { deepOptionsProblem, findingAreaOf, type ArchitectureFindingArea, type ArchitectureWindowDays } from './rpc/architecture';
 export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';

@@ -1,4 +1,4 @@
-import { openProjectDatabase, readOnboarding, readProjectChecks } from '@relay-v3/storage';
+import { openProjectDatabase, readOnboarding } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -57,7 +57,6 @@ test('inspect reports branches, gitignored .env files, AI docs and legacy .relay
   commit(root, 'branch', 'dev');
   expect((await handlers['global.projects.browse']({ op: 'inspect', path: root })).inspection).toMatchObject({
     branches: ['dev', 'main'], envFiles: ['.env', 'apps/web/.env.local'], aiDocFiles: ['CLAUDE.md'],
-    detectedChecks: [{ cwd: 'apps/web', command: 'npm test' }],
     legacyRelay: { rulesFile: true, releaseFile: false, knowledgeCount: 1, files: ['knowledge/a.md', 'rules.md'] },
   });
   await handlers['global.projects.add']({ op: 'folder', path: root });
@@ -66,30 +65,17 @@ test('inspect reports branches, gitignored .env files, AI docs and legacy .relay
   expect(await handlers['global.projects.browse']({ op: 'list', path: root })).toMatchObject({ alreadyAdded: true, hasLegacyRelay: true });
 });
 
-test('inspect reads the environment file without running its setup, and checks are tried only where the project can run', async () => {
-  const { store, home } = setup();
-  const governor = { withHostTestSlot: <T>(run: (budget: never) => Promise<T>) => run(undefined as never) };
-  const handlers = addProjectHandlers({ store, home, governor, machine: { os: 'linux', arch: 'x64' } });
+test('inspecting and adding run nothing from the repository and name the project by its folder', async () => {
+  const { store, handlers } = setup();
   const ran = join(dir, 'ran');
-  const root = repo('ios', { 'package.json': `{"scripts":{"test":"touch '${ran}'"}}`, 'setup.sh': `touch '${ran}'` });
-  const inspect = async () => (await handlers['global.projects.browse']({ op: 'inspect', path: root })).inspection;
-  const declare = (value: object) => writeFileSync(join(root, 'relay.environment.json'), JSON.stringify({ version: 1, ...value }));
-  expect((await inspect())?.environment).toBeUndefined();
-
-  for (const elsewhere of [{ os: ['darwin'] }, { os: ['linux'], arch: ['arm64'] }]) {
-    declare({ ...elsewhere, setup: 'setup.sh' });
-    const found = await inspect();
-    expect(found?.environment).toEqual({ status: 'valid', ...elsewhere, setup: 'setup.sh' });
-    expect(await handlers['global.projects.browse']({ op: 'trial', path: root, checks: found?.detectedChecks ?? [] })).toMatchObject({ trials: [] });
-  }
+  const root = repo('ios', { 'package.json': `{"name":"other","scripts":{"test":"touch '${ran}'"}}`, 'setup.sh': `touch '${ran}'`, 'relay.environment.json': JSON.stringify({ version: 1, os: ['darwin'], setup: 'setup.sh' }) });
+  const found = (await handlers['global.projects.browse']({ op: 'inspect', path: root })).inspection;
+  expect(found).toMatchObject({ name: 'ios' });
+  expect(found).not.toHaveProperty('detectedChecks');
+  expect(found).not.toHaveProperty('environment');
+  await handlers['global.projects.add']({ op: 'folder', path: root });
+  expect(store.projects.list().map((project) => project.name)).toContain('ios');
   expect(existsSync(ran)).toBe(false);
-
-  declare({ os: ['plan9'] });
-  expect((await inspect())?.environment).toMatchObject({ status: 'invalid', reason: expect.stringContaining('os') });
-  rmSync(join(root, 'relay.environment.json'));
-  writeFileSync(join(dir, 'outside.json'), '{"version":1,"os":["linux"]}');
-  symlinkSync(join(dir, 'outside.json'), join(root, 'relay.environment.json'));
-  expect((await inspect())?.environment).toEqual({ status: 'invalid', reason: 'relay.environment.json must be a regular file' });
 });
 
 test('add expands ~ and writes the reviewed setup into the new project before answering', async () => {
@@ -100,12 +86,11 @@ test('add expands ~ and writes the reviewed setup into the new project before an
   const root = repo('shop', { '.gitignore': '.env\n', '.env': 'A=1', '.env.local': 'NOT=ignored', 'AGENTS.md': 'Be plain.', 'web/x': '', '.relay/rules.md': 'old' });
   const { projectId } = await handlers['global.projects.add']({
     op: 'folder', path: '~/shop',
-    setup: { targetBranch: 'main', checks: [{ cwd: 'web', command: 'npm test' }], copyEnvFiles: true, importAiDoc: 'AGENTS.md', legacyRelayMode: 'modernize', enableArchitecture: true, startOnboarding: true },
+    setup: { targetBranch: 'main', copyEnvFiles: true, importAiDoc: 'AGENTS.md', legacyRelayMode: 'modernize', enableArchitecture: true, startOnboarding: true },
   });
   const conn = openProjectDatabase(join(projectDataDir(home, projectId as string), 'project.db'));
   try {
     expect(conn.db.prepare('SELECT target_branch AS branch, house_rules AS rules, architecture_enabled AS arch FROM project_settings').get()).toEqual({ branch: 'main', rules: 'Be plain.', arch: 1 });
-    expect(readProjectChecks(conn)).toEqual([{ cwd: 'web', command: 'npm test' }]);
     expect(conn.db.prepare('SELECT local_files_json AS files, legacy_setup AS legacy FROM project_settings').get()).toEqual({ files: '[".env"]', legacy: 'imported' });
     expect(readOnboarding(conn)).toMatchObject({ mode: 'paused', state: { legacyChoice: 'modernize', startOnboarding: true } });
   } finally {
@@ -121,10 +106,10 @@ test('a setup the repository refuses adds nothing', async () => {
   symlinkSync(join(dir, 'secret'), join(root, 'CLAUDE.md'));
   const before = store.projects.count();
   for (const [bad, reason] of [
-    [{ targetBranch: 'nope' }, 'no local branch'], [{ checks: [{ cwd: 'gone', command: 'x' }] }, 'no folder gone'], [{ importAiDoc: 'CLAUDE.md' as const }, 'no CLAUDE.md'],
+    [{ targetBranch: 'nope' }, 'no local branch'], [{ importAiDoc: 'CLAUDE.md' as const }, 'no CLAUDE.md'],
     [{ importAiDoc: 'AGENTS.md' as const, legacyRelayMode: 'keep' as const }, 'one source of House rules'],
   ] as const) {
-    await expect(handlers['global.projects.add']({ op: 'folder', path: root, setup: { ...bad, ...('checks' in bad ? { checks: [...bad.checks] } : {}) } })).rejects.toThrow(reason);
+    await expect(handlers['global.projects.add']({ op: 'folder', path: root, setup: bad })).rejects.toThrow(reason);
   }
   expect(store.projects.count()).toBe(before);
 });
@@ -165,7 +150,7 @@ test('a staged clone is inspected without being added, and only such a clone can
   origin({ 'go.mod': 'module m\n' });
   const before = store.projects.count();
   const staged = await handlers['global.projects.browse']({ op: 'clone', url: URL_ });
-  expect(staged.inspection).toMatchObject({ detectedChecks: [{ cwd: '.', command: 'go test ./...' }] });
+  expect(staged.inspection).toMatchObject({ name: 'r' });
   expect(store.projects.count()).toBe(before);
 
   const own = repo('mine');

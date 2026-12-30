@@ -1,7 +1,7 @@
 // Adding a project: the folder picker, staged clones, and `global.projects.add`, which registers a repository in
 // `global.db` after first creating the new project's `project.db` (no engine of it exists yet, so nothing else has the
 // file open): with the setup the wizard reviewed, or bare but already marked past any legacy setup import.
-import { matchMachine, normalizeProjectChecks, problem, type CheckTrial, type MachineFacts, type ProjectCheck, type ProjectSetupInput, type RpcHandler, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { problem, type ProjectSetupInput, type RpcHandler, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { markLegacySetupImported, openProjectDatabase, writeProjectSetup, type GlobalStore, type ProjectSetup } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
@@ -9,9 +9,7 @@ import { readFile, realpath, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join, sep } from 'node:path';
 import { projectDataDir } from '../http/layout';
 import { CodedError } from '../ws/project-served';
-import { trialChecks } from './check-trial';
 import { expandHome, inspectFolder } from './folder-inspect';
-import type { LeaseArbiter } from './leases';
 import { detectProjectIcon } from './project-icon';
 import { checkRepository, cloneRepository, hasLocalBranch, initRepository, listFolder, makeFolder, undoInit } from './projects';
 import { stagedClones, type StagedClones } from './staged-clones';
@@ -24,10 +22,6 @@ export interface AddProjectPlane {
   readonly projectsDir?: string | undefined;
   /** Relay's home, where each project's data lives; without it no setup can be written and no clone staged. */
   readonly home?: string | undefined;
-  /** The host's test slots, which suggested checks are tried on; without it none is tried. */
-  readonly governor?: Pick<LeaseArbiter, 'withHostTestSlot'> | undefined;
-  /** This computer, which checks are tried on; defaults to the server process's own. */
-  readonly machine?: MachineFacts;
   readonly now?: () => number;
 }
 
@@ -36,23 +30,10 @@ type AddHandlers = {
   'global.projects.browse': RpcHandler<'global.projects.browse'>;
 };
 
-/** An ordered list of checks as one comparable text. */
-const planOf = (checks: readonly ProjectCheck[]): string => JSON.stringify(checks.map(({ cwd, command }) => [cwd, command]));
-
 /** A real folder inside the repository, however its links lead. */
 async function insideRepository(top: string, path: string): Promise<string | null> {
   const real = await realpath(join(top, path)).catch(() => null);
   return real === top || real?.startsWith(top + sep) === true ? real : null;
-}
-
-async function reviewedChecks(top: string, inputs: NonNullable<ProjectSetupInput['checks']>): Promise<ProjectCheck[]> {
-  const normalized = normalizeProjectChecks(inputs);
-  if (!normalized.ok) throw new Error(normalized.reason);
-  for (const { cwd } of normalized.checks) {
-    const folder = await insideRepository(top, cwd);
-    if (folder === null || !(await stat(folder)).isDirectory()) throw new Error(`The repository has no folder ${cwd} for a check to run in`);
-  }
-  return normalized.checks;
 }
 
 async function aiDocText(top: string, file: string): Promise<string> {
@@ -82,7 +63,7 @@ async function carriedOver(top: string, { copyEnvFiles, importAiDoc }: ProjectSe
 /** The reviewed setup held against the repository: everything that can be refused is, before anything is written. */
 async function resolveSetup(top: string, input: ProjectSetupInput): Promise<ProjectSetup> {
   const found = await inspectFolder(top);
-  const { targetBranch, checks } = input;
+  const { targetBranch } = input;
   if (targetBranch !== undefined && !(await hasLocalBranch(top, targetBranch))) throw new Error(`The repository has no local branch ${targetBranch}`);
   // imported House rules replace `.relay/rules.md`, so keeping that file would do nothing, unseen
   if (input.legacyRelayMode === 'keep' && input.importAiDoc !== undefined && found.legacyRelay?.rulesFile === true) {
@@ -90,14 +71,13 @@ async function resolveSetup(top: string, input: ProjectSetupInput): Promise<Proj
   }
   return {
     targetBranch,
-    ...(checks === undefined ? {} : { checks: await reviewedChecks(top, checks) }),
     ...(await carriedOver(top, input, found.envFiles)),
     architectureEnabled: input.enableArchitecture === true,
     ...firstRun(input, found.legacyRelay !== null),
   };
 }
 
-export function addProjectHandlers({ store, projectsDir, home, governor, machine = { os: process.platform, arch: process.arch }, now = Date.now }: AddProjectPlane): AddHandlers {
+export function addProjectHandlers({ store, projectsDir, home, now = Date.now }: AddProjectPlane): AddHandlers {
   const projectPaths = (): Set<string> => new Set(store.projects.list().map((project) => project.path));
   const staged: StagedClones | undefined = home === undefined ? undefined : stagedClones(home, (path) => projectPaths().has(path), now);
   // abandoned clones of an earlier run go at start; a failure only leaves them for the next clone's sweep
@@ -160,37 +140,14 @@ export function addProjectHandlers({ store, projectsDir, home, governor, machine
   const inspected = async (path: string): Promise<RpcOutput<'global.projects.browse'>> => {
     const inspection = await inspectFolder(path);
     const listing = await listFolder(inspection.path, projectPaths());
-    const { detectedChecks, branches, envFiles, aiDocFiles, legacyRelay, ...rest } = inspection;
+    const { branches, envFiles, aiDocFiles, legacyRelay, ...rest } = inspection;
     return {
       ...listing,
       inspection: {
-        ...rest, detectedChecks: [...detectedChecks], branches: [...branches], envFiles: [...envFiles], aiDocFiles: [...aiDocFiles],
+        ...rest, branches: [...branches], envFiles: [...envFiles], aiDocFiles: [...aiDocFiles],
         legacyRelay: legacyRelay === null ? null : { ...legacyRelay, files: [...legacyRelay.files] },
       },
     };
-  };
-
-  /** One try per repository at a time: asking again for the same checks while it runs waits for the same answer. */
-  const trying = new Map<string, { readonly plan: string; readonly trials: Promise<CheckTrial[]> }>();
-  const trial = async ({ path, checks }: Extract<RpcInput<'global.projects.browse'>, { op: 'trial' }>): Promise<RpcOutput<'global.projects.browse'>> => {
-    if (governor === undefined) throw new Error('This server has no test slots, so checks cannot be tried');
-    const top = await checkRepository(expandHome(path));
-    const plan = planOf(checks);
-    let running = trying.get(top);
-    if (running === undefined) {
-      const trials = governor.withHostTestSlot(async (budget) => {
-        // read only once the slot is held: the files may change while it is waited for
-        const { detectedChecks, environment } = await inspectFolder(top);
-        if (planOf(detectedChecks) !== plan) throw new CodedError('conflict', 'The checks in this repository changed since you reviewed them, so none were run. Go back to the first step to review them again.');
-        // a check that fails only because this is the wrong kind of computer would be dropped from the project
-        if (environment?.status === 'valid' && !matchMachine({ os: environment.os, ...(environment.arch === undefined ? {} : { arch: environment.arch }) }, machine).ok) return [];
-        return trialChecks(top, detectedChecks, { budget });
-      }).finally(() => trying.delete(top));
-      running = { plan, trials };
-      trying.set(top, running);
-    }
-    if (running.plan !== plan) throw new CodedError('conflict', 'A different list of checks is being tried in this repository. Wait for it to finish, then try again.');
-    return { path: top, entries: [], trials: await running.trials };
   };
 
   const stageClone = async (input: Extract<RpcInput<'global.projects.browse'>, { op: 'clone' }>) => {
@@ -234,7 +191,6 @@ export function addProjectHandlers({ store, projectsDir, home, governor, machine
     'global.projects.browse': async (input: RpcInput<'global.projects.browse'>) => {
       if (input.op === 'inspect') return inspected(input.path);
       if (input.op === 'clone') return stageClone(input);
-      if (input.op === 'trial') return trial(input);
       const path = expandHome(input.path);
       if (input.op === 'discardClone') {
         if (staged === undefined) throw new Error('This server was not told its home folder, so no clone is staged');
