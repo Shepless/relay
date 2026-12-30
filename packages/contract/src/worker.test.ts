@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import {
-  missingInstallableTools, parseServerFrame, WORKER_PROVISIONABLE_TOOLS, parseWorkerFrame, WORKER_LIMITS,
+  missingInstallableTools, parseServerFrame, workerAgentInput, workerCheckInput, WORKER_PROVISIONABLE_TOOLS, parseWorkerFrame, WORKER_LIMITS,
   type JobId, type ServerFrame, type WorkerCapabilities, type WorkerFrame, type WorkerId,
 } from './index';
 
@@ -81,4 +81,13 @@ test('what is missing counts only the allowed tools that failed their probe', ()
   // past bug: with every installable tool ready, an unready webgl alone left "Install all missing" offered as a no-op
   const allReady = { ...capabilities, tools: WORKER_PROVISIONABLE_TOOLS.filter((tool) => tool !== 'browser').map((name) => ({ name, ready: true })) };
   expect(missingInstallableTools(allReady, WORKER_PROVISIONABLE_TOOLS)).toEqual([]);
+});
+
+test('job payloads carry the project Setup and its local files, never a build recipe, and name the project safely', () => {
+  const setup = { machine: null, workspaceCommand: 'npm ci', localFiles: ['.env'] };
+  const payload = { setup, staged: [{ path: '.env', kind: 'file', size: 3 }] };
+  expect(workerCheckInput.safeParse({ ...payload, parallel: false, projectId: 'project-1' }).ok).toBe(true);
+  expect(workerAgentInput.safeParse({ ...payload, inputs: [] }).ok).toBe(true);
+  expect(workerCheckInput.safeParse({ parallel: false, recipe: { install: [], copy: [], link: [] }, staged: [] }).ok).toBe(false);
+  expect(workerCheckInput.safeParse({ ...payload, parallel: false, projectId: '../escape' }).ok).toBe(false);
 });

@@ -1,6 +1,8 @@
-import { array, object, oneOf, optional, record, refine, string, type Infer } from './schema';
+import { array, branded, object, oneOf, optional, record, refine, string, type Infer } from './schema';
 import { launchConfigProblems } from './subscriptions';
-import { toolName } from './worker';
+
+/** A probed tool's or need's name, such as `git` or `openscad`. */
+export const toolName = branded('tool name', (value: string): value is string => /^[a-z0-9][a-z0-9._+-]{0,63}$/.test(value));
 
 /** The repository-root file that tells Relay which machines and tools a project needs. */
 export const ENVIRONMENT_FILE = 'relay.environment.json';

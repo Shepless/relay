@@ -1,11 +1,11 @@
-// The build recipe's `copy` and `link` files on their way to a worker: packed into one file here, contents end to end, and
+// The project Setup's local files on their way to a worker: packed into one file here, contents end to end, and
 // laid out again there. Folders go whole. Only regular files inside the repository are ever read, within fixed bounds.
 import type { WorkerCheckInput } from '@relay-v3/contract';
 import { constants, createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, open, readdir, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { dirname, join, posix, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { validateRecipePaths, within, type BuildRecipe } from './workspace-setup';
+import { validateRecipePaths, within } from './workspace-setup';
 
 type Staged = WorkerCheckInput['staged'];
 
@@ -14,10 +14,9 @@ const MAX_BYTES = 1024 ** 3;
 const MAX_ENTRIES = 20_000;
 const READ_BYTES = 256 * 1024;
 
-/** Packs what `repoDir` has of the recipe's files into `to`; throws when any of it cannot be sent as it is. */
-export async function packFiles(repoDir: string, { copy, link }: BuildRecipe, to: string, signal: AbortSignal): Promise<Staged> {
-  validateRecipePaths('copy', copy);
-  validateRecipePaths('link', link);
+/** Packs what `repoDir` has of the Setup's local files into `to`; throws when any of it cannot be sent as it is. */
+export async function packFiles(repoDir: string, files: readonly string[], to: string, signal: AbortSignal): Promise<Staged> {
+  validateRecipePaths('copy', files);
   const root = await realpath(repoDir);
   const output = await open(to, 'wx', 0o600);
   const staged = new Map<string, Staged[number]>();
@@ -53,7 +52,7 @@ export async function packFiles(repoDir: string, { copy, link }: BuildRecipe, to
   };
 
   try {
-    for (const path of [...copy, ...link]) {
+    for (const path of files) {
       const real = await realpath(join(root, path)).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return undefined; // setup here skips it as well
         throw error;

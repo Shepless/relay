@@ -12,7 +12,6 @@ import { sliceCommitMessage } from '../git/merge-queue';
 import { subscription } from '../routing/fixture';
 import { ToolServer } from '../tools/server';
 import { verdictTool } from '../tools/verdict';
-import { RecipeStore } from '../recipes/store';
 import type { LeaseClient, RemoteAsk } from '../views/session';
 import { savePairing, TOOLS_FOLDER } from '../worker/credential';
 import { liveAdapters, runCheck } from './adapters';
@@ -89,7 +88,7 @@ afterAll(() => {
 });
 
 /**
- * A slice with a committed build, whose check passes only on a worker given exactly the recipe's files. `needsMachine`: the
+ * A slice with a committed build, whose check passes only on a worker given exactly the Setup's local files. `needsMachine`: the
  * project asks for a machine this computer is not, so its local leases are refused. `tools`: the text of the project's setup script.
  */
 async function slice({ needsMachine = false, tools }: { needsMachine?: boolean; tools?: string } = {}) {
@@ -103,7 +102,7 @@ async function slice({ needsMachine = false, tools }: { needsMachine?: boolean; 
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES ('s1', 1, 'tests', 'Pass', 'tests', 0)");
   if (needsMachine || tools !== undefined) {
     // The placement need is the saved Setup's; the committed tools file is what a worker still prepares its tools from.
-    conn.transaction(() => writeSetup(conn, { machine: { command: 'true', path: [], os: [process.platform as 'linux'] } }));
+    conn.transaction(() => writeSetup(conn, { machine: { command: tools === undefined ? 'true' : 'sh tools.sh', path: tools === undefined ? [] : ['bin'], os: [process.platform as 'linux'] } }));
     const declared = { version: 1, os: [process.platform], ...(needsMachine ? { requires: ['gpu'] } : {}), ...(tools === undefined ? {} : { setup: 'tools.sh', path: ['bin'] }) };
     commit(repo, { 'relay.environment.json': JSON.stringify(declared), ...(tools === undefined ? {} : { 'tools.sh': tools }) }, 'declare tools');
   }
@@ -112,11 +111,11 @@ async function slice({ needsMachine = false, tools }: { needsMachine?: boolean; 
   const prepared = vi.spyOn(worktrees, 'toolsEnv');
   commit(worktree.path, { 'change.txt': 'slice' });
   writeFileSync(join(repo, '.env'), 'copied');
-  mkdirSync(join(repo, 'config/empty'), { recursive: true });
+  mkdirSync(join(repo, 'config'), { recursive: true });
   writeFileSync(join(repo, 'config/run'), '#!/bin/sh\necho remote\n');
   chmodSync(join(repo, 'config/run'), 0o755);
   symlinkSync('../.env', join(repo, 'config/linked'));
-  new RecipeStore(conn).save('build', { copy: ['.env'], link: ['config'] }, 1);
+  conn.transaction(() => writeSetup(conn, { localFiles: ['.env', 'config/run', 'config/linked'] }));
 
   const asked: RemoteAsk[] = [];
   const released: string[] = [];
@@ -136,7 +135,7 @@ async function slice({ needsMachine = false, tools }: { needsMachine?: boolean; 
   const blobs = new BlobStore(join(dir, 'blobs'));
   const step = workflow('feature').steps.find((s) => s.step_type === 'merge')!;
   const check = (remoteJobs: RemoteJobs, suffix = '', onOutput = (): void => undefined, checks?: Parameters<typeof writeProjectChecks>[1], timeoutMs?: number) => {
-    const command = 'if [ ! -f .env ]; then echo local; exit 1; fi; test "$(cat .env config/linked)" = copiedcopied && test -d config/empty'
+    const command = 'if [ -z "$RELAY_WORKER_HOME" ]; then echo local; exit 1; fi; test "$(cat .env config/linked)" = copiedcopied'
       + ` && test "$(cat change.txt)" = slice && test "$(cat "$RELAY_CHANGED_FILES")" = change.txt && ./config/run${suffix}`;
     conn.transaction(() => writeProjectChecks(conn, checks ?? [{ cwd: '.', command }]));
     return runCheck({ conn, blobs, worktrees, leases, remoteJobs, now: Date.now }, worktree.path, new AbortController().signal, onOutput,
@@ -146,7 +145,7 @@ async function slice({ needsMachine = false, tools }: { needsMachine?: boolean; 
 }
 
 const jobsFor = (repoDir: string): RemoteJobs => {
-  const jobs = createRemoteJobs({ repoDir, jobsDir, send: (message) => void server.send(message) });
+  const jobs = createRemoteJobs({ repoDir, jobsDir, projectId: 'project-1', send: (message) => void server.send(message) });
   server.on('message', (message: ServerToEngine) => {
     if (message.type === 'worker.job') jobs.receive(message);
   });
@@ -188,11 +187,11 @@ test.each(['remote-check-cancelled-lease', 'end-to-end-remote-check', 'remote-ch
 const MISSING = `echo "Error: Cannot find package 'left-pad' imported from /work/check.mjs"; exit 1`;
 const FAILS = 'echo "AssertionError: expected 1 to be 2"; exit 1';
 
-// only the worker's checkout is given `.env`, so a command that looks for it fails there alone
+// only the worker has `RELAY_WORKER_HOME` set, so a command that looks for it fails there alone
 test.each([
-  ['remote-check-boot-fallback', [{ cwd: '.', command: `if [ -f .env ]; then ${MISSING}; fi` }], true, { passed: true }],
+  ['remote-check-boot-fallback', [{ cwd: '.', command: `if [ -n "$RELAY_WORKER_HOME" ]; then ${MISSING}; fi` }], true, { passed: true }],
   ['remote-check-boot-fallback beside a real failure',
-    [{ cwd: 'api', command: `if [ -f ../.env ]; then ${MISSING}; fi` }, { cwd: 'web', command: FAILS }], true, { passed: false, failureKind: 'tests_failed' }],
+    [{ cwd: 'api', command: `if [ -n "$RELAY_WORKER_HOME" ]; then ${MISSING}; fi` }, { cwd: 'web', command: FAILS }], true, { passed: false, failureKind: 'tests_failed' }],
 ])('%s', async (_name, checks, fallsBack, outcome) => {
   if (worker.killed) await startWorker();
   const { repo, conn, asked, check, worktree, close } = await slice();
@@ -207,9 +206,9 @@ test.each([
   }
 }, 20_000);
 
-// only the worker's checkout is given `.env`: the worker's tests fail where this computer's pass, or both fail in their own words
-const WORKER_ONLY = `if [ -f .env ]; then ${FAILS}; fi`;
-const BOTH_FAIL = 'if [ -f .env ]; then echo "AssertionError: from the worker"; else echo "AssertionError: from here"; fi; exit 1';
+// only the worker has `RELAY_WORKER_HOME` set: the worker's tests fail where this computer's pass, or both fail in their own words
+const WORKER_ONLY = `if [ -n "$RELAY_WORKER_HOME" ]; then ${FAILS}; fi`;
+const BOTH_FAIL = 'if [ -n "$RELAY_WORKER_HOME" ]; then echo "AssertionError: from the worker"; else echo "AssertionError: from here"; fi; exit 1';
 test.each([
   ['second-opinion-pass', WORKER_ONLY, {}, [true, false], { passed: true }, ['failed', 'passed'], 1],
   ['second-opinion-fail-clean', BOTH_FAIL, {}, [true, false], { passed: false, failureKind: 'tests_failed' }, ['failed'], 0],
@@ -252,7 +251,7 @@ test('an overruled failure is recorded whole or not at all: a marker that cannot
 function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<ReturnType<typeof slice>>, cut: () => void) {
   conn.db.exec(`UPDATE runs SET workflow_slug = 'feature', workflow_kind = 'delivery', pipeline_json = '{"usesWorktree":true,"steps":[]}';
     UPDATE slices SET spec_markdown = 'Build the thing.';`);
-  writeFileSync(join(repo, '.git/info/exclude'), '.env\nconfig\n'); // the recipe's files are never part of a build
+  writeFileSync(join(repo, '.git/info/exclude'), '.env\nconfig\n'); // the Setup's local files are never part of a build
   const catalog = [{ runner: 'claude', model: 'opus', available: true }];
   const tools = new ToolServer({ verdict: verdictTool(conn), task_done: cut });
   const adapters = liveAdapters({
@@ -315,13 +314,14 @@ test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
 
 test('a build that cannot be sent runs here', async () => {
   const built = await slice();
-  const { repo, asked, check, worktree, close } = built;
+  const { repo, conn, asked, check, worktree, close } = built;
   try {
     symlinkSync(tmpdir(), join(repo, 'config/outside'));
-    expect(await check(jobsFor(repo))).toMatchObject({ passed: false, summary: expect.stringContaining('local') });
+    conn.transaction(() => writeSetup(conn, { localFiles: ['.env', 'config/run', 'config/linked', 'config/outside'] }));
+    expect(await check(jobsFor(repo))).toMatchObject({ passed: false, summary: expect.stringContaining('config/outside') });
     expect(asked).toEqual([true, false]);
 
-    rmSync(join(repo, 'config/outside'));
+    conn.transaction(() => writeSetup(conn, { localFiles: ['.env', 'config/run', 'config/linked'] }));
     writeFileSync(join(worktree.path, 'left-over.txt'), '');
     expect(await check(jobsFor(repo))).toMatchObject({ passed: false, summary: expect.stringContaining('local') });
     expect(asked).toEqual([true, false, false]); // the dirty build is not even offered to a worker
@@ -337,7 +337,7 @@ test('a project needing a machine this computer is not never falls back here: th
   const { repo, conn, asked, check, worktree, prepared, close } = built;
   try {
     // a check that could not run on the worker keeps that result rather than run where the project cannot
-    expect(await check(jobsFor(repo), '', undefined, [{ cwd: '.', command: `if [ -f .env ]; then ${MISSING}; fi` }])).toMatchObject({ passed: false });
+    expect(await check(jobsFor(repo), '', undefined, [{ cwd: '.', command: `if [ -n "$RELAY_WORKER_HOME" ]; then ${MISSING}; fi` }])).toMatchObject({ passed: false });
     expect(asked).toEqual([true, false]);
     expect(prepared).not.toHaveBeenCalled();
     expect(conn.prepare('SELECT DISTINCT worker_id FROM check_runs JOIN step_dispatches ON dispatch_id = step_dispatches.id').all()).toEqual([{ worker_id: workerId }]);
@@ -363,7 +363,7 @@ test('a project needing a machine this computer is not never falls back here: th
 
 /** A setup script that installs `mytool` (printing `version`) and notes each run in `log`; `wait` runs first. */
 const toolsScript = (version: string, log: string, wait = '') =>
-  `${wait}mkdir -p "$RELAY_TOOLS/bin"\nprintf '#!/bin/sh\\necho ${version}\\n' > "$RELAY_TOOLS/bin/mytool"\nchmod +x "$RELAY_TOOLS/bin/mytool"\necho ${version} >> '${log}'\n`;
+  `${wait}mkdir -p "$TOOLS_DIR/bin"\nprintf '#!/bin/sh\\necho ${version}\\n' > "$TOOLS_DIR/bin/mytool"\nchmod +x "$TOOLS_DIR/bin/mytool"\necho ${version} >> '${log}'\n`;
 const builds = (log: string): string[] => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
 const usesTool = (version: string) => [{ cwd: '.', command: `test "$(mytool)" = ${version}` }];
 
@@ -403,7 +403,7 @@ test('a project\'s tools follow it across machines: placed on a fitting worker, 
   const environments = readdirSync(join(root, 'home', 'environments'));
   const legacy = await slice();
   try {
-    const bare = [{ cwd: '.', command: 'test -f .env && test -z "$RELAY_TOOLS" && ! command -v mytool' }];
+    const bare = [{ cwd: '.', command: 'test -f .env && test -z "$TOOLS_DIR" && ! command -v mytool' }];
     expect(await legacy.check(jobsFor(legacy.repo), '', undefined, bare)).toMatchObject({ passed: true });
     expect(legacy.asked).toEqual([true]);
     expect(readdirSync(join(root, 'home', 'environments'))).toEqual(environments);

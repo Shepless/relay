@@ -1,7 +1,8 @@
 // A check job on the worker: the shared check core, given this machine's own processors. The job already holds the slot
 // the main computer granted, so none is claimed here; nothing is recorded, the results go back as they are.
 import type { ProjectCheck } from '@relay-v3/contract';
-import { runChecks, type RanCheck } from '../execution/check-execution';
+import { rollupOf, runChecks, type RanCheck } from '../execution/check-execution';
+import { invalidateWorkspaceStamp } from '../execution/setup-runner';
 import type { Leased } from '../pipeline/containment';
 import { wholeMachineBudget } from './budget';
 import type { Supervise } from './supervision';
@@ -22,6 +23,8 @@ export interface WorkerCheckRun {
   readonly supervise?: Supervise | undefined;
   /** The project's prepared tools, from `workspace`. */
   readonly env?: Readonly<Record<string, string>> | undefined;
+  /** The run's setup record (`workspace`): checks that could not run owe setup again, so a retry at the same commit sets up first. */
+  readonly stampFile?: string | undefined;
 }
 
 export interface WorkerCheckResult {
@@ -32,7 +35,7 @@ export interface WorkerCheckResult {
 }
 
 export async function runWorkerChecks(run: WorkerCheckRun): Promise<WorkerCheckResult> {
-  const { checks, dir, logDir, timeoutMs, signal, idleTimeoutMs, changedFiles, onOutput, parallel, cpuCores, supervise, env } = run;
+  const { checks, dir, logDir, timeoutMs, signal, idleTimeoutMs, changedFiles, onOutput, parallel, cpuCores, supervise, env, stampFile } = run;
   let collided = false;
   // shared out between side-by-side folders
   const budget = wholeMachineBudget(cpuCores);
@@ -43,5 +46,6 @@ export async function runWorkerChecks(run: WorkerCheckRun): Promise<WorkerCheckR
     ...(supervise ? { onLaunch: (pid: number | undefined) => supervise(pid, dir) } : {}),
     ...(parallel ? { parallel: () => ({ onCollision: () => { collided = true; } }) } : {}),
   });
+  if (stampFile !== undefined && rollupOf(ran) === 'did_not_run') await invalidateWorkspaceStamp(stampFile);
   return { ran, collided };
 }

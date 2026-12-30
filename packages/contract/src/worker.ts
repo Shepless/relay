@@ -5,6 +5,8 @@
 import { MAX_PROJECT_CHECKS, normalizeCheckCwd } from './checks';
 import { isId, type JobId, type WorkerId } from './ids';
 import { count, runId, runner } from './rpc/common';
+import { toolName } from './environment';
+import { setupConfig } from './setup';
 import { array, boolean, branded, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from './schema';
 
 const WORKER_PROTOCOL_VERSION = 1;
@@ -103,8 +105,6 @@ export const workerJoinAnswer = discriminated(
 export type WorkerJoinRequest = Infer<typeof workerJoinRequest>;
 export type WorkerJoinAnswer = Infer<typeof workerJoinAnswer>;
 
-/** A probed tool's or need's name, such as `git` or `openscad`. */
-export const toolName = branded('tool name', (value: string): value is string => /^[a-z0-9][a-z0-9._+-]{0,63}$/.test(value));
 /** Needs answered by a capability of their own rather than a tool, so no tool may take their names. */
 const FEATURES = ['browser', 'webgl'] as const;
 
@@ -146,6 +146,8 @@ export const workerCapabilities = object({
   diagnostics: optional(boolean()),
   /** The daemon answers `install_tool`: an older one would drop its connection on it. */
   toolInstall: optional(boolean()),
+  /** The daemon runs a job's project Setup itself (jobs carry `setup`): an older one would not understand them. */
+  projectSetup: optional(boolean()),
   /** The daemon answers `provision`, and can install `agy`: an older one would drop its connection on either. */
   provision: optional(boolean()),
   /** Whether the worker has no admin rights, Relay's old permanent rule, or some other setup. Reported only by a daemon that answers `drop_admin`. */
@@ -217,10 +219,11 @@ export const WORKER_JOBS_FOLDER = 'worker-jobs';
 
 /** How a job's working folder is set up. */
 const jobSetup = {
-  /** The project the job belongs to, so the worker can name the tools it saves. */
-  projectId: optional(text(64)),
-  recipe: object({ install: array(string()), link: array(string()), copy: array(string()) }),
-  /** The recipe's `copy` and `link` files, in the order their contents follow each other in the `staged` file. */
+  /** The project the job belongs to: names the folder of tools the worker keeps for it, so it is never a path. */
+  projectId: optional(refine(text(64), (value) => (/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value) ? null : 'expected letters, digits, - or _'))),
+  /** The project's saved Setup, run by the same runner as on the main computer. */
+  setup: setupConfig,
+  /** The Setup's local files, in the order their contents follow each other in the `staged` file. */
   staged: array(object({ path: string(1), kind: oneOf(['file', 'executable', 'folder']), size: count })),
 };
 

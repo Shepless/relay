@@ -2,11 +2,10 @@
 // Stopping aborts the signal the shared setup and check runners hold, and they kill their whole process groups; a job's
 // promise settles only once that is done.
 import type { JobId, RunId } from '@relay-v3/contract';
-import type { InstallOptions } from '../execution/workspace-setup';
 import type { Supervise } from './supervision';
-import { prepareRunWorkspace, type RunWorkspace, type WorkspaceInput } from './workspace';
+import { prepareRunWorkspace, type RunWorkspace, type WorkspaceInput, type WorkspaceOptions } from './workspace';
 
-interface JobOptions extends Pick<InstallOptions, 'onOutput' | 'timeoutMs'> {
+interface JobOptions extends Pick<WorkspaceOptions, 'onOutput'> {
   /** The connection the job came over: when it ends the job stops. */
   readonly signal: AbortSignal;
 }

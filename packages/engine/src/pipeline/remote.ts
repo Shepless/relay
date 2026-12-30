@@ -1,10 +1,10 @@
 // Runs a slice's check, or its AI turn, on the worker its lease was granted on. Main owns the lease and the evidence; the
-// worker gets only a pinned commit and the build recipe's files. A check that brings no result, or cannot run there for want of
+// worker gets only a pinned commit, the project's Setup and its local files. A check that brings no result, or cannot run there for want of
 // a tool, module or install, runs again here under a fresh lease, unless this computer does not fit what the job needs.
 import {
   isId, WORKER_AGENT_FILES, WORKER_CHECK_FILES, workerCheckReport, type JobId, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport,
 } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { readSetup, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -15,7 +15,6 @@ import { rollupOf, runChecks, type RanCheck } from '../execution/check-execution
 import { packFiles } from '../execution/staged-files';
 import { createBundle, JOB_REF } from '../git/bundle';
 import { revParse, runGit } from '../git/git';
-import { readBuildRecipe } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { LeaseGrant, Leased } from './containment';
 import { NoMachineError } from './machine-need';
@@ -101,11 +100,11 @@ async function dispatch(remote: CheckJobs, conn: SqlConnection, runId: string, o
     const inputCommit = await revParse(rootDir, 'HEAD');
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 });
-      const recipe = readBuildRecipe(conn);
+      const setup = readSetup(conn);
       await createBundle(rootDir, { file: join(dir, WORKER_CHECK_FILES.bundle), ref: JOB_REF(jobId), tip: inputCommit }, signal);
-      const staged = await packFiles(remote.repoDir, recipe, join(dir, WORKER_CHECK_FILES.staged), signal);
+      const staged = await packFiles(remote.repoDir, setup.localFiles, join(dir, WORKER_CHECK_FILES.staged), signal);
       const input: WorkerCheckInput = {
-        parallel: parallel !== undefined, ...projectOf(remote), recipe, staged,
+        parallel: parallel !== undefined, ...projectOf(remote), setup, staged,
         ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }), ...(changedFiles ? { changedFiles } : {}),
       };
       await writeFile(join(dir, WORKER_CHECK_FILES.input), JSON.stringify(input), { mode: 0o600 });
@@ -254,10 +253,10 @@ export async function openRemoteTurn(remote: RemoteJobs, { conn, build, runId, d
     dir,
     lost: gone,
     async start({ runner, inputs, commit }, tools) {
-      const recipe = readBuildRecipe(conn);
+      const setup = readSetup(conn);
       await createBundle(build.path, { file: join(dir, WORKER_AGENT_FILES.bundle), ref: JOB_REF(jobId), tip: inputCommit }, signal);
-      const staged = await packFiles(remote.repoDir, recipe, join(dir, WORKER_AGENT_FILES.staged), signal);
-      const input: WorkerAgentInput = { ...projectOf(remote), recipe, staged, inputs, ...(commit ? { commit } : {}) };
+      const staged = await packFiles(remote.repoDir, setup.localFiles, join(dir, WORKER_AGENT_FILES.staged), signal);
+      const input: WorkerAgentInput = { ...projectOf(remote), setup, staged, inputs, ...(commit ? { commit } : {}) };
       await writeFile(join(dir, WORKER_AGENT_FILES.input), JSON.stringify(input), { mode: 0o600 });
       keeps = commit !== undefined;
       withdraw = remote.offerCapture(dispatchId, remoteCapture({ link, dir, over: () => over || gone.aborted || signal.aborted }));

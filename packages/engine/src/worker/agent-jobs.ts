@@ -4,6 +4,7 @@
 import { WORKER_AGENT_FILES, workerAgentInput, type ServerFrame, type WorkerAgentInput } from '@relay-v3/contract';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { checkpointWorkspace } from '../execution/setup-runner';
 import { unpackFiles } from '../execution/staged-files';
 import { createBundle, JOB_REF } from '../git/bundle';
 import { revParse, runGit } from '../git/git';
@@ -65,9 +66,9 @@ export function createAgentJobs({ home, jobs, agents, report = console.error, ..
       const stagedFilesDir = join(incoming, 'staged');
       await unpackFiles(await fetched(WORKER_AGENT_FILES.staged), input.staged, stagedFilesDir, signal);
       return await jobs.run(
-        { jobId, runId, inputCommit, recipe: input.recipe, projectId: input.projectId, bundle: { file: bundle }, stagedFilesDir },
+        { jobId, runId, inputCommit, setup: input.setup, projectId: input.projectId, bundle: { file: bundle }, stagedFilesDir },
         { signal },
-        async ({ dir, env }, stopped) => {
+        async ({ dir, env, stampFile }, stopped) => {
           const inputs = join(dir, '..', 'inputs');
           await rm(inputs, { recursive: true, force: true });
           await mkdir(inputs, { mode: 0o700 });
@@ -103,6 +104,8 @@ export function createAgentJobs({ home, jobs, agents, report = console.error, ..
           if (!input.commit) return inputCommit;
           const tip = await commitLeft(dir, input.commit.message);
           if (tip === inputCommit) return tip;
+          // The turn's own commit is not a change setup must answer to: the next job starting there skips it.
+          await checkpointWorkspace(dir, stampFile);
           const file = join(incoming, WORKER_AGENT_FILES.result);
           await createBundle(dir, { file, ref: JOB_REF(jobId), tip, base: inputCommit }, stopped);
           await files.uploadFile(WORKER_AGENT_FILES.result, file);

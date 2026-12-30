@@ -257,18 +257,18 @@ export function localAddress(interfaces: ReturnType<typeof networkInterfaces> = 
 export interface MachineFacts {
   readonly version?: string | undefined;
   /** Folders of cached project tools to report. */
-  readonly envRoots?: () => readonly EnvRoot[];
+  readonly envRoots?: () => readonly EnvRoot[] | Promise<readonly EnvRoot[]>;
   readonly interfaces?: ReturnType<typeof networkInterfaces>;
 }
 
 /** What this machine is and can do, in the shape a worker reports and the host shows for itself: one source for both. `version` is left out for a build that cannot update itself. */
 export async function probeMachineCapabilities(probeBrowser: () => Promise<BrowserProbe>, options: ProbeEnv & MachineFacts = {}): Promise<WorkerCapabilities> {
   const { version, envRoots, interfaces, ...env } = options;
-  const [found, cachedEnvs, admin] = await Promise.all([probeMachine(probeBrowser, env), scanCachedEnvs(envRoots?.() ?? []), probeAdmin(env)]);
+  const [found, cachedEnvs, admin] = await Promise.all([probeMachine(probeBrowser, env), Promise.resolve(envRoots?.() ?? []).then(scanCachedEnvs), probeAdmin(env)]);
   const address = localAddress(interfaces);
   return {
     os: osPlatform(), arch: arch(), cpuCores: availableParallelism(), memoryMb: Math.floor(totalmem() / (1024 * 1024)),
-    ...found, diagnostics: true, toolInstall: true, provision: true, admin, ...(version ? { version } : {}),
+    ...found, diagnostics: true, toolInstall: true, provision: true, projectSetup: true, admin, ...(version ? { version } : {}),
     ...(address ? { address } : {}), ...(envRoots ? { cachedEnvs } : {}),
   };
 }

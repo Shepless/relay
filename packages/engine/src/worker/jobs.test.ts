@@ -26,7 +26,7 @@ test('a cancel ends the whole install or git step before it settles, drops queue
   const file = join(root, 'full.bundle');
   await createBundle(repo, { file, ref: JOB_REF(jobId(1)), tip });
   const input = (n: number, install: string[] = []): WorkspaceInput =>
-    ({ runId, jobId: jobId(n), inputCommit: tip, recipe: { install, copy: [], link: [] }, ...(n === 1 ? { bundle: { file } } : {}) });
+    ({ runId, jobId: jobId(n), inputCommit: tip, setup: { machine: null, workspaceCommand: install[0] ?? null, localFiles: [] }, ...(n === 1 ? { bundle: { file } } : {}) });
   const session = new AbortController();
   const ran: number[] = [];
   let started!: () => void;
