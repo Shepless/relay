@@ -51,7 +51,7 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
 test('the rpc catalog stays within its size bounds and covers exactly the declared namespaces', () => {
   const names = Object.keys(RPC_CATALOG);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(119);
+  expect(names.length).toBeLessThanOrEqual(120);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -432,6 +432,13 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     },
     bad: { op: 'setLegacyMode', mode: 'auto' },
     badPath: '$.mode',
+  },
+  {
+    name: 'project.setup',
+    input: { op: 'set', machine: { command: 'make tools', path: ['bin'], os: ['linux'] }, workspaceCommand: null },
+    output: { machine: null, workspaceCommand: null, localFiles: ['.env'], machines: [{ name: 'This computer', where: 'this' }] },
+    bad: { op: 'set', machine: { command: 'make tools', path: ['bin'], os: ['plan9'] } },
+    badPath: '$.machine.os[0]',
   },
   {
     name: 'architecture.act',
@@ -1143,8 +1150,8 @@ test('global.subscriptions.change takes a mcp or cli tool bridge on add and edit
   expect(input.safeParse({ op: 'edit', id: 'claude', toolBridge: 'http' })).toMatchObject({ ok: false, issues: [{ path: '$.toolBridge' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 119, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(119);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 120, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(120);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

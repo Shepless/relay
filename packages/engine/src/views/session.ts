@@ -33,6 +33,7 @@ import { roadmapScopeSource } from './roadmap-scope';
 import { previewHandlers } from './preview-handlers';
 import { projectHandlers, releasesSource, sliceSource } from './project-handlers';
 import { onboardingHandlers } from './onboarding-handlers';
+import { setupHandlers } from './setup-handlers';
 import { baselineSource, settingsHandlers } from './settings-handlers';
 import type { ReminderEngine } from '../pipeline/reminders';
 import { baselineFailure, scheduledWork, triggerHandlers, triggersSource, type Triggers } from './triggers-view';
@@ -437,6 +438,7 @@ export class EngineSession {
         ...(placement ? { placement } : {}),
       }, process.env, options.worktrees, (merged) => options.pipeline?.pullRequestsMerged(merged), options.machines),
       ...onboardingHandlers(conn, options.repoDir, options.recordsDir, this.now),
+      ...setupHandlers(conn, options.machines),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
       ...git.handlers,
       ...terminalHandlers,

@@ -1,6 +1,7 @@
 // The project's own first-run state: what is ready, what a legacy `.relay/` folder holds, and whether Relay reads it.
 // Served by the engine from `project_settings`, the checks, the build recipe and the repository.
-import { array, boolean, discriminated, literal, nullable, object, oneOf, string } from '../schema';
+import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
+import { machineSetup, setupConfig } from '../setup';
 import { count, name, procedure, timestamp } from './common';
 
 /** `keep`: Relay reads `.relay/rules.md` and `.relay/release.json`. `paused` and `migrated`: it reads neither. */
@@ -38,6 +39,21 @@ export const PROJECT_PROCEDURES = {
       pending: boolean(),
       mode: oneOf(LEGACY_RELAY_MODES),
       dismissedAt: nullable(timestamp),
+    }),
+  ),
+  /** Reads or changes the project's setup. A `set` changes only the fields it gives; `machine: null` clears machine setup whole. */
+  'project.setup': procedure(
+    discriminated(
+      'op',
+      object({ op: literal('get') }),
+      object({ op: literal('set'), machine: optional(nullable(machineSetup)), workspaceCommand: optional(nullable(setupConfig.shape.workspaceCommand)), localFiles: optional(setupConfig.shape.localFiles) }),
+    ),
+    object({
+      ...setupConfig.shape,
+      /** The computers that can take the project's work right now and fit its system requirement. */
+      machines: array(object({ name, where: oneOf(['this', 'worker']) })),
+      /** Plain words for why `machines` is empty; absent when one fits. */
+      problem: optional(string()),
     }),
   ),
 } as const;

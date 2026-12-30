@@ -18,6 +18,7 @@ import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_BATCH_MAX, SLICE_KIND
 import { EXTERNAL_DESTINATIONS, EXTERNAL_LIST_FILTERS, EXTERNAL_REACT_ACTIONS, EXTERNAL_WORK_SOURCES } from './rpc/external';
 import { ARCHITECTURE_FINDING_AREAS, ARCHITECTURE_WINDOW_DAYS } from './rpc/architecture';
 import { ENVIRONMENT_LIMITS } from './environment';
+import { SETUP_LIMITS } from './setup';
 import { CLEANUP_BUCKETS, FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
 import { LEGACY_RELAY_MODES } from './rpc/project';
 import { TEST_IMAGES_MAX } from './rpc/integrations';
@@ -549,6 +550,15 @@ const ACTION_SETS = {
       scope: choice(['project', 'app'], 'This project\'s rules, or every project\'s.'), content: str('The rules\' whole new text.'), note: str('One rule added as the last line.'),
       onboarding: choice(ONBOARDING_ACTS, 'What to do with the first-run onboarding.'),
       legacyMode: choice(LEGACY_RELAY_MODES, 'With "setLegacyMode": "keep" reads .relay/rules.md and .relay/release.json again; "paused" or "migrated" reads neither.'),
+      machineSetup: { description: 'The command that prepares a computer to run this project\'s work, with the tools folders it puts on PATH and the systems it supports; null clears all of it together.', ...obj(
+        {
+          command: text(`The command, at most ${SETUP_LIMITS.command} characters.`),
+          path: list({ type: 'string' }, 'Folders under the tools folder put on PATH, first wins; [] for none.', SETUP_LIMITS.toolPaths),
+          os: list(choice(['linux', 'darwin', 'win32'], 'A system it supports.'), 'Systems it supports; [] means any.', 3),
+        },
+      ), type: ['object', 'null'] },
+      workspaceSetup: strOrNull('The command run in each new workspace; null clears it.'),
+      localFiles: list({ type: 'string' }, 'Repository files copied into each workspace; replaces the list.', SETUP_LIMITS.localFiles),
       iconAction: choice(['set', 'detect', 'clear'], '"icon": use the repository file at `path`, find one in the repository, or remove the custom icon.'),
       path: str('With iconAction "set": the image file, relative to the repository (PNG, SVG, WebP, JPEG or ICO, at most 256 KB).'),
       name: str('With "rename": the project\'s new display name, 1 to 80 characters.'),
@@ -573,6 +583,7 @@ const ACTION_SETS = {
       set_setting: { does: 'Set one of the project\'s or the host\'s settings.', needs: ['setting', 'value'] },
       setup: { does: 'The project\'s set-up items: list them (the check item carries the command the repository suggests as detected; the release item its recipe source and any problem), or act on one.', needs: ['setup'], takes: ['setupItemId', 'value'] },
       house_rules: { does: 'Read the house rules, or change them with content or note.', needs: ['scope'], takes: ['content', 'note'] },
+      setup_commands: { does: 'Read the project\'s setup (machine setup, workspace setup, local files, and which connected computers fit its system requirement, or why none does), or change only the fields given.', takes: ['machineSetup', 'workspaceSetup', 'localFiles'] },
       onboarding: { does: 'First-run readiness (branch, checks, .env copying, Living Docs, any legacy .relay/ folder): read it ("status"), mark the onboarding done ("complete") or dismissed ("dismiss"), or set whether legacy .relay/ files are read ("setLegacyMode").', needs: ['onboarding'], takes: ['legacyMode'] },
       icon: { does: 'Set the project\'s icon from a file of its repository, detect one there, or clear it.', needs: ['iconAction'], takes: ['path'] },
       rename: { does: 'Rename the project everywhere it is shown, its preview address included; its folder and repository are untouched.', needs: ['name'] },

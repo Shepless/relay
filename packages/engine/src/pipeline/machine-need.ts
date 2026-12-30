@@ -74,7 +74,7 @@ export const connectedMachines = (bridge: Pick<HostBridge, 'host'>) => async ():
 /** The closest cause first, as the host reports it: a machine that fits but is offline, then one only missing a label. */
 const CAUSE_ORDER: readonly NonNullable<NoMatchDetail>['cause'][] = ['offline', 'missing_label', 'none_connected', 'unsupported_os'];
 
-function whyNoneFits(need: MachineNeed, machines: readonly Machine[]): string {
+export function whyNoneFits(need: MachineNeed, machines: readonly Machine[]): string {
   const details = machines.map((machine): NonNullable<NoMatchDetail> => {
     const match = matchMachine(need, machine);
     if (match.ok) return { cause: 'offline' }; // it fits but is not serving

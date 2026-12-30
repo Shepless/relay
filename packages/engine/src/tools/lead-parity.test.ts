@@ -47,6 +47,11 @@ vi.mock('../views/onboarding-handlers', async (original) => {
   return { onboardingHandlers: (...args: Parameters<typeof real.onboardingHandlers>) => recorded(real.onboardingHandlers(...args)) };
 });
 
+vi.mock('../views/setup-handlers', async (original) => {
+  const real = await original<typeof import('../views/setup-handlers')>();
+  return { setupHandlers: (...args: Parameters<typeof real.setupHandlers>) => recorded(real.setupHandlers(...args)) };
+});
+
 /**
  * Mapped RPCs a tool does on purpose without calling: it reads what the host pushed, or works the engine's own
  * SQLite, files or git directly. Each such tool still proves below what it really answers or changes.
@@ -572,6 +577,15 @@ const PLAN: readonly Plan[] = [
       expect(kept).toMatchObject({ mode: 'keep' });
       expect(dismissed).toMatchObject({ pending: false, dismissedAt: expect.any(Number) });
       await expect(p.call('project', { action: 'onboarding', onboarding: 'setLegacyMode' })).rejects.toThrow('needs legacyMode');
+    },
+  },
+  {
+    tool: 'project',
+    calls: () => acts('setup_commands', {}, { machineSetup: { command: 'make tools', path: [], os: ['linux'] }, localFiles: ['.env'] }, { workspaceSetup: 'npm ci' }, { machineSetup: null }),
+    proves: ([read, saved, , cleared]) => {
+      expect(read).toMatchObject({ machine: null, workspaceCommand: null, localFiles: [] });
+      expect(saved).toMatchObject({ machine: { command: 'make tools', path: [], os: ['linux'] }, localFiles: ['.env'] });
+      expect(cleared).toMatchObject({ machine: null, workspaceCommand: 'npm ci', localFiles: ['.env'] });
     },
   },
   { tool: 'recipe', calls: () => [{ action: 'run', start: 'npm start' }] },

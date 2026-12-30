@@ -7,6 +7,7 @@ import { validateRecipePaths } from '../execution/workspace-setup';
 import { RecipeStore } from '../recipes/store';
 import { capturePreviewScreenshot, inspectPreviewSnapshot, type InspectViewport } from '../visual-qa/preview-inspect';
 import { onboardingHandlers } from '../views/onboarding-handlers';
+import { setupHandlers } from '../views/setup-handlers';
 import { connectedMachines } from '../pipeline/machine-need';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { Snapshots } from '../views/session';
@@ -18,6 +19,7 @@ type Args = Readonly<Record<string, unknown>>;
 const fail = (message: string): never => { throw new Error(message); };
 type PreviewStatus = { services: { name: string }[]; targets: { branch: string | null; path: string }[] } & Record<string, unknown>;
 type ReleaseChanges = Extract<RpcInput<'release.settings'>, { op: 'set' }>['changes'];
+type SetupChanges = Omit<Extract<RpcInput<'project.setup'>, { op: 'set' }>, 'op'>;
 type ChecksToSet = NonNullable<Extract<RpcInput<'pipeline.tests'>, { op: 'set' }>['checks']>;
 type SettingsChanges = HostInput<'global.settings.set'>['changes'];
 type Workflow = Extract<HostInput<'global.workflows.change'>, { op: 'save' }>['workflow'];
@@ -143,6 +145,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
   const { conn, bridge, projectId } = places;
   const now = places.now ?? Date.now;
   const settings = settingsHandlers(conn, places.repoDir, undefined, undefined, undefined, undefined, undefined, connectedMachines(bridge));
+  const setup = setupHandlers(conn, connectedMachines(bridge));
   const onboarding = onboardingHandlers(conn, places.repoDir, places.recordsDir, now);
   const status = async (): Promise<PreviewStatus> => (await bridge.preview('status', {})) as PreviewStatus;
   const recipes = new RecipeStore(conn);
@@ -257,6 +260,15 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       host_access: (args) => bridge.host('global.host.access', hostAccessInput(args)),
       /** The configured checks, baseline standing and detected checks; replaces every saved check when `checks` is given. */
       checks: (args) => settings['pipeline.tests'](args.checks === undefined ? { op: 'get' } : { op: 'set', checks: args.checks as ChecksToSet }),
+      /** Reads the setup, or changes only the fields given (`null` clears machine or workspace setup). */
+      setup_commands: (args) => {
+        const changes = {
+          ...(args.machineSetup === undefined ? {} : { machine: args.machineSetup as SetupChanges['machine'] }),
+          ...(args.workspaceSetup === undefined ? {} : { workspaceCommand: args.workspaceSetup as string | null }),
+          ...(args.localFiles === undefined ? {} : { localFiles: args.localFiles as string[] }),
+        };
+        return setup['project.setup'](Object.keys(changes).length === 0 ? { op: 'get' } : ({ op: 'set', ...changes } as RpcInput<'project.setup'>));
+      },
       onboarding: (args) => {
         const act = text(args, 'onboarding');
         const mode = args.legacyMode as LegacyRelayMode | undefined;
