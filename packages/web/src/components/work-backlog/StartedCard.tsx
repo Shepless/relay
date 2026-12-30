@@ -4,6 +4,7 @@ import { sliceStatusOf, type MilestoneId, type SessionId, type SliceId } from '@
 import { navigate, projectHref } from '../../layouts/nav';
 import { useLastReady, useView } from '../../transport/react';
 import { useQuickTasks } from '../QuickTaskSection';
+import { workspaceStateOf, type Workspace } from '../worktrees/worktree-state';
 import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { Icon, type IconName } from '../relay/Icon';
@@ -33,7 +34,7 @@ const SHOWN: Readonly<Record<Kind['kind'], { readonly label: string; readonly ic
   quick: { label: 'Quick task', icon: 'wrench' },
 };
 
-const WORKSPACE_STATE: Readonly<Record<'working' | 'handed_off' | 'discarded', { readonly word: string; readonly tone: StatusTone }>> = {
+const WORKSPACE_STATE: Readonly<Record<Workspace['state'], { readonly word: string; readonly tone: StatusTone }>> = {
   working: { word: 'Working', tone: 'building' },
   handed_off: { word: 'Handed off', tone: 'review' },
   discarded: { word: 'Discarded', tone: 'archived' },
@@ -67,7 +68,7 @@ function WorktreeStatus({ projectId, sessionId }: { readonly projectId: string; 
   if (listing === null) return <Loading />;
   const workspace = listing.workspaces.find((each) => each.sessionId === sessionId);
   if (workspace === undefined) return null;
-  const { word, tone } = WORKSPACE_STATE[workspace.state];
+  const { word, tone } = WORKSPACE_STATE[workspaceStateOf(workspace)];
   return <StatusBadge tone={tone}>{word}</StatusBadge>;
 }
 
