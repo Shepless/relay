@@ -36,3 +36,20 @@ test('a stopped git command rejects with the reason it was stopped for', async (
     cleanup();
   }
 });
+
+test('tempRepo copies are independent repositories that start from the same main commit and config', () => {
+  const a = tempRepo();
+  const b = tempRepo();
+  try {
+    const start = (dir: string) => [sh(dir, 'rev-parse', '--abbrev-ref', 'HEAD'), sh(dir, 'rev-parse', 'HEAD'), sh(dir, 'config', 'user.email'), sh(dir, 'config', 'commit.gpgsign')];
+    expect(start(a.repo)).toEqual(start(b.repo));
+    expect(start(a.repo)[0]).toBe('main');
+    const before = start(b.repo)[1];
+    sh(a.repo, 'checkout', '--quiet', '-b', 'side');
+    commit(a.repo, { 'only-a.txt': 'a' });
+    expect([sh(b.repo, 'rev-parse', 'HEAD'), sh(b.repo, 'branch', '--list', 'side'), read(b.repo, 'only-a.txt')]).toEqual([before, '', null]);
+  } finally {
+    a.cleanup();
+    b.cleanup();
+  }
+});

@@ -1,7 +1,7 @@
 // Test-only: never imported by a program. A throwaway git repository on `main` and helpers to commit into it.
 import type { SqlConnection } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Worktrees } from '../index';
@@ -39,6 +39,40 @@ function isolateGitConfig(): () => void {
   };
 }
 
+const starters: { seeded?: string; empty?: string } = {};
+
+/** Builds a starter repository once per worker process, deleted when the process exits. */
+function buildStarter(slot: 'seeded' | 'empty', setup: (repo: string) => void): string {
+  const cached = starters[slot];
+  if (cached) return cached;
+  const restore = isolateGitConfig();
+  try {
+    const repo = join(realpathSync(mkdtempSync(join(tmpdir(), 'relay-git-starter-'))), 'repo');
+    mkdirSync(repo);
+    setup(repo);
+    process.on('exit', () => rmSync(join(repo, '..'), { recursive: true, force: true }));
+    starters[slot] = repo;
+    return repo;
+  } finally {
+    restore();
+  }
+}
+
+const starterRepo = (): string =>
+  buildStarter('seeded', (repo) => {
+    sh(repo, 'init', '--quiet', '-b', 'main');
+    sh(repo, 'config', 'user.name', 'Relay Test');
+    sh(repo, 'config', 'user.email', 'test@relay.invalid');
+    sh(repo, 'config', 'commit.gpgsign', 'false');
+    commit(repo, { 'shared.txt': 'one\ntwo\nthree\n' }, 'initial');
+  });
+
+/** Copies an initialized, commit-less repository on `main` into the new folder `dest`. */
+export function copyEmptyGitRepo(dest: string): void {
+  const empty = buildStarter('empty', (repo) => void sh(repo, 'init', '--quiet', '-b', 'main'));
+  cpSync(empty, dest, { recursive: true });
+}
+
 /**
  * A folder holding `repo/` (a repository on `main` with one commit) and `worktrees/`, with git's inherited config shut
  * out; `cleanup` deletes it all and restores the environment.
@@ -48,12 +82,7 @@ export function tempRepo(): { root: string; repo: string; cleanup: () => void } 
   // canonical, as git reports worktree paths: macOS's temp folder is behind a link
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'relay-git-')));
   const repo = join(root, 'repo');
-  mkdirSync(repo);
-  sh(repo, 'init', '--quiet', '-b', 'main');
-  sh(repo, 'config', 'user.name', 'Relay Test');
-  sh(repo, 'config', 'user.email', 'test@relay.invalid');
-  sh(repo, 'config', 'commit.gpgsign', 'false');
-  commit(repo, { 'shared.txt': 'one\ntwo\nthree\n' }, 'initial');
+  cpSync(starterRepo(), repo, { recursive: true });
   const cleanup = (): void => {
     rmSync(root, { recursive: true, force: true });
     restore();

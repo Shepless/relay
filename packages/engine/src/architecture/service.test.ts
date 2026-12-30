@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { CAPTURED, mockRunner } from '../acp/fixture';
-import { testWorktrees } from '../git/fixture';
+import { copyEmptyGitRepo, testWorktrees } from '../git/fixture';
 import { MergeQueue } from '../git/merge-queue';
 import { LeaseError } from '../pipeline/containment';
 import { PipelineCoordinator } from '../pipeline/coordinator';
@@ -116,7 +116,7 @@ function makeFixture() {
   const root = mkdtempSync(join(tmpdir(), 'relay-arch-service-'));
   const repoDir = join(root, 'repo');
   const recordsDir = join(root, 'records');
-  mkdirSync(repoDir, { recursive: true });
+  copyEmptyGitRepo(repoDir);
   mkdirSync(recordsDir, { recursive: true });
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
 
@@ -128,7 +128,6 @@ function makeFixture() {
     'packages/web/src/screens/Home.ts': 'export const home = () => "ok";\n',
     'packages/server/src/auth/login.ts': 'export const login = (x: number) => (x > 0 ? x : 0);\n',
   });
-  git(repoDir, 'init', '-b', 'main');
   git(repoDir, 'add', '.');
   git(repoDir, 'commit', '-m', 'init');
   const firstCommit = git(repoDir, 'rev-parse', 'HEAD');
