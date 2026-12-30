@@ -75,13 +75,23 @@ test('a hibernated project serves its last synced summary from global.db with no
   engine('p-a').say({ type: 'sync.summary', summary: { ...summary, title: 'folder-name' } });
   expect(store.projects.get('p-a')?.summary.title).toBe('Renamed');
 
-  // repo three-state: omitted keeps the watch (done above by openPulls alone), a name sets it, null stops watching and clears rows
+  // repo three-state: a name starts watching, omitted (remote unreadable) keeps watch, ownership and alerts, null stops and clears them
+  expect(store.githubPulls.watchedRepos()).toEqual([]);
   engine('p-a').say({ type: 'sync.summary', summary, githubRepo: 'o/r' });
-  expect(store.githubPulls.listDue(1_000, 10)).toMatchObject([{ projectId: 'p-a', repo: 'o/r', prNumber: 7 }]);
+  const watched = [{ projectId: 'p-a', repo: 'o/r', watchedSince: 1_000 }];
+  expect(store.githubPulls.watchedRepos()).toEqual(watched);
+  expect(store.githubPulls.adopt('p-a', { repo: 'o/r', prNumber: 8, title: 'Mine', url: 'https://github.com/o/r/pull/8', branch: 'b8' })).toEqual({ ok: true });
+  store.githubPulls.recordObservation('p-a', 7, { headSha: null, ci: 'red', review: null, conflict: null, summary: {}, nextAt: 0 });
+  const held = () => store.githubPulls.listDue(1_000, 10).map((due) => `${due.prNumber}:${due.linked ? 'linked' : ''}${due.adopted ? 'adopted' : ''}`);
+  expect(held()).toEqual(['7:linked', '8:adopted']);
   engine('p-a').say({ type: 'sync.summary', summary });
-  expect(store.githubPulls.listDue(1_000, 10)).toHaveLength(1);
-  engine('p-a').say({ type: 'sync.summary', summary, githubRepo: null });
+  expect(store.githubPulls.watchedRepos()).toEqual(watched);
+  expect(held()).toEqual(['7:linked', '8:adopted']);
+  expect(store.githubPulls.listActiveAlerts('p-a')).toMatchObject([{ prNumber: 7, kind: 'ci', fingerprint: 'red' }]);
+  engine('p-a').say({ type: 'sync.summary', summary, githubRepo: null, openPulls: [] });
+  expect(store.githubPulls.watchedRepos()).toEqual([]);
   expect(store.githubPulls.listDue(1_000, 10)).toEqual([]);
+  expect(store.githubPulls.listActiveAlerts('p-a')).toEqual([]);
 });
 
 test('checked by type alone, a relayed frame is passed on as it came, while a host call outside the allowlist is still refused', async () => {
