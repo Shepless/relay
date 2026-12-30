@@ -21,7 +21,7 @@ function InModal() {
 }
 
 /** The screen on a socket over a fake wire: `show` pushes the `integrations` view, `calls`/`answer`/`fail` follow RPCs, `end` has the server end the view. */
-function renderIntegrations(tab?: 'tools', hosted = false) {
+function renderIntegrations(tab?: 'tools' | 'work', hosted = false) {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -36,6 +36,7 @@ function renderIntegrations(tab?: 'tools', hosted = false) {
   const latest = (name: string) => sent.findLast((message) => message.call?.name === name)?.callId;
   return {
     show: (connections: object[], mcpServers: object[] = []) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'integrations')?.subId, rev: ++rev, view: { name: 'integrations', value: { catalog: INTEGRATION_CATALOG, connections, mcpServers } } }),
+    host: (gh: object) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'host')?.subId, rev: ++rev, view: { name: 'host', value: { version: '1', updateAvailable: null, capabilities: { gh, docker: { installed: true, state: 'ready', version: null, detail: null, daemonRunning: true, composeAvailable: true, viaSidecar: false } } } } }),
     calls: (name: string) => sent.filter((message) => message.call?.name === name).map((message) => message.call?.input),
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: latest(name), answer: { name, output } }),
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: latest(name), error: { code: 'failed', message } }),
@@ -158,7 +159,6 @@ test('a blocked Sign in tab shows the URL as a link and a paste field that finis
 });
 test('Add connection opens the catalog: Docker / OCI registry opens the registry modal, a preset or Custom opens the MCP form', async () => {
   const screen = renderIntegrations();
-  await screen.show([]);
   click('Add connection');
   entry('Docker / OCI registry');
   expect(dialog()).not.toBeNull();
@@ -280,4 +280,14 @@ test('testing a saved registry disables another test until the RPC settles', asy
   expect(button('Testing…', hub).disabled).toBe(true);
   await screen.fail('integrations.connections', 'server busy');
   expect(button('Test', hub).disabled).toBe(false);
+});
+
+test('Work & docs shows the host gh sign-in with no token field, and the hint when gh is not signed in', async () => {
+  const screen = renderIntegrations('work');
+  await screen.host({ installed: true, state: 'needs_auth', version: null, detail: null });
+  const github = find<HTMLElement>('article[aria-label="GitHub, work and docs"]');
+  expect([github.textContent, document.querySelector('input')]).toEqual([expect.stringContaining('gh not signed in'), null]);
+  expect(github.textContent).toContain('gh auth login');
+  await screen.host({ installed: true, state: 'ready', version: null, detail: null });
+  expect(github.textContent).toContain('Connected');
 });

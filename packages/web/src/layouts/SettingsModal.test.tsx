@@ -248,7 +248,7 @@ test('desktop keeps full settings tab labels while phone uses shortened touch la
   act(() => void window.history.replaceState(null, '', '#/p/p1/work?settings=subscriptions'));
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   await settle();
-  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Accounts', 'Usage & burn', 'Registries', 'Agent tools']);
+  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Accounts', 'Usage & burn', 'Registries', 'Agent tools', 'Work & docs']);
   act(() => void window.history.replaceState(null, '', '#/p/p1/work?settings=workers'));
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   await settle();

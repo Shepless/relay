@@ -327,3 +327,23 @@ test('Test registry access checks the primary and every companion repository and
   await screen.fail('integrations.connections', 'registry unreachable');
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
 });
+
+test('Pull request alerts and the Issues & Docs Work source save at once through external.items, filters only for GitHub Issues', async () => {
+  const screen = await setup({ connected: true });
+  await screen.show('host', host('ready', 'ready'));
+  const issues = { workSource: 'local', githubPrAlerts: true, githubIssueFilter: {} };
+  await screen.answer('external.items', { op: 'settings', settings: issues });
+  expect(stages().at(-1)).toContain('Issues & Docs');
+  expect(field('Label filter')).toBeNull();
+  act(() => (document.querySelector('button[role="switch"][aria-label="Pull request alerts"]') as HTMLButtonElement).click());
+  await screen.answer('external.items', { op: 'settings', settings: { ...issues, githubPrAlerts: false } });
+  choose('Work source', 'GitHub Issues');
+  await screen.answer('external.items', { op: 'settings', settings: { ...issues, githubPrAlerts: false, workSource: 'github' } });
+  type('Label filter', ' bug ');
+  type('Milestone filter', 'v2');
+  act(() => button('Save filters').click());
+  expect(screen.calls('external.items')).toEqual([
+    { op: 'settings_get' }, { op: 'settings_set', githubPrAlerts: false }, { op: 'settings_set', workSource: 'github' },
+    { op: 'settings_set', githubIssueFilter: { label: 'bug', milestone: 'v2' } },
+  ]);
+});

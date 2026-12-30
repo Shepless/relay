@@ -385,7 +385,7 @@ interface SettingsPageProps {
 /** Each Settings section; Workflows offers the project the owner is in its overrides. */
 const SETTINGS_PAGES: Record<SettingsSection, (props: SettingsPageProps) => ReactNode> = {
   general: ({ themePreference, tab }) => <SystemSettings themePreference={themePreference} section="general" tab={tab} />,
-  subscriptions: ({ tab }) => (tab === 'registries' || tab === 'tools' ? <Integrations tab={tab} /> : <Subscriptions tab={tab} />),
+  subscriptions: ({ tab }) => (tab === 'registries' || tab === 'tools' || tab === 'work' ? <Integrations tab={tab} /> : <Subscriptions tab={tab} />),
   workers: () => <Workers />,
   workflows: ({ projectId }) => <Workflows key={projectId ?? 'none'} projectId={projectId} />,
   server: ({ themePreference, tab }) => <SystemSettings themePreference={themePreference} section="server" tab={tab} />,

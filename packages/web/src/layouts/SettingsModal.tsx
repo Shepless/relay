@@ -13,7 +13,7 @@ import { closeSettings, navigate, SETTINGS_NAV, SETTINGS_TABS, settingsOverlayHr
 const TAB_LABEL: Readonly<Record<string, string>> = {
   appearance: 'Appearance', lead: 'Lead', notifications: 'Notifications', rules: 'House rules',
   accounts: 'Accounts', usage: 'Usage & burn',
-  registries: 'Registries', tools: 'Agent tools',
+  registries: 'Registries', tools: 'Agent tools', work: 'Work & docs',
   access: 'Access & Network', updates: 'Updates', resources: 'Resources', upkeep: 'Upkeep',
 };
 
@@ -23,6 +23,7 @@ const TAB_SHORT_LABEL: Readonly<Record<string, string>> = {
   rules: 'Rules',
   usage: 'Usage',
   tools: 'Tools',
+  work: 'Work',
   access: 'Access',
   resources: 'Load',
 };

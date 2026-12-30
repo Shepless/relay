@@ -40,7 +40,7 @@ export type SettingsSection = (typeof SETTINGS_NAV)[number]['id'];
 /** Each section's tabs in display order: the first is the default, and none means one panel with no tab bar. */
 export const SETTINGS_TABS: Readonly<Record<SettingsSection, readonly string[]>> = {
   general: ['appearance', 'lead', 'notifications', 'rules'],
-  subscriptions: ['accounts', 'usage', 'registries', 'tools'],
+  subscriptions: ['accounts', 'usage', 'registries', 'tools', 'work'],
   workers: [],
   workflows: [],
   server: ['access', 'updates', 'resources', 'upkeep'],
@@ -141,7 +141,7 @@ const tabOf = (section: SettingsSection, tab: string | null): string | null => (
 
 /** The overlay a section name and tab mean, the retired `connections` section and `server` Workers and Host tabs included. */
 function settingsOf(name: string, tab: string | null): SettingsOverlay {
-  if (name === 'connections' || name === 'integrations') return { section: 'subscriptions', tab: tab === 'tools' ? 'tools' : 'registries' };
+  if (name === 'connections' || name === 'integrations') return { section: 'subscriptions', tab: tab === 'tools' || tab === 'work' ? tab : 'registries' };
   if (name === 'server' && (tab === 'workers' || tab === 'host')) return { section: 'workers', tab: null };
   const section = sectionOf(name);
   return { section, tab: tabOf(section, tab) };

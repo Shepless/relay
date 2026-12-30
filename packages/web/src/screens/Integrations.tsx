@@ -13,6 +13,7 @@ import { Column, Text } from '../components/relay/Layout';
 import { ActionMenu } from '../components/relay/Menu';
 import { EmptyState, FlatGroup, FlatList, FlatListRow } from '../components/relay/Panel';
 import type { StatusTone } from '../components/relay/Status';
+import { ghHint, useHostTools } from '../components/host-tools';
 import { ago } from '../components/work-index';
 import { SettingsModalChrome } from '../layouts/SettingsModal';
 import { useLocation } from '../layouts/nav';
@@ -35,7 +36,7 @@ const STATUS: Readonly<Record<IntegrationConnection['status'], { readonly label:
 /** What the registry modal is open on: a new connection, or a saved one (token field first when it still needs one). */
 type Editing = { readonly connection: IntegrationConnection | null; readonly focusToken: boolean };
 
-type ConnectionsTab = 'registries' | 'tools';
+type ConnectionsTab = 'registries' | 'tools' | 'work';
 
 /**
  * Connections (`?settings=subscriptions.registries` / `.tools`): container registries and agent tool servers, one tab each, with one Add
@@ -45,7 +46,8 @@ export function Integrations({ tab }: { readonly tab?: string | undefined }) {
   const location = useLocation();
   // bumped by Retry, so a failed read subscribes afresh
   const [attempt, setAttempt] = useState(0);
-  const active: ConnectionsTab = (tab ?? location.settings?.tab) === 'tools' ? 'tools' : 'registries';
+  const wanted = tab ?? location.settings?.tab;
+  const active: ConnectionsTab = wanted === 'tools' || wanted === 'work' ? wanted : 'registries';
   return <IntegrationsScreen key={attempt} tab={active} onRetry={() => setAttempt((count) => count + 1)} />;
 }
 
@@ -65,7 +67,9 @@ function IntegrationsScreen({ tab, onRetry }: { readonly tab: ConnectionsTab; re
   const tools = listing?.mcpServers.length;
   const tabCounts = useMemo(() => ({ registries, tools }), [registries, tools]);
   let body: ReactNode;
-  if (listing !== null) {
+  if (tab === 'work') {
+    body = <WorkAndDocsTab />;
+  } else if (listing !== null) {
     body = tab === 'tools'
       ? <ToolsTab servers={listing.mcpServers} onAdd={add} onEdit={(server) => setServerId(server.id)} onRemove={setRemovingServer} />
       : <RegistriesTab connections={listing.connections} onAdd={add} onEdit={(connection, focusToken) => setEditing({ connection, focusToken })} onRemove={setRemoving} />;
@@ -76,7 +80,7 @@ function IntegrationsScreen({ tab, onRetry }: { readonly tab: ConnectionsTab; re
     <>
       <SettingsModalChrome
         tabCounts={tabCounts}
-        tabActions={phone
+        tabActions={tab === 'work' ? undefined : phone
           ? <IconButton icon="plus" label="Add connection" variant="primary" size="md" onClick={add} />
           : <Button size="sm" variant="primary" icon="plus" onClick={add}>Add connection</Button>}
       />
@@ -141,7 +145,7 @@ function ReadFailure({ message, onRetry }: { readonly message: string; readonly 
 }
 
 function Loading({ tab }: { readonly tab: ConnectionsTab }) {
-  const label = tab === 'tools' ? 'MCP servers' : 'Container registries';
+  const label = tab === 'tools' ? 'MCP servers' : tab === 'work' ? 'Work & docs' : 'Container registries';
   return (
     <div role="status" aria-busy="true" aria-label="Loading connections">
       <FlatGroup label={label} className="max-md:-mx-4">
@@ -347,4 +351,33 @@ function ConnectionNote({ connection, tested }: { readonly connection: Integrati
     );
   }
   return null;
+}
+
+/** The host's GitHub sign-in, as the Pipeline's GitHub features use it: there is no token to paste, only `gh` on the host. */
+function WorkAndDocsTab() {
+  const { gh } = useHostTools();
+  const hint = ghHint(gh, 'use GitHub issues and pull requests');
+  const status = gh === undefined ? { tone: 'planned', label: 'Checking…' } as const
+    : gh.state === 'ready' ? { tone: 'completed', label: 'Connected' } as const
+      : { tone: 'needs_user', label: gh.state === 'missing' ? 'gh not installed' : 'gh not signed in' } as const;
+  return (
+    <FlatGroup label="Work & docs" className="max-md:-mx-4">
+      <FlatList aria-label="Work and docs connections">
+        <FlatListRow className={CONNECTION_TILE_DIVIDER}>
+          <article aria-label="GitHub, work and docs" className="grid min-w-0 grid-cols-[2.25rem_minmax(0,1fr)] items-start gap-x-3 px-4 py-3 md:px-3">
+            <BrandIcon name="github" size={20} tile />
+            <Column gap={0} className="min-w-0 gap-0.5">
+              <div className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <Text variant="label" truncate as="h3">GitHub</Text>
+                <ConnectionStatus tone={status.tone} label={status.label} />
+              </div>
+              <Text variant="small" muted as="p" className="wrap-anywhere">
+                {hint ?? 'Uses this machine’s gh sign-in for pull request alerts and issues. No token to add; each project turns them on under Pipeline.'}
+              </Text>
+            </Column>
+          </article>
+        </FlatListRow>
+      </FlatList>
+    </FlatGroup>
+  );
 }

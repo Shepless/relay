@@ -1,9 +1,10 @@
-// Project settings → Pipeline: the project's whole delivery path, top to bottom in four numbered stages — Code & PRs,
-// Builds & Releases, Preview and Agent Tools. Stages 1–2 share one `release.settings` read; each stage owns its other data.
+// Project settings → Pipeline: the project's whole delivery path, top to bottom in five numbered stages — Code & PRs,
+// Builds & Releases, Preview, Agent Tools and Issues & Docs. Stages 1–2 share one `release.settings` read; each stage owns its other data.
 import type { RpcOutput } from '@relay-v3/contract';
 import { useTransport } from '../transport/react';
 import { ConnectionStatus } from './McpCard';
 import { PipelineStage, StageRow, StageSettingRow } from './PipelineStage';
+import { PipelineIssuesStage, PrAlertsRow, useGithubSettings, type GithubSettingsState } from './PipelineIssuesStage';
 import { PipelinePreviewStage } from './PipelinePreviewStage';
 import { PipelinePublishStage } from './PipelinePublishStage';
 import { ProjectMcpPanel } from './ProjectMcpPanel';
@@ -31,19 +32,21 @@ export function ProjectPipelinePanel({ projectId }: { readonly projectId: string
   const read = () => socket.call('release.settings', { op: 'get' }, projectId);
   const remote = useRemote(read);
   const set: Save = (changes) => void remote.run(() => socket.call('release.settings', { op: 'set', changes }, projectId));
+  const github = useGithubSettings(projectId);
   const answer = remote.value;
   const target = answer?.settings.targetBranch ?? DEFAULT_BRANCH;
   return (
     <>
       <PipelineStage step={1} title="Code & PRs" sub="Where finished slices land.">
         {answer === null ? <ReadingRow error={remote.error} onRetry={() => void remote.run(read, 'Could not read')} /> : (
-          <CodeAndPrs answer={answer} target={target} busy={remote.busy} set={set} />
+          <CodeAndPrs answer={answer} target={target} busy={remote.busy} set={set} alerts={github} />
         )}
         {answer !== null && remote.failed !== null && <StageRow><ErrorNote {...remote.failed} /></StageRow>}
       </PipelineStage>
       <PipelinePublishStage projectId={projectId} target={target} policy={answer?.settings.releasePolicy ?? 'manual'} ready={answer !== null} busy={remote.busy} set={set} />
       <PipelinePreviewStage projectId={projectId} />
       <ProjectMcpPanel projectId={projectId} />
+      <PipelineIssuesStage state={github} repo={answer?.status?.github.repo} />
     </>
   );
 }
@@ -62,7 +65,7 @@ function ReadingRow({ error, onRetry }: { readonly error: string | null; readonl
   );
 }
 
-function CodeAndPrs({ answer: { settings, status }, target, busy, set }: { readonly answer: Answer; readonly target: string; readonly busy: boolean; readonly set: Save }) {
+function CodeAndPrs({ answer: { settings, status }, target, busy, set, alerts }: { readonly answer: Answer; readonly target: string; readonly busy: boolean; readonly set: Save; readonly alerts: GithubSettingsState }) {
   return (
     <>
       <TargetBranch saved={target} busy={busy} set={set} />
@@ -74,6 +77,7 @@ function CodeAndPrs({ answer: { settings, status }, target, busy, set }: { reado
       )}
       <DeliveryMode settings={settings} target={target} github={status?.github} busy={busy} set={set} />
       <AutoPush settings={settings} target={target} busy={busy} set={set} />
+      <PrAlertsRow state={alerts} connected={status?.github.connected ?? false} />
     </>
   );
 }
