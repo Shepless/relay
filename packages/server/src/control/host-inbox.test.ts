@@ -219,6 +219,6 @@ test('GitHub pull-request alerts reach the Inbox live as they change, name the f
   store.githubPulls.recordObservation('p-a', 7, seen(null, 'c2@', null));
   expect(listed(inbox)).toEqual(['github_review']);
   // closed or merged: nothing left to do, so nothing is listed
-  store.githubPulls.syncProjectPulls('p-a', []);
+  store.githubPulls.resolve('p-a', 7);
   expect(inbox.view()).toEqual({ items: [], snoozed: [] });
 });

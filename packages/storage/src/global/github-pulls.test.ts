@@ -170,6 +170,13 @@ test('switching alerts off resolves every row of the project and watching again 
   expect(held(db).map((r) => r.r)).toEqual([2000, 2000]);
   expect(pulls.watchedRepos()).toEqual([]);
   expect(pulls.listDue(10_000, 10)).toEqual([]);
+  // rows reported before the project's repository was ever recorded: alerts-off clears them, watching that repository keeps them
+  pulls.syncProjectPulls('p2', [pull(3)]);
+  pulls.setProjectRepo('p2', null);
+  expect(held(db).map((r) => r.r)).toEqual([2000, 2000, 2000]);
+  pulls.syncProjectPulls('p2', [pull(3)]);
+  pulls.setProjectRepo('p2', 'O/R');
+  expect(held(db).map((r) => r.r)).toEqual([2000, 2000, null]);
 });
 
 test('a pull request the engine stops reporting is looked at now with its first-look and takeover facts, and a baseline review is dismissed in the same write', () => {

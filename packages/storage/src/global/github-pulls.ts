@@ -132,10 +132,15 @@ export class GithubPullsStore {
     this.conn.transaction(() => {
       const key = repo === null ? null : repoKey(repo);
       const current = this.conn.prepare('SELECT repo FROM github_project_repos WHERE project_id = ?').get(projectId) as { repo: string } | undefined;
-      if ((current?.repo ?? null) === key) return;
-      const resolved = this.conn.prepare('UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND resolved_at IS NULL').run(now, projectId).changes;
-      if (key === null) this.conn.prepare('DELETE FROM github_project_repos WHERE project_id = ?').run(projectId);
-      else this.conn.prepare('INSERT OR REPLACE INTO github_project_repos (project_id, repo, watched_since) VALUES (?, ?, ?)').run(projectId, key, now);
+      if (key !== null && current?.repo === key) return;
+      // decided by the project's rows, not its watch row, so rows written before the repository was reported still clear
+      const resolved =
+        key === null
+          ? this.conn.prepare('UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND resolved_at IS NULL').run(now, projectId).changes
+          : this.conn.prepare('UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND resolved_at IS NULL AND repo <> ?').run(now, projectId, key).changes;
+      if (key === null) {
+        if (current !== undefined) this.conn.prepare('DELETE FROM github_project_repos WHERE project_id = ?').run(projectId);
+      } else this.conn.prepare('INSERT OR REPLACE INTO github_project_repos (project_id, repo, watched_since) VALUES (?, ?, ?)').run(projectId, key, now);
       if (Number(resolved) > 0) this.conn.changed('github_pulls', projectId);
     });
   }

@@ -96,7 +96,7 @@ test('switching pull-request alerts off clears the watched pull requests, so not
   const t = setup(3);
   await t.watcher.tick();
   expect(t.store.githubPulls.listActiveAlerts('w0').length).toBeGreaterThan(0);
-  for (let i = 0; i < 3; i++) t.store.githubPulls.syncProjectPulls(`w${i}`, []); // what an engine reports with alerts off
+  for (let i = 0; i < 3; i++) t.store.githubPulls.setProjectRepo(`w${i}`, null); // what an engine reports with alerts off
   t.calls.length = 0;
   t.clock.now += 10 * MIN;
   await t.watcher.tick();
