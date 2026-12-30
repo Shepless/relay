@@ -3,9 +3,8 @@
 import type { WorkerCheckInput } from '@relay-v3/contract';
 import { constants, createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, open, readdir, realpath, stat, type FileHandle } from 'node:fs/promises';
-import { dirname, join, posix, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, normalize, posix, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { validateRecipePaths, within } from './workspace-setup';
 
 type Staged = WorkerCheckInput['staged'];
 
@@ -14,9 +13,23 @@ const MAX_BYTES = 1024 ** 3;
 const MAX_ENTRIES = 20_000;
 const READ_BYTES = 256 * 1024;
 
+const within = (root: string, path: string): boolean => {
+  const inside = relative(root, path);
+  return inside === '' || (inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside));
+};
+
+/** Refuses a list that is not repository-relative paths inside the repository. */
+function checkPaths(value: unknown): void {
+  if (!Array.isArray(value) || value.some((path) => typeof path !== 'string')) throw new Error('The setup files must be a list of repository-relative paths');
+  for (const path of value as string[]) {
+    const inside = normalize(path);
+    if (isAbsolute(path) || inside === '.' || inside === '..' || inside.startsWith(`..${sep}`)) throw new Error(`${path} is not inside the repository`);
+  }
+}
+
 /** Packs what `repoDir` has of the Setup's local files into `to`; throws when any of it cannot be sent as it is. */
 export async function packFiles(repoDir: string, files: readonly string[], to: string, signal: AbortSignal): Promise<Staged> {
-  validateRecipePaths('copy', files);
+  checkPaths(files);
   const root = await realpath(repoDir);
   const output = await open(to, 'wx', 0o600);
   const staged = new Map<string, Staged[number]>();

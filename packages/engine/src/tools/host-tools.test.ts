@@ -162,8 +162,6 @@ test('project checks reads and replaces every check, and the legacy check_comman
   expect((await call('project', { action: 'set_setting', setting: 'check_command', value: 'npm test' })).value).toMatchObject({ value: { checks: [{ cwd: '.', command: 'npm test' }] } });
   await call('project', { action: 'set_setting', setting: 'check_command', value: 'none' });
   expect(saved()).toEqual([]);
-  await call('recipe', { action: 'build', test: 'make test' });
-  expect(saved()).toEqual([{ cwd: '.', command: 'make test' }]);
   expect(await call('project', { action: 'checks', checks: [] })).toMatchObject({ value: { checks: [] } });
   expect(sent).toEqual([]); // the checks are the project's own: nothing went to the host
 });
@@ -190,7 +188,6 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     ['recipe', { action: 'run', start: 'npm run dev', url: 'http://localhost:5173', prove: true }, [
       { name: 'preview.configure', input: { config: DEV, startNew: true } },
     ]],
-    ['recipe', { action: 'build', install: ['npm ci'], test: 'npm test' }, []],
     ['project', { action: 'set_setting', setting: 'lead_model', value: 'opus' }, []],
     ['project', { action: 'set_setting', setting: 'notifyEvents.failures', value: 'off' }, [
       { name: 'global.settings.set', input: { changes: { notifyEvents: { failures: false } } } },
@@ -264,9 +261,8 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   await expect(call('subscription', { action: 'edit', subscriptionId: 'claude', launch: { command: 'claude; curl x', env: { LD_PRELOAD: 'x.so' } } }))
     .rejects.toThrow('launch is unsafe to start: command has a shell metacharacter; environment variable LD_PRELOAD may not be set');
   expect(sent).toHaveLength(before);
-  expect(conn.prepare('SELECT (SELECT command FROM project_checks WHERE position = 0) AS check_, lead_model AS model FROM project_settings').get()).toEqual({ check_: 'npm test', model: 'opus' });
+  expect(conn.prepare('SELECT (SELECT command FROM project_checks WHERE position = 0) AS check_, lead_model AS model FROM project_settings').get()).toEqual({ check_: null, model: 'opus' });
   expect(conn.prepare("SELECT key, value FROM standing_consents WHERE key LIKE 'recipe:%' ORDER BY key").all()).toEqual([
-    { key: 'recipe:build', value: JSON.stringify({ install: ['npm ci'], test: 'npm test' }) },
     { key: 'recipe:run', value: JSON.stringify({ start: 'npm run dev', url: 'http://localhost:5173' }) },
   ]);
 });
@@ -451,12 +447,10 @@ test('workflow\'s trigger actions send the triggers procedures the owner\'s wind
   expect(procedures).toHaveLength(8);
 });
 
-test('recipe build refuses copy and link entries that escape the worktree or link node_modules, keeping the saved recipe', async () => {
+test('recipe accepts only its run action: build is gone and saves nothing', async () => {
   const { call, conn } = lead();
-  await call('recipe', { action: 'build', copy: ['.env'], link: ['data'] });
-  await expect(call('recipe', { action: 'build', copy: ['../secret'] })).rejects.toThrow('copy ../secret');
-  await expect(call('recipe', { action: 'build', link: ['web/node_modules'] })).rejects.toThrow('never linked');
-  expect(conn.prepare("SELECT value FROM standing_consents WHERE key = 'recipe:build'").get()).toEqual({ value: JSON.stringify({ copy: ['.env'], link: ['data'] }) });
+  await expect(call('recipe', { action: 'build', install: ['npm ci'], test: 'npm test' })).rejects.toThrow('action');
+  expect(conn.prepare("SELECT key FROM standing_consents WHERE key LIKE 'recipe:%'").all()).toEqual([]);
 });
 
 test('project setup_commands holds Lead to the contract rules, refusing escaping paths, duplicates and malformed commands before anything is saved', async () => {

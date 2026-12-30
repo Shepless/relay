@@ -531,13 +531,9 @@ const ACTION_SETS = {
       start: str('The command that starts it.'), stop: str('The command that stops it.'), url: str('Where it is reached once running.'),
       content: texts('Paths of content it serves.'), backup: str('The command that backs up its data.'), restore: str('The command that restores a backup.'),
       prove: bool('Start it now to prove the recipe works.'),
-      install: texts('Commands that install its dependencies.'), test: str('The command that tests it: the project check.'),
-      link: texts('Paths linked into each worktree.'), copy: texts('Paths copied into each worktree.'),
-      ports: list(obj({ name: text('What listens on it.'), port: int('The port number.', 1) }), 'Ports it listens on.'), data: texts('Paths holding its data.'),
     },
     actions: {
       run: { does: 'Save how the product is run.', takes: ['start', 'stop', 'url', 'content', 'backup', 'restore', 'prove'] },
-      build: { does: 'Save how the product is built.', takes: ['install', 'test', 'link', 'copy', 'ports', 'data'] },
     },
   },
   project: {
@@ -947,7 +943,7 @@ export const TOOL_SCHEMAS = {
   work: actionTool('Work backlog', 'Browse the project\'s backlog (Relay\'s own or a connected tracker), read and, where it can be edited here, add or change items, and start a Quick task, a Build Plan or a pairing conversation from one.', ACTION_SETS.work),
   external_read: actionTool('Read GitHub', 'Read the project\'s GitHub setup and Issues: its Work Source settings, a page of issues, one issue in full, and the links between issues and work.', ACTION_SETS.external_read),
   external: actionTool('GitHub', 'Change the Work Source and GitHub alert settings, start work from an issue, remove an issue link, and act on a GitHub pull-request alert.', ACTION_SETS.external),
-  recipe: actionTool('Recipe', 'Save how the product is run or built.', ACTION_SETS.recipe),
+  recipe: actionTool('Recipe', 'Save how the product is run.', ACTION_SETS.recipe),
   // Settings, set-up and the host's AI tools
   project: actionTool('Project', 'The project\'s settings, set-up items and house rules, how the host listens and signs people in, and asking the owner to remove it.', ACTION_SETS.project),
   ai_tools: tool('AI tools', 'The host\'s AI tools (subscriptions) and its workflows; the presets and registry agents a subscription can be added '

@@ -1,9 +1,8 @@
-// Lead's tools whose data the host owns: the preview and running product, its run and build
+// Lead's tools whose data the host owns: the preview and running product, its run
 // recipes, its settings (the project's own in `project.db`, the host's over the bridge), and the host's AI tools and
 // workflows. Reads of what the host last pushed come from the snapshots at once; everything else goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
 import { launchConfigProblems, legacyRecipeToConfig, RPC_CATALOG, type LaunchConfig, type LegacyRelayMode, type RpcHandlerMap, type RpcInput } from '@relay-v3/contract';
 import { findListedPath, type SqlConnection } from '@relay-v3/storage';
-import { validateRecipePaths } from '../execution/workspace-setup';
 import { RecipeStore } from '../recipes/store';
 import { capturePreviewScreenshot, inspectPreviewSnapshot, type InspectViewport } from '../visual-qa/preview-inspect';
 import { onboardingHandlers } from '../views/onboarding-handlers';
@@ -239,19 +238,11 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       run: async (args) => {
         const { prove, ...given } = args as { prove?: boolean } & Record<string, unknown>;
         if (Object.keys(given).length === 0) throw new Error('say what changes: start, stop, url, content, backup or restore');
-        const next: Record<string, unknown> = { ...recipes.read('run'), ...given };
+        const next: Record<string, unknown> = { ...recipes.read(), ...given };
         if (typeof next.start !== 'string' || next.start.trim() === '') throw new Error('Relay does not know how to run this project yet, so give its start command');
         await bridge.host('preview.configure', { config: legacyRecipeToConfig(next.start), startNew: prove === true });
-        recipes.save('run', next, now());
+        recipes.save(next, now());
         return { saved: Object.keys(given), started: prove === true };
-      },
-      /** Keeps the whole build recipe in the project's records; its test command becomes the project check. */
-      build: async (args) => {
-        if (Object.keys(args).length === 0) throw new Error('say what changes: install, test, link, copy, ports or data');
-        for (const kind of ['copy', 'link'] as const) if (args[kind] !== undefined) validateRecipePaths(kind, args[kind]);
-        if (args.test !== undefined) await settings['pipeline.tests']({ op: 'set', command: text(args, 'test') });
-        recipes.save('build', { ...recipes.read('build'), ...args }, now());
-        return { saved: Object.keys(args) };
       },
     },
     project: {

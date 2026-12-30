@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { backToBranch, changedPaths, clearRunRefs, currentBranch, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
-import type { InstallOptions } from '../execution/workspace-setup';
+
 import { checkpointWorkspace, commandEnv, ensureWorkspace, invalidateWorkspaceStamp, type WorkspaceOptions } from '../execution/setup-runner';
 import type { LeaseGrant } from '../pipeline/containment';
 import { needOf } from '../pipeline/machine-need';
@@ -106,8 +106,8 @@ export class Worktrees {
     private readonly conn: SqlConnection,
     readonly project: GitProject,
     private readonly now: () => number = Date.now,
-    /** How a build recipe's install commands run: under a `test` lease, contained, timed out. */
-    private readonly install: InstallOptions = {},
+    /** How the project's setup runs: under a `test` lease, and told of each process it launches. */
+    private readonly install: Pick<WorkspaceOptions, 'lease' | 'onLaunch'> = {},
   ) {}
 
   /** The commit `main` is on now. */
@@ -116,9 +116,9 @@ export class Worktrees {
   }
 
   /**
-   * A fresh build worktree for `runId` on a new `branch` made from `main`, its dependencies set up by the saved build
-   * recipe, ready to build in. It is made from `main` unless `baseCommit` says otherwise (a milestone branch's tip). A setup
-   * that fails removes the worktree and throws `WorktreeSetupError`. With `deferSetup` (the work runs elsewhere) nothing
+   * A fresh build worktree for `runId` on a new `branch` made from `main`, its dependencies set up by the project's Setup
+   * Setup, ready to build in. It is made from `main` unless `baseCommit` says otherwise (a milestone branch's tip). A setup
+   * that fails removes the worktree and throws a `SetupError`. With `deferSetup` (the work runs elsewhere) nothing
    * is set up yet: the worktree is marked for `setUpIfPending`.
    */
   async createBuild(runId: string, branch: string, baseCommit?: string, { deferSetup = false }: { readonly deferSetup?: boolean } = {}): Promise<Worktree> {
@@ -186,7 +186,7 @@ export class Worktrees {
   }
 
   /** The project's declared tools as commands run in `path` should see them: prepared on first use, then found in the cache. */
-  toolsEnv(path: string, options: Pick<InstallOptions, 'signal' | 'onOutput'> = {}): Promise<Readonly<Record<string, string>>> {
+  toolsEnv(path: string, options: Pick<WorkspaceOptions, 'signal' | 'onOutput'> = {}): Promise<Readonly<Record<string, string>>> {
     return commandEnv(toolsInput(this.conn, this.project, path), { ...options, onLaunch: this.install.onLaunch });
   }
 
@@ -202,7 +202,7 @@ export class Worktrees {
 
   /**
    * A throwaway detached worktree at `baseCommit` (no branch is made), optionally tied to `runId` (null outside a run),
-   * for replaying work; with `install` its dependencies are set up by the saved build recipe. A missing commit or a failed
+   * for replaying work; with `install` its dependencies are set up by the project's Setup. A missing commit or a failed
    * setup removes it and throws.
    */
   async createReplay(runId: string | null, baseCommit: string, { install }: { readonly install: boolean }): Promise<Worktree> {
@@ -215,7 +215,7 @@ export class Worktrees {
    * The managed preview worktree of a milestone, on its `branch` (made from `baseCommit` when the branch is new), under
    * the id `milestone-<id>` and tied to no run, so `recover` keeps it. One already there is returned as it is; one whose
    * folder was lost is checked out again on the same branch, its commits intact. A new or restored one has its
-   * dependencies set up; a setup that fails removes the folder, keeps the branch, and throws `WorktreeSetupError`.
+   * dependencies set up; a setup that fails removes the folder, keeps the branch, and throws a `SetupError`.
    */
   ensureMilestoneWorktree(milestoneId: string, branch: string, baseCommit: string): Promise<Worktree> {
     const running = this.milestoneBuilds.get(milestoneId);

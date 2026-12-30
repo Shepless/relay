@@ -18,7 +18,6 @@ import { reviewerCount, reviewRound } from './dual-review';
 import { loadReviewHistory, rereviewSection, scopeWarningsSection, type ReviewScope } from './review-scope';
 import { fetchRemoteBranch, fetchRemoteTarget, MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { rollupOf, type RanCheck } from '../execution/check-execution';
-import { WorktreeSetupError } from '../execution/workspace-setup';
 import { SetupError } from '../execution/setup-command';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../files/prompt';
@@ -624,7 +623,7 @@ function modelStep(deps: LiveDeps): StepAdapter {
         return await placedTurn(deps, context, routed);
       } catch (error) {
         if (error instanceof NoMachineError) return heldForMachine(error);
-        return failed(reasonOf(error), routed.route, error instanceof WorktreeSetupError || error instanceof SetupError ? 'did_not_run' : abortKind(context, 'runner_error'));
+        return failed(reasonOf(error), routed.route, error instanceof SetupError ? 'did_not_run' : abortKind(context, 'runner_error'));
       }
     },
   };
