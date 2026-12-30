@@ -1,7 +1,8 @@
 // node --test relay-v3/fitness/: each structural gate fails on its violating fixture (`npm run lint` and `npm run knip` prove the clean tree passes them).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -15,29 +16,32 @@ const KNIP = join(ROOT, 'node_modules', '.bin', 'knip');
 
 const OXLINT = join(ROOT, 'node_modules', '.bin', 'oxlint');
 
-/** Runs Oxlint over repo-relative paths and returns each diagnostic as `path:line:rule` (rule without its plugin wrapper). */
-function oxlint(paths, extra = []) {
-  const run = spawnSync(OXLINT, ['--format', 'json', ...extra, ...paths], { cwd: ROOT, encoding: 'utf8' });
+/** Runs Oxlint over `paths` (relative to `cwd`) and returns each diagnostic as `path:line:rule` (rule without its plugin wrapper). */
+function oxlint(paths, extra = [], cwd = ROOT) {
+  const run = spawnSync(OXLINT, ['--format', 'json', ...extra, ...paths], { cwd, encoding: 'utf8' });
   const { diagnostics } = JSON.parse(run.stdout);
-  return diagnostics.map((d) => `${d.filename}:${d.labels[0].span.line}:${/\((.*)\)/.exec(d.code)?.[1] ?? d.code}`);
+  return diagnostics.map((d) => `${d.filename.replaceAll('\\', '/')}:${d.labels[0].span.line}:${/\((.*)\)/.exec(d.code)?.[1] ?? d.code}`);
 }
 
-let fixtureCount = 0;
-/** Lints each `{ path, code }` as if it sat at that repo-relative path (the config applies per path), then removes it. */
+/**
+ * Lints each `{ path, code }` as if it sat at that repo-relative path (the config's overrides match per path).
+ * Fixtures go into a throwaway root holding a copy of the config, never into the live tree that knip and tsc scan in parallel.
+ * Returns the sorted `line:rule` findings of each fixture, keyed by its path.
+ */
 function oxlintCode(files) {
-  const written = files.map(({ path, code }) => {
-    const file = join(dirname(path), `__gate-fixture-${process.pid}-${fixtureCount++}${path.endsWith('x') ? '.tsx' : '.ts'}`);
-    writeFileSync(join(ROOT, file), code);
-    return file;
-  });
+  const root = mkdtempSync(join(tmpdir(), 'relay-oxlint-'));
   try {
-    return oxlint(written);
+    copyFileSync(join(ROOT, '.oxlintrc.json'), join(root, '.oxlintrc.json'));
+    for (const { path, code } of files) {
+      mkdirSync(join(root, dirname(path)), { recursive: true });
+      writeFileSync(join(root, path), code);
+    }
+    const findings = oxlint(files.map((f) => f.path), ['-c', '.oxlintrc.json'], root);
+    return new Map(files.map(({ path }) => [path, findings.filter((f) => f.startsWith(`${path}:`)).map((f) => f.slice(path.length + 1)).sort()]));
   } finally {
-    for (const file of written) rmSync(join(ROOT, file), { force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 }
-/** The `line:rule` entries of `findings` for one fixture path stem. */
-const forFile = (findings, path) => findings.filter((f) => f.startsWith(`${dirname(path)}/__gate-fixture-`)).map((f) => f.split(':').slice(1).join(':'));
 
 const repoSources = new Map(readdirSync(join(ROOT, 'packages'), { recursive: true })
   .map((file) => `packages/${file.replaceAll('\\', '/')}`)
@@ -49,16 +53,34 @@ function knip(directory) {
   return spawnSync(KNIP, ['--directory', directory, '--no-progress', '--no-config-hints'], { encoding: 'utf8' });
 }
 
-test('importing a package against the package order fails lint in every package that may not import it', () => {
-  const code = readFileSync(join(FIXTURES, 'layer-violation.ts'), 'utf8');
+test('Oxlint enforces the package order, keeps Node out of browser-safe production code and limits function complexity', () => {
+  const layer = readFileSync(join(FIXTURES, 'layer-violation.ts'), 'utf8');
   const pkgs = ['contract', 'storage', 'server', 'web'];
-  const findings = oxlintCode(pkgs.map((pkg) => ({ path: `packages/${pkg}/src/fixture.ts`, code })));
-  for (const pkg of pkgs) assert.deepEqual(forFile(findings, `packages/${pkg}/src/x.ts`), ['2:no-restricted-imports'], pkg);
+  const nodeImport = "import { readFileSync } from 'node:fs';\nexport const used = readFileSync;\n";
+  const branchy = (branches) => `export function f(n: number): number {\n${Array.from({ length: branches }, (_, i) => `  if (n === ${i}) return ${i};`).join('\n')}\n  return -1;\n}\n`;
+  const findings = oxlintCode([
+    ...pkgs.map((pkg) => ({ path: `packages/${pkg}/src/layer.ts`, code: layer })),
+    { path: 'packages/contract/src/node.ts', code: nodeImport },
+    { path: 'packages/web/src/node.tsx', code: nodeImport },
+    { path: 'packages/web/src/node.test.ts', code: nodeImport },
+    { path: 'packages/engine/src/node.ts', code: nodeImport },
+    { path: 'packages/engine/src/complex.ts', code: branchy(12) },
+    { path: 'packages/engine/src/simple.ts', code: branchy(11) },
+  ]);
+  for (const pkg of pkgs) assert.deepEqual(findings.get(`packages/${pkg}/src/layer.ts`), ['2:no-restricted-imports'], pkg);
+  assert.deepEqual(findings.get('packages/contract/src/node.ts'), ['1:no-nodejs-modules']);
+  assert.deepEqual(findings.get('packages/web/src/node.tsx'), ['1:no-nodejs-modules']);
+  assert.deepEqual(findings.get('packages/web/src/node.test.ts'), [], 'web tests may use Node');
+  assert.deepEqual(findings.get('packages/engine/src/node.ts'), [], 'engine runs on Node');
+  assert.deepEqual(findings.get('packages/engine/src/complex.ts'), ['1:complexity'], '13 paths exceed the limit');
+  assert.deepEqual(findings.get('packages/engine/src/simple.ts'), [], '12 paths are within the limit');
 });
 
 test('an import cycle fails the gates, whether it runs at runtime or only through types', () => {
-  const runtime = oxlint(['fitness/fixtures/cycle-runtime'], ['--no-ignore']);
-  assert.deepEqual(runtime.map((f) => f.split(':').slice(1).join(':')), ['1:no-cycle', '1:no-cycle']);
+  for (const kind of ['cycle-runtime', 'cycle-type-only']) {
+    const native = oxlint([`fitness/fixtures/${kind}`], ['--no-ignore']);
+    assert.deepEqual(native.map((f) => f.split(':').slice(1).join(':')), ['1:no-cycle', '1:no-cycle'], kind);
+  }
   const sourcesOf = (kind) => new Map(['a', 'b'].map((name) => [`fitness/fixtures/${kind}/${name}.ts`, readFileSync(join(FIXTURES, kind, `${name}.ts`), 'utf8')]));
   for (const kind of ['cycle-runtime', 'cycle-type-only']) {
     assert.deepEqual(importCycleFiles(sourcesOf(kind)), [`fitness/fixtures/${kind}/a.ts`, `fitness/fixtures/${kind}/b.ts`], kind);
@@ -84,7 +106,7 @@ test('relay-docker code may import node:* modules and its own files only', () =>
     "import { projectsDir } from './../http/layout';",
     'export const used = [join, tokenMatches, openGlobalStore, projectDataDir, build, projectsDir];',
   ].join('\n');
-  const lines = [...new Set(forFile(oxlintCode([{ path, code }]), path).map((f) => f.split(':')[0]))];
+  const lines = [...new Set(oxlintCode([{ path, code }]).get(path).map((f) => f.split(':')[0]))];
   assert.deepEqual(lines, ['3', '4', '5', '6']);
 });
 
@@ -210,15 +232,13 @@ function findSliceStatusViolations(program, targetFiles) {
 
 test('Oxlint forbids raw slice status imports in web', () => {
   const path = 'packages/web/src/fixture.ts';
-  const bannedImports = [
-    "import { LIFECYCLE_STATES, isLifecycleState, HOLD_CODES, OWNER_HOLD_CODES, SYSTEM_HOLD_CODES, isHoldCode, isOwnerHoldCode, type LifecycleState } from '@relay-v3/contract';",
-    'export const used = [LIFECYCLE_STATES, isLifecycleState, HOLD_CODES, OWNER_HOLD_CODES, SYSTEM_HOLD_CODES, isHoldCode, isOwnerHoldCode];',
-    'export type T = LifecycleState;',
-  ].join('\n');
+  const banned = ['LIFECYCLE_STATES', 'isLifecycleState', 'HOLD_CODES', 'OWNER_HOLD_CODES', 'SYSTEM_HOLD_CODES', 'isHoldCode', 'isOwnerHoldCode', 'type LifecycleState'];
+  // One import per line, so each banned name must report on its own line.
+  const bannedImports = `${banned.map((name) => `import { ${name} } from '@relay-v3/contract';`).join('\n')}\nexport const used = [${banned.slice(0, 7).join(', ')}];\nexport type T = LifecycleState;\n`;
   const allowed = "import { sliceStatusOf } from '@relay-v3/contract';\nexport const ok = sliceStatusOf;\n";
-  const findings = oxlintCode([{ path, code: bannedImports }, { path: 'packages/web/src/fixture2.ts', code: allowed }]);
-  assert.equal(forFile(findings, path).filter((f) => f.endsWith(':no-restricted-imports')).length >= 1, true);
-  assert.deepEqual(findings.filter((f) => f.includes('web/src/__gate-fixture-') && !f.includes(':1:')), []);
+  const findings = oxlintCode([{ path, code: bannedImports }, { path: 'packages/web/src/allowed.ts', code: allowed }]);
+  assert.deepEqual(findings.get(path), banned.map((_, i) => `${i + 1}:no-restricted-imports`).sort());
+  assert.deepEqual(findings.get('packages/web/src/allowed.ts'), []);
 });
 
 test('relative imports may not cross packages, and a screen may not import another screen', () => {

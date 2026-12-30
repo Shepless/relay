@@ -28,7 +28,27 @@
         "typescript/no-wrapper-object-types": "error",
         "typescript/no-namespace": "error",
         "typescript/prefer-as-const": "error",
-        "import/no-cycle": "error",
+        "typescript/no-duplicate-enum-values": "error",
+        "typescript/no-extra-non-null-assertion": "error",
+        "typescript/no-misused-new": "error",
+        "typescript/no-require-imports": "error",
+        "typescript/no-this-alias": "error",
+        "typescript/no-unnecessary-type-constraint": "error",
+        "typescript/no-unsafe-declaration-merging": "error",
+        "typescript/triple-slash-reference": "error",
+        "typescript/prefer-namespace-keyword": "error",
+        "typescript/no-array-constructor": "error",
+        "no-unused-expressions": "error",
+        "no-var": "error",
+        "prefer-const": "error",
+        "prefer-rest-params": "error",
+        "prefer-spread": "error",
+        "import/no-cycle": [
+          "error",
+          {
+            "ignoreTypes": false
+          }
+        ],
         "complexity": [
           "error",
           {
