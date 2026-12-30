@@ -12,7 +12,7 @@ export class SetupError extends Error {
   }
 }
 
-export const SETUP_TIMEOUT_MS = 15 * 60_000;
+const SETUP_TIMEOUT_MS = 15 * 60_000;
 const TAIL_CHARS = 4000;
 const NO_SPACE = /no space left on device/i;
 
