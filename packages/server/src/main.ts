@@ -32,6 +32,7 @@ import { ProjectBackups, UpdaterClient } from './control/server-ops';
 import { SubscriptionService } from './control/subscriptions';
 import { TriggerWake } from './control/trigger-wake';
 import { GithubOwnership } from './external/github-ownership';
+import { GithubWebhooks } from './external/github-webhooks';
 import { GithubWatcher, runGh } from './external/github-watcher';
 import { updateStatusWatch } from './control/update-status-watch';
 import { detectInstallMode, layoutOf, portOf, realProbe, type InstallMode } from './cli/runtime';
@@ -331,6 +332,7 @@ const mcpServers = new McpServersService(store, mcpBox, { version: env.version, 
 /** Unseals a project's MCP servers for its engine's host call, with OAuth tokens refreshed to the session's headroom. */
 const githubWatcher = new GithubWatcher({ store, run: runGh, now: Date.now, onLinkedPrSettled: (projectId) => void supervisor.nudgePullRequestSync(projectId) });
 const githubPulls = new GithubOwnership({ store, watcher: githubWatcher });
+const githubWebhooks = new GithubWebhooks({ store, box: new SecretBox(hostKey, 1, 'github_webhook'), run: runGh, now: Date.now });
 const mcpResolver = { resolve: (projectId: string, serverIds: readonly string[]) => resolveForProject({ store, box: mcpBox, ensureFresh: (id, minTtlMs) => mcpOAuth.ensureFresh(id, minTtlMs) }, projectId, serverIds) };
 
 // one governor for every hosted project: live host pressure sizes each kind's cap and each grant's budget
@@ -382,7 +384,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
     if (message.type === 'sync.triggers') triggerWake.hint(projectId, message);
     else if (message.type === 'subscription.authFailed') subscriptions.reportAuthFailure(message.subscriptionId, message.reason);
     else if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
-    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, releases, integrations, mcp: mcpResolver, githubPulls, tokenUsage: store.tokenUsage, onReleasePushed: refreshUpdateStatus }, projectId, message).then((reply) => supervisor.send(projectId, reply));
+    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, releases, integrations, mcp: mcpResolver, githubPulls, githubWebhooks, tokenUsage: store.tokenUsage, onReleasePushed: refreshUpdateStatus }, projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'worker.job') jobRelay.receive(projectId, message);
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },
@@ -626,6 +628,7 @@ const stopUpdateChecks = repeat(15 * 60_000, readUpdate);
 const stopUsageRefresh = repeat(15 * 60_000, () => void subscriptions.refreshIdleUsage());
 /** Watches every project's open pull requests from `global.db` alone, so no sleeping engine is ever woken for it. */
 githubWatcher.start();
+githubWebhooks.start();
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
 const workerFiles = createWorkerFiles({ workers: store.workers });
 const jobRelay = createJobRelay({
@@ -669,6 +672,7 @@ sweepInbox = () => {
     snoozes.arm();
   });
 };
+const WEBHOOK_TABLES: ReadonlySet<string> = new Set(['github_project_repos', 'projects', 'host_access']);
 conn.onChange((change) => {
   const { table, entityId } = change;
   // removing a project takes its Inbox rows with it, by cascade; its other writes (each summary) leave the Inbox as it was
@@ -684,6 +688,8 @@ conn.onChange((change) => {
   // a workflow row may be a global default or any project's override: every followed project's list is re-read
   if (table === 'workflows') mux.projectChangedAll('projectWorkflows');
   watchUpdateStatus(change);
+  // what is watched, and the address GitHub is told to deliver to, decide which hooks should exist
+  if (WEBHOOK_TABLES.has(table)) githubWebhooks.reconcileSoon();
   // a binding is one project's; any other MCP write may change what every active engine can attach
   if (table === 'project_mcp_servers') pushMcp(store, supervisor, String(entityId));
   else if (MCP_TABLES.has(table)) pushMcp(store, supervisor);
@@ -764,6 +770,7 @@ const stop = async (exitCode = 0): Promise<void> => {
   stopUpdateChecks();
   stopUsageRefresh();
   await githubWatcher.stop();
+  await githubWebhooks.stop();
   snoozes.close();
   workerControl.close();
   await workerSignIns.close();

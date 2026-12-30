@@ -23,6 +23,7 @@ import { probeRegistryTags } from '../updater/registry';
 import { MediaToolProbe, type MediaToolsStatus, type UpdateSource, type UpdaterClient, type UpdaterStatus } from './server-ops';
 import type { SubscriptionService } from './subscriptions';
 import type { GithubOwnership } from '../external/github-ownership';
+import type { GithubWebhooks } from '../external/github-webhooks';
 
 /** The `global.*` procedures this server answers straight from `global.db`, without waking an engine. */
 type GlobalName =
@@ -522,7 +523,7 @@ type HostCall = Extract<EngineToServer, { type: 'host.call' }>['call'];
 type HostReply = Extract<ServerToEngine, { type: 'host.answer' | 'host.error' }>;
 type HostAnswer = Extract<HostReply, { type: 'host.answer' }>['answer'];
 /** The `global.*` procedures an engine may call: the IPC contract has already refused every other. */
-type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | 'host.release.probe' | 'host.mcp.resolve' | 'host.github.pulls' | ServedProjectName>;
+type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | 'host.release.probe' | 'host.mcp.resolve' | 'host.github.pulls' | 'host.github.webhook' | ServedProjectName>;
 
 /** The host procedures the server serves for the calling project, not a host handler. */
 type ServedProjectName = 'preview.configure' | 'preview.detect' | 'integrations.mcpBindings';
@@ -539,6 +540,8 @@ export interface HostRoutes {
   readonly mcp: { resolve(projectId: string, serverIds: readonly string[]): Promise<ResolvedMcpServer[]> };
   /** Who watches an engine's pull requests and its one-click Own, answered for the calling project alone. */
   readonly githubPulls: GithubOwnership;
+  /** The repository webhook of the calling project's own repository; the repository is never named by the engine. */
+  readonly githubWebhooks: Pick<GithubWebhooks, 'statusForProject' | 'registerForProject' | 'removeForProject'>;
   /** The host's usage ledger, read for an engine as its own project may see it. */
   readonly tokenUsage: Pick<GlobalStore['tokenUsage'], 'summary'>;
   /** The `fetch` registry tag probes use; the platform's own when omitted. */
@@ -634,16 +637,18 @@ function assertEngineEnvironmentOp(input: RpcInput<'global.host.environment'>): 
   }
 }
 
+/** Both GitHub host calls answer for the calling project alone; the webhook's repository is never taken from the engine. */
+async function answerGithub(routes: HostRoutes, projectId: string, call: Extract<HostCall, { name: 'host.github.pulls' | 'host.github.webhook' }>): Promise<HostAnswer> {
+  if (call.name === 'host.github.pulls') return { name: call.name, output: await routes.githubPulls.handle(projectId, call.input) };
+  const { input } = call;
+  const { githubWebhooks } = routes;
+  const output = input.op === 'get' ? await githubWebhooks.statusForProject(projectId, { refresh: input.refresh === true })
+    : input.op === 'register' ? await githubWebhooks.registerForProject(projectId) : await githubWebhooks.removeForProject(projectId);
+  return { name: call.name, output };
+}
+
 async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall): Promise<HostAnswer> {
   switch (call.name) {
-    case 'host.release.job':
-      return { name: call.name, output: await observedReleaseJob(routes, projectId, call.input) };
-    case 'host.release.probe':
-      return { name: call.name, output: await releaseProbe(routes, call.input) };
-    case 'host.mcp.resolve':
-      return { name: call.name, output: { servers: await routes.mcp.resolve(projectId, call.input.serverIds) } };
-    case 'host.github.pulls':
-      return { name: call.name, output: await routes.githubPulls.handle(projectId, call.input) };
     case 'preview.configure':
       return { name: call.name, output: await servedProject(routes, projectId, call.name, call.input) };
     case 'preview.detect':
@@ -652,16 +657,42 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
       assertEngineBindingOp(call.input);
       return { name: call.name, output: await servedProject(routes, projectId, call.name, call.input) };
     case 'global.projects.remove':
-      return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
     case 'global.projects.rename':
-      return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
     case 'global.projects.setIcon':
-      return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
+      return answerOwnProjectEdit(routes, projectId, call);
     case 'global.host.access':
       assertEngineAccessOp(call.input);
       return { name: call.name, output: await routes.handlers[call.name](call.input) };
     default:
+      return answerEngineOnly(routes, projectId, call);
+  }
+}
+
+type EngineOnlyName = 'host.release.job' | 'host.release.probe' | 'host.mcp.resolve' | 'host.github.pulls' | 'host.github.webhook';
+
+/** The host calls only an engine makes (never in `RPC_CATALOG`); anything else is a project-less host procedure. */
+async function answerEngineOnly(routes: HostRoutes, projectId: string, call: Extract<HostCall, { name: EngineOnlyName | HostGlobalName }>): Promise<HostAnswer> {
+  switch (call.name) {
+    case 'host.release.job':
+      return { name: call.name, output: await observedReleaseJob(routes, projectId, call.input) };
+    case 'host.release.probe':
+      return { name: call.name, output: await releaseProbe(routes, call.input) };
+    case 'host.mcp.resolve':
+      return { name: call.name, output: { servers: await routes.mcp.resolve(projectId, call.input.serverIds) } };
+    case 'host.github.pulls':
+    case 'host.github.webhook':
+      return answerGithub(routes, projectId, call);
+    default:
       return answerAsOwnProject(routes, projectId, call);
+  }
+}
+
+/** Removing, renaming or re-iconing a project always acts on the engine's own project, whatever id its input carried. */
+async function answerOwnProjectEdit(routes: HostRoutes, projectId: string, call: Extract<HostCall, { name: 'global.projects.remove' | 'global.projects.rename' | 'global.projects.setIcon' }>): Promise<HostAnswer> {
+  switch (call.name) {
+    case 'global.projects.remove': return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
+    case 'global.projects.rename': return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
+    case 'global.projects.setIcon': return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
   }
 }
 

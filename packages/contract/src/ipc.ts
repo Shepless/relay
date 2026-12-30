@@ -4,6 +4,7 @@ import { PROBLEM_REASONS } from './owner-problems';
 import { inboxHead } from './rpc/inbox';
 import { count, modelAvailability, name, none, pressureLevel, runner, runId, sessionId, timestamp, workflowSchema } from './rpc/common';
 import { USAGE_ROLES } from './rpc/global';
+import { webhookStatus } from './github-webhooks';
 import { MCP_ROLE_SCOPES, resolvedMcpServer } from './mcp';
 import { previewSurface } from './preview-config';
 import { anyOf, array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, refine, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
@@ -270,18 +271,33 @@ const githubPullsOutput = discriminated(
 type GithubPullsInput = Infer<typeof githubPullsInput>;
 type GithubPullsOutput = Infer<typeof githubPullsOutput>;
 
+/**
+ * The calling project's repository webhook: its state, the owner's re-register and remove (engine-only, never in `RPC_CATALOG`).
+ * There is deliberately no `repo` field: the server resolves the repository from the calling project alone.
+ */
+const githubWebhookInput = discriminated(
+  'op',
+  object({ op: literal('get'), refresh: optional(boolean()) }),
+  object({ op: literal('register') }),
+  object({ op: literal('remove') }),
+);
+type GithubWebhookInput = Infer<typeof githubWebhookInput>;
+type GithubWebhookOutput = Infer<typeof webhookStatus>;
+
 type HostCall =
   | { [N in HostRpc]: { readonly name: N; readonly input: RpcInput<N> } }[HostRpc]
   | { readonly name: 'host.release.job'; readonly input: ReleaseJobInput }
   | { readonly name: 'host.release.probe'; readonly input: ReleaseProbeInput }
   | { readonly name: 'host.mcp.resolve'; readonly input: McpResolveInput }
-  | { readonly name: 'host.github.pulls'; readonly input: GithubPullsInput };
+  | { readonly name: 'host.github.pulls'; readonly input: GithubPullsInput }
+  | { readonly name: 'host.github.webhook'; readonly input: GithubWebhookInput };
 type HostAnswer =
   | { [N in HostRpc]: { readonly name: N; readonly output: RpcOutput<N> } }[HostRpc]
   | { readonly name: 'host.release.job'; readonly output: ReleaseJobOutput }
   | { readonly name: 'host.release.probe'; readonly output: ReleaseProbeOutput }
   | { readonly name: 'host.mcp.resolve'; readonly output: McpResolveOutput }
-  | { readonly name: 'host.github.pulls'; readonly output: GithubPullsOutput };
+  | { readonly name: 'host.github.pulls'; readonly output: GithubPullsOutput }
+  | { readonly name: 'host.github.webhook'; readonly output: GithubWebhookOutput };
 
 const hostCall = byProcedure<HostCall>(
   HOST_RPCS,
@@ -290,6 +306,7 @@ const hostCall = byProcedure<HostCall>(
   object({ name: literal('host.release.probe'), input: releaseProbeInput }),
   object({ name: literal('host.mcp.resolve'), input: mcpResolveInput }),
   object({ name: literal('host.github.pulls'), input: githubPullsInput }),
+  object({ name: literal('host.github.webhook'), input: githubWebhookInput }),
 );
 const hostAnswer = byProcedure<HostAnswer>(
   HOST_RPCS,
@@ -298,6 +315,7 @@ const hostAnswer = byProcedure<HostAnswer>(
   object({ name: literal('host.release.probe'), output: releaseProbeOutput }),
   object({ name: literal('host.mcp.resolve'), output: mcpResolveOutput }),
   object({ name: literal('host.github.pulls'), output: githubPullsOutput }),
+  object({ name: literal('host.github.webhook'), output: webhookStatus }),
 );
 
 /** Sent by the server: lifecycle, the host's snapshots, lease answers, preview tool and host call answers, and the client calls and subscriptions it forwards. */

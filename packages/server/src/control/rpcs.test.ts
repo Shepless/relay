@@ -14,6 +14,7 @@ import { CodedError } from '../ws/project-served';
 import { answerHostCall, hostInfoReader, mcpBindingServices, mcpHandlers, serverHandlers, type HostRoutes } from './rpcs';
 import { engineToServer, type EngineToServer } from '@relay-v3/contract';
 import { SecretBox } from './secret-box';
+import { GithubWebhooks } from '../external/github-webhooks';
 
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -287,7 +288,7 @@ test("projects.browse 'list' resolves ~ to the host user's home folder", async (
 function probeRoutes(resolveRegistryAuth: HostRoutes['integrations']['resolveRegistryAuth'], registryFetch: typeof fetch, releases: Partial<HostRoutes['releases']> = {}): HostRoutes {
   return {
     handlers: {} as HostRoutes['handlers'], project: { rpcs: {}, views: {}, streams: {} }, releases: releases as HostRoutes['releases'], mcp: { resolve: () => Promise.resolve([]) },
-    integrations: { resolveRegistryAuth }, registryFetch, githubPulls: {} as HostRoutes['githubPulls'], tokenUsage: {} as HostRoutes['tokenUsage'],
+    integrations: { resolveRegistryAuth }, registryFetch, githubPulls: {} as HostRoutes['githubPulls'], githubWebhooks: {} as HostRoutes['githubWebhooks'], tokenUsage: {} as HostRoutes['tokenUsage'],
   };
 }
 const callOf = (name: string, input: unknown) => engineToServer.parse({ type: 'host.call', callId: 1, call: { name, input } }) as Extract<EngineToServer, { type: 'host.call' }>;
@@ -329,6 +330,27 @@ test("an engine's host.release.probe answers each tag exists, missing or error, 
   await answerHostCall(probeRoutes(resolve, registryFetch), 'p-a', callOf('host.release.probe', { registry: 'localhost:5000', targets: targets.slice(0, 1) }));
   expect(resolve).not.toHaveBeenCalled();
   expect(seen.every((request) => request.authorization === null)).toBe(true);
+});
+
+test("an engine's host.github.webhook answers for its own project's repository alone, and says off when that project is unwatched", async () => {
+  const store = controlStore({ now: 1_000 });
+  store.hostAccess.save({ publicUrl: 'https://relay.example.com' });
+  store.githubPulls.setProjectRepo('p-a', 'o/mine');
+  store.githubPulls.setProjectRepo('p-b', 'o/theirs');
+  const run = vi.fn();
+  const githubWebhooks = new GithubWebhooks({ store, box: new SecretBox(Buffer.alloc(32, 7), 1, 'github_webhook'), run, now: () => 1_000 });
+  const routes = { ...probeRoutes(vi.fn(), fetch), githubWebhooks };
+  const statusOf = async (projectId: string, input: unknown) => (await answerHostCall(routes, projectId, callOf('host.github.webhook', input)) as { answer: { output: unknown } }).answer.output;
+
+  expect(await statusOf('p-a', { op: 'get' })).toMatchObject({ repo: 'o/mine', state: 'pending' });
+  expect(await statusOf('p-b', { op: 'get' })).toMatchObject({ repo: 'o/theirs' });
+  // an engine cannot name a repository: the contract refuses the field outright
+  expect(() => callOf('host.github.webhook', { op: 'get', repo: 'o/theirs' })).toThrow('unknown key');
+  // an unwatched project has no repository and nothing is asked of GitHub
+  store.githubPulls.setProjectRepo('p-a', null);
+  expect(await statusOf('p-a', { op: 'get', refresh: true })).toMatchObject({ repo: null, state: 'off', instant: false });
+  expect(await statusOf('p-a', { op: 'register' })).toMatchObject({ repo: null, state: 'off' });
+  expect(run).not.toHaveBeenCalled();
 });
 
 test('an engine may test a saved connection, but never an unsaved config or a token of its own', async () => {
