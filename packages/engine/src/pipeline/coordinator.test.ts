@@ -1218,6 +1218,33 @@ describe('liveAdapters', () => {
     expect(e.conn.prepare('SELECT pr_state AS state, landed_branch AS landed FROM slices WHERE id = ?').get(ids.s1)).toEqual({ state: 'merged', landed: 'main' });
   });
 
+  test.each([
+    ['MERGED', 'auto_on_milestone', 'merged', true],
+    ['MERGED', 'manual', 'merged', false],
+    ['CLOSED', 'auto_on_milestone', 'closed', false],
+  ] as const)('the host nudging a sync settles a slice pull request GitHub reports %s under %s releases', async (gh, policy, settled, releases) => {
+    const pulls: unknown[] = [];
+    const github = fakeGitHub((args) => (args.startsWith('pr list --state all') ? { ok: true, stdout: JSON.stringify(pulls) } : undefined));
+    const { e } = await milestoneToLand('false', github.run);
+    addOrigin(join(e.repo, '..'), e.repo);
+    const before = sh(e.repo, 'rev-parse', 'main');
+    // GitHub squashed the pull request onto origin's main; the local target has not seen it yet.
+    const squash = commit(e.repo, { 'm.txt': 'm' }, 'squashed on GitHub');
+    sh(e.repo, 'push', '--quiet', 'origin', 'main');
+    sh(e.repo, 'reset', '--hard', '--quiet', before);
+    pulls.push({ number: 5, url: 'u5', state: gh, headRefName: 'h', baseRefName: 'main', ...(gh === 'MERGED' ? { mergeCommit: { oid: squash } } : {}) });
+    e.conn.prepare('DROP TRIGGER gate_waits').run();
+    e.conn.prepare('UPDATE project_settings SET release_policy = ? WHERE id = 1').run(policy);
+    e.conn.prepare("UPDATE slices SET pr_number = 5, pr_state = 'open' WHERE id = ?").run(ids.s1);
+
+    await e.session.receive({ type: 'github.syncPullRequests' });
+
+    expect(e.conn.prepare('SELECT pr_state AS state FROM slices WHERE id = ?').get(ids.s1)).toEqual({ state: settled });
+    expect(sh(e.repo, 'rev-parse', 'main')).toBe(settled === 'merged' ? squash : before);
+    if (releases) await until(() => releaseState(e) !== undefined, true);
+    expect(e.conn.prepare('SELECT milestone_id AS milestoneId FROM releases').all()).toEqual(releases ? [{ milestoneId: M1 }] : []);
+  });
+
   test('open pull requests are settled on a timer, which asks GitHub nothing while none are open', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {

@@ -224,14 +224,6 @@ test("the owner's carry-on reaches the engine, naming the subscription it is for
   expect(carried).toEqual(['claude-work', undefined]);
 });
 
-test('the host nudging pull request sync makes the live pipeline settle its pull requests, and a pipeline-less engine ignores it', async () => {
-  const syncs: string[] = [];
-  const pipeline = { resume: () => undefined, close: async () => undefined, pullRequestsMerged: () => undefined, syncPullRequests: async () => void syncs.push('sync') };
-  await engine({}, undefined, undefined, undefined, undefined, undefined, undefined, undefined, pipeline).session.receive({ type: 'github.syncPullRequests' });
-  await engine().session.receive({ type: 'github.syncPullRequests' });
-  expect(syncs).toEqual(['sync']);
-});
-
 function lastRequest(sent: readonly { type: string; requestId?: string }[], type: 'lease.request' | 'lease.renew'): string {
   const msg = sent.at(-1);
   if (msg?.type !== type || !msg.requestId) throw new Error(`expected ${type}`);

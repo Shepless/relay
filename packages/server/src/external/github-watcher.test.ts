@@ -1,7 +1,9 @@
+import type { ServerToEngine } from '@relay-v3/contract';
 import { readFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
 import { expect, test, vi } from 'vitest';
 import { controlStore, testGovernor } from '../control/fixture';
-import { EngineSupervisor, LeaseArbiter } from '../index';
+import { EngineSupervisor, LeaseArbiter, type EngineChild } from '../index';
 import { GithubWatcher, type GithubWatcherOptions, type RunGh } from './github-watcher';
 
 const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(`../../../contract/src/fixtures/github/${name}.json`, import.meta.url), 'utf8'));
@@ -209,10 +211,10 @@ function manualTimers(clock: { now: number }) {
 
 const TARGET = { repo: 'cli/cli', hookId: 1, ping: false, prNumbers: [15247], headSha: null, wholeRepo: false, discover: false };
 
-function nudging(instant: string[] = []) {
+function nudging(instant: string[] = [], announce?: (projectId: string) => void) {
   const settled: string[] = [];
   const late: { timers?: ReturnType<typeof manualTimers> } = {}; // the timers run on the clock `discovery` makes
-  const t = discovery(1_000_000, { schedule: (fn, ms) => late.timers!.schedule(fn, ms), instantRepos: () => new Set(instant), onLinkedPrSettled: (p) => settled.push(p) });
+  const t = discovery(1_000_000, { schedule: (fn, ms) => late.timers!.schedule(fn, ms), instantRepos: () => new Set(instant), onLinkedPrSettled: (p) => { settled.push(p); announce?.(p); } });
   const timers = (late.timers = manualTimers(t.clock));
   return { ...t, timers, settled, statuses: () => t.calls.filter((c) => c === 'status').length };
 }
@@ -305,20 +307,46 @@ test('only an announced new pull request triggers discovery, and at most once pe
   expect(t.calls.filter((c) => c === 'discover')).toHaveLength(1);
 });
 
-test('only a linked pull request turning merged or closed is announced, never an alert', async () => {
-  const t = nudging();
-  t.store.githubPulls.syncProjectPulls('w0', [{ repo: 'cli/cli', prNumber: 15453, prKind: 'slice', localId: 's', title: 'T', url: 'https://github.com/cli/cli/pull/15453', branch: 'relay/s' }]);
+test('a linked pull request turning merged or closed wakes its sleeping engine to settle it once, while check, review and conflict alerts leave engines cold', async () => {
+  const late: { supervisor?: EngineSupervisor } = {};
+  // wired as main.ts wires it
+  const t = nudging([], (projectId) => void late.supervisor!.nudgePullRequestSync(projectId));
+  const engines = new Map<string, { sent: ServerToEngine[]; child: EventEmitter }>();
+  const spawn = vi.fn((project: { id: string }) => {
+    const child = new EventEmitter();
+    const sent: ServerToEngine[] = [];
+    const kill = (): boolean => (child.emit('exit', 1, null), child.emit('disconnect'), true);
+    engines.set(project.id, { sent, child });
+    return Object.assign(child, { connected: true, kill, send: (message: ServerToEngine) => (message.type === 'lifecycle.shutdown' ? kill() : sent.push(message) > 0) }) as unknown as EngineChild;
+  });
+  const leases = new LeaseArbiter(t.store, { governor: testGovernor().governor, ttlMs: 60_000, send: () => undefined, now: () => t.clock.now });
+  const supervisor = (late.supervisor = new EngineSupervisor({ store: t.store, leases, spawn, route: vi.fn(), catalog: () => [], subscriptions: () => [], maxParallelSlices: () => 1 }));
+  t.store.projects.add({ id: 'w1', name: 'w1', path: '/w/w1', position: 3 });
+  const link = (projectId: string, prNumbers: number[]) => t.store.githubPulls.syncProjectPulls(projectId, prNumbers.map((prNumber) =>
+    ({ repo: 'cli/cli', prNumber, prKind: 'slice' as const, localId: `s${prNumber}`, title: 'T', url: `https://github.com/cli/cli/pull/${prNumber}`, branch: `relay/s${prNumber}` })));
+  link('w0', [15247, 15422]);
+  link('w1', [15453]);
+
   await t.watcher.tick();
-  expect(t.settled).toEqual([]); // alerts for check, review and conflict state fired nothing
+  expect(t.store.githubPulls.listActiveAlerts().map((a) => [a.prNumber, a.kind])).toEqual(expect.arrayContaining([[15247, 'ci'], [15247, 'review'], [15422, 'conflict']]));
+  expect(t.settled).toEqual([]);
+  expect(spawn).not.toHaveBeenCalled();
+  expect(['w0', 'w1'].map((id) => supervisor.state(id))).toEqual(['cold', 'cold']);
 
   const done = structuredClone(BATCH);
+  done.data.repository.pr15422 = { ...done.data.repository.pr15422!, state: 'CLOSED' } as never;
   done.data.repository.pr15453 = { ...done.data.repository.pr15453!, state: 'MERGED' } as never;
-  done.data.repository.pr15247 = { ...done.data.repository.pr15247!, state: 'CLOSED' } as never; // not linked
   t.setStatus(done);
   t.clock.now += 3 * MIN;
   await t.watcher.tick();
-  expect(t.settled).toEqual(['w0']);
+  expect(t.settled.toSorted()).toEqual(['w0', 'w1']);
+  expect(spawn.mock.calls.map(([project]) => project.id).toSorted()).toEqual(['w0', 'w1']);
+  for (const { child } of engines.values()) child.emit('message', { type: 'lifecycle.ready', version: '3.0.0' });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  for (const id of ['w0', 'w1']) expect(engines.get(id)!.sent.filter((m) => m.type === 'github.syncPullRequests')).toHaveLength(1);
+
   t.clock.now += 61 * MIN;
   await t.watcher.tick();
-  expect(t.settled).toEqual(['w0']); // reported once
+  expect(t.settled).toHaveLength(2); // reported once
+  await supervisor.shutdown();
 });
