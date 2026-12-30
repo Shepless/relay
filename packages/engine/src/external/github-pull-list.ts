@@ -51,19 +51,22 @@ export class GithubPullList {
     const here = holders.find((o) => o.projectId === this.deps.projectId);
     const elsewhere = holders.find((o) => o.projectId !== this.deps.projectId);
     const safety = pullFixBlock({ fork: p.fork, canPush: ctx.canPush, branch: p.branch, baseBranch: p.baseBranch }, this.deps.mainBranch());
-    // A pull request this project already holds, or its user's own, shows only the safety refusals that still stop a fix on it.
-    const blocked = safety ?? (here || p.mine ? null : heldBack(ctx.watching, elsewhere));
+    const ownership = here ? pullOwnership(here) : p.mine && !elsewhere ? 'authored' : 'none';
+    // A pull request this project holds, or its user's own unclaimed one, shows only the safety refusals that still stop a fix;
+    // anything else with `ownership: 'none'` must say why Own is refused, matching what owning it would answer.
+    const blocked = safety ?? (ownership !== 'none' ? null : heldBack(ctx.watching, elsewhere));
     return {
       ...githubFacts(p),
-      ownership: here ? pullOwnership(here) : p.mine && !elsewhere ? 'authored' : 'none',
+      ownership,
       ownedBy: elsewhere?.projectId ?? null, local: here?.linked ?? false,
       blocked, blockedReason: blocked ? PULL_BLOCKS[blocked] : null,
     };
   }
 }
 
-/** Why someone else's pull request cannot be taken over, apart from the safety rules. */
-const heldBack = (watching: boolean, elsewhere: unknown): Block | null => (!watching ? 'alerts_off' : elsewhere ? 'owned_elsewhere' : null);
+/** Why someone else's pull request cannot be taken over, apart from the safety rules. Another project's claim comes first:
+ * turning alerts on here would not free it. */
+const heldBack = (watching: boolean, elsewhere: unknown): Block | null => (elsewhere ? 'owned_elsewhere' : !watching ? 'alerts_off' : null);
 
 /** What GitHub itself says about a pull request. */
 const githubFacts = (p: RepoPull) => ({
