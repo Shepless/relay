@@ -101,10 +101,9 @@ async function slice({ needsMachine = false, tools }: { needsMachine?: boolean; 
     .run(dispatchId, runId, Date.now(), Date.now());
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES ('s1', 1, 'tests', 'Pass', 'tests', 0)");
   if (needsMachine || tools !== undefined) {
-    // The placement need is the saved Setup's; the committed tools file is what a worker still prepares its tools from.
+    // Tools and placement both come from the saved Setup; the repo holds only the script its command runs.
     conn.transaction(() => writeSetup(conn, { machine: { command: tools === undefined ? 'true' : 'sh tools.sh', path: tools === undefined ? [] : ['bin'], os: [process.platform as 'linux'] } }));
-    const declared = { version: 1, os: [process.platform], ...(needsMachine ? { requires: ['gpu'] } : {}), ...(tools === undefined ? {} : { setup: 'tools.sh', path: ['bin'] }) };
-    commit(repo, { 'relay.environment.json': JSON.stringify(declared), ...(tools === undefined ? {} : { 'tools.sh': tools }) }, 'declare tools');
+    if (tools !== undefined) commit(repo, { 'tools.sh': tools }, 'declare tools');
   }
   const worktrees = testWorktrees(conn, dir, repo, {}, join(dir, 'environments'));
   const worktree = await worktrees.createBuild(runId, 'slice');
