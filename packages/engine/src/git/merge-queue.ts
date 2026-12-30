@@ -5,6 +5,7 @@
 import type { MergePhase } from '@relay-v3/contract';
 import { readProjectChecks, writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { EventEmitter } from 'node:events';
+import { checksSignOffHold, hasOpenCheck, unruledChecks } from '../pipeline/acceptance-gate';
 import { readSliceDelivery, type DeliveryTarget, type SliceDelivery } from '../pipeline/delivery-target';
 import type { FailureKind } from '../pipeline/policy';
 import { RemoteJobError } from '../pipeline/remote-jobs';
@@ -211,7 +212,6 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
 
   private async landBuild(context: StepContext, build: Worktree, branch: string): Promise<StepResult> {
     const { worktrees } = this.options;
-    const { runId } = context;
     const tip = await this.testedTip(build, branch, context);
     // Checks off, or no project check to run: nothing is checked, so nothing claims a pass.
     const unchecked = context.step.checkBeforeMerge === false || readProjectChecks(this.options.conn).length === 0;
@@ -222,9 +222,16 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     if (lane.branch !== null && (await this.recover(context, build, lane, lane.branch))) return this.landedEarlier(context, lane);
     // Already on the lane: a restart after landing but before the runner settled. Landing again would be a no-op.
     if (await isAncestor(repo, tip, main)) return this.finish(context, build, lane, main, false, unchecked);
-    if (unchecked && (await isAncestor(repo, main, tip))) return this.finish(context, build, lane, tip, false, true);
-    if (!unchecked && (await this.landsAsTested(runId, main, tip))) return this.finish(context, build, lane, tip, false);
+    const asIs = await this.landAsIs(context, build, lane, tip, unchecked);
+    if (asIs) return asIs;
     return (unchecked ? null : await this.landBatch(context, build, branch, lane)) ?? this.landRebased(context, build, branch, lane, tip, unchecked);
+  }
+
+  /** Lands the build as it stands when main has not moved past what was tested (or checks are off); null when it needs a rebase or a check first. */
+  private async landAsIs(context: StepContext, build: Worktree, lane: Lane, tip: string, unchecked: boolean): Promise<StepResult | null> {
+    const repo = this.options.worktrees.project.repoDir;
+    const ready = unchecked ? await isAncestor(repo, lane.base, tip) : await this.landsAsTested(context.runId, lane.base, tip);
+    return ready ? this.signedOff(context, tip) ?? this.finish(context, build, lane, tip, false, unchecked) : null;
   }
 
   /**
@@ -272,8 +279,8 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
    * a tested build on a local branch that has moved (or was never tested as it stands), not owed a check of its own.
    */
   async awaitsSharedCheck(sliceId: string, runId: string, stepName: string): Promise<boolean> {
-    const { conn, worktrees } = this.options;
-    if (this.owesSoloCheck(runId, stepName, '') || readProjectChecks(conn).length === 0) return false;
+    const { worktrees } = this.options;
+    if (this.owesSoloCheck(runId, stepName, '') || this.runsAlone(sliceId)) return false;
     const build = worktrees.buildFor(runId);
     if (build?.state !== 'ready' || !build.branch) return false;
     const repo = worktrees.project.repoDir;
@@ -286,13 +293,18 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     return !(await this.landsAsTested(runId, base, tip));
   }
 
+  /** Whether no check is shared: the project has none, or the slice owes a sign-off and is checked solo. */
+  private runsAlone(sliceId: string): boolean {
+    return readProjectChecks(this.options.conn).length === 0 || hasOpenCheck(this.options.conn, sliceId);
+  }
+
   /**
    * Tests the slices waiting behind this one stacked onto it, and lands them all with it in one move of the branch. Null
    * when this slice is to be checked alone or there is nothing to stack.
    */
   private async landBatch(context: StepContext, build: Worktree, branch: string, lane: Lane): Promise<StepResult | null> {
     const { sliceId, runId, signal } = context;
-    if (this.checksAlone(context) || lane.branch === null) return null;
+    if (this.checksAlone(context) || lane.branch === null || hasOpenCheck(this.options.conn, sliceId)) return null;
     const onto = { ...lane, branch: lane.branch };
     const replaying = (): void => this.record(context, 'rebasing');
     const batch = await stackBatch(this.options, onto, { sliceId, runId }, signal, (each) => this.alone.has(each), replaying);
@@ -446,7 +458,18 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     await runGit(build.path, ['update-ref', '-d', UNTESTED_REF(context.runId)], signal);
     const tested = await revParse(build.path, 'HEAD');
     if (!unchecked) this.options.conn.transaction(() => this.options.conn.prepare(SET_CHECKED).run(tested, context.dispatchId));
-    return this.finish(context, build, lane, tested, !unchecked, unchecked);
+    return this.signedOff(context, tested) ?? this.finish(context, build, lane, tested, !unchecked, unchecked);
+  }
+
+  /**
+   * The owner's sign-off on acceptance checks no test proves, asked once the check has passed and before anything lands:
+   * null when none is open. Otherwise nothing lands and the merge holds for the owner, with the tested commit kept on
+   * this dispatch (`$.checked`, `head_commit`) so approving lands exactly that build with no second check run.
+   */
+  private signedOff({ sliceId }: StepContext, tested: string): StepResult | null {
+    const unruled = unruledChecks(this.options.conn, sliceId);
+    if (unruled === null) return null;
+    return { ...failed('Waiting for the owner to confirm the remaining checks before merging'), hold: checksSignOffHold(unruled), headCommit: tested };
   }
 
   /**

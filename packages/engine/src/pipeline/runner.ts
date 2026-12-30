@@ -3,6 +3,7 @@
 import { describeProblem, problem, type DispatchId, type ReviewVerdict, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { checksSignOffHold, isChecksSignOff, unruledChecks } from './acceptance-gate';
 import { approves, hasFallbackSlot, mergeCheckRulings, mergeLookClosely, mergeRulings, reviewerCount, reviewRound } from './dual-review';
 import { commitMoves, holdOf, stepLabel, writeMove, type HoldDetail, type Move, type Outcome, type Report, type UnifiedHold } from './fsm';
 import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, recheckStep, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
@@ -95,15 +96,9 @@ const WORKER_LOSSES_HELD = 2;
 const WORKER_LOST_HOLD = 'Relay lost contact with the computer doing this work twice. Check that it’s online, then retry.';
 const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_MAX_MS = 15 * 60_000;
-const UNRULED_CHECKS = "SELECT group_concat(text, '; ' ORDER BY position) AS unruled FROM acceptance_checks WHERE slice_id = ? AND met = 0";
 
 const RULE_OWNER_CHECKS = "UPDATE acceptance_checks SET met = 1, ruled_by = 'owner', ruled_at = ?, ruled_reason = NULL WHERE slice_id = ? AND met = 0 RETURNING id";
 const MERGE_LANDED = "SELECT EXISTS (SELECT 1 FROM step_dispatches WHERE run_id = ? AND step_type = 'merge' AND outcome = 'succeeded') AS landed";
-const CHECKS_UNRULED_PREFIX = 'Confirm these checks before merging:';
-/** Holds stored before the plain wording still wait on the same sign-off. */
-const LEGACY_CHECKS_UNRULED_PREFIX = 'Checks not ruled:';
-
-const isChecksSignOff = (reason: string): boolean => reason.startsWith(CHECKS_UNRULED_PREFIX) || reason.startsWith(LEGACY_CHECKS_UNRULED_PREFIX);
 
 /** Check eligibility both when offering approval and again inside the transaction that applies it. */
 export function acceptancePlan(store: RuntimeStore, sliceId: string, replanStep: WorkflowStep | null = null) {
@@ -283,7 +278,7 @@ export class WorkflowRunner {
       if (approve) {
         // The owner's approval is the sign-off on manual checks: ruling them here keeps the next move from holding on them again.
         const next = nextStep(rt.workflow, rt.currentStep);
-        if (!next || next.step_type === 'merge') this.ruleOwnerChecks(sliceId, at);
+        if (!next) this.ruleOwnerChecks(sliceId, at);
         this.moveOn(rt, { ...rt, retryCount: 0 }, rt.currentStep, at);
       }
       else this.write({ sliceId, event: 'gate_refused', runId: rt.runId, at, hold: { code: 'owner_requested', reason: note ?? describeProblem('approval_declined').title } });
@@ -316,8 +311,8 @@ export class WorkflowRunner {
       const at = this.now();
       if (signOff) return this.signOffChecks(rt, current, at);
       const next = this.nextAfter(rt, current) ?? null;
-      // Accepting into the merge (or completion) is the owner's sign-off on the checks, so entering it must not hold on them a second time.
-      if (next === null || next.step_type === 'merge') this.ruleOwnerChecks(sliceId, at);
+      // Accepting into completion is the owner's sign-off on the checks; a merge asks for it itself, after its own check.
+      if (next === null) this.ruleOwnerChecks(sliceId, at);
       return this.acceptInto(rt, next, at);
     }, ['completed']);
   }
@@ -683,11 +678,12 @@ export class WorkflowRunner {
     this.moveTo(rt, counters, next ?? null, at);
   }
 
-  /** Moves to `next`, lifting any hold, or completes the slice when it is null; holds instead before a merge or completion while any acceptance check is unruled (listing each check's text in plan order). */
+  /** Moves to `next`, lifting any hold, or completes the slice when it is null; holds instead before completing a workflow with no merge step while any acceptance check is unruled. */
   private moveTo(rt: SliceRuntime, counters: Counters, next: WorkflowStep | null, at: number, event?: string): 'completed' | 'active' | 'held' {
-    const { unruled } = next === null || next.step_type === 'merge' ? this.conn.prepare(UNRULED_CHECKS).get(rt.sliceId) as { unruled: string | null } : { unruled: null };
+    // A workflow with a merge has asked already, after its check; only one without a merge asks here.
+    const unruled = next === null && !rt.workflow.steps.some((step) => step.enabled && step.step_type === 'merge') ? unruledChecks(this.conn, rt.sliceId) : null;
     if (unruled !== null) {
-      this.hold(rt, counters, { code: 'owner_requested', reason: `${CHECKS_UNRULED_PREFIX} ${unruled}` }, at, next ? { step: next.step_name } : {});
+      this.hold(rt, counters, checksSignOffHold(unruled), at);
       return 'held';
     }
     this.store.saveCounters(rt.sliceId, counters, at);

@@ -114,6 +114,15 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
     },
   });
   expect(sh(repo, 'rev-parse', 'HEAD')).toBe(landed);
+  // The hold sits at the merge, after its check passed: approving lands the tested build without running the check again.
+  expect(sliceRow(engine.conn, 's-mixed').step).toBe('merge');
+  const ran = engine.conn.prepare('SELECT count(*) AS n FROM check_runs WHERE slice_id = ?').get('s-mixed');
+  expect(ran).toEqual({ n: 1 });
+
+  await engine.coordinator.handlers['pipeline.resolve']({ of: 'failure', sliceId: 's-mixed' as SliceId, settle: 'accept' });
+  await waitUntil(() => sliceRow(engine.conn, 's-mixed').state === 'completed');
+  expect(sh(repo, 'rev-parse', 'HEAD')).not.toBe(landed);
+  expect(engine.conn.prepare('SELECT count(*) AS n FROM check_runs WHERE slice_id = ?').get('s-mixed')).toEqual(ran);
 });
 
 test('feature slice runs build -> failing test -> single repair -> passing test -> review verdict + check rulings -> merge, and missing tool holds immediately as check_did_not_run', async () => {

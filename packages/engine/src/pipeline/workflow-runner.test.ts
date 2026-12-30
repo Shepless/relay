@@ -11,6 +11,7 @@ import type { Worktrees } from '../git/worktrees';
 import { subscription } from '../routing/fixture';
 import { ToolServer } from '../tools/server';
 import { verdictTool } from '../tools/verdict';
+import { checksSignOffHold, unruledChecks } from './acceptance-gate';
 import { liveAdapters, stepTask } from './adapters';
 import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
 import { holdOf, writeMove } from './fsm';
@@ -102,6 +103,14 @@ test.each(['retry', 'accept'])('remote-loss-fallback-policy: one lost worker lin
     .toEqual([{ outcome: 'interrupted', error: 'Stopped by the owner' }]);
   expect(new RuntimeStore(conn).workerLosses(runId)).toBe(0);
   expect(sliceRow(conn, 's1').hold).toBeNull();
+});
+
+/** Stands in for the merge's own gate: open checks hold the merge for the owner's sign-off, after its check and before landing. */
+const signingMerge = (conn: SqlConnection, merge: StepAdapter): StepAdapter => ({
+  run: (context) => {
+    const unruled = unruledChecks(conn, context.sliceId);
+    return unruled === null ? merge.run(context) : Promise.resolve({ outcome: 'failed', hold: checksSignOffHold(unruled) });
+  },
 });
 
 describe('workflow shapes', () => {
@@ -211,11 +220,12 @@ describe('workflow shapes', () => {
     expect(sliceRow(conn, 's1')).toMatchObject({ step: 'human_gate', hold: { code: 'stopped' } });
   });
 
-  test('blocks completion and merge when acceptance checks remain unruled, holding as owner_requested with the unruled checks listed', async () => {
+  test('holds at the merge, not before it, while acceptance checks remain unruled, listing the unruled checks', async () => {
     const conn = testProject();
     const clock = testClock();
-    const { adapters, calls } = scriptedAdapters();
-    const runner = testRunner(conn, adapters, clock);
+    const scripted = scriptedAdapters();
+    const { calls } = scripted;
+    const runner = testRunner(conn, { ...scripted.adapters, merge: signingMerge(conn, scripted.adapters.merge) }, clock);
     addSlice(conn, 's1');
     conn.prepare(`INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof, met) VALUES
       ('s1', 'tests-ok', 1, 'Tests pass', 'tests', 1),
@@ -249,41 +259,38 @@ describe('the owner signs off unruled checks', () => {
   };
   const checks = (conn: SqlConnection) => conn.prepare("SELECT met, ruled_by AS by, ruled_at AS at, ruled_reason AS reason FROM acceptance_checks WHERE slice_id = 's1'").all();
 
-  test('accepting a hold before the merge rules the checks, then merges and completes', async () => {
+  test('signing off the merge hold rules the checks, then the merge lands and the slice completes', async () => {
     const conn = testProject();
     const clock = testClock();
-    const { adapters, calls } = scriptedAdapters();
-    const runner = testRunner(conn, adapters, clock);
+    const scripted = scriptedAdapters();
+    const runner = testRunner(conn, { ...scripted.adapters, merge: signingMerge(conn, scripted.adapters.merge) }, clock);
     addSlice(conn, 's1');
     addManualCheck(conn);
     runner.start('s1', workflow('feature'));
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'owner_requested' } });
 
     expect(runner.accept('s1')).toBe('active');
     expect(checks(conn)).toEqual([{ met: 1, by: 'owner', at: expect.any(Number), reason: null }]);
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'merge']);
+    expect(scripted.calls).toEqual(['build', 'test', 'review', 'merge']);
     expect(sliceRow(conn, 's1')).toMatchObject({ state: 'completed', step: null, hold: null });
   });
 
-  test('accepting a held review with unruled and unmet checks enters the merge in one click, with no second sign-off hold', async () => {
+  test('accepting a held review enters the merge without ruling the checks: the merge asks for the sign-off itself', async () => {
     const conn = testProject();
     const clock = testClock();
     const { adapters, calls } = scriptedAdapters({ review: ['needs_decision'] });
     const runner = testRunner(conn, adapters, clock);
     addSlice(conn, 's1');
     addManualCheck(conn);
-    conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof, met, ruled_by, ruled_reason) VALUES ('s1', 'docs-ok', 2, 'Docs updated', 'review', 0, 'reviewer', 'Missing docs')").run();
     runner.start('s1', workflow('feature'));
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
     expect(sliceRow(conn, 's1')).toMatchObject({ step: 'review', hold: { code: 'needs_decision' } });
 
     expect(runner.accept('s1')).toBe('active');
     expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: null });
-    expect(checks(conn)).toEqual([
-      { met: 1, by: 'owner', at: expect.any(Number), reason: null },
-      { met: 1, by: 'owner', at: expect.any(Number), reason: null },
-    ]);
+    expect(checks(conn)).toEqual([{ met: 0, by: null, at: null, reason: null }]);
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
     expect(calls).toEqual(['build', 'test', 'review', 'merge']);
   });
@@ -305,29 +312,28 @@ describe('the owner signs off unruled checks', () => {
     expect(calls).not.toContain('merge');
   });
 
-  test('accepting a hold after the merge landed completes without merging again', async () => {
-    const conn = testProject();
-    const clock = testClock();
-    const { adapters, calls } = scriptedAdapters();
-    // A check added while the merge runs is still unruled once it has landed.
-    const merge: StepAdapter = { run: (context) => { addManualCheck(conn); return adapters.merge.run(context); } };
-    const runner = testRunner(conn, { ...adapters, merge }, clock);
-    addSlice(conn, 's1');
-    runner.start('s1', workflow('feature'));
-    expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
-    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'owner_requested', reason: 'Confirm these checks before merging: Owner verified' } });
-
-    expect(runner.accept('s1')).toBe('completed');
-    expect(calls.filter((name) => name === 'merge')).toHaveLength(1);
-    expect(sliceRow(conn, 's1')).toMatchObject({ state: 'completed', step: null, hold: null });
-    expect(checks(conn)).toEqual([{ met: 1, by: 'owner', at: expect.any(Number), reason: null }]);
-  });
-
-  test('approving a gate rules the manual checks, so the slice merges instead of holding on them', async () => {
+  test('a workflow with no merge step holds for the sign-off before completing, and accepting completes it', async () => {
     const conn = testProject();
     const clock = testClock();
     const { adapters, calls } = scriptedAdapters();
     const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    addManualCheck(conn);
+    runner.start('s1', workflow('feature', {}, { merge: { enabled: false } }));
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+    expect(sliceRow(conn, 's1')).toMatchObject({ hold: { code: 'owner_requested', reason: 'Confirm these checks before merging: Owner verified' } });
+
+    expect(runner.accept('s1')).toBe('completed');
+    expect(calls).not.toContain('merge');
+    expect(sliceRow(conn, 's1')).toMatchObject({ state: 'completed', step: null, hold: null });
+    expect(checks(conn)).toEqual([{ met: 1, by: 'owner', at: expect.any(Number), reason: null }]);
+  });
+
+  test('approving a gate leaves the manual checks to the merge, which holds for their sign-off', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const scripted = scriptedAdapters();
+    const runner = testRunner(conn, { ...scripted.adapters, merge: signingMerge(conn, scripted.adapters.merge) }, clock);
     addSlice(conn, 's1');
     addManualCheck(conn);
     runner.start('s1', workflow('feature', {}, { human_gate: { enabled: true } }));
@@ -336,9 +342,9 @@ describe('the owner signs off unruled checks', () => {
 
     runner.resolveGate('s1', true);
 
-    expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
-    expect(calls.at(-1)).toBe('merge');
-    expect(checks(conn)).toEqual([{ met: 1, by: 'owner', at: expect.any(Number), reason: null }]);
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'owner_requested' } });
+    expect(checks(conn)).toEqual([{ met: 0, by: null, at: null, reason: null }]);
   });
 
   test('a failed merge still cannot be accepted', async () => {

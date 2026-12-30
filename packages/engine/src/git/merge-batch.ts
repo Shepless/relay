@@ -3,6 +3,7 @@
 // once. The stack is detached, so no branch moves until then. Git refs alone say what a crash interrupted: no table does.
 import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { isDependencyFile } from '../execution/workspace-setup';
+import { hasOpenCheck } from '../pipeline/acceptance-gate';
 import { readSliceDelivery, type DeliveryTarget } from '../pipeline/delivery-target';
 import { pendingResolution } from '../pipeline/resolve-conflict';
 import {
@@ -90,13 +91,14 @@ export function laneKey(target: DeliveryTarget | undefined): string | null {
 
 /**
  * The slices queued right behind the head on its lane, in queue order. It ends at the first one that is on another lane,
- * not simply waiting or to be checked on its own, so no slice ever lands ahead of one queued before it that it may depend on.
+ * not simply waiting, to be checked on its own or still owing the owner a check's sign-off, so no slice ever lands ahead of one queued before it that it may depend on.
  */
 function followers(conn: SqlConnection, head: BatchSlice, alone: (runId: string) => boolean): BatchSlice[] {
   const [first, ...rest] = conn.prepare(QUEUED).all(MAX_MERGE_BATCH) as unknown as Queued[];
   const lane = laneKey(readSliceDelivery(conn, head.sliceId)?.target);
-  if (first?.sliceId !== head.sliceId || lane === null) return [];
-  const end = rest.findIndex((each) => !waitsToMerge(each) || alone(each.runId) || laneKey(readSliceDelivery(conn, each.sliceId)?.target) !== lane);
+  // A slice owing a sign-off is checked solo, so its checks are ruled before anything lands with it.
+  if (first?.sliceId !== head.sliceId || lane === null || hasOpenCheck(conn, head.sliceId)) return [];
+  const end = rest.findIndex((each) => !waitsToMerge(each) || alone(each.runId) || hasOpenCheck(conn, each.sliceId) || laneKey(readSliceDelivery(conn, each.sliceId)?.target) !== lane);
   return (end === -1 ? rest : rest.slice(0, end)).map(({ sliceId, runId }) => ({ sliceId, runId }));
 }
 

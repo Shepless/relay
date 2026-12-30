@@ -110,6 +110,20 @@ test('leaves out followers that need other installs, hold uncommitted or unteste
   expect(await stack()).toBeNull();
 });
 
+test('a slice with an open acceptance check is never stacked behind a head, and never heads a batch', async () => {
+  const { conn, builds, stack } = await queued([{ 'a.txt': 'a' }], [{ 'b.txt': 'b' }], [{ 'c.txt': 'c' }]);
+  conn.db.exec("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof, met) VALUES ('s2', 'manual', 1, 'Owner verified', 'manual', 0)");
+  // It ends the batch where it stands, so nothing queued behind it passes it either.
+  expect(await stack()).toBeNull();
+  conn.db.exec("UPDATE acceptance_checks SET met = 1 WHERE slice_id = 's2'");
+  expect((await stack())!.members.map((member) => member.sliceId)).toEqual(['s1', 's2', 's3']);
+  sh(builds[0]!.path, 'checkout', '--quiet', 'relay/s1');
+
+  conn.db.exec("UPDATE acceptance_checks SET met = 0 WHERE slice_id = 's2'");
+  conn.db.exec("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof, met) VALUES ('s1', 'manual', 1, 'Owner verified', 'manual', 0)");
+  expect(await stack()).toBeNull();
+});
+
 test('publishes the stack in one move, refusing it when a member changed or another worktree has the branch checked out', async () => {
   const { conn, deps, lane, builds, stack } = await queued([{ 'a.txt': 'a' }], [{ 'b.txt': 'b' }]);
   const batch = (await stack())!;
