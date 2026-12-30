@@ -314,6 +314,7 @@ describe('mergeProgressOf', () => {
     expect(mergeProgressOf(base)).toEqual({ mergeActivity: { phase: 'queued', count: 2 } });
     expect(mergeProgressOf({ ...base, phase: 'batch_checking', batch: ['a', 'b'] })).toEqual({ mergeActivity: { phase: 'batch_checking', count: 2 } });
     expect(mergeProgressOf({ ...base, followerOf: 3 })).toEqual({ mergeActivity: { phase: 'batch_checking', count: 3 } });
+    expect(mergeProgressOf({ ...base, phase: 'landing', batch: ['a', 'b'] })).toEqual({ mergeActivity: { phase: 'landing' } });
     expect(mergeProgressOf({ ...base, held: true })).toEqual({});
     expect(mergeProgressOf({ ...base, waitingForTestSlot: true })).toEqual({});
     expect(mergeProgressOf({ ...base, currentStep: 'build' })).toEqual({});

@@ -153,15 +153,16 @@ interface MergeProgressInput {
   readonly followerOf: number | null;
 }
 
+/** An open merge dispatch's phase; only a batch check counts its batch, which a head keeps recorded while it lands and pushes. */
+const openPhaseOf = (phase: MergePhase, batch: readonly string[] | null): MergeActivity =>
+  (phase === 'batch_checking' && batch !== null ? { phase, count: batch.length } : { phase });
+
 /** Live merge progress and whether checks are off, from what the views already read: the same for the rail and the slice. */
 export function mergeProgressOf(input: MergeProgressInput): { mergeActivity?: MergeActivity; checksOff?: true } {
   const merge = mergeStepOf(input.pipeline);
   const checksOff = merge?.checkBeforeMerge === false ? { checksOff: true as const } : {};
   if (input.waitingForTestSlot || merge === undefined || input.currentStep !== merge.step_name) return checksOff;
-  if (input.phase !== null) {
-    const count = input.batch === null ? undefined : input.batch.length;
-    return { ...checksOff, mergeActivity: { phase: input.phase as MergePhase, ...(count === undefined ? {} : { count }) } };
-  }
+  if (input.phase !== null) return { ...checksOff, mergeActivity: openPhaseOf(input.phase as MergePhase, input.batch) };
   if (input.followerOf !== null) return { ...checksOff, mergeActivity: { phase: 'batch_checking', count: input.followerOf } };
   if (!input.held && input.ahead !== null) return { ...checksOff, mergeActivity: { phase: 'queued', count: input.ahead } };
   return checksOff;

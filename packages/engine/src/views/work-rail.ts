@@ -8,12 +8,12 @@
 // The releases at their gate are a statement of their own, read again when a release or a shown one's milestone changes.
 // So are the open A/B tests (their cards, off `runs`, and their trials' sessions), read again only when one of their runs
 // changes or one of their trials opens a session.
-import { enabledSteps, stepOutputOf, type AbTestCard, type LifecycleState, type MilestoneId, type ReviewVerdict, type SliceHold, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
+import { enabledSteps, MERGE_REPAIR_STEP_NAMES, stepOutputOf, type AbTestCard, type LifecycleState, type MilestoneId, type ReviewVerdict, type SliceHold, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
 import { keptIn } from '../pipeline/kept-records';
 import { keepsRecords, lanesOf, parkedStepName, roundOf, shownAttemptOf, stepStatusOf } from '../pipeline/playbook-steps';
-import { REBASE_REPAIR, REPLAN } from '../pipeline/policy';
+import { REPLAN } from '../pipeline/policy';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
 import { mergeProgressOf, projectTrack } from './track';
 import { isChecksSignOff } from '../pipeline/acceptance-gate';
@@ -71,9 +71,10 @@ export const returnOrigin = (run: string) => `SELECT CASE e.kind
     )))
   ORDER BY e.id DESC LIMIT 1`;
 
-/** Whether a rebase repair of `run` since its latest review strayed out of scope (`repair_scope_warning`). */
+const MERGE_REPAIR_LIST = MERGE_REPAIR_STEP_NAMES.map((name) => `'${name}'`).join(', ');
+/** Whether a merge repair (any of `MERGE_REPAIR_STEP_NAMES`, as the runner reads it) of `run` since its latest review strayed out of scope (`repair_scope_warning`). */
 export const recoveryScopeWarnedSql = (run: string) => `EXISTS (SELECT 1 FROM step_dispatches AS sr JOIN pipeline_events AS se ON se.dispatch_id = sr.id
-    WHERE sr.run_id = ${run} AND sr.step_name = '${REBASE_REPAIR}' AND se.kind = 'repair_scope_warning'
+    WHERE sr.run_id = ${run} AND sr.step_name IN (${MERGE_REPAIR_LIST}) AND se.kind = 'repair_scope_warning'
       AND sr.rowid > (SELECT coalesce(max(sv.rowid), 0) FROM step_dispatches AS sv WHERE sv.run_id = ${run} AND sv.step_type = 'review'))`;
 
 /**
@@ -275,6 +276,8 @@ const batchOf = (json: string | null): string[] | null => (json === null ? null 
 function followersOf(rows: readonly RailRow[]): ReadonlyMap<string, number> {
   const followers = new Map<string, number>();
   for (const row of rows) {
+    // A head past its batch check (landing, pushing) keeps `mergeCheck.slices`, but its followers no longer wait in a check.
+    if (row.mergePhase !== 'batch_checking') continue;
     const batch = batchOf(row.mergeSlices) ?? [];
     for (const id of batch) if (id !== row.sliceId) followers.set(id, batch.length);
   }

@@ -267,10 +267,12 @@ function awaitsSignOff(row: SliceRow): boolean {
 
 /** Live merge progress and the checks-off marker, as the work rail shows them. */
 function mergeProgress(conn: Pick<SqlConnection, 'prepare'>, row: SliceRow, run: LatestRun | undefined): ReturnType<typeof mergeProgressOf> {
-  if (run === undefined || row.state !== 'active') return {};
-  const input = { pipeline: run.pipeline, currentStep: row.currentStep, held: holdOf(row) !== null, waitingForTestSlot: false, ahead: row.mergeAhead, phase: null, batch: null, followerOf: null };
+  if (run === undefined || row.state === 'planned' || row.state === 'queued') return {};
+  // A finished slice keeps its checks-off marker but stands at no step, so it shows no live progress and reads nothing more.
+  const currentStep = row.state === 'active' ? row.currentStep : null;
+  const input = { pipeline: run.pipeline, currentStep, held: holdOf(row) !== null, waitingForTestSlot: false, ahead: row.mergeAhead, phase: null, batch: null, followerOf: null };
   // Only a slice standing at its merge step reads the open dispatch; every other slice costs no statement.
-  if (mergeStepOf(run.pipeline)?.step_name !== row.currentStep) return mergeProgressOf(input);
+  if (currentStep === null || mergeStepOf(run.pipeline)?.step_name !== currentStep) return mergeProgressOf(input);
   return mergeProgressOf({ ...input, ...liveMerge(conn, row, run.id) });
 }
 
@@ -471,16 +473,20 @@ const TOUCHES: Readonly<Record<string, string>> = {
 /** The `slice` view: the slice's detail with its first page of events, re-read only when a change touched it. Once the slice is
  * removed it stands as last read, until its watcher lets it go. */
 export function sliceSource(conn: Pick<SqlConnection, 'prepare'>, sliceId: SliceId, blobs?: Blobs): ViewSource<SliceDetail> {
-  const touched = (changes: Changes): boolean => [...changes].some(([table, ids]) => {
-    if (table === 'slices') return ids.has(sliceId);
-    const sql = TOUCHES[table];
-    return sql !== undefined && conn.prepare(sql).get(JSON.stringify([...ids]), sliceId) !== undefined;
-  });
+  // A slice waiting in the merge queue or a batch check moves with other slices: one ahead leaving the queue (`slices`) or a
+  // head starting or ending its batch check (`step_dispatches`). Only then does any such change re-read it.
+  const waitsOnOthers = (current: SliceDetail): boolean => current.mergeActivity?.phase === 'queued' || current.mergeActivity?.phase === 'batch_checking';
+  const touched = (current: SliceDetail, changes: Changes): boolean => (waitsOnOthers(current) && (changes.has('slices') || changes.has('step_dispatches')))
+    || [...changes].some(([table, ids]) => {
+      if (table === 'slices') return ids.has(sliceId);
+      const sql = TOUCHES[table];
+      return sql !== undefined && conn.prepare(sql).get(JSON.stringify([...ids]), sliceId) !== undefined;
+    });
   return {
     tables: new Set(['slices', ...Object.keys(TOUCHES)]),
     load: () => existingSlice(conn, { sliceId }, blobs),
     update: (current, changes) => {
-      const next = touched(changes) ? sliceDetail(conn, { sliceId }, blobs) : null;
+      const next = touched(current, changes) ? sliceDetail(conn, { sliceId }, blobs) : null;
       return next === null ? current : same(current, next);
     },
   };

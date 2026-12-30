@@ -126,6 +126,12 @@ test('slices at the merge step show the queue ahead, and batch heads and followe
     { phase: 'batch_checking', count: 2 }, { phase: 'batch_checking', count: 2 }, { phase: 'queued', count: 2 },
   ]);
   expect(mergingEngine({ phase: 'landing', batch: null })[0]?.mergeActivity).toEqual({ phase: 'landing' });
+  // Past its batch check the head keeps `mergeCheck.slices`, but neither it nor its former follower shows a batch count.
+  for (const phase of ['landing', 'pushing']) {
+    expect(mergingEngine({ phase, batch: [1, 2] }).map((row) => row.mergeActivity)).toEqual([
+      { phase }, { phase: 'queued', count: 1 }, { phase: 'queued', count: 2 },
+    ]);
+  }
 });
 
 test('a merge step with checks off is marked, and a slice waiting for a test slot shows no merge phase', () => {
@@ -676,6 +682,15 @@ test('workRail and pipeline.slice share merge-recovery ordering, scope warnings,
   expect(warned.rail?.stepOutcomes).toEqual({ build: 'succeeded', repair: 'succeeded', rebase_repair: 'succeeded' });
   expect(warned.detail.steps.find(step => step.name === 'review')?.status).toBe('pending');
   expect(warned.rail?.loopBack).toEqual({ from: 'rebase_repair', to: 'test' });
+
+  // The new merge repairs warn the same way: a scope warning on either sends the review back to pending.
+  for (const repair of ['check_repair', 'post_rebase_repair']) {
+    conn.prepare("UPDATE step_dispatches SET step_name = ? WHERE id = 'rb1'").run(repair);
+    const renamed = await expectTracks(engine, 'test', repair);
+    expect(renamed.rail?.stepOutcomes).not.toHaveProperty('review');
+    expect(renamed.detail.steps.find(step => step.name === 'review')?.status).toBe('pending');
+  }
+  conn.prepare("UPDATE step_dispatches SET step_name = 'rebase_repair' WHERE id = 'rb1'").run();
 
   // Stopping the slice omits loopBack in both views.
   conn.prepare("UPDATE slices SET hold_code = 'stopped', hold_message = 'Stopped', hold_since = 11 WHERE id = ?").run(id);

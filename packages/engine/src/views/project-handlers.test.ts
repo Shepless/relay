@@ -94,10 +94,23 @@ test('pipeline.slice shows the merge queue position, batch membership and the ch
     INSERT INTO pipeline_runtime (slice_id, run_id, merge_queue_seq, updated_at) VALUES ('${HELD_SLICE}', '${HELD_RUN}', 1, 1)`);
   const detail = async () => rpc(engine, 'pipeline.slice', { sliceId: SLICE });
   expect(await detail()).toMatchObject({ mergeActivity: { phase: 'queued', count: 1 }, checksOff: true });
-  engine.conn.db.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, workflow_slug, workflow_kind, state, config_json, created_at, updated_at)
-    VALUES ('dh', ?, 'merge', 'merge', 1, 'feature', 'delivery', 'running', ?, 5, 5)`)
-    .run(HELD_RUN, JSON.stringify({ mergePhase: 'batch_checking', mergeCheck: { basis: 'rebased', slices: [HELD_SLICE, SLICE] } }));
+  // The open view follows the head's batch check, a change to another slice's run only.
+  await engine.session.receive({ type: 'view.sub', subId: 'own', view: { name: 'slice', sliceId: SLICE, projectId: 'p1' } });
+  engine.conn.transaction(() => {
+    engine.conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, workflow_slug, workflow_kind, state, config_json, created_at, updated_at)
+      VALUES ('dh', ?, 'merge', 'merge', 1, 'feature', 'delivery', 'running', ?, 5, 5)`)
+      .run(HELD_RUN, JSON.stringify({ mergePhase: 'batch_checking', mergeCheck: { basis: 'rebased', slices: [HELD_SLICE, SLICE] } }));
+    engine.conn.changed('step_dispatches', 'dh');
+  });
+  await settle();
+  expect((patches(engine.sent, 'own') as RpcOutput<'pipeline.slice'>[]).map((slice) => slice.mergeActivity))
+    .toEqual([{ phase: 'queued', count: 1 }, { phase: 'batch_checking', count: 2 }]);
   expect(await detail()).toMatchObject({ mergeActivity: { phase: 'batch_checking', count: 2 } });
+  // A finished slice keeps its checks-off marker and shows no live merge progress.
+  engine.conn.db.exec(`UPDATE slices SET state = 'completed' WHERE id = '${SLICE}'`);
+  const finished = await detail();
+  expect(finished).toMatchObject({ checksOff: true });
+  expect(finished).not.toHaveProperty('mergeActivity');
 });
 
 test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer from project.db', async () => {
