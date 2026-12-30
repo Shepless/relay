@@ -8,7 +8,6 @@ import { useLastReady, useTransport, useView } from '../transport/react';
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '../ui/select';
 import { ConnectionStatus } from './McpCard';
 import { PipelineCompanionsEditor } from './PipelineCompanionsEditor';
-import { StageRow } from './PipelineStage';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
@@ -291,12 +290,12 @@ function RegistryAccessTest({ registry, image, companions }: { readonly registry
   // an answer belongs to the images it was asked about: once they change it is no longer shown
   const outcome = run?.key === key ? run.outcome : null;
   return (
-    <StageRow top>
+    <div className="flex min-w-0 items-start gap-3 py-3">
       <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
         <Button size="sm" icon="shield" loading={outcome?.kind === 'testing'} disabled={!filled(image) || companions === null} onClick={test}>Test registry access</Button>
         <TestOutcome outcome={outcome} />
       </div>
-    </StageRow>
+    </div>
   );
 }
 

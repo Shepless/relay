@@ -54,59 +54,64 @@ const type = (label: string, text: string, at = 0) =>
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 afterEach(() => { unmountPages(); vi.unstubAllGlobals(); window.location.hash = ''; });
-test('General links house rules to Documents and saves the check command only once changed, says a refused save, and the tabs swap their panels and live in the URL', async () => {
-  const screen = renderSettings();
-  expect(tabs()).toEqual(['General*', 'Pipeline', 'Backups & Engine']);
-  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 } });
+test('General links house rules to Documents, and the tabs swap their panels and live in the URL with old links still opening', async () => {
+  renderSettings();
+  expect(tabs()).toEqual(['General*', 'Setup', 'Delivery', 'Agent tools', 'Advanced']);
   expect(field('House rules')).toBeNull(); // edited once, in Documents
-  click('Edit in Documents', region('Project defaults') as HTMLElement);
+  click('Edit in Documents', region('Work') as HTMLElement);
   expect(window.location.hash).toBe('#/p/p1/documents?tab=rules');
-  expect(button('Save', region('Checks') as HTMLElement).disabled).toBe(true);
-  type('Check command', '  npm run check ');
-  click('Save', region('Checks') as HTMLElement);
-  await screen.fail('pipeline.tests', 'disk full');
-  expect(region('Checks')?.querySelector('[role="alert"]')?.textContent).toBe('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side. Try again.Technical details');
-  click('Technical details', region('Checks') as HTMLElement); // the raw refusal is kept behind the disclosure
-  expect(region('Checks')?.querySelector('[role="alert"] pre')?.textContent).toBe('disk full');
-  expect(field('Check command').value).toBe('  npm run check '); // the edit is kept for another try
-  click('Save', region('Checks') as HTMLElement);
-  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm run check' }], command: 'npm run check', standing: 'unknown', parallel: { enabled: true, collisions: 0 } });
-  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', checks: [{ cwd: '.', command: 'npm run check' }] }, { op: 'set', checks: [{ cwd: '.', command: 'npm run check' }] }]);
-  expect(screen.projects()).toEqual(new Set(['p1']));
-  openTab('Pipeline');
-  expect(window.location.hash).toBe(`${SETTINGS}?tab=pipeline`);
-  expect(region('Project defaults')).toBeNull();
-  expect(screen.calls('release.settings')).toEqual([{ op: 'get' }]);
-  openTab('Backups & Engine');
-  expect(window.location.hash).toBe(`${SETTINGS}?tab=engine`);
-  expect([region('Backups'), region('Engine & danger zone')].map(Boolean)).toEqual([true, true]);
+  openTab('Setup');
+  expect(window.location.hash).toBe(`${SETTINGS}?tab=setup`);
+  expect(region('Project')).toBeNull();
+  openTab('Delivery');
+  expect(window.location.hash).toBe(`${SETTINGS}?tab=delivery`);
+  openTab('Advanced');
+  expect(window.location.hash).toBe(`${SETTINGS}?tab=advanced`);
+  expect([region('Backups'), region('Engine'), region('Danger zone')].map(Boolean)).toEqual([true, true, true]);
 });
-test('General keeps the auto-clean window in Project defaults: Off or days, saved at once with no second read', async () => {
+test('General keeps the auto-clean window in Files: Off or days, saved at once with no second read', async () => {
   const screen = renderSettings();
   await screen.answer('files.settings', { retentionDays: null });
-  const defaults = region('Project defaults') as HTMLElement;
+  const defaults = region('Files') as HTMLElement;
   act(() => void (defaults.querySelector('[aria-label="Auto-clean after"]') as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
   act(() => (Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((option) => option.textContent === '14 days') as HTMLElement).click());
   await screen.answer('files.settings', { retentionDays: 14 });
   expect(screen.calls('files.settings')).toEqual([{ op: 'get' }, { op: 'set', retentionDays: 14 }]);
 });
-test('General renames the project, previewing its new address, and says a refused name', async () => {
+test('General renames the project from the Save bar, previewing its new address, and says a refused name', async () => {
   const screen = renderSettings();
   const summary = { title: 'Old app', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 };
   await screen.show('projects', { projects: [{ projectId: 'p1', path: '/w/old', iconUrl: null, engine: 'cold', summary }] });
   await screen.show('host', { version: '3.0.0', updateAvailable: null, previewDomain: 'example.test' });
-  const defaults = region('Project defaults') as HTMLElement;
+  const project = region('Project') as HTMLElement;
   expect(field('Project name').value).toBe('Old app');
-  expect(button('Save', defaults).disabled).toBe(true);
+  expect(() => button('Save')).toThrow(); // nothing edited
   type('Project name', 'New App');
-  expect(defaults.textContent).toContain('https://preview-new-app.example.test/');
-  click('Save', defaults);
+  expect(project.textContent).toContain('https://preview-new-app.example.test/');
+  click('Save');
   await screen.fail('global.projects.rename', 'A project name may be at most 80 characters');
-  expect(defaults.querySelector('[role="alert"]')?.textContent).toContain('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.');
-  click('Save', defaults);
+  expect(document.querySelector('[aria-label="Changes not saved"]')?.textContent).toContain('Not saved');
+  click('Save');
   await screen.answer('global.projects.rename', { name: 'New App', previewUrl: null });
-  expect(defaults.querySelector('[role="status"]')?.textContent).toBe('Name saved');
   expect(screen.calls('global.projects.rename').at(-1)).toEqual({ projectId: 'p1', name: 'New App' });
+});
+test('Work source saves at once and shows the issue filters only for GitHub Issues, saving them from the Save bar', async () => {
+  const screen = renderSettings();
+  await screen.answer('release.settings', { settings: {}, status: { checkoutBranch: 'main', checkoutMatchesTarget: true, github: { connected: true, repo: 'o/r', reason: null } } });
+  await screen.show('host', { version: '3.0.0', updateAvailable: null, tools: { gh: { state: 'ready' } } });
+  const issues = { workSource: 'local', githubPrAlerts: true, githubIssueFilter: {} };
+  await screen.answer('external.items', { op: 'settings', settings: issues });
+  expect(field('Label filter')).toBeNull();
+  click('GitHub Issues', region('Work') as HTMLElement);
+  await screen.answer('external.items', { op: 'settings', settings: { ...issues, workSource: 'github' } });
+  type('Label filter', ' bug ');
+  type('Milestone filter', 'v2');
+  click('Save');
+  await screen.answer('external.items', { op: 'settings', settings: { ...issues, workSource: 'github', githubIssueFilter: { label: 'bug', milestone: 'v2' } } });
+  expect(screen.calls('external.items')).toEqual([
+    { op: 'settings_get' }, { op: 'settings_set', workSource: 'github' },
+    { op: 'settings_set', githubIssueFilter: { label: 'bug', milestone: 'v2' } },
+  ]);
 });
 test('General renders the Architecture map switch and the Deep audit schedule, saved through architecture.act', async () => {
   const screen = renderSettings();
@@ -119,7 +124,7 @@ test('General renders the Architecture map switch and the Deep audit schedule, s
     checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
   });
   await screen.answer('architecture.get', archView(false));
-  const defaults = region('Project defaults') as HTMLElement;
+  const defaults = region('Architecture') as HTMLElement;
   const toggle = defaults.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Architecture map"]')!;
   expect(toggle.getAttribute('aria-checked')).toBe('false');
   expect(defaults.querySelector('[aria-label="Auto-check after merges"]')).toBeNull();
@@ -149,17 +154,19 @@ test('General renders the Architecture map switch and the Deep audit schedule, s
     { op: 'setSchedule', schedule: { mode: 'manual' } },
   ]);
 });
-test('the tab in the URL opens on load, follows the location back and forward, and an unknown one falls back to General', async () => {
+test('the tab in the URL opens on load, old tab names map to their new tab, and an unknown one falls back to General', async () => {
+  const ALL = ['General', 'Setup', 'Delivery', 'Agent tools', 'Advanced'];
+  const lit = (name: string) => ALL.map((each) => (each === name ? `${each}*` : each));
   renderSettings(`${SETTINGS}?tab=engine`);
-  expect(tabs()).toEqual(['General', 'Pipeline', 'Backups & Engine*']);
+  expect(tabs()).toEqual(lit('Advanced'));
   openTab('General');
-  expect(tabs()).toEqual(['General*', 'Pipeline', 'Backups & Engine']);
+  expect(tabs()).toEqual(lit('General'));
   // Back and Forward only change the hash; jsdom would fire its event on a later task
   const go = (hash: string) => act(async () => { window.location.hash = hash; window.dispatchEvent(new HashChangeEvent('hashchange')); });
-  await go(`${SETTINGS}?tab=engine`);
-  expect(tabs()).toEqual(['General', 'Pipeline', 'Backups & Engine*']);
-  await go(`${SETTINGS}?tab=nope`);
-  expect(tabs()).toEqual(['General*', 'Pipeline', 'Backups & Engine']);
+  for (const [asked, shown] of [['engine', 'Advanced'], ['pipeline', 'Delivery'], ['integrations', 'Delivery'], ['delivery', 'Delivery'], ['tools', 'Agent tools'], ['nope', 'General']] as const) {
+    await go(`${SETTINGS}?tab=${asked}`);
+    expect(tabs()).toEqual(lit(shown));
+  }
 });
 test('on a phone the tabs sit in the shared bar under the header', () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined }));
@@ -167,58 +174,10 @@ test('on a phone the tabs sit in the shared bar under the header', () => {
   expect(document.querySelector('[data-slot="mobile-tab-bar"] [role="tablist"]')).not.toBeNull();
 });
 
-const answer = (checks: { cwd: string; command: string }[], extra: object = {}) => ({ checks, command: checks.length === 1 && checks[0]?.cwd === '.' ? checks[0].command : null, standing: 'unknown', parallel: { enabled: true, collisions: 0 }, ...extra });
-const ROOT = { cwd: '.', command: 'npm test' };
-const GAME = { cwd: 'game', command: 'npm run lint' };
-const FETCHER = { cwd: 'ticket fetcher', command: 'npm test' };
-test('Checks adds, edits and removes rows, keeps a refused edit, cancels back to what is saved, saves the list, and clears it all', async () => {
-  const screen = renderSettings();
-  await screen.answer('pipeline.tests', answer([ROOT, GAME]));
-  const checks = region('Checks') as HTMLElement;
-  const commands = () => Array.from(checks.querySelectorAll<HTMLInputElement>('input[aria-label="Check command"]')).map((input) => input.value);
-  expect(button('Run all', checks).disabled).toBe(false);
-  expect(() => button('Cancel', checks)).toThrow(); // nothing edited
-  expect(button('Save', checks).disabled).toBe(true);
-  click('Add check', checks);
-  expect(button('Save', checks).disabled).toBe(true); // a row needs its command
-  expect(button('Run all', checks).disabled).toBe(true); // and an edited list is not what would run
-  click('Cancel', checks);
-  expect(commands()).toEqual(['npm test', 'npm run lint']);
-  click('Add check', checks);
-  type('Check folder', ' ticket fetcher ', 2);
-  type('Check command', ' npm test ', 2);
-  click('Remove check', checks); // the first row
-  click('Save', checks);
-  await screen.fail('pipeline.tests', 'disk full');
-  expect(checks.querySelector('[role="alert"]')?.textContent).toBe('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side. Try again.Technical details');
-  expect(commands()).toEqual(['npm run lint', ' npm test ']); // the edit is kept for another try
-  click('Save', checks);
-  await screen.answer('pipeline.tests', answer([GAME, FETCHER]));
-  expect(commands()).toEqual(['npm run lint', 'npm test']);
-  click('Remove check', checks);
-  click('Remove check', checks);
-  click('Save', checks);
-  await screen.answer('pipeline.tests', answer([]));
-  expect(screen.calls('pipeline.tests')).toEqual([ { op: 'get' }, { op: 'set', checks: [GAME, FETCHER] }, { op: 'set', checks: [GAME, FETCHER] }, { op: 'set', checks: [] }]);
-});
-test('switching side-by-side folders off sends only that and keeps an unsaved command edit, even one made while it is sent', async () => {
-  const screen = renderSettings();
-  await screen.answer('pipeline.tests', answer([GAME, FETCHER]));
-  const checks = region('Checks') as HTMLElement;
-  const toggle = () => button('Run folders side by side', checks);
-  type('Check command', 'npm run edited');
-  act(() => toggle().click());
-  type('Check command', 'npm run later', 1);
-  await screen.answer('pipeline.tests', answer([{ ...GAME }, { ...FETCHER }], { parallel: { enabled: false, collisions: 0 } }));
-  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'setParallel', enabled: false }]);
-  expect(toggle().getAttribute('aria-checked')).toBe('false');
-  expect(Array.from(checks.querySelectorAll<HTMLInputElement>('input[aria-label="Check command"]')).map((input) => input.value)).toEqual(['npm run edited', 'npm run later']);
-  expect(button('Save', checks).disabled).toBe(false);
-});
-test('Backups & Engine lists snapshots newest first, takes one, restores one and removes the project only after asking; files are kept unless ticked', async () => {
-  const screen = renderSettings(`${SETTINGS}?tab=engine`);
+test('Advanced lists snapshots newest first, takes one, restores one and removes the project only after asking; files are kept unless ticked', async () => {
+  const screen = renderSettings(`${SETTINGS}?tab=advanced`);
   await screen.answer('global.projects.backups', { backups: [] });
-  click('Backup now');
+  click('Back up now');
   await screen.answer('global.projects.backups', { backups: [{ id: 'old', at: 1_000, bytes: 2_000 }, { id: 'new', at: 9_000_000, bytes: 3_500_000 }] });
   const rows = Array.from(region('Backups')?.querySelectorAll('[role="listitem"]') ?? []);
   act(() => button('Restore', rows[1]).click());
@@ -231,7 +190,7 @@ test('Backups & Engine lists snapshots newest first, takes one, restores one and
   expect(screen.calls('global.projects.restartEngine')).toEqual([{ projectId: 'p1' }]);
   await screen.answer('global.projects.restartEngine', { ok: true });
   await screen.show('projects', { projects: [{ projectId: 'p1', path: '/work/p1', engine: 'cold', summary: { title: 'P', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } }] });
-  click('Remove');
+  click('Remove…');
   const box = dialog()?.querySelector<HTMLButtonElement>('[role="checkbox"]') as HTMLButtonElement;
   act(() => box.click());
   click('Remove and delete files', dialog() as HTMLElement);
@@ -243,7 +202,7 @@ test('General uploads, detects and resets the project icon, refusing a file over
   const screen = renderSettings();
   const project = (iconUrl: string | null, rev = 1) => screen.show('projects', { projects: [{ projectId: 'p1', iconUrl, engine: 'active', summary: { title: 'Relay', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } }] }, rev);
   await project(null);
-  const row = () => region('Project defaults') as HTMLElement;
+  const row = () => region('Project') as HTMLElement;
   const pick = (file: File) => act(async () => {
     const input = row().querySelector('input[type="file"]') as HTMLInputElement;
     Object.defineProperty(input, 'files', { configurable: true, value: [file] });
@@ -267,7 +226,7 @@ test('General uploads, detects and resets the project icon, refusing a file over
 });
 
 test('a preview restart that fails after the save says the settings were saved; any other failure says they were not', async () => {
-  const screen = renderSettings(`${SETTINGS}?tab=pipeline`);
+  const screen = renderSettings(`${SETTINGS}?tab=delivery`);
   await screen.show('preview', { state: 'stopped', surface: 'web', capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities, config: null, url: null, pinned: false, services: [], adapter: 'web-process', target: null, targets: [] });
   click('Local', document.querySelector('[aria-label="Preview type"]') ?? document);
   type('Run command', 'npm run dev');

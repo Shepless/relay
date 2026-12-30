@@ -1,20 +1,19 @@
-// Project settings → Pipeline: the GitHub-backed settings of `external.items` — the pull-request alerts switch (stage 1) and the
-// Issues & Docs stage (stage 5). One read serves both; every change saves at once and the answer becomes what is shown.
+// The GitHub-backed settings of `external.items`: the pull-request alerts switch (Delivery) and the Work source rows (General → Work).
+// Switches and choices save at once and the answer becomes what is shown; the issue filters are typed fields saved from the tab's Save bar.
 import type { RpcInput, RpcOutput } from '@relay-v3/contract';
 import { useTransport } from '../transport/react';
-import { PipelineStage, StageRow, StageSettingRow } from './PipelineStage';
-import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
-import { ChoiceCards } from './relay/ChoiceCards';
+import { SegmentedControl } from './relay/SegmentedControl';
 import { Input, Switch } from './relay/Form';
 import { ErrorNote } from './relay/ErrorNote';
 import { ghHint, useHostTools } from './host-tools';
 import { useDraft, useRemote } from './SettingsPanel';
+import { SettingRow } from './settings/SettingRow';
+import { useReportSection, type ReportSection } from './settings/useSaveSections';
 
 type Items = RpcOutput<'external.items'>;
 type GithubSettings = Extract<Items, { op: 'settings' }>['settings'];
 type Change = Omit<Extract<RpcInput<'external.items'>, { op: 'settings_set' }>, 'op'>;
-type WorkSource = GithubSettings['workSource'];
 
 /** The project's saved GitHub settings, read once and replaced by each save's answer. */
 export function useGithubSettings(projectId: string) {
@@ -24,7 +23,7 @@ export function useGithubSettings(projectId: string) {
     return answer.settings;
   });
   const remote = useRemote(() => send({ op: 'settings_get' }));
-  return { remote, save: (change: Change) => void remote.run(() => send({ op: 'settings_set', ...change })) };
+  return { remote, save: (change: Change) => remote.run(() => send({ op: 'settings_set', ...change })) };
 }
 export type GithubSettingsState = ReturnType<typeof useGithubSettings>;
 
@@ -33,70 +32,54 @@ export function PrAlertsRow({ state, connected }: { readonly state: GithubSettin
   const { remote, save } = state;
   const on = remote.value?.githubPrAlerts ?? true;
   return (
-    <StageSettingRow
+    <SettingRow
       label="Pull request alerts"
-      description={connected ? 'Failed checks, requested changes and new comments on your pull requests show in the Inbox. Off stops watching them.' : 'Connect GitHub to get alerts on your pull requests.'}
-      control={<Switch aria-label="Pull request alerts" checked={on && connected} disabled={!connected || remote.value === null || remote.busy} onCheckedChange={(githubPrAlerts) => save({ githubPrAlerts })} />}
-    />
+      hint={connected ? 'Failed checks, requested changes and new comments on your pull requests show in the Inbox. Off stops watching them.' : 'Connect GitHub to get alerts on your pull requests.'}
+    >
+      <Switch aria-label="Pull request alerts" checked={on && connected} disabled={!connected || remote.value === null || remote.busy} onCheckedChange={(githubPrAlerts) => void save({ githubPrAlerts })} />
+    </SettingRow>
   );
 }
 
-/** Stage 5: where the project's backlog comes from, with the saved label and milestone filters for GitHub Issues. */
-export function PipelineIssuesStage({ state, repo }: { readonly state: GithubSettingsState; readonly repo: string | null | undefined }) {
+/** General → Work: where the project's backlog comes from (saved at once), and for GitHub Issues the label and milestone filters (Save bar). */
+export function WorkSourceRows({ state, repo, report }: { readonly state: GithubSettingsState; readonly repo: string | null | undefined; readonly report: ReportSection }) {
   const { remote, save } = state;
   const { gh } = useHostTools();
   const hint = ghHint(gh, 'import issues');
   const settings = remote.value;
+  if (settings === null) {
+    return remote.failed === null ? <Skeleton className="my-2.5 h-9 w-full" /> : <ErrorNote {...remote.failed} />;
+  }
+  const githubOff = repo == null || hint !== undefined;
   return (
-    <PipelineStage step={5} title="Issues & Docs" sub="Where this project’s work comes from.">
-      {settings === null ? (
-        <StageRow>{remote.failed === null ? <Skeleton className="h-16 w-full" /> : <ErrorNote {...remote.failed} />}</StageRow>
-      ) : (
-        <>
-          <div className="-mx-4">
-            <ChoiceCards<WorkSource>
-              label="Work source"
-              value={settings.workSource}
-              disabled={remote.busy}
-              onChoose={(workSource) => save({ workSource })}
-              options={[
-                { value: 'local', label: 'Relay Local', description: 'Work is planned and tracked in Relay.' },
-                {
-                  value: 'github', label: 'GitHub Issues', disabled: repo == null || hint !== undefined,
-                  description: repo == null ? 'Connect a GitHub repository to import its issues.' : `Import issues from ${repo} and start work on them.`,
-                  ...(hint === undefined ? {} : { hint }),
-                },
-              ]}
-            />
-          </div>
-          {settings.workSource === 'github' && <IssueFilters settings={settings} busy={remote.busy} save={save} />}
-          {remote.failed !== null && <StageRow><ErrorNote {...remote.failed} /></StageRow>}
-        </>
-      )}
-    </PipelineStage>
+    <>
+      <SettingRow label="Work source" hint={settings.workSource === 'github' ? `Importing issues from ${repo ?? 'GitHub'}` : githubOff ? (repo == null ? 'Connect a GitHub repository to import its issues' : hint) : 'Where new work comes from'}>
+        <SegmentedControl size="sm" aria-label="Work source" value={settings.workSource} items={[
+          { value: 'local', label: 'Relay', disabled: remote.busy },
+          { value: 'github', label: 'GitHub Issues', disabled: remote.busy || githubOff },
+        ]} onValueChange={(next) => (next === 'local' || next === 'github') && void save({ workSource: next })} />
+      </SettingRow>
+      {settings.workSource === 'github' && <IssueFilters settings={settings} save={save} report={report} />}
+      {remote.failed !== null && <ErrorNote {...remote.failed} />}
+    </>
   );
 }
 
-function IssueFilters({ settings, busy, save }: { readonly settings: GithubSettings; readonly busy: boolean; readonly save: (change: Change) => void }) {
+function IssueFilters({ settings, save, report }: { readonly settings: GithubSettings; readonly save: GithubSettingsState['save']; readonly report: ReportSection }) {
   const [label, setLabel] = useDraft(settings.githubIssueFilter.label ?? '');
   const [milestone, setMilestone] = useDraft(settings.githubIssueFilter.milestone ?? '');
   const dirty = label.trim() !== (settings.githubIssueFilter.label ?? '') || milestone.trim() !== (settings.githubIssueFilter.milestone ?? '');
-  const apply = () => {
+  const apply = async () => {
     const { state, mine, text } = settings.githubIssueFilter;
     // empty boxes drop their part of the saved search; the other parts are kept as they were
-    save({ githubIssueFilter: { ...(state === undefined ? {} : { state }), ...(mine === undefined ? {} : { mine }), ...(text === undefined ? {} : { text }), ...(label.trim() === '' ? {} : { label: label.trim() }), ...(milestone.trim() === '' ? {} : { milestone: milestone.trim() }) } });
+    const ok = await save({ githubIssueFilter: { ...(state === undefined ? {} : { state }), ...(mine === undefined ? {} : { mine }), ...(text === undefined ? {} : { text }), ...(label.trim() === '' ? {} : { label: label.trim() }), ...(milestone.trim() === '' ? {} : { milestone: milestone.trim() }) } });
+    return ok ? null : 'The issue filters were not saved.';
   };
+  useReportSection(report, 'Issue filters', dirty, false, apply, () => { setLabel(settings.githubIssueFilter.label ?? ''); setMilestone(settings.githubIssueFilter.milestone ?? ''); });
   return (
-    <StageSettingRow
-      label="Issue filters"
-      description="Only list issues with this label or milestone. Leave empty to list all open issues."
-      control={(
-        <>
-          <Input aria-label="Label filter" placeholder="Label" className="min-w-0 flex-1 md:w-32 md:flex-none" value={label} onChange={(event) => setLabel(event.target.value)} />
-          <Input aria-label="Milestone filter" placeholder="Milestone" className="min-w-0 flex-1 md:w-32 md:flex-none" value={milestone} onChange={(event) => setMilestone(event.target.value)} />
-          <Button size="sm" variant="primary" disabled={busy || !dirty} onClick={apply}>Save filters</Button>
-        </>
-      )}
-    />
+    <SettingRow label="Issue filters" hint="Leave empty to list all open issues">
+      <Input aria-label="Label filter" placeholder="Label" className="min-w-0 flex-1 md:w-32 md:flex-none" value={label} onChange={(event) => setLabel(event.target.value)} />
+      <Input aria-label="Milestone filter" placeholder="Milestone" className="min-w-0 flex-1 md:w-32 md:flex-none" value={milestone} onChange={(event) => setMilestone(event.target.value)} />
+    </SettingRow>
   );
 }

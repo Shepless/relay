@@ -1,13 +1,11 @@
-// Project settings → Delivery: where finished work lands (Code), how it ships (Releases) and how it is tried (Preview), then
-// the project's agent tools and issue source. Switches and pickers save at once; typed fields share one Save bar.
+// Project settings → Delivery: where finished work lands (Code), how it ships (Releases) and how it is tried (Preview). Switches and pickers save at once; typed fields share one Save bar.
 import type { RpcOutput } from '@relay-v3/contract';
 import { useState } from 'react';
 import { useTransport } from '../transport/react';
 import { ConnectionStatus } from './McpCard';
-import { PipelineIssuesStage, PrAlertsRow, useGithubSettings } from './PipelineIssuesStage';
+import { PrAlertsRow, useGithubSettings } from './PipelineIssuesStage';
 import { PipelinePreviewStage } from './PipelinePreviewStage';
 import { PipelinePublishStage } from './PipelinePublishStage';
-import { ProjectMcpPanel } from './ProjectMcpPanel';
 import { Button } from './relay/Button';
 import { Callout, Skeleton } from './relay/Extras';
 import { Input, Switch } from './relay/Form';
@@ -30,7 +28,7 @@ type Save = (changes: Settings) => Promise<boolean>;
 
 const DEFAULT_BRANCH = 'main';
 
-/** A project's delivery, release, preview and agent-tool setup; switches and pickers save at once, typed fields through the one Save bar. */
+/** A project's delivery, release and preview setup; switches and pickers save at once, typed fields through the one Save bar. */
 export function ProjectPipelinePanel({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const read = () => socket.call('release.settings', { op: 'get' }, projectId);
@@ -56,8 +54,6 @@ export function ProjectPipelinePanel({ projectId }: { readonly projectId: string
       </SettingGroup>
       <PipelinePublishStage projectId={projectId} target={target} policy={answer?.settings.releasePolicy ?? 'manual'} ready={answer !== null} busy={remote.busy} set={set} report={bar.report} />
       <PipelinePreviewStage projectId={projectId} report={bar.report} />
-      <ProjectMcpPanel projectId={projectId} />
-      <PipelineIssuesStage state={github} repo={answer?.status?.github.repo} />
       <SaveBar sections={bar.sections} invalid={bar.invalid} saving={bar.saving} error={bar.error} onSave={bar.save} onDiscard={bar.discard} />
     </>
   );

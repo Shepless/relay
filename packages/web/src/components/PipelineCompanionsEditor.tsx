@@ -8,7 +8,6 @@ import { Badge } from './relay/Badge';
 import { Button, IconButton } from './relay/Button';
 import { Field, Input, Select, Checkbox } from './relay/Form';
 import { Icon } from './relay/Icon';
-import { StageRow } from './PipelineStage';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { filled } from './SettingsPanel';
 
@@ -200,7 +199,7 @@ export function PipelineCompanionsEditor({ companions, suggested, problem, onCha
     setOpen(null);
   };
   return (
-    <StageRow top>
+    <div className="flex min-w-0 items-start gap-3 py-3">
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-col">
@@ -222,6 +221,6 @@ export function PipelineCompanionsEditor({ companions, suggested, problem, onCha
         ))}
         {problem !== null && companions.length > 0 && <p role="alert" className="small text-muted-foreground">Save is off: {problem}</p>}
       </div>
-    </StageRow>
+    </div>
   );
 }
