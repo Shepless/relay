@@ -57,10 +57,17 @@ export class GithubPullList {
     if (detail.state !== 'OPEN') return fault('not_found', 'That pull request is no longer open.');
     const block = pullFixBlock(detail, this.deps.mainBranch());
     if (block) return fault('unsupported', PULL_BLOCKS[block]);
-    const done = await this.deps.pulls({ op: 'own', repo, pull: { prNumber, title: detail.title, url: detail.url ?? '', branch: detail.branch ?? '' } });
+    const pull = { prNumber, title: detail.title, url: detail.url ?? '', branch: detail.branch ?? '' };
+    // Observing first keeps what this project already holds (a fix slice's `relay`, an earlier adoption) and claims the
+    // user's own pull request as `authored`, exactly as the list would, instead of recording it as adopted.
+    const seen = await this.deps.pulls({ op: 'observe', repo, pulls: [{ ...pull, mine: detail.mine }] });
+    if (seen.op !== 'observed') return fault('offline', 'The host could not record the pull request.');
+    const here = seen.owners.find((o) => o.prNumber === prNumber && o.projectId === this.deps.projectId);
+    if (seen.watching && here) return { op: 'owned', prNumber, ownership: pullOwnership(here) };
+    const done = await this.deps.pulls({ op: 'own', repo, pull });
     if (done.op === 'refused') return fault('unsupported', PULL_BLOCKS[done.block]);
     if (done.op !== 'owned') return fault('offline', 'The host could not record the pull request.');
-    return { op: 'owned', prNumber, ownership: detail.mine ? 'authored' : 'adopted' };
+    return { op: 'owned', prNumber, ownership: 'adopted' };
   }
 
   private row(p: RepoPull, ctx: { canPush: boolean; watching: boolean; owners: Owners }): PullRow {
@@ -92,10 +99,14 @@ const githubFacts = (p: RepoPull) => ({
   checks: CHECKS[p.checks ?? ''] ?? 'none', review: REVIEWS[p.reviewDecision ?? ''] ?? 'none', conflict: p.conflicting,
 });
 
+const MISSING_PULL = /could not resolve to a pullrequest/i;
+
 /** One pull request's live detail, or why it could not be read (a missing one is `not_found`). */
 async function readDetail(run: RunCommand, repoDir: string, repo: string, prNumber: number): Promise<GithubPrDetail | Fault> {
   const [owner = '', name = ''] = repo.split('/');
   const reply = await ghGraphql(run, repoDir, GITHUB_PR_DETAIL_QUERY, [['owner', owner], ['name', name]], { number: prNumber });
+  // `gh api graphql` exits non-zero when the answer carries errors, so a missing pull request arrives as its stderr.
+  if (!('raw' in reply) && MISSING_PULL.test(reply.failed)) return fault('not_found', 'That pull request was not found.');
   if (!('raw' in reply)) return reply.failed === '' ? fault('offline', 'GitHub sent an answer that could not be read.') : failure(reply.failed);
   const parsed = parsePrDetailResponse(reply.raw);
   if (parsed.ok) return parsed.value;
