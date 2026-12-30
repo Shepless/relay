@@ -1,4 +1,4 @@
-import type { ServerToEngine } from '@relay-v3/contract';
+import { GITHUB_PR_DETAIL_QUERY, GITHUB_VIEWER_PULLS_QUERY, type ServerToEngine } from '@relay-v3/contract';
 import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { expect, test, vi } from 'vitest';
@@ -30,7 +30,7 @@ function setup(projects: number) {
   let status: unknown = BATCH;
   let limited: { headers: string[] } | null = null;
   const run: RunGh = async (_args, query) => {
-    calls.push(query.includes('reviewThreads(last: 20)') ? 'detail' : 'status');
+    calls.push(query === GITHUB_PR_DETAIL_QUERY ? 'detail' : 'status');
     if (limited) return reply(RATE_LIMITED, limited.headers);
     return reply(calls.at(-1) === 'detail' ? DETAIL : status);
   };
@@ -119,7 +119,7 @@ function discovery(startAt = 1_000_000, extra: Partial<GithubWatcherOptions> = {
   const calls: string[] = [];
   let status: unknown = BATCH;
   const run: RunGh = async (_args, query) => {
-    const kind = query.includes('reviewThreads(last: 20)') ? 'detail' : query.includes('viewer { login pullRequests') ? 'discover' : 'status';
+    const kind = query === GITHUB_PR_DETAIL_QUERY ? 'detail' : query === GITHUB_VIEWER_PULLS_QUERY ? 'discover' : 'status';
     calls.push(kind);
     return reply(kind === 'discover' ? viewer : kind === 'detail' ? DETAIL : status);
   };
@@ -152,7 +152,7 @@ test('activity from before watching started is quiet on the first look, and anyt
   const reviewed = structuredClone(BATCH) as unknown as { data: { repository: { pr15247: { reviews: { nodes: unknown[] } } } } };
   const login = VIEWER.data.viewer.login;
   reviewed.data.repository.pr15247.reviews.nodes.push({
-    id: 'PRR_own', author: { login, __typename: 'User' }, authorAssociation: 'MEMBER', state: 'COMMENTED',
+    id: 'PRR_own', author: { login, __typename: 'User' }, authorAssociation: 'MEMBER', state: 'COMMENTED', body: 'Ready for another look.',
     createdAt: '2027-01-01T00:01:00Z', submittedAt: '2027-01-01T00:01:00Z', lastEditedAt: null,
   });
   before.setStatus(reviewed);

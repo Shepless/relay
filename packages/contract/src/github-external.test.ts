@@ -6,8 +6,8 @@ import {
   prStatusQuery, PULL_BLOCKS, PULL_OWNERSHIPS, pullFixBlock, pullOwnership, reviewFingerprint, sanitizeGithubText, settleConflict,
 } from './github-external';
 
-// Verbatim `gh api graphql` replies from the public cli/cli repository (captured 2026-12-30) to the exact query text in
-// github-external.ts: the batch asked for #15247 (failing govulncheck), #15422 (conflicting), #15453 (no checks yet) and
+// Verbatim `gh api graphql` replies from the public cli/cli repository (captured 2026-12-30) before status reads included review bodies and
+// thread resolution: the batch asked for #15247 (failing govulncheck), #15422 (conflicting), #15453 (no checks yet) and
 // a missing #99999999, which GitHub answers with `null` data plus a NOT_FOUND error. The issue search left out `is:issue`
 // so GitHub also returned bare `{ "__typename": "PullRequest" }` nodes. rate-limited.json is GitHub's documented
 // HTTP 200 rate-limit body (request ID and user ID anonymized).
@@ -30,6 +30,7 @@ interface Pr {
   headRefOid: string; mergeable: string; title: string;
   commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: Run[] } } } }[] };
   reviews: { nodes: Item[] }; comments: { nodes: Item[] };
+  reviewThreads: { nodes: { comments: { nodes: Item[] } }[] };
 }
 type Repo = Record<'pr15247' | 'pr15422' | 'pr15453', Pr>;
 interface Issues { data: { search: { pageInfo: { hasNextPage: boolean }; nodes: (Authored & { __typename: string })[] } } }
@@ -88,26 +89,24 @@ describe('pull-request status', () => {
     // An edit to the owner's own comment re-keys the fingerprint.
     const ownerEdited = status(batchWith((r) => { r.pr15247.comments.nodes[0]!.lastEditedAt = '2027-01-01T00:00:00Z'; })).get(15247)!;
     expect(reviewFingerprint(ownerEdited)).toBe(`${owner.id}@2027-01-01T00:00:00Z`);
-    // An owner reply in an inline thread counts too.
-    const thread = { id: 'T1', comments: { nodes: [{ id: 'C1', author: { login: OWNER, __typename: 'User' }, createdAt: '2027-02-01T00:00:00Z', lastEditedAt: null }] } };
-    const replied = status(batchWith((r) => { Object.assign(r.pr15247, { reviewThreads: { nodes: [thread] } }); })).get(15247)!;
-    expect(replied.latestReview).toMatchObject({ id: 'C1' });
-
     // Editing tidy-dev's earlier review after the approval makes the edit the newest activity, keyed by its edit time.
-    const earlier = (r: Repo): Item => r.pr15247.reviews.nodes.find((n) => n.state === 'COMMENTED' && n.author?.login === 'tidy-dev')!;
-    const edited = status(batchWith((r) => { earlier(r).lastEditedAt = '2026-12-20T09:00:00Z'; })).get(15247)!;
-    expect(reviewFingerprint(edited)).toBe(`${earlier(BATCH.data.repository).id}@2026-12-20T09:00:00Z`);
+    const raw = structuredClone(DETAIL);
+    const earlier = raw.data.repository.pullRequest.reviews.nodes.find((n) => n.state === 'COMMENTED' && n.author?.login === 'tidy-dev')!;
+    earlier.lastEditedAt = '2026-12-20T09:00:00Z';
+    expect(reviewFingerprint(status(raw).get(15247)!)).toBe(`${earlier.id}@2026-12-20T09:00:00Z`);
   });
 
   it('dates a review by submission, not draft start, and skips pending drafts', () => {
     // #15453: the outsider's review was submitted after their last comment. Pretend the draft began before that comment.
-    const review = (r: Repo): Item => r.pr15453.reviews.nodes.at(-1)!;
-    const reviewId = review(BATCH.data.repository).id;
-    const drafted = status(batchWith((r) => { review(r).createdAt = '2026-12-28T12:30:00Z'; }));
-    expect(reviewFingerprint(drafted.get(15453)!)).toBe(`${reviewId}@`);
+    const raw = structuredClone(BATCH);
+    const review = raw.data.repository.pr15453.reviews.nodes.at(-1)!;
+    review.body = 'Ready for another look.';
+    review.createdAt = '2026-12-28T12:30:00Z';
+    expect(reviewFingerprint(status(raw).get(15453)!)).toBe(`${review.id}@`);
 
-    const pending = status(batchWith((r) => { review(r).state = 'PENDING'; review(r).submittedAt = null; }));
-    expect(pending.get(15453)!.latestReview?.id).not.toBe(reviewId);
+    review.state = 'PENDING';
+    review.submittedAt = null;
+    expect(status(raw).get(15453)!.latestReview?.id).not.toBe(review.id);
   });
 
   it('treats only CONFLICTING as a conflict and UNKNOWN as unchanged', () => {
@@ -128,7 +127,12 @@ describe('pull-request status', () => {
   });
 
   it('builds a bounded batch query from integers only', () => {
-    expect(prStatusQuery([1, 2])).toContain('pr2: pullRequest(number: 2)');
+    const query = prStatusQuery([1, 2]);
+    expect(query).toContain('pr2: pullRequest(number: 2)');
+    for (const field of ['reviews(last: 20)', 'body', 'comments(last: 20)', 'reviewThreads(last: 20)', 'isResolved', 'comments(last: 10)']) {
+      expect(query).toContain(field);
+      expect(GITHUB_PR_DETAIL_QUERY).toContain(field);
+    }
     expect(() => prStatusQuery([])).toThrow(RangeError);
     expect(() => prStatusQuery(Array.from({ length: 21 }, (_, i) => i + 1))).toThrow(RangeError);
     expect(() => prStatusQuery([1.5])).toThrow(RangeError);
@@ -137,7 +141,7 @@ describe('pull-request status', () => {
 
 describe('pull-request detail', () => {
   it('asks for the fields the detail parser reads', () => {
-    for (const field of ['submittedAt', 'annotations', 'isResolved', 'isOutdated', 'startLine', 'originalLine', 'diffHunk', 'detailsUrl', 'authorAssociation']) expect(GITHUB_PR_DETAIL_QUERY).toContain(field);
+    for (const field of ['submittedAt', 'annotations', 'isOutdated', 'startLine', 'originalLine', 'diffHunk', 'detailsUrl', 'authorAssociation']) expect(GITHUB_PR_DETAIL_QUERY).toContain(field);
   });
 
   it('keeps failing check annotations and orders review items by when they were shown', () => {
@@ -161,12 +165,20 @@ describe('pull-request detail', () => {
     const raw = structuredClone(DETAIL) as unknown as { data: { repository: { pullRequest: Record<string, unknown> } } };
     const pr = raw.data.repository.pullRequest;
     const comment = (id: string, body: string): Item => ({ id, body, author: { login: 'maint', __typename: 'User' }, authorAssociation: 'MEMBER', createdAt: '2026-01-01T00:00:00Z' });
+    const inline = { ...comment('C1', 'rename'), createdAt: '2027-01-01T00:00:00Z', diffHunk: '@@ -1 +1 @@\n-old\n+new<!-- x -->' };
+    const active: Item[] = [inline];
     pr.reviewThreads = { nodes: [
-      { id: 'T1', isResolved: false, isOutdated: true, path: 'a.go', line: null, startLine: 3, originalLine: 7, comments: { nodes: [{ ...comment('C1', 'rename'), diffHunk: '@@ -1 +1 @@\n-old\n+new<!-- x -->' }] } },
-      { id: 'T2', isResolved: true, isOutdated: false, path: 'b.go', line: 2, startLine: null, originalLine: 2, comments: { nodes: [comment('C2', 'done')] } },
+      { id: 'T1', isResolved: false, isOutdated: true, path: 'a.go', line: null, startLine: 3, originalLine: 7, comments: { nodes: active } },
+      { id: 'T2', isResolved: true, isOutdated: false, path: 'b.go', line: 2, startLine: null, originalLine: 2, comments: { nodes: [{ ...comment('C2', 'done'), lastEditedAt: '2027-03-01T00:00:00Z' }] } },
     ] };
-    pr.reviews = { nodes: [{ ...comment('R1', ''), state: 'COMMENTED' }, { ...comment('R2', 'no'), state: 'CHANGES_REQUESTED' }] };
+    pr.reviews = { nodes: [{ ...comment('R1', ' <!-- hidden --> '), state: 'COMMENTED', submittedAt: '2027-04-01T00:00:00Z' }, { ...comment('R2', 'no'), state: 'CHANGES_REQUESTED' }] };
+    const fingerprint = () => reviewFingerprint(status(raw).get(15247)!);
+    expect(fingerprint()).toBe('C1@');
+    const owner = DETAIL.data.repository.pullRequest.reviewThreads.nodes[0]!.comments.nodes[1]!;
+    active.push({ ...owner, createdAt: '2027-01-02T00:00:00Z', lastEditedAt: '2027-02-01T00:00:00Z' });
     const items = value(parsePrDetailResponse(raw)).items;
+    const reply = items.find((i) => i.kind === 'thread' && i.id === owner.id)!;
+    expect(fingerprint()).toBe(`${reply.id}@${reply.editedAt}`);
     expect(items.find((i) => i.id === 'C2')).toBeUndefined();
     expect(items.find((i) => i.id === 'R1')).toBeUndefined();
     expect(items.find((i) => i.id === 'R2')).toMatchObject({ kind: 'review', verdict: 'CHANGES_REQUESTED' });

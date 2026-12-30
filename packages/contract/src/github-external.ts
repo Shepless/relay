@@ -64,12 +64,14 @@ function bodyFailure(raw: unknown): GithubFailure | null {
 
 const AUTHOR = 'author { login __typename } authorAssociation';
 
+const REVIEWS = `reviews(last: 20) { nodes { id ${AUTHOR} state body createdAt submittedAt lastEditedAt } }`;
+
 const PR_STATUS_FIELDS = `number state headRefOid mergeable
   commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
     __typename ... on CheckRun { name databaseId status conclusion } ... on StatusContext { context state } } } } } } }
-  reviews(last: 5) { totalCount nodes { id ${AUTHOR} state createdAt submittedAt lastEditedAt } }
-  comments(last: 5) { totalCount nodes { id ${AUTHOR} createdAt lastEditedAt } }
-  reviewThreads(last: 10) { nodes { id comments(last: 1) { nodes { id ${AUTHOR} createdAt lastEditedAt } } } }`;
+  ${REVIEWS}
+  comments(last: 20) { nodes { id createdAt lastEditedAt } }
+  reviewThreads(last: 20) { nodes { isResolved comments(last: 10) { nodes { id createdAt lastEditedAt } } } }`;
 
 /** One call for up to 20 pull requests; numbers are validated integers so nothing user-written reaches the query text. */
 export function prStatusQuery(numbers: readonly number[]): string {
@@ -88,7 +90,7 @@ export const GITHUB_PR_DETAIL_QUERY = `query($owner: String!, $name: String!, $n
       __typename ... on CheckRun { name databaseId status conclusion detailsUrl
         annotations(first: 10) { nodes { path message annotationLevel location { start { line } } } } }
       ... on StatusContext { context state targetUrl } } } } } } }
-    reviews(last: 20) { nodes { id ${AUTHOR} state body createdAt submittedAt lastEditedAt } }
+    ${REVIEWS}
     reviewThreads(last: 20) { nodes { id isResolved isOutdated path line startLine originalLine comments(last: 10) { nodes { id ${AUTHOR} body diffHunk createdAt lastEditedAt } } } }
     comments(last: 20) { nodes { id ${AUTHOR} body createdAt lastEditedAt } }
   } } }`;
@@ -157,11 +159,13 @@ const activity = (m: GithubReviewMark): string => (m.editedAt && m.editedAt > m.
 
 /** A review's `createdAt` is when its draft began; `submittedAt` is when others could first see it. */
 const shownAt = (n: Json): string | null => str(n.submittedAt) ?? str(n.createdAt);
-/** Draft reviews are private to their author and have no submission time yet. */
-const visibleReviews = (pr: Json): Json[] => nodes(pr.reviews).filter((n) => n.state !== 'PENDING');
+/** Alerts must point to visible items. Drafts are private and inline-only reviews have no text of their own. */
+const visibleReviews = (pr: Json): Json[] => nodes(pr.reviews).filter((n) =>
+  n.state !== 'PENDING' && !(n.state === 'COMMENTED' && sanitizeGithubText(str(n.body) ?? '') === ''));
+const unresolvedThreads = (pr: Json): Json[] => nodes(pr.reviewThreads).filter((t) => t.isResolved !== true);
 
 function latestActivity(pr: Json): GithubReviewMark | null {
-  const candidates = [...visibleReviews(pr), ...nodes(pr.comments), ...nodes(pr.reviewThreads).flatMap((t) => nodes(t.comments))];
+  const candidates = [...visibleReviews(pr), ...nodes(pr.comments), ...unresolvedThreads(pr).flatMap((t) => nodes(t.comments))];
   let best: GithubReviewMark | null = null;
   for (const n of candidates) {
     const id = str(n.id);
@@ -249,19 +253,12 @@ function textItem(n: Json, kind: GithubTextItem['kind'], path: string | null, ex
   return { id, author: githubAuthor(n as AuthoredNode), body: sanitizeGithubText(str(n.body) ?? ''), at, editedAt: str(n.lastEditedAt), kind, path, verdict: null, thread: null, ...extra };
 }
 
-/** Resolved threads are settled; a review that only carries inline comments has no text of its own to show. */
 function threadItems(t: Json): (GithubTextItem | null)[] {
-  if (t.isResolved === true) return [];
   const first = nodes(t.comments)[0];
   const line = num(t.line) ?? num(t.originalLine);
   const info: GithubThreadInfo = { id: str(t.id) ?? '', line, startLine: num(t.startLine), outdated: t.isOutdated === true, diffHunk: sanitizeGithubText(str(first?.diffHunk) ?? '') };
   return nodes(t.comments).map((n) => textItem(n, 'thread', str(t.path), { thread: info }));
 }
-
-const reviewItem = (n: Json): GithubTextItem | null => {
-  const item = textItem(n, 'review', null, { verdict: str(n.state) });
-  return item && item.verdict === 'COMMENTED' && !item.body ? null : item;
-};
 
 function checkDetail(c: Json): GithubCheckDetail | null {
   const failed = failedContext(c);
@@ -287,8 +284,8 @@ export function parsePrDetailResponse(raw: unknown): GithubResult<GithubPrDetail
   if (!pr || number === null || !headOid) return { ok: false, code: 'github_error', message: 'GitHub could not find that pull request.' };
   const checks = headContexts(pr, headOid).map(checkDetail).filter((c): c is GithubCheckDetail => c !== null);
   const items = [
-    ...visibleReviews(pr).map(reviewItem),
-    ...nodes(pr.reviewThreads).flatMap(threadItems),
+    ...visibleReviews(pr).map((n) => textItem(n, 'review', null, { verdict: str(n.state) })),
+    ...unresolvedThreads(pr).flatMap(threadItems),
     ...nodes(pr.comments).map((n) => textItem(n, 'comment', null)),
   ].filter((x): x is GithubTextItem => x !== null).sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
   const conflicting = conflictOf(str(pr.mergeable));
