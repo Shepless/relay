@@ -89,7 +89,7 @@ export const GITHUB_PR_DETAIL_QUERY = `query($owner: String!, $name: String!, $n
         annotations(first: 10) { nodes { path message annotationLevel location { start { line } } } } }
       ... on StatusContext { context state targetUrl } } } } } } }
     reviews(last: 20) { nodes { id ${AUTHOR} state body createdAt submittedAt lastEditedAt } }
-    reviewThreads(last: 20) { nodes { id isResolved path comments(last: 10) { nodes { id ${AUTHOR} body createdAt lastEditedAt } } } }
+    reviewThreads(last: 20) { nodes { id isResolved isOutdated path line startLine originalLine comments(last: 10) { nodes { id ${AUTHOR} body diffHunk createdAt lastEditedAt } } } }
     comments(last: 20) { nodes { id ${AUTHOR} body createdAt lastEditedAt } }
   } } }`;
 
@@ -221,7 +221,15 @@ export const conflictFingerprint = (pr: Pick<GithubPrStatus, 'headOid' | 'confli
 
 // ---------- pull-request detail ----------
 
-interface GithubTextItem { id: string; author: GithubAuthor; body: string; at: string; editedAt: string | null; kind: 'review' | 'thread' | 'comment'; path: string | null }
+/** Where a review thread sits: the lines it covers (the original ones once outdated) and the code GitHub showed beside it. */
+interface GithubThreadInfo { id: string; line: number | null; startLine: number | null; outdated: boolean; diffHunk: string }
+interface GithubTextItem {
+  id: string; author: GithubAuthor; body: string; at: string; editedAt: string | null; kind: 'review' | 'thread' | 'comment'; path: string | null;
+  /** A review's verdict (`CHANGES_REQUESTED`, `APPROVED`, `COMMENTED`); null for other kinds. */
+  verdict: string | null;
+  /** Set on every comment of an unresolved review thread. */
+  thread: GithubThreadInfo | null;
+}
 interface GithubCheckDetail { name: string; runId: number | null; url: string | null; annotations: { path: string; line: number | null; level: string; message: string }[] }
 export interface GithubPrDetail {
   number: number; title: string; state: string; url: string | null; branch: string | null; headOid: string;
@@ -234,12 +242,26 @@ export interface GithubPrDetail {
   conflicting: boolean | null; failedChecks: GithubCheckDetail[]; items: GithubTextItem[];
 }
 
-function textItem(n: Json, kind: GithubTextItem['kind'], path: string | null): GithubTextItem | null {
+function textItem(n: Json, kind: GithubTextItem['kind'], path: string | null, extra: Partial<Pick<GithubTextItem, 'verdict' | 'thread'>> = {}): GithubTextItem | null {
   const id = str(n.id);
   const at = shownAt(n);
   if (!id || !at) return null;
-  return { id, author: githubAuthor(n as AuthoredNode), body: sanitizeGithubText(str(n.body) ?? ''), at, editedAt: str(n.lastEditedAt), kind, path };
+  return { id, author: githubAuthor(n as AuthoredNode), body: sanitizeGithubText(str(n.body) ?? ''), at, editedAt: str(n.lastEditedAt), kind, path, verdict: null, thread: null, ...extra };
 }
+
+/** Resolved threads are settled; a review that only carries inline comments has no text of its own to show. */
+function threadItems(t: Json): (GithubTextItem | null)[] {
+  if (t.isResolved === true) return [];
+  const first = nodes(t.comments)[0];
+  const line = num(t.line) ?? num(t.originalLine);
+  const info: GithubThreadInfo = { id: str(t.id) ?? '', line, startLine: num(t.startLine), outdated: t.isOutdated === true, diffHunk: sanitizeGithubText(str(first?.diffHunk) ?? '') };
+  return nodes(t.comments).map((n) => textItem(n, 'thread', str(t.path), { thread: info }));
+}
+
+const reviewItem = (n: Json): GithubTextItem | null => {
+  const item = textItem(n, 'review', null, { verdict: str(n.state) });
+  return item && item.verdict === 'COMMENTED' && !item.body ? null : item;
+};
 
 function checkDetail(c: Json): GithubCheckDetail | null {
   const failed = failedContext(c);
@@ -265,8 +287,8 @@ export function parsePrDetailResponse(raw: unknown): GithubResult<GithubPrDetail
   if (!pr || number === null || !headOid) return { ok: false, code: 'github_error', message: 'GitHub could not find that pull request.' };
   const checks = headContexts(pr, headOid).map(checkDetail).filter((c): c is GithubCheckDetail => c !== null);
   const items = [
-    ...visibleReviews(pr).map((n) => textItem(n, 'review', null)),
-    ...nodes(pr.reviewThreads).flatMap((t) => nodes(t.comments).map((n) => textItem(n, 'thread', str(t.path)))),
+    ...visibleReviews(pr).map(reviewItem),
+    ...nodes(pr.reviewThreads).flatMap(threadItems),
     ...nodes(pr.comments).map((n) => textItem(n, 'comment', null)),
   ].filter((x): x is GithubTextItem => x !== null).sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
   const conflicting = conflictOf(str(pr.mergeable));

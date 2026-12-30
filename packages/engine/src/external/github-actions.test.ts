@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ciFingerprint, parsePrDetailResponse, type RpcOutput } from '@relay-v3/contract';
-import { openProjectDatabase, registerWorktreeSession } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, registerWorktreeSession } from '@relay-v3/storage';
 import { afterEach, expect, test } from 'vitest';
 import type { RunCommand } from '../git/github';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
@@ -59,13 +59,14 @@ function subject(opts: { online?: boolean; association?: string; origin?: string
     conn, mergeQueue: { on: () => undefined, resume: () => undefined }, worktrees: { removeForRun: async () => undefined }, settled: async () => undefined,
     snapshots: () => ({ workflows: { workflows: [workflow('quick')], catalog: [] } }) as unknown as Snapshots,
   } as unknown as CoordinatorOptions);
+  const blobs = new BlobStore(join(dir, 'blobs'));
   const paired: string[] = [];
   const bases: (string | undefined)[] = [];
   const kicked: string[] = [];
   const pairing = { start: async (sessionId: string, _link: unknown, inTx?: () => void, baseCommit?: string) => { paired.push(sessionId); bases.push(baseCommit); conn.transaction(() => { registerWorktreeSession(conn, { sessionId }, 5); inTx?.(); }); return undefined as never; } };
   const github = new GithubActions({
     conn, recordsDir: join(dir, 'records'), repoDir: REPO, now: () => 5, run, starter: new WorkStarter(conn, pipeline, () => null, () => 5, pairing),
-    chats: new ChatWrites(conn, new ChatQueue(conn, {} as never, () => 5), () => 5),
+    chats: new ChatWrites(conn, new ChatQueue(conn, blobs, () => 5), () => 5),
     // A chat is run only once what it works in exists: a pairing chat's turn after its workspace.
     kick: (sessionId) => void kicked.push(paired.includes(sessionId) ? `${sessionId} in its workspace` : sessionId),
     fetchBranch: (branch) => Promise.resolve(branch === 'fix-branch' ? state.branchHead : null),
@@ -75,7 +76,7 @@ function subject(opts: { online?: boolean; association?: string; origin?: string
   const count = (table: string): number => (conn.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
   const snapshot = (path: string): string => readFileSync(join(dir, 'records', path), 'utf8');
   const link = () => conn.prepare('SELECT record_path AS path, slice_id AS sliceId, milestone_id AS milestoneId, kind, pr_number AS pr, pr_branch AS branch, meta_json AS meta FROM external_links').get() as Record<string, string | number | null>;
-  return { conn, github, state, paired, bases, kicked, count, snapshot, link };
+  return { conn, github, state, paired, bases, kicked, count, snapshot, link, blobs };
 }
 
 const issue = searchNode.id as string;
@@ -284,6 +285,19 @@ test('a pull request opened by an outside contributor keeps its title out of the
   expect(text).not.toContain('featureflags');
   expect(text).toContain('# GitHub pull request #15247\n');
   expect(conn.prepare('SELECT title, workflow_slug AS w FROM slices').get()).toEqual({ title: 'GitHub pull request #15247', w: 'bugfix' });
+});
+
+test('a review reaction asks for a review of the feedback, names the PR branch, and points at the inlined snapshot instead of "read it first"', async () => {
+  const { conn, github, blobs } = subject();
+  const detail = (parsePrDetailResponse(PR_DETAIL) as { ok: true; value: { items: { id: string; editedAt: string | null }[] } }).value;
+  const fingerprint = `${detail.items.at(-1)!.id}@${detail.items.at(-1)!.editedAt ?? ''}`;
+  await github.reactToPullAlert({ requestId: 'w1', prNumber: 15247, alertKind: 'github_review', fingerprint, action: 'lead', includeOutsiderCommentIds: [] });
+  const hash = (conn.prepare('SELECT hash FROM item_blobs').get() as { hash: string }).hash;
+  const brief = blobs.read(hash);
+  expect(brief).toContain("Review the feedback on GitHub pull request #15247 and address what's actionable (or reply if nothing needs changing)");
+  expect(brief).toContain("Push any change to the pull request's own branch fix-branch, never to main");
+  expect(brief).toMatch(/included below and kept at reports\/external_.*read that file only if the text below is cut off/);
+  expect(brief).not.toContain('read it first');
 });
 
 test('the link that sends a fix to its pull request cannot be removed from a slice or a live pairing workspace, while a Lead chat\'s can', async () => {

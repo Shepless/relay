@@ -53,6 +53,32 @@ export function prSnapshot(detail: GithubPrDetail, kind: PrAlertKind, include: R
     return { markdown: [...head, '## Failing checks', ...(checks.length ? checks : ['(none are failing any more)'])].join('\n\n'), outsiderText: outsider };
   }
   const { kept, left, outsiderKept } = keep(detail.items.slice(-RECENT_ITEMS), include);
-  const items = kept.map((i) => `**${who(i.author)}** (${i.kind}${i.path ? `, ${i.path}` : ''})\n\n${quote(i.body || '(no text)')}`);
+  const threads = new Map<string, PrItem[]>();
+  const others: PrItem[] = [];
+  for (const item of kept) {
+    if (!item.thread) { others.push(item); continue; }
+    threads.set(item.thread.id, [...(threads.get(item.thread.id) ?? []), item]);
+  }
+  const items = [...others.map(plainItem), ...[...threads.values()].map(threadBlock)];
   return { markdown: [...head, '## Review comments', ...(items.length ? items : ['(nothing to show)']), ...leftOut(left)].join('\n\n'), outsiderText: outsider || outsiderKept };
+}
+
+type PrItem = GithubPrDetail['items'][number];
+const ROLE = { team: 'team', bot: 'bot', outsider: 'outside contributor' } as const;
+const byline = (i: PrItem): string => `**${i.author.login}** (${ROLE[i.author.kind]}, ${i.at})`;
+const HUNK_LINES = 4;
+
+function plainItem(i: PrItem): string {
+  const verdict = i.verdict && i.verdict !== 'COMMENTED' ? ` — ${i.verdict}` : '';
+  return `${byline(i)} (${i.kind}${verdict})\n\n${quote(i.body || '(no text)')}`;
+}
+
+/** One unresolved thread: where it sits, the last few lines of code beside it, then its replies in order. */
+function threadBlock(items: PrItem[]): string {
+  const { thread, path } = items[0]!;
+  const range = thread!.line === null ? '' : thread!.startLine !== null && thread!.startLine !== thread!.line ? `:${thread!.startLine}-${thread!.line}` : `:${thread!.line}`;
+  const status = thread!.outdated ? 'unresolved, outdated' : 'unresolved';
+  // A fence inside the code would end the block early, so backticks are made plain quotes.
+  const hunk = thread!.diffHunk.split('\n').slice(-HUNK_LINES).join('\n').replaceAll('`', "'");
+  return [`### ${path ?? ''}${range} (${status})`, ...(hunk ? [`\`\`\`diff\n${hunk}\n\`\`\``] : []), ...items.map((i) => `${byline(i)}\n\n${quote(i.body || '(no text)')}`)].join('\n\n');
 }

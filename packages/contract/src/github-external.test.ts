@@ -137,7 +137,7 @@ describe('pull-request status', () => {
 
 describe('pull-request detail', () => {
   it('asks for the fields the detail parser reads', () => {
-    for (const field of ['submittedAt', 'annotations', 'isResolved', 'detailsUrl', 'authorAssociation']) expect(GITHUB_PR_DETAIL_QUERY).toContain(field);
+    for (const field of ['submittedAt', 'annotations', 'isResolved', 'isOutdated', 'startLine', 'originalLine', 'diffHunk', 'detailsUrl', 'authorAssociation']) expect(GITHUB_PR_DETAIL_QUERY).toContain(field);
   });
 
   it('keeps failing check annotations and orders review items by when they were shown', () => {
@@ -155,6 +155,22 @@ describe('pull-request detail', () => {
     expect(pr.items.filter((i) => i.kind === 'thread').every((i) => i.path?.startsWith('internal/featureflags/'))).toBe(true);
     expect(pr.items.find((i) => i.author.login === 'tidy-dev')!.author).toMatchObject({ kind: 'outsider', label: 'Outside contributor' });
     expect(pr.items.find((i) => i.author.login === OWNER)!.author).toMatchObject({ kind: 'team', outsider: false });
+  });
+
+  it('skips resolved threads and empty comment-only reviews, and carries thread position, hunk and review verdicts', () => {
+    const raw = structuredClone(DETAIL) as unknown as { data: { repository: { pullRequest: Record<string, unknown> } } };
+    const pr = raw.data.repository.pullRequest;
+    const comment = (id: string, body: string): Item => ({ id, body, author: { login: 'maint', __typename: 'User' }, authorAssociation: 'MEMBER', createdAt: '2026-01-01T00:00:00Z' });
+    pr.reviewThreads = { nodes: [
+      { id: 'T1', isResolved: false, isOutdated: true, path: 'a.go', line: null, startLine: 3, originalLine: 7, comments: { nodes: [{ ...comment('C1', 'rename'), diffHunk: '@@ -1 +1 @@\n-old\n+new<!-- x -->' }] } },
+      { id: 'T2', isResolved: true, isOutdated: false, path: 'b.go', line: 2, startLine: null, originalLine: 2, comments: { nodes: [comment('C2', 'done')] } },
+    ] };
+    pr.reviews = { nodes: [{ ...comment('R1', ''), state: 'COMMENTED' }, { ...comment('R2', 'no'), state: 'CHANGES_REQUESTED' }] };
+    const items = value(parsePrDetailResponse(raw)).items;
+    expect(items.find((i) => i.id === 'C2')).toBeUndefined();
+    expect(items.find((i) => i.id === 'R1')).toBeUndefined();
+    expect(items.find((i) => i.id === 'R2')).toMatchObject({ kind: 'review', verdict: 'CHANGES_REQUESTED' });
+    expect(items.find((i) => i.id === 'C1')!.thread).toEqual({ id: 'T1', line: 7, startLine: 3, outdated: true, diffHunk: '@@ -1 +1 @@\n-old\n+new' });
   });
 
   it('cleans hidden text in bodies and titles', () => {
