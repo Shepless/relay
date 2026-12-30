@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { machineSetup, setupConfig, SETUP_LIMITS } from './index';
+import { machineSetup, setupConfig, SETUP_ENV, SETUP_LIMITS } from './index';
 
 const machine = { command: 'sh tools.sh', path: ['bin'], os: ['linux'] };
 const ok = (value: unknown) => setupConfig.safeParse(value).ok;
@@ -19,4 +19,8 @@ test('a valid setup parses, and unsafe paths, bad commands and repeats are refus
     expect(machineSetup.safeParse({ ...machine, command }).ok, command).toBe(false);
   }
   expect(machineSetup.safeParse({ ...machine, command: 'x'.repeat(SETUP_LIMITS.command) }).ok).toBe(true);
+});
+
+test('setup scripts receive the agreed environment variable names', () => {
+  expect(SETUP_ENV).toEqual({ projectRoot: 'PROJECT_ROOT', workspacePath: 'WORKSPACE_PATH', toolsDir: 'TOOLS_DIR' });
 });
