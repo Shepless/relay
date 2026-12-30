@@ -240,16 +240,48 @@ const mcpResolveOutput = object({ servers: array(resolvedMcpServer) });
 type McpResolveInput = Infer<typeof mcpResolveInput>;
 type McpResolveOutput = Infer<typeof mcpResolveOutput>;
 
+/** Most pull requests one `host.github.pulls` observe call carries (the host's `ownersOf` lookup limit). */
+const GITHUB_PULLS_OBSERVE_MAX = 100;
+
+const githubPullRef = { prNumber: number({ integer: true, min: 1 }), title: string(), url: string(), branch: string() };
+/**
+ * Who watches a page of open pull requests, and the owner's one-click Own (engine-only, never in `RPC_CATALOG`).
+ * The server answers for the calling project alone; there is deliberately no way to stop owning.
+ */
+const githubPullsInput = discriminated(
+  'op',
+  object({
+    op: literal('observe'),
+    repo: name,
+    pulls: refine(array(object({ ...githubPullRef, mine: boolean() })), (p) => (p.length <= GITHUB_PULLS_OBSERVE_MAX ? null : `expected at most ${GITHUB_PULLS_OBSERVE_MAX} pull requests`)),
+  }),
+  object({ op: literal('own'), repo: name, pull: object(githubPullRef) }),
+);
+const githubPullsOutput = discriminated(
+  'op',
+  object({
+    op: literal('observed'),
+    watching: boolean(),
+    owners: array(object({ projectId: name, prNumber: number({ integer: true, min: 1 }), linked: boolean(), adopted: boolean() })),
+  }),
+  object({ op: literal('owned') }),
+  object({ op: literal('refused'), block: oneOf(['alerts_off', 'owned_elsewhere'] as const) }),
+);
+type GithubPullsInput = Infer<typeof githubPullsInput>;
+type GithubPullsOutput = Infer<typeof githubPullsOutput>;
+
 type HostCall =
   | { [N in HostRpc]: { readonly name: N; readonly input: RpcInput<N> } }[HostRpc]
   | { readonly name: 'host.release.job'; readonly input: ReleaseJobInput }
   | { readonly name: 'host.release.probe'; readonly input: ReleaseProbeInput }
-  | { readonly name: 'host.mcp.resolve'; readonly input: McpResolveInput };
+  | { readonly name: 'host.mcp.resolve'; readonly input: McpResolveInput }
+  | { readonly name: 'host.github.pulls'; readonly input: GithubPullsInput };
 type HostAnswer =
   | { [N in HostRpc]: { readonly name: N; readonly output: RpcOutput<N> } }[HostRpc]
   | { readonly name: 'host.release.job'; readonly output: ReleaseJobOutput }
   | { readonly name: 'host.release.probe'; readonly output: ReleaseProbeOutput }
-  | { readonly name: 'host.mcp.resolve'; readonly output: McpResolveOutput };
+  | { readonly name: 'host.mcp.resolve'; readonly output: McpResolveOutput }
+  | { readonly name: 'host.github.pulls'; readonly output: GithubPullsOutput };
 
 const hostCall = byProcedure<HostCall>(
   HOST_RPCS,
@@ -257,6 +289,7 @@ const hostCall = byProcedure<HostCall>(
   object({ name: literal('host.release.job'), input: releaseJobInput }),
   object({ name: literal('host.release.probe'), input: releaseProbeInput }),
   object({ name: literal('host.mcp.resolve'), input: mcpResolveInput }),
+  object({ name: literal('host.github.pulls'), input: githubPullsInput }),
 );
 const hostAnswer = byProcedure<HostAnswer>(
   HOST_RPCS,
@@ -264,6 +297,7 @@ const hostAnswer = byProcedure<HostAnswer>(
   object({ name: literal('host.release.job'), output: releaseJobOutput }),
   object({ name: literal('host.release.probe'), output: releaseProbeOutput }),
   object({ name: literal('host.mcp.resolve'), output: mcpResolveOutput }),
+  object({ name: literal('host.github.pulls'), output: githubPullsOutput }),
 );
 
 /** Sent by the server: lifecycle, the host's snapshots, lease answers, preview tool and host call answers, and the client calls and subscriptions it forwards. */

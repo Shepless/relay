@@ -22,6 +22,7 @@ import type { McpServersService } from './mcp-servers';
 import { probeRegistryTags } from '../updater/registry';
 import { MediaToolProbe, type MediaToolsStatus, type UpdateSource, type UpdaterClient, type UpdaterStatus } from './server-ops';
 import type { SubscriptionService } from './subscriptions';
+import type { GithubOwnership } from '../external/github-ownership';
 
 /** The `global.*` procedures this server answers straight from `global.db`, without waking an engine. */
 type GlobalName =
@@ -521,7 +522,7 @@ type HostCall = Extract<EngineToServer, { type: 'host.call' }>['call'];
 type HostReply = Extract<ServerToEngine, { type: 'host.answer' | 'host.error' }>;
 type HostAnswer = Extract<HostReply, { type: 'host.answer' }>['answer'];
 /** The `global.*` procedures an engine may call: the IPC contract has already refused every other. */
-type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | 'host.release.probe' | 'host.mcp.resolve' | ServedProjectName>;
+type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | 'host.release.probe' | 'host.mcp.resolve' | 'host.github.pulls' | ServedProjectName>;
 
 /** The host procedures the server serves for the calling project, not a host handler. */
 type ServedProjectName = 'preview.configure' | 'preview.detect' | 'integrations.mcpBindings';
@@ -536,6 +537,8 @@ export interface HostRoutes {
   readonly integrations: Pick<IntegrationsService, 'resolveRegistryAuth'>;
   /** Unseals MCP servers for an engine about to open a session, here alone: plaintext never rests in an engine. */
   readonly mcp: { resolve(projectId: string, serverIds: readonly string[]): Promise<ResolvedMcpServer[]> };
+  /** Who watches an engine's pull requests and its one-click Own, answered for the calling project alone. */
+  readonly githubPulls: GithubOwnership;
   /** The host's usage ledger, read for an engine as its own project may see it. */
   readonly tokenUsage: Pick<GlobalStore['tokenUsage'], 'summary'>;
   /** The `fetch` registry tag probes use; the platform's own when omitted. */
@@ -639,6 +642,8 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
       return { name: call.name, output: await releaseProbe(routes, call.input) };
     case 'host.mcp.resolve':
       return { name: call.name, output: { servers: await routes.mcp.resolve(projectId, call.input.serverIds) } };
+    case 'host.github.pulls':
+      return { name: call.name, output: await routes.githubPulls.handle(projectId, call.input) };
     case 'preview.configure':
       return { name: call.name, output: await servedProject(routes, projectId, call.name, call.input) };
     case 'preview.detect':
