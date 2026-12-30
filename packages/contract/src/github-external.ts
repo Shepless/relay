@@ -1,8 +1,7 @@
 // Pure GitHub reading rules: fixed GraphQL queries, response parsers, alert fingerprints and a text sanitizer.
 // No network, no storage: callers pass in raw JSON and get clean values or a typed failure.
 
-export const GITHUB_PR_BATCH_MAX = 20;
-export const GITHUB_ISSUE_PAGE = 25;
+const GITHUB_PR_BATCH_MAX = 20;
 const TEAM = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
 // ---------- text safety ----------
@@ -21,7 +20,7 @@ export function sanitizeGithubText(text: string): string {
   return out.trim();
 }
 
-export type GithubAuthorKind = 'team' | 'bot' | 'outsider';
+type GithubAuthorKind = 'team' | 'bot' | 'outsider';
 export interface GithubAuthor { login: string; kind: GithubAuthorKind; outsider: boolean; label: string | null }
 
 type AuthoredNode = { author?: { login?: string; __typename?: string } | null; authorAssociation?: string };
@@ -39,7 +38,7 @@ export function githubAuthor(node: AuthoredNode | null | undefined): GithubAutho
 
 // ---------- failures ----------
 
-export type GithubFailure = { ok: false; code: 'rate_limited' | 'invalid_response' | 'github_error'; message: string };
+type GithubFailure = { ok: false; code: 'rate_limited' | 'invalid_response' | 'github_error'; message: string };
 export type GithubResult<T> = { ok: true; value: T } | GithubFailure;
 
 type Json = Record<string, unknown>;
@@ -68,7 +67,7 @@ const AUTHOR = 'author { login __typename } authorAssociation';
 const PR_STATUS_FIELDS = `number state headRefOid mergeable
   commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
     __typename ... on CheckRun { name databaseId status conclusion } ... on StatusContext { context state } } } } } } }
-  reviews(last: 5) { totalCount nodes { id ${AUTHOR} createdAt lastEditedAt } }
+  reviews(last: 5) { totalCount nodes { id ${AUTHOR} state createdAt submittedAt lastEditedAt } }
   comments(last: 5) { totalCount nodes { id ${AUTHOR} createdAt lastEditedAt } }
   reviewThreads(last: 10) { nodes { id comments(last: 1) { nodes { id ${AUTHOR} createdAt lastEditedAt } } } }`;
 
@@ -88,7 +87,7 @@ export const GITHUB_PR_DETAIL_QUERY = `query($owner: String!, $name: String!, $n
       __typename ... on CheckRun { name databaseId status conclusion detailsUrl
         annotations(first: 10) { nodes { path message annotationLevel location { start { line } } } } }
       ... on StatusContext { context state targetUrl } } } } } } }
-    reviews(last: 20) { nodes { id ${AUTHOR} state body createdAt lastEditedAt } }
+    reviews(last: 20) { nodes { id ${AUTHOR} state body createdAt submittedAt lastEditedAt } }
     reviewThreads(last: 20) { nodes { id isResolved path comments(first: 10) { nodes { id ${AUTHOR} body createdAt lastEditedAt } } } }
     comments(last: 20) { nodes { id ${AUTHOR} body createdAt lastEditedAt } }
   } } }`;
@@ -117,8 +116,8 @@ export function issueSearchString(repo: string, filter: GithubIssueFilter = {}):
 
 // ---------- pull-request status ----------
 
-export interface GithubFailedCheck { name: string; runId: number | null }
-export interface GithubReviewMark { id: string; at: string; editedAt: string | null }
+interface GithubFailedCheck { name: string; runId: number | null }
+interface GithubReviewMark { id: string; at: string; editedAt: string | null }
 export interface GithubPrStatus {
   number: number;
   state: 'OPEN' | 'CLOSED' | 'MERGED';
@@ -155,12 +154,17 @@ function failedChecks(pr: Json, headOid: string): GithubFailedCheck[] {
 
 const activity = (m: GithubReviewMark): string => (m.editedAt && m.editedAt > m.at ? m.editedAt : m.at);
 
+/** A review's `createdAt` is when its draft began; `submittedAt` is when others could first see it. */
+const shownAt = (n: Json): string | null => str(n.submittedAt) ?? str(n.createdAt);
+/** Draft reviews are private to their author and have no submission time yet. */
+const visibleReviews = (pr: Json): Json[] => nodes(pr.reviews).filter((n) => n.state !== 'PENDING');
+
 function latestOutsideOwner(pr: Json, owner: string): GithubReviewMark | null {
-  const candidates = [...nodes(pr.reviews), ...nodes(pr.comments), ...nodes(pr.reviewThreads).flatMap((t) => nodes(t.comments))];
+  const candidates = [...visibleReviews(pr), ...nodes(pr.comments), ...nodes(pr.reviewThreads).flatMap((t) => nodes(t.comments))];
   let best: GithubReviewMark | null = null;
   for (const n of candidates) {
     const id = str(n.id);
-    const at = str(n.createdAt);
+    const at = shownAt(n);
     if (!id || !at || str(obj(n.author)?.login)?.toLowerCase() === owner.toLowerCase()) continue;
     const mark = { id, at, editedAt: str(n.lastEditedAt) };
     if (!best || activity(mark) > activity(best) || (activity(mark) === activity(best) && mark.id > best.id)) best = mark;
@@ -213,13 +217,13 @@ export const conflictFingerprint = (pr: Pick<GithubPrStatus, 'headOid' | 'confli
 
 // ---------- pull-request detail ----------
 
-export interface GithubTextItem { id: string; author: GithubAuthor; body: string; at: string; editedAt: string | null; kind: 'review' | 'thread' | 'comment'; path: string | null }
-export interface GithubCheckDetail { name: string; runId: number | null; url: string | null; annotations: { path: string; line: number | null; level: string; message: string }[] }
+interface GithubTextItem { id: string; author: GithubAuthor; body: string; at: string; editedAt: string | null; kind: 'review' | 'thread' | 'comment'; path: string | null }
+interface GithubCheckDetail { name: string; runId: number | null; url: string | null; annotations: { path: string; line: number | null; level: string; message: string }[] }
 export interface GithubPrDetail { number: number; title: string; state: string; headOid: string; failedChecks: GithubCheckDetail[]; items: GithubTextItem[] }
 
 function textItem(n: Json, kind: GithubTextItem['kind'], path: string | null): GithubTextItem | null {
   const id = str(n.id);
-  const at = str(n.createdAt);
+  const at = shownAt(n);
   if (!id || !at) return null;
   return { id, author: githubAuthor(n as AuthoredNode), body: sanitizeGithubText(str(n.body) ?? ''), at, editedAt: str(n.lastEditedAt), kind, path };
 }
@@ -246,7 +250,7 @@ export function parsePrDetailResponse(raw: unknown): GithubResult<GithubPrDetail
   if (!pr || number === null || !headOid) return { ok: false, code: 'github_error', message: 'GitHub could not find that pull request.' };
   const checks = headContexts(pr, headOid).map(checkDetail).filter((c): c is GithubCheckDetail => c !== null);
   const items = [
-    ...nodes(pr.reviews).map((n) => textItem(n, 'review', null)),
+    ...visibleReviews(pr).map((n) => textItem(n, 'review', null)),
     ...nodes(pr.reviewThreads).flatMap((t) => nodes(t.comments).map((n) => textItem(n, 'thread', str(t.path)))),
     ...nodes(pr.comments).map((n) => textItem(n, 'comment', null)),
   ].filter((x): x is GithubTextItem => x !== null).sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
@@ -255,7 +259,7 @@ export function parsePrDetailResponse(raw: unknown): GithubResult<GithubPrDetail
 
 // ---------- issues ----------
 
-export interface GithubIssue {
+interface GithubIssue {
   id: string; number: number; title: string; state: string; url: string; createdAt: string; updatedAt: string;
   author: GithubAuthor; labels: string[]; milestone: string | null; commentCount: number;
 }

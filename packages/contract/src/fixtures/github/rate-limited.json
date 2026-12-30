@@ -1,0 +1,1 @@
+{"errors":[{"type":"RATE_LIMITED","code":"graphql_rate_limit","message":"API rate limit exceeded for user ID 1234567. If you reach out to GitHub Support for help, please include the request ID C0D3:1A2B:3C4D5E:6F7A8B:6763F1A2 and timestamp 2026-12-30 10:58:23 UTC."}]}
