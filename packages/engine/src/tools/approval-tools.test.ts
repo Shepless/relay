@@ -219,6 +219,25 @@ test('project remove with data delete stays owner-card gated: nothing is removed
   expect(p.hostCalls).toEqual([{ name: 'global.projects.remove', input: { projectId: 'p1', deleteFiles: true } }]);
 });
 
+test('project set_host_access publicUrl stays owner-card gated: the host is not called until "Change access", never on Cancel', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  const ask = () => p.tools.project?.({ action: 'set_host_access', publicUrl: 'https://relay.example.com' }, LEAD);
+  await ask();
+  const card = p.cards().at(-1);
+  expect([card?.questionKind, card?.options.map((option) => option.label)]).toEqual(['approval', ['Change access', 'Cancel']]);
+  expect(p.hostCalls).toEqual([]);
+
+  p.answer({ [card?.title ?? '']: 'Cancel' });
+  await executeApproval(p.places, LEAD_CHAT);
+  expect(p.hostCalls).toEqual([]);
+
+  await ask();
+  p.answer({ [p.cards().at(-1)?.title ?? '']: 'Change access' });
+  await executeApproval(p.places, LEAD_CHAT);
+  expect(p.hostCalls).toEqual([{ name: 'global.host.access', input: { op: 'set', publicUrl: 'https://relay.example.com' } }]);
+});
+
 test('a files delete card names every file and the attachments it will detach, and refuses a path that is no project file', async () => {
   const p = project();
   seed(p.conn, p.dir);

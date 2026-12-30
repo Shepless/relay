@@ -12,7 +12,9 @@ const REMOTE = { headers: {}, remoteAddress: '203.0.113.9' };
 
 /** A service over a real `global.db` and sealing box, with a fake listener that records where it was asked to bind. */
 function setup(env: EnvOverrides = NO_ENV) {
-  const { store } = openGlobalStore(':memory:', () => 1_000);
+  const { store, conn } = openGlobalStore(':memory:', () => 1_000);
+  const announced: string[] = [];
+  conn.onChange(({ table }) => void announced.push(table));
   const box = new SecretBox(randomBytes(32), 1, 'host_access');
   const auth = new MutableAuthProvider();
   const bound = { host: '127.0.0.1', port: 4170 };
@@ -32,7 +34,7 @@ function setup(env: EnvOverrides = NO_ENV) {
   const routeProber = { test: vi.fn(async (domain: string) => ({ ok: true, url: `https://preview-relay-check.${domain}/__relay_preview_ping`, status: 200 })) };
   const sessions = { revocations: store.revokedSessions, onLogout: vi.fn() };
   const service = new HostAccessService({ store: store.hostAccess, box, env, auth, sessions, live, previews, mux, previewSockets, testCerts, routeProber });
-  return { service, store: store.hostAccess, auth, live, previews, mux, previewSockets, testCerts, routeProber };
+  return { service, store: store.hostAccess, announced, auth, live, previews, mux, previewSockets, testCerts, routeProber };
 }
 
 /** Signs in with `token` the way the unlock page does and returns the cookie the server set. */
@@ -44,8 +46,8 @@ async function unlock(auth: MutableAuthProvider, token: string): Promise<string>
   return String(setCookie).split(';')[0] ?? '';
 }
 
-test('a public URL is saved as a bare https origin, cleared with null, and anything else is refused', async () => {
-  const { service, store } = setup();
+test('a public URL is saved as a bare https origin, cleared with null, and anything else is refused, each save announced so webhooks reconcile at once', async () => {
+  const { service, store, announced } = setup();
   await service.set({ publicUrl: ' https://Relay.example.com/ ' });
   expect(store.get().publicUrl).toBe('https://relay.example.com');
   expect(service.get().publicUrl).toBe('https://relay.example.com');
@@ -53,8 +55,10 @@ test('a public URL is saved as a bare https origin, cleared with null, and anyth
     await expect(service.set({ publicUrl: bad }), bad).rejects.toThrow();
   }
   expect(store.get().publicUrl).toBe('https://relay.example.com');
+  expect(announced).toEqual(['host_access']); // a refused value announces nothing
   await service.set({ publicUrl: null });
   expect(store.get().publicUrl).toBeNull();
+  expect(announced).toEqual(['host_access', 'host_access']);
 });
 
 test('the environment wins: its port, host, Cloudflare setup and preview domain are applied and read-only, and an unchanged value may be saved back', async () => {

@@ -601,16 +601,17 @@ function assertEngineMcpOp(input: RpcInput<'integrations.mcp'>): void {
 
 /**
  * An engine (and so Lead) reads the access and may change its port and preview domain, but never who is let in or how:
- * the token, the sign-in mode, where the host listens and Cloudflare's trust root and allowed emails stay the owner's
- * alone. A compromised engine could otherwise install its own JWT trust root, whatever the change looks like.
+ * the token, the sign-in mode, where the host listens, Cloudflare's trust root and allowed emails, and the public URL
+ * stay the owner's alone. A compromised engine could otherwise install its own JWT trust root, or re-point every
+ * watched repository's GitHub webhook at its own address, whatever the change looks like.
  */
 function assertEngineAccessOp(input: RpcInput<'global.host.access'>): void {
   const refuse = (what: string): never => {
     throw new CodedError('invalid', `${what} may only be done by the owner in System Settings → Server & Updates`);
   };
   if (input.op === 'revealToken' || input.op === 'rotateToken') refuse('Revealing or rotating the access token');
-  if (input.op === 'set' && (input.authMode !== undefined || input.listenMode !== undefined || input.cloudflare !== undefined)) {
-    refuse('Changing who is let in, how the host signs people in or where it listens');
+  if (input.op === 'set' && (input.authMode !== undefined || input.listenMode !== undefined || input.cloudflare !== undefined || input.publicUrl !== undefined)) {
+    refuse('Changing who is let in, how the host signs people in, where it listens or its public URL');
   }
 }
 

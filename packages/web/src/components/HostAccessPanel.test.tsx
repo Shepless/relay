@@ -7,7 +7,7 @@ import { HostAccessPanel, suggestPreviewDomain } from './HostAccessPanel';
 type Sent = { readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown } };
 const NO_ENV = { any: false, port: false, host: false, cloudflare: false, previewDomain: false, vars: [] };
 const access = (extra: object = {}) => ({
-  listenMode: 'local', bindHost: '127.0.0.1', port: 4170, authMode: 'local', tokenHint: null, activeSessionCount: 0, cloudflare: null, previewDomain: null, envManaged: NO_ENV, ...extra,
+  listenMode: 'local', bindHost: '127.0.0.1', port: 4170, authMode: 'local', tokenHint: null, activeSessionCount: 0, cloudflare: null, previewDomain: null, publicUrl: null, envManaged: NO_ENV, ...extra,
 });
 function render() {
   const { sent, events, socket } = openWire<Sent>();

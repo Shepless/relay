@@ -820,6 +820,8 @@ test("an engine's host calls reach only its own project: its preview is configur
     { op: 'revealToken' }, { op: 'rotateToken' }, { op: 'set', authMode: 'local' }, { op: 'set', authMode: 'token' }, { op: 'set', listenMode: 'local' }, { op: 'set', listenMode: 'network' },
     // an attacker's Cloudflare trust root or allowed emails, even when the list only grows
     { op: 'set', cloudflare: { teamDomain: 'attacker.example.com', audience: ['aud'], allowedEmails: ['me@attacker.example.com'] } },
+    // a public URL would re-point every watched repository's webhook, so neither setting nor clearing it
+    { op: 'set', publicUrl: 'https://attacker.example.com' }, { op: 'set', publicUrl: null },
   ];
   for (const input of weakened) expect(await answerOf({ name: 'global.host.access', input }), JSON.stringify(input)).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
   expect([access.set.mock.calls.length, access.revealToken.mock.calls.length, access.rotateToken.mock.calls.length]).toEqual([1, 0, 0]);
@@ -862,6 +864,11 @@ test("the owner's global.host.access is not limited as an engine's is: the raw t
   const cloudflare = { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: [] };
   expect(await owner({ op: 'set', authMode: 'local', cloudflare })).not.toHaveProperty('token');
   expect(access.set).toHaveBeenCalledWith(expect.objectContaining({ authMode: 'local', cfTeamDomain: 'team.cloudflareaccess.com', cfAudience: ['aud'], cfAllowedEmails: [] }));
+  // the owner may set and clear the public URL an engine may not
+  await owner({ op: 'set', publicUrl: 'https://relay.example.com' });
+  expect(access.set).toHaveBeenLastCalledWith(expect.objectContaining({ publicUrl: 'https://relay.example.com' }));
+  await owner({ op: 'set', publicUrl: null });
+  expect(access.set).toHaveBeenLastCalledWith(expect.objectContaining({ publicUrl: null }));
 });
 
 test("the owner's global.host.environment keeps the wizard due through its own project and subscription adds, and ends it once", async () => {
