@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -60,29 +60,37 @@ test('the capabilities carry the shared tool probe, the browser, and that this w
   expect([found.browser, found.webgl]).toEqual([{ ready: true }, { ready: true }]);
 });
 
-test('worker-per-project-cache: startup clears the flat layout and sweeps each project separately, and the scan lists the per-project folders', async () => {
+test('worker-per-project-cache: startup clears the read-only flat layout and sweeps each project separately, and the scan lists the per-project folders', async () => {
   const home = await mkdtemp(join(tmpdir(), 'relay-envs-'));
   try {
     const envs = join(home, 'environments');
-    const old = new Date(Date.now() - 20 * 24 * 3_600_000);
-    const tool = async (root: string, key: string, at?: Date) => {
+    const now = Date.UTC(2026, 11, 1);
+    const daysAgo = (days: number) => new Date(now - days * 24 * 3_600_000);
+    const tool = async (root: string, key: string, at: Date) => {
       await mkdir(join(root, key), { recursive: true });
       await writeFile(join(root, `${key}.ready`), '');
-      if (at) await utimes(join(root, `${key}.ready`), at, at);
+      await utimes(join(root, `${key}.ready`), at, at);
     };
-    await tool(envs, 'flat-key'); // older builds' flat layout
-    await tool(join(envs, 'project-a'), 'stale', old);
-    await tool(join(envs, 'project-a'), 'fresh');
-    await tool(join(envs, 'project-b'), 'stale', old);
-    await tool(join(envs, 'project-b'), 'fresh');
+    // older builds' flat layout, made read-only as those builds left it
+    await tool(envs, 'flat-key', daysAgo(1));
+    await writeFile(join(envs, 'flat-key', 'bin'), '');
+    await chmod(join(envs, 'flat-key', 'bin'), 0o444);
+    await chmod(join(envs, 'flat-key'), 0o555);
+    const fresh = ['a1', 'a2', 'a3', 'a4', 'a5'];
+    for (const [index, key] of fresh.entries()) await tool(join(envs, 'project-a'), key, new Date(now - (index + 1) * 3_600_000));
+    await tool(join(envs, 'project-a'), 'stale', daysAgo(20));
+    await tool(join(envs, 'project-b'), 'older', daysAgo(5));
+    await tool(join(envs, 'project-b'), 'stale', daysAgo(20));
 
-    await sweepWorkerEnvironments(home);
+    await sweepWorkerEnvironments(home, () => now);
     expect((await readdir(envs)).sort()).toEqual(['project-a', 'project-b']);
-    expect((await readdir(join(envs, 'project-a'))).sort()).toEqual(['fresh', 'fresh.ready']);
-    expect((await readdir(join(envs, 'project-b'))).sort()).toEqual(['fresh', 'fresh.ready']);
+    // project-a keeps its 4 newest; project-b's older but unexpired folder is not pushed out by project-a's count
+    expect((await readdir(join(envs, 'project-a'))).sort()).toEqual(fresh.slice(0, 4).flatMap((key) => [key, `${key}.ready`]));
+    expect((await readdir(join(envs, 'project-b'))).sort()).toEqual(['older', 'older.ready']);
 
     const found = await probeCapabilities({ run, browser: browser(true), home });
-    expect(found.cachedEnvs?.map(({ projectId, key }) => `${projectId}/${key}`).sort()).toEqual(['project-a/fresh', 'project-b/fresh']);
+    expect(found.cachedEnvs?.map(({ projectId, key }) => `${projectId}/${key}`).sort())
+      .toEqual([...fresh.slice(0, 4).map((key) => `project-a/${key}`), 'project-b/older']);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

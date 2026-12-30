@@ -5,7 +5,7 @@ import { ENVIRONMENTS_FOLDER, notReady, probeMachineCapabilities, probeSignedIn 
 import { readdir, rm } from 'node:fs/promises';
 import { platform } from 'node:os';
 import { join } from 'node:path';
-import { prune } from '../execution/machine-tools';
+import { prune, removeFolder } from '../execution/machine-tools';
 import { cdpBrowserDriver } from '../visual-qa/cdp';
 import type { BrowserDriver, BrowserPage } from '../visual-qa/types';
 
@@ -84,7 +84,10 @@ export async function sweepWorkerEnvironments(home: string, now: () => number = 
   const entries = await readdir(envs, { withFileTypes: true }).catch(() => []);
   const names = new Set(entries.map((entry) => entry.name));
   const flat = entries.filter((entry) => !entry.isDirectory() || names.has(`${entry.name}.ready`));
-  await Promise.all(flat.map((entry) => rm(join(envs, entry.name), { recursive: true, force: true })));
+  // Folders first (older builds left them read-only), markers after: an interrupted start never leaves an unmarked
+  // `<key>` folder behind to be mistaken for a project's folder next time.
+  await Promise.all(flat.filter((entry) => entry.isDirectory()).map((entry) => removeFolder(join(envs, entry.name))));
+  await Promise.all(flat.filter((entry) => !entry.isDirectory()).map((entry) => rm(join(envs, entry.name), { force: true })));
   const projects = entries.filter((entry) => entry.isDirectory() && !flat.includes(entry));
   await Promise.all(projects.map((entry) => prune(join(envs, entry.name), new Set(), now())));
 }

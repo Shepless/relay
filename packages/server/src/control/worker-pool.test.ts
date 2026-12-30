@@ -157,7 +157,7 @@ test('governor-matches-custom-machine-labels: a job needing labels goes only to 
 test('worker-capability-gate: a worker without project setup is never chosen, with or without a machine need, and is reported as outdated', () => {
   const { store, pool: workers } = pool();
   addWorker(store, 'old', { projectSetup: false });
-  expect(workers.survey()()).toMatchObject({ qualified: false, worker: undefined });
+  expect(workers.survey()()).toMatchObject({ qualified: false, worker: undefined, unmet: { cause: 'worker_outdated' } });
   expect(workers.survey('agent', undefined, { os: ['linux'] })().unmet).toEqual({ cause: 'worker_outdated' });
   addWorker(store, 'new');
   expect(workers.survey()().worker?.id).toBe('new');

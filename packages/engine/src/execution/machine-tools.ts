@@ -80,7 +80,7 @@ async function makeReadOnly(dir: string): Promise<void> {
 }
 
 /** Deletes a folder whose subfolders may have been made read-only. */
-async function removeFolder(dir: string): Promise<void> {
+export async function removeFolder(dir: string): Promise<void> {
   const restore = async (path: string): Promise<void> => {
     const info = await lstat(path).catch(() => null);
     if (!info || info.isSymbolicLink() || !info.isDirectory()) return;

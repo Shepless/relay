@@ -60,7 +60,7 @@ export function closest(causes: readonly NoMatch[]): NoMatch {
 export interface Choice {
   /** Whether any online, unpaused worker that is not provisioning has reported its capabilities (and fits the `need`, when asked), busy or not. */
   readonly qualified: boolean;
-  /** Why no worker fits the `need`; set only when one was asked for and none does. */
+  /** Why no worker fits (the `need`, when asked); set whenever none does, so an outdated worker is reported even without a `need`. */
   readonly unmet?: NoMatch | undefined;
   /** The least loaded of those with room, if any; `load` is its {@link loadScore}. */
   readonly worker?: Placed | undefined;
@@ -100,7 +100,7 @@ export class WorkerPool {
     return () => {
       listed ??= this.workers.list();
       const fit = listed.flatMap((worker) => (this.open(worker) && worker.capabilities && (!tool || has(worker.capabilities, tool)) && !this.unfit(worker, need) ? [{ id: worker.id, slots: workerSlots(worker.capabilities), kindSlots: workerSlots(worker.capabilities, kind) }] : []));
-      const unmet = need && fit.length === 0 ? closest(listed.length === 0 ? [] : listed.flatMap((worker) => this.unfit(worker, need) ?? [])) : undefined;
+      const unmet = fit.length === 0 ? closest(listed.length === 0 ? [] : listed.flatMap((worker) => this.unfit(worker, need) ?? [])) : undefined;
       const roomy = this.withRoom(fit, kind);
       return { qualified: fit.length > 0, unmet, worker: leastLoaded(roomy), roomy: roomy.map(({ worker }) => worker) };
     };
