@@ -127,6 +127,9 @@ export function slotWaitLabel(waitingFor: keyof typeof SLOT_WAIT | null | undefi
   return waitingFor && status.kind === 'building' ? SLOT_WAIT[waitingFor] : undefined;
 }
 
+/** Whether the live step still waits for a Resource Governor slot, so it is on no machine yet; a step setting up is already placed. */
+export const waitsForSlot = (waitingFor: keyof typeof SLOT_WAIT | null | undefined): boolean => waitingFor === 'test_slot' || waitingFor === 'agent_slot';
+
 /** What a track says beyond each step's own state: the merge step's live phase and whether checks run at all. */
 interface TrackFacts {
   readonly checksOff: boolean | undefined;

@@ -25,6 +25,8 @@ export interface MachineToolsOptions {
   readonly arch: string;
   readonly signal?: AbortSignal | undefined;
   readonly onOutput?: (() => void) | undefined;
+  /** Hears that the tools are really being built, not found ready or waited for. */
+  readonly onStart?: (() => void) | undefined;
   readonly onLaunch?: ((pid: number | undefined, cwd: string) => () => void) | undefined;
   /** The clock, injected so use times and pruning are testable. */
   readonly now?: (() => number) | undefined;
@@ -94,6 +96,7 @@ const isReady = async (toolsRoot: string, key: string): Promise<boolean> =>
 
 async function build(checkoutDir: string, command: string, dir: string, marker: string, options: MachineToolsOptions): Promise<void> {
   const { signal, onOutput, onLaunch } = options;
+  options.onStart?.();
   try {
     await removeFolder(dir);
     await mkdir(dir, { recursive: true });

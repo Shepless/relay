@@ -7,7 +7,7 @@ import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { backToBranch, changedPaths, clearRunRefs, currentBranch, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
 import type { InstallOptions } from '../execution/workspace-setup';
-import { checkpointWorkspace, commandEnv, ensureWorkspace, invalidateWorkspaceStamp } from '../execution/setup-runner';
+import { checkpointWorkspace, commandEnv, ensureWorkspace, invalidateWorkspaceStamp, type WorkspaceOptions } from '../execution/setup-runner';
 import type { LeaseGrant } from '../pipeline/containment';
 import { needOf } from '../pipeline/machine-need';
 import { adoptReturned, dropAdoptions, finishAdoption, isUnfinished, pendingAdoptions, type Adoption, type AdoptTarget, type ReturnedWork } from './adopt';
@@ -84,7 +84,7 @@ interface WorktreeSpec {
   readonly branch: string | null;
 }
 
-type SetUpOptions = Pick<InstallOptions, 'signal' | 'onOutput'> & { readonly grant?: LeaseGrant };
+type SetUpOptions = Pick<WorkspaceOptions, 'signal' | 'onOutput' | 'onStart'> & { readonly grant?: LeaseGrant };
 
 /** The project's git service: its main branch, and the worktrees made from it. */
 export class Worktrees {
@@ -160,7 +160,7 @@ export class Worktrees {
    * (never later, when it would overwrite a turn's edits), then runs the workspace setup when it is owed (never set up,
    * the settings changed, or commits made elsewhere moved it). Does nothing when neither is owed. Callers take turns, so
    * what one finished the next does not repeat. A failure or an aborted `signal` throws and leaves it owed (the worktree,
-   * which may hold commits made elsewhere, is kept). `onOutput` hears what the setup prints. With `grant` the caller already
+   * which may hold commits made elsewhere, is kept). `onStart` hears that setup really begins, `onOutput` what it prints. With `grant` the caller already
    * holds a `test` slot (a check), which the setup then runs in instead of asking for a second one.
    */
   async setUpIfPending(worktree: Worktree, options: SetUpOptions = {}): Promise<void> {
@@ -180,7 +180,7 @@ export class Worktrees {
   }
 
   /** Sets `path` up by the project's saved Setup on this computer, under a `test` lease (only when owed) unless `grant` already holds one. */
-  private async installHere(path: string, options: Pick<InstallOptions, 'signal' | 'onOutput'>, grant?: LeaseGrant): Promise<void> {
+  private async installHere(path: string, options: Pick<WorkspaceOptions, 'signal' | 'onOutput' | 'onStart'>, grant?: LeaseGrant): Promise<void> {
     const input = await workspaceInput(this.conn, this.project, path);
     await ensureWorkspace(input, { ...options, onLaunch: this.install.onLaunch, lease: grant ? undefined : this.install.lease });
   }

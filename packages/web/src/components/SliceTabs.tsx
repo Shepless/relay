@@ -17,7 +17,7 @@ import { HostBadge, ModelBadge } from './relay/StepRunner';
 import { useMachineName, useWorkerNames } from './worker-names';
 import { StepHandoffPill } from './StepHandoffPill';
 import { StepTokenBadge } from './StepTokenBadge';
-import { duration, elapsed, SliceStepTrack, ModelPill, TimelineRow, TranscriptButton, useNow, useRailSlice, type TranscriptStep } from './SliceStepTrack';
+import { duration, elapsed, SliceStepTrack, ModelPill, slotWaitLabel, TimelineRow, TranscriptButton, useNow, useRailSlice, waitsForSlot, type TranscriptStep } from './SliceStepTrack';
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type Plan = ReturnType<typeof readPlan>;
@@ -452,8 +452,8 @@ const workerIdsOf = (runs: readonly Run[] | null) => (runs ?? []).flatMap((run) 
  * Whether a step has a known machine. Only a dispatched step does: a gate or a run's stand-in step has none, and a
  * running one records no worker until its slot is granted, so nothing is said of it while the slice waits for a slot.
  */
-const isPlaced = (step: RunStep, waitingFor: string | null | undefined): boolean =>
-  step.dispatchId != null && !(step.status === 'running' && step.workerId == null && (waitingFor === 'test_slot' || waitingFor === 'agent_slot'));
+const isPlaced = (step: RunStep, waitingFor: Parameters<typeof waitsForSlot>[0]): boolean =>
+  step.dispatchId != null && !(step.status === 'running' && step.workerId == null && waitsForSlot(waitingFor));
 
 /** An event's detail with the instant the engine records ("until 2026-12-27T23:00:00.000Z") shown as a local time. */
 const readableTimes = (detail: string): string => detail.replace(/until (\d{4}-\d\d-\d\dT[\d:.]+Z)/, (_, iso: string) => `until ${when(Date.parse(iso))}`);
@@ -466,7 +466,15 @@ function outcomeOf(summary: string | null | undefined): { readonly line: string;
   return { line: long ? displaySubject(text, '', LONG) : plainTitle(text), full: long ? text : null };
 }
 
-function TimelineStepHeader({ step, worker, machineName, placed, onOpen }: { step: RunStep; worker: string | undefined; machineName: string | undefined; placed: boolean; onOpen: (step: TranscriptStep) => void }) {
+/** Where a step runs, once placed, and what its running step is doing there instead of its own state ("This computer · Setting up"). */
+function TimelineStepPlace({ worker, machineName, placed, live }: { worker: string | undefined; machineName: string | undefined; placed: boolean; live: string | undefined }) {
+  return <>
+    {placed && <HostBadge worker={worker} machineName={machineName} />}
+    {live && <span role="status">{live}</span>}
+  </>;
+}
+
+function TimelineStepHeader({ step, worker, machineName, placed, live, onOpen }: { step: RunStep; worker: string | undefined; machineName: string | undefined; placed: boolean; live: string | undefined; onOpen: (step: TranscriptStep) => void }) {
   const took = step.startedAt == null || step.endedAt == null ? null : duration(step.endedAt - step.startedAt);
   return (
     <header className="flex min-h-7 items-center gap-2 text-xs text-muted-foreground">
@@ -483,7 +491,7 @@ function TimelineStepHeader({ step, worker, machineName, placed, onOpen }: { ste
             className="inline-flex min-w-0 items-center gap-1"
           />
         )}
-        {placed && <HostBadge worker={worker} machineName={machineName} />}
+        <TimelineStepPlace worker={worker} machineName={machineName} placed={placed} live={live} />
         {took !== null && <span>{took}</span>}
       </div>
       {step.sessionId != null && <TranscriptButton inline name={step.name} onOpen={() => onOpen(step)} />}
@@ -500,11 +508,12 @@ function RevisionMetadata({ revision, diff }: { revision: Revision; diff: Diff |
   </span>;
 }
 
-function TimelineStep({ projectId, step, worker, machineName, placed = false, onOpen, children }: { readonly projectId: string; readonly step: RunStep; readonly worker?: string | undefined; readonly machineName?: string | undefined; readonly placed?: boolean; readonly onOpen: (step: TranscriptStep) => void; readonly children?: ReactNode }) {
+/** `live` is what the running step is doing in place of its own state ("Setting up", a slot it waits for). */
+function TimelineStep({ projectId, step, worker, machineName, placed = false, live, onOpen, children }: { readonly projectId: string; readonly step: RunStep; readonly worker?: string | undefined; readonly machineName?: string | undefined; readonly placed?: boolean; readonly live?: string | undefined; readonly onOpen: (step: TranscriptStep) => void; readonly children?: ReactNode }) {
   const outcome = outcomeOf(step.summary);
   return (
     <TimelineRow name={step.name} status={step.status}>
-      <TimelineStepHeader step={step} worker={worker} machineName={machineName} placed={placed} onOpen={onOpen} />
+      <TimelineStepHeader step={step} worker={worker} machineName={machineName} placed={placed} live={live} onOpen={onOpen} />
       <div className="flex flex-wrap items-center gap-x-3 empty:hidden [&_button]:rounded-none [&_button]:px-0 [&_button]:ring-0 [&_button>b]:text-inherit">
         <StepTokenBadge step={step} />
         {children}
@@ -583,7 +592,8 @@ function TimelineTab({ projectId, runs, detail, status, diff, onOpenTranscript }
     const edit = steps.findLast(step => step.status === 'succeeded' && (step.type === 'agent' || step.type === 'repair'));
     rows.push({ at: run.startedAt, row: <Attempt key={run.runId} run={run} number={index + 1} waiting={waiting}>{!edit && metadata}</Attempt> });
     steps.forEach((step, n) => rows.push({ at: step.startedAt ?? run.startedAt,
-      row: <TimelineStep key={step.dispatchId ?? `${run.runId}-${n}`} projectId={projectId} step={step} worker={workers.get(step.workerId ?? '')} machineName={machineName} placed={isPlaced(step, waitingFor)} onOpen={onOpenTranscript}>{step === edit && metadata}</TimelineStep>,
+      row: <TimelineStep key={step.dispatchId ?? `${run.runId}-${n}`} projectId={projectId} step={step} worker={workers.get(step.workerId ?? '')} machineName={machineName}
+        placed={isPlaced(step, waitingFor)} live={run === runs[0] && step.status === 'running' ? slotWaitLabel(waitingFor, status) : undefined} onOpen={onOpenTranscript}>{step === edit && metadata}</TimelineStep>,
     }));
   }
   if (gate) rows.push({ at: gate.event.at, row: <TimelineStep key="gate" projectId={projectId} step={gate.step} onOpen={onOpenTranscript} /> });

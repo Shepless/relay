@@ -371,22 +371,21 @@ function beating(now: () => number, heartbeat: () => void): () => void {
 
 /**
  * Runs the setup a build's worktree still owes, if any, before a step uses it here; its output beats the step's heartbeat.
- * The dispatch shows `setup` from the first output of a setup that really runs, so a build owing nothing never flickers.
+ * The dispatch shows `setup` only while a setup really runs (from `onStart`), so a build owing nothing never flickers.
+ * With `grant` the caller already holds the `test` slot the setup runs in (a check).
  */
-export async function setUpBuild({ conn, worktrees, now }: { readonly conn: SqlConnection; readonly worktrees: Pick<Worktrees, 'setUpIfPending'>; readonly now: () => number }, build: Worktree, { dispatchId, signal, heartbeat }: Pick<StepContext, 'dispatchId' | 'signal' | 'heartbeat'>): Promise<void> {
-  const beat = beating(now, heartbeat);
+export async function setUpBuild(
+  { conn, worktrees, now }: { readonly conn: SqlConnection; readonly worktrees: Pick<Worktrees, 'setUpIfPending'>; readonly now: () => number },
+  build: Worktree, { dispatchId, signal, heartbeat }: Pick<StepContext, 'signal' | 'heartbeat'> & { readonly dispatchId: string }, grant?: LeaseGrant,
+): Promise<void> {
   let marked = false;
+  const onStart = (): void => {
+    if (marked) return;
+    marked = true;
+    setWaiting(conn, dispatchId, 'setup');
+  };
   try {
-    await worktrees.setUpIfPending(build, {
-      signal,
-      onOutput: () => {
-        if (!marked) {
-          marked = true;
-          setWaiting(conn, dispatchId, 'setup');
-        }
-        beat();
-      },
-    });
+    await worktrees.setUpIfPending(build, { signal, onOutput: beating(now, heartbeat), onStart, ...(grant ? { grant } : {}) });
   } finally {
     if (marked) clearWaiting(conn, dispatchId);
   }
@@ -474,9 +473,8 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   // Prepared only when the checks run here, never for a worker that brings its own.
   // The setup a build owes runs in the check's own slot, never asking for a second one.
   const env = async (grant: LeaseGrant) => {
-    const onOutput = beating(deps.now, heartbeat);
-    if (record) await deps.worktrees.setUpIfPending(record.worktree, { signal, onOutput, grant });
-    return deps.worktrees.toolsEnv(cwd, { signal, onOutput });
+    if (record) await setUpBuild(deps, record.worktree, { dispatchId: record.dispatchId, signal, heartbeat }, grant);
+    return deps.worktrees.toolsEnv(cwd, { signal, onOutput: beating(deps.now, heartbeat) });
   };
   const options = {
     checks: selected, rootDir: cwd, signal, env, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record),
@@ -1057,7 +1055,8 @@ type Workplace = { cwd: string; writable: boolean; build?: Worktree };
 async function workplace({ conn, worktrees, now }: LiveDeps, context: StepContext, source: StepSource, elsewhere: boolean): Promise<Workplace> {
   if (source.usesWorktree !== 1) return { cwd: worktrees.project.repoDir, writable: false };
   const build = worktrees.buildFor(context.runId)
-    ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`, await milestoneBase(conn, worktrees, source.sliceId), { deferSetup: elsewhere });
+    ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`, await milestoneBase(conn, worktrees, source.sliceId), { deferSetup: true });
+  // Setup is always owed here, never run inside `createBuild`, so it runs below with the step's live `setup` status, signal and heartbeat.
   // Work run elsewhere, or on a replay in conflict, needs no setup now: it stays owed until something on this computer uses the folder.
   if (elsewhere) await worktrees.finishAdoptions(build);
   else await setUpBuild({ conn, worktrees, now }, build, context);

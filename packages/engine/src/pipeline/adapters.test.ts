@@ -266,21 +266,32 @@ test('a check queued for its test lease is marked as waiting on its dispatch unt
   expect(waiting()).toBeNull();
 });
 
-test('a dispatch shows setup from the first output of a setup that runs, and clears it when the setup ends or fails', async () => {
+test('a dispatch shows setup only while a setup really runs (a fresh build, or one a check sets up), even a silent one, and clears it when it ends or fails', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
   const conn = reviewRun();
   const waiting = () => (conn.prepare("SELECT json_extract(config_json, '$.waitingFor') AS slot FROM step_dispatches WHERE id = ?").get(DISPATCH) as { slot: string | null }).slot;
+  // A setup that prints nothing: what the dispatch says is read the moment the command starts.
+  conn.transaction(() => writeSetup(conn, { machine: null, workspaceCommand: 'test ! -e fail' }));
+  conn.transaction(() => writeProjectChecks(conn, [{ cwd: '.', command: 'true' }]));
   const seen: (string | null)[] = [];
+  const worktrees = testWorktrees(conn, root, repo, { onLaunch: () => { seen.push(waiting()); return () => undefined; } });
+  const build = await worktrees.createBuild('r1', 'relay/s1/r1', undefined, { deferSetup: true });
   const context = { dispatchId: DISPATCH, signal: new AbortController().signal, heartbeat: () => undefined };
-  const setUp = (run: (onOutput: () => void) => Promise<void>) => setUpBuild(
-    { conn, now: () => 5, worktrees: { setUpIfPending: async (_build, options) => run(() => options?.onOutput?.()) } },
-    { id: 'w1', path: '/wt' } as never, context);
+  const deps = { conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, worktrees, leases: { requestLease: async (kind: string) => ({ granted: true, leaseId: kind }), renewLease: async () => 'granted', releaseLease: () => undefined } } as unknown as LiveDeps;
 
-  await setUp(async () => { seen.push(waiting()); });
-  await setUp(async (output) => { output(); seen.push(waiting()); });
+  await setUpBuild(deps, build, context);
   expect(waiting()).toBeNull();
-  await expect(setUp(async (output) => { output(); throw new Error('install failed'); })).rejects.toThrow('install failed');
+  await setUpBuild(deps, build, context); // already set up: nothing runs and nothing is said
+  await worktrees.invalidateSetup(build);
+  expect(await mergeCheck(deps, build)).toMatchObject({ outcome: 'succeeded' });
+  expect(seen).toEqual(['setup', 'setup']);
+  expect(waiting()).toBeNull();
 
-  expect(seen).toEqual([null, 'setup']);
+  writeFileSync(join(build.path, 'fail'), '');
+  await worktrees.invalidateSetup(build);
+  await expect(setUpBuild(deps, build, context)).rejects.toThrow();
+  expect(seen).toEqual(['setup', 'setup', 'setup']);
   expect(waiting()).toBeNull();
 });
 

@@ -20,7 +20,7 @@ import { StatusRow } from './relay/Panel';
 import { SliceStatusIcon, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { HostBadge, ModelBadge, StepRunner } from './relay/StepRunner';
 import { S1StepTrack, StepNode } from './StepTrack';
-import { ChecksOffChip, duration, RailSliceTrack, slotWaitLabel, StepGlyph } from './SliceStepTrack';
+import { ChecksOffChip, duration, RailSliceTrack, slotWaitLabel, StepGlyph, waitsForSlot } from './SliceStepTrack';
 import { useMachineName, useWorkerNames } from './worker-names';
 
 type WorkRailSlice = ViewValue<'workRail'>['active'][number];
@@ -138,7 +138,6 @@ function waitingWords(slice: WorkRailSlice, status: SliceStatus): string | undef
 function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode, worker, machineName }: SliceCardProps) {
   const elapsedMs = sliceElapsedMs(now, slice.stepStartedAt);
   const showSteps = now !== undefined && slice.currentStep;
-  const slot = slotWaitLabel(slice.waitingFor, status);
   const waiting = waitingWords(slice, status);
   return (
     <ItemCard singleLine kind="slice" title={sliceTitle(slice)} cue={cue ?? (elapsedMs === undefined ? undefined : duration(elapsedMs))} onClick={() => onOpenSlice(slice.sliceId)}
@@ -147,7 +146,7 @@ function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode, worker, m
       <WorkMetadata stepType={currentStepType(slice)} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort} waiting={waiting}
         workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />}
         // Between retries or queued for a slot, the step is on no machine yet.
-        host={<>{slice.checksOff && <ChecksOffChip />}{showSteps && status.kind === 'building' && !slot && <HostBadge worker={worker} machineName={machineName} />}</>} />
+        host={<>{slice.checksOff && <ChecksOffChip />}{showSteps && status.kind === 'building' && !waitsForSlot(slice.waitingFor) && <HostBadge worker={worker} machineName={machineName} />}</>} />
       {showSteps && <RailSliceTrack elapsedMs={elapsedMs} slice={slice} status={status} />}
     </ItemCard>
   );

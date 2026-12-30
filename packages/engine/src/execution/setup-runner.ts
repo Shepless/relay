@@ -32,6 +32,8 @@ export interface WorkspaceInput {
 export interface WorkspaceOptions {
   readonly signal?: AbortSignal | undefined;
   readonly onOutput?: (() => void) | undefined;
+  /** Hears that setup really starts (once its slot is held): machine tools being built, or a workspace setup that is owed. */
+  readonly onStart?: (() => void) | undefined;
   readonly onLaunch?: ((pid: number | undefined, cwd: string) => () => void) | undefined;
   /** A slot the setup waits for, only when it is owed: a copy already set up, or with nothing to set up, asks for none. */
   readonly lease?: Leased | undefined;
@@ -120,6 +122,7 @@ export async function ensureWorkspace(input: WorkspaceInput, options: WorkspaceO
 
   const owed = async (): Promise<void> => {
     options.signal?.throwIfAborted();
+    options.onStart?.();
     // Blank first, listing every path that may be placed: a crash or stop mid-run leaves setup owed and the files known.
     await writeStamp(stampFile, { ...OWED, placed: [...new Set([...placedBefore, ...setup.localFiles])] });
     const placed = await runSetup(input, options, env, placedBefore);
