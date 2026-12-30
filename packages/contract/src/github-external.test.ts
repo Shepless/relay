@@ -12,7 +12,7 @@ import {
 // HTTP 200 rate-limit body (request ID and user ID anonymized).
 // Only the parts of the captured shapes that tests read or edit.
 interface Authored { author?: { login: string; __typename: string } | null; authorAssociation?: string }
-interface Item extends Authored { id: string; state?: string; body?: string; createdAt: string; submittedAt?: string | null }
+interface Item extends Authored { id: string; state?: string; body?: string; createdAt: string; submittedAt?: string | null; lastEditedAt?: string | null }
 interface Run { name?: string; status?: string; conclusion?: string | null }
 interface Pr {
   headRefOid: string; mergeable: string; title: string;
@@ -76,6 +76,11 @@ describe('pull-request status', () => {
     expect(prs.get(15247)!.latestReview!.id).not.toBe(owner.id);
     // #15422's only item is a bot review; when that login is the owner nothing is left to alert on.
     expect(reviewFingerprint(status(BATCH, 'Copilot-Pull-Request-Reviewer').get(15422)!)).toBeNull();
+
+    // Editing tidy-dev's earlier review after the approval makes the edit the newest activity, keyed by its edit time.
+    const earlier = (r: Repo): Item => r.pr15247.reviews.nodes.find((n) => n.state === 'COMMENTED' && n.author?.login === 'tidy-dev')!;
+    const edited = status(batchWith((r) => { earlier(r).lastEditedAt = '2026-12-20T09:00:00Z'; })).get(15247)!;
+    expect(reviewFingerprint(edited)).toBe(`${earlier(BATCH.data.repository).id}@2026-12-20T09:00:00Z`);
   });
 
   it('dates a review by submission, not draft start, and skips pending drafts', () => {
