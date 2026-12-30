@@ -1,5 +1,5 @@
 import { WORKER_CHECK_FILES } from '@relay-v3/contract';
-import { BlobStore, EfficiencyStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, EfficiencyStore, openProjectDatabase, writeSetup, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -38,6 +38,8 @@ interface Retested {
   readonly branch: string | null;
   readonly files: string[];
   readonly installed: boolean;
+  /** The saved workspace setup had run in the worktree by the time its check started. */
+  readonly setUp: boolean;
 }
 
 /**
@@ -48,11 +50,16 @@ function testQueue(conn: SqlConnection, worktrees: Worktrees, answers: boolean[]
   { queue: MergeQueue; landed: Landed[]; retested: Retested[] } {
   const landed: Landed[] = [];
   const retested: Retested[] = [];
-  const retest = (worktree: Worktree, context: StepContext): Promise<{ passed: boolean; summary: string }> => {
-    retested.push({ branch: worktree.branch, files: sh(worktree.path, 'ls-files').split('\n'), installed: existsSync(join(worktree.path, 'node_modules')) });
+  const retest = async (worktree: Worktree, context: StepContext): Promise<{ passed: boolean; summary: string }> => {
+    // As a real check does: a rebased tree owes the saved setup before it is tested.
+    await worktrees.setUpIfPending(worktree);
+    retested.push({
+      branch: worktree.branch, files: sh(worktree.path, 'ls-files').split('\n'), installed: existsSync(join(worktree.path, 'node_modules')),
+      setUp: existsSync(join(worktree.path, 'node_modules', 'setup-ran.marker')),
+    });
     during?.(context);
     const passed = answers.shift() ?? true;
-    return Promise.resolve({ passed, summary: passed ? 'passed' : '1 test failed' });
+    return { passed, summary: passed ? 'passed' : '1 test failed' };
   };
   const queue = new MergeQueue({ conn, worktrees, retest, ...(run ? { run } : {}) });
   queue.on('landed', (event) => landed.push(event));
@@ -138,6 +145,7 @@ test('a tested build lands by fast-forward with no re-test; one behind a moved m
   mkdirSync(join(s2Path, 'node_modules'));
   writeFileSync(join(s2Path, 'node_modules', 'dep.js'), 'installed');
   setCheck(conn);
+  conn.transaction(() => writeSetup(conn, { workspaceCommand: 'mkdir -p node_modules && touch node_modules/setup-ran.marker' }));
   // Whether a merge is worth holding back for a neighbour: only once it has to be tested again, on a local branch.
   const shares = (id: string): Promise<boolean> => queue.awaitsSharedCheck(id, String(runtimeRow(conn, id).run_id), 'merge');
   await checkedAtMerge(conn, runner, worktrees, 's1');
@@ -157,7 +165,7 @@ test('a tested build lands by fast-forward with no re-test; one behind a moved m
     .all(String(runtimeRow(conn, 's2').run_id))).toEqual([
     { outcome: 'failed', error: 'Tests failed when re-tested before merging: 1 test failed' }, { outcome: 'succeeded', error: null },
   ]);
-  const rebased = { branch: 'relay/s2', files: ['.gitignore', 'a.txt', 'b.txt', 'shared.txt'], installed: true };
+  const rebased = { branch: 'relay/s2', files: ['.gitignore', 'a.txt', 'b.txt', 'shared.txt'], installed: true, setUp: true };
   expect(retested).toEqual([rebased, rebased]);
   expect(landed.map(({ sliceId, retested: again, paths }) => ({ sliceId, again, paths })))
     .toEqual([{ sliceId: 's1', again: false, paths: ['a.txt'] }, { sliceId: 's2', again: true, paths: ['b.txt'] }]);

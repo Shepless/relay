@@ -2,7 +2,6 @@
 // in the head's own build worktree (whose installs and caches are warm), so one check covers them all and the branch moves
 // once. The stack is detached, so no branch moves until then. Git refs alone say what a crash interrupted: no table does.
 import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
-import { isDependencyFile } from '../execution/workspace-setup';
 import { hasOpenCheck } from '../pipeline/acceptance-gate';
 import { readSliceDelivery, type SliceDelivery } from '../pipeline/delivery-target';
 import { pendingResolution } from '../pipeline/resolve-conflict';
@@ -11,7 +10,6 @@ import {
   isAncestor, refOf, revParse, runGit, UNTESTED_REF, writeRefs,
 } from './git';
 import { fastForwardBranch } from './milestone-branch';
-import { readBuildRecipe } from './worktree-setup';
 import type { Worktree, Worktrees } from './worktrees';
 
 /** The most slices one check covers, the head included. */
@@ -104,14 +102,6 @@ function followers(conn: SqlConnection, head: BatchSlice, alone: (runId: string)
   return (end === -1 ? rest : rest.slice(0, end)).map(({ sliceId, runId }) => ({ sliceId, runId }));
 }
 
-/** Whether any of `paths` is a manifest or lockfile, or is (in) a file or folder the build recipe copies or links into a worktree. */
-function changesSetup(conn: SqlConnection, paths: readonly string[]): boolean {
-  const recipe = readBuildRecipe(conn);
-  const provided = [...recipe.copy, ...recipe.link].map((path) => path.replace(/^(\.\/)+|\/+$/g, ''));
-  return paths.some((path) => isDependencyFile(path)
-    || provided.some((each) => path === each || path.startsWith(`${each}/`) || each.startsWith(`${path}/`)));
-}
-
 interface Candidate extends BatchSlice {
   readonly build: Worktree;
   readonly branch: string;
@@ -134,12 +124,11 @@ async function candidateOf({ worktrees }: BatchDeps, slice: BatchSlice, lane: Ba
   return { ...slice, build, branch: build.branch, sourceTip, fork };
 }
 
-/** A follower's build as it was checked, or null: it also must not be untested, mid-recovery or need another setup. */
+/** A follower's build as it was checked, or null: it also must not be untested or mid-recovery. The stack is set up once, before its check. */
 async function followerOf(deps: BatchDeps, slice: BatchSlice, lane: BatchLane, signal: AbortSignal): Promise<Candidate | null> {
   const repo = deps.worktrees.project.repoDir;
   if ((await refOf(repo, UNTESTED_REF(slice.runId))) !== null || (await pendingResolution(deps.worktrees, slice.runId))) return null;
-  const candidate = await candidateOf(deps, slice, lane, signal);
-  return candidate && !changesSetup(deps.conn, await changedPaths(repo, candidate.fork, candidate.sourceTip)) ? candidate : null;
+  return candidateOf(deps, slice, lane, signal);
 }
 
 /** Replay settings no repository may turn on: each would write outside the detached stack. */

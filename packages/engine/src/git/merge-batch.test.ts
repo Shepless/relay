@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { addSlice, runtimeRow, scriptedAdapters, testClock, testProject, testRunner, workflow } from '../pipeline/fixture';
 import type { StepAdapter } from '../pipeline/runner';
-import { RecipeStore } from '../recipes/store';
 import { commit, sh, tempRepo, testWorktrees } from './fixture';
 import { carriedRefs, runGit, UNTESTED_REF } from './git';
 import { MAX_MERGE_BATCH, publishBatch, recoverCarried, stackBatch } from './merge-batch';
@@ -82,12 +81,9 @@ test('leaves out a conflicting or already-applied follower and lands the rest', 
   expect((await stack())!.members.map((member) => member.sliceId)).toEqual(['s1', 's4']);
 });
 
-test('leaves out followers that need other installs, hold uncommitted or untested work, and never passes a held one or a pull request', async () => {
-  const { conn, builds, stack } = await queued(
-    [{ 'a.txt': 'a' }], [{ 'android/build.gradle': 'x' }], [{ 'config/local.json': '{}' }], [{ 'd.txt': 'd' }],
-  );
-  new RecipeStore(conn).save('build', { copy: ['config'] }, 1);
-  const { path, runId, branch } = builds[3]!;
+test('leaves out followers that hold uncommitted or untested work, and never passes a held one or a pull request', async () => {
+  const { conn, builds, stack } = await queued([{ 'a.txt': 'a' }], [{ 'd.txt': 'd' }]);
+  const { path, runId, branch } = builds[1]!;
   writeFileSync(join(path, 'loose.txt'), 'uncommitted');
   expect(await stack()).toBeNull();
   expect(sh(builds[0]!.path, 'symbolic-ref', 'HEAD')).toBe('refs/heads/relay/s1');
@@ -97,17 +93,22 @@ test('leaves out followers that need other installs, hold uncommitted or unteste
   expect(await stack()).toBeNull();
 
   sh(repo.repo, 'update-ref', '-d', UNTESTED_REF(runId));
-  expect((await stack())!.members.map((member) => member.sliceId)).toEqual(['s1', 's4']);
+  expect((await stack())!.members.map((member) => member.sliceId)).toEqual(['s1', 's2']);
   sh(builds[0]!.path, 'checkout', '--quiet', 'relay/s1');
 
   conn.db.exec("UPDATE project_settings SET delivery_mode = 'milestone_branch'");
-  expect((await stack())!.members.map((member) => member.sliceId)).toEqual(['s1', 's4']);
+  expect((await stack())!.members.map((member) => member.sliceId)).toEqual(['s1', 's2']);
   sh(builds[0]!.path, 'checkout', '--quiet', 'relay/s1');
   conn.db.exec("UPDATE project_settings SET delivery_mode = 'pull_request'");
   expect(await stack()).toBeNull();
   conn.db.exec("UPDATE project_settings SET delivery_mode = 'direct'");
   conn.db.exec("UPDATE slices SET hold_code = 'owner_requested', hold_message = 'stop', hold_since = 1 WHERE id = 's2'");
   expect(await stack()).toBeNull();
+});
+
+test('a follower touching dependency files or setup-provided paths joins the batch, as any other', async () => {
+  const { stack } = await queued([{ 'a.txt': 'a' }], [{ 'android/build.gradle': 'x' }], [{ 'package-lock.json': '{}' }], [{ 'config/local.json': '{}' }]);
+  expect((await stack())!.members.map((member) => member.sliceId)).toEqual(['s1', 's2', 's3', 's4']);
 });
 
 test('a slice with an open acceptance check is never stacked behind a head, and never heads a batch', async () => {
