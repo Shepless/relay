@@ -525,6 +525,26 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.calls.slice(5)).toEqual(['check_repair', 'check_repair', 'merge']);
   });
 
+  test('retrying a merge held after a failed check restarts at the repair kind its last settled dispatch names, with a fresh budget', async () => {
+    const testsFailed = { outcome: 'failed', summary: 'Tests failed when re-tested before merging', failureKind: 'tests_failed' } as const;
+    const e = await engine(project({ s1: 'docs' }), { merge: [testsFailed], check_repair: ['fail', 'fail'], post_rebase_repair: ['hang'] });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold !== null);
+    const runId = String(runtimeRow(e.conn, ids.s1).run_id);
+    e.conn.prepare(`INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at)
+      VALUES ('wt-1', ?, 'build', '/nowhere', 'relay/s1', 'base', 'ready', 1)`).run(runId);
+    e.conn.prepare("UPDATE step_dispatches SET worktree_id = 'wt-1', head_commit = 'c0ffee' WHERE run_id = ? AND step_name = 'build'").run(runId);
+    // The last settled dispatch is a merge whose check ran on the rebased build.
+    e.conn.prepare(`UPDATE step_dispatches SET step_name = 'merge', step_type = 'merge', failure_kind = 'tests_failed',
+      config_json = json_set(coalesce(config_json, '{}'), '$.mergeCheck.basis', 'rebased'), ended_at = (SELECT max(ended_at) + 1 FROM step_dispatches WHERE run_id = ?1)
+      WHERE rowid = (SELECT max(rowid) FROM step_dispatches WHERE run_id = ?1 AND step_name = 'check_repair')`).run(runId);
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(e, 'post_rebase_repair'));
+    expect(runtimeRow(e.conn, ids.s1)).toMatchObject({ rebase_repairs: 1, check_repairs: 0, merge_queue_seq: null });
+  });
+
   test('a check-lane repair that changed nothing holds at the check, and retrying re-runs the check without another repair', async () => {
     const idle = { outcome: 'failed', summary: 'Step repair made no changes', failureKind: 'empty_build' } as const;
     // The idle repair is the lane's last allowed one, so only the idle-repair rule keeps the retry off another repair.

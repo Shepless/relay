@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { spawnRunner } from '../acp/spawn';
 import { MergeQueue, reconcileAfterRestart, sweepStaleDispatches, Worktrees, type StepAdapters, type StepContext } from '../index';
+import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { subscription } from '../routing/fixture';
 import { PipelineCoordinator } from './coordinator';
 import { addSlice, drive, MINUTE, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
@@ -164,6 +165,56 @@ test('a merge that fails and restarts keeps its queue position ahead of a later 
   expect(await drive(runner2, clock, 's2')).toEqual({ status: 'done' });
   expect(merges(resumed.contexts)).toEqual([['s1', 1], ['s2', 2]]);
   after.db.close();
+});
+
+/**
+ * A crash during the merge of a built slice, then a restart on the same database: `checkPassed` says whether the
+ * project check had passed on the build before the crash. Returns how many checks ran after the restart, and whether it landed.
+ */
+async function crashAtMerge(checkPassed: boolean): Promise<{ rechecks: number; landed: boolean }> {
+  const repo = tempRepo();
+  try {
+    const path = join(repo.root, 'project.db');
+    const clock = testClock();
+    const before = testProject(path);
+    before.prepare("INSERT INTO project_checks (position, command) VALUES (0, 'true')").run();
+    const trees = testWorktrees(before, repo.root, repo.repo);
+    const scripted = scriptedAdapters().adapters;
+    const command = {
+      run: async (context: StepContext) => ({ ...(await scripted.command.run(context)), headCommit: sh(String(trees.buildFor(context.runId)?.path), 'rev-parse', 'HEAD') }),
+    };
+    let crashed: () => void = () => undefined;
+    const atMerge = new Promise<void>((resolve) => (crashed = resolve));
+    // The doomed merge's check starts (stamping its phase) and never answers: the process dies inside it.
+    const hang = new MergeQueue({ conn: before, worktrees: trees, retest: () => (crashed(), new Promise(() => {})) });
+    const flow = workflow('feature');
+    const steps = checkPassed ? flow.steps : flow.steps.filter((step) => step.step_type !== 'command');
+    const doomed = testRunner(before, { ...scripted, command, merge: checkPassed ? { run: () => (crashed(), new Promise(() => {})) } : hang }, clock);
+    addSlice(before, 's1');
+    doomed.start('s1', { ...flow, steps });
+    commit((await trees.createBuild(String(runtimeRow(before, 's1').run_id), 'relay/s1')).path, { 'a.txt': 'a' }, 's1');
+    void drive(doomed, clock, 's1');
+    await atMerge;
+    before.db.close();
+
+    clock.add(1);
+    const after = reopen(path);
+    reconcileAfterRestart(after, clock.now());
+    let rechecks = 0;
+    const queue = new MergeQueue({ conn: after, worktrees: testWorktrees(after, repo.root, repo.repo), retest: () => (rechecks += 1, Promise.resolve({ passed: true, summary: 'ok' })) });
+    const resumed = testRunner(after, { ...scripted, command, merge: queue }, clock);
+    expect(await drive(resumed, clock, 's1')).toEqual({ status: 'done' });
+    const landed = sh(repo.repo, 'ls-tree', '--name-only', 'main').split('\n').includes('a.txt');
+    after.db.close();
+    return { rechecks, landed };
+  } finally {
+    repo.cleanup();
+  }
+}
+
+test('a crash mid-check re-runs the merge on restart, while a build whose check already passed lands without a second check', async () => {
+  expect(await crashAtMerge(false)).toEqual({ rechecks: 1, landed: true });
+  expect(await crashAtMerge(true)).toEqual({ rechecks: 0, landed: true });
 });
 
 /** True while `pid` exists and is not a zombie waiting to be reaped. */
