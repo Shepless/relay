@@ -18,7 +18,7 @@ import { createSignInHost, type SignInHostOptions } from './auth';
 import { createLogRing } from './log-ring';
 import { createSupervision } from './supervision';
 import { askToJoin, pause, redeemPairingCode, runLink, type LinkOptions, type WorkerSession } from './link';
-import { freshCapabilities, probeCapabilities, type Capabilities } from './probe';
+import { freshCapabilities, probeCapabilities, sweepWorkerEnvironments, type Capabilities } from './probe';
 
 const USAGE = 'usage: relay-worker run | join <server-url> | pair <server-url> (the pairing code is read from standard input)';
 /** How often a waiting join request asks for the owner's answer. */
@@ -137,6 +137,7 @@ async function run(deps: WorkerDeps): Promise<number> {
     useOwnTools(deps.home);
     await supervision.sweep(); // before the folders its processes are working in are cleared
     await resetJobs(deps.home);
+    await sweepWorkerEnvironments(deps.home);
     const probed = freshCapabilities(loggedProbe(deps.probe ?? (() => probeCapabilities({ home: deps.home })), (line) => ring.add(line)));
     const agents = createWorkerAgents({
       mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)), supervise: supervision.track, report,

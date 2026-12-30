@@ -1,6 +1,9 @@
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import type { BrowserDriver, BrowserPage } from '../visual-qa/types';
-import { freshCapabilities, probeCapabilities, type ProbeRun } from './probe';
+import { freshCapabilities, probeCapabilities, sweepWorkerEnvironments, type ProbeRun } from './probe';
 
 /** A machine where everything is on PATH except codex. */
 const run: ProbeRun = async (command) => (command === 'codex' ? { code: 127, output: '' } : { code: 0, output: `${command} version 1.2.3
@@ -51,8 +54,36 @@ test('reconnecting reuses a recent probe and redoes an old one, which a sign-in 
 
 test('the capabilities carry the shared tool probe, the browser, and that this worker can provision', async () => {
   const found = await probeCapabilities({ run, browser: browser(true) });
-  expect(found.provision).toBe(true);
+  expect([found.provision, found.projectSetup]).toEqual([true, true]);
   expect(found.diagnostics).toBe(true);
   expect(found.tools.find((tool) => tool.name === 'codex')).toEqual({ name: 'codex', ready: false, problem: 'not installed' });
   expect([found.browser, found.webgl]).toEqual([{ ready: true }, { ready: true }]);
+});
+
+test('worker-per-project-cache: startup clears the flat layout and sweeps each project separately, and the scan lists the per-project folders', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'relay-envs-'));
+  try {
+    const envs = join(home, 'environments');
+    const old = new Date(Date.now() - 20 * 24 * 3_600_000);
+    const tool = async (root: string, key: string, at?: Date) => {
+      await mkdir(join(root, key), { recursive: true });
+      await writeFile(join(root, `${key}.ready`), '');
+      if (at) await utimes(join(root, `${key}.ready`), at, at);
+    };
+    await tool(envs, 'flat-key'); // older builds' flat layout
+    await tool(join(envs, 'project-a'), 'stale', old);
+    await tool(join(envs, 'project-a'), 'fresh');
+    await tool(join(envs, 'project-b'), 'stale', old);
+    await tool(join(envs, 'project-b'), 'fresh');
+
+    await sweepWorkerEnvironments(home);
+    expect((await readdir(envs)).sort()).toEqual(['project-a', 'project-b']);
+    expect((await readdir(join(envs, 'project-a'))).sort()).toEqual(['fresh', 'fresh.ready']);
+    expect((await readdir(join(envs, 'project-b'))).sort()).toEqual(['fresh', 'fresh.ready']);
+
+    const found = await probeCapabilities({ run, browser: browser(true), home });
+    expect(found.cachedEnvs?.map(({ projectId, key }) => `${projectId}/${key}`).sort()).toEqual(['project-a/fresh', 'project-b/fresh']);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });

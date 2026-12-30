@@ -2,10 +2,10 @@
 // the browser, which counts only once it has drawn a page, and keeps the answer fresh.
 import { parseSemver, type WorkerAiTool, type WorkerCapabilities } from '@relay-v3/contract';
 import { ENVIRONMENTS_FOLDER, notReady, probeMachineCapabilities, probeSignedIn as probeAiSignedIn, type EnvRoot, type ProbeRun } from '@relay-v3/storage/machine-probe';
-import type { Dirent } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { readdir, rm } from 'node:fs/promises';
 import { platform } from 'node:os';
 import { join } from 'node:path';
+import { prune } from '../execution/machine-tools';
 import { cdpBrowserDriver } from '../visual-qa/cdp';
 import type { BrowserDriver, BrowserPage } from '../visual-qa/types';
 
@@ -69,16 +69,25 @@ interface ProbeOptions {
   readonly home?: string;
 }
 
-/** One root per project folder (`workspace`), plus the flat folder older builds cached tools in. */
+/** One root per project folder under `environments/`. */
 async function workerEnvRoots(envs: string): Promise<EnvRoot[]> {
   const entries = await readdir(envs, { withFileTypes: true }).catch(() => []);
-  const perProject = entries.filter((entry) => entry.isDirectory() && isProjectFolder(entry.name, entries))
-    .map((entry) => ({ root: join(envs, entry.name), projectId: entry.name }));
-  return [{ root: envs }, ...perProject];
+  return entries.filter((entry) => entry.isDirectory()).map((entry) => ({ root: join(envs, entry.name), projectId: entry.name }));
 }
 
-/** A project's folder, not a flat tool folder of an older build (which has a `<key>.ready` marker beside it). */
-const isProjectFolder = (name: string, entries: readonly Dirent[]): boolean => !entries.some((entry) => entry.name === `${name}.ready`);
+/**
+ * At worker start: clears the flat `environments/<key>` layout older builds used (its `<key>.ready` markers and folders sit
+ * directly in `environments/`), then drops every project's tool folders unused for 14 days. Needs the worker's home claimed.
+ */
+export async function sweepWorkerEnvironments(home: string, now: () => number = Date.now): Promise<void> {
+  const envs = join(home, ENVIRONMENTS_FOLDER);
+  const entries = await readdir(envs, { withFileTypes: true }).catch(() => []);
+  const names = new Set(entries.map((entry) => entry.name));
+  const flat = entries.filter((entry) => !entry.isDirectory() || names.has(`${entry.name}.ready`));
+  await Promise.all(flat.map((entry) => rm(join(envs, entry.name), { recursive: true, force: true })));
+  const projects = entries.filter((entry) => entry.isDirectory() && !flat.includes(entry));
+  await Promise.all(projects.map((entry) => prune(join(envs, entry.name), new Set(), now())));
+}
 
 /** Probes every known tool, the browser and 3D drawing. */
 export async function probeCapabilities({ run, browser = cdpBrowserDriver(), platform: os = platform(), home }: ProbeOptions = {}): Promise<WorkerCapabilities> {

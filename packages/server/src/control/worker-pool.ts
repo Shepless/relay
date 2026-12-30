@@ -1,6 +1,6 @@
 // Which remote worker a job may be placed on, and how full each one is. It grants nothing itself: the lease arbiter
 // keeps the queue and the fair order, and asks here where a waiting job could run.
-import { compareSemver, matchMachine, parseSemver, type MachineNeed, type ServerToEngine, type WorkerCapabilities, type WorkerRunnableAiTool, type WorkerTelemetry } from '@relay-v3/contract';
+import { matchMachine, type MachineNeed, type ServerToEngine, type WorkerCapabilities, type WorkerRunnableAiTool, type WorkerTelemetry } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 
 /** What a placed job is: an AI agent turn (light) or a full-suite test check (heavy). */
@@ -43,9 +43,6 @@ const telemetryLoad = (telemetry: WorkerTelemetry | undefined): Pick<LoadReading
 
 /** Why no machine fits a job's `need`, as `lease.deny` carries it. */
 export type NoMatch = NonNullable<Extract<ServerToEngine, { type: 'lease.deny' }>['detail']>;
-
-/** The oldest worker release that reads a project's environment file; an older daemon would run the job without it. */
-const MIN_ENVIRONMENT_WORKER = parseSemver('3.33.0')!;
 
 /** Which unmet need to report when machines fail in different ways: the one closest to being fixable first. */
 const CAUSE_ORDER: readonly NoMatch['cause'][] = ['missing_label', 'offline', 'worker_outdated', 'none_connected', 'unsupported_os'];
@@ -102,7 +99,7 @@ export class WorkerPool {
     let listed: Listed[] | undefined;
     return () => {
       listed ??= this.workers.list();
-      const fit = listed.flatMap((worker) => (this.open(worker) && worker.capabilities && (!tool || has(worker.capabilities, tool)) && (!need || !this.unfit(worker, need)) ? [{ id: worker.id, slots: workerSlots(worker.capabilities), kindSlots: workerSlots(worker.capabilities, kind) }] : []));
+      const fit = listed.flatMap((worker) => (this.open(worker) && worker.capabilities && (!tool || has(worker.capabilities, tool)) && !this.unfit(worker, need) ? [{ id: worker.id, slots: workerSlots(worker.capabilities), kindSlots: workerSlots(worker.capabilities, kind) }] : []));
       const unmet = need && fit.length === 0 ? closest(listed.length === 0 ? [] : listed.flatMap((worker) => this.unfit(worker, need) ?? [])) : undefined;
       const roomy = this.withRoom(fit, kind);
       return { qualified: fit.length > 0, unmet, worker: leastLoaded(roomy), roomy: roomy.map(({ worker }) => worker) };
@@ -114,13 +111,13 @@ export class WorkerPool {
   }
 
   /** Why `worker` cannot run a job with `need`; undefined when it can. A worker that fits but is not serving counts as offline. */
-  private unfit(worker: Listed, need: MachineNeed): NoMatch | undefined {
+  private unfit(worker: Listed, need?: MachineNeed): NoMatch | undefined {
     const { capabilities } = worker;
     if (!capabilities) return { cause: 'offline' };
-    const match = matchMachine(need, { os: capabilities.os, arch: capabilities.arch, labels: worker.labels });
-    if (!match.ok) return refusalOf(match);
-    const version = capabilities.version === undefined ? null : parseSemver(capabilities.version);
-    if (!version || compareSemver(version, MIN_ENVIRONMENT_WORKER) < 0) return { cause: 'worker_outdated' };
+    const match = need && matchMachine(need, { os: capabilities.os, arch: capabilities.arch, labels: worker.labels });
+    if (match && !match.ok) return refusalOf(match);
+    // A worker without the shared project setup would run the job unprepared, so it waits for an update.
+    if (capabilities.projectSetup !== true) return { cause: 'worker_outdated' };
     return this.open(worker) ? undefined : { cause: 'offline' };
   }
 

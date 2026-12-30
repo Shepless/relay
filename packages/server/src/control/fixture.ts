@@ -20,12 +20,12 @@ const SIGNED_IN: WorkerCapabilities['tools'] = WORKER_RUNNABLE_AI_TOOLS.map((nam
 
 /** An online worker with `tools` on `cores` CPUs and `gb` of memory. */
 export function addWorker(
-  store: GlobalStore, name: string, { cores = 4, gb = 8, tools = SIGNED_IN } = {},
+  store: GlobalStore, name: string, { cores = 4, gb = 8, tools = SIGNED_IN, projectSetup = true } = {},
 ): WorkerId {
   const id = name as WorkerId;
   store.workers.create({ id, name, credential: `secret-${name}` });
   store.workers.setCapabilities(id, {
-    os: 'linux', arch: 'x64', cpuCores: cores, memoryMb: gb * 1024, tools, browser: { ready: false }, webgl: { ready: false },
+    os: 'linux', arch: 'x64', cpuCores: cores, memoryMb: gb * 1024, tools, browser: { ready: false }, webgl: { ready: false }, ...(projectSetup ? { projectSetup } : {}),
   });
   store.workers.setStatus(id, 'online');
   return id;

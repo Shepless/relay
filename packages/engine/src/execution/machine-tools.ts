@@ -140,7 +140,7 @@ async function ensureBuilt(checkoutDir: string, command: string, key: string, op
  * Drops ready folders unused for 14 days, then the least recently used beyond the cap, and abandoned unmarked ones.
  * `keep` (the folder just handed out and builds in flight) is never touched.
  */
-async function prune(toolsRoot: string, keep: ReadonlySet<string>, now: number): Promise<void> {
+export async function prune(toolsRoot: string, keep: ReadonlySet<string>, now: number): Promise<void> {
   const names = await readdir(toolsRoot).catch(() => [] as string[]);
   const ready: { key: string; used: number }[] = [];
   for (const name of names) {

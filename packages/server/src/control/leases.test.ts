@@ -575,9 +575,9 @@ test('lease-arbiter-remote-integration: a disconnected worker cancels its leases
 });
 
 /** A worker on `os`, running release `version`. */
-function addMachine(store: ReturnType<typeof arbiter>['store'], name: string, os: string, version = 'v3.40.0') {
-  const id = addWorker(store, name, { cores: 2, gb: 2 });
-  store.workers.setCapabilities(id, { ...store.workers.list().find((worker) => worker.id === id)!.capabilities!, os, version });
+function addMachine(store: ReturnType<typeof arbiter>['store'], name: string, os: string, projectSetup = true) {
+  const id = addWorker(store, name, { cores: 2, gb: 2, projectSetup });
+  store.workers.setCapabilities(id, { ...store.workers.list().find((worker) => worker.id === id)!.capabilities!, os });
   return id;
 }
 
@@ -596,7 +596,7 @@ test('governor-matches-machine-needs: a need picks only matching machines, waits
   addMachine(store, 'linux-box', 'linux');
   askNeed('p-a', 'n1', { os: ['darwin'] });
   expect(answers()).toEqual([deny('n1', { cause: 'unsupported_os' })]);
-  const old = addMachine(store, 'old-mac', 'darwin', 'v3.1.0');
+  const old = addMachine(store, 'old-mac', 'darwin', false);
   askNeed('p-a', 'n2', { os: ['darwin'] });
   expect(answers()).toEqual([deny('n2', { cause: 'worker_outdated' })]);
   store.workers.setStatus(old, 'offline');
