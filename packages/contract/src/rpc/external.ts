@@ -66,7 +66,8 @@ export const EXTERNAL_PROCEDURES = {
     discriminated(
       'op',
       object({ op: literal('settings'), settings }),
-      object({ op: literal('list'), rows: array(row), next: nullable(string()), total: nullable(count) }),
+      /** `offline` is set when GitHub could not be read and the rows are the saved copies of issues already started. */
+      object({ op: literal('list'), rows: array(row), next: nullable(string()), total: nullable(count), offline: optional(fault) }),
       object({ op: literal('inspect'), row, body: string(), comments: array(comment), link: nullable(link) }),
       object({ op: literal('started'), started }),
       object({ op: literal('links'), links: array(link) }),

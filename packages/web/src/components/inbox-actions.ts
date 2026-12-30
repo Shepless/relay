@@ -1,8 +1,9 @@
-import type { InboxItem, RpcInput } from '@relay-v3/contract';
+import { GITHUB_ALERT_KINDS, type InboxItem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { navigate } from '../layouts/nav';
+import { navigate, projectHref } from '../layouts/nav';
 import { useTransport } from '../transport/react';
 import { messageOf } from '../transport/error';
+import { RpcFailure } from '../transport/rpc';
 import { backAt, inboxHref, inboxRefOf, tomorrow9am } from './inbox-model';
 
 /** Which Inbox an item lives in: a project's own, or (`projectId` null, or `host`) the host's, triaged by the server. */
@@ -22,6 +23,33 @@ export type InboxMove = { readonly to: 'snoozed'; readonly until: number } | { r
 
 const GONE: InboxMove = { to: 'gone' };
 
+type ReactAction = RpcInput<'external.react'>['action'];
+type AlertKind = RpcInput<'external.react'>['alertKind'];
+
+/** What a GitHub pull-request alert can be handed to, in the order its buttons are shown. */
+export const GITHUB_REACTIONS: readonly { readonly action: ReactAction; readonly label: string }[] = [
+  { action: 'quick', label: 'Fix in Quick task' },
+  { action: 'worktree', label: 'Open in Worktree' },
+  { action: 'lead', label: 'Ask Lead' },
+];
+
+type Started = Extract<RpcOutput<'external.react'>, { op: 'started' }>['started'];
+
+/** Where the work a reaction started is opened: its quick task, its pairing workspace, or the Lead chat it began. */
+function reactionHref(projectId: string, action: ReactAction, { sliceId, sessionId }: Started): string | null {
+  if (action === 'quick') return sliceId === null ? null : projectHref(projectId, 'work', { slice: sliceId });
+  if (sessionId === null) return null;
+  return action === 'worktree' ? projectHref(projectId, 'work', { view: 'worktrees', worktree: sessionId }) : projectHref(projectId, 'lead', { chat: sessionId });
+}
+
+const isAlertKind = (kind: string): kind is AlertKind => (GITHUB_ALERT_KINDS as readonly string[]).includes(kind);
+
+/** The pull request a host alert is about (its entity is `<project>#<number>`), or null for any other item. */
+export function pullOfAlert(item: InboxItem): { readonly prNumber: number; readonly alertKind: AlertKind } | null {
+  const prNumber = Number(item.entityId.slice(item.entityId.lastIndexOf('#') + 1));
+  return isAlertKind(item.kind) && Number.isSafeInteger(prNumber) && prNumber > 0 ? { prNumber, alertKind: item.kind } : null;
+}
+
 /** One occurrence of one item: a newer occurrence is listed again whatever was done to the last one. */
 export const moveKey = ({ projectId }: InboxTarget, { kind, entityId, occurrence }: InboxItem): string =>
   `${projectId ?? ''}/${kind}:${entityId}@${occurrence}`;
@@ -33,6 +61,8 @@ export const moveKey = ({ projectId }: InboxTarget, { kind, entityId, occurrence
 export function useInboxActions() {
   const socket = useTransport();
   const [error, setError] = useState<string | null>(null);
+  /** The reaction being sent, as `<item>:<action>`, so its button shows busy and a second press waits. */
+  const [reacting, setReacting] = useState<string | null>(null);
   const [moves, setMoves] = useState<ReadonlyMap<string, InboxMove>>(new Map());
   const undoToast = useRef<string | null>(null);
   const move = (key: string, to: InboxMove | null) => setMoves((now) => {
@@ -100,8 +130,37 @@ export function useInboxActions() {
       run(() => socket.call('preview.control', { action: 'restart' }, target.projectId), undefined, gone(target, item));
     },
   };
+  /**
+   * Hands a GitHub alert to a Quick task, a pairing workspace or Lead. The request id names this occurrence and action, so
+   * a repeat press answers the start already made; no outside contributor's comment goes along. Once work has started the
+   * alert is dismissed on the host (so it stays gone after a reload) and the work it started is opened; GitHub's refusal
+   * (the alert changed) is shown with the item kept.
+   */
+  const react = (target: InboxTarget, item: InboxItem, action: ReactAction) => {
+    const pull = pullOfAlert(item);
+    const { projectId } = target;
+    if (pull === null || projectId === null || reacting !== null) return;
+    const key = `${moveKey(target, item)}:${action}`;
+    setError(null);
+    setReacting(key);
+    socket.call('external.react', { ...pull, requestId: key, fingerprint: item.occurrence, action, includeOutsiderCommentIds: [] }, projectId).then(
+      (answer) => {
+        if (answer.op === 'fault') return setError(answer.fault.message);
+        move(moveKey(target, item), GONE);
+        dismissing(target, item, 'archive').catch((failure: unknown) => {
+          // a conflict means the alert was already cleared (a newer occurrence, or dismissed elsewhere): nothing is lost
+          if (!(failure instanceof RpcFailure && failure.code === 'conflict')) setError(messageOf(failure));
+        });
+        const href = reactionHref(projectId, action, answer.started);
+        if (href !== null) navigate(href);
+      },
+      (failure: unknown) => setError(messageOf(failure)),
+    ).finally(() => setReacting(null));
+  };
   return {
     error,
+    reacting,
+    react,
     moves,
     report,
     open,

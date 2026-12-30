@@ -505,6 +505,21 @@ test('a ?slice= deep link opens that slice inline, auto-selects its milestone, a
   await click(railItem('Cutover'));
   await openTicket(screen, ticketBadge());
 });
+test('a GitHub-linked plan\'s badge reads its issue number and opens the issue read from GitHub', async () => {
+  const screen = await render();
+  const [first] = PLAN.milestones as [Plan['milestones'][number]];
+  const issue = { source: 'github', namespace: 'acme/app', remoteId: 'I_kwDOAbc123' };
+  const links = () => screen.calls('external.items').findIndex((input) => (input as { op: string }).op === 'links');
+  await screen.answer('external.items', { op: 'links', links: [{ linkId: 'l1', remoteId: issue.remoteId, number: 412, title: 'Crash', url: '', sliceId: null, sessionId: null, milestoneId: first.milestoneId }] }, links());
+  await screen.show('plan', { milestones: [{ ...first, ticket: issue }] });
+  const badge = document.querySelector<HTMLAnchorElement>('a[aria-label="Backlog item #412"]');
+  expect(badge?.getAttribute('href')).toBe('#/p/p1/work?item=I_kwDOAbc123&itemSource=github&itemNs=acme%2Fapp');
+  await click(badge!);
+  await go(window.location.hash);
+  // the issue opens over the work, read from GitHub rather than from the project's own backlog
+  expect(screen.calls('external.items').at(-1)).toEqual({ op: 'inspect', remoteId: issue.remoteId });
+  expect(screen.calls('work.get').some((input) => (input as { op: string }).op === 'read')).toBe(false);
+});
 test('a ?slice= that is no slice id opens nothing', async () => { await render('#/p/p1/work?slice=not-a-slice'); expect(dialog()).toBeNull(); expect(detailHeader()).toBeNull(); });
 test('Roadmap approval targets the selected gate', async () => {
   const screen = await render();

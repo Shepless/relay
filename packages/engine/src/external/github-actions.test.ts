@@ -89,6 +89,8 @@ test('lists issues without pull requests, inspects one with comments labelled, a
   state.online = false;
   const offline = await github.list({ op: 'list' });
   expect((offline as Extract<typeof offline, { op: 'list' }>).rows).toMatchObject([{ number: 10881, author: 'cgoldberg', linkId: expect.any(String) }]);
+  // the saved copies say they stand in for GitHub, so the screen does not pass them off as the live list
+  expect(offline).toMatchObject({ offline: { code: 'offline' } });
   expect(await github.inspect(issue)).toMatchObject({ op: 'inspect', body: expect.stringContaining('Shows the wrong branch.') });
   expect(snapshot(link().path as string)).toContain('Shows the wrong branch.');
 });

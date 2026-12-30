@@ -2,7 +2,7 @@ import { canDismiss, type InboxItem } from '@relay-v3/contract';
 import { useState } from 'react';
 import { cn } from '../ui/cn';
 import { InboxAttachmentSheet } from './InboxAttachmentSheet';
-import { moveKey, type InboxActions, type InboxButton, type InboxTarget } from './inbox-actions';
+import { GITHUB_REACTIONS, moveKey, pullOfAlert, type InboxActions, type InboxButton, type InboxTarget } from './inbox-actions';
 import { answersInline, InlineAnswer } from './inbox-item-parts';
 import { backAt, inboxKey } from './inbox-model';
 import { Monogram } from './relay/Badge';
@@ -187,7 +187,9 @@ function Attachment({ row: { projectId, item } }: { readonly row: InboxRowData }
 
 function Buttons({ row, actions, answering, onAnswering, opensByPress }: BodyProps) {
   const { item } = row;
-  return item.actions.filter((button) => !opensByPress || button.verb !== 'open').map((button: InboxButton, at) => {
+  // a pull-request alert's work is its reactions; the host's own `open` would only reach Lead with nothing to fix
+  const reacts = row.projectId !== null && pullOfAlert(item) !== null;
+  const declared = item.actions.filter((button) => !(opensByPress || reacts) || button.verb !== 'open').map((button: InboxButton, at) => {
     const inline = row.projectId !== null && answersInline(item, button);
     const open = inline && answering === button.cardId;
     return (
@@ -197,6 +199,17 @@ function Buttons({ row, actions, answering, onAnswering, opensByPress }: BodyPro
       </Button>
     );
   });
+  return <>{declared}{reacts && <Reactions row={row} actions={actions} />}</>;
+}
+
+/** What a GitHub pull-request alert can be handed to, the first as its main button; one at a time, the one sending shows busy. */
+function Reactions({ row, actions }: { readonly row: InboxRowData; readonly actions: InboxActions }) {
+  return GITHUB_REACTIONS.map(({ action, label }, at) => (
+    <Button key={action} variant={at === 0 ? 'outline' : 'ghost'} size="sm" className="max-w-full min-w-0" disabled={actions.reacting !== null}
+      loading={actions.reacting === `${moveKey(row, row.item)}:${action}`} onClick={() => actions.react(row, row.item, action)}>
+      <span className="truncate">{label}</span>
+    </Button>
+  ));
 }
 
 function PutAway({ row, actions }: { readonly row: InboxRowData; readonly actions: InboxActions }) {

@@ -17,7 +17,9 @@ import { SliceDetailPage } from '../components/SliceSlideOver';
 import { ticketOfParams } from '../components/TicketLink';
 import { ago, indexOf, sliceDetailOf, type Plan } from '../components/work-index';
 import { PhoneWorkHeader, WorkScope, NO_FILTER, typesOf, type WorkFilter } from '../components/WorkFilters';
-import { WorkBacklog } from '../components/WorkBacklog';
+import { BacklogSection } from '../components/work-backlog/BacklogSection';
+import { IssueDetailPane } from '../components/work-backlog/IssueDetailPane';
+import { GithubTicketsProvider } from '../components/work-backlog/TicketBadge';
 import { WorkRoadmap } from '../components/WorkRoadmap';
 import { navigate, projectHref, settingsOverlayHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
@@ -87,7 +89,7 @@ function useWorkLocation(projectId: string) {
 }
 
 export function Work({ projectId }: { readonly projectId: string }) {
-  return <ProjectWork key={projectId} projectId={projectId} />;
+  return <GithubTicketsProvider key={projectId} projectId={projectId}><ProjectWork projectId={projectId} /></GithubTicketsProvider>;
 }
 
 function useWorkPlan(projectId: string) {
@@ -135,6 +137,15 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
   const { worktrees, ticket } = useWorkLocation(projectId);
   if (worktrees.picked || worktrees.opened !== null) {
     return <WorktreesPage projectId={projectId} opened={worktrees.opened} onOpen={worktrees.open} onList={worktrees.list} onLeave={worktrees.leave} />;
+  }
+  // a GitHub issue is read from GitHub, over the work it was started into
+  if (ticket?.source === 'github') {
+    return (
+      <>
+        <RoadmapWork projectId={projectId} />
+        <IssueDetailPane projectId={projectId} remoteId={ticket.remoteId} title="GitHub issue" onClose={() => navigate(projectHref(projectId, 'work'))} />
+      </>
+    );
   }
   if (ticket !== null) return <BacklogItemPage projectId={projectId} itemKey={ticket} />;
   return <RoadmapWork projectId={projectId} />;
@@ -235,7 +246,7 @@ function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilte
     setFilter((now) => ({ ...now, scope: 'active' }));
     quick.onPick();
   };
-  const top = <><WorkBacklog projectId={projectId} /><QuickTaskComposer projectId={projectId} onStarted={showStarted} /></>;
+  const top = <><BacklogSection projectId={projectId} /><QuickTaskComposer projectId={projectId} onStarted={showStarted} /></>;
   const body = <PlanBody phone={phone} {...pending} scope={scope}>{content}</PlanBody>;
   const phoneHeader = drilled === undefined ? <PhoneWorkHeader filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} query={query} onQuery={setQuery} /> : null;
   return (

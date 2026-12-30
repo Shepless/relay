@@ -121,7 +121,7 @@ export class GithubActions {
     const page = 'raw' in reply ? parseIssuesResponse(reply.raw) : undefined;
     if (!page?.ok) {
       const problem = page ? parseFailure(page) : (reply as Fault);
-      return saved.length ? { op: 'list', rows: saved, next: null, total: saved.length } : problem;
+      return saved.length ? { op: 'list', rows: saved, next: null, total: saved.length, offline: problem.fault } : problem;
     }
     const linked = new Map(saved.map((row) => [row.remoteId, row.linkId]));
     const rows = page.value.issues.map((i) => rowOf(i, linked.get(i.id) ?? null));
