@@ -182,6 +182,18 @@ test('a refused backfill chunk stops the rest, and live turns stay held (bounded
   refused.mockRestore();
 });
 
+test('a pull request sync nudge wakes a cold engine once however many arrive, then reaches a live one', async () => {
+  const { spawn, supervisor, engine } = host();
+  const nudges = [supervisor.nudgePullRequestSync('p-a'), supervisor.nudgePullRequestSync('p-a')];
+  expect(supervisor.state('p-a')).toBe('starting');
+  engine('p-a').say({ type: 'lifecycle.ready', version: '3.0.0' });
+  await Promise.all(nudges);
+  expect(spawn).toHaveBeenCalledTimes(1);
+  expect(engine('p-a').sent.filter((message) => message.type === 'github.syncPullRequests')).toHaveLength(1);
+  await supervisor.nudgePullRequestSync('p-a');
+  expect(engine('p-a').sent.filter((message) => message.type === 'github.syncPullRequests')).toHaveLength(2);
+});
+
 test('concurrent wakes spawn one engine, which gets every snapshot on wake and again on a mutation', async () => {
   const { store, spawn, supervisor, engine } = host(true, () => ({ claude: { ANTHROPIC_API_KEY: 'sk-ant-test' } }));
   const holds = [supervisor.hold('p-a'), supervisor.hold('p-a'), supervisor.wake('p-a')];

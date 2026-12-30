@@ -35,6 +35,7 @@ export function testEngine(
   wakes?: { close(): void },
   handovers?: (conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore, recordsDir: string) => Handovers,
   githubRepo?: string | null,
+  pipeline?: ConstructorParameters<typeof EngineSession>[0]['pipeline'],
 ): TestEngine {
   const dir = existingDir ?? mkdtempSync(join(tmpdir(), 'relay-engine-'));
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
@@ -47,7 +48,7 @@ export function testEngine(
     sent.push(message);
   };
   const session = new EngineSession({
-    conn, blobs, repoDir: dir, recordsDir, send, handlers, ...(onCarryOn ? { onCarryOn } : {}), ...(runner ? { runner: runner(conn, blobs) } : {}), ...(wakes ? { wakes } : {}), ...(handovers ? { handovers: handovers(conn, blobs, recordsDir) } : {}), ...(githubRepo === undefined ? {} : { githubRepo }),
+    conn, blobs, repoDir: dir, recordsDir, send, handlers, ...(onCarryOn ? { onCarryOn } : {}), ...(runner ? { runner: runner(conn, blobs) } : {}), ...(wakes ? { wakes } : {}), ...(handovers ? { handovers: handovers(conn, blobs, recordsDir) } : {}), ...(githubRepo === undefined ? {} : { githubRepo }), ...(pipeline ? { pipeline } : {}),
     version: '3.0.0', onClosed: () => (closed = true), now: () => 42,
   });
   const remove = async (): Promise<void> => {

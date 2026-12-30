@@ -48,6 +48,7 @@ export class EngineSupervisor implements ActiveEngines {
   private readonly lifecycle = new EngineLifecycles();
   private readonly running = new Map<string, Running>();
   private readonly holds = new Map<string, number>();
+  private readonly syncNudges = new Map<string, Promise<void>>();
   /** Projects whose engine is kept stopped while work on its files runs (`whileStopped`); a wake waits for it. */
   private readonly barriers = new Map<string, Promise<void>>();
   /** Consecutive unexpected crash count per project, cleared once an engine stays active for `STABLE_MS` or is stopped intentionally. */
@@ -76,6 +77,17 @@ export class EngineSupervisor implements ActiveEngines {
     if (this.stopping) return Promise.reject(new Error('The server is shutting down'));
     this.clearRestart(projectId);
     return this.lifecycle.wake(projectId, () => this.start(projectId));
+  }
+
+  /** Wakes the project's engine and tells it to settle its pull requests; nudges arriving while it wakes are sent once. */
+  nudgePullRequestSync(projectId: string): Promise<void> {
+    const waiting = this.syncNudges.get(projectId);
+    if (waiting) return waiting;
+    const nudge = this.wake(projectId).then(() => void this.send(projectId, { type: 'github.syncPullRequests' }))
+      .catch((error) => console.error(`relay-server: could not nudge pull request sync of ${projectId}:`, error))
+      .finally(() => this.syncNudges.delete(projectId));
+    this.syncNudges.set(projectId, nudge);
+    return nudge;
   }
 
   /** Keeps the project's engine awake, waking it, until the returned release is called (once is enough). */

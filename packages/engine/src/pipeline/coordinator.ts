@@ -404,7 +404,7 @@ export class PipelineCoordinator {
   }
 
   /** Settles the pull requests GitHub has merged or closed and tells the releases; it never calls GitHub with none open, and never throws. */
-  private syncPullRequests(): Promise<void> {
+  syncPullRequests(): Promise<void> {
     const deps = this.options.milestoneLanding;
     if (!deps || this.closed) return Promise.resolve();
     const sync: Promise<void> = syncOpenPrStates(deps).then((synced) => {

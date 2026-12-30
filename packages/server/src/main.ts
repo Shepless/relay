@@ -329,7 +329,7 @@ const mcpOAuth = new McpOAuth(store, mcpBox);
 const mcpServers = new McpServersService(store, mcpBox, { version: env.version, bearerFor: (serverId) => mcpOAuth.ensureFresh(serverId, 60_000) });
 
 /** Unseals a project's MCP servers for its engine's host call, with OAuth tokens refreshed to the session's headroom. */
-const githubWatcher = new GithubWatcher({ store, run: runGh, now: Date.now });
+const githubWatcher = new GithubWatcher({ store, run: runGh, now: Date.now, onLinkedPrSettled: (projectId) => void supervisor.nudgePullRequestSync(projectId) });
 const githubPulls = new GithubOwnership({ store, watcher: githubWatcher });
 const mcpResolver = { resolve: (projectId: string, serverIds: readonly string[]) => resolveForProject({ store, box: mcpBox, ensureFresh: (id, minTtlMs) => mcpOAuth.ensureFresh(id, minTtlMs) }, projectId, serverIds) };
 

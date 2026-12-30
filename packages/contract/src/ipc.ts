@@ -321,6 +321,8 @@ export const serverToEngine = discriminated(
   object({ type: literal('snapshot.quota'), quota: RPC_CATALOG['global.subscriptions.list'].output }),
   /** Wakes work held on usage for `subscriptionId` (or for every subscription) at once: the owner chose to carry on. */
   object({ type: literal('quota.carryOn'), subscriptionId: optional(name) }),
+  /** A linked pull request was merged or closed on GitHub: settle the project's open pull requests now. */
+  object({ type: literal('github.syncPullRequests') }),
   /** The project's effective workflows (its overrides over the host's), with the host's model catalog for preflight. */
   object({ type: literal('snapshot.workflows'), workflows: array(workflowSchema), catalog: array(modelAvailability) }),
   /** The external MCP servers switched on for this project that can attach now. Never a URL, header, env value or token. */

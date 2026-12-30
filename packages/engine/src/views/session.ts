@@ -293,7 +293,7 @@ export interface EngineSessionOptions {
    * the chats' runners, before the database). Its procedures come in through `handlers`; it is also told which pull
    * requests a settings read found merged, so the releases follow.
    */
-  readonly pipeline?: { resume(): void; close(): Promise<void>; pullRequestsMerged(merged: MergedPullRequests): void };
+  readonly pipeline?: { resume(): void; close(): Promise<void>; pullRequestsMerged(merged: MergedPullRequests): void; syncPullRequests(): Promise<void> };
   /**
    * The agents' one hop to the host (`HostBridge`): given every preview and host reply, and closed first by the drain,
    * so a tool call still waiting on the host is refused rather than left hanging.
@@ -479,6 +479,7 @@ export class EngineSession {
     },
     'snapshot.secrets': ({ secrets }) => void (this.snapshots.secrets = secrets),
     'snapshot.mcp': ({ servers }) => void (this.snapshots.mcp = servers),
+    'github.syncPullRequests': () => this.options.pipeline?.syncPullRequests(),
     'quota.carryOn': ({ subscriptionId }) => this.options.onCarryOn?.(subscriptionId),
     'lease.grant': ({ requestId, leaseId, resourceBudget, workerId }) => {
       let cancelled: AbortSignal | undefined;
