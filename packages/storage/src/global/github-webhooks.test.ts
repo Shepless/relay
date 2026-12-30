@@ -63,6 +63,21 @@ test('a hook is registered, found by repository or GitHub id, verified once and 
   expect(told()).toEqual(['o/r']);
   hooks.saveProblem('o/r', { problem: 'delivery_failed', detail: 'timeout', responseCode: 502, nextSyncAt: 4000, blocked: false });
   expect(told()).toEqual([]);
+  // the next sync records GitHub's fresh response code; the signed delivery that verifies it again clears the stale one
+  hooks.saveSynced('o/r', { ...hook(7), lastResponseCode: 200 });
+  expect(hooks.get('o/r')).toMatchObject({ state: 'registered', problem: null, lastResponseCode: 200, lastDeliveryAt: null });
+  hooks.saveProblem('o/r', { problem: 'delivery_failed', detail: null, responseCode: 403, nextSyncAt: 4000, blocked: false });
+  hooks.markDelivered(7, 70_000);
+  expect(hooks.get('o/r')).toMatchObject({ state: 'verified', lastResponseCode: null, lastDeliveryAt: 70_000 });
+
+  // the same hook id with a new URL or a renewed secret must prove itself with a new signed delivery
+  for (const changed of [{ hookUrl: 'https://new.example/api/webhooks/github' }, { secretBlob: new Uint8Array([9, 9, 9]) }, { secretKeyVersion: 2 }]) {
+    hooks.markDelivered(7, 70_000);
+    told();
+    hooks.saveSynced('o/r', { ...hook(7), ...changed });
+    expect(hooks.get('o/r')).toMatchObject({ state: 'registered', lastDeliveryAt: null });
+    expect(told()).toEqual(['o/r']);
+  }
 
   hooks.saveProblem('p/q', { problem: 'no_admin', detail: null, responseCode: 404, nextSyncAt: 1, blocked: true });
   expect(hooks.get('p/q')).toMatchObject({ state: 'blocked', hookId: null });
@@ -85,16 +100,18 @@ test('listDue returns due rows oldest first and markDueForRecheck picks them by 
 test('setRemoved keeps a removed row out of due work and summaries, upsertPending restarts it, remove deletes it', () => {
   const { hooks, told } = setup();
   hooks.saveSynced('o/r', hook(7));
+  hooks.markDelivered(7, 2000);
+  hooks.saveProblem('o/r', { problem: 'delivery_failed', detail: null, responseCode: 502, nextSyncAt: 1, blocked: false });
   told();
   hooks.setRemoved('o/r');
   expect(told()).toEqual(['o/r']);
   hooks.setRemoved('o/r');
   expect(told()).toEqual([]);
-  expect(hooks.get('o/r')).toMatchObject({ state: 'removed', hookId: null, secretBlob: null });
+  expect(hooks.get('o/r')).toMatchObject({ state: 'removed', hookId: null, secretBlob: null, lastResponseCode: null, lastDeliveryAt: null });
   expect(hooks.listDue(Number.MAX_SAFE_INTEGER, 10)).toEqual([]);
   expect(hooks.summary().totalCount).toBe(0);
   hooks.upsertPending('o/r');
-  expect(hooks.get('o/r')?.state).toBe('pending');
+  expect(hooks.get('o/r')).toMatchObject({ state: 'pending', lastResponseCode: null, lastDeliveryAt: null });
   hooks.remove('o/r');
   expect(hooks.get('o/r')).toBeUndefined();
   expect(told()).toEqual(['o/r', 'o/r']);

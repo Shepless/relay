@@ -56,6 +56,8 @@ interface SyncedHook {
   readonly hookUrl: string;
   readonly secretBlob: Uint8Array;
   readonly secretKeyVersion: number;
+  /** GitHub's last delivery response code as read back with the hook; null when it has none. */
+  readonly lastResponseCode?: number | null;
   readonly nextSyncAt: number;
 }
 
@@ -78,6 +80,9 @@ function problemState(current: WebhookState | undefined, blocked: boolean): Webh
   if (current === 'verified') return 'registered';
   return current === undefined || current === 'removed' ? 'pending' : current;
 }
+/** What a repository without a row keeps when its first sync fails. */
+const NO_HOOK = { hookId: null, hookUrl: null, secretBlob: null, secretKeyVersion: null, lastDeliveryAt: null, failures: 0 } as const;
+const sameBytes = (a: Uint8Array | null, b: Uint8Array): boolean => a !== null && a.length === b.length && a.every((byte, i) => byte === b[i]);
 const PROJECTS_OF = '(SELECT COUNT(*) FROM github_project_repos w WHERE w.repo = g.repo)';
 
 /**
@@ -130,7 +135,7 @@ export class GithubWebhooksStore {
           .prepare(
             `INSERT INTO github_webhooks (repo, updated_at) VALUES (?, ?)
              ON CONFLICT (repo) DO UPDATE SET state = 'pending', problem = NULL, problem_detail = NULL, hook_id = NULL, hook_url = NULL,
-               secret_blob = NULL, secret_key_version = NULL, next_sync_at = 0, failures = 0, updated_at = excluded.updated_at
+               secret_blob = NULL, secret_key_version = NULL, last_response_code = NULL, last_delivery_at = NULL, next_sync_at = 0, failures = 0, updated_at = excluded.updated_at
              WHERE state = 'removed'`,
           )
           .run(key, now).changes,
@@ -139,10 +144,18 @@ export class GithubWebhooksStore {
     });
   }
 
-  /** Saves a hook GitHub now has. A hook already verified under the same id stays verified; any other waits for its first delivery. */
+  /**
+   * Saves a hook GitHub now has. Only the very same verified hook (id, URL and secret unchanged) stays verified; a new URL or a
+   * renewed secret keeps GitHub's hook id, so it must prove itself again with a signed delivery.
+   */
   saveSynced(repo: string, hook: SyncedHook): void {
     this.change(repo, (before) => {
-      const keepVerified = before?.state === 'verified' && before.hookId === hook.hookId;
+      const keepVerified =
+        before?.state === 'verified' &&
+        before.hookId === hook.hookId &&
+        before.hookUrl === hook.hookUrl &&
+        before.secretKeyVersion === hook.secretKeyVersion &&
+        sameBytes(before.secretBlob, hook.secretBlob);
       this.write(repo, {
         state: keepVerified ? 'verified' : 'registered',
         problem: null,
@@ -151,7 +164,8 @@ export class GithubWebhooksStore {
         hookUrl: hook.hookUrl,
         secretBlob: hook.secretBlob,
         secretKeyVersion: hook.secretKeyVersion,
-        lastResponseCode: before?.lastResponseCode ?? null,
+        lastResponseCode: hook.lastResponseCode ?? null,
+        lastDeliveryAt: keepVerified ? before.lastDeliveryAt : null,
         lastSyncAt: this.now(),
         nextSyncAt: hook.nextSyncAt,
         failures: 0,
@@ -162,18 +176,20 @@ export class GithubWebhooksStore {
   /** Records why a repository's webhook is not working, keeping its hook and secret so the next sync can mend it. */
   saveProblem(repo: string, problem: HookProblem): void {
     this.change(repo, (before) => {
+      const kept = before ?? NO_HOOK;
       this.write(repo, {
         state: problemState(before?.state, problem.blocked),
         problem: problem.problem,
         problemDetail: problem.detail,
-        hookId: before?.hookId ?? null,
-        hookUrl: before?.hookUrl ?? null,
-        secretBlob: before?.secretBlob ?? null,
-        secretKeyVersion: before?.secretKeyVersion ?? null,
+        hookId: kept.hookId,
+        hookUrl: kept.hookUrl,
+        secretBlob: kept.secretBlob,
+        secretKeyVersion: kept.secretKeyVersion,
         lastResponseCode: problem.responseCode,
+        lastDeliveryAt: kept.lastDeliveryAt,
         lastSyncAt: this.now(),
         nextSyncAt: problem.nextSyncAt,
-        failures: (before?.failures ?? 0) + 1,
+        failures: kept.failures + 1,
       });
     });
   }
@@ -193,7 +209,7 @@ export class GithubWebhooksStore {
         return true;
       }
       this.conn
-        .prepare(`UPDATE github_webhooks SET state = 'verified', problem = NULL, problem_detail = NULL, last_delivery_at = ?, failures = 0, updated_at = ? WHERE repo = ?`)
+        .prepare(`UPDATE github_webhooks SET state = 'verified', problem = NULL, problem_detail = NULL, last_response_code = NULL, last_delivery_at = ?, failures = 0, updated_at = ? WHERE repo = ?`)
         .run(now, now, row.repo);
       this.conn.changed('github_webhooks', row.repo);
       return true;
@@ -215,7 +231,8 @@ export class GithubWebhooksStore {
         this.conn
           .prepare(
             `UPDATE github_webhooks SET state = 'removed', problem = NULL, problem_detail = NULL, hook_id = NULL, hook_url = NULL,
-               secret_blob = NULL, secret_key_version = NULL, next_sync_at = 0, failures = 0, updated_at = ? WHERE repo = ? AND state <> 'removed'`,
+               secret_blob = NULL, secret_key_version = NULL, last_response_code = NULL, last_delivery_at = NULL, next_sync_at = 0, failures = 0,
+               updated_at = ? WHERE repo = ? AND state <> 'removed'`,
           )
           .run(now, key).changes,
       );
@@ -270,17 +287,17 @@ export class GithubWebhooksStore {
     });
   }
 
-  private write(repo: string, v: Omit<WebhookRow, 'repo' | 'lastDeliveryAt'>): void {
+  private write(repo: string, v: Omit<WebhookRow, 'repo'>): void {
     this.conn
       .prepare(
         `INSERT INTO github_webhooks (repo, state, problem, problem_detail, hook_id, hook_url, secret_blob, secret_key_version, last_response_code,
-           last_sync_at, next_sync_at, failures, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           last_delivery_at, last_sync_at, next_sync_at, failures, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (repo) DO UPDATE SET state = excluded.state, problem = excluded.problem, problem_detail = excluded.problem_detail,
            hook_id = excluded.hook_id, hook_url = excluded.hook_url, secret_blob = excluded.secret_blob, secret_key_version = excluded.secret_key_version,
-           last_response_code = excluded.last_response_code, last_sync_at = excluded.last_sync_at, next_sync_at = excluded.next_sync_at,
+           last_response_code = excluded.last_response_code, last_delivery_at = excluded.last_delivery_at, last_sync_at = excluded.last_sync_at, next_sync_at = excluded.next_sync_at,
            failures = excluded.failures, updated_at = excluded.updated_at`,
       )
-      .run(repoKey(repo), v.state, v.problem, v.problemDetail, v.hookId, v.hookUrl, v.secretBlob, v.secretKeyVersion, v.lastResponseCode, v.lastSyncAt, v.nextSyncAt, v.failures, this.now());
+      .run(repoKey(repo), v.state, v.problem, v.problemDetail, v.hookId, v.hookUrl, v.secretBlob, v.secretKeyVersion, v.lastResponseCode, v.lastDeliveryAt, v.lastSyncAt, v.nextSyncAt, v.failures, this.now());
   }
 }
