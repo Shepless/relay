@@ -104,7 +104,7 @@ test('switching pull-request alerts off clears the watched pull requests, so not
   expect(t.store.githubPulls.listDue(Number.MAX_SAFE_INTEGER, 10)).toEqual([]);
 });
 
-const VIEWER = fixture('viewer-pulls') as { data: { rateLimit: { remaining: number; resetAt: string }; viewer: { pullRequests: { nodes: { number: number; repository: { nameWithOwner: string }; isCrossRepository: boolean }[] } } } };
+const VIEWER = fixture('viewer-pulls') as { data: { rateLimit: { remaining: number; resetAt: string }; viewer: { login: string; pullRequests: { nodes: { number: number; repository: { nameWithOwner: string }; isCrossRepository: boolean }[] } } } };
 
 /** One project watching `cli/cli`; the user's own pull requests are 15247 (opened from a fork) and one in a repository nobody watches. */
 function discovery(startAt = 1_000_000) {
@@ -146,31 +146,47 @@ test('activity from before watching started is quiet on the first look, and anyt
   await before.watcher.tick();
   expect(before.store.githubPulls.listActiveAlerts().map((a) => a.kind)).toEqual(['ci']);
 
+  // the owner's own review, submitted after watching started, alerts on the next look
+  const reviewed = structuredClone(BATCH) as unknown as { data: { repository: { pr15247: { reviews: { nodes: unknown[] } } } } };
+  const login = VIEWER.data.viewer.login;
+  reviewed.data.repository.pr15247.reviews.nodes.push({
+    id: 'PRR_own', author: { login, __typename: 'User' }, authorAssociation: 'MEMBER', state: 'COMMENTED',
+    createdAt: '2027-01-01T00:01:00Z', submittedAt: '2027-01-01T00:01:00Z', lastEditedAt: null,
+  });
+  before.setStatus(reviewed);
+  before.clock.now += 3 * MIN;
+  await before.watcher.tick();
+  expect(before.store.githubPulls.listActiveAlerts().map((a) => a.kind)).toEqual(['ci', 'review']);
+
   const after = discovery(Date.parse('2020-01-01T00:00:00Z'));
   await after.watcher.tick();
   expect(after.store.githubPulls.listActiveAlerts().map((a) => a.kind)).toEqual(['ci', 'review']);
 });
 
-test('a closed unlinked pull request resolves, a merged linked one waits for its project, and low GitHub budget defers discovery', async () => {
+test('a closed taken-over pull request resolves, a merged linked one waits for its project, and low GitHub budget defers only discovery', async () => {
   const t = discovery();
   t.store.githubPulls.syncProjectPulls('w0', [{ repo: 'cli/cli', prNumber: 15453, prKind: 'slice', localId: 's', title: 'T', url: 'https://github.com/cli/cli/pull/15453', branch: 'relay/s' }]);
+  expect(t.store.githubPulls.adopt('w0', { repo: 'cli/cli', prNumber: 15422, title: 'T', url: 'https://github.com/cli/cli/pull/15422', branch: 'teammate/b' })).toEqual({ ok: true });
   await t.watcher.tick();
 
   const done = structuredClone(BATCH);
-  done.data.repository.pr15247 = { ...done.data.repository.pr15247!, state: 'CLOSED' } as never;
+  done.data.repository.pr15422 = { ...done.data.repository.pr15422!, state: 'CLOSED' } as never;
   done.data.repository.pr15453 = { ...done.data.repository.pr15453!, state: 'MERGED' } as never;
   t.setStatus(done);
-  t.viewer.data.rateLimit = { remaining: 100, resetAt: new Date(t.clock.now + 30 * MIN).toISOString() };
+  t.viewer.data.rateLimit = { remaining: 100, resetAt: new Date(t.clock.now + 36 * MIN).toISOString() };
   t.clock.now += 6 * MIN;
   t.calls.length = 0;
   await t.watcher.tick();
-  expect(t.calls[0]).toBe('discover');
-  expect(t.store.githubPulls.ownersOf('cli/cli', [15247, 15453])).toEqual([{ projectId: 'w0', prNumber: 15453, linked: true, adopted: false }]);
+  expect(t.calls).toEqual(['discover', 'status']);
+  expect(t.store.githubPulls.ownersOf('cli/cli', [15247, 15422, 15453])).toEqual([
+    { projectId: 'w0', prNumber: 15247, linked: false, adopted: false },
+    { projectId: 'w0', prNumber: 15453, linked: true, adopted: false },
+  ]);
 
   t.clock.now += 10 * MIN;
   t.calls.length = 0;
   await t.watcher.tick();
-  expect(t.calls).not.toContain('discover'); // waiting for GitHub's reset
+  expect(t.calls).toEqual(['status']); // the open owned pull request is still checked while discovery waits for GitHub's reset
 
   t.clock.now += 30 * MIN;
   t.calls.length = 0;
