@@ -16,9 +16,13 @@ function onboardingPrompt(readiness: Readiness): string {
     return [
       'Onboard this repository into Relay.',
       '1. Audit the code: structure and stack, how it builds and tests, and how to preview it. Compare that with the saved checks and preview setup, and tell me what is missing or wrong.',
-      '2. Check whether this project needs tools beyond Relay\'s base (Git, Node, a browser and the AI tools), such as another language or SDK. If it does, propose a slice that adds relay.environment.json and its setup script at the repository root, so I get them as an ordinary reviewed change. The file is strict JSON: "version": 1, "os" (from "linux", "darwin", "win32"), "setup" (the script\'s path, run with sh from the checkout; it installs into $RELAY_TOOLS and ends by checking the tools work) and "path" (folders under $RELAY_TOOLS to put on PATH). If it does not, add neither. If it does, also check whether the project has a Dockerfile: if so, have the Dockerfile copy and run that same setup script (with RELAY_TOOLS set to a folder in the image and the same "path" folders on PATH), so Docker builds and Relay workers stay in sync. Skip Docker if the project does not use it.',
-      '3. Draft starter Living Docs from what the code actually does: architecture, conventions, and how to run and verify it.',
-      '4. Draft House Rules that every agent should follow, and ask me to approve them.',
+      '2. Set up how this project builds on any computer, in Project settings (the "project" tool, "setup_commands"). Never add files made for Relay.',
+      '   a. Tools: if it needs anything beyond Git, Node, a browser and the AI tools (another language, an SDK, a pinned runtime), propose a slice that adds an ordinary script such as scripts/install-tools.sh. It installs into the folder named by $TOOLS_DIR without admin rights and ends by checking the tools run. Save it as Machine setup, guarded so checkouts without the script still work: [ ! -f scripts/install-tools.sh ] || bash scripts/install-tools.sh, with the folders under $TOOLS_DIR to put on PATH and the systems it supports. If the project has a Dockerfile, have it run the same script with TOOLS_DIR set to a folder in the image.',
+      '   b. Dependencies: save one Workspace setup command that prepares a fresh checkout (for example npm ci, or bash scripts/setup.sh). It runs again whenever the checkout receives work from elsewhere, so it must be safe to repeat and quick when nothing changed. It sees $WORKSPACE_PATH, $PROJECT_ROOT (my main checkout, only on this computer) and $TOOLS_DIR.',
+      '   c. Local files: list gitignored files a fresh checkout needs (such as .env) as Local files to copy.',
+      '3. Checks: propose the commands that prove this project works, run each once with "tests_run", save the ones that pass with "project" "checks", and tell me about any that fail and why.',
+      '4. Draft starter Living Docs from what the code actually does: architecture, conventions, and how to run and verify it.',
+      '5. Draft House Rules that every agent should follow, and ask me to approve them.',
     ].join('\n');
   }
   return [
