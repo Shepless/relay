@@ -5,6 +5,7 @@ import {
 } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { runProgram } from '../providers/launch';
+import { resetTime, splitResponse } from './gh-reply';
 
 /** What one `gh` call gave back: its exit code and output (headers first, because of `--include`). */
 interface GhOutput { readonly code: number | null; readonly stdout: string; readonly stderr?: string }
@@ -265,30 +266,6 @@ function summarize(detail: GithubPrDetail): unknown {
     failedChecks: detail.failedChecks.map((c) => ({ name: c.name, url: c.url, annotations: c.annotations.slice(0, 3) })),
     items: detail.items.slice(-DETAIL_ITEMS).map((i) => ({ id: i.id, kind: i.kind, path: i.path, at: i.at, author: i.author, body: i.body.slice(0, DETAIL_BODY) })),
   };
-}
-
-/** `gh api --include` prints the status line and headers, a blank line, then the body. */
-function splitResponse(stdout: string): { headers: Map<string, string>; body: unknown } {
-  const headers = new Map<string, string>();
-  const split = /\r?\n\r?\n/.exec(stdout);
-  const head = split ? stdout.slice(0, split.index) : '';
-  for (const line of head.split(/\r?\n/).slice(1)) {
-    const colon = line.indexOf(':');
-    if (colon > 0) headers.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
-  }
-  try {
-    return { headers, body: JSON.parse(split ? stdout.slice(split.index + split[0].length) : stdout) as unknown };
-  } catch {
-    return { headers, body: undefined };
-  }
-}
-
-/** When GitHub says the limit lifts (`retry-after` seconds, else `x-ratelimit-reset` epoch seconds), or null. */
-function resetTime(headers: ReadonlyMap<string, string>, now: number): number | null {
-  const retry = Number(headers.get('retry-after'));
-  if (headers.has('retry-after') && Number.isFinite(retry)) return now + retry * 1000;
-  const reset = Number(headers.get('x-ratelimit-reset'));
-  return headers.has('x-ratelimit-reset') && Number.isFinite(reset) ? reset * 1000 : null;
 }
 
 /** The host's own `gh`, signed in by the owner; secrets of the sidecar are stripped from its environment. */
