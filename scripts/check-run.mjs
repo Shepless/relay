@@ -69,10 +69,10 @@ function leafPhases(scope, workers, nodeTestWidth, withTests) {
     // first-come, and the whole grant would hold it back until they all ended); only the widened package run takes all.
     const related = Math.min(workers, LEAF_WORKERS);
     gates.push({
-      script: 'test:related', weight: related, args: [`--maxWorkers=${related}`, '--minWorkers=1', ...scope.leaf],
-      widen: { script: 'test', weight: workers, args: [`--maxWorkers=${workers}`, '--minWorkers=1', 'packages/web'] },
+      script: 'test:related', weight: related, args: [`--maxWorkers=${related}`, ...scope.leaf],
+      widen: { script: 'test', weight: workers, args: [`--maxWorkers=${workers}`, 'packages/web'] },
     });
-    if (guards.length > 0) gates.push({ script: 'test', weight: 1, args: ['--maxWorkers=1', '--minWorkers=1', ...guards] });
+    if (guards.length > 0) gates.push({ script: 'test', weight: 1, args: ['--maxWorkers=1', ...guards] });
   }
   if (scope.leaf.some((file) => !TEST_FILE.test(file))) gates.push({ script: 'check:fitness', weight: nodeTestWidth, args: [] });
   return [gates];
@@ -99,7 +99,7 @@ function scopedPhases(scope, workers, nodeTestWidth, withTests) {
   const slow = [{ script: 'check:fitness', weight: nodeTestWidth, args: [] }];
   if (withTests) {
     const guards = scope.guards.filter((guard) => !dirs.some((dir) => guard.startsWith(`${dir}/`)));
-    slow.unshift({ script: 'test', weight: workers, args: ['--project=unit', `--maxWorkers=${workers}`, '--minWorkers=1', ...dirs, ...guards] });
+    slow.unshift({ script: 'test', weight: workers, args: ['--project=unit', `--maxWorkers=${workers}`, ...dirs, ...guards] });
   }
   const bench = withTests && [...dirs, ...scope.guards].some((path) => BENCH_TEST === path || BENCH_TEST.startsWith(`${path}/`));
   return bench ? [fast, slow, BENCH_PHASE] : [fast, slow];
@@ -113,7 +113,7 @@ export function checkPhases(argv, workers, nodeTestWidth) {
   const fast = ['build', 'typecheck', 'lint', 'knip'].map((script) => ({ script, weight: 1, args: [] }));
   const slow = ['check:fitness', 'check:scripts'].map((script) => ({ script, weight: nodeTestWidth, args: [] }));
   if (withTests) {
-    slow.unshift({ script: 'test', weight: workers, args: ['--project=unit', `--maxWorkers=${workers}`, '--minWorkers=1'] });
+    slow.unshift({ script: 'test', weight: workers, args: ['--project=unit', `--maxWorkers=${workers}`] });
   }
   return withTests ? [fast, slow, BENCH_PHASE] : [fast, slow];
 }

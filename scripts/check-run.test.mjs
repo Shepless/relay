@@ -17,7 +17,7 @@ test('--static omits only Vitest and preserves both phases and their CPU weights
     ['build', 1], ['typecheck', 1], ['lint', 1], ['knip', 1],
   ]);
   assert.deepEqual(slow, [
-    { script: 'test', weight: 3, args: ['--project=unit', '--maxWorkers=3', '--minWorkers=1'] },
+    { script: 'test', weight: 3, args: ['--project=unit', '--maxWorkers=3'] },
     { script: 'check:fitness', weight: 2, args: [] },
     { script: 'check:scripts', weight: 2, args: [] },
   ]);
@@ -70,14 +70,14 @@ test('a scoped check lints the selected packages and runs them in one pooled Vit
     ['typecheck', 1, []], ['lint:paths', 1, ['packages/web', 'packages/web/src/styles/tokens.test.ts']], ['knip', 1, []],
   ]);
   // Fitness runs even for web-only: its typed status scan over packages/web/src is the sliceStatusOf guard.
-  assert.deepEqual(shape(slow), [['test', 3, ['--project=unit', '--maxWorkers=3', '--minWorkers=1', 'packages/web']], ['check:fitness', 2, []]]);
+  assert.deepEqual(shape(slow), [['test', 3, ['--project=unit', '--maxWorkers=3', 'packages/web']], ['check:fitness', 2, []]]);
 });
 
 test('a guard outside the selected packages is added to the same Vitest run', () => {
   const parity = 'packages/engine/src/tools/lead-parity.test.ts';
   const [, slow] = checkPhases([scope({ packages: ['contract'], guards: [parity] })], 4, 2);
   assert.deepEqual(shape(slow), [
-    ['test', 4, ['--project=unit', '--maxWorkers=4', '--minWorkers=1', 'packages/contract', parity]], ['check:fitness', 2, []],
+    ['test', 4, ['--project=unit', '--maxWorkers=4', 'packages/contract', parity]], ['check:fitness', 2, []],
   ]);
 });
 
@@ -124,19 +124,19 @@ test('a leaf web change runs changed-file lint, the web test type check, knip, f
   // The related run takes at most four of the grant's workers; the widened package run takes them all.
   assert.deepEqual(shape(phases[0]), [
     ['lint:paths', 1, [...leaf, TOKENS]], ['typecheck:tests:web', 1, []], ['knip', 1, []],
-    ['test:related', 4, ['--maxWorkers=4', '--minWorkers=1', ...leaf]], ['test', 1, ['--maxWorkers=1', '--minWorkers=1', TOKENS]],
+    ['test:related', 4, ['--maxWorkers=4', ...leaf]], ['test', 1, ['--maxWorkers=1', TOKENS]],
     ['check:fitness', 4, []],
   ]);
-  assert.deepEqual(phases[0][3].widen.args, ['--maxWorkers=8', '--minWorkers=1', 'packages/web']);
+  assert.deepEqual(phases[0][3].widen.args, ['--maxWorkers=8', 'packages/web']);
 });
 
 test('vitest related is given only the changed files, so a guard can never make it non-empty; a changed guard is not run twice', () => {
   const gates = (leaf) => checkPhases([leafScope(leaf)], 3, 2)[0];
   const related = gates([WEB('a.ts')]).find((item) => item.script === 'test:related');
-  assert.deepEqual(related.args, ['--maxWorkers=3', '--minWorkers=1', WEB('a.ts')]);
+  assert.deepEqual(related.args, ['--maxWorkers=3', WEB('a.ts')]);
   assert.ok(!gates([WEB('a.test.ts')]).some((item) => item.script === 'check:fitness'));
   const own = gates([TOKENS]);
-  assert.deepEqual(own.find((item) => item.script === 'test:related').args.slice(2), [TOKENS]);
+  assert.deepEqual(own.find((item) => item.script === 'test:related').args.slice(1), [TOKENS]);
   assert.ok(!own.some((item) => item.script === 'test'));
 });
 
@@ -183,7 +183,7 @@ test('related tests that select no tests by the JSON report widen to the package
     const { ran, result } = await related(SOME_REPORT, ok);
     assert.deepEqual([ran, result.ok], [['test:related'], ok]);
   }
-  assert.deepEqual(gate.widen.args, ['--maxWorkers=3', '--minWorkers=1', 'packages/web']);
+  assert.deepEqual(gate.widen.args, ['--maxWorkers=3', 'packages/web']);
 });
 
 const NUL = (...paths) => paths.join('\0');

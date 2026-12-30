@@ -38,11 +38,11 @@ const alive = (pid: number): boolean => {
 
 test('colour codes are printed as they are, and the arguments given for one run, else the config, reach the command quoted', async () => {
   await adapter.start('p', run(job({ command: REPORT, args: ["it's", 'two words'] })));
-  await expect.poll(lines).toEqual(['\x1b[31mred\x1b[0m FORCE=1 it\'s|two words']);
+  await expect.poll(() => lines()).toEqual(['\x1b[31mred\x1b[0m FORCE=1 it\'s|two words']);
 
   // arguments for this run replace the config's, and are never read by the shell
   await adapter.start('p', run(job({ command: REPORT, args: ['unused'] }), { args: ['$HOME', '; echo pwned'] }));
-  await expect.poll(lines).toEqual(['\x1b[31mred\x1b[0m FORCE=1 $HOME|; echo pwned']);
+  await expect.poll(() => lines()).toEqual(['\x1b[31mred\x1b[0m FORCE=1 $HOME|; echo pwned']);
 });
 
 test('input is written to a running program, bounded to 4 KB, and refused once it is stopped', async () => {
@@ -51,7 +51,7 @@ test('input is written to a running program, bounded to 4 KB, and refused once i
   await adapter.start('p', run(job({ command: echo })));
 
   await adapter.writeStdin('p', 'hello');
-  await expect.poll(lines).toEqual(['got hello']);
+  await expect.poll(() => lines()).toEqual(['got hello']);
   // the bound is bytes, not characters
   await expect(adapter.writeStdin('p', 'x'.repeat(4_097))).rejects.toMatchObject({ code: 'invalid' });
   await expect(adapter.writeStdin('p', '€'.repeat(1_400))).rejects.toMatchObject({ code: 'invalid' });
@@ -103,7 +103,7 @@ test('a program runs in the folder it is asked in, and one that cannot run is re
   symlinkSync(folder(), join(dir, 'link'));
   const where = `${NODE} "console.log(process.cwd()); setInterval(() => {}, 1000)"`;
   await adapter.start('p', run(job({ command: where, cwd: 'tools' }), { folder: dir }));
-  await expect.poll(lines).toEqual([join(dir, 'tools')]);
+  await expect.poll(() => lines()).toEqual([join(dir, 'tools')]);
   const pid = (await adapter.status('p')).services?.[0]?.pid;
 
   const refused: [PreviewConfig, string][] = [
