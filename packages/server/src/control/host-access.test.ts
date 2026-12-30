@@ -44,6 +44,19 @@ async function unlock(auth: MutableAuthProvider, token: string): Promise<string>
   return String(setCookie).split(';')[0] ?? '';
 }
 
+test('a public URL is saved as a bare https origin, cleared with null, and anything else is refused', async () => {
+  const { service, store } = setup();
+  await service.set({ publicUrl: ' https://Relay.example.com/ ' });
+  expect(store.get().publicUrl).toBe('https://relay.example.com');
+  expect(service.get().publicUrl).toBe('https://relay.example.com');
+  for (const bad of ['http://relay.example.com', 'https://relay.example.com/app', 'https://u:p@relay.example.com', 'https://relay.example.com/?x=1']) {
+    await expect(service.set({ publicUrl: bad }), bad).rejects.toThrow();
+  }
+  expect(store.get().publicUrl).toBe('https://relay.example.com');
+  await service.set({ publicUrl: null });
+  expect(store.get().publicUrl).toBeNull();
+});
+
 test('the environment wins: its port, host, Cloudflare setup and preview domain are applied and read-only, and an unchanged value may be saved back', async () => {
   const env: EnvOverrides = {
     port: { value: 8080, name: 'PORT' },

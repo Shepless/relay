@@ -567,6 +567,7 @@ const ACTION_SETS = {
         teamDomain: text('The team domain, e.g. "myteam.cloudflareaccess.com".'), audience: texts('The application audience tags.'), allowedEmails: texts('The emails let in; none lets in everyone Cloudflare passes.'),
       }) },
       previewDomain: strOrNull('The domain previews are served under, or null to clear it.'),
+      publicUrl: strOrNull('The public https address of this host (https://host[:port], no path), where GitHub delivers webhooks; null clears it.'),
       testCloudflareDomain: str('A Cloudflare team domain whose Access certs are checked instead of reading the access settings.'),
       testPreviewDomain: str('A preview domain whose wildcard route (https://preview-relay-check.<domain>/__relay_preview_ping) is checked against this Relay server.'),
       checks: list(
@@ -586,7 +587,7 @@ const ACTION_SETS = {
       rename: { does: 'Rename the project everywhere it is shown, its preview address included; its folder and repository are untouched.', needs: ['name'] },
       remove: { does: 'Ask the owner to remove the project.', needs: ['work', 'data'] },
       host_access: { does: 'Read how the host listens and signs people in (the access token only as a hint), check a Cloudflare team\'s certs, or check that a preview domain\'s wildcard route reaches this server.', takes: ['testCloudflareDomain', 'testPreviewDomain'] },
-      set_host_access: { does: 'Ask the owner to change how the host listens and signs people in; a field left out is kept.', takes: ['listenMode', 'port', 'authMode', 'cloudflare', 'previewDomain'] },
+      set_host_access: { does: 'Ask the owner to change how the host listens and signs people in; a field left out is kept.', takes: ['listenMode', 'port', 'authMode', 'cloudflare', 'previewDomain', 'publicUrl'] },
     },
   },
   workflow: {

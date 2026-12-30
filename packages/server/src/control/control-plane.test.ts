@@ -735,7 +735,7 @@ test('a failed update or restart announces nothing to the tabs', async () => {
 /** A host reached over the network behind Cloudflare Access with one allowed email, as the access service reports it. */
 const accessNow = {
   listenMode: 'network' as const, bindHost: '0.0.0.0', port: 4170, authMode: 'cloudflare' as const, tokenHint: null, tokenGeneration: 1, activeSessionCount: 0,
-  cloudflare: { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: ['me@example.com'] }, previewDomain: null, onboardingDismissedAt: null,
+  cloudflare: { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: ['me@example.com'] }, previewDomain: null, publicUrl: null, onboardingDismissedAt: null,
   envManaged: { any: false, port: false, host: false, cloudflare: false, previewDomain: false, vars: [] },
 };
 const access = {

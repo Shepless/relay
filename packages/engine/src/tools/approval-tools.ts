@@ -167,7 +167,7 @@ function text(args: Args, key: string): string {
 }
 
 /** The host-access fields `project` `set_host_access` may send: the change it asks for, never a token or a cert test. */
-const ACCESS_FIELDS = ['listenMode', 'port', 'authMode', 'cloudflare', 'previewDomain'] as const;
+const ACCESS_FIELDS = ['listenMode', 'port', 'authMode', 'cloudflare', 'previewDomain', 'publicUrl'] as const;
 
 /** `set_host_access`'s given fields as the procedure's `set`; refuses a call that changes nothing. */
 function accessChange(args: Args): Extract<HostInput<'global.host.access'>, { op: 'set' }> {

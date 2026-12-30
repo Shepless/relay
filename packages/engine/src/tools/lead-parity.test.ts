@@ -567,7 +567,7 @@ const PLAN: readonly Plan[] = [
     tool: 'project',
     calls: () => [
       { action: 'host_access' }, { action: 'host_access', testCloudflareDomain: 'team.cloudflareaccess.com' }, { action: 'host_access', testPreviewDomain: 'example.com' },
-      { action: 'set_host_access', listenMode: 'network', port: 4200, authMode: 'cloudflare', previewDomain: null, cloudflare: { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: ['me@example.com'] } },
+      { action: 'set_host_access', listenMode: 'network', port: 4200, authMode: 'cloudflare', previewDomain: null, publicUrl: 'https://relay.example.com', cloudflare: { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: ['me@example.com'] } },
     ],
     proves: async (_, p) => {
       expect(reached.filter(({ name }) => name === 'global.host.access').map(({ input }) => (input as { op: string }).op)).toEqual(['get', 'testCloudflareCerts', 'testPreviewRoute', 'set']);

@@ -1,6 +1,7 @@
 // How this host listens and who it lets in. The stored choice (`host_access`) is read together with the environment's
 // overrides, which win and make their fields read-only; a change binds the new address, swaps the sign-in and the
 // preview domain, and signs remote tabs out, all without a restart.
+import { normalizePublicUrl } from '@relay-v3/contract';
 import type { GlobalStore, HostAccess, HostAccessPatch } from '@relay-v3/storage';
 import { randomBytes } from 'node:crypto';
 import { cloudflareAccessProvider, normalizeHost, testCloudflareCerts } from '../auth/cloudflare';
@@ -52,6 +53,7 @@ interface AccessChange {
   readonly cfAudience?: readonly string[];
   readonly cfAllowedEmails?: readonly string[];
   readonly previewDomain?: string | null;
+  readonly publicUrl?: string | null;
 }
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
@@ -107,6 +109,14 @@ const reaches = (access: Effective): string => JSON.stringify([access.listenMode
 const trimmedCsv = (items: readonly string[]): string | null => joinCsv(items.map((item) => item.trim()).filter((item) => item !== ''));
 const hostnameOrNull = (value: string | null): string | null => value?.trim().toLowerCase() || null;
 
+/** A bare https origin as stored, or null to clear; anything else is refused so a webhook can never be aimed at a path or credentials. */
+function publicUrlOrNull(value: string | null): string | null {
+  if (value === null || value.trim() === '') return null;
+  const result = normalizePublicUrl(value);
+  if (!result.ok) throw new CodedError('invalid', result.problem);
+  return result.value;
+}
+
 /** The stored columns an owner's change sets, each field left out kept as it is. */
 function columnsOf(change: AccessChange): { -readonly [K in keyof HostAccessPatch]: HostAccessPatch[K] } {
   const patch: { -readonly [K in keyof HostAccessPatch]: HostAccessPatch[K] } = {};
@@ -117,6 +127,7 @@ function columnsOf(change: AccessChange): { -readonly [K in keyof HostAccessPatc
   if (change.cfAudience !== undefined) patch.cfAudienceCsv = trimmedCsv(change.cfAudience);
   if (change.cfAllowedEmails !== undefined) patch.cfAllowedEmailsCsv = trimmedCsv(change.cfAllowedEmails);
   if (change.previewDomain !== undefined) patch.previewDomain = hostnameOrNull(change.previewDomain);
+  if (change.publicUrl !== undefined) patch.publicUrl = publicUrlOrNull(change.publicUrl);
   return patch;
 }
 
@@ -202,6 +213,7 @@ export class HostAccessService {
       activeSessionCount: this.deps.auth.gate()?.activeSessionCount() ?? 0,
       cloudflare: now.cloudflare,
       previewDomain: now.previewDomain,
+      publicUrl: row.publicUrl,
       onboardingDismissedAt: row.onboardingDismissedAt,
       envManaged: envManagedOf(this.deps.env),
     };

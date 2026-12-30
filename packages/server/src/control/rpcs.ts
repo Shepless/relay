@@ -351,9 +351,9 @@ type HostAccessApi = Pick<HostAccessService, 'get' | 'set' | 'revealToken' | 'ro
 
 /** What the Access panel shows of the host's access: the token only as a hint, and never what the panel does not show. */
 function accessView(access: ReturnType<HostAccessService['get']>): HostAccessView {
-  const { listenMode, bindHost, port, authMode, tokenHint, activeSessionCount, previewDomain, envManaged } = access;
+  const { listenMode, bindHost, port, authMode, tokenHint, activeSessionCount, previewDomain, publicUrl, envManaged } = access;
   const cloudflare = access.cloudflare && { teamDomain: access.cloudflare.teamDomain, audience: [...access.cloudflare.audience], allowedEmails: [...access.cloudflare.allowedEmails] };
-  return { listenMode, bindHost, port, authMode, tokenHint, activeSessionCount, cloudflare, previewDomain, envManaged: { ...envManaged, vars: [...envManaged.vars] } };
+  return { listenMode, bindHost, port, authMode, tokenHint, activeSessionCount, cloudflare, previewDomain, publicUrl, envManaged: { ...envManaged, vars: [...envManaged.vars] } };
 }
 
 /**

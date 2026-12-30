@@ -1,5 +1,6 @@
 import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { machineLabels } from '../environment';
+import { normalizePublicUrl } from '../github-webhooks';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
 import { WORKER_ADMIN_STATES, WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerFleetFields, workerIgnoredTools, workerId, workerLogCount, workerLogFields, workerName, workerProvisionResults, workerProvisionTools, workerTelemetry } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
@@ -156,6 +157,12 @@ const authMode = oneOf(['local', 'token', 'cloudflare']);
 const port = number({ integer: true, min: 1, max: 65_535 });
 const cloudflareConfig = object({ teamDomain: string(), audience: array(name), allowedEmails: array(name) });
 /** How the host listens and who it lets in, as the Access panel shows it: a token only as a hint, never the raw value. */
+/** A bare https origin (or null to clear it), the address GitHub delivers webhooks to. */
+const publicUrl = refine(string(), (value) => {
+  const result = normalizePublicUrl(value);
+  return result.ok ? null : result.problem;
+});
+
 const hostAccessView = object({
   listenMode,
   bindHost: name,
@@ -165,6 +172,7 @@ const hostAccessView = object({
   activeSessionCount: count,
   cloudflare: nullable(cloudflareConfig),
   previewDomain: nullable(name),
+  publicUrl: nullable(string()),
   /** What the environment fixes (and so the panel shows read-only), with the variables that fix it. */
   envManaged: object({ any: boolean(), port: boolean(), host: boolean(), cloudflare: boolean(), previewDomain: boolean(), vars: array(name) }),
 });
@@ -356,7 +364,7 @@ export const GLOBAL_PROCEDURES = {
     discriminated(
       'op',
       object({ op: literal('get') }),
-      object({ op: literal('set'), listenMode: optional(listenMode), port: optional(port), authMode: optional(authMode), cloudflare: optional(cloudflareConfig), previewDomain: optional(nullable(string())) }),
+      object({ op: literal('set'), listenMode: optional(listenMode), port: optional(port), authMode: optional(authMode), cloudflare: optional(cloudflareConfig), previewDomain: optional(nullable(string())), publicUrl: optional(nullable(publicUrl)) }),
       object({ op: literal('revealToken') }),
       object({ op: literal('rotateToken') }),
       object({ op: literal('testCloudflareCerts'), teamDomain: name }),
