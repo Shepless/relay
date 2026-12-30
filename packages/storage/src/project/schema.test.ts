@@ -89,6 +89,7 @@ test('project.db migrates once, idempotently, into 43 strict tables and one FTS5
     { version: 56, name: 'architecture_schedule' },
     { version: 57, name: 'check_at_merge_in_flight' },
     { version: 58, name: 'external_links' },
+    { version: 59, name: 'project_setup' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
