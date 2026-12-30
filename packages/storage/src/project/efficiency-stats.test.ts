@@ -104,13 +104,14 @@ test('checkStats() splits one command by the phase it ran in and leaves out the 
   db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r', 'Build', '[]', 'active', 1, 1);
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at, ended_at)
       VALUES ('test', 'r', 'test', 'command', 1, 'done', 4000, 4000, 4001), ('merge', 'r', 'merge', 'merge', 1, 'done', 4000, 4000, 4001),
-      ('built', 'r', 'merge', 'merge', 2, 'done', 4000, 4000, 4001);
+      ('built', 'r', 'merge', 'merge', 2, 'done', 4000, 4000, 4001), ('rebased', 'r', 'merge', 'merge', 3, 'done', 4000, 4000, 4001);
     INSERT INTO check_runs (command, outcome, classification, duration_ms, dispatch_id, created_at) VALUES
       ('npm test', 'passed', 'passed', 300, 'test', 4100), ('npm test', 'failed', 'tests_failed', 200, 'merge', 4100),
-      ('npm test', 'failed', 'tests_failed', 100, 'merge', 4100), ('npm test', 'passed', 'passed', 50, NULL, 4100),
+      ('npm test', 'failed', 'tests_failed', 100, 'rebased', 4100), ('npm test', 'passed', 'passed', 50, NULL, 4100),
       ('npm test', 'passed', 'passed', 70, 'built', 4100), ('docs-scoped-check', 'passed', 'passed', 0, 'test', 4100);`);
   db.exec(`UPDATE step_dispatches SET config_json = json_object('mergeCheck', json_object('basis', 'as_built')) WHERE id = 'built';
-    UPDATE step_dispatches SET config_json = json_object('mergeCheck', json_object('basis', 'rebased')) WHERE id = 'merge'`);
+    UPDATE step_dispatches SET config_json = json_object('mergeCheck', json_object('basis', 'rebased')) WHERE id = 'rebased'`);
+  // `merge` keeps no merge check record (legacy): it is a re-test, like the rebased one; the as-built one is a first check.
   const rows = new EfficiencyStore(plainConnection(db)).checkStats(WINDOW);
   expect(rows.map(({ command, phase, runs, failed, totalDurationMs }) => ({ command, phase, runs, failed, totalDurationMs }))).toEqual([
     { command: 'npm test', phase: 'initial', runs: 2, failed: 0, totalDurationMs: 370 },

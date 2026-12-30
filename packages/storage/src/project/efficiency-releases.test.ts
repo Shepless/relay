@@ -225,6 +225,13 @@ test('slice waterfall: the newest run by default, run-wide totals, check phases 
   expect(test?.checkRuns).toHaveLength(20); // 25 ran, 20 shown: that is why `truncated` is set
   expect(test?.checkRuns[0]).toMatchObject({ cwd: '.', phase: 'initial', durationMs: 100, leaseWaitMs: 10, cpuMs: 90, peakRssMb: 512, peakProcs: 4, classification: 'passed' });
   expect(merge?.checkRuns).toEqual([expect.objectContaining({ phase: 'merge_retest', outcome: 'failed', classification: 'tests_failed', leaseWaitMs: null, cpuMs: null })]);
+  // That merge has no merge check record (legacy): a re-test. Its basis decides otherwise: as built is a first check, rebased a re-test.
+  for (const [basis, phase] of [['as_built', 'initial'], ['rebased', 'merge_retest']] as const) {
+    const db = waterfallProject();
+    db.prepare(`UPDATE step_dispatches SET config_json = json_object('mergeCheck', json_object('basis', ?)) WHERE id = 'merge'`).run(basis);
+    expect(found(readSliceWaterfall(plainConnection(db), 'w')).steps[2]?.checkRuns).toEqual([expect.objectContaining({ phase })]);
+    db.close();
+  }
   expect(water.events.map((e) => e.kind)).toEqual(['queued', 'start', 'hold', 'carry_on', 'retry', 'start', 'complete', 'gate']);
 
   // The older run, chosen by id, has its own totals and nothing clipped but the slice-wide event list is the same.

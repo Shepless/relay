@@ -111,6 +111,12 @@ test('readTimeSplit() splits checks by phase, drops docs-scoped-check, and finds
     llmActiveMs: 0, llmWaitMs: 0, initialCheckMs: 0, mergeRetestMs: 0, baselineCheckMs: 0, checkLeaseWaitMs: 0, queueWaitMs: 0, holdWaitMs: 0,
     parallelism: { avgConcurrency: null, peakConcurrency: 0, singleSlicePct: null, depWaitMs: 0, readyWaitMs: 0, slicesBuilt: 0 },
   });
+  // `dm` above has no merge check record (legacy), so its 700 ms is a re-test; a first as-built merge check is an initial check.
+  const basis = db.prepare(`UPDATE step_dispatches SET config_json = json_object('mergeCheck', json_object('basis', ?)) WHERE id = 'dm'`);
+  basis.run('as_built');
+  expect(readTimeSplit(plainConnection(db), WINDOW, 1_950)).toMatchObject({ initialCheckMs: 2_200, mergeRetestMs: 0 });
+  basis.run('rebased');
+  expect(readTimeSplit(plainConnection(db), WINDOW, 1_950)).toMatchObject({ initialCheckMs: 1_500, mergeRetestMs: 700 });
   db.close();
 });
 
