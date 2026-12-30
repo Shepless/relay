@@ -421,10 +421,9 @@ export class WorkflowRunner {
   }
 
   /** Runs one dispatch and settles it (or ends it unsettled, to run again); false when it was interrupted from outside. */
-  private async dispatch(rt: SliceRuntime, workflowStep: WorkflowStep): Promise<boolean> {
-    if (reviewerCount(workflowStep) > 1) return this.dispatchDual(rt, workflowStep);
+  private async dispatch(rt: SliceRuntime, step: WorkflowStep): Promise<boolean> {
+    if (reviewerCount(step) > 1) return this.dispatchDual(rt, step);
     const at = this.now();
-    const step = workflowStep;
     const { id, attempt } = this.conn.transaction(() => {
       const opened = this.openStep(rt, step, at);
       this.clearRetry(rt, at);

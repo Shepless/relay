@@ -272,7 +272,7 @@ function git(cwd: string, ...args: string[]): void {
   execFileSync('git', args, { cwd, stdio: 'ignore' });
 }
 
-test('docs workflow skips full check on docs-only changes in command check and merge retest, but runs full check on non-doc edits', async () => {
+test('docs workflow skips full check on docs-only changes in the merge check, but runs full check on non-doc edits', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'relay-docs-fast-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const repoDir = join(dir, 'repo');
@@ -297,49 +297,42 @@ test('docs workflow skips full check on docs-only changes in command check and m
 
   const store = new RuntimeStore(conn);
   const docsWf = workflow('docs');
-  const testStep = stepOf(docsWf, 'command');
   const mergeStep = stepOf(docsWf, 'merge');
   const ctx = (sliceId: string, runId: string, step: WorkflowStep) => ({
     sliceId, runId, dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: 1,
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   });
 
-  // 1. Docs workflow + only doc extensions (.md, .mdx, .txt, .rst): command check AND merge retest both fast-pass.
+  // 1. Docs workflow + only doc extensions (.md, .mdx, .txt, .rst): the merge's check fast-passes.
   addSlice(conn, 's-docs');
   conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof) VALUES ('s-docs', 'c1', 1, 'README.md updated', 'git diff')").run();
   const docsRunId = conn.transaction(() => store.openRun('s-docs', docsWf, 100));
-  const docsDispatch = conn.transaction(() => store.openDispatch(docsRunId, testStep, 100));
   const docsWt = await worktrees.createBuild(docsRunId, 'relay/s-docs/1');
   writeFileSync(join(docsWt.path, 'README.md'), '# Updated\n');
   writeFileSync(join(docsWt.path, 'guide.mdx'), 'Guide\n');
   writeFileSync(join(docsWt.path, 'notes.txt'), 'Notes\n');
   writeFileSync(join(docsWt.path, 'ref.rst'), 'Ref\n');
 
-  const docsCheck = await adapters.steps.command.run({ ...ctx('s-docs', docsRunId, testStep), dispatchId: docsDispatch.id });
-  expect(docsCheck.outcome).toBe('succeeded');
-  expect(conn.prepare("SELECT command, outcome, classification FROM check_runs WHERE slice_id = 's-docs'").all())
-    .toEqual([{ command: 'docs-scoped-check', outcome: 'passed', classification: 'passed' }]);
-  expect(conn.prepare("SELECT met FROM acceptance_checks WHERE slice_id = 's-docs'").get()).toEqual({ met: 1 });
-
-  // Advance main with a non-doc code file so mergeQueue must rebase and retest proves it diffs against rebased main.
+  // Advance main with a non-doc code file so the merge must rebase and its check proves it diffs against rebased main.
   writeFileSync(join(repoDir, 'main.ts'), 'export const landed = true;\n');
   git(repoDir, 'add', 'main.ts');
   git(repoDir, 'commit', '-m', 'main code');
   const mergeDispatch = conn.transaction(() => store.openDispatch(docsRunId, mergeStep, 100));
   const merged = await adapters.steps.merge.run({ ...ctx('s-docs', docsRunId, mergeStep), dispatchId: mergeDispatch.id });
   expect(merged.outcome).toBe('succeeded');
-  expect(conn.prepare("SELECT count(*) AS n FROM check_runs WHERE slice_id = 's-docs' AND command = 'docs-scoped-check' AND outcome = 'passed'").get())
-    .toEqual({ n: 2 });
+  expect(conn.prepare("SELECT command, outcome, classification FROM check_runs WHERE slice_id = 's-docs'").all())
+    .toEqual([{ command: 'docs-scoped-check', outcome: 'passed', classification: 'passed' }]);
+  expect(conn.prepare("SELECT met FROM acceptance_checks WHERE slice_id = 's-docs'").get()).toEqual({ met: 1 });
 
   // 2. Docs workflow + a code file changed: falls back to full project check ('exit 1') and fails.
   addSlice(conn, 's-code');
   const codeRunId = conn.transaction(() => store.openRun('s-code', docsWf, 100));
-  const codeDispatch = conn.transaction(() => store.openDispatch(codeRunId, testStep, 100));
+  const codeDispatch = conn.transaction(() => store.openDispatch(codeRunId, mergeStep, 100));
   const codeWt = await worktrees.createBuild(codeRunId, 'relay/s-code/1');
   writeFileSync(join(codeWt.path, 'README.md'), '# Also code\n');
   writeFileSync(join(codeWt.path, 'app.ts'), 'export const x = 1;\n');
 
-  const codeCheck = await adapters.steps.command.run({ ...ctx('s-code', codeRunId, testStep), dispatchId: codeDispatch.id });
+  const codeCheck = await adapters.steps.merge.run({ ...ctx('s-code', codeRunId, mergeStep), dispatchId: codeDispatch.id });
   expect(codeCheck.outcome).toBe('failed');
   expect(conn.prepare("SELECT command, outcome FROM check_runs WHERE slice_id = 's-code'").all())
     .toEqual([{ command: 'exit 1', outcome: 'failed' }]);
@@ -347,13 +340,13 @@ test('docs workflow skips full check on docs-only changes in command check and m
   // 3. Non-docs workflow ('feature') + markdown-only change: still runs full project check ('exit 1').
   addSlice(conn, 's-feat');
   const featWf = workflow('feature');
-  const featStep = stepOf(featWf, 'command');
+  const featStep = stepOf(featWf, 'merge');
   const featRunId = conn.transaction(() => store.openRun('s-feat', featWf, 100));
   const featDispatch = conn.transaction(() => store.openDispatch(featRunId, featStep, 100));
   const featWt = await worktrees.createBuild(featRunId, 'relay/s-feat/1');
   writeFileSync(join(featWt.path, 'README.md'), '# Feature doc edit\n');
 
-  const featCheck = await adapters.steps.command.run({ ...ctx('s-feat', featRunId, featStep), dispatchId: featDispatch.id });
+  const featCheck = await adapters.steps.merge.run({ ...ctx('s-feat', featRunId, featStep), dispatchId: featDispatch.id });
   expect(featCheck.outcome).toBe('failed');
   expect(conn.prepare("SELECT command, outcome FROM check_runs WHERE slice_id = 's-feat'").all())
     .toEqual([{ command: 'exit 1', outcome: 'failed' }]);

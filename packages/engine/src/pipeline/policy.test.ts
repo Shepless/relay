@@ -1,10 +1,12 @@
 import type { DispatchId, WorkflowStep } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { holdOf, type HoldDetail } from './fsm';
-import { workflow } from './fixture';
+import { legacyCheckedTemplate, workflow } from './fixture';
 import { CHECK_REPAIR, conflictStep, onFailure, POST_REBASE_REPAIR, REBASE_REPAIR, repairsLeft, RESOLVE_CONFLICT, stepNamed, type Failure } from './policy';
 
-const feature = workflow('feature');
+// The policy still handles a legacy pre-merge `test` step that old run snapshots carry, so the Feature flow here keeps one.
+const modelled = workflow('feature');
+const feature = { ...modelled, steps: legacyCheckedTemplate('feature').steps.map((step) => modelled.steps.find((each) => each.step_name === step.step_name) ?? step) };
 const stepOf = (name: string): WorkflowStep => feature.steps.find((step) => step.step_name === name)!;
 
 /** A failure of `step` with nothing spent on recovering yet, `patch` applied. */

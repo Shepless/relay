@@ -35,7 +35,7 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
         if (name === 'heal' || stuckFixable) writeIn(cwd, `${name}.txt`, 'api v2\n');
         return;
       }
-      // The build passes its own check; main then moves to api v2 under it.
+      // The build would pass on its own; main then moves to api v2 under it.
       writeIn(cwd, `${name}.txt`, 'api v1\n');
       commit(repo, { [`api-${name}.txt`]: 'v2\n' }, `main moves to api v2 for ${name}`);
     },
@@ -51,7 +51,7 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-heal' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-heal').state === 'completed');
   expect(steps('s-heal')).toEqual([
-    { step: 'build', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: 'tests_failed' },
+    { step: 'build', kind: null }, { step: 'merge', kind: 'tests_failed' },
     { step: 'post_rebase_repair', kind: null }, { step: 'merge', kind: null },
   ]);
   expect(prompts[0]).toContain('FAIL heal.txt: still on api v1');
@@ -64,7 +64,7 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
   await waitUntil(() => sliceRow(engine.conn, 's-stuck').hold !== null);
   expect(sliceRow(engine.conn, 's-stuck')).toMatchObject({ state: 'active', step: 'merge', hold: { code: 'merge_failed' } });
   expect(steps('s-stuck')).toEqual([
-    { step: 'build', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: 'tests_failed' },
+    { step: 'build', kind: null }, { step: 'merge', kind: 'tests_failed' },
     { step: 'post_rebase_repair', kind: 'empty_build' },
   ]);
   expect(runtimeRow(engine.conn, 's-stuck')).toMatchObject({ rebase_repairs: 1, merge_queue_seq: null });
@@ -75,7 +75,7 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
   stuckFixable = true;
   await engine.coordinator.handlers['pipeline.retry']({ target: 'slice', sliceId: 's-stuck' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-stuck').state === 'completed');
-  expect(steps('s-stuck').slice(4)).toEqual([
+  expect(steps('s-stuck').slice(3)).toEqual([
     { step: 'merge', kind: 'tests_failed' }, { step: 'post_rebase_repair', kind: null }, { step: 'merge', kind: null },
   ]);
   expect([read(repo, 'stuck.txt'), read(repo, 'api-stuck.txt')]).toEqual(['api v2\n', 'v2\n']);
@@ -89,8 +89,7 @@ test('a build failing its check at the merge on an unmoved main is repaired in p
   let buildTip = '';
   const engine = assembleEngine({
     root, repo,
-    // No pre-review test step: the merge's own check is the first to run.
-    workflows: [twoFamilyFlow('feature', { review: { enabled: false }, test: { enabled: false } })],
+    workflows: [twoFamilyFlow('feature', { review: { enabled: false } })],
     onTurn({ cwd, prompt }) {
       if (prompt.includes('Slice s-fix') && read(cwd, 'fix.txt') === null) return writeIn(cwd, 'fix.txt', 'broken\n');
       repairs.push(prompt);
@@ -159,11 +158,11 @@ test('under milestone_branch delivery, conflict resolution and rebase repair rep
       WHERE r.slice_id = ? ORDER BY d.rowid`).all(id).map((row) => (row as { step_name: string }).step_name);
   };
 
-  expect(await run('s-clash')).toEqual(['build', 'test', 'merge', 'resolve_conflict', 'test', 'merge']);
+  expect(await run('s-clash')).toEqual(['build', 'merge', 'resolve_conflict', 'merge']);
   expect(read(milestoneDir, 'shared.txt')).toBe('one\nBOTH\nthree\n');
   expect(engine.conn.prepare("SELECT last_error AS why FROM step_dispatches WHERE failure_kind = 'merge_conflict'").get())
     .toEqual({ why: expect.stringContaining('conflicts with relay/milestone-m1 at') });
-  expect(await run('s-heal')).toEqual(['build', 'test', 'merge', 'post_rebase_repair', 'merge']);
+  expect(await run('s-heal')).toEqual(['build', 'merge', 'post_rebase_repair', 'merge']);
   expect([read(milestoneDir, 'heal.txt'), read(milestoneDir, 'api-heal.txt')]).toEqual(['api v2\n', 'v2\n']);
   expect(sh(repo, 'rev-parse', 'main')).toBe(main);
   // Each Coder is told the other side is its milestone branch's, never main's.
@@ -221,9 +220,9 @@ test('under pull_request delivery, conflict resolution and rebase repair replay 
   const pushed = (id: string, file: string): string =>
     sh(origin, 'show', `relay/slice-${id}:${file}`);
 
-  expect(await run('s-clash')).toEqual(['build', 'test', 'merge', 'resolve_conflict', 'test', 'merge']);
+  expect(await run('s-clash')).toEqual(['build', 'merge', 'resolve_conflict', 'merge']);
   expect(pushed('s-clash', 'shared.txt')).toBe('one\nBOTH\nthree');
-  expect(await run('s-heal')).toEqual(['build', 'test', 'merge', 'post_rebase_repair', 'merge']);
+  expect(await run('s-heal')).toEqual(['build', 'merge', 'post_rebase_repair', 'merge']);
   expect([pushed('s-heal', 'heal.txt'), pushed('s-heal', 'api-heal.txt')]).toEqual(['api v2', 'v2']);
   expect(sh(repo, 'rev-parse', 'main')).toBe(main);
 }, 30_000);

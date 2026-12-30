@@ -165,7 +165,7 @@ afterAll(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-type Step = 'command' | 'agent' | 'merge';
+type Step = 'agent' | 'merge';
 type Victim = 'worker' | 'engine' | 'server';
 
 interface Point {
@@ -173,20 +173,22 @@ interface Point {
   readonly step: Step;
   /** What holds the step at this point: the check, the AI tool, the server's file transfer or git moving the branch. */
   readonly trap: 'check' | 'turn' | 'adoption' | { readonly stall: string };
+  /** Whether main moves on before the merge, so the merge rebases and re-tests rather than checking the build as it is. */
+  readonly mainMoved?: true;
 }
 
 const POINTS: readonly Point[] = [
-  { name: 'mid-transfer to the worker', step: 'command', trap: { stall: `GET ${WORKER_CHECK_FILES.bundle}` } },
-  { name: 'mid-check', step: 'command', trap: 'check' },
+  { name: 'mid-transfer to the worker', step: 'merge', trap: { stall: `GET ${WORKER_CHECK_FILES.bundle}` } },
+  { name: 'mid-check', step: 'merge', trap: 'check' },
   { name: 'mid-turn', step: 'agent', trap: 'turn' },
   { name: 'mid-transfer back', step: 'agent', trap: { stall: `PUT ${WORKER_AGENT_FILES.result}` } },
   { name: 'mid-adoption', step: 'agent', trap: 'adoption' },
-  { name: 'mid-retest', step: 'merge', trap: 'check' },
+  { name: 'mid-retest', step: 'merge', trap: 'check', mainMoved: true },
 ];
 const CASES = POINTS.flatMap((point) => (['worker', 'engine', 'server'] as const).map((victim) => ({ ...point, victim })));
 
 /** A slice with a committed build, its main branch moved on when it is to be merged, and a trap for one hand-over. */
-function project({ step, trap }: Point) {
+function project({ trap, mainMoved }: Point) {
   const { repo, root: dir, cleanup } = tempRepo();
   const held = join(dir, 'trap');
   const runId = randomUUID();
@@ -199,7 +201,7 @@ function project({ step, trap }: Point) {
   conn.transaction(() => writeProjectChecks(conn, [{ cwd: '.', command: check }]));
   const ready = testWorktrees(conn, dir, repo).createBuild(runId, 'slice').then((worktree) => {
     commit(worktree.path, { 'change.txt': 'slice' });
-    if (step === 'merge') commit(repo, { 'other.txt': 'main moved' });
+    if (mainMoved) commit(repo, { 'other.txt': 'main moved' });
     return { path: worktree.path, head: sh(worktree.path, 'rev-parse', 'HEAD') };
   });
   return { repo, dir, held, runId, conn, ready, cleanup: () => { conn.db.close(); cleanup(); } };

@@ -123,7 +123,7 @@ test('a conflict resolved in a workflow with no check step forgets its rollback 
   let built = 0;
   const engine = assembleEngine({
     root, repo,
-    workflows: [twoFamilyFlow('feature', { review: { enabled: false }, test: { enabled: false } })],
+    workflows: [twoFamilyFlow('feature', { review: { enabled: false } })],
     async onTurn({ cwd, prompt }) {
       if (prompt.includes('squashed and replayed onto the latest main')) return writeIn(cwd, 'shared.txt', 'left-one\nright-two\nthree\n');
       // Adjacent lines of one file git cannot merge; both builds start from the same main.

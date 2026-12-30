@@ -66,8 +66,7 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const prompts: string[] = [];
-  // No pre-merge `test` step: the check runs inside Merge, which is what this proves.
-  const flow = twoFamilyFlow('docs', { build: { step_name: 'implement', output: 'code' }, test: { enabled: false } });
+  const flow = twoFamilyFlow('docs', { build: { step_name: 'implement', output: 'code' } });
   const engine = assembleEngine({
     root, repo, workflows: [flow],
     onTurn({ cwd, prompt, say }) {
@@ -135,7 +134,7 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
   expect(dispatches().map((dispatch) => dispatch.step_name)).toEqual(['merge', 'merge']);
 });
 
-test('feature slice runs build -> failing test -> single repair -> passing test -> review verdict + check rulings -> merge, and missing tool holds immediately as check_did_not_run', async () => {
+test('feature slice runs build -> review verdict + check rulings -> merge failing its check -> single check repair -> merge passing its check, and missing tool holds immediately as check_did_not_run', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   commit(repo, {
@@ -151,7 +150,8 @@ test('feature slice runs build -> failing test -> single repair -> passing test 
     root, repo,
     async onTurn({ cwd, prompt, say, callTool }) {
       if (prompt.includes('Review the change')) {
-        expect(prompt).toMatch(/Latest project check: passed \(2 passed, 0 failed; took \d+ s\)/);
+        // The missing-tool slice is reviewed before its merge's check runs; it has no check to rule on.
+        if (prompt.includes('Slice s-missing')) return void await callTool('verdict', { verdict: 'approve', summary: 'Fine' });
         const res = await callTool('verdict', {
           verdict: 'approve',
           summary: 'Clean fix with passing tests',
@@ -186,10 +186,10 @@ test('feature slice runs build -> failing test -> single repair -> passing test 
     step_name: string; outcome: string; verdict: string | null; findings_json: string | null;
   }[];
   expect(dispatches.map((d) => [d.step_name, d.outcome])).toEqual([
-    ['build', 'succeeded'], ['test', 'failed'], ['repair', 'succeeded'], ['test', 'succeeded'], ['review', 'succeeded'], ['merge', 'succeeded'],
+    ['build', 'succeeded'], ['review', 'succeeded'], ['merge', 'failed'], ['check_repair', 'succeeded'], ['merge', 'succeeded'],
   ]);
-  expect(dispatches[4]?.verdict).toBe('approve');
-  expect(JSON.parse(dispatches[4]?.findings_json ?? '[]')).toEqual(['[small] app.js:1 Looks solid']);
+  expect(dispatches[1]?.verdict).toBe('approve');
+  expect(JSON.parse(dispatches[1]?.findings_json ?? '[]')).toEqual(['[small] app.js:1 Looks solid']);
 
   const checks = engine.conn.prepare('SELECT outcome, exit_code, classification, counts_known, passed, failed, output_hash FROM check_runs WHERE slice_id = ? ORDER BY id').all('s-feat') as {
     outcome: string; exit_code: number; classification: string; counts_known: number; passed: number; failed: number; output_hash: string | null;
@@ -315,7 +315,7 @@ test('main moving triggers rebase + retest preserving node_modules; a real confl
   await waitUntil(() => sliceRow(engine.conn, 's-rebase').state === 'completed');
   expect(read(repo, 'rebased.txt')).toBe('from s-rebase\n');
   expect(read(repo, 'main-move.txt')).toBe('main moved cleanly\n');
-  expect(engine.conn.prepare("SELECT count(*) AS n FROM check_runs WHERE slice_id = 's-rebase' AND outcome = 'passed'").get()).toEqual({ n: 2 });
+  expect(engine.conn.prepare("SELECT count(*) AS n FROM check_runs WHERE slice_id = 's-rebase' AND outcome = 'passed'").get()).toEqual({ n: 1 });
 
   // 2. Conflicting move on main -> its one resolution leaves conflict markers -> rolled back to the tested tip with zero
   //    data loss, held as `merge_failed`, node_modules preserved, queue slot released for `s-after`.
@@ -349,7 +349,7 @@ test('main moving triggers rebase + retest preserving node_modules; a real confl
   expect(sh(repo, 'log', '-1', '--format=%s', 'main')).toBe('Slice s-resolve');
   const resolved = engine.conn.prepare(`SELECT d.step_name AS step, d.outcome FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id
     WHERE r.slice_id = 's-resolve' ORDER BY d.rowid`).all();
-  expect(resolved.map((row) => row.step)).toEqual(['build', 'test', 'merge', 'resolve_conflict', 'test', 'merge']);
+  expect(resolved.map((row) => row.step)).toEqual(['build', 'merge', 'resolve_conflict', 'merge']);
   expect(sh(repo, 'for-each-ref', 'refs/relay/')).toBe('');
 
   // 4. A resolution whose check fails: kept, not rolled back, and repaired on the resolved build (`post_rebase_repair`),
@@ -364,8 +364,8 @@ test('main moving triggers rebase + retest preserving node_modules; a real confl
   const poisonSteps = engine.conn.prepare(`SELECT d.step_name AS step, d.failure_kind AS kind FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id
     WHERE r.slice_id = 's-poison' ORDER BY d.rowid`).all();
   expect(poisonSteps).toEqual([
-    { step: 'build', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: 'merge_conflict' },
-    { step: 'resolve_conflict', kind: null }, { step: 'test', kind: 'tests_failed' }, { step: 'post_rebase_repair', kind: null },
+    { step: 'build', kind: null }, { step: 'merge', kind: 'merge_conflict' },
+    { step: 'resolve_conflict', kind: null }, { step: 'merge', kind: 'tests_failed' }, { step: 'post_rebase_repair', kind: null },
     { step: 'merge', kind: null },
   ]);
 }, 30_000);
@@ -425,7 +425,7 @@ test('simulated engine restart mid-step recovers without stuck slices, orphaned 
   expect(read(repo, 'docs/recovered.md')).toBe('# Recovered\n');
 });
 
-test('repair_then_replan: repairs running out replan once on the architecture design step, changing nothing, and a fresh run builds to the revised approach', async () => {
+test('repair_then_replan: check repairs running out at the merge pause for the owner with the reviewed build intact, never a replan', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const checkScript = `node -e "process.exit(require('fs').readFileSync('app.js','utf8').includes('FIXED') ? 0 : 1)"`;
@@ -433,18 +433,14 @@ test('repair_then_replan: repairs running out replan once on the architecture de
   const engine = assembleEngine({
     root, repo,
     workflows: [twoFamilyFlow('feature', { repair: { max_retries: 0 } }), { ...workflow('architecture'), steps: workflow('architecture').steps.map((step) => ({ ...step, models: [OPUS] })) }],
-    async onTurn({ cwd, prompt, say, callTool }) {
+    async onTurn({ cwd, prompt, callTool }) {
       prompts.push(prompt);
       if (prompt.includes('Review the change')) {
         await callTool('verdict', { verdict: 'approve', summary: 'Good' });
         return;
       }
-      if (prompt.includes('its repairs ran out')) {
-        say('Revised approach: write FIXED into app.js.');
-        return;
-      }
       // Each broken attempt edits app.js, so the repair spends its repairs rather than holding as one that changed nothing.
-      writeIn(cwd, 'app.js', prompt.includes('Revised approach: write FIXED') ? 'export const status = "FIXED";\n' : `export const status = "BROKEN"; // attempt ${prompts.length}\n`);
+      writeIn(cwd, 'app.js', `export const status = "BROKEN"; // attempt ${prompts.length}\n`);
     },
   });
   cleanups.push(() => engine.close());
@@ -452,15 +448,15 @@ test('repair_then_replan: repairs running out replan once on the architecture de
   addPlannedSlice(engine.conn, 's-replan', 'feature', 'Implement app.js');
 
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-replan' as SliceId });
-  await waitUntil(() => sliceRow(engine.conn, 's-replan').state === 'completed');
+  await waitUntil(() => sliceRow(engine.conn, 's-replan').hold !== null);
 
-  const runs = engine.conn.prepare("SELECT id, state FROM runs WHERE slice_id = 's-replan' ORDER BY created_at, rowid").all() as { id: string; state: string }[];
-  expect(runs.map((run) => run.state)).toEqual(['replanned', 'completed']);
-  const replan = engine.conn.prepare("SELECT run_id AS runId, outcome, head_commit AS head FROM step_dispatches WHERE step_name = 'replan'").all();
-  expect(replan).toEqual([{ runId: runs[0]!.id, outcome: 'succeeded', head: null }]);
-  const fresh = engine.conn.prepare('SELECT step_name AS step, outcome FROM step_dispatches WHERE run_id = ? ORDER BY rowid').all(runs[1]!.id);
-  expect(fresh).toEqual([{ step: 'build', outcome: 'succeeded' }, { step: 'test', outcome: 'succeeded' }, { step: 'review', outcome: 'succeeded' }, { step: 'merge', outcome: 'succeeded' }]);
-  expect(prompts.filter((prompt) => prompt.includes('Revised approach: write FIXED'))).toHaveLength(1);
-  expect(read(repo, 'app.js')).toBe('export const status = "FIXED";\n');
-  expect(engine.conn.prepare('SELECT count(*) AS n FROM worktrees WHERE removed_at IS NULL').get()).toEqual({ n: 0 });
+  expect(sliceRow(engine.conn, 's-replan')).toMatchObject({ state: 'active', step: 'merge', hold: {
+    code: 'merge_failed', reason: expect.stringContaining('still fails the project’s checks after 1 automatic repair'),
+  } });
+  expect(engine.conn.prepare("SELECT state FROM runs WHERE slice_id = 's-replan'").all()).toEqual([{ state: 'active' }]);
+  const steps = engine.conn.prepare("SELECT step_name AS step FROM step_dispatches ORDER BY rowid").all().map((row) => (row as { step: string }).step);
+  expect(steps).not.toContain('replan');
+  expect(steps.filter((step) => step === 'check_repair')).toHaveLength(1);
+  expect(prompts.filter((prompt) => prompt.includes('its repairs ran out'))).toHaveLength(0);
+  expect(engine.conn.prepare('SELECT count(*) AS n FROM worktrees WHERE removed_at IS NULL').get()).toEqual({ n: 1 });
 });

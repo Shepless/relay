@@ -98,7 +98,7 @@ async function slice({ needsMachine = false, tools }: { needsMachine?: boolean; 
   const [runId, dispatchId] = [randomUUID(), randomUUID()];
   addSlice(conn, 's1', 'active');
   conn.prepare("INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, 's1', 'Check', '[]', 'active', 1, 1)").run(runId);
-  conn.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES (?, ?, 'test', 'command', 'running', ?, ?)")
+  conn.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES (?, ?, 'merge', 'merge', 'running', ?, ?)")
     .run(dispatchId, runId, Date.now(), Date.now());
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES ('s1', 1, 'tests', 'Pass', 'tests', 0)");
   if (needsMachine || tools !== undefined) {
@@ -132,7 +132,7 @@ async function slice({ needsMachine = false, tools }: { needsMachine?: boolean; 
     releaseLease: (id) => void released.push(id),
   };
   const blobs = new BlobStore(join(dir, 'blobs'));
-  const step = workflow('feature').steps.find((s) => s.step_type === 'command')!;
+  const step = workflow('feature').steps.find((s) => s.step_type === 'merge')!;
   const check = (remoteJobs: RemoteJobs, suffix = '', onOutput = (): void => undefined, checks?: Parameters<typeof writeProjectChecks>[1], timeoutMs?: number) => {
     const command = 'if [ ! -f .env ]; then echo local; exit 1; fi; test "$(cat .env config/linked)" = copiedcopied && test -d config/empty'
       + ` && test "$(cat change.txt)" = slice && test "$(cat "$RELAY_CHANGED_FILES")" = change.txt && ./config/run${suffix}`;

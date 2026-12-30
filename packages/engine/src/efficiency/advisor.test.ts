@@ -480,11 +480,11 @@ test('recording a slice\'s check raises at most one alert by itself', async () =
   const { conn, blobs, alerts } = healthProject();
   addSlice(conn, 's1');
   conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r', 's1', 'Build', '[]', 'active', 1, 1);
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at) VALUES ('d', 'r', 'test', 'command', 1, 'running', 1, 1)`);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at) VALUES ('d', 'r', 'merge', 'merge', 1, 'running', 1, 1)`);
   conn.transaction(() => writeProjectChecks(conn, [{ cwd: '.', command: 'true' }]));
   const dir = mkdtempSync(join(tmpdir(), 'relay-check-health-'));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  const step = workflow('feature').steps.find((each) => each.step_type === 'command')!;
+  const step = workflow('feature').steps.find((each) => each.step_type === 'merge')!;
   const worktree = { id: 'w', path: dir, baseCommit: 'base' } as unknown as Worktree;
   const leases: LeaseClient = { requestLease: async (kind) => ({ granted: true, leaseId: kind }), renewLease: async () => 'granted', releaseLease: () => undefined };
   const check = (now: number) => runCheck(

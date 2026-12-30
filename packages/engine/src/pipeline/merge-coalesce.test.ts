@@ -57,7 +57,6 @@ async function lane({ flow = FLOW, elapsed = MEDIAN / 2, samples = 3, retests = 
     addSlice(conn, sliceId);
     runner.start(sliceId, sliceId === 's2' ? flow : FLOW);
     await runner.advance(sliceId);
-    await runner.advance(sliceId);
   }
   await runner.advance('s1');
   const neighbour = runner.advance('s2');

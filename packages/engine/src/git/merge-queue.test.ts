@@ -11,7 +11,7 @@ import { liveAdapters, type LiveDeps } from '../pipeline/adapters';
 import { RemoteJobError, type RemoteJobs } from '../pipeline/remote-jobs';
 import type { LeaseClient } from '../views/session';
 import { PipelineCoordinator } from '../pipeline/coordinator';
-import type { StepAdapter, StepAdapters, StepContext } from '../pipeline/runner';
+import type { StepAdapter, StepContext } from '../pipeline/runner';
 import { MergeQueue, reconcileAfterRestart, type Landed, type Worktree, type WorkflowRunner, type Worktrees } from '../index';
 
 let repo: ReturnType<typeof tempRepo>;
@@ -59,13 +59,16 @@ function testQueue(conn: SqlConnection, worktrees: Worktrees, answers: boolean[]
   return { queue, landed, retested };
 }
 
-/** Scripted steps whose check, like the real one, records the build commit it passed on. */
-function checkedAdapters(worktrees: Worktrees, merge: MergeQueue): StepAdapters {
-  const scripted = scriptedAdapters().adapters;
-  const command: StepAdapter = {
-    run: async (context) => ({ ...(await scripted.command.run(context)), headCommit: sh(String(worktrees.buildFor(context.runId)?.path), 'rev-parse', 'HEAD') }),
-  };
-  return { ...scripted, command, merge };
+/**
+ * Advances `sliceId` to its merge and records a merge check that passed on its build as it stands, as one held for the
+ * owner's sign-off leaves it: the next merge lands exactly that tip as tested.
+ */
+async function checkedAtMerge(conn: SqlConnection, runner: WorkflowRunner, worktrees: Worktrees, sliceId: string): Promise<void> {
+  while (sliceRow(conn, sliceId).step !== 'merge') await runner.advance(sliceId);
+  const runId = String(runtimeRow(conn, sliceId).run_id);
+  const tip = sh(String(worktrees.buildFor(runId)?.path), 'rev-parse', 'HEAD');
+  conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, config_json, head_commit, created_at, updated_at, ended_at)
+    VALUES (?, ?, 'merge', 'merge', 1, 'ended', 'failed', '{"checked":true}', ?, 1, 1, 1)`).run(randomUUID(), runId, tip);
 }
 
 const lastError = (conn: SqlConnection, sliceId: string): unknown =>
@@ -128,7 +131,7 @@ test('a tested build lands by fast-forward with no re-test; one behind a moved m
   sh(repo.repo, 'checkout', '--quiet', '--detach');
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   const { queue, landed, retested } = testQueue(conn, worktrees, [false]);
-  const runner = testRunner(conn, checkedAdapters(worktrees, queue), clock);
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
   await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' } });
   const s1Tip = sh(String(worktrees.buildFor(String(runtimeRow(conn, 's1').run_id))?.path), 'rev-parse', 'HEAD');
   const s2Path = String(worktrees.buildFor(String(runtimeRow(conn, 's2').run_id))?.path);
@@ -137,7 +140,7 @@ test('a tested build lands by fast-forward with no re-test; one behind a moved m
   setCheck(conn);
   // Whether a merge is worth holding back for a neighbour: only once it has to be tested again, on a local branch.
   const shares = (id: string): Promise<boolean> => queue.awaitsSharedCheck(id, String(runtimeRow(conn, id).run_id), 'merge');
-  while (sliceRow(conn, 's1').step !== 'merge') await runner.advance('s1');
+  await checkedAtMerge(conn, runner, worktrees, 's1');
   expect(await shares('s1')).toBe(false);
 
   expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
@@ -185,10 +188,10 @@ test('a manual commit added to a slice branch after its check passed is re-teste
   setCheck(conn);
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   const { queue, landed, retested } = testQueue(conn, worktrees);
-  const runner = testRunner(conn, checkedAdapters(worktrees, queue), testClock());
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
   await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' } });
   const runId = String(runtimeRow(conn, 's1').run_id);
-  while (sliceRow(conn, 's1').step !== 'merge') await runner.advance('s1');
+  await checkedAtMerge(conn, runner, worktrees, 's1');
   commit(String(worktrees.buildFor(runId)?.path), { 'manual.txt': 'm' }, 'manual');
 
   expect(await runner.run('s1')).toEqual({ status: 'done' });
@@ -203,7 +206,7 @@ test('with a project check, a build its workflow never tested is checked before 
   const { queue, landed, retested } = testQueue(conn, worktrees, [false]);
   const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
   addSlice(conn, 's1');
-  runner.start('s1', { ...FLOW, steps: FLOW.steps.filter((step) => step.step_type !== 'command') });
+  runner.start('s1', FLOW);
   const runId = String(runtimeRow(conn, 's1').run_id);
   commit((await worktrees.createBuild(runId, 'relay/s1')).path, { 'a.txt': 'a' }, 's1');
   const main = sh(repo.repo, 'rev-parse', 'main');
@@ -268,7 +271,7 @@ test('merge-basis-recorded: a failing check records whether it ran on the build 
   const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
   const startUntested = async (sliceId: string, file: string): Promise<string> => {
     addSlice(conn, sliceId);
-    runner.start(sliceId, { ...FLOW, steps: FLOW.steps.filter((step) => step.step_type !== 'command') });
+    runner.start(sliceId, FLOW);
     const { path } = await worktrees.createBuild(String(runtimeRow(conn, sliceId).run_id), `relay/${sliceId}`);
     commit(path, { [file]: file }, sliceId);
     // A merge commit in the build: a rebase would flatten it, so a check of the build as built must run on it untouched.
@@ -320,7 +323,7 @@ test('a build with no commits is refused, and a shutdown mid-merge keeps the sli
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   // The re-test stops the engine under itself, as `close()` interrupts every dispatch in flight.
   const { queue, landed } = testQueue(conn, worktrees, [false], (context) => runner.interrupt(context.dispatchId, 'The engine stopped'));
-  const runner = testRunner(conn, checkedAdapters(worktrees, queue), clock);
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
   await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' } });
   addSlice(conn, 'empty');
   runner.start('empty', FLOW);
@@ -331,6 +334,7 @@ test('a build with no commits is refused, and a shutdown mid-merge keeps the sli
   expect(lastError(conn, 'empty')).toEqual({ error: expect.stringContaining('an empty build is not merged') });
   expect(sh(repo.repo, 'rev-parse', 'main')).toBe(main);
 
+  await checkedAtMerge(conn, runner, worktrees, 's1');
   expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
   // The interrupted dispatch settles at once; wait for the queue's own run (cut short by the abort) to end first.
   const merging = vi.spyOn(queue, 'run');
@@ -370,8 +374,9 @@ test('a re-test is kept as the merge dispatch\'s check run; a failing one is rep
     conn, worktrees, blobs: new BlobStore(join(repo.root, 'blobs')), now: clock.now, snapshots: () => ({ workflows: null, agents: null, quota: null, config: null }),
     deployment: () => Promise.reject(new Error('no release here')), spawn: () => { throw new Error('no runner here'); }, tools: undefined as never,
   });
-  const runner = testRunner(conn, checkedAdapters(worktrees, live.mergeQueue), clock);
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: live.mergeQueue }, clock);
   await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' }, s3: { 'c.txt': 'c' } });
+  await checkedAtMerge(conn, runner, worktrees, 's1');
   expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
 
   // The code's fault: kept with its exit code, kind and output, repaired on the rebased build and re-tested twice (never rerun blind), then held with the real error.
@@ -403,10 +408,11 @@ test('main is only fast-forwarded from where it was tested against, and a checko
   const { queue, landed } = testQueue(conn, worktrees, [], () => {
     if (moveMain) commit(repo.repo, { 'c.txt': 'c' }, 'someone else');
   });
-  const runner = testRunner(conn, checkedAdapters(worktrees, queue), clock);
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
   await startBuilds(conn, runner, worktrees, { s1: { 'shared.txt': 'one\nONE\nthree\n' }, s2: { 'b.txt': 'b' } });
   const main = sh(repo.repo, 'rev-parse', 'main');
 
+  await checkedAtMerge(conn, runner, worktrees, 's1');
   // The repository has main checked out with an uncommitted edit the landing would overwrite.
   writeFileSync(join(repo.repo, 'shared.txt'), 'local edit\n');
   expect(await runner.run('s1')).toMatchObject({ status: 'waiting' });
@@ -663,9 +669,10 @@ test('milestone_branch mode lands slices one after another on the milestone bran
   setCheck(conn);
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   const { queue, landed, retested } = testQueue(conn, worktrees);
-  const runner = testRunner(conn, checkedAdapters(worktrees, queue), testClock());
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
   await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' } });
   const main = sh(repo.repo, 'rev-parse', 'main');
+  await checkedAtMerge(conn, runner, worktrees, 's1');
 
   expect(await runner.run('s1')).toEqual({ status: 'done' });
   expect(await runner.run('s2')).toEqual({ status: 'done' });
