@@ -19,7 +19,6 @@ type Args = Readonly<Record<string, unknown>>;
 const fail = (message: string): never => { throw new Error(message); };
 type PreviewStatus = { services: { name: string }[]; targets: { branch: string | null; path: string }[] } & Record<string, unknown>;
 type ReleaseChanges = Extract<RpcInput<'release.settings'>, { op: 'set' }>['changes'];
-type SetupChanges = Omit<Extract<RpcInput<'project.setup'>, { op: 'set' }>, 'op'>;
 type ChecksToSet = NonNullable<Extract<RpcInput<'pipeline.tests'>, { op: 'set' }>['checks']>;
 type SettingsChanges = HostInput<'global.settings.set'>['changes'];
 type Workflow = Extract<HostInput<'global.workflows.change'>, { op: 'save' }>['workflow'];
@@ -262,12 +261,10 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       checks: (args) => settings['pipeline.tests'](args.checks === undefined ? { op: 'get' } : { op: 'set', checks: args.checks as ChecksToSet }),
       /** Reads the setup, or changes only the fields given (`null` clears machine or workspace setup). */
       setup_commands: (args) => {
-        const changes = {
-          ...(args.machineSetup === undefined ? {} : { machine: args.machineSetup as SetupChanges['machine'] }),
-          ...(args.workspaceSetup === undefined ? {} : { workspaceCommand: args.workspaceSetup as string | null }),
-          ...(args.localFiles === undefined ? {} : { localFiles: args.localFiles as string[] }),
-        };
-        return setup['project.setup'](Object.keys(changes).length === 0 ? { op: 'get' } : ({ op: 'set', ...changes } as RpcInput<'project.setup'>));
+        // Lead's values pass the same contract rules as the owner's window (relative paths, no duplicates, clean commands).
+        const changes = defined({ machine: args.machineSetup, workspaceCommand: args.workspaceSetup, localFiles: args.localFiles });
+        const input = Object.keys(changes).length === 0 ? { op: 'get' } : { op: 'set', ...changes };
+        return setup['project.setup'](RPC_CATALOG['project.setup'].input.parse(input));
       },
       onboarding: (args) => {
         const act = text(args, 'onboarding');

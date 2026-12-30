@@ -474,6 +474,19 @@ test('recipe build refuses copy and link entries that escape the worktree or lin
   expect(conn.prepare("SELECT value FROM standing_consents WHERE key = 'recipe:build'").get()).toEqual({ value: JSON.stringify({ copy: ['.env'], link: ['data'] }) });
 });
 
+test('project setup_commands holds Lead to the contract rules, refusing escaping paths, duplicates and malformed commands before anything is saved', async () => {
+  const { call, conn } = lead();
+  await call('project', { action: 'setup_commands', machineSetup: { command: 'make tools', path: ['bin'], os: ['linux'] }, workspaceSetup: 'npm ci', localFiles: ['.env'] });
+  const saved = () => conn.prepare('SELECT machine_setup_json AS machine, workspace_setup_command AS command, local_files_json AS files FROM project_settings').get();
+  const before = saved();
+  for (const args of [
+    { localFiles: ['../../.ssh/id_rsa'] }, { localFiles: ['/etc/passwd'] }, { localFiles: ['.env', '.env'] },
+    { workspaceSetup: ' npm ci ' }, { workspaceSetup: '   ' },
+    { machineSetup: { command: 'make tools', path: ['bin', 'bin'], os: ['linux'] } },
+  ]) await expect(call('project', { action: 'setup_commands', ...args })).rejects.toThrow();
+  expect(saved()).toEqual(before);
+});
+
 test('preview takes a listed folder by any symlinked spelling, sends the listed path, and refuses an unlisted folder', async () => {
   const root = mkdtempSync(join(tmpdir(), 'relay-host-alias-'));
   dirs.push(root);
