@@ -53,8 +53,10 @@ const dualOnCodex: Workflow = workflow('bugfix', { id: 'wf-dual-codex', slug: 'd
 /** Bug fix built in place whose review may spend at most 1 before the owner decides. */
 const reviewCapped: Workflow = workflow('bugfix', { id: 'wf-review-capped', slug: 'review-capped', usesWorktree: false }, { review: { models: CODEX, token_or_cost_cap: 1 } });
 /** A workflow whose build model the host no longer offers: only a slice that skips the build can start on it. */
+/** Docs that pause for the owner on a failure instead of repairing it. */
+const pausing = workflow('docs', { id: 'wf-pausing', slug: 'pausing', onFailure: 'pause_owner' });
 const unrouted = workflow('docs', { id: 'wf-unrouted', slug: 'unrouted' }, { build: { models: [{ runner: 'codex', model: 'retired' }] } });
-const WORKFLOWS = [docs, unrouted, gated, reviewed, empty, inPlace, capped, cappedWithoutRetries, replanning, reviewing(), reviewCapped, dualReviewing, dualOnCodex, workflow('architecture'), workflow('research'), workflow('release'), workflow('quick', {}, { build: { models: CODEX }, repair: { models: CODEX } })];
+const WORKFLOWS = [docs, pausing, unrouted, gated, reviewed, empty, inPlace, capped, cappedWithoutRetries, replanning, reviewing(), reviewCapped, dualReviewing, dualOnCodex, workflow('architecture'), workflow('research'), workflow('release'), workflow('quick', {}, { build: { models: CODEX }, repair: { models: CODEX } })];
 
 const dirs: string[] = [];
 const sessions: EngineSession[] = [];
@@ -525,24 +527,41 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.calls.slice(5)).toEqual(['check_repair', 'check_repair', 'merge']);
   });
 
-  test('retrying a merge held after a failed check restarts at the repair kind its last settled dispatch names, with a fresh budget', async () => {
+  /** What the merge-held run's last settled dispatch is rewritten to before the owner retries it. */
+  type Settled = { step: string; failureKind: string | null; basis?: string };
+  const testsFailedAt = (basis?: string): Settled => ({ step: 'merge', failureKind: 'tests_failed', ...(basis ? { basis } : {}) });
+  test.each<[string, string, Settled, string, Record<string, number>]>([
+    ['a merge whose check failed as built', 'docs', testsFailedAt('as_built'), 'check_repair', { check_repairs: 1, rebase_repairs: 0 }],
+    ['a merge whose check failed with no basis recorded', 'docs', testsFailedAt(), 'check_repair', { check_repairs: 1, rebase_repairs: 0 }],
+    ['a check repair', 'docs', { step: 'check_repair', failureKind: null }, 'check_repair', { check_repairs: 1, rebase_repairs: 0 }],
+    ['a merge whose check failed on the rebased build', 'docs', testsFailedAt('rebased'), 'post_rebase_repair', { check_repairs: 0, rebase_repairs: 1 }],
+    ['a post-rebase repair', 'docs', { step: 'post_rebase_repair', failureKind: null }, 'post_rebase_repair', { check_repairs: 0, rebase_repairs: 1 }],
+    ['a legacy rebase repair', 'docs', { step: 'rebase_repair', failureKind: null }, 'post_rebase_repair', { check_repairs: 0, rebase_repairs: 1 }],
+    ['a merge that conflicted', 'docs', { step: 'merge', failureKind: 'merge_conflict' }, 'merge', { check_repairs: 0, rebase_repairs: 0 }],
+    ['a merge that failed for another reason', 'docs', { step: 'merge', failureKind: null }, 'merge', { check_repairs: 0, rebase_repairs: 0 }],
+    ['a failed conflict resolution', 'docs', { step: 'resolve_conflict', failureKind: null }, 'merge', { check_repairs: 0, rebase_repairs: 0 }],
+    ['a merge whose check failed, on a workflow that pauses for the owner', 'pausing', testsFailedAt('as_built'), 'merge', { check_repairs: 0, rebase_repairs: 0 }],
+  ])('retrying a merge held after %s restarts at the step it names, with fresh repair budgets', async (_what, slug, settled, restartAt, counters) => {
     const testsFailed = { outcome: 'failed', summary: 'Tests failed when re-tested before merging', failureKind: 'tests_failed' } as const;
-    const e = await engine(project({ s1: 'docs' }), { merge: [testsFailed], check_repair: ['fail', 'fail'], post_rebase_repair: ['hang'] });
+    const e = await engine(project({ s1: slug }), { merge: [testsFailed, 'hang'], check_repair: ['fail', 'fail', 'hang'], post_rebase_repair: ['hang'] });
     await e.connect();
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => sliceRow(e.conn, ids.s1).hold !== null);
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'merge', hold: { code: 'merge_failed' } });
     const runId = String(runtimeRow(e.conn, ids.s1).run_id);
     e.conn.prepare(`INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at)
       VALUES ('wt-1', ?, 'build', '/nowhere', 'relay/s1', 'base', 'ready', 1)`).run(runId);
     e.conn.prepare("UPDATE step_dispatches SET worktree_id = 'wt-1', head_commit = 'c0ffee' WHERE run_id = ? AND step_name = 'build'").run(runId);
-    // The last settled dispatch is a merge whose check ran on the rebased build.
-    e.conn.prepare(`UPDATE step_dispatches SET step_name = 'merge', step_type = 'merge', failure_kind = 'tests_failed',
-      config_json = json_set(coalesce(config_json, '{}'), '$.mergeCheck.basis', 'rebased'), ended_at = (SELECT max(ended_at) + 1 FROM step_dispatches WHERE run_id = ?1)
-      WHERE rowid = (SELECT max(rowid) FROM step_dispatches WHERE run_id = ?1 AND step_name = 'check_repair')`).run(runId);
+    // Spent budgets the retry must hand back fresh.
+    e.conn.prepare('UPDATE pipeline_runtime SET check_repairs = 2, rebase_repairs = 2, conflict_resolutions = 1 WHERE slice_id = ?').run(ids.s1);
+    e.conn.prepare(`UPDATE step_dispatches SET step_name = ?2, failure_kind = ?3,
+      config_json = CASE WHEN ?4 IS NULL THEN json_remove(coalesce(config_json, '{}'), '$.mergeCheck') ELSE json_set(coalesce(config_json, '{}'), '$.mergeCheck.basis', ?4) END,
+      ended_at = (SELECT max(ended_at) + 1 FROM step_dispatches WHERE run_id = ?1)
+      WHERE rowid = (SELECT max(rowid) FROM step_dispatches WHERE run_id = ?1 AND ended_at IS NOT NULL)`).run(runId, settled.step, settled.failureKind, settled.basis ?? null);
 
     await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => running(e, 'post_rebase_repair'));
-    expect(runtimeRow(e.conn, ids.s1)).toMatchObject({ rebase_repairs: 1, check_repairs: 0, merge_queue_seq: null });
+    await until(() => running(e, restartAt));
+    expect(runtimeRow(e.conn, ids.s1)).toMatchObject({ ...counters, conflict_resolutions: 0, retry_count: 0 });
   });
 
   test('a check-lane repair that changed nothing holds at the check, and retrying re-runs the check without another repair', async () => {
