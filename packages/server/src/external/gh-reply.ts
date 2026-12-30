@@ -1,5 +1,5 @@
 /** A parsed `gh api --include` reply. `body` is undefined when it is empty (e.g. 204) or not JSON; `status` is null when there is no status line. */
-export interface GhReply { readonly status: number | null; readonly headers: Map<string, string>; readonly body: unknown }
+interface GhReply { readonly status: number | null; readonly headers: Map<string, string>; readonly body: unknown }
 
 /** `gh api --include` prints the status line and headers, a blank line, then the body. */
 export function splitResponse(stdout: string): GhReply {
