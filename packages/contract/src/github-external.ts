@@ -49,7 +49,7 @@ const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFi
 const nodes = (v: unknown): Json[] => arr(obj(v)?.nodes);
 
 /** GitHub answers rate limits with HTTP 200 and an `errors` list (or `gh` exit 0), so the body decides, not the status. */
-function bodyFailure(raw: unknown): GithubFailure | null {
+export function bodyFailure(raw: unknown): GithubFailure | null {
   const body = obj(raw);
   if (!body) return { ok: false, code: 'invalid_response', message: 'GitHub sent an unreadable answer.' };
   const errors = arr(body.errors);

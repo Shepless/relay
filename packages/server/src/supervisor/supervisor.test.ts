@@ -52,7 +52,8 @@ const summary = { title: '', active: 2, queued: 3, releaseReady: 0, updatedAt: 5
 test('a hibernated project serves its last synced summary from global.db with no engine running', async () => {
   const { store, spawn, supervisor, engine, holdReady } = host();
   const release = await holdReady('p-a');
-  engine('p-a').say({ type: 'sync.summary', summary });
+  const pull = { prNumber: 7, prKind: 'slice', localId: 's1', repo: 'o/r', title: 'T', url: 'https://github.com/o/r/pull/7', branch: 'relay/s1', headSha: null } as const;
+  engine('p-a').say({ type: 'sync.summary', summary, openPulls: [pull] });
 
   release();
   await vi.advanceTimersByTimeAsync(IDLE_MS);
@@ -65,6 +66,8 @@ test('a hibernated project serves its last synced summary from global.db with no
     { title: 'B', active: 0, queued: 0, releaseReady: 0, updatedAt: 1_000 },
   ]);
   expect(spawn).toHaveBeenCalledTimes(1);
+  // the open pull requests it reported stay watchable by the host
+  expect(store.githubPulls.listDue(1_000, 10)).toMatchObject([{ projectId: 'p-a', repo: 'o/r', prNumber: 7 }]);
 
   // a renamed project keeps its name over the folder's, which its engine goes on reporting
   store.projects.rename('p-a', 'Renamed');

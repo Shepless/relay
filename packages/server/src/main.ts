@@ -31,6 +31,7 @@ import { NativeSelfUpdater, type HostUpdater } from './control/native-updater';
 import { ProjectBackups, UpdaterClient } from './control/server-ops';
 import { SubscriptionService } from './control/subscriptions';
 import { TriggerWake } from './control/trigger-wake';
+import { GithubWatcher, runGh } from './external/github-watcher';
 import { updateStatusWatch } from './control/update-status-watch';
 import { detectInstallMode, layoutOf, portOf, realProbe, type InstallMode } from './cli/runtime';
 import { execRun, restartService, serviceContextOf } from './cli/service';
@@ -620,6 +621,9 @@ const logNotifyFailure = (error: unknown): void => console.error('relay-server: 
 const stopUpdateChecks = repeat(15 * 60_000, readUpdate);
 // quotas stay current without anyone pressing Refresh; a read still running when the next tick comes is joined, not repeated
 const stopUsageRefresh = repeat(15 * 60_000, () => void subscriptions.refreshIdleUsage());
+/** Watches every project's open pull requests from `global.db` alone, so no sleeping engine is ever woken for it. */
+const githubWatcher = new GithubWatcher({ store, run: runGh, now: Date.now });
+githubWatcher.start();
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
 const workerFiles = createWorkerFiles({ workers: store.workers });
 const jobRelay = createJobRelay({
@@ -757,6 +761,7 @@ const stop = async (exitCode = 0): Promise<void> => {
   pressure.dispose();
   stopUpdateChecks();
   stopUsageRefresh();
+  await githubWatcher.stop();
   snoozes.close();
   workerControl.close();
   await workerSignIns.close();

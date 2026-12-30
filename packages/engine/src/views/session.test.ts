@@ -116,7 +116,7 @@ test('lifecycle.wake immediately emits sync.summary counting pending/running rel
   await session.receive({ type: 'lifecycle.wake', projectId: 'p1', usageWatermark: { lastTurnId: 0, alreadyCountedTurnIds: [] } });
 
   expect(sent.filter((message) => message.type === 'sync.summary')).toEqual([
-    { type: 'sync.summary', summary: { title: '', active: 3, queued: 0, releaseReady: 4, updatedAt: 42 } },
+    { type: 'sync.summary', summary: { title: '', active: 3, queued: 0, releaseReady: 4, updatedAt: 42 }, openPulls: [] },
   ]);
 });
 
@@ -165,7 +165,7 @@ test('an idle drain maintains and closes the database, and reports its summary l
   expect(openAtClose).toBe(true);
   expect(closed()).toBe(true);
   expect(sent.slice(-2)).toEqual([
-    { type: 'sync.summary', summary: { title: '', active: 2, queued: 1, releaseReady: 0, updatedAt: 42 } },
+    { type: 'sync.summary', summary: { title: '', active: 2, queued: 1, releaseReady: 0, updatedAt: 42 }, openPulls: [] },
     { type: 'lifecycle.drained' },
   ]);
   // Its counts each seek an index (running and queued slices through `slices_active`).
@@ -293,13 +293,35 @@ test('EngineSession emits a debounced sync.summary on slice, release and run cha
     await vi.advanceTimersByTimeAsync(300);
     const summaries = sent.filter((m) => m.type === 'sync.summary');
     expect(summaries).toHaveLength(1);
-    expect(summaries[0]).toEqual({ type: 'sync.summary', summary: { title: '', active: 0, queued: 1, releaseReady: 0, updatedAt: 42 } });
+    expect(summaries[0]).toEqual({ type: 'sync.summary', summary: { title: '', active: 0, queued: 1, releaseReady: 0, updatedAt: 42 }, openPulls: [] });
     conn.transaction(() => {
       conn.db.exec("INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('p1', 'o', '{}', 'active', 1, 1)");
       conn.changed('runs', 'p1');
     });
     await vi.advanceTimersByTimeAsync(300);
     expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toMatchObject({ summary: { active: 1 } });
+
+    // Open slice and milestone pull requests ride the summary so the host can keep watching them while this engine sleeps.
+    conn.transaction(() => {
+      conn.db.exec(`UPDATE slices SET pr_state = 'open', pr_number = 7, pr_url = 'https://github.com/o/r/pull/7', delivery_branch = 'relay/s1', pr_pushed_sha = 'abc' WHERE id = 's1';
+        UPDATE milestones SET pr_state = 'open', pr_number = 8, pr_url = 'https://github.com/o/r/pull/8', branch_name = 'relay/m1' WHERE id = 'm1'`);
+      conn.changed('milestones', 'm1');
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toMatchObject({
+      openPulls: [
+        { prKind: 'slice', localId: 's1', prNumber: 7, repo: 'o/r', title: 'S1', url: 'https://github.com/o/r/pull/7', branch: 'relay/s1', headSha: 'abc' },
+        { prKind: 'milestone', localId: 'm1', prNumber: 8, repo: 'o/r', title: 'M1', branch: 'relay/m1', headSha: null },
+      ],
+    });
+
+    // Alerts switched off: the empty list is how the host learns to stop watching.
+    conn.transaction(() => {
+      conn.db.exec('UPDATE project_settings SET github_pr_alerts = 0 WHERE id = 1');
+      conn.changed('project_settings', 1);
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toMatchObject({ openPulls: [] });
   } finally {
     vi.useRealTimers();
   }
@@ -317,6 +339,7 @@ test('EngineSession emits architectureEnabled: true on sync.summary only when en
     expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toEqual({
       type: 'sync.summary',
       summary: { title: '', active: 0, queued: 0, releaseReady: 0, updatedAt: 42, architectureEnabled: true },
+      openPulls: [],
     });
     conn.transaction(() => {
       conn.db.exec('UPDATE project_settings SET architecture_enabled = 0 WHERE id = 1');
@@ -326,6 +349,7 @@ test('EngineSession emits architectureEnabled: true on sync.summary only when en
     expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toEqual({
       type: 'sync.summary',
       summary: { title: '', active: 0, queued: 0, releaseReady: 0, updatedAt: 42 },
+      openPulls: [],
     });
   } finally {
     vi.useRealTimers();

@@ -27,6 +27,7 @@ import { gitHandlers } from './git-handlers';
 import { ViewHub, type ViewSource, type ViewSources } from './hub';
 import type { MergedPullRequests } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
+import { openPulls } from './open-pulls';
 import { planSource, quickTasksSource, roadmapPlan } from './plan';
 import { roadmapScopeSource } from './roadmap-scope';
 import { previewHandlers } from './preview-handlers';
@@ -501,7 +502,7 @@ export class EngineSession {
     'lifecycle.wake': ({ usageWatermark }) => {
       this.wakeWatermark = usageWatermark ?? null;
       if (this.snapshots.quota) this.backfillPending();
-      this.options.send({ type: 'sync.summary', summary: this.summary() });
+      this.options.send(this.summaryFrame());
       this.syncInbox(true); // also clears the host's mark that the head may be out of date
     },
     'event.internal': ({ event, detail, at }) => this.options.triggers?.onEvent(event, { detail, at: new Date(at).toISOString() }),
@@ -623,7 +624,7 @@ export class EngineSession {
         this.hub.flush();
         conn.maintain();
         this.syncInbox(true);
-        send({ type: 'sync.summary', summary: this.summary() });
+        send(this.summaryFrame());
         this.sendTriggersSync();
       } finally {
         this.hub.close();
@@ -687,7 +688,7 @@ export class EngineSession {
       this.summaryTimer = undefined;
       const { send, conn } = this.options;
       if (!this.draining && conn.db.isOpen) {
-        if (this.unsynced.has('sync.summary')) send({ type: 'sync.summary', summary: this.summary() });
+        if (this.unsynced.has('sync.summary')) send(this.summaryFrame());
         if (this.unsynced.has('sync.triggers')) this.sendTriggersSync();
         if (this.unsynced.has('sync.inbox')) this.syncInbox();
       }
@@ -698,7 +699,7 @@ export class EngineSession {
 
   private onDbChange(change: { readonly table: string; readonly entityId: string | number }): void {
     const { triggers } = this.options;
-    if (['slices', 'releases', 'runs', 'project_settings'].includes(change.table)) this.scheduleSync('sync.summary');
+    if (['slices', 'milestones', 'releases', 'runs', 'project_settings'].includes(change.table)) this.scheduleSync('sync.summary');
     if (this.movesWakeHint(change.table)) this.scheduleSync('sync.triggers');
     if (change.table === 'inbox_state') this.snoozes.arm();
     if (this.inboxHead.tables.has(change.table)) {
@@ -750,6 +751,11 @@ export class EngineSession {
     } catch (error) {
       console.error('relay-engine: the baseline_failed triggers did not fire:', error);
     }
+  }
+
+  /** The summary plus the open pull requests, so the host keeps watching them (or stops) while this engine sleeps. */
+  private summaryFrame(): Extract<EngineToServer, { type: 'sync.summary' }> {
+    return { type: 'sync.summary', summary: this.summary(), openPulls: openPulls(this.options.conn) };
   }
 
   private summary(): Extract<EngineToServer, { type: 'sync.summary' }>['summary'] {

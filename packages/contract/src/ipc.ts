@@ -337,12 +337,25 @@ const usageBucket = object({
   partialTurns: count,
 });
 
+/** The most open pull requests one project reports; more would only make one project dominate the host's GitHub budget. */
+const OPEN_PULLS_MAX = 100;
+
+/** An open Relay-managed pull request as its project reports it, so the host can watch it while the engine sleeps. */
+const openPull = object({
+  prNumber: number({ integer: true, min: 1 }), prKind: oneOf(['slice', 'milestone'] as const), localId: name,
+  repo: name, title: string(), url: name, branch: name, headSha: nullable(name),
+});
+
 /** Sent by the engine: lifecycle, what the server caches for `/all`, lease requests, forwarded preview tool and host calls, and RPC, view and stream answers. */
 export const engineToServer = discriminated(
   'type',
   object({ type: literal('lifecycle.ready'), version: name }),
   object({ type: literal('lifecycle.drained') }),
-  object({ type: literal('sync.summary'), summary: projectSummary }),
+  /** `openPulls` (absent from an engine that does not report it) is the project's whole open set, empty when its pull-request alerts are off. */
+  object({
+    type: literal('sync.summary'), summary: projectSummary,
+    openPulls: optional(refine(array(openPull), (pulls) => (pulls.length > OPEN_PULLS_MAX ? `expected at most ${OPEN_PULLS_MAX} pull requests` : null))),
+  }),
   /** The project's Inbox as the host keeps it while this engine sleeps: each replaces the one before. */
   object({ type: literal('sync.inbox'), head: inboxHead }),
   object({ type: literal('sync.models'), models: array(modelAvailability) }),

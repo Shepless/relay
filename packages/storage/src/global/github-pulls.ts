@@ -32,6 +32,11 @@ interface DuePull {
   readonly repo: string;
   readonly prNumber: number;
   readonly failures: number;
+  /** What the last check found, so the next one can tell what changed. */
+  readonly ci: string | null;
+  readonly review: string | null;
+  readonly conflict: string | null;
+  readonly summaryJson: string;
 }
 
 interface PullAlert {
@@ -99,7 +104,8 @@ export class GithubPullsStore {
   /** Open pull requests whose next check is due at `now`, soonest first, at most `limit`. */
   listDue(now: number, limit: number): DuePull[] {
     return this.conn
-      .prepare(`SELECT project_id AS projectId, repo, pr_number AS prNumber, failures FROM github_pulls
+      .prepare(`SELECT project_id AS projectId, repo, pr_number AS prNumber, failures, ci_fingerprint AS ci, review_fingerprint AS review,
+          conflict_fingerprint AS conflict, summary_json AS summaryJson FROM github_pulls
         WHERE resolved_at IS NULL AND next_at <= ? ORDER BY next_at, project_id, pr_number LIMIT ?`)
       .all(now, limit) as unknown as DuePull[];
   }
