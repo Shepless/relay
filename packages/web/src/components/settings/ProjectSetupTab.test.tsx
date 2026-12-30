@@ -1,0 +1,69 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { afterEach, expect, test } from 'vitest';
+import { openWire, pageRoot, unmountPages } from '../../transport/fake-wire';
+import { TransportProvider } from '../../transport/react';
+import { TooltipProvider } from '../../ui/tooltip';
+import { machineSummary, ProjectSetupTab } from './ProjectSetupTab';
+
+type Sent = { readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown } };
+afterEach(unmountPages);
+
+function render() {
+  const { sent, events, socket } = openWire<Sent>();
+  act(() => pageRoot().render(<TransportProvider socket={socket}><TooltipProvider><ProjectSetupTab projectId="p1" /></TooltipProvider></TransportProvider>));
+  const named = (name: string) => sent.filter((message) => message.call?.name === name);
+  return {
+    calls: (name: string) => named(name).map((message) => message.call?.input),
+    answer: (name: string, output: object) => act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }))),
+  };
+}
+const TESTS = { checks: [{ cwd: '.', command: 'npm test' }, { cwd: 'web', command: 'npm run lint' }, { cwd: 'api', command: 'npm run lint' }], command: null, standing: 'failing', parallel: { enabled: true, collisions: 0 } };
+const SETUP = { machine: null, workspaceCommand: null, localFiles: ['.env'], machines: [] };
+const button = (text: string) => [...document.querySelectorAll('button')].find((each) => each.textContent?.trim() === text) as HTMLButtonElement;
+const type = (label: string, text: string) => act(() => {
+  const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`) as HTMLInputElement;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, text);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+});
+
+test('machine setup is folded and "Off" while unused, and the checks show their standing, Run all and the parallel switch', async () => {
+  const screen = render();
+  await screen.answer('project.setup', SETUP);
+  await screen.answer('pipeline.tests', TESTS);
+  const text = document.body.textContent ?? '';
+  expect(text).toContain('Off');
+  expect(text).toContain('Failing');
+  expect(text).toContain('Also sent to paired computers');
+  expect(document.querySelector('input[aria-label="Machine setup command"]')).toBeNull();
+  expect(button('Run all')).toBeDefined();
+  expect(document.querySelector('[aria-label="Run folders in parallel"]')).not.toBeNull();
+});
+
+test('saving sends only the edited setup field and leaves checks alone', async () => {
+  const screen = render();
+  await screen.answer('project.setup', SETUP);
+  await screen.answer('pipeline.tests', TESTS);
+  type('Workspace setup command', 'npm ci');
+  act(() => button('Save').click());
+  expect(screen.calls('project.setup').at(-1)).toEqual({ op: 'set', workspaceCommand: 'npm ci' });
+  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }]);
+});
+
+test('a configured machine setup shows compatible computers, or an amber warning when none matches', () => {
+  expect(machineSummary({ command: 'x', path: ['a', 'b'], os: ['linux', 'darwin'] })).toBe('Linux, macOS · 2 folders');
+  expect(machineSummary({ command: '', path: [], os: [] })).toBe('Off');
+});
+
+test('with machine setup saved, the computers that fit are named; with none, a warning gives the reason', async () => {
+  const machine = { command: 'bash i.sh', path: [], os: ['linux'] };
+  const screen = render();
+  await screen.answer('project.setup', { ...SETUP, machine, machines: [{ name: 'Studio', where: 'worker' }] });
+  await screen.answer('pipeline.tests', TESTS);
+  expect(document.body.textContent).toContain('Compatible computers: Studio');
+  unmountPages();
+  const other = render();
+  await other.answer('project.setup', { ...SETUP, machine, problem: 'No connected computer runs Linux.' });
+  await other.answer('pipeline.tests', TESTS);
+  expect(document.body.textContent).toContain('No connected computer runs Linux.');
+});
