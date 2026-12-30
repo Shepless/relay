@@ -1,4 +1,4 @@
-import type { DispatchId, ServerToEngine } from '@relay-v3/contract';
+import { SETUP_ENV, type DispatchId, type ServerToEngine } from '@relay-v3/contract';
 import { BlobStore, writeProjectChecks, writeSetup } from '@relay-v3/storage';
 import { build } from 'esbuild';
 import { fork, type ChildProcess } from 'node:child_process';
@@ -67,7 +67,9 @@ beforeAll(async () => {
   // the worker user's own git settings, which would drop the build's file or fail its commit
   writeFileSync(join(root, 'ignored'), 'built.txt\n');
   writeFileSync(join(root, 'gitconfig'), `[core]\n\texcludesFile = ${join(root, 'ignored')}\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n`);
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), RELAY_WORKER_HOME: home, PATH: `${bin}${delimiter}${process.env['PATH'] ?? ''}` };
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), RELAY_WORKER_HOME: home, PATH: `${bin}${delimiter}${process.env['PATH'] ?? ''}` };
+  // the test may itself run inside a prepared environment (as Relay's own checks do); the worker must not inherit its tools folder
+  delete env[SETUP_ENV.toolsDir];
   startWorker = async () => {
     const online = said('online');
     worker = fork(join(root, 'worker.mjs'), ['run'], { execArgv: [], silent: true, env });
