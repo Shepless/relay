@@ -2,12 +2,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ciFingerprint, parsePrDetailResponse, type RpcOutput } from '@relay-v3/contract';
-import { afterEach, beforeEach, expect, test } from 'vitest';
-import { sh, tempRepo, testWorktrees } from '../git/fixture';
-import type { RunCommand } from '../git/github';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { addOrigin, sh, tempRepo, testWorktrees } from '../git/fixture';
+import { runCommand, type RunCommand } from '../git/github';
+import { fetchRemoteBranch, MergeQueue } from '../git/merge-queue';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { readSliceDelivery } from '../pipeline/delivery-target';
-import { testProject, workflow } from '../pipeline/fixture';
+import { scriptedAdapters, sliceRow, testProject, workflow } from '../pipeline/fixture';
+import { subscription } from '../routing/fixture';
 import { WorkStarter } from '../sources/start';
 import { ChatQueue } from '../views/chat-queue';
 import { ChatWrites } from '../views/chat-writes';
@@ -29,37 +31,58 @@ const ISSUE_REPLY = { data: { node: { ...searchNode, authorAssociation: 'MEMBER'
 
 let repo: ReturnType<typeof tempRepo>;
 let records = '';
+let pipeline: PipelineCoordinator | null = null;
 beforeEach(() => {
   repo = tempRepo();
   records = mkdtempSync(join(tmpdir(), 'github-pairing-'));
 });
-afterEach(() => {
+afterEach(async () => {
+  // Drained before the repository goes, so no hand-off is still driving the slice while its folders are removed.
+  await pipeline?.close();
+  pipeline = null;
   repo.cleanup();
   rmSync(records, { recursive: true, force: true });
 });
 
+const PR_VIEW = { number: 15247, url: 'https://github.com/cli/cli/pull/15247', state: 'OPEN', headRefName: 'fix-branch', baseRefName: 'main', mergeCommit: null, headRefOid: 'abc' };
+
 async function subject() {
   const conn = testProject();
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
-  const pipeline = new PipelineCoordinator({
-    conn, worktrees, now: () => 5, mergeQueue: { on: () => undefined, resume: () => undefined },
-    snapshots: () => ({ workflows: { workflows: [workflow('quick')], catalog: [] }, quota: { subscriptions: [] } }) as unknown as Snapshots,
-  } as unknown as CoordinatorOptions);
-  const service = new WorktreeSessionService(conn, worktrees, pipeline, async () => undefined);
-  // The pull request's head: a commit one step past main, as fetched from origin.
+  // The pull request's head: a commit one step past main, on origin's `fix-branch`.
+  const origin = addOrigin(repo.root, repo.repo);
   const prHead = sh(repo.repo, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'pr head');
-  const run: RunCommand = (command, args) => {
-    if (command === 'git') return Promise.resolve({ ok: true, stdout: 'git@github.com:cli/cli.git\n' });
+  sh(repo.repo, 'push', '--quiet', 'origin', `${prHead}:refs/heads/fix-branch`);
+  // Real git (so pushes reach the bare origin) under a GitHub remote URL; `gh` answers from the captures, and every call is kept.
+  const calls: string[] = [];
+  const run: RunCommand = (command, args, cwd, input) => {
+    const line = args.join(' ');
+    calls.push(`${command} ${line}`);
+    if (command === 'git') return line === 'remote get-url origin' ? Promise.resolve({ ok: true, stdout: 'git@github.com:cli/cli.git\n' }) : runCommand(command, args, cwd, input);
+    if (line.startsWith('pr view 15247')) return Promise.resolve({ ok: true, stdout: JSON.stringify(PR_VIEW) });
+    if (args[0] !== 'api') return Promise.resolve({ ok: false, reason: `unexpected gh ${line}` });
     const query = args.find((a) => a.startsWith('query=')) ?? '';
     return Promise.resolve({ ok: true, stdout: JSON.stringify(query.includes('pullRequest(number') ? PR_REPLY : ISSUE_REPLY) });
   };
+  const fetchBranch = (branch: string) => fetchRemoteBranch(worktrees, run, branch);
+  const queue = new MergeQueue({ conn, worktrees, run, retest: () => Promise.resolve({ passed: true, summary: 'passed' }) });
+  pipeline = new PipelineCoordinator({
+    conn, worktrees, now: () => 5, mergeQueue: queue, steps: { ...scriptedAdapters().adapters, merge: queue }, settled: async () => undefined,
+    // A signed-in model for the repair step the hand-off keeps, so the handed-off slice starts and runs to its merge.
+    snapshots: () => ({
+      workflows: { workflows: [workflow('quick')], catalog: [{ runner: 'claude', model: 'opus', available: true }] }, quota: { subscriptions: [subscription('claude', 0)] },
+    }) as unknown as Snapshots,
+  } as unknown as CoordinatorOptions);
+  const service = new WorktreeSessionService(conn, worktrees, pipeline, async () => undefined);
   const github = new GithubActions({
-    conn, recordsDir: join(records, 'records'), repoDir: '/repo', now: () => 5, run, starter: new WorkStarter(conn, pipeline, () => null, () => 5, service),
-    chats: new ChatWrites(conn, new ChatQueue(conn, {} as never, () => 5), () => 5), kick: () => undefined,
-    fetchBranch: (branch) => Promise.resolve(branch === 'fix-branch' ? prHead : null),
+    conn, recordsDir: join(records, 'records'), repoDir: repo.repo, now: () => 5, run, starter: new WorkStarter(conn, pipeline, () => null, () => 5, service),
+    chats: new ChatWrites(conn, new ChatQueue(conn, {} as never, () => 5), () => 5), kick: () => undefined, fetchBranch,
   });
-  return { conn, service, github, prHead };
+  return { conn, service, github, prHead, origin, calls };
 }
+
+const completed = (conn: Awaited<ReturnType<typeof subject>>['conn'], sliceId: string) =>
+  vi.waitFor(() => expect(sliceRow(conn, sliceId)).toMatchObject({ state: 'completed' }), { interval: 5, timeout: 3_000 });
 
 // The agent's first reply, queued with the brief, has been given by the time the owner hands off.
 const finishReplies = (conn: Awaited<ReturnType<typeof subject>>['conn']): void => void conn.db.exec("UPDATE turns SET state = 'done'");
@@ -67,7 +90,7 @@ const finishReplies = (conn: Awaited<ReturnType<typeof subject>>['conn']): void 
 const started = (out: unknown) => (out as Extract<RpcOutput<'external.react'>, { op: 'started' }>).started;
 
 test('a pull-request alert paired on the pull request\'s head hands off as a fix that lands on that same open pull request', async () => {
-  const { conn, service, github, prHead } = await subject();
+  const { conn, service, github, prHead, origin, calls } = await subject();
   const fingerprint = ciFingerprint((parsePrDetailResponse(PR_DETAIL) as { ok: true; value: Parameters<typeof ciFingerprint>[0] }).value) as string;
   const pair = started(await github.reactToPullAlert({ requestId: 'pr1', prNumber: 15247, alertKind: 'github_ci', fingerprint, action: 'worktree', includeOutsiderCommentIds: [] }));
   const workspace = service.liveWorkspace(pair.sessionId as string);
@@ -79,6 +102,15 @@ test('a pull-request alert paired on the pull request\'s head hands off as a fix
   // The delivery rule merge-queue reads: push onto the pull request's own branch, never a new pull request of its own.
   expect(readSliceDelivery(conn, sliceId)?.prFix).toMatchObject({ number: 15247, branch: 'fix-branch' });
   expect(conn.prepare('SELECT path FROM record_attachments WHERE slice_id = ?').all(sliceId)).toEqual([{ path: expect.stringMatching(/^reports\/external_.*\.md$/) }]);
+
+  await completed(conn, sliceId);
+  const tip = sh(origin, 'rev-parse', 'fix-branch');
+  expect(tip).not.toBe(prHead);
+  expect(sh(origin, 'rev-parse', `${tip}~1`)).toBe(prHead);
+  expect(sh(origin, 'show', `${tip}:fix.txt`)).toBe('fixed');
+  expect(calls.filter((call) => call.startsWith('git push'))).toEqual([`git push --porcelain origin ${tip}:refs/heads/fix-branch`]);
+  expect(calls.some((call) => call.includes('--force') || call.startsWith('gh pr create'))).toBe(false);
+  expect(conn.prepare('SELECT pr_number AS number, pr_state AS state, pr_pushed_sha AS pushed FROM slices WHERE id = ?').get(sliceId)).toEqual({ number: 15247, state: 'open', pushed: tip });
 });
 
 test('an issue paired in a workspace attaches its saved snapshot and keeps its link on the handed-off slice', async () => {
@@ -92,4 +124,6 @@ test('an issue paired in a workspace attaches its saved snapshot and keeps its l
   expect(link).toMatchObject({ kind: 'issue', sliceId });
   expect(conn.prepare('SELECT path FROM record_attachments WHERE slice_id = ?').all(sliceId)).toEqual([{ path: link.path }]);
   expect(readSliceDelivery(conn, sliceId)?.prFix).toBeNull();
+  await completed(conn, sliceId);
+  expect(conn.prepare('SELECT slice_id AS sliceId FROM external_links').get()).toEqual({ sliceId });
 });
