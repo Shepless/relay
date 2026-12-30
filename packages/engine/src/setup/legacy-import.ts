@@ -1,11 +1,12 @@
 // Disposable: on a project's first start after the upgrade, carries its old saved build recipe (`recipe:build`) and its
 // committed `relay.environment.json` into Project Settings, once. The old file is decoded here, privately, because nothing
 // else in Relay reads it any more. Preview's run recipe (`recipe:run`) is never touched.
-import { ENVIRONMENT_FILE, environmentOs, relativePath, setupConfig, type MachineSetup } from '@relay-v3/contract';
+import { environmentOs, relativePath, setupConfig, type MachineSetup } from '@relay-v3/contract';
 import { convertLegacyRecipe, markLegacySetupImported, readLegacySetupState, readProjectChecks, writeProjectChecks, writeSetup, type SqlConnection } from '@relay-v3/storage';
 import { runGit } from '../git/git';
 
 const RECIPE = 'recipe:build';
+const ENVIRONMENT_FILE = 'relay.environment.json';
 
 /** The committed file's machine setup as the new setting takes it; null when it asks for none or is not valid. */
 function machineFrom(file: unknown): MachineSetup | null {

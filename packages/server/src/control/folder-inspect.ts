@@ -4,7 +4,7 @@
 import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import { AI_DOC_FILES, CONVENTIONAL_FOLDERS, findSubfolders, type FolderSearch, type FoundFolders, type LegacyRelay } from '@relay-v3/contract';
+import { AI_DOC_FILES, isProjectFolder, MONOREPO_FOLDERS, type LegacyRelay } from '@relay-v3/contract';
 import { readLegacyRelay } from '@relay-v3/storage';
 import { checkRepository, git } from './projects';
 
@@ -20,6 +20,7 @@ export interface FolderInspection {
 
 const MAX_BRANCHES = 200;
 const MAX_ENV_FILES = 32;
+const MAX_PROJECT_FOLDERS = 256;
 /** A local environment file; the committed templates beside one hold no settings of this machine. */
 const ENV_FILE = /^\.env(\..+)?$/;
 const ENV_TEMPLATE = /\.(example|sample|template|dist)$/;
@@ -37,11 +38,12 @@ async function foldersIn(dir: string): Promise<string[]> {
   return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
 }
 
-async function projectFolders(root: string, search: FolderSearch): Promise<FoundFolders> {
-  const walk = findSubfolders(search);
-  let step = walk.next();
-  while (step.done !== true) step = walk.next(await foldersIn(join(root, step.value)));
-  return step.value;
+/** The project folders where projects usually are: the visible top folders, and those inside a monorepo folder (`apps/web`). */
+async function projectFolders(root: string): Promise<string[]> {
+  const top = (await foldersIn(root)).filter(isProjectFolder).sort().slice(0, MAX_PROJECT_FOLDERS);
+  const nested = await Promise.all(top.filter((name) => MONOREPO_FOLDERS.has(name)).map(async (name) =>
+    (await foldersIn(join(root, name))).filter(isProjectFolder).sort().map((child) => `${name}/${child}`)));
+  return [...top, ...nested.flat()].slice(0, MAX_PROJECT_FOLDERS);
 }
 
 /**
@@ -79,9 +81,9 @@ export async function inspectFolder(path: string, home?: string): Promise<Folder
   const top = await checkRepository(expandHome(path, home));
   const head = (await git(top, 'rev-parse', '--abbrev-ref', 'HEAD').catch(() => '')).trim();
   const branch = head && head !== 'HEAD' ? head : null;
-  const conventional = await projectFolders(top, CONVENTIONAL_FOLDERS);
+  const folders = await projectFolders(top);
   const [branches, env, aiDocs, legacyRelay] = await Promise.all([
-    localBranches(top, branch), envFiles(top, conventional.folders), aiDocFiles(top), readLegacyRelay(top),
+    localBranches(top, branch), envFiles(top, folders), aiDocFiles(top), readLegacyRelay(top),
   ]);
   return { path: top, name: basename(top), branch, branches, envFiles: env, aiDocFiles: aiDocs, legacyRelay };
 }

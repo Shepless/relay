@@ -1,6 +1,5 @@
 // The owner's words for Relay's stored keys. Every map is a full record over its key list, so a new key without a
 // label fails the type check; a value stored by a newer or older Relay falls back through `plainLabel`.
-import { CHECK_TRIAL_OUTCOMES } from './checks';
 import { EFFORTS, FAILURE_KINDS, RESERVED_STEP_NAMES, STEP_TYPES, type MergeActivity, type MergePhase } from './pipeline';
 import { CHECK_PHASES } from './rpc/efficiency';
 import { WORKER_AI_TOOLS } from './worker';
@@ -90,7 +89,7 @@ export const TIMELINE_EVENT_LABELS: Labels<(typeof TIMELINE_EVENTS)[number]> = {
   promoted: 'Turned into a milestone',
 };
 
-export const CHECK_OUTCOMES = [...CHECK_TRIAL_OUTCOMES, 'tests_failed', 'skipped'] as const;
+export const CHECK_OUTCOMES = ['passed', 'failed', 'did_not_run', 'timed_out', 'tests_failed', 'skipped'] as const;
 export const CHECK_OUTCOME_LABELS: Labels<(typeof CHECK_OUTCOMES)[number]> = {
   passed: 'Passed',
   failed: 'Failed',

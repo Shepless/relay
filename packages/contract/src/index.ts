@@ -6,9 +6,8 @@ export { computeSliceWaves } from './slice-waves';
 export { compareSemver, formatSemver, isNewerVersion, parseSemver, type Semver } from './semver';
 export { normalizeImage, normalizeRegistry } from './registry';
 export {
-  detectDirectory, planProjectChecks, subfolderSearch, findSubfolders, CONVENTIONAL_FOLDERS, concurrencyHints, isProjectFolder, MONOREPO_FOLDERS, formatCheckLabel, MAX_PROJECT_CHECKS, normalizeCheckCwd,
-  normalizeProjectChecks, selectChecksForDiff, type DirectoryFiles, type ProjectCheck,
-  type FolderSearch, type FoundFolders,
+  concurrencyHints, isProjectFolder, MONOREPO_FOLDERS, formatCheckLabel, MAX_PROJECT_CHECKS, normalizeCheckCwd,
+  normalizeProjectChecks, selectChecksForDiff, type ProjectCheck,
 } from './checks';
 export * from './pipeline';
 export * from './work';

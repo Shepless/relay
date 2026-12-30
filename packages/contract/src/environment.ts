@@ -1,21 +1,19 @@
-import { array, branded, object, oneOf, optional, record, refine, string, type Infer } from './schema';
-import { launchConfigProblems } from './subscriptions';
+import { array, branded, oneOf, refine, string } from './schema';
 
 /** A probed tool's or need's name, such as `git` or `openscad`. */
 export const toolName = branded('tool name', (value: string): value is string => /^[a-z0-9][a-z0-9._+-]{0,63}$/.test(value));
 
-/** The repository-root file that tells Relay which machines and tools a project needs. */
-export const ENVIRONMENT_FILE = 'relay.environment.json';
-export const ENVIRONMENT_LIMITS = { bytes: 16 * 1024, os: 3, requires: 16, setupInputs: 32, path: 16, env: 16, installInputs: 64, pathLength: 260 } as const;
+/** The most labels one machine, or one project need, may carry. */
+export const MACHINE_LABEL_LIMIT = 16;
+const PATH_LENGTH = 260;
 
-const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
 const WINDOWS_DRIVE = /^[A-Za-z]:/;
 // Any control character (NUL included) or a backslash: a path is POSIX-style and the same on every machine.
 const UNSAFE_PATH_CHARS = /[\x00-\x1f\x7f\\]/;
 
 /** Why `value` is not a plain, normalised, repository-relative path, or null when it is. */
 function pathProblem(value: string): string | null {
-  if (value === '' || value.length > ENVIRONMENT_LIMITS.pathLength) return `a path must be 1–${ENVIRONMENT_LIMITS.pathLength} characters`;
+  if (value === '' || value.length > PATH_LENGTH) return `a path must be 1–${PATH_LENGTH} characters`;
   if (UNSAFE_PATH_CHARS.test(value)) return 'a path may not have control characters or backslashes';
   if (value.startsWith('/') || WINDOWS_DRIVE.test(value)) return 'a path must be relative';
   for (const part of value.split('/')) {
@@ -29,71 +27,11 @@ function pathProblem(value: string): string | null {
 export const relativePath = refine(string(1), pathProblem);
 export const limited = <T>(item: Parameters<typeof array<T>>[0], max: number) =>
   refine(array(item), (items) => (items.length > max ? `at most ${max} entries` : null));
-const envName = refine(string(1), (name) => {
-  if (!ENV_NAME.test(name)) return `${name} must be an uppercase variable name`;
-  return launchConfigProblems({ command: 'x', args: [], env: { [name]: '' } })[0] ?? null;
-});
-const nonEmpty = <T>(schema: ReturnType<typeof limited<T>>, what: string) =>
-  refine(schema, (items) => (items.length === 0 ? `${what} may not be empty` : null));
-
 export const environmentOs = oneOf(['linux', 'darwin', 'win32'] as const);
-const environmentArch = oneOf(['x64', 'arm64'] as const);
 
 /** The labels the owner gives a machine, which a project's `requires` is matched against. */
-export const machineLabels = refine(limited(toolName, ENVIRONMENT_LIMITS.requires), (labels) =>
+export const machineLabels = refine(limited(toolName, MACHINE_LABEL_LIMIT), (labels) =>
   (new Set(labels).size === labels.length ? null : 'a label is listed twice'));
-
-const environmentSchema = object({
-  version: oneOf(['1'] as const),
-  os: nonEmpty(limited(environmentOs, ENVIRONMENT_LIMITS.os), 'os'),
-  arch: optional(limited(environmentArch, 2)),
-  requires: optional(limited(toolName, ENVIRONMENT_LIMITS.requires)),
-  setup: optional(relativePath),
-  setupInputs: optional(limited(relativePath, ENVIRONMENT_LIMITS.setupInputs)),
-  path: optional(limited(relativePath, ENVIRONMENT_LIMITS.path)),
-  env: optional(refine(record(relativePath), (map) => {
-    const names = Object.keys(map);
-    if (names.length > ENVIRONMENT_LIMITS.env) return `at most ${ENVIRONMENT_LIMITS.env} variables`;
-    for (const name of names) {
-      const problem = envName.safeParse(name);
-      if (!problem.ok) return problem.issues[0]?.message ?? 'bad variable name';
-    }
-    return null;
-  })),
-  installInputs: optional(limited(relativePath, ENVIRONMENT_LIMITS.installInputs)),
-});
-
-type ParsedShape = Infer<typeof environmentSchema>;
-/** A validated `relay.environment.json`. */
-export type EnvironmentV1 = Omit<ParsedShape, 'version'> & { readonly version: 1 };
-
-export type EnvironmentParse = { readonly ok: true; readonly value: EnvironmentV1 } | { readonly ok: false; readonly reason: string };
-
-/** The UTF-8 size of `text` (this package has no Node or DOM, so no TextEncoder). */
-function utf8Length(text: string): number {
-  let bytes = 0;
-  for (const char of text) {
-    const code = char.codePointAt(0) ?? 0;
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
-  }
-  return bytes;
-}
-
-/** Parses the file's text strictly: size-bounded, unknown keys, bad paths and denied variable names are refused. */
-export function parseEnvironment(text: string): EnvironmentParse {
-  if (utf8Length(text) > ENVIRONMENT_LIMITS.bytes) return { ok: false, reason: `${ENVIRONMENT_FILE} is larger than 16 KiB` };
-  let json: unknown;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    return { ok: false, reason: `${ENVIRONMENT_FILE} is not valid JSON` };
-  }
-  // The version is a number in the file; the schema layer compares strings, so it is checked on its own.
-  if (typeof json !== 'object' || json === null || (json as { version?: unknown }).version !== 1) return { ok: false, reason: `${ENVIRONMENT_FILE} needs "version": 1` };
-  const result = environmentSchema.safeParse({ ...json, version: '1' });
-  if (!result.ok) return { ok: false, reason: result.issues.map((issue) => `${issue.path}: ${issue.message}`).join('; ') };
-  return { ok: true, value: { ...result.value, version: 1 } };
-}
 
 /** What a job needs from a machine. */
 export interface MachineNeed {

@@ -17,7 +17,7 @@ import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_BATCH_MAX, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
 import { EXTERNAL_DESTINATIONS, EXTERNAL_LIST_FILTERS, EXTERNAL_REACT_ACTIONS, EXTERNAL_WORK_SOURCES } from './rpc/external';
 import { ARCHITECTURE_FINDING_AREAS, ARCHITECTURE_WINDOW_DAYS } from './rpc/architecture';
-import { ENVIRONMENT_LIMITS } from './environment';
+import { MACHINE_LABEL_LIMIT } from './environment';
 import { SETUP_LIMITS } from './setup';
 import { CLEANUP_BUCKETS, FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
 import { LEGACY_RELAY_MODES } from './rpc/project';
@@ -733,7 +733,7 @@ const ACTION_SETS = {
       tools: list(choice(WORKER_PROVISIONABLE_TOOLS, 'One tool.'), 'Only these tools ("provision"); none is every missing base one.', 16),
       lines: int(`How many of the latest log lines to read, 1 to ${WORKER_LIMITS.logLines} (default 200).`, 1),
       ignoredTools: list(choice(WORKER_RUNNABLE_AI_TOOLS, 'One AI tool to leave signed out.'), 'The AI tools to leave signed out on the machine ("set_ignored_tools"); [] clears it.', WORKER_RUNNABLE_AI_TOOLS.length),
-      labels: list(text('One machine label: lowercase letters, digits, ".", "_", "+" or "-".'), 'The machine\'s complete label list ("set_labels"); [] clears it.', ENVIRONMENT_LIMITS.requires),
+      labels: list(text('One machine label: lowercase letters, digits, ".", "_", "+" or "-".'), 'The machine\'s complete label list ("set_labels"); [] clears it.', MACHINE_LABEL_LIMIT),
     },
     actions: {
       list: { does: 'List the paired worker machines (status, what each probed, jobs running); every project shares them and jobs are balanced automatically.' },

@@ -20,7 +20,7 @@ export interface GitProject {
   readonly repoDir: string;
   readonly mainBranch: string;
   readonly worktreeRoot: string;
-  /** Where the project's declared tools (`relay.environment.json`) are prepared; without it a project's tools are not used on this computer. */
+  /** Where the project's declared tools (its Setup settings) are prepared; without it a project's tools are not used on this computer. */
   readonly toolsRoot?: string;
 }
 
