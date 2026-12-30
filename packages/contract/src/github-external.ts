@@ -283,7 +283,7 @@ export function parsePrDetailResponse(raw: unknown): GithubResult<GithubPrDetail
 
 /** `authored` = the signed-in user opened it; `adopted` = taken over from someone else; `relay` = Relay's own fix slice owns it. */
 export const PULL_OWNERSHIPS = ['relay', 'adopted', 'authored'] as const;
-export type PullOwnership = (typeof PULL_OWNERSHIPS)[number];
+type PullOwnership = (typeof PULL_OWNERSHIPS)[number];
 export const pullOwnership = ({ linked, adopted }: { linked: boolean; adopted: boolean }): PullOwnership => (linked ? 'relay' : adopted ? 'adopted' : 'authored');
 
 /** One source for every refusal sentence. */
@@ -296,8 +296,8 @@ export const PULL_BLOCKS = {
   owned_elsewhere: 'Another project on this computer already watches this pull request.',
   not_owned: 'Own this pull request before starting a fix on it.',
 } as const;
-export type PullBlock = keyof typeof PULL_BLOCKS;
-export type PullFixBlock = Extract<PullBlock, 'fork' | 'read_only' | 'target_branch' | 'other_base'>;
+type PullBlock = keyof typeof PULL_BLOCKS;
+type PullFixBlock = Extract<PullBlock, 'fork' | 'read_only' | 'target_branch' | 'other_base'>;
 
 /** First safety rule that fails, in a fixed order. A missing fact (`null`) counts as the unsafe answer. */
 export function pullFixBlock(
@@ -331,13 +331,13 @@ export const GITHUB_VIEWER_PULLS_QUERY = `query($first: Int!, $after: String) {
     pageInfo { hasNextPage endCursor }
     nodes { number title url headRefName isCrossRepository repository { nameWithOwner } } } } }`;
 
-export interface GithubRepoPull {
+interface GithubRepoPull {
   number: number; title: string; url: string; draft: boolean; fork: boolean; branch: string; baseBranch: string; headOid: string;
   conflicting: boolean | null; reviewDecision: string | null; updatedAt: string; author: GithubAuthor; mine: boolean;
   /** Rolled-up check state of the head commit; `null` when it has none or the rollup is for another commit. */
   checks: string | null;
 }
-export interface GithubRepoPulls { viewer: string; canPush: boolean; pulls: GithubRepoPull[]; total: number; nextCursor: string | null }
+interface GithubRepoPulls { viewer: string; canPush: boolean; pulls: GithubRepoPull[]; total: number; nextCursor: string | null }
 
 function repoPull(n: Json, viewer: string): GithubRepoPull | null {
   const [number, url, branch, baseBranch, headOid] = [num(n.number), str(n.url), str(n.headRefName), str(n.baseRefName), str(n.headRefOid)];
@@ -369,8 +369,8 @@ export function parseRepoPullsResponse(raw: unknown): GithubResult<GithubRepoPul
   } };
 }
 
-export interface GithubViewerPull { repo: string; number: number; title: string; url: string; branch: string; fork: boolean }
-export interface GithubViewerPulls { viewer: string; pulls: GithubViewerPull[]; nextCursor: string | null; remaining: number | null; resetAt: string | null }
+interface GithubViewerPull { repo: string; number: number; title: string; url: string; branch: string; fork: boolean }
+interface GithubViewerPulls { viewer: string; pulls: GithubViewerPull[]; nextCursor: string | null; remaining: number | null; resetAt: string | null }
 
 /** The signed-in user's open pull requests across GitHub; `repo` is the base repository, lower-cased. */
 export function parseViewerPullsResponse(raw: unknown): GithubResult<GithubViewerPulls> {
