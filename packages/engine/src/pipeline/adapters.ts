@@ -16,7 +16,7 @@ import { dialectFor } from '../dialects/registry';
 import { changedPaths, revParse, runGit } from '../git/git';
 import { reviewerCount, reviewRound } from './dual-review';
 import { loadReviewHistory, rereviewSection, scopeWarningsSection, type ReviewScope } from './review-scope';
-import { fetchRemoteBranch, fetchRemoteTarget, MergeQueue, sliceCommitMessage } from '../git/merge-queue';
+import { fetchRemoteBranch, fetchRemoteTarget, freshTargetBase, MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { rollupOf, type RanCheck } from '../execution/check-execution';
 import { SetupError } from '../execution/setup-command';
 import type { Worktree, Worktrees } from '../git/worktrees';
@@ -1054,7 +1054,7 @@ type Workplace = { cwd: string; writable: boolean; build?: Worktree };
 async function workplace({ conn, worktrees, now }: LiveDeps, context: StepContext, source: StepSource, elsewhere: boolean): Promise<Workplace> {
   if (source.usesWorktree !== 1) return { cwd: worktrees.project.repoDir, writable: false };
   const build = worktrees.buildFor(context.runId)
-    ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`, await milestoneBase(conn, worktrees, source.sliceId), { deferSetup: true });
+    ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`, (await milestoneBase(conn, worktrees, source.sliceId)) ?? await freshTargetBase(worktrees, runGitHub), { deferSetup: true });
   // Setup is always owed here, never run inside `createBuild`, so it runs below with the step's live `setup` status, signal and heartbeat.
   // Work run elsewhere, or on a replay in conflict, needs no setup now: it stays owed until something on this computer uses the folder.
   if (elsewhere) await worktrees.finishAdoptions(build);

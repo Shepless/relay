@@ -7,7 +7,8 @@ import { resolve } from 'node:path';
 import { ExternalLinksStore, readSetup, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { externalLinkId } from '../external/link-id';
 import { currentBranch, gitTest, runGit } from '../git/git';
-import { sliceCommitMessage } from '../git/merge-queue';
+import { freshTargetBase, sliceCommitMessage } from '../git/merge-queue';
+import { runCommand } from '../git/github';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { PipelineCoordinator } from '../pipeline/coordinator';
 import { quickIntent, quickTaskId, quickTitle } from '../pipeline/quick-task';
@@ -70,7 +71,7 @@ export class WorktreeSessionService {
     if (existing?.handedOffAt != null) throw new Error('This workspace was already handed off, so it cannot be started again');
     const live = existing?.discardedAt === null ? this.findLive(sessionId) : undefined;
     if (live && inTx) throw new Error('This conversation already has a pairing workspace');
-    return live ?? this.worktrees.createPair(sessionId, link, baseCommit, inTx);
+    return live ?? this.worktrees.createPair(sessionId, link, baseCommit ?? await freshTargetBase(this.worktrees, runCommand), inTx);
   }
 
   /**

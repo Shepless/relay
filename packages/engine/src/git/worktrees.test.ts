@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { addSlice, testProject, workflow } from '../pipeline/fixture';
 import { RuntimeStore } from '../pipeline/runtime';
-import { commit, read, sh, tempRepo, testWorktrees } from './fixture';
+import { addOrigin, colleaguePush, commit, read, sh, tempRepo, testWorktrees } from './fixture';
+import { freshTargetBase } from './merge-queue';
+import { runCommand } from './github';
 import type { Leased } from '../pipeline/containment';
 import { SetupError } from '../execution/setup-command';
 import type { SetupConfig } from '@relay-v3/contract';
@@ -455,4 +457,35 @@ test('a pairing workspace can be made again after a crash left it half made, or 
   const again = await worktrees.createPair('c1');
   expect(again).toMatchObject({ id: 'pair-c1', state: 'ready' });
   expect(conn.prepare("SELECT slice_id AS sliceId, discarded_at AS discardedAt FROM worktree_sessions WHERE session_id = 'c1'").get()).toEqual({ sliceId: null, discardedAt: null });
+});
+
+// Real git against a bare origin: what a teammate pushed is the base for new work, and nothing local is ever lost.
+test.each([
+  ['teammate commits are fetched and main follows', async () => { /* origin ahead only */ }, 'ahead'],
+  ['an uncommitted file in the way keeps local main', async () => writeFileSync(join(repo.repo, 'theirs.txt'), 'mine'), 'local'],
+  ['unpushed local commits are preserved', async () => void commit(repo.repo, { 'mine.txt': 'mine' }, 'local work'), 'local'],
+])('new work base: %s', async (_name, prepare, expected) => {
+  const { worktrees } = setup();
+  const origin = addOrigin(repo.root, repo.repo);
+  const before = sh(repo.repo, 'rev-parse', 'main');
+  const theirs = colleaguePush(repo.root, repo.repo, origin, 'main', false);
+  await prepare();
+  const local = sh(repo.repo, 'rev-parse', 'main');
+
+  const base = await freshTargetBase(worktrees, runCommand);
+
+  if (expected === 'ahead') {
+    expect([base, sh(repo.repo, 'rev-parse', 'main')]).toEqual([theirs, theirs]);
+    expect(before).not.toBe(theirs);
+  } else {
+    expect(base).toBeUndefined();
+    expect(sh(repo.repo, 'rev-parse', 'main')).toBe(local);
+  }
+});
+
+test('new work base: no remote or an unreachable one falls back to local main', async () => {
+  const { worktrees } = setup();
+  expect(await freshTargetBase(worktrees, runCommand)).toBeUndefined();
+  sh(repo.repo, 'remote', 'add', 'origin', join(repo.root, 'missing.git'));
+  expect(await freshTargetBase(worktrees, runCommand)).toBeUndefined();
 });

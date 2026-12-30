@@ -103,6 +103,21 @@ export async function fetchRemoteTarget({ project }: Worktrees, run: RunCommand)
 }
 
 /**
+ * Where new work on the target branch should start: origin's newest commit when it is cleanly ahead of the local target
+ * branch (which is then fast-forwarded, so the owner's checkout follows), else undefined for the local branch to stand in.
+ * Best effort and never destructive: offline, no remote, unpushed local commits, divergence, or a checkout with
+ * uncommitted edits in the way all leave the local branch untouched.
+ */
+export async function freshTargetBase(worktrees: Worktrees, run: RunCommand): Promise<string | undefined> {
+  const { repoDir, mainBranch } = worktrees.project;
+  const remote = await fetchRemoteTarget(worktrees, run);
+  if (remote === null) return undefined;
+  const local = await worktrees.mainHead();
+  if (local === remote || !(await isAncestor(repoDir, local, remote))) return undefined;
+  return (await fastForwardBranch(repoDir, mainBranch, local, remote)) === null ? remote : undefined;
+}
+
+/**
  * A pull request's branch as origin has it, fetched now (an explicit refspec, as it is not the target branch); null when
  * the fetch fails (offline, or the branch is gone), never an older fetch's copy, which may lack what the pull request holds.
  */
