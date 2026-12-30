@@ -4,7 +4,7 @@
 // database and stopped listening.
 import { randomUUID } from 'node:crypto';
 import { WORKER_JOBS_FOLDER, type EngineToServer } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
+import { BlobStore, ExternalLinksStore, openProjectDatabase } from '@relay-v3/storage';
 import { ENVIRONMENTS_FOLDER } from '@relay-v3/storage/machine-probe';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +31,7 @@ import { ReminderEngine } from './pipeline/reminders';
 import { TriggerEngine } from './pipeline/triggers';
 import { acquireProjectLock } from './pipeline/watchdog';
 import { GithubActions } from './external/github-actions';
+import { GithubPullList } from './external/github-pull-list';
 import { readGithubRepo } from './external/github-api';
 import { runCommand } from './git/github';
 import { fetchRemoteBranch } from './git/merge-queue';
@@ -213,6 +214,7 @@ const worktreeSessions = new WorktreeSessionService(conn, worktrees, pipeline, a
 const workStarter = new WorkStarter(conn, pipeline, () => session.snapshots.workflows ?? null, Date.now, worktreeSessions);
 const work = workHandlers(new WorkService(integrations, { 'relay-local': () => new LocalWorkSource(conn) }), workStarter);
 // GitHub Issues and pull-request alerts start work through the same starter; the chats they open are written as the owner's window writes them.
+const githubLinks = new ExternalLinksStore(conn, Date.now);
 const githubHandlers = externalHandlers(new GithubActions({
   conn, recordsDir, repoDir, now: Date.now, run: runCommand, starter: workStarter, chats: new ChatWrites(conn, new ChatQueue(conn, blobs, Date.now), Date.now),
   kick: (sessionId) => {
@@ -220,6 +222,9 @@ const githubHandlers = externalHandlers(new GithubActions({
   },
   fetchBranch: (branch) => fetchRemoteBranch(worktrees, runCommand, branch),
   projectId: basename(projectDir), mainBranch: () => target?.mainBranch ?? 'main', pulls: (input) => bridge.host('host.github.pulls', input),
+}), new GithubPullList({
+  run: runCommand, repoDir, projectId: basename(projectDir), mainBranch: () => target?.mainBranch ?? 'main', pulls: (input) => bridge.host('host.github.pulls', input),
+  alertsOn: () => githubLinks.readGithub().prAlerts,
 }));
 // Ends a live diff's git commands when the engine closes (each is also bounded by its own timeout).
 const workspaceGit = new AbortController();

@@ -294,8 +294,8 @@ const EXTERNAL_FIELDS: Fields = {
   remoteId: text('The GitHub issue\'s id, as "list" answers it.'),
   search: str('Words to search the issues\' titles and text for ("list").'),
   filter: choice(EXTERNAL_LIST_FILTERS, 'Which issues: all open ones (default), those work has started from, or those assigned to the signed-in GitHub user ("list").'),
-  cursor: str('The "next" a previous "list" answered, to read the page after it.'),
-  limit: int('How many issues one page lists (default 30).', 1, 100),
+  cursor: str('The "next" a previous "list" or "pulls" answered, to read the page after it.'),
+  limit: int('How many issues or pull requests one page lists (default 30).', 1, 100),
   sliceId: text('Only the links of this slice ("links").'),
   milestoneId: text('Only the links of this milestone ("links").'),
   sessionId: text('Only the links of this pairing conversation ("links").'),
@@ -872,6 +872,7 @@ const ACTION_SETS = {
     actions: {
       settings: { does: 'The project\'s Work Source, whether GitHub pull-request alerts are on, and the saved GitHub issue search.' },
       list: { does: 'One page of GitHub issues, with whether work has started from each.', takes: ['search', 'filter', 'cursor', 'limit'] },
+      pulls: { does: 'One page of the repository\'s open pull requests, newest activity first, each with its checks, review, conflict state, who owns it here and, where it cannot be taken over, why.', takes: ['cursor', 'limit'] },
       inspect: { does: 'One issue in full, as cleaned text, with its team and outside-contributor comments (marked as such) and the work already started from it.', needs: ['remoteId'] },
       links: { does: 'The links between issues and work: those of one slice, milestone or pairing conversation, or every one when none is given.', takes: ['sliceId', 'milestoneId', 'sessionId'] },
     },
@@ -941,7 +942,7 @@ export const TOOL_SCHEMAS = {
   preview: actionTool('Preview', 'Start, stop, restart, rebuild, refresh or pin the running product, set what it runs, or restart, write to or run a command in one of its services.', ACTION_SETS.preview),
   workspace: actionTool('Pairing workspace', 'List, start and read the live changes of pairing workspaces (a conversation working in its own checkout), and ask the owner to hand one to review and merge or to discard it.', ACTION_SETS.workspace),
   work: actionTool('Work backlog', 'Browse the project\'s backlog (Relay\'s own or a connected tracker), read and, where it can be edited here, add or change items, and start a Quick task, a Build Plan or a pairing conversation from one.', ACTION_SETS.work),
-  external_read: actionTool('Read GitHub', 'Read the project\'s GitHub setup and Issues: its Work Source settings, a page of issues, one issue in full, and the links between issues and work.', ACTION_SETS.external_read),
+  external_read: actionTool('Read GitHub', 'Read the project\'s GitHub setup and Issues: its Work Source settings, a page of issues or open pull requests, one issue in full, and the links between issues and work.', ACTION_SETS.external_read),
   external: actionTool('GitHub', 'Change the Work Source and GitHub alert settings, start work from an issue, remove an issue link, and act on a GitHub pull-request alert.', ACTION_SETS.external),
   recipe: actionTool('Recipe', 'Save how the product is run.', ACTION_SETS.recipe),
   // Settings, set-up and the host's AI tools

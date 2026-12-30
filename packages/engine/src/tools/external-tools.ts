@@ -21,6 +21,7 @@ export function externalTools(procedures: Procedures): ToolParts {
     external_read: {
       settings: () => items(procedures, 'settings_get', {}),
       list: (args) => items(procedures, 'list', args, 'search', 'filter', 'cursor', 'limit'),
+      pulls: (args) => items(procedures, 'pulls', args, 'cursor', 'limit'),
       inspect: (args) => items(procedures, 'inspect', args, 'remoteId'),
       links: (args) => items(procedures, 'links', args, 'sliceId', 'milestoneId', 'sessionId'),
     },

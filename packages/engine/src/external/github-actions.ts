@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   ciFingerprint, conflictFingerprint, GITHUB_ISSUE_DETAIL_QUERY, GITHUB_ISSUES_QUERY, GITHUB_PR_DETAIL_QUERY, issueSearchString, parseIssueDetailResponse,
-  parseIssuesResponse, parsePrDetailResponse, PULL_BLOCKS, pullFixBlock, type GithubIssueDetail, type GithubIssueFilter, type GithubPrDetail, type GithubResult, type MilestoneId, type RpcInput, type RpcOutput,
+  parseIssuesResponse, parsePrDetailResponse, PULL_BLOCKS, pullFixBlock, type GithubIssueDetail, type GithubIssueFilter, type GithubPrDetail, type MilestoneId, type RpcInput, type RpcOutput,
 } from '@relay-v3/contract';
 import { ExternalLinksStore, insertWorkLink, linkForRequest, RoadmapStore, type ExternalLink, type SqlConnection, type WorkItemKey, type WorkLink, type WorkLinkOwner } from '@relay-v3/storage';
 import type { RunCommand } from '../git/github';
@@ -16,12 +16,11 @@ import type { WorkStarter } from '../sources/start';
 import type { ChatWrites } from '../views/chat-writes';
 import type { HostInput, HostOutput } from '../tools/preview';
 import { writeRecord } from '../tools/records';
-import { ghGraphql, githubRemoteRepo } from './github-api';
+import { fault, type Fault, failure, ghGraphql, githubRemoteRepo, isFault, parseFailure } from './github-api';
 import { externalLinkId } from './link-id';
 import { issueSnapshot, prSnapshot, type PrAlertKind, type Snapshot } from './github-snapshot';
 
 type Items = RpcInput<'external.items'>;
-type Fault = Extract<RpcOutput<'external.react'>, { op: 'fault' }>;
 type Started = Extract<RpcOutput<'external.react'>, { op: 'started' }>;
 type ItemsOut = RpcOutput<'external.items'>;
 type Row = Extract<ItemsOut, { op: 'list' }>['rows'][number];
@@ -50,20 +49,7 @@ export interface GithubActionsDeps {
 
 const LIST_LIMIT = 30;
 const TITLE_CHARS = 200;
-const fault = (code: Fault['fault']['code'], message: string): Fault => ({ op: 'fault', fault: { code, message } });
 const clip = (text: string): string => (text.length > TITLE_CHARS ? `${text.slice(0, TITLE_CHARS)}…` : text);
-const isFault = (value: unknown): value is Fault => (value as { op?: string }).op === 'fault';
-
-/** What `gh` said when it failed, as the reason the owner can act on. */
-function failure(reason: string): Fault {
-  if (/not logged|auth login|authentication|credentials|HTTP 401|bad credentials/i.test(reason)) return fault('signed_out', 'Sign in to GitHub on this computer (gh auth login) to use GitHub Issues.');
-  if (/rate limit/i.test(reason)) return fault('rate_limited', 'GitHub is rate limiting this sign-in. Try again in a few minutes.');
-  return fault('offline', `GitHub could not be reached: ${reason.slice(0, 200)}`);
-}
-
-const parseFailure = (result: Extract<GithubResult<unknown>, { ok: false }>): Fault =>
-  fault(result.code === 'rate_limited' ? 'rate_limited' : result.code === 'github_error' ? 'not_found' : 'offline', result.message);
-
 /** Pulls the author, labels and counts a saved link keeps so a list can still be shown with no network. */
 interface Meta { author?: string; labels?: string[]; commentCount?: number; updatedAt?: number; sessionId?: string; alertKind?: string }
 const metaOf = (link: ExternalLink): Meta => JSON.parse(link.metaJson) as Meta;

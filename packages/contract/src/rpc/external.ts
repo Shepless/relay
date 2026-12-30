@@ -1,3 +1,4 @@
+import { PULL_OWNERSHIPS } from '../github-external';
 import { GITHUB_ALERT_KINDS } from '../inbox-policy';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string } from '../schema';
 import { count, milestoneId, name, procedure, sessionId, sliceId, timestamp } from './common';
@@ -37,6 +38,25 @@ const row = object({
 const comment = object({ id: name, author: string(), team: boolean(), outsider: boolean(), label: nullable(string()), body: string(), createdAt: timestamp });
 const link = object({ linkId: name, remoteId: name, number: count, title: string(), url: string(), sliceId: nullable(sliceId), sessionId: nullable(sessionId), milestoneId: nullable(milestoneId) });
 const started = object({ linkId: name, kind: string(), sliceId: nullable(sliceId), sessionId: nullable(sessionId), milestoneId: nullable(milestoneId), repeated: boolean() });
+/** Why Own (and fixing) is unavailable on a pull request: the first safety rule that fails, else who or what holds it. */
+const PULL_BLOCK_CODES = ['fork', 'read_only', 'target_branch', 'other_base', 'alerts_off', 'owned_elsewhere'] as const;
+const pullRow = object({
+  number: count, title: string(), url: string(), branch: string(), baseBranch: string(), draft: boolean(),
+  author: object({ login: string(), kind: oneOf(['team', 'bot', 'outsider']), mine: boolean() }),
+  updatedAt: timestamp,
+  checks: oneOf(['passing', 'failing', 'pending', 'none']),
+  review: oneOf(['approved', 'changes_requested', 'review_required', 'none']),
+  /** Null while GitHub is still working out whether it conflicts. */
+  conflict: nullable(boolean()),
+  /** `none` = nobody on this computer watches it yet. */
+  ownership: oneOf([...PULL_OWNERSHIPS, 'none'] as const),
+  /** The project that watches it, set only when that is another project. */
+  ownedBy: nullable(name),
+  /** Relay's own work (a fix it opened) is behind this pull request. */
+  local: boolean(),
+  blocked: nullable(oneOf(PULL_BLOCK_CODES)),
+  blockedReason: nullable(string()),
+});
 const fault = object({ code: oneOf(['offline', 'signed_out', 'not_found', 'rate_limited', 'unsupported']), message: string() });
 
 /** The rules over a whole input that its parts cannot state alone: a setting to change, and at most one thing to look links up for (none lists every link, as the Work screen does). */
@@ -49,7 +69,7 @@ const inputProblem = (input: { readonly op: string; readonly [key: string]: unkn
 export const EXTERNAL_PROCEDURES = {
   /**
    * The project's GitHub Issues and Work Source settings, as one read and write: read or change the settings, list and
-   * inspect issues, import one as work (one `requestId` is one start), find the links work holds and remove one.
+   * inspect issues, list open pull requests, import one as work (one `requestId` is one start), find the links work holds and remove one.
    * `inspect` answers sanitized text and marks outside contributors' comments, which `import` passes on only when named.
    */
   'external.items': procedure(
@@ -59,6 +79,7 @@ export const EXTERNAL_PROCEDURES = {
       object({ op: literal('settings_set'), workSource: optional(workSource), githubPrAlerts: optional(boolean()), githubIssueFilter: optional(issueFilter) }),
       object({ op: literal('list'), search: optional(string()), filter: optional(listFilter), cursor: optional(nullable(string())), limit: optional(number({ integer: true, min: 1, max: 100 })) }),
       object({ op: literal('inspect'), remoteId: name }),
+      object({ op: literal('pulls'), cursor: optional(nullable(string())), limit: optional(number({ integer: true, min: 1, max: 100 })) }),
       object({ op: literal('import'), ...request, remoteId: name, destination: oneOf(EXTERNAL_DESTINATIONS) }),
       object({ op: literal('links'), sliceId: optional(sliceId), milestoneId: optional(milestoneId), sessionId: optional(sessionId) }),
       object({ op: literal('unlink'), linkId: name }),
@@ -68,6 +89,8 @@ export const EXTERNAL_PROCEDURES = {
       object({ op: literal('settings'), settings }),
       /** `offline` is set when GitHub could not be read and the rows are the saved copies of issues already started. */
       object({ op: literal('list'), rows: array(row), next: nullable(string()), total: nullable(count), offline: optional(fault) }),
+      /** One page of the repository's open pull requests, newest activity first; `alertsOn` is whether this project watches pull requests at all. */
+      object({ op: literal('pulls'), rows: array(pullRow), next: nullable(string()), total: count, alertsOn: boolean() }),
       object({ op: literal('inspect'), row, body: string(), comments: array(comment), link: nullable(link) }),
       object({ op: literal('started'), started }),
       object({ op: literal('links'), links: array(link) }),

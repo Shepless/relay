@@ -494,11 +494,11 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'external_read',
     calls: () => [
-      ...acts('settings', {}), ...acts('list', { search: 'crash', filter: 'mine', cursor: 'c', limit: 5 }), ...acts('inspect', { remoteId: 'I_1' }),
+      ...acts('settings', {}), ...acts('list', { search: 'crash', filter: 'mine', cursor: 'c', limit: 5 }), ...acts('pulls', { cursor: 'c', limit: 5 }), ...acts('inspect', { remoteId: 'I_1' }),
       ...acts('links', { sliceId: S1 }, { milestoneId: M1 }, { sessionId: CHAT }),
     ],
-    proves: () => expect(reached.filter(({ name }) => name === 'external.items').slice(-6).map(({ input }) => (input as { op: string }).op))
-      .toEqual(['settings_get', 'list', 'inspect', 'links', 'links', 'links']),
+    proves: () => expect(reached.filter(({ name }) => name === 'external.items').slice(-7).map(({ input }) => (input as { op: string }).op))
+      .toEqual(['settings_get', 'list', 'pulls', 'inspect', 'links', 'links', 'links']),
   },
   {
     tool: 'external',

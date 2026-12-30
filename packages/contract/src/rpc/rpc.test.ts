@@ -477,23 +477,29 @@ test('external.items takes and answers every op, and refuses what no op allows',
   const filter = { state: 'open', mine: true, label: 'bug', milestone: 'v1', text: 'crash' };
   for (const given of [
     { op: 'settings_get' }, { op: 'settings_set', workSource: 'local', githubPrAlerts: false, githubIssueFilter: filter },
-    { op: 'list', search: 'crash', filter: 'mine', cursor: null, limit: 100 }, { op: 'inspect', remoteId: 'I_1' },
+    { op: 'list', search: 'crash', filter: 'mine', cursor: null, limit: 100 }, { op: 'pulls', cursor: 'c1', limit: 100 }, { op: 'inspect', remoteId: 'I_1' },
     { op: 'import', requestId: 'r1', remoteId: 'I_1', destination: 'milestone', includeOutsiderCommentIds: [] },
     { op: 'links' }, { op: 'links', milestoneId: SLICE }, { op: 'unlink', linkId: 'l1' },
   ]) expect(input.parse(given), given.op).toEqual(given);
   const row = { remoteId: 'I_1', number: 7, title: 'Crash', state: 'open', url: 'https://github.com/o/r/issues/7', labels: ['bug'], author: 'ann', updatedAt: 1, commentCount: 1, linkId: null };
   const link = { linkId: 'l1', remoteId: 'I_1', number: 7, title: 'Crash', url: row.url, sliceId: SLICE, sessionId: null, milestoneId: null };
+  const pull = {
+    number: 7, title: 'Fix', url: row.url, branch: 'fix', baseBranch: 'main', draft: false, author: { login: 'ann', kind: 'team', mine: true }, updatedAt: 1,
+    checks: 'passing', review: 'none', conflict: null, ownership: 'authored', ownedBy: null, local: false, blocked: 'other_base', blockedReason: 'Why',
+  };
   for (const answer of [
     { op: 'settings', settings: { workSource: 'github', githubPrAlerts: true, githubIssueFilter: {} } },
     { op: 'list', rows: [row], next: 'c2', total: null },
     { op: 'inspect', row, body: 'It crashes', comments: [{ id: 'c1', author: 'bob', team: false, outsider: true, label: null, body: 'Me too', createdAt: 2 }], link },
     { op: 'links', links: [link] }, { op: 'unlinked', ok: true },
+    { op: 'pulls', rows: [pull], next: null, total: 1, alertsOn: false },
   ]) expect(output.parse(answer), answer.op).toEqual(answer);
   for (const [why, refused] of Object.entries({
     'a settings change that changes nothing': { op: 'settings_set' },
     // the stored values are `local` and `github` (project migration 058)
     'a work source the project cannot store': { op: 'settings_set', workSource: 'relay-local' },
     'a page over 100 issues': { op: 'list', limit: 101 },
+    'a page of pull requests over 100': { op: 'pulls', limit: 101 },
     'an unknown list filter': { op: 'list', filter: 'closed' },
     'an inspect without an issue': { op: 'inspect' },
     'an import without its request id': { op: 'import', remoteId: 'I_1', destination: 'quick', includeOutsiderCommentIds: [] },

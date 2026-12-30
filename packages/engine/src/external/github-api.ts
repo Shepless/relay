@@ -1,4 +1,5 @@
 // The engine's shared GitHub plumbing: which repository `origin` points at, and one GraphQL call through the host's own `gh`.
+import type { GithubResult, RpcOutput } from '@relay-v3/contract';
 import type { RunCommand } from '../git/github';
 
 const GITHUB_REMOTE = /^(?:https:\/\/|ssh:\/\/git@|git@)github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/;
@@ -30,3 +31,17 @@ export async function ghGraphql(
     return { failed: '' };
   }
 }
+
+export type Fault = Extract<RpcOutput<'external.react'>, { op: 'fault' }>;
+export const fault = (code: Fault['fault']['code'], message: string): Fault => ({ op: 'fault', fault: { code, message } });
+export const isFault = (value: unknown): value is Fault => (value as { op?: string }).op === 'fault';
+
+/** What `gh` said when it failed, as the reason the owner can act on. */
+export function failure(reason: string): Fault {
+  if (/not logged|auth login|authentication|credentials|HTTP 401|bad credentials/i.test(reason)) return fault('signed_out', 'Sign in to GitHub on this computer (gh auth login) to use GitHub Issues.');
+  if (/rate limit/i.test(reason)) return fault('rate_limited', 'GitHub is rate limiting this sign-in. Try again in a few minutes.');
+  return fault('offline', `GitHub could not be reached: ${reason.slice(0, 200)}`);
+}
+
+export const parseFailure = (result: Extract<GithubResult<unknown>, { ok: false }>): Fault =>
+  fault(result.code === 'rate_limited' ? 'rate_limited' : result.code === 'github_error' ? 'not_found' : 'offline', result.message);

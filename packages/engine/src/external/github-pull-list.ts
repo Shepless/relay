@@ -1,0 +1,73 @@
+// The repository's open pull requests as the Pull requests list shows them: GitHub's live page joined with who watches
+// each one on this computer (`host.github.pulls`) and the plain reason a fix cannot be started on it.
+import { GITHUB_REPO_PULLS_QUERY, parseRepoPullsResponse, PULL_BLOCKS, pullFixBlock, pullOwnership, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import type { RunCommand } from '../git/github';
+import type { HostInput, HostOutput } from '../tools/preview';
+import { fault, type Fault, failure, ghGraphql, parseFailure, readGithubRepo } from './github-api';
+
+type PullsOut = Extract<RpcOutput<'external.items'>, { op: 'pulls' }>;
+type PullRow = PullsOut['rows'][number];
+type Owners = Extract<HostOutput<'host.github.pulls'>, { op: 'observed' }>['owners'];
+type RepoPull = Extract<ReturnType<typeof parseRepoPullsResponse>, { ok: true }>['value']['pulls'][number];
+type Block = NonNullable<PullRow['blocked']>;
+
+export interface GithubPullListDeps {
+  readonly run: RunCommand;
+  readonly repoDir: string;
+  readonly projectId: string;
+  readonly mainBranch: () => string;
+  /** Whether this project's GitHub pull-request alerts are on. */
+  readonly alertsOn: () => boolean;
+  readonly pulls: (input: Extract<HostInput<'host.github.pulls'>, { op: 'observe' }>) => Promise<HostOutput<'host.github.pulls'>>;
+}
+
+const PAGE = 30;
+const CHECKS: Record<string, PullRow['checks']> = { SUCCESS: 'passing', FAILURE: 'failing', ERROR: 'failing', PENDING: 'pending', EXPECTED: 'pending' };
+const REVIEWS: Record<string, PullRow['review']> = { APPROVED: 'approved', CHANGES_REQUESTED: 'changes_requested', REVIEW_REQUIRED: 'review_required' };
+
+export class GithubPullList {
+  constructor(private readonly deps: GithubPullListDeps) {}
+
+  async list(input: Extract<RpcInput<'external.items'>, { op: 'pulls' }>): Promise<PullsOut | Fault> {
+    const { run, repoDir } = this.deps;
+    const repo = await readGithubRepo(run, repoDir);
+    if (!repo) return fault('unsupported', 'This project has no GitHub remote named origin.');
+    const [owner = '', name = ''] = repo.split('/');
+    const reply = await ghGraphql(run, repoDir, GITHUB_REPO_PULLS_QUERY, [['owner', owner], ['name', name]], { first: input.limit ?? PAGE, ...(input.cursor ? { after: input.cursor } : {}) });
+    if (!('raw' in reply)) return reply.failed === '' ? fault('offline', 'GitHub sent an answer that could not be read.') : failure(reply.failed);
+    const page = parseRepoPullsResponse(reply.raw);
+    if (!page.ok) return parseFailure(page);
+    const { pulls, canPush, total, nextCursor } = page.value;
+    // Looking also claims the signed-in user's own pull requests for this project, so the answer already counts them.
+    const seen = await this.deps.pulls({ op: 'observe', repo, pulls: pulls.map((p) => ({ prNumber: p.number, title: p.title, url: p.url, branch: p.branch, mine: p.mine })) });
+    const watching = seen.op === 'observed' && seen.watching;
+    const owners = seen.op === 'observed' ? seen.owners : [];
+    const rows = pulls.map((p) => this.row(p, { canPush, watching, owners }));
+    return { op: 'pulls', rows, next: nextCursor, total, alertsOn: this.deps.alertsOn() };
+  }
+
+  private row(p: RepoPull, ctx: { canPush: boolean; watching: boolean; owners: Owners }): PullRow {
+    const holders = ctx.owners.filter((o) => o.prNumber === p.number);
+    const here = holders.find((o) => o.projectId === this.deps.projectId);
+    const elsewhere = holders.find((o) => o.projectId !== this.deps.projectId);
+    const safety = pullFixBlock({ fork: p.fork, canPush: ctx.canPush, branch: p.branch, baseBranch: p.baseBranch }, this.deps.mainBranch());
+    // A pull request this project already holds, or its user's own, shows only the safety refusals that still stop a fix on it.
+    const blocked = safety ?? (here || p.mine ? null : heldBack(ctx.watching, elsewhere));
+    return {
+      ...githubFacts(p),
+      ownership: here ? pullOwnership(here) : p.mine && !elsewhere ? 'authored' : 'none',
+      ownedBy: elsewhere?.projectId ?? null, local: here?.linked ?? false,
+      blocked, blockedReason: blocked ? PULL_BLOCKS[blocked] : null,
+    };
+  }
+}
+
+/** Why someone else's pull request cannot be taken over, apart from the safety rules. */
+const heldBack = (watching: boolean, elsewhere: unknown): Block | null => (!watching ? 'alerts_off' : elsewhere ? 'owned_elsewhere' : null);
+
+/** What GitHub itself says about a pull request. */
+const githubFacts = (p: RepoPull) => ({
+  number: p.number, title: p.title, url: p.url, branch: p.branch, baseBranch: p.baseBranch, draft: p.draft,
+  author: { login: p.author.login, kind: p.author.kind, mine: p.mine }, updatedAt: Date.parse(p.updatedAt) || 0,
+  checks: CHECKS[p.checks ?? ''] ?? 'none', review: REVIEWS[p.reviewDecision ?? ''] ?? 'none', conflict: p.conflicting,
+});
