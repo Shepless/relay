@@ -67,6 +67,7 @@ const parseFailure = (result: Extract<GithubResult<unknown>, { ok: false }>): Fa
 /** Pulls the author, labels and counts a saved link keeps so a list can still be shown with no network. */
 interface Meta { author?: string; labels?: string[]; commentCount?: number; updatedAt?: number; sessionId?: string; alertKind?: string }
 const metaOf = (link: ExternalLink): Meta => JSON.parse(link.metaJson) as Meta;
+const ACTIVE_PAIRING = 'SELECT 1 FROM worktree_sessions WHERE session_id = ? AND discarded_at IS NULL AND handed_off_at IS NULL';
 const numberOf = (link: ExternalLink): number => link.prNumber ?? (Number(link.externalKey.replace(/\D/g, '')) || 0);
 
 export class GithubActions {
@@ -107,8 +108,13 @@ export class GithubActions {
 
   unlink(linkId: string): ItemsOut {
     const link = this.links.get(linkId);
-    if (link?.kind === 'pr_fix' && link.sliceId) return fault('unsupported', 'This link sends the fix to its pull request and stays with it.');
+    if (link?.kind === 'pr_fix' && (link.sliceId || this.pairingActive(metaOf(link).sessionId))) return fault('unsupported', 'This link sends the fix to its pull request and stays with it.');
     return this.links.remove(linkId) ? { op: 'unlinked', ok: true } : fault('not_found', 'That link is already gone.');
+  }
+
+  /** True while `sessionId` names a pairing workspace not yet handed off or discarded: its hand-off moves this link onto the slice it makes. */
+  private pairingActive(sessionId: string | undefined): boolean {
+    return sessionId !== undefined && this.deps.conn.prepare(ACTIVE_PAIRING).get(sessionId) !== undefined;
   }
 
   private linkOut(link: ExternalLink): LinkOut {
@@ -199,11 +205,8 @@ export class GithubActions {
       if (detail.state !== 'OPEN' || !alertStillHolds(detail, input.alertKind, input.fingerprint)) {
         return fault('not_found', 'This alert has changed or been resolved on GitHub since you saw it. Look at the pull request again.');
       }
-      // Ask Lead pushes nothing, so it stays available on a pull request a fix may not touch.
-      if (input.action !== 'lead') {
-        const blocked = await this.fixBlock(repo, detail);
-        if (blocked) return fault('unsupported', blocked);
-      }
+      const blocked = await this.fixBlock(repo, detail, input.action);
+      if (blocked) return fault('unsupported', blocked);
       const snapshot = prSnapshot(detail, input.alertKind, new Set(input.includeOutsiderCommentIds));
       const title = detail.author.outsider ? '' : `: ${clip(detail.title)}`;
       const subject = `GitHub pull request #${detail.number}${title}`;
@@ -219,9 +222,10 @@ export class GithubActions {
     });
   }
 
-  /** The plain reason a fix may not be started on this pull request, or null: Relay's own safety rules, then whether this project watches it. */
-  private async fixBlock(repo: string, detail: GithubPrDetail): Promise<string | null> {
-    const block = pullFixBlock(detail, this.deps.mainBranch());
+  /** The plain reason this reaction may not start on this pull request, or null: Relay's push safety rules, then whether this project owns it. */
+  private async fixBlock(repo: string, detail: GithubPrDetail, action: React['action']): Promise<string | null> {
+    // Ask Lead pushes nothing, so only the push rules spare it: it still needs a pull request this project owns.
+    const block = action === 'lead' ? null : pullFixBlock(detail, this.deps.mainBranch());
     if (block) return PULL_BLOCKS[block];
     const seen = await this.deps.pulls({ op: 'observe', repo, pulls: [{ prNumber: detail.number, title: detail.title, url: detail.url ?? '', branch: detail.branch ?? '', mine: detail.mine }] });
     if (seen.op !== 'observed') return PULL_BLOCKS.not_owned;

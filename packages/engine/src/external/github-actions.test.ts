@@ -260,8 +260,14 @@ test('a fix is refused with its reason on a fork, a read-only repository, the ma
     expect(TABLES.map(s.count)).toEqual([0, 0, 0]);
     expect(s.paired).toEqual([]);
   }
+  // Ask Lead pushes nothing, so the push rules spare it, but it still needs a pull request this project owns.
   const blocked = subject(cases[0]![1]);
   expect(started(await ciReact(blocked.github, 'lead'))).toMatchObject({ kind: 'pr_fix' });
+  for (const [, opts, reason] of cases.slice(-2)) {
+    const s = subject(opts);
+    expect(await ciReact(s.github, 'lead')).toMatchObject({ op: 'fault', fault: { code: 'unsupported', message: expect.stringMatching(reason) } });
+    expect(TABLES.map(s.count)).toEqual([0, 0, 0]);
+  }
 });
 
 test('a fix on a taken-over pull request starts a Quick task linked to its branch', async () => {
@@ -280,14 +286,19 @@ test('a pull request opened by an outside contributor keeps its title out of the
   expect(conn.prepare('SELECT title, workflow_slug AS w FROM slices').get()).toEqual({ title: 'GitHub pull request #15247', w: 'bugfix' });
 });
 
-test('the link that sends a fix to its pull request cannot be removed, while one with no slice can', async () => {
-  const { conn, github } = subject();
-  const { linkId } = started(await ciReact(github, 'quick'));
-  expect(conn.prepare('SELECT slice_id AS s FROM external_links').get()).toEqual({ s: expect.any(String) });
-  expect(github.unlink(linkId)).toMatchObject({ op: 'fault', fault: { code: 'unsupported', message: 'This link sends the fix to its pull request and stays with it.' } });
-  expect(conn.prepare('SELECT count(*) AS n FROM external_links').get()).toEqual({ n: 1 });
-  conn.db.exec('UPDATE external_links SET slice_id = NULL');
-  expect(github.unlink(linkId)).toEqual({ op: 'unlinked', ok: true });
+test('the link that sends a fix to its pull request cannot be removed from a slice or a live pairing workspace, while a Lead chat\'s can', async () => {
+  const { conn, github, count } = subject();
+  const stays = { op: 'fault', fault: { code: 'unsupported', message: 'This link sends the fix to its pull request and stays with it.' } };
+  const quick = started(await ciReact(github, 'quick', 'u1'));
+  const pair = started(await ciReact(github, 'worktree', 'u2'));
+  const lead = started(await ciReact(github, 'lead', 'u3'));
+  expect(github.unlink(quick.linkId)).toMatchObject(stays);
+  // Unlinked before hand-off, the pairing's slice would deliver the pull request's commits onto main.
+  expect(github.unlink(pair.linkId)).toMatchObject(stays);
+  expect(count('external_links')).toBe(3);
+  expect(github.unlink(lead.linkId)).toEqual({ op: 'unlinked', ok: true });
+  conn.db.exec('UPDATE worktree_sessions SET discarded_at = 9');
+  expect(github.unlink(pair.linkId)).toEqual({ op: 'unlinked', ok: true });
 });
 
 test('a review alert on a reply deep in a long thread can still be acted on', async () => {
