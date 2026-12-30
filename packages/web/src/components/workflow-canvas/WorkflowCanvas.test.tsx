@@ -58,7 +58,7 @@ afterEach(reset);
 test('steps and model circles carry a trash, the Trigger and Pick circles never; a click names its entity and opens nothing on the canvas', () => {
   const { calls } = renderCanvas(FEATURE);
   const trash = all('button[aria-label^="Delete "], button[aria-label^="Remove "]').map((each) => each.getAttribute('aria-label'));
-  expect(trash).toEqual([ 'Delete Build', 'Remove Opus from build', 'Remove Claude Opus 5.5 from build', 'Delete Test', 'Delete Review', 'Delete Human gate', 'Delete Merge', 'Delete Repair']);
+  expect(trash).toEqual([ 'Delete Build', 'Remove Opus from build', 'Remove Claude Opus 5.5 from build', 'Delete Review', 'Delete Human gate', 'Delete Merge', 'Delete Repair']);
   act(() => button('Remove Claude Opus 5.5 from build').click());
   expect(calls.remove).toHaveBeenCalledWith({ id: 'model:build:1', kind: 'model', step: 'build', slot: 1 });
   for (const label of ['Trigger: Slice ready', 'Step Build', 'Model 1: Opus', 'Pick a model for review']) { act(() => button(label).click()); }
@@ -103,12 +103,12 @@ test('a step dropped on the canvas is inserted where it lands, and a card the wo
   const pane = document.querySelector('.react-flow') as HTMLElement;
   drop(pane, 'agent');
   drop(document.querySelectorAll('button[aria-label="Add a step here"]')[2] as HTMLElement, 'review');
-  drop(button('Step Test'), 'agent');
+  drop(button('Step Review'), 'agent');
   drop(button('Step Merge'), 'gate'); // Merge stays last: a drop on it goes before it
   drop(pane, 'repair'); // Feature already has one
   drop(pane, 'publish'); // not a Delivery card
   const mergeAt = FEATURE.steps.findIndex((step) => step.step_type === 'merge');
-  expect(calls.insert.mock.calls).toEqual([['agent', undefined], ['review', 2], ['agent', 2], ['gate', mergeAt]]);
+  expect(calls.insert.mock.calls).toEqual([['agent', undefined], ['review', 3], ['agent', 2], ['gate', mergeAt]]);
   reset();
   const empty = renderCanvas(triggerOnly(DEFAULT_WORKFLOW_TEMPLATES.research));
   drop(document.querySelector('.react-flow') as HTMLElement, 'check');

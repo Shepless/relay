@@ -474,6 +474,7 @@ const WHOLE_NOTICES: { readonly [C in FixedWholeCode]: (workflow: WorkflowDefini
   title_missing: () => plain('This workflow needs a title.'),
   delivery_needs_worktree: () => plain('Delivery workflows build in a worktree.'),
   delivery_release_step: () => plain('Delivery workflows can’t publish or gate a release.'),
+  delivery_check_step: (workflow) => ({ text: 'Delivery workflows check inside Check & merge, so a separate check step isn’t needed.', fixes: removeFixes(workflow, ofType('command')) }),
   thinking_merges_or_publishes: () => plain('Thinking workflows never merge or publish.'),
   release_worktree: () => plain('Release workflows run on the main checkout, not a worktree.'),
   release_merges: () => plain('Release workflows never merge.'),

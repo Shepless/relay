@@ -192,20 +192,20 @@ test('a delivery palette holds no Test card, a Release palette holds no Merge, a
 });
 test('Replace model swaps a used model on the server and in an open draft, so saving the draft never puts the old model back', async () => {
   const screen = renderWorkflows([FEATURE, RESEARCH]);
-  click(byLabel('Delete Test'));
+  click(byLabel('Delete Review'));
   click(byText('Replace model'));
   openMenu(document.getElementById(all('label', dialog() as HTMLElement).find((label) => label.textContent === 'To')?.getAttribute('for') ?? '') as HTMLElement);
   click(all('[role="option"]').find((option) => option.textContent?.includes('Sonnet')) as HTMLElement);
   click(byText('Replace', dialog() as HTMLElement));
   expect(screen.calls('global.workflows.replaceModel')).toEqual([{ from: { runner: 'claude', model: 'opus' }, to: { runner: 'claude', model: 'sonnet' } }]);
   await screen.answer('global.workflows.replaceModel', { updatedSlots: 2, affectedWorkflows: ['feature', 'research'] });
-  expect([all('button[aria-label="Model 1: Opus"]').length, all('button[aria-label="Model 1: Sonnet"]').length, all('button[aria-label="Step Test"]').length]).toEqual([0, 1, 0]);
+  expect([all('button[aria-label="Model 1: Opus"]').length, all('button[aria-label="Model 1: Sonnet"]').length, all('button[aria-label="Step Review"]').length]).toEqual([0, 1, 0]);
   expect(unsaved('Feature')).not.toBeNull();
 });
 test('notices are calm sentences with a count and fixes that clear them, a step needing a model opens it, and a removal can be undone', () => {
   const broken = { ...FEATURE, steps: FEATURE.steps.filter((step) => step.step_type !== 'merge') };
   const screen = renderWorkflows([broken]);
-  click(byLabel('Delete Test'));
+  click(byLabel('Delete Review'));
   click(byText('Undo'));
   expect(unsaved('Feature')).toBeNull();
   const sonnet = { ...broken, steps: broken.steps.map((step) => (step.step_name === 'build' ? { ...step, models: [{ runner: 'claude', model: 'sonnet' }] } : step)) };
@@ -254,7 +254,7 @@ test("Lead's effort change on the workflow in view reaches the open canvas and d
   const screen = renderWorkflows([withEffort('high')]);
   const caption = () => byLabel('Model 1: Opus').parentElement?.textContent ?? '';
   const effort = () => effortTrigger().textContent;
-  click(byLabel('Delete Test'));
+  click(byLabel('Delete Review'));
   click(byText('Undo'));
   click(byLabel('Model 1: Opus'));
   expect([caption(), effort()]).toEqual([expect.stringContaining('High'), 'High']);
@@ -269,7 +269,7 @@ test('This Project scope subscribes to projectWorkflows, keeps drafts per scope,
   const chrome = document.querySelector<HTMLElement>('[data-slot="settings-chrome-fallback"]') as HTMLElement;
   expect(chrome.contains(byText('Replace model'))).toBe(true);
   expect(screen.views('projectWorkflows')).toEqual([]);
-  click(byLabel('Delete Test')); // a Global draft of Feature
+  click(byLabel('Delete Review')); // a Global draft of Feature
   expect(unsaved('Feature')).not.toBeNull();
   chooseScope('Alpha');
   expect(screen.views('projectWorkflows')).toEqual([{ name: 'projectWorkflows', projectId: 'p1' }]);
@@ -294,10 +294,10 @@ test('This Project scope subscribes to projectWorkflows, keeps drafts per scope,
 });
 test('in This Project scope a save, a project-only delete and Replace model all name the project, and never touch Global', async () => {
   const screen = renderWorkflows([FEATURE, RESEARCH], 'p1');
-  click(byLabel('Delete Test'));
+  click(byLabel('Delete Review'));
   chooseScope('Alpha');
   screen.showProject(PROJECT_ROWS);
-  click(byLabel('Delete Test')); // Feature is inherited: this draft is the project's own
+  click(byLabel('Delete Review')); // Feature is inherited: this draft is the project's own
   click(byText('Save'));
   const saved = screen.calls('global.workflows.change')[0] as { op: string; projectId: string; workflow: WorkflowDefinition };
   expect([saved.op, saved.projectId, saved.workflow.slug, saved.workflow.steps.some((step) => step.step_name === 'test')]).toEqual(['save', 'p1', 'feature', false]);
@@ -306,7 +306,7 @@ test('in This Project scope a save, a project-only delete and Replace model all 
   expect(document.querySelector('section[aria-label="Project override"]')).not.toBeNull();
   chooseScope('Global (all projects)');
   screen.showWorkflows([FEATURE, RESEARCH]);
-  expect([unsaved('Feature') !== null, all('button[aria-label="Step Test"]').length]).toEqual([true, 0]); // the Global draft is its own
+  expect([unsaved('Feature') !== null, all('button[aria-label="Step Review"]').length]).toEqual([true, 0]); // the Global draft is its own
   chooseScope('Beta');
   screen.showProject([scoped(OVERRIDE, 'project', true)]);
   click(byLabel('Add Test / Check'));
@@ -336,7 +336,7 @@ test('Home offers all projects and preserves independent drafts of the same work
   const screen = renderWorkflows([FEATURE]);
   chooseScope('Alpha');
   screen.showProject(PROJECT_ROWS);
-  click(byLabel('Delete Test'));
+  click(byLabel('Delete Review'));
   chooseScope('Beta');
   expect(screen.views('projectWorkflows').at(-1)).toEqual({ name: 'projectWorkflows', projectId: 'p2' });
   screen.showProject(PROJECT_ROWS);
@@ -344,7 +344,7 @@ test('Home offers all projects and preserves independent drafts of the same work
   click(byLabel('Delete Build'));
   chooseScope('Alpha');
   screen.showProject(PROJECT_ROWS);
-  expect(all('button[aria-label="Step Test"]')).toHaveLength(0);
+  expect(all('button[aria-label="Step Review"]')).toHaveLength(0);
   expect(byLabel('Step Build')).toBeDefined();
 });
 test('on a phone the rail is a workflow sheet with scope and an add-step sheet, and the toolbar shows scope, title and unsaved dot', () => {
@@ -384,7 +384,7 @@ test('initial read failure shows a retryable error EmptyState with Scope still r
   // Switch back to Global and trigger a save error toast.
   chooseScope('Global (all projects)');
   screen.showWorkflows([FEATURE]);
-  click(byLabel('Delete Test'));
+  click(byLabel('Delete Review'));
   click(byText('Save'));
   await screen.failCall('global.workflows.change', 'slug is locked');
   const toast = document.querySelector<HTMLElement>('div[role="alert"]');

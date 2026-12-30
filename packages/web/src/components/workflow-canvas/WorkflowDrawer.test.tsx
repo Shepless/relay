@@ -157,7 +157,7 @@ test('Output saves what a model step leaves; a review is locked to its verdict, 
   click(openSelect('Output').find((option) => option.textContent === 'Report (Markdown)'));
   expect(drawer.drafts.at(-1)?.steps[0]?.output).toBe('report');
   reset();
-  const review: WorkflowDefinition = { ...FEATURE, steps: [{ ...step('review', []), step_type: 'review', role: 'reviewer' }, DEFAULT_WORKFLOW_TEMPLATES.feature.steps.find((each) => each.step_type === 'command')!] };
+  const review: WorkflowDefinition = { ...FEATURE, steps: [{ ...step('review', []), step_type: 'review', role: 'reviewer' }, DEFAULT_WORKFLOW_TEMPLATES.release.steps.find((each) => each.step_type === 'command')!] };
   renderDrawer({ kind: 'step', step: 'review', label: 'Review' }, PROVIDERS, review);
   const trigger = sheet()?.querySelector<HTMLButtonElement>('[role="combobox"]');
   expect([trigger?.disabled, trigger?.textContent]).toEqual([true, 'Verdict (Review)']);

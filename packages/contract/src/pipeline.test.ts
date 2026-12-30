@@ -40,8 +40,7 @@ test('all nine built-in workflows validate, and only the delivery ones merge', (
       expect(['knowledge', 'post_release_verify']).not.toContain(each.step_name);
       if (isModelStepType(each.step_type)) expect(each).toMatchObject({ timeout_ms: null, idle_timeout_ms: 1_200_000 });
       else {
-        const checkMinutes = ['feature', 'bugfix'].includes(slug) ? 20 : 15;
-        const minutes: Record<string, number> = { test: checkMinutes, verify: 20, merge: 20, publish: 30, human_gate: 1440, release_gate: 1440 };
+        const minutes: Record<string, number> = { verify: 20, merge: 20, publish: 30, human_gate: 1440, release_gate: 1440 };
         expect(each).toMatchObject({ timeout_ms: minutes[each.step_name]! * 60_000, idle_timeout_ms: null });
       }
       // release notes are deterministic, so only the other model steps carry a craft brief
@@ -50,16 +49,15 @@ test('all nine built-in workflows validate, and only the delivery ones merge', (
   }
   // an optional step ships disabled, so a toggle keeps its models
   expect(step(feature, 'human_gate').enabled).toBe(false);
-  // the merge gate tests untested commits, so only Bug fix also checks before merging
-  const checked = Object.values(DEFAULT_WORKFLOW_TEMPLATES).flatMap((each) => each.steps.filter((s) => s.step_name === 'test').map((s) => [each.slug, s.enabled]));
-  expect(checked).toEqual([['feature', false], ['bugfix', true], ['docs', false], ['revert', false], ['quick', false]]);
+  // a delivery workflow checks inside its merge step, so no built-in one carries a command step
+  expect(Object.values(DEFAULT_WORKFLOW_TEMPLATES).filter((each) => each.kind === 'delivery').flatMap((each) => each.steps.filter((s) => s.step_type === 'command'))).toEqual([]);
+  expect(workflowProblems({ ...feature, steps: [...without(feature, 'merge'), step(release, 'verify'), step(feature, 'merge')] })).toEqual(['A delivery workflow checks at its merge step.']);
 });
 
-test('Quick task builds, repairs once and merges without an AI review, its early check optional', () => {
+test('Quick task builds, repairs once and merges without an AI review, without a separate check step', () => {
   const { quick } = DEFAULT_WORKFLOW_TEMPLATES;
-  expect(quick.steps.map((each) => each.step_name)).toEqual(['build', 'test', 'repair', 'merge']);
+  expect(quick.steps.map((each) => each.step_name)).toEqual(['build', 'repair', 'merge']);
   expect(quick).toMatchObject({ kind: 'delivery', onFailure: 'repair_only' });
-  expect(step(quick, 'test').adapter).toBe('project-check');
   expect(step(quick, 'repair').max_retries).toBe(1);
 });
 
@@ -127,7 +125,7 @@ test('parallelModels: 1 anywhere, 2 or 3 only on review steps and read-only thin
   expect(workflowProblems(withStep(ui, 'design', { parallelModels: 2 }))).toEqual(refused('design'));
   expect(workflowProblems(withStep(ui, 'design', { parallelModels: 1 }))).toEqual([]);
   // delivery model steps other than review, and every non-model step
-  for (const name of ['build', 'repair', 'test', 'merge']) expect(workflowProblems(withStep(feature, name, { parallelModels: 2 })), name).toEqual(refused(name));
+  for (const name of ['build', 'repair', 'merge']) expect(workflowProblems(withStep(feature, name, { parallelModels: 2 })), name).toEqual(refused(name));
   expect(workflowProblems(withStep(feature, 'human_gate', { parallelModels: 3 }))).toEqual(refused('human_gate'));
   expect(workflowProblems(withStep(release, release.steps[0]!.step_name, { parallelModels: 2 }))).toEqual(refused(release.steps[0]!.step_name));
   // the width itself is bounded
@@ -144,7 +142,7 @@ test('a playbook brief and output sit only on model steps: a bounded brief, a kn
     { ...investigate, brief: 'x'.repeat(4001), output: 'verdict' },
     { ...review, brief: ' ', output: 'report' },
     { ...investigate, step_name: 'odd', output: 'essay' as NonNullable<WorkflowStep['output']> },
-    { ...step(feature, 'test'), brief: 'Run it.', output: 'none' },
+    { ...step(release, 'verify'), step_name: 'test', brief: 'Run it.', output: 'none' },
   )).toEqual([
     'investigate: brief must be at most 4000 characters', 'investigate: only a review step gives a verdict',
     'review: brief must not be blank (omit it for none)', 'review: a review step\'s output is its verdict',
@@ -177,7 +175,7 @@ test('delivery builds in a worktree and ends in its one merge; thinking never me
     'a delivery workflow builds in a worktree', 'the merge step must be the last step',
   ]);
   expect(workflowProblems({ ...feature, steps: [...without(feature, 'merge'), publish, { ...merge, enabled: false }] })).toEqual([
-    'a delivery workflow needs an enabled merge step', 'a delivery workflow must not publish or gate a release',
+    'a delivery workflow needs an enabled merge step', 'a delivery workflow must not publish or gate a release', 'A delivery workflow checks at its merge step.',
   ]);
   expect(workflowProblems({ ...research, steps: [...research.steps, merge] })).toEqual(['a thinking workflow never merges or publishes']);
   expect(workflowProblems({ ...architecture, steps: [...architecture.steps, step(release, 'release_gate'), step(feature, 'human_gate')] })).toEqual([

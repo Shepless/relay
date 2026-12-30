@@ -39,14 +39,14 @@ test('every built-in, under every onFailure its kind allows and with 0 to 3 mode
   expect(layoutWorkflow(FEATURE)).toEqual(layoutWorkflow(FEATURE)); // deterministic
 });
 
-test('Repair hangs under the last check before it, and under pause_owner the fails edge goes to the owner instead', () => {
+test('Repair hangs under the last check (else the step) before it, and under pause_owner the fails edge goes to the owner instead', () => {
   const { nodes, edges } = layoutWorkflow(FEATURE);
   const at = (id: string) => nodes.find((node) => node.id === id);
-  expect(at('step:repair')?.x).toBe(at('step:test')?.x);
-  expect(edges.filter((edge) => edge.target === 'step:repair').map((edge) => [edge.source, edge.label])).toEqual([['step:test', 'fails'], ['step:review', 'changes needed']]);
+  expect(at('step:repair')?.x).toBe(at('step:review')?.x);
+  expect(edges.filter((edge) => edge.target === 'step:repair').map((edge) => [edge.source, edge.label])).toEqual([['step:review', 'fails'], ['step:review', 'changes needed']]);
   const held = layoutWorkflow({ ...FEATURE, onFailure: 'pause_owner' });
   expect(held.nodes.find((node) => node.id === 'step:repair')?.dashed).toBe(true);
-  expect(held.edges.filter((edge) => edge.kind === 'fails').map((edge) => [edge.source, edge.target])).toEqual([['step:test', 'escalation']]);
+  expect(held.edges.filter((edge) => edge.kind === 'fails').map((edge) => [edge.source, edge.target])).toEqual([['step:review', 'escalation']]);
 });
 
 test('a Trigger-only workflow of every kind shows the + stub, and only a Delivery ending in Merge has none', () => {

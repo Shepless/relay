@@ -179,7 +179,6 @@ const ARCHITECTURE_BRIEF = `Never write implementation code or edit files. Inspe
 const UI_DESIGN_BRIEF = `Never edit project source files. Read the spec, the design tokens and the component library so the new view feels native: extend existing primitives and use semantic tokens. Show realistic content and every applicable state (default, hover, focus, disabled, empty, loading, error). After saving and verifying the mock-up with visual_qa, give a concise spec of the primitives, tokens, responsive layout down to 390px and accessibility notes.`;
 
 const build = (retries: number, brief = BUILD_BRIEF): WorkflowStep => modelStep('build', 'agent', retries, brief);
-const test = (wall: number, enabled = false): WorkflowStep => adapterStep('test', 'command', 'project-check', enabled, 0, wall);
 const repair = (retries: number): WorkflowStep => modelStep('repair', 'repair', retries, REPAIR_BRIEF);
 const REVIEW = modelStep('review', 'review', 1, REVIEW_BRIEF);
 const MERGE = adapterStep('merge', 'merge', 'merge-queue', true, 3, 20);
@@ -195,17 +194,16 @@ const thinking = (slug: string, title: string, usesWorktree: boolean, steps: Wor
 /**
  * The nine built-in workflows, seeded with no models: a step's models come from the owner, the v2 tiers or the
  * signed-in catalog, and a step with none pauses for the owner before dispatch. Optional steps ship disabled: that
- * includes the pre-merge `test`, as the merge gate tests any untested commit. Bug fix keeps it on, so a Check Health
- * speed-up is checked before its independent review.
+ * includes nothing for checks: a delivery workflow checks inside its merge step.
  */
 export const DEFAULT_WORKFLOW_TEMPLATES: Readonly<Record<BuiltInWorkflowSlug, Template>> = {
   feature: delivery('feature', 'Feature', 'repair_then_replan', [
-    build(2), test(20), REVIEW, repair(2), adapterStep('human_gate', 'gate', 'owner-gate', false, 0, 1440), MERGE,
+    build(2), REVIEW, repair(2), adapterStep('human_gate', 'gate', 'owner-gate', false, 0, 1440), MERGE,
   ]),
-  bugfix: delivery('bugfix', 'Bug fix', 'repair_then_replan', [build(1), test(20, true), REVIEW, repair(2), MERGE]),
-  docs: delivery('docs', 'Documentation', 'repair_only', [build(1, DOCS_BRIEF), test(15), repair(1), MERGE]),
-  revert: delivery('revert', 'Revert', 'repair_only', [build(1, REVERT_BRIEF), test(15), repair(1), MERGE]),
-  quick: delivery('quick', 'Quick task', 'repair_only', [build(1, QUICK_BRIEF), test(15), repair(1), MERGE]),
+  bugfix: delivery('bugfix', 'Bug fix', 'repair_then_replan', [build(1), REVIEW, repair(2), MERGE]),
+  docs: delivery('docs', 'Documentation', 'repair_only', [build(1, DOCS_BRIEF), repair(1), MERGE]),
+  revert: delivery('revert', 'Revert', 'repair_only', [build(1, REVERT_BRIEF), repair(1), MERGE]),
+  quick: delivery('quick', 'Quick task', 'repair_only', [build(1, QUICK_BRIEF), repair(1), MERGE]),
   research: thinking('research', 'Research', false, [modelStep('investigate', 'agent', 1, RESEARCH_BRIEF, 'report')]),
   architecture: thinking('architecture', 'Architecture', false, [modelStep('design', 'agent', 1, ARCHITECTURE_BRIEF, 'report')]),
   ui_design: thinking('ui_design', 'UI Design', false, [modelStep('design', 'agent', 1, UI_DESIGN_BRIEF, 'design')]),
@@ -274,7 +272,7 @@ type StepProblemCode =
 
 type WholeProblemCode =
   | 'no_enabled_step' | 'duplicate_step_names' | 'multiple_repair_steps'
-  | 'delivery_needs_worktree' | 'delivery_needs_merge' | 'merge_not_last' | 'delivery_release_step'
+  | 'delivery_needs_worktree' | 'delivery_needs_merge' | 'merge_not_last' | 'delivery_release_step' | 'delivery_check_step'
   | 'non_delivery_repair_step' | 'non_delivery_repair_policy'
   | 'thinking_merges_or_publishes' | 'thinking_release_gate'
   | 'release_review_step' | 'release_human_gate' | 'release_worktree' | 'release_merges' | 'release_notes_step' | 'release_publish_count' | 'release_gate_order'
@@ -418,6 +416,7 @@ function deliveryProblems({ steps, usesWorktree }: WorkflowDefinition): Workflow
   if (!workflowMerges({ steps })) problems.push(problem('delivery_needs_merge', 'a delivery workflow needs an enabled merge step'));
   else if (last?.step_type !== 'merge' || steps.filter((step) => step.step_type === 'merge').length > 1) problems.push(problem('merge_not_last', 'the merge step must be the last step'));
   if (steps.some((step) => isAdapter(step, 'release-publish') || isAdapter(step, 'release-gate'))) problems.push(problem('delivery_release_step', 'a delivery workflow must not publish or gate a release'));
+  if (steps.some((step) => step.step_type === 'command')) problems.push(problem('delivery_check_step', 'A delivery workflow checks at its merge step.'));
   return problems;
 }
 

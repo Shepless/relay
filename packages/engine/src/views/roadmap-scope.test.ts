@@ -112,7 +112,7 @@ test('each slice shows its workflow\'s enabled steps: a run\'s own, else the hos
 
   // The host's workflows arrive: slices with no run yet take its steps, the running one keeps its run's.
   const docs = DEFAULT_WORKFLOW_TEMPLATES.docs;
-  const lean = { ...docs, id: 'w-lean', slug: 'lean', title: 'Lean', builtIn: false, steps: [docs.steps[0], docs.steps[3]] };
+  const lean = { ...docs, id: 'w-lean', slug: 'lean', title: 'Lean', builtIn: false, steps: [docs.steps[0], docs.steps[2]] };
   await engine.session.receive({ type: 'snapshot.workflows', workflows: [lean], catalog: [] });
   await settle();
   const after = names(last(engine.sent));
