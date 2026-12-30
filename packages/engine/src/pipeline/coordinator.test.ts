@@ -1167,7 +1167,7 @@ describe('liveAdapters', () => {
 
   /** GitHub reporting pull request 5 merged, as the `main` and the milestone branch in `at.repo` stand. */
   const merged5 = (at: { repo?: string } = {}) => fakeGitHub((args) => (args.startsWith('pr list --state all')
-    ? { ok: true, stdout: JSON.stringify([{ number: 5, url: 'u5', state: 'MERGED', headRefName: 'h', baseRefName: 'main', ...(at.repo ? { headRefOid: sh(at.repo, 'rev-parse', 'relay/milestone-M1'), mergeCommit: { oid: sh(at.repo, 'rev-parse', 'main') } } : {}) }]) } : undefined));
+    ? { ok: true, stdout: JSON.stringify([{ number: 5, url: 'u5', state: 'MERGED', headRefName: 'h', baseRefName: 'main', ...(at.repo ? { headRefOid: sh(at.repo, 'rev-parse', 'M1/engine'), mergeCommit: { oid: sh(at.repo, 'rev-parse', 'main') } } : {}) }]) } : undefined));
   const openPr = (e: Engine): void => void e.conn.prepare("UPDATE milestones SET pr_number = 5, pr_url = 'u5', pr_state = 'open' WHERE id = ?").run(M1);
 
   test('landing a milestone whose pull request GitHub already merged settles it without testing again', async () => {

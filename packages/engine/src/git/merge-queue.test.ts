@@ -547,15 +547,15 @@ test('pull_request mode pushes the slice, opens, edits and auto-merges its pull 
 
   // Manual merge: the pull request is opened and stays open.
   expect(await runner.run('s1')).toEqual({ status: 'done' });
-  expect(slice(conn, 's1')).toEqual({ branch: 'relay/slice-s1', number: 7, url: 'https://github.com/o/r/pull/7', state: 'open', landed: null });
+  expect(slice(conn, 's1')).toEqual({ branch: 'quick/slice-s1', number: 7, url: 'https://github.com/o/r/pull/7', state: 'open', landed: null });
   // No project check is set: the open pull request says so, and its merge phases ran in order.
   expect(summaryOf('s1')).toEqual({ summary: 'Opened pull request #7; the project check was skipped' });
   expect(watched.phasesOf('s1')).toEqual([['pushing', 'opening_pr']]);
   expect(watched.announced('s1')).toEqual({ took: true, freed: true });
-  expect(sh(origin, 'log', '-1', '--format=%s', 'relay/slice-s1')).toBe('s1');
-  expect(conn.prepare("SELECT pr_pushed_sha AS sha FROM slices WHERE id = 's1'").get()).toEqual({ sha: sh(origin, 'rev-parse', 'relay/slice-s1') });
+  expect(sh(origin, 'log', '-1', '--format=%s', 'quick/slice-s1')).toBe('s1');
+  expect(conn.prepare("SELECT pr_pushed_sha AS sha FROM slices WHERE id = 's1'").get()).toEqual({ sha: sh(origin, 'rev-parse', 'quick/slice-s1') });
   expect(calls).toContain('git fetch origin main');
-  expect(calls.some((call) => call.startsWith('gh pr create --head relay/slice-s1 --base main'))).toBe(true);
+  expect(calls.some((call) => call.startsWith('gh pr create --head quick/slice-s1 --base main'))).toBe(true);
 
   // Auto-merge in a repository that refuses it: noted, not failed.
   setSettings(conn, "pr_merge_mode = 'auto'");
@@ -590,7 +590,7 @@ test('pull_request mode pushes the slice, opens, edits and auto-merges its pull 
     await dispatch;
     await Promise.allSettled([merging.mock.results.at(-1)?.value as unknown]);
     expect.soft(calls.slice(before).at(-1)).toEqual(expect.stringContaining(`gh ${pending}`));
-    expect(conn.prepare("SELECT pr_pushed_sha AS sha FROM slices WHERE id = 's4'").get()).toEqual({ sha: sh(origin, 'rev-parse', 'relay/slice-s4') });
+    expect(conn.prepare("SELECT pr_pushed_sha AS sha FROM slices WHERE id = 's4'").get()).toEqual({ sha: sh(origin, 'rev-parse', 'quick/slice-s4') });
   }
 });
 
@@ -603,7 +603,7 @@ test('a pull request GitHub merges at once stays open while local changes keep i
     if (args.startsWith('pr list')) return { ok: true, stdout: '[]' };
     if (args.startsWith('pr create')) return { ok: true, stdout: 'https://github.com/o/r/pull/7\n' };
     if (args.includes('--auto')) return { ok: false, reason: 'Pull request is in clean status' };
-    sh(repo.repo, 'push', '--quiet', 'origin', 'origin/relay/slice-s1:main');
+    sh(repo.repo, 'push', '--quiet', 'origin', 'origin/quick/slice-s1:main');
     return { ok: true, stdout: '' };
   });
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
@@ -627,14 +627,14 @@ test('re-delivering a slice refuses to overwrite a colleague’s commit on its p
   const clock = testClock();
   const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
   await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' } });
-  sh(repo.repo, 'push', '--quiet', 'origin', 'main:refs/heads/relay/slice-s1');
-  conn.prepare("UPDATE slices SET pr_number = 7, pr_pushed_sha = ? WHERE id = 's1'").run(sh(origin, 'rev-parse', 'relay/slice-s1'));
-  const theirs = colleaguePush(repo.root, repo.repo, origin, 'relay/slice-s1');
+  sh(repo.repo, 'push', '--quiet', 'origin', 'main:refs/heads/quick/slice-s1');
+  conn.prepare("UPDATE slices SET pr_number = 7, pr_pushed_sha = ? WHERE id = 's1'").run(sh(origin, 'rev-parse', 'quick/slice-s1'));
+  const theirs = colleaguePush(repo.root, repo.repo, origin, 'quick/slice-s1');
 
   await drive(runner, clock, 's1');
 
   expect(lastError(conn, 's1')).toEqual({ error: expect.stringContaining('changes Relay did not push') });
-  expect(sh(origin, 'rev-parse', 'relay/slice-s1')).toBe(theirs);
+  expect(sh(origin, 'rev-parse', 'quick/slice-s1')).toBe(theirs);
 });
 
 test('pull_request mode rebases a build onto origin/main, re-tests it, and gives way on a conflict', async () => {
@@ -657,7 +657,7 @@ test('pull_request mode rebases a build onto origin/main, re-tests it, and gives
 
   expect(await runner.run('s1')).toEqual({ status: 'done' });
   expect(retested.map((r) => r.files)).toEqual([['a.txt', 'shared.txt']]);
-  expect(sh(origin, 'log', '-2', '--format=%s', 'relay/slice-s1')).toBe('s1\ntheirs');
+  expect(sh(origin, 'log', '-2', '--format=%s', 'quick/slice-s1')).toBe('s1\ntheirs');
   expect(await runner.run('s2')).toMatchObject({ status: 'held' });
   expect(lastError(conn, 's2')).toEqual({ error: expect.stringContaining('Gave way in the merge queue') });
   expect(slice(conn, 's2')).toMatchObject({ number: null });
@@ -676,13 +676,13 @@ test('milestone_branch mode lands slices one after another on the milestone bran
 
   expect(await runner.run('s1')).toEqual({ status: 'done' });
   expect(await runner.run('s2')).toEqual({ status: 'done' });
-  const preview = (await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', main)).path;
-  expect(sh(repo.repo, 'log', '--format=%s', 'relay/milestone-m1', '-2')).toBe('s2\ns1');
+  const preview = (await worktrees.ensureMilestoneWorktree('m1', 'milestone-m1/engine', main)).path;
+  expect(sh(repo.repo, 'log', '--format=%s', 'milestone-m1/engine', '-2')).toBe('s2\ns1');
   expect([read(preview, 'a.txt'), read(preview, 'b.txt')]).toEqual(['a', 'b']);
   // s2 was built before s1 reached the milestone branch, so it was rebased and tested on it.
   expect(retested.map((r) => r.files)).toEqual([['a.txt', 'b.txt', 'shared.txt']]);
-  expect(conn.prepare("SELECT branch_name AS branch FROM milestones WHERE id = 'm1'").get()).toEqual({ branch: 'relay/milestone-m1' });
-  expect(slice(conn, 's2')).toMatchObject({ landed: 'relay/milestone-m1' });
+  expect(conn.prepare("SELECT branch_name AS branch FROM milestones WHERE id = 'm1'").get()).toEqual({ branch: 'milestone-m1/engine' });
+  expect(slice(conn, 's2')).toMatchObject({ landed: 'milestone-m1/engine' });
   expect([sh(repo.repo, 'rev-parse', 'main'), landed]).toEqual([main, []]);
 });
 
@@ -721,10 +721,26 @@ test.each(['pull_request', 'milestone_branch'])('a quick task in a %s project op
   const main = sh(repo.repo, 'rev-parse', 'main');
 
   expect(await runner.run('q')).toEqual({ status: 'done' });
-  expect(github.calls).toContainEqual(expect.stringContaining('pr create --head relay/slice-q --base main --title Fix the header'));
+  expect(github.calls).toContainEqual(expect.stringContaining('pr create --head quick/fix-the-header --base main --title Fix the header'));
   expect(bodies).toEqual(['Stop the header wrapping\n\nSlice: q\n\nOpened by Relay.']);
   expect(conn.prepare("SELECT pr_number AS pr, pr_state AS state FROM slices WHERE id = 'q'").get()).toEqual({ pr: 7, state: 'open' });
   expect(sh(repo.repo, 'rev-parse', 'main')).toBe(main);
+});
+
+test('a retried pull request keeps the branch saved on the slice, even an old relay/ one', async () => {
+  addOrigin(repo.root, repo.repo);
+  const conn = testProject();
+  setSettings(conn, "delivery_mode = 'pull_request'");
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const github = fakeGitHub((args) => ({ ok: true, stdout: args.startsWith('pr list') ? '[]' : 'https://github.com/o/r/pull/7\n' }));
+  const { queue } = testQueue(conn, worktrees, [], undefined, github.run);
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
+  await startQuick(conn, runner, worktrees);
+  conn.prepare("UPDATE slices SET delivery_branch = 'relay/slice-q' WHERE id = 'q'").run();
+
+  expect(await runner.run('q')).toEqual({ status: 'done' });
+  expect(github.calls).toContainEqual(expect.stringContaining('pr create --head relay/slice-q --base main'));
+  expect(conn.prepare("SELECT delivery_branch AS branch FROM slices WHERE id = 'q'").get()).toEqual({ branch: 'relay/slice-q' });
 });
 
 test('a quick task that cannot open a pull request in a milestone_branch project holds with what to do', async () => {
@@ -783,8 +799,9 @@ test.each(['direct', 'milestone_branch'])('slices queued on one %s lane merge in
   const conn = testProject();
   setSettings(conn, `delivery_mode = '${mode}'`);
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
-  const preview = mode === 'direct' ? repo.repo : (await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', sh(repo.repo, 'rev-parse', 'main'))).path;
-  const branch = mode === 'direct' ? 'main' : 'relay/milestone-m1';
+  const preview = mode === 'direct' ? repo.repo : (await worktrees.ensureMilestoneWorktree('m1', 'milestone-m1/engine', sh(repo.repo, 'rev-parse', 'main'))).path;
+  const branch = mode === 'direct' ? 'main' : 'milestone-m1/engine';
+  if (mode === 'milestone_branch') conn.prepare("UPDATE milestones SET branch_name = ? WHERE id = 'm1'").run(branch);
   const seen = join(repo.root, 'checked');
   // Each setup logs the slice files its tree holds; the check copies that log, so it shows what had run by then.
   const setups = join(repo.root, 'setups');

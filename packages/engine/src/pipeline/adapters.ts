@@ -28,6 +28,7 @@ import type { ReleaseAdapters, ReleaseStepContext } from '../release/runner';
 import type { GateFacts, PublishedImage, PublishPlan } from '../release/publish-plan';
 import { releaseMembers, ReleaseStore } from '../release/store';
 import { withCleanTree } from '../release/clean-tree';
+import { formatSliceBranch, pickAvailableBranch, resolveBranchContext } from '../git/branch-name';
 import { ensureMilestoneBranch, type landMilestoneBranch } from '../git/milestone-branch';
 import { runCommand as runGitHub } from '../git/github';
 import { routeStep, sameRoute, type Availability } from '../routing/router';
@@ -1054,7 +1055,7 @@ type Workplace = { cwd: string; writable: boolean; build?: Worktree };
 async function workplace({ conn, worktrees, now }: LiveDeps, context: StepContext, source: StepSource, elsewhere: boolean): Promise<Workplace> {
   if (source.usesWorktree !== 1) return { cwd: worktrees.project.repoDir, writable: false };
   const build = worktrees.buildFor(context.runId)
-    ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`, (await milestoneBase(conn, worktrees, source.sliceId)) ?? await freshTargetBase(worktrees, runGitHub), { deferSetup: true });
+    ?? await worktrees.createBuild(context.runId, await pickAvailableBranch(worktrees.project.repoDir, formatSliceBranch(resolveBranchContext(conn, { sliceId: source.sliceId }))), (await milestoneBase(conn, worktrees, source.sliceId)) ?? await freshTargetBase(worktrees, runGitHub), { deferSetup: true });
   // Setup is always owed here, never run inside `createBuild`, so it runs below with the step's live `setup` status, signal and heartbeat.
   // Work run elsewhere, or on a replay in conflict, needs no setup now: it stays owed until something on this computer uses the folder.
   if (elsewhere) await worktrees.finishAdoptions(build);

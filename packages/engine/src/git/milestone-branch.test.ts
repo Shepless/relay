@@ -7,7 +7,7 @@ import { addSlice, runtimeRow, scriptedAdapters, testProject, testRunner, workfl
 import { addOrigin, colleaguePush, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
 import type { RunCommand } from './github';
 import { MergeQueue } from './merge-queue';
-import { ensureMilestoneBranch, fastForwardBranch, landMilestoneBranch, milestoneBranchName, pushIfConfigured, syncOpenPrStates } from './milestone-branch';
+import { ensureMilestoneBranch, fastForwardBranch, landMilestoneBranch, pushIfConfigured, syncOpenPrStates } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
 
 let repo: ReturnType<typeof tempRepo>;
@@ -17,7 +17,7 @@ afterEach(() => {
   repo.cleanup();
 });
 
-const BRANCH = 'relay/milestone-m1';
+const BRANCH = 'milestone-m1/engine';
 const never = new AbortController().signal;
 const now = (): number => 7;
 
@@ -37,9 +37,13 @@ async function milestone(run: RunCommand, passes = true, workspaceCommand?: stri
 const branchName = (conn: SqlConnection): unknown => conn.prepare("SELECT branch_name AS branch FROM milestones WHERE id = 'm1'").get();
 const landedOf = (conn: SqlConnection): unknown => conn.prepare("SELECT landed_branch AS landed FROM slices WHERE id = 's1'").get();
 
-test('a milestone branch is named for its code, else its id, and fast-forwards only from where it was', async () => {
-  expect(milestoneBranchName({ id: 'abcdef123456', code: 'M81: v2!' })).toBe('relay/milestone-M81-v2');
-  expect(milestoneBranchName({ id: 'abcdef123456', code: null })).toBe('relay/milestone-abcdef12');
+test('a new milestone branch is named for its epic, else its code, and a saved name is kept; fast-forwards only from where it was', async () => {
+  const conn = testProject();
+  const names = testWorktrees(conn, repo.root, repo.repo);
+  conn.db.exec("INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES ('m2', 'M2', 'Names', 2, 1, 1), ('m3', 'M3', 'Kept', 3, 1, 1)");
+  conn.db.exec("INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, milestone_id, updated_at) VALUES ('e1', 'github', 'o/r', 'issue', 'I_9', '#9', 'u', 't', 'm2', 1)");
+  expect((await ensureMilestoneBranch(conn, names, { id: 'm2', code: 'M2', branchName: null })).branch).toBe('gh-9/names');
+  expect((await ensureMilestoneBranch(conn, names, { id: 'm3', code: 'M3', branchName: 'relay/milestone-M3' })).branch).toBe('relay/milestone-M3');
   const first = repo.repo;
   const from = sh(first, 'rev-parse', 'main');
   sh(first, 'checkout', '--quiet', '-b', 'side');

@@ -3,6 +3,7 @@
 // open pull requests Relay raised once GitHub reports them merged or closed.
 import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { realpath } from 'node:fs/promises';
+import { formatMilestoneBranch, pickAvailableBranch, resolveBranchContext } from './branch-name';
 import { backToBranch, changedPaths, currentBranch, gitStatus, gitTest, isAncestor, refOf, revParse, runGit } from './git';
 import { listPullRequestsForSync, probeGitHub, pushBranch, pushLeaseFor, upsertPullRequest, type PullRequestRef, type RunCommand } from './github';
 import type { Worktree, Worktrees } from './worktrees';
@@ -33,12 +34,6 @@ const OPEN_MILESTONE_PRS = "SELECT id, pr_number AS number FROM milestones WHERE
 const SET_SLICE_PR_STATE = 'UPDATE slices SET pr_state = ?, landed_branch = ? WHERE id = ?';
 const SET_MILESTONE_PR_STATE = 'UPDATE milestones SET pr_state = ? WHERE id = ?';
 
-/** `relay/milestone-<code>`, or `relay/milestone-<first 8 of the id>` for a milestone with no usable code. */
-export function milestoneBranchName(milestone: { readonly id: string; readonly code: string | null }): string {
-  const code = (milestone.code ?? '').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
-  return `relay/milestone-${code || milestone.id.slice(0, 8)}`;
-}
-
 /**
  * The milestone's branch and its managed preview worktree, made from the target branch on first use and recorded in
  * `milestones.branch_name`. One already there is returned as it is, its folder restored if it was lost.
@@ -46,7 +41,11 @@ export function milestoneBranchName(milestone: { readonly id: string; readonly c
 export async function ensureMilestoneBranch(
   conn: SqlConnection, worktrees: Worktrees, milestone: { readonly id: string; readonly code: string | null; readonly branchName: string | null },
 ): Promise<{ readonly branch: string; readonly worktree: Worktree }> {
-  const branch = milestone.branchName ?? milestoneBranchName(milestone);
+  // A saved name is kept verbatim: its pull request and checkouts already use it.
+  const branch = milestone.branchName ?? await pickAvailableBranch(
+    worktrees.project.repoDir,
+    formatMilestoneBranch({ ...resolveBranchContext(conn, { milestoneId: milestone.id }), fallbackId: milestone.id }),
+  );
   const worktree = await worktrees.ensureMilestoneWorktree(milestone.id, branch, await worktrees.mainHead());
   conn.transaction(() => (conn.prepare(SET_BRANCH).run(branch, milestone.id), conn.changed('milestones', milestone.id)));
   return { branch, worktree };

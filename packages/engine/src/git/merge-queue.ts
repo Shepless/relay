@@ -14,6 +14,7 @@ import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
 import { backToBranch, changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit, UNTESTED_REF } from './git';
 import { enableAutoMerge, pushBranch, pushLeaseFor, readPullRequest, runCommand, upsertPullRequest, type RunCommand } from './github';
 import { publishBatch, recoverCarried, stackBatch } from './merge-batch';
+import { formatSliceBranch, pickAvailableBranch, resolveBranchContext } from './branch-name';
 import { ensureMilestoneBranch, fastForwardBranch, followPushedTip, pushIfConfigured, syncTargetBranch } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
 
@@ -86,8 +87,9 @@ const LAST_EDIT_OR_CHECK = `SELECT step_type AS type, outcome, json_extract(conf
   WHERE run_id = ? AND (step_type IN ('agent', 'repair', 'command') OR json_extract(config_json, '$.checked') = 1)
   ORDER BY rowid DESC LIMIT 1`;
 const HEAD_SLICE = 'SELECT slice_id AS sliceId FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL ORDER BY merge_queue_seq LIMIT 1';
-const PUSHED = 'SELECT pr_number AS prNumber, pr_pushed_sha AS pushedSha FROM slices WHERE id = ?';
+const PUSHED = 'SELECT pr_number AS prNumber, pr_pushed_sha AS pushedSha, delivery_branch AS deliveryBranch FROM slices WHERE id = ?';
 const SET_PUSHED = 'UPDATE slices SET pr_pushed_sha = ? WHERE id = ?';
+const SET_PUSHED_BRANCH = 'UPDATE slices SET pr_pushed_sha = ?, delivery_branch = ? WHERE id = ?';
 const SET_MILESTONE_PUSHED = 'UPDATE milestones SET pr_pushed_sha = ? WHERE id = ?';
 const SET_LANDED = 'UPDATE slices SET landed_branch = ? WHERE id = ?';
 const SET_LANDED_TIP = 'UPDATE slices SET landed_to = ? WHERE id = ?';
@@ -694,7 +696,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   }
 
   /**
-   * Pushes the slice's commits as `relay/slice-<id>`, opens (or updates) its pull request on the target branch and, when
+   * Pushes the slice's commits on its human-friendly branch (saved as `delivery_branch`), opens (or updates) its pull request on the target branch and, when
    * the project merges by itself, asks GitHub to merge it. A repository that refuses auto-merge leaves the pull request
    * open for the owner; a failed push or pull request fails the step, which a retry repeats safely. One merged at once has
    * its commits fetched and the local target branch fast-forwarded to them, and says what the target moved by; while the
@@ -710,15 +712,16 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
       return (this.options.run ?? runCommand)(...command);
     };
     const repo = worktrees.project.repoDir;
-    const branch = `relay/slice-${context.sliceId.slice(0, 8)}`;
     const { title, intent } = this.deliveryOf(context.sliceId);
     const body = [intent, `Slice: ${context.sliceId}`, 'Opened by Relay.'].filter(Boolean).join('\n\n');
-    const last = conn.prepare(PUSHED).get(context.sliceId) as { prNumber: number | null; pushedSha: string | null };
+    const last = conn.prepare(PUSHED).get(context.sliceId) as { prNumber: number | null; pushedSha: string | null; deliveryBranch: string | null };
+    // A branch saved by an earlier push (or an older Relay) is reused verbatim so a retry updates the same pull request.
+    const branch = last.deliveryBranch ?? await pickAvailableBranch(repo, formatSliceBranch(resolveBranchContext(conn, { sliceId: context.sliceId })));
     this.record(context, 'pushing');
     const pushed = await pushBranch(repo, run, branch, tip, pushLeaseFor(last.pushedSha, last.prNumber));
     if (!pushed.ok) return refused(lane, `Could not push ${branch}: ${pushed.reason}`);
     // Recorded before the pull request: a failure past here must not forget what `origin` now holds.
-    conn.transaction(() => conn.prepare(SET_PUSHED).run(tip, context.sliceId));
+    conn.transaction(() => conn.prepare(SET_PUSHED_BRANCH).run(tip, branch, context.sliceId));
     this.record(context, 'opening_pr');
     const pr = await upsertPullRequest(repo, run, { head: branch, base: lane.target, title: title.trim() || `Relay: ${context.sliceId}`, body });
     this.assertOpen(context, 'auto-merge');
