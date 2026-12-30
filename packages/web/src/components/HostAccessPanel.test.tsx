@@ -176,3 +176,14 @@ test('the suggested preview domain is the parent, never an address, a private na
   ];
   for (const [host, expected] of cases) expect(suggestPreviewDomain(host), host).toBe(expected);
 });
+test('a Public URL is saved as a bare https origin and a bad one blocks Save; the webhook warning sits under the URL', async () => {
+  const screen = render();
+  await screen.answer({ access: access({ publicUrl: 'https://relay.acme.dev', webhooks: { ...NO_WEBHOOKS, url: 'https://relay.acme.dev/api/webhooks/github', state: 'blocked', attentionCount: 1, attention: [{ repo: 'acme/api', state: 'blocked', problem: 'delivery_blocked', detail: null, lastResponseCode: 302, lastDeliveryAt: null, sharedProjects: 1 }] } }) });
+  expect(text()).toContain('Blocked by sign-in');
+  expect(text()).toContain('acme/api');
+  type('Public URL', 'http://relay.acme.dev/x');
+  expect(button('Save & apply').disabled).toBe(true);
+  type('Public URL', ' https://hooks.acme.dev/ ');
+  press('Save & apply');
+  expect(screen.calls().at(-1)).toEqual({ op: 'set', listenMode: 'local', authMode: 'local', previewDomain: null, publicUrl: 'https://hooks.acme.dev' });
+});

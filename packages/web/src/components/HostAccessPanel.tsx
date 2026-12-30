@@ -1,20 +1,23 @@
-import type { RpcInput, RpcOutput } from '@relay-v3/contract';
-import { Fragment, useId, useMemo, useState } from 'react';
+import { githubWebhookNotice, githubWebhookUrl, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
 import { ConfirmModal } from '../ui/modal';
 import { Button } from './relay/Button';
 import { ChoiceCards } from './relay/ChoiceCards';
 import { Callout, Skeleton } from './relay/Extras';
 import { Field, Input } from './relay/Form';
 import { Icon, Spinner } from './relay/Icon';
-import { FlatGroup } from './relay/Panel';
+import { FlatGroup, FlatList, FlatListRow } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { StatusIcon } from './relay/Status';
+import { isPublicHostname, nextRecheckDelay, publicUrlCheck, suggestPublicUrl } from './host-webhooks';
 import { useDraft, useRemote } from './SettingsPanel';
 
 type Access = RpcOutput<'global.host.access'>['access'];
+type Webhooks = Access['webhooks'];
 type Change = Extract<RpcInput<'global.host.access'>, { op: 'set' }>;
 type Reach = 'local' | 'network';
 type Method = 'token' | 'cloudflare';
@@ -30,6 +33,7 @@ interface Form {
   readonly audience: string;
   readonly emails: string;
   readonly previewDomain: string;
+  readonly publicUrl: string;
 }
 
 const list = (text: string): string[] => text.split(/[,\n]/).map((part) => part.trim()).filter((part) => part !== '');
@@ -41,17 +45,16 @@ const formOf = (access: Access): Form => ({
   audience: access.cloudflare?.audience.join(', ') ?? '',
   emails: access.cloudflare?.allowedEmails.join(', ') ?? '',
   previewDomain: access.previewDomain ?? '',
+  publicUrl: access.publicUrl ?? '',
 });
 
 /** Registrable suffixes with two labels, where the parent of `relay.co.uk` is the host itself, never `co.uk`. */
 const TWO_PART_TLDS: ReadonlySet<string> = new Set(['co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'me.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'co.jp', 'com.br', 'com.sg', 'co.za', 'co.in', 'com.mx']);
-const PRIVATE_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa', '.ts.net'];
 
 /** The parent domain of the host Relay is opened on, as a wildcard preview domain guess; null where no public parent exists (IPs, localhost, private suffixes, single labels). */
 export function suggestPreviewDomain(hostname: string): string | null {
   const host = hostname.trim().toLowerCase().replace(/\.$/, '');
-  if (!host.includes('.') || host.includes(':') || host.includes('[') || /^\d+(?:\.\d+){3}$/.test(host)) return null;
-  if (host === 'localhost' || PRIVATE_SUFFIXES.some((suffix) => host.endsWith(suffix))) return null;
+  if (!isPublicHostname(host)) return null;
   const labels = host.split('.');
   if (labels.length === 2) return TWO_PART_TLDS.has(host) ? null : host;
   return labels.length === 3 && TWO_PART_TLDS.has(labels.slice(1).join('.')) ? host : labels.slice(1).join('.');
@@ -59,10 +62,11 @@ export function suggestPreviewDomain(hostname: string): string | null {
 
 /** Why the form cannot be applied: a network listener needs a sign-in that can actually let someone in, and the server refuses the same. */
 const blocker = (form: Form): string | null =>
-  form.reach === 'network' && form.method === 'cloudflare' && (form.teamDomain.trim() === '' || list(form.audience).length === 0) ? 'Cloudflare Access needs a team domain and at least one audience tag before Relay listens on the network.' : null;
+  publicUrlCheck(form.publicUrl).problem ?? (form.reach === 'network' && form.method === 'cloudflare' && (form.teamDomain.trim() === '' || list(form.audience).length === 0) ? 'Cloudflare Access needs a team domain and at least one audience tag before Relay listens on the network.' : null);
 
 /** The change that applies `form`; what the environment fixes is left out, as the server would refuse it. */
-function changeOf(form: Form, { envManaged }: Access): Change {
+function changeOf(form: Form, access: Access): Change {
+  const { envManaged } = access;
   const authMode = form.reach === 'local' ? 'local' : form.method;
   return {
     op: 'set',
@@ -72,6 +76,7 @@ function changeOf(form: Form, { envManaged }: Access): Change {
       ...(authMode === 'cloudflare' ? { cloudflare: { teamDomain: form.teamDomain.trim(), audience: list(form.audience), allowedEmails: list(form.emails) } } : {}),
     }),
     // A local listener serves previews on loopback proxy ports, so a domain left over from network mode must not stay active unseen.
+    ...(publicUrlCheck(form.publicUrl).value === (access.publicUrl ?? null) ? {} : { publicUrl: publicUrlCheck(form.publicUrl).value }),
     ...(envManaged.previewDomain ? {} : { previewDomain: form.reach === 'local' || form.previewDomain.trim() === '' ? null : form.previewDomain.trim() }),
   };
 }
@@ -109,6 +114,12 @@ function AccessLoading() {
       <FlatGroup label="Previews" className="pt-0 first:pt-0 max-md:-mx-4">
         <div className={HAIRLINE_ROWS}>
           <SkeletonRow labelW="w-1/4" descW="w-3/5" controlW="w-36" />
+        </div>
+      </FlatGroup>
+      <FlatGroup label="Instant pull request alerts" className="pt-0 first:pt-0 max-md:-mx-4">
+        <div className={HAIRLINE_ROWS}>
+          <SkeletonRow labelW="w-1/5" descW="w-2/5" controlW="w-64" />
+          <SkeletonRow labelW="w-1/4" descW="w-1/2" controlW="w-72" />
         </div>
       </FlatGroup>
     </div>
@@ -179,6 +190,7 @@ function AccessForm({ access, saved, saving, error, onApply, onRotate }: AccessF
           <PreviewDomainGroup readOnly={envManaged.previewDomain} form={form} onChange={set} />
         </>
       )}
+      <InstantAlertsGroup access={access} form={form} onChange={set} />
       {envManaged.any && <EnvNotice vars={envManaged.vars} />}
       <AccessFooter editable={editable} dirty={dirty} saving={saving} error={error} problem={problem} onDiscard={() => setForm(saved)} onSave={() => void onApply(changeOf(form, access))} />
     </div>
@@ -411,5 +423,249 @@ function CloudflareRows({ form, locked, onChange }: { readonly form: Form; reado
       )}
       <span className="small text-muted-foreground">Relay only reads Cloudflare&apos;s public <code>/cdn-cgi/access/certs</code> URL — no Cloudflare API key is needed.</span>
     </div>
+  );
+}
+
+type Hooks = RpcOutput<'global.host.access'>;
+type ConnectedRow = NonNullable<Hooks['connectedWebhooks']>['repos'][number];
+const CONNECTED_PAGE = 20;
+
+const isWaiting = (webhooks: Webhooks): boolean => webhooks.url !== null && (webhooks.state === 'pending' || webhooks.state === 'registered') && webhooks.attention.length === 0;
+
+/** The webhook health shown: a fresher read than `access` once a re-check or the waiting poll answered, until `access` itself is replaced. */
+function useLiveWebhooks(access: Access): readonly [Webhooks, (output: Hooks) => void, boolean, () => void] {
+  const socket = useTransport();
+  const [fresh, setFresh] = useState<{ readonly base: Access; readonly webhooks: Webhooks } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const webhooks = fresh?.base === access ? fresh.webhooks : access.webhooks;
+  const apply = useCallback((output: Hooks) => setFresh({ base: access, webhooks: output.access.webhooks }), [access]);
+  const waiting = isWaiting(webhooks);
+  const delay = waiting ? nextRecheckDelay(attempt) : null;
+  const latest = useRef(apply);
+  latest.current = apply;
+  useEffect(() => {
+    if (!waiting) { setAttempt(0); return undefined; }
+    if (delay === null) return undefined;
+    // Bounded by nextRecheckDelay: one read every 2 s, stopping after 30 s; the timer dies with the group.
+    const timer = setTimeout(() => {
+      socket.call('global.host.access', { op: 'get' }).then((output) => latest.current(output), () => undefined).finally(() => setAttempt((n) => n + 1));
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [waiting, delay, attempt, socket]);
+  return [webhooks, apply, waiting && delay === null, () => setAttempt(0)];
+}
+
+/** One calm group for instant alerts: the public address, the webhook URL with its warning right underneath, and counts instead of a repository wall. */
+function InstantAlertsGroup({ access, form, onChange }: { readonly access: Access; readonly form: Form; readonly onChange: (patch: Partial<Form>) => void }) {
+  const socket = useTransport();
+  const [webhooks, apply, stalled, restart] = useLiveWebhooks(access);
+  const [checking, setChecking] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const typed = publicUrlCheck(form.publicUrl).value;
+  const url = webhooks.url ?? (typed === null ? null : githubWebhookUrl(typed));
+  const copy = (text: string) => {
+    setFailure(null);
+    if (navigator.clipboard === undefined) { setFailure('Copy failed: No clipboard outside a secure context'); return; }
+    navigator.clipboard.writeText(text).then(() => setCopied(text), (cause: unknown) => setFailure(`Copy failed: ${messageOf(cause)}`));
+  };
+  const recheck = () => {
+    setChecking(true);
+    setFailure(null);
+    socket.call('global.host.access', { op: 'recheckWebhooks' }).then(
+      (output) => { apply(output); restart(); },
+      (cause: unknown) => setFailure(`Check failed: ${messageOf(cause)}`),
+    ).finally(() => setChecking(false));
+  };
+  const copiedUrl = url !== null && copied === url;
+  return (
+    <FlatGroup label="Instant pull request alerts" className="pt-0 first:pt-0 max-md:-mx-4">
+      <div className={HAIRLINE_ROWS}>
+        <PublicUrlField form={form} onChange={onChange} />
+        <div className="flex min-w-0 flex-col gap-2 py-3">
+          <span className="label">Webhook URL</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <code aria-label="Webhook URL" className="min-w-0 break-all rounded-md border border-field-edge bg-composer px-2.5 py-1 text-xs tabular-nums">{url ?? 'https://<your public URL>/api/webhooks/github'}</code>
+            <Button size="sm" icon={copiedUrl ? 'check' : 'copy'} disabled={url === null} onClick={() => url !== null && copy(url)}>{copiedUrl ? 'Copied' : 'Copy'}</Button>
+          </div>
+          <WebhookWarning webhooks={webhooks} stalled={stalled} checking={checking} copied={copied} onRecheck={recheck} onCopy={copy} />
+          {failure !== null && <span role="alert" className="small text-destructive">{failure}</span>}
+          <WebhookSummary webhooks={webhooks} checking={checking} onRecheck={recheck} />
+        </div>
+        {webhooks.attention.length > 0 && <AttentionRows rows={webhooks.attention} busy={checking} onRetry={recheck} />}
+        {webhooks.verifiedCount > 0 && <ConnectedRepos total={webhooks.verifiedCount} />}
+      </div>
+    </FlatGroup>
+  );
+}
+
+function PublicUrlField({ form, onChange }: { readonly form: Form; readonly onChange: (patch: Partial<Form>) => void }) {
+  const inputId = useId();
+  const { problem } = publicUrlCheck(form.publicUrl);
+  const suggested = suggestPublicUrl(window.location);
+  return (
+    <div className="flex min-w-0 flex-col gap-2 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label htmlFor={inputId} className="label">Public URL</label>
+        {suggested !== null && form.publicUrl.trim() !== suggested && <Button size="sm" variant="ghost" onClick={() => onChange({ publicUrl: suggested })}>Use {suggested}</Button>}
+      </div>
+      <Input id={inputId} aria-label="Public URL" code invalid={problem !== null} placeholder="https://relay.example.com" className="w-full md:w-96" value={form.publicUrl} onChange={(event) => onChange({ publicUrl: event.target.value })} />
+      {problem === null
+        ? <span className="small text-muted-foreground">The https address GitHub can reach this Relay on, such as a Cloudflare Tunnel. Just the origin, no path.</span>
+        : <span role="alert" className="small flex items-start gap-1.5 text-destructive"><Icon name="circle-alert" size={14} className="mt-0.5 shrink-0" />{problem}</span>}
+    </div>
+  );
+}
+
+/** Waiting wording: shimmering while re-checks run, then calm advice once the 30 s budget is spent. */
+const WAITING_COPY = {
+  live: { title: 'Waiting for GitHub…', description: undefined },
+  stalled: { title: 'GitHub hasn’t reached Relay yet', description: 'No test message arrived. Check that your tunnel is running and points at this Relay. Alerts still arrive through background checks meanwhile.' },
+} as const;
+
+interface WarningProps {
+  readonly webhooks: Webhooks;
+  readonly stalled: boolean;
+  readonly checking: boolean;
+  readonly copied: string | null;
+  readonly onRecheck: () => void;
+  readonly onCopy: (text: string) => void;
+}
+
+/** The one warning for every non-healthy state, directly under the Webhook URL; wording comes from the contract. */
+function WebhookWarning({ webhooks, stalled, checking, copied, onRecheck, onCopy }: WarningProps) {
+  const blocked = webhooks.attention.some((row) => row.problem === 'delivery_blocked');
+  const notice = githubWebhookNotice({ state: webhooks.state, problem: blocked ? 'delivery_blocked' : null });
+  if (notice === null) return null;
+  const look = lookOf(blocked, isWaiting(webhooks), stalled);
+  return (
+    <div role={notice.tone === 'destructive' ? 'alert' : 'status'}>
+      <Callout
+        tone={notice.tone}
+        icon={look.icon}
+        title={look.title ?? notice.title}
+        description={look.description ?? notice.description}
+        actions={look.actions === 'none' ? undefined : <WarningActions blocked={look.actions === 'blocked'} path={webhooks.bypassPath} checking={checking} copied={copied} onRecheck={onRecheck} onCopy={onCopy} />}
+      >
+        {look.shimmer ? <Skeleton className="mt-1 h-1 w-full" /> : null}
+      </Callout>
+    </div>
+  );
+}
+
+/** Icon, wording override and buttons for a warning: blocked by sign-in, still waiting, or the 30 s wait spent. */
+function lookOf(blocked: boolean, waiting: boolean, stalled: boolean) {
+  if (blocked) return { icon: 'shield', title: undefined, description: undefined, actions: 'blocked', shimmer: false } as const;
+  if (!waiting) return { icon: 'triangle-alert', title: undefined, description: undefined, actions: 'none', shimmer: false } as const;
+  return { icon: 'clock', ...WAITING_COPY[stalled ? 'stalled' : 'live'], actions: stalled ? 'recheck' : 'none', shimmer: !stalled } as const;
+}
+
+interface ActionsProps { readonly blocked: boolean; readonly path: string; readonly checking: boolean; readonly copied: string | null; readonly onRecheck: () => void; readonly onCopy: (text: string) => void }
+
+function WarningActions({ blocked, path, checking, copied, onRecheck, onCopy }: ActionsProps) {
+  return (
+    <>
+      <Button size="sm" icon="rotate-cw" loading={checking} onClick={onRecheck}>Check again</Button>
+      {blocked && <Button size="sm" variant="ghost" icon="copy" onClick={() => onCopy(path)}>{copied === path ? 'Copied' : 'Copy path'}</Button>}
+    </>
+  );
+}
+
+/** Exact counts instead of a repository wall: "N connected · M need attention". */
+function WebhookSummary({ webhooks, checking, onRecheck }: { readonly webhooks: Webhooks; readonly checking: boolean; readonly onRecheck: () => void }) {
+  if (webhooks.totalCount === 0 || isWaiting(webhooks)) return null;
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums">
+      <StatusIcon tone="completed" size={14} /><span>{webhooks.verifiedCount} connected</span>
+      {webhooks.attentionCount > 0 && <><span aria-hidden="true">·</span><Icon name="triangle-alert" size={14} className="text-warning" /><span>{webhooks.attentionCount} need attention</span><Button size="sm" variant="ghost" icon="rotate-cw" loading={checking} onClick={onRecheck}>Check again</Button></>}
+    </div>
+  );
+}
+
+function AttentionRows({ rows, busy, onRetry }: { readonly rows: Webhooks['attention']; readonly busy: boolean; readonly onRetry: () => void }) {
+  return (
+    <div className="py-1">
+      <FlatList aria-label="Repositories needing attention">
+        {rows.map((row) => (
+          <FlatListRow key={row.repo}>
+            <div className="flex min-w-0 items-center gap-3 py-2 max-md:px-4 md:px-3">
+              <Icon name="triangle-alert" size={14} className="shrink-0 text-warning" />
+              <div className="flex min-w-0 flex-1 flex-col">
+                <code className="text-xs break-all">{row.repo}</code>
+                <span className="small text-muted-foreground">{row.detail ?? (row.lastResponseCode === null ? 'Alerts still arrive through background checks.' : `GitHub's last delivery got ${row.lastResponseCode}.`)}</span>
+              </div>
+              <Button size="sm" loading={busy} onClick={onRetry}>{row.problem?.startsWith('delivery_') ? 'Check again' : 'Try again'}</Button>
+            </div>
+          </FlatListRow>
+        ))}
+      </FlatList>
+    </div>
+  );
+}
+
+function ConnectedRepoRow({ row }: { readonly row: ConnectedRow }) {
+  return (
+    <FlatListRow>
+      <div className="flex min-w-0 items-center gap-3 py-2 max-md:px-4 md:px-3">
+        <StatusIcon tone="completed" size={14} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <code className="text-xs break-all">{row.repo}</code>
+          <span className="small text-muted-foreground">{row.sharedProjects} {row.sharedProjects === 1 ? 'project' : 'projects'} · {row.lastDeliveryAt === null ? 'no deliveries yet' : `last delivery ${new Date(row.lastDeliveryAt).toLocaleString()}`}</span>
+        </div>
+      </div>
+    </FlatListRow>
+  );
+}
+
+function ConnectedFooter({ shown, total, onMore }: { readonly shown: number; readonly total: number; readonly onMore: () => void }) {
+  return (
+    <>
+      {shown === 0 && <span className="small text-muted-foreground">No connected repository matches.</span>}
+      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+        <span>Showing {shown} of {total}</span>
+        {shown < total && <Button size="sm" variant="ghost" onClick={onMore}>Show {Math.min(CONNECTED_PAGE, total - shown)} more</Button>}
+      </div>
+    </>
+  );
+}
+
+/** Healthy repositories load only once this is opened, one searchable page at a time, so a host with hundreds never draws them all. */
+function ConnectedRepos({ total }: { readonly total: number }) {
+  const socket = useTransport();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState<{ readonly query: string; readonly total: number; readonly repos: readonly ConnectedRow[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const seq = useRef(0);
+  const load = useCallback((text: string, offset: number) => {
+    const id = ++seq.current;
+    setError(null);
+    socket.call('global.host.access', { op: 'connectedWebhooks', query: text, offset, limit: CONNECTED_PAGE }).then(
+      ({ connectedWebhooks }) => {
+        if (id !== seq.current || connectedWebhooks === undefined) return;
+        setPage((previous) => ({ query: text, total: connectedWebhooks.total, repos: offset === 0 || previous === null ? connectedWebhooks.repos : [...previous.repos, ...connectedWebhooks.repos] }));
+      },
+      (cause: unknown) => { if (id === seq.current) setError(messageOf(cause)); },
+    );
+  }, [socket]);
+  useEffect(() => {
+    if (open) load(query.trim(), 0);
+    return () => { seq.current += 1; };
+  }, [open, query, load]);
+  const shown = page?.repos ?? [];
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="py-2">
+      <CollapsibleTrigger className="flex min-h-8 items-center gap-2 rounded-md text-sm text-muted-foreground hover:text-foreground">
+        <Icon name="chevron-down" size={14} className={cn('transition-transform duration-150', !open && '-rotate-90')} />
+        {open ? 'Hide' : 'Show'} connected repositories
+      </CollapsibleTrigger>
+      <CollapsibleContent className="flex flex-col gap-2 pt-2">
+        <Input icon="search" aria-label="Filter connected repositories" placeholder="Filter repositories" className="w-full md:w-80" value={query} onChange={(event) => setQuery(event.target.value)} />
+        {error !== null && <span role="alert" className="small text-destructive">{error}</span>}
+        {page === null && error === null && <Skeleton className="h-8 w-full" />}
+        <FlatList aria-label="Connected repositories">{shown.map((row) => <ConnectedRepoRow key={row.repo} row={row} />)}</FlatList>
+        {page !== null && <ConnectedFooter shown={shown.length} total={page.total || total} onMore={() => load(page.query, shown.length)} />}
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
