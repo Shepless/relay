@@ -41,7 +41,7 @@ const progress = () => dialog()?.textContent?.match(/\d of \d/)?.[0];
 const alert = () => dialog()?.querySelector('[role="alert"]')?.textContent;
 const HOST = { version: '3.0.0', updateAvailable: null, projectsDir: '/home/me/dev' };
 const inspection = (over: object = {}) => ({
-  path: '/home/me/dev/shop', name: 'shop', branch: 'main', detectedChecks: [{ cwd: '.', command: 'npm test' }],
+  path: '/home/me/dev/shop', name: 'shop', branch: 'main',
   branches: ['main', 'dev'], envFiles: ['.env.local'], aiDocFiles: ['CLAUDE.md'], legacyRelay: null, ...over,
 });
 type Wire = ReturnType<typeof renderOnWire>;

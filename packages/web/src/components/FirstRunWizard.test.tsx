@@ -67,7 +67,7 @@ test('walks the three steps: scan with auto-add, debounced folder inspection, th
   expect(app.calls('global.projects.browse')).toHaveLength(0);
   await act(async () => void vi.advanceTimersByTime(300));
   expect(inputOf(app.calls('global.projects.browse')[0])).toEqual({ op: 'inspect', path: '~/dev/my-app' });
-  await app.answer('global.projects.browse', { path: '/home/me/dev/my-app', entries: [], inspection: { path: '/home/me/dev/my-app', name: 'my-app', branch: 'main', detectedChecks: [{ cwd: '.', command: 'npm run check' }], branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null } });
+  await app.answer('global.projects.browse', { path: '/home/me/dev/my-app', entries: [], inspection: { path: '/home/me/dev/my-app', name: 'my-app', branch: 'main', branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null } });
   click('Add & continue');
   expect(inputOf(app.calls('global.projects.add')[0])).toEqual({ op: 'folder', path: '/home/me/dev/my-app' });
   await app.answer('global.projects.add', { projectId: 'p1', said: null });
@@ -161,7 +161,7 @@ test('a folder that is not a repository shows the reason and keeps Add & continu
   expect(text()).toContain('No git repository at ~/nowhere.');
   expect(button('Add & continue').disabled).toBe(true);
 });
-const found = (branch: string | null) => ({ path: '/home/me/app', entries: [], inspection: { path: '/home/me/app', name: 'app', branch, detectedChecks: [], branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null } });
+const found = (branch: string | null) => ({ path: '/home/me/app', entries: [], inspection: { path: '/home/me/app', name: 'app', branch, branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null } });
 
 test.each([
   ['a known branch', 'main', 'Branch main'],
