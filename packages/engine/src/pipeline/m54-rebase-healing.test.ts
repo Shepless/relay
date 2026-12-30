@@ -82,6 +82,47 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
   expect(rollbackRefs()).toBe('');
 }, 30_000);
 
+test('a build failing its check at the merge on an unmoved main is repaired in place, never rebased, and lands on the next merge', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const repairs: string[] = [];
+  let buildTip = '';
+  const engine = assembleEngine({
+    root, repo,
+    // No pre-review test step: the merge's own check is the first to run.
+    workflows: [twoFamilyFlow('feature', { review: { enabled: false }, test: { enabled: false } })],
+    onTurn({ cwd, prompt }) {
+      if (prompt.includes('Slice s-fix') && read(cwd, 'fix.txt') === null) return writeIn(cwd, 'fix.txt', 'broken\n');
+      repairs.push(prompt);
+      // The repair runs on the build exactly as merged-and-checked: no rebase moved its tip.
+      buildTip = sh(cwd, 'rev-parse', 'HEAD');
+      writeIn(cwd, 'fix.txt', 'fixed\n');
+    },
+  });
+  cleanups.push(() => engine.close());
+  seedProject(engine.conn, 'if ! grep -q fixed fix.txt; then echo "FAIL fix.txt: not fixed"; exit 1; fi');
+  const main = sh(repo, 'rev-parse', 'main');
+
+  addPlannedSlice(engine.conn, 's-fix', 'feature');
+  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-fix' as SliceId });
+  await waitUntil(() => sliceRow(engine.conn, 's-fix').state === 'completed');
+  const dispatches = engine.conn.prepare(`SELECT d.step_name AS step, d.failure_kind AS kind, json_extract(d.config_json, '$.mergeCheck.basis') AS basis
+    FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE r.slice_id = 's-fix' ORDER BY d.rowid`).all();
+  expect(dispatches).toEqual([
+    { step: 'build', kind: null, basis: null }, { step: 'merge', kind: 'tests_failed', basis: 'as_built' },
+    { step: 'check_repair', kind: null, basis: null }, { step: 'merge', kind: null, basis: 'as_built' },
+  ]);
+  expect(repairs).toHaveLength(1);
+  expect(repairs[0]).toContain('FAIL fix.txt: not fixed');
+  expect(repairs[0]).not.toMatch(/replayed onto|rebased/i);
+  // The repair started from the build's own commit on the unmoved main, with no rollback refs saved for a replay.
+  expect(sh(repo, 'merge-base', buildTip, main)).toBe(main);
+  expect(sh(repo, 'rev-list', '--count', `${main}..${buildTip}`)).toBe('1');
+  expect(sh(repo, 'for-each-ref', 'refs/relay/')).toBe('');
+  expect(read(repo, 'fix.txt')).toBe('fixed\n');
+  expect(runtimeRow(engine.conn, 's-fix')).toMatchObject({ check_repairs: 1, rebase_repairs: 0 });
+}, 30_000);
+
 test('under milestone_branch delivery, conflict resolution and rebase repair replay onto the milestone branch, not main', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);

@@ -37,7 +37,7 @@ import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { LeaseGrant, Leased, ResourceBudget } from './containment';
 import { needAt, NoMachineError, runsHere } from './machine-need';
 import type { UnifiedHold } from './fsm';
-import { REPLAN, replaysBuild, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
+import { isMergeRepair, REPLAN, replaysBuild, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { excerptFailures } from './log-excerpt';
 import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
 import { BuildMovedError, openRemoteTurn, placedChecks, runChecksHere, type Overruled, type PlacedCheckOptions, type RemoteTurn, type SecondOpinion } from './remote';
@@ -1096,33 +1096,51 @@ function currentDurations(conn: SqlConnection, checks: readonly ProjectCheck[]):
   return took.length === 0 ? '' : `Recent passing run took ${took.join(', ')}; do not make it slower without need. `;
 }
 
-/**
- * Whether the run's workflow runs the project check (an enabled `project-check` command step) between `stepName` and the
- * next review or merge (`stepName` null: before the first review). An unreadable or step-less snapshot counts as running it.
- */
-function runsCheckBeforeReview(conn: SqlConnection, runId: string, stepName: string | null): boolean {
+/** The run's enabled workflow steps, or null when its snapshot is unreadable or has none. */
+function runSteps(conn: SqlConnection, runId: string): WorkflowStep[] | null {
   const row = conn.prepare('SELECT pipeline_json AS pipelineJson FROM runs WHERE id = ?').get(runId) as { pipelineJson: string | null } | undefined;
-  let steps: WorkflowStep[];
   try {
     const parsed = JSON.parse(row?.pipelineJson ?? 'null') as { steps?: WorkflowStep[] } | null;
-    if (!Array.isArray(parsed?.steps)) return true;
-    steps = enabledSteps({ steps: parsed.steps });
+    return Array.isArray(parsed?.steps) ? enabledSteps({ steps: parsed.steps }) : null;
   } catch {
-    return true;
+    return null;
   }
-  const from = stepName === null ? 0 : steps.findIndex((step) => step.step_name === stepName) + 1;
-  for (const step of steps.slice(from)) {
-    if (step.step_type === 'review' || step.step_type === 'merge') return false;
-    if (step.step_type === 'command' && step.adapter === 'project-check') return true;
-  }
-  return false;
 }
 
-/** What a build or repair is told about the project check: Relay runs the whole of it after the turn (or at Merge when no test step follows), so the Coder runs only what it touched. */
+/** When the project check next runs for a step: a pre-review `project-check` command step, the merge step's check, or not at all. */
+type CheckTiming = 'before_review' | 'at_merge' | 'off';
+
+/**
+ * When the run's workflow next runs the project check after `stepName` (`stepName` null: before the first review): an enabled
+ * `project-check` command step before the next review or merge, else the merge step unless its `checkBeforeMerge` is off. A merge
+ * repair (not itself in the workflow) returns to the merge, so it is told the merge's timing. An unreadable or step-less snapshot
+ * counts as running it right after the turn.
+ */
+function checkTiming(conn: SqlConnection, runId: string, stepName: string | null): CheckTiming {
+  const steps = runSteps(conn, runId);
+  if (steps === null) return 'before_review';
+  const merge = steps.find((step) => step.step_type === 'merge');
+  const atMerge: CheckTiming = merge !== undefined && merge.checkBeforeMerge !== false ? 'at_merge' : 'off';
+  if (stepName !== null && isMergeRepair(stepName)) return atMerge;
+  const from = stepName === null ? 0 : steps.findIndex((step) => step.step_name === stepName) + 1;
+  for (const step of steps.slice(from)) {
+    if (step.step_type === 'review' || step.step_type === 'merge') return atMerge;
+    if (step.step_type === 'command' && step.adapter === 'project-check') return 'before_review';
+  }
+  return atMerge;
+}
+
+const CHECK_WHEN: Readonly<Record<CheckTiming, string>> = {
+  before_review: 'right after your turn',
+  at_merge: 'at Merge, not right after your turn (no test step is enabled before review)',
+  off: 'never on this workflow: no test step is enabled before review and checks are off at Merge',
+};
+
+/** What a build or repair is told about the project check: when Relay runs the whole of it (after the turn, at Merge, or not at all), so the Coder runs only what it touched. */
 function checkBoundary(conn: SqlConnection, runId: string, stepName: string): string {
   const checks = readProjectChecks(conn);
   const labels = checks.map((check) => `\`${formatCheckLabel(check)}\``).join(', ');
-  const when = runsCheckBeforeReview(conn, runId, stepName) ? 'right after your turn' : 'at Merge, not right after your turn (no test step is enabled before review)';
+  const when = CHECK_WHEN[checkTiming(conn, runId, stepName)];
   const named = checks.length === 0 ? '' : `The project ${checks.length === 1 ? `check is ${labels}; Relay runs it` : `checks are ${labels}; Relay runs them`} ${when}. ${currentDurations(conn, checks)}`;
   return `\n\n${named}Run only the targeted checks for the files you changed: never the full project check, a full build, lint or dead-code run, and never in a throwaway worktree.`;
 }
@@ -1145,6 +1163,12 @@ function latestPassing(conn: SqlConnection, sliceId: string): string {
   return `passed: ${rows.map((row) => `\`${formatCheckLabel(row)}\`${counts(row)}`).join('; ')}`;
 }
 
+/** What a review with no passing check run is told about the project check, when it has not run yet because it runs later or never. */
+const REVIEW_CHECK_LINE: Partial<Record<CheckTiming, string>> = {
+  at_merge: 'Project check: runs in the Merge step after review approval (no pre-review test step is enabled on this workflow). Do not block approval waiting for a recorded project check run, and treat check-only acceptance items as verified at Merge.',
+  off: 'Project check: off on this workflow (no pre-review test step is enabled and checks are off at Merge), so Relay never runs it. Do not block approval waiting for a recorded project check run, but do not treat check-only acceptance items as verified: judge them from the diff and the code.',
+};
+
 /** What Relay already verified for a review, so the reviewer reads the change instead of re-running the checks. */
 function reviewContext(conn: SqlConnection, context: StepContext, reviewed: ReviewScope | undefined): string {
   const lines = ['Already verified by Relay:'];
@@ -1155,12 +1179,13 @@ function reviewContext(conn: SqlConnection, context: StepContext, reviewed: Revi
     else lines.push(changedFiles.length === 0 ? 'Changed files: none' : `Changed files:\n${changedFiles.map((file) => `- ${file}`).join('\n')}`);
   }
   const latest = latestPassing(conn, context.sliceId);
-  lines.push(latest === NO_PASSING_CHECK && !runsCheckBeforeReview(conn, context.runId, null)
-    ? 'Project check: runs in the Merge step after review approval (no pre-review test step is enabled on this workflow). Do not block approval waiting for a recorded project check run, and treat check-only acceptance items as verified at Merge.'
-    : `Latest project check: ${latest}`);
+  const timing = latest === NO_PASSING_CHECK ? checkTiming(conn, context.runId, null) : 'before_review';
+  lines.push(REVIEW_CHECK_LINE[timing] ?? `Latest project check: ${latest}`);
   if (reviewed?.rereview) lines.push(rereviewSection(reviewed.rereview));
   else if (reviewed?.scopeWarnedFiles && reviewed.scopeWarnedFiles.length > 0) lines.push(scopeWarningsSection(reviewed.scopeWarnedFiles));
-  lines.push('Review the diff and read the code. Do not re-run checks, builds, linters or tests: Relay runs them.');
+  lines.push(timing === 'off'
+    ? 'Review the diff and read the code. Do not re-run the full project check, builds or linters.'
+    : 'Review the diff and read the code. Do not re-run checks, builds, linters or tests: Relay runs them.');
   return lines.join('\n');
 }
 

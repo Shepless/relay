@@ -979,10 +979,10 @@ test('a build is recorded as handed the plan, a repair the failed review it fixe
 /** The prompt `stepTask` makes for `step` of slice `s1` (with `playbook`'s brief and output), with the build's changed files and the review's scope when given. */
 const askFor = (
   conn: SqlConnection, name: string, builds: boolean, buildFiles: readonly string[] = [], reviewed?: Parameters<typeof stepTask>[4],
-  playbook: Pick<WorkflowStep, 'brief' | 'output'> = {},
+  playbook: Pick<WorkflowStep, 'brief' | 'output'> = {}, stepName = name,
 ): string => {
   // The built-in steps ship a craft brief; only a brief the caller passes belongs in the task under test.
-  const step: { -readonly [K in keyof WorkflowStep]: WorkflowStep[K] } = { ...workflow('feature').steps.find((s) => s.step_name === name) as WorkflowStep, ...playbook };
+  const step: { -readonly [K in keyof WorkflowStep]: WorkflowStep[K] } = { ...workflow('feature').steps.find((s) => s.step_name === name) as WorkflowStep, ...playbook, step_name: stepName };
   if (playbook.brief === undefined) delete step.brief;
   return stepTask({ conn, blobs: new BlobStore(join(tmpdir(), 'relay-no-blobs')) }, {
     sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
@@ -1267,14 +1267,26 @@ test('under milestone_branch delivery a slice build starts from its milestone br
 });
 
 test.each([
-  { testEnabled: true, review: 'Latest project check: none has passed yet', build: 'right after your turn.' },
-  { testEnabled: false, review: 'Project check: runs in the Merge step after review approval', build: 'at Merge, not right after your turn' },
-])('review and build prompts say when the project check runs (pre-review test enabled: $testEnabled)', ({ testEnabled, review, build }) => {
+  { testEnabled: true, mergeChecks: true, review: 'Latest project check: none has passed yet', build: 'right after your turn.', mergeRepair: 'at Merge, not right after your turn' },
+  { testEnabled: false, mergeChecks: true, review: 'Project check: runs in the Merge step after review approval', build: 'at Merge, not right after your turn', mergeRepair: 'at Merge, not right after your turn' },
+  { testEnabled: false, mergeChecks: false, review: 'Project check: off on this workflow', build: 'never on this workflow: no test step is enabled before review and checks are off at Merge', mergeRepair: 'never on this workflow' },
+])('review, build and merge-repair prompts say when the project check runs (pre-review test: $testEnabled, merge checks: $mergeChecks)', ({ testEnabled, mergeChecks, review, build, mergeRepair }) => {
   const conn = reviewRun();
   conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'pytest -q')").run();
-  const steps = workflow('feature').steps.map((step) => (step.step_name === 'test' ? { ...step, enabled: testEnabled } : { ...step, enabled: true }));
+  const steps = workflow('feature').steps.map((step) => ({
+    ...step,
+    enabled: step.step_name === 'test' ? testEnabled : true,
+    ...(step.step_type === 'merge' && !mergeChecks ? { checkBeforeMerge: false } : {}),
+  }));
   conn.prepare('UPDATE runs SET pipeline_json = ?').run(JSON.stringify({ steps }));
-  expect(askFor(conn, 'review', false, [], { baseCommit: 'abc', changedFiles: [] })).toContain(review);
+  const reviewAsk = askFor(conn, 'review', false, [], { baseCommit: 'abc', changedFiles: [] });
+  expect(reviewAsk).toContain(review);
   expect(askFor(conn, 'build', true)).toContain(build);
-  if (!testEnabled) expect(askFor(conn, 'review', false, [], { baseCommit: 'abc', changedFiles: [] })).toContain('Do not block approval waiting for a recorded project check run');
+  if (!testEnabled) expect(reviewAsk).toContain('Do not block approval waiting for a recorded project check run');
+  // Checks off: the reviewer is never told check-backed items are verified at Merge, nor that Relay runs them.
+  if (!mergeChecks) expect(reviewAsk).not.toMatch(/verified at Merge|Relay runs them/);
+  // A merge repair returns to the merge, whatever command step the workflow runs before review.
+  for (const name of ['check_repair', 'post_rebase_repair']) {
+    expect(askFor(conn, 'repair', true, [], undefined, {}, name)).toContain(mergeRepair);
+  }
 });
