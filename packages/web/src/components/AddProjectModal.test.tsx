@@ -44,6 +44,7 @@ const inspection = (over: object = {}) => ({
   path: '/home/me/dev/shop', name: 'shop', branch: 'main', detectedChecks: [{ cwd: '.', command: 'npm test' }],
   branches: ['main', 'dev'], envFiles: ['.env.local'], aiDocFiles: ['CLAUDE.md'], legacyRelay: null, ...over,
 });
+type Wire = ReturnType<typeof renderOnWire>;
 const inspected = (over: object = {}) => ({ path: '/home/me/dev/shop', entries: [], inspection: inspection(over) });
 const settle = () => act(async () => void vi.advanceTimersByTime(300));
 // jsdom has no scrollIntoView, so a test that gives it one takes it away again.

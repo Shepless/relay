@@ -161,22 +161,20 @@ test('a folder that is not a repository shows the reason and keeps Add & continu
   expect(text()).toContain('No git repository at ~/nowhere.');
   expect(button('Add & continue').disabled).toBe(true);
 });
-const found = (detectedChecks: object[]) => ({ path: '/home/me/app', entries: [], inspection: { path: '/home/me/app', name: 'app', branch: 'main', detectedChecks, branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null } });
-const check = (cwd: string, command: string) => ({ cwd, command });
+const found = (branch: string | null) => ({ path: '/home/me/app', entries: [], inspection: { path: '/home/me/app', name: 'app', branch, detectedChecks: [], branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null } });
 
 test.each([
-  ['no checks', [], 'Branch main · no checks detected'],
-  ['a root check', [check('.', 'npm run check')], 'Branch main · check npm run check'],
-  ['a single subfolder check', [check('game', 'npm run lint')], 'Branch main · check game: npm run lint'],
-  ['several checks, space-named folders included', [check('game', 'npm run lint'), check('ticket fetcher', 'npm test')], 'Branch main · 2 checks detected (game: npm run lint, ticket fetcher: npm test)'],
-  ['more checks than are named', ['a', 'b', 'c', 'd', 'e'].map((cwd) => check(cwd, 'make test')), 'Branch main · 5 checks detected (a: make test, b: make test, c: make test, +2 more)'],
-])('the folder callout summarises %s', async (_label, checks, summary) => {
+  ['a known branch', 'main', 'Branch main'],
+  ['an unknown branch', null, 'Branch unknown'],
+])('the folder callout names the repository and %s', async (_label, branch, summary) => {
   vi.useFakeTimers();
   const app = render('~/app');
   click('Continue');
   await act(async () => void vi.advanceTimersByTime(300));
-  await app.answer('global.projects.browse', found(checks));
+  await app.answer('global.projects.browse', found(branch));
+  expect(text()).toContain('Found app');
   expect(text()).toContain(summary);
+  expect(text()).not.toContain('detected');
   expect(button('Add & continue').disabled).toBe(false);
 });
 test('Browse… opens the folder picker at the projects folder and a picked folder is inspected', async () => {
