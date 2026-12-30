@@ -76,7 +76,7 @@ test('empty, oversized, traversing or malformed input widens instead of passing 
 
 test('edits to allowlisted docs alone select nothing to run', () => {
   const docs = ['README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/v3-storage.md', 'docs/a/b.md'];
-  assert.deepEqual(pick(...docs), { full: false, packages: [], guards: [], leaf: null, docs });
+  assert.deepEqual(pick(...docs), { full: false, packages: [], guards: [], leaf: null, related: null, docs });
   assert.deepEqual(pick({ status: 'A', path: 'docs/new.md' }).docs, ['docs/new.md']);
 });
 
@@ -104,4 +104,29 @@ test('a narrow web-only edit is a leaf of its own files; anything wider, renamed
   assert.equal(pick({ status: 'R', oldPath: web('a.test.ts'), path: web('b.test.ts') }).leaf, null);
   assert.equal(pick({ status: 'D', path: web('a.test.ts') }).leaf, null);
   assert.equal(pick(...Array.from({ length: 21 }, (_, i) => web(`f${i}.ts`))).leaf, null);
+});
+
+test('a narrow backend edit lists its files as related; protocol, entrypoints, IPC, css, removals and wide edits are not', () => {
+  const be = (path) => `packages/${path}`;
+  assert.deepEqual(pick(be('engine/src/git/worktrees.ts'), be('engine/src/git/worktrees.test.ts')).related, [be('engine/src/git/worktrees.ts'), be('engine/src/git/worktrees.test.ts')]);
+  for (const file of ['storage/src/db.ts', 'server/src/boot.ts', 'contract/src/lifecycle.ts']) assert.deepEqual(pick(be(file)).related, [be(file)], file);
+  assert.equal(pick('packages/web/src/App.tsx').related, null);
+  assert.deepEqual(pick('packages/web/src/App.tsx', be('server/src/boot.ts')).related, ['packages/web/src/App.tsx', be('server/src/boot.ts')]);
+  for (const file of ['engine/src/main.ts', 'engine/src/index.ts', 'engine/src/ipc-guards.ts', 'server/src/main.ts', 'storage/src/index.ts', 'contract/src/index.ts']) {
+    assert.equal(pick(be(file)).related, null, file);
+  }
+  // protocol, migrations and fixtures already widen to full
+  isFull(be('contract/src/rpc/catalog.ts'));
+  isFull(be('storage/src/migrations/project/058-x.sql'));
+  isFull(be('engine/src/git/fixture.ts'));
+  assert.equal(pick(be('web/src/styles/tokens.css'), be('server/src/boot.ts')).related, null);
+  assert.equal(pick({ status: 'R', oldPath: be('engine/src/a.test.ts'), path: be('engine/src/b.test.ts') }).related, null);
+  assert.equal(pick({ status: 'D', path: be('engine/src/a.test.ts') }).related, null);
+  assert.equal(pick(...Array.from({ length: 21 }, (_, i) => be(`engine/src/f${i}.ts`))).related, null);
+});
+
+test('related selection keeps the parity and token guards', () => {
+  const scope = pick('packages/engine/src/tools/ops-tools.ts', 'packages/web/src/App.tsx');
+  assert.deepEqual(scope.guards, ['packages/engine/src/tools/lead-parity.test.ts', 'packages/web/src/styles/tokens.test.ts']);
+  assert.equal(scope.related.length, 2);
 });

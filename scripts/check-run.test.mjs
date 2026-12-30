@@ -211,7 +211,9 @@ test('the scope mode names what ran and why, and its line is printed from the mo
   assert.deepEqual(withChangedScope(['--changed-list='], unreadable, present).mode, { kind: 'full', reason: 'no changed list' });
   assert.deepEqual(withChangedScope([list], unreadable, present).mode, { kind: 'full', reason: 'changed list unreadable' });
   assert.deepEqual(mode([list], NUL(WEB('a.ts'), WEB('a.test.ts'))), { kind: 'leaf', files: [WEB('a.ts'), WEB('a.test.ts')] });
-  assert.deepEqual(mode([list], NUL('packages/engine/src/pipeline/runner.test.ts', 'packages/server/src/http.test.ts')), { kind: 'packages', packages: ['engine', 'server'] });
+  assert.deepEqual(mode([list], NUL('packages/engine/src/pipeline/runner.test.ts', 'packages/server/src/http.test.ts')), { kind: 'related', files: ['packages/engine/src/pipeline/runner.test.ts', 'packages/server/src/http.test.ts'], packages: ['engine', 'server'] });
+  assert.deepEqual(mode([list], NUL('packages/engine/src/main.ts')), { kind: 'packages', packages: ['engine', 'server'] });
+  assert.equal(scopeLine({ kind: 'related', files: ['a', 'b'], packages: ['engine'] }), 'scope: related (2 files in engine)');
   assert.deepEqual(mode([list], NUL('package.json')), { kind: 'full', reason: 'selection is full' });
   assert.deepEqual(mode([list], NUL(WEB('a.ts')), () => false), { kind: 'full', reason: 'selection is full' });
   // an explicit --scope= is reported as parsed; a malformed one never narrows
@@ -291,5 +293,37 @@ test('every package test file is type-checked by exactly one of the Node and Web
   for (const file of tests) {
     const owners = matchers.filter((patterns) => patterns.some((re) => re.test(`packages/${file}`)));
     assert.equal(owners.length, 1, file);
+  }
+});
+
+const REL = (pkg, name) => `packages/${pkg}/src/${name}`;
+const PARITY = REL('engine', 'tools/lead-parity.test.ts');
+const relatedScope = (packages, related, guards = []) => scope({ packages, guards, related });
+
+test('a backend related run builds Node bundles, type checks, lints the files, then runs related tests, guards and fitness', () => {
+  const related = [REL('engine', 'tools/ops-tools.ts')];
+  const [fast, slow] = checkPhases([relatedScope(['engine'], related, [PARITY])], 6, 2);
+  assert.deepEqual(shape(fast), [['build', 1, ['--node']], ['typecheck', 1, []], ['lint:paths', 1, [...related, PARITY]], ['knip', 1, []]]);
+  assert.deepEqual(shape(slow), [
+    ['test:related', 6, ['--project=unit', '--maxWorkers=6', ...related]], ['check:fitness', 2, []], ['test', 1, ['--maxWorkers=1', PARITY]],
+  ]);
+  assert.deepEqual(slow[0].widen, { script: 'test', weight: 6, args: ['--project=unit', '--maxWorkers=6', 'packages/engine'] });
+});
+
+test('a related run skips Node bundles without engine or storage, never repeats a changed guard, and --static drops tests', () => {
+  const server = [REL('server', 'boot.ts')];
+  assert.ok(!checkPhases([relatedScope(['server'], server)], 3, 2)[0].some((item) => item.script === 'build'));
+  assert.ok(checkPhases([relatedScope(['storage', 'engine', 'server'], [REL('storage', 'db.ts')])], 3, 2)[0].some((item) => item.script === 'build'));
+  const guard = checkPhases([relatedScope(['engine'], [PARITY], [PARITY])], 3, 2)[1];
+  assert.deepEqual(guard.map((item) => item.script), ['test:related', 'check:fitness']);
+  assert.deepEqual(checkPhases([relatedScope(['server'], server), '--static'], 3, 2)[1].map((item) => item.script), ['check:fitness']);
+});
+
+test('a related run is widened to the full packages when it selects no tests, and a bad list falls back to the package gates', async () => {
+  const gate = checkPhases([relatedScope(['engine'], [REL('engine', 'a.ts')])], 3, 2)[1][0];
+  assert.equal(gate.widen.args.at(-1), 'packages/engine');
+  const pkg = checkPhases([scope({ packages: ['engine'], guards: [] })], 3, 2);
+  for (const related of [[], ['packages/web/src/a.ts'], [REL('engine', 'a.css')], ['--config=evil.ts'], 'x', Array.from({ length: 21 }, (_, i) => REL('engine', `f${i}.ts`))]) {
+    assert.deepEqual(checkPhases([relatedScope(['engine'], related)], 3, 2), pkg, JSON.stringify(related));
   }
 });

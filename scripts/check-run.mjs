@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BENCH_TEST } from './check-budget.mjs';
-import { checkScope, DOC_FILE, LEAF_FILE, MAX_LEAF_FILES } from './check-scope.mjs';
+import { checkScope, DOC_FILE, LEAF_FILE, MAX_LEAF_FILES, RELATED_FILE } from './check-scope.mjs';
 
 const SCOPE_PACKAGES = ['contract', 'storage', 'engine', 'server', 'web'];
 const TEST_FILE = /\.test\.tsx?$/;
@@ -23,13 +23,13 @@ export function parseScope(argv) {
   const raw = argv.find((arg) => arg.startsWith('--scope='));
   if (raw === undefined) return null;
   try {
-    const { full, packages, guards, leaf, docs } = JSON.parse(raw.slice('--scope='.length));
+    const { full, packages, guards, leaf, related, docs } = JSON.parse(raw.slice('--scope='.length));
     if (docs !== undefined) return docsScope({ full, packages, guards, docs });
     const valid = full !== true && Array.isArray(packages) && Array.isArray(guards)
       && packages.every((pkg) => SCOPE_PACKAGES.includes(pkg)) && guards.every((guard) => typeof guard === 'string' && GUARD.test(guard))
       && packages.length + guards.length > 0;
     if (!valid) return null;
-    return { packages: SCOPE_PACKAGES.filter((pkg) => packages.includes(pkg)), guards, leaf: validLeaf(leaf, packages) };
+    return { packages: SCOPE_PACKAGES.filter((pkg) => packages.includes(pkg)), guards, leaf: validLeaf(leaf, packages), related: validRelated(related, packages) };
   } catch {
     return null;
   }
@@ -40,13 +40,20 @@ function docsScope({ full, packages, guards, docs }) {
   const none = (list) => Array.isArray(list) && list.length === 0;
   const valid = full !== true && none(packages) && none(guards) && Array.isArray(docs) && docs.length > 0
     && docs.every((file) => typeof file === 'string' && DOC_FILE.test(file) && !file.split('/').includes('..'));
-  return valid ? { packages: [], guards: [], leaf: null, docs } : null;
+  return valid ? { packages: [], guards: [], leaf: null, related: null, docs } : null;
 }
 
 /** The leaf file list when it is a small web-only one, else null: a bad leaf only widens the run to the package gates. */
 function validLeaf(leaf, packages) {
   const ok = Array.isArray(leaf) && leaf.length > 0 && leaf.length <= MAX_LEAF_FILES && leaf.every((file) => typeof file === 'string' && LEAF_FILE.test(file));
   return ok && packages.length === 1 && packages[0] === 'web' ? leaf : null;
+}
+
+/** The related file list when it is small, plain and inside the selected packages, else null: a bad list only widens to the package gates. */
+function validRelated(related, packages) {
+  const ok = Array.isArray(related) && related.length > 0 && related.length <= MAX_LEAF_FILES
+    && related.every((file) => typeof file === 'string' && RELATED_FILE.test(file) && packages.includes(file.split('/')[1]));
+  return ok ? related : null;
 }
 
 /**
@@ -81,9 +88,36 @@ function leafPhases(scope, workers, nodeTestWidth, withTests) {
 /** The latency benchmark's own last phase: nothing else of this check runs beside it. */
 const BENCH_PHASE = [{ script: 'test', weight: 1, args: ['--project=bench'] }];
 
+/**
+ * Backend related run: the package gates' fast phase (Node bundles when engine or storage is selected, type check, changed-file
+ * lint, knip), then tests related to the changed files beside the explicit guards and fitness. An edit nothing tests widens
+ * the related run to the full selected packages (see widenOnEmpty).
+ */
+function relatedPhases(scope, workers, nodeTestWidth, withTests) {
+  const dirs = scope.packages.map((pkg) => `packages/${pkg}`);
+  const guards = scope.guards.filter((guard) => !scope.related.includes(guard));
+  const fast = [
+    ...(scope.packages.some((pkg) => pkg === 'engine' || pkg === 'storage') ? [{ script: 'build', weight: 1, args: ['--node'] }] : []),
+    { script: 'typecheck', weight: 1, args: [] },
+    { script: 'lint:paths', weight: 1, args: [...scope.related, ...scope.guards] },
+    { script: 'knip', weight: 1, args: [] },
+  ];
+  const slow = [{ script: 'check:fitness', weight: nodeTestWidth, args: [] }];
+  if (withTests) {
+    slow.unshift({
+      script: 'test:related', weight: workers, args: ['--project=unit', `--maxWorkers=${workers}`, ...scope.related],
+      widen: { script: 'test', weight: workers, args: ['--project=unit', `--maxWorkers=${workers}`, ...dirs] },
+    });
+    if (guards.length > 0) slow.push({ script: 'test', weight: 1, args: ['--maxWorkers=1', ...guards] });
+  }
+  const bench = withTests && [...scope.related, ...scope.guards].includes(BENCH_TEST);
+  return bench ? [fast, slow, BENCH_PHASE] : [fast, slow];
+}
+
 /** Scoped phases: the selected packages' lint, one pooled Vitest run over them, the fitness gates, then the benchmark. */
 function scopedPhases(scope, workers, nodeTestWidth, withTests) {
   if (scope.leaf) return leafPhases(scope, workers, nodeTestWidth, withTests);
+  if (scope.related) return relatedPhases(scope, workers, nodeTestWidth, withTests);
   const dirs = scope.packages.map((pkg) => `packages/${pkg}`);
   // lead-tools, crash-restart (engine) and the migrator CLI test (storage) run the built Node bundles, so those
   // packages build them (not the web app, which no test runs) in the first phase, before the Vitest run.
@@ -154,12 +188,14 @@ export function widenOnEmpty(run) {
   };
 }
 
-/** What the `--scope=` in `argv` selects, as a mode: `docs`, `leaf`, `packages`, or `full` for `fullReason` when none narrows. */
+/** What the `--scope=` in `argv` selects, as a mode: `docs`, `leaf`, `related`, `packages`, or `full` for `fullReason` when none narrows. */
 function scopeMode(argv, fullReason) {
   const scope = parseScope(argv);
   if (scope === null) return { kind: 'full', reason: fullReason };
   if (scope.docs) return { kind: 'docs', files: scope.docs };
-  return scope.leaf ? { kind: 'leaf', files: scope.leaf } : { kind: 'packages', packages: scope.packages };
+  if (scope.leaf) return { kind: 'leaf', files: scope.leaf };
+  if (scope.related) return { kind: 'related', files: scope.related, packages: [...new Set(scope.related.map((file) => file.split('/')[1]))] };
+  return { kind: 'packages', packages: scope.packages };
 }
 
 /**
@@ -193,6 +229,7 @@ export function withChangedScope(argv, read, exists) {
 export function scopeLine({ kind, reason, packages, files }) {
   if (kind === 'docs') return `scope: docs (${files.length} files)`;
   if (kind === 'leaf') return `scope: leaf (${files.length} files)`;
+  if (kind === 'related') return `scope: related (${files.length} files in ${packages.join(', ')})`;
   if (kind === 'packages') return `scope: packages (${packages.join(', ')})`;
   return `scope: full (${reason})`;
 }

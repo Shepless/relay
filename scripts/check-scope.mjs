@@ -20,6 +20,8 @@ const PARITY_GUARD = 'packages/engine/src/tools/lead-parity.test.ts';
 // A leaf is a plain web .ts/.tsx source or test: nothing depends on the web package, and `vitest related` follows
 // static imports only. Styles and anything else stay on the package gate (the token guard reads them off disk).
 export const LEAF_FILE = /^packages\/web\/src\/[\w./-]+\.tsx?$/;
+// A related run takes any plain .ts/.tsx under a package's src/: Vitest resolves the workspace packages to source, so its import closure crosses them.
+export const RELATED_FILE = /^packages\/(?:contract|storage|engine|server|web)\/src\/[\w./-]+\.tsx?$/;
 // Repository prose that no gate reads: an allowlist, so code, config and package files can never pass as docs.
 export const DOC_FILE = /^(?:(?:README|CHANGELOG|THIRD_PARTY_NOTICES)\.md|LICENSE|docs\/(?:[^/]+\/)*[^/]+\.md)$/;
 const CODE = /\.(?:ts|tsx|css)$/;
@@ -27,6 +29,8 @@ const TEST = /\.test\.(?:ts|tsx)$/;
 // Wire protocol and shared schemas: every package parses these, so no closure is trusted.
 const PROTOCOL = /^src\/(?:rpc\/|ipc\.ts$|schema\.ts$|streams\.ts$|views\.ts$|envelopes)/;
 const MIGRATION = /^src\/migrations\//;
+// Package entrypoints: everything re-exported from them is reachable, so no import closure is trusted.
+const ENTRYPOINT = /^src\/(?:index|main)\.ts$/;
 // Engine and server only meet over IPC, so engine edits at that seam also run the server.
 const ENGINE_IPC = /^src\/(?:main\.ts$|index\.ts$|ipc)/;
 // Lead tools, their registry, and the RPC side parity reaches: the project/settings/chat handlers, the handler map
@@ -91,6 +95,21 @@ function touched({ path, oldPath, status }) {
   return [...kept.map((p) => [p, false]), ...gone.map((p) => [p, true])];
 }
 
+/**
+ * The changed files a related-tests run relates to, or null: a narrow, plain (not removed, renamed, protocol, migration,
+ * fixture, entrypoint, IPC, stylesheet) .ts/.tsx edit that touches at least one backend package. Web-only edits are a leaf.
+ */
+function relatedOf(entries, packages) {
+  if (entries.length > MAX_LEAF_FILES || !PACKAGES.some((p) => p !== 'web' && packages.has(p))) return null;
+  const plain = entries.every(({ path, oldPath, status }) => {
+    const where = inPackage(path);
+    if (!where || oldPath !== undefined || status === 'D' || !RELATED_FILE.test(path)) return false;
+    const { pkg, rel } = where;
+    return TEST.test(rel) || !(PROTOCOL.test(rel) || MIGRATION.test(rel) || FIXTURE.test(rel) || ENTRYPOINT.test(rel) || ENGINE_IPC.test(rel));
+  });
+  return plain ? entries.map(({ path }) => path) : null;
+}
+
 /** The changed files a leaf run lints and relates tests to, or null when the change is not a narrow web-only edit. */
 function leafOf(entries, packages) {
   if (packages.size !== 1 || !packages.has('web') || entries.length > MAX_LEAF_FILES) return null;
@@ -100,7 +119,7 @@ function leafOf(entries, packages) {
 
 /**
  * @param {ReadonlyArray<string | {path: string, oldPath?: string, status?: string}>} changes
- * @returns {{full: true, reason: string} | {full: false, packages: string[], guards: string[], leaf: string[] | null, docs?: string[]}}
+ * @returns {{full: true, reason: string} | {full: false, packages: string[], guards: string[], leaf: string[] | null, related: string[] | null, docs?: string[]}}
  */
 export function checkScope(changes) {
   if (!Array.isArray(changes) || changes.length === 0) return full('no changed-file context');
@@ -125,7 +144,7 @@ export function checkScope(changes) {
       picked.guards.forEach((g) => guards.add(g));
     }
   }
-  if (entries.length === 0) return { full: false, packages: [], guards: [], leaf: null, docs };
+  if (entries.length === 0) return { full: false, packages: [], guards: [], leaf: null, related: null, docs };
   if (packages.size === 0 && guards.size === 0) return full('selection matched nothing');
-  return { full: false, packages: PACKAGES.filter((p) => packages.has(p)), guards: [...guards].sort(), leaf: leafOf(entries, packages) };
+  return { full: false, packages: PACKAGES.filter((p) => packages.has(p)), guards: [...guards].sort(), leaf: leafOf(entries, packages), related: relatedOf(entries, packages) };
 }
