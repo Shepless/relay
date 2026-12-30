@@ -13,7 +13,10 @@ import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { tempRepo } from '../git/fixture';
 import { ReminderEngine } from '../pipeline/reminders';
+import { externalHandlers } from '../sources/external-handlers';
 import type { Snapshots } from '../views/session';
+import { composeTools } from './actions';
+import { externalTools } from './external-tools';
 import { assembleLeadTools } from './lead-tools';
 import { HostBridge } from './preview';
 import { ToolServer } from './server';
@@ -1050,4 +1053,28 @@ test('a slice\'s builder ticks its plan\'s tasks; a task the plan lacks is refus
   expect(await parity.server.call(parity.server.grant({ role: 'lead', sessionId: LEAD, dispatchId: null }), 'workers', { action: 'create_run', objective: 'x' }))
     .toMatchObject({ ok: false, unknownTool: true });
   expect(parity.conn.prepare('SELECT position, done FROM slice_checklist WHERE slice_id = ? ORDER BY position').all(S1)).toEqual([{ position: 1, done: 0 }, { position: 2, done: 1 }]);
+});
+
+test('the webhook ops forward the matching host call and answer its status alike from the UI endpoint and Lead\'s tools', async () => {
+  const status = { repo: 'cli/cli', state: 'verified', instant: true, problem: null, detail: null, webhookUrl: 'https://r.example.com/api/webhooks/github', bypassPath: '/api/webhooks/github', hookId: 1, lastDeliveryAt: 1, lastSyncAt: 1, lastResponseCode: 200, sharedProjects: 1 } as const;
+  const host: unknown[] = [];
+  // GitHub and the pull list are never reached by a webhook op
+  const handlers = externalHandlers({} as never, {} as never, (input) => (host.push(input), Promise.resolve(status)));
+  const tools = composeTools(externalTools(handlers));
+  const caller = { role: 'lead', sessionId: LEAD, dispatchId: null } as never;
+  const answer = { op: 'webhook', webhook: status };
+  const cases = [
+    { ui: { op: 'webhook_get' }, tool: ['external_read', { action: 'webhook' }], host: { op: 'get' } },
+    { ui: { op: 'webhook_get', refresh: true }, tool: ['external_read', { action: 'webhook', refresh: true }], host: { op: 'get', refresh: true } },
+    { ui: { op: 'webhook_register' }, tool: ['external', { action: 'webhook_register' }], host: { op: 'register' } },
+    { ui: { op: 'webhook_remove' }, tool: ['external', { action: 'webhook_remove' }], host: { op: 'remove' } },
+  ] as const;
+  for (const { ui, tool: [name, args], host: sent } of cases) {
+    host.length = 0;
+    const fromUi = await handlers['external.items'](RPC_CATALOG['external.items'].input.parse(ui));
+    const fromLead = await tools[name]!(args, caller);
+    expect(host, ui.op).toEqual([sent, sent]);
+    expect(RPC_CATALOG['external.items'].output.parse(fromUi)).toEqual(answer);
+    expect(fromLead).toEqual(fromUi);
+  }
 });
