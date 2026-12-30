@@ -24,7 +24,10 @@ async function sidecar(stopping: Promise<void> = Promise.resolve()) {
   const registry = { asked: 0, from: [] as string[] };
   const updater = new Updater({
     config: testConfig(relayHome()),
-    run: async (cmd, args, ms) => (args.includes('stop') && (await stopping), docker.run(cmd, args, ms)),
+    run: async (cmd, args, ms) => {
+      if (args.includes('stop')) await stopping;
+      return docker.run(cmd, args, ms);
+    },
     clock: fakeClock(),
     healthy: async () => true,
     latestDigest: async (from) => (registry.asked++, registry.from.push(from), 'sha256:new'),

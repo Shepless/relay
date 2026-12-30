@@ -1,0 +1,215 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": [
+    "typescript",
+    "import"
+  ],
+  "categories": {
+    "correctness": "off"
+  },
+  "ignorePatterns": [
+    "dist/**",
+    "fitness/fixtures/**",
+    "node_modules/**"
+  ],
+  "rules": {},
+  "overrides": [
+    {
+      "files": [
+        "**/*.{ts,tsx}"
+      ],
+      "rules": {
+        "typescript/no-explicit-any": "error",
+        "typescript/no-unused-vars": "error",
+        "typescript/ban-ts-comment": "error",
+        "typescript/no-non-null-asserted-optional-chain": "error",
+        "typescript/no-empty-object-type": "error",
+        "typescript/no-unsafe-function-type": "error",
+        "typescript/no-wrapper-object-types": "error",
+        "typescript/no-namespace": "error",
+        "typescript/prefer-as-const": "error",
+        "import/no-cycle": "error",
+        "complexity": [
+          "error",
+          {
+            "max": 12
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "packages/contract/src/**/*.{ts,tsx}"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "@relay-v3/storage",
+                  "@relay-v3/engine",
+                  "@relay-v3/server",
+                  "@relay-v3/web",
+                  "react",
+                  "react-dom",
+                  "react-dom/*"
+                ],
+                "message": "Package order: contract imports no other package and no Node or DOM module."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "packages/storage/src/**/*.{ts,tsx}"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "@relay-v3/engine",
+                  "@relay-v3/server",
+                  "@relay-v3/web"
+                ],
+                "message": "Package order: storage imports contract only."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "packages/engine/src/**/*.{ts,tsx}"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "@relay-v3/server",
+                  "@relay-v3/web"
+                ],
+                "message": "Package order: engine imports storage and contract only."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "packages/server/src/**/*.{ts,tsx}"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "@relay-v3/engine",
+                  "@relay-v3/web"
+                ],
+                "message": "Package order: server imports storage and contract and reaches the engine only over IPC."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "packages/web/src/**/*.{ts,tsx}"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@relay-v3/contract",
+                "importNames": [
+                  "LIFECYCLE_STATES",
+                  "LifecycleState",
+                  "isLifecycleState",
+                  "HOLD_CODES",
+                  "OWNER_HOLD_CODES",
+                  "SYSTEM_HOLD_CODES",
+                  "isHoldCode",
+                  "isOwnerHoldCode"
+                ],
+                "message": "Web code reads slice status via sliceStatusOf(), never raw lifecycle states or hold codes."
+              }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "@relay-v3/storage",
+                  "@relay-v3/engine",
+                  "@relay-v3/server",
+                  "@relay-v3/web"
+                ],
+                "message": "Package order: web imports contract only."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "packages/contract/src/**/*.{ts,tsx}",
+        "packages/web/src/**/*.{ts,tsx}"
+      ],
+      "excludeFiles": [
+        "**/*.test.{ts,tsx}"
+      ],
+      "rules": {
+        "import/no-nodejs-modules": "error"
+      }
+    },
+    {
+      "files": [
+        "packages/server/src/updater/**/*.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.{ts,tsx}"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^[^n.]",
+                "message": "relay-docker has zero dependencies: import node:* modules and ./ files only."
+              },
+              {
+                "regex": "^n$|^n[^o]|^no$|^no[^d]|^nod$|^nod[^e]|^node$|^node[^:]",
+                "message": "relay-docker has zero dependencies: import node:* modules and ./ files only."
+              },
+              {
+                "regex": "^\\.$|^\\.[^/]",
+                "message": "relay-docker has zero dependencies: import node:* modules and ./ files only."
+              },
+              {
+                "regex": "(^|/)\\.\\.(/|$)",
+                "message": "relay-docker has zero dependencies: import node:* modules and ./ files only."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

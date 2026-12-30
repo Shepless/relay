@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { test } from 'node:test';
-import { cacheIsStale, checkPhases, finalReport, gateLine, importGraphKey, parseScope, runPhases, scopeLine, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
+import { cacheIsStale, checkPhases, finalReport, gateLine, parseScope, runPhases, scopeLine, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
 
 const phases = [[{ script: 'build' }, { script: 'lint' }], [{ script: 'test' }, { script: 'check:scripts' }]];
 const fakeRun = (failing, ran) => async ({ script }) => {
@@ -252,7 +252,7 @@ test('a docs selection off the allowlist or mixed with packages never skips the 
 });
 
 test('the toolchain key changes with the lockfile, a config or the Node version, and the cache is then stale', () => {
-  const files = { 'package-lock.json': 'a', 'eslint.config.mjs': 'b' };
+  const files = { 'package-lock.json': 'a', '.oxlintrc.json': 'b' };
   const read = (contents) => (file) => {
     if (!(file in contents)) throw new Error('ENOENT');
     return contents[file];
@@ -268,35 +268,11 @@ test('the toolchain key changes with the lockfile, a config or the Node version,
   assert.equal(cacheIsStale(null, base), true);
 });
 
-test('an added, removed or renamed file or a changed import drops the lint cache, so a cleared cycle is relinted', () => {
-  // The repair that clears a no-cycle error: B stops importing A, so unchanged A must not replay its cached cycle.
-  const files = {
-    'packages/web/src/a.ts': "import { b } from './b';\nexport const a = () => b;",
-    'packages/web/src/b.ts': "import type { A } from './a';\nexport const b = 1;\nexport * from './c';",
-  };
-  const key = (contents) => importGraphKey(Object.keys(contents), (file) => contents[file]);
-  const base = key(files);
-  assert.equal(base, key({ 'packages/web/src/b.ts': files['packages/web/src/b.ts'], 'packages/web/src/a.ts': files['packages/web/src/a.ts'] }));
-  // a body edit keeps the cache warm
-  assert.equal(cacheIsStale(base, key({ ...files, 'packages/web/src/a.ts': "import { b } from './b';\nexport const a = () => b + 1;" })), false);
-  const { ['packages/web/src/b.ts']: removed, ...withoutB } = files;
-  for (const changed of [
-    { ...files, 'packages/web/src/b.ts': "export const b = 1;\nexport * from './c';" },
-    { ...files, 'packages/web/src/b.ts': `${removed}\nconst lazy = () => import('./d');` },
-    { ...files, 'packages/web/src/c.ts': 'export const c = 1;' },
-    withoutB,
-    { ...withoutB, 'packages/web/src/b2.ts': removed },
-  ]) {
-    assert.equal(cacheIsStale(base, key(changed)), true);
-  }
-});
-
-test('caches are per worktree under dist/, only the changed-file lint uses the ESLint cache, and the full lint does not', async () => {
+test('the test type check keeps its build info per worktree under dist/ and linting uses no cache', async () => {
   const { readFileSync } = await import('node:fs');
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const testConfigs = ['node', 'web'].map((kind) => JSON.parse(readFileSync(new URL(`../tsconfig.test.${kind}.json`, import.meta.url), 'utf8')));
-  assert.match(pkg.scripts['lint:paths'], /--cache .*--cache-location dist\/cache\//);
-  assert.doesNotMatch(pkg.scripts.lint, /cache/);
+  assert.doesNotMatch(`${pkg.scripts.lint} ${pkg.scripts['lint:paths']}`, /cache/);
   for (const testConfig of testConfigs) {
     assert.equal(testConfig.compilerOptions.incremental, true);
     assert.match(testConfig.compilerOptions.tsBuildInfoFile, /^\.\/dist\/cache\//);

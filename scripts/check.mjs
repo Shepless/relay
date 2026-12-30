@@ -11,10 +11,10 @@
 // changed files, the web type check and the related tests together). Without either the full check runs.
 // Exits 1 if any gate fails.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkBudget, slotPool } from './check-budget.mjs';
-import { cacheIsStale, checkPhases, finalReport, gateLine, importGraphKey, runPhases, scopeLine, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
+import { cacheIsStale, checkPhases, finalReport, gateLine, runPhases, scopeLine, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
 
 const { budget, workers } = checkBudget();
 // Half the budget each, so both can run side by side without going over it.
@@ -29,11 +29,9 @@ const env = {
   GOMAXPROCS: process.env.GOMAXPROCS || String(budget),
 };
 
-// Per-worktree caches (dist/cache: ESLint content cache, test type-check build info) die with the worktree's dist/.
-// A toolchain change drops them all and an import-graph change drops the ESLint cache (see check-run.mjs), so a stale
-// result cannot pass. These keys are checked here only: `npm run lint:paths` run by hand after an install or an import
-// edit can replay stale results, so use it through `npm run check`. The release check's `lint` never uses a cache; its
-// `typecheck:tests` does reuse the build info, which tsc itself invalidates soundly from file hashes and options.
+// The per-worktree test type-check build info (dist/cache) dies with the worktree's dist/. A toolchain change drops it
+// (see check-run.mjs), so a stale result cannot pass. The release check's `typecheck:tests` reuses the build info,
+// which tsc itself invalidates soundly from file hashes and options.
 const CACHE_DIR = 'dist/cache';
 const read = (file) => readFileSync(file, 'utf8');
 
@@ -52,14 +50,7 @@ function renewCache(keyFile, key, paths) {
   renameSync(`${keyFile}.tmp`, keyFile);
 }
 
-const SOURCE = /\.[cm]?[jt]sx?$/;
-const sourceFiles = () => readdirSync('packages').flatMap((pkg) => {
-  const src = join('packages', pkg, 'src');
-  return existsSync(src) ? readdirSync(src, { recursive: true }).filter((file) => SOURCE.test(file)).map((file) => join(src, file)) : [];
-});
-
 renewCache(join(CACHE_DIR, 'toolchain.key'), toolchainKey(process.version, read), [CACHE_DIR]);
-renewCache(join(CACHE_DIR, 'eslint-graph.key'), importGraphKey(sourceFiles(), read), [join(CACHE_DIR, 'eslint')]);
 
 const { argv, mode } = withChangedScope(process.argv.slice(2), read, existsSync);
 const phases = checkPhases(argv, workers, nodeTestWidth);

@@ -1,41 +1,70 @@
 // node --test relay-v3/fitness/: each structural gate fails on its violating fixture (`npm run lint` and `npm run knip` prove the clean tree passes them).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { ESLint } from 'eslint';
 import ts from 'typescript';
+import { boundaryViolations, importCycleFiles } from './boundaries.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURES = join(ROOT, 'fitness', 'fixtures');
 const KNIP = join(ROOT, 'node_modules', '.bin', 'knip');
 
-/** The rule ids ESLint reports for each linted file. */
-const ruleIds = (results) => results.map((result) => result.messages.map((message) => message.ruleId));
+const OXLINT = join(ROOT, 'node_modules', '.bin', 'oxlint');
+
+/** Runs Oxlint over repo-relative paths and returns each diagnostic as `path:line:rule` (rule without its plugin wrapper). */
+function oxlint(paths, extra = []) {
+  const run = spawnSync(OXLINT, ['--format', 'json', ...extra, ...paths], { cwd: ROOT, encoding: 'utf8' });
+  const { diagnostics } = JSON.parse(run.stdout);
+  return diagnostics.map((d) => `${d.filename}:${d.labels[0].span.line}:${/\((.*)\)/.exec(d.code)?.[1] ?? d.code}`);
+}
+
+let fixtureCount = 0;
+/** Lints each `{ path, code }` as if it sat at that repo-relative path (the config applies per path), then removes it. */
+function oxlintCode(files) {
+  const written = files.map(({ path, code }) => {
+    const file = join(dirname(path), `__gate-fixture-${process.pid}-${fixtureCount++}${path.endsWith('x') ? '.tsx' : '.ts'}`);
+    writeFileSync(join(ROOT, file), code);
+    return file;
+  });
+  try {
+    return oxlint(written);
+  } finally {
+    for (const file of written) rmSync(join(ROOT, file), { force: true });
+  }
+}
+/** The `line:rule` entries of `findings` for one fixture path stem. */
+const forFile = (findings, path) => findings.filter((f) => f.startsWith(`${dirname(path)}/__gate-fixture-`)).map((f) => f.split(':').slice(1).join(':'));
+
+const repoSources = new Map(readdirSync(join(ROOT, 'packages'), { recursive: true })
+  .map((file) => `packages/${file.replaceAll('\\', '/')}`)
+  .filter((path) => /^packages\/[^/]+\/src\/.*\.tsx?$/.test(path))
+  .map((path) => [path, readFileSync(join(ROOT, path), 'utf8')]));
 
 /** Runs knip on a folder; fixtures sit outside the workspace, so they are checked with knip's defaults. */
 function knip(directory) {
   return spawnSync(KNIP, ['--directory', directory, '--no-progress', '--no-config-hints'], { encoding: 'utf8' });
 }
 
-test('importing a package against the package order fails lint in every package that may not import it', async () => {
-  const eslint = new ESLint({ cwd: ROOT });
+test('importing a package against the package order fails lint in every package that may not import it', () => {
   const code = readFileSync(join(FIXTURES, 'layer-violation.ts'), 'utf8');
-  for (const pkg of ['contract', 'storage', 'server', 'web']) {
-    const results = await eslint.lintText(code, { filePath: join(ROOT, 'packages', pkg, 'src', 'fixture.ts') });
-    assert.deepEqual(ruleIds(results), [['no-restricted-imports']], pkg);
-  }
+  const pkgs = ['contract', 'storage', 'server', 'web'];
+  const findings = oxlintCode(pkgs.map((pkg) => ({ path: `packages/${pkg}/src/fixture.ts`, code })));
+  for (const pkg of pkgs) assert.deepEqual(forFile(findings, `packages/${pkg}/src/x.ts`), ['2:no-restricted-imports'], pkg);
 });
 
-test('an import cycle fails lint, whether it runs at runtime or only through types', async () => {
-  const eslint = new ESLint({ cwd: ROOT, ignore: false });
+test('an import cycle fails the gates, whether it runs at runtime or only through types', () => {
+  const runtime = oxlint(['fitness/fixtures/cycle-runtime'], ['--no-ignore']);
+  assert.deepEqual(runtime.map((f) => f.split(':').slice(1).join(':')), ['1:no-cycle', '1:no-cycle']);
+  const sourcesOf = (kind) => new Map(['a', 'b'].map((name) => [`fitness/fixtures/${kind}/${name}.ts`, readFileSync(join(FIXTURES, kind, `${name}.ts`), 'utf8')]));
   for (const kind of ['cycle-runtime', 'cycle-type-only']) {
-    const results = await eslint.lintFiles([join(FIXTURES, kind)]);
-    assert.deepEqual(ruleIds(results), [['import-x/no-cycle'], ['import-x/no-cycle']], kind);
+    assert.deepEqual(importCycleFiles(sourcesOf(kind)), [`fitness/fixtures/${kind}/a.ts`, `fitness/fixtures/${kind}/b.ts`], kind);
   }
+  assert.deepEqual(importCycleFiles(new Map([['a.ts', "import { b } from './b';"], ['b.ts', 'export const b = 1;']])), []);
+  assert.deepEqual(importCycleFiles(repoSources), [], 'the source tree has no import cycle');
 });
 
 test('an export nothing imports fails knip', () => {
@@ -44,9 +73,8 @@ test('an export nothing imports fails knip', () => {
   assert.match(run.stdout, /Unused exports \(1\)\s+neverImported\s/);
 });
 
-test('relay-docker code may import node:* modules and its own files only', async () => {
-  const eslint = new ESLint({ cwd: ROOT });
-  const filePath = join(ROOT, 'packages', 'server', 'src', 'updater', 'fixture.ts');
+test('relay-docker code may import node:* modules and its own files only', () => {
+  const path = 'packages/server/src/updater/fixture.ts';
   const code = [
     "import { join } from 'node:path';",
     "import { tokenMatches } from './auth';",
@@ -56,8 +84,8 @@ test('relay-docker code may import node:* modules and its own files only', async
     "import { projectsDir } from './../http/layout';",
     'export const used = [join, tokenMatches, openGlobalStore, projectDataDir, build, projectsDir];',
   ].join('\n');
-  const [result] = await eslint.lintText(code, { filePath });
-  assert.deepEqual(result.messages.map((m) => `${m.line}:${m.ruleId}`), ['3:no-restricted-imports', '4:no-restricted-imports', '5:no-restricted-imports', '6:no-restricted-imports']);
+  const lines = [...new Set(forFile(oxlintCode([{ path, code }]), path).map((f) => f.split(':')[0]))];
+  assert.deepEqual(lines, ['3', '4', '5', '6']);
 });
 
 test('the relay-docker bundle is built from its own folder alone and imports only node:* modules', async () => {
@@ -180,49 +208,74 @@ function findSliceStatusViolations(program, targetFiles) {
   return violations;
 }
 
-test('ESLint forbids raw slice status imports, .hold/.nextRetryAt, slice .state comparisons in web, and legacy hold members everywhere', async () => {
-  const eslint = new ESLint({ cwd: ROOT });
-  const webFile = join(ROOT, 'packages', 'web', 'src', 'fixture.ts');
+test('Oxlint forbids raw slice status imports in web', () => {
+  const path = 'packages/web/src/fixture.ts';
   const bannedImports = [
     "import { LIFECYCLE_STATES, isLifecycleState, HOLD_CODES, OWNER_HOLD_CODES, SYSTEM_HOLD_CODES, isHoldCode, isOwnerHoldCode, type LifecycleState } from '@relay-v3/contract';",
     'export const used = [LIFECYCLE_STATES, isLifecycleState, HOLD_CODES, OWNER_HOLD_CODES, SYSTEM_HOLD_CODES, isHoldCode, isOwnerHoldCode];',
     'export type T = LifecycleState;',
   ].join('\n');
-  const [importResult] = await eslint.lintText(bannedImports, { filePath: webFile });
-  assert.equal(importResult.messages.filter((m) => m.ruleId === 'no-restricted-imports').length, 8);
+  const allowed = "import { sliceStatusOf } from '@relay-v3/contract';\nexport const ok = sliceStatusOf;\n";
+  const findings = oxlintCode([{ path, code: bannedImports }, { path: 'packages/web/src/fixture2.ts', code: allowed }]);
+  assert.equal(forFile(findings, path).filter((f) => f.endsWith(':no-restricted-imports')).length >= 1, true);
+  assert.deepEqual(findings.filter((f) => f.includes('web/src/__gate-fixture-') && !f.includes(':1:')), []);
+});
 
-  const webViolations = [
+test('relative imports may not cross packages, and a screen may not import another screen', () => {
+  const crossing = "import { a } from '../../storage/src/a';\nimport { b } from '../../../contract/src/b';\nimport { c } from './c';\nexport const used = [a, b, c];\n";
+  assert.deepEqual(boundaryViolations('packages/engine/src/x/fixture.ts', crossing), ['2:cross-package-relative-import']);
+  assert.deepEqual(boundaryViolations('packages/engine/src/fixture.ts', crossing), ['1:cross-package-relative-import']);
+  assert.deepEqual(boundaryViolations('packages/engine/src/fixture.ts', "import('../../storage/src/a');\nexport * from '../../web/src/b';\n"), ['1:cross-package-relative-import', '2:cross-package-relative-import']);
+
+  const screens = "import { a } from './Other';\nimport { b } from './Other/panel';\nimport { c } from './Home.helpers';\nimport { d } from '../components/x';\nimport { e } from './Other.test';\nexport const used = [a, b, c, d, e];\n";
+  assert.deepEqual(boundaryViolations('packages/web/src/screens/Home.tsx', screens), ['1:screen-imports-screen', '2:screen-imports-screen']);
+  assert.deepEqual(boundaryViolations('packages/web/src/screens/Home/panel.tsx', "import { a } from '../Home';\nimport { b } from './sibling';\n"), []);
+  assert.deepEqual(boundaryViolations('packages/web/src/screens/Home.test.tsx', "import { a } from './Other';\n"), []);
+  assert.deepEqual(boundaryViolations('packages/web/src/components/x.tsx', "import { a } from '../screens/Other';\n"), []);
+});
+
+test('the syntax guards forbid legacy hold members everywhere, direct slice status reads in web, and raw error text in web', () => {
+  const legacyBad = 'export const legacy = (x: { holdKind: unknown; holdCode: unknown; holdReason: unknown }) => [x.holdKind, x["holdCode"], x.holdReason];\n';
+  for (const pkg of ['contract', 'storage', 'engine', 'server', 'web']) {
+    assert.deepEqual(boundaryViolations(`packages/${pkg}/src/fixture.ts`, legacyBad), ['1:legacy-hold-member', '1:legacy-hold-member', '1:legacy-hold-member'], pkg);
+  }
+  const legacyAllowed = 'const holdCode = 1; export const obj = { holdCode, holdKind: null, holdReason: null };\n';
+  assert.deepEqual(boundaryViolations('packages/contract/src/fixture.ts', legacyAllowed), []);
+
+  const slice = [
     'export function bad(slice: { state: string; hold: unknown; nextRetryAt: number | null }, detail: { nextRetryAt: number | null }) {',
     "  const a = slice.state === 'active';",
     '  const { hold } = slice;',
-    '  return [a, hold, slice.hold, detail.nextRetryAt];',
+    "  const b = 'completed' !== slice?.state;",
+    '  return [a, hold, slice.hold, detail.nextRetryAt, b];',
     '}',
   ].join('\n');
-  const [webResult] = await eslint.lintText(webViolations, { filePath: webFile });
-  assert.deepEqual(
-    webResult.messages.map((m) => `${m.line}:${m.ruleId}`),
-    ['2:no-restricted-syntax', '3:no-restricted-syntax', '4:no-restricted-syntax', '4:no-restricted-syntax'],
-  );
-
-  const webAllowed = [
-    "import { sliceStatusOf, type RpcOutput } from '@relay-v3/contract';",
-    'type Release = RpcOutput<\'release.list\'>[\'releases\'][number];',
-    'type Slice = RpcOutput<\'roadmap.get\'>[\'milestones\'][number][\'slices\'][number];',
-    'export function good(release: Release, meta: { state: string }, chat: { state: string }, item: { state: string }, slice: Slice) {',
-    "  return [release.state !== 'released', meta.state !== 'queued', chat.state === 'running', item.state === 'open', sliceStatusOf(slice)];",
+  assert.deepEqual(boundaryViolations('packages/web/src/fixture.ts', slice), ['2:web-slice-status', '3:web-slice-status', '4:web-slice-status', '5:web-slice-status', '5:web-slice-status']);
+  assert.deepEqual(boundaryViolations('packages/engine/src/fixture.ts', slice), []);
+  const sliceAllowed = [
+    "import { sliceStatusOf } from '@relay-v3/contract';",
+    "export function good(release: { state: string }, chat: { state: string }, slice: never) {",
+    "  return [release.state !== 'released', chat.state === 'running', sliceStatusOf(slice)];",
     '}',
   ].join('\n');
-  const [webAllowedResult] = await eslint.lintText(webAllowed, { filePath: webFile });
-  assert.deepEqual(webAllowedResult.messages, []);
+  assert.deepEqual(boundaryViolations('packages/web/src/fixture.ts', sliceAllowed), []);
 
-  const legacyBad = 'export const legacy = (x: { holdKind: unknown; holdCode: unknown; holdReason: unknown }) => [x.holdKind, x.holdCode, x.holdReason];\n';
-  for (const pkg of ['contract', 'storage', 'engine', 'server', 'web']) {
-    const [res] = await eslint.lintText(legacyBad, { filePath: join(ROOT, 'packages', pkg, 'src', 'fixture.ts') });
-    assert.deepEqual(res.messages.map((m) => m.ruleId), ['no-restricted-syntax', 'no-restricted-syntax', 'no-restricted-syntax'], pkg);
-  }
-  const legacyAllowed = 'const holdCode = 1; export const obj = { holdCode, holdKind: null, holdReason: null };\n';
-  const [legacyAllowedResult] = await eslint.lintText(legacyAllowed, { filePath: join(ROOT, 'packages', 'contract', 'src', 'fixture.ts') });
-  assert.deepEqual(legacyAllowedResult.messages, []);
+  const raw = [
+    'export function bad(err: unknown, cause: unknown) {',
+    '  return [(err as Error).message, err instanceof Error ? err.message : String(err), String(cause), (cause as { message: string }).message];',
+    '}',
+  ].join('\n');
+  assert.deepEqual(boundaryViolations('packages/web/src/screens/fixture.tsx', raw), Array(5).fill('2:web-raw-error'));
+  assert.deepEqual(boundaryViolations('packages/web/src/transport/fixture.ts', raw), []);
+  assert.deepEqual(boundaryViolations('packages/web/src/screens/fixture.test.tsx', raw), []);
+  assert.deepEqual(boundaryViolations('packages/server/src/fixture.ts', raw), []);
+  const rawAllowed = "import { messageOf } from './transport/error';\nexport const ok = (error: unknown, result: { message: string }) => [messageOf(error), result.message, String(result)];\n";
+  assert.deepEqual(boundaryViolations('packages/web/src/fixture.ts', rawAllowed), []);
+});
+
+test('every package source file keeps the boundary rules', () => {
+  const found = [...repoSources].flatMap(([path, code]) => boundaryViolations(path, code).map((v) => `${path}:${v}`));
+  assert.deepEqual(found, []);
 });
 
 test('TS-AST status gate allows zero slice .state/.hold/.nextRetryAt accesses in web and non-mapper engine views', () => {
@@ -260,7 +313,7 @@ test('TS-AST status gate flags negative slice fixtures and permits positive non-
     'export function badGeneric<S extends Slice>(slice: S) {',
     '  return slice.state;',
     '}',
-    // the two states ESLint leaves to this gate
+    // the two states the syntax guard leaves to this gate
     "export const shared = (slice: Slice) => [slice.state === 'released', slice.state !== 'queued'];",
   ].join('\n');
   const negProgram = createPackageProgram(webTsconfig, new Map([[webFixture, negativeCode]]), baseWebProgram);

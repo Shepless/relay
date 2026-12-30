@@ -234,17 +234,15 @@ export function finalReport({ results, skipped }, seconds) {
 
 /**
  * Everything whose change must discard the per-worktree lint and test type-check caches (dist/cache): the configs, the
- * lockfile, and the root and package tsconfig and package.json files, which the ESLint import resolver reads (paths,
- * `exports`). Measured (cold / unchanged / one-file edit): the former single `typecheck:tests` 20.1 / 3.7 / 4.6 s for a web leaf, but 19.3 s for
+ * lockfile, and the root and package tsconfig and package.json files, which the test type check reads. Measured (cold / unchanged / one-file edit): the former single `typecheck:tests` 20.1 / 3.7 / 4.6 s for a web leaf, but 19.3 s for
  * a contract edit, whose dependents all re-check; `lint:paths packages/web` 13.5 / 1.0 / 3.9 s (reports/per-worktree-check-caches-cache-timing-measurements.md).
  */
-const TOOLCHAIN_FILES = ['package.json', 'package-lock.json', 'node_modules/typescript-native/package.json', 'eslint.config.mjs', 'tsconfig.json', 'tsconfig.base.json', 'tsconfig.test.node.json',
+const TOOLCHAIN_FILES = ['package.json', 'package-lock.json', 'node_modules/typescript-native/package.json', '.oxlintrc.json', 'tsconfig.json', 'tsconfig.base.json', 'tsconfig.test.node.json',
   'tsconfig.test.web.json',
   ...SCOPE_PACKAGES.flatMap((pkg) => [`packages/${pkg}/package.json`, `packages/${pkg}/tsconfig.json`])];
 
 /**
- * A key over the toolchain: Node version plus the content of the lockfile and configs. ESLint's cache tracks its own
- * version and config but not plugin versions, so a lockfile change must drop it; a missing file hashes as absent.
+ * A key over the toolchain: Node version plus the content of the lockfile and configs. A lockfile change must drop the caches; a missing file hashes as absent.
  */
 export function toolchainKey(nodeVersion, read) {
   const hash = createHash('sha256').update(nodeVersion);
@@ -256,24 +254,6 @@ export function toolchainKey(nodeVersion, read) {
       // absent file: the key still differs from a run where it exists
     }
     hash.update(`\0${file}\0${text}`);
-  }
-  return hash.digest('hex');
-}
-
-// Static, dynamic and re-export specifiers alike; a match inside a comment only costs an extra cold lint.
-const IMPORT_SPECIFIER = /\b(?:from|import|require)\s*\(?\s*['"]([^'"\n]+)['"]/g;
-
-/**
- * A key over the import graph: every source file's path and import specifiers. ESLint's content cache replays a file's
- * stored result while that file is unchanged, but `import-x/no-cycle` reads the files it imports too, so an edit that
- * breaks a cycle in B would leave unchanged A replaying its old cycle error (or a new cycle passing). Any added,
- * removed or renamed file, or changed import, therefore drops the ESLint cache; an edit inside a body keeps it.
- */
-export function importGraphKey(files, read) {
-  const hash = createHash('sha256');
-  for (const file of [...files].sort()) {
-    const specifiers = [...read(file).matchAll(IMPORT_SPECIFIER)].map((match) => match[1]);
-    hash.update(`\0${file}\0${specifiers.join('\n')}`);
   }
   return hash.digest('hex');
 }
