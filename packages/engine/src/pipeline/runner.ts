@@ -67,9 +67,9 @@ export interface StepAdapter {
   run(context: StepContext): Promise<StepResult>;
 }
 
-type DispatchedStepType = Exclude<WorkflowStep['step_type'], 'gate'>;
+type DispatchedStepType = Exclude<WorkflowStep['step_type'], 'gate' | 'command'>;
 
-/** One adapter per dispatched step type; a `gate` waits for the owner and dispatches nothing. */
+/** One adapter per dispatched step type; a `gate` waits for the owner and dispatches nothing, and checks run inside the `merge` step. */
 export type StepAdapters = Readonly<Record<DispatchedStepType, StepAdapter>>;
 
 export interface RunnerOptions {
@@ -119,9 +119,9 @@ export function acceptancePlan(store: RuntimeStore, sliceId: string, replanStep:
   return { rt, current, signOff };
 }
 
-/** Whether a check ran out of time: a `command` the watchdog reaped, or a merge reaped while it was checking. */
+/** Whether a check ran out of time: a merge reaped while it was checking. */
 const ranOutOfTime = (step: WorkflowStep, { outcome, mergePhase }: DispatchState): boolean =>
-  outcome === 'timed_out' && (step.step_type === 'command' || (step.step_type === 'merge' && mergePhase !== null && CHECKING_PHASES.has(mergePhase)));
+  outcome === 'timed_out' && step.step_type === 'merge' && mergePhase !== null && CHECKING_PHASES.has(mergePhase);
 
 /** Merge phases that run the project check: a merge reaped by its time limit in one of them is a check that ran out of time. */
 const CHECKING_PHASES: ReadonlySet<string> = new Set<MergePhase>(['checking', 'batch_checking', 'rechecking']);
@@ -137,13 +137,6 @@ export function nextStep(workflow: Workflow, after: string | null): WorkflowStep
 /** The first enabled step of `type` in `workflow`. */
 function enabledStep(workflow: Workflow, type: WorkflowStep['step_type']): WorkflowStep | undefined {
   return workflow.steps.find((step) => step.enabled && step.step_type === type);
-}
-
-/** A merge re-tests a rebased build with the project check, so it may run at least as long as the workflow's check. */
-function withDeadline(workflow: Workflow, step: WorkflowStep): WorkflowStep {
-  if (step.step_type !== 'merge') return step;
-  const check = workflow.steps.find((candidate) => candidate.enabled && candidate.step_type === 'command');
-  return check && step.timeout_ms !== null && (check.timeout_ms === null || check.timeout_ms > step.timeout_ms) ? { ...step, timeout_ms: check.timeout_ms } : step;
 }
 
 /** What a failed dispatch says about itself, before the failure policy adds what the slice has spent. */
@@ -431,7 +424,7 @@ export class WorkflowRunner {
   private async dispatch(rt: SliceRuntime, workflowStep: WorkflowStep): Promise<boolean> {
     if (reviewerCount(workflowStep) > 1) return this.dispatchDual(rt, workflowStep);
     const at = this.now();
-    const step = withDeadline(rt.workflow, workflowStep);
+    const step = workflowStep;
     const { id, attempt } = this.conn.transaction(() => {
       const opened = this.openStep(rt, step, at);
       this.clearRetry(rt, at);
@@ -665,15 +658,11 @@ export class WorkflowRunner {
   private nextAfter(rt: SliceRuntime, step: WorkflowStep | undefined): WorkflowStep | undefined {
     if (!step) return nextStep(rt.workflow, rt.currentStep);
     if (step.step_name === RESOLVE_CONFLICT) {
-      // The recovered build is checked again, then merged: it already passed everything before the merge on its own.
-      return enabledStep(rt.workflow, 'command') ?? enabledStep(rt.workflow, 'merge');
+      // The recovered build is merged, and the merge checks it: it already passed everything before the merge on its own.
+      return enabledStep(rt.workflow, 'merge');
     }
     // A repaired merge check is checked again by the merge itself (reviewed first when the repair strayed out of scope).
     if (isMergeRepair(step.step_name)) {
-      const merge = enabledStep(rt.workflow, 'merge');
-      if (merge) return this.afterRecovery(rt, merge);
-    }
-    if (step.step_type === 'command' && this.store.inMergeRecovery(rt.runId)) {
       const merge = enabledStep(rt.workflow, 'merge');
       if (merge) return this.afterRecovery(rt, merge);
     }
@@ -734,7 +723,6 @@ export class WorkflowRunner {
       conflictResolutionsUsed: rt.conflictResolutions,
       rebaseRepairsUsed: rt.rebaseRepairs,
       mergeBasis: step.step_type === 'merge' ? this.store.dispatchEnd(failure.dispatchId)?.basis ?? undefined : undefined,
-      inMergeRecovery: step.step_type === 'command' && this.store.inMergeRecovery(rt.runId),
       checkRepairs: rt.checkRepairs, reviewRepairs: rt.reviewRepairs, repairLane: rt.repairLane,
       hasPassingCheck: this.store.hasPassingCheck(rt.runId),
       // With no replan step configured there is nothing to replan on: the owner decides instead.

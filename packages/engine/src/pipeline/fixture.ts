@@ -32,23 +32,22 @@ export function addSlice(conn: SqlConnection, id: string, state = 'queued'): voi
 
 const SLOT = { runner: 'claude', model: 'opus' } as const;
 
-/** The legacy pre-merge `test` command step, built here so tests do not depend on the built-in templates carrying one. */
-const TEST_STEP: WorkflowStep = {
+/** A stored `test` command step as old run snapshots still carry it, for view tests that render such a snapshot: no delivery runner dispatches it. */
+const LEGACY_TEST_STEP: WorkflowStep = {
   step_name: 'test', step_type: 'command', adapter: 'project-check', enabled: true, models: [], max_retries: 0,
   timeout_ms: 20 * MINUTE, idle_timeout_ms: null,
 };
 
-/** A built-in workflow with the pre-merge `test` step explicitly placed (enabled) after `build`, for tests of what the check does. */
-export function checkedTemplate(slug: BuiltInWorkflowSlug): (typeof DEFAULT_WORKFLOW_TEMPLATES)[BuiltInWorkflowSlug] {
+/** Built-in workflow `slug` as an old run snapshot stored it, with the legacy `test` step after `build`. */
+export function legacyCheckedTemplate(slug: BuiltInWorkflowSlug): (typeof DEFAULT_WORKFLOW_TEMPLATES)[BuiltInWorkflowSlug] {
   const template = DEFAULT_WORKFLOW_TEMPLATES[slug];
-  const steps = template.steps.filter((step) => step.step_name !== 'test');
-  const at = steps.findIndex((step) => step.step_name === 'build');
-  return at < 0 ? { ...template, steps } : { ...template, steps: [...steps.slice(0, at + 1), TEST_STEP, ...steps.slice(at + 1)] };
+  const at = template.steps.findIndex((step) => step.step_name === 'build');
+  return at < 0 ? template : { ...template, steps: [...template.steps.slice(0, at + 1), LEGACY_TEST_STEP, ...template.steps.slice(at + 1)] };
 }
 
 /** Built-in workflow `slug` with one model on every model step, `patch` applied, and steps changed by `steps`. */
 export function workflow(slug: BuiltInWorkflowSlug, patch: Partial<Workflow> = {}, steps: Record<string, Partial<WorkflowStep>> = {}): Workflow {
-  const template = checkedTemplate(slug);
+  const template = DEFAULT_WORKFLOW_TEMPLATES[slug];
   return {
     ...template, id: `wf-${slug}`, ...patch,
     steps: template.steps.map((step) => ({ ...step, models: isModelStepType(step.step_type) ? [SLOT] : [], ...steps[step.step_name] })),
@@ -79,7 +78,7 @@ export function scriptedAdapters(script: Record<string, Scripted[]> = {}): { ada
       return Promise.resolve(toResult(answer));
     },
   };
-  return { adapters: { agent: adapter, command: adapter, review: adapter, repair: adapter, merge: adapter }, calls, contexts };
+  return { adapters: { agent: adapter, review: adapter, repair: adapter, merge: adapter }, calls, contexts };
 }
 
 function toResult(answer: Exclude<Scripted, 'hang' | 'hang_routed'>): StepResult {

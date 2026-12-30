@@ -19,8 +19,12 @@ let folder: string;
 beforeEach(() => (folder = mkdtempSync(join(tmpdir(), 'relay-crash-'))));
 afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
-/** Build fails once (a backoff), the test fails once (a repair), the review approves with fixes (a direct pass to the merge). */
-const SCRIPT = { build: ['fail' as const], test: ['fail' as const], review: ['approve_with_fixes' as const] };
+/** Build fails once (a backoff), the review approves with fixes (a direct pass to the merge), whose check fails once (a repair). */
+const SCRIPT = {
+  build: ['fail' as const],
+  review: ['approve_with_fixes' as const],
+  merge: [{ outcome: 'failed' as const, summary: '1 test failed', failureKind: 'tests_failed' as const }],
+};
 /** A step budget cap that must survive in the run's snapshot. */
 const FLOW = workflow('feature', {}, { build: { token_or_cost_cap: 1000 } });
 
@@ -52,7 +56,7 @@ function crashingAdapters(crashAt: number, clock: ReturnType<typeof testClock>):
     return new Promise(() => {});
   };
   const adapter = { run };
-  return { adapters: { agent: adapter, command: adapter, review: adapter, repair: adapter, merge: adapter }, resume: scripted.adapters, reached };
+  return { adapters: { agent: adapter, review: adapter, repair: adapter, merge: adapter }, resume: scripted.adapters, reached };
 }
 
 test('a crash at every dispatch resumes from pipeline_runtime with nothing lost and the slice never stuck', async () => {

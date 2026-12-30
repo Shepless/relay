@@ -75,7 +75,7 @@ test('a silent reviewer is switched without repair, an unimplicated test edit wa
   expect(sliceRow(conn, 's-review')).toMatchObject({ state: 'completed', hold: null });
   const reviewSteps = dispatchesOf('s-review');
   expect(reviewSteps.map(({ step, model, kind }) => ({ step, model, kind }))).toEqual([
-    { step: 'build', model: 'opus', kind: null }, { step: 'test', model: null, kind: null },
+    { step: 'build', model: 'opus', kind: null },
     { step: 'review', model: 'opus', kind: 'no_verdict' }, { step: 'review', model: 'gemini', kind: null }, { step: 'merge', model: null, kind: null },
   ]);
   const tried = JSON.parse((conn.prepare("SELECT tried_routes_json AS tried FROM pipeline_runtime WHERE slice_id = 's-review'").get() as { tried: string } | undefined)?.tried ?? '[]') as unknown[];
@@ -88,13 +88,13 @@ test('a silent reviewer is switched without repair, an unimplicated test edit wa
   await waitUntil(() => sliceRow(conn, 's-scope').state === 'completed' || sliceRow(conn, 's-scope').hold !== null);
   expect(sliceRow(conn, 's-scope')).toMatchObject({ state: 'completed', hold: null });
   const scopeSteps = dispatchesOf('s-scope');
-  const repairRows = scopeSteps.filter(({ step }) => step === 'repair');
+  const repairRows = scopeSteps.filter(({ step }) => step === 'check_repair');
   expect(repairRows.map(({ outcome, kind }) => ({ outcome, kind }))).toEqual([
     { outcome: 'succeeded', kind: null }, { outcome: 'succeeded', kind: null },
   ]);
   const warnings = conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = 's-scope' AND kind = 'repair_scope_warning'").all() as { data: string }[];
-  expect(warnings.map(({ data }) => JSON.parse(data) as unknown)).toEqual([{ step: 'repair', files: ['other.test.ts'] }]);
-  expect(reviewPrompts['s-scope']?.[0]).toContain('Out-of-scope files a repair touched (audit these carefully for test-weakening or scope drift):\n- other.test.ts');
+  expect(warnings.map(({ data }) => JSON.parse(data) as unknown)).toEqual([{ step: 'check_repair', files: ['other.test.ts'] }]);
+  expect(reviewPrompts['s-scope']?.at(-1)).toContain('Out-of-scope files a repair touched (audit these carefully for test-weakening or scope drift):\n- other.test.ts');
   expect(read(repo, 'app.js')).toBe('export const status = "FIXED";\n');
   expect(sh(repo, 'log', '-1', '--format=%s', 'main')).toBe('Slice s-scope');
   // Neither slice's working code was ever repaired for a review that said nothing.
@@ -107,10 +107,10 @@ test('a silent reviewer is switched without repair, an unimplicated test edit wa
     kind: 'pipeline', sliceId: 's-review', stepName: 'review', stepType: 'review', state: 'failed', failureKind: 'no_verdict', verdict: null,
     route: { runner: 'claude', model: 'opus' }, lastError: expect.stringContaining('Reviewer hesitates over the boundary condition.'), checkRuns: [],
   });
-  const failedCheck = scopeSteps.find(({ step, outcome }) => step === 'test' && outcome === 'failed')!;
+  const failedCheck = scopeSteps.find(({ step, outcome }) => step === 'merge' && outcome === 'failed')!;
   const checkRead = valueOf<{ checkRuns: Record<string, unknown>[] } & Record<string, unknown>>(
     await engine.tools.call(engine.leadToken, 'worker_read', { dispatchId: failedCheck.id }));
-  expect(checkRead).toMatchObject({ kind: 'pipeline', sliceId: 's-scope', stepType: 'command', state: 'failed', route: null });
+  expect(checkRead).toMatchObject({ kind: 'pipeline', sliceId: 's-scope', stepType: 'merge', state: 'failed', route: null });
   expect(checkRead.checkRuns).toEqual([expect.objectContaining({
     outcome: 'failed', classification: 'tests_failed', exitCode: 1, countsKnown: true, passed: 1, failed: 1,
     outputTail: expect.stringContaining('FAIL app.test.js > status'),
@@ -211,9 +211,9 @@ console.log('Tests  1 passed (1)');
   const stepsOf = (sliceId: string) => conn.prepare(`SELECT d.id, d.step_name AS step, d.failure_kind AS kind FROM step_dispatches AS d
     JOIN runs AS r ON r.id = d.run_id WHERE r.slice_id = ? ORDER BY d.rowid`).all(sliceId) as { id: string; step: string; kind: string | null }[];
   const [first, second] = stepsOf('s-left').some(({ step }) => step === 'resolve_conflict') ? ['s-right', 's-left'] : ['s-left', 's-right'];
-  expect(stepsOf(first!).map(({ step }) => step)).toEqual(['build', 'test', 'merge']);
+  expect(stepsOf(first!).map(({ step }) => step)).toEqual(['build', 'merge']);
   expect(stepsOf(second!).map(({ step, kind }) => [step, kind])).toEqual([
-    ['build', null], ['test', null], ['merge', 'merge_conflict'], ['resolve_conflict', null], ['test', null], ['merge', null],
+    ['build', null], ['merge', 'merge_conflict'], ['resolve_conflict', null], ['merge', null],
   ]);
   expect(conn.prepare('SELECT conflict_resolutions AS n, merge_queue_seq AS seq FROM pipeline_runtime WHERE slice_id = ?').get(second!))
     .toEqual({ n: 1, seq: null });
@@ -224,10 +224,10 @@ console.log('Tests  1 passed (1)');
 
   // Every check ran under its one-core `test` lease, and was measured using more than that.
   const runs = conn.prepare('SELECT cpu_budget AS budget FROM check_runs WHERE command = ?').all(CHECK) as { budget: number }[];
-  expect(runs).toEqual([{ budget: 1 }, { budget: 1 }, { budget: 1 }]);
+  expect(runs).toEqual([{ budget: 1 }, { budget: 1 }]);
 
   // Lead sees the same in the retest's dispatch: the budget it was given, and that the check ignored it.
-  const retest = stepsOf(second!).filter(({ step }) => step === 'test').at(-1)!;
+  const retest = stepsOf(second!).filter(({ step }) => step === 'merge').at(-1)!;
   const read4 = valueOf<{ checkRuns: Record<string, unknown>[] }>(await engine.tools.call(engine.leadToken, 'worker_read', { dispatchId: retest.id }));
   expect(read4.checkRuns).toEqual([expect.objectContaining({ outcome: 'passed', cpuBudget: 1, outputTail: expect.stringContaining('budget=1') })]);
 }, 60_000);

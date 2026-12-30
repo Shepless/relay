@@ -2,7 +2,7 @@ import { viewPatch, type EngineToServer, type MilestoneId, type RunId, type Slic
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
 import { saveNoticeCard } from '../pipeline/notice-card';
-import { checkedTemplate, scriptedAdapters, testClock, testRunner, workflow } from '../pipeline/fixture';
+import { legacyCheckedTemplate, scriptedAdapters, testRunner, workflow } from '../pipeline/fixture';
 import { RuntimeStore } from '../pipeline/runtime';
 import { testEngine } from './fixture';
 import { projectHandlers } from './project-handlers';
@@ -520,7 +520,7 @@ test.each([
 ] as const)('the built-in Feature track shows actual attempts during $scenario', async ({ currentStep, attempts, stepNames, stepIndex, stepOutcomes, ...rest }) => {
   const { engine, addRun } = playbookEngine();
   addRun(1, { kind: 'delivery', sliceLess: false, withCard: false });
-  const feature = checkedTemplate('feature');
+  const feature = legacyCheckedTemplate('feature');
   const workflow = 'gated' in rest ? { ...feature, steps: feature.steps.map((step) => (step.step_type === 'gate' ? { ...step, enabled: true } : step)) } : feature;
   const { conn } = engine;
   conn.prepare('UPDATE runs SET pipeline_json = ? WHERE id = ?').run(JSON.stringify(workflow), RUN(1));
@@ -557,61 +557,6 @@ async function expectTracks(engine: ReturnType<typeof testEngine>, currentStep: 
   return { rail, detail };
 }
 
-test('Replan carries across the runner’s restart and sits before Merge after re-verification', async () => {
-  const engine = engineWith([{ n: 1, state: 'queued', updatedAt: 1 }]);
-  const { conn } = engine;
-  const id = slice(1);
-  const clock = testClock();
-  const { adapters } = scriptedAdapters({
-    test: [{ outcome: 'failed', summary: '1 test failed', failureKind: 'tests_failed' }],
-  });
-  const runner = testRunner(conn, adapters, clock);
-  runner.start(id, workflow('feature', {}, { test: { max_retries: 0 }, repair: { enabled: false } }));
-
-  for (const step of ['build', 'test', 'replan']) {
-    expect(workRailSource(conn).load().active[0]?.currentStep).toBe(step);
-    clock.add(10);
-    expect(await runner.advance(id)).toEqual({ status: 'progressed' });
-  }
-  expect(conn.prepare(`SELECT d.step_name, d.outcome FROM pipeline_runtime AS pr
-    JOIN step_dispatches AS d ON d.id = pr.replan_dispatch_id WHERE pr.slice_id = ? AND d.run_id <> pr.run_id`).get(id))
-    .toEqual({ step_name: 'replan', outcome: 'succeeded' });
-  const { rail, detail } = await expectTracks(engine, 'build', 'replan');
-  expect(rail?.stepOutcomes).toEqual({ replan: 'succeeded' });
-  expect(detail.steps.map(step => step.name)).toEqual(['replan']);
-  expect(conn.prepare('SELECT state FROM runs WHERE slice_id = ? ORDER BY created_at').all(id))
-    .toEqual([{ state: 'replanned' }, { state: 'active' }]);
-
-  for (const step of ['test', 'review', 'merge']) {
-    clock.add(10);
-    await runner.advance(id);
-    const { rail } = await expectTracks(engine, step, 'replan');
-    expect(rail?.stepNames).toEqual(['build', 'test', 'review', 'replan', 'merge']);
-  }
-});
-
-test('a successful review Repair supersedes the Replan carried into this run', async () => {
-  const engine = engineWith([{ n: 1, state: 'queued', updatedAt: 1 }]);
-  const clock = testClock();
-  const { adapters } = scriptedAdapters({ test: ['fail', 'fail'], review: ['changes_needed'] });
-  const runner = testRunner(engine.conn, adapters, clock);
-  const id = slice(1);
-  runner.start(id, workflow('feature', {}, { repair: { max_retries: 0 } }));
-  for (const step of ['build', 'test', 'repair', 'test', 'replan', 'build', 'test', 'review', 'repair']) {
-    expect(workRailSource(engine.conn).load().active[0]?.currentStep).toBe(step);
-    clock.add(10);
-    await runner.advance(id);
-  }
-  const { rail, detail } = await expectTracks(engine, 'test', 'repair');
-  expect(rail?.stepOutcomes?.replan).toBeUndefined();
-  expect(detail.steps.find(step => step.name === 'replan')?.status).toBe('pending');
-
-  await runner.run(id);
-  const completed = await projectHandlers(engine.conn, clock.now)['pipeline.slice']({ sliceId: id });
-  expect(completed).toMatchObject({ state: 'completed', currentStep: null, stepNames: ['build', 'test', 'review', 'repair', 'replan', 'merge'] });
-  expect(completed.steps.filter(step => step.status === 'succeeded' && step.durationMs != null)).toHaveLength(6);
-});
-
 test.each([false, true])('a revised gate yields to the latest return with Repair enabled = %s', async enabled => {
   const engine = engineWith([{ n: 1, state: 'queued', updatedAt: 1 }]);
   const { conn } = engine;
@@ -621,7 +566,7 @@ test.each([false, true])('a revised gate yields to the latest return with Repair
   expect(await runner.run(id)).toEqual({ status: 'held' });
   runner.resolveGate(id, false, 'Revise the build', true);
 
-  for (const step of [enabled ? 'repair' : 'build', 'test', 'review']) {
+  for (const step of [enabled ? 'repair' : 'build', 'review']) {
     const repaired = enabled && step !== 'repair';
     const { rail, detail } = await expectTracks(engine, step, repaired ? 'repair' : 'human_gate');
     expect(detail.steps.some(entry => entry.name === 'human_gate')).toBe(false);
@@ -657,7 +602,7 @@ test('workRail and pipeline.slice share merge-recovery ordering, scope warnings,
   const { conn } = engine;
   const id = slice(1);
   conn.prepare('INSERT INTO runs (id, slice_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1)')
-    .run(RUN(1), id, 'o', JSON.stringify(checkedTemplate('feature')), 'active', 'delivery');
+    .run(RUN(1), id, 'o', JSON.stringify(legacyCheckedTemplate('feature')), 'active', 'delivery');
   conn.prepare('INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES (?, ?, 1)').run(id, RUN(1));
   conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, verdict, created_at, updated_at, ended_at) VALUES
     ('b1', '${RUN(1)}', 'build', 'agent', 1, 'ended', 'succeeded', NULL, 1, 2, 2),

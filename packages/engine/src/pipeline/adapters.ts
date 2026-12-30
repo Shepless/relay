@@ -45,7 +45,7 @@ import { jobInputs, type JobInputs } from './job-inputs';
 import { RemoteJobError, type RemoteJobs } from './remote-jobs';
 import { insertCheckRun, parallelOf, PLACED_TIMEOUT_MS } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
-import { CheckoutRefusedError, clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
+import { CheckoutRefusedError, clearResolution, finishResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { recordDispatchHandoff, RuntimeStore, type SliceRuntime } from './runtime';
 import { missingWorkspaceHold, pairedWorkOf, pairingMessages } from './paired';
 import { checkRepairScope, pathsIn, rootedPath, type ScopeInput } from './scope-guard';
@@ -241,7 +241,7 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
         if (error instanceof NoMachineError) return heldForMachine(error);
         throw error;
       }
-      // A workflow with no check never confirms a resolved conflict (`checkStep`): the landed merge is what forgets its rollback refs.
+      // The landed merge is what forgets a resolved conflict's rollback refs.
       // The commit is already on main, so a failed ref deletion must not fail the step; a stale ref is only clutter.
       if (merged.outcome === 'succeeded') await clearResolution(deps.worktrees, context.runId).catch(() => null);
       return merged;
@@ -249,7 +249,7 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
   };
   const release = releaseAdapters(deps);
   return {
-    steps: { agent: model, review: model, repair: model, command: calls.step(checkStep(deps)), merge: calls.step(merge) },
+    steps: { agent: model, review: model, repair: model, merge: calls.step(merge) },
     mergeQueue,
     release: {
       notes: (context) => calls.track(`release:${context.releaseId}`, release.notes(context)),
@@ -288,7 +288,7 @@ class Calls {
 /** A check's outcome; `failureKind`: how one that did not pass ended (only `tests_failed` is something a repair can fix). */
 interface CheckRun { readonly passed: boolean; readonly summary: string; readonly failureKind?: FailureKind }
 
-/** The check run a `command` step keeps as the slice's evidence, and the step's own limits on it. */
+/** The check run a merge keeps as the slice's evidence, and the step's own limits on it. */
 interface CheckRecord {
   readonly sliceId: string; readonly runId: string; readonly dispatchId: string; readonly step: WorkflowStep; readonly worktree: Worktree;
   /**
@@ -562,39 +562,6 @@ function recordChecks(
     if (met.length > 0) conn.changed('slices', record.sliceId); // the plan view reads a slice's checks through it
   });
   evaluateCheckHealth(conn, blobs, now());
-}
-
-/**
- * The `command` step: the project check in the slice's build worktree; with none to check in, the check did not run. On a
- * build a merge recovery just changed (a resolved conflict or a rebase repair), a pass confirms the recovery; failing
- * tests keep the rebased build for its rebase repair to fix; a check that could not run or ran out of time rolls it back.
- */
-function checkStep(deps: LiveDeps): StepAdapter {
-  return {
-    async run({ sliceId, runId, dispatchId, step, signal, heartbeat }) {
-      const build = deps.worktrees.buildFor(runId);
-      if (!build && pairedWorkOf(deps.conn, sliceId)) return pairedGone();
-      if (!build) return failed(`Run ${runId} has no build worktree to check`, undefined, 'did_not_run');
-      let ran: CheckRun;
-      try {
-        ran = await runCheck(deps, build.path, signal, heartbeat, { sliceId, runId, dispatchId, step, worktree: build });
-      } catch (error) {
-        // A recovered build is kept: the check has not run on it, and runs when the owner resumes.
-        if (error instanceof NoMachineError) return heldForMachine(error);
-        throw error;
-      }
-      const recovered = new RuntimeStore(deps.conn).inMergeRecovery(runId) && await pendingResolution(deps.worktrees, runId);
-      if (ran.passed) {
-        if (recovered) await clearResolution(deps.worktrees, runId);
-        // The commit that passed: a merge without a re-test lands only this exact tip. Unreadable means none is recorded, so the merge re-tests.
-        const headCommit = await revParse(build.path, 'HEAD').catch(() => undefined);
-        return { outcome: 'succeeded', summary: ran.summary, ...(headCommit ? { headCommit, worktreeId: build.id } : {}) };
-      }
-      if (!recovered || ran.failureKind === 'tests_failed') return failed(ran.summary, undefined, ran.failureKind);
-      await rollbackResolution(deps.worktrees, build);
-      return failed(`The check could not finish on the rebased build, which was rolled back: ${ran.summary}`, undefined, ran.failureKind);
-    },
-  };
 }
 
 interface StepSource {

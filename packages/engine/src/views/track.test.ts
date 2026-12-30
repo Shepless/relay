@@ -1,6 +1,6 @@
 import { type ReviewVerdict, type Workflow } from '@relay-v3/contract';
 import { describe, expect, it } from 'vitest';
-import { checkedTemplate } from '../pipeline/fixture';
+import { legacyCheckedTemplate } from '../pipeline/fixture';
 import { mergeProgressOf, projectTrack } from './track';
 
 type Attempt = { readonly outcome: string | null; readonly verdict?: ReviewVerdict | null; readonly elapsedMs?: number | null };
@@ -13,7 +13,7 @@ function jsonOf(workflow: Pick<Workflow, 'steps'>): string {
   return JSON.stringify(workflow);
 }
 
-const feature = checkedTemplate('feature');
+const feature = legacyCheckedTemplate('feature');
 const gatedFeature = { ...feature, steps: feature.steps.map((step) => (step.step_type === 'gate' ? { ...step, enabled: true } : step)) };
 const reviewOnly = {
   steps: feature.steps.filter((step) => step.step_name !== 'test'),

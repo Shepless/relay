@@ -41,6 +41,13 @@ function reviewRun(): SqlConnection {
   return conn;
 }
 
+/** The project check run as a merge runs it: recorded on the slice's merge dispatch in `worktree`, its result told as a step outcome. */
+async function mergeCheck(deps: LiveDeps, worktree: { id: string; path: string }, signal = new AbortController().signal) {
+  const step = workflow('feature').steps.find((s) => s.step_type === 'merge') as WorkflowStep;
+  const ran = await runCheck(deps, worktree.path, signal, () => undefined, { sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, worktree: worktree as never });
+  return { outcome: ran.passed ? 'succeeded' : 'failed', summary: ran.summary, failureKind: ran.failureKind };
+}
+
 test('a review step is prompted with its core mechanics, its brief, the rules and the Living Docs with no host agent consulted, recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async () => {
   const conn = reviewRun();
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-'));
@@ -157,7 +164,7 @@ test('a delivery step starts with only the external MCP servers enabled for all 
   expect(attached).toEqual([['relay-worker', 'everyone']]);
 });
 
-test('liveAdapters acquires and releases agent leases for model steps and test leases for command checks', async () => {
+test('liveAdapters acquires and releases agent leases for model steps and test leases for merge checks', async () => {
   const conn = reviewRun();
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-lease-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -169,7 +176,7 @@ test('liveAdapters acquires and releases agent leases for model steps and test l
     renewLease: async () => 'granted',
     releaseLease: (id) => { events.push(`rel:${id}`); },
   };
-  const adapters = liveAdapters({
+  const deps: LiveDeps = {
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }), setUpIfPending: async () => void events.push('setup'), changedFiles: async () => [], toolsEnv: async () => ({}) } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
@@ -179,17 +186,14 @@ test('liveAdapters acquires and releases agent leases for model steps and test l
       notification: () => undefined,
       request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' }),
     }).child,
-  });
+  };
+  const adapters = liveAdapters(deps);
 
   await adapters.steps.review.run({
     sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: review, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   });
-  const testStep = workflow('feature').steps.find((s) => s.step_type === 'command') as WorkflowStep;
-  const checked = await adapters.steps.command.run({
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: testStep, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
-  });
+  const checked = await mergeCheck(deps, { id: 'w1', path: dir });
   expect(checked.outcome).toBe('succeeded');
   // The setup a build copy still owes runs before the check does.
   expect(events).toEqual(['req:agent:1', 'rel:agent:1', 'setup', 'req:test:2', 'rel:test:2']);
@@ -212,15 +216,11 @@ test('a check queued for its test lease is marked as waiting on its dispatch unt
     renewLease: async () => 'granted',
     releaseLease: () => { seen.push(waiting()); },
   };
-  const adapters = liveAdapters({
+  const deps = {
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, leases,
     worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }), setUpIfPending: async () => undefined, changedFiles: async () => [], toolsEnv: async () => ({}) } as unknown as Worktrees,
-  } as unknown as LiveDeps);
-  const step = workflow('feature').steps.find((s) => s.step_type === 'command') as WorkflowStep;
-  const check = (signal: AbortSignal) => adapters.steps.command.run({
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal, heartbeat: () => undefined, routed: () => undefined,
-  });
+  } as unknown as LiveDeps;
+  const check = (signal: AbortSignal) => mergeCheck(deps, { id: 'w1', path: dir }, signal);
 
   await check(cancel.signal);
   cancel.abort();
@@ -256,7 +256,7 @@ test('a docs-only revert (docs, .relay records, .gitignore) and no test proofs t
   writeFileSync(join(dir, 'outside.md'), '# Outside\n');
   let spawned = 0;
   let clock = 5;
-  const adapters = liveAdapters({
+  const deps: LiveDeps = {
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => clock, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     worktrees: {
       project: { repoDir: root },
@@ -268,16 +268,12 @@ test('a docs-only revert (docs, .relay records, .gitignore) and no test proofs t
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('revert')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     spawn: () => { spawned += 1; throw new Error('must not spawn an agent'); },
-  });
+  };
   const seen: string[] = [];
   const changed = conn.changed.bind(conn);
   conn.changed = (table, entityId) => { seen.push(`${table}:${entityId}`); changed(table, entityId); };
 
-  const testStep = workflow('revert').steps.find((s) => s.step_type === 'command') as WorkflowStep;
-  const result = await adapters.steps.command.run({
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: testStep, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
-  });
+  const result = await mergeCheck(deps, { id: 'w1', path: root });
 
   expect(result).toMatchObject({ outcome: 'succeeded', summary: expect.stringMatching(/^Docs-scoped check passed \(3 doc files/) });
   expect(spawned).toBe(0);
@@ -285,7 +281,7 @@ test('a docs-only revert (docs, .relay records, .gitignore) and no test proofs t
   expect(conn.prepare("SELECT duration_ms AS ms FROM check_runs WHERE command = 'docs-scoped-check'").get()).toEqual({ ms: 7 });
   // a ruling is written whole: a reason left by an earlier not-met ruling is cleared
   const unruled = { met: 0, by: null, at: null, reason: null };
-  const ruled = { met: 1, by: testStep.step_name, at: 12, reason: null };
+  const ruled = { met: 1, by: 'merge', at: 12, reason: null };
   expect(conn.prepare(`SELECT check_key AS key, met, ruled_by AS by, ruled_at AS at, ruled_reason AS reason
     FROM acceptance_checks WHERE slice_id = 's1' ORDER BY position`).all()).toEqual([
     { key: 'guide-diff', ...ruled },
@@ -549,7 +545,7 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
   };
   let setUps = 0;
   const spawned: { budget: unknown; setUps: number; tools: unknown }[] = [];
-  const adapters = liveAdapters({
+  const deps: LiveDeps = {
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), setUpIfPending: async () => { setUps += 1; }, changedFiles: async () => [], toolsEnv: async () => ({ RELAY_TOOLS_MARK: 'prepared' }) } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
@@ -562,7 +558,8 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
         request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' }),
       }).child;
     },
-  });
+  };
+  const adapters = liveAdapters(deps);
   const context = (step: WorkflowStep) => ({
     sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
@@ -576,11 +573,11 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
   // set up. Both local runners see the project's prepared tools.
   expect(spawned).toEqual([{ budget: undefined, setUps: 1, tools: 'prepared' }, { budget, setUps: 2, tools: 'prepared' }]);
 
-  expect(await adapters.steps.command.run(context(steps.find((s) => s.step_type === 'command') as WorkflowStep))).toMatchObject({ outcome: 'succeeded' });
+  expect(await mergeCheck(deps, { id: 'w1', path: dir })).toMatchObject({ outcome: 'succeeded' });
   expect(conn.prepare('SELECT cpu_budget AS cpu, lease_wait_ms >= 0 AS waited FROM check_runs').all()).toEqual([{ cpu: 2, waited: 1 }]);
 });
 
-/** A `command` step on slice `s1` over `checks`, in a `dir` holding their folders and whose diff (`changed`) is read from git as `changedFiles` says. */
+/** A merge check on slice `s1` over `checks`, in a `dir` holding their folders and whose diff (`changed`) is read from git as `changedFiles` says. */
 function checkStepOver(checks: { cwd: string; command: string }[], changed: () => string[]) {
   const conn = reviewRun();
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-multi-'));
@@ -591,16 +588,12 @@ function checkStepOver(checks: { cwd: string; command: string }[], changed: () =
   const leases: LeaseClient = { requestLease: async (kind) => ({ granted: true, leaseId: kind }), renewLease: async () => 'granted', releaseLease: () => undefined };
   const worktrees = { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), setUpIfPending: async () => undefined, changedFiles: async () => changed(), toolsEnv: async () => ({}) } as unknown as Worktrees;
   const blobs = new BlobStore(join(dir, 'blobs'));
-  const adapters = liveAdapters({
+  const deps: LiveDeps = {
     conn, blobs, now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), leases,
     worktrees,
     tools: undefined as never, snapshots: () => ({ workflows: null, quota: null, agents: null, config: null }), spawn: () => { throw new Error('no runner here'); },
-  });
-  const step = workflow('feature').steps.find((s) => s.step_type === 'command') as WorkflowStep;
-  const run = () => adapters.steps.command.run({
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
-  });
+  };
+  const run = () => mergeCheck(deps, { id: 'w1', path: dir, baseCommit: 'base' } as never);
   const recorded = () => conn.prepare('SELECT cwd, command, outcome, lease_wait_ms IS NOT NULL AS waited FROM check_runs ORDER BY id').all().map((row) => ({ ...row }));
   const met = () => (conn.prepare("SELECT met FROM acceptance_checks WHERE check_key = 'tests'").get() as { met: number }).met;
   /** A check run the way a release verify or baseline runs it: no slice record, no diff scope. */
@@ -754,11 +747,11 @@ test('a multi-check repair is shown each failing folder\'s lines, and a failure 
   // `ticket fetcher` is not in the repository, but nothing touched it, so it is never run.
   expect(sliceRow(engine.conn, 's-multi')).toMatchObject({ state: 'completed', hold: null });
   expect(engine.conn.prepare("SELECT DISTINCT cwd FROM check_runs WHERE slice_id = 's-multi'").all().map((row) => ({ ...row }))).toEqual([{ cwd: 'game' }]);
-  expect(engine.conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'repair' ORDER BY rowid").all())
+  expect(engine.conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'check_repair' ORDER BY rowid").all())
     .toEqual([{ outcome: 'succeeded', kind: null }, { outcome: 'succeeded', kind: null }]);
   const warnings = engine.conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = 's-multi' AND kind = 'repair_scope_warning'").all() as { data: string }[];
-  expect(warnings.map(({ data }) => JSON.parse(data) as unknown)).toEqual([{ step: 'repair', files: ['game/other.test.js'] }]);
-  expect(reviewPrompts[0]).toContain('Out-of-scope files a repair touched (audit these carefully for test-weakening or scope drift):\n- game/other.test.js');
+  expect(warnings.map(({ data }) => JSON.parse(data) as unknown)).toEqual([{ step: 'check_repair', files: ['game/other.test.js'] }]);
+  expect(reviewPrompts.at(-1)).toContain('Out-of-scope files a repair touched (audit these carefully for test-weakening or scope drift):\n- game/other.test.js');
   for (const prompt of repairs) {
     expect(prompt).toContain('FAIL gate.test.js > early gate');
     expect(prompt).toMatch(/Full log: \S+relay-checks\/check-0\.log/);
@@ -897,13 +890,13 @@ test('a slice no computer can run holds in plain words before any turn or check,
   expect(asked).toEqual([{ kind: 'agent', need: { os: ['linux', 'darwin'], labels: ['xcode-16'] } }]);
   expect([turns, spent()]).toEqual([0, 0]);
 
-  // A computer for the turns appears, none for the check: the build runs, then the check holds with nothing recorded.
+  // A computer for the turns appears, none for the check: the build and review run, then the merge's check holds with nothing recorded.
   fits.add('agent');
   await engine.coordinator.handlers['pipeline.retry']({ target: 'slice', sliceId });
   await held();
   expect(asked.at(-1)).toEqual({ kind: 'test', need: { os: ['linux', 'darwin'], labels: ['xcode-16'] } });
   expect(engine.conn.prepare('SELECT count(*) AS n FROM check_runs').get()?.['n']).toBe(0);
-  expect(turns).toBe(1);
+  expect(turns).toBe(2);
 
   fits.add('test');
   await engine.coordinator.handlers['pipeline.retry']({ target: 'slice', sliceId });
@@ -1267,22 +1260,20 @@ test('under milestone_branch delivery a slice build starts from its milestone br
 });
 
 test.each([
-  { testEnabled: true, mergeChecks: true, review: 'Latest project check: none has passed yet', build: 'right after your turn.', mergeRepair: 'at Merge, not right after your turn' },
-  { testEnabled: false, mergeChecks: true, review: 'Project check: runs in the Merge step after review approval', build: 'at Merge, not right after your turn', mergeRepair: 'at Merge, not right after your turn' },
-  { testEnabled: false, mergeChecks: false, review: 'Project check: off on this workflow', build: 'never on this workflow: no test step is enabled before review and checks are off at Merge', mergeRepair: 'never on this workflow' },
-])('review, build and merge-repair prompts say when the project check runs (pre-review test: $testEnabled, merge checks: $mergeChecks)', ({ testEnabled, mergeChecks, review, build, mergeRepair }) => {
+  { mergeChecks: true, review: 'Project check: runs in the Merge step after review approval', build: 'at Merge, not right after your turn', mergeRepair: 'at Merge, not right after your turn' },
+  { mergeChecks: false, review: 'Project check: off on this workflow', build: 'never on this workflow: no test step is enabled before review and checks are off at Merge', mergeRepair: 'never on this workflow' },
+])('review, build and merge-repair prompts say when the project check runs (merge checks: $mergeChecks)', ({ mergeChecks, review, build, mergeRepair }) => {
   const conn = reviewRun();
   conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'pytest -q')").run();
   const steps = workflow('feature').steps.map((step) => ({
     ...step,
-    enabled: step.step_name === 'test' ? testEnabled : true,
     ...(step.step_type === 'merge' && !mergeChecks ? { checkBeforeMerge: false } : {}),
   }));
   conn.prepare('UPDATE runs SET pipeline_json = ?').run(JSON.stringify({ steps }));
   const reviewAsk = askFor(conn, 'review', false, [], { baseCommit: 'abc', changedFiles: [] });
   expect(reviewAsk).toContain(review);
   expect(askFor(conn, 'build', true)).toContain(build);
-  if (!testEnabled) expect(reviewAsk).toContain('Do not block approval waiting for a recorded project check run');
+  expect(reviewAsk).toContain('Do not block approval waiting for a recorded project check run');
   // Checks off: the reviewer is never told check-backed items are verified at Merge, nor that Relay runs them.
   if (!mergeChecks) expect(reviewAsk).not.toMatch(/verified at Merge|Relay runs them/);
   // A merge repair returns to the merge, whatever command step the workflow runs before review.

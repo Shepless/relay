@@ -18,7 +18,6 @@ import { holdOf, writeMove } from './fsm';
 import { pairedWorkflow, pairedWorkOf } from './paired';
 import { onFailure } from './policy';
 import { loadReviewHistory } from './review-scope';
-import { RemoteJobError } from './remote-jobs';
 import type { StepAdapter, StepContext } from './runner';
 import { reconcileAfterRestart, RuntimeStore } from './runtime';
 import { sweepStaleDispatches } from './watchdog';
@@ -70,22 +69,18 @@ test.each(['retry', 'accept'])('remote-loss-fallback-policy: one lost worker lin
   const conn = testProject();
   const clock = testClock();
   const lost = { outcome: 'requeue', workerLost: true } as const;
-  // the build loses its link; a later review's workers-only check does too
-  const { adapters, contexts } = scriptedAdapters({ build: [lost], test: ['ok'], review: ['hang', 'hang'] });
-  const gone: StepAdapter = { run: () => Promise.reject(new RemoteJobError('The worker disconnected', true)) };
-  let checks = 0;
-  const command: StepAdapter = { run: (context) => (checks++ === 0 ? gone : adapters.command).run(context) };
-  const runner = testRunner(conn, { ...adapters, command }, clock);
+  // the build loses its link, and again on its rerun here
+  const { adapters, contexts } = scriptedAdapters({ build: [lost, lost], review: ['hang', 'hang'] });
+  const runner = testRunner(conn, adapters, clock);
   addSlice(conn, 's1');
   runner.start('s1', workflow('feature'));
 
   await runner.advance('s1');
   expect(sliceRow(conn, 's1')).toMatchObject({ step: 'build', hold: null });
-  await runner.advance('s1');
-  expect(contexts.map((context) => context.lostWorker)).toEqual([false, true]);
 
   expect(await runner.run('s1')).toEqual({ status: 'held' });
-  expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', step: 'test', hold: { code: 'owner_requested', reason: expect.stringContaining('lost contact with the computer doing this work twice') } });
+  expect(contexts.map((context) => context.lostWorker)).toEqual([false, true]);
+  expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', step: 'build', hold: { code: 'owner_requested', reason: expect.stringContaining('lost contact with the computer doing this work twice') } });
   expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0, failure_count: 0 });
 
   // the owner's answer starts a fresh count, and an owner's stop is no loss: its dispatch ends and nothing runs it again
@@ -114,7 +109,7 @@ const signingMerge = (conn: SqlConnection, merge: StepAdapter): StepAdapter => (
 });
 
 describe('workflow shapes', () => {
-  test.each(BUILT_IN_WORKFLOW_SLUGS)('%s runs its enabled happy-path steps in order and completes', async (slug) => {
+  test.each(BUILT_IN_WORKFLOW_SLUGS.filter((slug) => workflow(slug).kind === 'delivery'))('%s runs its enabled happy-path steps in order and completes', async (slug) => {
     const conn = testProject();
     const clock = testClock();
     const { adapters, calls } = scriptedAdapters();
@@ -205,7 +200,7 @@ describe('workflow shapes', () => {
     // Repair's prior 1.5 spend does not breach its cap of 1 after gate_changes_requested.
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
     expect(sliceRow(conn, 's1')).toMatchObject({ step: 'human_gate', hold: { code: 'waiting_owner' } });
-    expect(calls).toEqual(['build', 'test', 'review', 'repair', 'test', 'review', 'repair', 'test', 'review']);
+    expect(calls).toEqual(['build', 'review', 'repair', 'review', 'repair', 'review']);
   });
 
   test('a stopped slice cannot be answered at its gate', async () => {
@@ -234,7 +229,7 @@ describe('workflow shapes', () => {
     runner.start('s1', workflow('feature'));
 
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
-    expect(calls).toEqual(['build', 'test', 'review']);
+    expect(calls).toEqual(['build', 'review']);
     expect(sliceRow(conn, 's1')).toMatchObject({
       state: 'active',
       step: 'merge',
@@ -249,7 +244,7 @@ describe('workflow shapes', () => {
     conn.transaction(() => writeMove(conn, { sliceId: 's1', event: 'carry_on', at: clock.now(), hold: null }));
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
     expect(sliceRow(conn, 's1')).toMatchObject({ state: 'completed', step: null, hold: null });
-    expect(calls).toEqual(['build', 'test', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'merge']);
   });
 });
 
@@ -273,7 +268,7 @@ describe('the owner signs off unruled checks', () => {
     expect(runner.accept('s1')).toBe('active');
     expect(checks(conn)).toEqual([{ met: 1, by: 'owner', at: expect.any(Number), reason: null }]);
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
-    expect(scripted.calls).toEqual(['build', 'test', 'review', 'merge']);
+    expect(scripted.calls).toEqual(['build', 'review', 'merge']);
     expect(sliceRow(conn, 's1')).toMatchObject({ state: 'completed', step: null, hold: null });
   });
 
@@ -292,10 +287,10 @@ describe('the owner signs off unruled checks', () => {
     expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: null });
     expect(checks(conn)).toEqual([{ met: 0, by: null, at: null, reason: null }]);
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'merge']);
   });
 
-  test('accepting a held repair re-verifies from the check without ruling the checks', async () => {
+  test('accepting a held repair re-verifies from the review without ruling the checks', async () => {
     const conn = testProject();
     const clock = testClock();
     const { adapters, calls } = scriptedAdapters({ review: ['changes_needed'], repair: fails(10) });
@@ -307,7 +302,7 @@ describe('the owner signs off unruled checks', () => {
     expect(sliceRow(conn, 's1').step).toBe('repair');
 
     runner.accept('s1');
-    expect(sliceRow(conn, 's1').step).toBe('test');
+    expect(sliceRow(conn, 's1').step).toBe('review');
     expect(checks(conn)).toEqual([{ met: 0, by: null, at: null, reason: null }]);
     expect(calls).not.toContain('merge');
   });
@@ -421,7 +416,6 @@ describe('live delivery steps', () => {
 
   test.each([
     { name: 'a worktree whose setup fails', setup: (conn: SqlConnection) => conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build', 'not json', 1)").run(), flow: workflow('docs'), step: 'build' },
-    { name: 'a check with no build worktree to run in', setup: () => undefined, flow: workflow('docs', {}, { build: { enabled: false } }), step: 'test' },
   ])('$name never passes: the check did not run, and the slice holds with no retry or repair', async ({ setup, flow, step }) => {
     const { conn, worktrees, cleanup } = deliveryProject();
     try {
@@ -502,7 +496,7 @@ describe('live delivery steps', () => {
       runner.start('s1', flow);
 
       expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
-      expect(conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'repair' ORDER BY rowid").all())
+      expect(conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'check_repair' ORDER BY rowid").all())
         .toEqual([{ outcome: 'failed', kind: 'scope_violation' }, { outcome: 'succeeded', kind: null }]);
       const landed = sh(repo, 'ls-tree', '-r', '--name-only', 'main').split('\n');
       expect(landed).toContain('built.txt');
@@ -535,67 +529,12 @@ describe('live delivery steps', () => {
       runner.start('s1', flow);
 
       expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
-      expect(conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'repair' ORDER BY rowid").all())
+      expect(conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'check_repair' ORDER BY rowid").all())
         .toEqual([{ outcome: 'failed', kind: 'scope_violation' }, { outcome: 'succeeded', kind: null }]);
       expect(conn.prepare("SELECT 1 FROM pipeline_events WHERE kind = 'repair_scope_warning'").all()).toEqual([]);
       const landed = sh(repo, 'ls-tree', '-r', '--name-only', 'main').split('\n');
       expect(landed).toContain('built.ts');
       expect(landed).not.toContain('unrelated.ts');
-    } finally {
-      cleanup();
-    }
-  });
-
-  test('gate change request allows paths cited in owner feedback through scope-guard without inheriting stale pre-gate test failures', async () => {
-    const { conn, root, repo, worktrees, cleanup } = deliveryProject();
-    try {
-      conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run("printf ' Tests  2 passed (2)\\n'; grep -q '^ok$' built.txt");
-      const clock = testClock();
-      const flow = workflow('feature', {}, { review: { models: [REVIEWER_SLOT] }, human_gate: { enabled: true } });
-      const repairPrompts: string[] = [];
-      const onPrompt = (cwd: string, prompt: string): void => {
-        // First build writes failing `built.txt` so the pre-gate check fails with `tests_failed`.
-        if (prompt.includes('Do step \\"build\\"')) writeFileSync(join(cwd, 'built.txt'), 'broken\n');
-        if (prompt.includes('Review the change')) {
-          conn.prepare("UPDATE step_dispatches SET verdict = 'approve' WHERE step_type = 'review' AND ended_at IS NULL").run();
-        }
-        if (!prompt.includes('Repair this slice')) return;
-        repairPrompts.push(prompt);
-        if (repairPrompts.length === 1) writeFileSync(join(cwd, 'built.txt'), 'ok\n');
-        else {
-          // `extra.test.ts` is cited in the owner's feedback (in scope); `helper.test.ts` is an uncited test file
-          // that would be blocked as `scope_violation` if the stale pre-gate `tests_failed` failureKind leaked.
-          writeFileSync(join(cwd, 'extra.test.ts'), 'export const ok = true;\n');
-          writeFileSync(join(cwd, 'helper.test.ts'), 'export const helper = true;\n');
-        }
-      };
-      const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
-      runner.start('s1', flow);
-
-      expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
-      expect(sliceRow(conn, 's1')).toMatchObject({ step: 'human_gate', hold: { code: 'waiting_owner' } });
-      expect(conn.prepare("SELECT failure_kind AS kind FROM step_dispatches WHERE step_name = 'test' AND outcome = 'failed'").all())
-        .toEqual([{ kind: 'tests_failed' }]);
-
-      runner.resolveGate('s1', false, 'Update extra.test.ts', true);
-      expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
-      expect(sliceRow(conn, 's1')).toMatchObject({ step: 'human_gate', hold: { code: 'waiting_owner' } });
-
-      expect(repairPrompts).toHaveLength(2);
-      expect(repairPrompts[0]).toContain('Step test failed');
-      expect(repairPrompts[1]).toContain('asked for these changes. Make them:\\nUpdate extra.test.ts');
-      expect(repairPrompts[1]).not.toContain('Step test failed');
-      expect(repairPrompts[1]).not.toContain('Its last check failed.');
-      expect(conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'repair' ORDER BY rowid").all())
-        .toEqual([{ outcome: 'succeeded', kind: null }, { outcome: 'succeeded', kind: null }]);
-      // Only the uncited test file triggers a warning (not a block); `extra.test.ts` was allowed in scope by the owner's feedback.
-      const warnings = conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE kind = 'repair_scope_warning'").all() as { data: string }[];
-      expect(warnings.map(({ data }) => JSON.parse(data) as unknown)).toEqual([{ step: 'repair', files: ['helper.test.ts'] }]);
-
-      runner.resolveGate('s1', true);
-      expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
-      const landed = sh(repo, 'ls-tree', '-r', '--name-only', 'main').split('\n');
-      expect(landed).toEqual(expect.arrayContaining(['built.txt', 'extra.test.ts', 'helper.test.ts']));
     } finally {
       cleanup();
     }
@@ -630,15 +569,12 @@ describe('live delivery steps', () => {
       const steps = conn.prepare('SELECT step_name AS step, findings_json AS findings, head_commit AS head, worktree_id AS worktree FROM step_dispatches ORDER BY rowid').all();
       expect(steps).toEqual([
         { step: 'build', findings: null, head: expect.any(String), worktree: expect.any(String) },
-        { step: 'test', findings: null, head: expect.any(String), worktree: expect.any(String) },
         { step: 'review', findings: '["Rename x"]', head: null, worktree: null },
         { step: 'repair', findings: null, head: sh(repo, 'rev-parse', 'main'), worktree: expect.any(String) },
-        { step: 'test', findings: null, head: expect.any(String), worktree: expect.any(String) },
         { step: 'review', findings: null, head: null, worktree: null },
         { step: 'merge', findings: null, head: null, worktree: null },
       ]);
-      expect(conn.prepare("SELECT outcome FROM check_runs ORDER BY id").all()).toEqual([{ outcome: 'passed' }, { outcome: 'passed' }]);
-      // The merge re-runs the project check, so its deadline is raised to the check step's (20 minutes, over its own 10).
+      expect(conn.prepare("SELECT outcome FROM check_runs ORDER BY id").all()).toEqual([{ outcome: 'passed' }]);
       expect(conn.prepare("SELECT json_extract(config_json, '$.timeoutMs') AS ms FROM step_dispatches WHERE step_name = 'merge'").get()).toEqual({ ms: 20 * 60_000 });
     } finally {
       cleanup();
@@ -687,7 +623,7 @@ describe('dual parallel review', () => {
     runner.start('s1', dual());
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'review', 'merge']);
     expect(ran.map(({ model }) => model)).toEqual(['gpt-5', 'gemini-3-pro']);
     expect(peak()).toBe(2);
     expect(conn.prepare("SELECT verdict, findings_json AS findings FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
@@ -705,7 +641,7 @@ describe('dual parallel review', () => {
     runner.start('s1', dual());
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'review', 'repair', 'test', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'review', 'repair', 'review', 'merge']);
     // Round 2: the approver is held back, so the one lane left is the dissenter's.
     expect(ran.map(({ model }) => model)).toEqual(['gpt-5', 'gemini-3-pro', 'gpt-5']);
     expect(ran[2]?.reserved).toEqual([B]);
@@ -720,7 +656,7 @@ describe('dual parallel review', () => {
     const runner = testRunner(conn, adapters);
     addSlice(conn, 's1');
     runner.start('s1', dual());
-    for (let step = 0; step < 4; step++) await runner.advance('s1');
+    for (let step = 0; step < 3; step++) await runner.advance('s1');
 
     // Both lanes end in one instant; the first (lower rowid) carries the merged ruling, and that is what the repair is handed.
     const repair = contexts.find((context) => context.step.step_type === 'repair');
@@ -750,7 +686,7 @@ describe('dual parallel review', () => {
     runner.start('s1', dual());
 
     expect(await runner.run('s1')).toEqual({ status: 'held' });
-    expect(calls).toEqual(['build', 'test', 'review', 'review']);
+    expect(calls).toEqual(['build', 'review', 'review']);
     expect(sliceRow(conn, 's1').hold?.code).toBe('needs_decision');
   });
 
@@ -762,7 +698,7 @@ describe('dual parallel review', () => {
     runner.start('s1', dual());
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'review', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'review', 'review', 'merge']);
     expect(ran.map(({ model }) => model)).toEqual(['gpt-5', 'gemini-3-pro', 'opus']);
     expect(conn.prepare("SELECT outcome, model_id AS model FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
       .toEqual([{ outcome: 'failed', model: 'gpt-5' }, { outcome: 'succeeded', model: 'gemini-3-pro' }, { outcome: 'succeeded', model: 'opus' }]);
@@ -792,7 +728,6 @@ describe('dual parallel review', () => {
     addSlice(conn, 's1');
     runner.start('s1', dual());
     await runner.advance('s1'); // build
-    await runner.advance('s1'); // test
     const reviewing = runner.advance('s1');
     // Flush microtasks so lane 0 finishes and closes its dispatch while lane 1 is still running.
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -806,7 +741,7 @@ describe('dual parallel review', () => {
     await reviewing;
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'review', 'merge']);
     expect(conn.prepare("SELECT outcome, verdict, input_tokens AS tokens FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
       .toEqual([{ outcome: 'succeeded', verdict: 'approve', tokens: 100 }, { outcome: 'succeeded', verdict: 'approve', tokens: 200 }]);
   });
@@ -866,7 +801,6 @@ describe('dual parallel review', () => {
     addSlice(conn, 's1');
     runner.start('s1', dual());
     await runner.advance('s1');
-    await runner.advance('s1');
     const reviewing = runner.advance('s1');
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_name = 'review' AND ended_at IS NOT NULL").get()).toEqual({ n: 1 });
@@ -895,7 +829,7 @@ describe('dual parallel review', () => {
     const runner = testRunner(conn, { ...adapters, review });
     addSlice(conn, 's1');
     runner.start('s1', dual());
-    for (let i = 0; i < 3; i++) await runner.advance('s1');
+    for (let i = 0; i < 2; i++) await runner.advance('s1');
     expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
       .toEqual([{ outcome: 'interrupted' }, { outcome: 'interrupted' }]);
     expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0 });
@@ -922,7 +856,6 @@ describe('dual parallel review', () => {
     const runner = testRunner(conn, { ...adapters, review }, clock);
     addSlice(conn, 's1');
     runner.start('s1', dual());
-    await runner.advance('s1');
     await runner.advance('s1');
     void runner.advance('s1');
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -962,7 +895,7 @@ describe('dual parallel review', () => {
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
     expect(seen).toEqual(['high', 'low', 'low']);
-    expect(calls).toEqual(['build', 'test', 'review', 'review', 'repair', 'test', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'review', 'repair', 'review', 'merge']);
   });
 
   test('clamps parallel lanes to configured models and stops fallback retries when no unused slot remains', async () => {
@@ -986,7 +919,7 @@ describe('dual parallel review', () => {
     const runner2 = testRunner(conn2, twoSlots.adapters, clock);
     addSlice(conn2, 's1');
     runner2.start('s1', workflow('feature', {}, { review: { models: [A, B], parallelModels: 2 } }));
-    for (let i = 0; i < 6; i++) await runner2.advance('s1'); // build, test, dual review R1, repair, test, dual review R2 (A crashes)
+    for (let i = 0; i < 4; i++) await runner2.advance('s1'); // build, dual review R1, repair, dual review R2 (A crashes)
 
     expect(conn2.prepare("SELECT outcome, model_id AS model, failure_kind AS kind FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all()).toEqual([
       { outcome: 'succeeded', model: 'gpt-5', kind: null },
@@ -1017,11 +950,10 @@ describe('dual parallel review', () => {
     runner.start('s1', workflow('feature', {}, { review: { models: [A, B], parallelModels: 2 } }));
 
     await runner.advance('s1'); // build
-    await runner.advance('s1'); // test
     await runner.advance('s1'); // dual review: A approves, B crashes with no fallback slot
 
     const runId = String(runtimeRow(conn, 's1').run_id);
-    expect(calls).toEqual(['build', 'test', 'review', 'review']);
+    expect(calls).toEqual(['build', 'review', 'review']);
     expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', step: 'review', hold: null });
     expect(new RuntimeStore(conn).standingApprovers(runId, 'review')).toEqual([A]);
     expect(JSON.parse(String(runtimeRow(conn, 's1').tried_routes_json))).toContainEqual({ step: 'review', route: B, executionFailed: true });
@@ -1032,7 +964,7 @@ describe('dual parallel review', () => {
     expect(await runner.run('s1')).toEqual({ status: 'done' });
     expect(ran.map(({ model }) => model)).toEqual(['gpt-5', 'gemini-3-pro', 'opus']);
     expect(ran[2]?.reserved).toEqual([A]);
-    expect(calls).toEqual(['build', 'test', 'review', 'review', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'review', 'review', 'merge']);
   });
 
   const triple = (): Workflow => workflow('feature', {}, { review: { models: [A, B, C], parallelModels: 3 } });
@@ -1052,8 +984,8 @@ describe('dual parallel review', () => {
     const second = testRunner(missing, adapters);
     addSlice(missing, 's1');
     second.start('s1', triple());
-    for (let step = 0; step < 3; step++) await second.advance('s1');
-    expect(calls).toEqual(['build', 'test', 'review', 'review', 'review']);
+    for (let step = 0; step < 2; step++) await second.advance('s1');
+    expect(calls).toEqual(['build', 'review', 'review', 'review']);
     expect(sliceRow(missing, 's1')).toMatchObject({ state: 'active', step: 'review', hold: null });
     expect(new RuntimeStore(missing).standingApprovers(String(runtimeRow(missing, 's1').run_id), 'review')).toEqual([A, B]);
   });
@@ -1067,8 +999,8 @@ describe('dual parallel review', () => {
     const runner = testRunner(conn, adapters);
     addSlice(conn, 's1');
     runner.start('s1', triple());
-    for (let step = 0; step < 6; step++) await runner.advance('s1');
-    expect(calls).toEqual(['build', 'test', 'review', 'review', 'review', 'repair', 'test', 'review']);
+    for (let step = 0; step < 4; step++) await runner.advance('s1');
+    expect(calls).toEqual(['build', 'review', 'review', 'review', 'repair', 'review']);
     // Round 2 skips the approver (gemini-3-pro) and re-runs the dissenter alone, holding the approver's route back.
     expect(ran.slice(3).map(({ model }) => model)).toEqual(['gpt-5']);
     expect(ran[3]?.reserved).toContainEqual(B);
@@ -1087,7 +1019,7 @@ describe('dual parallel review', () => {
     const runner = testRunner(conn, adapters, clock);
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature', {}, { review: { models: [A, B], parallelModels: 2 } }));
-    for (let i = 0; i < 5; i++) await runner.advance('s1'); // build, test, R1 (A changes_needed, B approve), repair, test
+    for (let i = 0; i < 3; i++) await runner.advance('s1'); // build, R1 (A changes_needed, B approve), repair
 
     // Owner replaces review models from [A, B] to [C, D]: B's prior approval must not reduce Round 2 to 1 lane.
     const runId = String(runtimeRow(conn, 's1').run_id);
@@ -1125,10 +1057,9 @@ describe('dual parallel review', () => {
     addSlice(conn, 's1');
     runner.start('s1', dual());
     await runner.advance('s1'); // build
-    await runner.advance('s1'); // test
 
     expect(await runner.advance('s1')).toEqual({ status: 'waiting', until: null });
-    expect(calls).toEqual(['build', 'test', 'review:gpt-5', 'review:gemini-3-pro']);
+    expect(calls).toEqual(['build', 'review:gpt-5', 'review:gemini-3-pro']);
     expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
       .toEqual([{ outcome: 'interrupted' }, { outcome: 'interrupted' }]);
   });
@@ -1199,7 +1130,6 @@ describe('dual parallel review', () => {
     runner.start('s1', workflow('feature', {}, { review: { models: [A, B, C], parallelModels: 2, max_retries: 0 } }));
 
     await runner.advance('s1'); // build
-    await runner.advance('s1'); // test
     await runner.advance('s1'); // dual review: A crashes, B approves, fallback C returns typed hold
 
     const runId = String(runtimeRow(conn, 's1').run_id);
@@ -1225,7 +1155,7 @@ describe('review execution failures', () => {
 
     // No backoff: the clock never moves.
     expect(await runner.run('s1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'review', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'review', 'review', 'merge']);
     expect(calls).not.toContain('repair');
     const reviews = contexts.filter((context) => context.step.step_name === 'review');
     expect(reviews.map((context) => context.failedRoutes)).toEqual([[], [GPT], [GPT, GEMINI]]);
@@ -1247,7 +1177,6 @@ describe('review execution failures', () => {
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature'));
     await runner.advance('s1');
-    await runner.advance('s1');
     const settled = runner.advance('s1');
 
     clock.add(2 * 60 * 60_000);
@@ -1255,7 +1184,7 @@ describe('review execution failures', () => {
     await settled;
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'review', 'merge']);
     const hung = { runner: 'claude', model: 'opus' };
     expect(contexts.filter((context) => context.step.step_name === 'review').map((context) => context.failedRoutes)).toEqual([[], [hung]]);
     expect(JSON.parse(String(runtimeRow(conn, 's1').tried_routes_json))).toContainEqual({ step: 'review', route: hung, executionFailed: true });
@@ -1271,7 +1200,7 @@ describe('review execution failures', () => {
     runner.start('s1', workflow('feature'));
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'repair', 'test', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'repair', 'review', 'merge']);
     expect(JSON.parse(String(runtimeRow(conn, 's1').tried_routes_json)).filter((tried: { step: string }) => tried.step === 'review')).toEqual([]);
   });
 
@@ -1284,7 +1213,7 @@ describe('review execution failures', () => {
     runner.start('s1', workflow('feature'));
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'repair', 'test', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'repair', 'review', 'merge']);
     expect(conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE kind = 'repair_scope_warning'").all())
       .toEqual([{ data: JSON.stringify({ step: 'repair', files: ['lib/other.ts'] }) }]);
   });
@@ -1292,8 +1221,6 @@ describe('review execution failures', () => {
 
 describe('onFailure policies', () => {
   test.each([
-    { failureKind: 'did_not_run' as const, step: 'test', code: 'check_did_not_run', files: undefined },
-    { failureKind: 'timed_out' as const, step: 'test', code: 'check_did_not_run', files: undefined },
     { failureKind: 'empty_build' as const, step: 'merge', code: 'merge_failed', files: ['shared.txt'] },
   ])('a step that fails as $failureKind holds at once as $code, with no retry and no repair', async ({ failureKind, step, code, files }) => {
     const conn = testProject();
@@ -1321,7 +1248,7 @@ describe('onFailure policies', () => {
     runner.start('s1', workflow('feature'));
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'merge', 'resolve_conflict', 'test', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'merge', 'resolve_conflict', 'merge']);
     expect(runtimeRow(conn, 's1')).toMatchObject({ conflict_resolutions: 1, merge_queue_seq: null });
     const events = conn.prepare("SELECT kind, data_json AS data FROM pipeline_events WHERE slice_id = 's1' AND kind = 'resolve_conflict'").all();
     expect(events).toEqual([{ kind: 'resolve_conflict', data: JSON.stringify({ files: ['shared.txt'] }) }]);
@@ -1330,9 +1257,8 @@ describe('onFailure policies', () => {
   });
 
   test.each([
-    { name: 'a fourth conflict', spent: 3, script: { merge: ['c', 'c', 'c', 'c'] }, calls: ['build', 'test', 'review', 'merge', ...Array.from({ length: 3 }, () => ['resolve_conflict', 'test', 'merge']).flat()] },
-    { name: 'a resolution that fails', spent: 1, script: { merge: ['c'], resolve_conflict: ['c'] }, calls: ['build', 'test', 'review', 'merge', 'resolve_conflict'] },
-    { name: 'a check that fails on the resolution', spent: 1, script: { merge: ['c'], test: ['ok', 'c'] }, calls: ['build', 'test', 'review', 'merge', 'resolve_conflict', 'test'] },
+    { name: 'a fourth conflict', spent: 3, script: { merge: ['c', 'c', 'c', 'c'] }, calls: ['build', 'review', 'merge', ...Array.from({ length: 3 }, () => ['resolve_conflict', 'merge']).flat()] },
+    { name: 'a resolution that fails', spent: 1, script: { merge: ['c'], resolve_conflict: ['c'] }, calls: ['build', 'review', 'merge', 'resolve_conflict'] },
   ])('$name holds as merge_failed at the merge, and a retry grants a fresh resolution', async ({ spent, script, calls: expected }) => {
     const conn = testProject();
     const conflict = { outcome: 'failed' as const, summary: 'Conflicts with main', failureKind: 'merge_conflict' as const };
@@ -1386,10 +1312,9 @@ describe('onFailure policies', () => {
         const runId = String(runtimeRow(conn, 's1').run_id);
         expect(worktrees.buildFor(runId)?.id).toBe(pair.id);
         await runner.advance('s1');
-        await runner.advance('s1');
 
         expect(conn.prepare('SELECT step_name AS step, head_commit AS head, worktree_id AS worktree FROM step_dispatches ORDER BY created_at, rowid').all())
-          .toEqual([{ step: 'test', head: sh(pair.path, 'rev-parse', 'HEAD'), worktree: pair.id }, { step: 'review', head: null, worktree: null }]);
+          .toEqual([{ step: 'review', head: null, worktree: null }]);
         expect(sh(pair.path, 'diff', '--name-only', 'main', sh(pair.path, 'rev-parse', 'HEAD'))).toBe('built.txt');
         expect(prompts).toHaveLength(1);
         expect(prompts[0]).toContain('Keep the header sticky');
@@ -1416,29 +1341,12 @@ describe('onFailure policies', () => {
         runner.start('s1', flow);
 
         expect(await runner.run('s1')).toEqual({ status: 'held' });
-        expect(sliceRow(conn, 's1')).toMatchObject({ step: 'test', hold: { code: 'owner_requested', reason: expect.stringContaining('pairing workspace') } });
+        expect(sliceRow(conn, 's1')).toMatchObject({ step: 'review', hold: { code: 'owner_requested', reason: expect.stringContaining('pairing workspace') } });
         expect(conn.prepare('SELECT count(*) AS n FROM worktrees WHERE removed_at IS NULL').get()).toEqual({ n: 0 });
       } finally {
         cleanup();
       }
     });
-  });
-
-  test.each([
-    { name: 'a check with max_retries 0 goes straight to repair, with no rerun', retries: { test: 0 }, script: { test: [testsFailed] }, calls: ['build', 'test', 'repair', 'test', 'review', 'merge'] },
-    { name: 'a flaky check with max_retries 1 passes on its one rerun, with no repair', retries: { test: 1 }, script: { test: [testsFailed] }, calls: ['build', 'test', 'test', 'review', 'merge'] },
-    { name: 'a check with max_retries 1 failing again goes to repair', retries: { test: 1 }, script: { test: [testsFailed, testsFailed] }, calls: ['build', 'test', 'test', 'repair', 'test', 'review', 'merge'] },
-  ])('failed tests rerun at once only while the step has max_retries: $name', async ({ retries, script, calls: expected }) => {
-    const conn = testProject();
-    const { adapters, calls } = scriptedAdapters(script);
-    const runner = testRunner(conn, adapters);
-    addSlice(conn, 's1');
-    runner.start('s1', workflow('feature', {}, Object.fromEntries(Object.entries(retries).map(([step, max_retries]) => [step, { max_retries }]))));
-
-    // No backoff before the rerun: the clock never moves.
-    expect(await runner.run('s1')).toEqual({ status: 'done' });
-
-    expect(calls).toEqual(expected);
   });
 
   /** What a merge dispatch is doing when it ends: stamps `$.mergePhase` and what its check ran on, as the merge queue does live. */
@@ -1465,7 +1373,7 @@ describe('onFailure policies', () => {
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
     // the merge checks again itself: no test step in between
-    expect(calls).toEqual(['build', 'test', 'review', 'merge', 'check_repair', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'merge', 'check_repair', 'merge']);
     expect(runtimeRow(conn, 's1')).toMatchObject({ check_repairs: 1, rebase_repairs: 0, conflict_resolutions: 0, merge_queue_seq: null, retry_count: 0, review_repairs: 0 });
     const events = conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = 's1' AND kind = 'check_repair'").all();
     expect(events).toEqual([{ data: JSON.stringify({ failedStep: 'merge', attempt: 1 }) }]);
@@ -1480,16 +1388,15 @@ describe('onFailure policies', () => {
     runner.start('s1', workflow('feature'));
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'merge', 'post_rebase_repair', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'merge', 'post_rebase_repair', 'merge']);
     expect(runtimeRow(conn, 's1')).toMatchObject({ rebase_repairs: 1, check_repairs: 0, merge_queue_seq: null });
     expect(conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = 's1' AND kind = 'post_rebase_repair'").all()).toEqual([{ data: JSON.stringify({ failedStep: 'merge', attempt: 1 }) }]);
   });
 
   test.each([
-    { name: 'tests failing on the check after a conflict resolution are repaired on the rebased build', script: { merge: ['c'], test: ['ok', 't'] }, basis: undefined, calls: ['build', 'test', 'review', 'merge', 'resolve_conflict', 'test', 'post_rebase_repair', 'merge'] },
-    { name: 'a post-rebase repair that fails runs again while repairs are left', script: { merge: ['t'], post_rebase_repair: ['fail'] }, basis: 'rebased', calls: ['build', 'test', 'review', 'merge', 'post_rebase_repair', 'post_rebase_repair', 'merge'] },
-    { name: 'a check repair that fails runs again while repairs are left', script: { merge: ['t'], check_repair: ['fail'] }, basis: 'as_built', calls: ['build', 'test', 'review', 'merge', 'check_repair', 'check_repair', 'merge'] },
-    { name: 'tests failing again after a post-rebase repair are repaired once more', script: { merge: ['t', 't'] }, basis: 'rebased', calls: ['build', 'test', 'review', 'merge', 'post_rebase_repair', 'merge', 'post_rebase_repair', 'merge'] },
+    { name: 'a post-rebase repair that fails runs again while repairs are left', script: { merge: ['t'], post_rebase_repair: ['fail'] }, basis: 'rebased', calls: ['build', 'review', 'merge', 'post_rebase_repair', 'post_rebase_repair', 'merge'] },
+    { name: 'a check repair that fails runs again while repairs are left', script: { merge: ['t'], check_repair: ['fail'] }, basis: 'as_built', calls: ['build', 'review', 'merge', 'check_repair', 'check_repair', 'merge'] },
+    { name: 'tests failing again after a post-rebase repair are repaired once more', script: { merge: ['t', 't'] }, basis: 'rebased', calls: ['build', 'review', 'merge', 'post_rebase_repair', 'merge', 'post_rebase_repair', 'merge'] },
   ] as const)('merge recovery: $name, then merged', async ({ script, basis, calls: expected }) => {
     const conn = testProject();
     const conflict = { outcome: 'failed' as const, summary: 'Conflicts with main', failureKind: 'merge_conflict' as const };
@@ -1514,7 +1421,7 @@ describe('onFailure policies', () => {
     runner.start('s1', workflow('feature'));
 
     expect(await runner.run('s1')).toEqual({ status: 'held' });
-    expect(calls).toEqual(['build', 'test', 'review', ...Array.from({ length: repairBudget }, () => ['merge', 'check_repair']).flat(), 'merge']);
+    expect(calls).toEqual(['build', 'review', ...Array.from({ length: repairBudget }, () => ['merge', 'check_repair']).flat(), 'merge']);
     expect(calls).not.toContain('replan');
     expect(sliceRow(conn, 's1')).toMatchObject({
       step: 'merge',
@@ -1532,7 +1439,7 @@ describe('onFailure policies', () => {
     runner.start('s1', workflow('feature'));
 
     expect(await runner.run('s1')).toEqual({ status: 'held' });
-    expect(calls).toEqual(['build', 'test', 'review', 'merge', 'post_rebase_repair', 'merge', 'post_rebase_repair', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'merge', 'post_rebase_repair', 'merge', 'post_rebase_repair', 'merge']);
     expect(sliceRow(conn, 's1')).toMatchObject({
       step: 'merge',
       hold: { code: 'merge_failed', reason: 'The build still fails the project’s checks once it’s brought up to date with the main branch after 2 automatic repairs. Fix it on the slice’s branch, then retry the merge.', detail: { code: 'merge_failed', lastError: '1 test failed' } },
@@ -1550,7 +1457,7 @@ describe('onFailure policies', () => {
     runner.start('s1', workflow('feature'));
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'merge', repair, 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'merge', repair, 'review', 'merge']);
   });
 
   test('a workflow that does not repair holds a failed merge check as merge_failed at once, told by what it ran on', async () => {
@@ -1561,7 +1468,7 @@ describe('onFailure policies', () => {
     runner.start('s1', workflow('feature', { onFailure: 'pause_owner' }, { merge: { max_retries: 3 } }));
 
     expect(await runner.run('s1')).toEqual({ status: 'held' });
-    expect(calls).toEqual(['build', 'test', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'merge']);
     expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: 'The build fails the project’s checks. Fix it on the slice’s branch, then retry the merge.', detail: { lastError: '1 test failed' } } });
   });
 
@@ -1575,7 +1482,6 @@ describe('onFailure policies', () => {
     runner.start('s1', workflow('feature', {}, { merge: { max_retries: 3 } }));
     await runner.advance('s1');
     await runner.advance('s1');
-    await runner.advance('s1');
     const settled = runner.run('s1');
     // The merge is dispatched after a few microtasks, with no timer to wait on.
     for (let turn = 0; turn < 50 && !calls.includes('merge'); turn += 1) await Promise.resolve();
@@ -1585,7 +1491,7 @@ describe('onFailure policies', () => {
     for (const reaped of sweepStaleDispatches(conn, clock.now())) runner.abort(reaped.id, reaped.reason);
 
     expect(await settled).toEqual({ status: 'held' });
-    expect(calls).toEqual(['build', 'test', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'merge']);
     expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'check_did_not_run' } });
     expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0 });
   });
@@ -1602,25 +1508,6 @@ describe('onFailure policies', () => {
     expect(store.load('s1')).toMatchObject({ conflictResolutions: 0, rebaseRepairs: 0 });
   });
 
-  test('a check the watchdog reaps for its timeout holds as did not run, with no repair', async () => {
-    const conn = testProject();
-    const clock = testClock();
-    const { adapters, calls } = scriptedAdapters({ test: ['hang'] });
-    const runner = testRunner(conn, adapters, clock);
-    addSlice(conn, 's1');
-    runner.start('s1', workflow('feature'));
-    await runner.advance('s1');
-    const settled = runner.advance('s1');
-
-    clock.add(20 * 60_000);
-    for (const reaped of sweepStaleDispatches(conn, clock.now())) runner.abort(reaped.id, reaped.reason);
-    await settled;
-
-    expect(await runner.run('s1')).toEqual({ status: 'held' });
-    expect(calls).toEqual(['build', 'test']);
-    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'test', hold: { code: 'check_did_not_run' } });
-  });
-
   test.each(['approve', 'approve_with_fixes'] as const)('%s passes straight to the merge: no repair, no second review, no failure counted', async (verdict) => {
     const conn = testProject();
     const clock = testClock();
@@ -1631,7 +1518,7 @@ describe('onFailure policies', () => {
 
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
 
-    expect(calls).toEqual(['build', 'test', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'merge']);
     expect(runtimeRow(conn, 's1')).toMatchObject({ failure_count: 0, check_repairs: 0, review_repairs: 0 });
     // the small findings stay recorded on the review dispatch
     expect(conn.prepare("SELECT findings_json AS findings, required_repair AS r FROM step_dispatches WHERE step_name = 'review'").all())
@@ -1641,20 +1528,20 @@ describe('onFailure policies', () => {
   test('M74 slice 3a: review and check repairs interleave on separate budgets, and the passing worktree is never replanned away', async () => {
     const conn = testProject();
     const clock = testClock();
-    const { adapters, calls } = scriptedAdapters({ test: ['ok', testsFailed, 'ok', 'ok'], review: ['changes_needed', 'changes_needed', 'approve_with_fixes'] });
+    const { adapters, calls } = scriptedAdapters({ merge: [testsFailed], review: ['changes_needed', 'changes_needed', 'approve_with_fixes'] });
     const runner = testRunner(conn, adapters, clock);
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature'));
 
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
 
-    expect(calls).toEqual(['build', 'test', 'review', 'repair', 'test', 'repair', 'test', 'review', 'repair', 'test', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'repair', 'review', 'repair', 'review', 'merge', 'check_repair', 'merge']);
   });
 
-  test('tests that failed after a check passed hold with the worktree intact instead of replanning', async () => {
+  test('a merge check still failing once its repairs are spent holds with the worktree intact instead of replanning', async () => {
     const conn = testProject();
     const clock = testClock();
-    const { adapters, calls } = scriptedAdapters({ test: ['ok', ...Array(20).fill(testsFailed)], review: ['changes_needed'] });
+    const { adapters, calls } = scriptedAdapters({ merge: Array(20).fill(testsFailed), review: ['changes_needed'] });
     const runner = testRunner(conn, adapters, clock);
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature'));
@@ -1663,21 +1550,11 @@ describe('onFailure policies', () => {
 
     expect(calls).not.toContain('replan');
     expect(calls.filter((call) => call === 'build')).toHaveLength(1);
-    expect(sliceRow(conn, 's1')).toMatchObject({ hold: { code: 'escalation_exhausted' } });
-    expect(runtimeRow(conn, 's1')).toMatchObject({ review_repairs: 1, repair_lane: 'check' });
+    expect(sliceRow(conn, 's1')).toMatchObject({ hold: { code: 'merge_failed' } });
+    expect(runtimeRow(conn, 's1')).toMatchObject({ review_repairs: 1 });
   });
 
   test.each([
-    {
-      name: 'repair_then_replan repairs up to its budget, replans once on a fresh run, then holds',
-      slug: 'feature' as const, script: { test: Array(40).fill(testsFailed) },
-      expected: { repair: 6, replan: 1, build: 2, test: 8 },
-    },
-    {
-      name: 'repair_only repairs up to its budget, never replans, then holds',
-      slug: 'docs' as const, script: { test: Array(20).fill(testsFailed) },
-      expected: { repair: 2, replan: 0, build: 1, test: 3 },
-    },
     {
       name: 'pause_owner retries the step, never repairs, then holds',
       slug: 'research' as const, script: { investigate: fails(20) },
@@ -1708,7 +1585,7 @@ describe('onFailure policies', () => {
 
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
 
-    expect(calls).toEqual(['build', 'test', 'review', 'repair', 'test', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'review', 'repair', 'review', 'merge']);
     const repaired = conn.prepare("SELECT verdict, required_repair AS r FROM step_dispatches WHERE step_name = 'review' ORDER BY attempt").all();
     expect(repaired).toEqual([{ verdict: 'changes_needed', r: 1 }, { verdict: 'approve', r: 0 }]);
   });
@@ -1723,8 +1600,8 @@ describe('onFailure policies', () => {
 
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
 
-    expect(calls).toEqual(['build', 'test', 'review']);
-    const review = contexts[2];
+    expect(calls).toEqual(['build', 'review']);
+    const review = contexts[1];
     expect(review?.decisions).toEqual([{ n: 1, sentence: 'Six states only', reason: 'Spec' }]);
     expect(sliceRow(conn, 's1')).toMatchObject({
       step: 'review',
