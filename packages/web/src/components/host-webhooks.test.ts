@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { isPublicHostname, nextRecheckDelay, publicUrlCheck, suggestPublicUrl } from './host-webhooks';
+import { isPublicHostname, isWebhookWaiting, nextRecheckDelay, publicUrlCheck, splitAttention, suggestPublicUrl } from './host-webhooks';
 
 const at = (href: string) => { const url = new URL(href); return { protocol: url.protocol, hostname: url.hostname, origin: url.origin }; };
 
@@ -20,4 +20,16 @@ test('re-checks every 2 s and stops after 30 s', () => {
   expect(nextRecheckDelay(0)).toBe(2_000);
   expect(nextRecheckDelay(14)).toBe(2_000);
   expect(nextRecheckDelay(15)).toBeNull();
+});
+
+test('repositories still connecting are waiting, not failing, exactly as the server summary lists them', () => {
+  const connecting = { repo: 'acme/web', state: 'pending', problem: null };
+  const failed = { repo: 'acme/api', state: 'registered', problem: 'delivery_failed' };
+  const noAdmin = { repo: 'acme/pay', state: 'blocked', problem: 'no_admin' };
+  expect(splitAttention([connecting, failed, noAdmin])).toEqual({ waiting: [connecting], problems: [failed, noAdmin] });
+  const url = 'https://relay.acme.dev/api/webhooks/github';
+  expect(isWebhookWaiting({ url, state: 'pending', attention: [connecting, failed] })).toBe(true);
+  expect(isWebhookWaiting({ url, state: 'pending', attention: [failed] })).toBe(false);
+  expect(isWebhookWaiting({ url, state: 'blocked', attention: [noAdmin] })).toBe(false);
+  expect(isWebhookWaiting({ url: null, state: 'pending', attention: [connecting] })).toBe(false);
 });

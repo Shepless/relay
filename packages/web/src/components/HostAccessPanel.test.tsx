@@ -187,3 +187,26 @@ test('a Public URL is saved as a bare https origin and a bad one blocks Save; th
   press('Save & apply');
   expect(screen.calls().at(-1)).toEqual({ op: 'set', listenMode: 'local', authMode: 'local', previewDomain: null, publicUrl: 'https://hooks.acme.dev' });
 });
+test('repositories still connecting show one shimmering wait that re-reads every 2 s, not a wall of failures; once some connect only real problems are listed', async () => {
+  vi.useFakeTimers();
+  try {
+    const url = 'https://relay.acme.dev/api/webhooks/github';
+    const row = (repo: string, state: string, problem: string | null) => ({ repo, state, problem, detail: null, lastResponseCode: null, lastDeliveryAt: null, sharedProjects: 1 });
+    const connecting = { ...NO_WEBHOOKS, url, state: 'pending', totalCount: 2, attentionCount: 2, attention: [row('acme/web', 'pending', null), row('acme/api', 'registered', null)] };
+    const screen = render();
+    await screen.answer({ access: access({ publicUrl: 'https://relay.acme.dev', webhooks: connecting }) });
+    expect(text()).toContain('Waiting for GitHub…');
+    expect(document.querySelector('[aria-label="Repositories needing attention"]')).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(2_000); });
+    expect(screen.calls().at(-1)).toEqual({ op: 'get' });
+    const partial = { ...NO_WEBHOOKS, url, state: 'pending', totalCount: 3, verifiedCount: 2, attentionCount: 1, attention: [row('acme/pay', 'registered', 'delivery_failed')] };
+    await screen.answer({ access: access({ publicUrl: 'https://relay.acme.dev', webhooks: partial }) });
+    expect(text()).not.toContain('Waiting for GitHub');
+    expect(text()).not.toContain('Setting up instant alerts');
+    expect(text()).toContain('2 connected');
+    expect(text()).toContain('1 need attention');
+    expect(text()).toContain('acme/pay');
+  } finally {
+    vi.useRealTimers();
+  }
+});

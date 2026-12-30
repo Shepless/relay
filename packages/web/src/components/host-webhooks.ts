@@ -30,3 +30,21 @@ const WAIT_LIMIT_MS = 30_000;
 export function nextRecheckDelay(attempt: number): number | null {
   return (attempt + 1) * WAIT_INTERVAL_MS <= WAIT_LIMIT_MS ? WAIT_INTERVAL_MS : null;
 }
+
+interface HookRow { readonly state: string; readonly problem: string | null }
+interface HookHealth<Row extends HookRow> { readonly url: string | null; readonly state: string; readonly attention: readonly Row[] }
+
+/**
+ * The server lists every repository that is not verified yet as needing attention, including ones still being set up.
+ * Those still connecting with nothing wrong are waiting, not failing; only the rest need the owner.
+ */
+export function splitAttention<Row extends HookRow>(attention: readonly Row[]): { readonly waiting: readonly Row[]; readonly problems: readonly Row[] } {
+  const waiting = attention.filter((row) => (row.state === 'pending' || row.state === 'registered') && row.problem === null);
+  return { waiting, problems: attention.filter((row) => !waiting.includes(row)) };
+}
+
+/** Whether GitHub's first message is still awaited for at least one repository at the saved address. */
+export function isWebhookWaiting<Row extends HookRow>(webhooks: HookHealth<Row>): boolean {
+  if (webhooks.url === null || (webhooks.state !== 'pending' && webhooks.state !== 'registered')) return false;
+  return webhooks.attention.length === 0 || splitAttention(webhooks.attention).waiting.length > 0;
+}
