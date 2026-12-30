@@ -266,18 +266,8 @@ const LAST_ENDED_LOST_WORKER = `SELECT outcome = 'interrupted' AND last_error IS
 const SPENT = `SELECT count(*) AS dispatches, total(d.input_tokens + d.output_tokens) AS tokens, total(d.cost_usd) AS costUsd
   FROM step_dispatches AS d WHERE d.run_id = ?1 AND d.step_name = ?2 AND ${SINCE_RETRY}`;
 
-/** Whether a check has passed in the run (through `step_dispatches_run_created`): its worktree is working code a replan must not wipe. */
-const PASSING_CHECK = "SELECT EXISTS (SELECT 1 FROM step_dispatches WHERE run_id = ? AND step_type = 'command' AND outcome = 'succeeded') AS passed";
-
 const NEXT_MERGE_SEQ = 'SELECT coalesce(max(merge_queue_seq), 0) + 1 AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL';
 const MERGE_HEAD = 'SELECT min(merge_queue_seq) AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL';
-
-/**
- * The run's latest settled dispatch other than a check (through `step_dispatches_run_created`): a successful merge
- * recovery there means the check now running on its build leads straight back to the merge.
- */
-const LAST_SETTLED = `SELECT step_name AS step, outcome FROM step_dispatches
-  WHERE run_id = ? AND step_type <> 'command' AND ended_at IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1`;
 
 /**
  * Whether a merge repair of run `?1` since its latest review strayed out of scope (`repair_scope_warning`): its build
@@ -558,19 +548,9 @@ export class RuntimeStore {
     this.conn.prepare(MARK_REPAIR).run(dispatchId);
   }
 
-  /** Whether the run's build was just changed by a merge recovery (a conflict resolution), so its check gates the merge. */
-  inMergeRecovery(runId: string): boolean {
-    const last = this.lastSettled(runId);
-    return last?.outcome === 'succeeded' && last.step === RESOLVE_CONFLICT;
-  }
-
   /** Whether a merge repair since the run's latest review strayed out of scope, so the recovered build is reviewed again. */
   mergeRecoveryScopeWarned(runId: string): boolean {
     return (this.conn.prepare(RECOVERY_SCOPE_WARNED).get(runId) as { warned: number }).warned === 1;
-  }
-
-  private lastSettled(runId: string): { step: string; outcome: string | null } | undefined {
-    return this.conn.prepare(LAST_SETTLED).get(runId) as { step: string; outcome: string | null } | undefined;
   }
 
   /** Replaces the workflow snapshot the run works from. */
@@ -623,10 +603,6 @@ export class RuntimeStore {
 
   spent(runId: string, stepName: string): Spend {
     return this.conn.prepare(SPENT).get(runId, stepName) as unknown as Spend;
-  }
-
-  hasPassingCheck(runId: string): boolean {
-    return (this.conn.prepare(PASSING_CHECK).get(runId) as { passed: number }).passed === 1;
   }
 
   nextMergeSeq(): number {

@@ -709,10 +709,9 @@ export class WorkflowRunner {
   }
 
   /** Holds after a failure; a merge that failed past its merge step (in its resolution or the check after it) holds at the merge, to retry there. */
-  private holdAfter(rt: SliceRuntime, step: WorkflowStep, counters: Counters, hold: UnifiedHold, dispatchId: DispatchId, at: number, heldAt?: string): void {
+  private holdAfter(rt: SliceRuntime, step: WorkflowStep, counters: Counters, hold: UnifiedHold, dispatchId: DispatchId, at: number): void {
     const merge = hold.code === 'merge_failed' && step.step_type !== 'merge' ? rt.workflow.steps.find((each) => each.enabled && each.step_type === 'merge') : undefined;
-    const on = heldAt ?? merge?.step_name;
-    this.hold(rt, counters, hold, at, { dispatchId, ...(on ? { step: on } : {}) });
+    this.hold(rt, counters, hold, at, { dispatchId, ...(merge ? { step: merge.step_name } : {}) });
   }
 
   private fail(rt: SliceRuntime, step: WorkflowStep, counters: Counters, failure: FailureNote, at: number): void {
@@ -723,16 +722,13 @@ export class WorkflowRunner {
       rebaseRepairsUsed: rt.rebaseRepairs,
       mergeBasis: step.step_type === 'merge' ? this.store.dispatchEnd(failure.dispatchId)?.basis ?? undefined : undefined,
       checkRepairs: rt.checkRepairs, reviewRepairs: rt.reviewRepairs, repairLane: rt.repairLane,
-      hasPassingCheck: this.store.hasPassingCheck(rt.runId),
       // With no replan step configured there is nothing to replan on: the owner decides instead.
       replanUsed: counters.replanDispatchId !== null || this.options.replanStep === null,
     });
     // A final attempt can exhaust both limits. Record the cap so a retry that resets it requires inspection.
     const breach = proposed.kind !== 'owner' || proposed.hold.code === 'escalation_exhausted'
       ? this.budgetBreach(rt, step) : null;
-    // The breach hold stands where the proposed hold would (an idle repair stands on its check).
-    const heldAt = proposed.kind === 'owner' ? proposed.heldAt : undefined;
-    this.apply(rt, step, counters, failure, breach ? { kind: 'owner', hold: holdOf(breach), ...(heldAt ? { heldAt } : {}) } : proposed, at);
+    this.apply(rt, step, counters, failure, breach ? { kind: 'owner', hold: holdOf(breach) } : proposed, at);
   }
 
   /** Writes what the failure policy chose for a failed dispatch: its counters and the move, in the caller's transaction. */
@@ -775,7 +771,7 @@ export class WorkflowRunner {
         this.write({ ...base, event: 'replan', step: REPLAN });
         return;
       case 'owner':
-        this.holdAfter(rt, step, counters, action.hold, failure.dispatchId, at, action.heldAt);
+        this.holdAfter(rt, step, counters, action.hold, failure.dispatchId, at);
     }
   }
 }

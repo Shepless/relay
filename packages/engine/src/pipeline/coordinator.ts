@@ -157,10 +157,10 @@ const FORGET_RUNTIME = 'DELETE FROM pipeline_runtime WHERE slice_id = ?';
 /** A build or repair of the run left a commit in worktree `?2` past its base `?3`. */
 const BUILD_COMMITTED = `SELECT 1 FROM step_dispatches WHERE run_id = ?1 AND worktree_id = ?2 AND head_commit IS NOT NULL AND head_commit <> ?3 LIMIT 1`;
 /** Steps that work on what the build committed: retried with nothing built, they could only fail again. */
-const AFTER_BUILD = new Set(['command', 'review', 'merge']);
+const AFTER_BUILD = new Set(['review', 'merge']);
 const REBUILD_REASON = 'Nothing committed to merge: rebuild needed';
 /** Steps a repair can fix: held after their repairs ran out, a retry starts a fresh repair rather than failing the same way again. */
-const REPAIRABLE_AT = new Set(['command', 'review']);
+const REPAIRABLE_AT = new Set(['review']);
 
 /**
  * Only a held failure is retried: resetting an unheld slice's counters would clear its merge place mid-flight, and a

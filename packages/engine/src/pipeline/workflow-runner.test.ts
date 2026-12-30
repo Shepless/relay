@@ -1660,7 +1660,7 @@ describe('invariants', () => {
             const [retriesUsed, repairsUsed, replanUsed] = [used % 2, (used >> 1) % 4, used >= 8];
             const step: WorkflowStep = { ...base.steps[0]!, step_name: 'x', step_type: type, max_retries: 1 };
             const action = onFailure({
-              workflow: { ...base, onFailure: policy }, step, verdict, retriesUsed, checkRepairs: repairsUsed, reviewRepairs: repairsUsed, repairLane: null, hasPassingCheck: false, replanUsed,
+              workflow: { ...base, onFailure: policy }, step, verdict, retriesUsed, checkRepairs: repairsUsed, reviewRepairs: repairsUsed, repairLane: null, replanUsed,
               dispatchId: '00000000-0000-4000-8000-000000000000' as never, attempt: 1, error: 'e', findings: [],
             });
             const where = `${policy}/${type}/${String(verdict)}/${used}`;
