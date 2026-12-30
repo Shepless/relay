@@ -249,6 +249,10 @@ test('desktop keeps full settings tab labels while phone uses shortened touch la
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   await settle();
   expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Accounts', 'Usage & burn', 'Registries', 'Agent tools', 'Work & docs']);
+  expect(modal()?.getAttribute('data-size')).toBe('settings-wide');
+  act(() => { (tabs()[4] as HTMLElement).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })); });
+  expect(window.location.hash).toBe('#/p/p1/work?settings=subscriptions.work');
+  expect(tabs()[4]?.getAttribute('aria-selected')).toBe('true');
   act(() => void window.history.replaceState(null, '', '#/p/p1/work?settings=workers'));
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   await settle();
@@ -265,6 +269,10 @@ test('desktop keeps full settings tab labels while phone uses shortened touch la
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   await settle();
   expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Access', 'Updates', 'Load', 'Upkeep']);
+  act(() => void window.history.replaceState(null, '', '#/p/p1/work?settings=subscriptions'));
+  act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+  await settle();
+  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Accounts', 'Usage', 'Registries', 'Tools', 'Work']);
 });
 
 test('phone keeps settings size, mounts one tablist outside sheet-head, and drags sheet-head down to dismiss while dimming modal-overlay', async () => {

@@ -129,7 +129,8 @@ export function SettingsModal({ location, updateTo, render }: SettingsModalProps
         <Modal
           open={open}
           onOpenChange={(next) => !next && close()}
-          size={section === 'workflows' || section === 'workers' ? 'settings-wide' : 'settings'}
+          // Accounts & Connections carries five tabs plus tab actions, which overflow the narrower card on desktop.
+          size={section === 'workflows' || section === 'workers' || section === 'subscriptions' ? 'settings-wide' : 'settings'}
           onPointerDownOutside={keepDockClicks}
           onCloseAutoFocus={returnFocus}
           header={
