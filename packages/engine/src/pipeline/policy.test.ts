@@ -2,7 +2,7 @@ import type { DispatchId, WorkflowStep } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { holdOf, type HoldDetail } from './fsm';
 import { workflow } from './fixture';
-import { conflictStep, onFailure, REBASE_REPAIR, repairsLeft, RESOLVE_CONFLICT, stepNamed, type Failure } from './policy';
+import { CHECK_REPAIR, conflictStep, onFailure, POST_REBASE_REPAIR, REBASE_REPAIR, repairsLeft, RESOLVE_CONFLICT, stepNamed, type Failure } from './policy';
 
 const feature = workflow('feature');
 const stepOf = (name: string): WorkflowStep => feature.steps.find((step) => step.step_name === name)!;
@@ -53,37 +53,70 @@ test('a failed resolution, or the check on it rolling back as merge_conflict, ho
   expect(onFailure(failure('test', { failureKind: 'merge_conflict', conflictResolutionsUsed: 1 }))).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed' } });
 });
 
-test('failing tests on a rebased build are repaired on it at once, up to twice, then hold as merge_failed saying what to do', () => {
-  const rebaseRepair = { kind: 'rebase_repair', step: { ...stepOf('repair'), step_name: REBASE_REPAIR } };
-  const testsFailed = { failureKind: 'tests_failed', error: '1 test failed' } as const;
-  // the merge's re-test, the check after a merge recovery, and a rebase repair that failed in any way: never a blind retry
-  expect(onFailure(failure('merge', testsFailed))).toEqual(rebaseRepair);
-  expect(onFailure(failure('test', { ...testsFailed, inMergeRecovery: true }))).toEqual(rebaseRepair);
-  const repairer = stepNamed(feature, REBASE_REPAIR, null)!;
-  expect(onFailure({ ...failure('merge'), step: repairer })).toEqual(rebaseRepair);
-  expect(onFailure({ ...failure('merge', { rebaseRepairsUsed: 1 }), step: repairer })).toEqual(rebaseRepair);
+const repairs = stepOf('repair').max_retries + 1;
+const testsFailed = { failureKind: 'tests_failed', error: '1 test failed' } as const;
+const checkRepair = { kind: 'check_repair', step: { ...stepOf('repair'), step_name: CHECK_REPAIR } };
+const postRebaseRepair = { kind: 'post_rebase_repair', step: { ...stepOf('repair'), step_name: POST_REBASE_REPAIR } };
 
-  const spent = onFailure(failure('test', { ...testsFailed, inMergeRecovery: true, rebaseRepairsUsed: 2 }));
-  expect(spent).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed', detail: { lastError: '1 test failed' } } });
-  expect(spent.kind === 'owner' && spent.hold.reason).toBe('The build still fails its tests after 2 automatic repairs. Fix it on the slice’s branch, then retry the merge.');
-  expect(onFailure({ ...failure('merge', { rebaseRepairsUsed: 2 }), step: repairer })).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed' } });
+test('a failed check on a build that never moved (or with no basis recorded) is repaired in place, within 1 + the repair step\'s retries, then holds for the owner: never a replan', () => {
+  expect(onFailure(failure('merge', testsFailed))).toEqual(checkRepair);
+  expect(onFailure(failure('merge', { ...testsFailed, mergeBasis: 'as_built', checkRepairs: repairs - 1 }))).toEqual(checkRepair);
+  // a check repair that failed in any way runs again while repairs are left
+  const repairer = stepNamed(feature, CHECK_REPAIR, null)!;
+  expect(onFailure({ ...failure('merge', { checkRepairs: repairs - 1 }), step: repairer })).toEqual(checkRepair);
+  // spent: the reviewed code is kept and the owner decides, even where the workflow would replan and no check has passed
+  for (const spent of [failure('merge', { ...testsFailed, checkRepairs: repairs }), { ...failure('merge', { checkRepairs: repairs }), step: repairer }]) {
+    const held = onFailure({ ...spent, replanUsed: false });
+    expect(held).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed' } });
+    expect(held.kind === 'owner' && held.hold.reason).toBe(`The build still fails the project’s checks after ${repairs} automatic repairs. Fix it on the slice’s branch, then retry the merge.`);
+  }
 });
 
-test('failing tests before any merge recovery take the usual repair; a workflow that does not repair holds a rebased build at once', () => {
+test('a failed check after rebasing onto newer work is repaired on the rebased build, up to twice, then holds as merge_failed saying so', () => {
+  const rebased = { ...testsFailed, mergeBasis: 'rebased' } as const;
+  expect(onFailure(failure('merge', rebased))).toEqual(postRebaseRepair);
+  // the check after a conflict resolution ran on a rebased build too
+  expect(onFailure(failure('test', { ...testsFailed, inMergeRecovery: true }))).toEqual(postRebaseRepair);
+  const repairer = stepNamed(feature, POST_REBASE_REPAIR, null)!;
+  expect(onFailure({ ...failure('merge', { rebaseRepairsUsed: 1 }), step: repairer })).toEqual(postRebaseRepair);
+  // the retired name older runs carry reads the same
+  expect(onFailure({ ...failure('merge', { rebaseRepairsUsed: 1 }), step: stepNamed(feature, REBASE_REPAIR, null)! })).toEqual({ kind: 'post_rebase_repair', step: { ...stepOf('repair'), step_name: POST_REBASE_REPAIR } });
+  const spent = onFailure(failure('merge', { ...rebased, rebaseRepairsUsed: 2 }));
+  expect(spent).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed', detail: { lastError: '1 test failed' } } });
+  expect(spent.kind === 'owner' && spent.hold.reason).toBe('The build still fails the project’s checks once it’s brought up to date with the main branch after 2 automatic repairs. Fix it on the slice’s branch, then retry the merge.');
+});
+
+test('failing tests before the merge take the usual repair; a workflow that does not repair holds a failed merge check at once, told by what it ran on', () => {
   expect(onFailure(failure('test', { failureKind: 'tests_failed' }))).toEqual({ kind: 'repair', step: stepOf('repair') });
   for (const flow of [workflow('feature', { onFailure: 'pause_owner' }), workflow('feature', {}, { repair: { enabled: false } })]) {
-    expect(onFailure({ ...failure('merge', { failureKind: 'tests_failed' }), workflow: flow })).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed' } });
+    const asBuilt = onFailure({ ...failure('merge', testsFailed), workflow: flow });
+    expect(asBuilt).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed', reason: 'The build fails the project’s checks. Fix it on the slice’s branch, then retry the merge.' } });
+    expect(onFailure({ ...failure('merge', { ...testsFailed, mergeBasis: 'rebased' }), workflow: flow })).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed' } });
   }
+});
+
+test('a merge check that did not run or ran out of time holds as check_did_not_run at once: no retry, no repair', () => {
+  for (const failureKind of ['did_not_run', 'timed_out'] as const) {
+    expect(onFailure(failure('merge', { failureKind }))).toMatchObject({ kind: 'owner', hold: { code: 'check_did_not_run' } });
+  }
+});
+
+test('a merge refused for any other reason (push, pull request, branch) retries with backoff while it may, then holds as merge_failed', () => {
+  const merge = stepOf('merge');
+  expect(onFailure(failure('merge', { retriesUsed: 0 }))).toEqual(merge.max_retries > 0 ? { kind: 'retry' } : expect.objectContaining({ kind: 'owner' }));
+  expect(onFailure(failure('merge', { retriesUsed: merge.max_retries }))).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed' } });
 });
 
 test('an empty build holds as merge_failed at once: it is not a conflict to resolve', () => {
   expect(onFailure(failure('merge', { failureKind: 'empty_build' }))).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed' } });
 });
 
-test('a repair that changed nothing holds at once: at the merge for a rebase repair, at the check for a check-lane repair, at the repair otherwise', () => {
+test('a repair that changed nothing holds at once: at the merge for a merge repair, at the check for a check-lane repair, at the repair otherwise', () => {
   const idle = { failureKind: 'empty_build' as const };
-  const rebase = onFailure({ ...failure('repair', idle), step: stepNamed(feature, REBASE_REPAIR, null)! });
-  expect(rebase).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed', reason: 'The repair found nothing to change. Retry to check the merge again.' } });
+  for (const name of [CHECK_REPAIR, POST_REBASE_REPAIR]) {
+    const merge = onFailure({ ...failure('repair', idle), step: stepNamed(feature, name, null)! });
+    expect(merge).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed', reason: 'The repair found nothing to change. Retry to check the merge again.' } });
+  }
   expect(onFailure(failure('repair', { ...idle, repairLane: 'check', checkRepairs: 1 }))).toMatchObject({ kind: 'owner', heldAt: 'test', hold: { code: 'escalation_exhausted' } });
   const reviewLane = onFailure(failure('repair', { ...idle, repairLane: 'review', reviewRepairs: 1 }));
   expect(reviewLane).toMatchObject({ kind: 'owner', hold: { code: 'escalation_exhausted' } });
@@ -93,8 +126,6 @@ test('a repair that changed nothing holds at once: at the merge for a rebase rep
 test('a repair reverted for straying out of scope runs again while repairs are left', () => {
   expect(onFailure(failure('repair', { failureKind: 'scope_violation' }))).toMatchObject({ kind: 'repair' });
 });
-
-const repairs = stepOf('repair').max_retries + 1;
 
 test('check and review repairs are separate budgets: spending one leaves the other whole', () => {
   expect(onFailure(failure('review', { verdict: 'changes_needed', checkRepairs: repairs }))).toMatchObject({ kind: 'repair' });
@@ -117,13 +148,13 @@ test('replan only when the tests never passed: a check lane with no passing chec
   expect(onFailure(failure('test', { ...spent, failureKind: 'tests_failed', replanUsed: true }))).toMatchObject({ kind: 'owner' });
 });
 
-test('stepNamed finds a workflow step, the replan, the conflict resolution and the rebase repair', () => {
+test('stepNamed finds a workflow step, the replan, the conflict resolution and the merge repairs', () => {
   const design = stepOf('build');
   expect(stepNamed(feature, 'test', null)).toBe(stepOf('test'));
   expect(stepNamed(feature, 'replan', design)).toMatchObject({ step_name: 'replan', step_type: 'agent' });
   expect(stepNamed(feature, 'replan', null)).toBeUndefined();
   expect(stepNamed(feature, RESOLVE_CONFLICT, null)).toMatchObject({ step_name: RESOLVE_CONFLICT, step_type: 'repair' });
-  expect(stepNamed(feature, REBASE_REPAIR, null)).toEqual({ ...stepOf('repair'), step_name: REBASE_REPAIR });
+  for (const name of [CHECK_REPAIR, POST_REBASE_REPAIR, REBASE_REPAIR]) expect(stepNamed(feature, name, null)).toEqual({ ...stepOf('repair'), step_name: name });
   expect(stepNamed(feature, 'nothing', null)).toBeUndefined();
 });
 

@@ -498,14 +498,14 @@ describe('Work mutations run live through relay-engine', () => {
     expect(tried.filter(({ step }) => step === 'test' || step === 'repair').map(({ step }) => step)).toEqual(['repair', 'test', 'repair', 'test']);
   });
 
-  test('retrying a merge held after its rebase repairs ran out repairs the rebased build again at once; a rebase repair is never accepted', async () => {
+  test('retrying a merge held after its check repairs ran out repairs the build again at once; a check repair is never accepted', async () => {
     const testsFailed = { outcome: 'failed', summary: 'Tests failed when re-tested before merging', failureKind: 'tests_failed' } as const;
-    const e = await engine(project({ s1: 'docs' }), { merge: [testsFailed], rebase_repair: ['fail', 'fail', 'hang'] });
+    const e = await engine(project({ s1: 'docs' }), { merge: [testsFailed], check_repair: ['fail', 'fail', 'hang'] });
     await e.connect();
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => sliceRow(e.conn, ids.s1).hold !== null);
     expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'merge', hold: { code: 'merge_failed' } });
-    expect(e.calls).toEqual(['build', 'test', 'merge', 'rebase_repair', 'rebase_repair']);
+    expect(e.calls).toEqual(['build', 'test', 'merge', 'check_repair', 'check_repair']);
     // What it built is there to repair (with none, a retry would rebuild it).
     const runId = String(runtimeRow(e.conn, ids.s1).run_id);
     e.conn.prepare(`INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at)
@@ -513,16 +513,16 @@ describe('Work mutations run live through relay-engine', () => {
     e.conn.prepare("UPDATE step_dispatches SET worktree_id = 'wt-1', head_commit = 'c0ffee' WHERE run_id = ? AND step_name = 'build'").run(runId);
     e.conn.prepare('UPDATE pipeline_runtime SET merge_queue_seq = 7 WHERE slice_id = ?').run(ids.s1);
 
-    // Straight into a fresh rebase repair (the first of the two a retry grants), out of the merge queue, never re-merging blind.
+    // Straight into a fresh check repair (the first a retry grants), out of the merge queue, never re-merging blind.
     await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => running(e, 'rebase_repair'));
-    expect(runtimeRow(e.conn, ids.s1)).toMatchObject({ rebase_repairs: 1, merge_queue_seq: null });
+    await until(() => running(e, 'check_repair'));
+    expect(runtimeRow(e.conn, ids.s1)).toMatchObject({ check_repairs: 1, merge_queue_seq: null });
     await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
     await expect(rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s1 as never, settle: 'accept' })).rejects.toThrow(/cannot be accepted without landing/);
 
     await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => state(e, 's1') === 'completed');
-    expect(e.calls.slice(5)).toEqual(['rebase_repair', 'rebase_repair', 'test', 'merge']);
+    expect(e.calls.slice(5)).toEqual(['check_repair', 'check_repair', 'merge']);
   });
 
   test('a check-lane repair that changed nothing holds at the check, and retrying re-runs the check without another repair', async () => {
@@ -542,10 +542,10 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.calls).toEqual(['build', 'test', 'repair', 'test', 'repair', 'test', 'merge']);
   });
 
-  test('retrying a merge held after rebase repairs that changed nothing merges again at once, without repairing', async () => {
+  test('retrying a merge held after check repairs that changed nothing merges again at once, without repairing', async () => {
     const testsFailed = { outcome: 'failed', summary: 'Tests failed when re-tested before merging', failureKind: 'tests_failed' } as const;
-    const idle = { outcome: 'failed', summary: 'Step rebase_repair made no changes', failureKind: 'empty_build' } as const;
-    const e = await engine(project({ s1: 'docs' }), { merge: [testsFailed], rebase_repair: [idle] });
+    const idle = { outcome: 'failed', summary: 'Step check_repair made no changes', failureKind: 'empty_build' } as const;
+    const e = await engine(project({ s1: 'docs' }), { merge: [testsFailed], check_repair: [idle] });
     await e.connect();
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => sliceRow(e.conn, ids.s1).hold !== null);
@@ -557,7 +557,7 @@ describe('Work mutations run live through relay-engine', () => {
 
     await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => state(e, 's1') === 'completed');
-    expect(e.calls).toEqual(['build', 'test', 'merge', 'rebase_repair', 'merge']);
+    expect(e.calls).toEqual(['build', 'test', 'merge', 'check_repair', 'merge']);
   });
 
   test('retrying a needs_decision hold with a note records the owner feedback and repairs (or rebuilds without a commit), while a bare retry reviews again', async () => {
@@ -664,14 +664,14 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.calls.slice(held2)).toEqual(['review', 'merge']);
   });
 
-  test('retrying a held repair, rebase_repair, or resolve_conflict preserves repairLane and counts the resumed recovery attempt', async () => {
+  test('retrying a held repair, check_repair, or resolve_conflict preserves repairLane and counts the resumed recovery attempt', async () => {
     const conflict = { outcome: 'failed', summary: 'Merge conflict', failureKind: 'merge_conflict', files: ['a.ts'] } as const;
     const testsFailed = { outcome: 'failed', summary: 'Rebased tests failed', failureKind: 'tests_failed' } as const;
     const e = await engine(project({ s1: 'reviewing', s2: 'in-place', s3: 'in-place' }), {
       review: ['changes_needed', 'approve'],
       repair: ['hang', 'hang'],
       merge: [testsFailed, conflict],
-      rebase_repair: ['hang', 'hang'],
+      check_repair: ['hang', 'hang'],
       resolve_conflict: ['hang', 'hang'],
     });
     await e.connect();
@@ -686,13 +686,13 @@ describe('Work mutations run live through relay-engine', () => {
     expect(runtimeRow(e.conn, ids.s1)).toMatchObject({ repair_lane: 'review', review_repairs: 1, check_repairs: 0 });
     await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
 
-    // Held during rebase_repair: retry counts rebase_repairs = 1 rather than wiping it to 0.
+    // Held during check_repair: retry counts rebase_repairs = 1 rather than wiping it to 0.
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
-    await until(() => running(e, 'rebase_repair'));
+    await until(() => running(e, 'check_repair'));
     await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s2 as never });
     await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s2 as never });
-    await until(() => running(e, 'rebase_repair'));
-    expect(runtimeRow(e.conn, ids.s2)).toMatchObject({ rebase_repairs: 1, merge_queue_seq: null });
+    await until(() => running(e, 'check_repair'));
+    expect(runtimeRow(e.conn, ids.s2)).toMatchObject({ check_repairs: 1, merge_queue_seq: null });
     await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s2 as never });
 
     // Held during resolve_conflict: retry counts conflict_resolutions = 1 rather than wiping it to 0.

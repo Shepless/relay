@@ -19,7 +19,7 @@ import { commitMoves, told, writeMove, type Report, type UnifiedHold } from './f
 import type { AbTestRunner } from './abtest-runner';
 import { LEAD_CHAT, type PlaybookRunner } from './playbook-runner';
 import { quickFileHints, quickIntent, quickTaskId, quickTitle } from './quick-task';
-import { laneOf, REBASE_REPAIR, repairsLeft, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
+import { CHECK_REPAIR, laneOf, POST_REBASE_REPAIR, REBASE_REPAIR, repairsLeft, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
 import { busyWorkspaceHold, missingWorkspaceHold, pairedWorkflow, pairedWorkOf } from './paired';
 import { nextStep, WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
@@ -65,7 +65,7 @@ const STOP_REASON: Record<StopActor, string> = { owner: 'Stopped by the owner', 
 type OnUsage = { id: string; detail: string | null; slug: string };
 type Availability = NonNullable<ReturnType<typeof availabilityOf>>;
 /** Where a retry restarts and why; `note` is the owner's feedback when the restart carries it. */
-type RestartPlan = { step: string; reason: string; kind: 'rebuild' | 'rebaseRepair' | 'repair'; note?: string };
+type RestartPlan = { step: string; reason: string; kind: 'rebuild' | 'mergeRepair' | 'repair'; note?: string };
 
 /** The event a retry is recorded as: a plain `retry` (with where it restarts, if anywhere), or `owner_feedback` with the owner's note. */
 function restartMove(from: string | null, plan: RestartPlan | null): { event: string; step?: string; data?: unknown } {
@@ -176,6 +176,7 @@ function assertHeldAtStep(sliceId: string, rt: SliceRuntime): void {
  * and using `review` when entering `repair` from a held `review`).
  */
 function freshRepairs(rt: SliceRuntime, resumedStep: string | null): Pick<SliceRuntime, 'checkRepairs' | 'reviewRepairs' | 'repairLane'> {
+  if (resumedStep === CHECK_REPAIR) return { checkRepairs: 1, reviewRepairs: 0, repairLane: null };
   const repair = repairStep(rt.workflow);
   if (!repair || resumedStep !== repair.step_name) return { checkRepairs: 0, reviewRepairs: 0, repairLane: null };
   const held = rt.workflow.steps.find((each) => each.step_name === rt.currentStep);
@@ -183,10 +184,19 @@ function freshRepairs(rt: SliceRuntime, resumedStep: string | null): Pick<SliceR
   return { checkRepairs: lane === 'check' ? 1 : 0, reviewRepairs: lane === 'review' ? 1 : 0, repairLane: lane };
 }
 const REPAIR_REASON = 'Repairs ran out: a fresh repair of what failed';
-const REBASE_REPAIR_REASON = 'The rebased build failed its tests: a fresh rebase repair on the latest target branch';
+const CHECK_REPAIR_REASON = 'The build failed the project’s checks: a fresh check repair';
+const POST_REBASE_REPAIR_REASON = 'The rebased build failed the project’s checks: a fresh post-rebase repair on the latest target branch';
 /** The run's latest settled dispatch: what its held merge, or its idle repair, last failed on. */
-const LAST_SETTLED_DISPATCH = `SELECT step_name AS step, failure_kind AS failureKind FROM step_dispatches
+const LAST_SETTLED_DISPATCH = `SELECT step_name AS step, failure_kind AS failureKind,
+  json_extract(config_json, '$.mergeCheck.basis') AS basis FROM step_dispatches
   WHERE run_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
+/** Which merge repair a settled dispatch asks for: its own kind for a repair, else by what a failing merge's check ran on (a rebase is never assumed). */
+function repairNamed({ step, failureKind, basis }: { step: string; failureKind: string | null; basis: string | null }): string | null {
+  if (step === CHECK_REPAIR) return CHECK_REPAIR;
+  if (step === POST_REBASE_REPAIR || step === REBASE_REPAIR) return POST_REBASE_REPAIR;
+  if (failureKind !== 'tests_failed') return null;
+  return basis === 'rebased' ? POST_REBASE_REPAIR : CHECK_REPAIR;
+}
 const DONE = { ok: true } as const;
 const runnersOf = (detail: string | null): string[] => (detail === null ? [] : (JSON.parse(detail) as { runners?: string[] }).runners ?? []);
 const fail = (what: string) => (error: unknown): void => console.error(`relay-engine: ${what}:`, error);
@@ -723,11 +733,11 @@ export class PipelineCoordinator {
       const fresh = new Set([rt.currentStep, restartAt]);
       const triedRoutes = rt.triedRoutes.filter((tried) => !fresh.has(tried.step));
       // A retry also grants a fresh merge-conflict resolution and fresh rebase and lane repairs (entering or resuming one spends the first).
-      const leavesQueue = kind === 'rebuild' || resumedStep === REBASE_REPAIR || resumedStep === RESOLVE_CONFLICT;
+      const leavesQueue = kind === 'rebuild' || kind === 'mergeRepair' || resumedStep === RESOLVE_CONFLICT;
       const counters = {
         ...rt, retryCount: 0, nextRetryAt: null, triedRoutes,
         conflictResolutions: resumedStep === RESOLVE_CONFLICT ? 1 : 0,
-        rebaseRepairs: resumedStep === REBASE_REPAIR ? 1 : 0,
+        rebaseRepairs: resumedStep === POST_REBASE_REPAIR ? 1 : 0,
         ...freshRepairs(rt, resumedStep),
         mergeQueueSeq: leavesQueue ? null : rt.mergeQueueSeq,
       };
@@ -759,24 +769,26 @@ export class PipelineCoordinator {
     if (rebuild !== null) return { step: rebuild, reason: REBUILD_REASON, kind: 'rebuild', ...(feedback ? { note: feedback } : {}) };
     const owner = this.ownerFeedbackPlan(rt, feedback);
     if (owner !== null) return owner;
-    const rebaseRepair = this.rebaseRepairFrom(rt);
-    if (rebaseRepair !== null) return { step: rebaseRepair, reason: REBASE_REPAIR_REASON, kind: 'rebaseRepair' };
+    const mergeRepair = this.mergeRepairFrom(rt);
+    if (mergeRepair !== null) return { step: mergeRepair, reason: mergeRepair === CHECK_REPAIR ? CHECK_REPAIR_REASON : POST_REBASE_REPAIR_REASON, kind: 'mergeRepair' };
     const repair = this.repairFrom(rt);
     if (repair !== null) return { step: repair, reason: REPAIR_REASON, kind: 'repair' };
     return null;
   }
 
   /**
-   * The rebase repair a slice held as `merge_failed` restarts at when its rebased build last failed its tests (at the
-   * merge, or on the check after a recovery) or in a rebase repair: retrying the merge would only re-test the same
-   * failing build. Null when it resumes where it stands, as with a workflow that never repairs, or after a rebase
-   * repair that changed nothing: the fault may lie on the target branch, so only a fresh merge can tell.
+   * The repair a slice held as `merge_failed` restarts at when its merge check last failed or a merge repair did:
+   * a check repair for a build that never moved (a merge failing as built, or a check repair), a post-rebase repair for
+   * one brought up to date with newer work (a rebased merge, or a post-rebase repair). Retrying the merge would only
+   * re-test the same failing build. Null when it resumes where it stands, as with a workflow that never repairs, or
+   * after a repair that changed nothing: the fault may lie on the target branch, so only a fresh merge can tell.
    */
-  private rebaseRepairFrom(rt: SliceRuntime): string | null {
+  private mergeRepairFrom(rt: SliceRuntime): string | null {
     if (rt.hold?.code !== 'merge_failed' || rt.workflow.onFailure === 'pause_owner') return null;
-    const last = this.conn.prepare(LAST_SETTLED_DISPATCH).get(rt.runId) as { step: string; failureKind: string | null } | undefined;
-    if (!last || last.failureKind === 'empty_build' || (last.failureKind !== 'tests_failed' && last.step !== REBASE_REPAIR)) return null;
-    return stepNamed(rt.workflow, REBASE_REPAIR, null)?.step_name ?? null;
+    const last = this.conn.prepare(LAST_SETTLED_DISPATCH).get(rt.runId) as { step: string; failureKind: string | null; basis: string | null } | undefined;
+    if (!last || last.failureKind === 'empty_build') return null;
+    const name = repairNamed(last);
+    return name === null ? null : stepNamed(rt.workflow, name, null)?.step_name ?? null;
   }
 
   /**

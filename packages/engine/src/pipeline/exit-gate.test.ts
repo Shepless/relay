@@ -352,8 +352,8 @@ test('main moving triggers rebase + retest preserving node_modules; a real confl
   expect(resolved.map((row) => row.step)).toEqual(['build', 'test', 'merge', 'resolve_conflict', 'test', 'merge']);
   expect(sh(repo, 'for-each-ref', 'refs/relay/')).toBe('');
 
-  // 4. A resolution whose check fails: kept, not rolled back, and repaired on the resolved build (`rebase_repair`),
-  //    re-checked and landed, its rollback refs cleared.
+  // 4. A resolution whose check fails: kept, not rolled back, and repaired on the resolved build (`post_rebase_repair`),
+  //    re-checked by the merge and landed, its rollback refs cleared.
   engine.conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)").run(`test ! -f poison.txt && ${checkDeps}`);
   addPlannedSlice(engine.conn, 's-poison', 'feature');
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-poison' as SliceId });
@@ -365,8 +365,8 @@ test('main moving triggers rebase + retest preserving node_modules; a real confl
     WHERE r.slice_id = 's-poison' ORDER BY d.rowid`).all();
   expect(poisonSteps).toEqual([
     { step: 'build', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: 'merge_conflict' },
-    { step: 'resolve_conflict', kind: null }, { step: 'test', kind: 'tests_failed' }, { step: 'rebase_repair', kind: null },
-    { step: 'test', kind: null }, { step: 'merge', kind: null },
+    { step: 'resolve_conflict', kind: null }, { step: 'test', kind: 'tests_failed' }, { step: 'post_rebase_repair', kind: null },
+    { step: 'merge', kind: null },
   ]);
 }, 30_000);
 

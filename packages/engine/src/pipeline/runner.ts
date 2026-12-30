@@ -1,15 +1,15 @@
 // The flat step-table workflow runner: one workflow row after another, each step type handled by an injected
 // adapter, every move committed with its runtime in one `BEGIN IMMEDIATE` so a restart resumes where it stopped.
-import { describeProblem, problem, type DispatchId, type ReviewVerdict, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { describeProblem, problem, type DispatchId, type MergePhase, type ReviewVerdict, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { checksSignOffHold, isChecksSignOff, unruledChecks } from './acceptance-gate';
 import { approves, hasFallbackSlot, mergeCheckRulings, mergeLookClosely, mergeRulings, reviewerCount, reviewRound } from './dual-review';
 import { commitMoves, holdOf, stepLabel, writeMove, type HoldDetail, type Move, type Outcome, type Report, type UnifiedHold } from './fsm';
-import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, recheckStep, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
+import { isMergeRepair, isRunnerAbort, laneOf, onFailure, REPLAN, recheckStep, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
 import { attachPaired } from './paired';
 import { RemoteJobError } from './remote-jobs';
-import { RuntimeStore, WORKER_LOST, type Counters, type Decision, type DispatchEnd, type LaneTag, type SliceRuntime, type TriedRoute } from './runtime';
+import { RuntimeStore, WORKER_LOST, type Counters, type Decision, type DispatchEnd, type DispatchState, type LaneTag, type SliceRuntime, type TriedRoute } from './runtime';
 
 /** What a step adapter is given for one dispatch. */
 export interface StepContext {
@@ -100,6 +100,9 @@ const BACKOFF_MAX_MS = 15 * 60_000;
 const RULE_OWNER_CHECKS = "UPDATE acceptance_checks SET met = 1, ruled_by = 'owner', ruled_at = ?, ruled_reason = NULL WHERE slice_id = ? AND met = 0 RETURNING id";
 const MERGE_LANDED = "SELECT EXISTS (SELECT 1 FROM step_dispatches WHERE run_id = ? AND step_type = 'merge' AND outcome = 'succeeded') AS landed";
 
+/** Whether `name` is a merge recovery step (a conflict resolution or a merge repair), which only a landed merge settles. */
+const isMergeRecovery = (name: string | null): boolean => name === RESOLVE_CONFLICT || (name !== null && isMergeRepair(name));
+
 /** Check eligibility both when offering approval and again inside the transaction that applies it. */
 export function acceptancePlan(store: RuntimeStore, sliceId: string, replanStep: WorkflowStep | null = null) {
   const rt = store.load(sliceId);
@@ -109,12 +112,19 @@ export function acceptancePlan(store: RuntimeStore, sliceId: string, replanStep:
   const current = stepNamed(rt.workflow, rt.currentStep, replanStep);
   const signOff = rt.hold.code === 'owner_requested' && isChecksSignOff(rt.hold.reason);
   if (signOff) return { rt, current, signOff };
-  if (current?.step_type === 'merge' || rt.currentStep === RESOLVE_CONFLICT || rt.currentStep === REBASE_REPAIR) {
+  if (current?.step_type === 'merge' || isMergeRecovery(rt.currentStep)) {
     throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
   }
   if (rt.currentStep === REPLAN) throw new Error('A replan cannot be accepted: retry it or put the slice back');
   return { rt, current, signOff };
 }
+
+/** Whether a check ran out of time: a `command` the watchdog reaped, or a merge reaped while it was checking. */
+const ranOutOfTime = (step: WorkflowStep, { outcome, mergePhase }: DispatchState): boolean =>
+  outcome === 'timed_out' && (step.step_type === 'command' || (step.step_type === 'merge' && mergePhase !== null && CHECKING_PHASES.has(mergePhase)));
+
+/** Merge phases that run the project check: a merge reaped by its time limit in one of them is a check that ran out of time. */
+const CHECKING_PHASES: ReadonlySet<string> = new Set<MergePhase>(['checking', 'batch_checking', 'rechecking']);
 
 const backoff = (retry: number): number => Math.min(BACKOFF_BASE_MS * 2 ** retry, BACKOFF_MAX_MS);
 
@@ -632,8 +642,8 @@ export class WorkflowRunner {
     // A failed dispatch carries its error; a review that ran but did not approve carries the reviewer's summary.
     if (recorded) return { error: recorded.error ?? result.summary ?? `Review: ${String(recorded.verdict)}`, verdict: blocking(recorded.verdict), failureKind: result.failureKind };
     const stored = this.store.dispatchEnd(dispatchId);
-    // A check the watchdog reaped ran out of time, as one its own timer stopped did; a reaped model step is retried.
-    const reaped = step.step_type === 'command' && stored?.outcome === 'timed_out' ? 'timed_out' : undefined;
+    // A check the watchdog reaped ran out of time, as one its own timer stopped did, and so did a merge reaped while it was checking (a merge reaped at any other phase is retried); a reaped model step is retried.
+    const reaped = stored && ranOutOfTime(step, stored) ? 'timed_out' : undefined;
     return { error: stored?.error ?? 'Step ended elsewhere', verdict: null, failureKind: result.failureKind ?? reaped };
   }
 
@@ -654,9 +664,14 @@ export class WorkflowRunner {
   /** The step that follows `step` once it passes or is accepted (undefined when it was the last). */
   private nextAfter(rt: SliceRuntime, step: WorkflowStep | undefined): WorkflowStep | undefined {
     if (!step) return nextStep(rt.workflow, rt.currentStep);
-    if (step.step_name === RESOLVE_CONFLICT || step.step_name === REBASE_REPAIR) {
+    if (step.step_name === RESOLVE_CONFLICT) {
       // The recovered build is checked again, then merged: it already passed everything before the merge on its own.
       return enabledStep(rt.workflow, 'command') ?? enabledStep(rt.workflow, 'merge');
+    }
+    // A repaired merge check is checked again by the merge itself (reviewed first when the repair strayed out of scope).
+    if (isMergeRepair(step.step_name)) {
+      const merge = enabledStep(rt.workflow, 'merge');
+      if (merge) return this.afterRecovery(rt, merge);
     }
     if (step.step_type === 'command' && this.store.inMergeRecovery(rt.runId)) {
       const merge = enabledStep(rt.workflow, 'merge');
@@ -666,7 +681,7 @@ export class WorkflowRunner {
     return nextStep(rt.workflow, step.step_name);
   }
 
-  /** Where a recovered build goes once its check passes: the merge, unless a rebase repair strayed out of scope, then its review first. */
+  /** Where a recovered build goes once its check passes: the merge, unless a merge repair strayed out of scope, then its review first. */
   private afterRecovery(rt: SliceRuntime, merge: WorkflowStep): WorkflowStep {
     if (!this.store.mergeRecoveryScopeWarned(rt.runId)) return merge;
     return enabledStep(rt.workflow, 'review') ?? merge;
@@ -718,6 +733,7 @@ export class WorkflowRunner {
       retriesUsed: rt.retryCount,
       conflictResolutionsUsed: rt.conflictResolutions,
       rebaseRepairsUsed: rt.rebaseRepairs,
+      mergeBasis: step.step_type === 'merge' ? this.store.dispatchEnd(failure.dispatchId)?.basis ?? undefined : undefined,
       inMergeRecovery: step.step_type === 'command' && this.store.inMergeRecovery(rt.runId),
       checkRepairs: rt.checkRepairs, reviewRepairs: rt.reviewRepairs, repairLane: rt.repairLane,
       hasPassingCheck: this.store.hasPassingCheck(rt.runId),
@@ -752,10 +768,14 @@ export class WorkflowRunner {
         this.store.saveCounters(rt.sliceId, { ...counters, retryCount: 0, mergeQueueSeq: null, nextRetryAt: null, conflictResolutions: rt.conflictResolutions + 1 }, at);
         this.write({ ...base, event: 'resolve_conflict', step: action.step.step_name, data: { files: [...(failure.files ?? [])] } });
         return;
-      case 'rebase_repair':
-        // Out of the merge queue at once, as a conflict is: the slices behind it land while this one is repaired.
+      case 'check_repair':
+        // Out of the merge queue at once, as a conflict is: the slices behind it land while this one is repaired in place.
+        this.store.saveCounters(rt.sliceId, { ...counters, retryCount: 0, mergeQueueSeq: null, nextRetryAt: null, checkRepairs: rt.checkRepairs + 1 }, at);
+        this.write({ ...base, event: 'check_repair', step: action.step.step_name, data: { failedStep: step.step_name, attempt: rt.checkRepairs + 1 } });
+        return;
+      case 'post_rebase_repair':
         this.store.saveCounters(rt.sliceId, { ...counters, retryCount: 0, mergeQueueSeq: null, nextRetryAt: null, rebaseRepairs: rt.rebaseRepairs + 1 }, at);
-        this.write({ ...base, event: 'rebase_repair', step: action.step.step_name, data: { failedStep: step.step_name, attempt: rt.rebaseRepairs + 1 } });
+        this.write({ ...base, event: 'post_rebase_repair', step: action.step.step_name, data: { failedStep: step.step_name, attempt: rt.rebaseRepairs + 1 } });
         return;
       case 'repair':
         // Counted when scheduled: an interrupted repair reruns without a new decision, so it never spends budget twice.

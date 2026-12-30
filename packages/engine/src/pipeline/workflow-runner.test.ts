@@ -1441,31 +1441,61 @@ describe('onFailure policies', () => {
     expect(calls).toEqual(expected);
   });
 
-  test('a rebased build failing its tests at the merge gives up its queue place, is repaired on that build, re-checked and merged, never retried blind', async () => {
+  /** What a merge dispatch is doing when it ends: stamps `$.mergePhase` and what its check ran on, as the merge queue does live. */
+  const stamping = (conn: SqlConnection, adapters: ReturnType<typeof scriptedAdapters>['adapters'], mark: { phase?: string; basis?: 'as_built' | 'rebased' }): void => {
+    const inner = adapters.merge;
+    (adapters as { merge: StepAdapter }).merge = {
+      run(context: StepContext) {
+        if (mark.phase) conn.prepare("UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.mergePhase', ?) WHERE id = ?").run(mark.phase, context.dispatchId);
+        if (mark.basis) conn.prepare("UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.mergeCheck', json(?)) WHERE id = ?").run(JSON.stringify({ basis: mark.basis }), context.dispatchId);
+        return inner.run(context);
+      },
+    };
+  };
+  const repairBudget = (workflow('feature').steps.find((step) => step.step_type === 'repair')?.max_retries ?? 0) + 1;
+
+  test('a failed check on a branch that never moved gives up its queue place, is repaired in place and merged again, never retried blind', async () => {
     const conn = testProject();
     // the merge would allow 3 reruns: none is spent re-testing the same failing build
     const { adapters, calls } = scriptedAdapters({ merge: [testsFailed] });
+    stamping(conn, adapters, { basis: 'as_built' });
     const runner = testRunner(conn, adapters);
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature', {}, { merge: { max_retries: 3 } }));
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'merge', 'rebase_repair', 'test', 'merge']);
-    // the pre-merge repair budget is untouched
-    expect(runtimeRow(conn, 's1')).toMatchObject({ rebase_repairs: 1, conflict_resolutions: 0, merge_queue_seq: null, retry_count: 0, check_repairs: 0, review_repairs: 0 });
-    const events = conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = 's1' AND kind = 'rebase_repair'").all();
+    // the merge checks again itself: no test step in between
+    expect(calls).toEqual(['build', 'test', 'review', 'merge', 'check_repair', 'merge']);
+    expect(runtimeRow(conn, 's1')).toMatchObject({ check_repairs: 1, rebase_repairs: 0, conflict_resolutions: 0, merge_queue_seq: null, retry_count: 0, review_repairs: 0 });
+    const events = conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = 's1' AND kind = 'check_repair'").all();
     expect(events).toEqual([{ data: JSON.stringify({ failedStep: 'merge', attempt: 1 }) }]);
   });
 
+  test('a failed check after rebasing onto newer work runs a post-rebase repair, not a check repair, and merges again', async () => {
+    const conn = testProject();
+    const { adapters, calls } = scriptedAdapters({ merge: [testsFailed] });
+    stamping(conn, adapters, { basis: 'rebased' });
+    const runner = testRunner(conn, adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    expect(calls).toEqual(['build', 'test', 'review', 'merge', 'post_rebase_repair', 'merge']);
+    expect(runtimeRow(conn, 's1')).toMatchObject({ rebase_repairs: 1, check_repairs: 0, merge_queue_seq: null });
+    expect(conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = 's1' AND kind = 'post_rebase_repair'").all()).toEqual([{ data: JSON.stringify({ failedStep: 'merge', attempt: 1 }) }]);
+  });
+
   test.each([
-    { name: 'tests failing on the check after a conflict resolution are repaired there', script: { merge: ['c'], test: ['ok', 't'] }, calls: ['build', 'test', 'review', 'merge', 'resolve_conflict', 'test', 'rebase_repair', 'test', 'merge'] },
-    { name: 'a rebase repair that fails runs again while repairs are left', script: { merge: ['t'], rebase_repair: ['fail'] }, calls: ['build', 'test', 'review', 'merge', 'rebase_repair', 'rebase_repair', 'test', 'merge'] },
-    { name: 'tests failing again after a rebase repair are repaired once more', script: { merge: ['t', 't'] }, calls: ['build', 'test', 'review', 'merge', 'rebase_repair', 'test', 'merge', 'rebase_repair', 'test', 'merge'] },
-  ])('merge recovery: $name, then merged', async ({ script, calls: expected }) => {
+    { name: 'tests failing on the check after a conflict resolution are repaired on the rebased build', script: { merge: ['c'], test: ['ok', 't'] }, basis: undefined, calls: ['build', 'test', 'review', 'merge', 'resolve_conflict', 'test', 'post_rebase_repair', 'merge'] },
+    { name: 'a post-rebase repair that fails runs again while repairs are left', script: { merge: ['t'], post_rebase_repair: ['fail'] }, basis: 'rebased', calls: ['build', 'test', 'review', 'merge', 'post_rebase_repair', 'post_rebase_repair', 'merge'] },
+    { name: 'a check repair that fails runs again while repairs are left', script: { merge: ['t'], check_repair: ['fail'] }, basis: 'as_built', calls: ['build', 'test', 'review', 'merge', 'check_repair', 'check_repair', 'merge'] },
+    { name: 'tests failing again after a post-rebase repair are repaired once more', script: { merge: ['t', 't'] }, basis: 'rebased', calls: ['build', 'test', 'review', 'merge', 'post_rebase_repair', 'merge', 'post_rebase_repair', 'merge'] },
+  ] as const)('merge recovery: $name, then merged', async ({ script, basis, calls: expected }) => {
     const conn = testProject();
     const conflict = { outcome: 'failed' as const, summary: 'Conflicts with main', failureKind: 'merge_conflict' as const };
-    const answers = Object.fromEntries(Object.entries(script).map(([step, list]) => [step, list.map((each) => (each === 'c' ? conflict : each === 't' ? testsFailed : each as 'ok' | 'fail'))]));
+    const answers = Object.fromEntries(Object.entries(script).map(([step, list]) => [step, (list as readonly string[]).map((each) => (each === 'c' ? conflict : each === 't' ? testsFailed : each as 'ok' | 'fail'))]));
     const { adapters, calls } = scriptedAdapters(answers);
+    if (basis) stamping(conn, adapters, { basis });
     const runner = testRunner(conn, adapters);
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature'));
@@ -1475,35 +1505,55 @@ describe('onFailure policies', () => {
     expect(calls).not.toContain('repair');
   });
 
-  test('a rebased build still failing after 2 rebase repairs holds as merge_failed at the merge, saying what to do', async () => {
+  test('when automatic check repairs run out the slice pauses for the owner with its reviewed code intact: never a replan', async () => {
     const conn = testProject();
-    const { adapters, calls } = scriptedAdapters({ merge: [testsFailed], test: ['ok', testsFailed, testsFailed] });
+    const { adapters, calls } = scriptedAdapters({ merge: Array.from({ length: repairBudget + 1 }, () => testsFailed) });
+    stamping(conn, adapters, { basis: 'as_built' });
     const runner = testRunner(conn, adapters);
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature'));
 
     expect(await runner.run('s1')).toEqual({ status: 'held' });
-    expect(calls).toEqual(['build', 'test', 'review', 'merge', 'rebase_repair', 'test', 'rebase_repair', 'test']);
+    expect(calls).toEqual(['build', 'test', 'review', ...Array.from({ length: repairBudget }, () => ['merge', 'check_repair']).flat(), 'merge']);
+    expect(calls).not.toContain('replan');
     expect(sliceRow(conn, 's1')).toMatchObject({
       step: 'merge',
-      hold: { code: 'merge_failed', reason: 'The build still fails its tests after 2 automatic repairs. Fix it on the slice’s branch, then retry the merge.', detail: { code: 'merge_failed', lastError: '1 test failed' } },
+      hold: { code: 'merge_failed', reason: `The build still fails the project’s checks after ${repairBudget} automatic repairs. Fix it on the slice’s branch, then retry the merge.`, detail: { lastError: '1 test failed' } },
+    });
+    expect(runtimeRow(conn, 's1')).toMatchObject({ check_repairs: repairBudget, merge_queue_seq: null, next_retry_at: null });
+  });
+
+  test('a rebased build still failing after 2 post-rebase repairs holds as merge_failed at the merge, saying what to do', async () => {
+    const conn = testProject();
+    const { adapters, calls } = scriptedAdapters({ merge: [testsFailed, testsFailed, testsFailed] });
+    stamping(conn, adapters, { basis: 'rebased' });
+    const runner = testRunner(conn, adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+
+    expect(await runner.run('s1')).toEqual({ status: 'held' });
+    expect(calls).toEqual(['build', 'test', 'review', 'merge', 'post_rebase_repair', 'merge', 'post_rebase_repair', 'merge']);
+    expect(sliceRow(conn, 's1')).toMatchObject({
+      step: 'merge',
+      hold: { code: 'merge_failed', reason: 'The build still fails the project’s checks once it’s brought up to date with the main branch after 2 automatic repairs. Fix it on the slice’s branch, then retry the merge.', detail: { code: 'merge_failed', lastError: '1 test failed' } },
     });
     expect(runtimeRow(conn, 's1')).toMatchObject({ rebase_repairs: 2, merge_queue_seq: null, next_retry_at: null });
   });
 
-  test('a rebase repair that strays out of scope has its re-checked build reviewed again before it merges', async () => {
+  test.each(['check_repair', 'post_rebase_repair'] as const)('a %s that strays out of scope has its build reviewed again before it merges', async (repair) => {
     const conn = testProject();
     const strayed = { outcome: 'succeeded' as const, scopeWarning: ['lib/other.ts'] };
-    const { adapters, calls } = scriptedAdapters({ merge: [testsFailed], rebase_repair: [strayed] });
+    const { adapters, calls } = scriptedAdapters({ merge: [testsFailed], [repair]: [strayed] });
+    stamping(conn, adapters, { basis: repair === 'check_repair' ? 'as_built' : 'rebased' });
     const runner = testRunner(conn, adapters);
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature'));
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
-    expect(calls).toEqual(['build', 'test', 'review', 'merge', 'rebase_repair', 'test', 'review', 'merge']);
+    expect(calls).toEqual(['build', 'test', 'review', 'merge', repair, 'review', 'merge']);
   });
 
-  test('a workflow that does not repair holds a rebased build failing its tests as merge_failed at once', async () => {
+  test('a workflow that does not repair holds a failed merge check as merge_failed at once, told by what it ran on', async () => {
     const conn = testProject();
     const { adapters, calls } = scriptedAdapters({ merge: [testsFailed] });
     const runner = testRunner(conn, adapters);
@@ -1512,7 +1562,32 @@ describe('onFailure policies', () => {
 
     expect(await runner.run('s1')).toEqual({ status: 'held' });
     expect(calls).toEqual(['build', 'test', 'review', 'merge']);
-    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: 'The build fails its tests once it’s brought up to date with the main branch. Fix it on the slice’s branch, then retry the merge.', detail: { lastError: '1 test failed' } } });
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: 'The build fails the project’s checks. Fix it on the slice’s branch, then retry the merge.', detail: { lastError: '1 test failed' } } });
+  });
+
+  test.each(['checking', 'batch_checking', 'rechecking'])('a merge the watchdog reaps for its time limit while %s pauses as a check that did not run: never retried', async (phase) => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls } = scriptedAdapters({ merge: ['hang'] });
+    stamping(conn, adapters, { phase });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature', {}, { merge: { max_retries: 3 } }));
+    await runner.advance('s1');
+    await runner.advance('s1');
+    await runner.advance('s1');
+    const settled = runner.run('s1');
+    // The merge is dispatched after a few microtasks, with no timer to wait on.
+    for (let turn = 0; turn < 50 && !calls.includes('merge'); turn += 1) await Promise.resolve();
+    expect(calls).toContain('merge');
+
+    clock.add(60 * 60_000);
+    for (const reaped of sweepStaleDispatches(conn, clock.now())) runner.abort(reaped.id, reaped.reason);
+
+    expect(await settled).toEqual({ status: 'held' });
+    expect(calls).toEqual(['build', 'test', 'review', 'merge']);
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'check_did_not_run' } });
+    expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0 });
   });
 
   test('a new run starts its merge recoveries over', () => {
@@ -1695,10 +1770,11 @@ describe('invariants', () => {
       // never from a review (its lane is the review's) and only while no check has passed, which these cases never have
       replan: (c) => c.policy === 'repair_then_replan' && !c.replanUsed && c.repairsUsed > repairRetries && c.type !== 'review',
       owner: () => true,
-      // only a runner abort switches, only a merge conflict resolves and only failing tests on a rebased build repair it: none is in these cases
+      // only a runner abort switches, only a merge conflict resolves and only a failed merge check repairs at the merge: none is in these cases
       switch: () => false,
       resolve_conflict: () => false,
-      rebase_repair: () => false,
+      check_repair: () => false,
+      post_rebase_repair: () => false,
     };
     for (const policy of FAILURE_POLICIES) {
       for (const type of STEP_TYPES) {

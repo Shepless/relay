@@ -5,7 +5,8 @@ import { isId, type DispatchHandoffKind, type DispatchId, type HoldCode, type St
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { approves, type CheckRuling, type LookClosely } from './dual-review';
-import { REBASE_REPAIR, RESOLVE_CONFLICT, type RepairLane } from './policy';
+import { MERGE_REPAIR_STEP_NAMES } from '@relay-v3/contract';
+import { RESOLVE_CONFLICT, type RepairLane } from './policy';
 
 /**
  * A route a step was dispatched on, kept so a retry or repair moves on to the next model in its fallback list;
@@ -99,6 +100,14 @@ export interface Spend {
 }
 
 /** One milestone decision, as a reviewer is shown it. */
+/** A dispatch as it ended elsewhere (the watchdog reaped it, say), with a merge's live phase and what its check ran on. */
+export interface DispatchState {
+  readonly outcome: string | null;
+  readonly error: string | null;
+  readonly mergePhase: string | null;
+  readonly basis: 'as_built' | 'rebased' | null;
+}
+
 export interface Decision {
   readonly n: number;
   readonly sentence: string;
@@ -222,7 +231,9 @@ const MARK_REPAIR = 'UPDATE step_dispatches SET required_repair = 1 WHERE id = ?
 
 const HEARTBEAT = 'UPDATE step_dispatches SET last_heartbeat_at = ? WHERE id = ? AND ended_at IS NULL';
 
-const DISPATCH_END = 'SELECT outcome, last_error AS error FROM step_dispatches WHERE id = ?';
+/** How a dispatch ended, and for a merge what it was doing (`$.mergePhase`) and what its check ran on (`$.mergeCheck.basis`). */
+const DISPATCH_END = `SELECT outcome, last_error AS error, json_extract(config_json, '$.mergePhase') AS mergePhase,
+  json_extract(config_json, '$.mergeCheck.basis') AS basis FROM step_dispatches WHERE id = ?`;
 
 /** The route is stamped when a model step is routed, so a dispatch the watchdog reaps still says which model hung. */
 const STAMP_ROUTE = 'UPDATE step_dispatches SET runner_kind = ?, model_id = ?, effort = ?, speed = ? WHERE id = ? AND ended_at IS NULL';
@@ -269,11 +280,12 @@ const LAST_SETTLED = `SELECT step_name AS step, outcome FROM step_dispatches
   WHERE run_id = ? AND step_type <> 'command' AND ended_at IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1`;
 
 /**
- * Whether a rebase repair of run `?1` since its latest review strayed out of scope (`repair_scope_warning`): its build
+ * Whether a merge repair of run `?1` since its latest review strayed out of scope (`repair_scope_warning`): its build
  * is reviewed again before it merges. Seeks the run's dispatches by step, then each one's events.
  */
+const MERGE_REPAIR_LIST = MERGE_REPAIR_STEP_NAMES.map((name) => `'${name}'`).join(', ');
 const RECOVERY_SCOPE_WARNED = `SELECT EXISTS (SELECT 1 FROM step_dispatches AS d JOIN pipeline_events AS e ON e.dispatch_id = d.id
-    WHERE d.run_id = ?1 AND d.step_name = ?2 AND e.kind = 'repair_scope_warning'
+    WHERE d.run_id = ?1 AND d.step_name IN (${MERGE_REPAIR_LIST}) AND e.kind = 'repair_scope_warning'
       AND d.rowid > (SELECT coalesce(max(v.rowid), 0) FROM step_dispatches AS v WHERE v.run_id = ?1 AND v.step_type = 'review')) AS warned`;
 
 const DECISIONS = 'SELECT n, sentence, reason FROM decisions WHERE milestone_id = ? ORDER BY n';
@@ -546,15 +558,15 @@ export class RuntimeStore {
     this.conn.prepare(MARK_REPAIR).run(dispatchId);
   }
 
-  /** Whether the run's build was just changed by a merge recovery (a conflict resolution or a rebase repair), so its check gates the merge. */
+  /** Whether the run's build was just changed by a merge recovery (a conflict resolution), so its check gates the merge. */
   inMergeRecovery(runId: string): boolean {
     const last = this.lastSettled(runId);
-    return last?.outcome === 'succeeded' && (last.step === RESOLVE_CONFLICT || last.step === REBASE_REPAIR);
+    return last?.outcome === 'succeeded' && last.step === RESOLVE_CONFLICT;
   }
 
-  /** Whether a rebase repair since the run's latest review strayed out of scope, so the recovered build is reviewed again. */
+  /** Whether a merge repair since the run's latest review strayed out of scope, so the recovered build is reviewed again. */
   mergeRecoveryScopeWarned(runId: string): boolean {
-    return (this.conn.prepare(RECOVERY_SCOPE_WARNED).get(runId, REBASE_REPAIR) as { warned: number }).warned === 1;
+    return (this.conn.prepare(RECOVERY_SCOPE_WARNED).get(runId) as { warned: number }).warned === 1;
   }
 
   private lastSettled(runId: string): { step: string; outcome: string | null } | undefined {
@@ -573,8 +585,8 @@ export class RuntimeStore {
   }
 
   /** How a dispatch that ended elsewhere (the watchdog reaped it, say) was recorded: its outcome and its error. */
-  dispatchEnd(id: string): { outcome: string | null; error: string | null } | undefined {
-    return this.conn.prepare(DISPATCH_END).get(id) as { outcome: string | null; error: string | null } | undefined;
+  dispatchEnd(id: string): DispatchState | undefined {
+    return this.conn.prepare(DISPATCH_END).get(id) as DispatchState | undefined;
   }
 
   /** Keeps the route a running dispatch was routed to, before its runner starts, and announces it to live views. */

@@ -1,5 +1,5 @@
 // M54 rebase self-healing (M54/05): on the assembled engine over a real temp git repository, a build whose tests pass on
-// its own base but fail once the merge queue rebases it onto a moved main is repaired there (`rebase_repair`), never
+// its own base but fail once the merge queue rebases it onto a moved main is repaired there (`post_rebase_repair`), never
 // fast-forwarded untested, and either lands with its rollback refs cleared or holds cleanly at the merge for the owner,
 // whose retry re-tests at the merge and repairs the rebased build again if it still fails.
 import type { SliceId } from '@relay-v3/contract';
@@ -46,13 +46,13 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
     JOIN runs AS r ON r.id = d.run_id WHERE r.slice_id = ? ORDER BY d.rowid`).all(sliceId);
   const rollbackRefs = (): string => sh(repo, 'for-each-ref', 'refs/relay/');
 
-  // (i) Post-rebase tests_failed -> rebase_repair on the rebased build (told the failing output) -> test -> merged as tested.
+  // (i) Post-rebase tests_failed -> post_rebase_repair on the rebased build (told the failing output) -> merge re-checks and lands.
   addPlannedSlice(engine.conn, 's-heal', 'feature');
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-heal' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-heal').state === 'completed');
   expect(steps('s-heal')).toEqual([
     { step: 'build', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: 'tests_failed' },
-    { step: 'rebase_repair', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: null },
+    { step: 'post_rebase_repair', kind: null }, { step: 'merge', kind: null },
   ]);
   expect(prompts[0]).toContain('FAIL heal.txt: still on api v1');
   expect([read(repo, 'heal.txt'), read(repo, 'api-heal.txt')]).toEqual(['api v2\n', 'v2\n']);
@@ -65,7 +65,7 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
   expect(sliceRow(engine.conn, 's-stuck')).toMatchObject({ state: 'active', step: 'merge', hold: { code: 'merge_failed' } });
   expect(steps('s-stuck')).toEqual([
     { step: 'build', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: 'tests_failed' },
-    { step: 'rebase_repair', kind: 'empty_build' },
+    { step: 'post_rebase_repair', kind: 'empty_build' },
   ]);
   expect(runtimeRow(engine.conn, 's-stuck')).toMatchObject({ rebase_repairs: 1, merge_queue_seq: null });
   expect(read(repo, 'stuck.txt')).toBeNull();
@@ -76,7 +76,7 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
   await engine.coordinator.handlers['pipeline.retry']({ target: 'slice', sliceId: 's-stuck' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-stuck').state === 'completed');
   expect(steps('s-stuck').slice(4)).toEqual([
-    { step: 'merge', kind: 'tests_failed' }, { step: 'rebase_repair', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: null },
+    { step: 'merge', kind: 'tests_failed' }, { step: 'post_rebase_repair', kind: null }, { step: 'merge', kind: null },
   ]);
   expect([read(repo, 'stuck.txt'), read(repo, 'api-stuck.txt')]).toEqual(['api v2\n', 'v2\n']);
   expect(rollbackRefs()).toBe('');
@@ -122,7 +122,7 @@ test('under milestone_branch delivery, conflict resolution and rebase repair rep
   expect(read(milestoneDir, 'shared.txt')).toBe('one\nBOTH\nthree\n');
   expect(engine.conn.prepare("SELECT last_error AS why FROM step_dispatches WHERE failure_kind = 'merge_conflict'").get())
     .toEqual({ why: expect.stringContaining('conflicts with relay/milestone-m1 at') });
-  expect(await run('s-heal')).toEqual(['build', 'test', 'merge', 'rebase_repair', 'test', 'merge']);
+  expect(await run('s-heal')).toEqual(['build', 'test', 'merge', 'post_rebase_repair', 'merge']);
   expect([read(milestoneDir, 'heal.txt'), read(milestoneDir, 'api-heal.txt')]).toEqual(['api v2\n', 'v2\n']);
   expect(sh(repo, 'rev-parse', 'main')).toBe(main);
   // Each Coder is told the other side is its milestone branch's, never main's.
@@ -182,7 +182,7 @@ test('under pull_request delivery, conflict resolution and rebase repair replay 
 
   expect(await run('s-clash')).toEqual(['build', 'test', 'merge', 'resolve_conflict', 'test', 'merge']);
   expect(pushed('s-clash', 'shared.txt')).toBe('one\nBOTH\nthree');
-  expect(await run('s-heal')).toEqual(['build', 'test', 'merge', 'rebase_repair', 'test', 'merge']);
+  expect(await run('s-heal')).toEqual(['build', 'test', 'merge', 'post_rebase_repair', 'merge']);
   expect([pushed('s-heal', 'heal.txt'), pushed('s-heal', 'api-heal.txt')]).toEqual(['api v2', 'v2']);
   expect(sh(repo, 'rev-parse', 'main')).toBe(main);
 }, 30_000);
@@ -258,7 +258,7 @@ test('a recovery whose rollback fails says the build was not restored', async ()
   worktrees.setBase = () => { throw new Error('disk full'); };
   const { steps } = liveAdapters({ conn, worktrees } as unknown as LiveDeps);
   const template = workflow('feature').steps[0]!;
-  for (const name of ['resolve_conflict', 'rebase_repair']) {
+  for (const name of ['resolve_conflict', 'post_rebase_repair']) {
     const result = await steps.agent.run({
       sliceId: 's1', runId, dispatchId: 'd1', step: { ...template, step_name: name }, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
       decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,

@@ -37,7 +37,7 @@ import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { LeaseGrant, Leased, ResourceBudget } from './containment';
 import { needAt, NoMachineError, runsHere } from './machine-need';
 import type { UnifiedHold } from './fsm';
-import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
+import { REPLAN, replaysBuild, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { excerptFailures } from './log-excerpt';
 import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
 import { BuildMovedError, openRemoteTurn, placedChecks, runChecksHere, type Overruled, type PlacedCheckOptions, type RemoteTurn, type SecondOpinion } from './remote';
@@ -608,7 +608,8 @@ function modelStep(deps: LiveDeps): StepAdapter {
   return {
     async run(context) {
       if (context.step.step_name === RESOLVE_CONFLICT) return resolveConflict(deps, context);
-      if (context.step.step_name === REBASE_REPAIR) return rebaseRepair(deps, context);
+      // A check repair runs in place, as any repair turn does; only a post-rebase repair replays the build first.
+      if (replaysBuild(context.step.step_name)) return rebaseRepair(deps, context);
       if (pairedWorkOf(deps.conn, context.sliceId) && !deps.worktrees.buildFor(context.runId)) return pairedGone();
       const routed = routeModelStep(deps, context);
       if ('outcome' in routed) return routed;
@@ -801,7 +802,7 @@ async function recover(
   const absent = await readyToReplay(deps, context, build, source);
   const prepared = await prepare(deps.worktrees, build, message, context.signal, targetCommit);
   const conflicted = prepared.conflicted.length > 0 ? prepared.conflicted : undefined;
-  const repairs = context.step.step_name === REBASE_REPAIR;
+  const repairs = replaysBuild(context.step.step_name);
   if (!conflicted && !repairs) return recovered(prepared, await finishResolution(prepared.build, prepared.main, message, context.signal), onto, null, 'replayed cleanly');
   const routed = routeModelStep(deps, context);
   if ('outcome' in routed) throw new Error(routed.summary ?? 'No model can run the recovery now');
