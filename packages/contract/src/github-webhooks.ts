@@ -3,7 +3,7 @@
 // No network, no storage, no Node, no DOM.
 import { boolean, nullable, number, object, oneOf, string, type Infer } from './schema';
 
-export const GITHUB_WEBHOOK_PATH = '/api/webhooks/github';
+const GITHUB_WEBHOOK_PATH = '/api/webhooks/github';
 export const GITHUB_WEBHOOK_EVENTS = [
   'pull_request', 'pull_request_review', 'pull_request_review_comment', 'issue_comment', 'check_run', 'check_suite', 'status', 'push',
 ] as const;
