@@ -37,9 +37,12 @@ type AlertType = keyof typeof INBOX_TYPES;
 const ALERTS: Readonly<Record<AlertType, { readonly icon: IconName; readonly hint: string }>> = {
   question: { icon: 'message-circle-question', hint: 'Lead needs an answer from you' },
   approval: { icon: 'square-check', hint: 'A design or plan is waiting for your yes' },
+  github_review: { icon: 'git-branch', hint: 'A GitHub pull request got a review asking for changes' },
   release: { icon: 'rocket', hint: 'A release is waiting for your go-ahead' },
   held_build: { icon: 'triangle-alert', hint: 'A build got stuck and stopped trying' },
   failed_run: { icon: 'circle-alert', hint: 'Research or a scheduled job stopped early' },
+  github_ci: { icon: 'git-commit-horizontal', hint: 'Checks failed on a GitHub pull request' },
+  github_conflict: { icon: 'git-merge', hint: 'A GitHub pull request has a merge conflict' },
   preview_down: { icon: 'monitor-off', hint: 'Your preview stopped working' },
   sign_in: { icon: 'key-round', hint: 'A subscription needs you to sign in again' },
   reminder: { icon: 'pin', hint: 'Lead got back to you on something' },

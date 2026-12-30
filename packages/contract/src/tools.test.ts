@@ -283,6 +283,23 @@ const fieldsOf = (schema: JsonSchema, path = ''): [string, JsonSchema][] =>
     return [[at, field], ...fieldsOf(field, `${at}.`), ...(field.items ? fieldsOf(field.items, `${at}[].`) : [])] as [string, JsonSchema][];
   });
 
+test('the GitHub tools take every action the screens offer, with the same bounds as their procedures', () => {
+  for (const [name, args] of [
+    ['external_read', { action: 'settings' }], ['external_read', { action: 'list', search: 'crash', filter: 'started', cursor: 'c', limit: 100 }],
+    ['external_read', { action: 'inspect', remoteId: 'I_1' }], ['external_read', { action: 'links', sessionId: 's1' }],
+    ['external', { action: 'set_settings', workSource: 'local', githubPrAlerts: true, githubIssueFilter: { state: 'all', label: 'bug' } }],
+    ['external', { action: 'import', remoteId: 'I_1', requestId: 'r1', destination: 'worktree', includeOutsiderCommentIds: ['c1'] }],
+    ['external', { action: 'unlink', linkId: 'l1' }],
+    ['external', { action: 'react', requestId: 'r1', prNumber: 7, alertKind: 'github_conflict', fingerprint: 'f', reaction: 'quick' }],
+  ] as const) expect(validateToolArgs(name, args), `${name} ${args.action}`).toBeNull();
+  for (const [name, args] of [
+    ['external_read', { action: 'list', limit: 101 }], ['external_read', { action: 'inspect' }], ['external_read', { action: 'import', remoteId: 'I_1' }],
+    ['external', { action: 'set_settings', workSource: 'relay-local' }], ['external', { action: 'import', remoteId: 'I_1', requestId: 'r1', destination: 'elsewhere' }],
+    ['external', { action: 'unlink' }], ['external', { action: 'react', requestId: 'r1', prNumber: 0, alertKind: 'github_ci', fingerprint: 'f', reaction: 'lead' }],
+    ['external', { action: 'react', requestId: 'r1', prNumber: 7, alertKind: 'failed_run', fingerprint: 'f', reaction: 'lead' }],
+  ] as const) expect(validateToolArgs(name, args), `${name} ${JSON.stringify(args)}`).not.toBeNull();
+});
+
 test('both Architecture tools take only the 7, 30 and 90 day windows', () => {
   for (const [name, args] of [['architecture_read', {}], ['architecture', { action: 'scan' }]] as const) {
     for (const windowDays of [7, 30, 90]) expect(validateToolArgs(name, { ...args, windowDays })).toBeNull();

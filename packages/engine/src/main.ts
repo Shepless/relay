@@ -29,6 +29,7 @@ import { createRemoteJobs } from './pipeline/remote-jobs';
 import { ReminderEngine } from './pipeline/reminders';
 import { TriggerEngine } from './pipeline/triggers';
 import { acquireProjectLock } from './pipeline/watchdog';
+import { externalHandlers } from './sources/external-handlers';
 import { workHandlers } from './sources/handlers';
 import { LocalWorkSource } from './sources/local-work';
 import { WorkService } from './sources/work';
@@ -236,7 +237,7 @@ const session: EngineSession = new EngineSession({
   triggers,
   reminders,
   architecture,
-  handlers: { ...pipeline.handlers, ...work, ...worktreeHandlers(conn, worktreeSessions, { conn, repoDir, worktrees, signal: workspaceGit.signal }) },
+  handlers: { ...pipeline.handlers, ...work, ...externalHandlers(), ...worktreeHandlers(conn, worktreeSessions, { conn, repoDir, worktrees, signal: workspaceGit.signal }) },
   views: { worktrees: () => worktreesSource(conn) },
   onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
   // Start the trigger schedules and reminders (catching up slots missed while cold), and wake chats for review reports, only after

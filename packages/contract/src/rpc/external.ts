@@ -1,15 +1,19 @@
 import { GITHUB_ALERT_KINDS } from '../inbox-policy';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string } from '../schema';
-import { count, limit, milestoneId, name, procedure, sessionId, sliceId, timestamp } from './common';
+import { count, milestoneId, name, procedure, sessionId, sliceId, timestamp } from './common';
 
 /** Where an imported issue starts: a Quick task, a pairing workspace, or a milestone to plan. */
 export const EXTERNAL_DESTINATIONS = ['quick', 'worktree', 'milestone'] as const;
 /** What a pull-request alert may start: a Quick task, a pairing workspace, or a turn of Lead's. */
 export const EXTERNAL_REACT_ACTIONS = ['quick', 'worktree', 'lead'] as const;
 
+/** Where the project's backlog lives: Relay's own, or GitHub Issues (the values `project_settings.work_source` stores). */
+export const EXTERNAL_WORK_SOURCES = ['local', 'github'] as const;
 /** Which issues the list shows: all open ones, those already started in Relay, or those assigned to the signed-in user. */
-const listFilter = oneOf(['open', 'started', 'mine']);
-const workSource = oneOf(['relay-local', 'github']);
+export const EXTERNAL_LIST_FILTERS = ['open', 'started', 'mine'] as const;
+
+const listFilter = oneOf(EXTERNAL_LIST_FILTERS);
+const workSource = oneOf(EXTERNAL_WORK_SOURCES);
 /** The saved issue search; each part is optional and rebuilt into a safe GitHub search on the server. */
 const issueFilter = object({
   state: optional(oneOf(['open', 'closed', 'all'])),
@@ -53,7 +57,7 @@ export const EXTERNAL_PROCEDURES = {
       'op',
       object({ op: literal('settings_get') }),
       object({ op: literal('settings_set'), workSource: optional(workSource), githubPrAlerts: optional(boolean()), githubIssueFilter: optional(issueFilter) }),
-      object({ op: literal('list'), search: optional(string()), filter: optional(listFilter), cursor: optional(nullable(string())), limit: optional(limit) }),
+      object({ op: literal('list'), search: optional(string()), filter: optional(listFilter), cursor: optional(nullable(string())), limit: optional(number({ integer: true, min: 1, max: 100 })) }),
       object({ op: literal('inspect'), remoteId: name }),
       object({ op: literal('import'), ...request, remoteId: name, destination: oneOf(EXTERNAL_DESTINATIONS) }),
       object({ op: literal('links'), sliceId: optional(sliceId), milestoneId: optional(milestoneId), sessionId: optional(sessionId) }),

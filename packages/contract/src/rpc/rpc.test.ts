@@ -465,12 +465,44 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   },
 ];
 
-test('external.items refuses a settings change that changes nothing and a link lookup for two things at once', () => {
-  const { input } = RPC_CATALOG['external.items'];
-  expect(input.safeParse({ op: 'settings_set' })).toMatchObject({ ok: false });
-  expect(input.safeParse({ op: 'settings_set', githubPrAlerts: false }).ok).toBe(true);
-  expect(input.safeParse({ op: 'links', sliceId: SLICE, sessionId: SESSION })).toMatchObject({ ok: false });
-  expect(input.safeParse({ op: 'links' }).ok).toBe(true);
+test('external.items takes and answers every op, and refuses what no op allows', () => {
+  const { input, output } = RPC_CATALOG['external.items'];
+  const filter = { state: 'open', mine: true, label: 'bug', milestone: 'v1', text: 'crash' };
+  for (const given of [
+    { op: 'settings_get' }, { op: 'settings_set', workSource: 'local', githubPrAlerts: false, githubIssueFilter: filter },
+    { op: 'list', search: 'crash', filter: 'mine', cursor: null, limit: 100 }, { op: 'inspect', remoteId: 'I_1' },
+    { op: 'import', requestId: 'r1', remoteId: 'I_1', destination: 'milestone', includeOutsiderCommentIds: [] },
+    { op: 'links' }, { op: 'links', milestoneId: SLICE }, { op: 'unlink', linkId: 'l1' },
+  ]) expect(input.parse(given), given.op).toEqual(given);
+  const row = { remoteId: 'I_1', number: 7, title: 'Crash', state: 'open', url: 'https://github.com/o/r/issues/7', labels: ['bug'], author: 'ann', updatedAt: 1, commentCount: 1, linkId: null };
+  const link = { linkId: 'l1', remoteId: 'I_1', number: 7, title: 'Crash', url: row.url, sliceId: SLICE, sessionId: null, milestoneId: null };
+  for (const answer of [
+    { op: 'settings', settings: { workSource: 'github', githubPrAlerts: true, githubIssueFilter: {} } },
+    { op: 'list', rows: [row], next: 'c2', total: null },
+    { op: 'inspect', row, body: 'It crashes', comments: [{ id: 'c1', author: 'bob', team: false, outsider: true, label: null, body: 'Me too', createdAt: 2 }], link },
+    { op: 'links', links: [link] }, { op: 'unlinked', ok: true },
+  ]) expect(output.parse(answer), answer.op).toEqual(answer);
+  for (const [why, refused] of Object.entries({
+    'a settings change that changes nothing': { op: 'settings_set' },
+    // the stored values are `local` and `github` (project migration 058)
+    'a work source the project cannot store': { op: 'settings_set', workSource: 'relay-local' },
+    'a page over 100 issues': { op: 'list', limit: 101 },
+    'an unknown list filter': { op: 'list', filter: 'closed' },
+    'an inspect without an issue': { op: 'inspect' },
+    'an import without its request id': { op: 'import', remoteId: 'I_1', destination: 'quick', includeOutsiderCommentIds: [] },
+    'a link lookup for two things at once': { op: 'links', sliceId: SLICE, sessionId: SESSION },
+    'an unlink without its link': { op: 'unlink' },
+    'an unknown op': { op: 'delete', remoteId: 'I_1' },
+  })) expect(input.safeParse(refused).ok, why).toBe(false);
+});
+
+test('external.react refuses an alert kind, reaction or field it does not take', () => {
+  const { input } = RPC_CATALOG['external.react'];
+  const react = { requestId: 'r1', prNumber: 7, alertKind: 'github_review', fingerprint: 'abc', action: 'worktree', includeOutsiderCommentIds: ['c1'] };
+  expect(input.parse(react)).toEqual(react);
+  for (const refused of [{ ...react, alertKind: 'failed_run' }, { ...react, action: 'milestone' }, { ...react, prNumber: 1.5 }, { ...react, extra: true }]) {
+    expect(input.safeParse(refused).ok, JSON.stringify(refused)).toBe(false);
+  }
 });
 
 test('architecture findings take optional area, support and plan fields, and older ones without them still parse', () => {

@@ -245,6 +245,7 @@ const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
   'git.workspace': { op: 'list', workspaces: [{ sessionId: CHAT, title: 'Pairing', state: 'working', branch: `pair/${CHAT}`, milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, discardedAt: null }] }, 'chat.inbox': {},
   // one procedure answers each op: a fault is a valid answer to every call, so the tool's reply is what each call proves
   'work.get': { op: 'fault', fault: { code: 'offline', message: 'No network' } }, 'work.act': { op: 'fault', fault: { code: 'conflict', message: 'Changed' } },
+  'external.items': { op: 'fault', fault: { code: 'unsupported', message: 'Not yet' } }, 'external.react': { op: 'fault', fault: { code: 'unsupported', message: 'Not yet' } },
   'files.list': { files: [], retentionDays: 30 }, 'files.delete': { deleted: ['qa/shot.png'], detached: 0, freedBytes: 3 },
   'files.cleanup': {
     buckets: {
@@ -484,6 +485,29 @@ const PLAN: readonly Plan[] = [
       ...acts('pair', { ...ITEM, requestId: 'r3', previewDigest: 'd', sessionId: CHAT }),
     ],
     proves: () => expect(reached.filter(({ name }) => name === 'work.act').map(({ input }) => (input as { op: string }).op)).toEqual(['create', 'edit', 'quick', 'plan', 'pair']),
+  },
+  {
+    tool: 'external_read',
+    calls: () => [
+      ...acts('settings', {}), ...acts('list', { search: 'crash', filter: 'mine', cursor: 'c', limit: 5 }), ...acts('inspect', { remoteId: 'I_1' }),
+      ...acts('links', { sliceId: S1 }, { milestoneId: M1 }, { sessionId: CHAT }),
+    ],
+    proves: () => expect(reached.filter(({ name }) => name === 'external.items').slice(-6).map(({ input }) => (input as { op: string }).op))
+      .toEqual(['settings_get', 'list', 'inspect', 'links', 'links', 'links']),
+  },
+  {
+    tool: 'external',
+    calls: () => [
+      ...acts('set_settings', { workSource: 'github', githubPrAlerts: false, githubIssueFilter: { state: 'open', mine: true, label: 'bug', milestone: 'v1', text: 'crash' } }),
+      ...acts('import', { requestId: 'r1', remoteId: 'I_1', destination: 'milestone', includeOutsiderCommentIds: ['c1'] }), ...acts('unlink', { linkId: 'l1' }),
+      ...acts('react', { requestId: 'r2', prNumber: 7, alertKind: 'github_ci', fingerprint: 'f1', reaction: 'lead', includeOutsiderCommentIds: ['c2'] }),
+    ],
+    proves: () => expect(reached.slice(-4)).toEqual([
+      { name: 'external.items', input: { op: 'settings_set', workSource: 'github', githubPrAlerts: false, githubIssueFilter: { state: 'open', mine: true, label: 'bug', milestone: 'v1', text: 'crash' } } },
+      { name: 'external.items', input: { op: 'import', requestId: 'r1', remoteId: 'I_1', destination: 'milestone', includeOutsiderCommentIds: ['c1'] } },
+      { name: 'external.items', input: { op: 'unlink', linkId: 'l1' } },
+      { name: 'external.react', input: { requestId: 'r2', prNumber: 7, alertKind: 'github_ci', fingerprint: 'f1', action: 'lead', includeOutsiderCommentIds: ['c2'] } },
+    ]),
   },
   {
     tool: 'workspace',

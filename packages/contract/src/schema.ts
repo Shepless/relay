@@ -138,12 +138,16 @@ export function anyOf<const O extends readonly [Schema<unknown>, ...Schema<unkno
 
 /** `inner` that also holds a rule over the whole value its parts cannot state alone: `problem` answers why not, or null when it holds. */
 export function refine<T>(inner: Schema<T>, problem: (value: T) => string | null): Schema<T> {
-  return make((input, path) => {
+  const schema = make<T>((input, path) => {
     const result = inner.check(input, path);
     if (!result.ok) return result;
     const why = problem(result.value);
     return why === null ? result : fail(path, why);
   });
+  // What a parity check walks (an object's `shape`, a union's `key` and `options`) stays readable through the rule.
+  // `parseTrusted` is not carried over: it would read past the rule.
+  const { shape, key, options } = inner as Partial<ObjectSchema<Shape> & Pick<DiscriminatedSchema<T>, 'key' | 'options'>>;
+  return { ...schema, ...(shape === undefined ? {} : { shape }), ...(key === undefined ? {} : { key, options }) };
 }
 
 export function array<T>(item: Schema<T>): Schema<readonly T[]> {

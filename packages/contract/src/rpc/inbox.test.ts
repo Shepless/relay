@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
 import { engineToServer, INBOX_HEAD_CAP, INBOX_HEAD_HIGH_CAP, RPC_CATALOG, viewPatch, viewSub } from '../index';
+import { GITHUB_ALERT_KINDS } from '../inbox-policy';
 
 const RUN = '9e8d7c6b-5a49-4382-8170-6f5e4d3c2b1a';
 
@@ -13,6 +14,7 @@ const accepts = (value: object): boolean => viewPatch.safeParse(head([value])).o
 
 test('an item declares its priority, badge, what it allows and one or two buttons, all together, with at most one thing to view', () => {
   expect(viewPatch.parse(head([item]))).toEqual(head([item]));
+  expect(accepts({ ...item, alertKey: 'highGithubCi', canDismiss: true, canSnooze: false })).toBe(true);
   for (const attachment of [
     { kind: 'code', label: 'View code', sliceId: '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b' },
     { kind: 'design', label: 'View design', path: 'designs/inbox.html' },
@@ -25,6 +27,9 @@ test('an item declares its priority, badge, what it allows and one or two button
     'three buttons': { ...item, actions: [...item.actions, item.actions[1]] },
     'an unknown priority': { ...item, priority: 'urgent' },
     'a dismissible blocker': { ...item, canDismiss: true },
+    'a snoozable GitHub check alert': { ...item, alertKey: 'highGithubCi', canDismiss: true },
+    'a snoozable GitHub review alert': { ...item, alertKey: 'highGithubReview', canDismiss: true },
+    'a snoozable GitHub conflict alert': { ...item, alertKey: 'highGithubConflict', canDismiss: true },
     'a path outside the records': { ...item, attachment: { kind: 'report', label: 'View report', path: '../secrets' } },
   })) expect(accepts(refused), why).toBe(false);
 });
@@ -53,8 +58,11 @@ test('Home lists host and preview items and triages them by the version it liste
   for (const input of [{ op: 'snooze', ...ref, until: 9 }, { op: 'unsnooze', ...ref }, { op: 'dismiss', ...github }, { op: 'undismiss', ...github }]) {
     expect(triage.parse(input)).toEqual(input);
   }
-  // only a GitHub alert may be put away
+  // only a GitHub alert may be put away, and it is never snoozed
   expect(triage.safeParse({ op: 'dismiss', ...ref }).ok).toBe(false);
+  for (const kind of GITHUB_ALERT_KINDS) {
+    expect([triage.safeParse({ op: 'snooze', ...github, kind, until: 9 }).ok, triage.safeParse({ op: 'unsnooze', ...github, kind }).ok]).toEqual([false, false]);
+  }
   // every other host item stops work, so none can be put away
   expect(triage.safeParse({ op: 'archive', ...ref }).ok).toBe(false);
   expect(RPC_CATALOG['chat.inbox'].input.safeParse({ op: 'markRead', ...ref, upToOrdinal: 12 }).ok).toBe(true);

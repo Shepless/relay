@@ -23,22 +23,24 @@ interface InboxTypeRule {
   readonly badge: string;
   /** Still stops work until it is resolved: it may be snoozed, never dismissed. */
   readonly blocker: boolean;
+  /** May be snoozed. A GitHub pull-request alert never is: the pull request changing is what brings one back. */
+  readonly snoozable: boolean;
   readonly group: InboxGroup;
 }
 
 /** Every type of message, each asking the owner to act, with its default priority; listed in this order within a group. */
 export const INBOX_TYPES = {
-  question: { priority: 'high', badge: 'Question', blocker: true, group: 'decisions', alertKey: 'highQuestion' },
-  approval: { priority: 'high', badge: 'Approval', blocker: true, group: 'decisions', alertKey: 'highApproval' },
-  github_review: { priority: 'high', badge: 'GitHub review', blocker: false, group: 'decisions', alertKey: 'highGithubReview' },
-  release: { priority: 'high', badge: 'Release ready', blocker: true, group: 'releases', alertKey: 'highRelease' },
-  held_build: { priority: 'high', badge: 'Held build', blocker: true, group: 'blocked', alertKey: 'highHeldBuild' },
-  failed_run: { priority: 'high', badge: 'Failed run', blocker: false, group: 'blocked', alertKey: 'highFailedRun' },
-  github_ci: { priority: 'high', badge: 'GitHub checks failed', blocker: false, group: 'blocked', alertKey: 'highGithubCi' },
-  github_conflict: { priority: 'high', badge: 'GitHub merge conflict', blocker: false, group: 'blocked', alertKey: 'highGithubConflict' },
-  sign_in: { priority: 'high', badge: 'Sign-in expired', blocker: true, group: 'system', alertKey: 'highSignIn' },
-  preview_down: { priority: 'high', badge: 'Preview down', blocker: true, group: 'system', alertKey: 'highPreviewDown' },
-  reminder: { priority: 'high', badge: 'Reminder', blocker: false, group: 'reminders', alertKey: 'highReminder' },
+  question: { priority: 'high', badge: 'Question', blocker: true, snoozable: true, group: 'decisions', alertKey: 'highQuestion' },
+  approval: { priority: 'high', badge: 'Approval', blocker: true, snoozable: true, group: 'decisions', alertKey: 'highApproval' },
+  github_review: { priority: 'high', badge: 'GitHub review', blocker: false, snoozable: false, group: 'decisions', alertKey: 'highGithubReview' },
+  release: { priority: 'high', badge: 'Release ready', blocker: true, snoozable: true, group: 'releases', alertKey: 'highRelease' },
+  held_build: { priority: 'high', badge: 'Held build', blocker: true, snoozable: true, group: 'blocked', alertKey: 'highHeldBuild' },
+  failed_run: { priority: 'high', badge: 'Failed run', blocker: false, snoozable: true, group: 'blocked', alertKey: 'highFailedRun' },
+  github_ci: { priority: 'high', badge: 'GitHub checks failed', blocker: false, snoozable: false, group: 'blocked', alertKey: 'highGithubCi' },
+  github_conflict: { priority: 'high', badge: 'GitHub merge conflict', blocker: false, snoozable: false, group: 'blocked', alertKey: 'highGithubConflict' },
+  sign_in: { priority: 'high', badge: 'Sign-in expired', blocker: true, snoozable: true, group: 'system', alertKey: 'highSignIn' },
+  preview_down: { priority: 'high', badge: 'Preview down', blocker: true, snoozable: true, group: 'system', alertKey: 'highPreviewDown' },
+  reminder: { priority: 'high', badge: 'Reminder', blocker: false, snoozable: true, group: 'reminders', alertKey: 'highReminder' },
 } as const satisfies Record<string, InboxTypeRule & { readonly alertKey: `${InboxPriority}${string}` }>;
 
 export type InboxAlertKey = (typeof INBOX_TYPES)[keyof typeof INBOX_TYPES]['alertKey'];
@@ -58,6 +60,16 @@ export const isBlockingAlert = (alertKey: InboxAlertKey): boolean => BLOCKING.ha
 
 /** Host-sourced GitHub pull-request alerts: dismissible and undoable, never snoozed (the PR changing is what brings one back). */
 export const GITHUB_ALERT_KINDS = ['github_ci', 'github_review', 'github_conflict'] as const;
+
+const UNSNOOZABLE = Object.entries(INBOX_TYPES).filter(([, rule]) => !rule.snoozable);
+const UNSNOOZABLE_KINDS = new Set<string>(UNSNOOZABLE.map(([kind]) => kind));
+const UNSNOOZABLE_ALERTS = new Set<InboxAlertKey>(UNSNOOZABLE.map(([, rule]) => rule.alertKey));
+
+/** Whether an item of this kind may be snoozed; a kind the policy does not list (a new source) may. */
+export const isSnoozableKind = (kind: string): boolean => !UNSNOOZABLE_KINDS.has(kind);
+
+/** Whether an item of this type may be snoozed. */
+export const isSnoozableAlert = (alertKey: InboxAlertKey): boolean => !UNSNOOZABLE_ALERTS.has(alertKey);
 
 /** Whether the owner may put the item away: only when it says so, and never a live blocker whatever it says. */
 export const canDismiss = (item: { readonly canDismiss: boolean; readonly alertKey: InboxAlertKey }): boolean =>

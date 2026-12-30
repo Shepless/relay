@@ -21,7 +21,9 @@ test('every type rings a switch grouped under its own priority, and no live bloc
   }
   expect(Object.entries(INBOX_TYPES).filter(([, rule]) => rule.blocker).map(([type]) => type))
     .toEqual(['question', 'approval', 'release', 'held_build', 'sign_in', 'preview_down']);
-  for (const type of ['github_ci', 'github_review', 'github_conflict'] as const) expect(INBOX_TYPES[type]).toMatchObject({ priority: 'high', blocker: false });
+  // a GitHub pull-request alert may be dismissed but never snoozed, and it is the only kind that may not be
+  expect(Object.entries(INBOX_TYPES).filter(([, rule]) => !rule.snoozable).map(([type, rule]) => [type, rule.priority, rule.blocker]))
+    .toEqual([['github_review', 'high', false], ['github_ci', 'high', false], ['github_conflict', 'high', false]]);
   expect(canDismiss({ canDismiss: false, alertKey: 'highFailedRun' })).toBe(false);
 });
 

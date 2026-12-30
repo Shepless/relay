@@ -167,11 +167,14 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
   expect(chrome()).toBe('Not saved');
   const groups = () => ['Decisions & approvals', 'Releases', 'Blocked work', 'System & access', 'Reminders'].map((group) =>
     Array.from((region(group) as HTMLElement).querySelectorAll('[role="switch"]'), (each) => `${each.getAttribute('aria-label')}${each.getAttribute('aria-checked') === 'true' ? '*' : ''}`));
-  // the eight action alerts alone, each on until saved otherwise
-  expect(groups()).toEqual([['Question*', 'Approval*'], ['Release ready*'], ['Held build*', 'Failed run*'], ['Sign-in expired*', 'Preview down*'], ['Reminder*']]);
-  expect(document.querySelectorAll('[role="switch"]')).toHaveLength(9); // and Send alerts
+  // the eleven action alerts alone, each on until saved otherwise
+  expect(groups()).toEqual([
+    ['Question*', 'Approval*', 'GitHub review*'], ['Release ready*'], ['Held build*', 'Failed run*', 'GitHub checks failed*', 'GitHub merge conflict*'],
+    ['Sign-in expired*', 'Preview down*'], ['Reminder*'],
+  ]);
+  expect(document.querySelectorAll('[role="switch"]')).toHaveLength(12); // and Send alerts
   click('Question');
-  expect(groups()[0]).toEqual(['Question', 'Approval*']);
+  expect(groups()[0]).toEqual(['Question', 'Approval*', 'GitHub review*']);
   click('Send alerts');
   const sets = screen.calls('global.settings.set').slice(3);
   expect(sets).toEqual([{ changes: { notifyEvents: { ...SETTINGS.notifyEvents, highQuestion: false } } }, { changes: { notify: false } }]);

@@ -1,4 +1,4 @@
-import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS, INBOX_PRIORITIES, isBlockingAlert, type InboxAlertKey } from '../inbox-policy';
+import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS, INBOX_PRIORITIES, isBlockingAlert, isSnoozableAlert, isSnoozableKind, type InboxAlertKey } from '../inbox-policy';
 import { isRecordPath } from '../records';
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, refine, string, type Infer } from '../schema';
 import { count, done, milestoneId, name, procedure, runId, sessionId, sliceId, timestamp } from './common';
@@ -48,8 +48,10 @@ const itemFields = {
   attachment: optional(inboxAttachment),
 };
 
-const capabilityProblem = (item: { readonly canDismiss: boolean; readonly alertKey: InboxAlertKey }): string | null =>
-  (item.canDismiss && isBlockingAlert(item.alertKey) ? 'a live blocker cannot be dismissed' : null);
+const capabilityProblem = (item: { readonly canDismiss: boolean; readonly canSnooze: boolean; readonly alertKey: InboxAlertKey }): string | null => {
+  if (item.canDismiss && isBlockingAlert(item.alertKey)) return 'a live blocker cannot be dismissed';
+  return item.canSnooze && !isSnoozableAlert(item.alertKey) ? 'this alert cannot be snoozed' : null;
+};
 
 const inboxItem = refine(object(itemFields), capabilityProblem);
 /** `high` counts every unsnoozed High item, exactly. */
@@ -121,6 +123,8 @@ export type ProjectInbox = Infer<typeof projectInbox>;
 
 /** Which host or preview item, and which version of it, `global.inbox.triage` acts on. */
 const triageRef = { kind: name, entityId: name, occurrence: name };
+/** A snooze or its undoing names a kind that may be snoozed. */
+const snoozableKind = refine(name, (kind) => (isSnoozableKind(kind) ? null : 'this alert cannot be snoozed'));
 
 export const INBOX_PROCEDURES = {
   /**
@@ -132,8 +136,8 @@ export const INBOX_PROCEDURES = {
   'global.inbox.triage': procedure(
     discriminated(
       'op',
-      object({ op: literal('snooze'), ...triageRef, until: timestamp }),
-      object({ op: literal('unsnooze'), ...triageRef }),
+      object({ op: literal('snooze'), ...triageRef, kind: snoozableKind, until: timestamp }),
+      object({ op: literal('unsnooze'), ...triageRef, kind: snoozableKind }),
       object({ op: literal('dismiss'), ...triageRef, kind: oneOf(GITHUB_ALERT_KINDS) }),
       object({ op: literal('undismiss'), ...triageRef, kind: oneOf(GITHUB_ALERT_KINDS) }),
     ),

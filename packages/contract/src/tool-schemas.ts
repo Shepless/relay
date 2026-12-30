@@ -15,7 +15,7 @@ import { MCP_ROLE_SCOPES } from './mcp';
 import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_BATCH_MAX, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
-import { EXTERNAL_DESTINATIONS, EXTERNAL_REACT_ACTIONS } from './rpc/external';
+import { EXTERNAL_DESTINATIONS, EXTERNAL_LIST_FILTERS, EXTERNAL_REACT_ACTIONS, EXTERNAL_WORK_SOURCES } from './rpc/external';
 import { ARCHITECTURE_FINDING_AREAS, ARCHITECTURE_WINDOW_DAYS } from './rpc/architecture';
 import { ENVIRONMENT_LIMITS } from './environment';
 import { CLEANUP_BUCKETS, FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
@@ -292,13 +292,13 @@ const BATCH_SLICE = obj({ title: text(`The slice\'s title, ${OWNER_WORDS}.`), pl
 const EXTERNAL_FIELDS: Fields = {
   remoteId: text('The GitHub issue\'s id, as "list" answers it.'),
   search: str('Words to search the issues\' titles and text for ("list").'),
-  filter: choice(['open', 'started', 'mine'], 'Which issues: all open ones (default), those work has started from, or those assigned to the signed-in GitHub user ("list").'),
+  filter: choice(EXTERNAL_LIST_FILTERS, 'Which issues: all open ones (default), those work has started from, or those assigned to the signed-in GitHub user ("list").'),
   cursor: str('The "next" a previous "list" answered, to read the page after it.'),
   limit: int('How many issues one page lists (default 30).', 1, 100),
   sliceId: text('Only the links of this slice ("links").'),
   milestoneId: text('Only the links of this milestone ("links").'),
   sessionId: text('Only the links of this pairing conversation ("links").'),
-  workSource: choice(['relay-local', 'github'], 'Where the project\'s backlog lives: Relay\'s own or GitHub Issues ("set_settings").'),
+  workSource: choice(EXTERNAL_WORK_SOURCES, 'Where the project\'s backlog lives: Relay\'s own or GitHub Issues ("set_settings").'),
   githubPrAlerts: bool('Whether GitHub pull-request alerts (failed checks, reviews, merge conflicts) reach the Inbox ("set_settings").'),
   githubIssueFilter: { description: 'The saved GitHub issue search: any of state, mine, label, milestone and text ("set_settings").', ...obj({}, {
     state: choice(['open', 'closed', 'all'], 'Which issues by state.'), mine: bool('Only issues assigned to the signed-in user.'),
