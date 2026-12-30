@@ -143,7 +143,7 @@ async function targetOf(status: PreviewStatus, target: string): Promise<{ branch
 export function hostTools(places: HostToolPlaces): ToolParts {
   const { conn, bridge, projectId } = places;
   const now = places.now ?? Date.now;
-  const settings = settingsHandlers(conn, places.repoDir, undefined, undefined, undefined, undefined, undefined, connectedMachines(bridge));
+  const settings = settingsHandlers(conn, places.repoDir);
   const setup = setupHandlers(conn, connectedMachines(bridge));
   const onboarding = onboardingHandlers(conn, places.repoDir, places.recordsDir, now);
   const status = async (): Promise<PreviewStatus> => (await bridge.preview('status', {})) as PreviewStatus;
@@ -257,7 +257,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
     project: {
       /** How the host listens and signs people in (the token only as a hint), a Cloudflare team's certs checked, or a preview domain's wildcard route tested. */
       host_access: (args) => bridge.host('global.host.access', hostAccessInput(args)),
-      /** The configured checks, baseline standing and detected checks; replaces every saved check when `checks` is given. */
+      /** The configured checks, baseline standing; replaces every saved check when `checks` is given. */
       checks: (args) => settings['pipeline.tests'](args.checks === undefined ? { op: 'get' } : { op: 'set', checks: args.checks as ChecksToSet }),
       /** Reads the setup, or changes only the fields given (`null` clears machine or workspace setup). */
       setup_commands: (args) => {

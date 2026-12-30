@@ -23,24 +23,9 @@ import {
   toMilestone,
   toSlice,
 } from './common';
-import { environmentAsks } from './global';
 
 /** A check as set: the folder it runs in (the repository root when left out) and its command. */
 const projectCheckInput = object({ cwd: optional(nullable(string())), command: name });
-/** The project's environment file read against the machines now connected: which fit it, or why none does. */
-const projectEnvironment = discriminated(
-  'status',
-  object({
-    status: literal('valid'),
-    ...environmentAsks,
-    /** The computers that can take the project's work right now (online, not paused, and fitting). */
-    machines: array(object({ name, where: oneOf(['this', 'worker']) })),
-    /** Plain words for why `machines` is empty; absent when a machine fits. */
-    problem: optional(string()),
-  }),
-  object({ status: literal('invalid'), reason: name }),
-);
-
 /** A check as kept: its folder relative to the repository (`.` for the root) and its command. */
 const projectCheck = object({ cwd: name, command: name });
 
@@ -269,12 +254,6 @@ export const PIPELINE_PROCEDURES = {
       /** The legacy single-command view: the command when the checks are one at the repository root, else null. */
       command: nullable(name),
       standing,
-      /** What the repository itself suggests (read-only, never run or saved): its root check, else its immediate subfolders' checks. */
-      detectedChecks: array(projectCheck),
-      /** The detected check when it is the one root check. */
-      detectedCommand: optional(name),
-      /** Where the project's committed `relay.environment.json` says it runs; absent when the repository has none. */
-      environment: optional(projectEnvironment),
     }),
   ),
 } as const;

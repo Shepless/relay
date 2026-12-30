@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { SessionRecords } from '../acp/records';
-import { commit, tempRepo } from '../git/fixture';
 import { LEAD_CHAT } from '../views/fixture';
 import { ProjectIntegrationsStore } from '../integrations/registry';
 import { composeTools } from './actions';
@@ -150,25 +149,11 @@ test('HostBridge pairs preview and host answers with their calls by callId, in a
   expect(sent).toHaveLength(5);
 });
 
-test('project checks reports where the committed tools file says the project runs, from the machines the host lists', async () => {
-  const { repo, cleanup } = tempRepo();
-  try {
-    const { call } = lead(repo);
-    expect((await call('project', { action: 'checks' })).sent).toEqual([]); // no tools file: the host is not asked
-    commit(repo, { 'relay.environment.json': JSON.stringify({ version: 1, os: ['linux'], requires: ['gpu'] }) }, 'declare tools');
-    const { value, sent } = await call('project', { action: 'checks' });
-    expect(value).toMatchObject({ environment: { status: 'valid', os: ['linux'], requires: ['gpu'], machines: [{ name: 'gpu', where: 'worker' }] } });
-    expect(sent).toEqual([{ name: 'global.workers', input: { op: 'list' } }]);
-  } finally {
-    cleanup();
-  }
-});
-
 test('project checks reads and replaces every check, and the legacy check_command setting still sets or clears the one root check', async () => {
   const { conn, call, sent } = lead();
   const saved = (): unknown => conn.prepare('SELECT cwd, command FROM project_checks ORDER BY position').all();
 
-  expect((await call('project', { action: 'checks' })).value).toMatchObject({ checks: [], command: null, standing: 'unknown', detectedChecks: [] });
+  expect((await call('project', { action: 'checks' })).value).toMatchObject({ checks: [], command: null, standing: 'unknown' });
   expect((await call('project', { action: 'checks', checks: [{ command: 'npm run check' }] })).value).toMatchObject({ checks: [{ cwd: '.', command: 'npm run check' }], command: 'npm run check' });
   // a folder cannot be checked to exist without the repository, so no check is saved in one
   await expect(call('project', { action: 'checks', checks: [{ cwd: 'game', command: 'npm test' }] })).rejects.toThrow('not told where the repository is');

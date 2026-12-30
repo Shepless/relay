@@ -129,7 +129,7 @@ test('the pipeline tools work the real pipeline, roadmap, settings, chats and ch
   await call(tools, 'project', { action: 'setup', setup: 'note', setupItemId: 'docs', value: 'After M2' });
   const setup = await call(tools, 'project', { action: 'setup', setup: 'fix', setupItemId: 'check', value: 'true' }) as { items: unknown[] };
   expect(setup.items).toEqual([
-    { id: 'check', title: 'The project check', done: true, state: null, note: null, checks: [{ cwd: '.', command: 'true' }], detected: null, detectedChecks: [] },
+    { id: 'check', title: 'The project check', done: true, state: null, note: null, checks: [{ cwd: '.', command: 'true' }] },
     { id: 'release', title: 'How the project is released', done: true, state: null, note: null, source: 'saved', problem: null,
       delivery: { deliveryMode: 'direct', prMergeMode: 'manual', milestoneMergeMode: 'direct', releasePolicy: 'manual', autoPush: true, byItself: false, pullRequests: false } },
     { id: 'rules', title: 'House rules', done: true, state: null, note: null },

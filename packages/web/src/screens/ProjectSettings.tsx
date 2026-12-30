@@ -1,4 +1,4 @@
-import { formatCheckLabel, MAX_PROJECT_CHECKS, previewHostUrl, projectDisplayName, PROJECT_ICON_MIMES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { MAX_PROJECT_CHECKS, previewHostUrl, projectDisplayName, PROJECT_ICON_MIMES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { Fragment, useRef, useState, type ReactNode } from 'react';
 import { RetentionSelect } from '../components/CleanupSheet';
 import { ProjectPipelinePanel } from '../components/ProjectPipelinePanel';
@@ -325,19 +325,6 @@ const NO_CHECKS: readonly CheckRow[] = [];
 const normalized = (row: CheckRow): CheckRow => ({ cwd: row.cwd.trim() || ROOT_CWD, command: row.command.trim() });
 const sameChecks = (a: readonly CheckRow[], b: readonly CheckRow[]) => a.length === b.length && a.every((row, at) => row.cwd === b[at]?.cwd && row.command === b[at]?.command);
 
-/** What the repository suggests, offered as one click while it is not what is saved. */
-function DetectedChecks({ detected, busy, onUse }: { readonly detected: readonly CheckRow[]; readonly busy: boolean; readonly onUse: () => void }) {
-  return (
-    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-card px-3 py-2 text-xs leading-[18px] text-muted-foreground max-md:mx-4">
-      <Icon name="search" size={14} className="shrink-0" />
-      <span className="min-w-0 flex-1 break-words">
-        Found in the repository: {detected.map((check, at) => <Fragment key={at}>{at > 0 && ', '}<code className="font-mono text-foreground">{formatCheckLabel(check)}</code></Fragment>)}
-      </span>
-      <Button size="sm" disabled={busy} onClick={onUse}>Use detected</Button>
-    </div>
-  );
-}
-
 /** One check: the folder it runs in (blank is the repository root), its command, and its removal. */
 function CheckEditRow({ row, placeholder, onChange, onRemove }: { readonly row: CheckRow; readonly placeholder: string; readonly onChange: (row: CheckRow) => void; readonly onRemove: () => void }) {
   return (
@@ -401,12 +388,12 @@ function useCheckDraft(saved: readonly CheckRow[]) {
 /** Only two or more subfolders have anything to run side by side. */
 const hasTwoFolders = (checks: readonly CheckRow[]): boolean => new Set(checks.map(({ cwd }) => cwd).filter((cwd) => cwd !== '.')).size > 1;
 
-/** The project's checks: one row per check (folder + command), how their baseline stands, and the checks the repository suggests (saved in one click). */
+/** The project's checks: one row per check (folder + command), and how their baseline stands. */
 function Checks({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const tests = useRemote(() => socket.call('pipeline.tests', { op: 'get' }, projectId));
   const [mode, setMode] = useState<'run' | 'save' | null>(null);
-  const { checks: saved = NO_CHECKS, detectedChecks: detected = NO_CHECKS } = tests.value ?? {};
+  const { checks: saved = NO_CHECKS } = tests.value ?? {};
   const editor = useCheckDraft(saved);
   const send = (kind: 'run' | 'save', call: () => Promise<Tests>, failure?: string) => {
     setMode(kind);
@@ -425,29 +412,9 @@ function Checks({ projectId }: { readonly projectId: string }) {
       className="max-md:-mx-4"
       actions={<CheckRun standing={standing} count={saved.length} disabled={saved.length === 0 || editor.dirty || tests.busy} running={mode === 'run'} onRun={runAll} />}
     >
-      <ChecksBody tests={tests} editor={editor} saving={mode === 'save'} saved={saved} detected={detected} onSave={save} />
-      {value?.environment && <EnvironmentStatus environment={value.environment} />}
+      <ChecksBody tests={tests} editor={editor} saving={mode === 'save'} onSave={save} />
       {value !== null && hasTwoFolders(saved) && <ParallelSwitch parallel={value.parallel} busy={tests.busy} onChange={setParallel} />}
     </FlatGroup>
-  );
-}
-
-const OS_LABEL: Readonly<Record<string, string>> = { linux: 'Linux', darwin: 'macOS', win32: 'Windows' };
-
-/** Where the project's committed tools file says it runs, which connected computers fit, and why none does or why the file is unusable. */
-function EnvironmentStatus({ environment }: { readonly environment: NonNullable<Tests['environment']> }) {
-  if (environment.status === 'invalid') {
-    return <p role="alert" className="small mt-2 text-destructive max-md:px-4">The project&apos;s setup file cannot be used: {environment.reason}</p>;
-  }
-  const needs = [environment.os.map((os) => OS_LABEL[os] ?? os).join(' or '), environment.arch?.join(' or '), environment.requires?.length ? `labelled ${environment.requires.join(', ')}` : undefined];
-  return (
-    <div className="mt-2 flex flex-col gap-0.5 max-md:px-4">
-      <span className="label">Runs on</span>
-      <span className="caption text-muted-foreground">{needs.filter(Boolean).join(' · ')}</span>
-      <span className={cn('caption', environment.problem === undefined ? 'text-muted-foreground' : 'text-destructive')}>
-        {environment.problem ?? `Matching now: ${environment.machines.map(({ name }) => name).join(', ')}`}
-      </span>
-    </div>
   );
 }
 
@@ -464,13 +431,11 @@ function ParallelSwitch({ parallel, busy, onChange }: { readonly parallel: Tests
   );
 }
 
-/** Loading shimmer, check rows (or inline empty state), detected strip, and any error. */
-function ChecksBody({ tests, editor, saving, saved, detected, onSave }: {
+/** Loading shimmer, check rows (or inline empty state), and any error. */
+function ChecksBody({ tests, editor, saving, onSave }: {
   readonly tests: ReturnType<typeof useRemote<Tests>>;
   readonly editor: ReturnType<typeof useCheckDraft>;
   readonly saving: boolean;
-  readonly saved: readonly CheckRow[];
-  readonly detected: readonly CheckRow[];
   readonly onSave: (checks: readonly CheckRow[]) => void;
 }) {
   return (
@@ -480,9 +445,8 @@ function ChecksBody({ tests, editor, saving, saved, detected, onSave }: {
           <Skeleton className="h-9 w-full" />
         </div>
       )) : (
-        <CheckList editor={editor} placeholder={tests.value.detectedCommand ?? 'npm run check'} busy={tests.busy} saving={saving} onSave={() => onSave(editor.draft)} />
+        <CheckList editor={editor} placeholder="npm run check" busy={tests.busy} saving={saving} onSave={() => onSave(editor.draft)} />
       )}
-      {detected.length > 0 && !sameChecks(detected, saved) && <DetectedChecks detected={detected} busy={tests.busy} onUse={() => onSave(detected)} />}
       {tests.failed !== null && <div className="mt-2 max-md:px-4"><ErrorNote {...tests.failed} /></div>}
     </>
   );
@@ -494,7 +458,7 @@ function CheckList({ editor, placeholder, busy, saving, onSave }: { readonly edi
     <>
       {editor.draft.length === 0 ? (
         <div className="max-md:px-4">
-          <EmptyState size="inline" description="No checks configured. Add a check or use what Relay detected below." />
+          <EmptyState size="inline" description="No checks configured. Add a check to get started." />
         </div>
       ) : (
         <FlatList aria-label="Checks">

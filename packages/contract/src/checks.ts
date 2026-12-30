@@ -100,21 +100,10 @@ export const MONOREPO_FOLDERS: ReadonlySet<string> = new Set(['apps', 'services'
 /** Whether a folder directly under a searched one can be a project of its own: visible and not dependencies, output or cache. */
 export const isProjectFolder = (name: string): boolean => !name.startsWith('.') && !IGNORED_SUBFOLDERS.has(name);
 
-/** Files whose text a folder's detection reads. */
-export const DETECTION_TEXT_FILES = [
-  'package.json', 'pnpm-workspace.yaml', 'Cargo.toml', 'go.mod', 'pyproject.toml', 'pytest.ini', 'tox.ini', 'setup.cfg', 'Gemfile', 'composer.json', 'pubspec.yaml',
-  'mix.exs', 'Makefile',
-] as const;
 /** Any of these makes a folder a Gradle build; `gradle init` puts only the settings file beside `gradlew` at the root. */
 const GRADLE_FILES = ['build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts'] as const;
-/** Files only their presence matters of; reading a lockfile's text would be wasted work. */
-const DETECTION_MARKER_FILES: ReadonlySet<string> = new Set([
-  'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', 'package-lock.json', 'uv.lock', 'poetry.lock',
-  'gradlew', ...GRADLE_FILES, 'mvnw', 'pom.xml', 'Package.swift', 'Rakefile', 'ruff.toml', '.ruff.toml',
-]);
 /** .NET names its solution and project files after the project, so they are known by their ending. */
 const DOTNET_FILE = /\.(sln|slnx|csproj|fsproj|vbproj)$/;
-export const isDetectionMarker = (name: string): boolean => DETECTION_MARKER_FILES.has(name) || DOTNET_FILE.test(name);
 /** What a caller found of the detection files in one folder: a present file's text (empty for a marker file) by its name. */
 export type DirectoryFiles = Readonly<Record<string, string | undefined>>;
 

@@ -579,9 +579,9 @@ const ACTION_SETS = {
       ),
     },
     actions: {
-      checks: { does: 'Read the project\'s checks with the baseline standing the checks the repository suggests and whether subfolder checks run side by side, or replace all its checks when `checks` is given.', takes: ['checks'] },
+      checks: { does: 'Read the project\'s checks with the baseline standing and whether subfolder checks run side by side, or replace all its checks when `checks` is given.', takes: ['checks'] },
       set_setting: { does: 'Set one of the project\'s or the host\'s settings.', needs: ['setting', 'value'] },
-      setup: { does: 'The project\'s set-up items: list them (the check item carries the command the repository suggests as detected; the release item its recipe source and any problem), or act on one.', needs: ['setup'], takes: ['setupItemId', 'value'] },
+      setup: { does: 'The project\'s set-up items: list them (the release item its recipe source and any problem), or act on one.', needs: ['setup'], takes: ['setupItemId', 'value'] },
       house_rules: { does: 'Read the house rules, or change them with content or note.', needs: ['scope'], takes: ['content', 'note'] },
       setup_commands: { does: 'Read the project\'s setup (machine setup, workspace setup, local files, and which connected computers fit its system requirement, or why none does), or change only the fields given.', takes: ['machineSetup', 'workspaceSetup', 'localFiles'] },
       onboarding: { does: 'First-run readiness (branch, checks, .env copying, Living Docs, any legacy .relay/ folder): read it ("status"), mark the onboarding done ("complete") or dismissed ("dismiss"), or set whether legacy .relay/ files are read ("setLegacyMode").', needs: ['onboarding'], takes: ['legacyMode'] },

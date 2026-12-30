@@ -1,8 +1,6 @@
 // What machine a job needs (the tools file committed at its commit), and what the owner is told when none fits.
-import { ENVIRONMENT_FILE, matchMachine, parseEnvironment, type MachineNeed, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
-import { runGit } from '../git/git';
+import { matchMachine, type MachineNeed, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
 import { readSetup, type SqlConnection } from '@relay-v3/storage';
-import { declaresEnvironment } from '../git/worktree-setup';
 import type { HostBridge } from '../tools/preview';
 import { LeaseError } from './containment';
 import type { UnifiedHold } from './fsm';
@@ -83,40 +81,6 @@ export function whyNoneFits(need: MachineNeed, machines: readonly Machine[]): st
   });
   const detail = CAUSE_ORDER.flatMap((cause) => details.filter((each) => each.cause === cause).slice(0, 1))[0] ?? { cause: 'none_connected' as const };
   return `No computer that can run this project is available. It needs ${describeNeed(need)}.${causeText(detail)}`;
-}
-
-/** The committed tools file's text, or undefined when there is none (or no commit yet to hold one). */
-async function committedFile(dir: string): Promise<string | undefined> {
-  try {
-    return (await declaresEnvironment(dir, 'HEAD')) ? await runGit(dir, ['show', `HEAD:${ENVIRONMENT_FILE}`]) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The project's committed tools file read against the connected `machines`: what it asks for and which machines fit now, or
- * why none does or why the file cannot be used. Undefined when the repository has no such file (or no commit to read).
- */
-export async function environmentStatus(dir: string, machines: () => Promise<readonly Machine[]>): Promise<RpcOutput<'pipeline.tests'>['environment']> {
-  const text = await committedFile(dir);
-  if (text === undefined) return undefined;
-  const parsed = parseEnvironment(text);
-  if (!parsed.ok) return { status: 'invalid', reason: parsed.reason };
-  const { os, arch, requires, setup } = parsed.value;
-  const asks = { os, ...(arch ? { arch } : {}), ...(requires?.length ? { requires } : {}), ...(setup === undefined ? {} : { setup }) };
-  const need: MachineNeed = { os, ...(arch ? { arch } : {}), ...(requires?.length ? { labels: requires } : {}) };
-  let known: readonly Machine[];
-  try {
-    known = await machines();
-  } catch {
-    return { status: 'valid', ...asks, machines: [], problem: 'Relay could not read which computers are connected just now.' };
-  }
-  const fitting = known.filter((machine) => machine.ready && matchMachine(need, machine).ok);
-  return {
-    status: 'valid', ...asks, machines: fitting.map(({ name, where }) => ({ name, where })),
-    ...(fitting.length > 0 ? {} : { problem: whyNoneFits(need, known) }),
-  };
 }
 
 /** Whether this computer is certainly able to run a job with `need`; it does not know its own labels, so a job asking for any is not. */

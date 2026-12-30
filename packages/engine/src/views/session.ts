@@ -436,7 +436,7 @@ export class EngineSession {
       ...settingsHandlers(conn, options.repoDir, undefined, {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
         ...(placement ? { placement } : {}),
-      }, process.env, options.worktrees, (merged) => options.pipeline?.pullRequestsMerged(merged), options.machines),
+      }, process.env, options.worktrees, (merged) => options.pipeline?.pullRequestsMerged(merged)),
       ...onboardingHandlers(conn, options.repoDir, options.recordsDir, this.now),
       ...setupHandlers(conn, options.machines),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),

@@ -15,7 +15,6 @@ import { projectHandlers, RELEASES, RUNS, releasesSource, sliceSource } from './
 import { workRailSource } from './work-rail';
 import { leasedBy, type LeaseClient } from './session';
 import { settingsHandlers } from './settings-handlers';
-import type { Machine } from '../pipeline/machine-need';
 
 const made: { remove: () => void | Promise<void> }[] = [];
 afterEach(async () => {
@@ -302,10 +301,9 @@ test('settings procedures keep house rules, the check and release settings on pr
   expect(await rpc(engine, 'roadmap.rules', { op: 'set', content: '' })).toEqual({ content: '' });
 
   engine.conn.db.exec("INSERT INTO baselines (commit_id, outcome, created_at) VALUES ('c1', 'failed', 7)");
-  expect(await rpc(engine, 'pipeline.tests', { op: 'set', command: 'npm test' })).toEqual({ checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 }, detectedChecks: [] });
-  writeFileSync(join(engine.dir, 'Makefile'), 'check:\n\ttrue\n');
+  expect(await rpc(engine, 'pipeline.tests', { op: 'set', command: 'npm test' })).toEqual({ checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 } });
   expect(await rpc(engine, 'pipeline.tests', { op: 'get' })).toEqual({
-    checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 }, detectedChecks: [{ cwd: '.', command: 'make check' }], detectedCommand: 'make check',
+    checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 },
   });
   expect(await rpc(engine, 'pipeline.baseline', {})).toEqual({ standing: 'failing', checkedAt: 7 });
 
@@ -562,7 +560,6 @@ test('pipeline.tests set keeps an ordered list of folder checks, answers the leg
   expect(await rpc(engine, 'pipeline.tests', { op: 'set', checks })).toEqual({
     checks: [{ cwd: 'game', command: 'npm run lint' }, { cwd: 'ticket fetcher', command: 'npm test' }], command: null, standing: 'unknown',
     parallel: { enabled: true, collisions: 0 },
-    detectedChecks: [{ cwd: 'ticket fetcher', command: 'npm test' }],
   });
   await expect(rpc(engine, 'pipeline.tests', { op: 'set', checks, command: 'true' })).rejects.toThrow('Provide either checks or command, not both');
   await expect(rpc(engine, 'pipeline.tests', { op: 'set' })).rejects.toThrow('Provide checks or command');
@@ -826,35 +823,6 @@ test('pipeline.tests run waits for a test lease, runs contained by its budget, k
   });
   await expect(refused['pipeline.tests']({ op: 'run' })).rejects.toThrow('Could not acquire test lease (wait_timeout)');
   vi.unstubAllEnvs();
-});
-
-test('pipeline.tests reports where the project runs: matching machines, why none fits, and an unusable file', async () => {
-  const { repo, cleanup } = tempRepo();
-  made.push({ remove: cleanup });
-  const engine = testEngine({}, undefined, undefined, undefined, repo);
-  made.push(engine);
-  const box = (over: Partial<Machine>): Machine => ({ name: 'box', where: 'worker', os: 'linux', arch: 'x64', labels: [], ready: true, ...over });
-  let machines: Machine[] = [];
-  const environment = async () => (await settingsHandlers(engine.conn, repo, undefined, undefined, process.env, undefined, undefined, () => Promise.resolve(machines))['pipeline.tests']({ op: 'get' })).environment;
-
-  expect(await environment()).toBeUndefined(); // no file, nothing to report
-
-  commit(repo, { 'relay.environment.json': JSON.stringify({ version: 1, os: ['linux'], requires: ['gpu'] }) }, 'declare tools');
-  machines = [box({ name: 'plain' }), box({ name: 'gpu', labels: ['gpu'] }), box({ name: 'mac', os: 'darwin', labels: ['gpu'] }), box({ name: 'asleep', labels: ['gpu'], ready: false })];
-  expect(await environment()).toEqual({ status: 'valid', os: ['linux'], requires: ['gpu'], machines: [{ name: 'gpu', where: 'worker' }] });
-
-  machines = [box({ name: 'plain' })];
-  expect(await environment()).toMatchObject({ machines: [], problem: expect.stringContaining('Missing: gpu') });
-  // a fitting machine that is only offline is the closer cause than another one missing the label
-  machines = [box({ name: 'plain' }), box({ labels: ['gpu'], ready: false })];
-  expect(await environment()).toMatchObject({ machines: [], problem: expect.stringContaining('paired but offline') });
-  machines = [box({ os: 'darwin', labels: ['gpu'] })];
-  expect(await environment()).toMatchObject({ machines: [], problem: expect.stringContaining('system or chip') });
-  machines = [];
-  expect(await environment()).toMatchObject({ problem: expect.stringContaining('No other computer is connected') });
-
-  commit(repo, { 'relay.environment.json': '{ nope' }, 'break tools');
-  expect(await environment()).toEqual({ status: 'invalid', reason: expect.stringContaining('not valid JSON') });
 });
 
 test('the releases view tags a partial milestone on a released train as not released, and a milestone with a slice on its branch as not complete', () => {

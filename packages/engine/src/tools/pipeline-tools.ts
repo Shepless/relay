@@ -246,9 +246,9 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
       rules: (await settings['roadmap.rules']({ op: 'get' })).content.trim() !== '',
       docs: (await loadLivingDocs(places.recordsDir)).length > 0,
     };
-    /** What the repository suggests for the check, and where the deployment target came from and what is wrong with it: advice, never acted on. */
+    /** Where the deployment target came from and what is wrong with it: advice, never acted on. */
     const advice: Partial<Record<SetupId, object>> = {
-      check: { checks: tests.checks, detected: tests.detectedCommand ?? null, detectedChecks: tests.detectedChecks },
+      check: { checks: tests.checks },
       release: { source: deployment.source, problem: deployment.problem, delivery: delivery.settings, ...(delivery.status ? { deliveryStatus: delivery.status } : {}) },
     };
     return (Object.keys(SETUP_ITEMS) as SetupId[]).map((id) => ({ id, title: SETUP_ITEMS[id], done: done[id], state: said.get(id)?.state ?? null, note: said.get(id)?.note ?? null, ...advice[id] }));

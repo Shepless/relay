@@ -1,5 +1,5 @@
 import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
-import { environmentArch, environmentOs, machineLabels } from '../environment';
+import { machineLabels } from '../environment';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
 import { WORKER_ADMIN_STATES, WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerFleetFields, workerIgnoredTools, workerId, workerLogCount, workerLogFields, workerName, workerProvisionResults, workerProvisionTools, workerTelemetry } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
@@ -207,9 +207,6 @@ const projectSetup = object({
   startOnboarding: optional(boolean()),
 });
 export type ProjectSetupInput = Infer<typeof projectSetup>;
-
-/** What a valid `relay.environment.json` asks of a machine. */
-export const environmentAsks = { os: array(environmentOs), arch: optional(array(environmentArch)), requires: optional(array(name)), setup: optional(name) };
 
 /** Where a workflow is defined: `global` for the host's own, `project` for one project's override of it. */
 const scope = { projectId: optional(name) };

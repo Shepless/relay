@@ -14,8 +14,6 @@ import { ProjectIntegrationsStore, UnreadableTargetError } from '../integrations
 import { detectCompanionCandidates } from '../release/detect-companions';
 import { checkInside } from '../release/detect';
 import type { Leased } from '../pipeline/containment';
-import { environmentStatus, type Machine } from '../pipeline/machine-need';
-import { detectProjectChecks } from '../pipeline/detect-check';
 import { resolveCheckCwd } from '../execution/check-execution';
 import { checkCommand, checkRepository, type CheckPlacement, readParallelChecks, setParallelChecks, standaloneToolsEnv, type CheckBlobs } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
@@ -60,13 +58,10 @@ type SettingsProcedures = Pick<RpcHandlerMap,
  * output, what stops it (the session's drain), the clock its outcome is kept by, and the `test` lease it runs under
  * (contained by the lease's budget); without it, the check cannot run. `worktrees`: with them, reading the pull requests
  * also settles the open ones GitHub has merged or closed (telling `onMerged` which merged) and fast-forwards the local target.
- * `machines`: the computers connected now; with them, `pipeline.tests` `get` reports where the project's tools file says it runs.
  */
 export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand,
   check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number; readonly lease?: Leased; readonly placement?: CheckPlacement },
-  env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees, onMerged?: (merged: MergedPullRequests) => void,
-  machines?: () => Promise<readonly Machine[]>): SettingsProcedures {
-  const environmentOf = async () => (repoDir === undefined || machines === undefined ? undefined : environmentStatus(repoDir, machines));
+  env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees, onMerged?: (merged: MergedPullRequests) => void): SettingsProcedures {
   const writeRules = (value: string | null): void => {
     conn.prepare('UPDATE project_settings SET house_rules = ? WHERE id = 1').run(value);
   };
@@ -140,9 +135,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         await checkRepository(conn, repoDir, { ...check, env: standaloneToolsEnv(worktrees, repoDir, check.signal) });
       }
       const checks = readProjectChecks(conn);
-      const detectedChecks = repoDir === undefined ? [] : detectProjectChecks(repoDir);
-      const environment = await environmentOf();
-      return { checks, parallel: readParallelChecks(conn), command: rootCommandOf(checks), standing: readBaseline(conn).standing, detectedChecks, ...detectedCommandOf(detectedChecks), ...(environment ? { environment } : {}) };
+      return { checks, parallel: readParallelChecks(conn), command: rootCommandOf(checks), standing: readBaseline(conn).standing };
     },
     'integrations.bindings': async (input) => {
       const store = new ProjectIntegrationsStore(conn);
@@ -228,12 +221,6 @@ function repositoryRules(repoDir: string | undefined): string {
 function rootCommandOf(checks: readonly ProjectCheck[]): string | null {
   const [only] = checks;
   return checks.length === 1 && only?.cwd === '.' ? only.command : null;
-}
-
-/** `detectedCommand` as a reply carries it: the detected check when it is the one root check, else nothing. */
-function detectedCommandOf(detected: readonly ProjectCheck[]): { detectedCommand?: string } {
-  const command = rootCommandOf(detected);
-  return command === null ? {} : { detectedCommand: command };
 }
 
 /** `command` as the checks it stands for: one at the repository root, none when null or blank. */

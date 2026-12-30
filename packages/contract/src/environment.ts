@@ -37,7 +37,7 @@ const nonEmpty = <T>(schema: ReturnType<typeof limited<T>>, what: string) =>
   refine(schema, (items) => (items.length === 0 ? `${what} may not be empty` : null));
 
 export const environmentOs = oneOf(['linux', 'darwin', 'win32'] as const);
-export const environmentArch = oneOf(['x64', 'arm64'] as const);
+const environmentArch = oneOf(['x64', 'arm64'] as const);
 
 /** The labels the owner gives a machine, which a project's `requires` is matched against. */
 export const machineLabels = refine(limited(toolName, ENVIRONMENT_LIMITS.requires), (labels) =>
