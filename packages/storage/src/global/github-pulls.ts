@@ -75,6 +75,8 @@ interface DuePull {
   readonly adopted: boolean;
   /** Never checked yet, so what it finds is the first look. */
   readonly firstCheck: boolean;
+  /** Due because a webhook nudged it (`next_at = 0`) rather than because its schedule came round. */
+  readonly nudged: boolean;
   /** When the project began watching its repository; null if it does not. */
   readonly watchedSince: number | null;
 }
@@ -139,8 +141,14 @@ export class GithubPullsStore {
           ? this.conn.prepare('UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND resolved_at IS NULL').run(now, projectId).changes
           : this.conn.prepare('UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND resolved_at IS NULL AND repo <> ?').run(now, projectId, key).changes;
       if (key === null) {
-        if (current !== undefined) this.conn.prepare('DELETE FROM github_project_repos WHERE project_id = ?').run(projectId);
-      } else this.conn.prepare('INSERT OR REPLACE INTO github_project_repos (project_id, repo, watched_since) VALUES (?, ?, ?)').run(projectId, key, now);
+        if (current !== undefined) {
+          this.conn.prepare('DELETE FROM github_project_repos WHERE project_id = ?').run(projectId);
+          this.conn.changed('github_project_repos', projectId);
+        }
+      } else {
+        this.conn.prepare('INSERT OR REPLACE INTO github_project_repos (project_id, repo, watched_since) VALUES (?, ?, ?)').run(projectId, key, now);
+        this.conn.changed('github_project_repos', projectId);
+      }
       if (Number(resolved) > 0) this.conn.changed('github_pulls', projectId);
     });
   }
@@ -257,10 +265,10 @@ export class GithubPullsStore {
     const rows = this.conn
       .prepare(`SELECT g.project_id AS projectId, g.repo, g.pr_number AS prNumber, g.failures, g.ci_fingerprint AS ci, g.review_fingerprint AS review,
           g.conflict_fingerprint AS conflict, g.summary_json AS summaryJson, g.pr_kind IS NOT NULL AS linked, g.adopted_at IS NOT NULL AS adopted,
-          g.last_checked_at IS NULL AS firstCheck, (SELECT w.watched_since FROM github_project_repos w WHERE w.project_id = g.project_id) AS watchedSince
+          g.last_checked_at IS NULL AS firstCheck, g.next_at = 0 AS nudged, (SELECT w.watched_since FROM github_project_repos w WHERE w.project_id = g.project_id) AS watchedSince
         FROM github_pulls g WHERE g.resolved_at IS NULL AND g.next_at <= ? ORDER BY g.next_at, g.project_id, g.pr_number LIMIT ?`)
-      .all(now, limit) as unknown as (Omit<DuePull, 'linked' | 'adopted' | 'firstCheck'> & { linked: number; adopted: number; firstCheck: number })[];
-    return rows.map((r) => ({ ...r, linked: r.linked === 1, adopted: r.adopted === 1, firstCheck: r.firstCheck === 1 }));
+      .all(now, limit) as unknown as (Omit<DuePull, 'linked' | 'adopted' | 'firstCheck' | 'nudged'> & { linked: number; adopted: number; firstCheck: number; nudged: number })[];
+    return rows.map((r) => ({ ...r, linked: r.linked === 1, adopted: r.adopted === 1, firstCheck: r.firstCheck === 1, nudged: r.nudged === 1 }));
   }
 
   /**
@@ -280,6 +288,21 @@ export class GithubPullsStore {
         .run(o.headSha, o.ci, o.review, o.conflict, opts.baselineReview === true ? 1 : 0, o.review, o.review, JSON.stringify(o.summary), this.now(), o.nextAt, projectId, prNumber);
       if (prior.ci !== o.ci || prior.review !== o.review || prior.conflict !== o.conflict) this.conn.changed('github_pulls', pullKey(projectId, prNumber));
     });
+  }
+
+  /**
+   * Makes open pull requests of `repo` due now: the named numbers, those whose head is `headSha`, or all of them. Rows in
+   * failure backoff (`failures > 0`) and rows already due (`next_at = 0`) are left alone, so a webhook flood cannot defeat
+   * the backoff. Announces nothing: the check that follows announces what it finds. Returns how many rows it moved.
+   */
+  nudge(repo: string, target: { prNumbers?: readonly number[]; headSha?: string; wholeRepo?: boolean }): number {
+    const { prNumbers = [], headSha = null, wholeRepo = false } = target;
+    return Number(
+      this.conn
+        .prepare(`UPDATE github_pulls SET next_at = 0 WHERE repo = ? AND resolved_at IS NULL AND failures = 0 AND next_at > 0
+          AND (? = 1 OR head_sha = ? OR pr_number IN (SELECT value FROM json_each(?)))`)
+        .run(repoKey(repo), wholeRepo ? 1 : 0, headSha, JSON.stringify(prNumbers)).changes,
+    );
   }
 
   /** Counts one failed check and defers the next to `nextAt`; the caller owns the backoff. */

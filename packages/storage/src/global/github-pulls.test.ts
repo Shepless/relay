@@ -15,7 +15,7 @@ function setup() {
   announced.length = 0;
   /** What was announced as `github_pulls` since the last look, then forgets it. */
   const told = () => announced.splice(0).filter(([table]) => table === 'github_pulls').map(([, id]) => id);
-  return { db, clock, pulls: store.githubPulls, store, told };
+  return { db, clock, pulls: store.githubPulls, store, told, announced };
 }
 
 test('sync links each project\'s reported set, unlinks what is no longer reported, reopens returned ones and prunes resolved rows after fourteen days, announcing only a change', () => {
@@ -216,4 +216,47 @@ test('owners of a page of pull requests are read in one query without a scan, an
     .map((row) => String(row.detail));
   expect(plan.join('\n')).toContain('USING INDEX github_pulls_repo');
   expect(plan.join('\n')).not.toMatch(/SCAN github_pulls/);
+});
+
+test('a nudge makes matching open pull requests due now by number, head commit or whole repository, skips rows in backoff, announces nothing and uses the repository index', () => {
+  const { pulls, db, told } = setup();
+  pulls.syncProjectPulls('p1', [pull(1), pull(2), pull(3), pull(4)]);
+  for (const n of [1, 2, 3, 4]) pulls.recordObservation('p1', n, { ...seen({ nextAt: 5000 }), headSha: n === 3 ? 'sha3' : `h${n}` });
+  pulls.recordFailure('p1', 4, 6000);
+  pulls.syncProjectPulls('p2', [{ ...pull(1), repo: 'x/y' }]);
+  pulls.recordObservation('p2', 1, seen({ nextAt: 5000 }));
+  told();
+  const dueAt = () => db.prepare('SELECT pr_number AS n, next_at AS at FROM github_pulls WHERE project_id = ? ORDER BY pr_number').all('p1').map((r) => `${r.n}:${r.at}`);
+
+  expect(pulls.nudge('O/R', { prNumbers: [1] })).toBe(1);
+  expect(pulls.nudge('o/r', { headSha: 'sha3' })).toBe(1);
+  expect(dueAt()).toEqual(['1:0', '2:5000', '3:0', '4:6000']);
+  expect(pulls.listDue(1, 10).map((d) => [d.prNumber, d.nudged])).toEqual([[1, true], [3, true]]);
+  expect(pulls.nudge('o/r', { wholeRepo: true })).toBe(1); // 1 and 3 are already due, 4 is backing off
+  expect(dueAt()).toEqual(['1:0', '2:0', '3:0', '4:6000']);
+  expect(db.prepare("SELECT next_at AS at FROM github_pulls WHERE repo = 'x/y'").get()).toEqual({ at: 5000 });
+  expect(told()).toEqual([]);
+
+  const plan = db
+    .prepare("EXPLAIN QUERY PLAN UPDATE github_pulls SET next_at = 0 WHERE repo = 'o/r' AND resolved_at IS NULL AND failures = 0 AND next_at > 0 AND (0 = 1 OR head_sha = 'a' OR pr_number IN (SELECT value FROM json_each('[1]')))")
+    .all()
+    .map((row) => String(row.detail))
+    .join('\n');
+  expect(plan).toContain('USING INDEX github_pulls_repo');
+  expect(plan).not.toMatch(/SCAN github_pulls/);
+});
+
+test('adding, changing or clearing a watched repository announces a watch change, and an unchanged one does not', () => {
+  const { announced, pulls } = setup();
+  const watch = () => announced.splice(0).filter(([table]) => table === 'github_project_repos');
+  pulls.setProjectRepo('p1', 'o/r');
+  expect(watch()).toEqual([['github_project_repos', 'p1']]);
+  pulls.setProjectRepo('p1', 'O/R');
+  expect(watch()).toEqual([]);
+  pulls.setProjectRepo('p1', 'o/other');
+  expect(watch()).toEqual([['github_project_repos', 'p1']]);
+  pulls.setProjectRepo('p1', null);
+  expect(watch()).toEqual([['github_project_repos', 'p1']]);
+  pulls.setProjectRepo('p1', null);
+  expect(watch()).toEqual([]);
 });
