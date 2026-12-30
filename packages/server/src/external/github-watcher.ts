@@ -1,5 +1,5 @@
 import {
-  bodyFailure, ciFingerprint, conflictFingerprint, GITHUB_PR_DETAIL_QUERY, parsePrDetailResponse, parsePrStatusResponse, prStatusQuery, reviewFingerprint,
+  ciFingerprint, conflictFingerprint, GITHUB_PR_DETAIL_QUERY, parsePrDetailResponse, parsePrStatusResponse, prStatusQuery, reviewFingerprint,
   settleConflict, type GithubPrDetail, type GithubPrStatus,
 } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
@@ -54,7 +54,6 @@ export class GithubWatcher {
   private armed = false;
   /** GitHub's limit is per sign-in, so a limit hit by one repository holds back them all until it lifts. */
   private pausedUntil = 0;
-  private viewer: string | undefined;
 
   constructor(private readonly options: GithubWatcherOptions) {}
 
@@ -104,11 +103,9 @@ export class GithubWatcher {
   }
 
   private async checkBatch(repo: string, batch: readonly Due[]): Promise<void> {
-    const viewer = await this.viewerLogin();
-    if (!viewer.ok) return this.fail(batch, viewer, viewer.resetAt);
     // Projects may share a repository and so a pull request number; one alias per number keeps the query valid.
     const reply = await this.ask(repo, prStatusQuery([...new Set(batch.map((p) => p.prNumber))]));
-    const parsed = reply.ok ? parsePrStatusResponse(reply.value, viewer.value) : reply;
+    const parsed = reply.ok ? parsePrStatusResponse(reply.value) : reply;
     if (!parsed.ok) return this.fail(batch, parsed, reply.resetAt);
     const byNumber = new Map(parsed.value.map((p) => [p.number, p]));
     for (const due of batch) {
@@ -162,18 +159,6 @@ export class GithubWatcher {
       if (limited) this.pausedUntil = Math.max(this.pausedUntil, now() + wait);
     }
     console.error(`relay-server: GitHub watcher: ${failure.message}`);
-  }
-
-  private async viewerLogin(): Promise<({ ok: true; value: string } | { ok: false; code: string; message: string }) & { resetAt: number | null }> {
-    if (this.viewer) return { ok: true, value: this.viewer, resetAt: null };
-    const reply = await this.graphql('query { viewer { login } }', []);
-    if (!reply.ok) return reply;
-    const failure = bodyFailure(reply.value);
-    if (failure) return { ...failure, resetAt: reply.resetAt };
-    const login = (reply.value as { data?: { viewer?: { login?: unknown } } } | null)?.data?.viewer?.login;
-    if (typeof login !== 'string' || login === '') return { ok: false, code: 'github_error', message: 'GitHub did not say who is signed in.', resetAt: null };
-    this.viewer = login;
-    return { ok: true, value: login, resetAt: null };
   }
 
   private ask(repo: string, query: string, prNumber?: number): Promise<Reply> {

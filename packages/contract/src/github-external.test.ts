@@ -39,7 +39,7 @@ function batchWith(edit: (repo: Repo) => void): typeof BATCH {
   edit(copy.data.repository);
   return copy;
 }
-const status = (raw: unknown, owner = OWNER) => new Map(value(parsePrStatusResponse(raw, owner)).map((p) => [p.number, p]));
+const status = (raw: unknown) => new Map(value(parsePrStatusResponse(raw)).map((p) => [p.number, p]));
 
 describe('pull-request status', () => {
   it('parses a partial-error batch and fingerprints only definite failures on the head', () => {
@@ -68,14 +68,18 @@ describe('pull-request status', () => {
     expect(prs.get(15247)!.failedChecks.map((c) => c.name)).toEqual(['build (macos-latest)', 'lint']);
   });
 
-  it('fingerprints the newest visible review item from anyone but the owner', () => {
+  it('fingerprints the newest visible review item, the owner\'s own included', () => {
     const owner = BATCH.data.repository.pr15247.comments.nodes[0]!;
     expect(owner.author?.login).toBe(OWNER);
-    const prs = status(BATCH, OWNER.toLowerCase());
-    expect(prs.get(15247)!.latestReview).toMatchObject({ at: '2026-12-14T14:06:54Z' }); // tidy-dev's approval, not the owner's later comment
-    expect(prs.get(15247)!.latestReview!.id).not.toBe(owner.id);
-    // #15422's only item is a bot review; when that login is the owner nothing is left to alert on.
-    expect(reviewFingerprint(status(BATCH, 'Copilot-Pull-Request-Reviewer').get(15422)!)).toBeNull();
+    const prs = status(BATCH);
+    expect(prs.get(15247)!.latestReview).toMatchObject({ at: '2026-12-14T14:06:54Z' }); // tidy-dev's approval is newest until the owner acts
+    // An edit to the owner's own comment re-keys the fingerprint.
+    const ownerEdited = status(batchWith((r) => { r.pr15247.comments.nodes[0]!.lastEditedAt = '2027-01-01T00:00:00Z'; })).get(15247)!;
+    expect(reviewFingerprint(ownerEdited)).toBe(`${owner.id}@2027-01-01T00:00:00Z`);
+    // An owner reply in an inline thread counts too.
+    const thread = { id: 'T1', comments: { nodes: [{ id: 'C1', author: { login: OWNER, __typename: 'User' }, createdAt: '2027-02-01T00:00:00Z', lastEditedAt: null }] } };
+    const replied = status(batchWith((r) => { Object.assign(r.pr15247, { reviewThreads: { nodes: [thread] } }); })).get(15247)!;
+    expect(replied.latestReview).toMatchObject({ id: 'C1' });
 
     // Editing tidy-dev's earlier review after the approval makes the edit the newest activity, keyed by its edit time.
     const earlier = (r: Repo): Item => r.pr15247.reviews.nodes.find((n) => n.state === 'COMMENTED' && n.author?.login === 'tidy-dev')!;
@@ -106,9 +110,9 @@ describe('pull-request status', () => {
   });
 
   it('detects a rate limit inside a successful reply and rejects unreadable ones', () => {
-    expect(parsePrStatusResponse(RATE_LIMITED, OWNER)).toMatchObject({ ok: false, code: 'rate_limited' });
-    expect(parsePrStatusResponse({ message: 'You have exceeded a secondary rate limit.' }, OWNER)).toMatchObject({ code: 'rate_limited' });
-    expect(parsePrStatusResponse('nope', OWNER)).toMatchObject({ code: 'invalid_response' });
+    expect(parsePrStatusResponse(RATE_LIMITED)).toMatchObject({ ok: false, code: 'rate_limited' });
+    expect(parsePrStatusResponse({ message: 'You have exceeded a secondary rate limit.' })).toMatchObject({ code: 'rate_limited' });
+    expect(parsePrStatusResponse('nope')).toMatchObject({ code: 'invalid_response' });
   });
 
   it('builds a bounded batch query from integers only', () => {

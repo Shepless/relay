@@ -28,9 +28,8 @@ function setup(projects: number) {
   let status: unknown = BATCH;
   let limited: { headers: string[] } | null = null;
   const run: RunGh = async (_args, query) => {
-    calls.push(query.startsWith('query { viewer') ? 'viewer' : query.includes('reviewThreads(last: 20)') ? 'detail' : 'status');
+    calls.push(query.includes('reviewThreads(last: 20)') ? 'detail' : 'status');
     if (limited) return reply(RATE_LIMITED, limited.headers);
-    if (calls.at(-1) === 'viewer') return reply({ data: { viewer: { login: 'BagToad' } } });
     return reply(calls.at(-1) === 'detail' ? DETAIL : status);
   };
   const watcher = new GithubWatcher({ store, run, now: () => clock.now });
@@ -75,14 +74,14 @@ test('a rate limit in the body backs every request off until the reset GitHub na
   const t = setup(2);
   t.limit([`x-ratelimit-reset: ${(t.clock.now + 10 * MIN) / 1000}`]);
   await t.watcher.tick();
-  expect(t.calls).toEqual(['viewer']); // the limit holds the rest back
+  expect(t.calls).toEqual(['status']); // the limit holds the rest back
   const nextAt = () => t.store.githubPulls.listDue(Number.MAX_SAFE_INTEGER, 10).map((d) => d.failures);
   expect(nextAt()).toEqual([1, 1]);
   expect(t.store.githubPulls.listDue(t.clock.now + 9 * MIN, 10)).toEqual([]);
 
   t.clock.now += 9 * MIN;
   await t.watcher.tick();
-  expect(t.calls).toEqual(['viewer']); // still inside the wait
+  expect(t.calls).toEqual(['status']); // still inside the wait
 
   for (let i = 0; i < 8; i++) {
     t.clock.now += 61 * MIN;

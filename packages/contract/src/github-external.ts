@@ -159,13 +159,13 @@ const shownAt = (n: Json): string | null => str(n.submittedAt) ?? str(n.createdA
 /** Draft reviews are private to their author and have no submission time yet. */
 const visibleReviews = (pr: Json): Json[] => nodes(pr.reviews).filter((n) => n.state !== 'PENDING');
 
-function latestOutsideOwner(pr: Json, owner: string): GithubReviewMark | null {
+function latestActivity(pr: Json): GithubReviewMark | null {
   const candidates = [...visibleReviews(pr), ...nodes(pr.comments), ...nodes(pr.reviewThreads).flatMap((t) => nodes(t.comments))];
   let best: GithubReviewMark | null = null;
   for (const n of candidates) {
     const id = str(n.id);
     const at = shownAt(n);
-    if (!id || !at || str(obj(n.author)?.login)?.toLowerCase() === owner.toLowerCase()) continue;
+    if (!id || !at) continue;
     const mark = { id, at, editedAt: str(n.lastEditedAt) };
     if (!best || activity(mark) > activity(best) || (activity(mark) === activity(best) && mark.id > best.id)) best = mark;
   }
@@ -174,7 +174,7 @@ function latestOutsideOwner(pr: Json, owner: string): GithubReviewMark | null {
 
 const PR_STATES = new Set(['OPEN', 'CLOSED', 'MERGED']);
 
-function prStatus(pr: Json | null, owner: string): GithubPrStatus | null {
+function prStatus(pr: Json | null): GithubPrStatus | null {
   const number = num(pr?.number);
   const headOid = str(pr?.headRefOid);
   const state = str(pr?.state) as GithubPrStatus['state'] | null;
@@ -184,16 +184,16 @@ function prStatus(pr: Json | null, owner: string): GithubPrStatus | null {
     number, state, headOid,
     conflicting: mergeable === 'CONFLICTING' ? true : mergeable === 'MERGEABLE' ? false : null,
     failedChecks: failedChecks(pr, headOid),
-    latestReview: latestOutsideOwner(pr, owner),
+    latestReview: latestActivity(pr),
   };
 }
 
-export function parsePrStatusResponse(raw: unknown, ownerLogin: string): GithubResult<GithubPrStatus[]> {
+export function parsePrStatusResponse(raw: unknown): GithubResult<GithubPrStatus[]> {
   const failure = bodyFailure(raw);
   if (failure) return failure;
   const repo = obj(obj(obj(raw)!.data)!.repository);
   if (!repo) return { ok: false, code: 'github_error', message: 'GitHub could not find that repository.' };
-  const value = Object.values(repo).map((pr) => prStatus(obj(pr), ownerLogin)).filter((p): p is GithubPrStatus => p !== null);
+  const value = Object.values(repo).map((pr) => prStatus(obj(pr))).filter((p): p is GithubPrStatus => p !== null);
   return { ok: true, value: value.sort((a, b) => a.number - b.number) };
 }
 
@@ -208,7 +208,7 @@ export function ciFingerprint(pr: Pick<GithubPrStatus, 'headOid' | 'failedChecks
   return `${pr.headOid}|${pr.failedChecks.map((c) => `${c.name}#${c.runId ?? ''}`).join(',')}`;
 }
 
-/** `github_review`: newest comment, review or thread reply from anyone but the owner, with its edit time. */
+/** `github_review`: newest comment, review or thread reply from anyone (the owner included), with its edit time. */
 export const reviewFingerprint = (pr: Pick<GithubPrStatus, 'latestReview'>): string | null =>
   pr.latestReview ? `${pr.latestReview.id}@${pr.latestReview.editedAt ?? ''}` : null;
 
