@@ -17,6 +17,7 @@ export { insertWorkLink, linkedKeyColumn, linkedKeyOf, linkForOwner, linkForRequ
 export { discardWorktreeSession, isWorktreeSessionDiscarded, pairedSessionSql, registerWorktreeSession } from './project/worktree-sessions';
 export { readOnboarding, readsLegacyRelay, writeOnboarding, writeProjectSetup, type ProjectSetup } from './project/onboarding';
 export { EfficiencyStore, type HealthRun } from './project/efficiency';
+export { ExternalLinksStore, type NewExternalLink } from './project/external-links';
 export { readFailureVerdictStats, readModelCacheStats, readSpendBreakdown, readTimeSplit } from './project/efficiency-breakdown';
 export { costSourceOf, readReleaseRollups, readReleaseSlices } from './project/efficiency-releases';
 export { readSliceWaterfall } from './project/efficiency-waterfall';

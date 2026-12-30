@@ -3,7 +3,7 @@
 // archived, is never eligible for any of them. Deletion goes through the file store, so a file's attachments are
 // detached and an upload's `.relay-media` companion goes with it.
 import { CLEANUP_BUCKETS, FILES_DELETE_MAX, type RpcOutput } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { ExternalLinksStore, type SqlConnection } from '@relay-v3/storage';
 import { deleteProjectFiles, listProjectFiles } from './store';
 
 type ProjectFile = RpcOutput<'files.list'>['files'][number];
@@ -14,12 +14,16 @@ const DAY_MS = 86_400_000;
 /** An unlinked upload is offered for a manual clean-up only once this old: the owner may still be about to attach it. */
 const UPLOAD_MIN_AGE_MS = 14 * DAY_MS;
 
-/** A Living Doc, or a file some milestone or slice that is not archived still uses. */
-const isProtected = (file: ProjectFile): boolean => file.kind === 'doc' || file.attachments.some((attachment) => !attachment.milestoneArchived);
+/** A Living Doc, a file some milestone or slice that is not archived still uses, or an offline snapshot an external link names. */
+const isProtected = (file: ProjectFile, linked: ReadonlySet<string>): boolean =>
+  file.kind === 'doc' || linked.has(file.path) || file.attachments.some((attachment) => !attachment.milestoneArchived);
+
+/** The snapshot files external links name, read fresh with each judgement so a link made since a preview still protects. */
+const linkedSnapshots = (conn: SqlConnection): ReadonlySet<string> => new Set(new ExternalLinksStore(conn, Date.now).linkedRecordPaths());
 
 /** The one bucket `file` is in, or null: protected, too new, or no bucket's kind. */
-function bucketOf(file: ProjectFile, now: number): CleanupBucket | null {
-  if (isProtected(file)) return null;
+function bucketOf(file: ProjectFile, now: number, linked: ReadonlySet<string>): CleanupBucket | null {
+  if (isProtected(file, linked)) return null;
   if (file.attachments.length > 0) return 'archivedMilestoneFiles';
   switch (file.kind) {
     case 'screenshot': return 'unlinkedScreenshots';
@@ -31,8 +35,8 @@ function bucketOf(file: ProjectFile, now: number): CleanupBucket | null {
 }
 
 /** What auto-clean may delete: an unlinked screenshot or upload last changed before `cutoff`. Reports, designs and anything attached stay for the owner to clean by hand. */
-const autoEligible = (file: ProjectFile, cutoff: number): boolean =>
-  !isProtected(file) && file.attachments.length === 0 && (file.kind === 'screenshot' || file.kind === 'upload') && file.mtimeMs < cutoff;
+const autoEligible = (file: ProjectFile, cutoff: number, linked: ReadonlySet<string>): boolean =>
+  !isProtected(file, linked) && file.attachments.length === 0 && (file.kind === 'screenshot' || file.kind === 'upload') && file.mtimeMs < cutoff;
 
 /** `buckets` as `files.cleanup` `run` takes them: 1 or more known buckets, each once. */
 export function checkedBuckets(buckets: readonly string[]): readonly CleanupBucket[] {
@@ -42,13 +46,13 @@ export function checkedBuckets(buckets: readonly string[]): readonly CleanupBuck
   return [...new Set(buckets)] as CleanupBucket[];
 }
 
-function tally(files: readonly ProjectFile[], now: number): Buckets {
+function tally(files: readonly ProjectFile[], now: number, linked: ReadonlySet<string>): Buckets {
   const stats: Record<CleanupBucket, { count: number; bytes: number }> = {
     unlinkedScreenshots: { count: 0, bytes: 0 }, unlinkedUploads14d: { count: 0, bytes: 0 },
     unlinkedReportsDesigns: { count: 0, bytes: 0 }, archivedMilestoneFiles: { count: 0, bytes: 0 },
   };
   for (const file of files) {
-    const bucket = bucketOf(file, now);
+    const bucket = bucketOf(file, now, linked);
     if (bucket === null) continue;
     stats[bucket].count += 1;
     stats[bucket].bytes += file.bytes;
@@ -71,7 +75,7 @@ async function remove(conn: SqlConnection, recordsDir: string, files: readonly P
 /** What each bucket holds now, with the auto-clean window. */
 export async function previewCleanup(conn: SqlConnection, recordsDir: string, now: () => number): Promise<RpcOutput<'files.cleanup'>> {
   const { files, retentionDays } = await listProjectFiles(conn, recordsDir);
-  return { buckets: tally(files, now()), retentionDays };
+  return { buckets: tally(files, now(), linkedSnapshots(conn)), retentionDays };
 }
 
 /** Deletes every file in `buckets`, judged against the project as it is now (never an earlier preview); answers the buckets as they stand after. */
@@ -81,8 +85,9 @@ export async function runCleanup(
   const chosen = checkedBuckets(buckets);
   const { files } = await listProjectFiles(conn, recordsDir);
   const at = now();
+  const linked = linkedSnapshots(conn);
   const swept = await remove(conn, recordsDir, files.filter((file) => {
-    const bucket = bucketOf(file, at);
+    const bucket = bucketOf(file, at, linked);
     return bucket !== null && chosen.includes(bucket);
   }), now);
   const { buckets: left, retentionDays } = await previewCleanup(conn, recordsDir, now);
@@ -94,7 +99,8 @@ export async function runAutoCleanup(conn: SqlConnection, recordsDir: string, no
   const { files, retentionDays } = await listProjectFiles(conn, recordsDir);
   if (retentionDays === null) return null;
   const cutoff = now() - retentionDays * DAY_MS;
-  return remove(conn, recordsDir, files.filter((file) => autoEligible(file, cutoff)), now);
+  const linked = linkedSnapshots(conn);
+  return remove(conn, recordsDir, files.filter((file) => autoEligible(file, cutoff, linked)), now);
 }
 
 /** When the last auto-clean finished, in `standing_consents`: the engine sleeps and wakes, so the cooldown must outlive it. */
