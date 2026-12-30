@@ -3,7 +3,7 @@ import type { RpcOutput } from '@relay-v3/contract';
 import { useState } from 'react';
 import { useTransport } from '../transport/react';
 import { ConnectionStatus } from './McpCard';
-import { PrAlertsRow, useGithubSettings } from './PipelineIssuesStage';
+import { InstantAlertsRow, PrAlertsRow, useGithubSettings } from './PipelineIssuesStage';
 import { PipelinePreviewStage } from './PipelinePreviewStage';
 import { PipelinePublishStage } from './PipelinePublishStage';
 import { Button } from './relay/Button';
@@ -48,7 +48,7 @@ export function ProjectPipelinePanel({ projectId }: { readonly projectId: string
     <>
       <SettingGroup title="Code" actions={saved ? <span role="status" className="text-xs text-muted-foreground">Saved</span> : null}>
         {answer === null ? <ReadingRow error={remote.error} onRetry={() => void remote.run(read, 'Could not read')} /> : (
-          <CodeAndPrs answer={answer} target={target} busy={remote.busy} set={set} alerts={github} report={bar.report} />
+          <CodeAndPrs projectId={projectId} answer={answer} target={target} busy={remote.busy} set={set} alerts={github} report={bar.report} />
         )}
         {answer !== null && remote.failed !== null && <ErrorNote {...remote.failed} />}
       </SettingGroup>
@@ -73,7 +73,7 @@ function ReadingRow({ error, onRetry }: { readonly error: string | null; readonl
   );
 }
 
-function CodeAndPrs({ answer: { settings, status }, target, busy, set, alerts, report }: { readonly answer: Answer; readonly target: string; readonly busy: boolean; readonly set: Save; readonly alerts: ReturnType<typeof useGithubSettings>; readonly report: ReportSection }) {
+function CodeAndPrs({ projectId, answer: { settings, status }, target, busy, set, alerts, report }: { readonly projectId: string; readonly answer: Answer; readonly target: string; readonly busy: boolean; readonly set: Save; readonly alerts: ReturnType<typeof useGithubSettings>; readonly report: ReportSection }) {
   const { gh } = useHostTools();
   const github = status?.github;
   return (
@@ -88,6 +88,7 @@ function CodeAndPrs({ answer: { settings, status }, target, busy, set, alerts, r
       <DeliveryMode settings={settings} target={target} github={github} busy={busy} set={set} />
       <AutoPush settings={settings} busy={busy} set={set} />
       <div className="border-t border-edge"><PrAlertsRow state={alerts} connected={github?.connected ?? false} /></div>
+      <InstantAlertsRow projectId={projectId} enabled={(github?.connected ?? false) && (alerts.remote.value?.githubPrAlerts ?? true)} />
       <SettingRow label="GitHub"><GithubStatus github={github} gh={gh} /></SettingRow>
     </>
   );

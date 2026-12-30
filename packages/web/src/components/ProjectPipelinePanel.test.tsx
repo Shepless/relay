@@ -328,12 +328,30 @@ test('Test registry access checks the primary and every companion repository and
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
 });
 
-test('Pull request alerts save at once through external.items', async () => {
+const HOOK = { repo: 'o/r', state: 'verified', instant: true, problem: null, detail: null, webhookUrl: 'https://h/api/webhooks/github', bypassPath: '/api/webhooks/github', hookId: 1, lastDeliveryAt: 1, lastSyncAt: 1, lastResponseCode: 200, sharedProjects: 2 };
+
+test('Pull request alerts save at once, and the Instant alerts row under them shows the webhook, re-registers, confirms a shared removal and hides when alerts go off', async () => {
   const screen = await setup({ connected: true });
   await screen.show('host', host('ready', 'ready'));
   const issues = { workSource: 'local', githubPrAlerts: true, githubIssueFilter: {} };
-  await screen.answer('external.items', { op: 'settings', settings: issues });
+  await screen.answer('external.items', { op: 'settings', settings: issues }, 0);
+  await screen.answer('external.items', { op: 'webhook', webhook: HOOK }, 1);
+  expect(document.body.textContent).toContain('Instant alerts active');
+  expect(document.body.textContent).toContain('Shared with 2 projects');
+  act(() => button('Re-register').click());
+  await screen.answer('external.items', { op: 'webhook', webhook: { ...HOOK, state: 'blocked', problem: 'delivery_blocked', instant: false } });
+  expect(document.body.textContent).toContain('Blocked by sign-in');
+  expect(button('Check again')).toBeDefined();
+  act(() => button('Check again').click());
+  await screen.answer('external.items', { op: 'webhook', webhook: HOOK });
+  act(() => button('Remove').click());
+  expect(document.body.textContent).toContain('It is shared with 2 projects');
+  act(() => (Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((each) => each.textContent?.includes('Remove')) as HTMLButtonElement).click());
+  await screen.answer('external.items', { op: 'webhook', webhook: { ...HOOK, state: 'removed', instant: false } });
   act(() => (document.querySelector('button[role="switch"][aria-label="Pull request alerts"]') as HTMLButtonElement).click());
   await screen.answer('external.items', { op: 'settings', settings: { ...issues, githubPrAlerts: false } });
-  expect(screen.calls('external.items')).toEqual([{ op: 'settings_get' }, { op: 'settings_set', githubPrAlerts: false }]);
+  expect(document.body.textContent).not.toContain('Instant alerts');
+  expect(screen.calls('external.items')).toEqual([
+    { op: 'settings_get' }, { op: 'webhook_get' }, { op: 'webhook_register' }, { op: 'webhook_get', refresh: true }, { op: 'webhook_remove' }, { op: 'settings_set', githubPrAlerts: false },
+  ]);
 });

@@ -40,6 +40,7 @@ test('a fresh repository shows what is ready, says why a start failed, and a ret
   await press('Try again');
   expect(deliver).toHaveBeenLastCalledWith(expect.stringContaining('Draft starter Living Docs'));
   expect(deliver.mock.lastCall?.[0]).toMatch(/"setup_commands"[\s\S]*scripts\/install-tools\.sh[\s\S]*\$TOOLS_DIR[\s\S]*scripts\/setup\.sh[\s\S]*\$WORKSPACE_PATH[\s\S]*\$PROJECT_ROOT/);
+  expect(deliver.mock.lastCall?.[0]).toMatch(/"external_read" "webhook"/);
   expect(deliver.mock.lastCall?.[0]).not.toMatch(/relay\.environment\.json|RELAY_TOOLS/);
   expect(deliver.mock.lastCall?.[0]).not.toContain('.relay/');
   expect(wire.calls('project.onboarding')).toEqual([{ op: 'get' }, { op: 'complete' }]);

@@ -23,6 +23,7 @@ function onboardingPrompt(readiness: Readiness): string {
       '3. Checks: propose the commands that prove this project works, run each once with "tests_run", save the ones that pass with "project" "checks", and tell me about any that fail and why.',
       '4. Draft starter Living Docs from what the code actually does: architecture, conventions, and how to run and verify it.',
       '5. Draft House Rules that every agent should follow, and ask me to approve them.',
+      '6. Instant alerts: read "external_read" "webhook". If instant pull request alerts are not active, tell me the single fix needed (for example a public address, a Cloudflare Access bypass or repository admin rights) instead of trying several.',
     ].join('\n');
   }
   return [
