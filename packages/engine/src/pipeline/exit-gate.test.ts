@@ -66,7 +66,8 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const prompts: string[] = [];
-  const flow = twoFamilyFlow('docs', { build: { step_name: 'implement', output: 'code' } });
+  // No pre-merge `test` step: the check runs inside Merge, which is what this proves.
+  const flow = twoFamilyFlow('docs', { build: { step_name: 'implement', output: 'code' }, test: { enabled: false } });
   const engine = assembleEngine({
     root, repo, workflows: [flow],
     onTurn({ cwd, prompt, say }) {
@@ -89,6 +90,7 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
   expect(prompts[0]).toContain('Recent passing run took 95 s');
   expect(prompts[0]).toContain('Testing rules: extend an existing test'); // the owner renamed this builder
   expect(engine.conn.prepare('SELECT command, outcome FROM check_runs WHERE slice_id = ?').all('s-check')).toEqual([{ command: 'true', outcome: 'passed' }]);
+  expect(engine.conn.prepare("SELECT step_name FROM step_dispatches WHERE step_name IN ('test', 'merge')").all()).toEqual([{ step_name: 'merge' }]);
   expect(engine.conn.prepare('SELECT check_key, met FROM acceptance_checks WHERE slice_id = ? ORDER BY position').all('s-check'))
     .toEqual([{ check_key: 'still-passes', met: 1 }, { check_key: 'guide-written', met: 1 }]);
 
@@ -118,11 +120,19 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
   expect(sliceRow(engine.conn, 's-mixed').step).toBe('merge');
   const ran = engine.conn.prepare('SELECT count(*) AS n FROM check_runs WHERE slice_id = ?').get('s-mixed');
   expect(ran).toEqual({ n: 1 });
+  const dispatches = () => engine.conn.prepare(`SELECT d.step_name, d.outcome, json_extract(d.config_json, '$.checked') AS checked, d.head_commit
+    FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE r.slice_id = ? AND d.step_name IN ('test', 'merge') ORDER BY d.rowid`)
+    .all('s-mixed') as { step_name: string; outcome: string | null; checked: number | null; head_commit: string | null }[];
+  const [held] = dispatches();
+  expect(dispatches()).toHaveLength(1);
+  expect(held).toMatchObject({ step_name: 'merge', outcome: 'failed', checked: 1 });
+  expect(held!.head_commit).toMatch(/^[0-9a-f]{40}$/);
 
   await engine.coordinator.handlers['pipeline.resolve']({ of: 'failure', sliceId: 's-mixed' as SliceId, settle: 'accept' });
   await waitUntil(() => sliceRow(engine.conn, 's-mixed').state === 'completed');
-  expect(sh(repo, 'rev-parse', 'HEAD')).not.toBe(landed);
+  expect(sh(repo, 'rev-parse', 'HEAD')).toBe(held!.head_commit);
   expect(engine.conn.prepare('SELECT count(*) AS n FROM check_runs WHERE slice_id = ?').get('s-mixed')).toEqual(ran);
+  expect(dispatches().map((dispatch) => dispatch.step_name)).toEqual(['merge', 'merge']);
 });
 
 test('feature slice runs build -> failing test -> single repair -> passing test -> review verdict + check rulings -> merge, and missing tool holds immediately as check_did_not_run', async () => {

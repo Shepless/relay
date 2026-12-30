@@ -9,7 +9,7 @@ import { checksSignOffHold, hasOpenCheck, unruledChecks } from '../pipeline/acce
 import { readSliceDelivery, type DeliveryTarget, type SliceDelivery } from '../pipeline/delivery-target';
 import type { FailureKind } from '../pipeline/policy';
 import { RemoteJobError } from '../pipeline/remote-jobs';
-import { pendingResolution } from '../pipeline/resolve-conflict';
+import { clearResolution, pendingResolution } from '../pipeline/resolve-conflict';
 import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
 import { backToBranch, changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit, UNTESTED_REF } from './git';
 import { enableAutoMerge, pushBranch, pushLeaseFor, runCommand, upsertPullRequest, type RunCommand } from './github';
@@ -457,7 +457,11 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     this.options.worktrees.events.emit({ type: 'branch.moved', branch });
     await runGit(build.path, ['update-ref', '-d', UNTESTED_REF(context.runId)], signal);
     const tested = await revParse(build.path, 'HEAD');
-    if (!unchecked) this.options.conn.transaction(() => this.options.conn.prepare(SET_CHECKED).run(tested, context.dispatchId));
+    if (!unchecked) {
+      this.options.conn.transaction(() => this.options.conn.prepare(SET_CHECKED).run(tested, context.dispatchId));
+      // The check confirmed any pending recovery's rebase: a sign-off pause must not leave it pending, or approving re-tests.
+      await clearResolution(this.options.worktrees, context.runId);
+    }
     return this.signedOff(context, tested) ?? this.finish(context, build, lane, tested, !unchecked, unchecked);
   }
 

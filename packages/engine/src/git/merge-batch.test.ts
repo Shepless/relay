@@ -119,7 +119,6 @@ test('a slice with an open acceptance check is never stacked behind a head, and 
   expect((await stack())!.members.map((member) => member.sliceId)).toEqual(['s1', 's2', 's3']);
   sh(builds[0]!.path, 'checkout', '--quiet', 'relay/s1');
 
-  conn.db.exec("UPDATE acceptance_checks SET met = 0 WHERE slice_id = 's2'");
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof, met) VALUES ('s1', 'manual', 1, 'Owner verified', 'manual', 0)");
   expect(await stack()).toBeNull();
 });
