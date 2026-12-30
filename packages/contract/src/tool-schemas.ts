@@ -309,7 +309,7 @@ const EXTERNAL_FIELDS: Fields = {
   destination: choice(EXTERNAL_DESTINATIONS, 'What to start from the issue: a Quick task, a pairing workspace, or a milestone to plan ("import").'),
   includeOutsiderCommentIds: texts('Ids of outside contributors\' comments to share with the agent; none are shared unless named ("import", "react").'),
   linkId: text('The link between an issue and the work started from it, as "links" or "inspect" answers it ("unlink").'),
-  prNumber: int('The pull request\'s number ("react").', 1),
+  prNumber: int('The pull request\'s number ("own", "react").', 1),
   alertKind: choice(GITHUB_ALERT_KINDS, 'Which alert: github_ci (failed checks), github_review or github_conflict ("react").'),
   fingerprint: text('The alert\'s fingerprint from the Inbox; an alert that has since changed is refused ("react").'),
   reaction: choice(EXTERNAL_REACT_ACTIONS, 'What to start from the alert: a Quick task, a pairing workspace on the pull request\'s branch, or a turn of Lead\'s ("react").'),
@@ -882,6 +882,7 @@ const ACTION_SETS = {
     actions: {
       set_settings: { does: 'Change the Work Source, turn GitHub pull-request alerts on or off, or save the GitHub issue search; give at least one.', takes: ['workSource', 'githubPrAlerts', 'githubIssueFilter'] },
       import: { does: 'Start work from a GitHub issue, linked to it. The same requestId starts it once. Outside contributors\' comments are shared only when named.', needs: ['remoteId', 'requestId', 'destination'], takes: ['includeOutsiderCommentIds'] },
+      own: { does: 'Own an open pull request of a teammate (or your own) so this project watches it and can fix it. Refused, with the reason, for fork, read-only, main-branch or other-base pull requests, when alerts are off or when another project owns it. Owning cannot be undone.', needs: ['prNumber'] },
       unlink: { does: 'Remove the link between an issue and the work started from it; the work itself stays.', needs: ['linkId'] },
       react: { does: 'Act on a GitHub pull-request alert: start a Quick task or pairing workspace on its branch, or hand it to Lead. The same requestId starts it once.', needs: ['requestId', 'prNumber', 'alertKind', 'fingerprint', 'reaction'], takes: ['includeOutsiderCommentIds'] },
     },

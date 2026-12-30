@@ -15,6 +15,7 @@ export function externalHandlers(github: GithubActions, pulls: GithubPullList): 
         case 'settings_set': return { op: 'settings', settings: github.setSettings(input) };
         case 'list': return github.list(input);
         case 'pulls': return pulls.list(input);
+        case 'own': return pulls.own(input.prNumber);
         case 'inspect': return github.inspect(input.remoteId);
         case 'import': return github.importIssue(input);
         case 'links': return github.linksFor(input);

@@ -477,7 +477,7 @@ test('external.items takes and answers every op, and refuses what no op allows',
   const filter = { state: 'open', mine: true, label: 'bug', milestone: 'v1', text: 'crash' };
   for (const given of [
     { op: 'settings_get' }, { op: 'settings_set', workSource: 'local', githubPrAlerts: false, githubIssueFilter: filter },
-    { op: 'list', search: 'crash', filter: 'mine', cursor: null, limit: 100 }, { op: 'pulls', cursor: 'c1', limit: 100 }, { op: 'inspect', remoteId: 'I_1' },
+    { op: 'list', search: 'crash', filter: 'mine', cursor: null, limit: 100 }, { op: 'pulls', cursor: 'c1', limit: 100 }, { op: 'own', prNumber: 7 }, { op: 'inspect', remoteId: 'I_1' },
     { op: 'import', requestId: 'r1', remoteId: 'I_1', destination: 'milestone', includeOutsiderCommentIds: [] },
     { op: 'links' }, { op: 'links', milestoneId: SLICE }, { op: 'unlink', linkId: 'l1' },
   ]) expect(input.parse(given), given.op).toEqual(given);
@@ -492,7 +492,7 @@ test('external.items takes and answers every op, and refuses what no op allows',
     { op: 'list', rows: [row], next: 'c2', total: null },
     { op: 'inspect', row, body: 'It crashes', comments: [{ id: 'c1', author: 'bob', team: false, outsider: true, label: null, body: 'Me too', createdAt: 2 }], link },
     { op: 'links', links: [link] }, { op: 'unlinked', ok: true },
-    { op: 'pulls', rows: [pull], next: null, total: 1, alertsOn: false },
+    { op: 'pulls', rows: [pull], next: null, total: 1, alertsOn: false }, { op: 'owned', prNumber: 7, ownership: 'adopted' },
   ]) expect(output.parse(answer), answer.op).toEqual(answer);
   for (const [why, refused] of Object.entries({
     'a settings change that changes nothing': { op: 'settings_set' },
@@ -502,6 +502,8 @@ test('external.items takes and answers every op, and refuses what no op allows',
     'a page of pull requests over 100': { op: 'pulls', limit: 101 },
     'an unknown list filter': { op: 'list', filter: 'closed' },
     'an inspect without an issue': { op: 'inspect' },
+    'an own without its pull request': { op: 'own' },
+    'a way to stop owning': { op: 'unown', prNumber: 7 },
     'an import without its request id': { op: 'import', remoteId: 'I_1', destination: 'quick', includeOutsiderCommentIds: [] },
     'a link lookup for two things at once': { op: 'links', sliceId: SLICE, sessionId: SESSION },
     'an unlink without its link': { op: 'unlink' },

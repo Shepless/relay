@@ -6,17 +6,27 @@ import { GithubPullList, type GithubPullListDeps } from './github-pull-list';
 // The verbatim cli/cli capture the contract parses: its trunk is the main branch; #15453 is a fork's, #15422 a bot's branch
 // inside the repository, and #15247 is the signed-in user's own, merging into another branch.
 const REPLY = readFileSync(new URL('../../../contract/src/fixtures/github/repo-pulls.json', import.meta.url), 'utf8');
+type HostAnswer = Awaited<ReturnType<GithubPullListDeps['pulls']>>;
 type Owners = Extract<Awaited<ReturnType<GithubPullListDeps['pulls']>>, { op: 'observed' }>['owners'];
 
-function subject(opts: { watching?: boolean; owners?: Owners; online?: boolean; main?: string } = {}) {
+// The captured pull request is a fork's; a teammate's same-repository branch into main is what Own may adopt.
+const detailReply = (pull: Record<string, unknown> = {}, permission = 'WRITE'): string => {
+  const reply = JSON.parse(readFileSync(new URL('../../../contract/src/fixtures/github/pr-detail.json', import.meta.url), 'utf8')) as { data: { repository: { pullRequest: Record<string, unknown> } } };
+  Object.assign(reply.data.repository, { viewerPermission: permission });
+  Object.assign(reply.data.repository.pullRequest, { headRefName: 'fix-branch', baseRefName: 'main', isCrossRepository: false, authorAssociation: 'MEMBER', ...pull });
+  return JSON.stringify(reply);
+};
+
+function subject(opts: { watching?: boolean; owners?: Owners; online?: boolean; main?: string; detail?: string; host?: HostAnswer } = {}) {
   const sent: unknown[] = [];
-  const run: RunCommand = (command) => Promise.resolve(command === 'git'
+  const run: RunCommand = (command, args) => Promise.resolve(command === 'git'
     ? { ok: true, stdout: 'git@github.com:cli/cli.git\n' }
-    : opts.online === false ? { ok: false, reason: 'dial tcp: network is unreachable' } : { ok: true, stdout: REPLY });
+    : opts.online === false ? { ok: false, reason: 'dial tcp: network is unreachable' } : { ok: true, stdout: args.some((a) => a.includes('pullRequest(number')) ? opts.detail ?? detailReply() : REPLY });
   const list = new GithubPullList({
     run, repoDir: '/repo', projectId: 'p1', mainBranch: () => opts.main ?? 'trunk', alertsOn: () => opts.watching ?? true,
     pulls: (input) => {
       sent.push(input);
+      if (input.op === 'own') return Promise.resolve(opts.host ?? { op: 'owned' });
       return Promise.resolve({ op: 'observed', watching: opts.watching ?? true, owners: opts.owners ?? [] });
     },
   });
@@ -57,4 +67,26 @@ test('my own pull request already held by another project is refused as owned el
 
 test('a failed GitHub call is an answer, not a throw', async () => {
   expect(await subject({ online: false }).list.list({ op: 'pulls' })).toMatchObject({ op: 'fault', fault: { code: 'offline' } });
+});
+
+test('Own adopts a teammate\'s open pull request through the host, and asking again is harmless', async () => {
+  const { list, sent } = subject({ main: 'main' });
+  expect(await list.own(15247)).toEqual({ op: 'owned', prNumber: 15247, ownership: 'adopted' });
+  expect(await list.own(15247)).toMatchObject({ op: 'owned' });
+  expect(sent[0]).toMatchObject({ op: 'own', repo: 'cli/cli', pull: { prNumber: 15247, branch: 'fix-branch' } });
+});
+
+test('Own refuses what a fix would be refused, with the plain reason, before asking the host', async () => {
+  const fork = subject({ main: 'main', detail: detailReply({ isCrossRepository: true }) });
+  expect(await fork.list.own(15247)).toMatchObject({ op: 'fault', fault: { code: 'unsupported', message: expect.stringContaining('fork') } });
+  expect(await subject({ main: 'main', detail: detailReply({}, 'READ') }).list.own(15247)).toMatchObject({ fault: { message: expect.stringContaining('cannot push') } });
+  expect(await subject({ main: 'main', detail: detailReply({ headRefName: 'main' }) }).list.own(15247)).toMatchObject({ fault: { message: expect.stringContaining('main branch') } });
+  expect(await subject({ main: 'trunk' }).list.own(15247)).toMatchObject({ fault: { message: expect.stringContaining('other than the project') } });
+  expect(fork.sent).toEqual([]);
+});
+
+test('Own answers not found for a closed pull request and relays the host\'s refusals', async () => {
+  expect(await subject({ main: 'main', detail: detailReply({ state: 'MERGED' }) }).list.own(15247)).toMatchObject({ fault: { code: 'not_found' } });
+  expect(await subject({ main: 'main', host: { op: 'refused', block: 'alerts_off' } }).list.own(15247)).toMatchObject({ fault: { code: 'unsupported', message: expect.stringContaining('alerts') } });
+  expect(await subject({ main: 'main', host: { op: 'refused', block: 'owned_elsewhere' } }).list.own(15247)).toMatchObject({ fault: { message: expect.stringContaining('Another project') } });
 });

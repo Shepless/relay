@@ -28,6 +28,7 @@ export function externalTools(procedures: Procedures): ToolParts {
     external: {
       set_settings: (args) => items(procedures, 'settings_set', args, 'workSource', 'githubPrAlerts', 'githubIssueFilter'),
       import: (args) => items(procedures, 'import', { includeOutsiderCommentIds: [], ...args }, 'requestId', 'remoteId', 'destination', 'includeOutsiderCommentIds'),
+      own: (args) => items(procedures, 'own', args, 'prNumber'),
       unlink: (args) => items(procedures, 'unlink', args, 'linkId'),
       // the tool's `action` names what it does, so the alert's own choice travels as `reaction`
       react: (args) => procedures['external.react'](RPC_CATALOG['external.react'].input.parse({

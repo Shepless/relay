@@ -1,9 +1,9 @@
 // The repository's open pull requests as the Pull requests list shows them: GitHub's live page joined with who watches
 // each one on this computer (`host.github.pulls`) and the plain reason a fix cannot be started on it.
-import { GITHUB_REPO_PULLS_QUERY, parseRepoPullsResponse, PULL_BLOCKS, pullFixBlock, pullOwnership, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { GITHUB_PR_DETAIL_QUERY, GITHUB_REPO_PULLS_QUERY, parsePrDetailResponse, parseRepoPullsResponse, PULL_BLOCKS, pullFixBlock, pullOwnership, type GithubPrDetail, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import type { RunCommand } from '../git/github';
 import type { HostInput, HostOutput } from '../tools/preview';
-import { fault, type Fault, failure, ghGraphql, parseFailure, readGithubRepo } from './github-api';
+import { fault, type Fault, failure, ghGraphql, isFault, parseFailure, readGithubRepo } from './github-api';
 
 type PullsOut = Extract<RpcOutput<'external.items'>, { op: 'pulls' }>;
 type PullRow = PullsOut['rows'][number];
@@ -18,7 +18,7 @@ export interface GithubPullListDeps {
   readonly mainBranch: () => string;
   /** Whether this project's GitHub pull-request alerts are on. */
   readonly alertsOn: () => boolean;
-  readonly pulls: (input: Extract<HostInput<'host.github.pulls'>, { op: 'observe' }>) => Promise<HostOutput<'host.github.pulls'>>;
+  readonly pulls: (input: HostInput<'host.github.pulls'>) => Promise<HostOutput<'host.github.pulls'>>;
 }
 
 const PAGE = 30;
@@ -44,6 +44,23 @@ export class GithubPullList {
     const owners = seen.op === 'observed' ? seen.owners : [];
     const rows = pulls.map((p) => this.row(p, { canPush, watching, owners }));
     return { op: 'pulls', rows, next: nextCursor, total, alertsOn: this.deps.alertsOn() };
+  }
+
+  /** One click of Own: checked against the same safety rules as a fix, then recorded by the host (repeats are harmless). */
+  async own(prNumber: number): Promise<Extract<RpcOutput<'external.items'>, { op: 'owned' }> | Fault> {
+    const { run, repoDir } = this.deps;
+    const repo = await readGithubRepo(run, repoDir);
+    if (!repo) return fault('unsupported', 'This project has no GitHub remote named origin.');
+    const found = await readDetail(run, repoDir, repo, prNumber);
+    if (isFault(found)) return found;
+    const detail = found;
+    if (detail.state !== 'OPEN') return fault('not_found', 'That pull request is no longer open.');
+    const block = pullFixBlock(detail, this.deps.mainBranch());
+    if (block) return fault('unsupported', PULL_BLOCKS[block]);
+    const done = await this.deps.pulls({ op: 'own', repo, pull: { prNumber, title: detail.title, url: detail.url ?? '', branch: detail.branch ?? '' } });
+    if (done.op === 'refused') return fault('unsupported', PULL_BLOCKS[done.block]);
+    if (done.op !== 'owned') return fault('offline', 'The host could not record the pull request.');
+    return { op: 'owned', prNumber, ownership: detail.mine ? 'authored' : 'adopted' };
   }
 
   private row(p: RepoPull, ctx: { canPush: boolean; watching: boolean; owners: Owners }): PullRow {
@@ -74,3 +91,13 @@ const githubFacts = (p: RepoPull) => ({
   author: { login: p.author.login, kind: p.author.kind, mine: p.mine }, updatedAt: Date.parse(p.updatedAt) || 0,
   checks: CHECKS[p.checks ?? ''] ?? 'none', review: REVIEWS[p.reviewDecision ?? ''] ?? 'none', conflict: p.conflicting,
 });
+
+/** One pull request's live detail, or why it could not be read (a missing one is `not_found`). */
+async function readDetail(run: RunCommand, repoDir: string, repo: string, prNumber: number): Promise<GithubPrDetail | Fault> {
+  const [owner = '', name = ''] = repo.split('/');
+  const reply = await ghGraphql(run, repoDir, GITHUB_PR_DETAIL_QUERY, [['owner', owner], ['name', name]], { number: prNumber });
+  if (!('raw' in reply)) return reply.failed === '' ? fault('offline', 'GitHub sent an answer that could not be read.') : failure(reply.failed);
+  const parsed = parsePrDetailResponse(reply.raw);
+  if (parsed.ok) return parsed.value;
+  return parsed.code === 'github_error' ? fault('not_found', 'That pull request was not found.') : parseFailure(parsed);
+}

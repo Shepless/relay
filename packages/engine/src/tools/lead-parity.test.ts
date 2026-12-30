@@ -504,12 +504,13 @@ const PLAN: readonly Plan[] = [
     tool: 'external',
     calls: () => [
       ...acts('set_settings', { workSource: 'github', githubPrAlerts: false, githubIssueFilter: { state: 'open', mine: true, label: 'bug', milestone: 'v1', text: 'crash' } }),
-      ...acts('import', { requestId: 'r1', remoteId: 'I_1', destination: 'milestone', includeOutsiderCommentIds: ['c1'] }), ...acts('unlink', { linkId: 'l1' }),
+      ...acts('import', { requestId: 'r1', remoteId: 'I_1', destination: 'milestone', includeOutsiderCommentIds: ['c1'] }), ...acts('own', { prNumber: 7 }), ...acts('unlink', { linkId: 'l1' }),
       ...acts('react', { requestId: 'r2', prNumber: 7, alertKind: 'github_ci', fingerprint: 'f1', reaction: 'lead', includeOutsiderCommentIds: ['c2'] }),
     ],
-    proves: () => expect(reached.slice(-4)).toEqual([
+    proves: () => expect(reached.slice(-5)).toEqual([
       { name: 'external.items', input: { op: 'settings_set', workSource: 'github', githubPrAlerts: false, githubIssueFilter: { state: 'open', mine: true, label: 'bug', milestone: 'v1', text: 'crash' } } },
       { name: 'external.items', input: { op: 'import', requestId: 'r1', remoteId: 'I_1', destination: 'milestone', includeOutsiderCommentIds: ['c1'] } },
+      { name: 'external.items', input: { op: 'own', prNumber: 7 } },
       { name: 'external.items', input: { op: 'unlink', linkId: 'l1' } },
       { name: 'external.react', input: { requestId: 'r2', prNumber: 7, alertKind: 'github_ci', fingerprint: 'f1', action: 'lead', includeOutsiderCommentIds: ['c2'] } },
     ]),

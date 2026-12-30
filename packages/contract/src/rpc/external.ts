@@ -69,7 +69,7 @@ const inputProblem = (input: { readonly op: string; readonly [key: string]: unkn
 export const EXTERNAL_PROCEDURES = {
   /**
    * The project's GitHub Issues and Work Source settings, as one read and write: read or change the settings, list and
-   * inspect issues, list open pull requests, import one as work (one `requestId` is one start), find the links work holds and remove one.
+   * inspect issues, list open pull requests, own one, import one as work (one `requestId` is one start), find the links work holds and remove one.
    * `inspect` answers sanitized text and marks outside contributors' comments, which `import` passes on only when named.
    */
   'external.items': procedure(
@@ -80,6 +80,7 @@ export const EXTERNAL_PROCEDURES = {
       object({ op: literal('list'), search: optional(string()), filter: optional(listFilter), cursor: optional(nullable(string())), limit: optional(number({ integer: true, min: 1, max: 100 })) }),
       object({ op: literal('inspect'), remoteId: name }),
       object({ op: literal('pulls'), cursor: optional(nullable(string())), limit: optional(number({ integer: true, min: 1, max: 100 })) }),
+      object({ op: literal('own'), prNumber: number({ integer: true, min: 1 }) }),
       object({ op: literal('import'), ...request, remoteId: name, destination: oneOf(EXTERNAL_DESTINATIONS) }),
       object({ op: literal('links'), sliceId: optional(sliceId), milestoneId: optional(milestoneId), sessionId: optional(sessionId) }),
       object({ op: literal('unlink'), linkId: name }),
@@ -91,6 +92,8 @@ export const EXTERNAL_PROCEDURES = {
       object({ op: literal('list'), rows: array(row), next: nullable(string()), total: nullable(count), offline: optional(fault) }),
       /** One page of the repository's open pull requests, newest activity first; `alertsOn` is whether this project watches pull requests at all. */
       object({ op: literal('pulls'), rows: array(pullRow), next: nullable(string()), total: count, alertsOn: boolean() }),
+      /** The pull request is now watched here; there is deliberately no way to stop. */
+      object({ op: literal('owned'), prNumber: count, ownership: oneOf(PULL_OWNERSHIPS) }),
       object({ op: literal('inspect'), row, body: string(), comments: array(comment), link: nullable(link) }),
       object({ op: literal('started'), started }),
       object({ op: literal('links'), links: array(link) }),
