@@ -12,6 +12,7 @@ import { QuickTaskComposer } from '../components/QuickTaskComposer';
 import { QuickTaskEntry, QuickTaskSection, useQuickTasks } from '../components/QuickTaskSection';
 import { NewWorkMenu, WorktreesEntry } from '../components/worktrees/WorktreeEntry';
 import { WorktreesPage } from '../components/worktrees/WorktreesPage';
+import { PullsEntry, PullsPage } from '../components/work-pulls/PullsPage';
 import { MasterDetail, Rail } from '../components/relay/Templates';
 import { SliceDetailPage } from '../components/SliceSlideOver';
 import { ticketOfParams } from '../components/TicketLink';
@@ -78,6 +79,11 @@ function useWorkLocation(projectId: string) {
     pickQuick: () => navigate(projectHref(projectId, 'work', { view: 'quick' })),
     leaveQuick: () => navigate(hrefFor(new URLSearchParams([...params].filter(([key]) => key !== 'view' && key !== 'slice' && key !== 'milestone')))),
     /** `?view=worktrees` lists the pairing workspaces; `?worktree=` opens one. */
+    /** `?view=pulls` lists the repository's open pull requests. */
+    pulls: {
+      picked: params.get('view') === 'pulls',
+      list: () => navigate(projectHref(projectId, 'work', { view: 'pulls' })),
+    },
     worktrees: {
       picked: params.get('view') === 'worktrees',
       opened: rawWorktree !== null && isId('session', rawWorktree) ? rawWorktree : null,
@@ -134,7 +140,8 @@ function phoneBack(quickOpened: boolean, projectId: string, plan: Plan | null, s
 }
 
 function ProjectWork({ projectId }: { readonly projectId: string }) {
-  const { worktrees, ticket } = useWorkLocation(projectId);
+  const { worktrees, ticket, pulls } = useWorkLocation(projectId);
+  if (pulls.picked) return <PullsPage projectId={projectId} />;
   if (worktrees.picked || worktrees.opened !== null) {
     return <WorktreesPage projectId={projectId} opened={worktrees.opened} onOpen={worktrees.open} onList={worktrees.list} onLeave={worktrees.leave} />;
   }
@@ -152,7 +159,7 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
 }
 
 function RoadmapWork({ projectId }: { readonly projectId: string }) {
-  const { highlight, linked, linkedSlice, clearHighlight, clearSlice, openSlice, quickPicked, pickQuick, leaveQuick, worktrees } = useWorkLocation(projectId);
+  const { highlight, linked, linkedSlice, clearHighlight, clearSlice, openSlice, quickPicked, pickQuick, leaveQuick, worktrees, pulls } = useWorkLocation(projectId);
   const phone = useMediaQuery(BELOW_MD);
   const data = useWorkData(projectId);
   const sliceEntry = linkedSlice === null ? undefined : data.index.entries.get(linkedSlice);
@@ -189,6 +196,7 @@ function RoadmapWork({ projectId }: { readonly projectId: string }) {
       onClearHighlight={clearHighlight}
       quick={{ picked: linkedSlice === null ? quickPicked : quickOpened, onPick: pickQuick, onLeave: leaveQuick }}
       worktrees={worktrees}
+      pulls={pulls}
     />
   );
 }
@@ -205,9 +213,10 @@ interface ProjectRoadmapShellProps extends ReturnType<typeof useWorkData> {
   readonly onClearHighlight: () => void;
   readonly quick: NonNullable<ComponentProps<typeof WorkRoadmap>['quick']>;
   readonly worktrees: ReturnType<typeof useWorkLocation>['worktrees'];
+  readonly pulls: ReturnType<typeof useWorkLocation>['pulls'];
 }
 
-function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilter, query, setQuery, archived, changes, index, types, highlight, linked, linkedSlice, initialMilestoneId, onOpen, onCloseSlice, onClearHighlight, quick, worktrees }: ProjectRoadmapShellProps) {
+function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilter, query, setQuery, archived, changes, index, types, highlight, linked, linkedSlice, initialMilestoneId, onOpen, onCloseSlice, onClearHighlight, quick, worktrees, pulls }: ProjectRoadmapShellProps) {
   const scope = <WorkScope filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} phone={false} />;
   // a phone shows the linked milestone as its own page; a desktop keeps it as the rail's pick
   const drilled = phone && filter.scope === 'active' && pending.error === null ? milestoneOf(plan, linked) : undefined;
@@ -237,7 +246,7 @@ function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilte
       onDrill={(milestoneId) => navigate(projectHref(projectId, 'work', { milestone: milestoneId }))}
       backTo={projectHref(projectId, 'work')}
       quick={quick}
-      lead={<><QuickTaskEntry projectId={projectId} onClick={quick.onPick} /><WorktreesEntry projectId={projectId} onClick={worktrees.list} /></>}
+      lead={<><QuickTaskEntry projectId={projectId} onClick={quick.onPick} /><WorktreesEntry projectId={projectId} onClick={worktrees.list} /><PullsEntry onClick={pulls.list} /></>}
     />
     </>
   );

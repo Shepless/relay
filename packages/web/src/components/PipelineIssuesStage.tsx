@@ -34,7 +34,7 @@ export function PrAlertsRow({ state, connected }: { readonly state: GithubSettin
   return (
     <SettingRow
       label="Pull request alerts"
-      hint={connected ? 'Failed checks, requested changes and new comments on your pull requests show in the Inbox. Off stops watching them.' : 'Connect GitHub to get alerts on your pull requests.'}
+      hint={connected ? 'Failed checks, requested changes and new comments on your pull requests, and on ones you own, show in the Inbox. Off stops watching both.' : 'Connect GitHub to get alerts on your pull requests.'}
     >
       <Switch aria-label="Pull request alerts" checked={on && connected} disabled={!connected || remote.value === null || remote.busy} onCheckedChange={(githubPrAlerts) => void save({ githubPrAlerts })} />
     </SettingRow>
