@@ -50,6 +50,7 @@ import parallelModelsStep from './048_parallel_models';
 import optionalStepTimeout from './049_optional_step_timeout';
 import mergeCheckFlag from './050_merge_check_flag';
 import dropDeliveryCheckSteps from './051_drop_delivery_check_steps';
+import githubPulls from './052_github_pulls';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -104,4 +105,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 49, name: 'optional_step_timeout', sql: optionalStepTimeout },
   { version: 50, name: 'merge_check_flag', sql: mergeCheckFlag },
   { version: 51, name: 'drop_delivery_check_steps', sql: dropDeliveryCheckSteps },
+  { version: 52, name: 'github_pulls', sql: githubPulls },
 ];

@@ -2,6 +2,7 @@ import { openConnection } from '../core/connection';
 import { openFromTemplate } from '../core/test-template';
 import { GLOBAL_MIGRATIONS } from '../migrations/global';
 import { migrate, type SqlConnection } from '../migrations/runner';
+import { GithubPullsStore } from './github-pulls';
 import { HostAccessStore } from './host-access';
 import { HostInboxState } from './host-inbox-state';
 import { InboxHeadStore } from './inbox-head';
@@ -24,6 +25,7 @@ export class GlobalStore {
   readonly projects: Projects;
   readonly previews: Previews;
   readonly subscriptions: SubscriptionsStore;
+  readonly githubPulls: GithubPullsStore;
   readonly hostAccess: HostAccessStore;
   readonly hostInbox: HostInboxState;
   readonly inboxHead: InboxHeadStore;
@@ -43,6 +45,7 @@ export class GlobalStore {
     this.projects = new Projects(conn, now);
     this.previews = new Previews(conn);
     this.subscriptions = new SubscriptionsStore(conn, now);
+    this.githubPulls = new GithubPullsStore(conn, now);
     this.hostAccess = new HostAccessStore(conn, now);
     this.hostInbox = new HostInboxState(conn, now);
     this.inboxHead = new InboxHeadStore(conn);
