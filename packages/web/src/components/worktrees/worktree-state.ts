@@ -30,9 +30,14 @@ export function targetOf(settings: Settings, milestoneId: string | null): HandOf
   const mode = settings.settings.deliveryMode;
   return {
     pullRequest: mode === 'pull_request' || (mode === 'milestone_branch' && milestoneId === null),
-    // set on the engine's first wake; the checkout is the same branch the engine would pick until then
-    branch: settings.settings.targetBranch ?? settings.status?.checkoutBranch ?? 'the main branch',
+    branch: mainBranchOf(settings),
   };
+}
+
+/** The branch work lands on, the engine's `mainBranch()`. */
+export function mainBranchOf(settings: Settings): string {
+  // set on the engine's first wake; the checkout is the same branch the engine would pick until then
+  return settings.settings.targetBranch ?? settings.status?.checkoutBranch ?? 'the main branch';
 }
 
 /** What each hand-off step says, by where the work lands. */

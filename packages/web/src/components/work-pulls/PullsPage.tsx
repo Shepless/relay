@@ -9,8 +9,9 @@ import { Callout, Skeleton } from '../relay/Extras';
 import { DrillPage } from '../relay/Mobile';
 import { EmptyState, FlatList, FlatListRow, StatusRow } from '../relay/Panel';
 import { PageHeader } from '../relay/Shell';
+import { mainBranchOf } from '../worktrees/worktree-state';
 import { PullRow } from './PullRow';
-import type { PullRow as Row } from './pull-row-model';
+import type { PullNames, PullRow as Row } from './pull-row-model';
 
 type Items = RpcOutput<'external.items'>;
 
@@ -69,6 +70,22 @@ function useOwn(projectId: string, owned: (prNumber: number, ownership: Row['own
   return { busy, errors, own };
 }
 
+/** The project's target branch for refusal wording; until it is read (or if it can't be), the plain words stand in. */
+function useMainBranch(projectId: string): string {
+  const socket = useTransport();
+  const [branch, setBranch] = useState('the main branch');
+  useEffect(() => {
+    let live = true;
+    socket.call('release.settings', { op: 'get' }, projectId).then(
+      (settings) => { if (live) setBranch(mainBranchOf(settings)); },
+      // the list itself still loads; only the refusal wording falls back
+      () => undefined,
+    );
+    return () => void (live = false);
+  }, [socket, projectId]);
+  return branch;
+}
+
 function projectNameOf(projects: readonly { readonly projectId: string; readonly path?: string | null; readonly summary: { readonly title: string } }[]) {
   return (projectId: string): string => {
     const project = projects.find((each) => each.projectId === projectId);
@@ -78,7 +95,7 @@ function projectNameOf(projects: readonly { readonly projectId: string; readonly
 
 function Loading() {
   return (
-    <div aria-busy="true" aria-label="Loading pull requests" className="flex flex-col">
+    <div aria-busy="true" aria-label="Loading pull requests" className="flex flex-col md:px-6">
       {[0, 1, 2, 3].map((key) => (
         <div key={key} className="grid grid-cols-[20px_minmax(0,1fr)] gap-x-2.5 px-4 py-3 md:grid-cols-[20px_minmax(0,1fr)_72px] md:px-3">
           <Skeleton className="size-4" />
@@ -95,18 +112,18 @@ interface ListProps {
   readonly loading: boolean;
   readonly fault: string | null;
   readonly load: (cursor: string | null) => void;
-  readonly rowProps: { readonly alertsOn: boolean; readonly projectName: (projectId: string) => string; readonly busy: number | null; readonly errors: ReadonlyMap<number, string>; readonly onOwn: (prNumber: number) => void };
+  readonly rowProps: { readonly alertsOn: boolean; readonly names: PullNames; readonly busy: number | null; readonly errors: ReadonlyMap<number, string>; readonly onOwn: (prNumber: number) => void };
 }
 
 function PullList({ listing, loading, fault, load, rowProps }: ListProps) {
   return (
-        <div className="px-4 pt-2 pb-4 md:px-6">
+        <div className="pt-2 pb-4 md:px-6">
           <FlatList aria-label="Open pull requests">
             {listing.rows.map((row) => (
-              <PullRow key={row.number} row={row} alertsOn={rowProps.alertsOn} projectName={rowProps.projectName} owning={rowProps.busy === row.number} error={rowProps.errors.get(row.number) ?? null} onOwn={rowProps.onOwn} />
+              <PullRow key={row.number} row={row} alertsOn={rowProps.alertsOn} names={rowProps.names} owning={rowProps.busy === row.number} error={rowProps.errors.get(row.number) ?? null} onOwn={rowProps.onOwn} />
             ))}
           </FlatList>
-          <div className="mt-1 flex items-center justify-between gap-3 border-t border-hairline pt-3 text-xs text-muted-foreground">
+          <div className="mt-1 flex items-center justify-between gap-3 border-t border-hairline px-4 pt-3 text-xs md:px-0 text-muted-foreground">
             <span>Showing {listing.rows.length} of {listing.total}</span>
             {fault !== null ? <span role="alert" className="text-destructive">{fault}</span> : null}
             {listing.next !== null ? <Button size="sm" loading={loading} onClick={() => load(listing.next)}>Load more</Button> : null}
@@ -146,14 +163,14 @@ function PullsBody({ projectId, state, own }: BodyProps) {
   const { busy, errors } = own;
   const projects = useLastReady(useView({ name: 'projects' }))?.projects ?? [];
   const alertsOn = listing?.alertsOn ?? true;
-  const name = projectNameOf(projects);
+  const names = { mainBranch: useMainBranch(projectId), projectName: projectNameOf(projects) };
   return (
     <>
       <p className="small px-4 pt-2 text-muted-foreground md:px-6">Every open pull request in this repository. Relay watches yours and the ones you own, and puts their alerts in your Inbox.</p>
       {listing !== null && !alertsOn ? <AlertsOffNote projectId={projectId} /> : null}
       {listing === null ? <FirstLoad loading={loading} fault={fault} load={load} /> : null}
       {listing !== null && listing.rows.length === 0 ? <EmptyState icon="git-pull-request" title="No open pull requests" description="Open pull requests in this repository appear here." /> : null}
-      {listing !== null && listing.rows.length > 0 ? <PullList listing={listing} loading={loading} fault={fault} load={load} rowProps={{ alertsOn, projectName: name, busy, errors, onOwn: own.own }} /> : null}
+      {listing !== null && listing.rows.length > 0 ? <PullList listing={listing} loading={loading} fault={fault} load={load} rowProps={{ alertsOn, names, busy, errors, onOwn: own.own }} /> : null}
     </>
   );
 }
@@ -170,7 +187,7 @@ export function PullsPage({ projectId }: { readonly projectId: string }) {
   return (
     <>
       <PageHeader title={<span className="flex min-w-0 items-center gap-1.5"><IconButton icon="arrow-left" label="Back to Work" onClick={() => navigate(back)} /><h1 className="title m-0 truncate">Pull requests</h1></span>} />
-      {body}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{body}</div>
     </>
   );
 }

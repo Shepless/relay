@@ -2,12 +2,12 @@ import { Button } from '../relay/Button';
 import { FlatListRow } from '../relay/Panel';
 import { Icon } from '../relay/Icon';
 import { StatusIcon } from '../relay/Status';
-import { canOwn, pullOwnState, pullSignals, type PullOwnState, type PullRow as Row } from './pull-row-model';
+import { canOwn, pullOwnState, pullSignals, type PullNames, type PullOwnState, type PullRow as Row } from './pull-row-model';
 
 interface RowProps {
   readonly row: Row;
   readonly alertsOn: boolean;
-  readonly projectName: (projectId: string) => string;
+  readonly names: PullNames;
   readonly owning: boolean;
   /** Set when the last Own on this row failed. */
   readonly error: string | null;
@@ -29,14 +29,14 @@ function OwnColumn({ state, row, alertsOn, owning, error, onOwn }: { readonly st
       </Button>
     );
   }
-  if (state.kind === 'watching') return <span><span className="font-medium text-foreground">{state.who}</span> · Watching</span>;
+  if (state.kind === 'held') return <span><span className="font-medium text-foreground">{state.who}</span>{state.watching ? ' · Watching' : null}</span>;
   if (state.kind === 'elsewhere') return <span>Watched in {state.project}</span>;
   return <span>{state.text}</span>;
 }
 
 /** One open pull request: what it is and how it stands on the left, who holds it (or the one Own button) on the right. */
-export function PullRow({ row, alertsOn, projectName, owning, error, onOwn }: RowProps) {
-  const state = pullOwnState(row, alertsOn, projectName);
+export function PullRow({ row, alertsOn, names, owning, error, onOwn }: RowProps) {
+  const state = pullOwnState(row, alertsOn, names);
   return (
     <FlatListRow className="grid grid-cols-[20px_minmax(0,1fr)] items-center gap-x-2.5 px-4 py-2.5 md:px-3 md:grid-cols-[20px_minmax(0,1fr)_auto]">
       <Icon name="git-pull-request" size={16} className="mt-0.5 self-start justify-self-center text-muted-foreground" />
