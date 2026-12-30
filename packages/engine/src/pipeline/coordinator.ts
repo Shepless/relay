@@ -555,7 +555,7 @@ export class PipelineCoordinator {
 
   /** Creates a standalone quick task and queues it, both or neither; a retried `requestKey` answers the task already made. */
   /** `buildQuick`, with `inTx` (a backlog item's work link) written in the same transaction, so the task and its link stand or fall together. */
-  startQuick({ intent, title, fileHints, requestKey, leadSessionId }: Extract<RpcInput<'pipeline.build'>, { target: 'quick' }>, inTx?: () => void): { queued: SliceId[]; notice?: string } {
+  startQuick({ intent, title, fileHints, requestKey, leadSessionId }: Extract<RpcInput<'pipeline.build'>, { target: 'quick' }>, inTx?: () => void, workflow?: string): { queued: SliceId[]; notice?: string } {
     const task = { id: quickTaskId(requestKey), intent: quickIntent(intent), lanes: quickFileHints(fileHints) };
     const notice = readProjectChecks(this.conn).length === 0 ? NO_CHECK_NOTICE : undefined;
     const answer = { queued: [task.id], ...(notice ? { notice } : {}) };
@@ -565,7 +565,7 @@ export class PipelineCoordinator {
       return answer;
     }
     this.assertQuickWorkflow();
-    new RoadmapStore(this.conn, this.now).createQuickTask({ ...task, title: quickTitle(task.intent, title) }, () => {
+    new RoadmapStore(this.conn, this.now).createQuickTask({ ...task, title: quickTitle(task.intent, title), ...(workflow === undefined ? {} : { workflow }) }, () => {
       inTx?.();
       this.enqueue([task.id], leadSessionId, notice);
     });

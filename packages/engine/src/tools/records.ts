@@ -17,7 +17,12 @@ const WRITE_NO_LINK = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC
  * A parallel lane passes its 0-based `lane` so same-titled saves from sibling lanes stay in separate files ("x-lane-2.md"); a single-model save omits it. */
 export function keepRecord(conn: SqlConnection, recordsDir: string, type: 'report' | 'design', title: string, content: string, lane?: number): Promise<string> {
   const [folder, extension] = type === 'report' ? ['reports', 'md'] : ['designs', 'html'];
-  const path = `${folder}/${fileName(title, extension, lane)}`;
+  return writeRecord(conn, recordsDir, `${folder}/${fileName(title, extension, lane)}`, content);
+}
+
+/** Creates or overwrites the report or design at exactly `path` ("reports/x.md") and indexes it; answers `path`. */
+export function writeRecord(conn: SqlConnection, recordsDir: string, path: string, content: string): Promise<string> {
+  const folder = dirname(path);
   return changingRecords(conn, async () => {
     await mkdir(join(recordsDir, folder), { recursive: true });
     if (!(await lstat(join(recordsDir, folder))).isDirectory()) throw new Error(`${folder} is not a folder`);

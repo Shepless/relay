@@ -3,7 +3,7 @@
 // one start: a repeat press answers the work already made, and the same id with different text is refused. The link's own
 // `request_id` is the record that the request was served, so no separate receipts exist.
 import { createHash } from 'node:crypto';
-import { insertWorkLink, linkForOwner, linkForRequest, RoadmapStore, type SqlConnection, type WorkItemKey, type WorkLink } from '@relay-v3/storage';
+import { insertWorkLink, linkForOwner, linkForRequest, RoadmapStore, type SqlConnection, type WorkItemKey, type WorkLink, type WorkLinkOwner } from '@relay-v3/storage';
 import type { WorktreeSessionService } from '../worktree-sessions/service';
 import type { PipelineCoordinator } from '../pipeline/coordinator';
 import { derivedUuid, quickTaskId } from '../pipeline/quick-task';
@@ -15,10 +15,12 @@ interface Common {
   readonly requestId: string;
   /** The digest of the text the owner was shown (`startDigest` of it); a start whose text no longer matches is refused. */
   readonly previewDigest?: string;
+  /** Written in the same transaction as the work and its link, so whatever belongs with them stands or falls with them. */
+  readonly alsoInTx?: (owner: WorkLinkOwner) => void;
 }
 
 export type StartRequest = Common & (
-  | { readonly how: 'quick'; readonly intent: string; readonly title?: string; readonly fileHints?: readonly string[] }
+  | { readonly how: 'quick'; readonly intent: string; readonly title?: string; readonly fileHints?: readonly string[]; readonly workflow?: 'bugfix' }
   | { readonly how: 'plan'; readonly milestoneTitle: string; readonly goal?: string; readonly slices: readonly unknown[] }
 );
 
@@ -73,6 +75,7 @@ export class WorkStarter {
       // Checked inside the registration's transaction: a chat carries one item, whatever request linked it first.
       if (linkForOwner(this.conn, owner)) throw new Error('This conversation is already linked to a backlog item');
       insertWorkLink(this.conn, { ...link, kind: 'pair', owner }, this.now());
+      request.alsoInTx?.(owner);
     });
     return { link: linkForRequest(this.conn, request.requestId) as WorkLink, repeated: served !== undefined };
   }
@@ -89,10 +92,14 @@ export class WorkStarter {
     const link = { ...request.key, id, requestId: request.requestId, requestDigest: digest };
     if (request.how === 'quick') {
       const sliceId = quickTaskId(`work:${request.requestId}`);
-      const { intent, title, fileHints } = request;
+      const { intent, title, fileHints, workflow } = request;
       this.coordinator.startQuick(
         { target: 'quick', intent, requestKey: `work:${request.requestId}`, ...(title === undefined ? {} : { title }), ...(fileHints === undefined ? {} : { fileHints: [...fileHints] }) },
-        () => insertWorkLink(this.conn, { ...link, kind: 'quick', owner: { sliceId } }, this.now()),
+        () => {
+          insertWorkLink(this.conn, { ...link, kind: 'quick', owner: { sliceId } }, this.now());
+          request.alsoInTx?.({ sliceId });
+        },
+        workflow,
       );
     } else this.startPlan(request, link);
     return { link: linkForRequest(this.conn, request.requestId) as WorkLink, repeated: false };

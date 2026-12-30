@@ -82,7 +82,7 @@ export function prStatusQuery(numbers: readonly number[]): string {
 
 export const GITHUB_PR_DETAIL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    number title state headRefOid mergeable
+    number title state url headRefName headRefOid mergeable
     commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
       __typename ... on CheckRun { name databaseId status conclusion detailsUrl
         annotations(first: 10) { nodes { path message annotationLevel location { start { line } } } } }
@@ -219,7 +219,11 @@ export const conflictFingerprint = (pr: Pick<GithubPrStatus, 'headOid' | 'confli
 
 interface GithubTextItem { id: string; author: GithubAuthor; body: string; at: string; editedAt: string | null; kind: 'review' | 'thread' | 'comment'; path: string | null }
 interface GithubCheckDetail { name: string; runId: number | null; url: string | null; annotations: { path: string; line: number | null; level: string; message: string }[] }
-export interface GithubPrDetail { number: number; title: string; state: string; headOid: string; failedChecks: GithubCheckDetail[]; items: GithubTextItem[] }
+export interface GithubPrDetail {
+  number: number; title: string; state: string; url: string | null; branch: string | null; headOid: string;
+  /** `null` while GitHub is still working it out. */
+  conflicting: boolean | null; failedChecks: GithubCheckDetail[]; items: GithubTextItem[];
+}
 
 function textItem(n: Json, kind: GithubTextItem['kind'], path: string | null): GithubTextItem | null {
   const id = str(n.id);
@@ -254,7 +258,9 @@ export function parsePrDetailResponse(raw: unknown): GithubResult<GithubPrDetail
     ...nodes(pr.reviewThreads).flatMap((t) => nodes(t.comments).map((n) => textItem(n, 'thread', str(t.path)))),
     ...nodes(pr.comments).map((n) => textItem(n, 'comment', null)),
   ].filter((x): x is GithubTextItem => x !== null).sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
-  return { ok: true, value: { number, title: sanitizeGithubText(str(pr.title) ?? ''), state: str(pr.state) ?? 'OPEN', headOid, failedChecks: checks.sort((a, b) => a.name.localeCompare(b.name)), items } };
+  const mergeable = str(pr.mergeable);
+  const conflicting = mergeable === 'CONFLICTING' ? true : mergeable === 'MERGEABLE' ? false : null;
+  return { ok: true, value: { number, title: sanitizeGithubText(str(pr.title) ?? ''), state: str(pr.state) ?? 'OPEN', url: str(pr.url), branch: str(pr.headRefName), headOid, conflicting, failedChecks: checks.sort((a, b) => a.name.localeCompare(b.name)), items } };
 }
 
 // ---------- issues ----------
@@ -286,4 +292,26 @@ export function parseIssuesResponse(raw: unknown): GithubResult<GithubIssuePage>
   const issues = nodes(search).map(issueOf).filter((i): i is GithubIssue => i !== null);
   const page = obj(search.pageInfo);
   return { ok: true, value: { issues, total: num(search.issueCount) ?? issues.length, nextCursor: page?.hasNextPage === true ? str(page.endCursor) : null } };
+}
+
+// ---------- one issue ----------
+
+/** One issue by its node id, with its body and first 50 comments. */
+export const GITHUB_ISSUE_DETAIL_QUERY = `query($id: ID!) { node(id: $id) { __typename ... on Issue {
+  id number title body state url createdAt updatedAt ${AUTHOR} labels(first: 10) { nodes { name } } milestone { title }
+  comments(first: 50) { totalCount nodes { id ${AUTHOR} body createdAt } } } } }`;
+
+export interface GithubIssueDetail { issue: GithubIssue; body: string; comments: { id: string; author: GithubAuthor; body: string; createdAt: string }[] }
+
+export function parseIssueDetailResponse(raw: unknown): GithubResult<GithubIssueDetail> {
+  const failure = bodyFailure(raw);
+  if (failure) return failure;
+  const node = obj(obj(obj(raw)!.data)!.node);
+  const issue = node ? issueOf(node) : null;
+  if (!node || !issue) return { ok: false, code: 'github_error', message: 'GitHub could not find that issue.' };
+  const comments = nodes(node.comments).flatMap((c) => {
+    const id = str(c.id);
+    return id ? [{ id, author: githubAuthor(c as AuthoredNode), body: sanitizeGithubText(str(c.body) ?? ''), createdAt: str(c.createdAt) ?? '' }] : [];
+  });
+  return { ok: true, value: { issue, body: sanitizeGithubText(str(node.body) ?? ''), comments } };
 }

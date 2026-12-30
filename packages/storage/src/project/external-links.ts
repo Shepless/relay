@@ -39,16 +39,19 @@ export class ExternalLinksStore {
   constructor(private readonly conn: SqlConnection, private readonly now: () => number) {}
 
   insert(link: NewExternalLink): void {
-    this.conn.transaction(() => {
-      this.conn.prepare(
-        `INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, status_cache, record_path, slice_id, milestone_id, pr_number, pr_branch, pr_head_sha, meta_json, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        link.id, link.provider, link.scopeId, link.kind, link.remoteId, link.externalKey, link.url, link.titleCache, link.statusCache ?? null, link.recordPath ?? null,
-        link.sliceId ?? null, link.milestoneId ?? null, link.prNumber ?? null, link.prBranch ?? null, link.prHeadSha ?? null, link.metaJson ?? '{}', this.now(),
-      );
-      this.conn.changed('external_links', link.id);
-    });
+    this.conn.transaction(() => this.insertInTx(link));
+  }
+
+  /** `insert` for a caller already inside a transaction (transactions do not nest): the link stands or falls with that caller's other writes. */
+  insertInTx(link: NewExternalLink): void {
+    this.conn.prepare(
+      `INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, status_cache, record_path, slice_id, milestone_id, pr_number, pr_branch, pr_head_sha, meta_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      link.id, link.provider, link.scopeId, link.kind, link.remoteId, link.externalKey, link.url, link.titleCache, link.statusCache ?? null, link.recordPath ?? null,
+      link.sliceId ?? null, link.milestoneId ?? null, link.prNumber ?? null, link.prBranch ?? null, link.prHeadSha ?? null, link.metaJson ?? '{}', this.now(),
+    );
+    this.conn.changed('external_links', link.id);
   }
 
   get(id: string): ExternalLink | undefined {
@@ -66,6 +69,16 @@ export class ExternalLinksStore {
   byRemote(provider: ExternalLink['provider'], scopeId: string, kind: ExternalLink['kind'], remoteId: string): ExternalLink[] {
     return this.conn.prepare(`SELECT ${COLUMNS} FROM external_links WHERE provider = ? AND scope_id = ? AND kind = ? AND remote_id = ? ORDER BY updated_at, id`)
       .all(provider, scopeId, kind, remoteId) as unknown as ExternalLink[];
+  }
+
+  /** Every link of one kind in one provider's scope (a GitHub repository), newest first: the offline list. */
+  byScope(provider: ExternalLink['provider'], scopeId: string, kind: ExternalLink['kind']): ExternalLink[] {
+    return this.conn.prepare(`SELECT ${COLUMNS} FROM external_links WHERE provider = ? AND scope_id = ? AND kind = ? ORDER BY updated_at DESC, id`)
+      .all(provider, scopeId, kind) as unknown as ExternalLink[];
+  }
+
+  byProvider(provider: ExternalLink['provider']): ExternalLink[] {
+    return this.conn.prepare(`SELECT ${COLUMNS} FROM external_links WHERE provider = ? ORDER BY updated_at DESC, id`).all(provider) as unknown as ExternalLink[];
   }
 
   byRecordPath(recordPath: string): ExternalLink | undefined {

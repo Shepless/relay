@@ -29,6 +29,8 @@ import { createRemoteJobs } from './pipeline/remote-jobs';
 import { ReminderEngine } from './pipeline/reminders';
 import { TriggerEngine } from './pipeline/triggers';
 import { acquireProjectLock } from './pipeline/watchdog';
+import { GithubActions } from './external/github-actions';
+import { runCommand } from './git/github';
 import { externalHandlers } from './sources/external-handlers';
 import { workHandlers } from './sources/handlers';
 import { LocalWorkSource } from './sources/local-work';
@@ -39,7 +41,7 @@ import { WorktreeSessionService } from './worktree-sessions/service';
 import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
 import { ChatQueue } from './views/chat-queue';
-import { wakeDelivery } from './views/chat-writes';
+import { ChatWrites, wakeDelivery } from './views/chat-writes';
 import { recoverHandovers } from './views/handover-recovery';
 import { leasedBy, parallelSlicesOf, withLease, type LeaseClient } from './views/session';
 import { settingsHandlers } from './views/settings-handlers';
@@ -202,10 +204,12 @@ const worktreeSessions = new WorktreeSessionService(conn, worktrees, pipeline, a
   await bridge.preview('control', { action: 'stop', onlyOn: folder });
 });
 // The backlog: the project's bound Work source, and the one place work is started from one of its items.
-const work = workHandlers(
-  new WorkService(integrations, { 'relay-local': () => new LocalWorkSource(conn) }),
-  new WorkStarter(conn, pipeline, () => session.snapshots.workflows ?? null, Date.now, worktreeSessions),
-);
+const workStarter = new WorkStarter(conn, pipeline, () => session.snapshots.workflows ?? null, Date.now, worktreeSessions);
+const work = workHandlers(new WorkService(integrations, { 'relay-local': () => new LocalWorkSource(conn) }), workStarter);
+// GitHub Issues and pull-request alerts start work through the same starter; the chats they open are written as the owner's window writes them.
+const githubHandlers = externalHandlers(new GithubActions({
+  conn, recordsDir, repoDir, now: Date.now, run: runCommand, starter: workStarter, chats: new ChatWrites(conn, new ChatQueue(conn, blobs, Date.now), Date.now),
+}));
 // Ends a live diff's git commands when the engine closes (each is also bounded by its own timeout).
 const workspaceGit = new AbortController();
 // Every Lead tool (the registry gives each session only those its role may call), and a reviewer's `verdict`. A tool
@@ -237,7 +241,7 @@ const session: EngineSession = new EngineSession({
   triggers,
   reminders,
   architecture,
-  handlers: { ...pipeline.handlers, ...work, ...externalHandlers(), ...worktreeHandlers(conn, worktreeSessions, { conn, repoDir, worktrees, signal: workspaceGit.signal }) },
+  handlers: { ...pipeline.handlers, ...work, ...githubHandlers, ...worktreeHandlers(conn, worktreeSessions, { conn, repoDir, worktrees, signal: workspaceGit.signal }) },
   views: { worktrees: () => worktreesSource(conn) },
   onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
   // Start the trigger schedules and reminders (catching up slots missed while cold), and wake chats for review reports, only after
