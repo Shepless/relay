@@ -7,7 +7,38 @@ const pullKey = (projectId: string, prNumber: number) => `${projectId}#${prNumbe
 /** How long a resolved pull request is kept (so a reopened one keeps its dismissals) before it is pruned. */
 const RESOLVED_RETENTION_MS = 14 * DAY_MS;
 
+const OWNERS_LIMIT = 100;
+/**
+ * GitHub treats repository names as case-insensitive, so every write and lookup goes through this one function: a report
+ * that differs only in letter case must neither miss its row nor rewrite it.
+ */
+const repoKey = (repo: string): string => repo.toLowerCase();
+
 type PullAlertKind = 'ci' | 'review' | 'conflict';
+
+/** A pull request the owner opened by hand or chose to take over, before it has a Relay slice. */
+interface ClaimedPull {
+  readonly repo: string;
+  readonly prNumber: number;
+  readonly title: string;
+  readonly url: string;
+  readonly branch: string;
+}
+
+interface WatchedRepo {
+  readonly projectId: string;
+  readonly repo: string;
+  readonly watchedSince: number;
+}
+
+interface PullOwner {
+  readonly projectId: string;
+  readonly prNumber: number;
+  /** Reported by the project's engine as its own slice or milestone pull request. */
+  readonly linked: boolean;
+  /** The owner pressed Own. */
+  readonly adopted: boolean;
+}
 
 /** What the project's engine reports for each open Relay pull request. */
 interface OpenPull {
@@ -40,6 +71,12 @@ interface DuePull {
   readonly review: string | null;
   readonly conflict: string | null;
   readonly summaryJson: string;
+  readonly linked: boolean;
+  readonly adopted: boolean;
+  /** Never checked yet, so what it finds is the first look. */
+  readonly firstCheck: boolean;
+  /** When the project began watching its repository; null if it does not. */
+  readonly watchedSince: number | null;
 }
 
 interface PullAlert {
@@ -78,7 +115,7 @@ const DISMISS_SQL: Record<PullAlertKind, string> = {
 };
 
 /**
- * The `github_pulls` table: open Relay pull requests across every project with their latest check, review and conflict
+ * The `github_pulls` table: pull requests Relay watches across every project (its own, the owner's by hand, and ones taken over) with their latest check, review and conflict
  * fingerprints. Server-owned and read without waking an engine. A write that can change what the Inbox lists (an added,
  * renamed, reopened or resolved pull request, a new fingerprint, a dismissal or its undo) is announced as `github_pulls`;
  * a check that found nothing new is not, so polling never churns the Inbox.
@@ -89,9 +126,31 @@ export class GithubPullsStore {
     private readonly now: () => number,
   ) {}
 
+  /** Starts, moves or stops watching a project's repository. Stopping or moving resolves every pull request the project held, so alerts-off leaves nothing behind. */
+  setProjectRepo(projectId: string, repo: string | null): void {
+    const now = this.now();
+    this.conn.transaction(() => {
+      const key = repo === null ? null : repoKey(repo);
+      const current = this.conn.prepare('SELECT repo FROM github_project_repos WHERE project_id = ?').get(projectId) as { repo: string } | undefined;
+      if ((current?.repo ?? null) === key) return;
+      const resolved = this.conn.prepare('UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND resolved_at IS NULL').run(now, projectId).changes;
+      if (key === null) this.conn.prepare('DELETE FROM github_project_repos WHERE project_id = ?').run(projectId);
+      else this.conn.prepare('INSERT OR REPLACE INTO github_project_repos (project_id, repo, watched_since) VALUES (?, ?, ?)').run(projectId, key, now);
+      if (Number(resolved) > 0) this.conn.changed('github_pulls', projectId);
+    });
+  }
+
+  /** Every project that watches a repository, in the order a shared repository's pull requests are claimed. */
+  watchedRepos(): WatchedRepo[] {
+    return this.conn
+      .prepare('SELECT project_id AS projectId, repo, watched_since AS watchedSince FROM github_project_repos ORDER BY watched_since, project_id')
+      .all() as unknown as WatchedRepo[];
+  }
+
   /**
-   * Makes `pulls` the open set for `projectId`: new ones are added, known ones refreshed (a reopened one is open again),
-   * the vanished ones marked resolved now, and anything resolved over fourteen days ago removed.
+   * Makes `pulls` the Relay pull requests of `projectId`: new ones are linked (taking over a claim another project made by
+   * hand), known ones refreshed and a reopened one is open again. One the engine stops reporting is unlinked and looked at
+   * now rather than resolved, since it may still be open and the owner's own. Anything resolved over fourteen days ago is removed.
    */
   syncProjectPulls(projectId: string, pulls: readonly OpenPull[]): void {
     const now = this.now();
@@ -102,30 +161,108 @@ export class GithubPullsStore {
           title = excluded.title, url = excluded.url, branch = excluded.branch, resolved_at = NULL
         WHERE resolved_at IS NOT NULL OR repo IS NOT excluded.repo OR pr_kind IS NOT excluded.pr_kind OR local_id IS NOT excluded.local_id
           OR title IS NOT excluded.title OR url IS NOT excluded.url OR branch IS NOT excluded.branch`);
+      // a hand-opened or taken-over claim elsewhere gives way to the project that opened it through Relay
+      const takeOver = this.conn.prepare('DELETE FROM github_pulls WHERE repo = ? AND pr_number = ? AND project_id <> ? AND resolved_at IS NULL AND pr_kind IS NULL');
       // an unchanged report writes nothing, so only a real change is announced
       let changed = 0;
-      for (const p of pulls) changed += Number(upsert.run(projectId, p.repo, p.prNumber, p.prKind, p.localId, p.title, p.url, p.branch).changes);
-      const open = this.conn.prepare('SELECT pr_number AS prNumber FROM github_pulls WHERE project_id = ? AND resolved_at IS NULL').all(projectId) as unknown as { prNumber: number }[];
+      for (const p of pulls) {
+        const repo = repoKey(p.repo);
+        changed += Number(takeOver.run(repo, p.prNumber, projectId).changes);
+        changed += Number(upsert.run(projectId, repo, p.prNumber, p.prKind, p.localId, p.title, p.url, p.branch).changes);
+      }
+      const linked = this.conn.prepare('SELECT pr_number AS prNumber FROM github_pulls WHERE project_id = ? AND resolved_at IS NULL AND pr_kind IS NOT NULL').all(projectId) as unknown as { prNumber: number }[];
       const keep = new Set(pulls.map((p) => p.prNumber));
-      const resolve = this.conn.prepare('UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND pr_number = ?');
-      for (const { prNumber } of open) if (!keep.has(prNumber)) changed += Number(resolve.run(now, projectId, prNumber).changes);
+      const unlink = this.conn.prepare('UPDATE github_pulls SET pr_kind = NULL, local_id = NULL, next_at = 0 WHERE project_id = ? AND pr_number = ?');
+      for (const { prNumber } of linked) if (!keep.has(prNumber)) changed += Number(unlink.run(projectId, prNumber).changes);
       if (changed > 0) this.conn.changed('github_pulls', projectId);
       // resolved rows are never listed, so pruning them changes nothing shown
       this.conn.prepare('DELETE FROM github_pulls WHERE resolved_at IS NOT NULL AND resolved_at < ?').run(now - RESOLVED_RETENTION_MS);
     });
   }
 
-  /** Open pull requests whose next check is due at `now`, soonest first, at most `limit`. */
-  listDue(now: number, limit: number): DuePull[] {
-    return this.conn
-      .prepare(`SELECT project_id AS projectId, repo, pr_number AS prNumber, failures, ci_fingerprint AS ci, review_fingerprint AS review,
-          conflict_fingerprint AS conflict, summary_json AS summaryJson FROM github_pulls
-        WHERE resolved_at IS NULL AND next_at <= ? ORDER BY next_at, project_id, pr_number LIMIT ?`)
-      .all(now, limit) as unknown as DuePull[];
+  /**
+   * Claims the signed-in user's own open pull requests for the earliest project watching their repository. A pull request
+   * some project already holds is left alone; a recently resolved one is revived with its dismissals.
+   */
+  claimAuthored(pulls: readonly ClaimedPull[]): void {
+    this.conn.transaction(() => {
+      const held = this.conn.prepare('SELECT 1 FROM github_pulls WHERE repo = ? AND pr_number = ? AND resolved_at IS NULL LIMIT 1');
+      const watcher = this.conn.prepare('SELECT project_id AS projectId FROM github_project_repos WHERE repo = ? ORDER BY watched_since, project_id LIMIT 1');
+      const revive = this.conn.prepare(`UPDATE github_pulls SET resolved_at = NULL, pr_kind = NULL, local_id = NULL, title = ?, url = ?, branch = ?, next_at = 0
+        WHERE project_id = ? AND pr_number = ? AND resolved_at IS NOT NULL`);
+      const insert = this.conn.prepare('INSERT OR IGNORE INTO github_pulls (project_id, repo, pr_number, title, url, branch, next_at) VALUES (?, ?, ?, ?, ?, ?, 0)');
+      const touched = new Set<string>();
+      for (const p of pulls) {
+        const repo = repoKey(p.repo);
+        if (held.get(repo, p.prNumber) !== undefined) continue;
+        const owner = watcher.get(repo) as { projectId: string } | undefined;
+        if (owner === undefined) continue;
+        const wrote = Number(revive.run(p.title, p.url, p.branch, owner.projectId, p.prNumber).changes) + Number(insert.run(owner.projectId, repo, p.prNumber, p.title, p.url, p.branch).changes);
+        if (wrote > 0) touched.add(owner.projectId);
+      }
+      for (const id of touched) this.conn.changed('github_pulls', id);
+    });
   }
 
-  /** Stores what a check found, clears the failure streak and schedules the next check. */
-  recordObservation(projectId: string, prNumber: number, o: PullObservation): void {
+  /**
+   * Takes a pull request over for `projectId` (an explicit owner decision, and never undone): a resolved row is revived with
+   * its dismissals. Refused, naming the project, while another project holds it. Owning what the project already holds is a no-op.
+   */
+  adopt(projectId: string, pull: ClaimedPull): { ok: true } | { ok: false; elsewhere: string } {
+    const now = this.now();
+    const repo = repoKey(pull.repo);
+    return this.conn.transaction(() => {
+      const rows = this.conn
+        .prepare('SELECT project_id AS projectId, resolved_at AS resolvedAt FROM github_pulls WHERE repo = ? AND pr_number = ? AND (resolved_at IS NULL OR project_id = ?)')
+        .all(repo, pull.prNumber, projectId) as unknown as { projectId: string; resolvedAt: number | null }[];
+      const other = rows.find((r) => r.resolvedAt === null && r.projectId !== projectId);
+      if (other !== undefined) return { ok: false as const, elsewhere: other.projectId };
+      if (rows.some((r) => r.resolvedAt === null)) return { ok: true as const };
+      const revived = this.conn
+        .prepare(`UPDATE github_pulls SET resolved_at = NULL, pr_kind = NULL, local_id = NULL, adopted_at = ?, title = ?, url = ?, branch = ?, next_at = 0
+          WHERE project_id = ? AND pr_number = ?`)
+        .run(now, pull.title, pull.url, pull.branch, projectId, pull.prNumber).changes;
+      if (Number(revived) === 0) {
+        this.conn
+          .prepare('INSERT INTO github_pulls (project_id, repo, pr_number, adopted_at, title, url, branch, next_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0)')
+          .run(projectId, repo, pull.prNumber, now, pull.title, pull.url, pull.branch);
+      }
+      this.conn.changed('github_pulls', projectId);
+      return { ok: true as const };
+    });
+  }
+
+  /** Who holds each of up to 100 pull requests of `repo`, in one indexed query. */
+  ownersOf(repo: string, prNumbers: readonly number[]): PullOwner[] {
+    if (prNumbers.length > OWNERS_LIMIT) throw new RangeError(`ownersOf takes at most ${OWNERS_LIMIT} pull requests`);
+    const rows = this.conn
+      .prepare(`SELECT project_id AS projectId, pr_number AS prNumber, pr_kind IS NOT NULL AS linked, adopted_at IS NOT NULL AS adopted FROM github_pulls
+        WHERE repo = ? AND resolved_at IS NULL AND pr_number IN (SELECT value FROM json_each(?)) ORDER BY pr_number, project_id`)
+      .all(repoKey(repo), JSON.stringify(prNumbers)) as unknown as { projectId: string; prNumber: number; linked: number; adopted: number }[];
+    return rows.map((r) => ({ projectId: r.projectId, prNumber: r.prNumber, linked: r.linked === 1, adopted: r.adopted === 1 }));
+  }
+
+  /** Stops watching one pull request (GitHub says it closed, merged or is gone). */
+  resolve(projectId: string, prNumber: number): void {
+    writeOne(this.conn, 'github_pulls', projectId, 'UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND pr_number = ? AND resolved_at IS NULL', this.now(), projectId, prNumber);
+  }
+
+  /** Open pull requests whose next check is due at `now`, soonest first, at most `limit`. */
+  listDue(now: number, limit: number): DuePull[] {
+    const rows = this.conn
+      .prepare(`SELECT g.project_id AS projectId, g.repo, g.pr_number AS prNumber, g.failures, g.ci_fingerprint AS ci, g.review_fingerprint AS review,
+          g.conflict_fingerprint AS conflict, g.summary_json AS summaryJson, g.pr_kind IS NOT NULL AS linked, g.adopted_at IS NOT NULL AS adopted,
+          g.last_checked_at IS NULL AS firstCheck, (SELECT w.watched_since FROM github_project_repos w WHERE w.project_id = g.project_id) AS watchedSince
+        FROM github_pulls g WHERE g.resolved_at IS NULL AND g.next_at <= ? ORDER BY g.next_at, g.project_id, g.pr_number LIMIT ?`)
+      .all(now, limit) as unknown as (Omit<DuePull, 'linked' | 'adopted' | 'firstCheck'> & { linked: number; adopted: number; firstCheck: number })[];
+    return rows.map((r) => ({ ...r, linked: r.linked === 1, adopted: r.adopted === 1, firstCheck: r.firstCheck === 1 }));
+  }
+
+  /**
+   * Stores what a check found, clears the failure streak and schedules the next check. `baselineReview` also marks the
+   * review found as already seen, so activity from before Relay watched the project stays quiet.
+   */
+  recordObservation(projectId: string, prNumber: number, o: PullObservation, opts: { baselineReview?: boolean } = {}): void {
     this.conn.transaction(() => {
       const prior = this.conn
         .prepare('SELECT ci_fingerprint AS ci, review_fingerprint AS review, conflict_fingerprint AS conflict FROM github_pulls WHERE project_id = ? AND pr_number = ?')
@@ -133,8 +270,9 @@ export class GithubPullsStore {
       if (prior === undefined) return;
       this.conn
         .prepare(`UPDATE github_pulls SET head_sha = ?, ci_fingerprint = ?, review_fingerprint = ?, conflict_fingerprint = ?,
+          review_dismissed = CASE WHEN ? = 1 AND ? IS NOT NULL THEN ? ELSE review_dismissed END,
           summary_json = ?, last_checked_at = ?, next_at = ?, failures = 0 WHERE project_id = ? AND pr_number = ?`)
-        .run(o.headSha, o.ci, o.review, o.conflict, JSON.stringify(o.summary), this.now(), o.nextAt, projectId, prNumber);
+        .run(o.headSha, o.ci, o.review, o.conflict, opts.baselineReview === true ? 1 : 0, o.review, o.review, JSON.stringify(o.summary), this.now(), o.nextAt, projectId, prNumber);
       if (prior.ci !== o.ci || prior.review !== o.review || prior.conflict !== o.conflict) this.conn.changed('github_pulls', pullKey(projectId, prNumber));
     });
   }

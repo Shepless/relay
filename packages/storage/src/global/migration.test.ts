@@ -71,6 +71,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 50, name: 'merge_check_flag' },
     { version: 51, name: 'drop_delivery_check_steps' },
     { version: 52, name: 'github_pulls' },
+    { version: 53, name: 'github_pull_ownership' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -80,7 +81,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   const tables = db.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
   expect(tables).toEqual(
     [
-      'agents', 'concurrency_leases', 'github_pulls', 'host_access', 'host_inbox_state', 'inbox_head', 'inbox_head_meta', 'integration_connections', 'mcp_oauth', 'mcp_server_secrets', 'mcp_servers', 'previews', 'project_mcp_servers', 'projects', 'push_subscriptions', 'revoked_sessions', 'schema_migrations', 'settings',
+      'agents', 'concurrency_leases', 'github_project_repos', 'github_pulls', 'host_access', 'host_inbox_state', 'inbox_head', 'inbox_head_meta', 'integration_connections', 'mcp_oauth', 'mcp_server_secrets', 'mcp_servers', 'previews', 'project_mcp_servers', 'projects', 'push_subscriptions', 'revoked_sessions', 'schema_migrations', 'settings',
       'subscription_quota_windows', 'subscription_secrets', 'subscriptions', 'token_usage_daily', 'token_usage_inflight_turns', 'token_usage_watermarks', 'trigger_wake_hints', 'worker_projects', 'workers', 'workflow_step_models', 'workflow_steps', 'workflows',
     ].map((name) => ({ name, strict: 1 })),
   );
@@ -690,4 +691,38 @@ test('048 widens parallel models to 1..3 in place, resets a thinking step\'s leg
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(() => db.exec('UPDATE workflow_steps SET parallel_models = 3 WHERE id = 20')).not.toThrow();
   expect(() => db.exec('UPDATE workflow_steps SET parallel_models = 4 WHERE id = 20')).toThrow(/CHECK/);
+});
+
+test('053 keeps every pull-request row and dismissal, lower-cases repos, allows unlinked rows only as a pair, and seeds watched projects', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 52));
+  for (const id of ['p1', 'p2']) db.exec(`INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES ('${id}', '${id}', '/tmp/${id}', 0, 1, '${id}', 1)`);
+  const insert = (project: string, repo: string, n: number, resolvedAt: number | null) =>
+    db
+      .prepare(`INSERT INTO github_pulls (project_id, repo, pr_number, pr_kind, local_id, title, url, branch, ci_fingerprint, ci_dismissed, next_at, resolved_at)
+        VALUES (?, ?, ?, 'slice', 's', 't', 'u', 'b', 'red', 'red', 7, ?)`)
+      .run(project, repo, n, resolvedAt);
+  insert('p1', 'Owner/Repo', 1, null);
+  insert('p1', 'Owner/Repo', 2, 5);
+  insert('p2', 'Other/Thing', 3, 5);
+  const before = db.prepare('SELECT count(*) AS n FROM github_pulls').get();
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+
+  expect(db.prepare('SELECT count(*) AS n FROM github_pulls').get()).toEqual(before);
+  expect(db.prepare('SELECT project_id AS p, repo, pr_number AS n, pr_kind AS kind, adopted_at AS adopted, ci_dismissed AS d, next_at AS next FROM github_pulls ORDER BY pr_number').all()).toEqual([
+    { p: 'p1', repo: 'owner/repo', n: 1, kind: 'slice', adopted: null, d: 'red', next: 7 },
+    { p: 'p1', repo: 'owner/repo', n: 2, kind: 'slice', adopted: null, d: 'red', next: 7 },
+    { p: 'p2', repo: 'other/thing', n: 3, kind: 'slice', adopted: null, d: 'red', next: 7 },
+  ]);
+  // only a project with an unresolved pull request is watched
+  expect(db.prepare('SELECT project_id AS p, repo FROM github_project_repos').all()).toEqual([{ p: 'p1', repo: 'owner/repo' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+  const handMade = (kind: string | null, local: string | null) =>
+    db.prepare("INSERT INTO github_pulls (project_id, repo, pr_number, pr_kind, local_id, title, url, branch) VALUES ('p2', 'o/r', 9, ?, ?, 't', 'u', 'b')").run(kind, local);
+  expect(() => handMade('slice', null)).toThrow(/CHECK/);
+  expect(() => handMade(null, 's')).toThrow(/CHECK/);
+  handMade(null, null);
+  db.exec("DELETE FROM projects WHERE id = 'p1'");
+  expect(db.prepare('SELECT count(*) AS n FROM github_project_repos').get()).toEqual({ n: 0 });
 });

@@ -18,7 +18,7 @@ function setup() {
   return { db, clock, pulls: store.githubPulls, store, told };
 }
 
-test('sync keeps each project\'s open set, resolves the vanished, reopens returned ones and prunes after fourteen days, announcing only a change', () => {
+test('sync links each project\'s reported set, unlinks what is no longer reported, reopens returned ones and prunes resolved rows after fourteen days, announcing only a change', () => {
   const { clock, pulls, db, told } = setup();
   pulls.syncProjectPulls('p1', [pull(1), pull(2)]);
   pulls.syncProjectPulls('p2', [pull(1)]);
@@ -28,17 +28,22 @@ test('sync keeps each project\'s open set, resolves the vanished, reopens return
   clock.now = 2000;
   pulls.syncProjectPulls('p1', [pull(2, 'Renamed')]);
   expect(told()).toEqual(['p1']);
-  const rows = () => db.prepare('SELECT project_id AS p, pr_number AS n, title, resolved_at AS r FROM github_pulls ORDER BY project_id, pr_number').all();
+  const rows = () => db.prepare('SELECT project_id AS p, pr_number AS n, title, pr_kind AS kind, next_at AS next, resolved_at AS r FROM github_pulls ORDER BY project_id, pr_number').all();
   expect(rows()).toEqual([
-    { p: 'p1', n: 1, title: 'PR 1', r: 2000 },
-    { p: 'p1', n: 2, title: 'Renamed', r: null },
-    { p: 'p2', n: 1, title: 'PR 1', r: null },
+    { p: 'p1', n: 1, title: 'PR 1', kind: null, next: 0, r: null },
+    { p: 'p1', n: 2, title: 'Renamed', kind: 'slice', next: 0, r: null },
+    { p: 'p2', n: 1, title: 'PR 1', kind: 'slice', next: 0, r: null },
   ]);
 
   pulls.syncProjectPulls('p1', [pull(1), pull(2)]);
-  expect(rows()[0]).toMatchObject({ n: 1, r: null });
+  expect(rows()[0]).toMatchObject({ n: 1, kind: 'slice' });
 
-  pulls.syncProjectPulls('p1', [pull(2)]);
+  pulls.resolve('p1', 1);
+  expect(rows()[0]).toMatchObject({ r: 2000 });
+  pulls.syncProjectPulls('p1', [pull(1), pull(2)]);
+  expect(rows()[0]).toMatchObject({ r: null });
+
+  pulls.resolve('p1', 1);
   clock.now = 2000 + 14 * DAY + 1;
   pulls.syncProjectPulls('p1', [pull(2)]);
   expect(rows().map((r) => `${r.p}#${r.n}`)).toEqual(['p1#2', 'p2#1']);
@@ -59,7 +64,7 @@ test('due checks come soonest first, skip resolved rows, and a failure defers an
 
   clock.now = 2000;
   pulls.syncProjectPulls('p1', [pull(1)]);
-  expect(pulls.listDue(10_000, 10).map((d) => d.prNumber)).toEqual([1]);
+  expect(pulls.listDue(10_000, 10).map((d) => d.prNumber)).toEqual([2, 3, 1]); // 2 and 3 were unlinked, so due now
 
   await withinBudget(db, { maxQueries: 1 }, (counted) => {
     storeAt(counted, clock).githubPulls.listDue(10_000, 10);
@@ -93,7 +98,115 @@ test('a dismissed alert stays hidden until its fingerprint changes, can be resto
   expect(told()).toEqual(['p1#1', 'p1#1', 'p1#1']);
 
   // closed or merged: nothing left to do, so nothing is listed
-  pulls.syncProjectPulls('p1', [pull(2)]);
+  pulls.resolve('p1', 1);
   expect(summary('p1')).toEqual(['p1#2:review=r-1']);
   expect(told()).toEqual(['p1']);
+});
+
+const claim = (prNumber: number, repo = 'o/r') => ({ repo, prNumber, title: `PR ${prNumber}`, url: `https://github.com/${repo}/pull/${prNumber}`, branch: `b${prNumber}` });
+const held = (db: ReturnType<typeof setup>['db']) =>
+  db.prepare('SELECT project_id AS p, pr_number AS n, pr_kind AS kind, adopted_at AS adopted, resolved_at AS r FROM github_pulls ORDER BY project_id, pr_number').all();
+
+test('a pull request is claimed for one project when two watch the same repository, and the report of a repository in any letter case is the same', () => {
+  const { clock, pulls, db, told } = setup();
+  pulls.setProjectRepo('p2', 'O/R');
+  clock.now = 2000;
+  pulls.setProjectRepo('p1', 'o/r');
+  expect(pulls.watchedRepos()).toEqual([
+    { projectId: 'p2', repo: 'o/r', watchedSince: 1000 },
+    { projectId: 'p1', repo: 'o/r', watchedSince: 2000 },
+  ]);
+  told();
+  pulls.claimAuthored([claim(5, 'O/R'), claim(6, 'x/unwatched')]);
+  expect(held(db)).toEqual([{ p: 'p2', n: 5, kind: null, adopted: null, r: null }]);
+  expect(told()).toEqual(['p2']);
+  pulls.claimAuthored([claim(5)]);
+  expect(told()).toEqual([]);
+});
+
+test('an engine\'s own pull request takes over a claim made in another project and an unchanged report in another letter case writes nothing', () => {
+  const { pulls, db, told } = setup();
+  pulls.setProjectRepo('p1', 'o/r');
+  pulls.claimAuthored([claim(5)]);
+  told();
+  pulls.syncProjectPulls('p2', [{ ...pull(5), repo: 'O/R' }]);
+  expect(held(db)).toEqual([{ p: 'p2', n: 5, kind: 'slice', adopted: null, r: null }]);
+  expect(told()).toEqual(['p2']);
+  pulls.syncProjectPulls('p2', [{ ...pull(5), repo: 'o/R' }]);
+  expect(told()).toEqual([]);
+});
+
+test('owning revives a resolved row with its dismissals, refuses one watched elsewhere, and is idempotent', () => {
+  const { clock, pulls, db, told } = setup();
+  pulls.setProjectRepo('p1', 'o/r');
+  pulls.claimAuthored([claim(5)]);
+  pulls.recordObservation('p1', 5, seen({ ci: 'red' }));
+  pulls.dismissAlert('p1', 5, 'ci', 'red');
+  pulls.resolve('p1', 5);
+  clock.now = 3000;
+  expect(pulls.adopt('p1', claim(5, 'O/R'))).toEqual({ ok: true });
+  expect(held(db)).toEqual([{ p: 'p1', n: 5, kind: null, adopted: 3000, r: null }]);
+  expect(db.prepare('SELECT ci_dismissed AS d FROM github_pulls').get()).toEqual({ d: 'red' });
+  told();
+  clock.now = 4000;
+  expect(pulls.adopt('p1', claim(5))).toEqual({ ok: true });
+  expect(told()).toEqual([]);
+  expect(held(db)).toMatchObject([{ adopted: 3000 }]);
+
+  expect(pulls.adopt('p2', claim(5))).toEqual({ ok: false, elsewhere: 'p1' });
+  expect(pulls.adopt('p2', claim(9))).toEqual({ ok: true });
+  expect(held(db)).toHaveLength(2);
+});
+
+test('switching alerts off resolves every row of the project and watching again starts fresh', () => {
+  const { clock, pulls, db } = setup();
+  pulls.setProjectRepo('p1', 'o/r');
+  pulls.syncProjectPulls('p1', [pull(1)]);
+  pulls.adopt('p1', claim(2));
+  pulls.setProjectRepo('p1', 'o/r');
+  expect(held(db).map((r) => r.r)).toEqual([null, null]);
+  clock.now = 2000;
+  pulls.setProjectRepo('p1', null);
+  expect(held(db).map((r) => r.r)).toEqual([2000, 2000]);
+  expect(pulls.watchedRepos()).toEqual([]);
+  expect(pulls.listDue(10_000, 10)).toEqual([]);
+});
+
+test('a pull request the engine stops reporting is looked at now with its first-look and takeover facts, and a baseline review is dismissed in the same write', () => {
+  const { clock, pulls } = setup();
+  pulls.setProjectRepo('p1', 'o/r');
+  clock.now = 2000;
+  pulls.syncProjectPulls('p1', [pull(1)]);
+  pulls.adopt('p1', claim(2));
+  expect(pulls.listDue(2000, 10)).toMatchObject([
+    { prNumber: 1, linked: true, adopted: false, firstCheck: true, watchedSince: 1000 },
+    { prNumber: 2, linked: false, adopted: true, firstCheck: true, watchedSince: 1000 },
+  ]);
+  pulls.recordObservation('p1', 1, seen({ review: 'old', nextAt: 9000 }), { baselineReview: true });
+  expect(pulls.listActiveAlerts('p1')).toEqual([]);
+  pulls.recordObservation('p1', 1, seen({ review: 'new', nextAt: 9000 }));
+  expect(pulls.listActiveAlerts('p1').map((a) => a.fingerprint)).toEqual(['new']);
+  pulls.syncProjectPulls('p1', []);
+  expect(pulls.listDue(2000, 10).map((d) => [d.prNumber, d.linked, d.firstCheck])).toEqual([[1, false, false], [2, false, true]]);
+});
+
+test('owners of a page of pull requests are read in one query without a scan, and more than a hundred are refused', async () => {
+  const { clock, pulls, db } = setup();
+  pulls.setProjectRepo('p1', 'o/r');
+  pulls.syncProjectPulls('p1', [pull(1)]);
+  pulls.adopt('p1', claim(2));
+  expect(pulls.ownersOf('O/R', [1, 2, 3])).toEqual([
+    { projectId: 'p1', prNumber: 1, linked: true, adopted: false },
+    { projectId: 'p1', prNumber: 2, linked: false, adopted: true },
+  ]);
+  expect(() => pulls.ownersOf('o/r', Array.from({ length: 101 }, (_, i) => i))).toThrow(RangeError);
+  await withinBudget(db, { maxQueries: 1, allowScans: { json_each: 'the page of at most 100 numbers being looked up' } }, (counted) => {
+    storeAt(counted, clock).githubPulls.ownersOf('o/r', [1, 2]);
+  });
+  const plan = db
+    .prepare("EXPLAIN QUERY PLAN SELECT project_id FROM github_pulls WHERE repo = 'o/r' AND resolved_at IS NULL AND pr_number IN (SELECT value FROM json_each('[1,2]'))")
+    .all()
+    .map((row) => String(row.detail));
+  expect(plan.join('\n')).toContain('USING INDEX github_pulls_repo');
+  expect(plan.join('\n')).not.toMatch(/SCAN github_pulls/);
 });
