@@ -368,6 +368,18 @@ function webhooksView(publicUrl: string | null, { store }: HostWebhooksApi): Hos
   };
 }
 
+type ConnectedWebhooksInput = Extract<RpcInput<'global.host.access'>, { op: 'connectedWebhooks' }>;
+
+/** One page of healthy connected repositories, filtered and paged by the store rather than in memory. */
+function connectedWebhooksPage({ store }: HostWebhooksApi, input: ConnectedWebhooksInput): NonNullable<RpcOutput<'global.host.access'>['connectedWebhooks']> {
+  const { total, rows } = store.listConnected({
+    ...(input.query === undefined ? {} : { query: input.query }),
+    ...(input.offset === undefined ? {} : { offset: input.offset }),
+    ...(input.limit === undefined ? {} : { limit: input.limit }),
+  });
+  return { total, repos: rows.map((row) => ({ repo: row.repo, sharedProjects: row.projectCount, lastDeliveryAt: row.lastDeliveryAt })) };
+}
+
 /** What the Access panel shows of the host's access: the token only as a hint, and never what the panel does not show. */
 function accessView(access: ReturnType<HostAccessService['get']>, webhooks: HostWebhooksApi): HostAccessView {
   const { listenMode, bindHost, port, authMode, tokenHint, activeSessionCount, previewDomain, publicUrl, envManaged } = access;
@@ -403,10 +415,8 @@ export function hostAccessHandlers(service: () => HostAccessApi, hooks: () => Ho
           return { access: view(), certTest: await access.testCertificates(input.teamDomain) };
         case 'testPreviewRoute':
           return { access: view(), previewRouteTest: await access.testPreviewRoute(input.domain) };
-        case 'connectedWebhooks': {
-          const { total, rows } = hooks().store.listConnected({ ...(input.query === undefined ? {} : { query: input.query }), ...(input.offset === undefined ? {} : { offset: input.offset }), ...(input.limit === undefined ? {} : { limit: input.limit }) });
-          return { access: view(), connectedWebhooks: { total, repos: rows.map((row) => ({ repo: row.repo, sharedProjects: row.projectCount, lastDeliveryAt: row.lastDeliveryAt })) } };
-        }
+        case 'connectedWebhooks':
+          return { access: view(), connectedWebhooks: connectedWebhooksPage(hooks(), input) };
         case 'recheckWebhooks': {
           const rechecked = await hooks().recheckAll();
           return { access: view(), rechecked };
