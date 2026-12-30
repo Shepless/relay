@@ -25,21 +25,21 @@ const PREVIEW = {
 const COMPOSE = { kind: 'web-compose', composeFile: 'docker-compose.yml', devBridge: false };
 const STATUS = (connected: boolean) => ({ checkoutBranch: 'dev', checkoutMatchesTarget: false, github: { connected, repo: connected ? 'o/r' : null, reason: connected ? null : 'gh is not signed in' } });
 
-/** Mounts the panel and answers stages 1–2's reads; `show` pushes views. */
+/** Mounts the panel and answers the Code and Releases reads; `show` pushes views. */
 async function setup({ settings = { targetBranch: 'main', deliveryMode: 'direct', releasePolicy: 'manual' }, connected = false, target = TAG as object, source = 'saved', problem = null as string | null, suggested = [] as readonly object[] } = {}) {
   const screen = render();
   await screen.answer('release.settings', { settings, status: STATUS(connected) });
   await screen.answer('integrations.bindings', bindings(target, source, problem, suggested));
   return screen;
 }
-const radios = (label: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="${label}"] [role="radio"]`));
+const radios = (label: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(`[aria-label="${label}"] button`));
 const radio = (label: string, text: string) => radios(label).find((each) => each.textContent?.startsWith(text)) as HTMLButtonElement;
-const checked = (label: string) => radios(label).filter((each) => each.getAttribute('aria-checked') === 'true').map((each) => each.textContent);
 const segmentOn = (label: string) => Array.from(document.querySelectorAll(`[aria-label="${label}"] [data-state="on"]`)).map((each) => each.textContent);
 const choose = (label: string, text: string) => act(() => radio(label, text).click());
-/** The Save of stage `n` (1 target branch, 2 publisher, 3 preview). */
-const within = (n: number, text: string) => Array.from(Array.from(document.querySelectorAll('section')).find((panel) => panel.querySelector(':scope > header')?.textContent?.startsWith(String(n)))?.querySelectorAll<HTMLButtonElement>('button') ?? []).find((each) => each.textContent?.trim() === text) as HTMLButtonElement;
-const save = (n: number) => within(n, 'Save');
+/** The tab's Save bar button, absent while nothing is unsaved. */
+const save = () => Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === 'Save');
+/** No Save available: the bar is hidden or its Save is off. */
+const saveOff = () => save()?.disabled !== false;
 const button = (text: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === text) as HTMLButtonElement;
 const field = (label: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`) as HTMLInputElement;
 const type = (label: string, text: string) =>
@@ -48,6 +48,7 @@ const type = (label: string, text: string) =>
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set?.call(input, text);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
+const releases = () => document.querySelector('section[aria-label="Releases"]')?.textContent;
 const stages = () => Array.from(document.querySelectorAll('section > header')).map((header) => header.textContent);
 const combobox = (label: string) => document.querySelector<HTMLElement>(`[role="combobox"][aria-label="${label}"]`) as HTMLElement;
 const options = () => Array.from(document.querySelectorAll('[role="option"]'));
@@ -56,21 +57,20 @@ const pick = (label: string, text: string) => {
   act(() => (options().find((option) => option.textContent?.startsWith(text)) as HTMLElement).click());
 };
 afterEach(() => { unmountPages(); window.location.hash = ''; });
-test('Code & PRs saves each choice through release.settings, badges gh, shows the HEAD mismatch and locks pull requests until gh is signed in', async () => {
+test('Code saves each pick at once and the target branch through the Save bar, badges gh, shows the HEAD mismatch and locks pull requests until gh is signed in', async () => {
   const screen = await setup();
-  expect([radio('Delivery mode', 'Pull request').disabled, radio('Delivery mode', 'Pull request').textContent]).toEqual([true, expect.stringContaining('gh is not signed in')]);
-  expect(radio('Delivery mode', 'Direct to main')).toBeDefined();
-  choose('Delivery mode', 'Milestone branch');
+  expect([radio('Merge method', 'Pull request').disabled, document.body.textContent]).toEqual([true, expect.stringContaining('Sign in to gh')]);
+  choose('Merge method', 'Milestone');
   await screen.answer('release.settings', { settings: { targetBranch: 'main', deliveryMode: 'milestone_branch' }, status: STATUS(false) });
   expect(segmentOn('Milestone branch lands')).toEqual(['Direct']);
   expect((document.querySelector('[aria-label="Milestone branch lands"] button:last-child') as HTMLButtonElement).disabled).toBe(true);
   type('Target branch', ' release ');
-  act(() => save(1).click());
+  act(() => save()?.click());
   await screen.answer('release.settings', { settings: { targetBranch: 'release', deliveryMode: 'milestone_branch' }, status: STATUS(true) });
   act(() => (document.querySelector('[aria-label="Milestone branch lands"] button:last-child') as HTMLButtonElement).click());
   expect(Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Milestone branch lands"] button')).map((each) => each.disabled)).toEqual([true, true]);
   await screen.answer('release.settings', { settings: { targetBranch: 'release', deliveryMode: 'milestone_branch', milestoneMergeMode: 'pull_request' }, status: STATUS(true) });
-  choose('Delivery mode', 'Pull request');
+  choose('Merge method', 'Pull request');
   await screen.answer('release.settings', { settings: { targetBranch: 'release', deliveryMode: 'pull_request' }, status: STATUS(true) });
   expect(document.querySelector('[aria-label="Milestone branch lands"]')).toBeNull(); // only the chosen mode shows its own choice
   act(() => (document.querySelector('[aria-label="Pull request merge"] button:last-child') as HTMLButtonElement).click());
@@ -80,22 +80,28 @@ test('Code & PRs saves each choice through release.settings, badges gh, shows th
     { op: 'set', changes: { milestoneMergeMode: 'pull_request' } }, { op: 'set', changes: { deliveryMode: 'pull_request' } }, { op: 'set', changes: { prMergeMode: 'auto' } },
   ]);
 });
-test('auto-push-ui-setting: Auto-push to remote is on by default, explains each delivery mode and saves the toggle', async () => {
+test('the Save bar discards typed edits, and a failed save clears once the edit is reverted', async () => {
+  const screen = await setup();
+  type('Target branch', 'release');
+  act(() => button('Discard').click());
+  expect([field('Target branch').value, save()]).toEqual(['main', undefined]);
+  type('Target branch', 'release');
+  act(() => save()?.click());
+  await screen.fail('release.settings', 'refused');
+  expect(document.body.textContent).toContain('The target branch was not saved.');
+  type('Target branch', 'main');
+  expect([save(), document.querySelector('[role="region"]')]).toEqual([undefined, null]);
+});
+test('auto-push-ui-setting: Auto-push is on by default and saves the toggle at once', async () => {
   const screen = await setup();
   const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Auto-push to remote"]') as HTMLButtonElement;
   const section = () => document.querySelector('section')?.textContent;
-  expect([toggle().getAttribute('aria-checked'), section()]).toEqual(['true', expect.stringContaining('Pushes main after each merge')]);
+  expect([toggle().getAttribute('aria-checked'), section()]).toEqual(['true', expect.stringContaining('Pushes merged work to origin')]);
   act(() => toggle().click());
-  await screen.answer('release.settings', { settings: { targetBranch: 'main', deliveryMode: 'pull_request', autoPush: false }, status: STATUS(true) });
-  expect([toggle().getAttribute('aria-checked'), section()]).toEqual(['false', expect.stringContaining('pull requests still push their own branches')]);
-  act(() => toggle().click());
-  await screen.answer('release.settings', { settings: { targetBranch: 'main', deliveryMode: 'milestone_branch', autoPush: true }, status: STATUS(true) });
-  expect(section()).toContain('the milestone branch after each slice, and main when the milestone lands');
-  expect(screen.calls('release.settings').slice(1)).toEqual([{ op: 'set', changes: { autoPush: false } }, { op: 'set', changes: { autoPush: true } }]);
-  // A combined pull request moves main on GitHub: Relay never pushes it.
-  act(() => toggle().click());
-  await screen.answer('release.settings', { settings: { targetBranch: 'main', deliveryMode: 'milestone_branch', milestoneMergeMode: 'pull_request', autoPush: true }, status: STATUS(true) });
-  expect(section()).toContain('main changes on GitHub, when the combined pull request merges');
+  await screen.answer('release.settings', { settings: { targetBranch: 'main', autoPush: false }, status: STATUS(true) });
+  expect([toggle().getAttribute('aria-checked'), section()]).toEqual(['false', expect.stringContaining('Merged work stays on this computer')]);
+  expect(section()).toContain('Saved');
+  expect(screen.calls('release.settings').slice(1)).toEqual([{ op: 'set', changes: { autoPush: false } }]);
 });
 test('a failed release.settings read offers another try, and without a status gh reads as not connected', async () => {
   const screen = render();
@@ -103,26 +109,26 @@ test('a failed release.settings read offers another try, and without a status gh
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Could not read: Relay couldn’t do that. Something went wrong on Relay’s side.');
   act(() => button('Try again').click());
   await screen.answer('release.settings', { settings: {} });
-  expect([radio('Delivery mode', 'Pull request').disabled, radio('Delivery mode', 'Pull request').textContent]).toEqual([true, expect.stringContaining('gh not connected')]);
+  expect([radio('Merge method', 'Pull request').disabled, document.body.textContent]).toEqual([true, expect.stringContaining('gh not connected')]);
   expect(screen.calls('release.settings')).toEqual([{ op: 'get' }, { op: 'get' }]);
 });
-test('Builds & Releases offers the four publishers and saves Git tag, a shell command and a connected registry', async () => {
+test('Releases offers the four publishers and saves Git tag, a shell command and a connected registry', async () => {
   const screen = await setup({ target: { integrationKey: 'relay', mode: 'none' } });
   await screen.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me'), connection('ghcr', 'GHCR · ci', 'error')], mcpServers: [] });
-  expect(checked('Publisher')).toEqual([expect.stringContaining('Handled externally')]);
-  expect(save(2).disabled).toBe(true);
-  choose('Publisher', 'Git tag');
-  act(() => save(2).click());
+  expect(combobox('Publisher').textContent).toContain('Handled externally');
+  expect(saveOff()).toBe(true);
+  pick('Publisher', 'Git tag');
+  act(() => save()?.click());
   await screen.answer('integrations.bindings', bindings(TAG));
-  choose('Publisher', 'Shell command');
-  expect(save(2).disabled).toBe(true); // a command is still missing
+  pick('Publisher', 'Shell command');
+  expect(saveOff()).toBe(true); // a command is still missing
   type('Release command', ' make ship ');
-  act(() => save(2).click());
+  act(() => save()?.click());
   await screen.answer('integrations.bindings', bindings({ integrationKey: 'relay', mode: 'command', command: 'make ship' }));
-  choose('Publisher', 'Docker registry');
+  pick('Publisher', 'Docker registry');
   pick('Registry connection', 'Docker Hub');
   type('Image', ' me/app ');
-  act(() => save(2).click());
+  act(() => save()?.click());
   expect(screen.calls('integrations.bindings')).toEqual([
     { op: 'get' },
     { op: 'save', binding: { area: 'deployment', integrationKey: 'relay', mode: 'tag' } },
@@ -130,68 +136,67 @@ test('Builds & Releases offers the four publishers and saves Git tag, a shell co
     { op: 'save', binding: { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'hub', registry: 'docker.io', image: 'me/app' } },
   ]);
 });
-test('Handled externally hides the release policy as not used; any other publisher saves the policy through release.settings', async () => {
+test('Handled externally hides when to release; any other publisher saves the timing through release.settings', async () => {
   const screen = await setup({ target: { integrationKey: 'relay', mode: 'none' } });
-  expect(radios('Release policy')).toEqual([]);
-  choose('Publisher', 'Git tag');
-  expect(checked('Release policy')).toEqual([expect.stringContaining('Manual train')]);
-  choose('Release policy', 'Auto on milestone');
+  expect(radios('When to release')).toEqual([]);
+  pick('Publisher', 'Git tag');
+  expect(segmentOn('When to release')).toEqual(['Manual']);
+  choose('When to release', 'Each milestone');
   expect(screen.calls('release.settings').at(-1)).toEqual({ op: 'set', changes: { releasePolicy: 'auto_on_milestone' } });
 });
 test('a detected target is badged and saved as it stands; a target problem keeps Save off until an edit fixes it; a removed connection says so', async () => {
   const detected = await setup({ target: { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'me/app' }, source: 'detected' });
-  expect(stages()[1]).toContain('Auto-detected');
-  expect(save(2).disabled).toBe(false);
-  act(() => save(2).click());
+  expect([releases(), saveOff()]).toEqual([expect.stringContaining('Auto-detected'), true]); // a suggestion is not an unsaved edit
+  act(() => button('Use detected').click());
   expect(detected.calls('integrations.bindings').at(-1)).toEqual({ op: 'save', binding: { area: 'deployment', integrationKey: 'local-docker', registry: 'localhost:5000', image: 'me/app' } });
   await detected.answer('integrations.bindings', bindings({ integrationKey: 'local-docker', registry: 'localhost:5000', image: 'me/app' }));
-  expect([stages()[1]?.includes('Auto-detected'), save(2).disabled]).toEqual([false, true]);
+  expect([releases()?.includes('Auto-detected'), saveOff()]).toEqual([false, true]);
   unmountPages();
   document.body.innerHTML = '';
   const bad = await setup({ target: { integrationKey: 'docker-registry', connectionId: 'gone', registry: 'docker.io', image: 'me/app', dockerfile: 'Gone' }, problem: 'The repository has no file Gone' });
   await bad.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me')], mcpServers: [] });
-  expect(save(2).disabled).toBe(true);
+  expect(saveOff()).toBe(true);
   expect(combobox('Registry connection').getAttribute('aria-invalid')).toBe('true');
   pick('Registry connection', 'Docker Hub');
   expect(combobox('Registry connection').getAttribute('aria-invalid')).toBe('false');
-  expect([save(2).disabled, field('Image').value]).toEqual([false, 'me/app']);
+  expect([saveOff(), field('Image').value]).toEqual([false, 'me/app']);
   // The saved target cannot be read: "Handled externally" only stands in for it, and can be saved as it is.
   const read = bindings({ integrationKey: 'relay', mode: 'none' }, 'saved', 'The saved publish settings cannot be read');
-  act(() => save(2).click());
+  act(() => save()?.click());
   await bad.answer('integrations.bindings', { ...read, deployment: { ...read.deployment, unreadable: true } });
-  expect([checked('Publisher'), save(2).disabled]).toEqual([[expect.stringContaining('Handled externally')], false]);
-  act(() => save(2).click());
+  expect([combobox('Publisher').textContent, saveOff()]).toEqual([expect.stringContaining('Handled externally'), false]);
+  act(() => save()?.click());
   expect(bad.calls('integrations.bindings').at(-1)).toEqual({ op: 'save', binding: { area: 'deployment', integrationKey: 'relay', mode: 'none' } });
 });
-test('Preview configures Docker Compose, a local dev server and an external URL, shows the running link, and Off only while none is saved', async () => {
+test('Preview configures a local dev server, Compose and an external URL, and Off only while none is saved', async () => {
   const screen = await setup();
   await screen.show('preview', PREVIEW);
-  expect(checked('Preview')).toEqual(['Off']);
-  choose('Preview', 'Local dev server');
+  expect(segmentOn('Preview type')).toEqual(['Off']);
+  choose('Preview type', 'Local');
   type('Run command', ' npm run dev ');
-  act(() => save(3).click());
+  act(() => save()?.click());
   expect(screen.calls('preview.configure').at(-1)).toEqual({ config: { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev', port: 'auto', entry: true }], devBridge: false }, startNew: false });
   await screen.answer('preview.configure', { ok: true });
-  expect([checked('Preview'), radio('Preview', 'Off').disabled]).toEqual([['Local dev server'], true]);
-  choose('Preview', 'Docker Compose');
+  expect([segmentOn('Preview type'), radio('Preview type', 'Off').disabled]).toEqual([['Local'], true]);
+  choose('Preview type', 'Compose');
   type('Primary service', 'web');
   act(() => (document.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Restart preview on save"]') as HTMLButtonElement).click());
-  act(() => save(3).click());
+  act(() => save()?.click());
   expect(screen.calls('preview.configure').at(-1)).toEqual({ config: { kind: 'web-compose', composeFile: 'docker-compose.yml', primaryService: 'web', devBridge: false }, startNew: true });
   await screen.fail('preview.configure', 'no such file');
-  choose('Preview', 'External URL');
+  choose('Preview type', 'URL');
   type('Preview URL', 'https://staging.example.com');
-  act(() => save(3).click());
+  act(() => save()?.click());
   expect(screen.calls('preview.configure').at(-1)).toEqual({ config: { kind: 'external', integrationKey: 'external', url: 'https://staging.example.com' }, startNew: true });
 });
 test('a saved compose config reads back into its fields, and Save stays off until something changes', async () => {
   const screen = await setup();
   await screen.show('preview', { ...PREVIEW, config: COMPOSE });
-  expect([checked('Preview'), field('Compose file').value]).toEqual([['Docker Compose'], 'docker-compose.yml']);
-  expect(save(3).disabled).toBe(true);
-  expect(radio('Preview', 'External URL').disabled).toBe(false);
+  expect([segmentOn('Preview type'), field('Compose file').value]).toEqual([['Compose'], 'docker-compose.yml']);
+  expect(saveOff()).toBe(true);
+  expect(radio('Preview type', 'URL').disabled).toBe(false);
   await screen.show('preview', { ...PREVIEW, config: COMPOSE, externalAvailable: false });
-  expect([radio('Preview', 'External URL').disabled, hints()]).toEqual([true, [expect.stringContaining('No integration connected')]]);
+  expect([radio('Preview type', 'URL').disabled, document.body.textContent]).toEqual([true, expect.stringContaining('No integration connected')]);
 });
 
 // a recipe could state only part of the config, so saving one back would drop the rest
@@ -202,39 +207,35 @@ const docker = (state: 'missing' | 'not_running' | 'no_compose' | 'ready') => ({
   daemonRunning: state === 'ready' || state === 'no_compose', composeAvailable: state === 'ready', viaSidecar: false,
 });
 const host = (gh: string, dockerState: Parameters<typeof docker>[0]) => ({ version: '1', updateAvailable: null, capabilities: { gh: tool(gh), docker: docker(dockerState) } });
-/** Each radio's hint, read through its `aria-describedby`, in page order. */
-const hints = () => Array.from(document.querySelectorAll('[role="radio"][aria-describedby]')).map((each) => document.getElementById(each.getAttribute('aria-describedby') ?? '')?.textContent);
 test('a missing gh disables Pull request with an install hint and gh badge, and it re-enables once the host reports gh ready', async () => {
   const screen = await setup({ connected: true });
   await screen.show('host', host('missing', 'ready'));
-  expect([radio('Delivery mode', 'Pull request').disabled, radio('Delivery mode', 'Pull request').textContent, hints()])
-    .toEqual([true, 'Pull requestgh not installedOne GitHub pull request per slice.', [expect.stringContaining('gh auth login')]]);
+  expect([radio('Merge method', 'Pull request').disabled, document.body.textContent]).toEqual([true, expect.stringContaining('gh not installed')]);
   await screen.show('host', host('needs_auth', 'ready'));
   await screen.show('host', host('ready', 'ready'));
-  expect([radio('Delivery mode', 'Pull request').disabled, radio('Delivery mode', 'Pull request').textContent, hints()]).toEqual([false, expect.stringContaining('Connected'), []]);
+  expect([radio('Merge method', 'Pull request').disabled, document.body.textContent]).toEqual([false, expect.stringContaining('Connected')]);
 });
-test('a missing Docker disables the Docker registry card with a badge and the Docker Compose tile with a hint beneath the row, and re-enables when it runs', async () => {
+test('a missing Docker locks Compose with a reason and says why Docker registry is unavailable, and re-enables when it runs', async () => {
   const screen = await setup();
   await screen.show('preview', PREVIEW);
   await screen.show('host', host('ready', 'missing'));
-  expect([radio('Publisher', 'Docker registry').disabled, radio('Publisher', 'Docker registry').textContent, radio('Preview', 'Docker Compose').disabled, radio('Preview', 'Docker Compose').textContent])
-    .toEqual([true, expect.stringContaining('Docker not installed'), true, 'Docker Compose']);
-  expect(hints()).toEqual([expect.stringContaining('Git tag'), expect.stringMatching(/^Docker Compose: .*Local dev server/)]);
+  expect([radio('Preview type', 'Compose').disabled, document.body.textContent]).toEqual([true, expect.stringMatching(/Compose: .*Local dev server/)]);
+  expect(releases()).toContain('Handled externally or Git tag');
   await screen.show('host', host('ready', 'not_running'));
   await screen.show('host', host('ready', 'ready'));
-  expect([radio('Publisher', 'Docker registry').disabled, radio('Preview', 'Docker Compose').disabled, hints()]).toEqual([false, false, []]);
+  expect([radio('Preview type', 'Compose').disabled, document.body.textContent?.includes('Compose: '), releases()?.includes('Handled externally or Git tag')]).toEqual([false, false, false]);
 });
-test('a running Docker without Compose keeps Docker registry open and locks only Docker Compose', async () => {
+test('a running Docker without Compose locks only Compose', async () => {
   const screen = await setup();
   await screen.show('preview', PREVIEW);
   await screen.show('host', host('ready', 'no_compose'));
-  expect([radio('Publisher', 'Docker registry').disabled, radio('Preview', 'Docker Compose').disabled, hints()]).toEqual([false, true, [expect.stringContaining('Docker Compose isn’t available')]]);
+  expect([radio('Preview type', 'Compose').disabled, document.body.textContent, releases()?.includes('Handled externally or Git tag')]).toEqual([true, expect.stringContaining('Docker Compose isn’t available'), false]);
 });
 test('a saved Docker publisher and a saved compose preview stay selectable when Docker is missing', async () => {
   const screen = await setup({ target: { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'o/a' } });
   await screen.show('preview', { ...PREVIEW, config: COMPOSE });
   await screen.show('host', host('ready', 'missing'));
-  expect([radio('Publisher', 'Docker registry').disabled, radio('Preview', 'Docker Compose').disabled, hints()]).toEqual([false, false, []]);
+  expect([radio('Preview type', 'Compose').disabled, combobox('Publisher').textContent, document.body.textContent?.includes('Compose: ')]).toEqual([false, expect.stringContaining('Docker registry'), false]);
 });
 const LOCAL_TARGET = { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'me/app' } as const;
 const UPDATER = { id: 'updater', label: 'Updater', image: 'me/app-updater', dockerfile: 'updater/Dockerfile', tagMode: 'release', publishPolicy: 'always' } as const;
@@ -246,23 +247,23 @@ const click = (element: Element | null | undefined) => act(() => (element as HTM
 test('Add companion opens a blank row that keeps Save off until it is valid, then saves it; a saved companion edits, and removing the last one saves none', async () => {
   const screen = await setup({ target: LOCAL_TARGET });
   click(button('Add companion'));
-  expect(save(2).disabled).toBe(true);
+  expect(saveOff()).toBe(true);
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Save is off: Companion "": ');
   type('Companion 1 Label', 'Updater');
   type('Companion 1 ID', 'updater');
   type('Companion 1 Image', ' me/app-updater ');
   type('Companion 1 Dockerfile', 'updater/Dockerfile');
-  expect(save(2).disabled).toBe(false);
-  act(() => save(2).click());
+  expect(saveOff()).toBe(false);
+  act(() => save()?.click());
   expect(lastSave(screen)).toEqual({ op: 'save', binding: { area: 'deployment', ...LOCAL_TARGET, companions: [UPDATER] } });
   await screen.answer('integrations.bindings', bindings({ ...LOCAL_TARGET, companions: [UPDATER] }));
-  expect(save(2).disabled).toBe(true); // what is saved is what is shown
+  expect(saveOff()).toBe(true); // what is saved is what is shown
   click(document.querySelector('[aria-label="Companion 1 tag mode"] button:last-child'));
   type('Companion 1 Fixed tag', '46.2.3');
   pick('Companion 1 publish policy', 'On change');
-  expect(save(2).disabled).toBe(true);
+  expect(saveOff()).toBe(true);
   type('Companion 1 Watch paths', 'updater/**, shared/');
-  act(() => save(2).click());
+  act(() => save()?.click());
   expect(lastSave(screen)).toEqual({
     op: 'save',
     binding: { area: 'deployment', ...LOCAL_TARGET, companions: [{ id: 'updater', label: 'Updater', image: 'me/app-updater', dockerfile: 'updater/Dockerfile', tagMode: 'fixed', fixedTag: '46.2.3', publishPolicy: 'on_change', watchPaths: ['updater/**', 'shared/'] }] },
@@ -270,7 +271,7 @@ test('Add companion opens a blank row that keeps Save off until it is valid, the
   await screen.answer('integrations.bindings', bindings({ ...LOCAL_TARGET, companions: [UPDATER] }));
   click(labelled('Remove Updater'));
   expect(document.querySelector('[aria-label^="Companion 1"]')).toBeNull();
-  act(() => save(2).click());
+  act(() => save()?.click());
   expect(lastSave(screen)).toEqual({ op: 'save', binding: { area: 'deployment', ...LOCAL_TARGET } });
 });
 test('Advanced companion fields keep what is typed, spaces included, and save it trimmed', async () => {
@@ -282,7 +283,7 @@ test('Advanced companion fields keep what is typed, spaces included, and save it
   type('Companion 1 Verify command', ' docker run --rm {{image}} --version ');
   type('Companion 1 Target stage', ' runtime ');
   type('Companion 1 Platforms', 'linux/amd64');
-  act(() => save(2).click());
+  act(() => save()?.click());
   expect(lastSave(screen)).toEqual({
     op: 'save',
     binding: { area: 'deployment', ...LOCAL_TARGET, companions: [{ ...UPDATER, target: 'runtime', platforms: ['linux/amd64'], verifyCommand: 'docker run --rm {{image}} --version' }] },
@@ -295,14 +296,14 @@ test('a companion that would push the primary image’s tag is refused before Sa
   click(chip);
   expect(document.querySelector('[aria-label="Suggested companions"]')).toBeNull(); // offered once
   expect(labelled('Companion 1: Signer')?.getAttribute('aria-expanded')).toBe('false');
-  expect(save(2).disabled).toBe(false);
-  act(() => save(2).click());
+  expect(saveOff()).toBe(false);
+  act(() => save()?.click());
   expect(lastSave(screen)).toEqual({ op: 'save', binding: { area: 'deployment', ...LOCAL_TARGET, companions: [SIGNER_COMPANION] } });
   click(button('Add companion'));
   type('Companion 2 Label', 'Twin');
   type('Companion 2 ID', 'twin');
   type('Companion 2 Image', 'me/app');
-  expect(save(2).disabled).toBe(true);
+  expect(saveOff()).toBe(true);
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('would both push me/app:<version>');
 });
 test('Test registry access checks the primary and every companion repository and shows each one; one refused repository is named', async () => {

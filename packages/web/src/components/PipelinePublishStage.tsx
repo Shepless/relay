@@ -1,23 +1,26 @@
-// Pipeline stage 2, Builds & Releases: how a release is published (the project's `deployment` binding, saved with one
-// Save) and when Relay cuts one (the `release.settings` policy, saved at once).
+// Delivery → Releases: how a release is published (the project's `deployment` binding, typed fields saved through the tab's
+// Save bar) and when Relay cuts one (the `release.settings` policy, saved at once).
 import { messageOf } from '../transport/error';
 import { validateCompanionImages, type CompanionImage, type DetectedCompanion, type IntegrationConnection, type RpcInput, type RpcOutput } from '@relay-v3/contract';
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { openSettings } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '../ui/select';
 import { ConnectionStatus } from './McpCard';
 import { PipelineCompanionsEditor } from './PipelineCompanionsEditor';
-import { PipelineStage, StageRow, StageSettingRow } from './PipelineStage';
+import { StageRow } from './PipelineStage';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
-import { ChoiceCards } from './relay/ChoiceCards';
 import { Skeleton } from './relay/Extras';
-import { Field, Input, Switch } from './relay/Form';
+import { Input, Switch } from './relay/Form';
 import { Icon } from './relay/Icon';
 import { EmptyState } from './relay/Panel';
 import { dockerHint, ghHint, useHostTools } from './host-tools';
+import { SegmentedControl } from './relay/SegmentedControl';
 import { filled, useDraft, useRemote, type Remote } from './SettingsPanel';
+import { SettingGroup } from './settings/SettingGroup';
+import { SettingRow } from './settings/SettingRow';
+import { useReportSection, type ReportSection } from './settings/useSaveSections';
 
 type Bindings = RpcOutput<'integrations.bindings'>;
 type Target = Bindings['deployment']['target'];
@@ -106,12 +109,10 @@ function connectionsOf(all: readonly IntegrationConnection[]) {
   }));
 }
 
-/** The Docker registry card's lock, badge and hint while Docker is unusable; a saved Docker publisher stays selectable so the owner can still see and edit it. */
+/** Docker's unusable reading locks the Docker publisher with a reason; a saved Docker publisher stays selectable so the owner can still see and edit it. */
 function dockerCardOf(saved: Target, docker: Parameters<typeof dockerHint>[0]) {
   const hint = saved.integrationKey === 'relay' ? dockerHint(docker, 'Handled externally or Git tag') : undefined;
-  if (hint === undefined) return {};
-  const badge = <ConnectionStatus tone="planned" label={docker?.installed === false ? 'Docker not installed' : 'Docker not running'} />;
-  return { disabled: true, hint, badge };
+  return hint === undefined ? {} : { disabled: true, hint };
 }
 
 interface Props {
@@ -121,19 +122,27 @@ interface Props {
   /** Whether `release.settings` has been read, so the policy shown is real. */
   readonly ready: boolean;
   readonly busy: boolean;
-  readonly set: (changes: { readonly releasePolicy: Policy }) => void;
+  readonly set: (changes: { readonly releasePolicy: Policy }) => Promise<boolean>;
+  readonly report: ReportSection;
 }
 
-export function PipelinePublishStage({ projectId, target, policy, ready, busy, set }: Props) {
+const KIND_LABEL: Readonly<Record<Kind, string>> = { external: 'Handled externally', tag: 'Git tag', docker: 'Docker registry', command: 'Shell command' };
+const kindHint = (kind: Kind, target: string): string => ({
+  external: 'Your CI builds and ships; Relay stops after code lands',
+  tag: `Tags vX.Y.Z on ${target} and pushes it`,
+  docker: `Pushes an image to a registry and tags vX.Y.Z on ${target}`,
+  command: 'Runs your release script in a clean worktree',
+})[kind];
+
+export function PipelinePublishStage({ projectId, target, policy, ready, busy, set, report }: Props) {
   const socket = useTransport();
   const read = () => socket.call('integrations.bindings', { op: 'get' }, projectId);
   const bindings = useRemote(read);
   const value = bindings.value;
-  const header = { step: 2, title: 'Builds & Releases', sub: `What happens after code lands on ${target}.` } as const;
   if (value === null) {
     return (
-      <PipelineStage {...header}>
-        {bindings.error === null ? <StageRow><Skeleton className="h-24 w-full" /></StageRow> : (
+      <SettingGroup title="Releases">
+        {bindings.error === null ? <Skeleton className="my-2.5 h-24 w-full" /> : (
           <EmptyState
             size="panel"
             tone="error"
@@ -142,10 +151,10 @@ export function PipelinePublishStage({ projectId, target, policy, ready, busy, s
             action={<Button size="sm" icon="rotate-cw" onClick={() => void bindings.run(read, 'Could not read')}>Try again</Button>}
           />
         )}
-      </PipelineStage>
+      </SettingGroup>
     );
   }
-  return <Publisher header={header} projectId={projectId} deployment={value.deployment} bindings={bindings} target={target} policy={policy} ready={ready} busy={busy} set={set} />;
+  return <Publisher projectId={projectId} deployment={value.deployment} bindings={bindings} target={target} policy={policy} ready={ready} busy={busy} set={set} report={report} />;
 }
 
 /** The owner's edit seeded from the saved target and the host's Local registry, the connections it may push through and the binding it saves as. */
@@ -154,73 +163,96 @@ function useDeploymentDraft(saved: Target) {
   const all = useLastReady(useView({ name: 'integrations' }))?.connections ?? null;
   const connections: Connections = useMemo(() => connectionsOf(all ?? []), [all]);
   const registries = useMemo(() => new Map(connections.map((each) => [each.id, each.registry])), [connections]);
-  const [draft, setDraft] = useDraft(useMemo(() => draftOf(saved, hostRegistry), [saved, hostRegistry]));
+  const seed = useMemo(() => draftOf(saved, hostRegistry), [saved, hostRegistry]);
+  const [draft, setDraft] = useDraft(seed);
   // a chosen connection no longer on the host stays flagged until the owner picks another registry
   const missing = draft.registry !== LOCAL && all !== null && !registries.has(draft.registry);
-  return { draft, setDraft, connections, missing, next: bindingOf(draft, registries) };
+  return {
+    draft, setDraft, connections, missing, next: bindingOf(draft, registries), bindingFor: (each: Draft) => bindingOf(each, registries),
+    // the draft's typed state against the saved one, whether or not it already forms a valid binding
+    changed: JSON.stringify(draft) !== JSON.stringify(seed), discard: () => setDraft(seed),
+  };
 }
 
-/** Whether the draft differs from what is saved, whether that is only a suggestion, and whether Save may be pressed. */
+/** Whether the draft differs from what is saved, and whether the saved target is only a suggestion the owner may accept as it stands. */
 function saveStateOf(next: Binding | null, { target, source, problem, unreadable }: Bindings['deployment']) {
   // An unreadable saved target matches no draft, so even the publisher shown in its place can be saved.
   const dirty = next !== null && (unreadable === true || !sameTarget(next, target));
   const suggested = source === 'detected' && target.mode !== 'none';
-  // A suggested target is accepted by saving it as it stands; one with a problem waits for an edit that fixes it.
-  return { dirty, suggested, savable: next !== null && (dirty || (suggested && problem === null)) };
+  return { dirty, suggested, acceptable: suggested && problem === null };
 }
 
-function Publisher({ header, projectId, deployment, bindings, target, policy, ready, busy, set }: Props & {
-  readonly header: { readonly step: number; readonly title: string; readonly sub: string };
+function Publisher({ projectId, deployment, bindings, target, policy, ready, busy, set, report }: Props & {
   readonly deployment: Bindings['deployment'];
   readonly bindings: Remote<Bindings>;
 }) {
   const socket = useTransport();
   const { docker } = useHostTools();
   const { target: saved, source, problem } = deployment;
-  const { draft, setDraft, connections, missing, next } = useDeploymentDraft(saved);
-  const { dirty, suggested, savable } = saveStateOf(next, deployment);
-  const run = (call: () => Promise<Bindings>) => void bindings.run(call);
-  const save = () => next !== null && run(() => socket.call('integrations.bindings', { op: 'save', binding: next }, projectId));
-  const reset = () => run(() => socket.call('integrations.bindings', { op: 'reset', area: 'deployment' }, projectId));
+  const { draft, setDraft, connections, missing, next, bindingFor, changed, discard } = useDeploymentDraft(saved);
+  const { dirty, suggested, acceptable } = saveStateOf(next, deployment);
+  const run = (call: () => Promise<Bindings>) => bindings.run(call);
+  const saveBinding = (binding: Binding) => run(() => socket.call('integrations.bindings', { op: 'save', binding }, projectId));
+  const reset = () => void run(() => socket.call('integrations.bindings', { op: 'reset', area: 'deployment' }, projectId));
+  // A detected suggestion is not an edit: it stays out of the Save bar and is accepted with its own action.
+  const edited = changed || dirty;
+  useReportSection(report, 'Releases', edited, next === null,
+    async () => (next !== null && (await saveBinding(next)) ? null : 'The publisher was not saved.'), discard);
+  // With nothing typed pending, the switch saves at once and the draft follows the answer (a refusal leaves it as saved);
+  // otherwise it joins the pending edits, so it never commits typed fields the owner has not saved.
+  const toggleRelease = (githubRelease: boolean) => {
+    const toggled = { ...draft, githubRelease };
+    const binding = edited ? null : bindingFor(toggled);
+    if (binding === null) setDraft(toggled);
+    else void saveBinding(binding);
+  };
+  const dockerCard = dockerCardOf(saved, docker);
+  const accept = acceptable && !edited && next !== null ? () => void saveBinding(next) : undefined;
+  const actions = <>{suggested && <Badge>Auto-detected</Badge>}<SuggestionActions source={source} busy={bindings.busy} onAccept={accept} onReset={reset} /></>;
   return (
-    <PipelineStage {...header} actions={suggested ? <Badge>Auto-detected</Badge> : null}>
-      <div className="-mx-4">
-        <ChoiceCards<Kind>
-          label="Publisher"
-          layout="grid"
-          value={draft.kind}
-          onChoose={(kind) => setDraft({ ...draft, kind })}
-          options={[
-            { value: 'external', label: 'Handled externally', icon: 'send', description: 'TeamCity, GitHub Actions… Relay stops after code lands.' },
-            { value: 'tag', label: 'Git tag', icon: 'tag', description: `Relay tags each release vX.Y.Z on ${target} and pushes it.` },
-            { value: 'docker', label: 'Docker registry', icon: 'package', description: `Relay builds an image, pushes it to a registry, and tags vX.Y.Z on ${target} in git.`, ...dockerCardOf(saved, docker) },
-            { value: 'command', label: 'Shell command', icon: 'terminal', description: 'Relay runs your release script in a clean worktree.' },
-          ]}
-        />
-      </div>
+    <SettingGroup title="Releases" dirty={edited} actions={actions}>
+      <SettingRow label="Publisher" hint={publisherHint(draft.kind, dockerCard.hint, target)}>
+        <PublisherSelect kind={draft.kind} dockerDisabled={dockerCard.disabled === true} onChange={(kind) => setDraft({ ...draft, kind })} />
+      </SettingRow>
       <PublisherFields draft={draft} onChange={setDraft} connections={connections} missing={missing} target={target} />
-      <GitHubReleaseRow draft={draft} onChange={setDraft} />
+      <GitHubReleaseRow draft={draft} busy={bindings.busy} onToggle={toggleRelease} />
       {draft.kind === 'docker' && <CompanionStage draft={draft} onChange={setDraft} suggested={deployment.suggestedCompanions ?? NONE} connected={draft.registry !== LOCAL && !missing} />}
-      <PolicyRow external={draft.kind === 'external'} policy={policy} target={target} disabled={busy || !ready} set={set} />
-      <StageRow className="justify-end">
-        {source === 'saved' && <Button size="sm" variant="ghost" disabled={bindings.busy} onClick={reset}>Reset to detected</Button>}
-        <Button size="sm" variant="primary" loading={bindings.busy} disabled={!savable} onClick={save}>Save</Button>
-      </StageRow>
+      {draft.kind !== 'external' && <PolicyRow policy={policy} target={target} disabled={busy || !ready} set={set} />}
       <Problems problem={problem} edited={dirty} error={bindings.error} />
-    </PipelineStage>
+    </SettingGroup>
+  );
+}
+
+/** Why Docker is unavailable outranks what the current publisher does, unless Docker is the one chosen. */
+const publisherHint = (kind: Kind, dockerNote: string | undefined, target: string): string => (kind !== 'docker' && dockerNote !== undefined ? dockerNote : kindHint(kind, target));
+
+/** Accepting a detected publisher as it stands, or going back to detection from a saved one. */
+function SuggestionActions({ source, busy, onAccept, onReset }: {
+  readonly source: Bindings['deployment']['source']; readonly busy: boolean; readonly onAccept: (() => void) | undefined; readonly onReset: () => void;
+}) {
+  if (source === 'saved') return <Button size="sm" variant="ghost" disabled={busy} onClick={onReset}>Reset to detected</Button>;
+  return onAccept === undefined ? null : <Button size="sm" variant="ghost" disabled={busy} onClick={onAccept}>Use detected</Button>;
+}
+
+function PublisherSelect({ kind, dockerDisabled, onChange }: { readonly kind: Kind; readonly dockerDisabled: boolean; readonly onChange: (kind: Kind) => void }) {
+  return (
+    <Select value={kind} onValueChange={(next) => onChange(next as Kind)}>
+      <SelectTrigger aria-label="Publisher" className="w-full md:w-56"><SelectValue /></SelectTrigger>
+      <SelectContent>
+        {(Object.keys(KIND_LABEL) as Kind[]).map((each) => <SelectItem key={each} value={each} disabled={each === 'docker' && dockerDisabled}>{KIND_LABEL[each]}</SelectItem>)}
+      </SelectContent>
+    </Select>
   );
 }
 
 /** Whether each release also gets a GitHub Release; switching it on needs a working `gh`, switching it off never does. Only publishers that push a git tag offer it. */
-function GitHubReleaseRow({ draft, onChange }: { readonly draft: Draft; readonly onChange: (draft: Draft) => void }) {
+function GitHubReleaseRow({ draft, busy, onToggle }: { readonly draft: Draft; readonly busy: boolean; readonly onToggle: (on: boolean) => void }) {
   const hint = ghHint(useHostTools().gh, 'create GitHub Releases');
   if (draft.kind !== 'tag' && draft.kind !== 'docker') return null;
   return (
-    <StageSettingRow
-      label="Create GitHub Release"
-      description={hint ?? 'Publishes the release notes on GitHub for each tag.'}
-      control={<Switch aria-label="Create GitHub Release" disabled={hint !== undefined && !draft.githubRelease} checked={draft.githubRelease} onCheckedChange={(githubRelease) => onChange({ ...draft, githubRelease })} />}
-    />
+    <SettingRow label="GitHub Release" hint={hint ?? 'Posts release notes for each tag'}>
+      <Switch aria-label="Create GitHub Release" disabled={busy || (hint !== undefined && !draft.githubRelease)} checked={draft.githubRelease} onCheckedChange={onToggle} />
+    </SettingRow>
   );
 }
 
@@ -287,13 +319,13 @@ function TestOutcome({ outcome }: { readonly outcome: Outcome | null }) {
   );
 }
 
-/** Why the target cannot ship as it stands, and, until the owner edits it, why Save stays off; then a refused save. */
+/** Why the target cannot ship as it stands, and, until the owner edits it, why it cannot be saved; then a refused save. */
 function Problems({ problem, edited, error }: { readonly problem: string | null; readonly edited: boolean; readonly error: string | null }) {
   return (
     <>
-      {problem !== null && <StageRow><p role="alert" className="small text-destructive">{problem}</p></StageRow>}
-      {problem !== null && !edited && <StageRow><p className="text-xs text-muted-foreground">Save is off until the publisher is edited to fix this.</p></StageRow>}
-      {error !== null && <StageRow><p role="alert" className="small text-destructive">{error}</p></StageRow>}
+      {problem !== null && <p role="alert" className="small border-t border-edge py-2.5 text-destructive">{problem}</p>}
+      {problem !== null && !edited && <p className="border-t border-edge py-2.5 text-xs text-muted-foreground">Edit the publisher to fix this before saving.</p>}
+      {error !== null && <p role="alert" className="small border-t border-edge py-2.5 text-destructive">{error}</p>}
     </>
   );
 }
@@ -301,32 +333,31 @@ function Problems({ problem, edited, error }: { readonly problem: string | null;
 function PublisherFields({ draft, onChange, connections, missing, target }: {
   readonly draft: Draft; readonly onChange: (draft: Draft) => void; readonly connections: Connections; readonly missing: boolean; readonly target: string;
 }) {
-  if (draft.kind === 'external') return <Note>Relay’s job ends once code is on <span className="font-mono text-foreground">{target}</span>. Your CI builds and ships from there, so Relay cuts no releases.</Note>;
-  if (draft.kind === 'tag') return <Note>Nothing to set up — the tag is pushed to <span className="font-mono">origin</span> with the release notes.</Note>;
   const text = (key: 'command' | 'localRegistry' | 'image' | 'dockerfile' | 'context', label: string, placeholder: string) => (
-    <Field key={key} label={label}>
-      <Input code aria-label={label} placeholder={placeholder} value={draft[key]} onChange={(event) => onChange({ ...draft, [key]: event.currentTarget.value })} />
-    </Field>
+    <SettingRow key={key} label={label}>
+      <Input code aria-label={label} placeholder={placeholder} className="w-full md:w-72" value={draft[key]} onChange={(event) => onChange({ ...draft, [key]: event.currentTarget.value })} />
+    </SettingRow>
   );
-  if (draft.kind === 'command') return <StageRow top><div className="min-w-0 flex-1">{text('command', 'Release command', 'npm run release')}</div></StageRow>;
+  if (draft.kind === 'command') return text('command', 'Release command', 'npm run release');
+  if (draft.kind !== 'docker') return null;
   const host = draft.registry === LOCAL ? draft.localRegistry.trim() : connections.find((each) => each.id === draft.registry)?.registry ?? '';
   return (
-    <StageRow top>
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        {missing && (
-          <p role="alert" className="flex items-start gap-2 text-sm">
-            <Icon name="triangle-alert" className="mt-0.5 shrink-0 text-warning" />
-            <span>The connection this project published through was removed, so releases can’t push. Pick another registry.</span>
-          </p>
-        )}
-        <Field label="Registry"><RegistrySelect draft={draft} onChange={onChange} connections={connections} invalid={missing} /></Field>
-        {draft.registry === LOCAL && text('localRegistry', 'Local registry', DEFAULT_LOCAL_REGISTRY)}
-        <div className="grid gap-2 md:grid-cols-3">{[text('image', 'Image', 'owner/app'), text('dockerfile', 'Dockerfile', 'Dockerfile'), text('context', 'Build context', '.')]}</div>
-        {filled(host) && filled(draft.image) && (
-          <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">Tags <span className="font-mono">vX.Y.Z</span> on <span className="font-mono">{target}</span> and pushes the tag, then pushes <span className="font-mono text-foreground">{host}/{draft.image.trim()}:&lt;version&gt;</span> and <span className="font-mono">:latest</span>.</p>
-        )}
-      </div>
-    </StageRow>
+    <>
+      {missing && (
+        <p role="alert" className="flex items-start gap-2 border-t border-edge py-2.5 text-sm">
+          <Icon name="triangle-alert" className="mt-0.5 shrink-0 text-warning" />
+          <span>The connection this project published through was removed, so releases can’t push. Pick another registry.</span>
+        </p>
+      )}
+      <SettingRow label="Registry"><RegistrySelect draft={draft} onChange={onChange} connections={connections} invalid={missing} /></SettingRow>
+      {draft.registry === LOCAL && text('localRegistry', 'Local registry', DEFAULT_LOCAL_REGISTRY)}
+      {text('image', 'Image', 'owner/app')}
+      {text('dockerfile', 'Dockerfile', 'Dockerfile')}
+      {text('context', 'Build context', '.')}
+      {filled(host) && filled(draft.image) && (
+        <p className="border-t border-edge py-2.5 text-xs [overflow-wrap:anywhere] text-muted-foreground">Pushes <span className="font-mono text-foreground">{host}/{draft.image.trim()}:&lt;version&gt;</span> and <span className="font-mono">:latest</span>, and tags <span className="font-mono">vX.Y.Z</span> on <span className="font-mono">{target}</span>.</p>
+      )}
+    </>
   );
 }
 
@@ -334,7 +365,7 @@ function RegistrySelect({ draft, onChange, connections, invalid }: { readonly dr
   const choose = (registry: string) => (registry === MANAGE ? openSettings('subscriptions', 'registries') : onChange({ ...draft, registry }));
   return (
     <Select value={invalid ? '' : draft.registry} onValueChange={choose}>
-      <SelectTrigger aria-label="Registry connection" aria-invalid={invalid} className="w-full max-w-full min-w-0 aria-invalid:border-destructive">
+      <SelectTrigger aria-label="Registry connection" aria-invalid={invalid} className="w-full max-w-full min-w-0 aria-invalid:border-destructive md:w-72">
         <SelectValue placeholder="Choose a registry…" />
       </SelectTrigger>
       <SelectContent>
@@ -353,31 +384,11 @@ function RegistrySelect({ draft, onChange, connections, invalid }: { readonly dr
   );
 }
 
-function Note({ children }: { readonly children: ReactNode }) {
+function PolicyRow({ policy, target, disabled, set }: { readonly policy: Policy; readonly target: string; readonly disabled: boolean; readonly set: Props['set'] }) {
   return (
-    <StageRow top>
-      <Icon name="circle-alert" className="mt-0.5 shrink-0 text-muted-foreground" />
-      <p className="small grow text-muted-foreground">{children}</p>
-    </StageRow>
+    <SettingRow label="When to release" hint={policy === 'manual' ? `You decide when ${target} ships` : 'Cut and verified when a milestone finishes; you publish'}>
+      <SegmentedControl size="sm" aria-label="When to release" value={policy} items={[{ value: 'manual', label: 'Manual', disabled }, { value: 'auto_on_milestone', label: 'Each milestone', disabled }]}
+        onValueChange={(next) => (next === 'manual' || next === 'auto_on_milestone') && void set({ releasePolicy: next })} />
+    </SettingRow>
   );
 }
-
-function PolicyRow({ external, policy, target, disabled, set }: { readonly external: boolean; readonly policy: Policy; readonly target: string; readonly disabled: boolean; readonly set: Props['set'] }) {
-  if (external) return <StageSettingRow label="Release policy" description="Not used — your CI decides when to ship." control={null} />;
-  return (
-    <div className="-mx-4">
-      <ChoiceCards<Policy>
-        label="Release policy"
-        layout="grid"
-        value={policy}
-        disabled={disabled}
-        onChoose={(releasePolicy) => set({ releasePolicy })}
-        options={[
-          { value: 'manual', label: 'Manual train', badge: <Badge variant="outline">Default</Badge>, description: `You decide when what is on ${target} ships.` },
-          { value: 'auto_on_milestone', label: 'Auto on milestone', description: 'Relay cuts and verifies when a milestone finishes; publishing still waits for you.' },
-        ]}
-      />
-    </div>
-  );
-}
-

@@ -1,18 +1,17 @@
-// Project settings → Pipeline → stage 4, Agent Tools: each project opts into the host's MCP servers one by one (off by
+// Project settings → Agent tools: each project opts into the host's MCP servers one by one (off by
 // default) and picks which roles see an enabled one. Servers come from the live `integrations` view; the opt-ins are
 // `integrations.mcpBindings`, applied optimistically and rolled back for that server alone when the host refuses.
 import { MCP_ROLE_SCOPES, mcpAttachable, mcpCardStatus, mcpIsLarge, type McpRoleScope, type McpServer, type RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
 import { followLink, openSettings, settingsOverlayHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
-import { cn } from '../ui/cn';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { CONNECTION_TILE_DIVIDER, ConnectionStatus, ServerMark, toolCountOf, transportOf } from './McpCard';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Switch } from './relay/Form';
 import { EmptyState, FlatList, FlatListRow } from './relay/Panel';
-import { PipelineStage, StageRow } from './PipelineStage';
+import { SettingGroup } from './settings/SettingGroup';
 import { SegmentedControl } from './relay/SegmentedControl';
 
 type Bound = ReadonlyMap<string, McpRoleScope>;
@@ -140,17 +139,15 @@ function useMcpBindings(projectId: string) {
   return { bound, error, busy, read, change };
 }
 
-function ManageLink({ className }: { readonly className?: string }) {
+function ManageLink() {
   const location = useLocation();
-  return <a className={cn('small text-primary underline-offset-4 hover:underline', className)} href={settingsOverlayHref(location, 'subscriptions', 'tools')} onClick={followLink}>Manage connections</a>;
+  return <a className="small text-primary underline-offset-4 hover:underline" href={settingsOverlayHref(location, 'subscriptions', 'tools')} onClick={followLink}>Manage connections</a>;
 }
 
-const HEADER = { step: 4, title: 'Agent Tools', sub: 'Connections whose tools this project’s agents may call. Off by default.' } as const;
-
-function actionsOf(servers: readonly McpServer[], bound: Bound) {
+function countOf(servers: readonly McpServer[], bound: Bound) {
   if (servers.length === 0) return null;
   const on = servers.filter(({ id }) => bound.has(id)).length;
-  return <><span className="text-xs font-medium tabular-nums text-muted-foreground">{on} of {servers.length} on</span><ManageLink className="hidden md:inline" /></>;
+  return <><span className="text-xs font-medium tabular-nums text-muted-foreground">{on} of {servers.length} on</span><ManageLink /></>;
 }
 
 export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
@@ -158,13 +155,14 @@ export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
   const { bound, error, busy, read, change } = useMcpBindings(projectId);
   if (servers === null || bound === null) {
     return (
-      <PipelineStage {...HEADER} flush>
-        {error === null ? <StageRow><Skeleton className="h-10 w-full" /></StageRow> : bound === null && <ReadError error={error} onRetry={read} />}
-      </PipelineStage>
+      <SettingGroup title="Agent tools">
+        {error === null ? <Skeleton className="my-2.5 h-10 w-full" /> : bound === null && <ReadError error={error} onRetry={read} />}
+      </SettingGroup>
     );
   }
   return (
-    <PipelineStage {...HEADER} flush actions={actionsOf(servers, bound)}>
+    <SettingGroup title="Agent tools" actions={countOf(servers, bound)}>
+      <p className="small pb-1 text-muted-foreground">Connections this project’s agents may use. Off by default.</p>
       {servers.length === 0 ? <Empty /> : (
         <FlatList aria-label="Agent tools" className="max-md:-mx-4">
           {servers.map((server) => (
@@ -177,8 +175,7 @@ export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
           ))}
         </FlatList>
       )}
-      {servers.length > 0 && <StageRow className="md:hidden"><ManageLink /></StageRow>}
-      {error !== null && <StageRow><p role="alert" className="small text-destructive">{error}</p></StageRow>}
-    </PipelineStage>
+      {error !== null && <p role="alert" className="small py-2.5 text-destructive">{error}</p>}
+    </SettingGroup>
   );
 }

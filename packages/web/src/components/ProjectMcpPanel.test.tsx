@@ -25,13 +25,14 @@ const server = (id: string, extra: object = {}) => ({
 const toggle = (name: string) => document.querySelector<HTMLButtonElement>(`button[role="switch"][aria-label="Enable ${name} for this project"]`) as HTMLButtonElement;
 const scopes = (name: string) => Array.from(document.querySelectorAll(`[aria-label="${name} role scope"] [data-state="on"]`)).map((each) => each.textContent);
 const scopeDisabled = (name: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(`[aria-label="${name} role scope"] button`)).map((each) => each.disabled);
+const heading = () => document.querySelector('section > div')?.textContent;
 const alert = () => document.querySelector('[role="alert"]')?.textContent;
 afterEach(unmountPages);
 test('servers start off with a count; switching on sends enabled, shows the default scope, and a failed set rolls back with an inline error', async () => {
   const screen = render();
   await screen.servers([server('linear', { defaultScope: 'all_agents' }), server('pg', { transport: 'stdio' })]);
   await screen.answer([{ serverId: 'pg', scope: 'lead_and_playbooks' }]);
-  expect(document.querySelector('header')?.textContent).toContain('1 of 2 on');
+  expect(heading()).toContain('1 of 2 on');
   expect([toggle('linear').getAttribute('aria-checked'), scopes('linear')]).toEqual(['false', []]);
   act(() => toggle('linear').click());
   expect(screen.calls().at(-1)).toEqual({ op: 'set', serverId: 'linear', enabled: true });
@@ -40,7 +41,7 @@ test('servers start off with a count; switching on sends enabled, shows the defa
   expect([toggle('linear').getAttribute('aria-checked'), scopes('linear'), alert(), toggle('pg').getAttribute('aria-checked')]).toEqual(['false', [], 'Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.', 'true']);
   act(() => toggle('linear').click());
   await screen.answer([{ serverId: 'pg', scope: 'lead_and_playbooks' }, { serverId: 'linear', scope: 'all_agents' }]);
-  expect([document.querySelector('header')?.textContent, alert()]).toEqual(['4Agent ToolsConnections whose tools this project’s agents may call. Off by default.2 of 2 onManage connections', undefined]);
+  expect([heading(), alert()]).toEqual(['Agent tools2 of 2 onManage connections', undefined]);
 });
 test('a sign-in-required server is switched off and says where to sign in', async () => {
   const screen = render();

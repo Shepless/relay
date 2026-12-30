@@ -1,5 +1,5 @@
-// Pipeline stage 3, Preview: how the project's app runs for you to try. Reads the live `preview` view and saves the
-// choice as a `PreviewConfig` through `preview.configure`; the running state and its link sit beside the fields.
+// Delivery → Preview: how the project's app runs for you to try. Reads the live `preview` view and saves the
+// choice as a `PreviewConfig` through `preview.configure` (typed fields via the tab's Save bar); the running state sits in the header.
 import type { PreviewConfig, RpcOutput } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
@@ -7,14 +7,16 @@ import { messageOf } from '../transport/error';
 import { RpcFailure } from '../transport/rpc';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { ConnectionStatus } from './McpCard';
-import { PipelineStage, StageRow, StageSettingRow } from './PipelineStage';
 import { Button } from './relay/Button';
-import { ChoiceCards } from './relay/ChoiceCards';
 import { Skeleton, TextLink } from './relay/Extras';
-import { Field, Input, Switch } from './relay/Form';
+import { Input, Switch } from './relay/Form';
 import { EmptyState } from './relay/Panel';
 import { dockerHint, useHostTools } from './host-tools';
+import { SegmentedControl } from './relay/SegmentedControl';
 import { filled, useDraft } from './SettingsPanel';
+import { SettingGroup } from './settings/SettingGroup';
+import { SettingRow } from './settings/SettingRow';
+import { useReportSection, type ReportSection } from './settings/useSaveSections';
 
 type Preview = RpcOutput<'preview.status'>;
 type Kind = 'local' | 'compose' | 'url' | 'off';
@@ -74,19 +76,17 @@ function composeHintOf(saved: PreviewConfig | null, docker: Parameters<typeof do
   return saved?.kind === 'web-compose' ? undefined : dockerHint(docker, 'Local dev server', true);
 }
 
-const HEADER = { step: 3, title: 'Preview', sub: 'How you open and try running changes.' } as const;
-
-export function PipelinePreviewStage({ projectId }: { readonly projectId: string }) {
+export function PipelinePreviewStage({ projectId, report }: { readonly projectId: string; readonly report: ReportSection }) {
   const [attempt, setAttempt] = useState(0);
-  return <PreviewStageBody key={attempt} projectId={projectId} onRetry={() => setAttempt((count) => count + 1)} />;
+  return <PreviewStageBody key={attempt} projectId={projectId} report={report} onRetry={() => setAttempt((count) => count + 1)} />;
 }
 
-function PreviewStageBody({ projectId, onRetry }: { readonly projectId: string; readonly onRetry: () => void }) {
+function PreviewStageBody({ projectId, report, onRetry }: { readonly projectId: string; readonly report: ReportSection; readonly onRetry: () => void }) {
   const view = useView({ name: 'preview', projectId });
   const preview = useLastReady(view);
   if (preview === null) {
     return (
-      <PipelineStage {...HEADER}>
+      <SettingGroup title="Preview">
         {view.status === 'error' ? (
           <EmptyState
             size="panel"
@@ -96,24 +96,44 @@ function PreviewStageBody({ projectId, onRetry }: { readonly projectId: string; 
             action={<Button size="sm" icon="rotate-cw" onClick={onRetry}>Try again</Button>}
           />
         ) : (
-          <StageRow>
-            <div role="status" aria-busy="true" aria-label="Loading preview" className="flex min-w-0 flex-1 items-center gap-3">
-              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                <Skeleton className="h-3 w-2/5" />
-                <Skeleton className="h-2.5 w-3/5" />
-              </div>
-              <Skeleton className="h-7 w-20 rounded-sm" />
+          <div role="status" aria-busy="true" aria-label="Loading preview" className="flex min-w-0 items-center gap-3 py-2.5">
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <Skeleton className="h-3 w-2/5" />
+              <Skeleton className="h-2.5 w-3/5" />
             </div>
-          </StageRow>
+            <Skeleton className="h-7 w-20 rounded-sm" />
+          </div>
         )}
-      </PipelineStage>
+      </SettingGroup>
     );
   }
-  return <PreviewForm projectId={projectId} preview={preview} />;
+  return <PreviewForm projectId={projectId} preview={preview} report={report} />;
 }
 
-function PreviewForm({ projectId, preview }: { readonly projectId: string; readonly preview: Preview }) {
+/** Saves the preview config; resolves to a plain sentence on failure. A restart that fails after the settings were stored still counts as saved. */
+function usePreviewSave(projectId: string, next: PreviewConfig | null, startNew: boolean, onStored: (config: PreviewConfig) => void) {
   const socket = useTransport();
+  const [error, setError] = useState<string | null>(null);
+  const save = async (): Promise<string | null> => {
+    if (next === null) return null;
+    setError(null);
+    try {
+      await socket.call('preview.configure', { config: next, startNew }, projectId);
+      onStored(next);
+      return null;
+    } catch (failure: unknown) {
+      const message = messageOf(failure);
+      // the settings are saved before the restart, so a failed restart is not a failed save
+      const restartOnly = failure instanceof RpcFailure && failure.problem?.reason === 'preview_restart_failed';
+      if (restartOnly) onStored(next);
+      setError(restartOnly ? message : `Not saved: ${message}`);
+      return restartOnly ? null : 'The preview was not saved.';
+    }
+  };
+  return { error, save };
+}
+
+function PreviewForm({ projectId, preview, report }: { readonly projectId: string; readonly preview: Preview; readonly report: ReportSection }) {
   const [override, setOverride] = useState<{ readonly of: PreviewConfig | null; readonly config: PreviewConfig | null } | null>(null);
   // what this form saved stands in until the live view catches up to it
   const saved = override !== null && override.of === preview.config ? override.config : preview.config;
@@ -121,79 +141,69 @@ function PreviewForm({ projectId, preview }: { readonly projectId: string; reado
   const [draft, setDraft] = useDraft(seed ?? BLANK);
   const [startNew, setStartNew] = useState(false);
   const composeNote = composeHintOf(saved, useHostTools().docker);
-  const [state, setState] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
   const urlNote = preview.externalAvailable === true ? undefined : 'No integration connected';
-  if (seed === null) {
-    return <PipelineStage {...HEADER}><StageRow><small className="caption text-muted-foreground">Set by Lead as a {saved?.kind} preview</small></StageRow></PipelineStage>;
-  }
   const next = configOf(draft, saved);
-  const save = () => {
-    if (next === null) return;
-    setState({ busy: true, error: null });
-    const saved = () => setOverride({ of: preview.config, config: next });
-    socket.call('preview.configure', { config: next, startNew }, projectId).then(
-      () => (saved(), setState({ busy: false, error: null })),
-      (failure: unknown) => {
-        const message = messageOf(failure);
-        // the settings are saved before the restart, so a failed restart is not a failed save
-        const restartOnly = failure instanceof RpcFailure && failure.problem?.reason === 'preview_restart_failed';
-        if (restartOnly) saved();
-        setState({ busy: false, error: restartOnly ? message : `Not saved: ${message}` });
-      },
-    );
-  };
+  const changed = seed !== null && !sameDraft(draft, seed);
+  const { error, save } = usePreviewSave(projectId, next, startNew, (config) => setOverride({ of: preview.config, config }));
+  useReportSection(report, 'Preview', changed, next === null, save, () => seed !== null && setDraft(seed));
+  if (seed === null) {
+    return <SettingGroup title="Preview"><SettingRow label={`Set by Lead as a ${saved?.kind} preview`} /></SettingGroup>;
+  }
   return (
-    <PipelineStage {...HEADER}>
-      <div className="-mx-4">
-        <ChoiceCards<Kind>
-          label="Preview"
-          layout="compact"
-          value={draft.kind}
-          onChoose={(kind) => setDraft({ ...draft, kind })}
-          options={[
-            { value: 'local', label: 'Local dev server', icon: 'monitor' },
-            { value: 'compose', label: 'Docker Compose', icon: 'layers', disabled: composeNote !== undefined, hint: composeNote },
-            { value: 'url', label: 'External URL', icon: 'link-2', disabled: urlNote !== undefined, hint: urlNote },
-            // a saved preview cannot be cleared through `preview.configure`, so Off is only a place to stay while none is set up
-            { value: 'off', label: 'Off', icon: 'monitor-off', disabled: saved !== null },
-          ]}
-        />
-      </div>
+    <SettingGroup title="Preview" dirty={changed} actions={saved !== null ? <RunningStatus preview={preview} /> : null}>
+      <PreviewTypeRow kind={draft.kind} locked={saved !== null} composeNote={composeNote} urlNote={urlNote} onChange={(kind) => setDraft({ ...draft, kind })} />
       <PreviewFields draft={draft} onChange={setDraft} />
-      {saved !== null && <Running preview={preview} onOpen={() => navigate(projectHref(projectId, 'preview'))} />}
       {draft.kind !== 'off' && (
-        <>
-          <StageSettingRow label="Restart preview on save" control={<Switch aria-label="Restart preview on save" checked={startNew} disabled={state.busy} onCheckedChange={setStartNew} />} />
-          <StageRow className="justify-end">
-            <Button size="sm" variant="primary" loading={state.busy} disabled={next === null || sameDraft(draft, seed)} onClick={save}>Save</Button>
-          </StageRow>
-        </>
+        <SettingRow label="Restart on save">
+          <Switch aria-label="Restart preview on save" checked={startNew} onCheckedChange={setStartNew} />
+        </SettingRow>
       )}
-      {state.error !== null && <StageRow><p role="alert" className="small text-destructive">{state.error}</p></StageRow>}
-    </PipelineStage>
+      <PreviewLink projectId={projectId} url={saved === null ? null : preview.url} />
+      {error !== null && <p role="alert" className="small border-t border-edge py-2.5 text-destructive">{error}</p>}
+    </SettingGroup>
   );
 }
 
-function Running({ preview, onOpen }: { readonly preview: Preview; readonly onOpen: () => void }) {
-  const running = preview.state === 'running';
-  const tone = running ? 'completed' : preview.state === 'failed' ? 'failed' : preview.state === 'starting' ? 'building' : 'planned';
-  const label = preview.state === 'stopped' ? 'Stopped' : preview.state === 'starting' ? 'Starting' : running ? 'Running' : 'Failed';
+function PreviewTypeRow({ kind, locked, composeNote, urlNote, onChange }: {
+  readonly kind: Kind; readonly locked: boolean; readonly composeNote: string | undefined; readonly urlNote: string | undefined; readonly onChange: (kind: Kind) => void;
+}) {
+  const notes = [composeNote === undefined ? null : `Compose: ${composeNote}`, urlNote === undefined ? null : `URL: ${urlNote}`].filter((each) => each !== null);
   return (
-    <StageRow className="flex-wrap">
-      <ConnectionStatus tone={tone} label={label} />
-      {preview.url !== null && <a href={preview.url} target="_blank" rel="noreferrer" className="small min-w-0 truncate font-mono text-primary underline-offset-4 hover:underline">{preview.url}</a>}
-      <span className="flex-1" />
-      <TextLink arrow onClick={onOpen}>Open Preview</TextLink>
-    </StageRow>
+    <SettingRow label="Type" hint={notes.length > 0 ? notes.join(' · ') : undefined}>
+      <SegmentedControl size="sm" aria-label="Preview type" value={kind} onValueChange={(next) => isKind(next) && onChange(next)} items={[
+        { value: 'local', label: 'Local' },
+        { value: 'compose', label: 'Compose', disabled: composeNote !== undefined },
+        { value: 'url', label: 'URL', disabled: urlNote !== undefined },
+        // a saved preview cannot be cleared through `preview.configure`, so Off is only a place to stay while none is set up
+        { value: 'off', label: 'Off', disabled: locked },
+      ]} />
+    </SettingRow>
   );
+}
+
+function PreviewLink({ projectId, url }: { readonly projectId: string; readonly url: string | null }) {
+  if (url === null) return null;
+  return (
+    <SettingRow label={<a href={url} target="_blank" rel="noreferrer" className="font-mono text-[13px] font-normal text-primary underline-offset-4 hover:underline">{url}</a>}>
+      <TextLink arrow onClick={() => navigate(projectHref(projectId, 'preview'))}>Open Preview</TextLink>
+    </SettingRow>
+  );
+}
+
+const isKind = (value: string): value is Kind => value === 'local' || value === 'compose' || value === 'url' || value === 'off';
+
+function RunningStatus({ preview }: { readonly preview: Preview }) {
+  const tone = preview.state === 'running' ? 'completed' : preview.state === 'failed' ? 'failed' : preview.state === 'starting' ? 'building' : 'planned';
+  const label = preview.state === 'stopped' ? 'Stopped' : preview.state === 'starting' ? 'Starting' : preview.state === 'running' ? 'Running' : 'Failed';
+  return <ConnectionStatus tone={tone} label={label} />;
 }
 
 function PreviewFields({ draft, onChange }: { readonly draft: Draft; readonly onChange: (draft: Draft) => void }) {
   const field = (key: 'command' | 'composeFile' | 'primaryService' | 'url', label: string, placeholder: string) => (
-    <Field label={label}><Input code aria-label={label} placeholder={placeholder} value={draft[key]} onChange={(event) => onChange({ ...draft, [key]: event.currentTarget.value })} /></Field>
+    <SettingRow label={label}><Input code aria-label={label} placeholder={placeholder} className="w-full md:w-72" value={draft[key]} onChange={(event) => onChange({ ...draft, [key]: event.currentTarget.value })} /></SettingRow>
   );
-  if (draft.kind === 'local') return <StageRow top><div className="min-w-0 flex-1">{field('command', 'Run command', 'npm run dev')}</div></StageRow>;
-  if (draft.kind === 'compose') return <StageRow top><div className="grid min-w-0 flex-1 gap-2 md:grid-cols-2">{field('composeFile', 'Compose file', DEFAULT_COMPOSE_FILE)}{field('primaryService', 'Primary service', 'web')}</div></StageRow>;
-  if (draft.kind === 'url') return <StageRow top><div className="min-w-0 flex-1">{field('url', 'Preview URL', 'https://staging.example.com')}</div></StageRow>;
-  return <StageRow><p className="small text-muted-foreground">No preview — the Preview screen stays empty for this project.</p></StageRow>;
+  if (draft.kind === 'local') return field('command', 'Run command', 'npm run dev');
+  if (draft.kind === 'compose') return <>{field('composeFile', 'Compose file', DEFAULT_COMPOSE_FILE)}{field('primaryService', 'Primary service', 'web')}</>;
+  if (draft.kind === 'url') return field('url', 'Preview URL', 'https://staging.example.com');
+  return <SettingRow label="No preview" hint="The Preview screen stays empty for this project" />;
 }
