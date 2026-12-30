@@ -64,6 +64,48 @@ function pullOf(entityId: string, projectId: string | null): number | null {
 const GITHUB_KIND_OF = { ci: 'github_ci', review: 'github_review', conflict: 'github_conflict' } as const;
 const PULL_KIND_OF: Readonly<Record<string, 'ci' | 'review' | 'conflict'>> = { github_ci: 'ci', github_review: 'review', github_conflict: 'conflict' };
 
+/** What the watcher kept of a pull request's detail for the alert text; anything else stored there is ignored. */
+interface PullDetail {
+  readonly failedChecks?: readonly { readonly name?: unknown }[];
+  readonly items?: readonly { readonly author?: { readonly login?: unknown }; readonly body?: unknown }[];
+}
+
+function detailOf(summaryJson: string): PullDetail {
+  try {
+    const detail = (JSON.parse(summaryJson) as { detail?: unknown }).detail;
+    return typeof detail === 'object' && detail !== null ? detail : {};
+  } catch {
+    return {};
+  }
+}
+
+const EXCERPT = 80;
+const excerpt = (text: string) => {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > EXCERPT ? `${flat.slice(0, EXCERPT - 1)}…` : flat;
+};
+
+/**
+ * The failed check names, or who last commented and what they said, then the pull request's title; just the title
+ * when the detail is missing. A conflict names no files, since GitHub never says which.
+ */
+function pullSubtitle(kind: 'ci' | 'review' | 'conflict', title: string, summaryJson: string): string {
+  const said = kind === 'ci' ? failedChecks(detailOf(summaryJson)) : kind === 'review' ? latestComment(detailOf(summaryJson)) : null;
+  return said === null ? title : `${said} · ${title}`;
+}
+
+function failedChecks({ failedChecks: checks }: PullDetail): string | null {
+  const names = (Array.isArray(checks) ? checks : []).map((c) => c.name).filter((n): n is string => typeof n === 'string' && n !== '');
+  return names.length > 0 ? names.join(', ') : null;
+}
+
+function latestComment({ items }: PullDetail): string | null {
+  const latest = Array.isArray(items) ? items.at(-1) : undefined;
+  const who = latest?.author?.login;
+  const said = typeof latest?.body === 'string' ? excerpt(latest.body) : '';
+  return typeof who === 'string' && said !== '' ? `${who}: “${said}”` : null;
+}
+
 const action = (verb: Action['verb'], label: string): Action => ({ verb, label });
 
 /** Remembers a project item that left its head unread, so that restoring a dismissed one does not send it again. */
@@ -101,6 +143,8 @@ export class HostInbox {
     if (entry === undefined) throw new CodedError('conflict', GONE);
     const ref = { kind: input.kind, entityId: input.entityId, occurrence: input.occurrence, projectId: entry.projectId ?? null };
     if (input.op === 'snooze') {
+      // the wire refuses it too; this keeps an item's own rule the one that decides
+      if (!entry.item.canSnooze) throw new CodedError('invalid', 'This alert cannot be snoozed.');
       const now = this.now();
       if (input.until <= now || input.until > now + MAX_SNOOZE_MS) throw new CodedError('invalid', 'Snooze until a time within the next year.');
       hostInbox.snooze(ref, input.until);
@@ -221,10 +265,8 @@ export class HostInbox {
 
   /** Each open alert of a project's GitHub pull requests; read from the server's own table, so no engine wakes for it. */
   private pullAlerts(): Entry[] {
-    const now = this.now();
-    return this.options.store.githubPulls.listActiveAlerts().map(({ projectId, prNumber, kind, fingerprint, title, resolvedAt }) => {
+    return this.options.store.githubPulls.listActiveAlerts().map(({ projectId, prNumber, kind, fingerprint, title, summaryJson, lastCheckedAt }) => {
       const pull = `pull request #${prNumber}`;
-      const closed = resolvedAt !== null;
       const [headline, fix] = ({
         ci: [`Checks failed on ${pull}`, 'Fix'],
         review: [`New review comment on ${pull}`, 'Open'],
@@ -234,9 +276,7 @@ export class HostInbox {
         projectId,
         item: itemOf({
           kind: GITHUB_KIND_OF[kind], entityId: pullEntity(projectId, prNumber), occurrence: fingerprint, title: headline,
-          // GitHub names no conflicting files, so none are listed
-          subtitle: closed ? `Closed or merged, nothing left to do · ${title}` : title, occurredAt: resolvedAt ?? now,
-          actions: [action('open', closed ? 'Open' : fix)],
+          subtitle: pullSubtitle(kind, title, summaryJson), occurredAt: lastCheckedAt ?? 0, actions: [action('open', fix)],
         }),
       };
     });

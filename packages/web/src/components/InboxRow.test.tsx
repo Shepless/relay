@@ -60,7 +60,7 @@ test('a snoozed row says when it is back, opens on press and can be brought back
   expect(wire.calls('chat.inbox')).toMatchObject([{ op: 'unsnooze', entityId: 'a' }]);
 });
 
-test('each button does what it declares, a host item is triaged by the server, and a refusal brings the card back', async () => {
+test('each button does what it declares, a host item is triaged by the server (a GitHub alert dismissed with Undo), and a refusal brings the card back', async () => {
   const wire = renderOnWire(<List />);
   await press('Build one', 'Try again');
   expect(wire.calls('pipeline.retry')).toEqual([{ target: 'slice', sliceId: SLICE }]);
@@ -76,10 +76,14 @@ test('each button does what it declares, a host item is triaged by the server, a
   expect(wire.calls('global.inbox.triage')).toEqual([{ op: 'dismiss', kind: 'github_ci', entityId: 'p1#7', occurrence: 'h1|lint#1' }]);
   expect(wire.calls('chat.inbox')).toHaveLength(1);
   expect(card('Checks failed on pull request #7')).toBeUndefined();
+  await wire.answer('global.inbox.triage', { ok: true });
+  await act(async () => wire.socket.toasts.get().at(-1)!.action!.run());
+  expect(wire.calls('global.inbox.triage').at(-1)).toEqual({ op: 'undismiss', kind: 'github_ci', entityId: 'p1#7', occurrence: 'h1|lint#1' });
+  expect(card('Checks failed on pull request #7')).toBeDefined();
 
   await press('Expired', 'Sign in');
   expect(window.location.hash).toContain('settings=subscriptions');
   await press('Expired', SNOOZE);
-  expect(wire.calls('global.inbox.triage')).toMatchObject([{ op: 'dismiss' }, { op: 'snooze', kind: 'sign_in', entityId: 'claude', occurrence: '1' }]);
+  expect(wire.calls('global.inbox.triage')).toMatchObject([{ op: 'dismiss' }, { op: 'undismiss' }, { op: 'snooze', kind: 'sign_in', entityId: 'claude', occurrence: '1' }]);
   expect(card('Expired')).toBeUndefined();
 });

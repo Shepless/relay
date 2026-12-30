@@ -1,9 +1,9 @@
 import type { InboxHead, RpcInput } from '@relay-v3/contract';
-import type { GlobalStore } from '@relay-v3/storage';
+import { openGlobalStore, type GlobalStore } from '@relay-v3/storage';
 import { expect, test } from 'vitest';
 import { systemViews } from '../ws/system-views';
 import { controlStore, fakeEngines, fakeTools } from './fixture';
-import { HostInbox, type InboxAlert } from './host-inbox';
+import { HOST_INBOX_TABLES, HostInbox, type InboxAlert } from './host-inbox';
 import { globalInbox } from './inbox-head';
 import { SubscriptionService } from './subscriptions';
 
@@ -155,33 +155,70 @@ test('a machine asking to join is a High item with its check code, sent once and
   expect(inbox.view().items).toEqual([]);
 });
 
-test('GitHub pull-request alerts list for their project, dismiss and undo by version, resurface on a new fingerprint and never snooze', () => {
-  const { store, inbox } = host();
+test('GitHub pull-request alerts reach the Inbox live as they change, name the failing check or comment, dismiss and undo by version, never snooze, and clear once fixed or closed', () => {
+  const clock = { now: NOW };
+  const { conn, store } = openGlobalStore(':memory:', () => clock.now);
+  store.projects.add({ id: 'p-a', name: 'A', path: '/projects/a', position: 0 });
+  const inbox = new HostInbox({ store, now: () => clock.now });
+  // as the server runs it: a write to a host Inbox table asks for one sweep after it, with no other prompt
+  let asked = false;
+  conn.onChange(({ table }) => {
+    asked ||= HOST_INBOX_TABLES.has(table);
+  });
+  const live = () => {
+    const swept: InboxAlert[] = [];
+    while (asked) {
+      asked = false;
+      swept.push(...inbox.sweep());
+    }
+    return sent(swept);
+  };
   const pull = { repo: 'o/r', prNumber: 7, prKind: 'slice', localId: 's', title: 'Add login', url: 'https://github.com/o/r/pull/7', branch: 'relay/s' } as const;
-  const seen = (ci: string | null, conflict: string | null) => ({ headSha: 'h', ci, review: null, conflict, summary: {}, nextAt: 1 });
+  const detail = {
+    failedChecks: [{ name: 'lint', url: null, annotations: [] }],
+    items: [{ id: 'c1', kind: 'comment', path: null, at: '1', author: { login: 'old' }, body: 'Earlier' }, { id: 'c2', kind: 'review', path: null, at: '2', author: { login: 'ana' }, body: 'Please  rename\nthis' }],
+  };
+  const seen = (ci: string | null, review: string | null, conflict: string | null) => ({ headSha: 'h', ci, review, conflict, summary: { conflicting: conflict !== null, state: 'OPEN', detail }, nextAt: 1 });
   store.githubPulls.syncProjectPulls('p-a', [pull]);
-  store.githubPulls.recordObservation('p-a', 7, seen('h1|lint#1', 'h1'));
+  clock.now = NOW + 5;
+  store.githubPulls.recordObservation('p-a', 7, seen('h1|lint#1', 'c2@', 'h1'));
 
-  expect(sent(inbox.sweep()).sort()).toEqual(['p-a:github_ci:highGithubCi', 'p-a:github_conflict:highGithubConflict']);
+  expect(live().sort()).toEqual(['p-a:github_ci:highGithubCi', 'p-a:github_conflict:highGithubConflict', 'p-a:github_review:highGithubReview'].sort());
+  clock.now = NOW + 60_000;
   const items = inbox.view().items.map(({ item }) => item);
-  expect(items.map(({ canDismiss, canSnooze }) => [canDismiss, canSnooze])).toEqual([[true, false], [true, false]]);
-  // GitHub names no conflicting files, so the copy never does
-  expect(items.find(({ kind }) => kind === 'github_conflict')).toMatchObject({ title: 'Pull request #7 has a merge conflict', subtitle: 'Add login' });
-  const ci = refOf(inbox, 'github_ci');
-  expect(() => inbox.triage({ op: 'snooze', ...ci, kind: 'sign_in', until: NOW + 1 } as never)).toThrow('no longer there');
+  // the time is when GitHub was asked, not when the Inbox was read
+  expect(items.map(({ kind, subtitle, occurredAt, canDismiss, canSnooze, actions }) => ({ kind, subtitle, occurredAt, canDismiss, canSnooze, actions })).sort((a, b) => a.kind.localeCompare(b.kind))).toEqual([
+    { kind: 'github_ci', subtitle: 'lint · Add login', occurredAt: NOW + 5, canDismiss: true, canSnooze: false, actions: [{ verb: 'open', label: 'Fix' }] },
+    // GitHub names no conflicting files, so the copy never does
+    { kind: 'github_conflict', subtitle: 'Add login', occurredAt: NOW + 5, canDismiss: true, canSnooze: false, actions: [{ verb: 'open', label: 'Fix' }] },
+    { kind: 'github_review', subtitle: 'ana: “Please rename this” · Add login', occurredAt: NOW + 5, canDismiss: true, canSnooze: false, actions: [{ verb: 'open', label: 'Open' }] },
+  ]);
+  expect(items.find(({ kind }) => kind === 'github_conflict')!.title).toBe('Pull request #7 has a merge conflict');
+  // Home counts it under its sleeping project, read from the server's own table
+  const view = systemViews(store, () => 'cold', undefined, undefined, () => clock.now, inbox)('globalInbox') as { value: ReturnType<typeof globalInbox> };
+  expect(view.value.projects).toMatchObject([{ projectId: 'p-a', counts: { high: 3 } }]);
+  expect(view.value.host?.items.every(({ projectId }) => projectId === 'p-a')).toBe(true);
 
+  const ci = refOf(inbox, 'github_ci');
+  expect(() => inbox.triage({ op: 'snooze', ...ci, until: NOW + 1 } as RpcInput<'global.inbox.triage'>)).toThrow('cannot be snoozed');
   inbox.triage({ op: 'dismiss', ...ci, kind: 'github_ci' });
-  expect(listed(inbox)).toEqual(['github_conflict']);
+  expect(listed(inbox)).toEqual(['github_conflict', 'github_review']);
   expect(() => inbox.triage({ op: 'dismiss', ...ci, kind: 'github_ci' })).toThrow('no longer there');
   inbox.triage({ op: 'undismiss', ...ci, kind: 'github_ci' });
-  expect(listed(inbox)).toEqual(['github_ci', 'github_conflict']);
+  expect(listed(inbox)).toEqual(['github_ci', 'github_conflict', 'github_review']);
+  expect(live()).toEqual([]);
 
+  // dismissed, then a new failure comes back on its own; a check that found nothing new sends nothing
   inbox.triage({ op: 'dismiss', ...ci, kind: 'github_ci' });
-  store.githubPulls.recordObservation('p-a', 7, seen('h2|lint#2', 'h1'));
-  expect(sent(inbox.sweep())).toEqual(['p-a:github_ci:highGithubCi']);
+  store.githubPulls.recordObservation('p-a', 7, seen('h2|lint#2', 'c2@', 'h1'));
+  expect(live()).toEqual(['p-a:github_ci:highGithubCi']);
+  store.githubPulls.recordObservation('p-a', 7, seen('h2|lint#2', 'c2@', 'h1'));
+  expect(live()).toEqual([]);
 
-  // closed or merged: still listed as resolved, with only Open left to do
+  // checks pass and the conflict is resolved: those clear
+  store.githubPulls.recordObservation('p-a', 7, seen(null, 'c2@', null));
+  expect(listed(inbox)).toEqual(['github_review']);
+  // closed or merged: nothing left to do, so nothing is listed
   store.githubPulls.syncProjectPulls('p-a', []);
-  expect(inbox.view().items.map(({ item }) => item.subtitle)).toEqual([expect.stringContaining('Closed or merged'), expect.stringContaining('Closed or merged')]);
-  expect(inbox.view().items.map(({ item }) => item.actions)).toEqual([[{ verb: 'open', label: 'Open' }], [{ verb: 'open', label: 'Open' }]]);
+  expect(inbox.view()).toEqual({ items: [], snoozed: [] });
 });

@@ -1,7 +1,10 @@
 import type { SqlConnection } from '../migrations/runner';
+import { writeOne } from './write';
 
 const DAY_MS = 86_400_000;
-/** How long a resolved pull request stays listed before it is pruned. */
+/** The change bus's name for one pull request, as the Inbox names its alerts. */
+const pullKey = (projectId: string, prNumber: number) => `${projectId}#${prNumber}`;
+/** How long a resolved pull request is kept (so a reopened one keeps its dismissals) before it is pruned. */
 const RESOLVED_RETENTION_MS = 14 * DAY_MS;
 
 type PullAlertKind = 'ci' | 'review' | 'conflict';
@@ -46,8 +49,10 @@ interface PullAlert {
   readonly fingerprint: string;
   readonly title: string;
   readonly url: string;
-  /** Null while the pull request is open; otherwise when it closed or merged. */
-  readonly resolvedAt: number | null;
+  /** What the check that raised it kept for the alert text (`PullObservation.summary`), as stored. */
+  readonly summaryJson: string;
+  /** When GitHub was last asked about it, for the alert's time. */
+  readonly lastCheckedAt: number | null;
 }
 
 interface AlertRow {
@@ -55,7 +60,8 @@ interface AlertRow {
   readonly prNumber: number;
   readonly title: string;
   readonly url: string;
-  readonly resolvedAt: number | null;
+  readonly summaryJson: string;
+  readonly lastCheckedAt: number | null;
   readonly ci: string | null;
   readonly ciDismissed: string | null;
   readonly review: string | null;
@@ -73,7 +79,9 @@ const DISMISS_SQL: Record<PullAlertKind, string> = {
 
 /**
  * The `github_pulls` table: open Relay pull requests across every project with their latest check, review and conflict
- * fingerprints. Server-owned and read without waking an engine; not a screen view, so writes are not announced.
+ * fingerprints. Server-owned and read without waking an engine. A write that can change what the Inbox lists (an added,
+ * renamed, reopened or resolved pull request, a new fingerprint, a dismissal or its undo) is announced as `github_pulls`;
+ * a check that found nothing new is not, so polling never churns the Inbox.
  */
 export class GithubPullsStore {
   constructor(
@@ -91,12 +99,18 @@ export class GithubPullsStore {
       const upsert = this.conn.prepare(`INSERT INTO github_pulls (project_id, repo, pr_number, pr_kind, local_id, title, url, branch)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (project_id, pr_number) DO UPDATE SET repo = excluded.repo, pr_kind = excluded.pr_kind, local_id = excluded.local_id,
-          title = excluded.title, url = excluded.url, branch = excluded.branch, resolved_at = NULL`);
-      for (const p of pulls) upsert.run(projectId, p.repo, p.prNumber, p.prKind, p.localId, p.title, p.url, p.branch);
+          title = excluded.title, url = excluded.url, branch = excluded.branch, resolved_at = NULL
+        WHERE resolved_at IS NOT NULL OR repo IS NOT excluded.repo OR pr_kind IS NOT excluded.pr_kind OR local_id IS NOT excluded.local_id
+          OR title IS NOT excluded.title OR url IS NOT excluded.url OR branch IS NOT excluded.branch`);
+      // an unchanged report writes nothing, so only a real change is announced
+      let changed = 0;
+      for (const p of pulls) changed += Number(upsert.run(projectId, p.repo, p.prNumber, p.prKind, p.localId, p.title, p.url, p.branch).changes);
       const open = this.conn.prepare('SELECT pr_number AS prNumber FROM github_pulls WHERE project_id = ? AND resolved_at IS NULL').all(projectId) as unknown as { prNumber: number }[];
       const keep = new Set(pulls.map((p) => p.prNumber));
       const resolve = this.conn.prepare('UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND pr_number = ?');
-      for (const { prNumber } of open) if (!keep.has(prNumber)) resolve.run(now, projectId, prNumber);
+      for (const { prNumber } of open) if (!keep.has(prNumber)) changed += Number(resolve.run(now, projectId, prNumber).changes);
+      if (changed > 0) this.conn.changed('github_pulls', projectId);
+      // resolved rows are never listed, so pruning them changes nothing shown
       this.conn.prepare('DELETE FROM github_pulls WHERE resolved_at IS NOT NULL AND resolved_at < ?').run(now - RESOLVED_RETENTION_MS);
     });
   }
@@ -112,10 +126,17 @@ export class GithubPullsStore {
 
   /** Stores what a check found, clears the failure streak and schedules the next check. */
   recordObservation(projectId: string, prNumber: number, o: PullObservation): void {
-    this.conn
-      .prepare(`UPDATE github_pulls SET head_sha = ?, ci_fingerprint = ?, review_fingerprint = ?, conflict_fingerprint = ?,
-        summary_json = ?, last_checked_at = ?, next_at = ?, failures = 0 WHERE project_id = ? AND pr_number = ?`)
-      .run(o.headSha, o.ci, o.review, o.conflict, JSON.stringify(o.summary), this.now(), o.nextAt, projectId, prNumber);
+    this.conn.transaction(() => {
+      const prior = this.conn
+        .prepare('SELECT ci_fingerprint AS ci, review_fingerprint AS review, conflict_fingerprint AS conflict FROM github_pulls WHERE project_id = ? AND pr_number = ?')
+        .get(projectId, prNumber) as { ci: string | null; review: string | null; conflict: string | null } | undefined;
+      if (prior === undefined) return;
+      this.conn
+        .prepare(`UPDATE github_pulls SET head_sha = ?, ci_fingerprint = ?, review_fingerprint = ?, conflict_fingerprint = ?,
+          summary_json = ?, last_checked_at = ?, next_at = ?, failures = 0 WHERE project_id = ? AND pr_number = ?`)
+        .run(o.headSha, o.ci, o.review, o.conflict, JSON.stringify(o.summary), this.now(), o.nextAt, projectId, prNumber);
+      if (prior.ci !== o.ci || prior.review !== o.review || prior.conflict !== o.conflict) this.conn.changed('github_pulls', pullKey(projectId, prNumber));
+    });
   }
 
   /** Counts one failed check and defers the next to `nextAt`; the caller owns the backoff. */
@@ -125,23 +146,23 @@ export class GithubPullsStore {
 
   /** Hides the alert while its fingerprint stays `fingerprint`; a changed fingerprint shows it again. */
   dismissAlert(projectId: string, prNumber: number, kind: PullAlertKind, fingerprint: string): void {
-    this.conn.prepare(DISMISS_SQL[kind]).run(fingerprint, projectId, prNumber);
+    writeOne(this.conn, 'github_pulls', pullKey(projectId, prNumber), DISMISS_SQL[kind], fingerprint, projectId, prNumber);
   }
 
   /** Shows the alert again without waiting for its fingerprint to change. */
   undismissAlert(projectId: string, prNumber: number, kind: PullAlertKind): void {
-    this.conn.prepare(DISMISS_SQL[kind]).run(null, projectId, prNumber);
+    writeOne(this.conn, 'github_pulls', pullKey(projectId, prNumber), DISMISS_SQL[kind], null, projectId, prNumber);
   }
 
-  /** Undismissed alerts of open pull requests and of those resolved in the last fourteen days, for one project or all. */
+  /** Undismissed alerts of open pull requests, for one project or all: a closed or merged one has nothing left to do. */
   listActiveAlerts(projectId?: string): PullAlert[] {
     const rows = this.conn
-      .prepare(`SELECT project_id AS projectId, pr_number AS prNumber, title, url, resolved_at AS resolvedAt,
+      .prepare(`SELECT project_id AS projectId, pr_number AS prNumber, title, url, summary_json AS summaryJson, last_checked_at AS lastCheckedAt,
           ci_fingerprint AS ci, ci_dismissed AS ciDismissed, review_fingerprint AS review, review_dismissed AS reviewDismissed,
           conflict_fingerprint AS conflict, conflict_dismissed AS conflictDismissed
-        FROM github_pulls WHERE (resolved_at IS NULL OR resolved_at >= ?) AND (? IS NULL OR project_id = ?)
+        FROM github_pulls WHERE resolved_at IS NULL AND (? IS NULL OR project_id = ?)
         ORDER BY project_id, pr_number`)
-      .all(this.now() - RESOLVED_RETENTION_MS, projectId ?? null, projectId ?? null) as unknown as AlertRow[];
+      .all(projectId ?? null, projectId ?? null) as unknown as AlertRow[];
     const alerts: PullAlert[] = [];
     for (const row of rows) {
       const kinds: [PullAlertKind, string | null, string | null][] = [
@@ -151,7 +172,8 @@ export class GithubPullsStore {
       ];
       for (const [kind, fingerprint, dismissed] of kinds) {
         if (fingerprint !== null && fingerprint !== dismissed) {
-          alerts.push({ projectId: row.projectId, prNumber: row.prNumber, kind, fingerprint, title: row.title, url: row.url, resolvedAt: row.resolvedAt });
+          const { projectId: id, prNumber, title, url, summaryJson, lastCheckedAt } = row;
+          alerts.push({ projectId: id, prNumber, kind, fingerprint, title, url, summaryJson, lastCheckedAt });
         }
       }
     }

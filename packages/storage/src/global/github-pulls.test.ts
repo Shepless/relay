@@ -9,17 +9,25 @@ const seen = (over: Partial<{ ci: string | null; review: string | null; conflict
 function setup() {
   const db = migratedGlobalDb();
   const clock = { now: 1000 };
-  const store = storeAt(db, clock);
+  const announced: (readonly [string, string | number])[] = [];
+  const store = storeAt(db, clock, announced);
   for (const id of ['p1', 'p2']) store.projects.add({ id, name: id, path: `/w/${id}`, position: 1 });
-  return { db, clock, pulls: store.githubPulls, store };
+  announced.length = 0;
+  /** What was announced as `github_pulls` since the last look, then forgets it. */
+  const told = () => announced.splice(0).filter(([table]) => table === 'github_pulls').map(([, id]) => id);
+  return { db, clock, pulls: store.githubPulls, store, told };
 }
 
-test('sync keeps each project\'s open set, resolves the vanished, reopens returned ones and prunes after fourteen days', () => {
-  const { clock, pulls, db } = setup();
+test('sync keeps each project\'s open set, resolves the vanished, reopens returned ones and prunes after fourteen days, announcing only a change', () => {
+  const { clock, pulls, db, told } = setup();
   pulls.syncProjectPulls('p1', [pull(1), pull(2)]);
   pulls.syncProjectPulls('p2', [pull(1)]);
+  expect(told()).toEqual(['p1', 'p2']);
+  pulls.syncProjectPulls('p1', [pull(1), pull(2)]);
+  expect(told()).toEqual([]);
   clock.now = 2000;
   pulls.syncProjectPulls('p1', [pull(2, 'Renamed')]);
+  expect(told()).toEqual(['p1']);
   const rows = () => db.prepare('SELECT project_id AS p, pr_number AS n, title, resolved_at AS r FROM github_pulls ORDER BY project_id, pr_number').all();
   expect(rows()).toEqual([
     { p: 'p1', n: 1, title: 'PR 1', r: 2000 },
@@ -58,8 +66,8 @@ test('due checks come soonest first, skip resolved rows, and a failure defers an
   });
 });
 
-test('a dismissed alert stays hidden until its fingerprint changes, can be restored, and a resolved one is listed for fourteen days', () => {
-  const { clock, pulls } = setup();
+test('a dismissed alert stays hidden until its fingerprint changes, can be restored, each announced, and a resolved one is not listed', () => {
+  const { pulls, told } = setup();
   pulls.syncProjectPulls('p1', [pull(1), pull(2)]);
   pulls.syncProjectPulls('p2', [pull(1)]);
   pulls.recordObservation('p1', 1, seen({ ci: 'red-1', conflict: 'c-1' }));
@@ -68,20 +76,24 @@ test('a dismissed alert stays hidden until its fingerprint changes, can be resto
   const summary = (id?: string) => pulls.listActiveAlerts(id).map((a) => `${a.projectId}#${a.prNumber}:${a.kind}=${a.fingerprint}`);
   expect(summary('p1')).toEqual(['p1#1:ci=red-1', 'p1#1:conflict=c-1', 'p1#2:review=r-1']);
   expect(summary()).toHaveLength(4);
+  expect(pulls.listActiveAlerts('p1')[0]).toMatchObject({ summaryJson: '{"checks":1}', lastCheckedAt: 1000 });
+  told();
 
   pulls.dismissAlert('p1', 1, 'ci', 'red-1');
   expect(summary('p1')).toEqual(['p1#1:conflict=c-1', 'p1#2:review=r-1']);
+  // a check that found nothing new is not announced, so polling never churns the Inbox
   pulls.recordObservation('p1', 1, seen({ ci: 'red-1', conflict: 'c-1' }));
   expect(summary('p1')).not.toContain('p1#1:ci=red-1');
+  expect(told()).toEqual(['p1#1']);
   pulls.recordObservation('p1', 1, seen({ ci: 'red-2', conflict: null }));
   expect(summary('p1')).toEqual(['p1#1:ci=red-2', 'p1#2:review=r-1']);
   pulls.dismissAlert('p1', 1, 'ci', 'red-2');
   pulls.undismissAlert('p1', 1, 'ci');
   expect(summary('p1')).toContain('p1#1:ci=red-2');
+  expect(told()).toEqual(['p1#1', 'p1#1', 'p1#1']);
 
-  clock.now = 2000;
+  // closed or merged: nothing left to do, so nothing is listed
   pulls.syncProjectPulls('p1', [pull(2)]);
-  expect(pulls.listActiveAlerts('p1').find((a) => a.prNumber === 1)?.resolvedAt).toBe(2000);
-  clock.now = 2000 + 14 * DAY + 1;
   expect(summary('p1')).toEqual(['p1#2:review=r-1']);
+  expect(told()).toEqual(['p1']);
 });

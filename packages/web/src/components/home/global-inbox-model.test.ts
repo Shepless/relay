@@ -1,6 +1,6 @@
 import type { GlobalInbox, InboxItem } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { highBadge, homeInbox, type HomeScope } from './global-inbox-model';
+import { highBadge, homeInbox, projectFromHost, type HomeScope } from './global-inbox-model';
 
 const item = (entityId: string, occurredAt: number, over: Partial<InboxItem> = {}): InboxItem => ({
   kind: 'completion', entityId, occurrence: '1', title: entityId, subtitle: 'Inbox', occurredAt, readAt: null,
@@ -29,10 +29,12 @@ test('a full head says how many it leaves out, and what is missing or stale is s
   expect(model.unreported).toBe(1);
 });
 
-test('each pill narrows rows and counts alike, and a host alert counts once, under the project it names or the Host', () => {
+test('each pill narrows rows and counts alike, and a host alert counts once, under the project it names or the Host, in Home and in that project\'s own Inbox', () => {
   const high = (entityId: string, at = 1) => item(entityId, at, { priority: 'high' });
+  // a GitHub alert of sleeping project `b`, which the server reads without waking it
+  const pr = item('b#7', 4, { kind: 'github_ci', priority: 'high', canSnooze: false, alertKey: 'highGithubCi' });
   const inbox: GlobalInbox = {
-    host: { items: [{ item: high('sign-in', 9) }, { projectId: 'a', item: high('preview', 8) }, { projectId: 'gone', item: high('ghost') }], snoozed: [] },
+    host: { items: [{ item: high('sign-in', 9) }, { projectId: 'a', item: high('preview', 8) }, { projectId: 'gone', item: high('ghost') }, { projectId: 'b', item: pr }], snoozed: [] },
     projects: [
       // the head carries fewer High items than the engine counted
       head('a', [high('ask'), item('reply', 2, { priority: 'normal' })], { counts: { high: 5 } }),
@@ -44,9 +46,13 @@ test('each pill narrows rows and counts alike, and a host alert counts once, und
     const { rows } = homeInbox(inbox, projects, scope);
     return [rows.map((row) => `${row.project}:${row.item.entityId}${row.host ? '*' : ''}`).sort(), highBadge(inbox, projects, scope)];
   };
-  expect(shown()).toEqual([['A:ask', 'A:preview*', 'A:reply', 'B:held', 'B:shipped', 'Host:sign-in*'], 7]);
+  expect(shown()).toEqual([['A:ask', 'A:preview*', 'A:reply', 'B:b#7*', 'B:held', 'B:shipped', 'Host:sign-in*'], 8]);
   expect(shown({ projectId: 'a' })).toEqual([['A:ask', 'A:preview*', 'A:reply'], 5]);
   expect(shown('host')).toEqual([['Host:sign-in*'], 1]);
+  expect(shown({ projectId: 'b' })).toEqual([['B:b#7*', 'B:held', 'B:shipped'], 2]);
+  // the project's own Inbox takes only what its engine does not know of
+  const own = projectFromHost(inbox, 'b');
+  expect([own.rows.map((row) => row.item.entityId), own.high]).toEqual([['b#7'], 2]);
   // the preview is listed, so it is not among what is left out
   expect(homeInbox(inbox, projects).more).toEqual([{ projectId: 'a', project: 'A', count: 3 }]);
 });
