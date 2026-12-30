@@ -43,7 +43,7 @@ async function queued(...slices: Record<string, string>[][]) {
   for (const { sliceId } of builds.slice(1)) await runner.run(sliceId);
   const deps = { conn, worktrees };
   const lane = { branch: 'main', base: sh(repo.repo, 'rev-parse', 'main') };
-  return { conn, deps, lane, builds, stack: () => stackBatch(deps, lane, builds[0]!, signal, () => false) };
+  return { conn, deps, lane, builds, stack: () => stackBatch(deps, lane, builds[0]!, signal, () => false, () => undefined) };
 }
 
 const tipOf = (branch: string): string => sh(repo.repo, 'rev-parse', branch);
@@ -62,7 +62,7 @@ test('stacks up to four slices in queue order, keeping each range and moving no 
   const before = sh(repo.repo, 'for-each-ref', 'refs/heads');
 
   const moved = { ...lane, base: tipOf('main') };
-  const batch = await stackBatch(deps, moved, builds[0]!, signal, () => false);
+  const batch = await stackBatch(deps, moved, builds[0]!, signal, () => false, () => undefined);
 
   const members = batch!.members;
   expect(members.map((member) => member.sliceId)).toEqual(['s1', 's2', 's3', 's4']);

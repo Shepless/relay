@@ -105,8 +105,9 @@ test('the merge queue keeps FIFO order across a crash, holds a conflict, release
 
   // s2 gave way at once (s3 landed meanwhile), had each of its three conflict resolutions (scripted here, so nothing changed), re-entering the queue after each.
   expect(woken).toEqual(['s1', 's2', 's3', 's2']);
-  expect(landed.map((event) => [event.sliceId, event.retested])).toEqual([['s1', false], ['s3', true]]);
-  expect(retested).toEqual([{ branch: 'relay/s3', files: ['s3.txt', 'shared.txt'], installed: false }]);
+  // No project check is set: s3 is rebased and lands with no check run on it, claiming none.
+  expect(landed.map((event) => [event.sliceId, event.retested])).toEqual([['s1', false], ['s3', false]]);
+  expect(retested).toEqual([]);
   // A conflict its resolutions did not fix: held for the owner, with the file it conflicted on.
   expect(sliceRow(after, 's2')).toMatchObject({ state: 'active', step: 'merge', hold: { code: 'merge_failed', detail: { files: ['shared.txt'] } } });
   expect(lastError(after, 's2')).toEqual({ error: expect.stringContaining('Gave way in the merge queue') });
@@ -164,6 +165,7 @@ test('a tested build lands by fast-forward with no re-test; one behind a moved m
 
 test('a build rebased by a merge recovery its check has not confirmed is re-tested, never fast-forwarded as tested', async () => {
   const conn = testProject();
+  setCheck(conn);
   const clock = testClock();
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   const { queue, landed, retested } = testQueue(conn, worktrees);
@@ -216,13 +218,109 @@ test('with a project check, a build its workflow never tested is checked before 
   expect(landed.map(({ retested: again }) => again)).toEqual([true]);
 });
 
+/** The merge dispatch's `$.mergeCheck` and `$.mergePhase`, as the live views read them. */
+const mergeMarks = (conn: SqlConnection, sliceId: string): { mergeCheck: unknown; mergePhase: unknown }[] =>
+  conn.prepare(`SELECT json_extract(d.config_json, '$.mergeCheck') AS c, json_extract(d.config_json, '$.mergePhase') AS p FROM step_dispatches AS d
+    JOIN pipeline_runtime AS r ON r.run_id = d.run_id WHERE r.slice_id = ? AND d.step_name = 'merge' ORDER BY d.rowid`).all(sliceId)
+    .map((row) => { const { c, p } = row as { c: string | null; p: string | null }; return { mergeCheck: c && JSON.parse(c), mergePhase: p }; });
+
+/**
+ * Follows `conn`'s committed changes as the live views do: each merge dispatch's phases in order, and each slice change
+ * with its queue position then and whether a merge dispatch of its run existed (`dispatched`) or was still open (`merging`).
+ */
+function watchMerges(conn: ReturnType<typeof testProject>) {
+  const phases = new Map<string, { sliceId: string; seen: unknown[] }>();
+  const queue: { sliceId: string; queued: boolean; dispatched: boolean; merging: boolean }[] = [];
+  conn.onChange(({ table, entityId }) => {
+    if (table === 'step_dispatches') {
+      const row = conn.prepare(`SELECT r.slice_id AS sliceId, json_extract(d.config_json, '$.mergePhase') AS phase FROM step_dispatches AS d
+        JOIN pipeline_runtime AS r ON r.run_id = d.run_id WHERE d.id = ?`).get(entityId) as { sliceId: string; phase: string | null } | undefined;
+      if (!row?.phase) return;
+      const entry = phases.get(String(entityId)) ?? { sliceId: row.sliceId, seen: [] };
+      if (entry.seen.at(-1) !== row.phase) entry.seen.push(row.phase);
+      phases.set(String(entityId), entry);
+    } else if (table === 'slices') {
+      const row = conn.prepare(`SELECT r.merge_queue_seq IS NOT NULL AS queued, count(d.id) AS dispatched, count(d.id) FILTER (WHERE d.ended_at IS NULL) AS merging
+        FROM pipeline_runtime AS r LEFT JOIN step_dispatches AS d ON d.run_id = r.run_id AND d.step_name = 'merge' WHERE r.slice_id = ?`).get(entityId) as
+        { queued: number | null; dispatched: number; merging: number };
+      queue.push({ sliceId: String(entityId), queued: row.queued === 1, dispatched: row.dispatched > 0, merging: row.merging > 0 });
+    }
+  });
+  return {
+    phasesOf: (sliceId: string): unknown[][] => [...phases.values()].filter((each) => each.sliceId === sliceId).map((each) => each.seen),
+    /** Whether the slice was announced as it took its queue position (before any merge of it) and as it gave it up (mid-merge). */
+    announced: (sliceId: string): { took: boolean; freed: boolean } => ({
+      took: queue.some((each) => each.sliceId === sliceId && each.queued && !each.dispatched),
+      freed: queue.some((each) => each.sliceId === sliceId && !each.queued && each.merging),
+    }),
+  };
+}
+
+test('merge-basis-recorded: a failing check records whether it ran on the build as built or after a rebase, and phases follow the merge', async () => {
+  const conn = testProject();
+  setCheck(conn);
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const checked: { phase: unknown; head: string }[] = [];
+  const { queue } = testQueue(conn, worktrees, [false, false], (context) => {
+    const path = String(worktrees.buildFor(context.runId)?.path);
+    checked.push({ phase: mergeMarks(conn, context.sliceId).at(-1)?.mergePhase, head: sh(path, 'rev-parse', 'HEAD') });
+  });
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
+  const startUntested = async (sliceId: string, file: string): Promise<string> => {
+    addSlice(conn, sliceId);
+    runner.start(sliceId, { ...FLOW, steps: FLOW.steps.filter((step) => step.step_type !== 'command') });
+    const { path } = await worktrees.createBuild(String(runtimeRow(conn, sliceId).run_id), `relay/${sliceId}`);
+    commit(path, { [file]: file }, sliceId);
+    // A merge commit in the build: a rebase would flatten it, so a check of the build as built must run on it untouched.
+    sh(path, 'checkout', '--quiet', '-b', `side-${sliceId}`);
+    commit(path, { [`side-${file}`]: file }, 'side');
+    sh(path, 'checkout', '--quiet', `relay/${sliceId}`);
+    sh(path, 'merge', '--quiet', '--no-ff', '-m', 'merge side', `side-${sliceId}`);
+    while (sliceRow(conn, sliceId).step !== 'merge') await runner.advance(sliceId);
+    return sh(path, 'rev-parse', 'HEAD');
+  };
+  const failureKinds = (): unknown[] => conn.prepare("SELECT failure_kind AS kind FROM step_dispatches WHERE step_name = 'merge' ORDER BY rowid").all();
+  const s1Tip = await startUntested('s1', 'a.txt');
+  await runner.advance('s1');
+  expect(mergeMarks(conn, 's1')).toEqual([{ mergeCheck: { basis: 'as_built' }, mergePhase: 'checking' }]);
+  expect(checked.at(-1)).toMatchObject({ phase: 'checking', head: s1Tip });
+
+  await startUntested('s2', 'b.txt');
+  commit(repo.repo, { 'moved.txt': 'm' }, 'moved on');
+  const moved = sh(repo.repo, 'rev-parse', 'main');
+  await runner.advance('s2');
+  expect(mergeMarks(conn, 's2')).toEqual([{ mergeCheck: { basis: 'rebased' }, mergePhase: 'rechecking' }]);
+  // Checked on the build replayed onto the moved main.
+  expect(checked.at(-1)?.phase).toBe('rechecking');
+  expect(sh(repo.repo, 'merge-base', moved, checked.at(-1)!.head)).toBe(moved);
+  expect(failureKinds()).toEqual([{ kind: 'tests_failed' }, { kind: 'tests_failed' }]);
+});
+
+test('checks-off-no-batch: a slice with checks off lands without a check and is never stacked into another slice\'s batch check', async () => {
+  const conn = testProject();
+  setCheck(conn);
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const { queue, retested } = testQueue(conn, worktrees);
+  const off = { ...FLOW, steps: FLOW.steps.map((step) => (step.step_type === 'merge' ? { ...step, checkBeforeMerge: false } : step)) };
+  const { runner, go } = await lineUp(conn, worktrees, queue, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' } }, { flows: { s2: off } });
+
+  await go();
+  expect(await runner.run('s2')).toEqual({ status: 'done' });
+
+  expect(retested.map(({ files }) => files.includes('b.txt'))).toEqual([false]);
+  expect(conn.prepare("SELECT summary FROM step_dispatches WHERE step_name = 'merge' AND outcome = 'succeeded' ORDER BY rowid").all())
+    .toEqual([{ summary: 'Tested again and merged' }, { summary: 'Merged without checks' }]);
+  expect(mergeMarks(conn, 's2').at(-1)?.mergeCheck).toBeNull();
+});
+
 test('a build with no commits is refused, and a shutdown mid-merge keeps the slice its place in the queue', async () => {
   const conn = testProject();
+  setCheck(conn);
   const clock = testClock();
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   // The re-test stops the engine under itself, as `close()` interrupts every dispatch in flight.
   const { queue, landed } = testQueue(conn, worktrees, [false], (context) => runner.interrupt(context.dispatchId, 'The engine stopped'));
-  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
+  const runner = testRunner(conn, checkedAdapters(worktrees, queue), clock);
   await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' } });
   addSlice(conn, 'empty');
   runner.start('empty', FLOW);
@@ -246,6 +344,7 @@ test('a build with no commits is refused, and a shutdown mid-merge keeps the sli
 
 test('work left uncommitted in a build is tested before it lands, again after a failed run, under the slice\'s title', async () => {
   const conn = testProject();
+  setCheck(conn);
   const clock = testClock();
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   // main never moves: only the trailing edit calls for a re-test, and the first one fails.
@@ -297,13 +396,14 @@ test('a re-test is kept as the merge dispatch\'s check run; a failing one is rep
 
 test('main is only fast-forwarded from where it was tested against, and a checkout in the way is named', async () => {
   const conn = testProject();
+  setCheck(conn);
   const clock = testClock();
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   let moveMain = false;
   const { queue, landed } = testQueue(conn, worktrees, [], () => {
     if (moveMain) commit(repo.repo, { 'c.txt': 'c' }, 'someone else');
   });
-  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
+  const runner = testRunner(conn, checkedAdapters(worktrees, queue), clock);
   await startBuilds(conn, runner, worktrees, { s1: { 'shared.txt': 'one\nONE\nthree\n' }, s2: { 'b.txt': 'b' } });
   const main = sh(repo.repo, 'rev-parse', 'main');
 
@@ -364,40 +464,42 @@ test('auto-push-merge-and-batch, auto-push-failure-safe: a direct merge records 
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   const { queue } = testQueue(conn, worktrees);
   const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
-  const merge = async (sliceId: string): Promise<string> => {
+  const merge = async (sliceId: string, before?: () => void): Promise<string> => {
     await startBuilds(conn, runner, worktrees, { [sliceId]: { [`${sliceId}.txt`]: sliceId } });
+    before?.();
     expect(await runner.run(sliceId)).toEqual({ status: 'done' });
     return (conn.prepare("SELECT summary FROM step_dispatches WHERE step_name = 'merge' ORDER BY rowid DESC LIMIT 1").get() as { summary: string }).summary;
   };
 
-  expect(await merge('s1')).toBe('Merged as tested');
+  // No project check is set: nothing is checked, so no landing claims a pass.
+  expect(await merge('s1')).toBe('Merged without checks');
   expect(slice(conn, 's1')).toMatchObject({ landed: 'main', state: null, number: null });
 
   const origin = addOrigin(repo.root, repo.repo);
-  expect(await merge('s2')).toBe('Merged as tested');
+  expect(await merge('s2')).toBe('Merged without checks');
   const pushed = sh(repo.repo, 'rev-parse', 'main');
   expect(sh(origin, 'rev-parse', 'main')).toBe(pushed);
 
   setSettings(conn, 'auto_push = 0');
-  expect(await merge('s3')).toBe('Merged as tested');
+  expect(await merge('s3')).toBe('Merged without checks');
   expect(sh(origin, 'rev-parse', 'main')).toBe(pushed);
 
   // Someone else's commit on origin: the push is rejected, never forced, and the local merge stands.
   setSettings(conn, 'auto_push = 1');
   const theirs = colleaguePush(repo.root, repo.repo, origin, 'main');
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-  expect(await merge('s4')).toMatch(/^Merged as tested\. Warning: merged locally, but main could not be pushed to origin \(.*rejected/);
+  expect(await merge('s4')).toMatch(/^Merged without checks\. Warning: merged locally, but main could not be pushed to origin \(.*rejected/);
   expect([sh(origin, 'rev-parse', 'main'), read(repo.repo, 's4.txt'), sliceRow(conn, 's4').hold]).toEqual([theirs, 's4', null]);
+
+  // main already holds the build (landed before a restart): settled without a check, and still says so.
+  expect(await merge('s5', () => sh(repo.repo, 'merge', '--quiet', '--ff-only', 'relay/s5'))).toMatch(/^Merged without checks/);
 });
 
 test('pull_request mode pushes the slice, opens, edits and auto-merges its pull request, and moves main only to what GitHub merged at once', async () => {
   const origin = addOrigin(repo.root, repo.repo);
   const conn = testProject();
   setSettings(conn, "delivery_mode = 'pull_request'");
-  const replies: Record<string, { ok: true; stdout: string } | { ok: false; reason: string }> = {
-    's1': { ok: true, stdout: '[]' }, 's2': { ok: true, stdout: '[]' }, 's3': { ok: true, stdout: '[{"isCrossRepository":false,"number":9,"url":"https://github.com/o/r/pull/9"}]' },
-  };
-  let current = 's1';
+  let existing = false;
   let autoReply: { ok: true; stdout: string } | { ok: false; reason: string } = { ok: true, stdout: '' };
   // GitHub's squash merge, as another clone pushing its result to origin's main.
   const github = join(repo.root, 'github');
@@ -409,23 +511,41 @@ test('pull_request mode pushes the slice, opens, edits and auto-merges its pull 
     sh(github, 'push', '--quiet', 'origin', 'main');
     return { ok: true, stdout: '' };
   };
-  const { run, calls } = fakeGitHub((args) => {
+  const { run: githubRun, calls } = fakeGitHub((args) => {
     if (args === 'pr merge 9 --squash --delete-branch') return squashed();
-    if (args.startsWith('pr list')) return replies[current];
+    if (args.startsWith('pr list')) return { ok: true, stdout: existing
+      ? '[{"isCrossRepository":false,"number":9,"url":"https://github.com/o/r/pull/9"}]' : '[]' };
     if (args.startsWith('pr create')) return { ok: true, stdout: 'https://github.com/o/r/pull/7\n' };
-    if (args.startsWith('pr edit')) return { ok: true, stdout: '' };
     if (args.includes('--auto')) return autoReply;
     return { ok: true, stdout: '' };
   });
+  let interruptAt: string | undefined;
+  let dispatch: ReturnType<WorkflowRunner['run']>;
+  const run: RunCommand = async (...command) => {
+    const reply = await githubRun(...command);
+    if (interruptAt && command[1].join(' ').startsWith(interruptAt)) {
+      runner.interrupt(openMerge(), 'The merge step timed out');
+      await dispatch;
+    }
+    return reply;
+  };
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   const { queue, landed } = testQueue(conn, worktrees, [], undefined, run);
   const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
-  await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' }, s3: { 'c.txt': 'c' } });
+  const watched = watchMerges(conn);
+  const openMerge = (): string => (conn.prepare("SELECT id FROM step_dispatches WHERE step_name = 'merge' AND ended_at IS NULL").get() as { id: string }).id;
+  await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' }, s3: { 'c.txt': 'c' }, s4: { 'd.txt': 'd' } });
   const main = sh(repo.repo, 'rev-parse', 'main');
+  const summaryOf = (sliceId: string): unknown => conn.prepare(`SELECT d.summary FROM step_dispatches AS d
+    JOIN pipeline_runtime AS r ON r.run_id = d.run_id WHERE r.slice_id = ? AND d.step_name = 'merge' ORDER BY d.rowid DESC LIMIT 1`).get(sliceId);
 
   // Manual merge: the pull request is opened and stays open.
   expect(await runner.run('s1')).toEqual({ status: 'done' });
   expect(slice(conn, 's1')).toEqual({ branch: 'relay/slice-s1', number: 7, url: 'https://github.com/o/r/pull/7', state: 'open', landed: null });
+  // No project check is set: the open pull request says so, and its merge phases ran in order.
+  expect(summaryOf('s1')).toEqual({ summary: 'Opened pull request #7; the project check was skipped' });
+  expect(watched.phasesOf('s1')).toEqual([['pushing', 'opening_pr']]);
+  expect(watched.announced('s1')).toEqual({ took: true, freed: true });
   expect(sh(origin, 'log', '-1', '--format=%s', 'relay/slice-s1')).toBe('s1');
   expect(conn.prepare("SELECT pr_pushed_sha AS sha FROM slices WHERE id = 's1'").get()).toEqual({ sha: sh(origin, 'rev-parse', 'relay/slice-s1') });
   expect(calls).toContain('git fetch origin main');
@@ -433,19 +553,19 @@ test('pull_request mode pushes the slice, opens, edits and auto-merges its pull 
 
   // Auto-merge in a repository that refuses it: noted, not failed.
   setSettings(conn, "pr_merge_mode = 'auto'");
-  current = 's2';
   autoReply = { ok: false, reason: 'Auto merge is not allowed for this repository' };
   expect(await runner.run('s2')).toEqual({ status: 'done' });
   expect(slice(conn, 's2')).toMatchObject({ number: 7, state: 'open', landed: null });
 
   // An open pull request is edited; nothing left to wait for merges it at once, which lands the slice on the target.
-  current = 's3';
+  existing = true;
   autoReply = { ok: false, reason: 'Pull request is in clean status' };
   const afterAuto = calls.length;
   expect(await runner.run('s3')).toEqual({ status: 'done' });
   expect(calls.slice(afterAuto).some((call) => call.startsWith('gh pr edit 9'))).toBe(true);
   expect(calls.at(-2)).toBe('gh pr merge 9 --squash --delete-branch');
   expect(slice(conn, 's3')).toMatchObject({ number: 9, state: 'merged', landed: 'main' });
+  expect(summaryOf('s3')).toEqual({ summary: 'Merged without checks in pull request #9' });
 
   // Fetched and fast-forwarded (main is checked out, so its files follow), and recorded as where the slice landed.
   const merged = sh(github, 'rev-parse', 'HEAD');
@@ -453,6 +573,19 @@ test('pull_request mode pushes the slice, opens, edits and auto-merges its pull 
   expect(landed).toEqual([{ sliceId: 's3', from: main, to: merged, paths: ['c.txt'], retested: false }]);
   expect(sh(repo.repo, 'branch', '--list', 'relay/slice-*')).toBe('');
   expect(worktrees.buildFor(String(runtimeRow(conn, 's1').run_id))).toBeUndefined();
+
+  // Hold each response until the watchdog has closed the dispatch, including both list outcomes.
+  const merging = vi.spyOn(queue, 'run');
+  for (const [pending, found] of [['pr create', false], ['pr list', false], ['pr list', true], ['pr merge 7 --auto', false]] as const) {
+    existing = found;
+    interruptAt = pending;
+    const before = calls.length;
+    dispatch = runner.run('s4');
+    await dispatch;
+    await Promise.allSettled([merging.mock.results.at(-1)?.value as unknown]);
+    expect.soft(calls.slice(before).at(-1)).toEqual(expect.stringContaining(`gh ${pending}`));
+    expect(conn.prepare("SELECT pr_pushed_sha AS sha FROM slices WHERE id = 's4'").get()).toEqual({ sha: sh(origin, 'rev-parse', 'relay/slice-s4') });
+  }
 });
 
 test('a pull request GitHub merges at once stays open while local changes keep its commits off the local target', async () => {
@@ -501,6 +634,7 @@ test('re-delivering a slice refuses to overwrite a colleague’s commit on its p
 test('pull_request mode rebases a build onto origin/main, re-tests it, and gives way on a conflict', async () => {
   const origin = addOrigin(repo.root, repo.repo);
   const conn = testProject();
+  setCheck(conn);
   setSettings(conn, "delivery_mode = 'pull_request'");
   const { run } = fakeGitHub((args) => (args.startsWith('pr list') ? { ok: true, stdout: '[]' } : { ok: true, stdout: 'https://github.com/o/r/pull/3\n' }));
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
@@ -526,9 +660,10 @@ test('pull_request mode rebases a build onto origin/main, re-tests it, and gives
 test('milestone_branch mode lands slices one after another on the milestone branch, its preview worktree following, and main stays put', async () => {
   const conn = testProject();
   setSettings(conn, "delivery_mode = 'milestone_branch'");
+  setCheck(conn);
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   const { queue, landed, retested } = testQueue(conn, worktrees);
-  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
+  const runner = testRunner(conn, checkedAdapters(worktrees, queue), testClock());
   await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' } });
   const main = sh(repo.repo, 'rev-parse', 'main');
 
@@ -652,12 +787,19 @@ test.each(['direct', 'milestone_branch'])('slices queued on one %s lane merge in
   const quick: Record<string, Record<string, string>> = mode === 'direct' ? {} : { q: { 'q.txt': 'q' } };
   const origin = addOrigin(repo.root, repo.repo);
   sh(origin, 'config', 'core.logAllRefUpdates', 'always');
+  const watched = watchMerges(conn);
   const { runner, go } = await lineUp(conn, worktrees, live.steps.merge, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' }, ...quick }, { lands: preview });
+  // Both took their queue positions before any merge ran, and live views heard of each at once.
+  expect([watched.announced('s1').took, watched.announced('s2').took]).toEqual([true, true]);
 
   await go();
   expect(await runner.run('s2')).toEqual({ status: 'done' });
 
   expect(read(repo.root, 'checked')!.split(/[\0\s]+/).filter(Boolean)).toEqual(['a.txt', 'b.txt']);
+  // The head's merge moves through each phase in order; s2, landed by it, settles with none and frees its place.
+  expect(watched.phasesOf('s1')).toEqual([['rebasing', 'batch_checking', 'landing', 'pushing']]);
+  expect(watched.phasesOf('s2')).toEqual([]);
+  expect([watched.announced('s1').freed, watched.announced('s2').freed]).toEqual([true, true]);
   expect(sh(repo.repo, 'log', '--format=%s', '-3', branch)).toBe('s2\ns1\nmoved on');
   expect(conn.prepare('SELECT slice_id AS sliceId FROM check_runs').all()).toEqual([{ sliceId: 's1' }]);
   expect(new EfficiencyStore(conn).checkStats({ since: 0, until: 10 })).toMatchObject([{ phase: 'merge_retest', runs: 1 }]);

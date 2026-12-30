@@ -77,8 +77,9 @@ interface Queued extends BatchSlice {
 
 /** Waiting at its merge step with nothing of it under way. */
 function waitsToMerge({ step, workflow, runnable, running }: Queued): boolean {
-  const { steps } = JSON.parse(workflow) as { steps: { step_name: string; step_type: string }[] };
-  return runnable === 1 && running === 0 && steps.some((each) => each.step_name === step && each.step_type === 'merge');
+  const { steps } = JSON.parse(workflow) as { steps: { step_name: string; step_type: string; checkBeforeMerge?: boolean }[] };
+  // A slice with checks off is never stacked into another's batch check: it ends the batch.
+  return runnable === 1 && running === 0 && steps.some((each) => each.step_name === step && each.step_type === 'merge' && each.checkBeforeMerge !== false);
 }
 
 /** Which local branch a delivery lands on: the target, or one milestone's; null for a pull request, which never batches. */
@@ -156,9 +157,10 @@ async function stackOne(path: string, onto: string, candidate: Candidate, signal
 /**
  * Stacks the slices waiting behind `head` onto it in its worktree. Null when there is nothing to batch (the head is then
  * back on its branch, to merge alone); a follower that cannot join is left out and stays queued.
+ * `replaying` is called once, just before the first commit is replayed.
  */
 export async function stackBatch(
-  deps: BatchDeps, lane: BatchLane, head: BatchSlice, signal: AbortSignal, alone: (runId: string) => boolean,
+  deps: BatchDeps, lane: BatchLane, head: BatchSlice, signal: AbortSignal, alone: (runId: string) => boolean, replaying: () => void,
 ): Promise<Batch | null> {
   const waiting = followers(deps.conn, head, alone);
   const own = deps.worktrees.buildFor(head.runId);
@@ -170,6 +172,7 @@ export async function stackBatch(
   if (!first) return null;
   const members: BatchMember[] = [];
   try {
+    replaying();
     const led = await stackOne(path, lane.base, first, signal);
     if (led) {
       let tip = led.to;

@@ -395,6 +395,7 @@ export class WorkflowRunner {
       if (rt.mergeQueueSeq === null) {
         queued = { ...rt, mergeQueueSeq: this.store.nextMergeSeq() };
         this.store.saveCounters(rt.sliceId, queued, this.now());
+        this.conn.changed('slices', rt.sliceId); // live queue counts follow a position taken
       }
       return this.store.mergeHead() === queued.mergeQueueSeq ? queued : null;
     });
