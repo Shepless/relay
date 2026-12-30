@@ -1,24 +1,8 @@
 // Reads a build worktree's setup (the project's saved Setup) and where its stamp is kept, for `execution/setup-runner`.
 import { readSetup, type SqlConnection } from '@relay-v3/storage';
-import { WorktreeSetupError, type BuildRecipe } from '../execution/workspace-setup';
 import type { WorkspaceInput } from '../execution/setup-runner';
 import { ENVIRONMENT_FILE } from '@relay-v3/contract';
 import { gitStatus, runGit, type GitProject } from './git';
-import { RecipeStore } from '../recipes/store';
-
-const texts = (value: unknown): string[] => (Array.isArray(value) ? value.filter((each): each is string => typeof each === 'string') : []);
-
-/** The saved build recipe, or an empty one when none is saved; a recipe that does not read throws. */
-export function readBuildRecipe(conn: SqlConnection): BuildRecipe {
-  let saved: Record<string, unknown> | null;
-  try {
-    saved = new RecipeStore(conn).read('build');
-  } catch (error) {
-    throw new WorktreeSetupError('read recipe:build', error instanceof Error ? error.message : String(error));
-  }
-  const fields = saved ?? {};
-  return { install: texts(fields.install), link: texts(fields.link), copy: texts(fields.copy) };
-}
 
 /** The stamp of the working copy at `dir`: inside its own git folder, so it is never committed and goes with the worktree. */
 export async function workspaceStampFile(dir: string): Promise<string> {
