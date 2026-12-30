@@ -709,6 +709,20 @@ test('chat.open for the Lead never lands on a closed or archived primary Lead ch
   expect(primary()).toEqual([sessionId]);
 });
 
+test('Ask Lead creates the primary chat on first use and appends later questions to it in order', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'askLead', topic: 'Build failure' });
+  const leads = () => engine.conn.prepare("SELECT id, is_primary_lead FROM sessions WHERE agent_name = 'Lead'").all();
+  expect(leads()).toEqual([{ id: sessionId, is_primary_lead: 1 }]);
+
+  const milestoneId = '00000000-0000-4000-8003-000000000036' as MilestoneId;
+  expect(await rpc(engine, 'chat.open', { kind: 'askLead', topic: 'Release', milestoneId, note: 'Plan the work.' })).toEqual({ sessionId });
+  expect(leads()).toHaveLength(1);
+  const { queued } = await rpc(engine, 'chat.queue', { op: 'list', sessionId });
+  expect(queued.map((message) => message.text)).toEqual(['About Build failure.', `About Release (milestone ${milestoneId}).\n\nPlan the work.`]);
+});
+
 test('a chat with no title takes the first non-empty line of its first message, cut to 120 characters, once; the primary Lead chat keeps its name', async () => {
   const engine = testEngine();
   made.push(engine);

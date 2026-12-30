@@ -276,7 +276,10 @@ export class ChatWrites {
       case 'askLead': {
         const about = [input.sliceId && `slice ${input.sliceId}`, input.milestoneId && `milestone ${input.milestoneId}`].filter(Boolean);
         const text = [`About ${input.topic}${about.length ? ` (${about.join(', ')})` : ''}.`, input.note].filter(Boolean).join('\n\n');
-        return { sessionId: this.start(LEAD, text, input.topic) };
+        const id = this.primaryLead();
+        const stored = this.queue.store({ text });
+        this.conn.transaction(() => this.append(id, stored, false));
+        return { sessionId: id };
       }
       case 'resume':
         return { sessionId: input.mode === 'fresh' ? this.fresh(input.sessionId) : this.reopen(input.sessionId) };
@@ -583,7 +586,8 @@ export class ChatWrites {
   }
 
   /** A new chat with `agent`, its first message `prompt` when one is given. */
-  private start(agent: string, prompt: string | undefined, title = prompt?.split('\n')[0]?.trim() ?? ''): SessionId {
+  private start(agent: string, prompt: string | undefined): SessionId {
+    const title = prompt?.split('\n')[0]?.trim() ?? '';
     const stored = prompt ? this.queue.store({ text: prompt }) : null;
     return this.conn.transaction(() => {
       const id = this.insert(agent, title);

@@ -64,9 +64,11 @@ function subject(opts: { online?: boolean; association?: string; origin?: string
   const bases: (string | undefined)[] = [];
   const kicked: string[] = [];
   const pairing = { start: async (sessionId: string, _link: unknown, inTx?: () => void, baseCommit?: string) => { paired.push(sessionId); bases.push(baseCommit); conn.transaction(() => { registerWorktreeSession(conn, { sessionId }, 5); inTx?.(); }); return undefined as never; } };
+  const queue = new ChatQueue(conn, blobs, () => 5);
+  const chats = new ChatWrites(conn, queue, () => 5);
   const github = new GithubActions({
     conn, recordsDir: join(dir, 'records'), repoDir: REPO, now: () => 5, run, starter: new WorkStarter(conn, pipeline, () => null, () => 5, pairing),
-    chats: new ChatWrites(conn, new ChatQueue(conn, blobs, () => 5), () => 5),
+    chats,
     // A chat is run only once what it works in exists: a pairing chat's turn after its workspace.
     kick: (sessionId) => void kicked.push(paired.includes(sessionId) ? `${sessionId} in its workspace` : sessionId),
     fetchBranch: (branch) => Promise.resolve(branch === 'fix-branch' ? state.branchHead : null),
@@ -76,7 +78,16 @@ function subject(opts: { online?: boolean; association?: string; origin?: string
   const count = (table: string): number => (conn.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
   const snapshot = (path: string): string => readFileSync(join(dir, 'records', path), 'utf8');
   const link = () => conn.prepare('SELECT record_path AS path, slice_id AS sliceId, milestone_id AS milestoneId, kind, pr_number AS pr, pr_branch AS branch, meta_json AS meta FROM external_links').get() as Record<string, string | number | null>;
-  return { conn, github, state, paired, bases, kicked, count, snapshot, link, blobs };
+  const primaryLead = () => {
+    const { sessionId } = chats.open({ kind: 'lead' });
+    const expectMessage = (excerpt: string) => {
+      expect(conn.prepare("SELECT id, is_primary_lead FROM sessions WHERE agent_name = 'Lead' OR is_primary_lead = 1").all())
+        .toEqual([{ id: sessionId, is_primary_lead: 1 }]);
+      expect(queue.list(sessionId)).toMatchObject([{ text: expect.stringContaining(excerpt) }]);
+    };
+    return { sessionId, expectMessage };
+  };
+  return { conn, github, state, paired, bases, kicked, count, snapshot, link, blobs, primaryLead };
 }
 
 const issue = searchNode.id as string;
@@ -147,7 +158,7 @@ test('work by the team alone stays on the Quick task workflow', async () => {
 });
 
 test('an issue can start a pairing workspace or a milestone that Lead is asked to plan, each chat run once its work exists', async () => {
-  const { conn, github, paired, bases, kicked, count, link } = subject();
+  const { conn, github, paired, bases, kicked, count, link, primaryLead } = subject();
   const pair = started(await github.importIssue(importOf('worktree', 'p1')));
   expect(pair).toMatchObject({ kind: 'pair', sliceId: null, repeated: false });
   expect(paired).toEqual([pair.sessionId]);
@@ -157,13 +168,13 @@ test('an issue can start a pairing workspace or a milestone that Lead is asked t
   expect(started(await github.importIssue(importOf('worktree', 'p1'))).repeated).toBe(true);
   expect(paired).toHaveLength(1);
 
+  const lead = primaryLead();
   const plan = started(await github.importIssue(importOf('milestone', 'm1')));
   expect(plan).toMatchObject({ kind: 'plan', sliceId: null, repeated: false });
   expect(count('milestones')).toBe(1);
   expect(conn.prepare('SELECT count(*) AS n FROM record_attachments WHERE milestone_id = ?').get(plan.milestoneId)).toEqual({ n: 1 });
-  const lead = conn.prepare("SELECT id FROM sessions WHERE agent_name = 'Lead'").all() as { id: string }[];
-  expect(lead).toHaveLength(1);
-  expect(kicked).toEqual([`${pair.sessionId} in its workspace`, lead[0]!.id]);
+  lead.expectMessage(`(milestone ${plan.milestoneId})`);
+  expect(kicked).toEqual([`${pair.sessionId} in its workspace`, lead.sessionId]);
 
   expect(github.unlink(plan.linkId)).toEqual({ op: 'unlinked', ok: true });
   expect(github.unlink(pair.linkId)).toEqual({ op: 'unlinked', ok: true });
@@ -179,7 +190,7 @@ test('Work Source settings are saved together and read back', () => {
 });
 
 test('a pull-request alert starts a fix on its branch, goes to Lead and refuses a stale alert', async () => {
-  const { conn, github, state, kicked, count, snapshot, link } = subject();
+  const { conn, github, state, kicked, count, snapshot, link, primaryLead } = subject();
   const fingerprint = ciFingerprint((parsePrDetailResponse(PR_DETAIL) as { ok: true; value: Parameters<typeof ciFingerprint>[0] }).value) as string;
   const react = (requestId: string, action: 'quick' | 'lead', over: { alertKind?: 'github_ci' | 'github_review'; fingerprint?: string; ids?: string[] } = {}) =>
     github.reactToPullAlert({ requestId, prNumber: 15247, alertKind: over.alertKind ?? 'github_ci', fingerprint: over.fingerprint ?? fingerprint, action, includeOutsiderCommentIds: over.ids ?? [] });
@@ -197,10 +208,10 @@ test('a pull-request alert starts a fix on its branch, goes to Lead and refuses 
   expect(snapshot(link().path as string)).toContain('govulncheck');
   expect(conn.prepare('SELECT workflow_slug AS w FROM slices').get()).toEqual({ w: 'quick' });
 
-  const lead = started(await react('a2', 'lead'));
-  expect(lead).toMatchObject({ kind: 'pr_fix', sliceId: null });
-  expect(lead.sessionId).not.toBeNull();
+  const lead = primaryLead();
+  expect(started(await react('a2', 'lead'))).toMatchObject({ kind: 'pr_fix', sliceId: null, sessionId: lead.sessionId });
   expect(started(await react('a2', 'lead')).repeated).toBe(true);
+  lead.expectMessage('govulncheck');
   expect(kicked).toEqual([lead.sessionId]);
 });
 
