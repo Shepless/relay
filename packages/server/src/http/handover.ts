@@ -185,6 +185,8 @@ async function unpack(options: HandoverOptions, bundle: string): Promise<string>
     const target = projectDataDir(options.home, projectId);
     try {
       await mkdir(join(target, '..'), { recursive: true });
+      // registering created a fresh, empty project.db there: the handed-over state replaces it
+      await rm(target, { recursive: true, force: true });
       await rename(staging, target);
     } catch (error) {
       options.unregister(projectId);

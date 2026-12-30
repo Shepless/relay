@@ -161,7 +161,7 @@ test('init takes a branch, and a refused setup leaves the folder ready for anoth
 });
 
 test('a staged clone is inspected without being added, and only such a clone can be discarded', async () => {
-  const { handlers, store } = setup();
+  const { handlers, store, home } = setup();
   origin({ 'go.mod': 'module m\n' });
   const before = store.projects.count();
   const staged = await handlers['global.projects.browse']({ op: 'clone', url: URL_ });
@@ -174,7 +174,14 @@ test('a staged clone is inspected without being added, and only such a clone can
   expect([existsSync(staged.path), existsSync(own)]).toEqual([false, true]);
 
   const again = await handlers['global.projects.browse']({ op: 'clone', url: URL_ });
-  await handlers['global.projects.add']({ op: 'folder', path: again.path });
+  const { projectId } = await handlers['global.projects.add']({ op: 'folder', path: again.path });
+  // added with no reviewed setup, it still never imports a committed legacy setup on its first start
+  const conn = openProjectDatabase(join(projectDataDir(home, projectId as string), 'project.db'));
+  try {
+    expect(conn.db.prepare('SELECT local_files_json AS files, legacy_setup AS legacy FROM project_settings').get()).toEqual({ files: '[]', legacy: 'imported' });
+  } finally {
+    conn.db.close();
+  }
   await expect(handlers['global.projects.browse']({ op: 'discardClone', path: again.path })).rejects.toThrow('not a clone');
   expect(existsSync(again.path)).toBe(true);
 });

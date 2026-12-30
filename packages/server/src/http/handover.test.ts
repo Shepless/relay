@@ -22,6 +22,9 @@ function host(running = false) {
     isCold: () => !running,
     register: async (path) => {
       registered.push(path);
+      // as adding a project does: a fresh project.db, which the handed-over one replaces
+      mkdirSync(join(home, 'projects', 'p-new'), { recursive: true });
+      writeFileSync(join(home, 'projects', 'p-new', 'project.db'), 'fresh');
       return 'p-new';
     },
     unregister: () => undefined,

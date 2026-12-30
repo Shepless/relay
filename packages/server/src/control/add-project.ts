@@ -1,8 +1,8 @@
 // Adding a project: the folder picker, staged clones, and `global.projects.add`, which registers a repository in
-// `global.db` and, when the wizard reviewed a setup, first writes it into the new project's `project.db` (no engine of
-// it exists yet, so nothing else has the file open).
+// `global.db` after first creating the new project's `project.db` (no engine of it exists yet, so nothing else has the
+// file open): with the setup the wizard reviewed, or bare but already marked past any legacy setup import.
 import { matchMachine, normalizeProjectChecks, problem, type CheckTrial, type MachineFacts, type ProjectCheck, type ProjectSetupInput, type RpcHandler, type RpcInput, type RpcOutput } from '@relay-v3/contract';
-import { openProjectDatabase, writeProjectSetup, type GlobalStore, type ProjectSetup } from '@relay-v3/storage';
+import { markLegacySetupImported, openProjectDatabase, writeProjectSetup, type GlobalStore, type ProjectSetup } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import { readFile, realpath, rm, stat } from 'node:fs/promises';
@@ -103,13 +103,18 @@ export function addProjectHandlers({ store, projectsDir, home, governor, machine
   // abandoned clones of an earlier run go at start; a failure only leaves them for the next clone's sweep
   void staged?.sweep().catch((error: unknown) => console.warn('Could not remove abandoned clones', error));
 
-  const writeSetup = (projectId: string, setup: ProjectSetup): void => {
-    if (home === undefined) throw new Error('This server was not told its home folder, so the project setup cannot be saved');
+  const writeSetup = (projectId: string, setup: ProjectSetup | undefined): void => {
+    if (home === undefined) {
+      if (setup === undefined) return;
+      throw new Error('This server was not told its home folder, so the project setup cannot be saved');
+    }
     const dataDir = projectDataDir(home, projectId);
     mkdirSync(dataDir, { recursive: true });
     const conn = openProjectDatabase(join(dataDir, 'project.db'), now);
     try {
-      writeProjectSetup(conn, setup);
+      // a brand-new project never reads a committed legacy setup, reviewed or not
+      if (setup === undefined) conn.transaction(() => markLegacySetupImported(conn));
+      else writeProjectSetup(conn, setup);
     } finally {
       conn.db.close();
     }
@@ -118,7 +123,7 @@ export function addProjectHandlers({ store, projectsDir, home, governor, machine
   /** The project's setup, then its row: a failure of either leaves nothing of the project behind. */
   const insert = (projectId: string, name: string, path: string, setup: ProjectSetup | undefined): void => {
     try {
-      if (setup !== undefined) writeSetup(projectId, setup);
+      writeSetup(projectId, setup);
       // TODO(storage): the store picks MAX(position) + 1 in the INSERT once the storage lane allows it
       const last = store.projects.list().at(-1);
       store.projects.add({ id: projectId, name, path, position: last === undefined ? 0 : last.position + 1 });
