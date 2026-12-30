@@ -98,6 +98,41 @@ test('active slices keep their order by run start through step changes, heartbea
   expect(ids(source.load().active)).toEqual([slice(2), slice(3), slice(1)]);
 });
 
+/** Three active slices at the merge step, queued 1..3 (slice 1 the head, with an open dispatch in `phase` and its batch), checks per `checkBeforeMerge`. */
+function mergingEngine(head: { phase: string | null; batch: number[] | null }, checkBeforeMerge?: boolean) {
+  const engine = engineWith([1, 2, 3].map((n) => ({ n, state: 'active', updatedAt: 1 })));
+  const pipeline = JSON.stringify({ steps: [{ step_name: 'merge', step_type: 'merge', enabled: true, ...(checkBeforeMerge === undefined ? {} : { checkBeforeMerge }) }] });
+  for (const n of [1, 2, 3]) {
+    engine.conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at)
+      VALUES ('${RUN(n)}', '${slice(n)}', 'o', '${pipeline}', 'active', 'delivery', ${n}, ${n});
+      INSERT INTO pipeline_runtime (slice_id, run_id, merge_queue_seq, updated_at) VALUES ('${slice(n)}', '${RUN(n)}', ${n}, 1);
+      UPDATE slices SET current_step = 'merge' WHERE id = '${slice(n)}'`);
+  }
+  if (head.phase !== null) {
+    const config = JSON.stringify({ mergePhase: head.phase, ...(head.batch ? { mergeCheck: { basis: 'rebased', slices: head.batch.map(slice) } } : {}) });
+    engine.conn.db.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, workflow_slug, workflow_kind, state, config_json, created_at, updated_at)
+      VALUES ('d1', ?, 'merge', 'merge', 1, 'feature', 'delivery', 'running', ?, 5, 5)`).run(RUN(1), config);
+  }
+  return workRailSource(engine.conn).load().active;
+}
+
+test('slices at the merge step show the queue ahead, and batch heads and followers show batch checking', () => {
+  const idle = mergingEngine({ phase: null, batch: null });
+  expect(idle.map((row) => row.mergeActivity)).toEqual([{ phase: 'queued', count: 0 }, { phase: 'queued', count: 1 }, { phase: 'queued', count: 2 }]);
+  expect(idle[0]).not.toHaveProperty('checksOff');
+
+  const batching = mergingEngine({ phase: 'batch_checking', batch: [1, 2] });
+  expect(batching.map((row) => row.mergeActivity)).toEqual([
+    { phase: 'batch_checking', count: 2 }, { phase: 'batch_checking', count: 2 }, { phase: 'queued', count: 2 },
+  ]);
+  expect(mergingEngine({ phase: 'landing', batch: null })[0]?.mergeActivity).toEqual({ phase: 'landing' });
+});
+
+test('a merge step with checks off is marked, and a slice waiting for a test slot shows no merge phase', () => {
+  expect(mergingEngine({ phase: null, batch: null }, false).every((row) => row.checksOff === true)).toBe(true);
+  expect(mergingEngine({ phase: null, batch: null }, true)[0]).not.toHaveProperty('checksOff');
+});
+
 test('a slice that starts joins the end of the active list and one that finishes leaves the others in place', () => {
   const { engine, source } = runningEngine({ 1: 10, 2: 20, 3: 30 });
   engine.conn.db.exec(`UPDATE slices SET state = 'completed', updated_at = 900 WHERE id = '${slice(2)}'`);
@@ -138,6 +173,7 @@ test('at 100x history the rail loads in 4 indexed statements under 5 ms, at most
   const plan = statements.flatMap((sql) => (engine.conn.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail));
   expect(plan.filter((detail) => /^SCAN s\b/.test(detail))).toEqual([]);
   expect(plan.filter((detail) => detail.includes('TEMP B-TREE'))).toEqual([]);
+  expect(plan.filter((detail) => /^SCAN (ahead|pr|pipeline_runtime)\b/.test(detail))).toEqual([]);
   expect([rail.active.length, rail.queued.length]).toEqual([3, 50]);
 
   const source = workRailSource(engine.conn);

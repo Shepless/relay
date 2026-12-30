@@ -10,7 +10,8 @@ import type { Changes, ViewSource } from './hub';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
 import { searchRoadmap } from './roadmap-search';
 import { carriedReplan, recoveryScopeWarnedSql, returnOrigin, trackVerdict } from './work-rail';
-import { projectTrack, ruledTrackStatus } from './track';
+import { mergeProgressOf, mergeStepOf, projectTrack, ruledTrackStatus } from './track';
+import { isChecksSignOff } from '../pipeline/acceptance-gate';
 
 type Target = RpcInput<'roadmap.item'>;
 /** Where a check run's output is kept; without it a failed check shows the failure its step recorded. */
@@ -28,8 +29,18 @@ const ITEM = { slice: 'SELECT title, spec_markdown AS plan, revision FROM slices
   milestone: 'SELECT title, goal AS plan, revision FROM milestones WHERE id = ?' } as const;
 const SLICE = `SELECT s.id AS sliceId, s.state, s.hold_detail_json AS holdDetail,
     ${HOLD_COLUMNS}, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.current_step AS currentStep,
-    pr.replan_dispatch_id AS replanDispatchId FROM slices AS s ${RUNTIME_JOIN} WHERE s.id = ?`;
-type SliceRow = Omit<SliceDetail, 'hold' | 'holdDetail'> & HoldColumns & { readonly holdDetail: string | null; readonly replanDispatchId: string | null };
+    pr.replan_dispatch_id AS replanDispatchId,
+    CASE WHEN pr.merge_queue_seq IS NOT NULL THEN (SELECT count(*) FROM pipeline_runtime AS ahead WHERE ahead.merge_queue_seq < pr.merge_queue_seq) END AS mergeAhead
+  FROM slices AS s ${RUNTIME_JOIN} WHERE s.id = ?`;
+type SliceRow = Omit<SliceDetail, 'hold' | 'holdDetail'> & HoldColumns
+  & { readonly holdDetail: string | null; readonly replanDispatchId: string | null; readonly mergeAhead: number | null };
+/** The run's open dispatch (through `step_dispatches_active`): the merge phase it records, its batch, and a slot it still waits for. */
+const MERGE_LIVE = `SELECT json_extract(config_json, '$.mergePhase') AS phase, json_extract(config_json, '$.mergeCheck.slices') AS slices,
+    json_extract(config_json, '$.waitingFor') AS waitingFor FROM step_dispatches WHERE run_id = ? AND ended_at IS NULL ORDER BY updated_at DESC LIMIT 1`;
+/** The size of the batch an open merge dispatch (of an active head, through `step_dispatches_active`) is checking this slice in. */
+const BATCH_OF = `SELECT json_array_length(json_extract(config_json, '$.mergeCheck.slices')) AS size FROM step_dispatches
+  WHERE ended_at IS NULL AND json_extract(config_json, '$.mergePhase') = 'batch_checking' AND run_id <> ?
+    AND EXISTS (SELECT 1 FROM json_each(config_json, '$.mergeCheck.slices') WHERE value = ?) LIMIT 1`;
 const parsed = <T>(json: string | null): T | null => (json === null ? null : JSON.parse(json) as T);
 const TASKS_DONE = 'SELECT position FROM slice_checklist WHERE slice_id = ? AND done = 1 ORDER BY position';
 const TASK = 'SELECT c.id, s.revision FROM slice_checklist AS c JOIN slices AS s ON s.id = c.slice_id WHERE c.slice_id = ? AND c.position = ?';
@@ -248,6 +259,28 @@ const REVIEW_OUTCOME: Record<string, Revision['outcome']> = {
   approve: 'approved', approve_with_fixes: 'approved_with_fixes', changes_needed: 'changes', needs_decision: 'needs_decision',
 };
 
+/** Whether the slice is held only for the owner to sign off its remaining checks after its merge check passed. */
+function awaitsSignOff(row: SliceRow): boolean {
+  const hold = holdOf(row);
+  return hold?.code === 'owner_requested' && isChecksSignOff(hold.reason);
+}
+
+/** Live merge progress and the checks-off marker, as the work rail shows them. */
+function mergeProgress(conn: Pick<SqlConnection, 'prepare'>, row: SliceRow, run: LatestRun | undefined): ReturnType<typeof mergeProgressOf> {
+  if (run === undefined || row.state !== 'active') return {};
+  const input = { pipeline: run.pipeline, currentStep: row.currentStep, held: holdOf(row) !== null, waitingForTestSlot: false, ahead: row.mergeAhead, phase: null, batch: null, followerOf: null };
+  // Only a slice standing at its merge step reads the open dispatch; every other slice costs no statement.
+  if (mergeStepOf(run.pipeline)?.step_name !== row.currentStep) return mergeProgressOf(input);
+  return mergeProgressOf({ ...input, ...liveMerge(conn, row, run.id) });
+}
+
+function liveMerge(conn: Pick<SqlConnection, 'prepare'>, row: SliceRow, runId: string) {
+  const live = conn.prepare(MERGE_LIVE).get(runId) as { phase: string | null; slices: string | null; waitingFor: string | null } | undefined;
+  const phase = live?.phase ?? null;
+  const follower = phase === null && row.mergeAhead !== null ? (conn.prepare(BATCH_OF).get(runId, row.sliceId) as { size: number } | undefined)?.size : undefined;
+  return { phase, waitingForTestSlot: live?.waitingFor === 'test_slot', batch: live?.slices ? (JSON.parse(live.slices) as string[]) : null, followerOf: follower ?? null };
+}
+
 /** The latest run's steps and its projected track (order, surviving outcomes, and return arrow); a slice put back to planned (or queued again) waits to be built
  * afresh, so its stopped run's steps are not its track. */
 function latestTrack(
@@ -270,10 +303,11 @@ function latestTrack(
     origin: run.origin,
     scopeWarned: run.scopeWarned === 1,
     stopped: holdOf(row)?.code === 'stopped',
+    awaitingSignOff: awaitsSignOff(row),
   });
   if (track.stepNames.length === 0) return { steps };
   const projected = steps.map((step) => (
-    step.endedAt !== null && !Object.hasOwn(track.stepOutcomes, step.name) && step.status === 'succeeded'
+    step.endedAt !== null && !Object.hasOwn(track.stepOutcomes, step.name) && (step.status === 'succeeded' || (step.status === 'failed' && awaitsSignOff(row) && step.name === row.currentStep))
       ? { ...step, status: 'pending' }
       : step
   ));
@@ -306,6 +340,7 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, li
     ...(stepNames === undefined ? {} : { stepNames }),
     ...(stepOutcomes === undefined ? {} : { stepOutcomes }),
     ...(loopBack === undefined ? {} : { loopBack }),
+    ...mergeProgress(conn, row, run),
     steps,
     ...(lanes.length === 0 ? {} : { lanes }),
     checks, evidence: sliceEvidence(conn, sliceId, latest, blobs), revisions: sliceRevisions(conn, sliceId, checks),

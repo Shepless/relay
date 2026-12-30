@@ -8,14 +8,15 @@
 // The releases at their gate are a statement of their own, read again when a release or a shown one's milestone changes.
 // So are the open A/B tests (their cards, off `runs`, and their trials' sessions), read again only when one of their runs
 // changes or one of their trials opens a session.
-import { enabledSteps, stepOutputOf, type AbTestCard, type LifecycleState, type MilestoneId, type ReviewVerdict, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
+import { enabledSteps, stepOutputOf, type AbTestCard, type LifecycleState, type MilestoneId, type ReviewVerdict, type SliceHold, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
 import { keptIn } from '../pipeline/kept-records';
 import { keepsRecords, lanesOf, parkedStepName, roundOf, shownAttemptOf, stepStatusOf } from '../pipeline/playbook-steps';
 import { REBASE_REPAIR, REPLAN } from '../pipeline/policy';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
-import { projectTrack } from './track';
+import { mergeProgressOf, projectTrack } from './track';
+import { isChecksSignOff } from '../pipeline/acceptance-gate';
 
 type WorkRail = Extract<ViewPatch['view'], { name: 'workRail' }>['value'];
 type RailSlice = WorkRail['active'][number];
@@ -92,6 +93,8 @@ const LIVE_COLUMNS = `pr.run_id AS liveRunId, coalesce(lr.created_at, s.updated_
       ORDER BY attempt DESC LIMIT 1
     ) END) AS stepStartedAt,
     lr.pipeline_json AS pipeline,
+    CASE WHEN pr.merge_queue_seq IS NOT NULL THEN (SELECT count(*) FROM pipeline_runtime AS ahead WHERE ahead.merge_queue_seq < pr.merge_queue_seq) END AS mergeAhead,
+    json_extract(d.config_json, '$.mergePhase') AS mergePhase, json_extract(d.config_json, '$.mergeCheck.slices') AS mergeSlices,
     (${returnOrigin('pr.run_id')}) AS origin,
     (${recoveryScopeWarnedSql('pr.run_id')}) AS scopeWarned,
     (SELECT json_group_object(step, json_array(outcome, resolvedVerdict, elapsedMs)) FROM (
@@ -104,7 +107,7 @@ const LIVE_COLUMNS = `pr.run_id AS liveRunId, coalesce(lr.created_at, s.updated_
       SELECT step_name, outcome, max(0, ended_at - created_at) AS elapsedMs, verdict AS resolvedVerdict, attempt
       FROM step_dispatches WHERE id = (${carriedReplan('pr.run_id', 'pr.replan_dispatch_id')})
     )) AS attempts`;
-const NO_LIVE = 'NULL AS liveRunId, NULL AS runStartedAt, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS activeWorkerId, NULL AS waitingFor, NULL AS stepStartedAt, NULL AS pipeline, NULL AS origin, 0 AS scopeWarned, NULL AS attempts';
+const NO_LIVE = 'NULL AS liveRunId, NULL AS runStartedAt, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS activeWorkerId, NULL AS waitingFor, NULL AS stepStartedAt, NULL AS pipeline, NULL AS mergeAhead, NULL AS mergePhase, NULL AS mergeSlices, NULL AS origin, 0 AS scopeWarned, NULL AS attempts';
 const LIVE_JOIN = `LEFT JOIN step_dispatches AS d ON d.id = (SELECT id FROM step_dispatches WHERE run_id = pr.run_id AND ended_at IS NULL
       ORDER BY updated_at DESC LIMIT 1)
     LEFT JOIN runs AS lr ON lr.id = pr.run_id`;
@@ -235,6 +238,9 @@ interface RailRow extends HoldColumns {
   readonly activeModel: string | null;
   readonly stepStartedAt: number | null;
   readonly pipeline: string | null;
+  readonly mergeAhead: number | null;
+  readonly mergePhase: string | null;
+  readonly mergeSlices: string | null;
   readonly origin: string | null;
   readonly scopeWarned: number;
   readonly attempts: string | null;
@@ -244,21 +250,42 @@ interface RailRow extends HoldColumns {
  * A row's arm, the slice it shows and the run it shows live: its stored columns pass through untouched, but for its hold
  * columns, folded into one hold, and its live columns, kept only when known.
  */
-const railEntry = (row: RailRow): readonly [RailRow['arm'], RailSlice, string | null] => {
-  const { arm, unifiedCode, holdMessage, holdSince, budgetCapReached, liveRunId, runStartedAt, sliceCode, activeEffort, activeRunner, activeModel, activeWorkerId, waitingFor, stepStartedAt, pipeline, origin, scopeWarned, attempts, ...shown } = row;
+const railEntry = (row: RailRow, followers: ReadonlyMap<string, number>): readonly [RailRow['arm'], RailSlice, string | null] => {
+  const { arm, unifiedCode, holdMessage, holdSince, budgetCapReached, liveRunId, runStartedAt, sliceCode, activeEffort, activeRunner, activeModel, activeWorkerId, waitingFor, stepStartedAt, pipeline, mergeAhead, mergePhase, mergeSlices, origin, scopeWarned, attempts, ...shown } = row;
   const hold = holdOf({ ...shown, unifiedCode, holdMessage, holdSince });
   return [arm, { ...shown, hold,
     ...(budgetCapReached === null ? {} : { budgetCapReached: Boolean(budgetCapReached) }),
     ...(runStartedAt === null ? {} : { runStartedAt }), ...(sliceCode ? { sliceCode } : {}), ...(activeEffort ? { activeEffort } : {}),
     ...(activeRunner ? { activeRunner } : {}), ...(activeModel ? { activeModel } : {}), ...(activeWorkerId ? { activeWorkerId } : {}), ...(waitingFor ? { waitingFor } : {}),
-    ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, shown.currentStep, origin, scopeWarned === 1, hold?.code === 'stopped') }, liveRunId];
+    ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, shown.currentStep, origin, scopeWarned === 1, hold?.code === 'stopped',
+      awaitsSignOff(hold)),
+    ...mergeOf({ mergeAhead, mergePhase, mergeSlices, pipeline, currentStep: shown.currentStep, waitingFor, sliceId: shown.sliceId }, hold !== null, followers) }, liveRunId];
 };
 
-function trackOf(pipeline: string | null, attemptsJson: string | null, currentStep: string | null, origin: string | null, scopeWarned: boolean, stopped: boolean): Partial<RailSlice> {
+const awaitsSignOff = (hold: SliceHold | null): boolean => hold?.code === 'owner_requested' && isChecksSignOff(hold.reason);
+
+const mergeOf = (row: Pick<RailRow, 'mergeAhead' | 'mergePhase' | 'mergeSlices' | 'pipeline' | 'currentStep' | 'waitingFor' | 'sliceId'>, held: boolean, followers: ReadonlyMap<string, number>) => mergeProgressOf({
+  pipeline: row.pipeline, currentStep: row.currentStep, held, waitingForTestSlot: row.waitingFor === 'test_slot', ahead: row.mergeAhead, phase: row.mergePhase,
+  batch: batchOf(row.mergeSlices), followerOf: followers.get(row.sliceId) ?? null,
+});
+
+const batchOf = (json: string | null): string[] | null => (json === null ? null : JSON.parse(json) as string[]);
+
+/** Each slice waiting in an active head's batch check, with the size of that batch; the head itself reads its own dispatch. */
+function followersOf(rows: readonly RailRow[]): ReadonlyMap<string, number> {
+  const followers = new Map<string, number>();
+  for (const row of rows) {
+    const batch = batchOf(row.mergeSlices) ?? [];
+    for (const id of batch) if (id !== row.sliceId) followers.set(id, batch.length);
+  }
+  return followers;
+}
+
+function trackOf(pipeline: string | null, attemptsJson: string | null, currentStep: string | null, origin: string | null, scopeWarned: boolean, stopped: boolean, awaitingSignOff: boolean): Partial<RailSlice> {
   const raw = attemptsJson === null ? {} : JSON.parse(attemptsJson) as Record<string, [string | null, ReviewVerdict | null, number | null]>;
   const attempts = Object.fromEntries(Object.entries(raw).map(([step, [outcome, verdict, elapsedMs]]) => [step, { outcome, verdict, elapsedMs }]));
   const { stepNames, stepOutcomes, stepDurationsMs, stepTypes, stepIndex, stepTotal, loopBack } = projectTrack({
-    pipeline, attempts, currentStep, origin, scopeWarned, stopped,
+    pipeline, attempts, currentStep, origin, scopeWarned, stopped, awaitingSignOff,
   });
   if (stepNames.length === 0) return {};
   return {
@@ -473,8 +500,9 @@ class WorkRailSource implements ViewSource<WorkRail> {
     this.shownSlices.clear();
     this.shownMilestones.clear();
     this.liveRuns.clear();
+    const followers = followersOf(rows);
     for (const row of rows) {
-      const [arm, next, liveRunId] = railEntry(row);
+      const [arm, next, liveRunId] = railEntry(row, followers);
       const kept = before.get(next.sliceId);
       arms[arm].push(kept && sameSlice(kept, next) ? kept : next);
       this.shownSlices.add(row.sliceId);

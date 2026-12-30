@@ -23,6 +23,7 @@ afterEach(async () => {
 });
 
 const SLICE = '00000000-0000-4000-8000-0000000000a1' as SliceId;
+const HELD_SLICE = '00000000-0000-4000-8000-0000000000a3' as SliceId;
 const SPARE = '00000000-0000-4000-8000-0000000000a2' as SliceId;
 const RUN = '00000000-0000-4000-8000-0000000000b1';
 const RELEASE_RUN = '00000000-0000-4000-8000-0000000000b2';
@@ -80,6 +81,24 @@ function seedFailedCheck({ conn, blobs }: ReturnType<typeof testEngine>): void {
   conn.prepare(`INSERT INTO check_runs (id, slice_id, dispatch_id, command, cwd, outcome, exit_code, counts_known, passed, failed, output_hash, created_at)
     VALUES (2, ?, 'd1', 'npm test', 'game', 'failed', 1, 1, 2, 1, ?, 16)`).run(SLICE, hash);
 }
+
+test('pipeline.slice shows the merge queue position, batch membership and the checks-off marker', async () => {
+  const engine = engineOf();
+  const pipeline = JSON.stringify({ steps: [{ step_name: 'merge', step_type: 'merge', enabled: true, checkBeforeMerge: false }] });
+  engine.conn.db.exec(`${SEED}
+    UPDATE slices SET hold_code = NULL, hold_message = NULL, hold_since = NULL, hold_detail_json = NULL, current_step = 'merge' WHERE id = '${SLICE}';
+    UPDATE runs SET pipeline_json = '${pipeline}' WHERE id = '${RUN}';
+    UPDATE pipeline_runtime SET merge_queue_seq = 2 WHERE slice_id = '${SLICE}';
+    INSERT INTO slices (id, title, position, state, created_at, updated_at) VALUES ('${HELD_SLICE}', 'Head', 3, 'active', 1, 1);
+    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('${HELD_RUN}', '${HELD_SLICE}', 'H', '{}', 'running', 1, 1);
+    INSERT INTO pipeline_runtime (slice_id, run_id, merge_queue_seq, updated_at) VALUES ('${HELD_SLICE}', '${HELD_RUN}', 1, 1)`);
+  const detail = async () => rpc(engine, 'pipeline.slice', { sliceId: SLICE });
+  expect(await detail()).toMatchObject({ mergeActivity: { phase: 'queued', count: 1 }, checksOff: true });
+  engine.conn.db.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, workflow_slug, workflow_kind, state, config_json, created_at, updated_at)
+    VALUES ('dh', ?, 'merge', 'merge', 1, 'feature', 'delivery', 'running', ?, 5, 5)`)
+    .run(HELD_RUN, JSON.stringify({ mergePhase: 'batch_checking', mergeCheck: { basis: 'rebased', slices: [HELD_SLICE, SLICE] } }));
+  expect(await detail()).toMatchObject({ mergeActivity: { phase: 'batch_checking', count: 2 } });
+});
 
 test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer from project.db', async () => {
   const engine = engineOf();

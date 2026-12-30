@@ -1,8 +1,8 @@
 // Pure projection of a slice run's display track (step order, surviving outcomes, durations, types, and return arrow),
 // shared by `workRail` and `pipeline.slice` so both views always show the same track.
-import { enabledSteps, RESERVED_STEP_NAMES, type ReviewVerdict, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { enabledSteps, RESERVED_STEP_NAMES, type MergeActivity, type MergePhase, type ReviewVerdict, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { approves } from '../pipeline/dual-review';
-import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT } from '../pipeline/policy';
+import { isMergeRepair, REPLAN, RESOLVE_CONFLICT } from '../pipeline/policy';
 
 interface TrackAttempt {
   readonly outcome: string | null;
@@ -17,6 +17,8 @@ interface ProjectTrackInput {
   readonly origin: string | null;
   readonly scopeWarned: boolean;
   readonly stopped: boolean;
+  /** The merge step stopped only to ask the owner to sign off the remaining checks: its check passed, so it is not a failure. */
+  readonly awaitingSignOff?: boolean;
 }
 
 interface ProjectedTrack {
@@ -29,7 +31,7 @@ interface ProjectedTrack {
   readonly loopBack?: { readonly from: string; readonly to: string };
 }
 
-const isMergeRecovery = (name: string): boolean => name === RESOLVE_CONFLICT || name === REBASE_REPAIR;
+const isMergeRecovery = (name: string): boolean => name === RESOLVE_CONFLICT || isMergeRepair(name);
 
 /** A review dispatch's outcome ruled by its verdict: non-approving verdicts count as `failed` on the track. */
 export function ruledTrackStatus(outcome: string, verdict: ReviewVerdict | null): string {
@@ -105,8 +107,13 @@ function loopBackOf(currentStep: string | null, origin: string | null, at: numbe
   return { from: origin, to: currentStep };
 }
 
+/** A merge step stopped for the owner's sign-off reads as the step now running, not as a failure. */
+function dropMergeOutcome(outcomes: Record<string, unknown>, types: ReadonlyMap<string, string>, currentStep: string | null): void {
+  if (currentStep !== null && types.get(currentStep) === 'merge') delete outcomes[currentStep];
+}
+
 /** Project a slice run's display track from its workflow snapshot, latest attempts, current step, and return origin. */
-export function projectTrack({ pipeline, attempts, currentStep, origin, scopeWarned, stopped }: ProjectTrackInput): ProjectedTrack {
+export function projectTrack({ pipeline, attempts, currentStep, origin, scopeWarned, stopped, awaitingSignOff = false }: ProjectTrackInput): ProjectedTrack {
   const succeeded = (name: string): boolean => Object.hasOwn(attempts, name) && attemptOutcome(attempts[name]) === 'succeeded';
   const steps = trackSteps(pipeline, succeeded, currentStep);
   const types = new Map(steps.map((step) => [step.step_name, step.step_type]));
@@ -116,6 +123,7 @@ export function projectTrack({ pipeline, attempts, currentStep, origin, scopeWar
   const originIndex = origin === null ? -1 : names.indexOf(origin);
   const mergeRecovery = origin !== null && isMergeRecovery(origin) && originIndex >= 0 && succeeded(origin);
   const stepOutcomes = stepOutcomesOf({ names, types, attempts, currentStep, origin, at, originIndex, mergeRecovery, scopeWarned, succeeded });
+  if (awaitingSignOff) dropMergeOutcome(stepOutcomes, types, currentStep);
   const stepDurationsMs = names.map((name) => (Object.hasOwn(stepOutcomes, name) ? attempts[name]?.elapsedMs ?? null : null));
   const loopBack = loopBackOf(currentStep, origin, at, originIndex, stopped);
   return {
@@ -126,4 +134,35 @@ export function projectTrack({ pipeline, attempts, currentStep, origin, scopeWar
     ...(at < 0 ? {} : { stepIndex: at + 1, stepTotal: names.length }),
     ...(loopBack === undefined ? {} : { loopBack }),
   };
+}
+
+/** The run's enabled merge step, when it has one. */
+export const mergeStepOf = (pipeline: string | null): WorkflowStep | undefined => workflowStepsOf(pipeline).find((step) => step.step_type === 'merge');
+
+interface MergeProgressInput {
+  readonly pipeline: string | null;
+  readonly currentStep: string | null;
+  readonly held: boolean;
+  readonly waitingForTestSlot: boolean;
+  /** Slices ahead in the merge queue; null when the slice holds no queue position. */
+  readonly ahead: number | null;
+  /** The open merge dispatch's phase and the slices its batch check covers. */
+  readonly phase: string | null;
+  readonly batch: readonly string[] | null;
+  /** The size of the batch of an active head this slice waits in, when it is a follower. */
+  readonly followerOf: number | null;
+}
+
+/** Live merge progress and whether checks are off, from what the views already read: the same for the rail and the slice. */
+export function mergeProgressOf(input: MergeProgressInput): { mergeActivity?: MergeActivity; checksOff?: true } {
+  const merge = mergeStepOf(input.pipeline);
+  const checksOff = merge?.checkBeforeMerge === false ? { checksOff: true as const } : {};
+  if (input.waitingForTestSlot || merge === undefined || input.currentStep !== merge.step_name) return checksOff;
+  if (input.phase !== null) {
+    const count = input.batch === null ? undefined : input.batch.length;
+    return { ...checksOff, mergeActivity: { phase: input.phase as MergePhase, ...(count === undefined ? {} : { count }) } };
+  }
+  if (input.followerOf !== null) return { ...checksOff, mergeActivity: { phase: 'batch_checking', count: input.followerOf } };
+  if (!input.held && input.ahead !== null) return { ...checksOff, mergeActivity: { phase: 'queued', count: input.ahead } };
+  return checksOff;
 }

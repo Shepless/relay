@@ -1,7 +1,7 @@
 import { type ReviewVerdict, type Workflow } from '@relay-v3/contract';
 import { describe, expect, it } from 'vitest';
 import { checkedTemplate } from '../pipeline/fixture';
-import { projectTrack } from './track';
+import { mergeProgressOf, projectTrack } from './track';
 
 type Attempt = { readonly outcome: string | null; readonly verdict?: ReviewVerdict | null; readonly elapsedMs?: number | null };
 
@@ -292,5 +292,30 @@ describe('projectTrack', () => {
     expect(result.stepIndex).toBe(tc.stepIndex);
     expect(result.stepTotal).toBe(tc.stepNames.length);
     expect(result.loopBack).toEqual(tc.loopBack);
+  });
+
+  it('places check_repair and post_rebase_repair before merge, and a merge paused on sign-off is not failed', () => {
+    const track = projectTrack({
+      pipeline: jsonOf(feature), attempts: toAttempts({ build: ok(5), test: ok(6), review: ok(7), check_repair: ok(8), post_rebase_repair: ok(9), merge: fail(3) }),
+      currentStep: 'merge', origin: 'post_rebase_repair', scopeWarned: false, stopped: false,
+    });
+    expect(track.stepNames).toEqual(['build', 'test', 'review', 'check_repair', 'post_rebase_repair', 'merge']);
+    expect(track.stepOutcomes.merge).toBe('failed');
+    expect(projectTrack({
+      pipeline: jsonOf(feature), attempts: toAttempts({ build: ok(5), test: ok(6), review: ok(7), merge: fail(3) }),
+      currentStep: 'merge', origin: null, scopeWarned: false, stopped: false, awaitingSignOff: true,
+    }).stepOutcomes).not.toHaveProperty('merge');
+  });
+});
+
+describe('mergeProgressOf', () => {
+  const base = { pipeline: jsonOf(feature), currentStep: 'merge', held: false, waitingForTestSlot: false, ahead: 2, phase: null, batch: null, followerOf: null };
+  it('reports queue position, an open phase, a batch follower, and nothing when held, waiting for a slot or elsewhere', () => {
+    expect(mergeProgressOf(base)).toEqual({ mergeActivity: { phase: 'queued', count: 2 } });
+    expect(mergeProgressOf({ ...base, phase: 'batch_checking', batch: ['a', 'b'] })).toEqual({ mergeActivity: { phase: 'batch_checking', count: 2 } });
+    expect(mergeProgressOf({ ...base, followerOf: 3 })).toEqual({ mergeActivity: { phase: 'batch_checking', count: 3 } });
+    expect(mergeProgressOf({ ...base, held: true })).toEqual({});
+    expect(mergeProgressOf({ ...base, waitingForTestSlot: true })).toEqual({});
+    expect(mergeProgressOf({ ...base, currentStep: 'build' })).toEqual({});
   });
 });
