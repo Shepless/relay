@@ -10,7 +10,7 @@ import { EmptyState, FlatGroup, FlatList, FlatListRow } from '../relay/Panel';
 import { StatusIcon } from '../relay/Status';
 import { useDraft, useRemote } from '../SettingsPanel';
 import { OsChips } from './OsChips';
-import { dirtySections, draftOf, machineIsOff, problemsOf, ROOT_CWD, savePayload, type CheckRow, type MachineDraft, type SetupDraft, type SetupSection } from './project-setup-draft';
+import { dirtySections, draftOf, machineIsOff, problemsOf, ROOT_CWD, savePayload, type CheckRow, type MachineDraft, type SetupDraft } from './project-setup-draft';
 import { SaveBar } from './SaveBar';
 import { SettingGroup } from './SettingGroup';
 import { SettingRow } from './SettingRow';
@@ -146,41 +146,56 @@ function MachineSetup({ draft, setup, problem, onChange }: MachineProps) {
   );
 }
 
+type Remote<T> = ReturnType<typeof useRemote<T>>;
+const NO_SETUP = { machine: null, workspaceCommand: null, localFiles: [] } as const;
+
 function Loaded({ projectId, setup, tests, onRun, onParallel, running, busy }: {
-  readonly projectId: string; readonly setup: ReturnType<typeof useRemote<RpcOutput<'project.setup'>>>; readonly tests: ReturnType<typeof useRemote<Tests>>;
+  readonly projectId: string; readonly setup: Remote<RpcOutput<'project.setup'>>; readonly tests: Remote<Tests>;
   readonly onRun: () => void; readonly onParallel: (enabled: boolean) => void; readonly running: boolean; readonly busy: boolean;
 }) {
   const socket = useTransport();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | undefined>();
-  const saved = useMemo(() => draftOf(setup.value ?? { machine: null, workspaceCommand: null, localFiles: [] }, tests.value?.checks ?? NO_CHECKS), [setup.value, tests.value?.checks]);
-  const [draft, setDraft] = useDraft(saved);
+  // Setup and checks keep separate drafts: a fresh answer for one (a partial save, a check run) never wipes unsaved edits to the other.
+  const savedSetup = useMemo(() => draftOf(setup.value ?? NO_SETUP, NO_CHECKS), [setup.value]);
+  const savedChecks = tests.value?.checks ?? NO_CHECKS;
+  const [setupDraft, setSetupDraft] = useDraft(savedSetup);
+  const [checks, setChecks] = useDraft(savedChecks);
+  const saved: SetupDraft = { ...savedSetup, checks: savedChecks };
+  const draft: SetupDraft = { ...setupDraft, checks };
   const dirty = dirtySections(saved, draft);
   const problems = problemsOf(draft);
   const invalid = Object.keys(problems).length > 0;
-  const edit = (patch: Partial<SetupDraft>) => { setError(undefined); setDraft({ ...draft, ...patch }); };
+  const edit = (patch: Partial<Omit<SetupDraft, 'checks'>>) => { setError(undefined); setSetupDraft({ ...setupDraft, ...patch }); };
+  const editChecks = (next: readonly CheckRow[]) => { setError(undefined); setChecks(next); };
+  // Save errors show only on the Save bar; each answer is committed as it lands, so a later failure keeps what already saved.
   const save = async () => {
     const payload = savePayload(saved, draft);
     setSaving(true);
     setError(undefined);
-    let failure: string | undefined;
-    const attempt = <T,>(remote: { run: (commit: () => Promise<T>) => Promise<boolean> }, call: () => Promise<T>) =>
-      remote.run(async () => { try { return await call(); } catch (cause) { failure = messageOf(cause); throw cause; } });
-    const setupCall = payload.setup;
-    if (setupCall !== null && !(await attempt(setup, () => socket.call('project.setup', setupCall, projectId)))) { setSaving(false); setError(failure); return; }
-    if (payload.checks !== null) await attempt(tests, () => socket.call('pipeline.tests', { op: 'set', checks: [...payload.checks ?? []] }, projectId));
-    setSaving(false);
-    setError(failure);
+    try {
+      if (payload.setup !== null) {
+        const next = await socket.call('project.setup', payload.setup, projectId);
+        await setup.run(() => Promise.resolve(next));
+      }
+      if (payload.checks !== null) {
+        const next = await socket.call('pipeline.tests', { op: 'set', checks: [...payload.checks] }, projectId);
+        await tests.run(() => Promise.resolve(next));
+      }
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setSaving(false);
+    }
   };
   const setupValue = setup.value;
-  const sectionsLabel = (sections: readonly SetupSection[]) => sections;
   return (
     <>
       <WorkspaceSetup draft={draft} problem={problems['Workspace setup']} onChange={(workspaceCommand) => edit({ workspaceCommand })} />
-      <ChecksGroup tests={tests.value} checks={draft.checks} problem={problems.Checks} dirty={dirty.includes('Checks')} busy={busy} running={running} onChange={(checks) => edit({ checks })} onRun={onRun} onParallel={onParallel} />
+      <ChecksGroup tests={tests.value} checks={checks} problem={problems.Checks} dirty={dirty.includes('Checks')} busy={busy} running={running} onChange={editChecks} onRun={onRun} onParallel={onParallel} />
       <LocalFiles draft={draft} problem={problems['Local files']} onChange={(localFiles) => edit({ localFiles })} />
       {setupValue !== null && <MachineSetup draft={draft} setup={setupValue} problem={problems['Machine setup']} onChange={(machine) => edit({ machine })} />}
-      <SaveBar sections={sectionsLabel(dirty)} saving={saving} invalid={invalid} error={error} onSave={() => void save()} onDiscard={() => { setError(undefined); setDraft(saved); }} />
+      <SaveBar sections={dirty} saving={saving} invalid={invalid} error={error} onSave={() => void save()} onDiscard={() => { setError(undefined); setSetupDraft(savedSetup); setChecks(savedChecks); }} />
     </>
   );
 }
@@ -198,8 +213,8 @@ export function ProjectSetupTab({ projectId }: { readonly projectId: string }): 
       : <div role="status" aria-busy="true" aria-label="Loading setup" className="flex flex-col gap-3"><Skeleton className="h-9 w-full" /><Skeleton className="h-24 w-full" /></div>;
   }
   const value = tests.value;
-  const runAll = () => { setRunning(true); void tests.run(() => socket.call('pipeline.tests', { op: 'run' }, projectId), 'The check could not run').finally(() => setRunning(false)); };
-  // Only the switch's own state is taken from the answer, so unsaved check edits stay.
+  // Run and the switch keep the saved checks' identity, so neither resets the checks draft.
+  const runAll = () => { setRunning(true); void tests.run(async () => ({ ...(await socket.call('pipeline.tests', { op: 'run' }, projectId)), checks: value.checks }), 'The check could not run').finally(() => setRunning(false)); };
   const setParallel = (enabled: boolean) => void tests.run(async () => ({ ...value, parallel: (await socket.call('pipeline.tests', { op: 'setParallel', enabled }, projectId)).parallel }));
   return (
     <div className="flex min-w-0 flex-col gap-2">

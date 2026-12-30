@@ -1,4 +1,4 @@
-import { MAX_PROJECT_CHECKS, setupConfig, type SetupConfig } from '@relay-v3/contract';
+import { normalizeCheckCwd, normalizeProjectChecks, setupConfig, type SetupConfig } from '@relay-v3/contract';
 import type { OsName } from './OsChips';
 
 export const ROOT_CWD = '.';
@@ -17,8 +17,11 @@ export type SetupSection = 'Workspace setup' | 'Checks' | 'Local files' | 'Machi
 
 const NO_MACHINE: MachineDraft = { command: '', path: [], os: [] };
 
-/** A blank folder means the repository root. */
-const normalizedCheck = (row: CheckRow): CheckRow => ({ cwd: row.cwd.trim() || ROOT_CWD, command: row.command.trim() });
+/** The folder as the server stores it (a blank folder is the repository root, `./web/` is `web`); a folder it refuses stays as typed. */
+const normalizedCheck = (row: CheckRow): CheckRow => {
+  const folder = normalizeCheckCwd(row.cwd.trim());
+  return { cwd: folder.ok ? folder.cwd : row.cwd.trim(), command: row.command.trim() };
+};
 const sameList = <T>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((item, at) => item === b[at]);
 const sameChecks = (a: readonly CheckRow[], b: readonly CheckRow[]) => a.length === b.length && a.every((row, at) => row.cwd === b[at]?.cwd && row.command === b[at]?.command);
 
@@ -61,8 +64,9 @@ export function problemsOf(draft: SetupDraft): Partial<Record<SetupSection, stri
     const machine = first(setupConfig.shape.machine.safeParse(machineOf(draft.machine)));
     if (machine) found['Machine setup'] = machine;
   }
-  if (draft.checks.some((row) => row.command.trim() === '')) found.Checks = 'Every check needs a command';
-  else if (draft.checks.length > MAX_PROJECT_CHECKS) found.Checks = `A project has at most ${MAX_PROJECT_CHECKS} checks`;
+  // The server's own rule, so a check Save allows is never refused (unsafe folder, repeated check, blank command, too many).
+  const checks = normalizeProjectChecks(draft.checks.map((row) => ({ cwd: row.cwd.trim(), command: row.command })));
+  if (!checks.ok) found.Checks = checks.reason;
   return found;
 }
 

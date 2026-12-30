@@ -16,11 +16,13 @@ function render() {
   return {
     calls: (name: string) => named(name).map((message) => message.call?.input),
     answer: (name: string, output: object) => act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }))),
+    fail: (name: string) => act(async () => events?.message(JSON.stringify({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message: 'refused' } }))),
   };
 }
 const TESTS = { checks: [{ cwd: '.', command: 'npm test' }, { cwd: 'web', command: 'npm run lint' }, { cwd: 'api', command: 'npm run lint' }], command: null, standing: 'failing', parallel: { enabled: true, collisions: 0 } };
 const SETUP = { machine: null, workspaceCommand: null, localFiles: ['.env'], machines: [] };
 const button = (text: string) => [...document.querySelectorAll('button')].find((each) => each.textContent?.trim() === text) as HTMLButtonElement;
+const input = (label: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`) as HTMLInputElement;
 const type = (label: string, text: string) => act(() => {
   const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`) as HTMLInputElement;
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, text);
@@ -48,6 +50,36 @@ test('saving sends only the edited setup field and leaves checks alone', async (
   act(() => button('Save').click());
   expect(screen.calls('project.setup').at(-1)).toEqual({ op: 'set', workspaceCommand: 'npm ci' });
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }]);
+});
+
+test('when setup saves but checks are refused, the check edits stay, the failure shows once on the Save bar, and Discard clears it', async () => {
+  const screen = render();
+  await screen.answer('project.setup', SETUP);
+  await screen.answer('pipeline.tests', TESTS);
+  type('Workspace setup command', 'npm ci');
+  type('Check command', 'make');
+  await act(async () => button('Save').click());
+  await screen.answer('project.setup', { ...SETUP, workspaceCommand: 'npm ci' });
+  expect(screen.calls('pipeline.tests').at(-1)).toMatchObject({ op: 'set' });
+  await screen.fail('pipeline.tests');
+  expect(input('Check command').value).toBe('make');
+  expect(input('Workspace setup command').value).toBe('npm ci');
+  expect(document.body.textContent).toContain('Not saved');
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  act(() => button('Discard').click());
+  expect(input('Check command').value).toBe('npm test');
+  expect(document.body.textContent).not.toContain('Not saved');
+});
+
+test('running the checks keeps unsaved setup edits', async () => {
+  const screen = render();
+  await screen.answer('project.setup', SETUP);
+  await screen.answer('pipeline.tests', TESTS);
+  type('Workspace setup command', 'npm ci');
+  act(() => button('Run all').click());
+  await screen.answer('pipeline.tests', { ...TESTS, checks: TESTS.checks.map((check) => ({ ...check })), standing: 'passing' });
+  expect(document.body.textContent).toContain('Passing');
+  expect(input('Workspace setup command').value).toBe('npm ci');
 });
 
 test('a configured machine setup shows compatible computers, or an amber warning when none matches', () => {

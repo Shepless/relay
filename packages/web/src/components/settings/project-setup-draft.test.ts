@@ -7,6 +7,7 @@ const edit = (patch: Partial<SetupDraft>): SetupDraft => ({ ...saved, ...patch }
 test('only the sections that differ are dirty, and blank spacing or a blank folder is not a change', () => {
   expect(dirtySections(saved, saved)).toEqual([]);
   expect(dirtySections(saved, edit({ workspaceCommand: ' npm ci ', checks: [{ cwd: ' ', command: ' npm test ' }] }))).toEqual([]);
+  expect(dirtySections(draftOf({ machine: null, workspaceCommand: 'npm ci', localFiles: ['.env'] }, [{ cwd: 'web', command: 'npm test' }]), edit({ checks: [{ cwd: './web/', command: 'npm test' }] }))).toEqual([]);
   expect(dirtySections(saved, edit({ workspaceCommand: 'make', localFiles: ['.env', 'a'], machine: { command: 'x', path: [], os: [] }, checks: [] })))
     .toEqual(['Workspace setup', 'Checks', 'Local files', 'Machine setup']);
 });
@@ -28,4 +29,6 @@ test('invalid drafts name the section: empty check command, machine folders with
   expect(problemsOf(edit({ machine: { command: '', path: ['bin'], os: [] } }))['Machine setup']).toMatch(/needs a command/);
   expect(problemsOf(edit({ localFiles: ['a', 'a'] }))['Local files']).toBeDefined();
   expect(problemsOf(edit({ localFiles: ['../secret'] }))['Local files']).toBeDefined();
+  expect(problemsOf(edit({ checks: [{ cwd: '.', command: 'npm test' }, { cwd: ' ', command: 'npm test ' }] })).Checks).toMatch(/listed twice/);
+  for (const cwd of ['../x', '/abs', 'a\\b', 'a//b']) expect(problemsOf(edit({ checks: [{ cwd, command: 'make' }] })).Checks).toBeDefined();
 });
