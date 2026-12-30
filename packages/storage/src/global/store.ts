@@ -1,4 +1,5 @@
 import { openConnection } from '../core/connection';
+import { openFromTemplate } from '../core/test-template';
 import { GLOBAL_MIGRATIONS } from '../migrations/global';
 import { migrate, type SqlConnection } from '../migrations/runner';
 import { HostAccessStore } from './host-access';
@@ -65,7 +66,7 @@ export class GlobalStore {
  * closes `conn.db` on shutdown. A failed migration closes the file before it throws.
  */
 export function openGlobalStore(path: string, now: () => number = Date.now): { conn: ReturnType<typeof openConnection>; store: GlobalStore } {
-  const conn = openConnection(path);
+  const conn = openFromTemplate(path, GLOBAL_MIGRATIONS, now) ?? openConnection(path);
   try {
     migrate(conn, GLOBAL_MIGRATIONS, now);
     return { conn, store: new GlobalStore(conn, now) };

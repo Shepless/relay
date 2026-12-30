@@ -1,4 +1,5 @@
 import { openConnection } from '../core/connection';
+import { openFromTemplate } from '../core/test-template';
 import { PROJECT_MIGRATIONS } from '../migrations/project';
 import { migrate } from '../migrations/runner';
 
@@ -8,7 +9,7 @@ import { migrate } from '../migrations/runner';
  * migration closes the file before it throws.
  */
 export function openProjectDatabase(path: string, now: () => number = Date.now): ReturnType<typeof openConnection> {
-  const conn = openConnection(path);
+  const conn = openFromTemplate(path, PROJECT_MIGRATIONS, now) ?? openConnection(path);
   try {
     migrate(conn, PROJECT_MIGRATIONS, now);
   } catch (error) {
