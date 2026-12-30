@@ -103,3 +103,77 @@ test('switching pull-request alerts off clears the watched pull requests, so not
   expect(t.calls).toEqual([]);
   expect(t.store.githubPulls.listDue(Number.MAX_SAFE_INTEGER, 10)).toEqual([]);
 });
+
+const VIEWER = fixture('viewer-pulls') as { data: { rateLimit: { remaining: number; resetAt: string }; viewer: { pullRequests: { nodes: { number: number; repository: { nameWithOwner: string }; isCrossRepository: boolean }[] } } } };
+
+/** One project watching `cli/cli`; the user's own pull requests are 15247 (opened from a fork) and one in a repository nobody watches. */
+function discovery(startAt = 1_000_000) {
+  const clock = { now: startAt };
+  const store = controlStore(clock);
+  store.projects.add({ id: 'w0', name: 'w0', path: '/w/w0', position: 2 });
+  store.githubPulls.setProjectRepo('w0', 'cli/cli');
+  const viewer = structuredClone(VIEWER);
+  viewer.data.viewer.pullRequests.nodes[1] = { ...viewer.data.viewer.pullRequests.nodes[1]!, number: 15247, isCrossRepository: true };
+  const calls: string[] = [];
+  let status: unknown = BATCH;
+  const run: RunGh = async (_args, query) => {
+    const kind = query.includes('reviewThreads(last: 20)') ? 'detail' : query.includes('viewer { login pullRequests') ? 'discover' : 'status';
+    calls.push(kind);
+    return reply(kind === 'discover' ? viewer : kind === 'detail' ? DETAIL : status);
+  };
+  const watcher = new GithubWatcher({ store, run, now: () => clock.now });
+  return { clock, store, viewer, calls, watcher, setStatus: (next: unknown) => { status = next; } };
+}
+
+test('only the signed-in user\'s pull requests in watched repositories are discovered, a fork\'s included, and raise alerts', async () => {
+  const t = discovery();
+  await t.watcher.tick();
+  expect(t.calls).toEqual(['discover', 'status', 'detail']); // teammates' 15422 and 15453 are never asked for
+  expect(t.store.githubPulls.listActiveAlerts().map((a) => [a.prNumber, a.kind])).toEqual([[15247, 'ci'], [15247, 'review']]);
+  expect(t.store.githubPulls.ownersOf('cli/cli', [15247, 15422])).toEqual([{ projectId: 'w0', prNumber: 15247, linked: false, adopted: false }]);
+  t.calls.length = 0;
+  t.clock.now += 3 * MIN;
+  await t.watcher.tick();
+  expect(t.calls).toEqual(['status']); // discovery waits five minutes between looks
+  t.calls.length = 0;
+  t.clock.now += 3 * MIN;
+  await t.watcher.tick();
+  expect(t.calls[0]).toBe('discover');
+});
+
+test('activity from before watching started is quiet on the first look, and anything newer alerts at once', async () => {
+  const before = discovery(Date.parse('2027-01-01T00:00:00Z'));
+  await before.watcher.tick();
+  expect(before.store.githubPulls.listActiveAlerts().map((a) => a.kind)).toEqual(['ci']);
+
+  const after = discovery(Date.parse('2020-01-01T00:00:00Z'));
+  await after.watcher.tick();
+  expect(after.store.githubPulls.listActiveAlerts().map((a) => a.kind)).toEqual(['ci', 'review']);
+});
+
+test('a closed unlinked pull request resolves, a merged linked one waits for its project, and low GitHub budget defers discovery', async () => {
+  const t = discovery();
+  t.store.githubPulls.syncProjectPulls('w0', [{ repo: 'cli/cli', prNumber: 15453, prKind: 'slice', localId: 's', title: 'T', url: 'https://github.com/cli/cli/pull/15453', branch: 'relay/s' }]);
+  await t.watcher.tick();
+
+  const done = structuredClone(BATCH);
+  done.data.repository.pr15247 = { ...done.data.repository.pr15247!, state: 'CLOSED' } as never;
+  done.data.repository.pr15453 = { ...done.data.repository.pr15453!, state: 'MERGED' } as never;
+  t.setStatus(done);
+  t.viewer.data.rateLimit = { remaining: 100, resetAt: new Date(t.clock.now + 30 * MIN).toISOString() };
+  t.clock.now += 6 * MIN;
+  t.calls.length = 0;
+  await t.watcher.tick();
+  expect(t.calls[0]).toBe('discover');
+  expect(t.store.githubPulls.ownersOf('cli/cli', [15247, 15453])).toEqual([{ projectId: 'w0', prNumber: 15453, linked: true, adopted: false }]);
+
+  t.clock.now += 10 * MIN;
+  t.calls.length = 0;
+  await t.watcher.tick();
+  expect(t.calls).not.toContain('discover'); // waiting for GitHub's reset
+
+  t.clock.now += 30 * MIN;
+  t.calls.length = 0;
+  await t.watcher.tick();
+  expect(t.calls[0]).toBe('discover');
+});

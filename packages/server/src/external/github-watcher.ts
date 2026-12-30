@@ -1,5 +1,6 @@
 import {
-  ciFingerprint, conflictFingerprint, GITHUB_PR_DETAIL_QUERY, parsePrDetailResponse, parsePrStatusResponse, prStatusQuery, reviewFingerprint,
+  ciFingerprint, conflictFingerprint, GITHUB_PR_DETAIL_QUERY, GITHUB_VIEWER_PULLS_QUERY, parsePrDetailResponse, parsePrStatusResponse, parseViewerPullsResponse,
+  prStatusQuery, reviewFingerprint,
   settleConflict, type GithubPrDetail, type GithubPrStatus,
 } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
@@ -29,6 +30,12 @@ const BACKOFF_MAX_MS = 60 * 60_000;
 const BATCH = 20;
 /** Most pull requests one tick takes on, so a large backlog is spread over ticks rather than bursting. */
 const DUE_LIMIT = 100;
+/** The signed-in user's own pull requests are looked for this often, in at most three pages of a hundred. */
+const DISCOVER_MS = 5 * 60_000;
+const DISCOVER_PAGES = 3;
+const DISCOVER_PAGE_SIZE = 100;
+/** Below this many GitHub points left, discovery waits for the reset so the status checks of owned pull requests keep their budget. */
+const DISCOVER_MIN_BUDGET = 500;
 const DETAIL_ITEMS = 5;
 const DETAIL_BODY = 240;
 
@@ -54,6 +61,8 @@ export class GithubWatcher {
   private armed = false;
   /** GitHub's limit is per sign-in, so a limit hit by one repository holds back them all until it lifts. */
   private pausedUntil = 0;
+  /** When the next look for the user's own pull requests is due. */
+  private discoverAt = 0;
 
   constructor(private readonly options: GithubWatcherOptions) {}
 
@@ -88,6 +97,8 @@ export class GithubWatcher {
     const { store, now } = this.options;
     if (now() < this.pausedUntil) return;
     try {
+      await this.discover();
+      if (now() < this.pausedUntil) return;
       const byRepo = new Map<string, Due[]>();
       for (const due of store.githubPulls.listDue(now(), DUE_LIMIT)) byRepo.set(due.repo, [...(byRepo.get(due.repo) ?? []), due]);
       // One request at a time, repository by repository: the load never bursts and a limit hit stops the rest at once.
@@ -102,6 +113,37 @@ export class GithubWatcher {
     }
   }
 
+  /** Claims the signed-in user's open pull requests in watched repositories (forks included) with one host-wide query. */
+  private async discover(): Promise<void> {
+    const { store, now } = this.options;
+    if (now() < this.discoverAt || store.githubPulls.watchedRepos().length === 0) return;
+    this.discoverAt = now() + DISCOVER_MS;
+    let after: string | null = null;
+    for (let page = 0; page < DISCOVER_PAGES && !this.stopped; page++) {
+      const found = await this.discoverPage(after);
+      if (found === null) return;
+      store.githubPulls.claimAuthored(found.pulls.map((p) => ({ repo: p.repo, prNumber: p.number, title: p.title, url: p.url, branch: p.branch })));
+      if (found.lowBudget || found.nextCursor === null) return;
+      after = found.nextCursor;
+    }
+  }
+
+  /** One page of the user's pull requests, or null after a failure; low budget moves the next discovery to GitHub's reset. */
+  private async discoverPage(after: string | null) {
+    const { now } = this.options;
+    const reply = await this.graphql(GITHUB_VIEWER_PULLS_QUERY, ['-F', `first=${DISCOVER_PAGE_SIZE}`, ...(after === null ? [] : ['-f', `after=${after}`])]);
+    const parsed = reply.ok ? parseViewerPullsResponse(reply.value) : reply;
+    if (!parsed.ok) {
+      if (parsed.code === 'rate_limited') this.pausedUntil = Math.max(this.pausedUntil, reply.resetAt ?? now() + BACKOFF_BASE_MS);
+      console.error(`relay-server: GitHub watcher: ${parsed.message}`);
+      return null;
+    }
+    const { remaining, resetAt, ...rest } = parsed.value;
+    const lowBudget = remaining !== null && remaining < DISCOVER_MIN_BUDGET;
+    if (lowBudget && resetAt !== null) this.discoverAt = Math.max(this.discoverAt, Date.parse(resetAt) || 0);
+    return { ...rest, lowBudget };
+  }
+
   private async checkBatch(repo: string, batch: readonly Due[]): Promise<void> {
     // Projects may share a repository and so a pull request number; one alias per number keeps the query valid.
     const reply = await this.ask(repo, prStatusQuery([...new Set(batch.map((p) => p.prNumber))]));
@@ -112,6 +154,7 @@ export class GithubWatcher {
       if (this.stopped) return;
       const status = byNumber.get(due.prNumber);
       if (!status) this.gone(due);
+      else if (status.state !== 'OPEN' && !due.linked) this.resolveUnlinked(due);
       else if (!(await this.record(repo, due, status))) return;
     }
   }
@@ -122,6 +165,7 @@ export class GithubWatcher {
     const prior = parseSummary(due.summaryJson);
     const conflicting = settleConflict(prior.conflicting, status.conflicting);
     const open = status.state === 'OPEN';
+    // a closed or merged pull request nobody's slice owns has nothing left to watch; a linked one waits for its project's report
     const { ci, review, conflict } = fingerprints(status, conflicting);
     const changed = ci !== due.ci || review !== due.review || conflict !== due.conflict;
     let detail = prior.detail;
@@ -137,13 +181,19 @@ export class GithubWatcher {
     } else if (changed) detail = null;
     store.githubPulls.recordObservation(due.projectId, due.prNumber, {
       headSha: status.headOid, ci, review, conflict, summary: { conflicting, state: status.state, detail }, nextAt: now() + (open ? POLL_MS : GONE_POLL_MS),
-    });
+    }, { baselineReview: isHistory(due, status) });
     return true;
+  }
+
+  /** An unlinked pull request that closed or merged has nothing left to watch; */
+  private resolveUnlinked(due: Due): void {
+    this.options.store.githubPulls.resolve(due.projectId, due.prNumber);
   }
 
   /** GitHub does not show this pull request: nothing to alert about; its project's next report drops or revives it. */
   private gone(due: Due): void {
     const { store, now } = this.options;
+    if (!due.linked) return this.resolveUnlinked(due);
     store.githubPulls.recordObservation(due.projectId, due.prNumber, {
       headSha: null, ci: null, review: null, conflict: null, summary: { conflicting: null, state: 'GONE', detail: null }, nextAt: now() + GONE_POLL_MS,
     });
@@ -183,6 +233,14 @@ export class GithubWatcher {
     const message = out.code === 0 ? 'GitHub sent an unreadable answer.' : `gh failed: ${stderr.slice(0, 200) || `exit ${out.code}`}`;
     return { ok: false, code: /rate limit/i.test(stderr) ? 'rate_limited' : 'github_error', message, resetAt };
   }
+}
+
+/** A hand-opened pull request's first look stays quiet about conversation older than the project's watching: that is history, not news. */
+function isHistory(due: Due, status: GithubPrStatus): boolean {
+  const { latestReview: review } = status;
+  if (!due.firstCheck || due.linked || due.adopted || review === null || due.watchedSince === null) return false;
+  const at = Math.max(Date.parse(review.at), review.editedAt === null ? 0 : Date.parse(review.editedAt));
+  return at < due.watchedSince;
 }
 
 /** A closed or merged pull request has nothing left to alert about. */
