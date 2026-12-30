@@ -14,7 +14,7 @@ import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
 import { backToBranch, changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit, UNTESTED_REF } from './git';
 import { enableAutoMerge, pushBranch, pushLeaseFor, readPullRequest, runCommand, upsertPullRequest, type RunCommand } from './github';
 import { publishBatch, recoverCarried, stackBatch } from './merge-batch';
-import { ensureMilestoneBranch, fastForwardBranch, pushIfConfigured, syncTargetBranch } from './milestone-branch';
+import { ensureMilestoneBranch, fastForwardBranch, followPushedTip, pushIfConfigured, syncTargetBranch } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
 
 /** A slice that reached `main`: the commits main moved between and the paths that changed, for the dirty-path watchers. */
@@ -102,10 +102,13 @@ export async function fetchRemoteTarget({ project }: Worktrees, run: RunCommand)
   return refOf(project.repoDir, `refs/remotes/origin/${project.mainBranch}`);
 }
 
-/** A pull request's branch as origin has it, fetched first (an explicit refspec, as it is not the target branch); null when origin has none. */
+/**
+ * A pull request's branch as origin has it, fetched now (an explicit refspec, as it is not the target branch); null when
+ * the fetch fails (offline, or the branch is gone), never an older fetch's copy, which may lack what the pull request holds.
+ */
 export async function fetchRemoteBranch({ project }: Worktrees, run: RunCommand, branch: string): Promise<string | null> {
-  await run('git', ['fetch', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], project.repoDir);
-  return refOf(project.repoDir, `refs/remotes/origin/${branch}`);
+  const fetched = await run('git', ['fetch', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], project.repoDir);
+  return fetched.ok ? refOf(project.repoDir, `refs/remotes/origin/${branch}`) : null;
 }
 
 /** Commit message for a slice's work: its title as the subject line and its id in the body. */
@@ -600,15 +603,31 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
         return failed(`Could not push to ${pr.branch}: ${pushed.reason}`);
       }
     }
+    const behind = pr.milestoneId === null ? null : await this.followMilestonePush(pr.branch, tip);
     conn.transaction(() => {
       conn.prepare(SET_PUSHED).run(tip, context.sliceId);
-      if (pr.milestoneId !== null) conn.prepare(SET_MILESTONE_PUSHED).run(tip, pr.milestoneId);
+      // Recorded only while the local milestone branch holds the fix: the milestone's next push leases on it, and a stale
+      // local branch leased on the fix's tip would overwrite the fix (and anyone's commits merged into it).
+      if (pr.milestoneId !== null && behind === null) {
+        conn.prepare(SET_MILESTONE_PUSHED).run(tip, pr.milestoneId);
+        conn.changed('milestones', pr.milestoneId);
+      }
       conn.prepare(SET_DELIVERY).run(pr.branch, pr.number, pr.url, 'open', null, context.sliceId);
       conn.changed('slices', context.sliceId);
     });
     worktrees.setState(build, 'merged');
     await worktrees.remove(build, 'merged');
-    return { outcome: 'succeeded', summary: `Pushed the fix onto pull request #${pr.number}` };
+    const summary = `Pushed the fix onto pull request #${pr.number}`;
+    return { outcome: 'succeeded', summary: behind === null ? summary : `${summary}. Warning: ${behind}` };
+  }
+
+  /** Moves the local milestone branch (and its preview worktree) up to a fix pushed onto its pull request; why it could not, or null. */
+  private async followMilestonePush(branch: string, tip: string): Promise<string | null> {
+    const { worktrees } = this.options;
+    const before = await refOf(worktrees.project.repoDir, `refs/heads/${branch}`);
+    const behind = await followPushedTip(worktrees.project.repoDir, branch, tip);
+    if (behind === null && before !== null && before !== tip) worktrees.events.emit({ type: 'branch.moved', branch });
+    return behind;
   }
 
   /**

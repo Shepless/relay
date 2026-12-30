@@ -77,6 +77,19 @@ export async function fastForwardBranch(repoDir: string, branch: string, from: s
   }
 }
 
+/**
+ * Brings local `branch` up to `tip` after `tip` reached origin another way (a fix pushed onto the milestone's pull request),
+ * by fast-forward where it is checked out, so the next push of the local branch carries `tip`. Null once local holds `tip`
+ * or has no such branch; else why it cannot follow, and origin's `tip` must not be recorded as what Relay pushed.
+ */
+export async function followPushedTip(repoDir: string, branch: string, tip: string): Promise<string | null> {
+  const ref = `refs/heads/${branch}`;
+  const local = await refOf(repoDir, ref);
+  if (local === null || local === tip) return null;
+  if (!(await isAncestor(repoDir, local, tip))) return `local ${branch} has commits origin lacks, so it cannot follow ${tip.slice(0, 12)}`;
+  return fastForwardBranch(repoDir, branch, local, tip, (await otherCheckout(repoDir, ref, null)) ?? undefined);
+}
+
 /** A worktree other than `expected` that has `ref` checked out, or null; one whose folder is gone holds nothing. */
 async function otherCheckout(repoDir: string, ref: string, expected: string | null): Promise<string | null> {
   const listed = (await runGit(repoDir, ['worktree', 'list', '--porcelain'])).split('\n\n').map((block) => block.split('\n'));

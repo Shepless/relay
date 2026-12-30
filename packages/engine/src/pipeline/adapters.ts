@@ -1031,7 +1031,12 @@ async function workplace({ conn, worktrees, now }: LiveDeps, context: StepContex
 async function milestoneBase(conn: SqlConnection, worktrees: Worktrees, sliceId: string): Promise<string | undefined> {
   const delivery = readSliceDelivery(conn, sliceId);
   // A fix for a pull request alert starts from that pull request's latest commit, fetched now.
-  if (delivery?.prFix) return (await fetchRemoteBranch(worktrees, runGitHub, delivery.prFix.branch)) ?? undefined;
+  if (delivery?.prFix) {
+    const head = await fetchRemoteBranch(worktrees, runGitHub, delivery.prFix.branch);
+    // Never main instead: a fix built or replayed without the pull request's commits would push a different change onto it.
+    if (head === null) throw new Error(`Could not read ${delivery.prFix.branch} from origin: nothing to build the fix on`);
+    return head;
+  }
   const target = delivery?.target;
   if (target?.mode !== 'milestone_branch') return undefined;
   const { branch } = await ensureMilestoneBranch(conn, worktrees, target.milestone);

@@ -127,11 +127,11 @@ export class MergeCoalesce {
   private nearNeighbour(sliceId: string): Neighbour | undefined {
     const { conn } = this.options;
     if (this.otherQueued(sliceId)) return undefined;
-    const lane = laneKey(readSliceDelivery(conn, sliceId)?.target);
+    const lane = laneKey(readSliceDelivery(conn, sliceId));
     if (lane === null) return undefined;
     return (conn.prepare(RUNNING_NEIGHBOURS).all(sliceId) as unknown as Neighbour[]).find((each) =>
       isFinalStep(JSON.parse(each.workflow) as Workflow, each.step)
-      && laneKey(readSliceDelivery(conn, each.sliceId)?.target) === lane
+      && laneKey(readSliceDelivery(conn, each.sliceId)) === lane
       && this.pastHalfway(each));
   }
 

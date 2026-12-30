@@ -105,15 +105,15 @@ export function addOrigin(root: string, repo: string): string {
   return origin;
 }
 
-/** Another person pushes a commit on top of `origin`'s `branch`, then the repository fetches it. Returns that commit. */
-export function colleaguePush(root: string, repo: string, origin: string, branch: string): string {
+/** Another person pushes a commit on top of `origin`'s `branch`, then the repository fetches it (unless `fetch` is false). Returns that commit. */
+export function colleaguePush(root: string, repo: string, origin: string, branch: string, fetch = true): string {
   const clone = join(root, 'colleague');
   sh(root, 'clone', '--quiet', '--branch', branch, origin, clone);
   sh(clone, 'config', 'user.name', 'Colleague');
   sh(clone, 'config', 'user.email', 'colleague@relay.invalid');
   const tip = commit(clone, { 'theirs.txt': 'theirs' }, 'colleague work');
   sh(clone, 'push', '--quiet', 'origin', branch);
-  sh(repo, 'fetch', '--quiet', 'origin');
+  if (fetch) sh(repo, 'fetch', '--quiet', 'origin');
   return tip;
 }
 

@@ -1,53 +1,82 @@
 import type { SqlConnection } from '@relay-v3/storage';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { addSlice, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from '../pipeline/fixture';
+import { readSliceDelivery } from '../pipeline/delivery-target';
 import { addOrigin, colleaguePush, commit, fakeGitHub, sh, tempRepo, testWorktrees } from './fixture';
-import { MergeQueue, type Worktree, type WorkflowRunner } from '../index';
+import { MergeQueue, type Worktree, type Worktrees, type WorkflowRunner } from '../index';
+import { laneKey } from './merge-batch';
 import { fetchRemoteBranch } from './merge-queue';
+import { landMilestoneBranch, syncOpenPrStates } from './milestone-branch';
+import type { RunCommand } from './github';
 
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
 afterEach(() => repo.cleanup());
 
 const PR_BRANCH = 'relay/slice-orig';
-const prView = (state: string): string => JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', state, headRefName: PR_BRANCH, baseRefName: 'main', mergeCommit: null, headRefOid: 'abc' });
+const PR_URL = 'https://github.com/o/r/pull/7';
+const prRow = (state: string): Record<string, unknown> => ({ number: 7, url: PR_URL, state, headRefName: PR_BRANCH, baseRefName: 'main', mergeCommit: null, headRefOid: 'abc' });
 
 interface Setup {
   readonly conn: SqlConnection;
+  readonly worktrees: Worktrees;
+  readonly run: RunCommand;
   readonly runner: WorkflowRunner;
   readonly origin: string;
   readonly calls: string[];
   readonly retested: number[];
   readonly build: Worktree;
+  /** What `gh pr list --state all` reports for the pull request. */
+  listed: string;
 }
 
-/** A pull request branch on origin, and a fix slice linked to it (or to its milestone) whose build starts from the branch as fetched. */
-async function setup(state = 'OPEN', link: 'slice' | 'milestone' = 'slice'): Promise<Setup> {
+/**
+ * A pull request branch on origin (opened for slice `orig`, or for milestone `m1`), and a fix slice linked to it whose build
+ * starts from the branch as fetched. `duringRetest` runs inside each merge check, as a colleague's push would.
+ */
+async function setup(state = 'OPEN', link: 'slice' | 'milestone' = 'slice', duringRetest: (round: number) => void = () => undefined): Promise<Setup> {
   const origin = addOrigin(repo.root, repo.repo);
   sh(repo.repo, 'checkout', '--quiet', '-b', PR_BRANCH);
-  commit(repo.repo, { 'pr.txt': 'pr work' }, 'pr work');
+  const opened = commit(repo.repo, { 'pr.txt': 'pr work' }, 'pr work');
   sh(repo.repo, 'push', '--quiet', 'origin', PR_BRANCH);
   sh(repo.repo, 'checkout', '--quiet', 'main');
   const conn = testProject();
   conn.db.exec("UPDATE project_settings SET delivery_mode = 'pull_request' WHERE id = 1; INSERT INTO project_checks (position, command) VALUES (0, 'true')");
   addSlice(conn, 'fix');
+  if (link === 'milestone') conn.prepare("UPDATE milestones SET branch_name = ?, pr_number = 7, pr_url = ?, pr_state = 'open', pr_pushed_sha = ? WHERE id = 'm1'").run(PR_BRANCH, PR_URL, opened);
+  else {
+    addSlice(conn, 'orig', 'completed');
+    conn.prepare("UPDATE slices SET delivery_branch = ?, pr_number = 7, pr_url = ?, pr_state = 'open', pr_pushed_sha = ? WHERE id = 'orig'").run(PR_BRANCH, PR_URL, opened);
+  }
   conn.prepare(`INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, slice_id, milestone_id, pr_number, pr_branch, updated_at)
-    VALUES ('l1', 'github', 'o/r', 'pr_fix', '7', 'o/r#7', 'https://github.com/o/r/pull/7', 'PR 7', ?, ?, 7, ?, 1)`).run('fix', link === 'milestone' ? 'm1' : null, PR_BRANCH);
-  const { run, calls } = fakeGitHub((args) => (args.startsWith('pr view 7') ? { ok: true, stdout: prView(state) } : undefined));
+    VALUES ('l1', 'github', 'o/r', 'pr_fix', '7', 'o/r#7', ?, 'PR 7', 'fix', ?, 7, ?, 1)`).run(PR_URL, link === 'milestone' ? 'm1' : null, PR_BRANCH);
+  const answers: Record<string, string> = {
+    'pr view 7': JSON.stringify(prRow(state)), 'auth status': '', 'pr list --state open': '[]', 'pr list --head': JSON.stringify([{ isCrossRepository: false, number: 7, url: PR_URL }]), 'pr edit 7': '',
+  };
+  const { run, calls } = fakeGitHub((args) => {
+    if (args.startsWith('pr list --state all')) return { ok: true, stdout: made.listed };
+    const key = Object.keys(answers).find((each) => args.startsWith(each));
+    return key === undefined ? undefined : { ok: true, stdout: answers[key]! };
+  });
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   const retested: number[] = [];
-  const queue = new MergeQueue({ conn, worktrees, run, retest: () => (retested.push(1), Promise.resolve({ passed: true, summary: 'passed' })) });
+  const retest = () => (duringRetest(retested.push(1)), Promise.resolve({ passed: true, summary: 'passed' }));
+  const queue = new MergeQueue({ conn, worktrees, run, retest });
   const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
   runner.start('fix', workflow('feature'));
   const base = await fetchRemoteBranch(worktrees, run, PR_BRANCH);
   const build = await worktrees.createBuild(String(runtimeRow(conn, 'fix').run_id), 'relay/fix', base ?? undefined);
-  return { conn, runner, origin, calls, retested, build };
+  const made: Setup = { conn, worktrees, run, runner, origin, calls, retested, build, listed: '[]' };
+  return made;
 }
 
 const fixOf = (conn: SqlConnection): unknown => conn.prepare("SELECT pr_number AS number, pr_state AS state, pr_pushed_sha AS pushed FROM slices WHERE id = 'fix'").get();
+const milestoneOf = (conn: SqlConnection): unknown => conn.prepare("SELECT pr_state AS state, pr_pushed_sha AS pushed FROM milestones WHERE id = 'm1'").get();
+const never = new AbortController().signal;
 
-test.each(['slice', 'milestone'] as const)('pr-fix-same-branch: a fix for a %s pull request is pushed onto that branch without force, and recorded only afterwards', async (link) => {
-  const { conn, runner, origin, calls, build } = await setup('OPEN', link);
+test.each(['slice', 'milestone'] as const)('pr-fix-same-branch: a fix for a %s pull request is pushed onto that branch without force, recorded afterwards, and settled with it', async (link) => {
+  const made = await setup('OPEN', link);
+  const { conn, runner, origin, calls, build } = made;
   const before = sh(origin, 'rev-parse', PR_BRANCH);
   const tip = commit(build.path, { 'fix.txt': 'fix' }, 'fix');
   expect(sh(build.path, 'rev-parse', 'HEAD~1')).toBe(before);
@@ -58,13 +87,28 @@ test.each(['slice', 'milestone'] as const)('pr-fix-same-branch: a fix for a %s p
   expect(sh(origin, 'rev-parse', PR_BRANCH)).toBe(tip);
   expect(calls.filter((call) => call.startsWith('git push'))).toEqual([`git push --porcelain origin ${tip}:refs/heads/${PR_BRANCH}`]);
   expect(fixOf(conn)).toEqual({ number: 7, state: 'open', pushed: tip });
-  expect(conn.prepare("SELECT pr_pushed_sha AS pushed FROM milestones WHERE id = 'm1'").get()).toEqual({ pushed: link === 'milestone' ? tip : null });
+  if (link === 'milestone') {
+    // The local milestone branch follows the fix, so the milestone's next push (leased on what Relay pushed) keeps it.
+    expect([sh(repo.repo, 'rev-parse', PR_BRANCH), milestoneOf(conn)]).toEqual([tip, { state: 'open', pushed: tip }]);
+    sh(repo.repo, 'checkout', '--quiet', PR_BRANCH);
+    const later = commit(repo.repo, { 'later.txt': 'later' }, 'later milestone work');
+    sh(repo.repo, 'checkout', '--quiet', 'main');
+    expect(await landMilestoneBranch({ ...made, now: () => 1, retest: () => Promise.resolve({ passed: true, summary: '' }) }, 'm1', 'pull_request', never)).toMatchObject({ ok: true });
+    expect(sh(origin, 'log', '-3', '--format=%s', PR_BRANCH)).toBe('later milestone work\nfix\npr work');
+    expect(sh(origin, 'rev-parse', PR_BRANCH)).toBe(later);
+  }
+
+  made.listed = JSON.stringify([prRow('CLOSED')]);
+  expect(await syncOpenPrStates({ ...made, now: () => 1 })).toMatchObject({ ok: true, settled: 2 });
+  expect(fixOf(conn)).toMatchObject({ state: 'closed' });
+  const original = link === 'milestone' ? milestoneOf(conn) : conn.prepare("SELECT pr_state AS state FROM slices WHERE id = 'orig'").get();
+  expect(original).toMatchObject({ state: 'closed' });
 });
 
-test('pr-fix-colleague-push-safe: a colleague’s commit pushed during the build is kept, the fix replayed onto it and checked again', async () => {
+test('pr-fix-colleague-push-safe: a colleague’s commit pushed during the build is fetched by Relay and kept, the fix replayed onto it and checked again', async () => {
   const { conn, runner, origin, retested, build } = await setup();
   const fix = commit(build.path, { 'fix.txt': 'fix' }, 'fix');
-  const theirs = colleaguePush(repo.root, repo.repo, origin, PR_BRANCH);
+  const theirs = colleaguePush(repo.root, repo.repo, origin, PR_BRANCH, false);
 
   expect(await runner.run('fix')).toEqual({ status: 'done' });
 
@@ -76,12 +120,30 @@ test('pr-fix-colleague-push-safe: a colleague’s commit pushed during the build
   expect(fixOf(conn)).toMatchObject({ number: 7, state: 'open', pushed: tip });
 });
 
+test('pr-fix-colleague-push-safe: a colleague’s push during the merge check is never overwritten: the push is refused, and the fix brought up to date and checked again', async () => {
+  let theirs = '';
+  const { conn, runner, origin, calls, retested, build } = await setup('OPEN', 'slice', (round) => {
+    if (round === 1) theirs = colleaguePush(repo.root, repo.repo, origin, PR_BRANCH, false);
+  });
+  commit(build.path, { 'fix.txt': 'fix' }, 'fix');
+
+  expect(await runner.run('fix')).toEqual({ status: 'done' });
+
+  const tip = sh(origin, 'rev-parse', PR_BRANCH);
+  expect(sh(origin, 'log', '-3', '--format=%s', PR_BRANCH)).toBe('fix\ncolleague work\npr work');
+  expect(sh(origin, 'merge-base', '--is-ancestor', theirs, tip)).toBe('');
+  expect(calls.filter((call) => call.startsWith('git push'))).toHaveLength(2);
+  expect(calls.some((call) => call.includes('--force'))).toBe(false);
+  expect(retested).toHaveLength(2);
+  expect(fixOf(conn)).toMatchObject({ number: 7, state: 'open', pushed: tip });
+});
+
 test('pr-fix-colleague-push-safe: a conflict-fix merge commit is brought up to date by merging, so its own commits stay intact', async () => {
   const { runner, origin, build } = await setup();
   commit(repo.repo, { 'm.txt': 'main moved' }, 'main moved');
   sh(build.path, 'merge', '--no-ff', '--no-edit', '--quiet', 'main');
   const mergeTip = sh(build.path, 'rev-parse', 'HEAD');
-  colleaguePush(repo.root, repo.repo, origin, PR_BRANCH);
+  colleaguePush(repo.root, repo.repo, origin, PR_BRANCH, false);
 
   expect(await runner.run('fix')).toEqual({ status: 'done' });
 
@@ -101,4 +163,14 @@ test('pr-fix-closed-holds: a pull request already merged or closed is never push
   expect(calls.filter((call) => call.startsWith('git push'))).toEqual([]);
   expect(sh(origin, 'rev-parse', PR_BRANCH)).toBe(before);
   expect(fixOf(conn)).toEqual({ number: null, state: null, pushed: null });
+});
+
+test.each(['direct', 'milestone_branch'])('pr-fix-closed-holds: under %s delivery a fix is on no local lane, so it is never stacked into a batch that lands without checking its pull request', (mode) => {
+  const conn = testProject();
+  conn.prepare('UPDATE project_settings SET delivery_mode = ? WHERE id = 1').run(mode);
+  addSlice(conn, 'plain');
+  addSlice(conn, 'fix');
+  conn.prepare(`INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, slice_id, pr_number, pr_branch, updated_at)
+    VALUES ('l1', 'github', 'o/r', 'pr_fix', '7', 'o/r#7', ?, 'PR 7', 'fix', 7, ?, 1)`).run(PR_URL, PR_BRANCH);
+  expect([laneKey(readSliceDelivery(conn, 'plain')), laneKey(readSliceDelivery(conn, 'fix'))]).toEqual([mode === 'direct' ? 'direct' : 'milestone:m1', null]);
 });

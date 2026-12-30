@@ -4,7 +4,7 @@
 import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { isDependencyFile } from '../execution/workspace-setup';
 import { hasOpenCheck } from '../pipeline/acceptance-gate';
-import { readSliceDelivery, type DeliveryTarget } from '../pipeline/delivery-target';
+import { readSliceDelivery, type SliceDelivery } from '../pipeline/delivery-target';
 import { pendingResolution } from '../pipeline/resolve-conflict';
 import {
   backToBranch, carriedRefs, CARRIED_FROM_REF, CARRIED_SOURCE_REF, CARRIED_TO_REF, changedPaths, currentBranch, deleteRefs, gitTest,
@@ -83,10 +83,12 @@ function waitsToMerge({ step, workflow, runnable, running }: Queued): boolean {
   return runnable === 1 && running === 0 && steps.some((each) => each.step_name === step && each.step_type === 'merge' && each.checkBeforeMerge !== false);
 }
 
-/** Which local branch a delivery lands on: the target, or one milestone's; null for a pull request, which never batches. */
-export function laneKey(target: DeliveryTarget | undefined): string | null {
-  if (target?.mode === 'direct') return 'direct';
-  return target?.mode === 'milestone_branch' ? `milestone:${target.milestone.id}` : null;
+/** Which local branch a delivery lands on: the target, or one milestone's; null for a pull request (a fix's included), which never batches. */
+export function laneKey(delivery: SliceDelivery | undefined): string | null {
+  if (!delivery || delivery.prFix !== null) return null;
+  const { target } = delivery;
+  if (target.mode === 'direct') return 'direct';
+  return target.mode === 'milestone_branch' ? `milestone:${target.milestone.id}` : null;
 }
 
 /**
@@ -95,10 +97,10 @@ export function laneKey(target: DeliveryTarget | undefined): string | null {
  */
 function followers(conn: SqlConnection, head: BatchSlice, alone: (runId: string) => boolean): BatchSlice[] {
   const [first, ...rest] = conn.prepare(QUEUED).all(MAX_MERGE_BATCH) as unknown as Queued[];
-  const lane = laneKey(readSliceDelivery(conn, head.sliceId)?.target);
+  const lane = laneKey(readSliceDelivery(conn, head.sliceId));
   // A slice owing a sign-off is checked solo, so its checks are ruled before anything lands with it.
   if (first?.sliceId !== head.sliceId || lane === null || hasOpenCheck(conn, head.sliceId)) return [];
-  const end = rest.findIndex((each) => !waitsToMerge(each) || alone(each.runId) || hasOpenCheck(conn, each.sliceId) || laneKey(readSliceDelivery(conn, each.sliceId)?.target) !== lane);
+  const end = rest.findIndex((each) => !waitsToMerge(each) || alone(each.runId) || hasOpenCheck(conn, each.sliceId) || laneKey(readSliceDelivery(conn, each.sliceId)) !== lane);
   return (end === -1 ? rest : rest.slice(0, end)).map(({ sliceId, runId }) => ({ sliceId, runId }));
 }
 

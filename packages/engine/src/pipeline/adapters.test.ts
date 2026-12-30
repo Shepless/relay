@@ -1257,6 +1257,26 @@ test('under milestone_branch delivery a slice build starts from its milestone br
   conn.db.exec("INSERT INTO runs (id, slice_id, objective, workflow_slug, workflow_kind, pipeline_json, state, created_at, updated_at) VALUES ('rd', 's1', 'Build', 'feature', 'delivery', '{\"usesWorktree\":1}', 'active', 1, 1)");
   await run('rd');
   expect(worktrees.buildFor('rd')?.baseCommit).toBe(sh(repo, 'rev-parse', 'main'));
+
+  // A pull request alert's fix starts from that pull request's branch as origin has it now (fetched, never a stale copy),
+  // and is refused rather than built on main when origin has no such branch.
+  const origin = join(root, 'remote.git');
+  const clone = join(root, 'colleague');
+  sh(root, 'clone', '--quiet', origin, clone);
+  sh(clone, 'config', 'user.name', 'Colleague');
+  sh(clone, 'config', 'user.email', 'colleague@relay.invalid');
+  sh(clone, 'switch', '--quiet', '-c', 'relay/slice-pr');
+  const prHead = commit(clone, { 'pr.txt': 'pr work' });
+  sh(clone, 'push', '--quiet', 'origin', 'relay/slice-pr');
+  conn.prepare(`INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, slice_id, pr_number, pr_branch, updated_at)
+    VALUES ('l1', 'github', 'o/r', 'pr_fix', '7', 'o/r#7', 'u7', 'PR 7', 's1', 7, 'relay/slice-pr', 1)`).run();
+  conn.db.exec("INSERT INTO runs (id, slice_id, objective, workflow_slug, workflow_kind, pipeline_json, state, created_at, updated_at) VALUES ('rf', 's1', 'Build', 'feature', 'delivery', '{\"usesWorktree\":1}', 'active', 1, 1)");
+  await run('rf');
+  expect(worktrees.buildFor('rf')?.baseCommit).toBe(prHead);
+  sh(clone, 'push', '--quiet', 'origin', ':relay/slice-pr');
+  conn.db.exec("INSERT INTO runs (id, slice_id, objective, workflow_slug, workflow_kind, pipeline_json, state, created_at, updated_at) VALUES ('rg', 's1', 'Build', 'feature', 'delivery', '{\"usesWorktree\":1}', 'active', 1, 1)");
+  expect(await run('rg')).toMatchObject({ outcome: 'failed', summary: expect.stringContaining('Could not read relay/slice-pr from origin') });
+  expect(worktrees.buildFor('rg')).toBeUndefined();
 });
 
 test.each([
