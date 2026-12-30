@@ -16,7 +16,7 @@ import { dialectFor } from '../dialects/registry';
 import { changedPaths, revParse, runGit } from '../git/git';
 import { reviewerCount, reviewRound } from './dual-review';
 import { loadReviewHistory, rereviewSection, scopeWarningsSection, type ReviewScope } from './review-scope';
-import { fetchRemoteTarget, MergeQueue, sliceCommitMessage } from '../git/merge-queue';
+import { fetchRemoteBranch, fetchRemoteTarget, MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { rollupOf, type RanCheck } from '../execution/check-execution';
 import { WorktreeSetupError } from '../execution/workspace-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
@@ -799,7 +799,7 @@ function recoveryTurn(deps: LiveDeps, context: StepContext, routed: Routed, reco
 }
 
 /** A recovery target's name, in the step's summary and its Coder's prompt. */
-type RecoveryOnto = 'main' | 'the milestone branch';
+type RecoveryOnto = 'main' | 'the milestone branch' | 'the pull request branch';
 
 /** What a recovery's turn is told: what its build was replayed onto, and the files that conflicted there (none for a repair of the rebased build). */
 interface RecoveryTurn {
@@ -813,7 +813,7 @@ interface RecoveryTurn {
  */
 async function recoveryTarget({ conn, worktrees }: LiveDeps, sliceId: string): Promise<{ targetCommit: string | undefined; onto: RecoveryOnto }> {
   const milestoneTip = await milestoneBase(conn, worktrees, sliceId);
-  if (milestoneTip !== undefined) return { targetCommit: milestoneTip, onto: 'the milestone branch' };
+  if (milestoneTip !== undefined) return { targetCommit: milestoneTip, onto: readSliceDelivery(conn, sliceId)?.prFix ? 'the pull request branch' : 'the milestone branch' };
   const remote = readSliceDelivery(conn, sliceId)?.target.mode === 'pull_request' ? await fetchRemoteTarget(worktrees, runGitHub) : null;
   return { targetCommit: remote ?? undefined, onto: 'main' };
 }
@@ -1029,7 +1029,10 @@ async function workplace({ conn, worktrees, now }: LiveDeps, context: StepContex
 
 /** Where a slice's build starts (and is replayed onto when it recovers) under `milestone_branch` delivery: the tip of its milestone's branch (made on first use), so it lands on what its milestone already holds. Undefined (main) otherwise. */
 async function milestoneBase(conn: SqlConnection, worktrees: Worktrees, sliceId: string): Promise<string | undefined> {
-  const target = readSliceDelivery(conn, sliceId)?.target;
+  const delivery = readSliceDelivery(conn, sliceId);
+  // A fix for a pull request alert starts from that pull request's latest commit, fetched now.
+  if (delivery?.prFix) return (await fetchRemoteBranch(worktrees, runGitHub, delivery.prFix.branch)) ?? undefined;
+  const target = delivery?.target;
   if (target?.mode !== 'milestone_branch') return undefined;
   const { branch } = await ensureMilestoneBranch(conn, worktrees, target.milestone);
   return revParse(worktrees.project.repoDir, `refs/heads/${branch}`);
@@ -1301,7 +1304,9 @@ function failingExcerpt(output: string, shown: string, room: number): string {
 
 /** A recovery target as its Coder's prompt names it, and the changes already there that the Coder must keep. */
 const branchWords = (onto: RecoveryOnto): { branch: string; changes: string } =>
-  (onto === 'main' ? { branch: 'main branch', changes: 'main\'s changes' } : { branch: 'milestone branch', changes: 'that branch\'s changes (work from sibling slices)' });
+  (onto === 'main' ? { branch: 'main branch', changes: 'main\'s changes' }
+    : onto === 'the pull request branch' ? { branch: 'pull request branch', changes: 'that branch\'s changes (the pull request\'s own work)' }
+    : { branch: 'milestone branch', changes: 'that branch\'s changes (work from sibling slices)' });
 
 /** What a Coder resolving a merge conflict with what its build was replayed `onto` is asked to do. */
 function resolveTask(conflicted: readonly string[], onto: RecoveryOnto): string {

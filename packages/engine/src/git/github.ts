@@ -216,6 +216,14 @@ function syncedPullRequestOf(row: unknown): SyncedPullRequest | null {
 const SYNC_FIELDS = 'number,url,state,headRefName,baseRefName,mergeCommit,headRefOid';
 const UNREADABLE_PULL = 'The GitHub CLI described the pull request in a form Relay cannot read';
 
+/** One pull request by number, in any state, as `gh` reports it. */
+export async function readPullRequest(repoDir: string, run: RunCommand, number: number): Promise<Outcome<SyncedPullRequest>> {
+  const view = await run('gh', ['pr', 'view', String(number), '--json', SYNC_FIELDS], repoDir);
+  if (!view.ok) return view;
+  const pull = syncedPullRequestOf(parseJson(view.stdout));
+  return pull?.number === number ? { ok: true, value: pull } : failed(UNREADABLE_PULL);
+}
+
 /** The pull requests a sync read, and the tracked ones it could not look up, each with why. */
 interface PullRequestsForSync {
   readonly pulls: readonly SyncedPullRequest[];

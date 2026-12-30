@@ -6,13 +6,13 @@ import type { MergePhase } from '@relay-v3/contract';
 import { readProjectChecks, writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { EventEmitter } from 'node:events';
 import { checksSignOffHold, hasOpenCheck, unruledChecks } from '../pipeline/acceptance-gate';
-import { readSliceDelivery, type DeliveryTarget, type SliceDelivery } from '../pipeline/delivery-target';
+import { readSliceDelivery, type DeliveryTarget, type PrFixTarget, type SliceDelivery } from '../pipeline/delivery-target';
 import type { FailureKind } from '../pipeline/policy';
 import { RemoteJobError } from '../pipeline/remote-jobs';
 import { clearResolution, pendingResolution } from '../pipeline/resolve-conflict';
 import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
 import { backToBranch, changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit, UNTESTED_REF } from './git';
-import { enableAutoMerge, pushBranch, pushLeaseFor, runCommand, upsertPullRequest, type RunCommand } from './github';
+import { enableAutoMerge, pushBranch, pushLeaseFor, readPullRequest, runCommand, upsertPullRequest, type RunCommand } from './github';
 import { publishBatch, recoverCarried, stackBatch } from './merge-batch';
 import { ensureMilestoneBranch, fastForwardBranch, pushIfConfigured, syncTargetBranch } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
@@ -63,6 +63,8 @@ interface Lane {
   readonly standsInForBranch: boolean;
   /** The milestone whose branch this lane is. */
   readonly milestoneId?: string;
+  /** Set for a fix slice: `base` is the pull request's branch as origin has it, and the slice is pushed onto it. */
+  readonly prFix?: PrFixTarget;
 }
 
 type Members = Parameters<typeof publishBatch>[2];
@@ -98,6 +100,12 @@ const SET_DELIVERY = 'UPDATE slices SET delivery_branch = ?, pr_number = ?, pr_u
 export async function fetchRemoteTarget({ project }: Worktrees, run: RunCommand): Promise<string | null> {
   await run('git', ['fetch', 'origin', project.mainBranch], project.repoDir);
   return refOf(project.repoDir, `refs/remotes/origin/${project.mainBranch}`);
+}
+
+/** A pull request's branch as origin has it, fetched first (an explicit refspec, as it is not the target branch); null when origin has none. */
+export async function fetchRemoteBranch({ project }: Worktrees, run: RunCommand, branch: string): Promise<string | null> {
+  await run('git', ['fetch', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], project.repoDir);
+  return refOf(project.repoDir, `refs/remotes/origin/${branch}`);
 }
 
 /** Commit message for a slice's work: its title as the subject line and its id in the body. */
@@ -217,6 +225,8 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const unchecked = context.step.checkBeforeMerge === false || readProjectChecks(this.options.conn).length === 0;
     if (tip === build.baseCommit) return rebuildNeeded(`${branch} has no commits over ${tip.slice(0, 12)}; an empty build is not merged`);
     const repo = worktrees.project.repoDir;
+    const closed = await this.prFixClosed(context);
+    if (closed) return closed;
     const lane = await this.laneOf(context.sliceId);
     const main = lane.base;
     if (lane.branch !== null && (await this.recover(context, build, lane, lane.branch))) return this.landedEarlier(context, lane);
@@ -244,7 +254,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     this.batched.delete(runId);
     if (summary) return { outcome: 'succeeded', summary };
     // A pull request lands remotely: there is nothing to push, nor a target to fetch for it.
-    if (this.deliveryOf(sliceId).target.mode === 'pull_request') return ALREADY_MERGED;
+    if (this.landsRemotely(sliceId)) return ALREADY_MERGED;
     return { ...ALREADY_MERGED, summary: `${ALREADY_MERGED.summary}${await this.autoPush(lane ?? (await this.laneOf(sliceId)), context)}` };
   }
 
@@ -285,12 +295,18 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     if (build?.state !== 'ready' || !build.branch) return false;
     const repo = worktrees.project.repoDir;
     const to = this.deliveryOf(sliceId).target;
-    if (to.mode === 'pull_request') return false;
+    if (this.landsRemotely(sliceId)) return false;
     // A milestone branch not made yet is left alone: the merge makes it.
     const base = to.mode === 'milestone_branch' ? await refOf(repo, `refs/heads/${String(to.milestone.branchName)}`) : await worktrees.mainHead();
     const tip = await refOf(repo, `refs/heads/${build.branch}`);
     if (base === null || tip === null || tip === build.baseCommit || (await isAncestor(repo, tip, base))) return false;
     return !(await this.landsAsTested(runId, base, tip));
+  }
+
+  /** Whether the slice lands on a pull request, a fix's or its own: remotely, so no local branch moves for it. */
+  private landsRemotely(sliceId: string): boolean {
+    const { target, prFix } = this.deliveryOf(sliceId);
+    return target.mode === 'pull_request' || prFix !== null;
   }
 
   /** Whether no check is shared: the project has none, or the slice owes a sign-off and is checked solo. */
@@ -361,6 +377,11 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const delivery = this.deliveryOf(sliceId);
     const to = delivery.target;
     const target = worktrees.project.mainBranch;
+    if (delivery.prFix) {
+      const base = await fetchRemoteBranch(worktrees, this.options.run ?? runCommand, delivery.prFix.branch);
+      if (base === null) throw new Error(`Could not read ${delivery.prFix.branch} from origin: nothing to put the fix onto`);
+      return { mode: 'pull_request', target, branch: null, base, prFix: delivery.prFix, autoMerge: false, autoPush: false, standsInForBranch: false };
+    }
     const lane = { mode: to.mode, target, autoMerge: delivery.autoMerge, autoPush: delivery.autoPush, standsInForBranch: delivery.standsInForBranch };
     if (to.mode === 'direct') return { ...lane, branch: target, base: await worktrees.mainHead() };
     if (to.mode === 'milestone_branch') {
@@ -498,10 +519,13 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
    * Rebases the build onto its lane's base on a detached HEAD, so its branch keeps the tested commits until the rebased tree
    * passes. On a conflict it notes the conflicted paths, puts the branch back and says why.
    */
-  private async rebase(build: Worktree, branch: string, { base, branch: lands, target }: Lane, signal: AbortSignal): Promise<{ why: string; files: string[] } | null> {
+  private async rebase(build: Worktree, branch: string, { base, branch: lands, target, prFix }: Lane, signal: AbortSignal): Promise<{ why: string; files: string[] } | null> {
     await runGit(build.path, ['checkout', '--detach', '--quiet'], signal);
-    if (await gitTest(build.path, ['rebase', '--quiet', base], signal)) return null;
+    // A fix that is itself a merge (a conflict resolution) is brought up to date by merging, so its conflicts are not replayed.
+    const merging = prFix !== undefined && (await runGit(build.path, ['rev-list', '--merges', '--count', `${base}..HEAD`], signal)).trim() !== '0';
+    if (await gitTest(build.path, merging ? ['merge', '--no-edit', '--quiet', base] : ['rebase', '--quiet', base], signal)) return null;
     const files = (await runGit(build.path, ['diff', '--name-only', '-z', '--diff-filter=U'], signal)).split('\0').filter(Boolean);
+    if (merging) await runGit(build.path, ['merge', '--abort'], signal);
     await backToBranch(build.path, branch, signal);
     return { why: `${branch} conflicts with ${lands ?? target} at ${base.slice(0, 12)}`, files };
   }
@@ -510,7 +534,11 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
    * Lands the build's `tip` where its lane says, marks the build merged, removes it and, for `direct` (or a pull request merged
    * at once), announces what changed on the target branch. A dispatch already aborted (and settled as failed by the runner) stops here, before anything moves.
    */
-  private async finish(context: StepContext, build: Worktree, lane: Lane, tip: string, retested: boolean, unchecked = false): Promise<StepResult> {
+  private finish(context: StepContext, build: Worktree, lane: Lane, tip: string, retested: boolean, unchecked = false): Promise<StepResult> {
+    return lane.prFix ? this.finishPrFix(context, build, lane, lane.prFix, tip) : this.finishLanded(context, build, lane, tip, retested, unchecked);
+  }
+
+  private async finishLanded(context: StepContext, build: Worktree, lane: Lane, tip: string, retested: boolean, unchecked: boolean): Promise<StepResult> {
     context.signal.throwIfAborted();
     const { worktrees } = this.options;
     const from = lane.base;
@@ -538,6 +566,49 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     await worktrees.remove(build, 'merged');
     if (landed) this.emit('landed', { ...landed, retested });
     return { outcome: 'succeeded', summary };
+  }
+
+  /** Holds the merge for the owner when the pull request a fix belongs to is no longer open; null when it is open (or the slice is no fix). */
+  private async prFixClosed(context: StepContext): Promise<StepResult | null> {
+    const pr = this.deliveryOf(context.sliceId).prFix;
+    if (!pr) return null;
+    const read = await readPullRequest(this.options.worktrees.project.repoDir, this.options.run ?? runCommand, pr.number);
+    if (!read.ok) return failed(`Could not read pull request #${pr.number}: ${read.reason}`);
+    if (read.value.state === 'open') return null;
+    const reason = `Pull request #${pr.number} is already merged or closed.`;
+    return { ...failed(reason), hold: { code: 'owner_requested', reason } };
+  }
+
+  /**
+   * Pushes a fix's tested `tip` onto its open pull request's branch, never forcing: a branch that moved meanwhile sends the
+   * merge round again (it is brought up to date and checked), so nobody else's commits are overwritten. The slice's pull request
+   * is recorded only once the push is in, so the sync settles the fix with the pull request.
+   */
+  private async finishPrFix(context: StepContext, build: Worktree, lane: Lane, pr: PrFixTarget, tip: string): Promise<StepResult> {
+    const { conn, worktrees } = this.options;
+    const closed = await this.prFixClosed(context);
+    if (closed) return closed;
+    const repo = worktrees.project.repoDir;
+    const run = this.options.run ?? runCommand;
+    // Already on the pull request's branch: a restart after the push.
+    if (!(await isAncestor(repo, tip, lane.base))) {
+      this.record(context, 'pushing');
+      const pushed = await run('git', ['push', '--porcelain', 'origin', `${tip}:refs/heads/${pr.branch}`], repo);
+      if (!pushed.ok) {
+        const now = await fetchRemoteBranch(worktrees, run, pr.branch);
+        if (now !== null && now !== lane.base) return { outcome: 'requeue', summary: `${pr.branch} moved while the fix was pushed: it is brought up to date and checked again` };
+        return failed(`Could not push to ${pr.branch}: ${pushed.reason}`);
+      }
+    }
+    conn.transaction(() => {
+      conn.prepare(SET_PUSHED).run(tip, context.sliceId);
+      if (pr.milestoneId !== null) conn.prepare(SET_MILESTONE_PUSHED).run(tip, pr.milestoneId);
+      conn.prepare(SET_DELIVERY).run(pr.branch, pr.number, pr.url, 'open', null, context.sliceId);
+      conn.changed('slices', context.sliceId);
+    });
+    worktrees.setState(build, 'merged');
+    await worktrees.remove(build, 'merged');
+    return { outcome: 'succeeded', summary: `Pushed the fix onto pull request #${pr.number}` };
   }
 
   /**
