@@ -9,7 +9,7 @@ import { revParse } from '../git/git';
 import type { Worktrees } from '../git/worktrees';
 import type { Leased } from './containment';
 import { randomUUID } from 'node:crypto';
-import { needAt } from './machine-need';
+import { needOf } from './machine-need';
 import { placedChecks, runChecksHere, type CheckJobs, type PlacedCheckOptions } from './remote';
 
 const RECORD_CHECK = `INSERT INTO check_runs (slice_id, dispatch_id, command, cwd, outcome, exit_code, classification, counts_known,
@@ -173,7 +173,7 @@ export function checkRepository(conn: SqlConnection, repoDir: string, options: R
 
 /** Runs the checks on a worker when the project's tools file needs one and a placement exists, else here under the caller's lease. */
 async function runPlaced(conn: SqlConnection, repoDir: string, options: RepositoryCheckOptions, placed: PlacedCheckOptions): Promise<RanCheck[]> {
-  const need = options.placement ? await needAt(repoDir) : undefined;
+  const need = options.placement ? needOf(conn) : undefined;
   if (!options.placement || !need) return runChecksHere(placed, options.lease ?? ((work) => work({ leaseId: null, budget: undefined, waitMs: 0 })));
   const { lease, jobs } = options.placement;
   const sent = await placedChecks(conn, randomUUID(), jobs, { ...placed, timeoutMs: PLACED_TIMEOUT_MS }, (remote) => lease(remote, need), () => undefined);

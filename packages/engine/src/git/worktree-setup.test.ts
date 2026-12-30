@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { commit, read, sh, tempRepo } from './fixture';
 import { prepareWorkspace, validateRecipePaths } from '../execution/workspace-setup';
-import { prepareWorktree } from './worktree-setup';
 
 let repo: ReturnType<typeof tempRepo>;
 let restorePath: string | undefined;
@@ -43,7 +42,7 @@ test('a lockfile-less subfolder with a space is copied (never symlinked) when it
   fakeNpm();
   const worktree = worktreeOf({ [`${FOLDER}/package.json`]: '{}' });
 
-  await prepareWorktree(repo.repo, worktree, { install: [...SKIPPED, 'npm run build'], ...NO_RECIPE });
+  await prepareWorkspace(worktree, { install: [...SKIPPED, 'npm run build'], ...NO_RECIPE }, { seedRepoDir: repo.repo });
 
   const linked = join(worktree, FOLDER, 'node_modules');
   expect(lstatSync(linked).isSymbolicLink()).toBe(false);
@@ -56,7 +55,7 @@ test('a lockfile-less subfolder whose package.json changed is not copied, so its
   const worktree = worktreeOf({ [`${FOLDER}/package.json`]: '{}' });
   writeFileSync(join(worktree, FOLDER, 'package.json'), '{"changed":true}');
 
-  await prepareWorktree(repo.repo, worktree, { install: [SKIPPED[0]!], ...NO_RECIPE });
+  await prepareWorkspace(worktree, { install: [SKIPPED[0]!], ...NO_RECIPE }, { seedRepoDir: repo.repo });
 
   expect(existsSync(join(worktree, FOLDER, 'node_modules'))).toBe(false);
   expect(read(repo.root, 'npm.log')).toBe('ci\n');
@@ -68,7 +67,7 @@ test('a subfolder with a space and a matching lockfile is copied', async () => {
   writeFileSync(join(repo.repo, FOLDER, 'node_modules/.package-lock.json'), lock);
   fakeNpm();
 
-  await prepareWorktree(repo.repo, worktree, { install: [SKIPPED[0]!], ...NO_RECIPE });
+  await prepareWorkspace(worktree, { install: [SKIPPED[0]!], ...NO_RECIPE }, { seedRepoDir: repo.repo });
 
   expect(read(join(worktree, FOLDER), 'node_modules/dep/index.js')).toBe('module.exports = 1;');
   expect(read(repo.root, 'npm.log')).toBeNull();
@@ -82,7 +81,7 @@ test('a changed lockfile-less folder still runs its install when a sibling lockf
   writeFileSync(join(worktree, FOLDER, 'package.json'), '{"changed":true}');
   fakeNpm();
 
-  await prepareWorktree(repo.repo, worktree, { install: [SKIPPED[0]!], ...NO_RECIPE });
+  await prepareWorkspace(worktree, { install: [SKIPPED[0]!], ...NO_RECIPE }, { seedRepoDir: repo.repo });
 
   expect(existsSync(join(worktree, 'game/node_modules/.package-lock.json'))).toBe(true);
   expect(existsSync(join(worktree, FOLDER, 'node_modules'))).toBe(false);
@@ -93,7 +92,7 @@ test('a lockless subfolder that declares dependencies the repository never insta
   fakeNpm();
   const worktree = worktreeOf({ [`${FOLDER}/package.json`]: '{}', 'tool/package.json': '{"devDependencies":{"left-pad":"1.0.0"}}' });
 
-  await prepareWorktree(repo.repo, worktree, { install: ["cd 'tool' && npm ci", SKIPPED[0]!], ...NO_RECIPE });
+  await prepareWorkspace(worktree, { install: ["cd 'tool' && npm ci", SKIPPED[0]!], ...NO_RECIPE }, { seedRepoDir: repo.repo });
 
   expect(read(repo.root, 'npm.log')).toBe('ci\nci\n');
   expect(existsSync(join(worktree, 'tool/node_modules'))).toBe(false);
@@ -103,7 +102,7 @@ test('a lockless subfolder that declares no dependencies and has no node_modules
   fakeNpm();
   const worktree = worktreeOf({ [`${FOLDER}/package.json`]: '{}', 'docs/package.json': '{"name":"docs"}' });
 
-  await prepareWorktree(repo.repo, worktree, { install: [SKIPPED[0]!], ...NO_RECIPE });
+  await prepareWorkspace(worktree, { install: [SKIPPED[0]!], ...NO_RECIPE }, { seedRepoDir: repo.repo });
 
   expect(read(repo.root, 'npm.log')).toBeNull();
 });
@@ -118,7 +117,7 @@ test('copy and link refuse a source or destination that leaves the repository or
   writeFileSync(join(repo.repo, 'exit/f.txt'), 'x');
   symlinkSync(outside, join(worktree, 'exit')); // a worktree folder that leads out of it
 
-  const run = (copy: string[], link: string[]) => prepareWorktree(repo.repo, worktree, { install: [], copy, link });
+  const run = (copy: string[], link: string[]) => prepareWorkspace(worktree, { install: [], copy, link }, { seedRepoDir: repo.repo });
   await expect(run(['escape/secret.txt'], [])).rejects.toThrow('resolves outside the repository');
   await expect(run([], ['escape'])).rejects.toThrow('resolves outside the repository');
   await expect(run(['exit/f.txt'], [])).rejects.toThrow('resolves outside the worktree');

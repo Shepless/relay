@@ -1,12 +1,14 @@
 import { rm } from 'node:fs/promises';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { addSlice, testProject, workflow } from '../pipeline/fixture';
 import { RuntimeStore } from '../pipeline/runtime';
 import { commit, read, sh, tempRepo, testWorktrees } from './fixture';
 import type { Leased } from '../pipeline/containment';
-import { runInstall, WorktreeSetupError } from '../execution/workspace-setup';
+import { SetupError } from '../execution/setup-command';
+import type { SetupConfig } from '@relay-v3/contract';
+import { writeSetup } from '@relay-v3/storage';
 import { createBundle, JOB_REF } from './bundle';
 import { changedPaths } from './git';
 import { Worktrees } from './worktrees';
@@ -21,35 +23,13 @@ let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
 afterEach(() => repo.cleanup());
 
-/** A project database with one open run, the build recipe saved as `recipe`, and its worktrees service. */
-function setup(recipe?: Record<string, unknown>) {
+/** A project database with one open run, the project's Setup saved as `saved`, and its worktrees service. */
+function setup(saved?: Partial<SetupConfig>) {
   const conn = testProject();
   addSlice(conn, 's1');
   const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
-  if (recipe) conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', ?, 1)").run(JSON.stringify(recipe));
+  if (saved) conn.transaction(() => writeSetup(conn, saved));
   return { conn, runId, worktrees: testWorktrees(conn, repo.root, repo.repo) };
-}
-
-const lockOf = (name: string, extra: Record<string, unknown> = {}): string =>
-  JSON.stringify({ packages: { '': {}, [`node_modules/${name}`]: { version: '1.0.0', resolved: `https://r/${name}-1.0.0.tgz` }, ...extra } });
-const ROOT_LOCK = lockOf('dep');
-const APP_LOCK = lockOf('inner');
-
-/** Commits an npm workspace (root lockfile and a nested one) and installs its `node_modules` (with npm's hidden lockfile) in the repository. */
-function npmProject(): void {
-  commit(repo.repo, {
-    '.gitignore': 'node_modules\n', 'package.json': '{}', 'package-lock.json': ROOT_LOCK, 'packages/ws/package.json': '{}',
-    'app/package.json': '{}', 'app/package-lock.json': APP_LOCK,
-  });
-  for (const [dir, file] of [['node_modules/dep', 'index.js'], ['app/node_modules/inner', 'index.js'], ['packages/ws/node_modules/own', 'index.js']]) {
-    mkdirSync(join(repo.repo, dir!), { recursive: true });
-    writeFileSync(join(repo.repo, dir!, file!), 'module.exports = 1;');
-  }
-  writeFileSync(join(repo.repo, 'node_modules/.package-lock.json'), ROOT_LOCK);
-  writeFileSync(join(repo.repo, 'app/node_modules/.package-lock.json'), APP_LOCK);
-  mkdirSync(join(repo.repo, 'node_modules/@x'));
-  symlinkSync('../../packages/ws', join(repo.repo, 'node_modules/@x/ws'));
-  writeFileSync(join(repo.repo, 'config.json'), '{"local":true}');
 }
 
 /** Puts a fake package manager `tool` first on PATH that logs each call's folder and arguments to `<tool>.log` in `dir`; returns the log path and an undo. */
@@ -64,127 +44,13 @@ function fakeNpm(dir: string, tool = 'npm'): { log: string; restore: () => void 
   return { log, restore: () => void (process.env.PATH = before) };
 }
 
-// The first two install commands are verbatim from the live v2 project's build recipe.
-const SKIPPED = [
-  'env -u NODE_ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --include=dev --no-audit --no-fund',
-  'cd app && env -u NODE_ENV npm ci --include=dev --no-audit --no-fund',
-  '(cd app && npm install)', 'FOO=1 npm i',
-];
-
-test('a build worktree gets node_modules hard-linked where lockfiles match, copies and links its recipe paths, and skips only plain installs', async () => {
-  npmProject();
-  writeFileSync(join(repo.repo, 'local.env'), 'SECRET=1');
-  const npm = fakeNpm(repo.root);
-  const install = [...SKIPPED, 'cd app && npm ci && npm run build'];
-  const { worktrees, runId } = setup({ install, link: ['node_modules', 'config.json'], copy: ['local.env'] });
-
-  const build = await worktrees.createBuild(runId, 'relay/s1').finally(npm.restore);
-
-  expect(read(repo.root, 'npm.log')).toBe('app ci\napp run build\n');
-  expect(lstatSync(join(build.path, 'local.env')).isFile()).toBe(true);
-  expect(statSync(join(build.path, 'local.env')).ino).not.toBe(statSync(join(repo.repo, 'local.env')).ino);
-  expect(read(build.path, 'local.env')).toBe('SECRET=1');
-
-  expect(build.state).toBe('ready');
-  for (const file of ['node_modules/dep/index.js', 'app/node_modules/inner/index.js', 'packages/ws/node_modules/own/index.js']) {
-    expect(lstatSync(join(build.path, file)).isFile()).toBe(true);
-    expect(read(build.path, file)).toBe('module.exports = 1;');
-  }
-  expect(lstatSync(join(build.path, 'node_modules')).isSymbolicLink()).toBe(false);
-  expect(readlinkSync(join(build.path, 'node_modules/@x/ws'))).toBe('../../packages/ws');
-  expect(read(join(build.path, 'node_modules/@x/ws'), 'package.json')).toBe('{}');
-  expect(readlinkSync(join(build.path, 'config.json'))).toBe(join(repo.repo, 'config.json'));
-});
-
-test('a Bun project with matching bun.lock and bun.lockb gets node_modules linked and skips only plain bun installs', async () => {
-  commit(repo.repo, { '.gitignore': 'node_modules\n', 'package.json': '{}', 'bun.lock': '{"v":1}', 'app/package.json': '{}', 'app/bun.lockb': 'b1' });
-  for (const dir of ['node_modules/dep', 'app/node_modules/inner']) {
-    mkdirSync(join(repo.repo, dir), { recursive: true });
-    writeFileSync(join(repo.repo, dir, 'index.js'), 'module.exports = 1;');
-  }
-  const bun = fakeNpm(repo.root, 'bun');
-  const { worktrees, runId } = setup({ install: ['bun install', 'cd app && bun i --frozen-lockfile', 'cd app && bun install && bun run build'] });
-
-  const build = await worktrees.createBuild(runId, 'relay/s1').finally(bun.restore);
-
-  expect(read(repo.root, 'bun.log')).toBe('app install\napp run build\n');
-  for (const file of ['node_modules/dep/index.js', 'app/node_modules/inner/index.js']) expect(read(build.path, file)).toBe('module.exports = 1;');
-});
-
-test('a recipe path outside the worktree fails the setup', async () => {
-  const { worktrees, runId } = setup({ copy: ['../outside'] });
-
-  await expect(worktrees.createBuild(runId, 'relay/s1')).rejects.toMatchObject({ command: 'copy ../outside' });
-});
-
-test('install commands run with NODE_ENV unset when a lockfile differs or the repository has no node_modules', async () => {
-  npmProject();
-  writeFileSync(join(repo.repo, 'app/package-lock.json'), lockOf('inner', { 'node_modules/more': { version: '2.0.0' } }));
-  const install = 'printf %s "${NODE_ENV-unset}" > installed.txt';
-  const { worktrees, runId } = setup({ install: [install] });
-  const before = process.env.NODE_ENV;
-  process.env.NODE_ENV = 'production';
-  try {
-    const stale = await worktrees.createBuild(runId, 'relay/stale');
-    expect(read(stale.path, 'installed.txt')).toBe('unset');
-    expect(existsSync(join(stale.path, 'app/node_modules'))).toBe(false);
-    expect(existsSync(join(stale.path, 'node_modules/dep/index.js'))).toBe(true);
-
-    sh(repo.repo, 'checkout', '--quiet', 'app/package-lock.json');
-    const fresh = await worktrees.createBuild(runId, 'relay/fresh');
-    expect(read(fresh.path, 'installed.txt')).toBe('unset'); // A custom (non package-manager) command always runs.
-
-    for (const dir of ['node_modules', 'app/node_modules', 'packages/ws/node_modules']) sh(repo.repo, 'clean', '-fdxq', '--', dir);
-    const bare = await worktrees.createBuild(runId, 'relay/bare');
-    expect(read(bare.path, 'installed.txt')).toBe('unset');
-    expect(existsSync(join(bare.path, 'node_modules'))).toBe(false);
-  } finally {
-    if (before === undefined) delete process.env.NODE_ENV;
-    else process.env.NODE_ENV = before;
-  }
-});
-
-test('a merged lockfile change, or dev dependencies left out of node_modules, makes the install run instead of a link', async () => {
-  npmProject();
-  const optional = { 'node_modules/fsevents': { version: '2.0.0', optional: true } };
-  const merged = lockOf('dep', { 'node_modules/new': { version: '2.0.0', resolved: 'https://r/new-2.0.0.tgz' }, ...optional });
-  commit(repo.repo, { 'package-lock.json': merged }); // main moved: the repository's lockfile and the worktree's are identical
-  const { worktrees, runId } = setup({ install: ['npm ci'] });
-  const npm = fakeNpm(repo.root);
-  const installs = (): number => (read(repo.root, 'npm.log') ?? '').split('\n').filter(Boolean).length;
-  try {
-    await worktrees.createBuild(runId, 'relay/stale');
-    expect(installs()).toBe(1);
-
-    // Installed up to date except for dev dependencies (a production install): still not enough.
-    const dev = { 'node_modules/tool': { version: '3.0.0', resolved: 'https://r/tool-3.0.0.tgz', dev: true } };
-    commit(repo.repo, { 'package-lock.json': lockOf('dep', { ...dev, ...optional }) });
-    writeFileSync(join(repo.repo, 'node_modules/.package-lock.json'), lockOf('dep'));
-    await worktrees.createBuild(runId, 'relay/prod');
-    expect(installs()).toBe(2);
-
-    // Everything the lockfile needs is installed (the platform-specific optional package is not): linked, no install.
-    writeFileSync(join(repo.repo, 'node_modules/.package-lock.json'), lockOf('dep', dev));
-    const fresh = await worktrees.createBuild(runId, 'relay/fresh');
-    expect(installs()).toBe(2);
-    expect(read(fresh.path, 'node_modules/dep/index.js')).toBe('module.exports = 1;');
-
-    // No hidden lockfile at all (installed by something other than npm, or by an old npm): cannot be trusted.
-    rmSync(join(repo.repo, 'node_modules/.package-lock.json'), { force: true });
-    await worktrees.createBuild(runId, 'relay/unknown');
-    expect(installs()).toBe(3);
-  } finally {
-    npm.restore();
-  }
-});
-
-test('a failed install removes the worktree, its branch and its row, and throws WorktreeSetupError with the output tail', async () => {
-  const { worktrees, runId, conn } = setup({ install: ['echo boom; exit 3'] });
+test('a failed setup removes the worktree, its branch and its row, and throws with the output tail', async () => {
+  const { worktrees, runId, conn } = setup({ workspaceCommand: 'echo boom; exit 3' });
 
   const failure = await worktrees.createBuild(runId, 'relay/s1').catch((error: unknown) => error);
 
-  expect(failure).toBeInstanceOf(WorktreeSetupError);
-  expect(failure).toMatchObject({ command: 'echo boom; exit 3', outputTail: 'boom\n' });
+  expect(failure).toBeInstanceOf(SetupError);
+  expect(failure).toMatchObject({ code: 'workspace_setup_failed', reason: expect.stringContaining('boom') });
   const row = conn.prepare('SELECT path, state, removed_at IS NOT NULL AS removed FROM worktrees').all() as { path: string }[];
   expect(row).toMatchObject([{ state: 'removed', removed: 1 }]);
   expect(existsSync(row[0]!.path)).toBe(false);
@@ -231,9 +97,11 @@ test('removeForRun deletes the run\'s pre-resolve and untested refs, succeeds wh
 });
 
 test('resetTo removes untracked files but keeps ignored dependencies', async () => {
-  npmProject();
+  commit(repo.repo, { '.gitignore': 'node_modules\n' });
   const { worktrees, runId } = setup();
   const build = await worktrees.createBuild(runId, 'relay/s1');
+  mkdirSync(join(build.path, 'node_modules/dep'), { recursive: true });
+  writeFileSync(join(build.path, 'node_modules/dep/index.js'), 'module.exports = 1;');
   writeFileSync(join(build.path, 'scratch.txt'), 'junk');
 
   await worktrees.resetTo(build);
@@ -255,37 +123,30 @@ test('recover deletes build and look folders no live row owns, and leaves live w
   expect(worktrees.buildFor(runId)).toMatchObject({ id: build.id, state: 'ready' });
 });
 
-test('a recipe install runs under a test lease, contained by its budget, and a hung one is stopped at its timeout', async () => {
-  vi.stubEnv('RELAY_CPU_BUDGET', undefined);
+test('a setup runs under a test lease, which a caller already holding one does not ask for again', async () => {
   const events: string[] = [];
   const lease: Leased = (work) => {
     events.push('acquired');
-    return work({ leaseId: 'test:1', budget: { cpuCores: 2, nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' }, waitMs: 3 })
-      .finally(() => events.push('released'));
+    return work({ leaseId: 'test:1', budget: undefined, waitMs: 3 }).finally(() => events.push('released'));
   };
-  const { conn, runId } = setup({ install: ['printf %s "$RELAY_CPU_BUDGET/$CARGO_BUILD_JOBS" > installed.txt'] });
+  const { conn, runId } = setup({ workspaceCommand: 'echo ran >> ../../installs.log' });
   const worktrees = new Worktrees(conn, { repoDir: repo.repo, mainBranch: 'main', worktreeRoot: join(repo.root, 'worktrees') }, () => 1, { lease });
-  try {
-    const build = await worktrees.createBuild(runId, 'relay/leased');
-    expect(read(build.path, 'installed.txt')).toBe('2/2');
-    expect(events).toEqual(['acquired', 'released']);
+  const build = await worktrees.createBuild(runId, 'relay/leased');
+  const installs = () => read(join(build.path, '../..'), 'installs.log')?.split('\n').filter(Boolean).length;
+  expect([events, installs()]).toEqual([['acquired', 'released'], 1]);
 
-    const hung = await runInstall(build.path, 'sleep 30', { lease, timeoutMs: 100 }).catch((error: unknown) => error);
-    expect(hung).toBeInstanceOf(WorktreeSetupError);
-    expect((hung as WorktreeSetupError).outputTail).toMatch(/timed out/);
-    expect(events).toEqual(['acquired', 'released', 'acquired', 'released']);
-  } finally {
-    vi.unstubAllEnvs();
-  }
+  // Inside a check, which holds its own slot, the owed setup runs in it without a second request.
+  await worktrees.invalidateSetup(build);
+  await worktrees.setUpIfPending(build, { grant: { leaseId: 'test:2', budget: undefined, waitMs: 0 } });
+  expect([events, installs()]).toEqual([['acquired', 'released'], 2]);
 });
 
-test('an install whose lease is refused fails the setup without running', async () => {
+test('a setup whose lease is refused fails without running', async () => {
   const refused: Leased = () => Promise.reject(new Error('Could not acquire test lease (memory)'));
-  const { conn, runId } = setup({ install: ['touch ran.txt'] });
+  const { conn, runId } = setup({ workspaceCommand: 'touch ran.txt' });
   const worktrees = new Worktrees(conn, { repoDir: repo.repo, mainBranch: 'main', worktreeRoot: join(repo.root, 'worktrees') }, () => 1, { lease: refused });
   const failure = await worktrees.createBuild(runId, 'relay/refused').catch((error: unknown) => error);
-  expect(failure).toBeInstanceOf(WorktreeSetupError);
-  expect(failure).toMatchObject({ command: 'touch ran.txt', outputTail: 'Could not acquire test lease (memory)' });
+  expect(failure).toMatchObject({ message: 'Could not acquire test lease (memory)' });
   expect(sh(repo.repo, 'branch', '--list', 'relay/*')).toBe('');
 });
 
@@ -337,15 +198,14 @@ test('a milestone worktree is made on its branch, survives recover, is revived w
   expect((await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base)).state).toBe('ready');
 });
 
-test('a new milestone worktree has its dependencies set up; a failed setup drops the folder but keeps the branch', async () => {
-  npmProject();
-  const { conn, worktrees } = setup();
+test('a new milestone worktree is set up; a failed setup drops the folder but keeps the branch', async () => {
+  const { conn, worktrees } = setup({ workspaceCommand: 'touch installed.txt' });
   const base = sh(repo.repo, 'rev-parse', 'main');
   const made = await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base);
-  expect(read(made.path, 'node_modules/dep/index.js')).toBe('module.exports = 1;');
+  expect(existsSync(join(made.path, 'installed.txt'))).toBe(true);
 
-  conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', ?, 1)").run(JSON.stringify({ install: ['exit 3'] }));
-  await expect(worktrees.ensureMilestoneWorktree('m2', 'relay/milestone-m2', base)).rejects.toThrow(WorktreeSetupError);
+  conn.transaction(() => writeSetup(conn, { workspaceCommand: 'exit 3' }));
+  await expect(worktrees.ensureMilestoneWorktree('m2', 'relay/milestone-m2', base)).rejects.toThrow(SetupError);
   expect(existsSync(join(repo.root, 'worktrees/build/milestone-m2'))).toBe(false);
   expect(sh(repo.repo, 'rev-parse', 'relay/milestone-m2')).toBe(base);
   expect(conn.prepare("SELECT state FROM worktrees WHERE id = 'milestone-m2'").get()).toEqual({ state: 'removed' });
@@ -425,11 +285,10 @@ test('removing a worktree has its folder delete retry a directory a stopping pro
 });
 
 test('a deferred setup survives a restart, stays owed when it fails, and runs once before local use', async () => {
-  npmProject();
   const npm = fakeNpm(repo.root);
-  const { conn, runId, worktrees } = setup({ install: ['npm run build'] });
+  const { conn, runId, worktrees } = setup({ workspaceCommand: 'npm run build' });
   const build = await worktrees.createBuild(runId, 'relay/s1', undefined, { deferSetup: true });
-  expect([build.state, existsSync(join(build.path, 'node_modules')), read(repo.root, 'npm.log')]).toEqual(['ready', false, null]);
+  expect([build.state, read(repo.root, 'npm.log')]).toEqual(['ready', null]);
 
   const restarted = testWorktrees(conn, repo.root, repo.repo);
   await restarted.recover();
@@ -437,12 +296,25 @@ test('a deferred setup survives a restart, stays owed when it fails, and runs on
   await Promise.all([restarted.setUpIfPending(build), restarted.setUpIfPending(build)]).finally(npm.restore);
   await testWorktrees(conn, repo.root, repo.repo).setUpIfPending(build);
 
-  expect(read(build.path, 'node_modules/dep/index.js')).toBe('module.exports = 1;');
   expect(read(repo.root, 'npm.log')).toBe(`${build.id} run build\n`);
 });
 
-test('adopted work that changes a dependency file leaves the setup owed again, also when its landing was cut off', async () => {
-  const { conn, runId, worktrees } = setup({ install: ['echo ran >> ../../installs.log'] });
+test('the build\'s own commits owe no new setup, but a check that did not run does', async () => {
+  const { runId, worktrees } = setup({ workspaceCommand: 'echo ran >> ../../installs.log' });
+  const build = await worktrees.createBuild(runId, 'relay/s1');
+  const installs = () => read(join(build.path, '../..'), 'installs.log')?.split('\n').filter(Boolean).length;
+  writeFileSync(join(build.path, 'work.txt'), 'built');
+  await worktrees.commitPending(build, 'built');
+  await worktrees.setUpIfPending(build);
+  expect(installs()).toBe(1);
+
+  await worktrees.invalidateSetup(build);
+  await worktrees.setUpIfPending(build);
+  expect(installs()).toBe(2);
+});
+
+test('work adopted from another computer owes the setup on its first local use, also when its landing was cut off', async () => {
+  const { conn, runId, worktrees } = setup({ workspaceCommand: 'echo ran >> ../../installs.log' });
   const build = await worktrees.createBuild(runId, 'relay/s1');
   const installs = () => read(join(build.path, '../..'), 'installs.log')?.split('\n').filter(Boolean).length;
   const lock = join(repo.repo, '.git/refs/heads/relay/s1.lock');
@@ -456,15 +328,13 @@ test('adopted work that changes a dependency file leaves the setup owed again, a
     return work;
   };
 
-  await worktrees.adopt(build, await returned('job-1', { 'src.txt': 'work' }));
-  await worktrees.setUpIfPending(build);
   expect(installs()).toBe(1);
-  await worktrees.adopt(build, await returned('job-2', { 'app/package-lock.json': APP_LOCK }));
+  await worktrees.adopt(build, await returned('job-1', { 'src.txt': 'work' }));
   await worktrees.setUpIfPending(build);
   await worktrees.setUpIfPending(build);
   expect(installs()).toBe(2);
 
-  const cutOff = await returned('job-3', { 'requirements/dev.txt': 'pytest' });
+  const cutOff = await returned('job-2', { 'requirements/dev.txt': 'pytest' });
   writeFileSync(lock, '');
   await expect(worktrees.adopt(build, cutOff)).rejects.toThrow(/lock/);
   const restarted = testWorktrees(conn, repo.root, repo.repo);

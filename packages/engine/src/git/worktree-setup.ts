@@ -1,9 +1,9 @@
-// Sets a build worktree of this computer's repository up by the project's saved build recipe (`execution/workspace-setup`).
+// Reads a build worktree's setup (the project's saved Setup) and where its stamp is kept, for `execution/setup-runner`.
+import { readSetup, type SqlConnection } from '@relay-v3/storage';
+import { WorktreeSetupError, type BuildRecipe } from '../execution/workspace-setup';
+import type { WorkspaceInput } from '../execution/setup-runner';
 import { ENVIRONMENT_FILE } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
-import { prepareWorkspace, WorktreeSetupError, type BuildRecipe, type InstallOptions } from '../execution/workspace-setup';
-import { prepareEnvironment } from '../execution/environment';
-import { gitStatus } from './git';
+import { gitStatus, runGit, type GitProject } from './git';
 import { RecipeStore } from '../recipes/store';
 
 const texts = (value: unknown): string[] => (Array.isArray(value) ? value.filter((each): each is string => typeof each === 'string') : []);
@@ -20,30 +20,28 @@ export function readBuildRecipe(conn: SqlConnection): BuildRecipe {
   return { install: texts(fields.install), link: texts(fields.link), copy: texts(fields.copy) };
 }
 
-/** Sets the worktree up, seeded from the repository. */
-export function prepareWorktree(repoDir: string, worktreePath: string, recipe: BuildRecipe, install: InstallOptions = {}): Promise<void> {
-  return prepareWorkspace(worktreePath, recipe, { ...install, seedRepoDir: repoDir });
+/** The stamp of the working copy at `dir`: inside its own git folder, so it is never committed and goes with the worktree. */
+export async function workspaceStampFile(dir: string): Promise<string> {
+  return (await runGit(dir, ['rev-parse', '--path-format=absolute', '--git-path', 'workspace-setup.json'])).trim();
+}
+
+/** What the shared setup runner needs to prepare machine tools for `dir` on this computer, from the project's saved Setup (no git is read). */
+export function toolsInput(conn: SqlConnection, project: GitProject, dir: string): Omit<WorkspaceInput, 'stampFile'> {
+  return { dir, setup: readSetup(conn), toolsRoot: project.toolsRoot, projectRoot: project.repoDir, localFilesFrom: project.repoDir };
+}
+
+/** `toolsInput` with the stamp, for setting the worktree up. */
+export async function workspaceInput(conn: SqlConnection, project: GitProject, dir: string): Promise<WorkspaceInput> {
+  return { ...toolsInput(conn, project, dir), stampFile: await workspaceStampFile(dir) };
 }
 
 /**
- * Whether the project carries a tools file at `commit` (`dir` being no repository carries none): then its worktree is set up
- * only once placed, with those tools, and its jobs go only to a machine that fits. A commit that cannot be read throws.
+ * Whether the project carries a tools file at `commit` (`dir` being no repository carries none). A commit that cannot be
+ * read throws.
  */
 export async function declaresEnvironment(dir: string, commit: string): Promise<boolean> {
   const listed = await gitStatus(dir, ['ls-tree', '--name-only', commit, '--', ENVIRONMENT_FILE]);
   if (listed.code === 0) return listed.output.trim() !== '';
   if (/not a git repository/i.test(listed.output)) return false;
   throw new Error(`Could not read ${ENVIRONMENT_FILE} at ${commit}: ${listed.output.trim()}`);
-}
-
-/**
- * The project's declared tools as `repoDir`'s commands should see them (prepared once, then found in `toolsRoot`); empty when
- * it declares none or this computer keeps no tools folder.
- */
-export async function projectToolsEnv(
-  checkoutDir: string, toolsRoot: string | undefined, options: Pick<InstallOptions, 'signal' | 'onOutput' | 'onLaunch'> = {},
-): Promise<Readonly<Record<string, string>>> {
-  if (toolsRoot === undefined) return {};
-  const prepared = await prepareEnvironment(checkoutDir, { toolsRoot, platform: process.platform, arch: process.arch, ...options });
-  return prepared?.env ?? {};
 }

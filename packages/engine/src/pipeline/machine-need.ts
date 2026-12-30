@@ -1,6 +1,7 @@
 // What machine a job needs (the tools file committed at its commit), and what the owner is told when none fits.
 import { ENVIRONMENT_FILE, matchMachine, parseEnvironment, type MachineNeed, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
 import { runGit } from '../git/git';
+import { readSetup, type SqlConnection } from '@relay-v3/storage';
 import { declaresEnvironment } from '../git/worktree-setup';
 import type { HostBridge } from '../tools/preview';
 import { LeaseError } from './containment';
@@ -122,13 +123,10 @@ export async function environmentStatus(dir: string, machines: () => Promise<rea
 export const runsHere = (need: MachineNeed): boolean => matchMachine(need, { os: process.platform, arch: process.arch }).ok;
 
 /**
- * What the tools file committed at `rev` of the repository at `dir` asks of a machine; undefined when it has none (or `dir`
- * is no repository). A file that cannot be used throws: it never reads as "runs anywhere".
+ * What the project's saved Machine setup asks of a machine (`machine.os`); undefined when none is saved or it supports any
+ * system, so the work may run anywhere.
  */
-export async function needAt(dir: string, rev = 'HEAD'): Promise<MachineNeed | undefined> {
-  if (!(await declaresEnvironment(dir, rev))) return undefined;
-  const parsed = parseEnvironment(await runGit(dir, ['show', `${rev}:${ENVIRONMENT_FILE}`]));
-  if (!parsed.ok) throw new NoMachineError(`This project's ${ENVIRONMENT_FILE} cannot be used: ${parsed.reason}. Fix the file, then press Resume.`);
-  const { os, arch, requires } = parsed.value;
-  return { os, ...(arch ? { arch } : {}), ...(requires?.length ? { labels: requires } : {}) };
+export function needOf(conn: SqlConnection): MachineNeed | undefined {
+  const os = readSetup(conn).machine?.os ?? [];
+  return os.length > 0 ? { os } : undefined;
 }

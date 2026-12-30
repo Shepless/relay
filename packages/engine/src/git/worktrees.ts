@@ -6,11 +6,14 @@ import { existsSync } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { backToBranch, changedPaths, clearRunRefs, currentBranch, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
-import { isDependencyFile, type BuildRecipe, type InstallOptions } from '../execution/workspace-setup';
+import type { InstallOptions } from '../execution/workspace-setup';
+import { checkpointWorkspace, commandEnv, ensureWorkspace, invalidateWorkspaceStamp } from '../execution/setup-runner';
+import type { LeaseGrant } from '../pipeline/containment';
+import { needOf } from '../pipeline/machine-need';
 import { adoptReturned, dropAdoptions, finishAdoption, isUnfinished, pendingAdoptions, type Adoption, type AdoptTarget, type ReturnedWork } from './adopt';
 import { RepoEventBus } from './events';
 import { SerialQueue } from './serial-queue';
-import { declaresEnvironment, prepareWorktree, projectToolsEnv, readBuildRecipe } from './worktree-setup';
+import { toolsInput, workspaceInput, workspaceStampFile } from './worktree-setup';
 
 /**
  * `creating` until git has the folder; a build is then `ready`, a look clone `busy` or `idle`. A build whose commits
@@ -48,8 +51,6 @@ const REVIVE_PAIR = `INSERT INTO worktrees (id, run_id, kind, path, branch, base
   WHERE worktrees.removed_at IS NOT NULL`;
 const LIVE_BY_ID = `SELECT ${COLUMNS} FROM worktrees WHERE id = ? AND removed_at IS NULL`;
 const SET_STATE = 'UPDATE worktrees SET state = ? WHERE id = ? AND removed_at IS NULL';
-const SET_SETUP_PENDING = 'UPDATE worktrees SET setup_pending = ? WHERE id = ? AND removed_at IS NULL';
-const SETUP_PENDING = 'SELECT 1 FROM worktrees WHERE id = ? AND setup_pending = 1 AND removed_at IS NULL';
 const SET_BASE = 'UPDATE worktrees SET base_commit = ? WHERE id = ? AND removed_at IS NULL';
 const MARK_REMOVED = 'UPDATE worktrees SET state = ?, removed_at = ? WHERE id = ? AND removed_at IS NULL';
 const TAKE = `UPDATE worktrees SET state = ? WHERE kind = ? AND state = ? AND removed_at IS NULL RETURNING ${COLUMNS}`;
@@ -82,6 +83,8 @@ interface WorktreeSpec {
   readonly runId: string | null;
   readonly branch: string | null;
 }
+
+type SetUpOptions = Pick<InstallOptions, 'signal' | 'onOutput'> & { readonly grant?: LeaseGrant };
 
 /** The project's git service: its main branch, and the worktrees made from it. */
 export class Worktrees {
@@ -146,22 +149,21 @@ export class Worktrees {
 
   private async makeBuild(spec: WorktreeSpec, baseCommit: string | undefined, deferSetup: boolean): Promise<Worktree> {
     const base = baseCommit ?? await this.mainHead();
-    // A project with its own tools is set up once placed on the machine that will run it, with the tools of that machine.
-    const later = deferSetup || await declaresEnvironment(this.project.repoDir, base);
-    const recipe = later ? undefined : readBuildRecipe(this.conn);
-    const worktree = this.reserve(spec, base);
-    // Marked before git makes the folder, so no crash can leave a ready copy that looks set up and is not.
-    if (later) this.setSetupPending(worktree, true);
-    return this.add(worktree, 'ready', recipe && ((path) => this.installHere(path, recipe, {})));
+    // Work that runs elsewhere, or needs a computer this one may not be, is set up on its first use here (`setUpIfPending`):
+    // the missing stamp owes it, so no crash can leave a ready copy that looks set up and is not.
+    const later = deferSetup || needOf(this.conn) !== undefined;
+    return this.add(this.reserve(spec, base), 'ready', later ? undefined : (path) => this.installHere(path, {}));
   }
 
   /**
    * Makes the worktree ready before anything on this computer uses it: finishes landing returned work that was cut off
-   * (never later, when it would overwrite a turn's edits), then runs the setup `createBuild` deferred. Does nothing when
-   * neither is owed. Callers take turns, so what one finished the next does not repeat. A failure or an aborted `signal` throws and leaves it owed (the worktree, which may
-   * hold commits made elsewhere, is kept). `onOutput` hears what its installs print.
+   * (never later, when it would overwrite a turn's edits), then runs the workspace setup when it is owed (never set up,
+   * the settings changed, or commits made elsewhere moved it). Does nothing when neither is owed. Callers take turns, so
+   * what one finished the next does not repeat. A failure or an aborted `signal` throws and leaves it owed (the worktree,
+   * which may hold commits made elsewhere, is kept). `onOutput` hears what the setup prints. With `grant` the caller already
+   * holds a `test` slot (a check), which the setup then runs in instead of asking for a second one.
    */
-  async setUpIfPending(worktree: Worktree, options: Pick<InstallOptions, 'signal' | 'onOutput'> = {}): Promise<void> {
+  async setUpIfPending(worktree: Worktree, options: SetUpOptions = {}): Promise<void> {
     for (let running = this.setups.get(worktree.id); running; running = this.setups.get(worktree.id)) {
       // Its failure belongs to whoever started it (who may have been stopped): this caller then tries for itself.
       await running.catch(() => undefined);
@@ -172,29 +174,38 @@ export class Worktrees {
     await setup;
   }
 
-  private async setUpOwed(worktree: Worktree, options: Pick<InstallOptions, 'signal' | 'onOutput'>): Promise<void> {
+  private async setUpOwed(worktree: Worktree, { grant, ...options }: SetUpOptions): Promise<void> {
     await this.finishAdoptions(worktree);
-    if (this.conn.prepare(SETUP_PENDING).get(worktree.id) === undefined) return;
-    await this.installHere(worktree.path, readBuildRecipe(this.conn), options);
-    this.setSetupPending(worktree, false);
+    await this.installHere(worktree.path, options, grant);
   }
 
-  /** Sets `path` up by `recipe` on this computer, its installs seeing the project's prepared tools. */
-  private async installHere(path: string, recipe: BuildRecipe, options: Pick<InstallOptions, 'signal' | 'onOutput'>): Promise<void> {
-    const tools = await this.toolsEnv(path, options);
-    await prepareWorktree(this.project.repoDir, path, recipe, { ...this.install, ...options, env: { ...this.install.env, ...tools } });
+  /** Sets `path` up by the project's saved Setup on this computer, under a `test` lease unless `grant` already holds one. */
+  private async installHere(path: string, options: Pick<InstallOptions, 'signal' | 'onOutput'>, grant?: LeaseGrant): Promise<void> {
+    const input = await workspaceInput(this.conn, this.project, path);
+    const run = (): Promise<unknown> => ensureWorkspace(input, { ...options, onLaunch: this.install.onLaunch });
+    if (grant || !this.install.lease) await run();
+    else {
+      // A lease wait cut short by the caller's stop ends with that stop, not with the lease's own refusal.
+      await this.install.lease(run, options.signal).catch((error: unknown) => {
+        options.signal?.throwIfAborted();
+        throw error;
+      });
+    }
   }
 
   /** The project's declared tools as commands run in `path` should see them: prepared on first use, then found in the cache. */
   toolsEnv(path: string, options: Pick<InstallOptions, 'signal' | 'onOutput'> = {}): Promise<Readonly<Record<string, string>>> {
-    return projectToolsEnv(path, this.project.toolsRoot, { ...options, onLaunch: this.install.onLaunch });
+    return commandEnv(toolsInput(this.conn, this.project, path), { ...options, onLaunch: this.install.onLaunch });
   }
 
-  private setSetupPending(worktree: Worktree, pending: boolean): void {
-    this.conn.transaction(() => {
-      this.conn.prepare(SET_SETUP_PENDING).run(pending ? 1 : 0, worktree.id);
-      this.conn.changed('worktrees', worktree.id);
-    });
+  /** After the worktree's own work is committed: that work does not owe a new setup. */
+  async checkpointSetup(worktree: Worktree): Promise<void> {
+    await checkpointWorkspace(worktree.path, await workspaceStampFile(worktree.path));
+  }
+
+  /** Owes the worktree its setup again at next use, as when a check could not run. */
+  async invalidateSetup(worktree: Worktree): Promise<void> {
+    await invalidateWorkspaceStamp(await workspaceStampFile(worktree.path));
   }
 
   /**
@@ -204,9 +215,8 @@ export class Worktrees {
    */
   async createReplay(runId: string | null, baseCommit: string, { install }: { readonly install: boolean }): Promise<Worktree> {
     if ((await gitStatus(this.project.repoDir, ['cat-file', '-e', `${baseCommit}^{commit}`])).code !== 0) throw new Error(`Commit ${baseCommit} does not exist: not making a replay worktree`);
-    const recipe = install ? readBuildRecipe(this.conn) : undefined;
     const worktree = this.reserve({ kind: 'build', runId, branch: null }, baseCommit);
-    return this.add(worktree, 'ready', recipe && ((path) => this.installHere(path, recipe, {})));
+    return this.add(worktree, 'ready', install ? (path) => this.installHere(path, {}) : undefined);
   }
 
   /**
@@ -246,9 +256,9 @@ export class Worktrees {
     return { ...worktree, state: 'ready' };
   }
 
-  /** Sets a milestone worktree's dependencies up by the saved build recipe; safe to run again on one already set up. `signal` stops it. */
+  /** Sets a milestone worktree up by the project's saved Setup; safe to run again on one already set up. `signal` stops it. */
   prepareMilestoneWorktree({ path }: Worktree, signal: AbortSignal): Promise<void> {
-    return this.installHere(path, readBuildRecipe(this.conn), { signal });
+    return this.installHere(path, { signal });
   }
 
   /** For the engine's close: ends the setup of every milestone worktree being made (each caller's promise rejects) and refuses later ones. */
@@ -344,17 +354,11 @@ export class Worktrees {
     this.landed(target);
   }
 
-  /**
-   * A run's build as somewhere to land returned work; undefined for none, or one with no branch. Returned work that
-   * changes a dependency file was installed only on its worker, so landing it leaves this folder's setup owed again.
-   */
+  /** A run's build as somewhere to land returned work; undefined for none, or one with no branch. Landing moves HEAD, which owes the setup again by itself. */
   private adoptTarget(worktree: Worktree | undefined): AdoptTarget | undefined {
     if (!worktree?.branch || !worktree.runId) return undefined;
     const { path, branch, runId } = worktree;
-    const beforeLanding = async ({ inputCommit, tip }: Adoption): Promise<void> => {
-      if ((await changedPaths(path, inputCommit, tip)).some(isDependencyFile)) this.setSetupPending(worktree, true);
-    };
-    return { path, branch, runId, beforeLanding };
+    return { path, branch, runId };
   }
 
   /** Finishes landing returned work that was cut off, before anything reads where the build stands. */
@@ -391,6 +395,7 @@ export class Worktrees {
     if ((await runGit(worktree.path, ['status', '--porcelain'])).trim() === '') return;
     await runGit(worktree.path, ['add', '-A']);
     await runGit(worktree.path, ['commit', '--quiet', '--no-verify', '-m', message]);
+    await this.checkpointSetup(worktree);
     if (worktree.branch) this.events.emit({ type: 'branch.moved', branch: worktree.branch });
   }
 

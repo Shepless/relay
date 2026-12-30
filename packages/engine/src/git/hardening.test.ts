@@ -186,21 +186,6 @@ function repoWithNodeModules(): string {
   return repoFile;
 }
 
-test('a build worktree copies or reflinks node_modules so writes never mutate the repository', async () => {
-  const repoFile = repoWithNodeModules();
-  const conn = testProject();
-  addSlice(conn, 's1');
-  const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
-  const build = await testWorktrees(conn, repo.root, repo.repo).createBuild(runId, 'relay/s1');
-  const wtFile = join(build.path, 'node_modules/dep/index.js');
-
-  expect(statSync(wtFile).ino).not.toBe(statSync(repoFile).ino);
-  expect(statSync(repoFile).mode & 0o200).toBe(0o200);
-  chmodSync(wtFile, 0o644);
-  writeFileSync(wtFile, 'poisoned');
-  expect(readFileSync(repoFile, 'utf8')).toBe('module.exports = 1;');
-});
-
 /** A `cp` on PATH that logs each call; a `-c` clone works as a plain copy, or (`broken`) leaves half a folder and fails. */
 function fakeMacCp(broken: boolean): string {
   const bin = join(repo.root, 'bin');

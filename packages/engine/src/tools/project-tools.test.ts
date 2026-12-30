@@ -1,6 +1,6 @@
 // Lead's project-local tools (pipeline and ops) against a real `project.db`, a real git repository and a real records
 // folder; only the host across the IPC hop is answered here.
-import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, writeSetup } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -423,7 +423,7 @@ test('tests_run runs each check, on the repository and on a slice copy, under a 
 function foreignProject() {
   const made = project();
   const foreign = process.platform === 'linux' ? 'darwin' : 'linux';
-  commit(made.repo, { 'relay.environment.json': JSON.stringify({ version: 1, os: [foreign] }) }, 'declare tools');
+  made.conn.transaction(() => writeSetup(made.conn, { machine: { command: 'true', path: [], os: [foreign] } }));
   const asked: { remote: unknown; need: unknown }[] = [];
   const leases: LeaseClient = {
     requestLease: (_kind, _runId, _signal, remote, need) => {

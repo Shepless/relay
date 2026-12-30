@@ -1,5 +1,5 @@
 import type { DispatchId, ServerToEngine } from '@relay-v3/contract';
-import { BlobStore, writeProjectChecks } from '@relay-v3/storage';
+import { BlobStore, writeProjectChecks, writeSetup } from '@relay-v3/storage';
 import { build } from 'esbuild';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -102,10 +102,12 @@ async function slice({ needsMachine = false, tools }: { needsMachine?: boolean; 
     .run(dispatchId, runId, Date.now(), Date.now());
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES ('s1', 1, 'tests', 'Pass', 'tests', 0)");
   if (needsMachine || tools !== undefined) {
+    // The placement need is the saved Setup's; the committed tools file is what a worker still prepares its tools from.
+    conn.transaction(() => writeSetup(conn, { machine: { command: 'true', path: [], os: [process.platform as 'linux'] } }));
     const declared = { version: 1, os: [process.platform], ...(needsMachine ? { requires: ['gpu'] } : {}), ...(tools === undefined ? {} : { setup: 'tools.sh', path: ['bin'] }) };
     commit(repo, { 'relay.environment.json': JSON.stringify(declared), ...(tools === undefined ? {} : { 'tools.sh': tools }) }, 'declare tools');
   }
-  const worktrees = testWorktrees(conn, dir, repo);
+  const worktrees = testWorktrees(conn, dir, repo, {}, join(dir, 'environments'));
   const worktree = await worktrees.createBuild(runId, 'slice');
   const prepared = vi.spyOn(worktrees, 'toolsEnv');
   commit(worktree.path, { 'change.txt': 'slice' });

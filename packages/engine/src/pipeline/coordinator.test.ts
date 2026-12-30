@@ -1,5 +1,5 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RunId, type DeploymentTarget, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, RoadmapStore, writeSetup } from '@relay-v3/storage';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1267,8 +1267,7 @@ describe('liveAdapters', () => {
     const tip = commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
     e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ? WHERE id = ?").run(branch, ids.s1);
     rmSync(worktree.path, { recursive: true });
-    e.conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', ?, 1)")
-      .run(JSON.stringify({ install: [`touch '${join(dir, 'installing')}'; sleep 30`] }));
+    e.conn.transaction(() => writeSetup(e.conn, { workspaceCommand: `touch '${join(dir, 'installing')}'; sleep 30` }));
 
     const landing = e.pipeline.handlers['release.landMilestone']({ milestoneId: M1 as never }).then(() => 'landed', () => 'aborted');
     await until(() => read(dir, 'installing') !== null, true);

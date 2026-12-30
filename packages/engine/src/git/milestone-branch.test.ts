@@ -1,5 +1,5 @@
-import type { SqlConnection } from '@relay-v3/storage';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { writeSetup, type SqlConnection } from '@relay-v3/storage';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { Leased } from '../pipeline/containment';
@@ -130,14 +130,14 @@ test('landing directly rebases onto a moved target and tests again; a failing te
   expect(sh(repo.repo, 'log', '--format=%s', '-2', 'main')).toBe('milestone work\nraced');
 });
 
-test('a rebased landing sets the milestone worktree up before testing it again, without nesting an existing node_modules', async () => {
+test('a rebased landing sets the milestone worktree up before testing it again', async () => {
   commit(repo.repo, { '.gitignore': 'node_modules\n', 'package.json': '{}' });
   mkdirSync(join(repo.repo, 'node_modules/dep'), { recursive: true });
   writeFileSync(join(repo.repo, 'node_modules/dep/index.js'), 'dep');
   const moved = await milestone(fakeGitHub(() => undefined).run);
+  saveSetup(moved.conn, 'mkdir -p node_modules/dep && cp "$PROJECT_ROOT/node_modules/dep/index.js" node_modules/dep/');
   commit(repo.repo, { 'other.txt': 'o' }, 'someone else');
-  // A worktree made before it was set up, or whose dependencies went stale.
-  rmSync(join(moved.preview, 'node_modules/dep'), { recursive: true });
+  // The worktree was made before this setup was saved, so it is owed it before testing again.
   let seen: unknown[] = [];
   const retest = () => {
     seen = [read(moved.preview, 'node_modules/dep/index.js'), existsSync(join(moved.preview, 'node_modules/node_modules'))];
@@ -147,27 +147,26 @@ test('a rebased landing sets the milestone worktree up before testing it again, 
   expect(seen).toEqual(['dep', false]);
 });
 
-const saveRecipe = (conn: SqlConnection, install: string[]): unknown =>
-  conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', ?, 1)").run(JSON.stringify({ install }));
+const saveSetup = (conn: SqlConnection, workspaceCommand: string): void => conn.transaction(() => writeSetup(conn, { workspaceCommand }));
 
-test('an abort during the setup install ends the landing at once, starts no further install, and leaves the worktree on its branch', async () => {
+test('an abort during the setup ends the landing at once and leaves the worktree on its branch', async () => {
   const { conn, deps, preview } = await milestone(fakeGitHub(() => undefined).run);
   commit(repo.repo, { 'other.txt': 'o' }, 'someone else');
   const tip = sh(repo.repo, 'rev-parse', BRANCH);
   const started = join(repo.root, 'started');
-  saveRecipe(conn, [`touch '${started}'; sleep 30`, `touch '${join(repo.root, 'second')}'`]);
+  saveSetup(conn, `touch '${started}'; sleep 30`);
   const stop = new AbortController();
   const landing = landMilestoneBranch(deps, 'm1', 'direct', stop.signal).catch((error: unknown) => error);
   await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 4_000, interval: 5 });
   stop.abort(new Error('closing'));
   expect(await landing).toEqual(new Error('closing'));
-  expect([sh(preview, 'symbolic-ref', 'HEAD'), sh(repo.repo, 'rev-parse', BRANCH), existsSync(join(repo.root, 'second'))]).toEqual([`refs/heads/${BRANCH}`, tip, false]);
+  expect([sh(preview, 'symbolic-ref', 'HEAD'), sh(repo.repo, 'rev-parse', BRANCH)]).toEqual([`refs/heads/${BRANCH}`, tip]);
 });
 
 test('a landing waiting on a test lease for the setup install ends when aborted', async () => {
   const { conn, worktrees: { project }, deps, preview } = await milestone(fakeGitHub(() => undefined).run);
   commit(repo.repo, { 'other.txt': 'o' }, 'someone else');
-  saveRecipe(conn, ['true']);
+  saveSetup(conn, 'true');
   const stop = new AbortController();
   // Never granted: it ends only through the signal it is handed, which is aborted once the lease is asked for.
   const lease: Leased = (_work, signal) => new Promise((_resolve, reject) => {

@@ -24,7 +24,7 @@ import { RemoteJobError, type RemoteJobs } from './remote-jobs';
 
 /** Checks to run here or on a worker; `env` prepares the project's tools, and is asked only when they run here. */
 export type PlacedCheckOptions = Omit<Parameters<typeof runChecks>[0], 'env' | 'lease'> & {
-  signal: AbortSignal; env: () => Promise<Readonly<Record<string, string>>>;
+  signal: AbortSignal; env: (grant: LeaseGrant) => Promise<Readonly<Record<string, string>>>;
 };
 type Options = PlacedCheckOptions & { timeoutMs: number };
 
@@ -42,7 +42,7 @@ export interface Overruled { readonly workerId: string; readonly ran: readonly R
 
 /** Runs the checks on this computer under `lease`, the project's tools prepared once it is granted (so under its budget and turn). */
 export function runChecksHere(options: PlacedCheckOptions, lease: Leased): Promise<RanCheck[]> {
-  return lease(async grant => runChecks({ ...options, env: await options.env(), lease: work => work(grant) }), options.signal);
+  return lease(async grant => runChecks({ ...options, env: await options.env(grant), lease: work => work(grant) }), options.signal);
 }
 
 /** The worktree left the commit under test, so no result of that run can be trusted. */

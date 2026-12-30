@@ -62,7 +62,10 @@ async function writeStamp(file: string, stamp: Omit<Stamp, 'v'>): Promise<void> 
   await rename(`${file}.tmp`, file);
 }
 
-async function prepareTools(input: WorkspaceInput, options: WorkspaceOptions): Promise<MachineTools | null> {
+/** What preparing machine tools needs: everything but where the stamp is kept. */
+type ToolsInput = Omit<WorkspaceInput, 'stampFile'>;
+
+async function prepareTools(input: ToolsInput, options: WorkspaceOptions): Promise<MachineTools | null> {
   const { machine } = input.setup;
   if (!machine) return null;
   if (!input.toolsRoot) throw new Error('A tools folder is required when Machine setup is configured.');
@@ -71,11 +74,11 @@ async function prepareTools(input: WorkspaceInput, options: WorkspaceOptions): P
   });
 }
 
-const toolsFor = (input: WorkspaceInput, tools: MachineTools | null) =>
+const toolsFor = (input: ToolsInput, tools: MachineTools | null) =>
   tools && input.setup.machine ? { dir: tools.dir, path: input.setup.machine.path } : null;
 
 /** The tools-only environment for a check or AI tool: no workspace or main-checkout variables. */
-export async function commandEnv(input: WorkspaceInput, options: WorkspaceOptions = {}): Promise<Record<string, string>> {
+export async function commandEnv(input: ToolsInput, options: WorkspaceOptions = {}): Promise<Record<string, string>> {
   return setupEnv({ tools: toolsFor(input, await prepareTools(input, options)), inheritedPath: process.env.PATH });
 }
 

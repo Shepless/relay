@@ -2,6 +2,7 @@
 // (`Worktrees` + `worktree-setup`, `liveAdapters`, `MergeQueue`, `WorkflowRunner`, `PipelineCoordinator`, `ToolServer`,
 // `ChatRunner`, `WakeScheduler`) end-to-end on real temp git repositories with a fast in-memory ACP runner.
 import type { SliceId } from '@relay-v3/contract';
+import { writeSetup } from '@relay-v3/storage';
 import { spawn as spawnChild } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -305,11 +306,10 @@ test('main moving triggers rebase + retest preserving node_modules; a real confl
   });
   cleanups.push(() => engine.close());
   seedProject(engine.conn, checkDeps);
-  // Save `recipe:build` with a failing `npm ci` to prove the hardlink fast path skipped it.
-  engine.conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build', ?, 1)")
-    .run(JSON.stringify({ install: ['npm ci'], link: [], copy: [] }));
+  // Workspace setup puts the dependencies in place, as it must again after every rebase moves the build.
+  engine.conn.transaction(() => writeSetup(engine.conn, { workspaceCommand: 'mkdir -p node_modules/pkg && cp "$PROJECT_ROOT/node_modules/pkg/index.js" node_modules/pkg/' }));
 
-  // 1. Non-conflicting move on main -> rebase + retest preserving hardlinked node_modules -> lands cleanly.
+  // 1. Non-conflicting move on main -> rebase + retest preserving node_modules -> lands cleanly.
   addPlannedSlice(engine.conn, 's-rebase', 'feature');
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-rebase' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-rebase').state === 'completed');

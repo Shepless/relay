@@ -1,7 +1,7 @@
 import {
   BUILT_IN_WORKFLOW_SLUGS, canTransition, FAILURE_POLICIES, LIFECYCLE_STATES, REVIEW_VERDICTS, STEP_TYPES, type Workflow, type WorkflowStep,
 } from '@relay-v3/contract';
-import { BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, writeSetup, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
@@ -415,7 +415,7 @@ describe('live delivery steps', () => {
   });
 
   test.each([
-    { name: 'a worktree whose setup fails', setup: (conn: SqlConnection) => conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build', 'not json', 1)").run(), flow: workflow('docs'), step: 'build' },
+    { name: 'a worktree whose setup fails', setup: (conn: SqlConnection) => conn.transaction(() => writeSetup(conn, { workspaceCommand: 'exit 3' })), flow: workflow('docs'), step: 'build' },
   ])('$name never passes: the check did not run, and the slice holds with no retry or repair', async ({ setup, flow, step }) => {
     const { conn, worktrees, cleanup } = deliveryProject();
     try {

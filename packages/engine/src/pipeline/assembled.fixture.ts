@@ -112,7 +112,7 @@ export function assembleEngine(options: {
   const conn = openProjectDatabase(options.dbPath ?? join(options.root, 'project.db'));
   conn.db.exec('PRAGMA synchronous = OFF');
   const blobs = new BlobStore(join(options.root, 'blobs'));
-  const worktrees = new Worktrees(conn, { repoDir: options.repo, mainBranch: 'main', worktreeRoot: join(options.root, 'worktrees') });
+  const worktrees = new Worktrees(conn, { repoDir: options.repo, mainBranch: 'main', worktreeRoot: join(options.root, 'worktrees'), toolsRoot: join(options.root, 'environments') });
   const flows = options.workflows ?? [twoFamilyFlow('docs'), twoFamilyFlow('feature')];
   const snapshots = (): Snapshots => ({
     workflows: { workflows: flows, catalog: CATALOG },
