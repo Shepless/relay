@@ -18,6 +18,7 @@ export interface HostAccess {
   readonly cfAudienceCsv: string | null;
   readonly cfAllowedEmailsCsv: string | null;
   readonly previewDomain: string | null;
+  readonly publicUrl: string | null;
   readonly onboardingDismissedAt: number | null;
   readonly updatedAt: number;
 }
@@ -40,6 +41,7 @@ const COLUMN: Record<keyof HostAccessPatch, string> = {
   cfAudienceCsv: 'cf_audience_csv',
   cfAllowedEmailsCsv: 'cf_allowed_emails_csv',
   previewDomain: 'preview_domain',
+  publicUrl: 'public_url',
 };
 const FIELDS = Object.keys(COLUMN) as (keyof HostAccessPatch)[];
 
@@ -78,7 +80,7 @@ export class HostAccessStore {
     });
   }
 
-  /** The local-only recovery hatch: loopback, no auth, token, cookie secret and Cloudflare config cleared. Preview domain and onboarding stay. */
+  /** The local-only recovery hatch: loopback, no auth, token, cookie secret and Cloudflare config cleared. Preview domain, public URL and onboarding stay. */
   reset(): HostAccess {
     return this.save({
       listenMode: 'local',

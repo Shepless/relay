@@ -52,6 +52,7 @@ import mergeCheckFlag from './050_merge_check_flag';
 import dropDeliveryCheckSteps from './051_drop_delivery_check_steps';
 import githubPulls from './052_github_pulls';
 import githubPullOwnership from './053_github_pull_ownership';
+import githubWebhooks from './054_github_webhooks';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -108,4 +109,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 51, name: 'drop_delivery_check_steps', sql: dropDeliveryCheckSteps },
   { version: 52, name: 'github_pulls', sql: githubPulls },
   { version: 53, name: 'github_pull_ownership', sql: githubPullOwnership },
+  { version: 54, name: 'github_webhooks', sql: githubWebhooks },
 ];

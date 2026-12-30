@@ -72,6 +72,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 51, name: 'drop_delivery_check_steps' },
     { version: 52, name: 'github_pulls' },
     { version: 53, name: 'github_pull_ownership' },
+    { version: 54, name: 'github_webhooks' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -81,7 +82,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   const tables = db.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
   expect(tables).toEqual(
     [
-      'agents', 'concurrency_leases', 'github_project_repos', 'github_pulls', 'host_access', 'host_inbox_state', 'inbox_head', 'inbox_head_meta', 'integration_connections', 'mcp_oauth', 'mcp_server_secrets', 'mcp_servers', 'previews', 'project_mcp_servers', 'projects', 'push_subscriptions', 'revoked_sessions', 'schema_migrations', 'settings',
+      'agents', 'concurrency_leases', 'github_project_repos', 'github_pulls', 'github_webhooks', 'host_access', 'host_inbox_state', 'inbox_head', 'inbox_head_meta', 'integration_connections', 'mcp_oauth', 'mcp_server_secrets', 'mcp_servers', 'previews', 'project_mcp_servers', 'projects', 'push_subscriptions', 'revoked_sessions', 'schema_migrations', 'settings',
       'subscription_quota_windows', 'subscription_secrets', 'subscriptions', 'token_usage_daily', 'token_usage_inflight_turns', 'token_usage_watermarks', 'trigger_wake_hints', 'worker_projects', 'workers', 'workflow_step_models', 'workflow_steps', 'workflows',
     ].map((name) => ({ name, strict: 1 })),
   );
@@ -725,4 +726,36 @@ test('053 keeps every pull-request row and dismissal, lower-cases repos, allows 
   handMade(null, null);
   db.exec("DELETE FROM projects WHERE id = 'p1'");
   expect(db.prepare('SELECT count(*) AS n FROM github_project_repos').get()).toEqual({ n: 0 });
+});
+
+test('054 keeps host access, stores a public https URL, and holds a hook only with its id and sealed secret, using its indexes', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 53));
+  db.exec("UPDATE host_access SET preview_domain = 'p.example.com'");
+  const before = db.prepare('SELECT * FROM host_access').get();
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+
+  expect(db.prepare('SELECT * FROM host_access').get()).toEqual({ ...before, public_url: null });
+  expect(() => db.exec("UPDATE host_access SET public_url = 'http://x.example.com'")).toThrow(/CHECK/);
+  db.exec("UPDATE host_access SET public_url = 'https://x.example.com'");
+
+  const insert = (repo: string, state: string, hookId: number | null, secret: Uint8Array | null, version: number | null, next = 0) =>
+    db
+      .prepare(`INSERT INTO github_webhooks (repo, state, hook_id, hook_url, secret_blob, secret_key_version, next_sync_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`)
+      .run(repo, state, hookId, hookId === null ? null : 'https://api.github.com/h', secret, version, next);
+  const secret = new Uint8Array([1, 2]);
+  expect(() => insert('o/a', 'odd', null, null, null)).toThrow(/CHECK/);
+  expect(() => insert('o/a', 'pending', 1, secret, 1)).not.toThrow();
+  expect(() => insert('o/b', 'pending', null, secret, null)).toThrow(/CHECK/);
+  expect(() => insert('o/b', 'verified', null, secret, 1)).toThrow(/CHECK/);
+  expect(() => insert('o/b', 'registered', 2, null, null)).toThrow(/CHECK/);
+  expect(() => insert('o/b', 'verified', 1, secret, 1)).toThrow(/UNIQUE/);
+  insert('o/b', 'verified', 2, secret, 1, 5);
+  insert('o/c', 'pending', null, null, null);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+  const plan = (sql: string) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail).join('\n');
+  expect(plan("SELECT repo FROM github_webhooks WHERE state <> 'removed' AND next_sync_at <= 9 ORDER BY next_sync_at, repo")).toContain('github_webhooks_due');
+  expect(plan("SELECT repo FROM github_webhooks WHERE state = 'verified'")).toContain('github_webhooks_verified');
+  expect(plan('SELECT repo FROM github_webhooks WHERE hook_id = 2')).toContain('github_webhooks_hook');
 });
