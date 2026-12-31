@@ -1,12 +1,14 @@
 // Connector versions and safe updates. An `npx`/`uvx` connector is updated by probe-before-switch: the candidate
 // version is started over ACP in a temporary folder first, and the launch is switched only when it answered, with the
-// version it came from kept for undo. A CLI runs only its plugin's static self-update, then is probed. A built-in ACP
-// adapter's installed program is reinstalled into `~/.npm-global`, which the host's PATH puts ahead of `/usr/local/bin`; Copilot's CLI,
-// when Relay installed it, into Relay's tools prefix (which leads PATH). Anything else is the owner's own binary, which Relay does not update.
+// version it came from kept for undo.
+// Relay installs built-in adapters and managed Copilot into its tools folder and verifies the program on PATH.
+// Other CLIs use their plugin's static self-update.
 import { realpathSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { parsePackageSpec, type LaunchConfig, type PackageSpec, type Subscription } from '@relay-v3/contract';
+import { parsePackageSpec, parseSemver, type LaunchConfig, type PackageSpec, type Subscription } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
+import { npmToolInstallArgs } from '@relay-v3/storage/tool-installer';
 import { messageOf } from './json';
 import { findBinaryOnPath, validateLaunch, withSecretEnv } from './launch';
 import type { ProviderRegistry } from './registry';
@@ -68,28 +70,20 @@ export class ConnectorUpdater {
     const spec = parsePackageSpec(subscription.launch);
     if (spec) return this.switchPackage(subscription, spec, target, secretEnv);
     const plugin = this.providers.serving(subscription);
-    const command = plugin.cliUpdateCommand?.(subscription, target);
+    const command = plugin.cliUpdateCommand?.(subscription, target) ?? this.adapterInstallCommand(subscription, target);
     if (command) return this.selfUpdate(subscription, plugin, command, target, secretEnv);
-    const install = this.adapterInstallCommand(subscription, target);
-    if (install) return this.selfUpdate(subscription, plugin, install, target, secretEnv, (launch, probe) => this.assertInstalledRuns(launch, probe, target));
     throw new Error(`${subscription.label} runs its own program (${subscription.launch.command}): update it yourself, then probe it`);
   }
 
-  /** Installs a built-in adapter's package into the user-level npm prefix, so it needs no root and outlives the image's copy. */
   private adapterInstallCommand(subscription: Subscription, target: string): StaticCommand | null {
     const adapter = installedAdapterOf(subscription.launch);
-    if (adapter === null) return null;
-    return { command: 'npm', args: ['install', '-g', '--prefix', this.adapterPrefix(), '--no-audit', '--no-fund', `${adapter}@${target}`] };
-  }
-
-  private adapterPrefix(): string {
-    return join(this.tools.homeDir, '.npm-global');
+    return adapter === null ? null : { command: 'npm', args: npmToolInstallArgs(this.tools.toolsDir, [`${adapter}@${target}`]) };
   }
 
   /** Throws unless `launch` runs the adapter just installed: PATH may find another copy first, which would stay in use. */
   private assertInstalledRuns(launch: LaunchConfig, probe: AcpProbe, target: string): void {
     const found = findBinaryOnPath(launch.command, launch.env['PATH'] ?? this.tools.pathEnv);
-    const bin = join(this.adapterPrefix(), 'bin');
+    const bin = join(this.tools.toolsDir, 'bin');
     if (found === null || !sameFolder(dirname(found), bin)) {
       throw new Error(`${launch.command} runs from ${found ?? 'nowhere on PATH'}, not from ${bin} where the update was installed`);
     }
@@ -119,25 +113,29 @@ export class ConnectorUpdater {
 
   private async selfUpdate(
     subscription: Subscription, plugin: ProviderPlugin, command: StaticCommand, target: string, secretEnv: Readonly<Record<string, string>>,
-    verify?: (launch: LaunchConfig, probe: AcpProbe) => void,
   ): Promise<void> {
     this.begin(subscription, target);
     let probe: AcpProbe;
     const launch = plugin.resolveLaunch(subscription);
+    const managed = command.command === 'npm';
     try {
+      if (managed) await mkdir(this.tools.toolsDir, { recursive: true, mode: 0o700 });
       // the install never sees the connector's decrypted secrets: only the probe of the updated CLI does
       const { code } = Object.keys(launch.env).length === 0
         ? await this.tools.run(command.command, command.args, CLI_UPDATE_TIMEOUT_MS)
         : await this.tools.run(command.command, command.args, CLI_UPDATE_TIMEOUT_MS, launch.env);
       if (code !== 0) throw new Error(`${command.command} ${command.args.join(' ')} exited ${code}`);
       probe = await this.tools.probe(withSecretEnv(launch, secretEnv), { timeoutMs: CANDIDATE_PROBE_TIMEOUT_MS });
-      verify?.(launch, probe);
+      if (managed) this.assertInstalledRuns(launch, probe, target);
     } catch (error) {
       return this.fail(subscription, `The ${subscription.label} update did not finish: ${messageOf(error)}. Its launch was not changed.`);
     }
     // `npm --version` is npm's own, never the connector's
-    const current = probe.agentVersion ?? (command.command === 'npm' ? null : await readCliVersion(this.tools, command.command)) ?? subscription.version.current;
-    const note = { text: `${subscription.label} updated${current === null ? '' : ` to ${current}`}.`, bad: false, undo: null };
+    const before = subscription.version.current;
+    const current = probe.agentVersion ?? (managed ? null : await readCliVersion(this.tools, command.command)) ?? before;
+    // Keep prerelease and build suffixes for reinstall, but require a complete major.minor.patch.
+    const undo = managed && before !== null && before !== current && isValidVersion(before) && parseSemver(before.replace(/[-+].*$/, '')) ? before : null;
+    const note = { text: `${subscription.label} updated${current === null ? '' : ` to ${current}`}.`, bad: false, undo };
     this.store.recordVersion(subscription.id, { ...subscription.version, current, available: null, updateKind: 'cli', trying: null, note });
     this.store.recordProbe(subscription.id, probeRecord(subscription, plugin, probe));
   }

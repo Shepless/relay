@@ -1,18 +1,29 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { BUILT_IN_ADAPTER_PACKAGES, COPILOT_PACKAGE } from '@relay-v3/contract';
+import { npmToolInstallArgs } from '@relay-v3/storage/tool-installer';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { expect, test, vi } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import { controlStore, fakeEngines, fakeTools, probeAnswer } from '../control/fixture';
 import { SecretBox } from '../control/secret-box';
 import { SubscriptionService } from '../index';
 
-/** A home whose `.npm-global/bin` (on PATH) holds the Claude adapter, and a folder that would come before it. */
 function adapterHome() {
   const homeDir = mkdtempSync(join(tmpdir(), 'relay-adapter-'));
-  const [bin, earlier] = [join(homeDir, '.npm-global', 'bin'), join(homeDir, 'earlier')];
-  for (const dir of [bin, earlier]) mkdirSync(dir, { recursive: true });
-  writeFileSync(join(bin, 'claude-agent-acp'), '#!/bin/sh\n', { mode: 0o755 });
-  return { homeDir, earlier, pathEnv: [earlier, bin].join(delimiter) };
+  onTestFinished(() => rmSync(homeDir, { recursive: true, force: true }));
+  const toolsDir = join(homeDir, '.relay', 'tools');
+  const bin = join(toolsDir, 'bin');
+  const imageBin = join(homeDir, 'opt', 'relay-tools', 'node', 'bin');
+  mkdirSync(imageBin, { recursive: true });
+  writeFileSync(join(imageBin, 'claude-agent-acp'), '#!/bin/sh\n', { mode: 0o555 });
+  const tools = fakeTools({ homeDir, toolsDir, pathEnv: [bin, imageBin].join(delimiter) });
+  tools.run.mockImplementation(async () => {
+    // Simulate npm creating bin, requiring the updater to create the prefix first.
+    if (!existsSync(bin)) mkdirSync(bin);
+    writeFileSync(join(bin, 'claude-agent-acp'), '#!/bin/sh\n', { mode: 0o755 });
+    return { code: 0, stdout: '' };
+  });
+  return { tools, bin, imageBin };
 }
 
 /** A service over a fresh store with an npm connector `oc` (pinned to 1.0.0), a uvx one `py` and the built-in `agy`. */
@@ -75,10 +86,13 @@ test('a probe checks for updates at once, an installed built-in adapter against 
   expect(store.subscriptions.get('cx')!.version).toMatchObject({ current: '0.115.0', available: null, packageName: '@agentclientprotocol/codex-acp', updateKind: 'cli' });
   expect(fetched).toContain('https://registry.npmjs.org/@agentclientprotocol%2Fcodex-acp/latest');
 
-  // a path-pinned adapter bypasses PATH, so an install into ~/.npm-global would never run: it is the owner's
   await service.probe('pinned', true);
   expect(store.subscriptions.get('pinned')!.version).toMatchObject({ available: null, packageName: null, updateKind: 'own' });
+  const pinned = store.subscriptions.get('pinned');
+  tools.run.mockClear();
   await expect(service.update('pinned', '0.9.0')).rejects.toThrow('update it yourself');
+  expect(store.subscriptions.get('pinned')).toEqual(pinned);
+  expect(tools.run).not.toHaveBeenCalled();
 });
 
 test('Copilot\'s CLI is updated in place only where Relay installed it (its tools prefix); any other copy is the owner\'s, so Update never hits an unsupported command', async () => {
@@ -106,8 +120,8 @@ test('Copilot\'s CLI is updated in place only where Relay installed it (its tool
     managed.tools.run.mockClear();
     managed.tools.probe.mockResolvedValueOnce(probeAnswer(['gpt'], { agentVersion: '1.0.5' }));
     await managed.service.update('cp', '1.0.5');
-    expect(managed.tools.run.mock.calls).toEqual([['npm', ['install', '--global', '--prefix', toolsDir, '--no-audit', '--no-fund', '@github/copilot@1.0.5'], 120_000]]);
-    expect(managed.store.subscriptions.get('cp')!.version).toMatchObject({ current: '1.0.5', note: { bad: false } });
+    expect(managed.tools.run.mock.calls).toEqual([['npm', npmToolInstallArgs(toolsDir, [`${COPILOT_PACKAGE}@1.0.5`]), 120_000]]);
+    expect(managed.store.subscriptions.get('cp')!.version).toMatchObject({ current: '1.0.5', note: { bad: false, undo: '1.0.2' } });
 
     // a copy ahead of Relay's on PATH (Homebrew), or none in it, would shadow an install into the prefix: the owner's
     for (const pathEnv of [otherBin, '']) {
@@ -173,42 +187,54 @@ test('an invalid version and an own binary are refused with nothing changed; a C
   expect(store.subscriptions.get('agy')!.version.note).toMatchObject({ bad: true, text: expect.stringContaining('exited 1') });
 });
 
-test('an installed built-in adapter updates by npm into ~/.npm-global, then is probed, and never asks npm for its version', async () => {
-  const { homeDir, pathEnv } = adapterHome();
-  const tools = fakeTools({ homeDir, pathEnv });
+test('a fresh managed install takes precedence over the read-only adapter and can be undone', async () => {
+  const { tools } = adapterHome();
   tools.probe.mockResolvedValue(probeAnswer(['opus'], { agentVersion: '0.115.0' }));
   const { store, service } = updating(tools);
   service.add({ op: 'add', id: 'cl', providerKey: 'claude', label: 'Claude', launch: { command: 'claude-agent-acp', args: [], env: {} } });
 
+  await service.probe('cl', true);
+  expect(existsSync(tools.toolsDir)).toBe(false);
   tools.probe.mockResolvedValueOnce(probeAnswer(['opus'], { agentVersion: '0.117.1' }));
   await service.update('cl', '0.117.1');
 
-  expect(tools.run.mock.calls).toEqual([['npm', ['install', '-g', '--prefix', join(homeDir, '.npm-global'), '--no-audit', '--no-fund', '@agentclientprotocol/claude-agent-acp@0.117.1'], 120_000]]);
+  expect(tools.run.mock.calls).toEqual([['npm', npmToolInstallArgs(tools.toolsDir, [`${BUILT_IN_ADAPTER_PACKAGES['claude-agent-acp']}@0.117.1`]), 120_000]]);
   expect(tools.probe).toHaveBeenLastCalledWith({ command: 'claude-agent-acp', args: [], env: {} }, expect.anything());
-  expect(store.subscriptions.get('cl')).toMatchObject({ launch: { command: 'claude-agent-acp' }, version: { current: '0.117.1', updateKind: 'cli', note: { bad: false } } });
+  expect(store.subscriptions.get('cl')).toMatchObject({ launch: { command: 'claude-agent-acp' }, version: { current: '0.117.1', updateKind: 'cli', note: { bad: false, undo: '0.115.0' } } });
+
+  await service.update('cl', store.subscriptions.get('cl')!.version.note!.undo!);
+  expect(store.subscriptions.get('cl')!.version.current).toBe('0.115.0');
 
   // an adapter that reports no version keeps its last one: `npm --version` is npm's, never asked
   tools.probe.mockResolvedValueOnce(probeAnswer(['opus'], { agentVersion: null }));
   await service.update('cl', '0.118.0');
-  expect(tools.run.mock.calls.map(([command, args]) => [command, args[0]])).toEqual([['npm', 'install'], ['npm', 'install']]);
-  expect(store.subscriptions.get('cl')!.version).toMatchObject({ current: '0.117.1', note: { bad: false } });
-  rmSync(homeDir, { recursive: true, force: true });
+  expect(tools.run.mock.calls.every(([command, args]) => command === 'npm' && args[0] === 'install')).toBe(true);
+  expect(store.subscriptions.get('cl')!.version).toMatchObject({ current: '0.115.0', note: { bad: false, undo: null } });
+
+  // A partial version could reinstall a different patch release.
+  tools.probe.mockResolvedValueOnce(probeAnswer(['opus'], { agentVersion: '0.115' }));
+  await service.update('cl', 'latest');
+  tools.probe.mockResolvedValueOnce(probeAnswer(['opus'], { agentVersion: '0.117.1' }));
+  await service.update('cl', '0.117.1');
+  expect(store.subscriptions.get('cl')!.version.note).toMatchObject({ bad: false, undo: null });
 });
 
 test('an adapter update is not reported as done while an older copy is what runs', async () => {
-  const { homeDir, earlier, pathEnv } = adapterHome();
-  const tools = fakeTools({ homeDir, pathEnv });
+  const { tools, bin, imageBin } = adapterHome();
   tools.probe.mockResolvedValue(probeAnswer(['opus'], { agentVersion: '0.115.0' }));
   const { store, service } = updating(tools);
   service.add({ op: 'add', id: 'cl', providerKey: 'claude', label: 'Claude', launch: { command: 'claude-agent-acp', args: [], env: {} } });
-  const noteAfterUpdate = async () => (await service.update('cl', '0.117.1'), store.subscriptions.get('cl')!.version.note);
+  const noteAfterUpdate = async (id: string) => {
+    await service.update(id, '0.117.1');
+    return store.subscriptions.get(id)!.version.note;
+  };
 
-  expect(await noteAfterUpdate()).toMatchObject({ bad: true, text: expect.stringContaining('answered as version 0.115.0, not 0.117.1') });
+  expect(await noteAfterUpdate('cl')).toMatchObject({ bad: true, text: expect.stringContaining('answered as version 0.115.0, not 0.117.1') });
   // another copy first on PATH is refused even when the adapter reports no version
-  writeFileSync(join(earlier, 'claude-agent-acp'), '#!/bin/sh\n', { mode: 0o755 });
+  const env = { PATH: [imageBin, bin].join(delimiter) };
+  service.add({ op: 'add', id: 'shadowed', providerKey: 'claude', label: 'Shadowed', launch: { command: 'claude-agent-acp', args: [], env } });
   tools.probe.mockResolvedValue(probeAnswer(['opus'], { agentVersion: null }));
-  expect(await noteAfterUpdate()).toMatchObject({ bad: true, text: expect.stringContaining(`runs from ${join(earlier, 'claude-agent-acp')}`) });
-  rmSync(homeDir, { recursive: true, force: true });
+  expect(await noteAfterUpdate('shadowed')).toMatchObject({ bad: true, text: expect.stringContaining(`runs from ${join(imageBin, 'claude-agent-acp')}`) });
 });
 
 test('an update waits for a probe under way, a second update meanwhile is refused, and a check during it writes nothing over it', async () => {
@@ -234,8 +260,7 @@ test('an update waits for a probe under way, a second update meanwhile is refuse
 });
 
 test('a self-update installs without the connector\'s decrypted secrets, which only the probe of the updated CLI receives', async () => {
-  const { homeDir, pathEnv } = adapterHome();
-  const tools = fakeTools({ homeDir, pathEnv });
+  const { tools } = adapterHome();
   const store = controlStore({ now: 1_000 });
   const box = new SecretBox(Buffer.alloc(32, 7));
   const service = new SubscriptionService(store, fakeEngines([]), tools, () => 1_000, box);
@@ -248,7 +273,6 @@ test('a self-update installs without the connector\'s decrypted secrets, which o
   expect(JSON.stringify(tools.run.mock.calls)).not.toContain('sk-ant-sentinel');
   expect(tools.probe).toHaveBeenLastCalledWith({ command: 'claude-agent-acp', args: [], env: { PLAIN: 'visible', ANTHROPIC_API_KEY: 'sk-ant-sentinel' } }, expect.anything());
   expect(store.subscriptions.get('cl')!.version.note).toMatchObject({ bad: false });
-  rmSync(homeDir, { recursive: true, force: true });
 });
 
 test('a probe persists planTier onto auth.account while keeping existing email/label, and preserves account when planTier is absent', async () => {

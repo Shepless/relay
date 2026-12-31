@@ -1,19 +1,15 @@
 // The generic `acp` plugin: serves any ACP-compliant tool with no assumption about it. It reads no usage, signs in with
 // the tool's own program, and updates only an `npx`/`uvx` package (by probe-before-switch); its own binary is the owner's.
-import { parsePackageSpec, programOf, type Subscription } from '@relay-v3/contract';
+import { BUILT_IN_ADAPTER_PACKAGES, parsePackageSpec, programOf, type Subscription } from '@relay-v3/contract';
 import type { ProviderPlugin, ProviderTools, UpdateCheckResult } from './types';
 import { resolveBinaryOnPath } from './launch';
 import { latestPublished, readCliVersion } from './version';
 
-/** The npm package each ACP program Relay installs and updates by name ships as (an adapter). */
-export const ADAPTER_PACKAGES: Readonly<Record<string, string>> = {
-  'claude-agent-acp': '@agentclientprotocol/claude-agent-acp',
-  'codex-acp': '@agentclientprotocol/codex-acp',
-};
+export const ADAPTER_PACKAGES: Readonly<Record<string, string>> = BUILT_IN_ADAPTER_PACKAGES;
 
 /**
  * The npm package of the built-in adapter a launch runs by its bare program name, else null. A path-pinned program
- * (`/usr/local/bin/codex-acp`) is the owner's: an update into `~/.npm-global` only wins through PATH, which it bypasses.
+ * (`/usr/local/bin/codex-acp`) bypasses PATH and belongs to the owner.
  */
 export function installedAdapterOf(launch: Subscription['launch']): string | null {
   const program = programOf(launch.command);

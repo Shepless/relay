@@ -3,6 +3,7 @@
 // token`, so an Okta SSO login is inherited) from GitHub's own user endpoint; the CLI's `/usage` prints session stats only.
 import { dirname, join } from 'node:path';
 import { COPILOT_PACKAGE as PACKAGE, type Subscription } from '@relay-v3/contract';
+import { npmToolInstallArgs } from '@relay-v3/storage/tool-installer';
 import { cliUpdateCheck, packageUpdateCheck, preferInstalled } from './acp';
 import { findBinaryOnPath } from './launch';
 import { parseCopilotAccount, parseCopilotUserUsage } from './usage-parsers';
@@ -33,7 +34,7 @@ export function copilotPlugin(tools: ProviderTools): ProviderPlugin {
   // Relay updates only the Copilot it installed: its tools prefix leads PATH, so a copy anywhere else (Homebrew, a
   // path-pinned program) is the owner's, and an install into the prefix would be shadowed by it.
   const isRelayInstalled = (subscription: Subscription): boolean => {
-    const found = subscription.launch.command === 'copilot' ? findBinaryOnPath('copilot', tools.pathEnv) : null;
+    const found = subscription.launch.command === 'copilot' ? findBinaryOnPath('copilot', subscription.launch.env['PATH'] ?? tools.pathEnv) : null;
     return found !== null && dirname(found) === join(tools.toolsDir, 'bin');
   };
   const resolveLaunch: ProviderPlugin['resolveLaunch'] = (subscription) => preferInstalled(tools, subscription, PACKAGE, 'copilot');
@@ -59,6 +60,6 @@ export function copilotPlugin(tools: ProviderTools): ProviderPlugin {
     },
     checkUpdate: (subscription, listed) => (isRelayInstalled(subscription) ? cliUpdateCheck(tools, subscription.launch.command, PACKAGE) : packageUpdateCheck(tools, subscription, listed)),
     cliUpdateCommand: (subscription, target) =>
-      isRelayInstalled(subscription) ? { command: 'npm', args: ['install', '--global', '--prefix', tools.toolsDir, '--no-audit', '--no-fund', `${PACKAGE}@${target}`] } : null,
+      isRelayInstalled(subscription) ? { command: 'npm', args: npmToolInstallArgs(tools.toolsDir, [`${PACKAGE}@${target}`]) } : null,
   };
 }

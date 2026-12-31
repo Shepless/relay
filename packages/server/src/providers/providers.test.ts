@@ -1,4 +1,4 @@
-import { DEFAULT_VERSION, EMPTY_CAPABILITIES, quotaWindowsFor, type LaunchConfig, type Subscription } from '@relay-v3/contract';
+import { BUILT_IN_ADAPTER_PACKAGES, DEFAULT_VERSION, EMPTY_CAPABILITIES, quotaWindowsFor, type LaunchConfig, type Subscription } from '@relay-v3/contract';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -183,7 +183,7 @@ test('the registry serves the built-in plugins, reading usage with no model call
   writeFileSync(join(day, 'rollout-1.jsonl'), `${JSON.stringify({ timestamp: '2026-12-07T10:00:00Z', type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 12.5, window_minutes: 300, resets_in_seconds: 60 } } } })}\n`);
   const bin = join(dir, 'bin');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'claude-agent-acp'), '', { mode: 0o755 });
+  for (const program of Object.keys(BUILT_IN_ADAPTER_PACKAGES)) writeFileSync(join(bin, program), '', { mode: 0o755 });
   const transcript = 'Current session\n███▌ 7% used\nResets 3pm (Europe/London)\n\nCurrent week (Opus)\n 100% used\n';
   const tools = fakeTools({ homeDir: home, pathEnv: bin });
   tools.probe.mockResolvedValue(probeAnswer([], { transcript }));
@@ -192,17 +192,21 @@ test('the registry serves the built-in plugins, reading usage with no model call
 
   expect(['claude', 'agy', 'codex', 'opencode'].map((key) => registry.get(key).key)).toEqual(['claude', 'agy', 'codex', 'acp']);
   // an unpinned adapter runs from PATH when installed; a pinned one runs the version chosen
-  expect(registry.get('claude').resolveLaunch(subscription('claude', npx('@agentclientprotocol/claude-agent-acp')))).toEqual({ command: 'claude-agent-acp', args: ['--flag'], env: {} });
-  expect(registry.get('claude').resolveLaunch(subscription('claude', npx('@agentclientprotocol/claude-agent-acp@1.0.0'))).command).toBe('npx');
+  for (const [provider, program] of [['claude', 'claude-agent-acp'], ['codex', 'codex-acp']] as const) {
+    const plugin = registry.get(provider);
+    const pkg = BUILT_IN_ADAPTER_PACKAGES[program];
+    expect(plugin.resolveLaunch(subscription(provider, npx(pkg)))).toEqual({ command: program, args: ['--flag'], env: {} });
+    expect(plugin.resolveLaunch(subscription(provider, npx(`${pkg}@1.0.0`))).command).toBe('npx');
+  }
 
-  await expect(registry.get('claude').readUsage(subscription('claude', npx('@agentclientprotocol/claude-agent-acp')))).resolves.toEqual({
+  await expect(registry.get('claude').readUsage(subscription('claude', npx(BUILT_IN_ADAPTER_PACKAGES['claude-agent-acp'])))).resolves.toEqual({
     supported: true, signedIn: true, windows: [
       { id: 'current-session', label: 'Current session', scope: null, usedPercent: 7, resetsAt: expect.any(Number), status: 'Resets 3pm (Europe/London)' },
       { id: 'current-week-opus', label: 'Current week (Opus)', scope: 'Opus', usedPercent: 100, resetsAt: null, status: null },
     ],
   });
   expect(tools.probe).toHaveBeenCalledWith(expect.objectContaining({ command: 'claude-agent-acp' }), { prompt: '/usage' });
-  await expect(registry.get('codex').readUsage(subscription('codex', npx('@agentclientprotocol/codex-acp')))).resolves.toEqual({
+  await expect(registry.get('codex').readUsage(subscription('codex', npx(BUILT_IN_ADAPTER_PACKAGES['codex-acp'])))).resolves.toEqual({
     supported: true, signedIn: true, windows: [{ id: 'primary', label: '5-hour limit', scope: null, usedPercent: 12.5, resetsAt: Date.parse('2026-12-07T10:01:00Z'), status: null }],
   });
   const custom = subscription('opencode', { command: 'opencode', args: ['acp'], env: {} });
