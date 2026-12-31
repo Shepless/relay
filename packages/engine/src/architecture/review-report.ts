@@ -54,7 +54,9 @@ interface ReviewCard extends ReviewCardRoute {
 
 /** How one review ended: with the view it left, or with why it did not. */
 export type ReviewEnd =
-  | { readonly state: 'completed'; readonly view: ArchitectureView }
+  /** `skipped` when nothing needed reviewing, so no AI pass ran: told by the run itself, as a review saved by another run
+   *  while this one waited carries a time inside this run's span. */
+  | { readonly state: 'completed'; readonly view: ArchitectureView; readonly skipped: boolean }
   | { readonly state: 'failed'; readonly error: string }
   | { readonly state: 'cancelled' };
 
@@ -94,12 +96,10 @@ function statsOf(view: ArchitectureView): ReviewStats {
   };
 }
 
-const passRan = (view: ArchitectureView, startedAt: number): boolean => Boolean(view.review && view.review.reviewedAt >= startedAt);
-
 /** What a completed review did not do: its failed passes, or that nothing needed reviewing. */
-function noteOf(view: ArchitectureView, startedAt: number): string | undefined {
+function noteOf(view: ArchitectureView, skipped: boolean): string | undefined {
   if (view.checking.error) return view.checking.error;
-  return passRan(view, startedAt) ? undefined : 'Nothing changed since the last review, so no AI pass ran.';
+  return skipped ? 'Nothing changed since the last review, so no AI pass ran.' : undefined;
 }
 
 type AuditRoute = NonNullable<ArchitectureView['review']>['deepAudit'];
@@ -121,11 +121,11 @@ function reachedOf(view: ArchitectureView, startedAt: number): string | undefine
 export function endedCard(card: Omit<ReviewCard, 'state' | 'endedAt'>, end: ReviewEnd, endedAt: number): ReviewCard {
   if (end.state === 'failed') return { ...card, state: 'failed', endedAt, error: end.error };
   if (end.state === 'cancelled') return { ...card, state: 'cancelled', endedAt, label: 'Cancelled' };
-  const note = noteOf(end.view, card.startedAt);
+  const note = noteOf(end.view, end.skipped);
   // A partly failed audit keeps the share it got through, and is never called finished.
   const incomplete = end.view.checking.error !== null;
   const reached = incomplete ? reachedOf(end.view, card.startedAt) : undefined;
-  const skipped = !incomplete && !passRan(end.view, card.startedAt);
+  const skipped = !incomplete && end.skipped;
   return {
     ...card, state: 'completed', endedAt, progressPct: incomplete ? card.progressPct : 100, label: incomplete ? 'Incomplete' : 'Finished',
     stats: statsOf(end.view), ...(note ? { error: note } : {}), ...(incomplete ? { incomplete: true, ...(reached ? { reached } : {}) } : {}),

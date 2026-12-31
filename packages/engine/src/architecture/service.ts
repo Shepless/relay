@@ -184,6 +184,8 @@ interface ReviewRun extends ReviewCardRoute {
   readonly request: DeepRequest;
   /** Why the audit was not started, when its plan did not allow it. */
   refusal?: string;
+  /** Set when nothing needed reviewing, so no AI pass ran. */
+  skipped?: true;
 }
 
 interface Analysis {
@@ -770,7 +772,7 @@ export class ArchitectureService {
       // Closing leaves nothing to wake: `start` wakes the chats on the next start.
       if (!this.closed) for (const sessionId of watchers) onMail?.(sessionId);
     };
-    const ended = (view: ArchitectureView): ReviewEnd => (run.refusal ? { state: 'failed', error: run.refusal } : { state: 'completed', view });
+    const ended = (view: ArchitectureView): ReviewEnd => (run.refusal ? { state: 'failed', error: run.refusal } : { state: 'completed', view, skipped: run.skipped === true });
     void work
       .then((view) => tell(controller.signal.aborted ? { state: 'cancelled' } : ended(view)),
         (error: unknown) => tell(controller.signal.aborted ? { state: 'cancelled' } : { state: 'failed', error: messageFrom(error) }))
@@ -1516,6 +1518,7 @@ export class ArchitectureService {
     signal.throwIfAborted();
     const due = duePasses(stored, priorReview, changedPaths);
     if (!due.quality) {
+      run.skipped = true;
       this.checking = { ...this.checking, active: false };
       return this.get(windowDays);
     }
@@ -1542,6 +1545,7 @@ export class ArchitectureService {
       if (refusal !== null || !audit || !at) {
         // Nothing was spent, so no review failed: whoever asked is told why, with the plan to confirm.
         if (refusal !== null) run.refusal = refusal;
+        else run.skipped = true;
         this.checking = { ...this.checking, active: false, error: null };
         const view = await this.get(windowDays);
         return refusal === null ? view : { ...view, deepPlan: refusedPlan(plan, refusal) };
@@ -1569,6 +1573,7 @@ export class ArchitectureService {
       const target = await this.ensureSnapshotRow(windowDays, rescan);
       signal.throwIfAborted();
       if (!target) {
+        run.skipped = true;
         this.checking = { ...this.checking, active: false };
         const settings = { enabled: isArchitectureEnabled(this.options.conn), ...readViewSettings(this.options.conn) };
         return emptyView(windowDays, this.snapshotChecking(), settings);

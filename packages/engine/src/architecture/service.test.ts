@@ -734,8 +734,9 @@ test('a Deep audit asked for during a Fast review is refused, not answered with 
   expect((await fast).review).toMatchObject({ depth: 'fast' });
 });
 
-test('a review asked for another window leaves the running review\'s checking progress as it is', async () => {
+test('a review asked for another window leaves the running review\'s checking progress as it is, and a queued one that skips AI is history only', async () => {
   const { repoDir, conn } = makeFixture();
+  const chat = leadChat(conn);
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
   let asked = 0;
@@ -747,14 +748,21 @@ test('a review asked for another window leaves the running review\'s checking pr
     },
   });
   cleanups.push(() => { void service.close(); });
-  const first = service.analyze(30);
+  service.startAnalyzeAsync({ windowDays: 30, sessionId: chat.id });
   await eventually(() => expect(asked).toBeGreaterThan(0));
   const running = (await service.get(30)).checking;
   expect(running.total).toBeGreaterThan(0);
-  const second = service.analyze(90);
+  // Queued behind the first on the same code: it inherits that review once it runs, and so asks no AI of its own.
+  service.startAnalyzeAsync({ windowDays: 90, sessionId: chat.id });
   expect((await service.get(30)).checking).toEqual(running);
   release();
-  await Promise.all([first, second]);
+  await Promise.all([service.analyze(30), service.analyze(90)]);
+  // The map and quality passes of the first review only.
+  expect(asked).toBe(2);
+  await eventually(() => expect(chat.cards().map(({ state }) => state)).toEqual(['completed', 'completed']));
+  expect(chat.cards().map(({ skipped }) => skipped ?? false)).toEqual([false, true]);
+  expect(conn.db.prepare("SELECT count(*) AS n FROM domain_events WHERE kind = 'architecture.audit_ready'").get()).toEqual({ n: 1 });
+  expect(chat.reports()).toHaveLength(2);
 });
 
 test('concurrent scans and reviews return only snapshots for their requested windows', async () => {
