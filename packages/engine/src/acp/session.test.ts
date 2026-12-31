@@ -259,8 +259,10 @@ test('each role registers relay-mcp under its own server name, so concurrent wor
 /** A subscription `id` of `providerKey`, started by `launch`. */
 const subscription = (id: string, providerKey: string, launch: Subscription['launch']) => ({ id, providerKey, launch }) as Subscription;
 
-test('a runner starts on its subscription launch, or before the host sends any, on its built-in default; never an unsafe one', () => {
+test('a runner starts on its subscription launch, or before the host sends any, on its built-in default; never an unsafe one', ({ onTestFinished }) => {
   const bin = mkdtempSync(join(tmpdir(), 'bin-'));
+  onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
+  expect(runnerLaunch('claude', null, undefined, bin)).toMatchObject({ launch: { command: 'npx', args: ['-y', '@agentclientprotocol/claude-agent-acp'] } });
   writeFileSync(join(bin, 'claude-agent-acp'), '');
   chmodSync(join(bin, 'claude-agent-acp'), 0o755);
   expect(runnerLaunch('claude', null, undefined, bin)).toEqual({ launch: { command: 'claude-agent-acp', args: [], env: {} }, providerKey: 'claude', toolBridge: 'mcp' });

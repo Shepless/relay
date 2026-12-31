@@ -2,7 +2,7 @@
 // has sent its subscriptions, a built-in tool's default (the one installed on PATH when there is one, else fetched with
 // `npx -y`). Always a program and its arguments, never through a shell, contained by a budget when given one, in its own
 // process group. The same for the main computer and a remote worker.
-import { effectiveProviderKey, isValidRunnerId, launchConfigProblems, type LaunchConfig, type RunnerKind, type Subscription, type ToolBridge, type WorkerRunnableAiTool } from '@relay-v3/contract';
+import { BUILT_IN_RUNNER_LAUNCHES, effectiveProviderKey, isValidRunnerId, launchConfigProblems, type LaunchConfig, type RunnerKind, type Subscription, type ToolBridge } from '@relay-v3/contract';
 import { isExecutableFile, signalProcessGroup } from '@relay-v3/storage/cdp';
 import { spawn } from 'node:child_process';
 import { closeSync, openSync, readSync } from 'node:fs';
@@ -23,13 +23,6 @@ export interface RunnerProcess {
   kill(signal?: NodeJS.Signals): boolean;
 }
 
-/** A built-in tool's ACP command when installed, and the package `npx -y` fetches when it is not (none for agy). */
-const BUILT_IN_LAUNCHES: Readonly<Record<WorkerRunnableAiTool, { readonly installed: readonly string[]; readonly npx: string | null }>> = {
-  claude: { installed: ['claude-agent-acp'], npx: '@agentclientprotocol/claude-agent-acp@0.113.0' },
-  agy: { installed: ['agy', 'acp'], npx: null },
-  codex: { installed: ['codex-acp'], npx: '@agentclientprotocol/codex-acp' },
-};
-
 /** How a runner is started, and the provider whose dialect it is spoken to with. */
 export interface RunnerLaunch {
   readonly launch: LaunchConfig;
@@ -49,10 +42,9 @@ function findProgram(program: string, path: string): string | null {
 
 /** Built-in tool `runner`'s default launch: the installed one on `path`, else through `npx -y`; null for any other tool. */
 function defaultLaunchFor(runner: RunnerKind, path = process.env.PATH ?? ''): LaunchConfig | null {
-  const known = Object.hasOwn(BUILT_IN_LAUNCHES, runner) ? BUILT_IN_LAUNCHES[runner as WorkerRunnableAiTool] : undefined;
-  if (!known) return null;
-  const { installed, npx } = known;
-  const [command = '', ...args] = npx === null || findProgram(installed[0] ?? '', path) !== null ? installed : ['npx', '-y', npx];
+  if (!Object.hasOwn(BUILT_IN_RUNNER_LAUNCHES, runner)) return null;
+  const { installed: [command, ...args], npx } = BUILT_IN_RUNNER_LAUNCHES[runner as keyof typeof BUILT_IN_RUNNER_LAUNCHES];
+  if (npx !== null && findProgram(command, path) === null) return { command: 'npx', args: ['-y', npx], env: {} };
   return { command, args, env: {} };
 }
 
