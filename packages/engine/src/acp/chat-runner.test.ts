@@ -305,7 +305,8 @@ test('warm-refresh-reinject — only the primary Lead gets Lead instructions, to
   expect(await send(researcher, 'Again.')).toBe('Again.');
 
   const turn = (text: string) => send(researcher, text);
-  new OwnersStore(engine.conn).saveApproved(0, 'main', [{
+  const owners = new OwnersStore(engine.conn);
+  owners.saveApproved(0, 'main', [{
     id: 'io', job: 'Read files', paths: ['src/io/'], protectedPatterns: ['read('], pureRoots: [],
   }], new Map([['io', new Map([['read(', 17]])]]));
   const refreshed = await turn('Owners.');
@@ -331,6 +332,14 @@ test('warm-refresh-reinject — only the primary Lead gets Lead instructions, to
   expect(await turn('Replace thread.')).toContain('| Explain. |');
   expect(await turn('Replacement thread.')).toContain('| Explain. |');
   expect(live.calls.at(-1)).toContain('session/load');
+  owners.saveApproved(1, 'main', [], new Map());
+  standards.save(6, []);
+  engine.host.rev++;
+  engine.host.rows = [];
+  const cleared = await turn('Cleared.');
+  expect(cleared).toMatch(/^Replace all previous Engineering standards and Subsystem Owner List entries with the lists below\. Treat omitted lists as empty\./);
+  expect(cleared).not.toMatch(/Read files|src\/io\/|Explain\.|Reuse\.|Be plain\.|v3 only\./);
+  expect(await turn('Continue.')).toBe('Continue.');
   expect(engine.conn.prepare('SELECT pack_name FROM knowledge_deliveries WHERE session_id = ? ORDER BY pack_name').all(researcher))
     .toEqual([{ pack_name: 'chat:engineering' }, { pack_name: 'docs/house.md' }]);
 });

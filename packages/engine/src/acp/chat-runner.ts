@@ -132,7 +132,12 @@ async function framed(sessionId: string, chat: ChatRoute, prompt: string, fresh:
     const context = await warmContext(conn, sessionId, chat.thread, assemble.readHost);
     if (context) {
       capture(context.revisions, context.compactions);
-      frame.prompt = `${context.text}\n\n# Task\n\n${prompt}`;
+      frame.prompt = [
+        'Replace all previous Engineering standards and Subsystem Owner List entries with the lists below. Treat omitted lists as empty.',
+        context.text,
+        '# Task',
+        prompt,
+      ].join('\n\n');
     }
   }
   return frame;
