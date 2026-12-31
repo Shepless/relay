@@ -120,19 +120,36 @@ test('pr-fix-colleague-push-safe: a colleague’s commit pushed during the build
   expect(fixOf(conn)).toMatchObject({ number: 7, state: 'open', pushed: tip });
 });
 
-test('pr-fix-colleague-push-safe: a colleague’s push during the merge check is never overwritten: the push is refused, and the fix brought up to date and checked again', async () => {
+test.each(['advance', 'rewind'])('pr-fix-colleague-push-safe: merge-queue-mandatory-guard rechecks a remote-only %s during tests', async change => {
+  const migration = 'migrations/001_notes.md';
+  if (change === 'rewind') commit(repo.repo, { [migration]: 'original' });
   let theirs = '';
   const { conn, runner, origin, calls, retested, build } = await setup('OPEN', 'slice', (round) => {
-    if (round === 1) theirs = colleaguePush(repo.root, repo.repo, origin, PR_BRANCH, false);
+    if (round !== 1) return;
+    if (change === 'rewind') sh(origin, 'update-ref', `refs/heads/${PR_BRANCH}`, before);
+    else theirs = colleaguePush(repo.root, repo.repo, origin, PR_BRANCH, false);
   });
+  const before = sh(origin, 'rev-parse', PR_BRANCH);
+  if (change === 'rewind') {
+    commit(build.path, { [migration]: 'edited' });
+    sh(build.path, 'push', '--quiet', 'origin', `HEAD:refs/heads/${PR_BRANCH}`);
+  }
   commit(build.path, { 'fix.txt': 'fix' }, 'fix');
 
+  if (change === 'rewind') {
+    expect(await runner.run('fix')).toEqual({ status: 'held' });
+    expect(sliceRow(conn, 'fix').hold?.detail).toMatchObject({ lastError: expect.stringContaining(migration) });
+    expect(sh(origin, 'rev-parse', PR_BRANCH)).toBe(before);
+    expect(retested).toHaveLength(1);
+    expect(fixOf(conn)).toEqual({ number: null, state: null, pushed: null });
+    return;
+  }
   expect(await runner.run('fix')).toEqual({ status: 'done' });
 
   const tip = sh(origin, 'rev-parse', PR_BRANCH);
   expect(sh(origin, 'log', '-3', '--format=%s', PR_BRANCH)).toBe('fix\ncolleague work\npr work');
   expect(sh(origin, 'merge-base', '--is-ancestor', theirs, tip)).toBe('');
-  expect(calls.filter((call) => call.startsWith('git push'))).toHaveLength(2);
+  expect(calls.filter((call) => call.startsWith('git push'))).toHaveLength(1);
   expect(calls.some((call) => call.includes('--force'))).toBe(false);
   expect(retested).toHaveLength(2);
   expect(fixOf(conn)).toMatchObject({ number: 7, state: 'open', pushed: tip });

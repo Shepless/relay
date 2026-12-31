@@ -424,10 +424,8 @@ export class MergeQueue implements StepAdapter {
     const to = delivery.target;
     const target = worktrees.project.mainBranch;
     if (delivery.prFix) {
-      // The non-forcing push itself checks for an intervening remote advance. Also reject a
-      // changed tracking ref if another fetch ran while we were testing.
-      const base = previous ? await refOf(worktrees.project.repoDir, `refs/remotes/origin/${delivery.prFix.branch}`)
-        : await fetchRemoteBranch(worktrees, this.options.run ?? runCommand, delivery.prFix.branch);
+      // A rewind still permits a fast-forward push, so refresh the destination even during final validation.
+      const base = await fetchRemoteBranch(worktrees, this.options.run ?? runCommand, delivery.prFix.branch);
       if (base === null) throw new Error(`Could not read ${delivery.prFix.branch} from origin: nothing to put the fix onto`);
       return { mode: 'pull_request', target, branch: null, base, prFix: delivery.prFix, autoMerge: false, autoPush: false, standsInForBranch: false };
     }
