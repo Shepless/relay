@@ -98,7 +98,7 @@ const catalog = {
   'pair.replied': route('pair', 'pairing', { inbox: unread }),
 } as const;
 
-export type DomainEventKind = keyof typeof catalog;
+type DomainEventKind = keyof typeof catalog;
 export const DOMAIN_EVENT_KINDS = Object.freeze(Object.keys(catalog) as [DomainEventKind, ...DomainEventKind[]]);
 export const domainEventKindSchema = oneOf(DOMAIN_EVENT_KINDS);
 
