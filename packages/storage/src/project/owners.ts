@@ -10,7 +10,7 @@ type Observations = ReadonlyMap<string, ReadonlyMap<string, number>>;
 function observed(scan: Observations, id: string, pattern: string, ceiling: number): Rule {
   const current = scan.get(id)?.get(pattern);
   if (current === undefined || !Number.isSafeInteger(current) || current < 0) {
-    throw new Error('Missing or invalid owner count');
+    throw new Error('Missing or invalid module count');
   }
   return { pattern, current, ceiling: Math.min(current, ceiling) };
 }
@@ -21,7 +21,7 @@ function ruleKeys(row: SubsystemOwner) {
 }
 
 function requireTarget(base: string) {
-  if (typeof base !== 'string' || !base.trim()) throw new Error('Missing owner target');
+  if (typeof base !== 'string' || !base.trim()) throw new Error('Missing module target');
 }
 
 function stage(rows: readonly SubsystemOwner[], previous: SavedOwner[], scan: Observations) {
@@ -78,9 +78,9 @@ export class OwnersStore {
     return this.conn.transaction(() => {
       const current = this.read();
       if (current.rev !== expectedRev || (current.configured && current.base !== base)) {
-        throw new Error('Owners or target changed. Reload before saving.');
+        throw new Error('Modules or target changed. Reload before saving.');
       }
-      if (!current.configured && !rows.length) throw new Error('Approve at least one initial owner');
+      if (!current.configured && !rows.length) throw new Error('Approve at least one initial module');
       const batch = stage(rows, current.rows, scan);
       // Free both unique keys before inserting the validated batch, including job swaps.
       this.conn.prepare('DELETE FROM code_owners WHERE position >= 0').run();

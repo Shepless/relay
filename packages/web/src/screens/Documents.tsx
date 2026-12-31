@@ -159,7 +159,7 @@ function ProjectOwners({ projectId }: { readonly projectId: string }) {
         } catch (error) {
           // A target change can arrive as an ordinary engine failure. Refresh without remounting the sheet.
           void reload();
-          if (error instanceof RpcFailure && rawTextOf(error) === 'Missing or invalid owner path') {
+          if (error instanceof RpcFailure && rawTextOf(error) === 'Missing or invalid module path') {
             throw new Error('A module path is missing or invalid. Check that each file or folder is committed.');
           }
           throw error;

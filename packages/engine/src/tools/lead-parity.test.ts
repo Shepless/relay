@@ -385,11 +385,16 @@ interface Plan {
 const one = (args: Readonly<Record<string, unknown>> = {}) => () => [args];
 const count = (parity: Parity, sql: string, ...params: string[]): number => (parity.conn.prepare(sql).get(...params) as { n: number }).n;
 
-function expectApprovalNote({ conn }: Parity, tool: string, action: string, title: string, text: string) {
+function latestApproval({ conn }: Parity, tool: string, action: string) {
   const row = conn.prepare(`SELECT payload_json FROM items WHERE session_id = ? AND kind = 'question'
-    AND json_extract(payload_json, '$.approval.tool') = ? AND json_extract(payload_json, '$.approval.action') = ?`)
+    AND json_extract(payload_json, '$.approval.tool') = ? AND json_extract(payload_json, '$.approval.action') = ?
+    ORDER BY ordinal DESC LIMIT 1`)
     .get(LEAD, tool, action) as { payload_json: string } | undefined;
-  expect(row && JSON.parse(row.payload_json), `${tool}.${action}`).toMatchObject({ title, detail: [{ kind: 'note', text }] });
+  return row && JSON.parse(row.payload_json) as unknown;
+}
+
+function expectApprovalNote(parity: Parity, tool: string, action: string, title: string, text: string) {
+  expect(latestApproval(parity, tool, action), `${tool}.${action}`).toMatchObject({ title, detail: [{ kind: 'note', text }] });
 }
 
 /** Each call of `args` as `action`'s. */
@@ -628,7 +633,9 @@ const PLAN: readonly Plan[] = [
       commit(p.repo, { 'src/store.ts': 'cache.put(value)\n' });
       sh(p.repo, 'checkout', '-q', 'main');
       p.conn.prepare("UPDATE project_settings SET target_branch = 'next'").run();
-      expect((await p.executeApproval()).note).toContain('failed: Owner target changed');
+      const failure = 'failed: Module target changed. Reload before saving.';
+      expect((await p.executeApproval()).note).toContain(failure);
+      expect(latestApproval(p, 'project', 'save_owners')).toMatchObject({ answer: `Approve Modules — ${failure}` });
       expect(output.parse(await p.call('project', { action: 'draft_owners' }))).toMatchObject({
         hasCode: true, rows: [{ paths: ['src/'], protectedPatterns: ['cache.put('] }],
       });

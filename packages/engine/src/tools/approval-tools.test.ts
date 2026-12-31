@@ -293,7 +293,9 @@ test('owner-approval-save preserves the previous list across a claimed interrupt
   expect(once.ran).toEqual([fresh]);
   expect(duplicate.ran).toEqual([]);
   restarted.answer({ [competing]: 'Approve Modules' });
-  expect((await run()).note).toContain('failed: Owners or target changed');
+  const failure = 'failed: Modules or target changed. Reload before saving.';
+  expect((await run()).note).toContain(failure);
+  expect(restarted.cards().at(-1)?.answer).toBe(`Approve Modules — ${failure}`);
   expect(store.read()).toEqual({ configured: true, rev: 2, base, rows: [] });
 });
 

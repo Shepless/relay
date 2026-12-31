@@ -59,7 +59,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   const owners = new OwnersStore(conn);
   const lookupSignal = check?.signal ? { signal: check.signal } : {};
   const ownerProject = async () => {
-    if (!repoDir) throw new Error('No repository available for owner approval');
+    if (!repoDir) throw new Error('No repository available for module approval');
     const target = await resolveTargetBranch(conn, repoDir);
     return {
       repoDir,
@@ -83,7 +83,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     if (result.code === 1 && savedBase) return savedBase;
     // An unborn target has no commit. A missing target on another checkout is a scan failure.
     if (result.code === 1 && (!branch || await currentBranch(repoDir, stop) === ref)) return null;
-    throw new Error('Could not resolve the owner target commit.');
+    throw new Error('Could not resolve the target commit for modules.');
   };
   const readOwnerTarget = async () => {
     const saved = owners.read();
@@ -95,7 +95,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     await serializePublication(conn, () => reconcileTarget(conn, project, signal), signal);
     signal?.throwIfAborted();
     const refreshed = owners.read();
-    if (refreshed.base !== base) throw new Error('Owner target changed. Reload before saving.');
+    if (refreshed.base !== base) throw new Error('Module target changed. Reload before saving.');
     return refreshed;
   };
   const readOwners = async () => {

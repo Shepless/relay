@@ -25,21 +25,21 @@ export class OwnerService {
     const target = await runGit(this.project.repoDir,
       ['--no-replace-objects', 'rev-parse', '--verify', 'refs/heads/' + branch + '^{commit}'], signal);
     signal.throwIfAborted();
-    if (branch !== this.project.mainBranch || target.trim() !== base) throw new Error('Owner target changed. Reload before saving.');
+    if (branch !== this.project.mainBranch || target.trim() !== base) throw new Error('Module target changed. Reload before saving.');
   }
 
   private async inspect({ expectedRev, base, rows: input }: Proposal, signal?: AbortSignal, cursor?: string, limit?: number) {
     const rows = subsystemOwners.parse(input);
     const current = this.store.read();
     if (current.rev !== expectedRev || (current.configured && current.base !== base)) {
-      throw new Error('Owners or target changed. Reload before saving.');
+      throw new Error('Modules or target changed. Reload before saving.');
     }
     const deadline = AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs);
     const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const repo = this.project.repoDir;
     await this.checkTarget(base, stop);
     if (!current.configured) {
-      if (!rows.length) throw new Error('Approve at least one initial owner');
+      if (!rows.length) throw new Error('Approve at least one initial module');
       const draft = await draftOwners(repo, base, stop);
       if (draft.hasCode === null) throw new Error(draft.error);
       if (!draft.hasCode) throw new Error('Approval requires committed code');
@@ -69,7 +69,7 @@ export class OwnerService {
   async saveApproved(proposal: Proposal, signal?: AbortSignal) {
     const { preview, counts, rows } = await this.inspect(proposal, signal);
     signal?.throwIfAborted();
-    if (preview.missing.length) throw new Error('Missing or invalid owner path');
+    if (preview.missing.length) throw new Error('Missing or invalid module path');
     return this.store.saveApproved(preview.expectedRev, preview.base, rows, counts);
   }
 }

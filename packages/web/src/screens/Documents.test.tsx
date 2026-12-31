@@ -388,12 +388,12 @@ test('Documents approves only reviewed definitions, pages by owner and recovers 
   clickIn('Save module');
   const added = screen.calls(rpc).at(-1);
   expect(added).toEqual({ op: 'saveOwners', expectedRev: 4, base, rows: [{ ...owner, id: expect.any(String) }] });
-  await screen.fail(rpc, 'Missing or invalid owner path');
+  await screen.fail(rpc, 'Missing or invalid module path');
   const other = { ...owner, id: 'net', job: 'Network', paths: ['net/'] };
   const broken = { ...saved, rev: 5, rows: [...saved.rows, { ...other, counts }],
     missing: [owner, other].map(row => ({ job: row.job, path: row.paths[0]! })) };
   await screen.answer(rpc, broken);
-  expect(dialog().textContent).toContain('path is missing');
+  expect(dialog().textContent).toContain('A module path is missing or invalid.');
   expect(dialog().querySelector<HTMLInputElement>('[aria-label="Job title"]')?.value).toBe('Storage');
   clickIn('Cancel');
 
@@ -410,7 +410,7 @@ test('Documents approves only reviewed definitions, pages by owner and recovers 
   await preview();
   clickIn('Approve Modules');
   expect(screen.calls(rpc).at(-1)).toEqual({ op: 'saveOwners', ...repairs });
-  await screen.fail(rpc, 'Owner target changed. Reload before saving.');
+  await screen.fail(rpc, 'Module target changed. Reload before saving.');
   const latest = 'c'.repeat(40);
   await screen.answer(rpc, { ...broken, base: latest });
   expect(buttonIn(dialog(), 'Check impacted uses').disabled).toBe(true);
