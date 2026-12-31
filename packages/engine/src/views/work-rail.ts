@@ -8,15 +8,15 @@
 // The releases at their gate are a statement of their own, read again when a release or a shown one's milestone changes.
 // So are the open A/B tests (their cards, off `runs`, and their trials' sessions), read again only when one of their runs
 // changes or one of their trials opens a session.
-import { enabledSteps, MERGE_REPAIR_STEP_NAMES, stepOutputOf, type AbTestCard, type LifecycleState, type MilestoneId, type ReviewVerdict, type SliceHold, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
+import { isDeepStrictEqual } from 'node:util';
+import { enabledSteps, MERGE_REPAIR_STEP_NAMES, stepOutputOf, type AbTestCard, type LifecycleState, type MilestoneId, type ReviewVerdict, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
 import { keptIn } from '../pipeline/kept-records';
 import { keepsRecords, lanesOf, parkedStepName, roundOf, shownAttemptOf, stepStatusOf } from '../pipeline/playbook-steps';
 import { REPLAN } from '../pipeline/policy';
-import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
+import { LIST_HOLD_COLUMNS, listHold, RUNTIME_JOIN, type ProjectedHoldColumns } from './plan';
 import { mergeProgressOf, projectTrack } from './track';
-import { isChecksSignOff } from '../pipeline/acceptance-gate';
 
 type WorkRail = Extract<ViewPatch['view'], { name: 'workRail' }>['value'];
 type RailSlice = WorkRail['active'][number];
@@ -35,7 +35,7 @@ export const RANK = `(SELECT count(*) FROM slices AS sibling WHERE sibling.miles
 // Older budget holds recorded the cap only in the runner's lastError.
 const COLUMNS = `s.id AS sliceId, s.milestone_id AS milestoneId, m.code AS milestoneCode, m.title AS milestoneTitle,
     CASE WHEN m.code IS NOT NULL AND s.state IN ('active', 'planned', 'queued') THEN m.code || '-' || ${RANK} END AS sliceCode, s.title, s.state,
-    ${HOLD_COLUMNS}, s.current_step AS currentStep, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug,
+    ${LIST_HOLD_COLUMNS}, s.current_step AS currentStep, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug,
     CASE WHEN s.hold_code = 'escalation_exhausted' THEN coalesce(
       json_extract(s.hold_detail_json, '$.budgetCapReached'),
       json_extract(s.hold_detail_json, '$.lastError') GLOB 'Budget cap [0-9]* reached: spent [0-9]*'
@@ -216,7 +216,7 @@ interface DispatchRow {
   readonly lane: number | null;
 }
 
-interface RailRow extends HoldColumns {
+interface RailRow extends ProjectedHoldColumns {
   readonly arm: 0 | 1;
   readonly sliceId: SliceId;
   readonly milestoneId: MilestoneId | null;
@@ -252,18 +252,20 @@ interface RailRow extends HoldColumns {
  * columns, folded into one hold, and its live columns, kept only when known.
  */
 const railEntry = (row: RailRow, followers: ReadonlyMap<string, number>): readonly [RailRow['arm'], RailSlice, string | null] => {
-  const { arm, unifiedCode, holdMessage, holdSince, budgetCapReached, liveRunId, runStartedAt, sliceCode, activeEffort, activeRunner, activeModel, activeWorkerId, waitingFor, stepStartedAt, pipeline, mergeAhead, mergePhase, mergeSlices, origin, scopeWarned, attempts, ...shown } = row;
-  const hold = holdOf({ ...shown, unifiedCode, holdMessage, holdSince });
-  return [arm, { ...shown, hold,
+  const { arm, budgetCapReached, liveRunId, runStartedAt, sliceCode, activeEffort, activeRunner, activeModel, activeWorkerId, waitingFor, stepStartedAt, pipeline, mergeAhead, mergePhase, mergeSlices, origin, scopeWarned, attempts } = row;
+  const { fields, awaitingSignOff } = listHold(row);
+  const { hold } = fields;
+  return [arm, {
+    sliceId: row.sliceId, milestoneId: row.milestoneId, milestoneCode: row.milestoneCode, milestoneTitle: row.milestoneTitle,
+    title: row.title, state: row.state, currentStep: row.currentStep, workflowSlug: row.workflowSlug,
+    queuedSeq: row.queuedSeq, updatedAt: row.updatedAt, nextRetryAt: row.nextRetryAt, ...fields,
     ...(budgetCapReached === null ? {} : { budgetCapReached: Boolean(budgetCapReached) }),
     ...(runStartedAt === null ? {} : { runStartedAt }), ...(sliceCode ? { sliceCode } : {}), ...(activeEffort ? { activeEffort } : {}),
     ...(activeRunner ? { activeRunner } : {}), ...(activeModel ? { activeModel } : {}), ...(activeWorkerId ? { activeWorkerId } : {}), ...(waitingFor ? { waitingFor } : {}),
-    ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, shown.currentStep, origin, scopeWarned === 1, hold?.code === 'stopped',
-      awaitsSignOff(hold)),
-    ...mergeOf({ mergeAhead, mergePhase, mergeSlices, pipeline, currentStep: shown.currentStep, waitingFor, sliceId: shown.sliceId }, hold !== null, followers) }, liveRunId];
+    ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, row.currentStep, origin, scopeWarned === 1, hold?.code === 'stopped',
+      awaitingSignOff),
+    ...mergeOf({ mergeAhead, mergePhase, mergeSlices, pipeline, currentStep: row.currentStep, waitingFor, sliceId: row.sliceId }, hold !== null, followers) }, liveRunId];
 };
-
-const awaitsSignOff = (hold: SliceHold | null): boolean => hold?.code === 'owner_requested' && isChecksSignOff(hold.reason);
 
 const mergeOf = (row: Pick<RailRow, 'mergeAhead' | 'mergePhase' | 'mergeSlices' | 'pipeline' | 'currentStep' | 'waitingFor' | 'sliceId'>, held: boolean, followers: ReadonlyMap<string, number>) => mergeProgressOf({
   pipeline: row.pipeline, currentStep: row.currentStep, held, waitingForTestSlot: row.waitingFor === 'test_slot', ahead: row.mergeAhead, phase: row.mergePhase,
@@ -297,16 +299,6 @@ function trackOf(pipeline: string | null, attemptsJson: string | null, currentSt
     ...(loopBack === undefined ? {} : { loopBack }),
   };
 }
-
-/** Whether two field values show the same: equal, or flat objects (a hold) with equal fields. */
-const sameValue = (a: unknown, b: unknown): boolean =>
-  a === b || (typeof a === 'object' && typeof b === 'object' && a !== null && b !== null
-    && Object.keys(a).length === Object.keys(b).length
-    && Object.entries(a).every(([key, value]) => (b as Record<string, unknown>)[key] === value));
-
-/** Whether two rail slices show the same field for field: a live field one has and the other lacks makes them differ. */
-const sameSlice = (a: RailSlice, b: RailSlice): boolean =>
-  Object.keys(a).length === Object.keys(b).length && (Object.keys(a) as (keyof RailSlice)[]).every((key) => sameValue(a[key], b[key]));
 
 // Ties break by id in code-point order, as SQLite's BINARY collation orders them.
 const byId = (a: RailSlice, b: RailSlice): number => (a.sliceId < b.sliceId ? -1 : a.sliceId > b.sliceId ? 1 : 0);
@@ -507,7 +499,7 @@ class WorkRailSource implements ViewSource<WorkRail> {
     for (const row of rows) {
       const [arm, next, liveRunId] = railEntry(row, followers);
       const kept = before.get(next.sliceId);
-      arms[arm].push(kept && sameSlice(kept, next) ? kept : next);
+      arms[arm].push(kept && isDeepStrictEqual(kept, next) ? kept : next);
       this.shownSlices.add(row.sliceId);
       if (row.milestoneId !== null) this.shownMilestones.add(row.milestoneId);
       if (liveRunId !== null) this.liveRuns.add(liveRunId);
@@ -539,7 +531,7 @@ class WorkRailSource implements ViewSource<WorkRail> {
     const next = rows.map(({ milestoneId, ...gate }) => {
       if (milestoneId !== null) this.gateMilestones.add(milestoneId);
       const kept = before.get(gate.releaseId);
-      return kept && sameValue(kept, gate) ? kept : gate;
+      return kept && isDeepStrictEqual(kept, gate) ? kept : gate;
     });
     return keepList(old, next);
   }

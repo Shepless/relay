@@ -1,4 +1,5 @@
 import { recordDispatchHandoff } from '../pipeline/runtime';
+import { RPC_CATALOG, viewPatch } from '@relay-v3/contract';
 import type { EngineToServer, RpcInput, RpcOutput, DispatchId, SliceId } from '@relay-v3/contract';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,6 +13,7 @@ import { withinBudget } from '@relay-v3/storage/testing';
 import type { Changes } from './hub';
 import { plainConnection } from '../pipeline/fixture';
 import { projectHandlers, RELEASES, RUNS, releasesSource, sliceSource } from './project-handlers';
+import { planSource, quickTasksSource } from './plan';
 import { workRailSource } from './work-rail';
 import { leasedBy, type LeaseClient } from './session';
 import { settingsHandlers } from './settings-handlers';
@@ -865,7 +867,10 @@ test('pipeline.slice surfaces stepOutcomes and loopBack matching workRail withou
       { step_name: 'merge', step_type: 'merge', enabled: true },
     ],
   };
-  engine.conn.db.exec(`${SEED}
+  // The parsed RPC and view outputs require real milestone, dispatch and session IDs.
+  const seed = ['m1', 'd0', 'd1', 'd2', 'sess-build', 'sess-review-1', 'sess-review-2'].reduce(
+    (sql, id, index) => sql.replaceAll(`'${id}'`, `'00000000-0000-4000-8000-0000000000c${index}'`), SEED);
+  engine.conn.db.exec(`${seed}
     UPDATE runs SET pipeline_json = '${JSON.stringify(workflow)}' WHERE id = '${RUN}';
     INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES ('${SLICE}', '${RUN}', 1) ON CONFLICT(slice_id) DO UPDATE SET run_id = '${RUN}';
     UPDATE slices SET current_step = 'test', hold_code = NULL, hold_message = NULL, hold_since = NULL, hold_detail_json = NULL WHERE id = '${SLICE}';
@@ -879,7 +884,50 @@ test('pipeline.slice surfaces stepOutcomes and loopBack matching workRail withou
   expect(detail.steps.some((step) => step.name === 'human_gate')).toBe(false);
   expect({ stepNames: rail?.stepNames, stepOutcomes: rail?.stepOutcomes, loopBack: rail?.loopBack })
     .toEqual({ stepNames: detail.stepNames, stepOutcomes: detail.stepOutcomes, loopBack: detail.loopBack });
+
+  await verifySignOffProjection(engine);
 });
+
+async function verifySignOffProjection(engine: ReturnType<typeof engineOf>) {
+  // ordered-signoff-projection: the display message deliberately contains no check text.
+  engine.conn.db.exec(`UPDATE slices SET current_step = 'merge', hold_code = 'owner_requested', hold_message = 'Please confirm', hold_since = 30 WHERE id = '${SLICE}';
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, created_at, updated_at, ended_at, config_json, head_commit)
+      VALUES ('00000000-0000-4000-8000-0000000000d3', '${RUN}', 'merge', 'merge', 1, 'done', 'failed', 28, 30, 30, '{"checked":true}', 'decaf123')`);
+  const checks = [
+    { checkId: 'c2', text: 'Write “a;b”; preserve punctuation!', proof: 'review', status: 'failed', reason: 'Got “a”; expected “a;b”.', ruledBy: 'review', ruledAt: 29 },
+    { checkId: 'c1', text: 'Read: [one, two]?', proof: 'manual', status: 'unruled', reason: null, ruledBy: null, ruledAt: null },
+  ];
+  const plans = planSource(engine.conn);
+  const rails = workRailSource(engine.conn);
+  let current = plans.load();
+  let live = rails.load();
+  const changed: Changes = new Map([['slices', new Set([SLICE])]]);
+  for (const destination of [{ mode: 'direct', branch: 'main' }, { mode: 'pull_request', branch: 'release/v2', autoMerge: false }]) {
+    const snapshot = { code: 'owner_requested', kind: 'checks_sign_off', checks, destination };
+    engine.conn.prepare('UPDATE slices SET hold_detail_json = ? WHERE id = ?').run(JSON.stringify(snapshot), SLICE);
+    const held = RPC_CATALOG['pipeline.slice'].output.parse(await rpc(engine, 'pipeline.slice', { sliceId: SLICE }));
+    expect(held.holdDetail).toEqual({ ...snapshot, expectedHold: {
+      runId: RUN, code: snapshot.code, since: 30, revision: 1, checkedTip: 'decaf123', destination,
+      evidenceHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+    } });
+    expect(held.steps.find((step) => step.name === 'merge')?.status).toBe('pending');
+    current = plans.update(current, changed);
+    live = rails.update(live, changed);
+    const plan = RPC_CATALOG['roadmap.get'].output.parse(await rpc(engine, 'roadmap.get', {}));
+    expect(current.milestones[0]?.slices[0]?.holdDetail).toEqual(held.holdDetail);
+    const planned = plan.milestones[0]?.slices[0];
+    expect(planned?.hold).toEqual(held.hold);
+    expect(planned?.holdDetail).toEqual(held.holdDetail);
+    const patch = viewPatch.parse({ type: 'view.patch', subId: 'rail', rev: 1, view: { name: 'workRail', value: live } });
+    const active = patch.view.name === 'workRail' ? patch.view.value.active[0] : undefined;
+    expect(active).toMatchObject({ hold: held.hold, stepOutcomes: held.stepOutcomes });
+    expect(active?.holdDetail).toEqual(held.holdDetail);
+  }
+  engine.conn.prepare('UPDATE slices SET milestone_id = NULL WHERE id = ?').run(SLICE);
+  const quick = viewPatch.parse({ type: 'view.patch', subId: 'quick', rev: 1, view: { name: 'quickTasks', value: quickTasksSource(engine.conn).load() } });
+  expect(quick.view).toHaveProperty('name', 'quickTasks');
+  expect(quick.view).toHaveProperty('value.tasks.0.holdDetail', live.active[0]?.holdDetail);
+}
 
 test('pipeline.slice surfaces a review\'s explicit lookClosely, else hunks derived from its placed findings ([must] first), in the same queries', () => {
   const engine = engineOf();

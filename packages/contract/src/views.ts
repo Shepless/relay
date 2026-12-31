@@ -6,7 +6,7 @@ import { prState, savedPullRequest, slicePullRequest } from './rpc/roadmap';
 import { pairingWorkspaces } from './rpc/workspace';
 import { ABTEST_STEPS } from './abtest';
 import { MERGE_PHASES, STEP_OUTPUT_KINDS } from './pipeline';
-import { count, keptRecord, lifecycleState, milestoneId, name, parallelLane, runId, sessionId, sliceHold, sliceId, stepSlotConfig, timestamp, workKey } from './rpc/common';
+import { count, keptRecord, lifecycleState, milestoneId, name, parallelLane, runId, sessionId, signOffDetail, sliceHold, sliceId, stepSlotConfig, timestamp, workKey } from './rpc/common';
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string, type Infer, type Schema } from './schema';
 
 /**
@@ -98,7 +98,7 @@ const roadmapScope = projectView(
 /** One slice on Lead Chat's work rail, with its milestone's code and title so the rail names where it belongs (null for a standalone quick task). */
 const workRailSlice = object({
   sliceId, milestoneId: nullable(milestoneId), milestoneCode: nullable(name), milestoneTitle: nullable(string()), title: string(), state: lifecycleState,
-  hold: nullable(sliceHold), nextRetryAt: nullable(timestamp), currentStep: nullable(name), workflowSlug: name,
+  hold: nullable(sliceHold), holdDetail: optional(signOffDetail), nextRetryAt: nullable(timestamp), currentStep: nullable(name), workflowSlug: name,
   queuedSeq: nullable(count), updatedAt: timestamp,
   /** For exhausted escalations, retrying a capped step would grant a fresh budget. */
   budgetCapReached: optional(boolean()),
@@ -177,7 +177,7 @@ const workRail = projectView('workRail', { runId: optional(runId) }, object({
 }));
 /** A standalone quick task: a slice in no milestone. `intent` is the start of its plain-text intent, never all of it. */
 const quickTask = object({
-  sliceId, title: string(), intent: string(), state: lifecycleState, hold: nullable(sliceHold), nextRetryAt: nullable(timestamp),
+  sliceId, title: string(), intent: string(), state: lifecycleState, hold: nullable(sliceHold), holdDetail: optional(signOffDetail), nextRetryAt: nullable(timestamp),
   currentStep: nullable(name), workflowSlug: name, queuedSeq: nullable(count), updatedAt: timestamp,
   /** What `roadmap.promote` names, so a task changed since it was shown is not promoted blind. */
   revision: count,

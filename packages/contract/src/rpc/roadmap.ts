@@ -1,5 +1,5 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
-import { attachmentNote, count, done, lifecycleState, limit, milestoneId, name, procedure, recordAttachment, recordPath, sliceHold, sliceId, sliceOrMilestone, timestamp, toMilestone, toSlice, workKey } from './common';
+import { attachmentNote, count, done, lifecycleState, limit, milestoneId, name, procedure, recordAttachment, recordPath, signOffDetail, sliceHold, sliceId, sliceOrMilestone, timestamp, toMilestone, toSlice, workKey } from './common';
 
 /**
  * A live milestone or slice named exactly: its id, its code (a milestone's own, a slice's `<milestone code>/<NN>` by its
@@ -31,7 +31,7 @@ const planSlice = object({
   sliceId,
   title: string(),
   state: lifecycleState,
-  hold: nullable(sliceHold),
+  hold: nullable(sliceHold), holdDetail: optional(signOffDetail),
   nextRetryAt: nullable(timestamp),
   currentStep: nullable(name),
   workflowSlug: name,

@@ -166,18 +166,24 @@ export const holdCode = oneOf(HOLD_CODES);
 export const sliceHold: Schema<SliceHold> = object({ code: holdCode, reason: name, since: timestamp });
 const detailCode = <C extends HoldCode>(code: C) => literal(code);
 
+export const signOffDetail = object({
+  code: detailCode('owner_requested'),
+  kind: literal('checks_sign_off'),
+  destination: signOffDestination,
+  expectedHold: object({
+    runId, code: detailCode('owner_requested'), since: timestamp, revision: count,
+    checkedTip: nullable(name), destination: signOffDestination, evidenceHash: name,
+  }),
+  checks: array(object({
+    checkId: name, text: name, proof: string(), status: oneOf(['failed', 'unruled']),
+    reason: nullable(string()), ruledBy: nullable(string()), ruledAt: nullable(timestamp),
+  })),
+});
+
 /** A hold's structured detail, keyed by its unified code, for a screen to act on; a hold without one has words only. */
 export const holdDetail = discriminated(
   'code',
-  object({
-    code: detailCode('owner_requested'),
-    kind: literal('checks_sign_off'),
-    destination: signOffDestination,
-    checks: array(object({
-      checkId: name, text: name, proof: string(), status: oneOf(['failed', 'unruled']),
-      reason: nullable(string()), ruledBy: nullable(string()), ruledAt: nullable(timestamp),
-    })),
-  }),
+  signOffDetail,
   object({ code: detailCode('no_model'), ...noModelFields }),
   object({ code: detailCode('no_reviewer'), ...noReviewerFields }),
   object({ code: detailCode('needs_decision'), ...needsDecisionFields }),

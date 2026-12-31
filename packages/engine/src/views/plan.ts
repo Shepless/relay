@@ -3,10 +3,13 @@
 // milestone. Untouched milestones and slices keep their objects, so an update copies nothing it did not change. A
 // milestone's status is derived from its slices, never stored.
 import {
-  readPlan, type HoldCode as UnifiedCode, type LifecycleState, type MilestoneId, type RpcInput, type RpcOutput, type SliceHold, type SliceId, type ViewPatch,
+  readPlan, type HoldCode as UnifiedCode, type LifecycleState, type MilestoneId, type RunId, type RpcInput, type RpcOutput, type SliceHold, type SliceId, type ViewPatch,
 } from '@relay-v3/contract';
 import { kindOfStored, linkedKeyColumn, linkedKeyOf, type SqlConnection } from '@relay-v3/storage';
+import { createHash } from 'node:crypto';
+import type { HoldDetail } from '../pipeline/fsm';
 import { isDeepStrictEqual } from 'node:util';
+import { isChecksSignOff } from '../pipeline/acceptance-gate';
 import type { Changes, ViewSource } from './hub';
 
 type Plan = RpcOutput<'roadmap.get'>;
@@ -36,6 +39,55 @@ export const RUNTIME_JOIN = 'LEFT JOIN pipeline_runtime AS pr ON pr.slice_id = s
 export const holdOf = (row: HoldColumns): SliceHold | null =>
   row.unifiedCode === null ? null : { code: row.unifiedCode, reason: row.holdMessage ?? '', since: row.holdSince ?? 0 };
 
+export interface ProjectedHoldColumns extends HoldColumns {
+  readonly holdDetailJson: string | null;
+  readonly holdRunId: RunId | null;
+  readonly revision: number;
+  readonly checkedTip: string | null;
+}
+
+// The merge queue records a checked rebase on the merge dispatch, or a passing command on the original tip.
+// An intervening edit invalidates that proof. List views omit unrelated diagnostic payloads.
+export const DECISION_COLUMNS = `${HOLD_COLUMNS}, pr.run_id AS holdRunId, s.revision,
+    CASE WHEN s.hold_code = 'owner_requested' AND s.hold_detail_json IS NOT NULL THEN (
+      SELECT CASE WHEN step_type = 'command' AND outcome = 'succeeded' OR json_extract(config_json, '$.checked') = 1 THEN head_commit END
+      FROM step_dispatches WHERE run_id = pr.run_id
+        AND (step_type IN ('agent', 'repair', 'command') OR json_extract(config_json, '$.checked') = 1)
+      ORDER BY created_at DESC, rowid DESC LIMIT 1
+    ) END AS checkedTip`;
+export const LIST_HOLD_COLUMNS = `${DECISION_COLUMNS},
+    CASE WHEN s.hold_code = 'owner_requested' THEN s.hold_detail_json END AS holdDetailJson`;
+
+/** Only the current hold owns its stored evidence. Older sign-offs have just a message. */
+function currentDetail(hold: SliceHold | null, json: string | null) {
+  if (!hold || json === null) return null;
+  const saved = JSON.parse(json) as HoldDetail | null;
+  return saved?.code === hold.code ? saved : null;
+}
+
+export function projectHold(row: ProjectedHoldColumns) {
+  const hold = holdOf(row);
+  const detail = currentDetail(hold, row.holdDetailJson);
+  if (hold && detail?.code === 'owner_requested' && detail.kind === 'checks_sign_off' && row.holdRunId) {
+    const expectedHold = {
+      runId: row.holdRunId, code: detail.code, since: hold.since, revision: row.revision,
+      checkedTip: row.checkedTip, destination: detail.destination,
+      evidenceHash: createHash('sha256').update(JSON.stringify(detail.checks)).digest('hex'),
+    };
+    return { hold, holdDetail: { ...detail, expectedHold }, awaitingSignOff: true };
+  }
+  return {
+    hold, holdDetail: detail?.code === 'owner_requested' ? null : detail,
+    awaitingSignOff: hold?.code === 'owner_requested' && isChecksSignOff(hold.reason),
+  };
+}
+
+export function listHold(row: ProjectedHoldColumns) {
+  const { hold, holdDetail, awaitingSignOff } = projectHold(row);
+  const fields = { hold, ...(holdDetail?.code === 'owner_requested' ? { holdDetail } : {}) };
+  return { fields, awaitingSignOff };
+}
+
 export interface PullColumns {
   readonly prNumber: number | null;
   readonly prUrl: string | null;
@@ -51,7 +103,7 @@ export const CHANGED_FIXES = `SELECT slice_id FROM external_links WHERE id IN (S
     AND kind = 'pr_fix' AND slice_id IS NOT NULL`;
 
 /** A slice as stored: its view's columns, with its dependencies still as the JSON array SQLite built. */
-interface SliceRow extends HoldColumns, PullColumns {
+interface SliceRow extends ProjectedHoldColumns, PullColumns {
   readonly sliceId: string;
   /** Null for a standalone quick task, which no milestone's plan shows. */
   readonly milestoneId: string | null;
@@ -99,7 +151,7 @@ type PlanRow = { readonly [K in Exclude<keyof SliceRow, 'milestoneId'>]: SliceRo
  * A slice's own columns (not its milestone's id, which the plan reads from `m`): its dependencies, acceptance checks and
  * tasks each counted through their `slice_id` index, inside the same statement.
  */
-const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, ${HOLD_COLUMNS}, s.current_step AS currentStep,
+const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, ${LIST_HOLD_COLUMNS}, s.current_step AS currentStep,
     coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug,
     (SELECT json_group_array(depends_on_id ORDER BY depends_on_id) FROM slice_dependencies WHERE slice_id = s.id) AS depsJson,
     s.spec_markdown AS plan, s.updated_at AS updatedAt, s.queued_seq AS queuedSeq, s.release_id AS releaseId,
@@ -157,7 +209,7 @@ function sliceView(row: SliceRow): SliceView {
     sliceId: row.sliceId as SliceId,
     title: row.title,
     state: row.state,
-    hold: holdOf(row),
+    ...listHold(row).fields,
     nextRetryAt: row.nextRetryAt,
     currentStep: row.currentStep,
     workflowSlug: row.workflowSlug,
@@ -192,7 +244,7 @@ const sameHold = (a: SliceView['hold'], b: SliceView['hold']): boolean =>
 
 const sameSlice = (a: SliceView, b: SliceView): boolean =>
   a.title === b.title && a.state === b.state
-  && sameHold(a.hold, b.hold) && a.nextRetryAt === b.nextRetryAt
+  && sameHold(a.hold, b.hold) && isDeepStrictEqual(a.holdDetail, b.holdDetail) && a.nextRetryAt === b.nextRetryAt
   && a.currentStep === b.currentStep && a.workflowSlug === b.workflowSlug
   && a.deps.length === b.deps.length && a.deps.every((dep, i) => dep === b.deps[i]) && sameSummary(a, b);
 
@@ -408,13 +460,13 @@ class PlanSource implements ViewSource<Plan> {
 
 type QuickTask = Extract<ViewPatch['view'], { name: 'quickTasks' }>['value']['tasks'][number];
 type QuickTasks = { readonly tasks: readonly QuickTask[] };
-type QuickTaskRow = Omit<QuickTask, 'hold' | 'ticket' | 'relatedPrNumber'> & HoldColumns & { readonly relatedPrNumber: number | null; readonly ticketJson: string | null };
+type QuickTaskRow = Omit<QuickTask, 'hold' | 'holdDetail' | 'ticket' | 'relatedPrNumber'> & ProjectedHoldColumns & { readonly relatedPrNumber: number | null; readonly ticketJson: string | null };
 
 const QUICK_FINISHED_SHOWN = 50;
 const INTENT_SHOWN = 200;
-const QUICK_COLUMNS = `s.id AS sliceId, s.title, substr(s.spec_markdown, 1, ${INTENT_SHOWN}) AS intent, s.state, ${HOLD_COLUMNS},
+const QUICK_COLUMNS = `s.id AS sliceId, s.title, substr(s.spec_markdown, 1, ${INTENT_SHOWN}) AS intent, s.state, ${LIST_HOLD_COLUMNS},
     s.current_step AS currentStep, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.queued_seq AS queuedSeq,
-    s.updated_at AS updatedAt, s.revision, s.delivery_branch AS deliveryBranch, ${SLICE_PULL_COLUMNS},
+    s.updated_at AS updatedAt, s.delivery_branch AS deliveryBranch, ${SLICE_PULL_COLUMNS},
     s.landed_branch AS landedBranch, s.release_id AS releaseId, ${linkedKeyColumn('slice_id', 's.id')} AS ticketJson`;
 /**
  * Unfinished tasks seek `slices_active` by state, so their cost grows with live work only: walking `slices_standalone`
@@ -427,9 +479,15 @@ const QUICK_TASKS = `SELECT * FROM (SELECT ${QUICK_COLUMNS} FROM slices AS s IND
 /** Whether any changed slice is a standalone task: primary-key lookups (`+` keeps off the standalone index). */
 const QUICK_PROBE = 'SELECT 1 FROM slices WHERE id IN (SELECT value FROM json_each(?)) AND +milestone_id IS NULL LIMIT 1';
 
-function quickTask({ unifiedCode, holdMessage, holdSince, ticketJson, relatedPrNumber, ...row }: QuickTaskRow): QuickTask {
-  const ticket = linkedKeyOf(ticketJson);
-  return { ...row, ...present({ relatedPrNumber }), hold: holdOf({ unifiedCode, holdMessage, holdSince, nextRetryAt: row.nextRetryAt }), ...(ticket === undefined ? {} : { ticket }) };
+function quickTask(row: QuickTaskRow): QuickTask {
+  const ticket = linkedKeyOf(row.ticketJson);
+  return {
+    sliceId: row.sliceId, title: row.title, intent: row.intent, state: row.state, ...listHold(row).fields,
+    nextRetryAt: row.nextRetryAt, currentStep: row.currentStep, workflowSlug: row.workflowSlug,
+    queuedSeq: row.queuedSeq, updatedAt: row.updatedAt, revision: row.revision, deliveryBranch: row.deliveryBranch,
+    prNumber: row.prNumber, prUrl: row.prUrl, prState: row.prState, ...present({ relatedPrNumber: row.relatedPrNumber }),
+    landedBranch: row.landedBranch, releaseId: row.releaseId, ...(ticket === undefined ? {} : { ticket }),
+  };
 }
 
 /** Standalone quick tasks, most recently updated first; re-read only when a shown or standalone slice changed. */

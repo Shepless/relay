@@ -9,7 +9,9 @@ import { readSliceDelivery } from './delivery-target';
 import { joinBatches, recordOutcome } from './outcomes';
 
 /** A hold's structured detail, keyed by its unified code, for a screen to act on. */
-export type HoldDetail = NonNullable<RpcOutput<'pipeline.slice'>['holdDetail']>;
+type ProjectedDetail = NonNullable<RpcOutput<'pipeline.slice'>['holdDetail']>;
+type SignOff = Omit<Extract<ProjectedDetail, { code: 'owner_requested' }>, 'expectedHold'>;
+export type HoldDetail = Exclude<ProjectedDetail, { code: 'owner_requested' }> | SignOff;
 
 /** A wait on a slice: its code, a plain sentence for the owner, and the detail a screen can act on. */
 export interface UnifiedHold {
@@ -100,8 +102,6 @@ function sentenceOf(detail: HoldDetail): string {
 
 /** The hold `detail` describes, told in its one sentence. */
 export const holdOf = (detail: HoldDetail): UnifiedHold => ({ code: detail.code, reason: sentenceOf(detail), detail });
-
-type SignOff = Extract<HoldDetail, { code: 'owner_requested' }>;
 
 const OUTSTANDING_CHECKS = `SELECT check_key AS checkId, text, proof, ruled_reason AS reason, ruled_by AS ruledBy, ruled_at AS ruledAt,
     CASE WHEN ruled_by IS NULL AND ruled_at IS NULL AND ruled_reason IS NULL THEN 'unruled' ELSE 'failed' END AS status
