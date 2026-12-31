@@ -567,27 +567,28 @@ export class ArchitectureService {
           signal.throwIfAborted();
           const candidate = event === 'after_merge'
             ? await this.mergeReview(windowDays, signal)
-            : { target: await this.changedAuditTarget(windowDays, signal), depth: 'deep' as const };
+            : { target: await this.changedAuditTarget(windowDays, signal), depth: 'deep' as const, fastAfterSkip: () => false };
           if (!candidate?.target || !this.canAutoAnalyze(candidate.depth)) return 'skipped';
-          const { target, depth } = candidate;
-          let request: DeepRequest = {};
-          if (depth === 'deep') {
-            const plan = await this.withDeepPlan(windowDays, target.stored.review ?? null, {}, signal, async result => result.plan);
-            signal.throwIfAborted();
-            if (plan.state !== 'ready' || !plan.planId) return 'skipped';
-            if (plan.commitSha !== target.stored.commitSha) throw new Error('Architecture revision changed');
-            request = { planId: plan.planId };
-          }
-          const run = this.newRun(windowDays, depth, request);
+          const { target } = candidate;
+          const planned = await this.planEventAudit(windowDays, { ...candidate, target }, signal);
+          if (planned === null) return 'skipped';
+          const { run, skipped } = planned;
           return () => {
             available(signal);
             if (latestSnapshotId(conn, windowDays) !== target.rowId) throw new Error('Architecture snapshot changed');
-            this.store(run);
-            if (depth === 'deep') writeAutoRefresh(conn, run.startedAt);
+            if (skipped) saveSkippedAudit(conn, target.rowId, skipped.plan);
+            if (run) this.store(run);
+            if (run?.depth === 'deep') writeAutoRefresh(conn, run.startedAt);
             // The dispatcher may still roll this transaction back on a lost receipt fence.
             void Promise.resolve().then(async () => {
-              if (!this.isOpen() || !reviewDetail(conn, run.runId)) return;
-              if (depth === 'deep') {
+              if (!this.isOpen()) return;
+              if (skipped) {
+                const row = latestSnapshotRow(conn, windowDays);
+                if (row?.id !== target.rowId || parseStoredSnapshot(row.snapshotJson)?.deepPlan?.reason !== skipped.plan.reason) return;
+                this.coolDownSkipped(skipped.at);
+              }
+              if (!run || !reviewDetail(conn, run.runId)) return;
+              if (run.depth === 'deep') {
                 this.auditSkippedAt = null;
                 return this.runDailyRefresh(run);
               }
@@ -603,6 +604,26 @@ export class ArchitectureService {
         }
       },
     };
+  }
+
+  /** The run an event's audit starts, with the skip it saves instead of a Deep audit that cannot be planned; null when neither. */
+  private async planEventAudit(
+    windowDays: ArchitectureWindowDays,
+    { target, depth, fastAfterSkip }: { target: { stored: StoredSnapshot }; depth: ReviewDepth; fastAfterSkip: (skippedAt: number) => boolean },
+    signal: AbortSignal,
+  ): Promise<{ run: ReviewRun | null; skipped: { plan: DeepPlan; at: number } | null } | null> {
+    if (depth === 'fast') return { run: this.newRun(windowDays, 'fast', {}), skipped: null };
+    const plan = await this.withDeepPlan(windowDays, target.stored.review ?? null, {}, signal, async result => result.plan);
+    signal.throwIfAborted();
+    if (plan.state === 'blocked') {
+      // Like the clock's audit: save why, cool Deep down for a day, and still re-check flagged items Fast.
+      const skipped = { plan: { ...plan, reason: skipReason(plan) }, at: this.now() };
+      const fast = fastAfterSkip(skipped.at) && this.canAutoAnalyze('fast');
+      return { run: fast ? this.newRun(windowDays, 'fast', {}) : null, skipped };
+    }
+    if (plan.state !== 'ready' || !plan.planId) return null;
+    if (plan.commitSha !== target.stored.commitSha) throw new Error('Architecture revision changed');
+    return { run: this.newRun(windowDays, 'deep', { planId: plan.planId }), skipped: null };
   }
 
   /** Runs every audit a time-based schedule has made due; the periodic timer calls it, and `start` once to catch up.
@@ -973,6 +994,12 @@ export class ArchitectureService {
     return { ...settings, lastAutoRefreshAt: Math.max(this.auditSkippedAt, settings.lastAutoRefreshAt ?? 0) };
   }
 
+  /** Holds Deep off for a day after a saved skip, as after a run, and drops any pending retry. */
+  private coolDownSkipped(skippedAt: number): void {
+    this.refreshRetryAt = null;
+    this.auditSkippedAt = skippedAt;
+  }
+
   private async mergeReview(windowDays: ArchitectureWindowDays, signal: AbortSignal) {
     const { conn, repoDir } = this.options;
     const target = this.refreshTarget(windowDays);
@@ -985,14 +1012,16 @@ export class ArchitectureService {
     const common = {
       enabled: isArchitectureEnabled(conn), ...this.refreshSettings(), nowMs, review, changedPaths, mapChanged: isMapDue(stored, review),
     };
+    const suppressedKeys = new Set([...suppressions].filter(([, entry]) => entry.keptAsIs).map(([key]) => key));
+    // A skipped Deep audit counts as the day's audit, so flagged items edited since may still be re-checked Fast.
+    const fastAfterSkip = (lastAutoRefreshAt: number | null) => shouldAutoRecheckFast({
+      ...common, lastAutoRefreshAt, suppressedKeys, lastFastRecheckAt: this.lastFastRecheckAt,
+    });
     const { schedule } = readAuditScheduleConfig(conn);
     if (schedule.mode === 'event' && schedule.event === 'after_merge' && this.canAutoAnalyze('deep') && shouldAutoRefreshDaily({
       ...common, retryAt: this.refreshRetryAt, trackedPaths: reviewedPaths(review, stored.files, stored.candidates ?? []),
-    })) return { target, depth: 'deep' as const };
-    const suppressedKeys = new Set([...suppressions].filter(([, entry]) => entry.keptAsIs).map(([key]) => key));
-    if (shouldAutoRecheckFast({ ...common, suppressedKeys, lastFastRecheckAt: this.lastFastRecheckAt })) {
-      return { target, depth: 'fast' as const };
-    }
+    })) return { target, depth: 'deep' as const, fastAfterSkip };
+    if (fastAfterSkip(common.lastAutoRefreshAt)) return { target, depth: 'fast' as const, fastAfterSkip };
   }
 
   private async refreshDeep(windowDays: ArchitectureWindowDays, nowMs: number): Promise<void> {
@@ -1002,9 +1031,8 @@ export class ArchitectureService {
     const latest = this.autoTarget(windowDays);
     if (!latest || !this.isIdle() || plan.state === 'current') return;
     if (plan.state === 'blocked') {
-      this.refreshRetryAt = null;
-      this.auditSkippedAt = nowMs;
-      saveSkippedAudit(conn, latest.rowId, { ...plan, reason: skipReason(plan) });
+      conn.transaction(() => saveSkippedAudit(conn, latest.rowId, { ...plan, reason: skipReason(plan) }));
+      this.coolDownSkipped(nowMs);
       return;
     }
     this.auditSkippedAt = null;

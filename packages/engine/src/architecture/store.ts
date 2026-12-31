@@ -352,10 +352,8 @@ export function updateSnapshotReview(
   });
 }
 
-/** Notes on the window's latest snapshot why no automatic Deep audit ran. */
+/** Notes on the window's latest snapshot why no automatic Deep audit ran, inside the caller's transaction. */
 export function saveSkippedAudit(conn: SqlConnection, id: string, plan: NonNullable<StoredSnapshot['deepPlan']>): void {
-  conn.transaction(() => {
-    conn.prepare(SET_DEEP_PLAN).run(JSON.stringify(plan), id);
-    conn.changed('architecture_snapshots', id);
-  });
+  conn.prepare(SET_DEEP_PLAN).run(JSON.stringify(plan), id);
+  conn.changed('architecture_snapshots', id);
 }

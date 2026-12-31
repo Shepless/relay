@@ -332,7 +332,14 @@ async function dispatchMerge(conn: ReturnType<typeof testProject>, blobs: BlobSt
     kind: 'milestone.landed', subject: 'm1', occurrence: randomUUID(),
     occurredAt: 1, schemaVersion: 1, payload: { target: 'main' },
   }, targets));
-  await dispatchPending(conn, blobs, new Map([['audit:after_merge', routes.get('audit:after_merge')!]]));
+  const route = new Map([['audit:after_merge' as const, routes.get('audit:after_merge')!]]);
+  await dispatchPending(conn, blobs, route);
+  // A merge landing while the last audit closes out is deferred as busy; the live dispatcher retries it later, so make it due now.
+  await eventually(async () => {
+    conn.prepare("UPDATE event_deliveries SET due_at = 0 WHERE listener = 'audit:after_merge' AND state = 'pending'").run();
+    await dispatchPending(conn, blobs, route);
+    expect(conn.prepare("SELECT count(*) AS n FROM event_deliveries WHERE listener = 'audit:after_merge' AND state = 'pending'").get()).toEqual({ n: 0 });
+  });
 }
 
 test('a committed merge schedules a scan without losing an in-flight review', async () => {
@@ -510,6 +517,34 @@ test('between daily audits, a merge touching a flagged finding starts one scoped
   // Automatic reviews have no watcher cards. Each real review has a single Lead result.
   expect(chat.cards()).toEqual([]);
   expect(conn.prepare("SELECT count(*) AS n FROM domain_events WHERE kind = 'architecture.audit_ready'").get()).toEqual({ n: 3 });
+});
+
+test('a merge whose Deep audit cannot be planned saves why, cools Deep down for a day and still re-checks a flagged edit Fast', async () => {
+  const audit = JSON.stringify({ approaches: [], findings: [homeClaim], structure: [] });
+  const { service, conn, prompts, clock, merge, worktrees } = await reviewedProject(async () => audit);
+  await merge({ [LOGIN]: 'export const login = 1;\n' });
+  await eventually(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
+  const { lastAutoRefreshAt } = await service.get();
+  expect(prompts).toHaveLength(5);
+
+  // A day on, the Deep audit is due again, but the Reader's window is now too small to plan it.
+  clock.now += 86_400_000;
+  knownWindow(conn, 'claude', 'opus', 1);
+  await merge({ [HOME]: 'export const home = () => "ok";\n// touched\n' });
+  await eventually(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
+  const skipped = await service.get();
+  expect(skipped.deepPlan).toMatchObject({ state: 'blocked', reason: expect.stringMatching(/^No automatic Deep audit: /) });
+  expect(skipped.lastAutoRefreshAt).toBe(lastAutoRefreshAt);
+  expect(prompts).toHaveLength(6);
+  expect(prompts[5]).toContain('This is an incremental review');
+
+  // Within the cooldown, a further merge neither plans Deep again nor repeats the Fast re-check.
+  const replays = vi.spyOn(worktrees, 'createReplay');
+  clock.now += 60_000;
+  await merge({ [HOME]: 'export const home = () => "ok";\n// again\n' });
+  await service.get();
+  expect(replays).not.toHaveBeenCalled();
+  expect(prompts).toHaveLength(6);
 });
 
 test('a chosen schedule starts the Deep audit on its clock or event, never on a merge, and skips for free when no source changed', async () => {
