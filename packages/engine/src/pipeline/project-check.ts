@@ -14,6 +14,9 @@ import { randomUUID } from 'node:crypto';
 import { needOf } from './machine-need';
 import { placedChecks, runChecksHere, type CheckJobs, type PlacedCheckOptions } from './remote';
 
+// Mandatory candidate checks never enter the command, lease or baseline paths below.
+export { checkGuardrails } from './guard-service';
+
 const RECORD_CHECK = `INSERT INTO check_runs (slice_id, dispatch_id, command, cwd, outcome, exit_code, classification, counts_known,
     passed, failed, duration_ms, output_hash, created_at, lease_wait_ms, cpu_budget, cpu_ms, peak_rss_mb, peak_procs, host_load_before,
     host_load_peak) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`;

@@ -11,7 +11,7 @@ import { latestBaseline } from '../views/baseline';
 import { TriggerEngine } from './triggers';
 import { testProject, workflow } from './fixture';
 import { resolveCheckCwd, runChecks } from '../execution/check-execution';
-import { checkRepository, parallelOf, readParallelChecks, setParallelChecks } from './project-check';
+import { checkGuardrails, checkRepository, parallelOf, readParallelChecks, setParallelChecks } from './project-check';
 import { runCommand } from './run-command';
 
 // Every command really runs; the spy shows what each was given and lets a test act when one has ended.
@@ -246,7 +246,7 @@ test('moving HEAD rejects and changing the target or checking another branch kee
   expect(baselines(conn)).toEqual([]);
 });
 
-test('a stopped repository check records nothing, and one with no checks refuses', async () => {
+test('a stopped check records nothing and guardrails still run without project commands', async () => {
   const { conn, blobs } = projectWith([{ cwd: '.', command: 'true' }]);
   const stop = new AbortController();
   stop.abort();
@@ -258,7 +258,18 @@ test('a stopped repository check records nothing, and one with no checks refuses
   expect(runs(conn)).toEqual([]);
   expect(facts(conn)).toEqual([]);
   conn.transaction(() => writeProjectChecks(conn, []));
+  const initial = sh(repo.repo, 'rev-parse', 'HEAD');
+  const from = commit(repo.repo, { 'migrations/001.sql': 'original' });
+  const to = commit(repo.repo, { 'migrations/001.sql': 'edited' });
+  const candidate = { from, to, materialized: true, signal: new AbortController().signal };
+  expect(await checkGuardrails(conn, repo.repo, candidate)).toMatchObject({
+    passed: false, failureKind: 'tests_failed', findings: [{ rule: 'migration', path: 'migrations/001.sql' }],
+  });
+  expect(await checkGuardrails(conn, repo.repo, { ...candidate, from: initial })).toMatchObject({ passed: true });
   await expect(checkRepository(conn, repo.repo, { blobs })).rejects.toThrow('no check command');
+  expect(baselines(conn)).toEqual([]);
+  expect(runs(conn)).toEqual([]);
+  expect(facts(conn)).toEqual([]);
 });
 
 /** Passes only if the other folder's check is running at the same time: each announces itself and waits for its peer. */
