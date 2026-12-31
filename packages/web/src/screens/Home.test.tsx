@@ -161,9 +161,9 @@ test('the Inbox filters by project or Host, groups what waits by type, and triag
   expect(button('2 more in Relay')).toBeDefined();
 
   pill('Relay');
-  expect([tabs(), headings(), titles()]).toEqual([['Needs you4', 'Snoozed'], ['Blocked work1', 'System & access1'], ['Pick a day', 'Quiet one']]);
+  expect([tabs(), headings(), titles()]).toEqual([['Needs you5', 'Snoozed'], ['Blocked work1', 'System & access2'], ['Pick a day', 'Quiet one', 'Sign in again']]);
   click('Snooze until tomorrow 9:00 AM');
-  expect([tabs(), headings()]).toEqual([['Needs you3', 'Snoozed1'], ['System & access1']]);
+  expect([tabs(), headings()]).toEqual([['Needs you4', 'Snoozed1'], ['System & access2']]);
   const [snooze] = wire.calls('chat.inbox') as { op: string; until: number }[];
   expect(snooze).toMatchObject({ op: 'snooze', kind: 'slice', entityId: 'Pick a day', occurrence: '1' });
   expect(new Date(snooze!.until).getHours()).toBe(9);
