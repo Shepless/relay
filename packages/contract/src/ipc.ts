@@ -1,3 +1,4 @@
+import { pullStatusInput, pullStatusOutput } from './rpc/external';
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 import { INBOX_ALERT_KEYS, INBOX_PRIORITIES } from './inbox-policy';
 import { PROBLEM_REASONS } from './owner-problems';
@@ -256,6 +257,7 @@ const githubPullsInput = discriminated(
     repo: name,
     pulls: refine(array(object({ ...githubPullRef, mine: boolean() })), (p) => (p.length <= GITHUB_PULLS_OBSERVE_MAX ? null : `expected at most ${GITHUB_PULLS_OBSERVE_MAX} pull requests`)),
   }),
+  object({ ...pullStatusInput.shape, repo: name }),
   object({ op: literal('own'), repo: name, pull: object(githubPullRef) }),
 );
 const githubPullsOutput = discriminated(
@@ -265,6 +267,7 @@ const githubPullsOutput = discriminated(
     watching: boolean(),
     owners: array(object({ projectId: name, prNumber: number({ integer: true, min: 1 }), linked: boolean(), adopted: boolean() })),
   }),
+  pullStatusOutput,
   object({ op: literal('owned') }),
   object({ op: literal('refused'), block: oneOf(['alerts_off', 'owned_elsewhere'] as const) }),
 );

@@ -42,11 +42,26 @@ test('owning records adoption for the calling project, looks at once, and is ref
     owners: [{ projectId: 'p1', prNumber: 2, adopted: true }],
   });
 
+  const detail = {
+    title: 'PR 2', failedChecks: [{ name: 'lint', annotations: [] }],
+    groups: [{ kind: 'thread', threadId: 't' }],
+    items: [{ id: 'm', g: 0, author: { login: 'dev', role: 'team' }, at: '2026-01-01T00:00:00Z', body: 'Please fix' }],
+  };
   store.githubPulls.recordObservation('p1', 2, {
     headSha: 'abc', ci: 'red', review: null, conflict: 'merge', nextAt: 3000,
-    summary: { detail: { failedChecks: [{ name: 'lint' }] } },
+    summary: { v: 1, checks: 'FAILURE', review: 'CHANGES_REQUESTED', detail },
   });
   store.githubPulls.dismissAlert('p1', 2, 'conflict', 'merge');
+  const read = { op: 'pull_status', repo: 'O/R', prNumber: 2 } as const;
+  const before = store.githubPulls.ownersOf('o/r', [2]);
+  expect(await ownership.handle('p1', read)).toMatchObject({
+    op: 'pull_status', prNumber: 2, status: { headSha: 'abc', stale: false, checks: 'FAILURE', review: 'CHANGES_REQUESTED', detail },
+  });
+  const missing = { op: 'pull_status', prNumber: 2, status: null };
+  expect(await ownership.handle('p2', read)).toEqual(missing);
+  expect(await ownership.handle('p1', { ...read, repo: 'other/repo' })).toEqual(missing);
+  expect(tick).toHaveBeenCalledTimes(1);
+  expect(store.githubPulls.ownersOf('o/r', [2])).toEqual(before);
   const inbox = new HostInbox({ store, now: () => 2000 });
   expect(inbox.page('p1').items).toMatchObject([{
     projectId: 'p1', prNumber: 2, fingerprint: 'red', url: pull(2).url,

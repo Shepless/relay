@@ -22,7 +22,9 @@ function subject(opts: { watching?: boolean; owners?: Owners; online?: boolean; 
   const sent: unknown[] = [];
   // Like the host: Own's record is remembered, and observing claims the user's own unclaimed pull requests while watching.
   const owners: Owners[number][] = [...(opts.owners ?? [])];
+  const commands: string[] = [];
   const run: RunCommand = (command, args) => {
+    commands.push(command);
     if (command === 'git') return Promise.resolve({ ok: true, stdout: 'git@github.com:cli/cli.git\n' });
     if (opts.online === false) return Promise.resolve({ ok: false, reason: 'dial tcp: network is unreachable' });
     const detail = args.some((a) => a.includes('pullRequest(number'));
@@ -33,6 +35,7 @@ function subject(opts: { watching?: boolean; owners?: Owners; online?: boolean; 
     run, repoDir: '/repo', projectId: 'p1', mainBranch: () => opts.main ?? 'trunk', alertsOn: () => opts.watching ?? true,
     pulls: (input) => {
       sent.push(input);
+      if (input.op === 'pull_status') return Promise.resolve(opts.host ?? { op: input.op, prNumber: input.prNumber, status: null });
       if (input.op === 'own') {
         const answer = opts.host ?? { op: 'owned' };
         if (answer.op === 'owned') owners.push({ projectId: 'p1', prNumber: input.pull.prNumber, linked: false, adopted: true });
@@ -42,7 +45,7 @@ function subject(opts: { watching?: boolean; owners?: Owners; online?: boolean; 
       return Promise.resolve({ op: 'observed', watching: opts.watching ?? true, owners });
     },
   });
-  return { list, sent };
+  return { list, sent, commands };
 }
 
 const byNumber = (out: Awaited<ReturnType<GithubPullList['list']>>) => {
@@ -77,8 +80,14 @@ test('my own pull request already held by another project is refused as owned el
   expect(rows.get(15247)).toMatchObject({ ownership: 'none', ownedBy: 'p2', blocked: 'owned_elsewhere' });
 });
 
-test('a failed GitHub call is an answer, not a throw', async () => {
-  expect(await subject({ online: false }).list.list({ op: 'pulls' })).toMatchObject({ op: 'fault', fault: { code: 'offline' } });
+test('cache-only-pr-status reads the current origin offline while a live page reports failure', async () => {
+  const request = { op: 'pull_status', prNumber: 15247 } as const;
+  const host = { ...request, status: { repo: 'cli/cli', headSha: 'abc', stale: true, checks: 'SUCCESS', detail: null } } as const;
+  const { list, sent, commands } = subject({ online: false, host });
+  expect(await list.list(request)).toEqual(host);
+  expect(commands).toEqual(['git']);
+  expect(sent).toEqual([{ ...request, repo: 'cli/cli' }]);
+  expect(await list.list({ op: 'pulls' })).toMatchObject({ op: 'fault', fault: { code: 'offline' } });
 });
 
 test('Own adopts a teammate\'s open pull request through the host, and asking again is harmless', async () => {

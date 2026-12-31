@@ -326,7 +326,7 @@ const EXTERNAL_FIELDS: Fields = {
   includeOutsiderCommentIds: texts('Ids of outside contributors\' comments to share with the agent; none are shared unless named ("import", "react").'),
   linkId: text('The link between an issue and the work started from it, as "links" or "inspect" answers it ("unlink").'),
   refresh: bool('Also ask GitHub for its latest delivery record before answering ("webhook").'),
-  prNumber: int('The pull request\'s number ("own", "react").', 1),
+  prNumber: int('The pull request\'s number ("pull_status", "own", "react").', 1),
   alertKind: choice(GITHUB_ALERT_KINDS, 'Which alert: github_ci (failed checks), github_review or github_conflict ("react").'),
   fingerprint: text('The alert\'s fingerprint from the Inbox; an alert that has since changed is refused ("react").'),
   reaction: choice(EXTERNAL_REACT_ACTIONS, 'What to start from the alert: a Quick task, a pairing workspace on the pull request\'s branch, or a turn of Lead\'s ("react").'),
@@ -893,11 +893,12 @@ const ACTION_SETS = {
     },
   },
   external_read: {
-    fields: externalFields('remoteId', 'search', 'filter', 'cursor', 'limit', 'sliceId', 'milestoneId', 'sessionId', 'refresh'),
+    fields: externalFields('prNumber', 'remoteId', 'search', 'filter', 'cursor', 'limit', 'sliceId', 'milestoneId', 'sessionId', 'refresh'),
     actions: {
       settings: { does: 'Read the Work binding, GitHub pull-request alerts and issue search. If the source is unavailable, use integration bindings to inspect the saved choice and problem.' },
       list: { does: 'One page of GitHub issues, with whether work has started from each.', takes: ['search', 'filter', 'cursor', 'limit'] },
       pulls: { does: 'One page of the repository\'s open pull requests, newest activity first, each with its checks, review, conflict state, who owns it here and, where it cannot be taken over, why.', takes: ['cursor', 'limit'] },
+      pull_status: { does: 'Read saved checks, review and threads for one pull request in this project without contacting GitHub. A null status means no cached result.', needs: ['prNumber'] },
       webhook: { does: 'The project\'s GitHub webhook for instant pull-request alerts: its state, any problem, the webhook address and the last delivery.', takes: ['refresh'] },
       inspect: { does: 'One issue in full, as cleaned text, with its team and outside-contributor comments (marked as such) and the work already started from it.', needs: ['remoteId'] },
       links: { does: 'The links between issues and work: those of one slice, milestone or pairing conversation, or every one when none is given.', takes: ['sliceId', 'milestoneId', 'sessionId'] },

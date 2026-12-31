@@ -1,4 +1,4 @@
-import type { EngineToServer, ServerToEngine } from '@relay-v3/contract';
+import { RPC_CATALOG, type EngineToServer, type ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 
 type PullsCall = Extract<Extract<EngineToServer, { type: 'host.call' }>['call'], { name: 'host.github.pulls' }>;
@@ -21,6 +21,25 @@ export class GithubOwnership {
 
   async handle(projectId: string, call: PullsCall['input']): Promise<PullsAnswer['output']> {
     const { githubPulls } = this.options.store;
+    if (call.op === 'pull_status') {
+      const { op, prNumber } = call;
+      const row = githubPulls.pullStatus(projectId, call.repo, prNumber);
+      const missing = { op, prNumber, status: null };
+      if (!row || Buffer.byteLength(row.summaryJson) > 4096) return missing;
+      // Storage strips internal timestamps with SQLite JSON functions. Only versioned evidence carries author roles.
+      const saved = JSON.parse(row.summaryJson) as Record<string, unknown> | null;
+      if (!saved || (saved['v'] !== undefined && saved['v'] !== 1)) return missing;
+      if (saved['headOid'] !== undefined && saved['headOid'] !== row.headSha) return missing;
+      if (saved['prUrl'] !== undefined && saved['prUrl'] !== `https://github.com/${row.repo}/pull/${prNumber}`) return missing;
+      const { state, draft, checks, review, conflicting, conflictCertain, checksPartial, activityPartial, detail } = saved;
+      const parsed = RPC_CATALOG['external.items'].output.safeParse({
+        op, prNumber, status: {
+          repo: row.repo, headSha: row.headSha, stale: row.stale, state, draft, checks, review, conflicting,
+          conflictCertain, checksPartial, activityPartial, detail: saved['v'] === 1 ? detail ?? null : null,
+        },
+      });
+      return parsed.ok && parsed.value.op === op ? parsed.value : missing;
+    }
     const watching = githubPulls.watchedRepos().some((w) => w.projectId === projectId && sameRepo(w.repo, call.repo));
     if (call.op === 'observe') {
       // The signed-in user's own pull requests (forks included) go to the earliest project watching the repository, but only when this project is that watcher.

@@ -22,6 +22,15 @@ export function externalTools(procedures: Procedures): ToolParts {
       settings: () => items(procedures, 'settings_get', {}),
       list: (args) => items(procedures, 'list', args, 'search', 'filter', 'cursor', 'limit'),
       pulls: (args) => items(procedures, 'pulls', args, 'cursor', 'limit'),
+      pull_status: async (args) => {
+        const result = await items(procedures, 'pull_status', args, 'prNumber');
+        if (result.op !== 'pull_status' || !result.status?.detail) return result;
+        // Saved titles have no author role. Keep thread positions without quoting untrusted messages.
+        const { title: _title, items: messages, ...detail } = result.status.detail;
+        const safe = messages.map(message => message.author.role === 'team' || message.author.role === 'bot'
+          ? message : { id: message.id, g: message.g, withheld: true });
+        return { ...result, status: { ...result.status, detail: { ...detail, items: safe } } };
+      },
       webhook: (args) => items(procedures, 'webhook_get', args, 'refresh'),
       inspect: (args) => items(procedures, 'inspect', args, 'remoteId'),
       links: (args) => items(procedures, 'links', args, 'sliceId', 'milestoneId', 'sessionId'),

@@ -26,7 +26,7 @@ export function externalHandlers(
     unlink(linkId: string): Result;
   },
   pulls: {
-    list(input: Extract<Items, { op: 'pulls' }>): Promise<Result>;
+    list(input: Extract<Items, { op: 'pulls' | 'pull_status' }>): Promise<Result>;
     own(prNumber: number): Promise<Result>;
     react: Handlers['external.react'];
   },
@@ -39,6 +39,7 @@ export function externalHandlers(
         case 'settings_get': return { op: 'settings', settings: issues.settings() };
         case 'settings_set': return { op: 'settings', settings: issues.setSettings(input) };
         case 'list': return issues.list(input);
+        case 'pull_status':
         case 'pulls': return pulls.list(input);
         case 'own': return pulls.own(input.prNumber);
         case 'inspect': return issues.inspect(input.remoteId);

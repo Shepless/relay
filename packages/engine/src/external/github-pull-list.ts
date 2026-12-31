@@ -6,6 +6,8 @@ import type { HostInput, HostOutput } from '../tools/preview';
 import { fault, type Fault, failure, ghGraphql, isFault, parseFailure, readGithubRepo } from './github-api';
 
 type PullsOut = Extract<RpcOutput<'external.items'>, { op: 'pulls' }>;
+type PullRead = Extract<RpcInput<'external.items'>, { op: 'pulls' | 'pull_status' }>;
+type PullReadResult = Extract<RpcOutput<'external.items'>, { op: PullRead['op'] }>;
 type PullRow = PullsOut['rows'][number];
 type Owners = Extract<HostOutput<'host.github.pulls'>, { op: 'observed' }>['owners'];
 type RepoPull = Extract<ReturnType<typeof parseRepoPullsResponse>, { ok: true }>['value']['pulls'][number];
@@ -28,10 +30,15 @@ const REVIEWS: Record<string, PullRow['review']> = { APPROVED: 'approved', CHANG
 export class GithubPullList {
   constructor(private readonly deps: GithubPullListDeps) {}
 
-  async list(input: Extract<RpcInput<'external.items'>, { op: 'pulls' }>): Promise<PullsOut | Fault> {
+  async list(input: PullRead): Promise<PullReadResult | Fault> {
     const { run, repoDir } = this.deps;
     const repo = await readGithubRepo(run, repoDir);
     if (!repo) return fault('unsupported', 'This project has no GitHub remote named origin.');
+    if (input.op === 'pull_status') {
+      const answer = await this.deps.pulls({ op: input.op, repo, prNumber: input.prNumber });
+      return answer.op === input.op && answer.prNumber === input.prNumber && (!answer.status || answer.status.repo === repo)
+        ? answer : fault('offline', 'The host could not read the saved pull request.');
+    }
     const [owner = '', name = ''] = repo.split('/');
     const reply = await ghGraphql(run, repoDir, GITHUB_REPO_PULLS_QUERY, [['owner', owner], ['name', name]], { first: input.limit ?? PAGE, ...(input.cursor ? { after: input.cursor } : {}) });
     if (!('raw' in reply)) return reply.failed === '' ? fault('offline', 'GitHub sent an answer that could not be read.') : failure(reply.failed);

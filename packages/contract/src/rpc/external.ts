@@ -67,6 +67,46 @@ const inputProblem = (input: { readonly op: string; readonly [key: string]: unkn
   return null;
 };
 
+export const pullStatusInput = object({ op: literal('pull_status'), prNumber: number({ integer: true, min: 1, max: Number.MAX_SAFE_INTEGER }) });
+const flag = optional(literal(true));
+const line = optional(number({ integer: true, min: 1 }));
+const location = { path: optional(string()), line };
+const savedDetail = object({
+  title: string(), focusId: optional(string()), partial: flag, checksPartial: flag, activityPartial: flag,
+  totalFailedChecks: optional(count), totalGroups: optional(count), totalItems: optional(count),
+  failedChecks: array(object({
+    name: string(), checkId: optional(count), url: optional(name), totalAnnotations: optional(count), truncated: flag,
+    annotations: array(object({ ...location, level: string(), message: string(), excerpted: flag })),
+  })),
+  groups: array(object({
+    kind: oneOf(['thread', 'review', 'comment']), threadId: optional(string()), ...location, startLine: line,
+    outdated: flag, totalMessages: optional(count), partial: flag,
+  })),
+  items: array(object({
+    id: string(), g: count, at: string(), editedAt: optional(string()), body: string(), verdict: optional(string()), excerpted: flag,
+    author: object({ login: string(), role: optional(oneOf(['team', 'bot', 'outsider'])) }),
+  })),
+});
+
+export const pullStatusOutput = object({
+  op: literal('pull_status'), prNumber: pullStatusInput.shape.prNumber,
+  status: nullable(refine(object({
+    repo: name, headSha: nullable(string()), stale: boolean(),
+    state: optional(oneOf(['OPEN', 'MERGED', 'CLOSED', 'GONE'])), draft: optional(boolean()),
+    checks: optional(oneOf(['NONE', 'SUCCESS', 'PENDING', 'EXPECTED', 'ERROR', 'FAILURE'])), review: optional(string()),
+    conflicting: optional(nullable(boolean())), conflictCertain: optional(boolean()), checksPartial: flag, activityPartial: flag,
+    detail: nullable(savedDetail),
+  }), ({ repo, detail }) => {
+    if (!detail) return null;
+    if (detail.items.some(item => item.g >= detail.groups.length)) return 'invalid review group';
+    const prefix = 'https://github.com/' + repo + '/actions/runs/';
+    for (const { url } of detail.failedChecks) {
+      if (url && (!url.startsWith(prefix) || !/^[1-9]\d*(?:\/job\/[1-9]\d*)?$/.test(url.slice(prefix.length)))) return 'invalid Actions link';
+    }
+    return null;
+  })),
+});
+
 export const EXTERNAL_PROCEDURES = {
   /**
    * The project's GitHub Issues and Work Source settings, as one read and write: read or change the settings, list and
@@ -81,6 +121,7 @@ export const EXTERNAL_PROCEDURES = {
       object({ op: literal('list'), search: optional(string()), filter: optional(listFilter), cursor: optional(nullable(string())), limit: optional(number({ integer: true, min: 1, max: 100 })) }),
       object({ op: literal('inspect'), remoteId: name }),
       object({ op: literal('pulls'), cursor: optional(nullable(string())), limit: optional(number({ integer: true, min: 1, max: 100 })) }),
+      pullStatusInput,
       object({ op: literal('own'), prNumber: number({ integer: true, min: 1 }) }),
       object({ op: literal('webhook_get'), refresh: optional(boolean()) }),
       object({ op: literal('webhook_register') }),
@@ -96,6 +137,7 @@ export const EXTERNAL_PROCEDURES = {
       object({ op: literal('list'), rows: array(row), next: nullable(string()), total: nullable(count), offline: optional(fault) }),
       /** One page of the repository's open pull requests, newest activity first; `alertsOn` is whether this project watches pull requests at all. */
       object({ op: literal('pulls'), rows: array(pullRow), next: nullable(string()), total: count, alertsOn: boolean() }),
+      pullStatusOutput,
       /** The pull request is now watched here; there is deliberately no way to stop. */
       object({ op: literal('owned'), prNumber: count, ownership: oneOf(PULL_OWNERSHIPS) }),
       /** This project's repository webhook for instant pull-request alerts. */

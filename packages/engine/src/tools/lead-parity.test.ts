@@ -504,11 +504,15 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'external_read',
     calls: () => [
-      ...acts('settings', {}), ...acts('list', { search: 'crash', filter: 'mine', cursor: 'c', limit: 5 }), ...acts('pulls', { cursor: 'c', limit: 5 }), ...acts('webhook', { refresh: true }), ...acts('inspect', { remoteId: 'I_1' }),
+      ...acts('settings', {}), ...acts('list', { search: 'crash', filter: 'mine', cursor: 'c', limit: 5 }), ...acts('pulls', { cursor: 'c', limit: 5 }), ...acts('pull_status', { prNumber: 15247 }), ...acts('webhook', { refresh: true }), ...acts('inspect', { remoteId: 'I_1' }),
       ...acts('links', { sliceId: S1 }, { milestoneId: M1 }, { sessionId: CHAT }),
     ],
-    proves: () => expect(reached.filter(({ name }) => name === 'external.items').slice(-8).map(({ input }) => (input as { op: string }).op))
-      .toEqual(['settings_get', 'list', 'pulls', 'webhook_get', 'inspect', 'links', 'links', 'links']),
+    proves: () => {
+      const reads = reached.filter(({ name }) => name === 'external.items').slice(-9);
+      expect(reads.map(({ input }) => (input as { op: string }).op))
+        .toEqual(['settings_get', 'list', 'pulls', 'pull_status', 'webhook_get', 'inspect', 'links', 'links', 'links']);
+      expect(reads[3]?.input, 'pr-status-lead-parity').toEqual({ op: 'pull_status', prNumber: 15247 });
+    },
   },
   {
     tool: 'external',
@@ -1082,14 +1086,30 @@ test('unified-work-source-ui: Lead and the UI share backlog changes and failures
   cleanups.push(() => conn.db.close());
   const store = new ProjectIntegrationsStore(conn);
   const unexpected = (): never => { throw new Error('Settings must not start work or contact GitHub'); };
+  const team = { id: 'm', g: 0, at: '2026-01-01T00:00:00Z', author: { login: 'dev', role: 'team' }, body: 'Fix this' } as const;
+  const cached = {
+    op: 'pull_status', prNumber: 7, status: {
+      repo: 'cli/cli', headSha: 'abc', stale: false, checks: 'SUCCESS', review: 'APPROVED',
+      detail: {
+        title: 'Untrusted title', groups: [{ kind: 'thread' }], failedChecks: [],
+        items: [team, { ...team, id: 'outside', author: { login: 'guest', role: 'outsider' }, body: 'Untrusted reply' }],
+      },
+    },
+  } as const;
   const bridge = new HostBridge((message) => {
+    if (message.type === 'host.call' && message.call.name === 'host.github.pulls') {
+      host.push(message.call.input);
+      bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output: cached } });
+      return;
+    }
     if (message.type !== 'host.call' || message.call.name !== 'host.github.webhook') return unexpected();
     host.push(message.call.input);
     bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output: status } });
   });
   const { external: handlers, work } = projectSources(conn, store, {
     bridge, worktrees: testWorktrees(conn, '', ''), repoDir: '', recordsDir: '', projectId: 'p', mainBranch: () => 'main',
-    now: () => 1, starter: { start: unexpected, startPair: unexpected }, chats: { open: unexpected }, kick: unexpected, run: unexpected,
+    now: () => 1, starter: { start: unexpected, startPair: unexpected }, chats: { open: unexpected }, kick: unexpected,
+    run: command => command === 'git' ? Promise.resolve({ ok: true, stdout: 'git@github.com:cli/cli.git' }) : unexpected(),
   });
   const tools = composeTools(externalTools(handlers));
   const caller = { role: 'lead', sessionId: LEAD, dispatchId: null } as never;
@@ -1104,6 +1124,15 @@ test('unified-work-source-ui: Lead and the UI share backlog changes and failures
   await expect(read()).rejects.toThrow(problem);
   await expect(ui({ op: 'settings_get' })).rejects.toThrow(problem);
   expect(work.capabilities()).toMatchObject({ ok: false, fault: { message: problem } });
+
+  const selected = { op: 'pull_status', prNumber: 7 } as const;
+  expect(await ui(selected)).toEqual(cached);
+  expect(await tools.external_read!({ action: selected.op, prNumber: 7 }, caller)).toEqual({
+    ...cached, status: { ...cached.status, detail: {
+      groups: cached.status.detail.groups, failedChecks: [], items: [team, { id: 'outside', g: 0, withheld: true }],
+    } },
+  });
+  expect(host).toEqual(Array(2).fill({ ...selected, repo: 'cli/cli' }));
 
   const answer = { op: 'webhook', webhook: status };
   const cases = [
