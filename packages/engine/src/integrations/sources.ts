@@ -33,7 +33,6 @@ function githubServices(conn: SqlConnection, { bridge, worktrees, run = runGitCo
       react: actions.reactToPullAlert.bind(actions),
     },
     webhook: (input: HostInput<'host.github.webhook'>) => bridge.host('host.github.webhook', input),
-    alerts: () => pulls({ op: 'alerts' }),
     repo: () => readGithubRepo(run, deps.repoDir),
   };
 }
@@ -55,7 +54,6 @@ export function projectSources(conn: SqlConnection, bindings: ProjectIntegration
   return {
     work: new WorkService(bindings, factories),
     external: externalHandlers(github.actions, github.hosting, github.webhook),
-    alerts: github.alerts,
     repo: github.repo,
   };
 }
