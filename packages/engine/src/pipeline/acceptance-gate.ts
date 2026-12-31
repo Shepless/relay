@@ -1,7 +1,6 @@
 // The owner's sign-off on acceptance checks no test or project check proves: read by the merge (right after its check
 // passes, before anything lands) and by the runner (completing a workflow that has no merge step).
 import type { SqlConnection } from '@relay-v3/storage';
-import type { UnifiedHold } from './fsm';
 
 const UNRULED_CHECKS = "SELECT group_concat(text, '; ' ORDER BY position) AS unruled FROM acceptance_checks WHERE slice_id = ? AND met = 0";
 const OPEN_CHECK = 'SELECT 1 AS open FROM acceptance_checks WHERE slice_id = ? AND met = 0 LIMIT 1';
@@ -21,6 +20,6 @@ export function hasOpenCheck(conn: SqlConnection, sliceId: string): boolean {
 }
 
 /** The hold that waits for the owner's sign-off on `unruled`. */
-export const checksSignOffHold = (unruled: string): UnifiedHold => ({ code: 'owner_requested', reason: `${CHECKS_UNRULED_PREFIX} ${unruled}` });
+export const checksSignOffHold = (unruled: string) => ({ code: 'owner_requested', reason: `${CHECKS_UNRULED_PREFIX} ${unruled}` } as const);
 
 export const isChecksSignOff = (reason: string): boolean => reason.startsWith(CHECKS_UNRULED_PREFIX) || reason.startsWith(LEGACY_CHECKS_UNRULED_PREFIX);

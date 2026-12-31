@@ -69,6 +69,8 @@ export const told = (...args: Parameters<typeof describeProblem>): string => {
   return nextStep === undefined ? body : `${body} ${nextStep}`;
 };
 
+const summaryOr = (summary: string, fallback: string): string => summary.trim() || fallback;
+
 /** The one plain sentence each structured hold is told to the owner in; no step slug, family or runner key appears raw. */
 function sentenceOf(detail: HoldDetail): string {
   const step = stepLabel(stepNameOf(detail));
@@ -84,11 +86,11 @@ function sentenceOf(detail: HoldDetail): string {
     case 'quota':
       return `Every AI tool that can do this step has hit its usage limit (${detail.runners.map(toolName).join(', ')}).`;
     case 'needs_decision':
-      return detail.summary.trim() || 'A decision is needed before the slice can go on.';
+      return summaryOr(detail.summary, 'A decision is needed before the slice can go on.');
     case 'escalation_exhausted':
       return told('step_failed_repeatedly', { step, attempts: detail.attempts });
     case 'baseline_failing':
-      return detail.summary.trim() || 'The main branch fails its checks, so new work can’t be checked against it.';
+      return summaryOr(detail.summary, 'The main branch fails its checks, so new work can’t be checked against it.');
     case 'check_did_not_run':
       return `The check for the “${step}” step didn’t run.`;
     case 'merge_failed':
