@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { serverToClient } from './ipc';
 import * as ownerLabels from './owner-labels';
 import { mergeActivityLabel, modelLabel, ownerLabel, plainLabel, platformLabel, projectDisplayName, readinessLabel, routeLabel, toolLabel } from './owner-labels';
-import { PROBLEM_REASONS, ProblemError, describeProblem, problem, problemPayload, splitDetails, withDetails } from './owner-problems';
+import { AUDIT_REASONS, PROBLEM_REASONS, ProblemError, describeProblem, problem, problemPayload, splitDetails, withDetails } from './owner-problems';
 import type { MergeActivity } from './pipeline';
 
 // An identifier leaking through looks like snake_case, a dotted name, a path, or an ID.
@@ -63,6 +63,13 @@ test('every problem reason gives a plain sentence, with or without its values, a
   expect(clash.body).toBe('The “Resolve conflict” step failed 3 times in a row.');
   expect(clash.details).toBe('ENOENT /home/x');
   expect(`${clash.title}${clash.body}${clash.nextStep}`).not.toContain('ENOENT');
+});
+
+test('architecture problems travel as typed reasons with a clear next step', () => {
+  for (const reason of AUDIT_REASONS) {
+    expect(problemPayload.parse({ reason })).toEqual({ reason });
+    expect(describeProblem(reason).nextStep).toMatch(/^[A-Z].+\.$/);
+  }
 });
 
 test('error replies carry a structured reason, and legacy replies still parse', () => {

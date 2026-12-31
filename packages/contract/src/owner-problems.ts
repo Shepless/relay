@@ -14,8 +14,45 @@ const RELOAD = 'Reload the page and try again.';
 const RETRY = 'Try again in a moment.';
 const REFRESH = 'Refresh and try again.';
 
+const auditProblems = {
+  disabled: (): ProblemText => ({ title: 'Architecture is off', body: 'Reviews are turned off for this project.', nextStep: 'Turn on Architecture in project settings.' }),
+  invalid_input: (): ProblemText => ({ title: 'Check your entries', body: 'Some review information is missing or invalid.', nextStep: 'Check the values and try again.' }),
+  forbidden: (): ProblemText => ({ title: 'Approval needed', body: 'You don’t have permission to make this change.', nextStep: 'Ask the project owner to review it.' }),
+  not_found: (): ProblemText => ({ title: 'Item not found', body: 'This item isn’t in the review.', nextStep: 'Reload the review and choose another item.' }),
+  stale_entity: (): ProblemText => ({ title: 'This item has changed', body: 'The current map no longer shows this item.', nextStep: 'Open the original evidence in the issue.' }),
+  stale_snapshot: (): ProblemText => ({ title: 'The map has changed', body: 'New results are available.', nextStep: 'Reload the map.' }),
+  stale_config: (): ProblemText => ({ title: 'Settings have changed', body: 'The review settings changed while you were working.', nextStep: 'Reload the settings and check your choices.' }),
+  stale_issue: (): ProblemText => ({ title: 'This issue has changed', body: 'The decision or evidence has changed.', nextStep: 'Reopen the issue and check the latest details.' }),
+  stale_run: (): ProblemText => ({ title: 'The review has changed', body: 'The review moved on since you opened it.', nextStep: 'Refresh to see the available actions.' }),
+  expired: (): ProblemText => ({ title: 'This choice has expired', body: 'The time allowed for this decision has passed.', nextStep: 'Check the current issue before deciding again.' }),
+  no_commit: (): ProblemText => ({ title: 'No saved commit yet', body: 'The branch has no saved version to review.', nextStep: 'Commit your changes first.' }),
+  target_unavailable: (): ProblemText => ({ title: 'Branch unavailable', body: 'Relay couldn’t open the selected branch on this computer.', nextStep: 'Select a local branch in project settings.' }),
+  inventory_incomplete: (): ProblemText => ({ title: 'Some files are missing', body: 'Relay couldn’t finish listing the files to review.', nextStep: 'Check access to the project and run the review again.' }),
+  evidence_changed: (): ProblemText => ({ title: 'The code has changed', body: 'The evidence comes from an earlier version.', nextStep: 'Run a new review before closing this issue.' }),
+  model_unavailable: (): ProblemText => ({ title: 'Model unavailable', body: 'The selected model can’t run here.', nextStep: 'Check its sign-in or choose another model.' }),
+  isolation_unavailable: (): ProblemText => ({ title: 'The review can’t start safely', body: 'Relay couldn’t keep the review separate from your files and tools.', nextStep: 'Choose a model that supports isolated reviews.' }),
+  context_unknown: (): ProblemText => ({ title: 'Model size limit unknown', body: 'Relay couldn’t confirm how much text the model can read.', nextStep: 'Choose a model with a known limit.' }),
+  context_too_small: (): ProblemText => ({ title: 'More space needed', body: 'The model can’t read the required evidence in one turn.', nextStep: 'Choose a model that accepts more text.' }),
+  lease_unavailable: (): ProblemText => ({ title: 'No review slot available', body: 'Other work is using the available capacity.', nextStep: 'Resume when a slot is free.' }),
+  tool_attempt: (): ProblemText => ({ title: 'The review tried to use a tool', body: 'Reviews can only use the evidence provided.', nextStep: 'Choose a model that can review without tools.' }),
+  frame_limit: (): ProblemText => ({ title: 'A message was too large', body: 'One message exceeded the review size limit.', nextStep: 'Check the blocked area before resuming.' }),
+  aggregate_limit: (): ProblemText => ({ title: 'The review exchanged too much data', body: 'The conversation reached its size limit.', nextStep: 'Check the unfinished area before resuming.' }),
+  answer_limit: (): ProblemText => ({ title: 'The answer was too long', body: 'Relay couldn’t accept the entire answer.', nextStep: 'Check the unfinished area before resuming.' }),
+  invalid_reply: (): ProblemText => ({ title: 'Incomplete answer', body: 'The model didn’t return a usable review.', nextStep: 'Check the unfinished area before resuming.' }),
+  insufficient_evidence: (): ProblemText => ({ title: 'More evidence needed', body: 'Relay couldn’t verify the claim from the supplied code.', nextStep: 'Check the cited files before resuming.' }),
+  budget: (): ProblemText => ({ title: 'Review limit reached', body: 'The review used its allowance for this session.', nextStep: 'Resume to allow more work.' }),
+  timeout: (): ProblemText => ({ title: 'The review took too long', body: 'The current step ran out of time.', nextStep: 'Check progress before resuming.' }),
+  stopped: (): ProblemText => ({ title: 'Review stopped', body: 'You stopped the review before it finished.', nextStep: 'Resume to check the remaining areas.' }),
+  interrupted: (): ProblemText => ({ title: 'Review interrupted', body: 'The last step may have used part of your allowance.', nextStep: 'Check progress before agreeing to retry.' }),
+  storage_error: (): ProblemText => ({ title: 'Couldn’t save the review', body: 'Relay couldn’t write the results on this computer.', nextStep: 'Check free space and project access.' }),
+} as const;
+
+type AuditReason = keyof typeof auditProblems;
+export const AUDIT_REASONS = Object.keys(auditProblems) as [AuditReason, ...AuditReason[]];
+
 /** Each reason's sentence, built from named values (names and folders, never IDs). */
 const PROBLEMS = {
+  ...auditProblems,
   // Transport
   page_out_of_date: (): ProblemText => ({ title: 'This page is out of date', body: 'Relay couldn’t understand what this page sent.', nextStep: RELOAD }),
   answer_mismatch: (): ProblemText => ({ title: 'Relay and this page are out of step', body: 'Relay answered something this page didn’t ask.', nextStep: RELOAD }),
