@@ -54,6 +54,7 @@ import githubPulls from './052_github_pulls';
 import githubPullOwnership from './053_github_pull_ownership';
 import githubWebhooks from './054_github_webhooks';
 import pendingHandoffs from './055_pending_handoffs';
+import githubPullsActive from './056_github_pulls_active';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -112,4 +113,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 53, name: 'github_pull_ownership', sql: githubPullOwnership },
   { version: 54, name: 'github_webhooks', sql: githubWebhooks },
   { version: 55, name: 'pending_handoffs', sql: pendingHandoffs },
+  { version: 56, name: 'github_pulls_active', sql: githubPullsActive },
 ];

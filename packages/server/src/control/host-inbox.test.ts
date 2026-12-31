@@ -259,7 +259,11 @@ test('GitHub pull-request alerts reach the Inbox live as they change, name the f
   expect(live()).toEqual([]);
 
   expect(() => inbox.triage({ op: 'dismiss', ...ci, kind: 'github_ci' })).toThrow('no longer there');
+  expect(() => inbox.triage({ op: 'undismiss', ...ci, kind: 'github_ci' })).toThrow('no longer there');
+  expect(asked).toBe(false);
   const current = refOf(inbox, 'github_ci');
+  expect(current.occurrence).toBe('h2|lint#2');
+  expect(() => inbox.triage({ op: 'dismiss', ...current, kind: 'github_ci', entityId: 'p-a#07' })).toThrow('no longer there');
   inbox.triage({ op: 'dismiss', ...current, kind: 'github_ci' });
   expect(() => inbox.triage({ op: 'undismiss', ...ci, kind: 'github_ci' })).toThrow('no longer there');
   expect(listed(inbox)).toEqual(['github_conflict', 'github_review']);

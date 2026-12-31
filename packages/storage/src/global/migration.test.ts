@@ -74,6 +74,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 53, name: 'github_pull_ownership' },
     { version: 54, name: 'github_webhooks' },
     { version: 55, name: 'pending_handoffs' },
+    { version: 56, name: 'github_pulls_active' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);

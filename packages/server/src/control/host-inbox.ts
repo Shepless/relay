@@ -71,12 +71,6 @@ function itemOf({ kind, ...facts }: ItemFacts): InboxItem {
 
 /** A GitHub alert is one pull request's: `<project>#<number>`, so the owner's dismissal can name it without the view. */
 const pullEntity = (projectId: string, prNumber: number) => `${projectId}#${prNumber}`;
-function pullOf(entityId: string, projectId: string | null): number | null {
-  const at = entityId.lastIndexOf('#');
-  const prNumber = Number(entityId.slice(at + 1));
-  return at > 0 && entityId.slice(0, at) === projectId && Number.isSafeInteger(prNumber) && prNumber > 0 ? prNumber : null;
-}
-
 const GITHUB_KIND_OF = { ci: 'github_ci', review: 'github_review', conflict: 'github_conflict' } as const;
 const PULL_KIND_OF: Readonly<Record<string, 'ci' | 'review' | 'conflict'>> = { github_ci: 'ci', github_review: 'review', github_conflict: 'conflict' };
 
@@ -210,9 +204,12 @@ export class HostInbox {
   private triagePull(input: Extract<RpcInput<'global.inbox.triage'>, { op: 'dismiss' | 'undismiss' }>): void {
     const { githubPulls } = this.options.store;
     const kind = PULL_KIND_OF[input.kind]!;
-    const projectId = input.entityId.slice(0, Math.max(input.entityId.lastIndexOf('#'), 0)) || null;
-    const prNumber = pullOf(input.entityId, projectId);
-    if (projectId === null || prNumber === null) throw new CodedError('conflict', GONE);
+    const at = input.entityId.lastIndexOf('#');
+    const projectId = input.entityId.slice(0, at);
+    const prNumber = Number(input.entityId.slice(at + 1));
+    if (at <= 0 || !Number.isSafeInteger(prNumber) || prNumber <= 0 || pullEntity(projectId, prNumber) !== input.entityId) {
+      throw new CodedError('conflict', GONE);
+    }
     const changed = input.op === 'undismiss'
       ? githubPulls.undismissAlert(projectId, prNumber, kind, input.occurrence)
       : githubPulls.dismissAlert(projectId, prNumber, kind, input.occurrence);

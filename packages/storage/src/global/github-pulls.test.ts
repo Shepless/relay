@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, onTestFinished, test } from 'vitest';
 import { GlobalStore, openConnection } from '../index';
-import { migratedGlobalDb, storeAt } from './fixture';
+import { migratedGlobalDb, plainConnection, storeAt } from './fixture';
 
 const DAY = 86_400_000;
 const pull = (prNumber: number, title = `PR ${prNumber}`) => ({ repo: 'o/r', prNumber, prKind: 'slice', localId: `s${prNumber}`, title, url: `https://github.com/o/r/pull/${prNumber}`, branch: `relay/s${prNumber}` }) as const;
@@ -132,8 +132,26 @@ test('a dismissed alert stays hidden until its fingerprint changes, can be resto
   pulls.recordObservation('p1', 2, seen({ review: 'r-1' }));
   pulls.recordObservation('p2', 1, seen({ ci: 'red-9' }));
   const summary = (id?: string) => pulls.listActiveAlerts(id).map((a) => `${a.projectId}#${a.prNumber}:${a.kind}=${a.fingerprint}`);
-  expect(summary('p1')).toEqual(['p1#1:ci=red-1', 'p1#1:conflict=c-1', 'p1#2:review=r-1']);
-  expect(summary()).toHaveLength(4);
+  db.exec(`WITH RECURSIVE numbers(n) AS (VALUES(3) UNION ALL SELECT n+1 FROM numbers WHERE n < 3002)
+    INSERT INTO github_pulls (project_id, repo, pr_number, title, url, branch, resolved_at, ci_fingerprint, ci_dismissed)
+    SELECT 'p1', 'o/r', n, '', '', '', CASE WHEN n%3 = 0 THEN 1 END,
+      CASE WHEN n%3 <> 1 THEN 'red' END, CASE WHEN n%3 = 2 THEN 'red' END FROM numbers`);
+  const plans: string[] = [];
+  const measured = new GlobalStore({
+    ...plainConnection(db),
+    prepare(sql) {
+      plans.push(db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail).join('\n'));
+      return db.prepare(sql);
+    },
+  }, () => clock.now).githubPulls;
+  expect(measured.listActiveAlerts()).toHaveLength(4);
+  expect(measured.listActiveAlerts('p1').map(a => a.kind)).toEqual(['ci', 'conflict', 'review']);
+  expect(measured.dismissAlert('p1', 1, 'ci', 'stale')).toBe(false);
+  expect(plans).toEqual([
+    expect.stringContaining('SCAN github_pulls USING INDEX github_pulls_active'),
+    expect.stringContaining('SEARCH github_pulls USING INDEX github_pulls_active'),
+    expect.stringMatching(/SEARCH github_pulls .*project_id=\? AND pr_number=\?/),
+  ]);
   const page = await withinBudget(db, { maxQueries: 2 }, counted =>
     storeAt(counted, clock).githubPulls.alertPage('p1', 1, { occurredAt: 1000, kind: 'github_ci', entityId: 'p1#1', occurrence: 'red-1' }));
   expect(page).toMatchObject({ total: 3, alerts: [{ kind: 'conflict', prNumber: 1 }] });
@@ -142,9 +160,12 @@ test('a dismissed alert stays hidden until its fingerprint changes, can be resto
 
   pulls.dismissAlert('p1', 1, 'ci', 'red-1');
   expect(summary('p1')).toEqual(['p1#1:conflict=c-1', 'p1#2:review=r-1']);
-  // a check that found nothing new is not announced, so polling never churns the Inbox
-  pulls.recordObservation('p1', 1, seen({ ci: 'red-1', conflict: 'c-1' }));
+  clock.now++;
+  const same = seen({ ci: 'red-1', conflict: 'c-1', nextAt: 5000 });
+  pulls.recordObservation('p1', 1, { ...same, summary: { checks: 1, finalAt: 4000 } });
   expect(summary('p1')).not.toContain('p1#1:ci=red-1');
+  expect(told()).toEqual(['p1#1']);
+  pulls.recordObservation('p1', 1, { ...same, summary: { checks: 2 } });
   expect(told()).toEqual(['p1#1']);
   clock.now = 2000;
   pulls.recordObservation('p1', 1, seen({ ci: 'red-2', conflict: 'c-1' }));
