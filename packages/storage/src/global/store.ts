@@ -1,5 +1,6 @@
 import { openConnection } from '../core/connection';
 import { openFromTemplate } from '../core/test-template';
+import { EngineeringStandardsStore } from '../engineering';
 import { GLOBAL_MIGRATIONS } from '../migrations/global';
 import { migrate, type SqlConnection } from '../migrations/runner';
 import { GithubPullsStore } from './github-pulls';
@@ -38,6 +39,7 @@ export class GlobalStore {
   readonly pushSubscriptions: PushSubscriptions;
   readonly revokedSessions: RevokedSessions;
   readonly settings: SettingsStore;
+  readonly standards: EngineeringStandardsStore;
   readonly leases: Leases;
   readonly triggerHints: TriggerHints;
   readonly tokenUsage: TokenUsageStore;
@@ -60,6 +62,7 @@ export class GlobalStore {
     this.pushSubscriptions = new PushSubscriptions(conn, now);
     this.revokedSessions = new RevokedSessions(conn);
     this.settings = new SettingsStore(conn);
+    this.standards = new EngineeringStandardsStore(conn, 'host');
     this.leases = new Leases(conn, now);
     this.triggerHints = new TriggerHints(conn);
     this.tokenUsage = new TokenUsageStore(conn, now);
