@@ -139,7 +139,7 @@ test('a read-only card follows its slice through the slot queue but offers no de
   expect(button(/^Put back$/)).toBeDefined();
 });
 
-test('a merging card says its live merge phase and "Checks off"; sign-off opens the slice without approving', async () => {
+test('a merging card says its live merge phase and "Project checks off"; sign-off opens the slice without approving', async () => {
   const opened: SliceId[] = [];
   const card = renderOnWire(<LiveRoadmapCard projectId="p1" items={[item(1, [], [sliceChange(1, 1)])]} onOpenSlice={id => opened.push(id)} onOpenRoadmap={() => undefined} />);
   const built = { name: 'build', type: 'agent', status: 'succeeded' } as const;
@@ -155,7 +155,16 @@ test('a merging card says its live merge phase and "Checks off"; sign-off opens 
   });
   const head = () => document.querySelector('[data-slot="card-head"]')?.textContent;
   expect(head()).toContain('Batch-checking 3 slices');
-  expect(text()).toContain('Checks off');
+  expect(text()).toContain('Project checks off');
+
+  const mergeLabel = () => all('[aria-label]').map(each => each.getAttribute('aria-label')).find(label => label?.startsWith('Deliver ·'));
+  expect(mergeLabel()).toBe('Deliver · Batch-checking 3 slices · Guardrails still apply');
+
+  const reason = 'migration: migrations/001.sql is an existing migration. Add a new migration instead.';
+  await card.show('roadmapScope', { milestones: [], slices: [live(1, 1, {
+    state: 'active', currentStep: 'merge', hold: { code: 'merge_failed', reason, since: 1 }, steps,
+  })] });
+  expect(mergeLabel()).toBe(`Deliver · Failed · ${reason}`);
 
   // The engine records the paused merge as a failed attempt; the card still paints it as waiting on the owner.
   const hold = { code: 'owner_requested', reason: 'Confirm these checks before merging: Empty state copy', since: 1 } as const;

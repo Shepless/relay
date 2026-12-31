@@ -130,19 +130,26 @@ export function slotWaitLabel(waitingFor: keyof typeof SLOT_WAIT | null | undefi
 /** Whether the live step still waits for a Resource Governor slot, so it is on no machine yet; a step setting up is already placed. */
 export const waitsForSlot = (waitingFor: keyof typeof SLOT_WAIT | null | undefined): boolean => waitingFor === 'test_slot' || waitingFor === 'agent_slot';
 
-/** What a track says beyond each step's own state: the merge step's live phase and whether checks run at all. */
+/** What a track says beyond each step's own state: the merge step's live phase and whether project checks are enabled. */
 interface TrackFacts {
   readonly checksOff: boolean | undefined;
   readonly mergeActivity: MergeActivity | undefined;
   /** The step the slice is on, when it is paused for the owner's sign-off to review checks. */
   readonly signoffAt: string | undefined;
+  readonly current: string | null;
+  readonly status: SliceStatus;
 }
 
 /** The word a step's tooltip says: its state, or for the active step a slot wait or retry, else what the merge is doing. */
 function stepWord(entry: Entry, state: TrackState, activeWord: string | undefined, facts: TrackFacts): string {
+  const { current, status, mergeActivity, checksOff } = facts;
+  if (entry.name === current && state === 'failed' && isMergeStep(entry) && status.kind === 'waiting_owner' && status.reason) {
+    return `${WORD[state]} · ${status.reason}`;
+  }
   if (state !== 'active') return WORD[state];
-  const live = facts.mergeActivity !== undefined && isMergeStep(entry) ? mergeActivityLabel(facts.mergeActivity) : undefined;
-  return activeWord ?? live ?? WORD[state];
+  if (activeWord || !isMergeStep(entry)) return activeWord ?? WORD[state];
+  const phase = mergeActivity ? mergeActivityLabel(mergeActivity) : WORD[state];
+  return checksOff ? `${phase} · Guardrails still apply` : phase;
 }
 
 function trackStep(entry: Entry, state: TrackState, activeWord: string | undefined, durations: boolean, facts: TrackFacts) {
@@ -195,7 +202,7 @@ export function SliceTrack({ entries, current, status, loopBack, projected, dura
   const { steps, loopBack: arrow } = trackLayout(entries, current, status, loopBack, projected);
   // A sign-off can be recorded as a failed attempt, including in workflows without a merge step.
   const signoffAt = isSignoffHold(status) ? current ?? undefined : undefined;
-  const facts: TrackFacts = { checksOff, mergeActivity, signoffAt };
+  const facts: TrackFacts = { checksOff, mergeActivity, signoffAt, current, status };
   const shown = steps.map(({ entry, state }) => ({
     ...trackStep(entry, entry.name === signoffAt ? 'needs_user' : state, status.kind === 'retrying' ? 'Retrying' : waiting, durations, facts),
     inlineStatus: durations || current === null,
@@ -289,9 +296,9 @@ const GLYPHS = new Map<string, IconName>([
   ['research', 'binoculars'], ['merge', 'git-merge'], ['release', 'rocket'],
 ]);
 
-/** The neutral marker beside a slice whose project merges without checks. */
+/** The neutral marker beside a slice whose workflow skips project checks. Guardrails still apply. */
 export function ChecksOffChip() {
-  return <Chip icon="flask-conical">Checks off</Chip>;
+  return <Chip icon="flask-conical">Project checks off</Chip>;
 }
 
 export function StepGlyph({ name, type }: { readonly name: string; readonly type?: string }) {

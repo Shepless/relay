@@ -210,13 +210,13 @@ test('a starting A/B trial has no row of its own, and a review counts verdicts',
   expect(section('Active')?.textContent).not.toMatch(/Ended trial|Fix the parser/);
 });
 
-test('a merging slice says its live merge phase in place of "Running", a slot wait first, and a neutral "Checks off" chip when checks are off', () => {
+test('a merging slice says its live merge phase in place of "Running", a slot wait first, and a neutral "Project checks off" chip when checks are off', () => {
   const merging = (over: object) => railSlice(1, 'Merging', { currentStep: 'merge', stepNames: ['build', 'merge'], stepTypes: { build: 'agent', merge: 'merge' }, ...over });
   renderRail({ work: { ...WORK, gates: [], active: [merging({ mergeActivity: { phase: 'queued', count: 2 }, checksOff: true }), railSlice(2, 'Slot', { ...merging({ mergeActivity: { phase: 'checking' }, waitingFor: 'test_slot' }), sliceId: sliceId(2) })] }, agents: [] });
   const [queued, slot] = texts('Active');
   expect(queued).toContain('Queued behind 2 slices');
-  expect(queued).toContain('Checks off');
+  expect(queued).toContain('Project checks off');
   expect(queued).not.toContain('Running');
   expect(slot).toContain('Waiting for test slot');
-  expect(slot).not.toMatch(/Checking before merge|Checks off/);
+  expect(slot).not.toMatch(/Checking before merge|Project checks off/);
 });

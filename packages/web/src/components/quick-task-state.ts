@@ -7,7 +7,7 @@ export type QuickTask = ViewValue<'quickTasks'>['tasks'][number];
 type QuickBuild = Extract<RpcInput<'pipeline.build'>, { target: 'quick' }>;
 
 export const PROMOTE_WARNING = 'This stops the build and discards unfinished changes.';
-export const NO_CHECK_WARNING = 'No project check is set up, so nothing will verify quick tasks before they are merged.';
+export const NO_CHECK_WARNING = 'No project checks are set up. Guardrails still apply before quick tasks merge.';
 
 /** The files typed into the hint field, separated by commas or new lines (a path may hold spaces). */
 const hintsOf = (text: string): string[] => text.split(/[,\n]/).map((each) => each.trim()).filter((each) => each !== '');
