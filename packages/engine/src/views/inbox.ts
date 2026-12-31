@@ -13,9 +13,9 @@ import { LISTED, type Conn, type Part, type Source, type SourceName, type Totals
 import { WAIT_SOURCES } from './inbox-waits';
 import type { Changes, ViewSource } from './hub';
 
-const SOURCES: Readonly<Record<SourceName, Source>> = { ...WAIT_SOURCES, ...RESULT_SOURCES };
+const SOURCES: Readonly<Record<SourceName | 'baseline', Source>> = { ...WAIT_SOURCES, ...RESULT_SOURCES };
 /** `question` comes first: whether it changed says whether the sources its cards stand in for must be read again. */
-const NAMES = Object.keys(SOURCES) as SourceName[];
+const NAMES = Object.keys(SOURCES) as (keyof typeof SOURCES)[];
 /** A cursor may name the snoozed list, which has no source of its own. */
 const isSource = (name: InboxCursor['source']): name is SourceName => Object.hasOwn(SOURCES, name);
 
@@ -59,10 +59,13 @@ function headOf(parts: readonly Part[]): InboxHead {
   return { items: [...high.slice(0, INBOX_HEAD_HIGH_CAP), ...items.slice(high.length, high.length + INBOX_HEAD_CAP)], counts: { high: countsOf(parts).high } };
 }
 
-/** The newest `source` lists, with its total when it was not read to its end: one that was has listed all it counts. */
-function readCounted(source: Source, conn: Conn, now: number): Part {
-  const part = source.read(conn, now);
-  return part.more ? { ...part, totals: source.totals(conn, now) } : part;
+/** Count only refreshed lists with more pages. UNION ALL preserves source order without sorting or scanning a temporary table. */
+function countPages(conn: Conn, now: number, parts: Map<keyof typeof SOURCES, Part>): void {
+  const pending = [...parts].filter(([, part]) => part.more && !part.totals);
+  if (!pending.length) return;
+  const sql = pending.map(([name]) => SOURCES[name].totals).join(' UNION ALL ');
+  const counts = conn.prepare(sql).all({ $now: now }) as unknown as Totals[];
+  pending.forEach(([name, part], index) => parts.set(name, { ...part, totals: counts[index]! }));
 }
 
 /** Whether `changes` can alter what `source` lists; `cardsMoved`: whether the open cards that may stand for its items changed. */
@@ -79,21 +82,15 @@ function projection<V>(
 ): ViewSource<V> {
   // Set-aside pages can include any source. Watch all their tables without reading their open lists.
   const names = after === undefined ? NAMES : isSource(after.source) ? [after.source] : [];
-  const parts = new Map<SourceName, Part>();
-  /** Reads `name` again; answers whether what it lists changed, and whether what it could list did. */
-  const refresh = (name: SourceName): { readonly listed: boolean; readonly eligible: boolean } => {
-    const before = parts.get(name);
-    const next = counted ? readCounted(SOURCES[name], conn, now()) : SOURCES[name].read(conn, now(), after);
-    parts.set(name, next);
-    return {
-      listed: !isDeepStrictEqual([next.items, next.snoozed, next.more, next.totals], [before?.items, before?.snoozed, before?.more, before?.totals]), eligible: !isDeepStrictEqual(next.eligible, before?.eligible),
-    };
+  const parts = new Map<keyof typeof SOURCES, Part>();
+  const value = (): V => {
+    if (counted) countPages(conn, now(), parts);
+    return draw([...parts.values()]);
   };
-  const value = (): V => draw([...parts.values()]);
   return {
     tables: new Set(['inbox_state', ...(names.length ? names : NAMES).flatMap((name) => [...SOURCES[name].tables, ...(SOURCES[name].folds ? [QUESTION_CARDS, 'sessions'] : [])])]),
     load() {
-      for (const name of names) refresh(name);
+      for (const name of names) parts.set(name, SOURCES[name].read(conn, now(), after));
       return value();
     },
     update(current, changes: Changes) {
@@ -102,9 +99,11 @@ function projection<V>(
       let changed = false;
       for (const name of names) {
         if (!altered(SOURCES[name], changes, cardsMoved)) continue;
-        const moved = refresh(name);
-        changed ||= moved.listed;
-        if (name === 'question') cardsMoved ||= moved.eligible || parts.get(name)?.more !== null;
+        const before = parts.get(name);
+        const part = SOURCES[name].read(conn, now(), after);
+        parts.set(name, part);
+        changed ||= part.more !== null || !isDeepStrictEqual(part, before);
+        if (name === 'question') cardsMoved ||= part.more !== null || !isDeepStrictEqual(part.eligible, before?.eligible);
       }
       if (!changed) return current;
       const next = value();

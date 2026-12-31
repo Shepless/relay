@@ -37,10 +37,10 @@ export const card = (path: string): string => `CASE WHEN json_valid(i.payload_js
 export const CHAT_TITLE = "coalesce(nullif(c.title, ''), c.agent_name)";
 export const plain = (text: string | null, fallback: string): string => cleanPlainText(text ?? '').slice(0, TITLE_CHARS) || fallback;
 
-/** What an item of `type` shows and allows; a blocker is never dismissed, everything may be snoozed. */
+/** What an item of `type` shows and allows; the policy owns both dismissal and snoozing. */
 export function capabilities(type: keyof typeof INBOX_TYPES, actions: InboxActions, badge?: string): Pick<Candidate, Capability> {
   const rule = INBOX_TYPES[type];
-  return { priority: rule.priority, badge: badge ?? rule.badge, canDismiss: !rule.blocker, canSnooze: true, actions, alertKey: rule.alertKey };
+  return { priority: rule.priority, badge: badge ?? rule.badge, canDismiss: !rule.blocker, canSnooze: rule.snoozable, actions, alertKey: rule.alertKey };
 }
 
 /** A release's title with its version, which is not repeated where the title already names it. */
@@ -154,7 +154,7 @@ export interface Source {
   /** Whether an open card can stand for one of its items, so a change to the open cards alters it too. */
   readonly folds?: true;
   read(conn: Conn, now: number, after?: InboxCursor): Part;
-  totals(conn: Conn, now: number): Totals;
+  readonly totals: string;
   /** The kinds of the items it lists. */
   readonly kinds: readonly string[];
   /** Its items among `entityIds` as they now stand, hidden by the owner or not, without those it would not list. */
@@ -165,15 +165,16 @@ export interface Source {
 const snoozedOf = (row: PageRow, item: Candidate): SnoozedItem[] =>
   (row.archivedAt === null && row.snoozedUntil !== null ? [{ ...item, readAt: row.readAt, snoozedUntil: row.snoozedUntil }] : []);
 
-/** The source `name` whose rows are `sql`'s pages, each drawn by `itemOf`. */
+/** A singleton has no cursor name. All sources share the same visibility and occurrence rules. */
 export function sourceOf<Row extends object>(
-  name: SourceName, sql: Statements, itemOf: (row: Row) => Candidate, listens: Pick<Source, 'tables' | 'folds' | 'kinds'>,
+  name: SourceName | null, sql: Statements, itemOf: (row: Row) => Candidate, listens: Pick<Source, 'tables' | 'folds' | 'kinds'>,
 ): Source {
   const read = (conn: Conn, now: number, after: Pick<InboxCursor, 'at' | 'id'> = NEWEST): Part => {
     const items: InboxItem[] = [];
     const snoozed: SnoozedItem[] = [];
     const eligible: (string | number)[] = [];
     let last = after;
+    const partial = (): Part => ({ items, snoozed, eligible, more: name === null ? null : { source: name, ...last } });
     for (let page = 0; page < PAGES; page += 1) {
       const rows = conn.prepare(sql.page).all(named(sql.page, now), last.at, last.id) as unknown as (Row & PageRow)[];
       for (const row of rows) {
@@ -182,7 +183,7 @@ export function sourceOf<Row extends object>(
           last = cursor;
           continue;
         }
-        if (!row.hidden && items.length === LISTED) return { items, snoozed, eligible, more: { source: name, ...last } };
+        if (!row.hidden && items.length === LISTED) return partial();
         const candidate = itemOf(row);
         if (!row.hidden) items.push({ ...candidate, readAt: row.readAt });
         else if (snoozed.length < LISTED) snoozed.push(...snoozedOf(row, candidate));
@@ -191,10 +192,9 @@ export function sourceOf<Row extends object>(
       }
       if (rows.length < PAGE) return { items, snoozed, eligible, more: null };
     }
-    return { items, snoozed, eligible, more: { source: name, ...last } };
+    return partial();
   };
   const find = (conn: Conn, entityIds: readonly string[], now: number): Candidate[] =>
     (conn.prepare(sql.rows).all(named(sql.rows, now), JSON.stringify(entityIds)) as unknown as (Row & PageRow)[]).filter((row) => row.eligible).map(itemOf);
-  const totals = (conn: Conn, now: number): Totals => conn.prepare(sql.totals).get(named(sql.totals, now)) as unknown as Totals;
-  return { ...listens, read, find, totals };
+  return { ...listens, read, find, totals: sql.totals };
 }

@@ -87,6 +87,7 @@ test('lists only what asks the owner to act, newest first, each saying why it is
     'high playbook Audit',
     'high release Train',
     'high release Inbox',
+    'high baseline Checks failed on abcdef123456',
     'high playbook Audit',
     'high chat Reminded chat',
   ]);
@@ -99,18 +100,15 @@ test('lists only what asks the owner to act, newest first, each saying why it is
   expect(inbox.items.filter((item) => item.kind === 'release').map((item) => item.subtitle))
     .toEqual(['Release is on hold', 'You said not yet', 'Release is waiting for your go-ahead']);
   expect(inbox.items.at(-1)).toMatchObject({ badge: 'Reminder', subtitle: 'Time to check the deploy', actions: [{ verb: 'open', label: 'Open chat' }] });
-  expect(inbox.counts).toEqual({ high: 9, normal: 0, low: 0 });
+  expect(inbox.counts).toEqual({ high: 10, normal: 0, low: 0 });
   expect(inbox.more).toEqual([]);
 });
 
 test('finds the current occurrence of every listed item, hidden or not, and of nothing it would not list', () => {
   const engine = seeded();
   const current = ({ kind, entityId }: { kind: string; entityId: string }) => inboxStanding(engine.conn, kind, entityId, 1000)?.occurrence ?? null;
-  const check = () => {
-    const { items } = load(engine);
-    expect(items.map(current)).toEqual(items.map((item) => item.occurrence));
-  };
-  check();
+  const { items } = load(engine);
+  expect(items.map(current)).toEqual(items.map((item) => item.occurrence));
   expect([['question', '3'], ['question', '4'], ['approval', '1'], ['slice', id(11)], ['chat', LEAD], ['trigger', id(30)], ['other', '1']]
     .map(([kind = '', entityId = '']) => current({ kind, entityId }))).toEqual([null, null, null, null, null, null, null]);
 });
@@ -181,7 +179,7 @@ test('a failed run leaves after 30 days, but unread reminders and blockers stay'
   const engine = seeded();
   const month = 30 * 24 * 60 * 60 * 1000;
   expect(load(engine, month + 60).items.map((item) => item.kind).sort())
-    .toEqual(['approval', 'chat', 'playbook', 'question', 'release', 'release', 'release', 'slice']);
+    .toEqual(['approval', 'baseline', 'chat', 'playbook', 'question', 'release', 'release', 'release', 'slice']);
   expect(inboxStanding(engine.conn, 'playbook', id(21), month + 60)).toBeNull();
 });
 
@@ -245,12 +243,33 @@ test('a snooze can be lifted from any client, and nothing done, answered or reso
 test('no live blocker can be marked done, though each can be snoozed', async () => {
   const engine = seeded();
   const blockers = load(engine).items.filter((item) => item.canDismiss === false);
-  expect(blockers.map((item) => item.kind)).toEqual(['question', 'approval', 'slice', 'release', 'playbook', 'release', 'release']);
+  expect(blockers.map((item) => item.kind)).toEqual(['question', 'approval', 'slice', 'release', 'playbook', 'release', 'release', 'baseline']);
   for (const { kind, entityId, occurrence } of blockers) {
     await expect(rpc(engine, 'chat.inbox', { op: 'archive', kind, entityId, occurrence })).rejects.toThrow('cannot be marked done');
     await rpc(engine, 'chat.inbox', { op: 'snooze', kind, entityId, occurrence, until: 5000 });
   }
-  expect(load(engine).snoozed).toHaveLength(blockers.length);
+  const view = inboxSource(engine.conn, () => 1000);
+  expect(view.tables.has('baselines')).toBe(true);
+  const hidden = view.load();
+  expect(hidden.snoozed).toHaveLength(blockers.length);
+  const baseline = blockers.find((item) => item.kind === 'baseline')!;
+  expect(hidden.items.some((item) => item.kind === 'baseline')).toBe(false);
+  expect(hidden.snoozed).toContainEqual({ item: baseline, until: 5000 });
+
+  // A second failure replaces the snoozed one, even at the same timestamp. A passing recheck of the first commit wins.
+  const changed = (commit: string) => new Map([['baselines', new Set([commit])]]);
+  engine.conn.db.exec(`
+    INSERT INTO check_runs (id, command, cwd, exit_code, outcome, created_at) VALUES (1, 'verify', 'game', 3, 'failed', 46);
+    INSERT INTO baselines (commit_id, check_run_id, outcome, created_at) VALUES ('def456', 1, 'failed', 46)`);
+  const failed = view.update(hidden, changed('def456'));
+  expect(failed.items.filter((item) => item.kind === 'baseline')).toMatchObject([{
+    title: 'Checks failed on def456', subtitle: 'game: verify (exit 3)', alertKey: 'highBaselineFailed', actions: [{ verb: 'open' }],
+  }]);
+  expect(failed.snoozed.some(({ item }) => item.kind === 'baseline')).toBe(false);
+  engine.conn.db.exec("UPDATE baselines SET outcome = 'passed' WHERE commit_id = 'abcdef123456'");
+  const passed = view.update(failed, changed('abcdef123456'));
+  expect(passed.items.some((item) => item.kind === 'baseline')).toBe(false);
+  expect(inboxStanding(engine.conn, baseline.kind, baseline.entityId, 1000)).toBeNull();
 });
 
 test('a snoozed item returns to the live view when it comes due, with nothing written', async () => {
@@ -310,7 +329,7 @@ test('upgrading old blob approvals folds current waits once, keeps a changed gat
       backfillQuestionSummaries(engine.conn, engine.blobs);
       const inbox = load(engine);
       expect(reads).not.toHaveBeenCalled();
-      expect(needing(inbox)).toEqual(['approval Ship', 'approval Old gate', 'approval Hold', 'question Ship it?', 'approval Run it', 'release Train', 'playbook Audit', 'release Train']);
+      expect(needing(inbox)).toEqual(['approval Ship', 'approval Old gate', 'approval Hold', 'question Ship it?', 'approval Run it', 'release Train', 'playbook Audit', 'release Train', 'baseline Checks failed on abcdef123456']);
       expect(inbox.items.slice(0, 3).map((item) => item.occurrence)).toEqual(['212:1', '211:1', '210:1']);
     } finally {
       await engine.remove();
@@ -337,7 +356,7 @@ test('an approval card stands for the very hold, gate or release it asks about, 
   approvalCard(engine, 211, { title: 'Settle gate', binding: { kind: 'playbook', id: id(20) }, approval: { gate: { gateStep: 'sign-off', revision: 0 } } });
   approvalCard(engine, 212, { title: 'Release it', binding: { kind: 'release', id: id(900) }, approval: { releaseId: 'gate' } });
   const folded = ['Release it', 'Settle gate', 'Settle hold', 'Earlier release', 'Earlier gate', 'Two builds', 'Earlier hold'].map((title) => `approval ${title}`);
-  const others = ['question Ship it?', 'approval Run it', 'release Train', 'release Train'];
+  const others = ['question Ship it?', 'approval Run it', 'release Train', 'release Train', 'baseline Checks failed on abcdef123456'];
   expect(needing(load(engine))).toEqual([...folded, ...others]);
   expect(load(engine).items.find((item) => item.title === 'Settle hold')).toMatchObject({ sliceId: id(10) });
   expect(count()).toBe(before + 4); // the three new cards take the place of the build, the gate and the release they ask about
@@ -366,7 +385,7 @@ test('passes over pages of hidden items to what is still open, and says where to
   const engine = seeded();
   askMany(engine, 1001, 1150, () => true);
   const first = load(engine);
-  expect(first).toMatchObject({ counts: { high: 9, normal: 0, low: 0 }, more: [{ source: 'snoozed' }] });
+  expect(first).toMatchObject({ counts: { high: 10, normal: 0, low: 0 }, more: [{ source: 'snoozed' }] });
   const second = load(engine, 1000, first.more[0]);
   const third = load(engine, 1000, second.more[0]);
   expect([...first.snoozed, ...second.snoozed, ...third.snoozed].map(({ item }) => item.entityId))
@@ -396,10 +415,10 @@ test('the head counts every open question past what it carries, without the hidd
   const source = inboxHeadSource(engine.conn, () => 1000);
   const head = source.load();
   // every High item rides along, snoozed ones too
-  expect([head.items.filter((item) => item.priority === 'high').length, head.items.length]).toEqual([70, 70]);
-  expect(head.counts).toEqual({ high: 109 }); // 100 of the 125, and the 9 seeded
+  expect([head.items.filter((item) => item.priority === 'high').length, head.items.length]).toEqual([71, 71]);
+  expect(head.counts).toEqual({ high: 110 }); // 100 of the 125, and the 10 seeded
   engine.conn.db.exec(`UPDATE items SET payload_json = '{"title":"Q1001","state":"answered"}' WHERE id = 1001`);
-  expect(source.update(head, new Map([['question_cards', new Set([1001])]])).counts.high).toBe(108);
+  expect(source.update(head, new Map([['question_cards', new Set([1001])]])).counts.high).toBe(109);
 });
 
 /** `engine`'s connection, noting each statement the Inbox reads and how many rows it answered. */
@@ -452,10 +471,10 @@ test('the head counts all that waits behind a deep hidden prefix, by as few stat
     const { counts } = read();
     return { counts, ...cost() };
   };
-  const counts = { high: 174 };
+  const counts = { high: 175 };
   const few = behind(1001, 1600, () => source.load());
   expect(few.counts).toEqual(counts);
-  expect(few.statements).toBe(14); // five pages of questions, one of each other source, and four counts
+  expect(few.statements).toBe(12); // five question pages, six other sources and one statement for four counts
   expect(few.rows).toBeLessThanOrEqual(1000);
   source.load();
   const plans = reads.filter(({ sql }) => sql.includes('count(*) AS high')).flatMap(({ sql }) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map(({ detail }) => detail));

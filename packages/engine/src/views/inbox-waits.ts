@@ -1,7 +1,7 @@
 // The Inbox sources that stop work until the owner acts: open question and approval cards, held builds, parked Playbooks and
 // releases waiting on the owner. An approval card asking about one of the others stands for it, so the two are one item.
 // None of them ever ages out.
-import { isId, sliceStatusOf, type LifecycleState, type SliceHold } from '@relay-v3/contract';
+import { formatCheckLabel, isId, sliceStatusOf, type LifecycleState, type SliceHold } from '@relay-v3/contract';
 import { pairedSessionSql, QUESTION_CARDS } from '@relay-v3/storage';
 import { RELEASE_NOT_YET } from '../release/store';
 import { OPEN_QUESTION } from './chat-queue';
@@ -142,9 +142,25 @@ const releaseItem = (row: ReleaseRow): Candidate => {
   };
 };
 
+// Select the latest accepted check before testing its outcome. Rechecking an older commit can clear a newer failure.
+const BASELINE = statementsOf({
+  columns: 'b.commit_id AS commitId, c.cwd, c.command, c.exit_code AS exitCode',
+  table: 'baselines AS b', joins: 'LEFT JOIN check_runs AS c ON c.id = b.check_run_id',
+  where: "b.accepted_order = (SELECT max(accepted_order) FROM baselines WHERE accepted_order > 0) AND b.outcome = 'failed'",
+  at: 'b.created_at', id: "'main'", kind: "'baseline'", entityId: "'main'", occurrence: 'CAST(b.accepted_order AS TEXT)',
+});
+
+interface BaselineRow { commitId: string; occurrence: string; at: number; cwd: string | null; command: string | null; exitCode: number | null }
+const baselineItem = ({ commitId, occurrence, at, cwd, command, exitCode }: BaselineRow): Candidate => ({
+  kind: 'baseline', entityId: 'main', occurrence, occurredAt: at, title: `Checks failed on ${commitId}`,
+  subtitle: command === null ? 'Main branch' : plain(formatCheckLabel({ cwd: cwd ?? '.', command }), 'Check') + (exitCode === null ? '' : ` (exit ${exitCode})`),
+  ...capabilities('baseline_failed', openAction('Open checks')),
+});
+
 export const WAIT_SOURCES = {
   question: sourceOf('question', QUESTIONS, questionItem, { kinds: ['question', 'approval'], tables: [QUESTION_CARDS, 'sessions', 'worktree_sessions'] }),
   slice: sourceOf('slice', HELD, heldItem, { kinds: ['slice'], tables: ['slices'], folds: true }),
   parkedPlaybook: sourceOf('parkedPlaybook', PARKED, parkedItem, { kinds: ['playbook'], tables: ['runs'], folds: true }),
   release: sourceOf('release', RELEASES, releaseItem, { kinds: ['release'], tables: ['releases', 'milestones', 'step_dispatches'], folds: true }),
+  baseline: sourceOf(null, BASELINE, baselineItem, { kinds: ['baseline'], tables: ['baselines'] }),
 } satisfies Record<string, Source>;
