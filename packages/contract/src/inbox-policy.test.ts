@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { INBOX_WIRE_RULES } from './inbox-policy';
 import {
   canDismiss, compareInboxItems, INBOX_ALERT_KEYS, INBOX_GROUP_LABELS, INBOX_GROUPS, INBOX_PRIORITIES, INBOX_TYPES,
   inboxDestination, inboxGroupOf, isBlockingAlert, type InboxDestination, type InboxGroup, type InboxPriority,
@@ -14,27 +15,29 @@ test('High comes first, newest first within a priority, and equal times keep one
 
 test('every type rings a switch grouped under its own priority, and no live blocker can be dismissed', () => {
   expect(new Set(INBOX_ALERT_KEYS).size).toBe(Object.keys(INBOX_TYPES).length);
+  expect(INBOX_WIRE_RULES.get('worker_join')).toEqual([{ ...INBOX_TYPES.approval, badge: 'Worker request' }]);
+  expect(new Set([...INBOX_WIRE_RULES.values()].flat().map((rule) => rule.alertKey))).toEqual(new Set(INBOX_ALERT_KEYS));
   for (const rule of Object.values(INBOX_TYPES)) {
     expect(INBOX_PRIORITIES.find((priority) => rule.alertKey.startsWith(priority)), rule.badge).toBe(rule.priority);
     expect(canDismiss({ canDismiss: true, alertKey: rule.alertKey }), rule.badge).toBe(!rule.blocker);
     expect(isBlockingAlert(rule.alertKey), rule.badge).toBe(rule.blocker);
   }
   expect(Object.entries(INBOX_TYPES).filter(([, rule]) => rule.blocker).map(([type]) => type))
-    .toEqual(['question', 'approval', 'release', 'held_build', 'sign_in', 'preview_down']);
+    .toEqual(['question', 'approval', 'release', 'held_build', 'sign_in', 'preview_down', 'baseline_failed']);
   // a GitHub pull-request alert may be dismissed but never snoozed, and it is the only kind that may not be
   expect(Object.entries(INBOX_TYPES).filter(([, rule]) => !rule.snoozable).map(([type, rule]) => [type, rule.priority, rule.blocker]))
     .toEqual([['github_review', 'high', false], ['github_ci', 'high', false], ['github_conflict', 'high', false]]);
   expect(canDismiss({ canDismiss: false, alertKey: 'highFailedRun' })).toBe(false);
 });
 
-test('the Inbox has exactly the eleven action types, each in its group, shown in one fixed order', () => {
+test('the Inbox has each action type once, each in its group, shown in one fixed order', () => {
   const grouped: Partial<Record<InboxGroup, string[]>> = {};
   for (const [type, rule] of Object.entries(INBOX_TYPES)) (grouped[inboxGroupOf(rule.alertKey)] ??= []).push(type);
   expect(INBOX_GROUPS.map((group) => [INBOX_GROUP_LABELS[group], grouped[group]])).toEqual([
     ['Decisions & approvals', ['question', 'approval', 'github_review']],
     ['Releases', ['release']],
     ['Blocked work', ['held_build', 'failed_run', 'github_ci', 'github_conflict']],
-    ['System & access', ['sign_in', 'preview_down']],
+    ['System & access', ['sign_in', 'preview_down', 'baseline_failed']],
     ['Reminders', ['reminder']],
   ]);
 });

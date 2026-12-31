@@ -40,6 +40,7 @@ export const INBOX_TYPES = {
   github_conflict: { priority: 'high', badge: 'GitHub merge conflict', blocker: false, snoozable: false, group: 'blocked', alertKey: 'highGithubConflict' },
   sign_in: { priority: 'high', badge: 'Sign-in expired', blocker: true, snoozable: true, group: 'system', alertKey: 'highSignIn' },
   preview_down: { priority: 'high', badge: 'Preview down', blocker: true, snoozable: true, group: 'system', alertKey: 'highPreviewDown' },
+  baseline_failed: { priority: 'high', badge: 'Main checks failed', blocker: true, snoozable: true, group: 'system', alertKey: 'highBaselineFailed' },
   reminder: { priority: 'high', badge: 'Reminder', blocker: false, snoozable: true, group: 'reminders', alertKey: 'highReminder' },
 } as const satisfies Record<string, InboxTypeRule & { readonly alertKey: `${InboxPriority}${string}` }>;
 
@@ -61,15 +62,22 @@ export const isBlockingAlert = (alertKey: InboxAlertKey): boolean => BLOCKING.ha
 /** Host-sourced GitHub pull-request alerts: dismissible and undoable, never snoozed (the PR changing is what brings one back). */
 export const GITHUB_ALERT_KINDS = ['github_ci', 'github_review', 'github_conflict'] as const;
 
-const UNSNOOZABLE = Object.entries(INBOX_TYPES).filter(([, rule]) => !rule.snoozable);
-const UNSNOOZABLE_KINDS = new Set<string>(UNSNOOZABLE.map(([kind]) => kind));
-const UNSNOOZABLE_ALERTS = new Set<InboxAlertKey>(UNSNOOZABLE.map(([, rule]) => rule.alertKey));
+type InboxRule = InboxTypeRule & { readonly alertKey: InboxAlertKey };
 
-/** Whether an item of this kind may be snoozed; a kind the policy does not list (a new source) may. */
-export const isSnoozableKind = (kind: string): boolean => !UNSNOOZABLE_KINDS.has(kind);
-
-/** Whether an item of this type may be snoozed. */
-export const isSnoozableAlert = (alertKey: InboxAlertKey): boolean => !UNSNOOZABLE_ALERTS.has(alertKey);
+/** Wire identities can share a preference or represent different stages of the same run. */
+export const INBOX_WIRE_RULES: ReadonlyMap<string, readonly InboxRule[]> = new Map<string, readonly InboxRule[]>([
+  ['question', [INBOX_TYPES.question]],
+  ['approval', [INBOX_TYPES.approval]],
+  ['worker_join', [{ ...INBOX_TYPES.approval, badge: 'Worker request' }]],
+  ['slice', [INBOX_TYPES.held_build]],
+  ['playbook', [INBOX_TYPES.approval, INBOX_TYPES.failed_run]],
+  ['release', [INBOX_TYPES.release]],
+  ['chat', [INBOX_TYPES.reminder]],
+  ['sign_in', [INBOX_TYPES.sign_in]],
+  ['preview_down', [INBOX_TYPES.preview_down]],
+  ['baseline', [INBOX_TYPES.baseline_failed]],
+  ...GITHUB_ALERT_KINDS.map((kind) => [kind, [INBOX_TYPES[kind]]] as const),
+]);
 
 /** Whether the owner may put the item away: only when it says so, and never a live blocker whatever it says. */
 export const canDismiss = (item: { readonly canDismiss: boolean; readonly alertKey: InboxAlertKey }): boolean =>

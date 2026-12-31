@@ -14,7 +14,23 @@ const accepts = (value: object): boolean => viewPatch.safeParse(head([value])).o
 
 test('an item declares its priority, badge, what it allows and one or two buttons, all together, with at most one thing to view', () => {
   expect(viewPatch.parse(head([item]))).toEqual(head([item]));
-  expect(accepts({ ...item, alertKey: 'highGithubCi', canDismiss: true, canSnooze: false })).toBe(true);
+  for (const [kind, alertKey, canDismiss, canSnooze] of [
+    ['slice', 'highHeldBuild', false, true],
+    ['playbook', 'highApproval', false, true],
+    ['playbook', 'highFailedRun', true, true],
+    ['chat', 'highReminder', true, true],
+    ['baseline', 'highBaselineFailed', false, true],
+    ['worker_join', 'highApproval', false, true],
+    ['github_ci', 'highGithubCi', true, false],
+    ['github_review', 'highGithubReview', true, false],
+    ['github_conflict', 'highGithubConflict', true, false],
+  ] as const) {
+    const valid = { ...item, kind, alertKey, canDismiss, canSnooze };
+    expect(accepts(valid), kind).toBe(true);
+    expect(accepts({ ...valid, canDismiss: !canDismiss }), kind).toBe(false);
+    expect(accepts({ ...valid, canSnooze: !canSnooze }), kind).toBe(false);
+    expect(accepts({ ...valid, kind: 'question' }), alertKey).toBe(false);
+  }
   for (const attachment of [
     { kind: 'code', label: 'View code', sliceId: '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b' },
     { kind: 'design', label: 'View design', path: 'designs/inbox.html' },
@@ -26,17 +42,16 @@ test('an item declares its priority, badge, what it allows and one or two button
     'no button': { ...item, actions: [] },
     'three buttons': { ...item, actions: [...item.actions, item.actions[1]] },
     'an unknown priority': { ...item, priority: 'urgent' },
-    'a dismissible blocker': { ...item, canDismiss: true },
-    'a snoozable GitHub check alert': { ...item, alertKey: 'highGithubCi', canDismiss: true },
-    'a snoozable GitHub review alert': { ...item, alertKey: 'highGithubReview', canDismiss: true },
-    'a snoozable GitHub conflict alert': { ...item, alertKey: 'highGithubConflict', canDismiss: true },
+    'an unknown kind': { ...item, kind: 'constructor' },
+    'a slice asking for approval': { ...item, kind: 'slice', alertKey: 'highApproval' },
+    'a playbook using a chat reminder': { ...item, kind: 'playbook', alertKey: 'highReminder', canDismiss: true },
     'a path outside the records': { ...item, attachment: { kind: 'report', label: 'View report', path: '../secrets' } },
   })) expect(accepts(refused), why).toBe(false);
 });
 
 test('a head carries every High item up to its cap and fifty others beside them', () => {
   const headOf = (high: number, other: number) => ({
-    items: [...Array<object>(high).fill(item), ...Array<object>(other).fill({ ...item, priority: 'normal', alertKey: 'highFailedRun', canDismiss: true })]
+    items: [...Array<object>(high).fill(item), ...Array<object>(other).fill({ ...item, kind: 'playbook', priority: 'normal', alertKey: 'highFailedRun', canDismiss: true })]
       .map((each) => ({ ...each, snoozedUntil: null })),
     counts: { high },
   });
@@ -60,7 +75,7 @@ test('Home lists host and preview items and triages them by the version it liste
   }
   // only a GitHub alert may be put away, and it is never snoozed
   expect(triage.safeParse({ op: 'dismiss', ...ref }).ok).toBe(false);
-  for (const kind of GITHUB_ALERT_KINDS) {
+  for (const kind of [...GITHUB_ALERT_KINDS, 'unknown']) {
     expect([triage.safeParse({ op: 'snooze', ...github, kind, until: 9 }).ok, triage.safeParse({ op: 'unsnooze', ...github, kind }).ok]).toEqual([false, false]);
   }
   // every other host item stops work, so none can be put away

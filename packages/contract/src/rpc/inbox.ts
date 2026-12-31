@@ -1,4 +1,4 @@
-import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS, INBOX_PRIORITIES, isBlockingAlert, isSnoozableAlert, isSnoozableKind, type InboxAlertKey } from '../inbox-policy';
+import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS, INBOX_PRIORITIES, INBOX_WIRE_RULES, type InboxAlertKey } from '../inbox-policy';
 import { isRecordPath } from '../records';
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, refine, string, type Infer } from '../schema';
 import { count, done, milestoneId, name, procedure, runId, sessionId, sliceId, timestamp } from './common';
@@ -28,8 +28,7 @@ const inboxAttachment = discriminated(
 
 /**
  * One thing in a project's Inbox, projected from the table that owns it. `(kind, entityId)` identifies it and
- * `occurrence` its current version: what the owner read, snoozed or finished holds only for that occurrence. `kind` is
- * open on purpose, so a new source needs no contract change to be listed.
+ * `occurrence` its current version: what the owner read, snoozed or finished holds only for that occurrence.
  */
 const itemFields = {
   kind: name, entityId: name, occurrence: name,
@@ -48,9 +47,11 @@ const itemFields = {
   attachment: optional(inboxAttachment),
 };
 
-const capabilityProblem = (item: { readonly canDismiss: boolean; readonly canSnooze: boolean; readonly alertKey: InboxAlertKey }): string | null => {
-  if (item.canDismiss && isBlockingAlert(item.alertKey)) return 'a live blocker cannot be dismissed';
-  return item.canSnooze && !isSnoozableAlert(item.alertKey) ? 'this alert cannot be snoozed' : null;
+const capabilityProblem = (item: { readonly kind: string; readonly canDismiss: boolean; readonly canSnooze: boolean; readonly alertKey: InboxAlertKey }): string | null => {
+  const rule = INBOX_WIRE_RULES.get(item.kind)?.find(({ alertKey }) => alertKey === item.alertKey);
+  if (!rule) return 'unexpected alert for this Inbox kind';
+  if (item.canDismiss !== !rule.blocker) return 'dismissal must match the Inbox policy';
+  return item.canSnooze === rule.snoozable ? null : 'snoozing must match the Inbox policy';
 };
 
 const inboxItem = refine(object(itemFields), capabilityProblem);
@@ -124,7 +125,7 @@ export type ProjectInbox = Infer<typeof projectInbox>;
 /** Which host or preview item, and which version of it, `global.inbox.triage` acts on. */
 const triageRef = { kind: name, entityId: name, occurrence: name };
 /** A snooze or its undoing names a kind that may be snoozed. */
-const snoozableKind = refine(name, (kind) => (isSnoozableKind(kind) ? null : 'this alert cannot be snoozed'));
+const snoozableKind = refine(name, (kind) => (INBOX_WIRE_RULES.get(kind)?.some((rule) => rule.snoozable) ? null : 'this alert cannot be snoozed'));
 
 export const INBOX_PROCEDURES = {
   /**
