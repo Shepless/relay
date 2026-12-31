@@ -267,10 +267,10 @@ export class HostInbox {
   }
 
   private previews(): Entry[] {
-    return this.options.store.previews.failed().map(({ projectId, lastActiveAt }) => ({
+    return this.options.store.previews.failed().map(({ projectId, failureOccurrence, lastActiveAt }) => ({
       projectId,
       item: itemOf({
-        kind: 'preview_down', entityId: projectId, occurrence: String(lastActiveAt ?? 0), title: 'Preview stopped working',
+        kind: 'preview_down', entityId: projectId, occurrence: String(failureOccurrence === 0 ? lastActiveAt ?? 0 : failureOccurrence), title: 'Preview stopped working',
         subtitle: 'Restart it, or open it to see why', occurredAt: lastActiveAt ?? 0,
         actions: [action('restart_preview', 'Restart'), action('open', 'Open preview')],
       }),

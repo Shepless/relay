@@ -73,10 +73,22 @@ test('a snooze holds for the listed version only, sends again when it runs out o
   const { clock, store, inbox } = host();
   breakThings(store);
   inbox.sweep();
-  const preview = refOf(inbox, 'preview_down');
+  expect(refOf(inbox, 'preview_down').occurrence).toBe('900'); // pre-upgrade failure
+  const row = store.previews.get('p-a')!;
+  const crash = () => {
+    store.previews.save({ ...row, state: 'running' });
+    store.previews.save(row, { occurredAt: NOW, detail: 'web failed' });
+    return refOf(inbox, 'preview_down');
+  };
+  const first = crash();
+  inbox.triage({ op: 'snooze', ...first, until: NOW + 1_000 });
+  const preview = crash();
+  expect(preview.occurrence).toBe(String(store.previews.failed()[0]!.failureOccurrence));
+  expect(inbox.view().snoozed).toEqual([]);
+  expect(sent(inbox.sweep())).toEqual(['p-a:preview_down:highPreviewDown']);
   const triage = (input: RpcInput<'global.inbox.triage'>) => () => inbox.triage(input);
 
-  expect(triage({ op: 'snooze', ...preview, occurrence: 'old', until: NOW + 1 })).toThrow('no longer there');
+  expect(triage({ op: 'snooze', ...first, until: NOW + 1 })).toThrow('no longer there');
   expect(triage({ op: 'snooze', ...preview, until: NOW })).toThrow('within the next year');
 
   inbox.triage({ op: 'snooze', ...preview, until: NOW + 1_000 });

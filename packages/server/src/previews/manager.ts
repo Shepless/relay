@@ -59,6 +59,7 @@ interface Shown {
 /** A preview as it stood before a start began, to put back when the start is refused. */
 interface Before {
   readonly shown: Shown | undefined;
+  readonly lastActiveAt: number | null;
   readonly state: Status['state'];
   readonly url: string | null;
 }
@@ -91,7 +92,6 @@ interface PreviewManagerOptions {
   /** How long a preview may go unvisited before it is stopped, unless pinned. */
   readonly idleMs: number;
   readonly now: () => number;
-  /** Told once each time a starting or running preview turns `failed`, with why; not again while it stays failed. */
   readonly onUnhealthy?: (projectId: string, detail: string) => void;
   /** Sends the owner's annotation, made in a preview opened in a tab of its own, to the project's engine; without it that endpoint is not served. */
   readonly annotate?: Annotate;
@@ -416,7 +416,7 @@ export class PreviewManager {
 
   /**
    * Reads the state of each preview this server started that is recorded as running, so one that crashed with no tab
-   * on the Preview screen is recorded as `failed` (and reported to `onUnhealthy`) within a sweep.
+   * on the Preview screen is recorded as `failed` within a sweep.
    */
   checkActive(): Promise<void> {
     this.checking ??= this.check().finally(() => (this.checking = null));
@@ -725,7 +725,7 @@ export class PreviewManager {
   /** What a refused start puts back: the preview as it stands now, once anything the start replaces is stopped. */
   private beforeStart(projectId: string): Before {
     const row = this.options.store.previews.get(projectId);
-    return { shown: this.shown.get(projectId), state: row?.state ?? 'stopped', url: row?.url ?? null };
+    return { shown: this.shown.get(projectId), lastActiveAt: row?.lastActiveAt ?? null, state: row?.state ?? 'stopped', url: row?.url ?? null };
   }
 
   /**
@@ -748,7 +748,7 @@ export class PreviewManager {
       if (before.shown) this.shown.set(projectId, before.shown);
       else this.shown.delete(projectId);
       if (!isActive(before.state)) this.loopback.release(projectId);
-      this.save(projectId, { state: before.state, url: before.url });
+      this.save(projectId, { state: before.state, url: before.url, lastActiveAt: before.lastActiveAt }, null);
       return;
     }
     this.loopback.release(projectId);
@@ -993,8 +993,8 @@ export class PreviewManager {
   /** Writes the change to the preview's row; `failure` is why, when the change turns a starting or running preview `failed`. */
   private save(
     projectId: string,
-    change: { state?: Status['state']; pinned?: boolean; config?: PreviewConfig; lastActiveAt?: number; url?: string | null },
-    failure = 'The preview failed',
+    change: { state?: Status['state']; pinned?: boolean; config?: PreviewConfig; lastActiveAt?: number | null; url?: string | null },
+    failure: string | null = 'The preview failed',
   ): void {
     const fresh = { state: 'stopped', pinned: false, config: null, lastActiveAt: null } as const;
     const before = this.options.store.previews.get(projectId);
@@ -1004,8 +1004,9 @@ export class PreviewManager {
     const lastActiveAt = next.lastActiveAt ?? (running ? this.options.now() : null);
     if (change.state !== undefined) this.countWrite(projectId);
     const url = this.rowUrl(projectId, next, change.url === undefined ? before?.url : change.url);
-    this.options.store.previews.save({ ...next, projectId, lastActiveAt, url });
-    if (change.state === 'failed' && isActive(before?.state ?? 'stopped')) this.options.onUnhealthy?.(projectId, failure);
+    const detail = this.options.store.previews.save({ ...next, projectId, lastActiveAt, url },
+      change.state === 'failed' && failure !== null ? { occurredAt: this.options.now(), detail: failure } : null);
+    if (detail !== undefined) this.options.onUnhealthy?.(projectId, detail);
   }
 }
 

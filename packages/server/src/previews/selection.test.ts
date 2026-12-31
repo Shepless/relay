@@ -1,6 +1,7 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { openGlobalStore } from '@relay-v3/storage';
 import { afterEach, expect, test, vi } from 'vitest';
 import { controlStore } from '../control/fixture';
 import { ExternalAdapter, PreviewManager, WebComposeAdapter } from '../index';
@@ -151,9 +152,10 @@ test('a running preview reports sourceUpdated once its checkout HEAD moves, unti
   // refresh updates startedCommit before save() triggers open tabs to re-read status
   const origSave = host.store.previews.save.bind(host.store.previews);
   let statusOnSave: ReturnType<typeof manager.status> | undefined;
-  vi.spyOn(host.store.previews, 'save').mockImplementationOnce((row) => {
-    origSave(row);
+  vi.spyOn(host.store.previews, 'save').mockImplementationOnce((...args) => {
+    const result = origSave(...args);
     statusOnSave = manager.status('p-a');
+    return result;
   });
   await manager.control('p-a', { action: 'refresh' });
   expect((await statusOnSave)?.sourceUpdated).toBeUndefined();
@@ -208,8 +210,7 @@ test('an external preview is shown at its own address and is no page of the serv
 });
 
 test('a start the adapter refuses leaves the running preview, its row and its health report as they were', async () => {
-  const onUnhealthy = vi.fn();
-  host = await previewHost(onUnhealthy);
+  host = await previewHost();
   const { manager, store, worktrees } = host;
   const feat = { branch: 'feat', path: folder() };
   worktrees.set('/projects/a', [{ branch: 'main', path: '/projects/a' }, feat]);
@@ -221,13 +222,13 @@ test('a start the adapter refuses leaves the running preview, its row and its he
   await expect(manager.control('p-a', { action: 'start' })).rejects.toMatchObject({ code: 'invalid' });
   expect(store.previews.get('p-a')).toMatchObject({ state: 'running', url: row?.url });
   expect(await manager.status('p-a')).toMatchObject({ state: 'running', adapter: 'web-process', target: feat });
-  expect(onUnhealthy).not.toHaveBeenCalled();
+  expect(store.pendingHandoffs.claimPreviews()).toBeUndefined();
 
   // one that ran and failed is recorded failed, and reported
   saveRecipe(manager, 'p-a', 'exit 4');
   await expect(manager.control('p-a', { action: 'start' })).rejects.toMatchObject({ code: 'failed' });
   expect(store.previews.get('p-a')).toMatchObject({ state: 'failed' });
-  expect(onUnhealthy).toHaveBeenCalledTimes(1);
+  expect(store.pendingHandoffs.claimPreviews()?.failures).toHaveLength(1);
 
   // the failed run is let go of once another kind is saved, so moving back reads stopped rather than that old failure
   manager.configure('p-a', { kind: 'console', name: 'job', command: SILENT });
@@ -239,8 +240,8 @@ test('a start the adapter refuses leaves the running preview, its row and its he
 });
 
 test('a refresh that crashes is recorded failed, and a refresh or stop that a newer start overtook records nothing over it', async () => {
-  const onUnhealthy = vi.fn();
-  host = await previewHost(onUnhealthy);
+  const database = join(folder(), 'global.db');
+  host = await previewHost(undefined, undefined, undefined, undefined, database);
   const { manager, store } = host;
   const refresh = vi.spyOn(WebComposeAdapter.prototype, 'refresh');
   const stop = vi.spyOn(WebComposeAdapter.prototype, 'stop');
@@ -250,8 +251,12 @@ test('a refresh that crashes is recorded failed, and a refresh or stop that a ne
   refresh.mockRejectedValueOnce(new PreviewError('failed', 'The web service exited with 1'));
   await expect(manager.control('p-a', { action: 'refresh' })).rejects.toMatchObject({ code: 'failed' });
   expect(store.previews.get('p-a')).toMatchObject({ state: 'failed', url: null });
-  expect(onUnhealthy).toHaveBeenCalledWith('p-a', 'The web service exited with 1');
-  expect(onUnhealthy).toHaveBeenCalledTimes(1);
+  const first = store.previews.failed()[0]!;
+  expect(first.failureOccurrence).toBeGreaterThan(0);
+  expect(store.pendingHandoffs.claimPreviews()?.failures).toEqual([
+    { sequence: first.failureOccurrence, occurredAt: host.clock.now, detail: 'The web service exited with 1' },
+  ]);
+  expect(store.pendingHandoffs.acknowledgePreviews('p-a', first.failureOccurrence)).toBe(true);
 
   // a slow refresh answers after a stop and a new start: the new start's state stands
   await manager.control('p-a', { action: 'start' });
@@ -285,7 +290,36 @@ test('a refresh that crashes is recorded failed, and a refresh or stop that a ne
   await stopping;
   expect(store.previews.get('p-a')).toMatchObject({ state: 'running' });
   expect(await manager.status('p-a')).toMatchObject({ state: 'running', adapter: 'web-compose' });
-  expect(onUnhealthy).toHaveBeenCalledTimes(1);
+  expect(store.pendingHandoffs.claimPreviews()).toBeUndefined();
+
+  // Even at the same clock tick and with the queue empty, a new crash has a new identity.
+  refresh.mockRejectedValueOnce(new PreviewError('failed', '🔥'.repeat(600)));
+  await expect(manager.control('p-a', { action: 'refresh' })).rejects.toMatchObject({ code: 'failed' });
+  const second = store.previews.failed()[0]!;
+  expect(second.failureOccurrence).toBeGreaterThan(first.failureOccurrence);
+  await host.close();
+  const recovered = openGlobalStore(database, () => host.clock.now);
+  try {
+    const { previews, pendingHandoffs } = recovered.store;
+    previews.save({ ...previews.get('p-a')!, pinned: true, lastActiveAt: host.clock.now + 1 });
+    expect(previews.failed()).toEqual([second]);
+    expect(pendingHandoffs.claimPreviews()?.failures).toEqual([
+      { sequence: second.failureOccurrence, occurredAt: host.clock.now, detail: '🔥'.repeat(512) },
+    ]);
+    expect(pendingHandoffs.acknowledgePreviews('p-a', second.failureOccurrence)).toBe(true);
+    previews.save(previews.get('p-a')!);
+    expect(previews.failed()).toEqual([second]);
+
+    const failed = previews.get('p-a')!;
+    previews.save({ ...failed, state: 'running' });
+    recovered.conn.db.exec(`CREATE TEMP TRIGGER reject_failure BEFORE UPDATE ON previews
+      WHEN NEW.state = 'failed' BEGIN SELECT RAISE(ABORT, 'save rejected'); END`);
+    expect(() => previews.save(failed, { occurredAt: host.clock.now, detail: 'rollback' })).toThrow('save rejected');
+    expect(previews.get('p-a')?.state).toBe('running');
+    expect(pendingHandoffs.claimPreviews()).toBeUndefined();
+  } finally {
+    recovered.conn.db.close();
+  }
 });
 
 test('a start overtaken by a stop or a newer start never writes over what overtook it', async () => {

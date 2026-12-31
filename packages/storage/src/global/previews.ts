@@ -1,6 +1,7 @@
 import { legacyRecipeToConfig, previewConfig, type PreviewConfig, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
-import { flag, writeOne } from './write';
+import { PendingHandoffs } from './pending-handoffs';
+import { flag } from './write';
 
 type PreviewState = RpcOutput<'preview.status'>['state'];
 
@@ -68,31 +69,44 @@ export class Previews {
     return row && { projectId: row.projectId, state: row.state, url: row.url, pinned: row.pinned === 1, config: configOf(row), lastActiveAt: row.lastActiveAt };
   }
 
-  /** Writes the project's whole preview row, creating it on first use. */
-  save(preview: Preview): void {
-    writeOne(
-      this.conn,
-      'previews',
-      preview.projectId,
-      `INSERT INTO previews (project_id, state, url, pinned, recipe, config_json, last_active_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+  /** Returns the new failure only after both the preview and its handoff commit. */
+  save(preview: Preview, failure?: { occurredAt: number; detail: string } | null): string | undefined {
+    const { projectId, state, url, pinned, config, lastActiveAt } = preview;
+    return this.conn.transaction(() => {
+      let detail: string | undefined;
+      // A refused start restores the previous state without reporting a new crash.
+      let occurrence: number | null = null;
+      let activity = lastActiveAt;
+      if (state === 'failed' && failure !== null && this.conn.prepare(
+        "SELECT 1 FROM previews WHERE project_id = ? AND state IN ('starting', 'running')",
+      ).get(projectId)) {
+        const occurredAt = failure?.occurredAt ?? Date.now();
+        const pending = new PendingHandoffs(this.conn, () => occurredAt);
+        const bytes = Buffer.allocUnsafe(2048);
+        // Buffer.write stops before a partial UTF-8 character at the database limit.
+        const length = bytes.write(failure?.detail ?? 'The preview failed');
+        detail = bytes.toString('utf8', 0, length);
+        occurrence = pending.enqueuePreview(projectId, occurredAt, detail);
+        activity = occurredAt;
+      }
+      this.conn.prepare(`INSERT INTO previews (project_id, state, url, pinned, recipe, config_json, last_active_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (project_id) DO UPDATE SET state = excluded.state, url = excluded.url, pinned = excluded.pinned,
-          recipe = excluded.recipe, config_json = excluded.config_json, last_active_at = excluded.last_active_at`,
-      preview.projectId,
-      preview.state,
-      preview.url,
-      flag(preview.pinned),
-      recipeSummary(preview.config),
-      preview.config === null ? null : JSON.stringify(preview.config),
-      preview.lastActiveAt,
-    );
+          recipe = excluded.recipe, config_json = excluded.config_json,
+          last_active_at = CASE WHEN previews.state = 'failed' AND excluded.state = 'failed'
+            THEN previews.last_active_at ELSE excluded.last_active_at END,
+          failure_occurrence = COALESCE(?, previews.failure_occurrence)`)
+        .run(projectId, state, url, flag(pinned), recipeSummary(config), config === null ? null : JSON.stringify(config),
+          activity, occurrence);
+      this.conn.changed('previews', projectId);
+      return detail;
+    });
   }
 
-  /** Every preview that crashed or could not come up, with when it was last active. */
-  failed(): { readonly projectId: string; readonly lastActiveAt: number | null }[] {
-    return this.conn.prepare("SELECT project_id AS projectId, last_active_at AS lastActiveAt FROM previews WHERE state = 'failed'").all() as unknown as {
-      projectId: string;
-      lastActiveAt: number | null;
-    }[];
+  /** Keep the occurrence available to Inbox even after the pending page has been acknowledged. */
+  failed(): { projectId: string; failureOccurrence: number; lastActiveAt: number | null }[] {
+    return this.conn.prepare(`SELECT project_id AS projectId, failure_occurrence AS failureOccurrence,
+      last_active_at AS lastActiveAt FROM previews WHERE state = 'failed'`).all() as ReturnType<Previews['failed']>;
   }
 
   /** Projects whose preview is starting or running, not pinned, and last active before `before`: what idle auto-stop stops. */

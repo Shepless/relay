@@ -3,6 +3,7 @@ import type { ServerToEngine } from '@relay-v3/contract';
 import { controlStore } from './fixture';
 import { previewHost } from '../previews/fixture';
 import type { EngineState } from '../supervisor/lifecycle';
+import { Handoffs } from '../supervisor/handoffs';
 import { TriggerWake } from './trigger-wake';
 
 const NOW = 1_000_000;
@@ -130,19 +131,34 @@ afterEach(async () => {
 });
 
 test('a preview turning failed is reported once, by the active check or a start that fails, and not again while it stays failed', async () => {
-  const unhealthy: [string, string][] = [];
-  host = await previewHost((projectId, detail) => unhealthy.push([projectId, detail]));
-  const { manager, store, sidecar } = host;
+  const fake = engines({ 'p-a': 'active' });
+  host = await previewHost((projectId, detail) => wake.unhealthy(projectId, detail));
+  const { manager, store, sidecar, clock } = host;
+  const wake = wakeOf(fake, store);
   await manager.control('p-a', { action: 'start' });
   await manager.checkActive();
-  expect(unhealthy).toEqual([]);
+  expect(fake.sent).toEqual([]);
 
   sidecar.failing.add('p-a');
   await Promise.all([manager.checkActive(), manager.checkActive()]);
   expect(store.previews.get('p-a')).toMatchObject({ state: 'failed' });
-  expect(unhealthy).toEqual([['p-a', 'web failed']]);
+  expect(fake.sent).toEqual([['p-a', { type: 'event.internal', event: 'preview_unhealthy', detail: 'web failed', at: NOW }]]);
 
   await manager.checkActive();
   await manager.status('p-a');
-  expect(unhealthy).toHaveLength(1);
+  expect(fake.sent).toHaveLength(1);
+
+  // The live notification cannot acknowledge the durable page. Lose its first ACK and replay the same occurrence.
+  const sequence = store.previews.failed()[0]!.failureOccurrence;
+  const handoffs = new Handoffs({ pending: store.pendingHandoffs, engines: fake, diagnose: vi.fn() });
+  const page = ['p-a', { type: 'handoff.previews', failures: [{ sequence, occurredAt: clock.now, detail: 'web failed' }] }];
+  await handoffs.sweep();
+  expect(fake.sent[1]).toEqual(page);
+  clock.now += 30_000;
+  await handoffs.sweep();
+  expect(fake.sent[2]).toEqual(page);
+  handoffs.receiveHandoff('p-a', { type: 'handoff.previewsAck', through: sequence });
+  clock.now += 60_000;
+  await handoffs.sweep();
+  expect(fake.sent).toHaveLength(3);
 });

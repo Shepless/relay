@@ -2,7 +2,7 @@
 // wired to them (and to real local web-process and console adapters) over loopback HTTP with a fake clock.
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { controlStore } from '../control/fixture';
+import { openGlobalStore } from '@relay-v3/storage';
 import { json, router } from '../http/router';
 import { INTEGRATION_CATALOG, legacyRecipeToConfig, type PreviewTarget } from '@relay-v3/contract';
 import { ConsoleAdapter, ExternalAdapter, PreviewManager, WebComposeAdapter, WebProcessAdapter } from '../index';
@@ -108,10 +108,12 @@ export const saveRecipe = (manager: PreviewManager, projectId: string, recipe: s
  * Projects `p-a` and `p-b` with saved recipes and web apps `A` and `B`, a manager on `example.test`, served at `url`.
  * Web/Compose (the sidecar) is the default adapter; `worktrees` holds each project folder's branches/worktrees.
  */
-export async function previewHost(onUnhealthy?: (projectId: string, detail: string) => void, onSourceChanged?: (projectId: string) => void, annotate?: Annotate, browser?: PreviewBrowserManager) {
+export async function previewHost(onUnhealthy?: (projectId: string, detail: string) => void, onSourceChanged?: (projectId: string) => void, annotate?: Annotate, browser?: PreviewBrowserManager, database = ':memory:') {
   const opened: Server[] = [];
   const clock = { now: 1_000_000 };
-  const store = controlStore(clock);
+  const { conn, store } = openGlobalStore(database, () => clock.now);
+  store.projects.add({ id: 'p-a', name: 'A', path: '/projects/a', position: 0 });
+  store.projects.add({ id: 'p-b', name: 'B', path: '/projects/b', position: 1 });
   const sidecar = await mockSidecar(opened);
   sidecar.upstreams.set('p-a', await webApp('A', opened));
   sidecar.upstreams.set('p-b', await webApp('B', opened));
@@ -137,7 +139,9 @@ export async function previewHost(onUnhealthy?: (projectId: string, detail: stri
   const routes = router({ '/preview/:id/*': manager.pathRoute }, (_req, res) => json(res, 404, { error: 'Not found' }));
   const url = await listen(createServer(manager.serve(routes)), opened);
   const close = async () => {
+    if (!conn.db.isOpen) return;
     await Promise.all([webProcess.stopAll(), consoles.stopAll()]);
+    conn.db.close();
     await Promise.all(opened.map((server) => new Promise((resolve) => server.close(resolve))));
   };
   return { clock, store, sidecar, worktrees, heads, manager, url, close };
