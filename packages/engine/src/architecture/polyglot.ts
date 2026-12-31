@@ -306,7 +306,7 @@ function resolvePhp(name: string, ctx: Context): Target {
   return null;
 }
 
-type Emit = (offset: number, length: number, target: Target, typeOnly?: boolean, deferred?: boolean, binding?: [number, number]) => void;
+type AddSite = (offset: number, length: number, target: Target, typeOnly?: boolean, deferred?: boolean, binding?: [number, number]) => void;
 
 function pythonResolver(path: string, ctx: Context) {
   const part = ctx.byFile.get(path)?.path;
@@ -324,7 +324,7 @@ function pythonResolver(path: string, ctx: Context) {
   };
 }
 
-function pythonImports(path: string, mask: string, ctx: Context, emit: Emit) {
+function pythonImports(path: string, mask: string, ctx: Context, addSite: AddSite) {
   const resolve = pythonResolver(path, ctx);
   const guards: { indent: number; type: boolean }[] = [];
   function trackScope(m: RegExpExecArray) {
@@ -339,7 +339,7 @@ function pythonImports(path: string, mask: string, ctx: Context, emit: Emit) {
     const from = m[3] ?? '';
     for (const item of m[4].matchAll(/([\w.]+|\*)(?:\s+as\s+\w+)?/g)) {
       const name = item[1]!;
-      emit(m.indices![4]![0] + item.index, name.length, resolve(from, name), guards.at(-1)?.type, guards.length > 0);
+      addSite(m.indices![4]![0] + item.index, name.length, resolve(from, name), guards.at(-1)?.type, guards.length > 0);
     }
   }
 }
@@ -376,12 +376,12 @@ function rustLeaf(base: string, floor: string, parts: string[], ctx: Context, na
   return parts.length ? rustModule(parent, ctx) : null;
 }
 
-function rustImports(path: string, mask: string, ctx: Context, emit: Emit) {
+function rustImports(path: string, mask: string, ctx: Context, addSite: AddSite) {
   const src = path.lastIndexOf('/src/');
   const root = src >= 0 ? path.slice(0, src + 4) : path.startsWith('src/') ? 'src' : posix.dirname(path);
   const current = /(?:^|\/)(?:lib|main|mod)\.rs$/.test(path) ? posix.dirname(path) : stemOf(path);
   for (const m of mask.matchAll(/\bmod\s+(\w+)\s*;/dg)) {
-    emit(m.indices![1]![0], m[1]!.length, rustModule(posix.join(current, m[1]!), ctx), false, true);
+    addSite(m.indices![1]![0], m[1]!.length, rustModule(posix.join(current, m[1]!), ctx), false, true);
   }
   for (const m of mask.matchAll(/\buse\s+([^;]+);/dg)) {
     const stack: string[] = [];
@@ -394,32 +394,32 @@ function rustImports(path: string, mask: string, ctx: Context, emit: Emit) {
       const segment = token[1].replace(/\s/g, '');
       if (token[2]) { stack.push(segment); continue; }
       const parts = [...stack, segment].filter(Boolean).join('::').split('::');
-      emit(m.indices![1]![0] + token.index, token[1].length, rustTarget(parts, root, current, ctx));
+      addSite(m.indices![1]![0] + token.index, token[1].length, rustTarget(parts, root, current, ctx));
     }
   }
 }
 
-function jsImports(mask: string, source: string, resolve: (spec: string) => Target, emit: Emit) {
+function jsImports(mask: string, source: string, resolve: (spec: string) => Target, addSite: AddSite) {
   const declarations = /\b(?:import|export)\s*(?:(type\s+)?((?:[\w$]+(?:\s*,\s*)?)?(?:\{[^}]*\}|\*\s*(?:as\s+[\w$]+)?)?)\s*from\s*)?['"]([^'"\r\n]+)['"]/dg;
   for (const m of mask.matchAll(declarations)) {
     const span = m.indices![3]!;
-    emit(span[0], m[3]!.length, resolve(source.slice(...span)), isTypeOnlyClause(m[1], m[2] ?? ''));
+    addSite(span[0], m[3]!.length, resolve(source.slice(...span)), isTypeOnlyClause(m[1], m[2] ?? ''));
   }
   for (const m of mask.matchAll(/\b(import|require)\s*\(\s*(?:['"]([^'"\r\n]+)['"]\s*\)|([^)]*)\))/dg)) {
     const span = m.indices![2] ?? m.indices![3]!;
     const type = m[1] === 'import' && (/\btypeof\s+$/.test(mask.slice(Math.max(0, m.index - 32), m.index))
       || /^\s*\.\s*(?!(?:then|catch|finally)\b)\w/.test(mask.slice(m.index + m[0].length)));
-    emit(span[0], span[1] - span[0], m[2] ? resolve(source.slice(...span)) : dynamic, type);
+    addSite(span[0], span[1] - span[0], m[2] ? resolve(source.slice(...span)) : dynamic, type);
   }
 }
 
-function goImports(mask: string, source: string, resolve: (spec: string) => Target, emit: Emit) {
+function goImports(mask: string, source: string, resolve: (spec: string) => Target, addSite: AddSite) {
   for (const m of mask.matchAll(/\bimport\s*(\([^)]*\)|(?:[\w.]+\s+)?"[^"]+")/dg)) {
     const base = m.indices![1]![0];
     for (const item of m[1]!.matchAll(/(?:([\w.]+)\s+)?"([^"]+)"/dg)) {
       const alias = item.indices![1];
       const [start, end] = item.indices![2]!;
-      emit(base + start, end - start, resolve(source.slice(base + start, base + end)), false, false,
+      addSite(base + start, end - start, resolve(source.slice(base + start, base + end)), false, false,
         alias && [base + alias[0], base + alias[1]]);
     }
   }
@@ -538,7 +538,7 @@ export function extractImports(path: string, source: string, ctx: Context, blob:
   const mask = sfc ? referenceMask(extractScriptContent(source, ext), '.ts') : referenceMask(source, ext);
   const position = lineLookup(source);
   const sites: Site[] = [];
-  const emit: Emit = (offset, length, target, typeOnly = false, deferred = false, binding) => {
+  const addSite: AddSite = (offset, length, target, typeOnly = false, deferred = false, binding) => {
     const siteId = createHash('sha256').update(JSON.stringify([path, blob, offset, length])).digest('hex');
     sites.push({
       siteId, blob,
@@ -552,17 +552,17 @@ export function extractImports(path: string, source: string, ctx: Context, blob:
   const match: Match = (re, resolve) => {
     for (const m of mask.matchAll(re)) {
       const [start, end] = m.indices![1]!;
-      emit(start, end - start, resolve(source.slice(start, end)));
+      addSite(start, end - start, resolve(source.slice(start, end)));
     }
   };
   let declarations: string[] | null = null;
   if (syntax === 'generic') {
     genericImports(path, ctx, match);
   } else if (sfc || JS_EXTENSIONS.some(e => e === ext)) {
-    jsImports(mask, source, spec => resolveJs(path, spec, ctx), emit);
-  } else if (ext === '.py') pythonImports(path, mask, ctx, emit);
-  else if (ext === '.rs') rustImports(path, mask, ctx, emit);
-  else if (ext === '.go') goImports(mask, source, spec => resolveGo(path, spec, ctx), emit);
+    jsImports(mask, source, spec => resolveJs(path, spec, ctx), addSite);
+  } else if (ext === '.py') pythonImports(path, mask, ctx, addSite);
+  else if (ext === '.rs') rustImports(path, mask, ctx, addSite);
+  else if (ext === '.go') goImports(mask, source, spec => resolveGo(path, spec, ctx), addSite);
   else if (ext === '.cs' || ELIXIR_EXTENSIONS.has(ext)) declarations = deferredImports(mask, ext === '.cs', match);
   else literalImports(path, ext, ctx, match);
   sites.sort((a, b) => a.start.line - b.start.line || a.start.column - b.start.column);
