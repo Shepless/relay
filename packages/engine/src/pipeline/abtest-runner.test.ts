@@ -9,7 +9,7 @@ import { subscription } from '../routing/fixture';
 import { ToolServer } from '../tools/server';
 import { verdictTool } from '../tools/verdict';
 import { AbTestRunner } from './abtest-runner';
-import { waitUntil } from './assembled.fixture';
+import { pipelineFacts, waitUntil } from './assembled.fixture';
 import { testProject, workflow } from './fixture';
 import { reconcileAfterRestart, RuntimeStore } from './runtime';
 
@@ -109,13 +109,12 @@ function harness(turns: Record<string, Turn[]>, flow: Workflow = FEATURE) {
     workflows: { workflows: [flow], catalog: [OPUS, GPT].map((slot) => ({ ...slot, available: true })) },
     quota: { subscriptions: [subscription('claude', 0), subscription('codex', 0)] }, agents: null, config: null,
   });
-  const mailed: string[] = [];
   const runners: AbTestRunner[] = [];
   /** A runner over the project, as an engine (re)started on it makes one. */
   const start = (): AbTestRunner => {
     const runner = new AbTestRunner({
       conn, blobs: new BlobStore(join(root, 'blobs')), worktrees: testWorktrees(conn, root, repo), spawn, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-      snapshots, bridge, projectId: 'p1', onMail: (sessionId) => mailed.push(sessionId), now: () => 1_000,
+      snapshots, bridge, projectId: 'p1', now: () => 1_000,
     });
     runners.push(runner);
     return runner;
@@ -127,7 +126,7 @@ function harness(turns: Record<string, Turn[]>, flow: Workflow = FEATURE) {
   });
   const begin = async (runner: AbTestRunner, input: Omit<Extract<RpcInput<'pipeline.abTest'>, { op: 'start' }>, 'op' | 'sessionId'>): Promise<string> =>
     ((await runner.handle({ op: 'start', sessionId: LEAD as never, ...input })) as { runId: string }).runId;
-  return { conn, repo, base, landed1, mainTip, prompts, hostCalls, mailed, start, begin };
+  return { conn, repo, base, landed1, mainTip, prompts, hostCalls, start, begin };
 }
 
 type Harness = ReturnType<typeof harness>;
@@ -155,10 +154,10 @@ test('a build replay checks out landed_from detached, builds and checks once wit
   expect({
     main: sh(h.repo, 'rev-parse', 'main'), branches: sh(h.repo, 'branch', '--format=%(refname)'), worktree: [liveWorktrees(h, runId), existsSync(h.prompts[0]!.cwd)],
     slice: h.conn.prepare(`SELECT (SELECT met FROM acceptance_checks WHERE slice_id = ?1) AS met, (SELECT count(*) FROM check_runs) AS checks`).get(S1),
-    dispatches: dispatches(h, runId), mailed: h.mailed,
+    dispatches: dispatches(h, runId),
   }).toEqual({
     main: h.mainTip, branches: 'refs/heads/main', worktree: [0, false], slice: { met: 0, checks: 0 },
-    dispatches: [{ step: `${S1}:build`, attempt: 1, outcome: 'succeeded', kind: null }], mailed: [LEAD],
+    dispatches: [{ step: `${S1}:build`, attempt: 1, outcome: 'succeeded', kind: null }],
   });
   const card = await cardOf(h, runner, runId);
   expect(card).toMatchObject({
@@ -189,7 +188,7 @@ test('a review replay checks out landed_to without install, reviews landed_from.
   await waitUntil(ended(h, runId));
 
   const [prompt] = h.prompts;
-  expect([prompt?.head, prompt?.text.includes(`Base commit: ${h.base}`), prompt?.text.includes('Changed files:\n- feature.txt\n'), h.mailed]).toEqual([h.landed1, true, true, []]);
+  expect([prompt?.head, prompt?.text.includes(`Base commit: ${h.base}`), prompt?.text.includes('Changed files:\n- feature.txt\n')]).toEqual([h.landed1, true, true]);
   expect((await cardOf(h, runner, runId)).trials).toMatchObject([{
     sliceId: S1, status: 'completed',
     control: { route: { runner: 'claude', model: 'sonnet' }, passed: true, verdict: 'changes_needed', findingsCount: 2, durationMs: 30_000, costUsd: 0.2, costSource: 'estimated' },
@@ -200,6 +199,7 @@ test('a review replay checks out landed_to without install, reviews landed_from.
   expect((await cardOf(h, runner, runId)).trials[0]?.challenger).toMatchObject(replay);
 
   await runner.handle({ op: 'apply', runId: runId as never, target: 'project' });
+  expect(pipelineFacts(h.conn)).toEqual([{ kind: 'abtest.completed', subject: runId, scope: null }]);
   const saved = h.hostCalls.find((call) => call.name === 'global.workflows.change')?.input as { projectId?: string; workflow: Workflow };
   expect([saved.projectId, saved.workflow.steps.find((step) => step.step_name === 'review')?.models]).toEqual(['p1', [GPT, OPUS]]);
   await expect(runner.handle({ op: 'apply', runId: runId as never, target: 'global' })).rejects.toThrow('already settled as project');
@@ -215,6 +215,7 @@ test('a crash mid-trial keeps finished trials, mails Lead no worker interruption
   // the engine dies with S2 replaying: restart reconciliation ends its dispatch interrupted, and it is no coordinated worker
   reconcileAfterRestart(h.conn, 2_000);
   expect(liveWorktrees(h, runId)).toBe(1);
+  expect(pipelineFacts(h.conn)).toEqual([]);
 
   const restarted = h.start();
   restarted.resume();
@@ -222,17 +223,18 @@ test('a crash mid-trial keeps finished trials, mails Lead no worker interruption
   const card = await cardOf(h, restarted, runId);
   expect({
     stale: existsSync(h.prompts[1]!.cwd), live: liveWorktrees(h, runId), heads: h.prompts.map(({ slice, head }) => [slice, head]),
-    dispatches: dispatches(h, runId), first: card.trials[0], states: card.trials.map((trial) => trial.status), mailed: h.mailed,
+    dispatches: dispatches(h, runId), first: card.trials[0], states: card.trials.map((trial) => trial.status),
   }).toEqual({
     stale: false, live: 0, heads: [['S1', h.base], ['S2', h.landed1], ['S2', h.landed1]],
     dispatches: [
       { step: `${S1}:build`, attempt: 1, outcome: 'succeeded', kind: null }, { step: `${S2}:build`, attempt: 1, outcome: 'interrupted', kind: null },
       { step: `${S2}:build`, attempt: 2, outcome: 'succeeded', kind: null },
     ],
-    first: finished, states: ['completed', 'completed'], mailed: [LEAD],
+    first: finished, states: ['completed', 'completed'],
   });
 
   await restarted.handle({ op: 'apply', runId: runId as never, target: 'keep' });
+  expect(pipelineFacts(h.conn)).toEqual([{ kind: 'abtest.completed', subject: runId, scope: null }]);
   expect([h.hostCalls, (await cardOf(h, restarted, runId)).decision]).toEqual([[], { target: 'keep', at: 1_000 }]);
 });
 

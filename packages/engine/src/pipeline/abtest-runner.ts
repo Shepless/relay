@@ -10,7 +10,7 @@ import {
   ABTEST_MAX_SLICES, isId, withoutRepeatedSlots, type AbTestArm, type AbTestCandidate, type AbTestCard, type AbTestTrial, type DispatchId,
   type ReviewVerdict, type RpcInput, type RpcOutput, type RunId, type SessionId, type SliceId, type StepSlotConfig, type Workflow, type WorkflowStep,
 } from '@relay-v3/contract';
-import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { DomainEventsStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
@@ -25,7 +25,7 @@ import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
 import { availabilityOf, lastWords, promptOf, reviewResult, runCheck, stepTask, turnUsage } from './adapters';
-import { captureMail, keepMail } from './mail';
+import { leadTarget } from './mail';
 import { saveNoticeCard } from './notice-card';
 import { toEnd, type StepResult } from './runner';
 import { RuntimeStore } from './runtime';
@@ -53,7 +53,6 @@ interface AbTestRunnerOptions {
   readonly bridge: Pick<HostBridge, 'host'>;
   /** The project this engine serves: the one `apply` `project` overrides. */
   readonly projectId: string;
-  readonly onMail?: (sessionId: string) => void;
   /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
@@ -143,7 +142,7 @@ const RUN_CHAT = 'SELECT lead_session_id AS sessionId FROM runs WHERE id = ?';
 /** Open A/B runs, oldest first, through `runs_open`. */
 const OPEN_RUNS = "SELECT id FROM runs WHERE ended_at IS NULL AND slice_id IS NULL AND workflow_kind = 'delivery' ORDER BY created_at";
 const SAVE_RUN = 'UPDATE runs SET pipeline_json = ?, updated_at = ? WHERE id = ?';
-const END_RUN = 'UPDATE runs SET state = ?1, pipeline_json = ?2, updated_at = ?3, ended_at = ?3 WHERE id = ?4 AND ended_at IS NULL';
+const END_RUN = 'UPDATE runs SET state = ?1, pipeline_json = ?2, updated_at = ?3, ended_at = ?3 WHERE id = ?4 AND ended_at IS NULL RETURNING id';
 /** A replay's dispatch is kept out of the live workflow rankings (`EfficiencyStore.stepRankings`), its turns still counted as project spend. */
 const UNRANKED = 'UPDATE step_dispatches SET workflow_kind = NULL WHERE id = ?';
 
@@ -223,7 +222,7 @@ export class AbTestRunner {
 
   /**
    * Stops an open A/B run: its trial in flight ends interrupted and its worktree goes, its unfinished trials are stopped
-   * (finished ones kept), and Lead hears of it when Lead started it and someone else stopped it.
+   * (finished ones kept) without sending a scorecard.
    */
   async stop(runId: string, actor: StopActor): Promise<void> {
     if (this.load(runId)?.endedAt !== null) throw new Error(`Run ${runId} is no open A/B test`);
@@ -234,7 +233,7 @@ export class AbTestRunner {
     } else {
       await this.options.worktrees.removeForRun(runId).catch(fail(`removing A/B test ${runId}'s worktree`));
     }
-    this.finish(runId, 'stopped', STOP_REASON[actor], actor !== 'lead');
+    this.finish(runId, 'stopped', STOP_REASON[actor]);
   }
 
   /** Drives every open A/B run not driven now: after a restart, each resumes at its first trial not yet ended. Called once the host's snapshots are in. */
@@ -555,25 +554,30 @@ export class AbTestRunner {
     });
   }
 
-  /** Ends the run as `state`: its unfinished trials stopped, its card settled, and Lead mailed how it ended when Lead started it and `notify`. */
-  private finish(runId: string, state: RunState, error: string | null, notify = true): void {
+  /** Only the transaction that closes the run may publish its final scorecard. */
+  private finish(runId: string, state: RunState, error: string | null): void {
+    const run = this.load(runId);
+    if (!run || run.endedAt !== null) return;
     const at = this.now();
-    const mailedTo = this.conn.transaction((): string | null => {
-      const run = this.load(runId);
-      if (!run || run.endedAt !== null) return null;
-      const trials = run.stored.card.trials.map((trial) => (OPEN.has(trial.status) ? { ...trial, status: 'stopped' as const, endedAt: trial.startedAt === null ? null : at } : trial));
-      const card: AbTestCard = { ...run.stored.card, state, error: clip(error), trials, summary: summarize(trials) };
-      this.conn.prepare(END_RUN).run(state, JSON.stringify({ ...run.stored, card } satisfies Stored), at, runId);
+    const trials = run.stored.card.trials.map((trial) => (OPEN.has(trial.status) ? { ...trial, status: 'stopped' as const, endedAt: trial.startedAt === null ? null : at } : trial));
+    const card: AbTestCard = { ...run.stored.card, state, error: clip(error), trials, summary: summarize(trials) };
+    const stored = JSON.stringify({ ...run.stored, card } satisfies Stored);
+    let endedId: string | null = null;
+    const commit = (publish?: () => void) => this.conn.transaction(() => {
+      const row = this.conn.prepare(END_RUN).get(state, stored, at, runId);
+      if (!row) return;
+      endedId = String(row.id);
       this.conn.changed('runs', runId);
       this.saveCard(card, at);
-      const sessionId = this.sessionOf(runId);
-      if (!notify || card.initiatedBy !== 'lead' || sessionId === null) return null;
-      const mail = { eventKey: `abtest:${runId}`, to: sessionId, body: outcomeNote(card), at };
-      if (state === 'stopped') keepMail(this.conn, { ...mail, runId: runId, from: null, kind: 'report' }, this.options.blobs);
-      else captureMail(this.conn, { kind: `abtest.${state}` }, runId, mail, this.options.blobs);
-      return sessionId;
+      publish?.();
     });
-    if (mailedTo !== null) this.options.onMail?.(mailedTo);
+    if (state === 'stopped') return commit();
+
+    const events = new DomainEventsStore(this.conn, this.options.blobs);
+    events.withPrepared({
+      kind: `abtest.${state}`, subject: runId, occurrence: runId, occurredAt: at, schemaVersion: 1,
+      payload: { summary: outcomeNote(card) },
+    }, { expected: runId, current: () => endedId }, record => commit(() => record([leadTarget])));
   }
 
   /** Rewrites the open run's card with `change` (its summary recomputed) in `runs` and in its chat, in one transaction; answers the new card. */
@@ -623,7 +627,7 @@ const withTrial = (card: AbTestCard, index: number, change: Partial<AbTestTrial>
 const pendingArm = (card: AbTestCard, sessionId: SessionId): AbTestArm =>
   ({ route: card.challenger, passed: false, durationMs: 0, costUsd: 0, costSource: null, sessionId });
 
-/** What Lead is mailed when its A/B run ends: the head-to-head in one line per arm. */
+/** Freeze the comparison before a later apply changes the card. */
 function outcomeNote(card: AbTestCard): string {
   const { summary: s } = card;
   const cost = (usd: number, source: CostSource): string => `$${usd.toFixed(2)}${source ? ` ${source}` : ''}`;

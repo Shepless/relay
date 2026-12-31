@@ -187,7 +187,7 @@ const playbooks = new PlaybookRunner({
 const triggers = new TriggerEngine({ conn, playbooks, recordsDir, workflows: () => session.snapshots.workflows?.workflows });
 // Durable reminders: wake their owning chat via `agent_mail` and `WakeScheduler`, persisted in `chat_reminders`.
 const reminders = new ReminderEngine({ conn, blobs });
-// A/B tests: a challenger replayed on completed slices in throwaway worktrees; `apply` saves the winner over the bridge.
+// The dispatcher delivers A/B scorecards to the current Primary Lead. Only apply uses the host bridge.
 const abTests = new AbTestRunner({
   conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), recordsDir, assemble, leases, onAuthFailed, onTurnUsage,
 });
