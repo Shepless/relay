@@ -1,3 +1,4 @@
+import type { EngineToServer } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
 import { writeOne } from './write';
 
@@ -128,29 +129,42 @@ export class GithubPullsStore {
     private readonly now: () => number,
   ) {}
 
+  private pagesReady = false;
+
+  private preparePullPages(): void {
+    if (this.pagesReady) return;
+    this.conn.db.exec(`CREATE TEMP TABLE IF NOT EXISTS incoming_pulls (
+      project_id TEXT NOT NULL, generation INTEGER NOT NULL, repo TEXT NOT NULL, pr_number INTEGER NOT NULL,
+      pr_kind TEXT NOT NULL, local_id TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, branch TEXT NOT NULL,
+      PRIMARY KEY (project_id, generation, pr_number)
+    ) STRICT, WITHOUT ROWID`);
+    this.pagesReady = true;
+  }
+
   /** Starts, moves or stops watching a project's repository. Stopping or moving resolves every pull request the project held, so alerts-off leaves nothing behind. */
   setProjectRepo(projectId: string, repo: string | null): void {
-    const now = this.now();
-    this.conn.transaction(() => {
-      const key = repo === null ? null : repoKey(repo);
-      const current = this.conn.prepare('SELECT repo FROM github_project_repos WHERE project_id = ?').get(projectId) as { repo: string } | undefined;
-      if (key !== null && current?.repo === key) return;
-      // decided by the project's rows, not its watch row, so rows written before the repository was reported still clear
-      const resolved =
-        key === null
-          ? this.conn.prepare('UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND resolved_at IS NULL').run(now, projectId).changes
-          : this.conn.prepare('UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND resolved_at IS NULL AND repo <> ?').run(now, projectId, key).changes;
-      if (key === null) {
-        if (current !== undefined) {
-          this.conn.prepare('DELETE FROM github_project_repos WHERE project_id = ?').run(projectId);
-          this.conn.changed('github_project_repos', projectId);
-        }
-      } else {
-        this.conn.prepare('INSERT OR REPLACE INTO github_project_repos (project_id, repo, watched_since) VALUES (?, ?, ?)').run(projectId, key, now);
+    this.conn.transaction(() => this.applyRepo(projectId, repo, this.now()));
+  }
+
+  private applyRepo(projectId: string, repo: string | null, now: number): void {
+    const key = repo === null ? null : repoKey(repo);
+    const current = this.conn.prepare('SELECT repo FROM github_project_repos WHERE project_id = ?').get(projectId) as { repo: string } | undefined;
+    if (key !== null && current?.repo === key) return;
+    // decided by the project's rows, not its watch row, so rows written before the repository was reported still clear
+    const resolved =
+      key === null
+        ? this.conn.prepare('UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND resolved_at IS NULL').run(now, projectId).changes
+        : this.conn.prepare('UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND resolved_at IS NULL AND repo <> ?').run(now, projectId, key).changes;
+    if (key === null) {
+      if (current !== undefined) {
+        this.conn.prepare('DELETE FROM github_project_repos WHERE project_id = ?').run(projectId);
         this.conn.changed('github_project_repos', projectId);
       }
-      if (Number(resolved) > 0) this.conn.changed('github_pulls', projectId);
-    });
+    } else {
+      this.conn.prepare('INSERT OR REPLACE INTO github_project_repos (project_id, repo, watched_since) VALUES (?, ?, ?)').run(projectId, key, now);
+      this.conn.changed('github_project_repos', projectId);
+    }
+    if (Number(resolved) > 0) this.conn.changed('github_pulls', projectId);
   }
 
   /** Every project that watches a repository, in the order a shared repository's pull requests are claimed. */
@@ -160,35 +174,50 @@ export class GithubPullsStore {
       .all() as unknown as WatchedRepo[];
   }
 
-  /**
-   * Makes `pulls` the Relay pull requests of `projectId`: new ones are linked (taking over a claim another project made by
-   * hand), known ones refreshed and a reopened one is open again. One the engine stops reporting is unlinked and looked at
-   * now rather than resolved, since it may still be open and the owner's own. Anything resolved over fourteen days ago is removed.
-   */
-  syncProjectPulls(projectId: string, pulls: readonly OpenPull[]): void {
-    const now = this.now();
+  /** Temporary rows are never watched. A lost connection discards its unfinished snapshot. */
+  discardPullPages(projectId: string): void {
+    if (!this.pagesReady) return;
+    this.conn.prepare('DELETE FROM incoming_pulls WHERE project_id = ?').run(projectId);
+  }
+
+  /** The channel checks ordering. Only a complete set of distinct identities may replace the live links. */
+  syncProjectPulls(
+    projectId: string, pulls: readonly OpenPull[],
+    page?: Extract<EngineToServer, { type: 'sync.summary' }>['pullPage'], githubRepo?: string | null,
+  ): void {
+    this.preparePullPages();
+    const { generation, offset, total } = page ?? { generation: 0, offset: 0, total: pulls.length };
     this.conn.transaction(() => {
-      const upsert = this.conn.prepare(`INSERT INTO github_pulls (project_id, repo, pr_number, pr_kind, local_id, title, url, branch)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      if (offset === 0) this.discardPullPages(projectId);
+      this.conn.prepare(`INSERT OR IGNORE INTO incoming_pulls
+        SELECT ?, ?, value->>'repo', value->>'prNumber', value->>'prKind', value->>'localId',
+          value->>'title', value->>'url', value->>'branch' FROM json_each(?)`)
+        .run(projectId, generation, JSON.stringify(pulls.map(p => ({ ...p, repo: repoKey(p.repo) }))));
+      if (offset + pulls.length !== total) return;
+      const seen = this.conn.prepare('SELECT count(*) AS n FROM incoming_pulls WHERE project_id = ? AND generation = ?').get(projectId, generation);
+      if (seen?.n !== total) {
+        this.discardPullPages(projectId);
+        return;
+      }
+
+      const now = this.now();
+      if (githubRepo !== undefined) this.applyRepo(projectId, githubRepo, now);
+      // A hand-opened or taken-over claim elsewhere gives way to the project that opened it through Relay.
+      let changed = Number(this.conn.prepare(`DELETE FROM github_pulls WHERE project_id <> ? AND resolved_at IS NULL AND pr_kind IS NULL
+        AND (repo, pr_number) IN (SELECT repo, pr_number FROM incoming_pulls WHERE project_id = ? AND generation = ?)`)
+        .run(projectId, projectId, generation).changes);
+      changed += Number(this.conn.prepare(`INSERT INTO github_pulls (project_id, repo, pr_number, pr_kind, local_id, title, url, branch)
+        SELECT project_id, repo, pr_number, pr_kind, local_id, title, url, branch FROM incoming_pulls WHERE project_id = ? AND generation = ?
         ON CONFLICT (project_id, pr_number) DO UPDATE SET repo = excluded.repo, pr_kind = excluded.pr_kind, local_id = excluded.local_id,
           title = excluded.title, url = excluded.url, branch = excluded.branch, resolved_at = NULL
         WHERE resolved_at IS NOT NULL OR repo IS NOT excluded.repo OR pr_kind IS NOT excluded.pr_kind OR local_id IS NOT excluded.local_id
-          OR title IS NOT excluded.title OR url IS NOT excluded.url OR branch IS NOT excluded.branch`);
-      // a hand-opened or taken-over claim elsewhere gives way to the project that opened it through Relay
-      const takeOver = this.conn.prepare('DELETE FROM github_pulls WHERE repo = ? AND pr_number = ? AND project_id <> ? AND resolved_at IS NULL AND pr_kind IS NULL');
-      // an unchanged report writes nothing, so only a real change is announced
-      let changed = 0;
-      for (const p of pulls) {
-        const repo = repoKey(p.repo);
-        changed += Number(takeOver.run(repo, p.prNumber, projectId).changes);
-        changed += Number(upsert.run(projectId, repo, p.prNumber, p.prKind, p.localId, p.title, p.url, p.branch).changes);
-      }
-      const linked = this.conn.prepare('SELECT pr_number AS prNumber FROM github_pulls WHERE project_id = ? AND resolved_at IS NULL AND pr_kind IS NOT NULL').all(projectId) as unknown as { prNumber: number }[];
-      const keep = new Set(pulls.map((p) => p.prNumber));
-      const unlink = this.conn.prepare('UPDATE github_pulls SET pr_kind = NULL, local_id = NULL, next_at = 0 WHERE project_id = ? AND pr_number = ?');
-      for (const { prNumber } of linked) if (!keep.has(prNumber)) changed += Number(unlink.run(projectId, prNumber).changes);
+          OR title IS NOT excluded.title OR url IS NOT excluded.url OR branch IS NOT excluded.branch`).run(projectId, generation).changes);
+      // A missing link may still be the owner's own PR, so check it again instead of resolving it.
+      changed += Number(this.conn.prepare(`UPDATE github_pulls SET pr_kind = NULL, local_id = NULL, next_at = 0
+        WHERE project_id = ? AND resolved_at IS NULL AND pr_kind IS NOT NULL AND pr_number NOT IN
+          (SELECT pr_number FROM incoming_pulls WHERE project_id = ? AND generation = ?)`).run(projectId, projectId, generation).changes);
+      this.discardPullPages(projectId);
       if (changed > 0) this.conn.changed('github_pulls', projectId);
-      // resolved rows are never listed, so pruning them changes nothing shown
       this.conn.prepare('DELETE FROM github_pulls WHERE resolved_at IS NOT NULL AND resolved_at < ?').run(now - RESOLVED_RETENTION_MS);
     });
   }

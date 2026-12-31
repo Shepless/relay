@@ -25,8 +25,14 @@ test('sync links each project\'s reported set, unlinks what is no longer reporte
   expect(told()).toEqual(['p1', 'p2']);
   pulls.syncProjectPulls('p1', [pull(1), pull(2)]);
   expect(told()).toEqual([]);
+  // Two frames with the same identity cannot prove a two-link generation or move the watch.
+  pulls.syncProjectPulls('p1', [pull(2)], { generation: 1, offset: 0, total: 2 }, 'new/repo');
+  pulls.syncProjectPulls('p1', [pull(2)], { generation: 1, offset: 1, total: 2 }, 'new/repo');
+  expect(pulls.watchedRepos()).toEqual([]);
+  expect(pulls.listDue(clock.now, 3).every(row => row.linked)).toBe(true);
+  expect(told()).toEqual([]);
   clock.now = 2000;
-  pulls.syncProjectPulls('p1', [pull(2, 'Renamed')]);
+  pulls.syncProjectPulls('p1', [pull(2, 'Renamed')], { generation: 2, offset: 0, total: 1 });
   expect(told()).toEqual(['p1']);
   const rows = () => db.prepare('SELECT project_id AS p, pr_number AS n, title, pr_kind AS kind, next_at AS next, resolved_at AS r FROM github_pulls ORDER BY project_id, pr_number').all();
   expect(rows()).toEqual([

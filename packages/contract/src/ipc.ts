@@ -422,13 +422,28 @@ const usageBucket = object({
   partialTurns: count,
 });
 
-/** The most open pull requests one project reports; more would only make one project dominate the host's GitHub budget. */
-const OPEN_PULLS_MAX = 100;
+/** Limit the size of one frame, never the number of links a project can watch. */
+const OPEN_PULLS_PAGE_SIZE = 100;
 
 /** An open Relay-managed pull request as its project reports it, so the host can watch it while the engine sleeps. */
 const openPull = object({
   prNumber: number({ integer: true, min: 1 }), prKind: oneOf(['slice', 'milestone'] as const), localId: name,
   repo: name, title: string(), url: name, branch: name, headSha: nullable(name),
+});
+
+const summaryFrame = object({
+  type: literal('sync.summary'), summary: projectSummary,
+  /** Watched GitHub repository: a name = alerts on with a GitHub remote, `null` = alerts off or no GitHub remote, absent = remote unreadable or older engine (host keeps what it has). */
+  githubRepo: optional(nullable(name)),
+  pullPage: optional(object({ generation: positiveId, offset: number({ integer: true, min: 0, max: Number.MAX_SAFE_INTEGER }), total: positiveId })),
+  openPulls: optional(refine(array(openPull), (pulls) => (pulls.length > OPEN_PULLS_PAGE_SIZE ? `expected at most ${OPEN_PULLS_PAGE_SIZE} pull requests` : null))),
+});
+
+/** A missing report leaves the watch alone. An empty set is atomic. Every nonempty page must identify its generation. */
+const checkedSummary = refine(summaryFrame, ({ openPulls, pullPage }) => {
+  const size = openPulls?.length ?? 0;
+  if (!pullPage) return size ? 'expected a generation for open pull requests' : null;
+  return size && size <= pullPage.total - pullPage.offset ? null : 'expected a nonempty page within the reported total';
 });
 
 /** Sent by the engine: lifecycle, what the server caches for `/all`, lease requests, forwarded preview tool and host calls, and RPC, view and stream answers. */
@@ -439,13 +454,7 @@ export const engineToServer = discriminated(
   object({ type: literal('lifecycle.drained'), schedule: optional(object(wakeSchedule)) }),
   object({ type: literal('handoff.previewsAck'), through: positiveId }),
   object({ type: literal('handoff.pullAck'), ...pullSync, outcome: oneOf(['reconciled', 'unlinked', 'pending']) }),
-  /** `openPulls` (absent from an engine that does not report it) is the project's whole open set, empty when its pull-request alerts are off. */
-  object({
-    type: literal('sync.summary'), summary: projectSummary,
-    /** Watched GitHub repository: a name = alerts on with a GitHub remote, `null` = alerts off or no GitHub remote, absent = remote unreadable or older engine (host keeps what it has). */
-    githubRepo: optional(nullable(name)),
-    openPulls: optional(refine(array(openPull), (pulls) => (pulls.length > OPEN_PULLS_MAX ? `expected at most ${OPEN_PULLS_MAX} pull requests` : null))),
-  }),
+  { ...checkedSummary, shape: summaryFrame.shape },
   /** The project's Inbox as the host keeps it while this engine sleeps: each replaces the one before. */
   object({ type: literal('sync.inbox'), head: inboxHead }),
   object({ type: literal('sync.models'), models: array(modelAvailability) }),

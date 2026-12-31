@@ -387,6 +387,7 @@ export class EngineSession {
   constructor(private readonly options: EngineSessionOptions) {
     const { conn, send, triggers } = options;
     this.now = options.now ?? Date.now;
+    this.reportPulls = openPulls(conn);
     backfillBlobSearch(conn, options.blobs); // once per project; afterwards one lookup by key
     backfillToolCallSummaries(conn, options.blobs); // reads only the blobs of tool calls still lacking their summary
     backfillQuestionSummaries(conn, options.blobs); // likewise for question and approval cards
@@ -526,7 +527,7 @@ export class EngineSession {
     'lifecycle.wake': ({ usageWatermark }) => {
       this.wakeWatermark = usageWatermark ?? null;
       if (this.snapshots.quota) this.backfillPending();
-      this.options.send(this.summaryFrame());
+      this.sendSummary();
       this.syncInbox(true); // also clears the host's mark that the head may be out of date
     },
     'event.internal': ({ event, detail, at }) => this.options.triggers?.onEvent(event, { detail, at: new Date(at).toISOString() }),
@@ -632,7 +633,7 @@ export class EngineSession {
         this.hub.flush();
         conn.maintain();
         this.syncInbox(true);
-        send(this.summaryFrame());
+        this.sendSummary();
         if (hostRequested) schedule = this.wakeSchedule();
         else this.sendTriggersSync();
       } finally {
@@ -722,9 +723,9 @@ export class EngineSession {
     this.unsynced.add(type);
     this.summaryTimer ??= setTimeout(() => {
       this.summaryTimer = undefined;
-      const { send, conn } = this.options;
+      const { conn } = this.options;
       if (!this.draining && conn.db.isOpen) {
-        if (this.unsynced.has('sync.summary')) send(this.summaryFrame());
+        if (this.unsynced.has('sync.summary')) this.sendSummary();
         if (this.unsynced.has('sync.triggers')) this.sendTriggersSync();
         if (this.unsynced.has('sync.inbox')) this.syncInbox();
       }
@@ -789,14 +790,10 @@ export class EngineSession {
     }
   }
 
-  /** The summary plus the open pull requests, so the host keeps watching them (or stops) while this engine sleeps. */
-  private summaryFrame(): Extract<EngineToServer, { type: 'sync.summary' }> {
-    const pulls = openPulls(this.options.conn);
-    const { githubRepo } = this.options;
-    // Alerts off (no pulls are watched, even if the remote was unreadable) or a non-GitHub remote reports none; an unreadable remote with alerts on reports nothing so the host keeps what it has.
-    const alertsOn = (this.options.conn.prepare('SELECT github_pr_alerts AS on_ FROM project_settings WHERE id = 1').get() as { on_: number } | undefined)?.on_ === 1;
-    const watched = alertsOn ? githubRepo : null;
-    return { type: 'sync.summary', summary: this.summary(), ...(watched === undefined ? {} : { githubRepo: watched }), openPulls: pulls };
+  private readonly reportPulls: ReturnType<typeof openPulls>;
+
+  private sendSummary(): void {
+    this.reportPulls(this.summary(), this.options.githubRepo, this.options.send);
   }
 
   private summary(): Extract<EngineToServer, { type: 'sync.summary' }>['summary'] {

@@ -58,7 +58,7 @@ test('a hibernated project serves its last synced summary from global.db with no
   const { store, spawn, supervisor, engine, holdReady } = host();
   const release = await holdReady('p-a');
   const pull = { prNumber: 7, prKind: 'slice', localId: 's1', repo: 'o/r', title: 'T', url: 'https://github.com/o/r/pull/7', branch: 'relay/s1', headSha: null } as const;
-  engine('p-a').say({ type: 'sync.summary', summary, openPulls: [pull] });
+  engine('p-a').say({ type: 'sync.summary', summary, openPulls: [pull], pullPage: { generation: 1, offset: 0, total: 1 } });
 
   release();
   await vi.advanceTimersByTimeAsync(IDLE_MS);
@@ -93,6 +93,24 @@ test('a hibernated project serves its last synced summary from global.db with no
   expect(store.githubPulls.watchedRepos()).toEqual(watched);
   expect(held()).toEqual(['7:linked', '8:adopted']);
   expect(store.githubPulls.listActiveAlerts('p-a')).toMatchObject([{ prNumber: 7, kind: 'ci', fingerprint: 'red' }]);
+  const links = Array.from({ length: 201 }, (_, i) => ({ ...pull, prNumber: i + 101, localId: `s${i + 101}`, url: `https://github.com/o/r/pull/${i + 101}` }));
+  const page = (generation: number, offset: number, repo = 'o/r') => engine('p-a').say({
+    type: 'sync.summary', summary, githubRepo: repo, pullPage: { generation, offset, total: links.length },
+    openPulls: links.slice(offset, offset + 100).map(link => ({ ...link, repo })),
+  });
+  page(1, 0, 'other/repo');
+  page(1, 200, 'other/repo'); // missing middle
+  expect(store.githubPulls.watchedRepos()).toEqual(watched);
+  expect(held()).toEqual(['7:linked', '8:adopted']);
+  page(2, 0);
+  page(2, 100);
+  page(1, 200); // right offset, wrong generation
+  expect(held()).toEqual(['7:linked', '8:adopted']);
+  page(2, 200);
+  const due = store.githubPulls.listDue(1_000, 203);
+  expect(due.filter(row => row.linked).map(row => row.prNumber)).toEqual(links.map(link => link.prNumber));
+  expect(due.find(row => row.prNumber === 7)?.linked).toBe(false);
+
   engine('p-a').say({ type: 'sync.summary', summary, githubRepo: null, openPulls: [] });
   expect(store.githubPulls.watchedRepos()).toEqual([]);
   expect(store.githubPulls.listDue(1_000, 10)).toEqual([]);

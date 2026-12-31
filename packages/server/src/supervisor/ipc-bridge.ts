@@ -8,6 +8,7 @@ import type { LeaseArbiter } from '../control/leases';
 /** What the supervisor needs of an engine process: a forked `relay-engine` with its IPC channel. */
 export type EngineChild = Pick<ChildProcess, 'send' | 'on' | 'once' | 'kill' | 'connected' | 'channel' | 'disconnect'>;
 
+type SummaryFrame = Extract<EngineToServer, { type: 'sync.summary' }>;
 type LeaseMessage = Extract<EngineToServer, { type: 'lease.request' | 'lease.renew' | 'lease.release' }>;
 type HandoffAck = Extract<EngineToServer, { type: 'handoff.previewsAck' | 'handoff.pullAck' }>;
 type Handled = LeaseMessage | HandoffAck | Extract<EngineToServer, { type: 'lifecycle.ready' | 'lifecycle.drained' | 'sync.summary' | 'sync.inbox' | 'usage.turn' | 'usage.backfill' }>;
@@ -75,6 +76,9 @@ export class EngineLink {
   private uncountedFrom: number | null = null;
   /** The engine has stopped: a message still queued from it must not overwrite what the host, or a newer engine, recorded since. */
   private closed = false;
+  // Generation numbers restart with the child. A closed link rejects even a queued final page.
+  private pullGeneration = 0;
+  private pendingPulls: { next: number; total: number; repo: string | null | undefined } | undefined;
 
   constructor(
     private readonly projectId: string,
@@ -108,10 +112,38 @@ export class EngineLink {
   /** The engine stopped: its waiting requests are forgotten and the slots it held go to whoever waits. */
   close(): void {
     this.closed = true;
+    if (this.pendingPulls) this.options.store.githubPulls.discardPullPages(this.projectId);
     this.options.leases.drop(this.projectId);
     for (const leaseId of this.held) this.options.leases.receive(this.projectId, { type: 'lease.release', leaseId });
     this.held.clear();
     this.renewals.clear();
+  }
+
+  private acceptsPage({ generation, offset, total }: NonNullable<SummaryFrame['pullPage']>, repo: SummaryFrame['githubRepo']): boolean {
+    if (generation > this.pullGeneration && offset === 0) {
+      this.pullGeneration = generation;
+      this.pendingPulls = { next: 0, total, repo };
+    }
+    const pending = this.pendingPulls;
+    return generation === this.pullGeneration && pending?.next === offset && pending.total === total && pending.repo === repo;
+  }
+
+  private receiveSummary({ summary, openPulls, pullPage, githubRepo }: SummaryFrame): void {
+    const { store } = this.options;
+    if (openPulls) {
+      if (pullPage && !this.acceptsPage(pullPage, githubRepo)) return;
+      store.githubPulls.syncProjectPulls(this.projectId, openPulls, pullPage, githubRepo);
+      if (pullPage && this.pendingPulls) {
+        this.pendingPulls.next += openPulls.length;
+        if (this.pendingPulls.next !== pullPage.total) return;
+      }
+      this.pendingPulls = undefined;
+    } else if (githubRepo !== undefined) {
+      if (this.pendingPulls) store.githubPulls.discardPullPages(this.projectId);
+      this.pendingPulls = undefined;
+      store.githubPulls.setProjectRepo(this.projectId, githubRepo);
+    }
+    writeSummary(store, this.projectId, summary);
   }
 
   private readonly on: Handlers = {
@@ -122,12 +154,7 @@ export class EngineLink {
     },
     'handoff.previewsAck': (ack) => this.options.receiveHandoff?.(this.projectId, ack),
     'handoff.pullAck': (ack) => this.options.receiveHandoff?.(this.projectId, ack),
-    'sync.summary': ({ summary, openPulls, githubRepo }) => {
-      writeSummary(this.options.store, this.projectId, summary);
-      if (githubRepo !== undefined) this.options.store.githubPulls.setProjectRepo(this.projectId, githubRepo);
-      // The whole open set replaces the stored one, so the server's watcher stays right while this engine sleeps.
-      if (openPulls) this.options.store.githubPulls.syncProjectPulls(this.projectId, openPulls);
-    },
+    'sync.summary': (frame) => this.receiveSummary(frame),
     'sync.inbox': ({ head }) => {
       if (this.options.receiveHead) this.options.receiveHead(this.projectId, head);
       else storeInboxHead(this.options.store.inboxHead, this.projectId, head, Date.now());
@@ -231,7 +258,7 @@ function isBackfill(raw: unknown): boolean {
 }
 
 /** The engine reports only what `project.db` holds; the project's title is the server's: the name the owner gave it. */
-function writeSummary(store: GlobalStore, projectId: string, summary: Extract<EngineToServer, { type: 'sync.summary' }>['summary']): void {
+function writeSummary(store: GlobalStore, projectId: string, summary: SummaryFrame['summary']): void {
   const title = store.projects.get(projectId)?.name ?? summary.title;
   store.projects.setSummary(projectId, { ...summary, title });
 }

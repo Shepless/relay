@@ -627,7 +627,7 @@ const logNotifyFailure = (error: unknown): void => console.error('relay-server: 
 const stopUpdateChecks = repeat(15 * 60_000, readUpdate);
 // quotas stay current without anyone pressing Refresh; a read still running when the next tick comes is joined, not repeated
 const stopUsageRefresh = repeat(15 * 60_000, () => void subscriptions.refreshIdleUsage());
-/** Watches every project's open pull requests from `global.db` alone, so no sleeping engine is ever woken for it. */
+/** The bridge publishes only complete generations to global.db. The watcher can keep using the last one while an engine sleeps. */
 githubWatcher.start();
 githubWebhooks.start();
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
