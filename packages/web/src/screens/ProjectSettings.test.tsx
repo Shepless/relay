@@ -100,11 +100,35 @@ test('General renames the project from the Save bar, previewing its new address,
   expect(screen.calls('global.projects.rename').at(-1)).toEqual({ projectId: 'p1', name: 'New App' });
   expect(() => button('Save')).toThrow(); // saved before the projects view catches up
 });
-test('Work source saves at once and shows the issue filters only for GitHub Issues, saving them from the Save bar', async () => {
+test('Work source recovers an unavailable binding, saves at once and shows filters only for GitHub Issues', async () => {
+  const issues = { workSource: 'local', githubPrAlerts: true, githubIssueFilter: {} };
+  const unavailable = renderSettings();
+  await unavailable.fail('external.items', 'Could not read settings');
+  const problem = 'The saved work choice "jira" is not available. Choose another or reset it to use relay-local.';
+  await unavailable.answer('integrations.bindings', {
+    deployment: { target: { integrationKey: 'relay', mode: 'none' }, source: 'saved', problem: null },
+    preview: { integrationKey: 'local-docker', connectionId: null, source: 'default' },
+    events: { integrationKey: 'relay', connectionId: null, source: 'default' },
+    work: { integrationKey: 'jira', connectionId: null, source: 'saved', problem },
+  });
+  const work = region('Work')!;
+  expect(work.querySelector('[role="alert"]')?.textContent).toBe(problem);
+  expect(work.querySelector('[aria-label="Work source"] [aria-checked="true"]')).toBeNull();
+  expect(work.textContent).toContain('GitHub connection status is unavailable.');
+  expect(button('GitHub Issues', work).disabled).toBe(true);
+  await unavailable.answer('release.settings', { settings: {}, status: { checkoutBranch: 'main', checkoutMatchesTarget: true, github: { connected: false, repo: null, reason: null } } });
+  expect(work.textContent).toContain('Connect a GitHub repository');
+  expect(button('GitHub Issues', work).disabled).toBe(true);
+  click('Relay', work);
+  expect(unavailable.calls('external.items')).toEqual([{ op: 'settings_get' }, { op: 'settings_set', workSource: 'local' }]);
+  await unavailable.answer('external.items', { op: 'settings', settings: issues });
+  expect(button('Relay', work).getAttribute('aria-checked')).toBe('true');
+  expect(work.textContent).not.toContain(problem);
+
+  unmountPages();
   const screen = renderSettings();
   await screen.answer('release.settings', { settings: {}, status: { checkoutBranch: 'main', checkoutMatchesTarget: true, github: { connected: true, repo: 'o/r', reason: null } } });
   await screen.show('host', { version: '3.0.0', updateAvailable: null, tools: { gh: { state: 'ready' } } });
-  const issues = { workSource: 'local', githubPrAlerts: true, githubIssueFilter: {} };
   await screen.answer('external.items', { op: 'settings', settings: issues });
   expect(field('Label filter')).toBeNull();
   click('GitHub Issues', region('Work') as HTMLElement);

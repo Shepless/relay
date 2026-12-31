@@ -124,7 +124,10 @@ export function BacklogSection({ projectId }: { readonly projectId: string }) {
 
 function ProjectBacklog({ projectId }: { readonly projectId: string }) {
   const state = useGithubSettings(projectId);
-  if (state.remote.failed) {
+  // A retry clears remote.failed immediately. Keep the saved problem mounted until a read succeeds.
+  const [hadFailure, setHadFailure] = useState(false);
+  if (state.remote.failed && !hadFailure) setHadFailure(true);
+  if (hadFailure && state.remote.value === null) {
     return (
       <section aria-label="Backlog" className="flex flex-col gap-2 px-4 py-3 md:px-6">
         <h3 className="title">Backlog unavailable</h3>

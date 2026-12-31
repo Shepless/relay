@@ -46,7 +46,7 @@ test('a GitHub project lists its issues read-only with Open/Started/Mine, search
   expect(wire.calls('external.items').at(-1)).toEqual({ op: 'list', filter: 'mine' });
 });
 
-test('GitHub being out of reach is a calm note with Try again (or over the saved copies), other faults say what they are, and a project on its own backlog is left alone', async () => {
+test('GitHub faults preserve saved copies and an unavailable work source retries before opening the local backlog', async () => {
   const wire = renderOnWire(<BacklogSection projectId="p1" />);
   await wire.answer('external.items', SETTINGS);
   await wire.answer('external.items', { op: 'fault', fault: { code: 'offline', message: 'No network.' } });
@@ -65,8 +65,30 @@ test('GitHub being out of reach is a calm note with Try again (or over the saved
 
   unmountPages();
   const local = renderOnWire(<BacklogSection projectId="p2" />);
+  await local.fail('external.items', 'Could not read settings');
+  const problem = 'The saved work choice "jira" is not available. Choose another or reset it to use relay-local.';
+  await local.answer('integrations.bindings', {
+    deployment: { target: { integrationKey: 'relay', mode: 'none' }, source: 'saved', problem: null },
+    preview: { integrationKey: 'local-docker', connectionId: null, source: 'default' },
+    events: { integrationKey: 'relay', connectionId: null, source: 'default' },
+    work: { integrationKey: 'jira', connectionId: null, source: 'saved', problem },
+  });
+  expect(document.body.textContent).toContain('Backlog unavailable');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe(problem);
+  expect(document.querySelector('[aria-label="Search backlog"]')).toBeNull();
+  const initialCalls = local.calls('work.get');
+  await press('Try again');
+  expect(local.calls('external.items')).toEqual([{ op: 'settings_get' }, { op: 'settings_get' }]);
+  expect(local.calls('work.get')).toEqual(initialCalls);
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe(problem);
+  expect(document.querySelector<HTMLButtonElement>('section[aria-label="Backlog"] button')?.disabled).toBe(true);
+  await local.fail('external.items', 'Still unavailable');
+  expect(local.calls('integrations.bindings')).toEqual([{ op: 'get' }]);
+  await press('Try again');
+  expect(local.calls('work.get')).toEqual(initialCalls);
   await local.answer('external.items', { op: 'settings', settings: { ...SETTINGS.settings, workSource: 'local' } });
-  expect(local.calls('work.get')).toEqual([{ op: 'list' }]);
+  expect(document.body.textContent).not.toContain(problem);
+  expect(local.calls('work.get')).toEqual([...initialCalls, { op: 'list' }]);
 });
 
 test('an issue opens with labeled comments (outside contributors unchecked), starts only what is ticked, and offers no second start once linked', async () => {
