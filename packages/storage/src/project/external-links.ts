@@ -1,7 +1,5 @@
-// Thin links from a slice or milestone to an external item (GitHub, Jira, Confluence) and the project's Work Source settings.
+// Thin links from a slice or milestone to an external item (GitHub, Jira, Confluence) and GitHub alerts and issue filters.
 import type { SqlConnection } from '../migrations/runner';
-
-export type WorkSource = 'local' | 'github' | 'jira';
 
 export interface ExternalLink {
   readonly id: string;
@@ -122,20 +120,6 @@ export class ExternalLinksStore {
       if (result.changes > 0) this.conn.changed('external_links', id);
       return result.changes > 0;
     });
-  }
-
-  readWorkSource(): WorkSource {
-    return (this.conn.prepare('SELECT work_source AS w FROM project_settings WHERE id = 1').get() as { w: WorkSource }).w;
-  }
-
-  writeWorkSource(source: WorkSource): void {
-    this.conn.transaction(() => this.writeWorkSourceInTx(source));
-  }
-
-  /** `writeWorkSource` for a caller already inside a transaction. */
-  writeWorkSourceInTx(source: WorkSource): void {
-    this.conn.prepare('UPDATE project_settings SET work_source = ? WHERE id = 1').run(source);
-    this.conn.changed('project_settings', 1);
   }
 
   readGithub(): GithubSettings {

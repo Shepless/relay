@@ -26,12 +26,9 @@ test('links are found by owner, remote identity and snapshot path; cache updates
   expect(store.get('c')).toBeUndefined();
 });
 
-test('Work Source and GitHub settings default and persist', () => {
+test('GitHub alerts and issue filters default and persist', () => {
   const store = new ExternalLinksStore(plainConnection(migratedProjectDb()), () => 1);
-  expect(store.readWorkSource()).toBe('local');
   expect(store.readGithub()).toEqual({ prAlerts: true, issueFilterJson: '{}' });
-  store.writeWorkSource('github');
   store.writeGithub({ prAlerts: false, issueFilterJson: '{"labels":["bug"]}' });
-  expect(store.readWorkSource()).toBe('github');
   expect(store.readGithub()).toEqual({ prAlerts: false, issueFilterJson: '{"labels":["bug"]}' });
 });

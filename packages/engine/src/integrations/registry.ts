@@ -197,8 +197,11 @@ const BOUND = 'SELECT integration_key AS key, connection_id AS connectionId, con
 const SAVE = `INSERT INTO project_integrations (area, integration_key, connection_id, config_json, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
   ON CONFLICT (area) DO UPDATE SET integration_key = ?2, connection_id = ?3, config_json = ?4, updated_at = ?5`;
 // Saving an Area's own integration again keeps the settings stored beside it; only a different integration starts clean.
-const SAVE_AREA = `INSERT INTO project_integrations (area, integration_key, connection_id, config_json, updated_at) VALUES (?1, ?2, ?3, '{}', ?4)
-  ON CONFLICT (area) DO UPDATE SET config_json = CASE WHEN integration_key = ?2 THEN config_json ELSE '{}' END, integration_key = ?2, connection_id = ?3, updated_at = ?4`;
+const SAVE_AREA = `INSERT INTO project_integrations (area, integration_key, connection_id, config_json, updated_at) VALUES (?1, ?2, NULL, '{}', ?3)
+  ON CONFLICT (area) DO UPDATE SET
+    config_json = CASE WHEN integration_key = ?2 THEN config_json ELSE '{}' END,
+    connection_id = CASE WHEN integration_key = ?2 THEN connection_id END,
+    integration_key = ?2, updated_at = ?3`;
 /** What serves each Area other than deployment while the owner has saved nothing: stated, never inferred from catalog order. */
 const AREA_DEFAULTS = { preview: 'local-docker', events: 'relay', work: 'relay-local' } as const;
 const UNBIND = 'DELETE FROM project_integrations WHERE area = ?';
@@ -271,7 +274,7 @@ export class ProjectIntegrationsStore {
       this.saveDeployment(targetOrThrow(fields.integrationKey, fields), at);
       return;
     }
-    this.conn.prepare(SAVE_AREA).run(area, fields.integrationKey, null, at);
+    this.conn.prepare(SAVE_AREA).run(area, fields.integrationKey, at);
   }
 
   /**

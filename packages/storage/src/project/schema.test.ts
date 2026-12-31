@@ -94,6 +94,7 @@ test('project.db migrates once, idempotently, into strict tables and one FTS5 in
     { version: 61, name: 'domain_events' },
     { version: 62, name: 'primary_lead' },
     { version: 63, name: 'delivery_occurrences' },
+    { version: 64, name: 'work_binding' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -178,6 +179,7 @@ test('002 carries a 001 project over: the tier goes, workflow, verdict, heartbea
   expect(db.prepare("SELECT stopped_by_owner, wake_failures FROM sessions WHERE id = 'lead'").get()).toEqual({ stopped_by_owner: 0, wake_failures: 0 });
   expect(count(db, 'agent_mail', 'only_if_idle = 0')).toBe(1);
   expect(columns('project_settings')).toContain('lead_speed');
+  expect(columns('project_settings')).not.toContain('work_source');
 
   // The verdict and the workflow kind are kept to what the FSM and the rankings branch on.
   const set = (sql: string): void => void db.exec(`UPDATE step_dispatches SET ${sql} WHERE id = 'd1'`);

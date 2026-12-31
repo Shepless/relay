@@ -11,6 +11,7 @@ import {
 } from '@relay-v3/contract';
 import { ExternalLinksStore, insertWorkLink, linkForRequest, RoadmapStore, type ExternalLink, type SqlConnection, type WorkItemKey, type WorkLink, type WorkLinkOwner } from '@relay-v3/storage';
 import type { RunCommand } from '../git/github';
+import { ProjectIntegrationsStore } from '../integrations/registry';
 import { derivedUuid } from '../pipeline/quick-task';
 import { GithubWorkSource } from '../sources/github-work';
 import { attachedProgress } from '../sources/handlers';
@@ -63,32 +64,44 @@ const numberOf = (link: ExternalLink): number => link.prNumber ?? (Number(link.e
 
 export class GithubActions {
   private readonly links: ExternalLinksStore;
+  private readonly bindings: ProjectIntegrationsStore;
   private readonly roadmap: RoadmapStore;
   /** Starts in progress by request: a press repeated before the first finishes waits for it rather than racing it. */
   private readonly inFlight = new Map<string, { digest: string | undefined; result: Promise<Started | Fault> }>();
 
   constructor(private readonly deps: GithubActionsDeps) {
     this.links = new ExternalLinksStore(deps.conn, deps.now);
+    this.bindings = new ProjectIntegrationsStore(deps.conn);
     this.roadmap = new RoadmapStore(deps.conn, deps.now);
   }
 
   // ---------- settings and links ----------
 
-  settings(): Settings {
+  private githubSettings(): Omit<Settings, 'workSource'> {
     const { prAlerts, issueFilterJson } = this.links.readGithub();
-    const source = this.links.readWorkSource();
-    return { workSource: source === 'github' ? 'github' : 'local', githubPrAlerts: prAlerts, githubIssueFilter: JSON.parse(issueFilterJson) as GithubIssueFilter };
+    return { githubPrAlerts: prAlerts, githubIssueFilter: JSON.parse(issueFilterJson) as GithubIssueFilter };
+  }
+
+  settings(): Settings {
+    const { integrationKey, problem } = this.bindings.areaBinding('work');
+    if (problem) throw new Error(problem);
+    const workSource = integrationKey === 'relay-local' ? 'local' : integrationKey;
+    if (workSource !== 'local' && workSource !== 'github') throw new Error(`Unsupported work source: ${workSource}`);
+    return { workSource, ...this.githubSettings() };
   }
 
   setSettings(input: Extract<Items, { op: 'settings_set' }>): Settings {
-    this.deps.conn.transaction(() => {
-      if (input.workSource !== undefined) this.links.writeWorkSourceInTx(input.workSource);
+    return this.deps.conn.transaction(() => {
+      if (input.workSource !== undefined) {
+        const integrationKey = input.workSource === 'local' ? 'relay-local' : input.workSource;
+        this.bindings.saveBinding({ area: 'work', integrationKey }, this.deps.now());
+      }
       if (input.githubPrAlerts !== undefined || input.githubIssueFilter !== undefined) {
         const now = this.links.readGithub();
         this.links.writeGithubInTx({ prAlerts: input.githubPrAlerts ?? now.prAlerts, issueFilterJson: input.githubIssueFilter === undefined ? now.issueFilterJson : JSON.stringify(input.githubIssueFilter) });
       }
+      return this.settings();
     });
-    return this.settings();
   }
 
   linksFor(input: Extract<Items, { op: 'links' }>): ItemsOut {
@@ -131,7 +144,7 @@ export class GithubActions {
   private async listIssues(repo: string, input: Extract<Items, { op: 'list' }>): Promise<IssueList | Fault> {
     const saved = this.savedRows(repo);
     if (input.filter === 'started') return { op: 'list', rows: saved, next: null, total: saved.length };
-    const stored = this.settings().githubIssueFilter;
+    const stored = this.githubSettings().githubIssueFilter;
     const filter: GithubIssueFilter = { ...stored, ...(input.filter === 'mine' ? { mine: true } : {}), ...(input.search ? { text: input.search } : {}) };
     const reply = await this.graphql(GITHUB_ISSUES_QUERY, [['q', issueSearchString(repo, filter)]], { first: input.limit ?? LIST_LIMIT, ...(input.cursor ? { after: input.cursor } : {}) });
     const page = 'raw' in reply ? parseIssuesResponse(reply.raw) : undefined;

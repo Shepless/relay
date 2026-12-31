@@ -5,6 +5,7 @@ import { ciFingerprint, parsePrDetailResponse, type RpcOutput, type SessionId } 
 import { BlobStore, openProjectDatabase, registerWorktreeSession } from '@relay-v3/storage';
 import { onTestFinished, expect, test } from 'vitest';
 import type { RunCommand } from '../git/github';
+import { ProjectIntegrationsStore } from '../integrations/registry';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { idleMergeQueue, workflow } from '../pipeline/fixture';
 import { workHandlers } from '../sources/handlers';
@@ -213,12 +214,24 @@ test('an issue can start a pairing workspace or a milestone that Lead is asked t
   expect(count('external_links')).toBe(0);
 });
 
-test('Work Source settings are saved together and read back', () => {
-  const { github } = subject();
+test('work-binding-check shares the registry and saves GitHub settings atomically', () => {
+  const { conn, github } = subject();
+  const registry = new ProjectIntegrationsStore(conn);
+  expect(github.settings().workSource).toBe('local');
   expect(github.setSettings({ op: 'settings_set', workSource: 'github', githubPrAlerts: false, githubIssueFilter: { label: 'bug' } }))
     .toEqual({ workSource: 'github', githubPrAlerts: false, githubIssueFilter: { label: 'bug' } });
   expect(github.setSettings({ op: 'settings_set', githubPrAlerts: true })).toEqual({ workSource: 'github', githubPrAlerts: true, githubIssueFilter: { label: 'bug' } });
-  expect(github.settings()).toMatchObject({ githubPrAlerts: true });
+  expect(registry.areaBinding('work').integrationKey).toBe('github');
+  conn.db.exec(`CREATE TEMP TRIGGER reject_settings BEFORE UPDATE OF github_pr_alerts ON project_settings
+    BEGIN SELECT RAISE(ABORT, 'settings failed'); END`);
+  expect(() => github.setSettings({ op: 'settings_set', workSource: 'local', githubPrAlerts: false })).toThrow('settings failed');
+  expect(github.settings()).toEqual({ workSource: 'github', githubPrAlerts: true, githubIssueFilter: { label: 'bug' } });
+  conn.transaction(() => registry.reset('work', 2));
+  expect(github.settings().workSource).toBe('local');
+  conn.db.exec("INSERT INTO project_integrations (area, integration_key, updated_at) VALUES ('work', 'jira', 3)");
+  expect(() => github.settings()).toThrow(/jira.*not available/);
+  github.setSettings({ op: 'settings_set', workSource: 'local' });
+  expect(registry.areaBinding('work').integrationKey).toBe('relay-local');
 });
 
 test('a pull-request alert starts a fix on its branch, goes to Lead and refuses a stale alert', async () => {

@@ -62,6 +62,7 @@ import dropSetupPending from './060_drop_setup_pending';
 import domainEvents from './061_domain_events';
 import primaryLead from './062_primary_lead';
 import deliveryOccurrences from './063_delivery_occurrences';
+import workBinding from './064_work_binding';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -128,4 +129,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 61, name: 'domain_events', sql: domainEvents },
   { version: 62, name: 'primary_lead', sql: primaryLead },
   { version: 63, name: 'delivery_occurrences', sql: deliveryOccurrences },
+  { version: 64, name: 'work_binding', sql: workBinding },
 ];
