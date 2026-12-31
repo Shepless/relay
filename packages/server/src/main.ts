@@ -29,6 +29,7 @@ import { dockerEndpointOf, endpointRunner } from './control/docker-endpoint';
 import { LocalDockerReleases } from './control/local-docker-releases';
 import { NativeSelfUpdater, type HostUpdater } from './control/native-updater';
 import { ProjectBackups, UpdaterClient } from './control/server-ops';
+import { backupHostRules } from './control/standards-backup';
 import { SubscriptionService } from './control/subscriptions';
 import { TriggerWake } from './control/trigger-wake';
 import { GithubOwnership } from './external/github-ownership';
@@ -250,14 +251,15 @@ function serverEnv() {
 }
 
 /** Opens `global.db` and adds any built-in workflow the host lacks, so fresh and upgraded hosts both have them all. */
-export function openStoreOrExit(globalDbPath: string, home: string) {
+export async function openStoreOrExit(globalDbPath: string, home: string) {
   try {
     mkdirSync(home, { recursive: true, mode: 0o700 });
+    await backupHostRules(home);
     const opened = openGlobalStore(globalDbPath);
     opened.store.workflows.seedDefaults();
     return opened;
   } catch (error) {
-    process.stderr.write(`relay-server: cannot open ${globalDbPath}: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.stderr.write(`relay-server: cannot start with ${globalDbPath}: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);
   }
 }
@@ -280,7 +282,7 @@ export async function restartNative(mode: InstallMode, restart: () => Promise<vo
 async function startServer(): Promise<void> {
 const env = serverEnv();
 const { home, webDir, updaterUrl, updaterToken } = env;
-const { conn, store } = openStoreOrExit(env.globalDbPath, home);
+const { conn, store } = await openStoreOrExit(env.globalDbPath, home);
 
 const diskSpace = () => {
   const disk = statfsSync(home);

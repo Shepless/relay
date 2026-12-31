@@ -75,6 +75,6 @@ export async function backupHostRules(home: string): Promise<void> {
     }
     await unlink(sourcePath);
   } catch (cause) {
-    throw new Error(`Cannot retire ${sourcePath}. Check ${backupPath} and resolve any differences before retrying.`, { cause });
+    throw new Error(`Cannot archive ${sourcePath}. Check permissions and resolve any differences with ${backupPath} before restarting.`, { cause });
   }
 }

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -1073,11 +1073,14 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
   expect(slugsIn(got[2])).toEqual(slugsIn(got[0]));
 });
 
-test('startup gives a fresh and an upgraded host the built-in workflows, and a reset never replaces an owner\'s quick', async () => {
+test('startup archives old rules once, seeds missing workflows and protects the owner\'s quick', async () => {
   const home = mkdtempSync(join(tmpdir(), 'relay-seed-'));
   try {
     const dbPath = join(home, 'global.db');
-    const first = openStoreOrExit(dbPath, home);
+    const source = join(home, 'rules.md');
+    const backup = join(home, 'rules.md.bak');
+    const first = await openStoreOrExit(dbPath, home);
+    expect(existsSync(backup)).toBe(false);
     expect(first.store.workflows.list().map(({ workflow }) => workflow.slug)).toContain('quick');
     // an older host: no Quick task, but the owner's own workflow of that name
     first.conn.db.prepare("DELETE FROM workflows WHERE slug IN ('quick', 'docs')").run();
@@ -1086,13 +1089,22 @@ test('startup gives a fresh and an upgraded host the built-in workflows, and a r
     first.conn.db.prepare("UPDATE workflows SET built_in = 0 WHERE slug = 'quick'").run();
     first.conn.db.close();
 
-    const { store, conn } = openStoreOrExit(dbPath, home);
+    writeFileSync(source, 'Final host rules');
+    const { store, conn } = await openStoreOrExit(dbPath, home);
+    expect(existsSync(source)).toBe(false);
+    expect(readFileSync(backup, 'utf8')).toBe('Final host rules');
+    const saved = lstatSync(backup);
+    expect(saved.mode & 0o777).toBe(0o600);
     const titles = Object.fromEntries(store.workflows.list().map(({ workflow }) => [workflow.slug, workflow.title]));
     expect(titles).toMatchObject({ docs: 'Documentation', quick: 'Mine' });
     const engines = fakeEngines([]);
     const rpc = globalHandlers({ store, engines, subscriptions: new SubscriptionService(store, engines, fakeTools()) });
     await expect(rpc['global.workflows.change']({ op: 'reset', slug: 'quick' })).rejects.toThrow('not built in');
     conn.db.close();
+
+    const restarted = await openStoreOrExit(dbPath, home);
+    restarted.conn.db.close();
+    expect(lstatSync(backup)).toMatchObject({ ino: saved.ino, ctimeMs: saved.ctimeMs });
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
