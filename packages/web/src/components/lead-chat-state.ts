@@ -524,6 +524,21 @@ function useFollowHandover(
   }, [socket, projectId, leadChats, opened]);
 }
 
+function useRequestedChat(projectId: string, ready: boolean): SessionId | null {
+  const location = useLocation();
+  const requested = location.params.get('chat');
+  const target = ready && requested !== null && isId('session', requested) ? requested : null;
+  // Consume the shortcut so picking another chat locally doesn't leave a stale link.
+  useEffect(() => {
+    if (!ready || requested === null || location.settings) return;
+    const params = new URLSearchParams(location.params);
+    params.delete('chat');
+    if (target === null) params.delete('at');
+    navigate(projectHref(projectId, 'lead', Object.fromEntries(params)), { replace: true });
+  }, [ready, requested, target, location, projectId]);
+  return target;
+}
+
 /**
  * The open Lead chat. It starts as the newest one, pinned the moment the chat list is first read: a dropped
  * connection, or another Lead chat becoming newest, never swaps the chat being read. `known` is false until then.
@@ -539,21 +554,10 @@ export function useLeadThread(projectId: string) {
   const leadChats = useMemo(() => (chats === null ? [] : chats.chats.filter((chat) => chat.role === 'lead')), [chats]);
   const runningAgents = chats?.running ?? NONE_RUNNING;
   const [selection, setSelection] = useState<Selection>(() => startingSelection(savedSelections.get(projectId), projectId));
-  const location = useLocation();
-  const requested = location.params.get('chat');
-  // Archived chats are absent from the list. Open them as unlisted until chat.item arrives.
-  const ready = chats !== null;
-  const target = ready && requested !== null && isId('session', requested) ? requested : null;
-  // Consume the shortcut so picking another chat locally doesn't leave a stale link.
-  useEffect(() => {
-    if (!ready || requested === null || location.settings) return;
-    const params = new URLSearchParams(location.params);
-    params.delete('chat');
-    if (target === null) params.delete('at');
-    navigate(projectHref(projectId, 'lead', Object.fromEntries(params)), { replace: true });
-  }, [ready, requested, target, location, projectId]);
+  const target = useRequestedChat(projectId, chats !== null);
   const settled = chats === null ? selection : reconciled(selection, leadChats);
   if (target && (settled.kind !== 'chosen' || settled.sessionId !== target)) {
+    // Archived chats are absent from the list. Open them as unlisted until chat.item arrives.
     setSelection({ kind: 'chosen', sessionId: target, listed: false });
   } else if (settled !== selection) setSelection(settled);
   useEffect(() => {
