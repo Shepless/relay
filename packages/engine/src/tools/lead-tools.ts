@@ -7,8 +7,7 @@ import { ItemPayloads, RoadmapStore, sweepOrphanBlobs, type BlobStore, type SqlC
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import type { RoadmapChange } from '../acp/stream';
-import { primarySource } from '../acp/chat-runner';
-import { ownerReadTool } from './owner-read';
+import { canReadProjectOwners, ownerReadTool } from './owner-read';
 import { readGuide } from '../guardrails/guides';
 import type { Worktrees } from '../git/worktrees';
 import { cdpBrowserDriver } from '../visual-qa/cdp';
@@ -272,7 +271,7 @@ function filesTools(procedures: Pick<Procedures, FilesProcedure>, places: LeadTo
       read_doc: (args) => procedures['files.readDoc'](input('files.readDoc', args)),
       guide: (args) => readGuide(text(args, 'name')),
       owner_sites: (args, caller) => {
-        if (caller.role !== 'lead' || caller.dispatchId !== null || !primarySource(places.conn, caller.sessionId)) {
+        if (!canReadProjectOwners(places.conn, caller)) {
           return scopedRead(args, caller);
         }
         const { ownerId, ...page } = args;

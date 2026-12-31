@@ -1,9 +1,14 @@
 import { OwnersStore, type SqlConnection } from '@relay-v3/storage';
-import { primarySource } from '../acp/chat-runner';
 import { pairingFolder } from '../acp/pairing-place';
+import { liveLeadChatSql } from '../acp/usage-sync';
 import { lookupOwner } from '../guardrails/lookup';
 import { JobCaller } from '../pipeline/remote';
 import type { ToolCaller } from './server';
+
+export function canReadProjectOwners(conn: SqlConnection, caller: ToolCaller): boolean {
+  return caller.role === 'lead' && caller.dispatchId === null &&
+    conn.prepare(liveLeadChatSql).get()?.id === caller.sessionId;
+}
 
 function request({ ownerId, cursor, limit, ...extra }: Readonly<Record<string, unknown>>) {
   if (Object.keys(extra).length || typeof ownerId !== 'string' || !ownerId ||
@@ -28,7 +33,7 @@ export function ownerReadTool({ conn, repoDir }: { conn: SqlConnection; repoDir:
       return base === null ? result : { ...result, source: 'starting snapshot', inputCommit: base };
     }
 
-    const folder = caller.role === 'lead' && primarySource(conn, caller.sessionId)
+    const folder = canReadProjectOwners(conn, caller)
       ? repoDir : pairingFolder(conn, caller.sessionId);
     if (!folder) throw new Error('No authorized workspace for owner lookup');
     return lookupOwner(folder, owners.read(), ownerId, page);
