@@ -92,7 +92,7 @@ export function chatHandlers(
     },
     'chat.open': (input) => {
       const opened = writes.open(input);
-      run(opened.sessionId); // a chat opened with a first message
+      if (input.kind === 'askLead' || (input.kind === 'agent' && input.prompt)) run(opened.sessionId);
       return Promise.resolve(opened);
     },
     'chat.send': (input) => {

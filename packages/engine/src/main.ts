@@ -47,6 +47,7 @@ import { WorktreeSessionService } from './worktree-sessions/service';
 import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
 import { ChatQueue } from './views/chat-queue';
+import { primaryLead } from './views/primary-lead';
 import { ChatWrites, wakeDelivery } from './views/chat-writes';
 import { recoverHandovers } from './views/handover-recovery';
 import { leasedBy, parallelSlicesOf, withLease, type LeaseClient } from './views/session';
@@ -70,6 +71,7 @@ const blobs = new BlobStore(join(projectDir, 'blobs'));
 const recordsDir = join(projectDir, 'records');
 // Before anything can write a blob or start a handover: what the last engine was preparing is ended, its chat as it was.
 recoverHandovers(conn, blobs);
+conn.transaction(() => primaryLead(conn, Date.now));
 // Once the server has gone, `process.send` throws: what it would have been told is dropped, and the drain still closes.
 const send = (message: EngineToServer): void => {
   if (process.connected) process.send?.(message);

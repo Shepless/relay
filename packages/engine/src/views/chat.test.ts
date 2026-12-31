@@ -99,11 +99,15 @@ test('the chats view patches from project.db, and chat RPCs answer and change mi
   expect(await rpc(engine, 'chat.inbox', { op: 'dismiss', sessionId: lead })).toEqual({});
   expect(engine.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(lead)).toEqual({ state: 'idle' });
 
-  await rpc(engine, 'chat.end', { how: 'close', sessionId: lead });
-  expect(await rpc(engine, 'chat.list', {})).toEqual({ chats: [], folders: [], more: false });
-  expect((await rpc(engine, 'chat.list', { includeDone: true })).chats).toEqual([{ ...summary, title: 'Views', state: 'closed', done: true, updatedAt: 42 }]);
   const { sessionId: fresh } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder', prompt: 'Fix the stream' });
-  expect(await rpc(engine, 'chat.list', {})).toMatchObject({ chats: [{ sessionId: fresh, title: 'Fix the stream', role: 'Coder' }] });
+  const copy = await rpc(engine, 'chat.open', { kind: 'resume', sessionId: fresh, mode: 'fresh' });
+  expect(copy.sessionId).not.toBe(fresh);
+  expect((await rpc(engine, 'chat.item', copy)).chat).toMatchObject({ title: 'Fix the stream', role: 'Coder' });
+  await rpc(engine, 'chat.end', { how: 'close', sessionId: fresh });
+  expect((await rpc(engine, 'chat.list', {})).chats.map((chat) => chat.sessionId)).not.toContain(fresh);
+  expect((await rpc(engine, 'chat.list', { includeDone: true })).chats).toContainEqual(
+    expect.objectContaining({ sessionId: fresh, state: 'closed', done: true, updatedAt: 42 }),
+  );
 });
 
 test('a chat stream opens on its tail without `after` (catches up past it with one), follows new items of every author, and stops on unsub', async () => {
@@ -489,6 +493,9 @@ test('stopping a chat opens again the cards its unclaimed answers settled and dr
   await rpc(engine, 'chat.send', { kind: 'steer', sessionId, text: 'Actually, tests first' });
   const states = () => (conn.prepare("SELECT json_extract(payload_json, '$.state') AS state FROM items WHERE kind = 'question' ORDER BY ordinal").all() as { state: string }[]).map(({ state }) => state);
   const queued = () => (conn.prepare("SELECT source FROM turns WHERE state = 'queued' ORDER BY ordinal").all() as { source: string }[]).map(({ source }) => source);
+  await expect(rpc(engine, 'chat.end', { how: 'close', sessionId })).rejects.toThrow('Lead chat cannot be closed');
+  await expect(rpc(engine, 'chat.update', { set: 'done', sessionId, done: true })).rejects.toThrow('Lead chat cannot be closed');
+  expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId });
   expect(states()).toEqual(['answered', 'open']);
   expect(queued()).toEqual(['answer', 'owner', 'steer']);
 
@@ -686,34 +693,49 @@ test('chat.open for the Lead never lands on a closed or archived primary Lead ch
   const { conn } = engine;
   const primary = () => conn.prepare('SELECT id FROM sessions WHERE is_primary_lead = 1').all().map((row) => (row as { id: string }).id);
   const insert = conn.prepare(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, ended_at, archived_at) VALUES (?, 'Lead', 'claude', 'idle', 1, ?, ?, ?)`);
+  const newest = '00000000-0000-4000-8000-000000000002' as SessionId;
   insert.run('older-open', 30, null, null);
-  insert.run('newest-open', 40, null, null);
+  insert.run(newest, 40, null, null);
   insert.run('newer-closed', 50, 50, null);
   insert.run('newer-archived', 60, null, 60);
 
   conn.prepare('UPDATE sessions SET ended_at = 20 WHERE id = ?').run(lead);
-  expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: 'newest-open' });
-  expect(primary()).toEqual(['newest-open']);
+  expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: newest });
+  expect(primary()).toEqual([newest]);
+  await expect(rpc(engine, 'chat.open', { kind: 'resume', sessionId: lead, mode: 'resume' })).rejects.toThrow('primary Lead');
+  await expect(rpc(engine, 'chat.update', { set: 'done', sessionId: lead, done: false })).rejects.toThrow('primary Lead');
   // a live primary Lead chat keeps the identity, even when a newer open Lead chat exists
   insert.run('newest-still', 70, null, null);
-  expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: 'newest-open' });
+  expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: newest });
 
-  conn.prepare('UPDATE sessions SET archived_at = 80 WHERE id = ?').run('newest-open');
+  conn.prepare('UPDATE sessions SET archived_at = 80 WHERE id = ?').run(newest);
   expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: 'newest-still' });
   expect(primary()).toEqual(['newest-still']);
+  await expect(rpc(engine, 'chat.update', { set: 'archived', sessionId: newest, archived: false })).rejects.toThrow('primary Lead');
 
   // with no open Lead chat left, a fresh one is created and made primary
   conn.prepare("UPDATE sessions SET ended_at = 90 WHERE agent_name = 'Lead' AND ended_at IS NULL AND archived_at IS NULL").run();
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
-  expect(['older-open', 'newest-open', 'newest-still', lead]).not.toContain(sessionId);
+  expect(['older-open', newest, 'newest-still', lead]).not.toContain(sessionId);
   expect(primary()).toEqual([sessionId]);
 });
 
 test('Ask Lead creates the primary chat on first use and appends later questions to it in order', async () => {
   const engine = testEngine();
   made.push(engine);
-  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'askLead', topic: 'Build failure' });
-  const leads = () => engine.conn.prepare("SELECT id, is_primary_lead FROM sessions WHERE agent_name = 'Lead'").all();
+  engine.conn.db.exec("CREATE TEMP TRIGGER fail_prompt BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT, 'prompt failed'); END");
+  const ask = () => rpc(engine, 'chat.open', { kind: 'askLead', topic: 'Build failure' });
+  await expect(ask()).rejects.toThrow('prompt failed');
+  engine.conn.db.exec('DROP TRIGGER fail_prompt');
+  const leads = () => engine.conn.prepare('SELECT id, is_primary_lead FROM sessions').all();
+  expect(leads()).toEqual([]);
+
+  const { sessionId } = await ask();
+  expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId });
+  for (const agent of ['Lead', 'lead', '  LeAd  ']) {
+    await expect(rpc(engine, 'chat.open', { kind: 'agent', agent, prompt: 'New chat' })).rejects.toThrow('primary Lead');
+  }
+  await expect(rpc(engine, 'chat.open', { kind: 'resume', mode: 'fresh', sessionId })).rejects.toThrow('primary Lead');
   expect(leads()).toEqual([{ id: sessionId, is_primary_lead: 1 }]);
 
   const milestoneId = '00000000-0000-4000-8003-000000000036' as MilestoneId;

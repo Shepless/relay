@@ -9,6 +9,7 @@ import { settleWakeClaims } from '../acp/wakes';
 import { formatAnswers, type ChatQueue, type Stored } from './chat-queue';
 import { assertChatOpenToChange, assertHandoverDeletable, cancelPendingHandover, dropHandoverAttempts } from './handover-cutover';
 import { deferHandoverSuggestion } from './handover-health';
+import { assertClosable, assertOtherAgent, assertReopenable, primaryLead } from './primary-lead';
 import { inboxStanding } from './inbox';
 
 type Conn = Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>;
@@ -34,7 +35,6 @@ function asOne(stored: readonly (string | null)[]): Record<string, unknown> {
   };
 }
 
-const LEAD = 'Lead';
 /** Until the runtime routes a new chat, it starts on the first AI tool the contract names; `chat.update` moves it. */
 const FIRST_RUNNER = RUNNERS[0];
 
@@ -139,7 +139,7 @@ const REPLIED = `SELECT i.kind = 'question' AS question, i.payload_json AS paylo
     (i.kind = 'question' OR EXISTS (SELECT 1 FROM agent_mail WHERE wake_turn_id = t.id AND kind IN ('reminder', 'report')) OR ${pairedSessionSql('s.id')}) AS urgent
   FROM sessions AS s JOIN turns AS t ON t.id = ?2 AND t.session_id = s.id AND t.state = 'done' AND t.source <> 'compact'
     JOIN items AS i ON i.turn_id = t.id LEFT JOIN item_blobs AS b ON b.item_id = i.id
-  WHERE s.id = ?1 AND (s.is_primary_lead = 1 OR lower(s.agent_name) = 'lead' OR ${pairedSessionSql('s.id')}) AND i.hidden = 0
+  WHERE s.id = ?1 AND (s.is_primary_lead = 1 OR ${pairedSessionSql('s.id')}) AND i.hidden = 0
     AND (i.kind IN ('assistant_message', 'agent_message_chunk')
       OR (i.kind = 'question' AND coalesce(json_extract(i.payload_json, '$.state'), 'open') = 'open'))
   ORDER BY (i.kind = 'question' AND coalesce(json_extract(i.payload_json, '$.state'), 'open') = 'open') DESC, i.ordinal DESC LIMIT 1`;
@@ -270,16 +270,18 @@ export class ChatWrites {
   open(input: Open): { sessionId: SessionId } {
     switch (input.kind) {
       case 'lead':
-        return { sessionId: this.primaryLead() };
+        return { sessionId: this.conn.transaction(() => primaryLead(this.conn, this.now)) };
       case 'agent':
         return { sessionId: this.start(input.agent, input.prompt) };
       case 'askLead': {
         const about = [input.sliceId && `slice ${input.sliceId}`, input.milestoneId && `milestone ${input.milestoneId}`].filter(Boolean);
         const text = [`About ${input.topic}${about.length ? ` (${about.join(', ')})` : ''}.`, input.note].filter(Boolean).join('\n\n');
-        const id = this.primaryLead();
         const stored = this.queue.store({ text });
-        this.conn.transaction(() => this.append(id, stored, false));
-        return { sessionId: id };
+        return this.conn.transaction(() => {
+          const sessionId = primaryLead(this.conn, this.now);
+          this.append(sessionId, stored, false);
+          return { sessionId };
+        });
       }
       case 'resume':
         return { sessionId: input.mode === 'fresh' ? this.fresh(input.sessionId) : this.reopen(input.sessionId) };
@@ -316,6 +318,7 @@ export class ChatWrites {
   end(input: End): void {
     if (input.how === 'delete') return this.delete(input.sessionIds);
     assertChatOpenToChange(this.conn, input.sessionId);
+    if (input.how === 'close') assertClosable(this.conn, input.sessionId);
     // A stopped or closed chat drops its queued card answers, so the cards they settled are opened again first (each card is its own write, as when answered).
     this.queue.reopenQueuedAnswers(input.sessionId);
     const dropped = this.conn.transaction(() => {
@@ -398,8 +401,13 @@ export class ChatWrites {
           this.archive(input.sessionId, input.archived);
           break;
         case 'done':
-          if (input.done) this.setSession(input.sessionId, 'ended_at = coalesce(ended_at, ?)', [this.now()]);
-          else this.setSession(input.sessionId, 'ended_at = NULL', []);
+          if (input.done) {
+            assertClosable(this.conn, input.sessionId);
+            this.setSession(input.sessionId, 'ended_at = coalesce(ended_at, ?)', [this.now()]);
+          } else {
+            assertReopenable(this.conn, input.sessionId);
+            this.setSession(input.sessionId, 'ended_at = NULL', []);
+          }
           break;
         case 'option': {
           const column = Object.hasOwn(RUN_OPTIONS, input.key) ? RUN_OPTIONS[input.key] : undefined;
@@ -514,7 +522,7 @@ export class ChatWrites {
       const guard = this.conn.prepare(GUARDS).get(JSON.stringify([sessionId])) as Guard | undefined;
       if (guard?.lead === 1) throw new Error('The Lead chat cannot be archived');
       if (guard?.running === 1) throw new Error('Wait until this chat has finished replying before archiving it');
-    }
+    } else assertReopenable(this.conn, sessionId);
     this.known(sessionId, this.conn.prepare(SET_ARCHIVED).run(archived ? 1 : 0, this.now(), sessionId).changes);
     this.conn.changed('sessions', sessionId);
   }
@@ -561,32 +569,9 @@ export class ChatWrites {
     this.conn.transaction(() => this.setSession(sessionId, "state = CASE WHEN state = 'needs_user' THEN 'idle' ELSE state END", []));
   }
 
-  /**
-   * The Lead chat `chat.open({ kind: 'lead' })` lands on. A primary Lead chat that is done or archived (an old onboarding
-   * chat) is demoted so it never keeps the identity; the newest open, unarchived top-level Lead chat takes it, else a new one.
-   */
-  private primaryLead(): SessionId {
-    return this.conn.transaction(() => {
-      const found = this.conn.prepare('SELECT id, ended_at IS NULL AND archived_at IS NULL AS live FROM sessions WHERE is_primary_lead = 1')
-        .get() as { id: SessionId; live: number } | undefined;
-      if (found?.live === 1) return found.id;
-      if (found) {
-        this.conn.prepare('UPDATE sessions SET is_primary_lead = 0 WHERE id = ?').run(found.id);
-        this.conn.changed('sessions', found.id);
-      }
-      const newest = this.conn.prepare(`SELECT id FROM sessions INDEXED BY sessions_top_active
-        WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL AND lower(agent_name) = 'lead'
-          AND NOT ${pairedSessionSql('sessions.id')}
-        ORDER BY updated_at DESC LIMIT 1`).get() as { id: SessionId } | undefined;
-      const id = newest?.id ?? this.insert(LEAD, '');
-      this.conn.prepare('UPDATE sessions SET is_primary_lead = 1 WHERE id = ?').run(id);
-      this.conn.changed('sessions', id);
-      return id;
-    });
-  }
-
   /** A new chat with `agent`, its first message `prompt` when one is given. */
   private start(agent: string, prompt: string | undefined): SessionId {
+    assertOtherAgent(agent);
     const title = prompt?.split('\n')[0]?.trim() ?? '';
     const stored = prompt ? this.queue.store({ text: prompt }) : null;
     return this.conn.transaction(() => {
@@ -602,6 +587,7 @@ export class ChatWrites {
       const from = this.conn.prepare('SELECT agent_name AS agent, runner_kind AS runner, model_id AS model, effort, title FROM sessions WHERE id = ?')
         .get(sessionId) as { agent: string; runner: string; model: string | null; effort: string | null; title: string } | undefined;
       if (!from) throw new Error(`No chat ${sessionId}`);
+      assertOtherAgent(from.agent);
       return this.insert(from.agent, from.title, from.runner, from.model, from.effort);
     });
   }
@@ -609,6 +595,7 @@ export class ChatWrites {
   private reopen(sessionId: string): SessionId {
     this.conn.transaction(() => {
       assertChatOpenToChange(this.conn, sessionId);
+      assertReopenable(this.conn, sessionId);
       this.setSession(sessionId, "ended_at = NULL, state = CASE WHEN state = 'closed' THEN 'idle' ELSE state END", []);
     });
     return sessionId as SessionId;
