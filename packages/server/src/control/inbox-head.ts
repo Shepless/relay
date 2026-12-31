@@ -27,8 +27,8 @@ function isNew(item: Row, before: readonly Row[], known: ReadonlySet<string>): b
  * are new with it and may alert; the project's first ever head is only the starting point, so none of it does.
  */
 export function storeInboxHead(heads: Heads, projectId: string, { items, counts }: InboxHead, now: number): InboxItem[] {
-  const rows = items.map(({ sessionId, sliceId, runId, releaseId, ...item }): StoredItem => {
-    const refs = JSON.stringify({ sessionId, sliceId, runId, releaseId });
+  const rows = items.map(({ sessionId, sliceId, runId, releaseId, ordinal, paired, ...item }): StoredItem => {
+    const refs = JSON.stringify({ sessionId, sliceId, runId, releaseId, ordinal, paired });
     return { ...item, metaJson: refs === '{}' ? null : refs };
   });
   const before = heads.itemsOf(projectId);

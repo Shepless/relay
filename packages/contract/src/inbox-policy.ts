@@ -156,8 +156,8 @@ const FIXED: Readonly<Record<string, InboxDestination>> = {
 export function inboxDestination({ kind, sessionId, paired, sliceId, runId, releaseId }: Linked): InboxDestination {
   const fixed = Object.hasOwn(FIXED, kind) ? FIXED[kind] : undefined;
   if (fixed) return fixed;
-  if (kind === 'release') return { to: 'releases', ...(releaseId === undefined ? {} : { releaseId }) };
-  // A card or a playbook is answered in its chat, even when it is about one build.
+  if (kind === 'release' || releaseId !== undefined) return { to: 'releases', ...(releaseId ? { releaseId } : {}) };
+  // Other cards and playbooks are answered in chat, even when they are about one build.
   // A pairing conversation is kept out of Lead's chats, so it opens in its own workspace.
   if (sessionId !== undefined) return paired ? { to: 'worktree', sessionId } : { to: 'chat', sessionId };
   if (sliceId !== undefined) return { to: 'slice', sliceId };

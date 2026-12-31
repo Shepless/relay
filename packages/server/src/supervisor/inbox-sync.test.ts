@@ -44,14 +44,14 @@ function host() {
 
 const head: InboxHead = {
   items: [{
-    kind: 'question', entityId: '7', occurrence: '40', title: 'Which colour?', subtitle: 'Lead', occurredAt: 40,
+    kind: 'question', entityId: '7', occurrence: '40', title: 'Which colour?', subtitle: 'Worktree', occurredAt: 40, ordinal: 32, paired: true,
     readAt: null, snoozedUntil: null, sessionId: '00000000-0000-4000-8000-000000000001' as never, priority: 'high', badge: 'Question', canDismiss: false, canSnooze: true,
     alertKey: 'highQuestion', actions: [{ verb: 'answer', label: 'Answer' }],
   }],
   counts: { high: 1 },
 };
 
-test('a reported head is stored with where each item leads, and replaced whole by the next', async () => {
+test('a reported head preserves the message position and worktree origin until the next report replaces it', async () => {
   const { store, start } = host();
   const engine = await start();
 

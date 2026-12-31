@@ -77,6 +77,7 @@ test('each item opens somewhere real, an old run with no chat in the run inspect
     [{ kind: 'question', sessionId: 's', paired: true }, { to: 'worktree', sessionId: 's' }],
     [{ kind: 'slice', sliceId: 'x' }, { to: 'slice', sliceId: 'x' }],
     [{ kind: 'release', releaseId: 'v', sessionId: 's' }, { to: 'releases', releaseId: 'v' }],
+    [{ kind: 'approval', releaseId: 'v', sessionId: 's' }, { to: 'releases', releaseId: 'v' }],
     [{ kind: 'preview_down' }, { to: 'preview' }],
     [{ kind: 'sign_in' }, { to: 'settings', section: 'subscriptions' }],
     [{ kind: 'worker_join' }, { to: 'settings', section: 'workers' }],
