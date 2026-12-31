@@ -134,7 +134,7 @@ export const waitsForSlot = (waitingFor: keyof typeof SLOT_WAIT | null | undefin
 interface TrackFacts {
   readonly checksOff: boolean | undefined;
   readonly mergeActivity: MergeActivity | undefined;
-  /** The step the slice is on, when it is paused for the owner's sign-off after the merge's checks passed. */
+  /** The step the slice is on, when it is paused for the owner's sign-off to review checks. */
   readonly signoffAt: string | undefined;
 }
 
@@ -151,8 +151,8 @@ function trackStep(entry: Entry, state: TrackState, activeWord: string | undefin
   const word = signoff ? SIGNOFF_WORD : stepWord(entry, state, activeWord, facts);
   const ms = state === 'pending' ? null : entry.ms;
   const time = state === 'done' || state === 'active' || state === 'looped' ? spent(ms) : '';
-  const duration = signoff ? 'Checks passed' : durations ? (ms == null ? '—' : elapsed(ms)) : undefined;
-  return { label, state, tooltip: `${label} · ${word}${signoff ? ' · Checks passed' : time}`, ...(duration === undefined ? {} : { duration }) };
+  const duration = durations && !signoff ? (ms == null ? '—' : elapsed(ms)) : undefined;
+  return { label, state, tooltip: `${label} · ${word}${time}`, ...(duration === undefined ? {} : { duration }) };
 }
 
 function loopIndices(shown: readonly Entry[], loopBack: TrackLoopBack | undefined) {
@@ -193,10 +193,8 @@ export function SliceTrack({ entries, current, status, loopBack, projected, dura
   mergeActivity?: MergeActivity | undefined;
 }) {
   const { steps, loopBack: arrow } = trackLayout(entries, current, status, loopBack, projected);
-  const atMerge = entries.some(entry => entry.name === current && isMergeStep(entry));
-  // The sign-off pause comes after the merge's checks passed. The engine records it as a failed merge attempt, so
-  // the step is painted amber here, never red.
-  const signoffAt = atMerge && isSignoffHold(status) && current !== null ? current : undefined;
+  // A sign-off can be recorded as a failed attempt, including in workflows without a merge step.
+  const signoffAt = isSignoffHold(status) ? current ?? undefined : undefined;
   const facts: TrackFacts = { checksOff, mergeActivity, signoffAt };
   const shown = steps.map(({ entry, state }) => ({
     ...trackStep(entry, entry.name === signoffAt ? 'needs_user' : state, status.kind === 'retrying' ? 'Retrying' : waiting, durations, facts),

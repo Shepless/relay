@@ -75,9 +75,9 @@ test('a card holds one roadmapScope subscription for its sorted ids, updates in 
   const scope = (merged: number): Scope => ({ milestones: [liveMilestone(1)], slices: Array.from({ length: 20 }, (_, at) => live(at + 1, 1, { state: at < merged ? 'completed' : 'active' })) });
   await card.show(scope(19));
   const frame = document.body.firstElementChild?.firstElementChild;
-  expect(text()).toContain('19 of 20 merged');
+  expect(text()).toContain('19 of 20 complete');
   await card.show(scope(20));
-  expect(text()).toContain('20 of 20 merged');
+  expect(text()).toContain('20 of 20 complete');
   expect(document.body.firstElementChild?.firstElementChild).toBe(frame); // the same card, changed in place
   expect(card.subs()).toHaveLength(1);
   // slice 20 gone from the view since: shown removed
@@ -86,7 +86,7 @@ test('a card holds one roadmapScope subscription for its sorted ids, updates in 
   await click(/^Show all 20$/);
   const marks = (n: number) => document.querySelector(`[data-slice="${sid(n)}"] [aria-label]`)?.textContent;
   expect([marks(1), marks(2), marks(20)]).toEqual(['~', '+', '−']);
-  expect(text()).toContain('19 of 19 merged');
+  expect(text()).toContain('19 of 19 complete');
   const subId = card.subs()[0]?.subId;
   card.unmount();
   card.elapse(); // the view lingers 5 min after its card
@@ -139,8 +139,9 @@ test('a read-only card follows its slice through the slot queue but offers no de
   expect(button(/^Put back$/)).toBeDefined();
 });
 
-test('a merging card says its live merge phase and "Checks off"; a sign-off pause is amber with one tap on "Approve checks"', async () => {
-  const card = renderOnWire(<LiveRoadmapCard projectId="p1" items={[item(1, [], [sliceChange(1, 1)])]} onOpenSlice={() => undefined} onOpenRoadmap={() => undefined} />);
+test('a merging card says its live merge phase and "Checks off"; sign-off opens the slice without approving', async () => {
+  const opened: SliceId[] = [];
+  const card = renderOnWire(<LiveRoadmapCard projectId="p1" items={[item(1, [], [sliceChange(1, 1)])]} onOpenSlice={id => opened.push(id)} onOpenRoadmap={() => undefined} />);
   const built = { name: 'build', type: 'agent', status: 'succeeded' } as const;
   const steps = [built, { name: 'merge', type: 'merge', status: 'running' } as const];
   await card.show('roadmapScope', { milestones: [], slices: [live(1, 1, { state: 'active', currentStep: 'merge', steps })] });
@@ -161,8 +162,10 @@ test('a merging card says its live merge phase and "Checks off"; a sign-off paus
   await card.show('roadmapScope', { milestones: [], slices: [live(1, 1, { state: 'active', currentStep: 'merge', hold, steps: [built, { name: 'merge', type: 'merge', status: 'failed' }] })] });
   await card.show('workRail', { active: [], queued: [], playbooks: [], gates: [] });
   expect(head()).toContain('Needs your sign-off');
-  expect(all('[aria-label]').map((each) => each.getAttribute('aria-label')).filter((label) => label?.startsWith('Check & merge')))
-    .toEqual(['Check & merge · Needs your sign-off · Checks passed']);
-  await click(/^Approve checks$/);
-  expect(card.calls('pipeline.resolve')).toEqual([{ sliceId: sid(1), of: 'failure', settle: 'accept' }]);
+  expect(all('[aria-label]').map((each) => each.getAttribute('aria-label')).filter((label) => label?.startsWith('Check & deliver')))
+    .toEqual(['Check & deliver · Needs your sign-off']);
+  expect(all('button').map(button => button.textContent)).not.toContain('Approve checks');
+  await click(/^Open slice$/);
+  expect(opened).toEqual([sid(1)]);
+  expect(card.calls('pipeline.resolve')).toEqual([]);
 });

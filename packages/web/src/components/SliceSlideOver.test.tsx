@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { pageRoot, unmountPages } from '../transport/fake-wire';
-import type { DispatchId, RpcOutput, SessionId, SliceId } from '@relay-v3/contract';
+import type { DispatchId, RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
@@ -59,6 +59,7 @@ async function open(plan = PLAN) {
   const named = (name: string) => sent.filter((message) => message.call?.name === name);
   const screen = {
     opened,
+    sliceReads: () => sent.filter(message => message.view?.name === 'slice').length,
     closed: () => closed,
     hide: () => render(null),
     calls: (name: string) => named(name).map((message) => message.call?.input),
@@ -197,16 +198,54 @@ test('failure holds offer recovery through the control that moves it on; retryin
   await screen.show(detail({ state: 'active', nextRetryAt: 5 }));
   expect(document.body.textContent).toContain('Retry scheduled');
 });
-test('a hold on unruled checks (new or stored legacy wording) lists plain checks and offers Approve checks, which accepts them', async () => {
+test('sign-off approves only the displayed checks and refreshes a stale decision without replaying it', async () => {
   const screen = await open();
-  await screen.show(detail({ ...held('owner_requested', 'Checks not ruled: manual-ok (Owner verified); docs-ok (Docs updated)') }));
-  const legacy = card('Confirm checks')?.textContent ?? '';
-  expect(legacy).toContain('Owner verifiedDocs updated');
-  expect(legacy).not.toContain('manual-ok');
-  await screen.show(detail({ ...held('owner_requested', 'Confirm these checks before merging: Owner verified') }));
-  expect(card('Confirm checks')?.textContent?.endsWith('Approve checksRetry')).toBe(true);
+  await screen.show(detail(held('owner_requested', 'Checks not ruled: manual-ok (Owner verified); docs-ok (Docs updated)')));
+  expect(card('Confirm checks')).toBeTruthy();
+  expect(buttons()).not.toContain('Approve checks');
+
+  type SignOff = Extract<Detail['holdDetail'], { code: 'owner_requested' }>;
+  const row = { proof: 'review', reason: null, ruledBy: null, ruledAt: null };
+  const snapshot = (destination: SignOff['destination'], revision: number): SignOff => ({
+    code: 'owner_requested', kind: 'checks_sign_off', destination,
+    expectedHold: { runId: '22222222-2222-4222-8222-222222222222' as RunId, code: 'owner_requested', since: 1, revision, checkedTip: 'abc', destination, evidenceHash: 'hash' },
+    checks: [
+      { ...row, checkId: 'z', text: 'Keep Sports; retain Live', status: 'failed', reason: 'Expected two filters, received none' },
+      { ...row, checkId: 'a', text: 'Compare snapshots', status: 'unruled' },
+    ],
+  });
+  const show = (value: SignOff) => screen.show(detail(held('owner_requested', 'Confirm these checks before merging: obsolete', value)));
+  const first = snapshot({ mode: 'milestone_branch', milestoneId: 'm46', code: 'M46', branch: 'guide' }, 1);
+  await show(first);
+  const review = () => panel('Checks to review');
+  const rows = Array.from(review()?.querySelectorAll('li') ?? []);
+  expect(rows.map(li => li.querySelector('strong')?.textContent)).toEqual(['Keep Sports; retain Live', 'Compare snapshots']);
+  expect(rows[0]?.textContent).toContain('Failed');
+  expect(rows[0]?.textContent).toContain('Expected two filters, received none');
+  expect(rows[1]?.textContent).toContain('No rule');
+  expect(review()?.textContent).toContain('milestone branch (M46 · guide). No pull request is opened yet.');
+  expect(buttons().filter(label => label === 'Approve checks')).toHaveLength(1);
   click('Approve checks');
-  expect(screen.calls('pipeline.resolve')).toEqual([{ sliceId: SLICE, of: 'failure', settle: 'accept' }]);
+  const accept = { sliceId: SLICE, of: 'failure', settle: 'accept' };
+  expect(screen.calls('pipeline.resolve')).toEqual([{ ...accept, expectedHold: first.expectedHold }]);
+  const reads = screen.sliceReads();
+  const next = snapshot({ mode: 'direct', branch: 'stable' }, 2);
+  await screen.answer('pipeline.resolve', { ok: false, stale: held('owner_requested', 'Confirm these checks before merging: updated', next) });
+  expect(screen.sliceReads()).toBe(reads + 1);
+  expect(button('Approve checks').disabled).toBe(true);
+  await show(next);
+  expect(review()?.textContent).toContain('directly into stable');
+  expect(screen.calls('pipeline.resolve')).toHaveLength(1);
+  click('Approve checks');
+  expect(screen.calls('pipeline.resolve').at(-1)).toEqual({ ...accept, expectedHold: next.expectedHold });
+  await screen.answer('pipeline.resolve', { ok: true });
+  expect(button('Approve checks').disabled).toBe(true);
+  await show(snapshot({ mode: 'pull_request', branch: 'develop', autoMerge: true }, 3));
+  expect(review()?.textContent).toContain('pull request into develop with auto-merge enabled');
+  await show(snapshot({ mode: 'pr_fix', number: 185, branch: 'filters' }, 4));
+  expect(review()?.textContent).toContain('updates pull request #185 on filters');
+  await show(snapshot({ mode: 'no_merge' }, 5));
+  expect(review()?.textContent).toContain('without a merge or pull request');
 });
 test('drawer-line: Overview lists attached records and only own records can be detached', async () => {
   const screen = await open();

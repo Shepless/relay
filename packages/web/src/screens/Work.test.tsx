@@ -804,6 +804,7 @@ test('work-rows-live-phase / work-rows-states-mobile: slice rows and quick tasks
   expect(card(QUEUED).textContent).toContain('Waiting for test slot');
   expect(card(QUEUED).textContent).not.toContain('Checks off');
   expect(card(GATE).textContent).toContain('Needs your sign-off');
+  expect(card(GATE).textContent).not.toMatch(/Checks passed|Approve checks|Confirm and merge/);
   expect(card(STOPPED).textContent).toContain('Checks still failing');
 
   await go('#/p/p1/work?view=quick');

@@ -30,7 +30,8 @@ import { AgentTranscriptSlideOver } from './AgentTranscriptSlideOver';
 import { stepTranscriptOf, type TranscriptStep } from './SliceStepTrack';
 import { FailureTail, SliceTabPanel, sliceTabItems, type Run, type SliceDep, type SliceTab } from './SliceTabs';
 import { ExitPresence } from '../ui/presence';
-import { statusText, type Milestone } from './work-index';
+import type { Milestone } from './work-index';
+import { statusWords } from './roadmap-card-model';
 import { TicketLink } from './TicketLink';
 
 type Detail = RpcOutput<'pipeline.slice'>;
@@ -38,6 +39,7 @@ type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number
 /** The pull request a planned slice or a quick task carries. */
 type PullRequest = Pick<PlanSlice, 'prNumber' | 'prUrl' | 'prState' | 'relatedPrNumber'>;
 type HoldDetail = NonNullable<Detail['holdDetail']>;
+type SignOff = Extract<HoldDetail, { code: 'owner_requested' }>;
 /** Every hold with a reason card: all but the gate, which has its own. */
 type CardCode = Exclude<Extract<SliceStatus, { readonly code: string }>['code'], 'waiting_owner'>;
 
@@ -207,7 +209,7 @@ function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queueP
   const headerControls = shown === null ? null : <>{quick.button('sm')}<SliceActions status={shown.status} actions={actions} touch={false} inHeader onPutBack={() => setPutting(true)} /></>;
   const title = sliceTitle(item.value);
   const notice = holdOf({ tab, shown, projectId, actions, phone, changes });
-  const header = sliceHeader(label, shown, pr, planned.parent, <TicketLink projectId={projectId} ticket={quick.ticket} />);
+  const header = sliceHeader(label, shown, <TicketLink projectId={projectId} ticket={quick.ticket} />);
   const navigation = <SliceNavigation failed={failed} ready={shown !== null} tab={tab} onTab={setTab} />;
   const body = (
     <TabViewport order={SLICE_TAB_ORDER} value={tab} className={SLICE_BODY_CLASS}>
@@ -345,21 +347,20 @@ function SliceContent({ projectId, sliceId, changes, shown, tab, notice, branch,
   );
 }
 
-function sliceHeader(place: string | undefined, shown: Shown | null, pr: PullRequest | undefined, parent: Milestone | undefined, ticket: ReactNode) {
+function sliceHeader(place: string | undefined, shown: Shown | null, ticket: ReactNode) {
   return {
     breadcrumb: place && crumbsOf(place).filter(Boolean).join(' › '),
-    badges: shown && <><SliceMetadata {...shown} pr={pr} parent={parent} />{ticket}</>,
+    badges: shown && <><SliceMetadata {...shown} />{ticket}</>,
   };
 }
 
-function SliceMetadata({ detail, status, pr, parent }: Shown & { pr: PullRequest | undefined; parent: Milestone | undefined }) {
-  const link = pr?.prUrl ?? pr?.prNumber ?? pr?.relatedPrNumber ?? parent?.prNumber;
+function SliceMetadata({ detail, status }: Shown) {
   return (
     <>
       <WorkTypeLabel type={workTypeFromSlug(detail.workflowSlug)} />
       <span aria-hidden="true" className="text-muted-foreground">·</span>
       <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
-        <SliceStatusIcon status={status} size={14} animate={false} />{link == null ? status.label : statusText(status, { tone: 'pull', link: String(link), local: null })}
+        <SliceStatusIcon status={status} size={14} animate={false} />{statusWords(status)}
       </span>
     </>
   );
@@ -496,6 +497,7 @@ const statusOf = (detail: Detail, queuePosition: number | undefined): SliceStatu
 function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: SliceId) => void, onClose: () => void) {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
+  const [submitted, setSubmitted] = useState<string | null>(null);
   const [error, fail] = useState<string | null>(null);
   const run = useCallback(async (change: () => Promise<unknown>): Promise<boolean> => {
     setBusy(true);
@@ -509,7 +511,7 @@ function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: 
     return ok;
   }, []);
   return {
-    busy, error, fail,
+    busy, error, fail, submitted,
     build: () => run(() => socket.call('pipeline.build', { target: 'slice', sliceId }, projectId)),
     stop: (unqueue: boolean) => run(() => socket.call('pipeline.stop', { target: 'slice', sliceId, ...(unqueue ? { unqueue } : {}) }, projectId)),
     retry: () => run(() => socket.call('pipeline.retry', { target: 'slice', sliceId }, projectId)),
@@ -523,10 +525,17 @@ function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: 
       await socket.call('roadmap.archiveSlice', { sliceId, archived: true, ...(discards ? { stopIfActive: true } : {}) }, projectId);
       onClose();
     }),
-    resolve: (input: Resolve) => run(() => socket.call('pipeline.resolve', { sliceId, ...input }, projectId)),
+    resolve: (input: Resolve) => run(async () => {
+      const result = await socket.call('pipeline.resolve', { sliceId, ...input }, projectId);
+      if (input.of === 'failure' && input.expectedHold) setSubmitted(JSON.stringify(input.expectedHold));
+      if (!result.ok) {
+        socket.refreshView({ name: 'slice', projectId, sliceId });
+        throw new Error('The slice changed. Review the latest checks before approving.');
+      }
+    }),
   };
 }
-type Resolve = { of: 'gate'; approve: boolean; note?: string; revise?: boolean } | { of: 'failure'; settle: 'retry' | 'accept' | 'putBack'; note?: string };
+type Resolve = { of: 'gate'; approve: boolean; note?: string; revise?: boolean } | { of: 'failure'; settle: 'retry' | 'accept' | 'putBack'; note?: string; expectedHold?: SignOff['expectedHold'] };
 type Actions = ReturnType<typeof useActions>;
 
 /** What the Changes tab can answer: the owner gate, or a decision the slice is held for. */
@@ -653,6 +662,7 @@ function holdOf({ tab, shown, projectId, actions, phone: touch, changes }: Pick<
   const { code } = status;
   if (code === 'waiting_owner') return <GateCard projectId={projectId} attachments={detail.attachments} worktree={changes.diff?.worktree ?? null} actions={actions} touch={touch} />;
   const found = detail.holdDetail;
+  if (code === 'owner_requested' && found?.code === code) return <CheckApproval detail={found} actions={actions} />;
   return <ReasonCard code={code} signOff={status.kind === 'waiting_owner' ? status.signOff : undefined} reason={status.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} touch={touch} />;
 }
 
@@ -747,12 +757,43 @@ const quota = (detail: HoldDetail | null, { again }: Controls): Way => {
 /** A failure's output, when the hold carries one. */
 const failure = (text: string | undefined): ReactNode => <FailureTail text={text ?? ''} />;
 
-function UncheckedChecks({ checks }: { readonly checks: readonly string[] }) {
+function nextDestination(target: SignOff['destination']): string {
+  switch (target.mode) {
+    case 'no_merge': return 'Next, this slice continues without a merge or pull request.';
+    case 'direct': return `Next, this slice merges directly into ${target.branch ?? 'the target branch'}.`;
+    case 'pull_request': return `Next, Relay opens a pull request into ${target.branch ?? 'the target branch'}${target.autoMerge ? ' with auto-merge enabled' : ''}.`;
+    case 'pr_fix': return `Next, Relay updates pull request #${target.number} on ${target.branch}.`;
+    case 'milestone_branch': {
+      const name = [target.code, target.branch].filter(Boolean).join(' · ');
+      return `Next, this slice joins the milestone branch${name ? ' (' + name + ')' : ''}. No pull request is opened yet.`;
+    }
+  }
+}
+
+function CheckApproval({ detail, actions }: { detail: SignOff; actions: Actions }) {
+  const { checks, expectedHold, destination } = detail;
+  const disabled = actions.busy || actions.submitted === JSON.stringify(expectedHold);
   return (
-    <>
-      <p>Review the changes and confirm that these checks are met.</p>
-      <ul className="list-disc pl-5 text-muted-foreground">{checks.map((check, at) => <li key={at}>{check}</li>)}</ul>
-    </>
+    <FlatGroup label="Checks to review" className="wrap-anywhere tabular-nums max-md:[&>h2]:px-0">
+      <ol className="divide-y divide-hairline">
+        {checks.map(check => (
+          <li key={check.checkId} className="space-y-1 py-2">
+            <div className="flex flex-wrap justify-between gap-1">
+              <strong className="whitespace-pre-wrap">{check.text}</strong>
+              <span className="caption">{check.status === 'failed' ? 'Failed' : 'No rule'}</span>
+            </div>
+            {check.proof && <p className="whitespace-pre-wrap text-muted-foreground">Proof requested · {check.proof}</p>}
+            {check.reason && <pre className="whitespace-pre-wrap font-mono text-xs">{check.reason}</pre>}
+          </li>
+        ))}
+      </ol>
+      <p className="py-2">{nextDestination(destination)}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="primary" size="md" disabled={disabled || !checks.length}
+          onClick={() => void actions.resolve({ of: 'failure', settle: 'accept', expectedHold })}>Approve checks</Button>
+        <Button variant="outline" size="md" disabled={disabled} onClick={() => void actions.resolve({ of: 'failure', settle: 'retry', expectedHold })}>Retry</Button>
+      </div>
+    </FlatGroup>
   );
 }
 
@@ -766,10 +807,11 @@ const WAYS: Readonly<Record<CardCode, (detail: HoldDetail | null, controls: Cont
   merge_failed: mergeFailed,
   quota,
   baseline_failing: (detail, { again, reason }) => ({ controls: again, body: failure(beyond(of(detail, 'baseline_failing')?.summary, reason)) }),
-  // Unruled checks only wait for the owner's sign-off: approving rules them met, so Resume would only hold on them again.
-  owner_requested: (_, { again, settle, signOff }) => signOff
-    ? { controls: [settle(signOff.action, 'accept', 'primary'), again], body: <UncheckedChecks checks={signOff.checks} /> }
-    : { controls: again },
+  // Legacy reasons identify a sign-off but cannot authorize one without a current snapshot.
+  owner_requested: (_, { again, signOff }) => ({
+    controls: again,
+    body: signOff && <p>Retry to get the current checks before approving.</p>,
+  }),
   stopped: () => ({ controls: null }),
 };
 

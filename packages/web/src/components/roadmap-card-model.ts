@@ -152,12 +152,13 @@ function groupHead(
 }
 
 function rowOf(change: SliceChange, live: ScopeSlice | undefined, milestoneCode: string | null, loaded: boolean): Row {
+  const status = live === undefined ? null : sliceStatusOf(live);
   // a quick task sits in no milestone, so it has no code
   const code = live === undefined || live.milestoneId === null ? null : `${milestoneCode ?? '—'} · ${live.position}`;
   return {
     sliceId: change.sliceId, title: live?.title ?? change.title, mark: markOf(change.op, live, loaded), code,
     workflowSlug: live?.workflowSlug ?? change.workflowSlug ?? null, live: live ?? null,
-    status: live === undefined ? null : sliceStatusOf(live),
+    status: status && { ...status, label: statusWords(status) },
   };
 }
 
@@ -177,10 +178,10 @@ export function summaryLine({ milestones, slices }: Changes): string {
   ].filter((part): part is string => part !== false).join(' · ');
 }
 
-/** How many of the card's live slices are merged: `20 of 20 merged`; null when none is live. */
+/** How many of the card's live slices are complete: `20 of 20 complete`; null when none is live. */
 export function mergedLine(rows: readonly Row[]): string | null {
   const statuses = rows.flatMap((row) => (row.status === null ? [] : [row.status]));
-  return statuses.length === 0 ? null : `${statuses.filter(isDone).length} of ${statuses.length} merged`;
+  return statuses.length === 0 ? null : `${statuses.filter(isDone).length} of ${statuses.length} complete`;
 }
 
 /** A span of time in words: `9 s`, `10 min`, `2 h`, `3 d`. */
@@ -193,11 +194,11 @@ function span(ms: number): string {
   return hours < 24 ? `${hours} h` : `${Math.floor(hours / 24)} d`;
 }
 
-/** How long a slice took or has run: `Plan to merged in 10 min · merging took 9 s`; null before it starts. */
+/** How long a slice took or has run: `Completed in 10 min · delivery took 9 s`; null before it starts. */
 export function timingLine({ timing }: ScopeSlice, status: SliceStatus, now: number): string | null {
   if (isDone(status) && timing.endedAt !== null) {
-    const took = `Plan to merged in ${span(timing.endedAt - timing.createdAt)}`;
-    return timing.mergeMs === null ? took : `${took} · merging took ${span(timing.mergeMs)}`;
+    const took = `Completed in ${span(timing.endedAt - timing.createdAt)}`;
+    return timing.mergeMs === null ? took : `${took} · delivery took ${span(timing.mergeMs)}`;
   }
   return timing.startedAt === null ? null : `Started ${span(now - timing.startedAt)} ago`;
 }
@@ -214,11 +215,11 @@ export const isMergeStep = (step: { readonly name: string; readonly type?: strin
 
 /**
  * A step's name in the owner's words: the shared label for a recovery step (`rebase_repair` stays "Merge repair" in
- * history), "Check & merge" for a merge step that checks (it reads "Merge" with a "Checks off" chip when they are off).
+ * history), "Check & deliver" for a merge step that checks (it reads "Deliver" with a "Checks off" chip when they are off).
  */
 export function stepTitle(name: string, type: string | undefined, checksOff: boolean | undefined): string {
   if (RESERVED_STEP_NAMES.some((reserved) => reserved === name)) return ownerLabel('step', name);
-  if (isMergeStep({ name, type })) return checksOff === true ? 'Merge' : 'Check & merge';
+  if (isMergeStep({ name, type })) return checksOff === true ? 'Deliver' : 'Check & deliver';
   return stepLabel(name);
 }
 
@@ -238,6 +239,7 @@ const CHECKS_FAILING_HOLD = /^The build (?:still )?fails (?:its tests|the projec
  * What a slice's badge says: live merge progress in place of "Running" and "Checks still failing" for a merge held on failing tests.
  */
 export function statusWords(status: SliceStatus, mergeActivity?: MergeActivity): string {
+  if (status.kind === 'merged') return 'Complete locally';
   if (status.kind === 'building' && mergeActivity !== undefined) return mergeActivityLabel(mergeActivity);
   return status.kind === 'waiting_owner' && status.code === 'merge_failed' && CHECKS_FAILING_HOLD.test(status.reason)
     ? 'Checks still failing' : status.label;
@@ -253,7 +255,7 @@ const BREAKDOWN: readonly { readonly key: Exclude<keyof Counts, 'total'>; readon
   { key: 'waitingOwner', word: 'need you', kind: 'waiting_owner' },
   { key: 'held', word: 'held', kind: 'held' },
   { key: 'stopped', word: 'stopped', kind: 'stopped' },
-  { key: 'completed', word: 'merged', kind: 'merged' },
+  { key: 'completed', word: 'complete', kind: 'merged' },
   { key: 'released', word: 'released', kind: 'released' },
 ];
 

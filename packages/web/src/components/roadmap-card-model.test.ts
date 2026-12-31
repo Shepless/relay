@@ -35,13 +35,14 @@ test('step and status words come from the shared owner labels', () => {
   expect(['resolve_conflict', 'check_repair', 'post_rebase_repair', 'rebase_repair'].map((name) => stepTitle(name, 'repair', undefined)))
     .toEqual(['Conflict resolution', 'Check repair', 'Post-rebase repair', 'Merge repair']);
   expect([stepTitle('merge', 'merge', undefined), stepTitle('merge', 'merge', true), stepTitle('fix-review', 'agent', undefined)])
-    .toEqual(['Check & merge', 'Merge', 'Fix review']);
+    .toEqual(['Check & deliver', 'Deliver', 'Fix review']);
 
   const hold = (code: 'waiting_owner' | 'owner_requested' | 'merge_failed' | 'needs_decision', reason = 'why') =>
     sliceStatusOf({ state: 'active', hold: { code, reason, since: 1 }, nextRetryAt: null });
   const building = sliceStatusOf({ state: 'active', hold: null, nextRetryAt: null });
   expect(statusWords(building, { phase: 'queued', count: 2 })).toBe('Queued behind 2 slices');
   expect(statusWords(building)).toBe('Running');
+  expect(statusWords(sliceStatusOf({ ...live(1, M1), state: 'completed' }))).toBe('Complete locally');
   expect([
     statusWords(hold('owner_requested', 'Confirm these checks before merging: Empty state copy')),
     statusWords(hold('owner_requested', 'Checks not ruled: copy (Empty state copy)')),

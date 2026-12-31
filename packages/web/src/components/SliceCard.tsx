@@ -10,7 +10,7 @@ import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import { WorkTypeLabel, workTypeFromSlug, SLICE_STATUS_TONE } from './relay/Status';
 import { ChecksOffChip, RailSliceTrack, slotWaitLabel, SliceStepTrack, SliceTrack, useNow, useRailSlice } from './SliceStepTrack';
-import { statusWords, stepLabel, timingLine, type ScopeSlice } from './roadmap-card-model';
+import { isSignoffHold, statusWords, stepLabel, timingLine, type ScopeSlice } from './roadmap-card-model';
 import { useEffect, useState } from 'react';
 import { Sheet } from './relay/Templates';
 import { Button } from './relay/Button';
@@ -150,18 +150,14 @@ function SliceMetadata({ slice, status, children }: {
 function SliceProgress({ slice, status, projectId, readOnly }: {
   slice: ScopeSlice; status: Status; projectId: string | null; readOnly: boolean | undefined;
 }) {
-  const signOff = status.kind === 'waiting_owner' ? status.signOff : undefined;
   const decision = status.kind === 'waiting_owner' && status.code === 'needs_decision';
   return <>
-    {'reason' in status && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(signOff ? signOff.heading + ': ' + signOff.checks.join('; ') : status.reason)}</p>}
+    {'reason' in status && !isSignoffHold(status) && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(status.reason)}</p>}
     {!decision && <>
       {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
       <LiveTrack slice={slice} projectId={projectId} status={status} />
     </>}
-    {projectId && !readOnly && <>
-      {signOff && <SignOff projectId={projectId} sliceId={slice.sliceId} label={signOff.action} />}
-      {decision && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}
-    </>}
+    {projectId && !readOnly && decision && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}
   </>;
 }
 
@@ -187,20 +183,6 @@ export function LiveSliceCard({ slice, code, projectId, readOnly, open, children
       </div>
     </div>
   );
-}
-
-function SignOff({ projectId, sliceId, label }: { projectId: string; sliceId: SliceId; label: string }) {
-  const socket = useTransport();
-  const action = useCardAction();
-  const [resolved, setResolved] = useState(false);
-  return <>
-    <CardActions>
-      <Button size="sm" variant="primary" disabled={action.pending || resolved} onClick={() => action.run(
-        () => socket.call('pipeline.resolve', { sliceId, of: 'failure', settle: 'accept' }, projectId), () => setResolved(true),
-      )}>{label}</Button>
-    </CardActions>
-    <CardError error={action.error} />
-  </>;
 }
 
 function Decision({ projectId, sliceId }: { projectId: string; sliceId: SliceId }) {
