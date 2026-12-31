@@ -139,6 +139,10 @@ function validMessage(message: Message): boolean {
   if (message.jsonrpc !== undefined && message.jsonrpc !== '2.0') return false;
   if (message.id != null && typeof message.id !== 'number' && typeof message.id !== 'string') return false;
   if ('method' in message) return typeof message.method === 'string' && !('result' in message || 'error' in message);
+  return validResponse(message);
+}
+
+function validResponse(message: Message): boolean {
   if (message.id === undefined) return false;
   if (!('error' in message)) return 'result' in message && message.id !== null;
   return !('result' in message) && typeof message.error?.code === 'number' && typeof message.error.message === 'string';
@@ -240,11 +244,11 @@ export class JsonRpcPeer {
       return;
     }
     if (typeof message.method === 'string') {
-      if (message.id === undefined || message.id === null) this.handlers.notification(message.method, message.params);
+      if (message.id == null) this.handlers.notification(message.method, message.params);
       else void this.answer(message.id, message.method, message.params);
       return;
     }
-    if (message.id === undefined || message.id === null) return;
+    if (message.id == null) return;
     const call = this.pending.get(message.id);
     if (!call) return;
     this.pending.delete(message.id);
