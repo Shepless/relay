@@ -6,10 +6,16 @@ import { expect, test } from 'vitest';
 import { plainConnection } from '../global/fixture';
 import type { SqlConnection } from '../migrations/runner';
 import { readFailureVerdictStats, readModelCacheStats, readSpendBreakdown, readTimeSplit } from './efficiency-breakdown';
-import { migratedProjectDb } from './fixture';
+import { primaryLeadDb } from './fixture';
 
 const WINDOW = { since: 1_000, until: 2_000 };
 const MILLION = 1_000_000;
+
+function efficiencyDb(): DatabaseSync {
+  const db = primaryLeadDb();
+  db.exec("UPDATE sessions SET runner_kind = 'agy', model_id = 'gemini-4-neon' WHERE is_primary_lead = 1");
+  return db;
+}
 
 /**
  * One of everything inside `WINDOW` (and a dispatch, a turn, a check and an event outside it, which no reader may count):
@@ -22,7 +28,7 @@ const MILLION = 1_000_000;
  *     one never costed on its session's priced model, and one with no tokens.
  */
 function smallProject(): DatabaseSync {
-  const db = migratedProjectDb();
+  const db = efficiencyDb();
   /** A dispatch that started at 1500 and ended at 1600, with `columns` beside the ones every dispatch has. */
   const dispatch = (id: string, run: string, step: string, type: string, columns: Record<string, string | number>): string =>
     `INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at, ended_at, ${Object.keys(columns).join(', ')})
@@ -34,8 +40,7 @@ function smallProject(): DatabaseSync {
     INSERT INTO runs (id, slice_id, objective, pipeline_json, state, workflow_slug, workflow_kind, created_at, updated_at) VALUES
       ('rd', 's1', 'Build', '[]', 'done', 'feature', 'delivery', 1, 1), ('rp', NULL, 'Think', '[]', 'done', 'research', 'thinking', 1, 1),
       ('rr', NULL, 'Release', '[]', 'done', 'release', 'release', 1, 1), ('rw', NULL, 'Work', '[]', 'done', NULL, NULL, 1, 1);
-    INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES
-      ('lead', 'Lead', 'agy', 'gemini-4-neon', 'open', 1, 1), ('ws', 'Worker', 'codex', NULL, 'open', 1, 1);
+    INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('ws', 'Worker', 'codex', 'open', 1, 1);
     ${dispatch('d1', 'rd', 'build', 'agent', { ...delivery, runner_kind: 'claude', model_id: 'opus', cost_usd: 1, cost_source: 'reported', telemetry_quality: 'full', active_ms: 100, wait_ms: 10, input_tokens: 400, cache_read_tokens: 500, cache_write_tokens: 100 })}
     ${dispatch('d2', 'rd', 'review', 'review', { ...delivery, runner_kind: 'agy', model_id: 'gemini-4-neon', cost_usd: 0.5, cost_source: 'estimated', verdict: 'approve', active_ms: 40, wait_ms: 5 })}
     ${dispatch('d3', 'rd', 'repair', 'repair', { ...delivery, runner_kind: 'claude', model_id: 'opus', verdict: 'changes_needed', failure_kind: 'tool_blocked_blank', active_ms: 60 })}
@@ -88,7 +93,6 @@ test('readSpendBreakdown() counts every category and sums saved dollars, split i
   // Only d1 reported its cache (full telemetry): 500 read of 400 + 500 + 100 prompt tokens. d7's partial telemetry read none.
   expect(spend.categories.find((row) => row.category === 'delivery')?.cacheHitRate).toBe(0.5);
   expect(spend.categories.find((row) => row.category === 'worker')?.cacheHitRate).toBeNull();
-  db.close();
 });
 
 test('readTimeSplit() splits checks by phase, drops docs-scoped-check, and finds queue and hold waits in the events', () => {
@@ -117,12 +121,11 @@ test('readTimeSplit() splits checks by phase, drops docs-scoped-check, and finds
   expect(readTimeSplit(plainConnection(db), WINDOW, 1_950)).toMatchObject({ initialCheckMs: 2_200, mergeRetestMs: 0 });
   basis.run('rebased');
   expect(readTimeSplit(plainConnection(db), WINDOW, 1_950)).toMatchObject({ initialCheckMs: 1_500, mergeRetestMs: 700 });
-  db.close();
 });
 
 /** Slices `ids` of one milestone, all `planned`, with `events` as `[slice, kind, to_state, at]` in the order they happened. */
 function history(ids: readonly string[], events: readonly (readonly [string, string, string, number])[]): DatabaseSync {
-  const db = migratedProjectDb();
+  const db = primaryLeadDb();
   db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m', 'M', 1, 1, 1);
     INSERT INTO slices (id, milestone_id, title, position, created_at, updated_at) VALUES ${ids.map((id, i) => `('${id}', 'm', '${id}', ${i}, 1, 1)`).join(', ')};
     INSERT INTO pipeline_events (slice_id, kind, to_state, at) VALUES ${events.map(([s, kind, to, at]) => `('${s}', '${kind}', '${to}', ${at})`).join(', ')};`);
@@ -153,7 +156,6 @@ test('readTimeSplit() splits queue waits at the last prerequisite and measures o
   expect(split.parallelism).toEqual({
     avgConcurrency: 1.8, peakConcurrency: 2, singleSlicePct: 20, depWaitMs: 500, readyWaitMs: split.queueWaitMs - 500, slicesBuilt: 4,
   });
-  db.close();
 });
 
 test('readTimeSplit() counts an unmet or later-met prerequisite as blocking the whole wait, over a requeue too', () => {
@@ -165,7 +167,6 @@ test('readTimeSplit() counts an unmet or later-met prerequisite as blocking the 
   set(db, 'dep', 'completed');
   db.exec("INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES ('a', 'dep')");
   expect(read(db).parallelism).toMatchObject({ depWaitMs: 200, readyWaitMs: 0, slicesBuilt: 1 });
-  db.close();
 });
 
 test('readTimeSplit() keeps the wait totals and drops the estimate when the history is inconsistent or too long', () => {
@@ -173,14 +174,12 @@ test('readTimeSplit() keeps the wait totals and drops the estimate when the hist
   // The row says \`planned\`, yet its latest event left it building.
   expect(read(inconsistent)).toMatchObject({ queueWaitMs: 200 });
   expect(read(inconsistent)).not.toHaveProperty('parallelism');
-  inconsistent.close();
 
   const long = history(['a'], [['a', 'queued', 'queued', 1_100]]);
   long.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
     INSERT INTO pipeline_events (slice_id, kind, to_state, at) SELECT 'a', 'retry', 'queued', 1100 + (i > 1) * 100 FROM n;`);
   expect(read(long)).toMatchObject({ queueWaitMs: 900 });
   expect(read(long)).not.toHaveProperty('parallelism');
-  long.close();
 });
 
 test('readFailureVerdictStats() counts a retired failure kind as stored, and each verdict', () => {
@@ -196,7 +195,6 @@ test('readFailureVerdictStats() counts a retired failure kind as stored, and eac
     ],
   });
   expect(readFailureVerdictStats(plainConnection(db), { since: 0, until: 1 })).toEqual({ failures: [], verdicts: [] });
-  db.close();
 });
 
 test('readModelCacheStats() reads the cache only where it was reported, and adds only saved costs', () => {
@@ -211,7 +209,6 @@ test('readModelCacheStats() reads the cache only where it was reported, and adds
   ]);
   expect(models[3]).toMatchObject({ model: 'gpt-5', outputTokens: 20, thoughtTokens: 900_000 });
   expect(models[2]).toMatchObject({ inputTokens: 400, cacheReadTokens: 500, cacheWriteTokens: 100 });
-  db.close();
 });
 
 // ── Plans and budgets on 10,000 rows ─────────────────────────────────────────────────────────────────────────────
@@ -223,13 +220,12 @@ const ROWS = 10_000;
  * chat turns, check runs (initial, merge and baseline) and queue and hold events, so the window `[4000, 5000)` is a tenth.
  */
 function bigProject(): DatabaseSync {
-  const db = migratedProjectDb();
+  const db = efficiencyDb();
   db.exec(`
     INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m', 'M', 1, 1, 1);
     INSERT INTO slices (id, milestone_id, title, position, created_at, updated_at) VALUES ('s', 'm', 'S', 1, 1, 1);
     INSERT INTO runs (id, slice_id, objective, pipeline_json, state, workflow_slug, workflow_kind, created_at, updated_at) VALUES
       ('rd', 's', 'B', '[]', 'done', 'feature', 'delivery', 0, 0), ('rp', NULL, 'P', '[]', 'done', 'research', 'thinking', 0, 0), ('rw', NULL, 'W', '[]', 'done', NULL, NULL, 0, 0);
-    INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES ('lead', 'Lead', 'agy', 'gemini-4-neon', 'open', 0, 0);
     WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ${ROWS - 1})
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, workflow_slug, workflow_kind, runner_kind, model_id, state, verdict, failure_kind,
         cost_usd, cost_source, telemetry_quality, input_tokens, cache_read_tokens, active_ms, created_at, updated_at, ended_at)
@@ -289,5 +285,4 @@ test('on 10,000 rows every reader goes through its indexes, with no table scan a
   // 1000 chat turns (500 reported at $1, the rest never costed) and 1000 dispatches at $1 each when costed.
   expect(spend.categories.find((row) => row.category === 'lead_chat')).toMatchObject({ turns: 1_000, reportedCostUsd: 500 });
   expect(spend.categories.reduce((sum, row) => sum + row.dispatches, 0)).toBe(1_000);
-  db.close();
 });

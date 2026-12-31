@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vitest';
 import { plainConnection } from '../global/fixture';
-import { migratedProjectDb, seedProject } from '../project/fixture';
+import { migratedProjectDb, primaryLeadDb, seedPrimaryLead, seedProject } from '../project/fixture';
 import { migrate } from './runner';
 import { PROJECT_MIGRATIONS } from './project';
 
@@ -12,10 +12,6 @@ const healthy = (db: DatabaseSync): void => {
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 };
 
-const session = (db: DatabaseSync, id: string, primary = 0, ended: number | null = null): void => {
-  db.prepare(`INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at, ended_at)
-    VALUES (?, 'Lead', 'claude', ?, 'idle', 1, 1, ?)`).run(id, primary, ended);
-};
 /** Turn `n` of chat `chat`, ending at time `n * 10` with `used` tokens of `size` in context. */
 const turn = (db: DatabaseSync, chat: string, n: number, used: number | null, size: number | null = 200_000, state = 'done'): void => {
   db.prepare(`INSERT INTO turns (session_id, ordinal, source, state, context_used, context_size, created_at, ended_at)
@@ -38,7 +34,9 @@ test('an empty 038 project upgrades once, with its records left to be indexed', 
 test('a populated 038 project keeps its rows and counts the open primary Lead\'s unexplained context drops', () => {
   const db = migratedProjectDb(BEFORE);
   seedProject(db);
-  session(db, 'old', 0, 5);
+  // Before handover, an ended chat could still carry the reserved Lead name.
+  db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at, ended_at)
+    VALUES ('old', 'Lead', 'claude', 0, 'idle', 1, 1, 5)`);
   // Counted: 1→2 and 8→10 (across a failed turn and one with no measure).
   turn(db, 'lead', 1, 150_000);
   turn(db, 'lead', 2, 40_000);
@@ -73,8 +71,10 @@ test('a populated 038 project keeps its rows and counts the open primary Lead\'s
 });
 
 test('the new tables and columns refuse a second preparation, a duplicated or self link and malformed rows, and follow their foreign keys', () => {
-  const db = migratedProjectDb();
-  for (const id of ['a', 'b', 'c', 'd']) session(db, id);
+  const db = primaryLeadDb('d');
+  const history = db.prepare(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, ended_at)
+    VALUES (?, 'Lead history', 'claude', 'closed', 1, 1, 1)`);
+  for (const id of ['a', 'b', 'c']) history.run(id);
   db.exec(`INSERT INTO items (id, session_id, item_key, ordinal, kind, created_at, updated_at) VALUES
     (1, 'b', 'lead_handover', 1, 'lead_handover', 1, 1), (2, 'd', 'lead_handover', 1, 'lead_handover', 1, 1);
     INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (1, 'a', 1, 'owner', 'done', 1)`);
@@ -110,11 +110,10 @@ test('the new tables and columns refuse a second preparation, a duplicated or se
   db.exec(mail);
   expect(() => db.exec(mail)).toThrow(/UNIQUE/);
   healthy(db);
-  db.close();
 });
 
 test('each handover lookup searches its index', () => {
-  const db = migratedProjectDb();
+  const db = primaryLeadDb();
   const open = "state IN ('done', 'completed') AND source IN ('owner', 'user', 'answer', 'retry', 'steer', 'system') AND replaced_kind IS NULL";
   const lookups: readonly (readonly [sql: string, index: string])[] = [
     [`SELECT id FROM items WHERE session_id = ? AND kind = 'question' AND CASE WHEN json_valid(payload_json) THEN payload_json ->> 'state' IN ('answered', 'skipped')
@@ -141,12 +140,10 @@ test('each handover lookup searches its index', () => {
     expect(plan, sql).toMatch(new RegExp(`SEARCH \\w+ USING (COVERING )?INDEX ${index} `));
     expect(plan, sql).not.toMatch(/SCAN|TEMP B-TREE/);
   }
-  db.close();
 });
 
 test('a switchover that fails part way rolls back whole, leaving the old primary and its addresses', () => {
-  const db = migratedProjectDb();
-  session(db, 'a', 1);
+  const db = primaryLeadDb('a');
   db.exec(`UPDATE sessions SET draft_text = 'unsent' WHERE id = 'a';
     INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES ('a', 'report', 'x', 1);
     INSERT INTO lead_background VALUES ('review', 'run', 1, '{}'); INSERT INTO lead_watch VALUES ('review', 'run', 'a');
@@ -155,14 +152,13 @@ test('a switchover that fails part way rolls back whole, leaving the old primary
   const before = state();
 
   expect(() => plainConnection(db).transaction(() => {
-    db.exec("UPDATE sessions SET is_primary_lead = 0, ended_at = 2, draft_text = '' WHERE id = 'a'");
-    session(db, 'b', 1);
+    db.exec("UPDATE sessions SET agent_name = 'Lead history', is_primary_lead = 0, state = 'closed', ended_at = 2, draft_text = '' WHERE id = 'a'");
+    seedPrimaryLead(db, 'b');
     db.exec(`INSERT INTO items (id, session_id, item_key, ordinal, kind, created_at, updated_at) VALUES (1, 'b', 'lead_handover', 1, 'lead_handover', 2, 2);
       UPDATE agent_mail SET recipient_session_id = 'b'; UPDATE lead_watch SET session_id = 'b';
       UPDATE lead_handover SET phase = 'committed', finished_at = 2, target = 'b', brief_id = 1`);
-    session(db, 'c', 1); // a second primary
+    seedPrimaryLead(db, 'c'); // a second primary
   })).toThrow(/UNIQUE/);
   expect(state()).toEqual(before);
   healthy(db);
-  db.close();
 });

@@ -1,7 +1,11 @@
 // Test-only: never imported by a program.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { onTestFinished } from 'vitest';
 import { migratedGlobalDb } from '../global/fixture';
-import { PROJECT_MIGRATIONS } from '../index';
+import { openProjectDatabase, PROJECT_MIGRATIONS } from '../index';
 import type { Migration } from '../migrations/runner';
 
 /**
@@ -12,12 +16,31 @@ export function migratedProjectDb(migrations: readonly Migration[] = PROJECT_MIG
   return migratedGlobalDb(migrations);
 }
 
+export function seedPrimaryLead(db: DatabaseSync, id = 'lead'): void {
+  db.prepare(`INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at)
+    VALUES (?, 'Lead', 'claude', 1, 'open', 1, 1)`).run(id);
+}
+
+/** Use the shared schema template for live chats, leaving older migration fixtures in control of their own rows. */
+export function primaryLeadDb(id = 'lead'): DatabaseSync {
+  const dir = mkdtempSync(join(tmpdir(), 'lead-'));
+  let db: DatabaseSync | undefined;
+  onTestFinished(() => {
+    db?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  db = openProjectDatabase(join(dir, 'project.db')).db;
+  seedPrimaryLead(db, id);
+  return db;
+}
+
 /**
  * One row in every table, linked the way the engine links them: milestone `m1` with slice `s1` (depending on `s2`),
  * its run `r1` led by session `lead`, dispatch `d1` on worktree `w1`, worker session `w` with turn 1 and item 1
  * (payload in a blob), mail from `w` to `lead`, check run 1, file change, release `rel1`, and knowledge and ops rows.
  */
 export function seedProject(db: DatabaseSync): void {
+  seedPrimaryLead(db);
   db.exec(`
     INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Storage', 1, 1, 1);
     INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
@@ -28,8 +51,6 @@ export function seedProject(db: DatabaseSync): void {
     INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES ('s1', 's2');
     INSERT INTO slice_checklist (slice_id, position, text) VALUES ('s1', 1, 'Write the migration');
     INSERT INTO acceptance_checks (id, slice_id, check_key, position, text) VALUES (1, 's1', 'integrity', 1, 'Checks pass');
-    INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at)
-      VALUES ('lead', 'Lead', 'claude', 1, 'open', 1, 1);
     INSERT INTO runs (id, slice_id, lead_session_id, objective, pipeline_json, state, created_at, updated_at)
       VALUES ('r1', 's1', 'lead', 'Build it', '[]', 'active', 1, 1);
     INSERT INTO worktrees (id, run_id, kind, path, base_commit, state, created_at) VALUES ('w1', 'r1', 'build', '/wt/1', 'abc', 'ready', 1);

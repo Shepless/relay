@@ -6,7 +6,7 @@ import { FAILURE_KINDS, HOLD_CODES, isId, LIFECYCLE_STATES } from '@relay-v3/con
 import { afterEach, expect, test } from 'vitest';
 import { plainConnection } from '../global/fixture';
 import { migrate, openProjectDatabase, PROJECT_MIGRATIONS, readOnboarding, writeProjectSetup, readProjectChecks, writeProjectChecks } from '../index';
-import { count, migratedProjectDb, seedProject } from './fixture';
+import { count, migratedProjectDb, seedPrimaryLead, seedProject } from './fixture';
 
 const TABLES = [
   ...['milestones', 'slices', 'slice_dependencies', 'slice_checklist', 'acceptance_checks'],
@@ -817,7 +817,8 @@ test('031 creates STRICT chat_reminders with session FK cascade, checks, and ind
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
-  db.exec("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('s-rem', 'Lead', 'claude', 'open', 1, 1)");
+  seedPrimaryLead(db);
+  db.exec("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('s-rem', 'Coder', 'claude', 'open', 1, 1)");
   const add = db.prepare(`INSERT INTO chat_reminders (id, session_id, note, cron_expr, due_at, enabled, fire_count, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)`);
   add.run('rem-1', 's-rem', 'Check CI', null, 500, 1, 0);
@@ -842,6 +843,8 @@ test('031 creates STRICT chat_reminders with session FK cascade, checks, and ind
 
   db.exec("DELETE FROM sessions WHERE id = 's-rem'");
   expect(db.prepare('SELECT count(*) AS n FROM chat_reminders').get()).toEqual({ n: 0 });
+  expect(db.prepare('SELECT id, agent_name, is_primary_lead FROM sessions').all())
+    .toEqual([{ id: 'lead', agent_name: 'Lead', is_primary_lead: 1 }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   db.close();
 });
