@@ -5,6 +5,7 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { gitRecords, runGitBytes } from '../git/git';
+import { isReservedPath } from './draft';
 import { matchSource } from './match';
 
 const git = ['--no-replace-objects', '--no-optional-locks'];
@@ -145,7 +146,7 @@ export async function scanOutside(repo: string, base: string | null, rows: reado
     }
   }
   const patterns = [...rules.keys()];
-  const needsContent = (path: string) => rows.some(row => row.protectedPatterns.length > 0 && !ownsPath(row, path));
+  const needsContent = (path: string) => !isReservedPath(path) && rows.some(row => row.protectedPatterns.length > 0 && !ownsPath(row, path));
   function visit(path: string, bytes: Buffer) {
     stop.throwIfAborted();
     hash.update(JSON.stringify([path, bytes.length])).update(bytes);

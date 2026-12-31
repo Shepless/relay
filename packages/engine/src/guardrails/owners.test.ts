@@ -20,12 +20,13 @@ test('owners-lookup-service seeds pinned per-rule counts and previews newly expo
   const asset = 'io/asset.bin';
   const base = commit(repo, {
     'io/run': 'open(); open()', [asset]: '\0'.repeat(3 * 1024 * 1024),
-    'io2/relay-client.ts': 'open(); open() // close()', binary: 'close()\0',
+    'io2/client.ts': 'open(); open() // close()', binary: 'close()\0',
+    '.relay/setup.js': 'open()', 'relay-big.bin': 'x'.repeat(3 * 1024 * 1024),
   });
-  writeFileSync(join(repo, 'io2/relay-client.ts'), 'close()');
-  const second = { ...row, id: 'other', job: 'Other', paths: ['io2/relay-client.ts', asset], protectedPatterns: ['open('] };
-  const bad = { base, expectedRev: 0, rows: [{ ...row, paths: ['io/', 'IO/', 'link/', 'io2/relay-client.ts/'] }] };
-  expect((await service.preview(bad)).missing).toMatchObject([{ path: 'IO/' }, { path: 'link/' }, { path: 'io2/relay-client.ts/' }]);
+  writeFileSync(join(repo, 'io2/client.ts'), 'close()');
+  const second = { ...row, id: 'other', job: 'Other', paths: ['io2/client.ts', asset], protectedPatterns: ['open('] };
+  const bad = { base, expectedRev: 0, rows: [{ ...row, paths: ['io/', 'IO/', 'link/', 'io2/client.ts/'] }] };
+  expect((await service.preview(bad)).missing).toMatchObject([{ path: 'IO/' }, { path: 'link/' }, { path: 'io2/client.ts/' }]);
   await expect(service.saveApproved(bad)).rejects.toThrow(/path/);
   const saved = await service.saveApproved({ base, expectedRev: 0, rows: [row, second] });
   expect(saved.rows.map(item => item.counts)).toEqual([

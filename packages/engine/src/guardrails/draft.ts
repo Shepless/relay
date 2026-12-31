@@ -17,8 +17,13 @@ const hostingMetadata = /^(?:\.(?:github|gitlab)\/CODEOWNERS|\.github\/(?:workfl
 
 type Draft = { hasCode: boolean; rows: SubsystemOwner[] } | { hasCode: null; rows: []; error: string };
 
+/** Relay never reads its own reserved names in user repos. */
+export function isReservedPath(path: string) {
+  return reserved.test(path);
+}
+
 function isMetadata(path: string) {
-  return reserved.test(path) || metadata.test(path) || hostingMetadata.test(path);
+  return isReservedPath(path) || metadata.test(path) || hostingMetadata.test(path);
 }
 
 function treeEntries(records: string[]) {

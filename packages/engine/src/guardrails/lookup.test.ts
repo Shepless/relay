@@ -11,18 +11,19 @@ test('owners-lookup-service pages one live job, binds cursors to content and ref
   const list = { rev: 1, rows: [io, { ...io, id: 'other', job: 'Other', paths: ['other/', 'io/asset.bin'], protectedPatterns: ['send('] }] };
   const base = commit(repo, {
     'io/asset.bin': '\0'.repeat(3 * 1024 * 1024),
-    'io/run': 'open()', 'io2/relay-client.ts': 'send()', removed: 'open()', '.gitignore': 'ignored\n',
+    'io/run': 'open()', 'io2/client.ts': 'send()', removed: 'open()', '.gitignore': 'ignored\n',
   });
   unlinkSync(join(repo, 'removed'));
   writeFileSync(join(repo, 'ignored'), 'open()');
   writeFileSync(join(repo, 'staged'), 'open()');
   sh(repo, 'add', 'staged');
-  writeFileSync(join(repo, 'io2/relay-client.ts'), 'send()\nopen(); open()');
+  writeFileSync(join(repo, 'io2/client.ts'), 'send()\nopen(); open()');
   writeFileSync(join(repo, 'new file'), 'open()');
+  writeFileSync(join(repo, 'relay.config.js'), 'open()'.repeat(512 * 1024));
   const first = await lookupOwner(repo, list, 'io', { limit: 2 });
   expect(first).toMatchObject({ paths: ['io/'], total: 4, sites: [
-    { path: 'io2/relay-client.ts', pattern: 'open(', line: 2, column: 1 },
-    { path: 'io2/relay-client.ts', pattern: 'open(', line: 2, column: 9 },
+    { path: 'io2/client.ts', pattern: 'open(', line: 2, column: 1 },
+    { path: 'io2/client.ts', pattern: 'open(', line: 2, column: 9 },
   ] });
   const cursor = first.nextCursor!;
   expect(await lookupOwner(repo, list, 'io', { cursor })).toMatchObject({
