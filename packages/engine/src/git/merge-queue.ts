@@ -2,7 +2,8 @@
 // runner hands out queue positions and dispatches only the head; this lands it, with the slices waiting behind it in one
 // check where it can (`merge-batch`), then frees the position and wakes the next head directly. A position is in
 // `project.db`, so a crash keeps the order; nothing polls.
-import type { MergePhase } from '@relay-v3/contract';
+import { isDeepStrictEqual } from 'node:util';
+import { DIFF_LIMITS, type MergePhase } from '@relay-v3/contract';
 import { readProjectChecks, writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { checksSignOffHold, hasOpenCheck, unruledChecks } from '../pipeline/acceptance-gate';
 import { readSliceDelivery, type DeliveryTarget, type PrFixTarget, type SliceDelivery } from '../pipeline/delivery-target';
@@ -15,7 +16,7 @@ import { backToBranch, changedPaths, currentBranch, gitTest, isAncestor, refOf, 
 import { enableAutoMerge, pushBranch, pushLeaseFor, readPullRequest, runCommand, upsertPullRequest, type RunCommand } from './github';
 import { publishBatch, recoverCarried, stackBatch } from './merge-batch';
 import { formatSliceBranch, pickAvailableBranch, resolveBranchContext } from './branch-name';
-import { ensureMilestoneBranch, fastForwardBranch, followPushedTip, mergedRange, pushIfConfigured, syncTargetBranch } from './milestone-branch';
+import { ensureMilestoneBranch, fastForwardBranch, followPushedTip, mergedRange, pushIfConfigured, serializePublication, syncTargetBranch } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
 
 /** The branch and range are saved together, including on milestone branches. */
@@ -286,27 +287,9 @@ export class MergeQueue implements StepAdapter {
     if (lane.branch !== null && (await this.recover(context, build, lane, lane.branch))) return this.landedEarlier(context, lane);
     // Already on the lane: a restart after landing but before the runner settled. Landing again would be a no-op.
     if (await isAncestor(repo, tip, main)) return this.finish(context, build, lane, main, false, unchecked);
-    const asIs = await this.landAsIs(context, build, lane, tip, unchecked);
-    if (asIs) return asIs;
+    const ready = unchecked ? await isAncestor(repo, main, tip) : await this.landsAsTested(context.runId, main, tip);
+    if (ready) return this.guardAndLand(context, build, branch, lane, tip, unchecked);
     return (unchecked ? null : await this.landBatch(context, build, branch, lane)) ?? this.landRebased(context, build, branch, lane, tip, unchecked);
-  }
-
-  /** Lands the build as it stands when main has not moved past what was tested (or checks are off); null when it needs a rebase or a check first. */
-  private async landAsIs(context: StepContext, build: Worktree, lane: Lane, tip: string, unchecked: boolean): Promise<StepResult | null> {
-    const repo = this.options.worktrees.project.repoDir;
-    const ready = unchecked ? await isAncestor(repo, lane.base, tip) : await this.landsAsTested(context.runId, lane.base, tip);
-    if (!ready) return null;
-    const blocked = await this.guardCandidate(context, build, lane.base, tip, 'as_built');
-    return blocked ?? this.signedOff(context, tip) ?? this.finish(context, build, lane, tip, false, unchecked);
-  }
-
-  /** Merge findings carry only rule keys. Keep paths and other repository text in the dispatch error. */
-  private async guardCandidate(context: StepContext, build: Worktree, from: string, to: string, basis: 'as_built' | 'rebased'): Promise<StepResult | null> {
-    const result = await checkGuardrails(this.options.conn, build.path, { from, to, materialized: true, signal: context.signal });
-    if (result.passed) return null;
-    if (result.failureKind === 'did_not_run') return failed(result.summary, result.failureKind);
-    this.record(context, null, { basis });
-    return { ...failed(result.summary, result.failureKind), findings: [...new Set(result.findings.map(finding => finding.rule))] };
   }
 
   /**
@@ -435,19 +418,25 @@ export class MergeQueue implements StepAdapter {
    * Where this slice lands (`delivery-target`): the target branch (`direct`), the milestone's branch, made with its
    * preview worktree on first use (`milestone_branch`), or the target branch as GitHub has it (`pull_request`).
    */
-  private async laneOf(sliceId: string): Promise<Lane> {
+  private async laneOf(sliceId: string, previous?: Lane): Promise<Lane> {
     const { conn, worktrees } = this.options;
     const delivery = this.deliveryOf(sliceId);
     const to = delivery.target;
     const target = worktrees.project.mainBranch;
     if (delivery.prFix) {
-      const base = await fetchRemoteBranch(worktrees, this.options.run ?? runCommand, delivery.prFix.branch);
+      // The non-forcing push itself checks for an intervening remote advance. Also reject a
+      // changed tracking ref if another fetch ran while we were testing.
+      const base = previous ? await refOf(worktrees.project.repoDir, `refs/remotes/origin/${delivery.prFix.branch}`)
+        : await fetchRemoteBranch(worktrees, this.options.run ?? runCommand, delivery.prFix.branch);
       if (base === null) throw new Error(`Could not read ${delivery.prFix.branch} from origin: nothing to put the fix onto`);
       return { mode: 'pull_request', target, branch: null, base, prFix: delivery.prFix, autoMerge: false, autoPush: false, standsInForBranch: false };
     }
     const lane = { mode: to.mode, target, autoMerge: delivery.autoMerge, autoPush: delivery.autoPush, standsInForBranch: delivery.standsInForBranch };
     if (to.mode === 'direct') return { ...lane, branch: target, base: await worktrees.mainHead() };
     if (to.mode === 'milestone_branch') {
+      if (previous?.milestoneId === to.milestone.id && previous.branch === to.milestone.branchName) {
+        return { ...previous, ...lane, base: await revParse(worktrees.project.repoDir, `refs/heads/${previous.branch}`) };
+      }
       const { branch, worktree } = await ensureMilestoneBranch(conn, worktrees, to.milestone);
       return { ...lane, branch, milestoneId: to.milestone.id, worktreeDir: worktree.path, base: await revParse(worktrees.project.repoDir, `refs/heads/${branch}`) };
     }
@@ -506,62 +495,74 @@ export class MergeQueue implements StepAdapter {
     if (signal.aborted || !this.options.conn.prepare(DISPATCH_OPEN).get(dispatchId)) endedBefore(signal, next);
   }
 
-  private async guardDetached(context: StepContext, build: Worktree, branch: string, main: string, basis: 'as_built' | 'rebased'): Promise<StepResult | null> {
-    let passed = false;
+  /** Keep the original branch until the detached candidate passes. Cleanup must survive cancellation. */
+  private async landRebased(context: StepContext, build: Worktree, branch: string, lane: Lane, tip: string, unchecked: boolean): Promise<StepResult> {
+    const { signal } = context;
+    const behind = !(await isAncestor(build.path, lane.base, tip));
+    signal.throwIfAborted();
     try {
-      const tip = await revParse(build.path, 'HEAD');
-      const blocked = await this.guardCandidate(context, build, main, tip, basis);
-      passed = blocked === null;
-      return blocked;
+      if (behind) {
+        this.record(context, 'rebasing');
+        const conflict = await this.rebase(build, branch, lane, signal);
+        if (conflict) return failed(`Gave way in the merge queue: ${conflict.why}`, 'merge_conflict', conflict.files);
+      } else {
+        await runGit(build.path, ['checkout', '--detach', '--quiet', tip], signal);
+      }
+      return await this.guardAndLand(context, build, branch, lane, tip, unchecked, { behind });
     } finally {
-      // A cancelled inspection must still put the original branch back.
-      if (!passed) await backToBranch(build.path, branch);
+      if (this.options.worktrees.buildFor(context.runId) && await currentBranch(build.path) !== `refs/heads/${branch}`) {
+        await backToBranch(build.path, branch, AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs));
+      }
     }
   }
 
-  /**
-   * Rebases the build onto `main` when main has moved under it (a build main already holds is checked at its own tip,
-   * never rewritten), tests it and lands it if it passes; gives way on a conflict. With project checks off, guardrails still run.
-   * The check ran "as built" only when nothing was rebased now and no recovery's rebase awaits its confirmation.
-   */
-  private async landRebased(context: StepContext, build: Worktree, branch: string, lane: Lane, tip: string, unchecked: boolean): Promise<StepResult> {
-    const { signal } = context;
-    const main = lane.base;
-    const behind = !(await isAncestor(this.options.worktrees.project.repoDir, main, tip));
-    const rebasedBefore = await pendingResolution(this.options.worktrees, context.runId);
-    if (behind) {
-      this.record(context, 'rebasing');
-      const conflict = await this.rebase(build, branch, lane, signal);
-      if (conflict) return failed(`Gave way in the merge queue: ${conflict.why}`, 'merge_conflict', conflict.files);
-    } else {
-      // Detached at the saved tip, so the branch keeps the tested commits until the check passes, as after a rebase.
-      await runGit(build.path, ['checkout', '--detach', '--quiet', tip], signal);
+  /** Only the optional project commands can reuse a previous pass. Every solo publication needs a fresh guard. */
+  private async guardAndLand(context: StepContext, build: Worktree, branch: string, lane: Lane, original: string,
+    unchecked: boolean, detached?: { behind: boolean }): Promise<StepResult> {
+    const { conn, worktrees } = this.options;
+    const { signal, runId } = context;
+    const basis = detached?.behind || await pendingResolution(worktrees, runId) ? 'rebased' : 'as_built';
+    const to = detached ? await revParse(build.path, 'HEAD') : original;
+    const guard = await checkGuardrails(conn, build.path, { from: lane.base, to, materialized: true, signal });
+    if (!guard.passed) {
+      this.record(context, null, { basis });
+      if (guard.failureKind === 'did_not_run') return failed(guard.summary, guard.failureKind);
+      return { ...failed(guard.summary, guard.failureKind), findings: [...new Set(guard.findings.map(finding => finding.rule))] };
     }
-    const basis = behind || rebasedBefore ? 'rebased' : 'as_built';
-    const blocked = await this.guardDetached(context, build, branch, main, basis);
-    if (blocked) return blocked;
-    if (!unchecked) {
+    const retested = !!detached && !unchecked;
+    if (retested) {
       this.record(context, basis === 'rebased' ? 'rechecking' : 'checking', { basis });
-      const retest = await this.options.retest({ ...build, baseCommit: main }, context);
-      if (!retest.passed) {
-        await backToBranch(build.path, branch, signal);
-        return failed(`Tests failed when re-tested before merging: ${retest.summary}`, retest.failureKind ?? 'tests_failed');
+      const retest = await this.options.retest({ ...build, baseCommit: lane.base }, context);
+      if (!retest.passed) return failed(`Tests failed when re-tested before merging: ${retest.summary}`, retest.failureKind ?? 'tests_failed');
+    } else {
+      this.record(context, null, { basis });
+    }
+
+    return serializePublication(conn, async () => {
+      this.assertOpen(context, 'publication');
+      const current = await this.laneOf(context.sliceId, lane);
+      const { ownerRev, utcDay } = guard.basis;
+      const ref = `refs/heads/${branch}`;
+      if (!isDeepStrictEqual(current, lane) || await refOf(build.path, ref) !== original ||
+          await revParse(build.path, 'HEAD') !== guard.basis.to ||
+          conn.prepare('SELECT owners_rev FROM project_settings WHERE id = 1').get()?.['owners_rev'] !== ownerRev ||
+          new Date().toISOString().slice(0, 10) !== utcDay) {
+        return { outcome: 'requeue', summary: 'The build, destination or guardrails changed. Checking again.' };
       }
-    }
-    // The rebased tree passed: drop what the test run left (keeping ignored installs) and move the branch onto it, so a
-    // crash from here on finds the branch already tested (and, once main moves, already on main).
-    await runGit(build.path, ['reset', '--hard', '--quiet'], signal);
-    await runGit(build.path, ['clean', '-fd', '--quiet'], signal);
-    await runGit(build.path, ['checkout', '--quiet', '-B', branch], signal);
-    this.options.worktrees.events.emit({ type: 'branch.moved', branch });
-    await runGit(build.path, ['update-ref', '-d', UNTESTED_REF(context.runId)], signal);
-    const tested = await revParse(build.path, 'HEAD');
-    if (!unchecked) {
-      this.options.conn.transaction(() => this.options.conn.prepare(SET_CHECKED).run(tested, context.dispatchId));
-      // The check confirmed any pending recovery's rebase: a sign-off pause must not leave it pending, or approving re-tests.
-      await clearResolution(this.options.worktrees, context.runId);
-    }
-    return this.signedOff(context, tested) ?? this.finish(context, build, lane, tested, !unchecked, unchecked);
+      this.assertOpen(context, 'landing');
+      if (detached) {
+        await runGit(build.path, ['update-ref', ref, to, original], signal);
+        await backToBranch(build.path, branch, AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs));
+        worktrees.events.emit({ type: 'branch.moved', branch });
+        await runGit(build.path, ['update-ref', '-d', UNTESTED_REF(runId)], signal);
+        if (retested) {
+          conn.transaction(() => conn.prepare(SET_CHECKED).run(to, context.dispatchId));
+          await clearResolution(worktrees, runId);
+        }
+      }
+      this.assertOpen(context, 'sign-off');
+      return this.signedOff(context, to) ?? this.finish(context, build, current, to, retested, unchecked);
+    }, signal);
   }
 
   /**
@@ -604,7 +605,6 @@ export class MergeQueue implements StepAdapter {
     if (await gitTest(build.path, merging ? ['merge', '--no-edit', '--quiet', base] : ['rebase', '--quiet', base], signal)) return null;
     const files = (await runGit(build.path, ['diff', '--name-only', '-z', '--diff-filter=U'], signal)).split('\0').filter(Boolean);
     if (merging) await runGit(build.path, ['merge', '--abort'], signal);
-    await backToBranch(build.path, branch, signal);
     return { why: `${branch} conflicts with ${lands ?? target} at ${base.slice(0, 12)}`, files };
   }
 
@@ -668,6 +668,7 @@ export class MergeQueue implements StepAdapter {
     const run = this.options.run ?? runCommand;
     // Already on the pull request's branch: a restart after the push.
     if (!(await isAncestor(repo, tip, lane.base))) {
+      this.assertOpen(context, 'pushing');
       this.record(context, 'pushing');
       const pushed = await run('git', ['push', '--porcelain', 'origin', `${tip}:refs/heads/${pr.branch}`], repo);
       if (!pushed.ok) {

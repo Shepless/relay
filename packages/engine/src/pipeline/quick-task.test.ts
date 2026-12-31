@@ -3,7 +3,9 @@ import { openProjectDatabase } from '@relay-v3/storage';
 import { expect, test } from 'vitest';
 import type { Snapshots } from '../views/session';
 import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
-import { idleMergeQueue, workflow } from './fixture';
+import { commit, tempRepo, testWorktrees } from '../git/fixture';
+import { MergeQueue } from '../git/merge-queue';
+import { idleMergeQueue, runtimeRow, scriptedAdapters, testRunner, workflow } from './fixture';
 import { buildSliceTask } from './slice-prompt';
 
 type Quick = Omit<Extract<RpcInput<'pipeline.build'>, { target: 'quick' }>, 'target'>;
@@ -20,7 +22,7 @@ function engine(quick: Workflow = workflow('quick')) {
   return { conn, start, all };
 }
 
-test('a quick task is created queued with no checks, and a retried request key answers it again', async () => {
+test('merge-queue-mandatory-guard: retrying a quick request queues it once and guardrails still apply without commands', async ({ onTestFinished }) => {
   const { start, all, conn } = engine();
   const input = { intent: ' **Fix** the typo in the header\n\nIt says "Recieve". ', fileHints: ['src/header.ts'], requestKey: 'typo-1' };
   const first = await start(input);
@@ -35,6 +37,22 @@ test('a quick task is created queued with no checks, and a retried request key a
   await expect(start({ ...input, intent: 'Something else' })).rejects.toThrow('already used');
   const task = await buildSliceTask(conn, undefined, { id: first.queued[0] as string, title: 'T', plan: input.intent }, 'none', 'Build it');
   expect(task).toContain('Files named with this task (start there):\n- src/header.ts');
+
+  const repo = tempRepo();
+  onTestFinished(repo.cleanup);
+  onTestFinished(() => conn.db.close());
+  const file = 'migrations/001_init.sql';
+  commit(repo.repo, { [file]: 'original' });
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const merge = new MergeQueue({ conn, worktrees, retest: () => { throw new Error('No commands configured'); } });
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge });
+  const id = first.queued[0]!;
+  runner.start(id, workflow('quick', { onFailure: 'pause_owner' }));
+  const build = await worktrees.createBuild(String(runtimeRow(conn, id).run_id), 'quick/header');
+  commit(build.path, { [file]: 'changed' });
+  expect(await runner.run(id)).toEqual({ status: 'held' });
+  expect(all("SELECT last_error, findings_json FROM step_dispatches WHERE step_name = 'merge'"))
+    .toEqual([{ last_error: expect.stringContaining(file), findings_json: '["migration"]' }]);
 });
 
 test.each([

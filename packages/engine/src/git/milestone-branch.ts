@@ -242,7 +242,7 @@ const refuse = (reason: string) => ({ ok: false as const, reason });
 
 /** Lands milestone `milestoneId`'s branch on the target branch (`direct`) or opens one combined pull request for it (`pull_request`). */
 export async function landMilestoneBranch(deps: MilestoneLandingDeps, milestoneId: string, mode: 'direct' | 'pull_request', signal: AbortSignal): Promise<MilestoneLanding> {
-  return serialize(deps.conn, () => landBranch(deps, milestoneId, mode, signal));
+  return serializePublication(deps.conn, () => landBranch(deps, milestoneId, mode, signal));
 }
 
 async function landBranch(deps: MilestoneLandingDeps, milestoneId: string, mode: 'direct' | 'pull_request', signal: AbortSignal): Promise<MilestoneLanding> {
@@ -442,10 +442,27 @@ type PrSyncDeps = Pick<MilestoneLandingDeps, 'conn' | 'worktrees' | 'run' | 'now
 
 // Direct landings and all refresh sources share the same project writer.
 const syncing = new WeakMap<SqlConnection, Promise<unknown>>();
-function serialize<T>(conn: SqlConnection, command: () => Promise<T>): Promise<T> {
-  const next = (syncing.get(conn) ?? Promise.resolve()).then(command, command);
+export function serializePublication<T>(conn: SqlConnection, command: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const prior = syncing.get(conn);
+  // A cancelled waiter can release its checkout immediately, but its slot must never run later
+  // or let the next writer overtake the current one. Once started, await the actual write.
+  const wait = prior && signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : signal;
+  let cancel: (() => void) | undefined;
+  const start = () => {
+    if (cancel) wait?.removeEventListener('abort', cancel);
+    wait?.throwIfAborted();
+    return command();
+  };
+  const next = (prior ?? Promise.resolve()).then(start, start);
   syncing.set(conn, next);
-  return next.finally(() => { if (syncing.get(conn) === next) syncing.delete(conn); });
+  const done = next.finally(() => { if (syncing.get(conn) === next) syncing.delete(conn); });
+  if (!prior || !wait) return done;
+  return new Promise<T>((resolve, reject) => {
+    cancel = () => reject(wait.reason);
+    if (wait.aborted) cancel();
+    else wait.addEventListener('abort', cancel, { once: true });
+    done.then(resolve, reject);
+  });
 }
 
 /**
@@ -453,7 +470,7 @@ function serialize<T>(conn: SqlConnection, command: () => Promise<T>): Promise<T
  * target up to origin's when nothing merged just now, so an earlier fast-forward that was blocked or offline is retried.
  */
 export function syncOpenPrStates(deps: PrSyncDeps, alwaysFastForward = false): Promise<PrSync> {
-  return serialize(deps.conn, () => settleOpenPrs(deps, alwaysFastForward))
+  return serializePublication(deps.conn, () => settleOpenPrs(deps, alwaysFastForward))
     .catch((error: unknown) => ({ ok: false, reason: error instanceof Error ? error.message : String(error) }));
 }
 

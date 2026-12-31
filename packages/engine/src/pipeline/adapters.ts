@@ -124,7 +124,8 @@ const STEP_SOURCE = `SELECT r.workflow_slug AS workflowSlug, r.workflow_kind AS 
  * a failed repair never replaces the original review findings or test errors a next repair still has to fix.
  * A dual review can end its lanes in one instant: the dispatch marked `$.merged` carries the round's ruling, so it wins the tie.
  */
-const LAST_FAILURE = `SELECT id, step_name AS step, coalesce(last_error, 'the reviewer gave ' || verdict) AS error, findings_json AS findings,
+const LAST_FAILURE = `SELECT id, step_name AS step, coalesce(last_error, 'the reviewer gave ' || verdict) AS error,
+    CASE WHEN step_type <> 'merge' THEN findings_json END AS findings,
     failure_kind AS failureKind
   FROM step_dispatches
   WHERE run_id = ? AND step_type <> 'repair'
