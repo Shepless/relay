@@ -74,7 +74,7 @@ function leadToolsOver(v3: string, repo: string, engine: ReturnType<typeof testE
     queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: 'global.rules', output } }));
   });
   return composeTools(assembleLeadTools({
-    reminders: new ReminderEngine({ conn: engine.conn, blobs: engine.blobs, onMail: () => undefined, now: () => 42 }),
+    reminders: new ReminderEngine({ conn: engine.conn, blobs: engine.blobs, now: () => 42 }),
     architecture: { checkDeep: () => Promise.resolve(null), startAnalyzeAsync: () => { throw new Error('unused'); } },
     conn: engine.conn, blobs: engine.blobs, repoDir: repo, recordsDir: join(engine.dir, 'records'),
     post: () => false, snapshots: () => engine.session.snapshots, now: () => 42, bridge, projectId: 'p1',

@@ -3,10 +3,11 @@ import type { SessionId, SliceId, Workflow } from '@relay-v3/contract';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { ChatRunner, ToolServer, WakeScheduler } from '../index';
 import { EventDispatcher } from '../events/dispatcher';
 import { listeners } from '../events/listeners';
+import { ReminderEngine } from '../pipeline/reminders';
 import { keepMail } from '../pipeline/mail';
 import { PipelineCoordinator } from '../pipeline/coordinator';
 import { idleMergeQueue, scriptedAdapters, sliceRow, testProject, workflow } from '../pipeline/fixture';
@@ -99,10 +100,29 @@ test('a failed wake is not retried at once, and after 3 in a row the session is 
   expect(prompts).toHaveLength(3);
   expect(conn.prepare("SELECT wake_failures AS failures FROM sessions WHERE id = 'lead'").get()).toEqual({ failures: 3 });
 
-  mail('Slice D merged');
-  await settle();
-  expect(prompts).toHaveLength(3);
-  expect(unread(conn)).toEqual({ n: 4 });
+  const dir = mkdtempSync(join(tmpdir(), 'parked-'));
+  const blobs = new BlobStore(dir);
+  const dispatcher = new EventDispatcher(conn as ReturnType<typeof testProject>, blobs, listeners(conn, blobs));
+  vi.useFakeTimers({ now: 1, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const reminders = new ReminderEngine({ conn, blobs });
+  try {
+    reminders.set('lead', { note: 'Check the release', afterSeconds: 1 });
+    vi.setSystemTime(1001);
+    expect(reminders.tick()).toBe(1);
+    const pending = conn.prepare("SELECT id, body FROM agent_mail WHERE kind = 'reminder'").get();
+    dispatcher.start();
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(prompts).toHaveLength(3);
+    expect(unread(conn)).toEqual({ n: 4 });
+    expect(conn.prepare(`SELECT id, body FROM agent_mail JOIN event_deliveries ON event_key = 'lead:' || event_id
+      WHERE state = 'delivered' AND read_at IS NULL AND wake_turn_id IS NULL`).get()).toEqual(pending);
+  } finally {
+    reminders.close();
+    await dispatcher.drain();
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 /** A promise settled by hand, so a delivery can be held in flight while the test closes things under it. */

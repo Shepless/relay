@@ -111,7 +111,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDrive
   const pipeline = pipelineCalls(conn);
   const assembled = assembleLeadTools({
     githubAlerts: () => bridge.host('host.github.pulls', { op: 'alerts' }),
-    reminders: new ReminderEngine({ conn, blobs, onMail: () => undefined, now: () => 42 }),
+    reminders: new ReminderEngine({ conn, blobs, now: () => 42 }),
     architecture: { checkDeep: () => Promise.resolve(null), startAnalyzeAsync: () => { throw new Error('unused'); } },
     conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update), ...(visualQaDriver ? { visualQaDriver } : {}), ...(remoteJobs ? { remoteJobs } : {}),
     snapshots: () => session.snapshots, now: () => 42, bridge, projectId: 'p1', procedures: { answer: (name, input) => session.answer(name, input) },
@@ -1213,7 +1213,7 @@ async function architectureSummaryOf(view: object) {
   made.push({ remove: () => { conn.db.close(); rmSync(dir, { recursive: true, force: true }); } });
   const blobs = new BlobStore(join(dir, 'blobs'));
   const assembled = assembleLeadTools({
-    reminders: new ReminderEngine({ conn, blobs, onMail: () => undefined, now: () => 1 }),
+    reminders: new ReminderEngine({ conn, blobs, now: () => 1 }),
     architecture: { checkDeep: () => Promise.resolve(null), startAnalyzeAsync: () => { throw new Error('unused'); } },
     conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: () => true,
     snapshots: () => ({ workflows: null, quota: null, config: null }), now: () => 1,

@@ -29,6 +29,7 @@ import { connectedMachines } from './pipeline/machine-need';
 import { PipelineCoordinator } from './pipeline/coordinator';
 import { PlaybookRunner } from './pipeline/playbook-runner';
 import { createRemoteJobs } from './pipeline/remote-jobs';
+import { conversationListener } from './pipeline/mail';
 import { ReminderEngine } from './pipeline/reminders';
 import { TriggerEngine } from './pipeline/triggers';
 import { acquireProjectLock } from './pipeline/watchdog';
@@ -185,7 +186,7 @@ const playbooks = new PlaybookRunner({
 });
 // Workflow triggers: playbooks started on their own by Relay's events or a cron schedule, on the host's workflows as last pushed.
 const triggers = new TriggerEngine({ conn, playbooks, recordsDir, workflows: () => session.snapshots.workflows?.workflows });
-// Durable reminders: wake their owning chat via `agent_mail` and `WakeScheduler`, persisted in `chat_reminders`.
+// Due reminders use the primary Lead or their own conversation subscription.
 const reminders = new ReminderEngine({ conn, blobs });
 // The dispatcher delivers A/B scorecards to the current Primary Lead. Only apply uses the host bridge.
 const abTests = new AbTestRunner({
@@ -247,7 +248,7 @@ await pipeline.recover();
 architecture.recover();
 // Read once: a remote that cannot be read now stays unreported (the host keeps what it has) rather than being called non-GitHub.
 const githubRepo = await readGithubRepo(runCommand, repoDir);
-const events = new EventDispatcher(conn, blobs, listeners(conn, blobs));
+const events = new EventDispatcher(conn, blobs, new Map(listeners(conn, blobs)).set('conversation', conversationListener(conn)));
 const session: EngineSession = new EngineSession({
   // The server is our own parent process: production checks only each message's type; dev and tests check it in full.
   checkInFull: process.env['NODE_ENV'] !== 'production',

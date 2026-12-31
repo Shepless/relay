@@ -14,6 +14,7 @@ import { HostBridge } from '../tools/preview';
 import { ToolServer } from '../tools/server';
 import { EngineSession } from '../views/session';
 import { testClock, testProject, workflow } from './fixture';
+import { conversationListener } from './mail';
 import { ReminderEngine } from './reminders';
 import { TriggerEngine } from './triggers';
 
@@ -27,8 +28,6 @@ const ENDED = '00000000-0000-4000-8000-000000000003';
 const T0 = Date.UTC(2026, 11, 21, 10, 0);
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
-
-const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 function addSession(conn: SqlConnection, id: string, name: string, endedAt: number | null = null): void {
   conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, ended_at) VALUES (?, ?, 'claude', 'open', 1, 1, ?)").run(id, name, endedAt);
@@ -64,13 +63,12 @@ function setup(blobs?: Pick<BlobStore, 'put'>) {
   addSession(conn, ENDED, 'Ended', T0 - HOUR);
   const clock = testClock(T0);
   const timers = fakeTimers();
-  const mailed: string[] = [];
-  const engine = new ReminderEngine({ conn, ...(blobs && { blobs }), onMail: (sessionId) => mailed.push(sessionId), now: clock.now, setTimer: timers.setTimer });
+  const engine = new ReminderEngine({ conn, ...(blobs && { blobs }), now: clock.now, setTimer: timers.setTimer });
   cleanups.push(() => {
     engine.close();
     conn.db.close();
   });
-  return { conn, clock, timers, mailed, engine };
+  return { conn, clock, timers, engine };
 }
 
 test('set validates note, schedule exclusivity, ISO-8601 future timestamps, positive integers, cron and open sessions', () => {
@@ -98,7 +96,7 @@ test('reminders wake through committed receipts, complete one-shots, catch up cr
   const { conn, clock, timers, engine } = setup();
   const dir = mkdtempSync(join(tmpdir(), 'relay-due-'));
   const blobs = new BlobStore(dir);
-  const dispatcher = new EventDispatcher(conn, blobs, listeners(conn, blobs));
+  const dispatcher = new EventDispatcher(conn, blobs, new Map(listeners(conn, blobs)).set('conversation', conversationListener(conn)));
   const queued: (() => void)[] = [];
   cleanups.push(async () => {
     await dispatcher.drain();
@@ -123,18 +121,11 @@ test('reminders wake through committed receipts, complete one-shots, catch up cr
   );
   cleanups.push(() => wakes.close());
 
-  const live = new ReminderEngine({
-    conn, blobs,
-    now: clock.now,
-    setTimer: timers.setTimer,
-  });
-  cleanups.push(() => live.close());
-
   const oneShot = engine.set(LEAD, { note: 'Check release PR', afterSeconds: 120 });
   const recurring = engine.set(LEAD, { note: 'Hourly status', cron: '0 * * * *' });
   const scoped = '00000000-0000-4000-8000-000000000004';
   addSession(conn, scoped, 'Other');
-  engine.set(scoped, { note: 'Private follow-up', afterSeconds: 30 });
+  const privateNote = engine.set(scoped, { note: 'Private follow-up', afterSeconds: 30 });
   const orphan = engine.set(CHAT, { note: 'Chat went away', afterSeconds: 60 });
   // Simulate the chat ending after scheduling its reminder.
   conn.prepare('UPDATE sessions SET ended_at = ? WHERE id = ?').run(T0 + 10_000, CHAT);
@@ -142,21 +133,32 @@ test('reminders wake through committed receipts, complete one-shots, catch up cr
   // Move 5 hours ahead while engine was offline: one-shot fires once, cron catches up once (not 5 times), ended chat is disabled silently.
   clock.add(5 * HOUR);
   vi.useFakeTimers({ now: clock.now() });
-  live.start(conn);
+  engine.start(conn);
+  expect(engine.tick()).toBe(0);
+  const slots = conn.prepare(`SELECT e.occurrence, d.listener, d.destination, d.state, m.id, e.event_id AS eventId
+    FROM domain_events e JOIN event_deliveries d USING(event_id)
+    JOIN agent_mail m ON m.event_key = 'pending:' || e.event_id || ':' || json_extract(e.payload_json, '$.payload.pendingMail')
+    WHERE e.kind = 'reminder.due' ORDER BY m.id`).all();
+  expect(slots).toMatchObject([privateNote, oneShot, recurring].map(r => ({
+    occurrence: `${r.reminderId}:${r.dueAt}`, state: 'pending',
+    listener: r.sessionId === LEAD ? 'lead' : 'conversation', destination: r.sessionId === LEAD ? 'primary' : scoped,
+  })));
   wakes.recover();
   queued.splice(0).forEach(run => run());
-  expect(delivered.splice(0)).toEqual([{ sessionId: scoped, prompt: 'You have 1 new message:\n\n[reminder from Relay] Private follow-up' }]);
+  expect(delivered).toEqual([]);
   dispatcher.start();
   await vi.advanceTimersByTimeAsync(2);
-  expect(conn.prepare("SELECT state FROM event_deliveries WHERE listener = 'lead'").all())
-    .toEqual([{ state: 'delivered' }, { state: 'delivered' }]);
+  expect(conn.prepare(`SELECT m.id, d.event_id AS eventId, d.state FROM event_deliveries d
+    JOIN agent_mail m ON m.event_key = d.listener || ':' || d.event_id ORDER BY m.id`).all())
+    .toEqual(slots.map(({ id, eventId }) => ({ id, eventId, state: 'delivered' })));
   queued.splice(0).forEach(run => run());
   await Promise.resolve();
 
-  expect(delivered).toHaveLength(1);
-  expect(delivered[0]?.sessionId).toBe(LEAD);
-  expect(delivered[0]?.prompt).toContain('[reminder from Relay] Check release PR');
-  expect(delivered[0]?.prompt).toContain('[reminder from Relay] Hourly status (recurring: 0 * * * * UTC)');
+  expect(delivered).toHaveLength(2);
+  expect(delivered).toContainEqual({ sessionId: scoped, prompt: 'You have 1 new message:\n\n[reminder from Relay] Private follow-up' });
+  const leadPrompt = delivered.find(d => d.sessionId === LEAD)?.prompt;
+  expect(leadPrompt).toContain('[reminder from Relay] Check release PR');
+  expect(leadPrompt).toContain('[reminder from Relay] Hourly status (recurring: 0 * * * * UTC)');
 
   const mailRows = conn.prepare('SELECT recipient_session_id AS toId, kind, read_at AS readAt FROM agent_mail ORDER BY id').all() as { toId: string; kind: string; readAt: number | null }[];
   expect(mailRows).toEqual([
@@ -172,28 +174,43 @@ test('reminders wake through committed receipts, complete one-shots, catch up cr
   // Next timer is capped at 60 s even though the next cron slot is an hour away.
   expect(timers.active()).toHaveLength(1);
   expect(timers.active()[0]?.delay).toBe(MINUTE);
+
+  conn.prepare('UPDATE sessions SET stopped_by_owner = 1 WHERE id = ?').run(LEAD);
+  clock.add(HOUR);
+  vi.setSystemTime(clock.now());
+  expect(engine.tick()).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  queued.splice(0).forEach(run => run());
+  expect(delivered).toHaveLength(2);
+  expect(conn.prepare(`SELECT occurrence FROM domain_events JOIN agent_mail ON event_key = 'lead:' || event_id
+    WHERE read_at IS NULL AND wake_turn_id IS NULL`).all()).toEqual([{ occurrence: `${recurring.reminderId}:${clock.now()}` }]);
 });
 
-test('a failed blob write leaves only that reminder due and still wakes chats before and after it', () => {
-  const { conn, clock, timers, engine, mailed } = setup({ put: () => { throw new Error('disk full'); } });
+test('a failed blob write rolls back only its slot and event, and invalid cron is disabled', () => {
+  const { conn, clock, timers, engine } = setup({ put: () => { throw new Error('disk full'); } });
   engine.set(LEAD, { note: 'Before', afterSeconds: 1 });
   const failed = engine.set(LEAD, { note: 'x'.repeat(4000), afterSeconds: 2 });
   engine.set(CHAT, { note: 'After', afterSeconds: 3 });
   engine.set(CHAT, { note: 'Later', afterSeconds: 5 });
+  const invalid = engine.set(CHAT, { note: 'Bad schedule', cron: '* * * * *' });
+  conn.prepare("UPDATE chat_reminders SET cron_expr = 'invalid', due_at = ? WHERE id = ?").run(T0 + 500, invalid.reminderId);
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   cleanups.push(() => { errors.mockRestore(); });
 
   clock.add(3000);
   engine.start(conn);
-  expect(mailed).toEqual([LEAD, CHAT]);
+  expect(engine.list(CHAT, { includeFired: true })).toContainEqual(expect.objectContaining({
+    reminderId: invalid.reminderId, enabled: false, fireCount: 0,
+  }));
+  expect(conn.prepare('SELECT count(*) AS n FROM domain_events').get()).toEqual({ n: 2 });
   expect(conn.prepare('SELECT body FROM agent_mail ORDER BY id').all()).toEqual([{ body: 'Before' }, { body: 'After' }]);
   expect(engine.list(LEAD)).toEqual([failed]);
   expect(timers.active()[0]?.delay).toBe(2000);
 
   clock.add(2000);
   timers.active()[0]!.run();
-  expect(mailed).toEqual([LEAD, CHAT, CHAT]);
-  expect(errors.mock.calls).toEqual([[`relay-engine: reminder ${failed.reminderId} did not fire: disk full`]]);
+  expect(conn.prepare('SELECT count(*) AS n FROM event_deliveries').get()).toEqual({ n: 3 });
+  expect(errors.mock.calls).toEqual([[expect.stringContaining(`disabled reminder ${invalid.reminderId} with invalid cron`)], [`relay-engine: reminder ${failed.reminderId} did not fire: disk full`]]);
   expect(timers.active()[0]?.delay).toBe(MINUTE);
 });
 
@@ -215,9 +232,6 @@ test('finishing or disabling a reminder prunes finished rows past 30 days or bey
   expect(ids().sort()).toEqual([first.reminderId, 'recent'].sort());
 
   for (let index = 0; index < 24; index += 1) finished(`row-${index}`, T0 - DAY + index);
-  const scoped = '00000000-0000-4000-8000-000000000004';
-  addSession(conn, scoped, 'Other');
-  engine.set(scoped, { note: 'Private follow-up', afterSeconds: 30 });
   const orphan = engine.set(CHAT, { note: 'Ended', afterSeconds: 1 });
   conn.prepare('UPDATE sessions SET ended_at = ? WHERE id = ?').run(T0, CHAT);
   clock.add(1000);
@@ -247,7 +261,7 @@ test('clearSent deletes only finished rows, of one chat or of all', () => {
 });
 
 test('conn.onChange re-arms the precise timer capped at 60s when reminders are added or cancelled', () => {
-  const { conn, clock, timers, engine, mailed } = setup();
+  const { conn, clock, timers, engine } = setup();
   engine.start(conn);
   expect(timers.active()).toEqual([]);
 
@@ -264,7 +278,6 @@ test('conn.onChange re-arms the precise timer capped at 60s when reminders are a
 
   clock.add(15_000);
   timers.active()[0]!.run();
-  expect(mailed).toEqual([LEAD]);
   expect(timers.active()).toEqual([]);
   expect(engine.list(LEAD)).toEqual([]);
   expect(engine.list(LEAD, { includeFired: true })).toMatchObject([{ reminderId: soon.reminderId, enabled: false, fireCount: 1 }]);
@@ -277,7 +290,7 @@ test('reminder MCP tool enforces session scoping for non-Lead chats and allows L
   seedPrimaryLead(conn, LEAD, { state: 'open' });
   addSession(conn, CHAT, 'Chat');
   const clock = testClock(T0);
-  const reminders = new ReminderEngine({ conn, blobs, onMail: () => undefined, now: clock.now });
+  const reminders = new ReminderEngine({ conn, blobs, now: clock.now });
   const bridge = new HostBridge(() => undefined);
   const assembled = assembleLeadTools({
     conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: () => false,
@@ -318,6 +331,8 @@ test('reminder MCP tool enforces session scoping for non-Lead chats and allows L
 });
 
 test('EngineSession merges reminders.nextScheduleAt into sync.triggers on startup, chat_reminders changes, and drain', async () => {
+  vi.useFakeTimers({ now: T0 });
+  cleanups.push(() => { vi.useRealTimers(); });
   const dir = mkdtempSync(join(tmpdir(), 'relay-reminder-session-'));
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
   seedPrimaryLead(conn, LEAD, { state: 'open' });
@@ -330,7 +345,7 @@ test('EngineSession merges reminders.nextScheduleAt into sync.triggers on startu
     now: clock.now,
     every: () => () => undefined,
   });
-  const reminders = new ReminderEngine({ conn, onMail: () => undefined, now: clock.now, setTimer: fakeTimers().setTimer });
+  const reminders = new ReminderEngine({ conn, now: clock.now, setTimer: fakeTimers().setTimer });
   const session = new EngineSession({
     conn, blobs: new BlobStore(join(dir, 'blobs')),
     send: (message) => sent.push(message), triggers, reminders,
@@ -346,16 +361,16 @@ test('EngineSession merges reminders.nextScheduleAt into sync.triggers on startu
 
   // Trigger fires at T0 + 1h; earlier reminder at T0 + 10m wins.
   triggers.save({ workflowSlug: 'research', objective: 'Hourly', cronExpr: '0 * * * *' });
-  await settle();
+  await vi.advanceTimersByTimeAsync(0);
   expect(syncs().at(-1)).toEqual({ type: 'sync.triggers', nextScheduleAt: T0 + HOUR, hasPreviewTrigger: false });
 
   const rem = reminders.set(LEAD, { note: 'Check in 10m', afterSeconds: 600 });
-  await settle();
+  await vi.advanceTimersByTimeAsync(0);
   expect(syncs().at(-1)).toEqual({ type: 'sync.triggers', nextScheduleAt: T0 + 10 * MINUTE, hasPreviewTrigger: false });
 
   // Cancelling the reminder falls back to the trigger's next slot.
   reminders.cancel(rem.reminderId, LEAD);
-  await settle();
+  await vi.advanceTimersByTimeAsync(0);
   expect(syncs().at(-1)).toEqual({ type: 'sync.triggers', nextScheduleAt: T0 + HOUR, hasPreviewTrigger: false });
 
   // Re-add an earlier reminder and verify drain sends the merged summary.

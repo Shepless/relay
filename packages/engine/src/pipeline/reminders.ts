@@ -1,13 +1,8 @@
-// Durable reminders (`chat_reminders`): one-shot (`at` / `afterSeconds`) and 5-field UTC `cron` reminders that wake
-// their owning chat via `agent_mail` (`kind: 'reminder'`) and `WakeScheduler`. Each firing commits the mail and the
-// one-shot completion (or cron advance to the next future slot strictly after `now`) in one transaction, so a crash
-// never drops or duplicates a delivery and offline cron slots catch up at most once. The timer is unref'd and capped
-// at 60 s; the connection's `onChange` feed on `chat_reminders` re-arms it whenever reminders change. Finished rows are
-// pruned by age and count as each one finishes, so the history stays bounded.
+// A slot and its pending reminder commit together. Only receipt settlement can authorize a wake.
 import { nextCronRun, parseCron } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { captureMail, keepMail } from './mail';
+import { captureMail } from './mail';
 
 interface ReminderItem {
   readonly reminderId: string;
@@ -260,21 +255,14 @@ export class ReminderEngine {
     if (this.closed || !this.conn.db.isOpen) return 0;
     const at = this.now();
     this.ticking = true;
-    const notified = new Set<string>();
     let fired = 0;
     try {
       const due = this.conn.prepare(DUE).all(at) as { id: string }[];
-      for (const { id } of due) {
-        const sessionId = this.attempt(id, at);
-        if (sessionId === null) continue;
-        notified.add(sessionId);
-        fired += 1;
-      }
+      for (const { id } of due) if (this.attempt(id, at)) fired += 1;
     } finally {
       this.ticking = false;
       this.arm(at);
     }
-    for (const sessionId of notified) this.options.onMail?.(sessionId);
     return fired;
   }
 
@@ -287,33 +275,33 @@ export class ReminderEngine {
     this.stopChanges = null;
   }
 
-  private attempt(id: string, at: number): string | null {
+  private attempt(id: string, at: number): boolean {
     try {
-      const sessionId = this.fireOne(id, at);
+      const fired = this.fireOne(id, at);
       this.logged.delete(id);
-      return sessionId;
+      return fired;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       if (this.logged.get(id) !== reason) {
         this.logged.set(id, reason);
         console.error(`relay-engine: reminder ${id} did not fire: ${reason}`);
       }
-      return null;
+      return false;
     }
   }
 
-  private fireOne(id: string, at: number): string | null {
+  private fireOne(id: string, at: number): boolean {
     return this.conn.transaction(() => {
       const row = this.conn.prepare(ONE_WITH_SESSION).get(id) as unknown as DueRow | undefined;
-      if (!row || row.enabled !== 1 || row.dueAt === null || row.dueAt > at) return null;
+      if (!row || row.enabled !== 1 || row.dueAt === null || row.dueAt > at) return false;
       if (row.endedAt !== null) {
         this.finish(DISABLE, id, at);
-        return null;
+        return false;
       }
       if (row.cronExpr !== null) return this.fireCron(row, at);
       this.capture(row, row.note, at);
       this.finish(COMPLETE_ONE_SHOT, id, at);
-      return row.sessionId;
+      return true;
     });
   }
 
@@ -325,24 +313,24 @@ export class ReminderEngine {
   }
 
   private capture(row: DueRow, body: string, at: number): void {
-    const mail = { eventKey: `${row.id}:${row.dueAt}`, to: row.sessionId, body, at };
-    if (row.primaryLead) captureMail(this.conn, { kind: 'reminder.due', scope: 'lead' }, row.id, mail, this.options.blobs);
-    else keepMail(this.conn, { ...mail, route: 'conversation' }, this.options.blobs);
+    captureMail(this.conn, { kind: 'reminder.due', scope: row.primaryLead ? 'lead' : 'conversation' }, row.id, {
+      eventKey: `${row.id}:${row.dueAt}`, to: row.sessionId, body, at,
+    }, this.options.blobs);
   }
 
-  private fireCron(row: DueRow, at: number): string | null {
+  private fireCron(row: DueRow, at: number): boolean {
     const parsed = parseCron(row.cronExpr ?? '');
     if (!parsed.ok) {
       this.finish(DISABLE, row.id, at);
       console.error(`relay-engine: disabled reminder ${row.id} with invalid cron: ${parsed.error}`);
-      return null;
+      return false;
     }
     // Advance strictly past `at` (now), never `dueAt`, so offline missed slots catch up at most once.
     const nextDueAt = nextCronRun(parsed.schedule, at);
     this.capture(row, `${row.note} (recurring: ${row.cronExpr ?? ''} UTC)`, at);
     this.conn.prepare(ADVANCE_CRON).run(row.id, nextDueAt, at);
     this.conn.changed('chat_reminders', row.id);
-    return row.sessionId;
+    return true;
   }
 
   private arm(attemptedThrough?: number): void {

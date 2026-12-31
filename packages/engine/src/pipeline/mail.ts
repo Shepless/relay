@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { eventPolicy, type DomainEvent } from '@relay-v3/contract';
 import { BlobStore, DomainEventsStore, type SqlConnection } from '@relay-v3/storage';
+import type { Subscription } from '../events/subscription';
 
 const [MAIL_INLINE_MAX, LEAD_IN] = [3 * 1024, 200];
 const ADD_MAIL = `INSERT INTO agent_mail (run_id, recipient_session_id, kind, body, body_hash, created_at, event_key)
@@ -18,11 +19,14 @@ interface Mail {
 }
 
 type Summary = NonNullable<ReturnType<typeof eventPolicy>['summary']>;
-type Routed = Mail & { route: Summary | 'conversation' };
-type Pending = Pick<Mail, 'eventKey' | 'to'> & { route: Summary; pending: string };
+type Routed = Mail & { route: Summary };
+type Pending = Pick<Mail, 'eventKey' | 'to'> & { route: Summary | 'conversation'; pending: string };
 type History = Mail & { kind: 'report'; runId: string | null; from: null };
 type Blobs = Pick<BlobStore, 'put'> | undefined;
 
+const conversationRevision = 1;
+const mailKind = (route: Summary | 'conversation') => route === 'conversation' || route === 'reminder' ? 'reminder' : 'report';
+const deliveryKey = (eventId: string, scoped: boolean) => (scoped ? 'conversation:' : LEAD_MAIL_PREFIX) + eventId;
 const pendingKey = (eventId: string, digest: string) => `pending:${eventId}:${digest}`;
 
 function insert(conn: SqlConnection, mail: Mail, key: string, kind: 'report' | 'reminder', runId: string | null, blobs: Blobs): number | null {
@@ -33,15 +37,17 @@ function insert(conn: SqlConnection, mail: Mail, key: string, kind: 'report' | '
 }
 
 function promotePending(conn: SqlConnection, mail: Pending, key: string, kind: 'report' | 'reminder'): number {
-  const row = conn.prepare(`UPDATE agent_mail SET recipient_session_id = ?, event_key = ?
-    WHERE event_key = ? AND kind = ? AND read_at IS NULL AND wake_turn_id IS NULL RETURNING id`)
-    .get(mail.to, key, pendingKey(mail.eventKey, mail.pending), kind);
-  if (!row) throw new Error('Missing pending Lead mail');
+  const row = conn.prepare(`UPDATE agent_mail SET recipient_session_id = ?1, event_key = ?2
+    WHERE event_key = ?3 AND kind = ?4 AND (?5 = 0 OR recipient_session_id = ?1)
+      AND read_at IS NULL AND wake_turn_id IS NULL RETURNING id`)
+    .get(mail.to, key, pendingKey(mail.eventKey, mail.pending), kind,
+      Number(mail.route === 'conversation'));
+  if (!row) throw new Error('Missing pending mail');
   conn.changed('agent_mail', mail.to);
   return Number(row.id);
 }
 
-/** History has no wake authority. Only the Lead consumer can promote a pending occurrence. */
+/** History has no wake authority. Only a receipt consumer can promote a pending occurrence. */
 export function keepMail(conn: SqlConnection, mail: Routed | Pending | History, blobs?: Blobs): number | null {
   if (!conn.db.isTransaction) throw new Error('Mail requires a transaction');
   if (!mail.eventKey.trim()) throw new Error('Missing mail event key');
@@ -51,9 +57,9 @@ export function keepMail(conn: SqlConnection, mail: Routed | Pending | History, 
     return id;
   }
   const scoped = mail.route === 'conversation';
-  if (!scoped && !/^[a-f0-9]{64}$/.test(mail.eventKey)) throw new Error('Invalid Lead event key');
-  const kind = scoped || mail.route === 'reminder' ? 'reminder' : 'report';
-  const key = (scoped ? 'conversation:' : LEAD_MAIL_PREFIX) + mail.eventKey;
+  if (!/^[a-f0-9]{64}$/.test(mail.eventKey)) throw new Error('Invalid mail event key');
+  const kind = mailKind(mail.route);
+  const key = deliveryKey(mail.eventKey, scoped);
   if ('pending' in mail) return promotePending(conn, mail, key, kind);
   const id = insert(conn, mail, key, kind, null, blobs);
   if (id !== null) conn.changed('agent_mail', mail.to);
@@ -64,16 +70,37 @@ export function keepMail(conn: SqlConnection, mail: Routed | Pending | History, 
  * The pending key cannot wake anyone. Settlement addresses the row and grants its final key atomically. */
 export function captureMail(conn: SqlConnection, event: DomainEvent, subject: string, mail: Mail, blobs: Blobs): number | null {
   if (!mail.eventKey.trim()) throw new Error('Missing mail event key');
-  const route = eventPolicy(event).summary;
-  if (!route) throw new Error('Event has no Lead route');
+  const policy = eventPolicy(event);
+  const route = policy.subscribers.includes('conversation') ? 'conversation' : policy.summary;
+  if (!route) throw new Error('Event has no mail route');
+  const scoped = route === 'conversation';
+  const target = scoped ? { listener: 'conversation', destination: mail.to, configRevision: conversationRevision } as const : leadTarget;
   // record() only uses inline metadata, even for callers without a file store.
   const store = new DomainEventsStore(conn, blobs instanceof BlobStore ? blobs : new BlobStore(tmpdir(), 0));
   const pendingMail = createHash('sha256').update(mail.body).digest('hex');
   const eventId = store.record({
     ...event, subject, occurrence: mail.eventKey, occurredAt: mail.at, schemaVersion: 1, payload: { pendingMail },
-  }, [leadTarget]);
-  if (conn.prepare('SELECT 1 FROM agent_mail WHERE event_key = ?').get(LEAD_MAIL_PREFIX + eventId)) return null;
-  const id = insert(conn, mail, pendingKey(eventId, pendingMail), route === 'reminder' ? 'reminder' : 'report', null, blobs);
+  }, [target]);
+  if (conn.prepare('SELECT 1 FROM agent_mail WHERE event_key = ?').get(deliveryKey(eventId, scoped))) return null;
+  const id = insert(conn, mail, pendingKey(eventId, pendingMail), mailKind(route), null, blobs);
   if (id !== null) conn.changed('agent_mail', id);
   return id;
+}
+
+export function conversationListener(conn: SqlConnection): Subscription {
+  const eligible = conn.prepare(`SELECT 1 FROM sessions WHERE id = ? AND is_primary_lead = 0
+    AND parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND state <> 'closed'`);
+  return {
+    revision: id => eligible.get(id) ? conversationRevision : null,
+    async prepare({ eventId, destination, fact, signal }) {
+      const pending = fact.payload.pendingMail;
+      if (fact.kind !== 'reminder.due' || fact.scope !== 'conversation' ||
+        typeof pending !== 'string' || !/^[a-f0-9]{64}$/.test(pending)) return 'dead';
+      return () => {
+        if (signal.aborted) return 'skipped';
+        keepMail(conn, { route: 'conversation', eventKey: eventId, to: destination, pending });
+        return 'delivered';
+      };
+    },
+  };
 }

@@ -336,7 +336,7 @@ function leadParity() {
   const blobs = new BlobStore(join(root, 'blobs'));
   const recordsDir = join(root, 'records');
   const assembled = assembleLeadTools({
-    reminders: new ReminderEngine({ conn, blobs, onMail: () => undefined, now: () => 42 }),
+    reminders: new ReminderEngine({ conn, blobs, now: () => 42 }),
     // the background starter is `architecture.act` `analyze`, reached from the engine itself
     architecture: {
       checkDeep: () => Promise.resolve({ start: true, plan: DEEP_PLAN }),
