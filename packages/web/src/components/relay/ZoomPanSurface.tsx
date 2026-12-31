@@ -51,6 +51,7 @@ export function useZoomPan() {
   const [view, setView] = useState(initial);
   const surface = useRef<HTMLDivElement | null>(null);
   const pointers = useRef(new Map<number, Point>());
+  const pinchStart = useRef<{ view: View; a: Point; b: Point } | null>(null);
 
   const ref = useCallback((element: HTMLDivElement | null) => {
     if (!element) return;
@@ -66,6 +67,7 @@ export function useZoomPan() {
     return () => {
       element.removeEventListener('wheel', wheel);
       pointers.current.clear();
+      pinchStart.current = null;
       surface.current = null;
     };
   }, []);
@@ -81,6 +83,8 @@ export function useZoomPan() {
     if (event.button !== 0 || pointers.current.size >= 2) return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     pointers.current.set(event.pointerId, localPoint(event.currentTarget, event));
+    const [a, b] = pointers.current.values();
+    if (a && b) pinchStart.current = { view, a, b };
   }
 
   function onPointerMove(event: PointerEvent<HTMLDivElement>) {
@@ -89,14 +93,19 @@ export function useZoomPan() {
     if (!previous) return;
     const next = localPoint(event.currentTarget, event);
     active.set(event.pointerId, next);
-    const other = [...active.entries()].find(([id]) => id !== event.pointerId)?.[1];
-    setView(current => other
-      ? pinchStep(current, previous, other, next, other)
-      : zoomAroundPoint(current, current.zoom, previous, next));
+    const start = pinchStart.current;
+    if (start) {
+      // Measure from the start so clamping between finger events cannot change the final scale.
+      const [a, b] = active.values();
+      if (a && b) setView(pinchStep(start.view, start.a, start.b, a, b));
+    } else {
+      setView(current => zoomAroundPoint(current, current.zoom, previous, next));
+    }
   }
 
   function finish(event: PointerEvent<HTMLDivElement>) {
     if (!pointers.current.delete(event.pointerId)) return;
+    pinchStart.current = null;
     const target = event.currentTarget;
     if (target.hasPointerCapture?.(event.pointerId)) target.releasePointerCapture(event.pointerId);
   }

@@ -2,9 +2,15 @@
 import { act } from 'react';
 import { afterEach, expect, test } from 'vitest';
 import { pageRoot, unmountPages } from '../../transport/fake-wire';
-import { pinchStep, useZoomPan, wheelZoomFactor, zoomAroundPoint, ZoomPanControls, ZoomPanSurface } from './ZoomPanSurface';
+import { clampZoom, pinchStep, useZoomPan, wheelZoomFactor, zoomAroundPoint, ZoomPanControls, ZoomPanSurface } from './ZoomPanSurface';
 
 afterEach(unmountPages);
+
+test('clampZoom preserves values in range and stops at both limits', () => {
+  expect(clampZoom(0.1)).toBe(0.25);
+  expect(clampZoom(1.5)).toBe(1.5);
+  expect(clampZoom(10)).toBe(8);
+});
 
 test('wheel scales small movements gently and caps each direction at one notch across units', () => {
   expect(wheelZoomFactor(0)).toBe(1);
@@ -53,6 +59,21 @@ function mount(floating = false) {
   const click = (name: string) => act(() => document.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!.click());
   return { content, pointer, click, controls: document.querySelector('[aria-label="Zoom"]')! };
 }
+
+test.each([
+  { button: 'Zoom in', limit: '800%', first: 2, second: 1 },
+  { button: 'Zoom out', limit: '25%', first: 1, second: 2 },
+])('two fingers moving together pan without changing zoom at $limit', ({ button, limit, first, second }) => {
+  const { pointer, content, controls, click } = mount();
+  for (let i = 0; i < 10; i++) click(button);
+  expect(controls.textContent).toBe(limit);
+  pointer('pointerdown', 1, 100, 20);
+  pointer('pointerdown', 2, 200, 20);
+  pointer('pointermove', first, first * 100 + 20, 20);
+  pointer('pointermove', second, second * 100 + 20, 20);
+  expect(controls.textContent).toBe(limit);
+  expect(content.textContent).toBe('20,0');
+});
 
 test('pinch, continue dragging with one finger, cancel and reset from the floating toolbar', () => {
   const { pointer, content, controls, click } = mount(true);
