@@ -143,12 +143,13 @@ const SELECTED = 'border-primary ring-[3px] ring-primary/22 hover:border-primary
 const DASHED = 'border-dashed opacity-60';
 
 /** The one way a node is chosen: a button over the whole box naming the entity. */
-function SelectBox({ data, selected, label, className, children }: {
+function SelectBox({ data, selected, label, description, className, children }: {
+  readonly description?: string | undefined;
   readonly data: CanvasNodeData; readonly selected: boolean; readonly label: string; readonly className: string; readonly children: ReactNode;
 }) {
   const { select } = useCanvasActions();
   return (
-    <button type="button" aria-label={label} aria-pressed={selected} onClick={() => select(data.entity)} className={cn(BOX, className, data.dashed && DASHED, selected && SELECTED)}>
+    <button type="button" aria-label={label} title={description} aria-pressed={selected} onClick={() => select(data.entity)} className={cn(BOX, className, data.dashed && DASHED, selected && SELECTED)}>
       {children}
     </button>
   );
@@ -285,31 +286,15 @@ export const AgentStepNode = memo(function AgentStepNode({ data, selected }: Can
   );
 });
 
-/** The merge step's label: "Check & merge" while its checks run, "Merge" with a neutral "Checks off" chip when they do not. */
 function MergeUnder({ step, title }: { readonly step: WorkflowStep; readonly title: string }) {
-  const checking = step.checkBeforeMerge !== false;
+  const testsOff = step.checkBeforeMerge === false;
   return (
     <Under
-      title={checking ? 'Check & merge' : title === step.step_name ? 'Merge' : title}
-      caption={checking
-        ? step.adapter ?? step.step_type
-        : <Badge variant="outline" className="h-4 rounded-full px-1.5 text-[10px] leading-none"><Icon name="flask-conical-off" size={12} />Checks off</Badge>}
-      mono={checking}
+      title={title === step.step_name ? 'Merge' : title}
+      caption={testsOff
+        ? <Badge variant="outline" className="h-4 rounded-full px-1.5 text-[10px] leading-none"><Icon name="flask-conical-off" size={12} />Project tests off</Badge>
+        : 'Project tests on'}
     />
-  );
-}
-
-/** The flask in a checking merge step's top-right corner; it gives that corner to the trash while the node is hovered or focused. */
-function ChecksOnBadge() {
-  return (
-    <span
-      role="img"
-      aria-label="Checks on"
-      title="Checks on"
-      className="pointer-events-none absolute -top-2 -right-2 grid size-5 place-items-center rounded-full border border-raised-edge bg-sidebar-accent text-foreground group-focus-within:opacity-0 group-hover:opacity-0"
-    >
-      <Icon name="flask-conical" size={12} />
-    </span>
   );
 }
 
@@ -320,11 +305,11 @@ export const AdapterStepNode = memo(function AdapterStepNode({ data, selected }:
   const glyph = stepIcon(step);
   return (
     <div className="group relative size-full" {...insertProps(data)}>
-      <SelectBox data={data} selected={selected} label={`Step ${title}`} className="justify-center rounded-lg">
+      <SelectBox data={data} selected={selected} label={`Step ${title}`} className="justify-center rounded-lg"
+        description={step.step_type === 'merge' ? 'Only project test commands are optional. Code guardrails always run.' : undefined}>
         <Icon name={glyph} size={20} className="text-muted-foreground" />
       </SelectBox>
       {data.optional && <StepSwitch step={step} title={title} />}
-      {step.step_type === 'merge' && step.checkBeforeMerge !== false && <ChecksOnBadge />}
       <DeleteButton entity={data.entity} label={`Delete ${title}`} hint="Delete step" />
       {step.step_type === 'merge' ? <MergeUnder step={step} title={title} /> : <Under title={title} caption={step.adapter ?? step.step_type} mono />}
       <NodeHandles type="adapterStep" />

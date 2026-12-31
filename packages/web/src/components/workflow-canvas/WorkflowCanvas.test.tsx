@@ -6,6 +6,7 @@ import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { TooltipProvider } from '../../ui/tooltip';
 import { STANDARD_EFFORTS, type Provider } from '../ModelPicker';
 import { STEP_DRAG_TYPE, WorkflowCanvas } from './WorkflowCanvas';
+import { WorkflowDrawer } from './WorkflowDrawer';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 beforeAll(() => {
   // jsdom has no layout: React Flow only needs these to exist; every size it draws with comes from the layout.
@@ -82,21 +83,27 @@ test('steps and model circles carry a trash, the Trigger and Pick circles never;
   act(() => button('Enable Human gate').click());
   expect(off.calls.toggle).toHaveBeenCalledWith('human_gate', true);
 });
-test('the merge node reads Check & merge while its checks are on, and Merge with a Checks off chip when they are off', () => {
-  const withMerge = (checkBeforeMerge: boolean): WorkflowDefinition =>
-    ({ ...FEATURE, steps: FEATURE.steps.map((step) => (step.step_type === 'merge' ? { ...step, checkBeforeMerge } : step)) });
+test('turning off project test commands in the merge drawer updates the canvas and explains that guardrails still run', () => {
   const mergeNode = () => button('Step Merge').parentElement as HTMLElement;
-  const checksOnBadge = () => mergeNode().querySelector('[title="Checks on"]');
   renderCanvas(FEATURE);
-  expect(mergeNode().textContent).toContain('Check & merge');
-  expect(mergeNode().textContent).not.toContain('Checks off');
-  expect(checksOnBadge()).not.toBeNull();
+  expect(mergeNode().textContent).toContain('Project tests on');
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  mounted.push(root);
+  let draft = FEATURE;
+  act(() => root.render(
+    <TooltipProvider>
+      <WorkflowDrawer workflow={FEATURE} entity={{ kind: 'step', step: 'merge', label: 'Merge' }} providers={PROVIDERS}
+        onChange={(next) => { draft = next; }} onRemove={vi.fn()} onMove={vi.fn()} onRenamed={vi.fn()} onClose={vi.fn()} />
+    </TooltipProvider>,
+  ));
+  const toggle = document.querySelector<HTMLButtonElement>('[role="switch"][aria-describedby]')!;
+  expect(document.getElementById(toggle.getAttribute('aria-labelledby')!)?.textContent).toContain('Project test commands only');
+  expect(document.getElementById(toggle.getAttribute('aria-describedby')!)?.textContent).toContain('Code guardrails always run');
+  act(() => toggle.click());
   reset();
-  renderCanvas(withMerge(false));
-  expect(mergeNode().textContent).toContain('Merge');
-  expect(mergeNode().textContent).not.toContain('Check & merge');
-  expect(mergeNode().textContent).toContain('Checks off');
-  expect(checksOnBadge()).toBeNull();
+  renderCanvas(draft);
+  expect(mergeNode().textContent).toContain('Project tests off');
+  expect(button('Step Merge').title).toContain('Code guardrails always run');
 });
 test('a step dropped on the canvas is inserted where it lands, and a card the workflow cannot take is refused', () => {
   const { calls } = renderCanvas(FEATURE);
