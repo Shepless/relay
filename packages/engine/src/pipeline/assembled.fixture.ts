@@ -2,6 +2,7 @@
 // gate drive: the real `Worktrees` + `worktree-setup`, `liveAdapters`, `MergeQueue`, `WorkflowRunner`,
 // `PipelineCoordinator`, `ToolServer`, `ChatRunner`, `WakeScheduler` and the `worker_read`, `task_done` and `verdict` tools, on a real temp git repository,
 // with a fast in-memory ACP runner whose every turn is answered by the test's `onTurn`.
+import { seedPrimaryLead } from '../views/fixture';
 import { isModelStepType, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -88,9 +89,8 @@ export function twoFamilyFlow(slug: 'docs' | 'feature', stepOverrides: Record<st
 
 export function seedProject(conn: SqlConnection, checkCommand: string | null = null): void {
   conn.db.exec(`INSERT OR IGNORE INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Delivery', 1, 1, 1);
-    INSERT OR IGNORE INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('d1', 'm1', 1, 'Clean delivery', 'Exit gate', 1);
-    INSERT OR IGNORE INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at)
-      VALUES ('lead', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1);`);
+    INSERT OR IGNORE INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('d1', 'm1', 1, 'Clean delivery', 'Exit gate', 1);`);
+  seedPrimaryLead(conn, 'lead', { model: 'opus' });
   if (checkCommand !== null) conn.transaction(() => writeProjectChecks(conn, [{ cwd: '.', command: checkCommand }]));
 }
 

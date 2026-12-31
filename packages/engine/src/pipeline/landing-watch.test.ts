@@ -1,3 +1,4 @@
+import { seedPrimaryLead } from '../views/fixture';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { landMilestoneBranch } from '../git/milestone-branch';
 import { PipelineCoordinator } from './coordinator';
@@ -19,9 +20,9 @@ afterEach(async () => {
 
 function project() {
   const conn = testProject();
-  for (const id of ['a', 'b', 'c']) {
-    conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 'opus', 'idle', 1, 1)").run(id);
-  }
+  seedPrimaryLead(conn, 'a', { model: 'opus' });
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES
+    ('b', 'Reviewer', 'claude', 'opus', 'idle', 1, 1), ('c', 'Reviewer', 'claude', 'opus', 'idle', 1, 1)`);
   return conn;
 }
 

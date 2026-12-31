@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'vitest';
-import { LEAD_CHAT, testEngine } from '../views/fixture';
+import { LEAD_CHAT, seedPrimaryLead, testEngine } from '../views/fixture';
 import { buildHandoverPrompt, buildTranscriptDigest, HandoverBriefError, parseHandoverBrief, requestHandoverBrief } from './handover-brief';
 
 const made: { remove: () => Promise<void> }[] = [];
@@ -77,7 +77,7 @@ test('the digest carries the earlier brief and what was said, with automation cu
   const engine = testEngine();
   made.push(engine);
   const { conn, blobs } = engine;
-  conn.prepare(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 'idle', 1, 1)`).run(LEAD_CHAT);
+  seedPrimaryLead(conn, LEAD_CHAT);
   let ordinal = 0;
   const add = (kind: string, payload: object, { key = `k${ordinal + 1}`, source = 'owner', hidden = 0, replaced = null as string | null, state = 'done' } = {}) => {
     ordinal += 1;

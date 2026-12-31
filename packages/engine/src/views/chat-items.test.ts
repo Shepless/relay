@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { addModelSwitch, handoffBlob, handoffSummary, handoffSummaryWithMeta, prepareHandoff, stageHandover, type HandoffSource } from './chat-items';
 import { ChatReads } from './chat-reads';
-import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
+import { LEAD_CHAT, rpc, seedMigratedChat, seedPrimaryLead, testEngine } from './fixture';
 
 const made: { remove: () => void | Promise<void> }[] = [];
 afterEach(async () => {
@@ -311,7 +311,7 @@ test('a handover brief stays inline up to 2048 bytes, else is staged in blobs/ w
   expect(sweepOrphanBlobs(conn, blobs)).toBe(1);
 
   // An inline brief names no blob at all: a null hash would not pass the transcript's shape.
-  conn.db.exec("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('inline', 'Lead', 'claude', 'idle', 1, 1)");
+  seedPrimaryLead(conn, 'inline');
   addBrief(engine, 'inline', small);
   const page = new ChatReads(conn, (each) => blobs.read(each)).transcriptPage('inline' as SessionId, {});
   expect(RPC_CATALOG['chat.transcript'].output.parse({ items: page.items, more: false }).items?.[0]).not.toHaveProperty('textBlobHash');

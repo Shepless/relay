@@ -153,7 +153,7 @@ test('files.* serve the project\'s files over IPC, and a deletion settles the ch
   expect((await rpc(e, 'files.list', { kind: 'doc' })).files.map((file) => file.path)).toEqual([saved.path]);
 
   e.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, is_primary_lead, state, created_at, updated_at)
-    VALUES ('00000000-0000-4000-8000-000000000001', 'Lead', 'claude', 'Chat', 0, 'needs_user', 1, 1)`);
+    VALUES ('00000000-0000-4000-8000-000000000001', 'Reviewer', 'claude', 'Chat', 0, 'needs_user', 1, 1)`);
   const approval = { tool: 'files', action: 'delete', args: { paths: [saved.path] }, approveLabel: 'Delete file', bindings: [{ kind: 'file', id: saved.path }] };
   e.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES ('00000000-0000-4000-8000-000000000001', 'question:1', 1, 'question', ?, 1, 1)`)
     .run(JSON.stringify({ sessionUpdate: 'question', title: 'Delete?', questionKind: 'approval', state: 'open', answer: null, approval }));
@@ -515,7 +515,7 @@ function removeSliceCard(conn: ReturnType<typeof openProjectDatabase>, sessionId
 
 function waitingChat(conn: ReturnType<typeof openProjectDatabase>, id: string): SessionId {
   conn.prepare(`INSERT INTO sessions (id, agent_name, runner_kind, title, is_primary_lead, state, created_at, updated_at)
-    VALUES (?, 'Lead', 'claude', ?, 0, 'needs_user', 1, 1)`).run(id, id);
+    VALUES (?, 'Reviewer', 'claude', ?, 0, 'needs_user', 1, 1)`).run(id, id);
   return id as SessionId;
 }
 

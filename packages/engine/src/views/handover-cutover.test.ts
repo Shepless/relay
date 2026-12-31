@@ -1,7 +1,8 @@
+import { legacyLeadProject, seedPrimaryLead } from './fixture';
 import { BlobStore, ItemPayloads, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { addSlice, testProject } from '../pipeline/fixture';
 import { LEAD_CHAT } from '../pipeline/playbook-runner';
@@ -218,10 +219,10 @@ test('a chain A to B to C keeps linked history read-only and lets the owner answ
 
 test('a failed attempt never holds up deleting its chat', () => {
   const p = project();
-  p.conn.db.exec('UPDATE sessions SET is_primary_lead = 0');
-  p.conn.prepare("INSERT INTO lead_handover (source, request, phase, started_at, finished_at) VALUES (?, 'r', 'failed', 1, 2)").run(A);
-  new ChatWrites(p.conn, new ChatQueue(p.conn, p.blobs, () => 1), () => 1).end({ how: 'delete', sessionIds: [A as never] });
-  expect(all(p.conn, 'SELECT id FROM sessions')).toEqual([]);
+  p.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES (?, 'Reviewer', 'claude', 'idle', 1, 1)").run(B);
+  p.conn.prepare("INSERT INTO lead_handover (source, request, phase, started_at, finished_at) VALUES (?, 'r', 'failed', 1, 2)").run(B);
+  new ChatWrites(p.conn, new ChatQueue(p.conn, p.blobs, () => 1), () => 1).end({ how: 'delete', sessionIds: [B as never] });
+  expect(all(p.conn, 'SELECT id FROM sessions')).toEqual([{ id: A }]);
 });
 
 test('a chat being handed over may only read, and cancel, through its tools, and a retired one not even that', async () => {
@@ -236,13 +237,20 @@ test('a chat being handed over may only read, and cancel, through its tools, and
   expect(tools.has(token)).toBe(false);
 });
 
-test('a pairing conversation never reaches Lead, keeps its unread reply over a restart, and stays locked once handed off or discarded', () => {
-  const p = project();
+test('a pairing conversation never reaches Lead, keeps its unread reply over a restart, and stays locked once handed off or discarded', ({ onTestFinished }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-pair-'));
+  dirs.push(dir);
   const P = id('d');
-  // The worst case for every Lead lookup: a running top-level chat named Lead, newer than the real one.
-  p.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('${P}', 'Lead', 'claude', 'running', 5, 50);
-    UPDATE slices SET state = 'planned' WHERE id = 'live'`);
-  p.conn.prepare('INSERT INTO worktree_sessions (session_id, slice_id, created_at) VALUES (?, ?, 1)').run(P, 'live');
+  // Older pairing chats could carry the reserved name and be newer than the real Lead.
+  const conn = legacyLeadProject(join(dir, 'legacy.db'), (db) => {
+    seedPrimaryLead(db, A);
+    db.prepare("INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Engine', 1, 1, 1)").run();
+    addSlice(db, 'live', 'planned');
+    db.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 'running', 5, 50)").run(P);
+    db.prepare("INSERT INTO worktree_sessions (session_id, slice_id, created_at) VALUES (?, 'live', 1)").run(P);
+  });
+  onTestFinished(() => conn.db.close());
+  const p = { conn, blobs: new BlobStore(dir) };
   const writes = new ChatWrites(p.conn, new ChatQueue(p.conn, p.blobs, () => 1), () => 1);
   writes.send({ kind: 'message', sessionId: P as never, text: 'edit' });
   const reads = new ChatReads(p.conn, (hash) => p.blobs.read(hash));
@@ -262,8 +270,7 @@ test('a pairing conversation never reaches Lead, keeps its unread reply over a r
     VALUES (?, ?, 'r1', 90, 'assistant_message', '{"text":"Done."}', 2, 2)`).run(P, turn);
   const reply = findReply(p.conn, P, turn);
   expect(reply && p.conn.transaction(() => recordReply(p.conn, reply, 'Done.'))).toBe(true);
-  const file = join(mkdtempSync(join(tmpdir(), 'relay-pair-')), 'project.db');
-  dirs.push(dirname(file));
+  const file = join(dir, 'project.db');
   p.conn.db.exec(`VACUUM INTO '${file}'`);
   const reopened = openProjectDatabase(file, () => 1);
   try {

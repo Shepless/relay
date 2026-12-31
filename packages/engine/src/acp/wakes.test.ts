@@ -11,7 +11,7 @@ import { subscription } from '../routing/fixture';
 import { promptAssembler } from '../files/prompt';
 import { ChatQueue } from '../views/chat-queue';
 import { wakeDelivery } from '../views/chat-writes';
-import { rpc, testEngine } from '../views/fixture';
+import { rpc, seedPrimaryLead, testEngine } from '../views/fixture';
 import { dispatchProject, mockRunner } from './fixture';
 import { SessionRecords } from './records';
 import type { AcpSessionOptions } from './session';
@@ -532,8 +532,8 @@ test('WakeScheduler drops report mail from already-ended runs without waking Lea
 
 test('a slice the pipeline completes wakes the Lead that queued it, though its run is closed by then', async () => {
   const conn = testProject();
-  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 1, 'open', 1, 1);
-    INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, created_at, updated_at) VALUES ('s1', 'm1', 'Parser', 1, 'docs', 'in-place', 1, 1);`);
+  seedPrimaryLead(conn, 'lead', { state: 'open' });
+  conn.db.exec(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, created_at, updated_at) VALUES ('s1', 'm1', 'Parser', 1, 'docs', 'in-place', 1, 1);`);
   const inPlace: Workflow = { ...workflow('docs'), id: 'wf-in-place', slug: 'in-place', usesWorktree: false };
   const woken: string[] = [];
   const scheduler = new WakeScheduler(conn, {
@@ -620,7 +620,7 @@ test('a wake its runner cancels stays unread and counts no failure', async () =>
 
 test('after a restart every open chat with unread mail is woken once, its interrupted claim released; an archived one is left', async () => {
   const { conn, scheduler, prompts, settle: run } = harness();
-  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, archived_at, created_at, updated_at) VALUES ('old', 'Lead', 'claude', 'open', 1, 1, 1)").run();
+  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, archived_at, created_at, updated_at) VALUES ('old', 'Lead history', 'claude', 'open', 1, 1, 1)").run();
   conn.prepare("INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (90, 'lead', 90, 'system', 'queued', 1)").run();
   conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at, wake_turn_id) VALUES ('lead', 'report', 'Kept', 1, 90), ('old', 'report', 'Left', 1, NULL)").run();
   conn.prepare('DELETE FROM turns WHERE id = 90').run(); // the untaken wake turn startup drops

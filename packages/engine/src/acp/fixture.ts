@@ -1,4 +1,5 @@
 // Test-only: never imported by a program.
+import { seedPrimaryLead } from '../views/fixture';
 import type { DispatchId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { PassThrough } from 'node:stream';
@@ -15,9 +16,8 @@ export function dispatchProject(stepType = 'agent'): SqlConnection {
   conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at)
       VALUES ('r1', 's1', 'Build it', '[]', 'active', 1, 1);
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at)
-      VALUES ('d1', 'r1', 'build', '${stepType}', 'running', 1, 1);
-    INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at)
-      VALUES ('lead', 'Lead', 'claude', 1, 'open', 1, 1);`);
+      VALUES ('d1', 'r1', 'build', '${stepType}', 'running', 1, 1);`);
+  seedPrimaryLead(conn, 'lead', { state: 'open' });
   return conn;
 }
 

@@ -1,3 +1,4 @@
+import { legacyLeadProject } from '../views/fixture';
 import type { SessionId } from '@relay-v3/contract';
 import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -18,8 +19,7 @@ afterEach(() => repo.cleanup());
 
 const SESSION = 'a0000000-0000-4000-8000-000000000001' as SessionId;
 
-async function setup(localFiles?: string[], stopped: string[] = []) {
-  const conn = testProject();
+async function setup(localFiles?: string[], stopped: string[] = [], conn = testProject()) {
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${SESSION}', 'Pair', 'claude', 'Fix the header', 'open', 1, 1)`);
   if (localFiles) conn.transaction(() => writeSetup(conn, { localFiles }));
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
@@ -155,8 +155,13 @@ test('discard refuses during a reply, removes the workspace, and can be repeated
   await expect(service.handOff(SESSION)).rejects.toThrow(/discarded/);
 });
 
-test('the one workspace procedure and its view list, diff live, start, hand off and discard, and each write announces the row the view re-reads', async () => {
-  const { conn, service, worktrees, edit } = await setup();
+test('the one workspace procedure and its view list, diff live, start, hand off and discard, and each write announces the row the view re-reads', async ({ onTestFinished }) => {
+  const LEAD = 'a0000000-0000-4000-8000-000000000003';
+  const conn = legacyLeadProject(join(repo.root, 'legacy.db'), (legacy) => {
+    legacy.prepare("INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES (?, '  lEaD  ', 'claude', 'Plan', 'open', 1, 1)").run(LEAD);
+  });
+  onTestFinished(() => conn.db.close());
+  const { service, worktrees, edit } = await setup(undefined, [], conn);
   const { 'git.workspace': act } = worktreeHandlers(conn, service, { conn, repoDir: repo.repo, worktrees, signal: new AbortController().signal });
   const view = worktreesSource(conn);
   const working = { sessionId: SESSION, title: 'Fix the header', state: 'working', branch: 'pair/fix-the-header', milestoneId: null, sliceId: null, createdAt: expect.any(Number), handedOffAt: null, discardedAt: null };
@@ -182,8 +187,6 @@ test('the one workspace procedure and its view list, diff live, start, hand off 
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${OTHER}', 'Pair', 'claude', 'Try a layout', 'open', 1, 1)`);
   await refresh({ op: 'start', sessionId: OTHER as SessionId }, OTHER, 'working');
   // Lead's own chat is never made a pairing conversation (it would change its tool scope for good).
-  const LEAD = 'a0000000-0000-4000-8000-000000000003';
-  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${LEAD}', '  lEaD  ', 'claude', 'Plan', 'open', 1, 1)`);
   await expect(act({ op: 'start', sessionId: LEAD as SessionId })).rejects.toThrow(/Lead chat/);
   conn.prepare("UPDATE sessions SET agent_name = 'Lead', is_primary_lead = 1 WHERE id = ?").run(LEAD);
   await expect(act({ op: 'start', sessionId: LEAD as SessionId })).rejects.toThrow(/Lead chat/);

@@ -16,7 +16,7 @@ import { ChatReads } from './chat-reads';
 import { inboxSource } from './inbox';
 import { ChatStreams } from './chat-stream';
 import { wakeDelivery } from './chat-writes';
-import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
+import { LEAD_CHAT, legacyLeadProject, rpc, seedMigratedChat, seedPrimaryLead, testEngine } from './fixture';
 
 const made: { remove: () => void | Promise<void> }[] = [];
 afterEach(async () => {
@@ -327,20 +327,21 @@ test('each turn\'s route, timing, tokens and context reach the transcript and ev
 
 test('a chat page reads one bounded seek whatever the chat holds, its turns\' meta by key, and the revised items by rowid', async () => {
   const conn = openProjectDatabase(':memory:', () => 1);
-  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('${lead}', 'Lead', 'claude', 'idle', 1, 1)`);
+  const chat = 'review' as SessionId;
+  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES (?, 'Reviewer', 'claude', 'idle', 1, 1)").run(chat);
   const turn = conn.db.prepare(`INSERT INTO turns (id, session_id, ordinal, source, state, context_used, context_size, created_at)
-    VALUES (?, '${lead}', ?, 'owner', 'done', ?, 1000, 1)`);
+    VALUES (?, '${chat}', ?, 'owner', 'done', ?, 1000, 1)`);
   for (let n = 1; n <= 1000; n += 1) turn.run(n, n, n === 1 ? 10 : null);
   const insert = conn.db.prepare(`INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
-    VALUES (?, '${lead}', ?, ?, ?, 'assistant_message', '{"text":"x"}', 1, 1)`);
+    VALUES (?, '${chat}', ?, ?, ?, 'assistant_message', '{"text":"x"}', 1, 1)`);
   for (let n = 1; n <= 2000; n += 1) insert.run(n, Math.ceil(n / 2), `k${n}`, n);
   const allowScans = { json_each: 'walks only the revised ids' };
   const reads = (db: typeof conn.db) => new ChatReads({ prepare: (sql) => db.prepare(sql) }, () => '');
 
-  const first = await withinBudget(conn.db, { maxQueries: 2, allowScans }, (db) => reads(db).itemsSince(lead, 0, [], 50));
-  const revised = await withinBudget(conn.db, { maxQueries: 2, allowScans }, (db) => reads(db).itemsSince(lead, 1000, [7, 1500], 50));
+  const first = await withinBudget(conn.db, { maxQueries: 2, allowScans }, (db) => reads(db).itemsSince(chat, 0, [], 50));
+  const revised = await withinBudget(conn.db, { maxQueries: 2, allowScans }, (db) => reads(db).itemsSince(chat, 1000, [7, 1500], 50));
   // the chat, its handover links, its context, its usage by model
-  const item = await withinBudget(conn.db, { maxQueries: 4, allowScans: { json_each: 'the one chat named' } }, (db) => reads(db).item(lead));
+  const item = await withinBudget(conn.db, { maxQueries: 4, allowScans: { json_each: 'the one chat named' } }, (db) => reads(db).item(chat));
   const byChat = await withinBudget(conn.db, { maxQueries: 1, allowScans }, (db) => reads(db).revisedByChat([7], [5000]));
 
   expect(first.items?.map((item) => item.ordinal)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
@@ -348,7 +349,7 @@ test('a chat page reads one bounded seek whatever the chat holds, its turns\' me
   expect(first.turnMeta?.map((meta) => meta.turnId)).toEqual(Array.from({ length: 25 }, (_, i) => i + 1));
   expect(item.context).toEqual({ used: 10, size: 1000, quality: 'partial' });
   expect(revised.items?.map((item) => item.ordinal)).toEqual([7, ...Array.from({ length: 49 }, (_, i) => 1001 + i)]);
-  expect(byChat).toEqual(new Map([[lead, [7]]]));
+  expect(byChat).toEqual(new Map([[chat, [7]]]));
 });
 
 test('a 600-item chat opens tail-first at its exchange start, then pages before, after and around in bounded seeks', async () => {
@@ -410,7 +411,7 @@ test('the Inbox lists every slice held for the owner, a gate wait among them, ne
 
 test('a chat\'s queue reads in one indexed query, steer first, however many turns the chat finished', async () => {
   const conn = openProjectDatabase(':memory:', () => 1);
-  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('${lead}', 'Lead', 'claude', 'running', 1, 1)`);
+  seedPrimaryLead(conn, lead, { state: 'running' });
   const turn = conn.db.prepare(`INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (?, '${lead}', ?, ?, ?, 1)`);
   for (let n = 1; n <= 2000; n += 1) turn.run(n, n, 'owner', 'completed');
   turn.run(2001, 2001, 'owner', 'running');
@@ -661,8 +662,8 @@ test('reading a chat from the Inbox moves only as far as what was viewed', async
   const engine = testEngine();
   made.push(engine);
   // the Inbox lists a chat only for a reminder that came due
-  engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at, last_notify_ordinal, last_urgent_ordinal)
-    VALUES ('${LEAD_CHAT}', 'Lead', 'claude', 'Plan', 'idle', 1, 1, 4, 4);
+  engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, is_primary_lead, state, created_at, updated_at, last_notify_ordinal, last_urgent_ordinal)
+    VALUES ('${LEAD_CHAT}', 'Lead', 'claude', 'Plan', 1, 'idle', 1, 1, 4, 4);
     INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (1, '${LEAD_CHAT}', 1, 'system', 'done', 1);
     INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES ('${LEAD_CHAT}', 1, 'r', 4, 'assistant_message', '{"text":"a"}', 1, 1);
     INSERT INTO agent_mail (recipient_session_id, kind, body, created_at, wake_turn_id) VALUES ('${LEAD_CHAT}', 'reminder', 'b', 1, 1)`);
@@ -689,23 +690,27 @@ test('a steer the owner sent can be retried or edited like any message they aske
 });
 
 test('chat.open for the Lead never lands on a closed or archived primary Lead chat: it is demoted and the newest open Lead chat (else a new one) is promoted', async () => {
-  const engine = migrated();
+  const newest = '00000000-0000-4000-8000-000000000002' as SessionId;
+  const engine = testEngine({}, undefined, undefined, undefined, (path) => legacyLeadProject(path, (db) => {
+    seedPrimaryLead(db, lead);
+    db.prepare('UPDATE sessions SET ended_at = 20 WHERE id = ?').run(lead);
+    const insert = db.prepare(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, ended_at, archived_at)
+      VALUES (?, 'Lead', 'claude', 'idle', 1, ?, ?, ?)`);
+    insert.run('older-open', 30, null, null);
+    insert.run('newest-still', 35, null, null);
+    insert.run(newest, 40, null, null);
+    insert.run('newer-closed', 50, 50, null);
+    insert.run('newer-archived', 60, null, 60);
+  }));
+  made.push(engine);
   const { conn } = engine;
   const primary = () => conn.prepare('SELECT id FROM sessions WHERE is_primary_lead = 1').all().map((row) => (row as { id: string }).id);
-  const insert = conn.prepare(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, ended_at, archived_at) VALUES (?, 'Lead', 'claude', 'idle', 1, ?, ?, ?)`);
-  const newest = '00000000-0000-4000-8000-000000000002' as SessionId;
-  insert.run('older-open', 30, null, null);
-  insert.run(newest, 40, null, null);
-  insert.run('newer-closed', 50, 50, null);
-  insert.run('newer-archived', 60, null, 60);
-
-  conn.prepare('UPDATE sessions SET ended_at = 20 WHERE id = ?').run(lead);
   expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: newest });
   expect(primary()).toEqual([newest]);
   await expect(rpc(engine, 'chat.open', { kind: 'resume', sessionId: lead, mode: 'resume' })).rejects.toThrow('primary Lead');
   await expect(rpc(engine, 'chat.update', { set: 'done', sessionId: lead, done: false })).rejects.toThrow('primary Lead');
   // a live primary Lead chat keeps the identity, even when a newer open Lead chat exists
-  insert.run('newest-still', 70, null, null);
+  conn.db.exec("UPDATE sessions SET updated_at = 70 WHERE id = 'newest-still'");
   expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: newest });
 
   conn.prepare('UPDATE sessions SET archived_at = 80 WHERE id = ?').run(newest);
@@ -981,8 +986,8 @@ test('chat.update starts, cancels and snoozes a handover and guards draft saves,
 async function inboxQuestion() {
   const engine = testEngine();
   made.push(engine);
-  engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${LEAD_CHAT}', 'Lead', 'claude', 'Plan', 'needs_user', 1, 1);
-    INSERT INTO items (id, session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+  seedPrimaryLead(engine.conn, lead, { title: 'Plan', state: 'needs_user' });
+  engine.conn.db.exec(`INSERT INTO items (id, session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
       VALUES (1, '${LEAD_CHAT}', 'q1', 1, 'question', '{"title":"Ship it?","state":"open"}', 1, 10)`);
   await engine.session.receive({ type: 'view.sub', subId: 'inbox', view: { name: 'inbox', projectId: 'p1' } });
   /** What the live view last showed. */

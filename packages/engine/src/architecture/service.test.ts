@@ -1,3 +1,4 @@
+import { legacyLeadProject, seedPrimaryLead } from '../views/fixture';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';;
@@ -112,7 +113,7 @@ function deepDeps({ root, repoDir, conn }: { root: string; repoDir: string; conn
   return { blobs: new BlobStore(join(root, 'blobs')), worktrees: testWorktrees(conn, root, repoDir), snapshots: architectSnapshots };
 }
 
-function makeFixture() {
+function makeFixture(open: (path: string) => ReturnType<typeof testProject> = testProject) {
   const root = mkdtempSync(join(tmpdir(), 'relay-arch-service-'));
   const repoDir = join(root, 'repo');
   const recordsDir = join(root, 'records');
@@ -120,7 +121,7 @@ function makeFixture() {
   mkdirSync(recordsDir, { recursive: true });
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
 
-  const conn = testProject(join(root, 'project.db'));
+  const conn = open(join(root, 'project.db'));
   conn.db.exec('UPDATE project_settings SET architecture_enabled = 1 WHERE id = 1');
   cleanups.push(() => { if (conn.db.isOpen) conn.db.close(); });
 
@@ -1362,7 +1363,7 @@ test('ArchitectureService gates scheduleScan when disabled, scans on enable and 
 function architectureReader(
   { root, repoDir, recordsDir, conn }: ReturnType<typeof makeFixture>, service: ArchitectureService, tool = 'architecture_read',
 ) {
-  conn.db.exec("INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1)");
+  seedPrimaryLead(conn, 'lead', { model: 'opus' });
   const handlers = architectureHandlers(service);
   const assembled = assembleLeadTools({
     reminders: new ReminderEngine({ conn, blobs: new BlobStore(join(root, 'blobs')), onMail: () => undefined, now: () => 1 }),
@@ -1985,7 +1986,7 @@ test('lost saved answers make the retry ask every Reader and check again', async
 /** A Lead chat that asks for background reviews, and the card and reports it is given. */
 function leadChat(conn: ReturnType<typeof testProject>, create = true) {
   const id = '11111111-2222-4333-8444-555555555555';
-  if (create) conn.db.prepare("INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 'opus', 1, 'open', 1, 1)").run(id);
+  if (create) seedPrimaryLead(conn, id, { model: 'opus', state: 'open' });
   let woken = (): void => undefined;
   return {
     id,
@@ -2109,7 +2110,7 @@ test('startAnalyzeAsync returns at once, keeps one live card in the calling chat
 });
 
 test('a background review that fails or is cancelled says so in the card and the report; a UI-started one reports to the Lead chat', async () => {
-  const { repoDir, recordsDir, conn } = makeFixture();
+  const { repoDir, recordsDir, conn } = makeFixture(legacyLeadProject);
   const chat = leadChat(conn);
   let fail = true;
   let entry = runnerEntry();

@@ -38,7 +38,7 @@ let chats = 0;
 function chat(conn: Conn, state = 'needs_user'): string {
   const id = `00000000-0000-4000-8000-${String(++chats).padStart(12, '0')}`;
   conn.db.prepare(`INSERT INTO sessions (id, agent_name, runner_kind, title, is_primary_lead, state, created_at, updated_at)
-    VALUES (?, 'Lead', 'claude', 'Chat', 0, ?, 1, 1)`).run(id, state);
+    VALUES (?, 'Reviewer', 'claude', 'Chat', 0, ?, 1, 1)`).run(id, state);
   return id;
 }
 

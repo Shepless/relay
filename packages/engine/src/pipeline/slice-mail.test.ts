@@ -1,3 +1,4 @@
+import { seedPrimaryLead } from '../views/fixture';
 import type { Workflow } from '@relay-v3/contract';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { subscription } from '../routing/fixture';
@@ -25,7 +26,7 @@ function harness(script: Parameters<typeof scriptedAdapters>[0] = {}, slug = 'do
   const conn = testProject();
   addSlice(conn, 's1', 'planned');
   conn.prepare("UPDATE slices SET workflow_slug = ? WHERE id = 's1'").run(slug);
-  conn.db.exec("INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 'opus', 'idle', 1, 1)");
+  seedPrimaryLead(conn, 'lead', { model: 'opus' });
   // Before the fixture's full quota window resets.
   const clock = testClock(1_000);
   const snapshots = {

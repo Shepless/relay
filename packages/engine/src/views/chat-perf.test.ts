@@ -1,3 +1,4 @@
+import { seedPrimaryLead } from './fixture';
 import type { RpcOutput } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
@@ -11,7 +12,7 @@ type Transcript = RpcOutput<'chat.transcript'>;
 /** A chat of 10,000 items in 3,334 exchanges (owner message, reasoning, answer), each row counted as it is read. */
 function tenThousandItemChat() {
   const conn = openProjectDatabase(':memory:', () => 1);
-  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('${SESSION}', 'Lead', 'claude', 'idle', 1, 1)`);
+  seedPrimaryLead(conn, SESSION);
   const turn = conn.db.prepare(`INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (?, '${SESSION}', ?, 'owner', 'done', 1)`);
   const item = conn.db.prepare(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
     VALUES ('${SESSION}', ?, ?, ?, ?, '{"text":"x"}', 1, 1)`);

@@ -1,6 +1,6 @@
 // Test-only: never imported by a program.
 import type { EngineToServer, RpcHandlerMap, RpcInput, RpcName, RpcOutput } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
+import { BlobStore, migrate, openConnection, openProjectDatabase, PROJECT_MIGRATIONS, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,27 @@ import type { ChatTurns, Handovers } from './chat-handlers';
 
 /** A session in the canonical id form, as migrated chats carry. */
 export const LEAD_CHAT = '00000000-0000-4000-8000-000000000001';
+
+export function seedPrimaryLead(conn: SqlConnection, id: string, { state = 'idle', model = null, title = '' }: {
+  state?: string; model?: string | null; title?: string;
+} = {}): void {
+  conn.prepare(`INSERT INTO sessions (id, agent_name, is_primary_lead, runner_kind, model_id, title, state, created_at, updated_at)
+    VALUES (?, 'Lead', 1, 'claude', ?, ?, ?, 1, 1)`).run(id, model, title, state);
+}
+
+/** Keep name-only Lead recovery on the last schema that allowed those rows. */
+export function legacyLeadProject(path: string, seed?: (conn: ReturnType<typeof openConnection>) => void) {
+  const conn = openConnection(path);
+  try {
+    migrate(conn, PROJECT_MIGRATIONS.slice(0, 60), () => 1);
+    seed?.(conn);
+    migrate(conn, PROJECT_MIGRATIONS.slice(0, 61), () => 1);
+    return conn;
+  } catch (error) {
+    conn.db.close();
+    throw error;
+  }
+}
 
 interface TestEngine {
   readonly session: EngineSession;
@@ -23,21 +44,22 @@ interface TestEngine {
 
 /**
  * An engine session on a fresh project folder, with every message it sends and whether it has closed. `goneBy`: the
- * message the IPC channel has closed by, which then throws like `process.send` does. `runner`: what runs its chats. `onCarryOn`: told of the owner's carry-ons. `existingDir`: an
- * existing project folder to open again, as a restarted engine does; its owner removes it. `handovers`: what hands its Lead chat over.
+ * message the IPC channel has closed by, which then throws like `process.send` does. `runner`: what runs its chats. `onCarryOn`: told of the owner's carry-ons. `project`: an
+ * existing folder owned by the caller or a database factory for a fresh folder. `handovers`: what hands its Lead chat over.
  */
 export function testEngine(
   handlers: Partial<RpcHandlerMap> = {},
   goneBy?: EngineToServer['type'],
   runner?: (conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore) => ChatTurns,
   onCarryOn?: (subscriptionId?: string) => void,
-  existingDir?: string,
+  project?: string | ((path: string) => ReturnType<typeof openProjectDatabase>),
   wakes?: { close(): void },
   handovers?: (conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore, recordsDir: string) => Handovers,
   githubRepo?: string | null,
 ): TestEngine {
-  const dir = existingDir ?? mkdtempSync(join(tmpdir(), 'relay-engine-'));
-  const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  const dir = typeof project === 'string' ? project : mkdtempSync(join(tmpdir(), 'relay-engine-'));
+  const path = join(dir, 'project.db');
+  const conn = typeof project === 'function' ? project(path) : openProjectDatabase(path, () => 1);
   const blobs = new BlobStore(join(dir, 'blobs'));
   const sent: EngineToServer[] = [];
   let closed = false;
@@ -53,7 +75,7 @@ export function testEngine(
   const remove = async (): Promise<void> => {
     await session.drain().catch(() => undefined); // a `goneBy` session's drain throws once its channel has closed
     if (conn.db.isOpen) conn.db.close();
-    if (existingDir === undefined) rmSync(dir, { recursive: true, force: true });
+    if (typeof project !== 'string') rmSync(dir, { recursive: true, force: true });
   };
   return { session, conn, blobs, dir, sent, closed: () => closed, remove };
 }

@@ -1,5 +1,6 @@
 // A real engine restarted over the same `project.db` and `blobs/` after being killed at each point of a handover. A kill
 // inside the commit leaves what a rollback leaves, so it is made by a statement that fails there.
+import { seedPrimaryLead } from './fixture';
 import type { SessionId } from '@relay-v3/contract';
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -42,9 +43,8 @@ function project() {
     return engine;
   };
   const engine = boot();
-  engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, title, is_primary_lead, state, created_at, updated_at)
-      VALUES ('${SOURCE}', 'Lead', 'claude', 'opus', 'Lead', 1, 'idle', 1, 1);
-    INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES ('${SOURCE}', 1, 'owner', 'done', 1);
+  seedPrimaryLead(engine.conn, SOURCE, { model: 'opus', title: 'Lead' });
+  engine.conn.db.exec(`INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES ('${SOURCE}', 1, 'owner', 'done', 1);
     INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
       VALUES ('${SOURCE}', 1, 'm', 1, 'user_message', '{"text":"Ship it"}', 1, 1);
     INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES ('${SOURCE}', 'report', 'The build passed', 1)`);

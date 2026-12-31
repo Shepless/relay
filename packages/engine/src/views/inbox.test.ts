@@ -29,7 +29,7 @@ function seeded() {
 function remind(conn: SqlConnection) {
   conn.db.exec(`
     INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at, last_notify_ordinal, last_urgent_ordinal, last_reply_preview)
-      VALUES ('${REMINDED}', 'Lead', 'claude', 'Reminded chat', 'idle', 1, 5, 1, 1, 'Time to check the deploy');
+      VALUES ('${REMINDED}', 'Reviewer', 'claude', 'Reminded chat', 'idle', 1, 5, 1, 1, 'Time to check the deploy');
     INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (100, '${REMINDED}', 1, 'system', 'done', 5);
     INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
       VALUES (100, '${REMINDED}', 100, 'r', 1, 'assistant_message', '{"text":"a"}', 5, 5);
@@ -38,14 +38,14 @@ function remind(conn: SqlConnection) {
 }
 
 function seed(conn: SqlConnection) {
-  const chat = (n: string, title: string, extra = 'NULL, 0') => `('${n}', 'Lead', 'claude', '${title}', 'idle', 1, 5, ${extra})`;
+  const chat = (n: string, title: string, extra = 'NULL, 0') => `('${n}', ${n === LEAD ? "'Lead', 1" : "'Reviewer', 0"}, 'claude', '${title}', 'idle', 1, 5, ${extra})`;
   const slice = (n: number, title: string, state: string, updated: number, milestone: string | null = id(900)) =>
     `('${id(n)}', ${milestone === null ? 'NULL' : `'${milestone}'`}, '${title}', ${n}, '${state}', 1, ${updated})`;
   const run = (n: number, state: string, at: number, ended: number | null, trigger: string | null = null) =>
     `('${id(n)}', 'Look into it', '{"title":"Audit","initiatedBy":"${trigger === null ? 'owner' : 'trigger'}"}', '${state}', 'thinking', 1, ${at}, ${ended ?? 'NULL'}, ${trigger === null ? 'NULL' : `'${trigger}'`})`;
   conn.db.exec(`
     INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('${id(900)}', 'Inbox', 1, 1, 1);
-    INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at, ended_at, last_notify_ordinal) VALUES
+    INSERT INTO sessions (id, agent_name, is_primary_lead, runner_kind, title, state, created_at, updated_at, ended_at, last_notify_ordinal) VALUES
       ${chat(LEAD, 'Unread chat', 'NULL, 4')}, ${chat(ASKING, 'Asking chat', 'NULL, 2')}, ${chat(ENDED, 'Old chat', '9, 0')};
     INSERT INTO items (id, session_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES
       (1, '${ASKING}', 'q1', 1, 'question', '{"title":"**Ship** it?","questionKind":"ask","state":"open"}', 1, 100),

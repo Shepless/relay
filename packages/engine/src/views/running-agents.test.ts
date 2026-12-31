@@ -4,7 +4,7 @@ import { RPC_CATALOG, type EngineToServer } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
 import { ChatReads } from './chat-reads';
-import { rpc, testEngine } from './fixture';
+import { rpc, seedPrimaryLead, testEngine } from './fixture';
 
 const LEAD = '00000000-0000-4000-8000-00000000000f';
 /** The canonical session id of the run `n`. */
@@ -19,8 +19,7 @@ afterEach(async () => {
 async function setup() {
   const engine = testEngine();
   cleanups.push(engine.remove);
-  engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at)
-    VALUES ('${LEAD}', 'Lead', 'claude', 'opus', 1, 'open', 1, 1)`);
+  seedPrimaryLead(engine.conn, LEAD, { model: 'opus', state: 'open' });
   await engine.session.receive({ type: 'view.sub', subId: 'chats', view: { name: 'chats', projectId: 'p1' } });
   /** An open run of `workflowKind` (none: a legacy run) with one agent's dispatch, started at `at`, and its session. */
   const addRun = (n: number, workflowKind: string | null, agent: string, title: string, at: number, sliceId: string | null = null) => engine.conn.transaction(() => {

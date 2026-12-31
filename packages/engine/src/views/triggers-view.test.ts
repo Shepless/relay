@@ -25,7 +25,7 @@ const ADD_RUN = "INSERT INTO runs (id, trigger_id, objective, pipeline_json, sta
 /** Lets the session's post-commit work, view flush and `sync.*` debounce (0 ms here) run. */
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
-const CHAT = "INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 'Ship notes', 'idle', 1, 1)";
+const CHAT = "INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES (?, 'Reviewer', 'claude', 'Ship notes', 'idle', 1, 1)";
 const EMPTY_SCAN: ArchitectureScanSnapshot = {
   scannerVersion: SCANNER_VERSION, commitSha: 'c0ffee1', historyUnavailable: false, hasBuildHistory: false, truncated: false,
   windowDays: 30, scannedAt: T0, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0, troubleCount: 0, watchCount: 0,

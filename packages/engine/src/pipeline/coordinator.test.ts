@@ -13,7 +13,7 @@ import { subscription } from '../routing/fixture';
 import { composeTools } from '../tools/actions';
 import { opsTools } from '../tools/ops-tools';
 import { pipelineTools } from '../tools/pipeline-tools';
-import { rpc } from '../views/fixture';
+import { rpc, seedPrimaryLead } from '../views/fixture';
 import { workRailSource } from '../views/work-rail';
 import { liveAdapters } from './adapters';
 import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
@@ -965,8 +965,8 @@ describe('Work mutations run live through relay-engine', () => {
 
     // A legacy coordinated run the old engine left running is closed by the same recovery, with no worker mail.
     const plan = JSON.stringify({ coordinated: true, specPath: null, tasks: [{ id: 'r-c/t1', title: 'Task 1', spec: 'Do', role: 'build', dependsOn: [], state: 'running', dispatchId: 'd-c' }] });
-    before.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES ('lead-rec', 'lead', 'claude', 'opus', 'idle', 1, 1);
-      INSERT INTO runs (id, slice_id, lead_session_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r-c', NULL, 'lead-rec', 'Coord', '${plan}', 'running', 1, 1);
+    seedPrimaryLead(before.conn, 'lead-rec', { model: 'opus' });
+    before.conn.db.exec(`INSERT INTO runs (id, slice_id, lead_session_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r-c', NULL, 'lead-rec', 'Coord', '${plan}', 'running', 1, 1);
       INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, created_at, updated_at) VALUES ('d-c', 'r-c', 'r-c/t1', 'agent', 'build', 1, 'running', 1, 1);`);
     before.crash();
     const after = await engine(dir);
@@ -1125,7 +1125,7 @@ describe('liveAdapters', () => {
     commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
     commit(e.repo, { 'other.txt': 'o' }, 'main moved');
     e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ? WHERE id = ?").run(branch, ids.s1);
-    e.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 'opus', 1, 'open', 1, 1)").run();
+    seedPrimaryLead(e.conn, 'lead', { model: 'opus', state: 'open' });
     return { e, branch };
   }
 
@@ -1408,7 +1408,7 @@ describe('liveAdapters', () => {
     const caller = { role: 'lead' as const, sessionId: leadId, dispatchId: null };
     // Lead queues s1 on an engine that dies before the slice starts: who queued it must outlive that engine.
     const before = await engine(dir);
-    before.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES ('${leadId}', 'Lead', 'claude', 'opus', 'idle', 1, 1)`);
+    seedPrimaryLead(before.conn, leadId, { model: 'opus' });
     before.conn.prepare("UPDATE slices SET landed_to = 'deadbeef1234' WHERE id = ?").run(ids.s1);
     await tools(before).slice_run!({ action: 'build', sliceId: ids.s1 }, caller);
     expect(state(before, 's1')).toBe('queued');
@@ -1454,7 +1454,7 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
 
   async function leadEngine(slices: Parameters<typeof project>[0] = ALL, script: Parameters<typeof engine>[1] = {}, dependsOn: [Name, Name][] = []) {
     const e = await engine(project(slices, dependsOn), script);
-    e.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 'opus', 'idle', 1, 1)").run();
+    seedPrimaryLead(e.conn, 'lead', { model: 'opus' });
     const mail = (): string[] => (e.conn.prepare('SELECT body FROM agent_mail ORDER BY id').all() as { body: string }[]).map(({ body }) => body);
     const build = async (names: readonly Name[], leadSessionId: string | undefined = 'lead'): Promise<void> => {
       for (const name of names) {
