@@ -376,24 +376,28 @@ export class MergeQueue implements StepAdapter {
       this.record(context, 'batch_checking', { basis: 'rebased', slices: batch.members.map((member) => member.sliceId) });
       const guard = await guardBatch(this.options.conn, batch, signal);
       signal.throwIfAborted();
-      if (!guard.passed) return this.split(context, batch.members, guard);
+      if (!guard.passed) return this.split(context, batch.members);
       const retest = await this.options.retest({ ...build, baseCommit: lane.base }, context, batch.paths);
       signal.throwIfAborted();
-      if (!retest.passed) return this.split(context, batch.members, retest);
+      if (!retest.passed) {
+        // A shared command that could not run would fare no better on individual slices.
+        if (retest.failureKind && retest.failureKind !== 'tests_failed') {
+          return failed(`Tests failed when re-tested before merging: ${retest.summary}`, retest.failureKind);
+        }
+        return this.split(context, batch.members);
+      }
       return await this.publish(context, build, onto, guard.members);
     } finally {
       await this.restoreDetached(build, branch);
     }
   }
 
-  /** A batch whose check did not pass lands nothing. When its tests failed, each of its slices is then checked alone. */
-  private split({ dispatchId }: StepContext, members: readonly { runId: string }[], { summary, failureKind = 'tests_failed' }: Retest): StepResult {
-    // Not the code's fault: testing the slices apart would fare no better.
-    if (failureKind !== 'tests_failed') return failed(`Tests failed when re-tested before merging: ${summary}`, failureKind);
+  /** Even an incomplete guardrail inspection can be caused by one member's files. */
+  private split({ dispatchId }: StepContext, members: readonly { runId: string }[]): StepResult {
     const cohort = members.map((member) => member.runId);
     for (const each of cohort) this.alone.set(each, cohort);
     this.options.conn.transaction(() => this.options.conn.prepare(SET_SOLO).run(dispatchId));
-    return { outcome: 'requeue', summary: `Tests failed on a batch of ${members.length} slices: each is now tested on its own to find the one at fault` };
+    return { outcome: 'requeue', summary: `Batch check did not pass. Checking each of the ${members.length} slices separately` };
   }
 
   /** Lands a batch whose check passed, fencing every slice in it against a stop or put-back while the branch moves. */
