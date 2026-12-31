@@ -340,7 +340,7 @@ export class HostInbox {
       item: itemOf({
         kind: 'preview_down', entityId: projectId, occurrence: String(failureOccurrence === 0 ? lastActiveAt ?? 0 : failureOccurrence), title: 'Preview stopped working',
         subtitle: 'Restart it, or open it to see why', occurredAt: lastActiveAt ?? 0,
-        actions: [action('restart_preview', 'Restart'), action('open', 'Open preview')],
+        actions: [action('restart_preview', 'Restart preview'), action('open', 'Open preview')],
       }),
     }));
   }
@@ -365,7 +365,7 @@ export class HostInbox {
       item: itemOf({
         kind: 'worker_join', entityId: requestId, occurrence: requestId, title: `${name} wants to join as a worker`,
         subtitle: `Approve only if it shows the check code ${checkCode}`, occurredAt: requestedAt,
-        actions: [action('approve', 'Approve'), action('deny', 'Deny')],
+        actions: [action('approve', 'Approve worker'), action('deny', 'Deny')],
       }),
     }));
   }

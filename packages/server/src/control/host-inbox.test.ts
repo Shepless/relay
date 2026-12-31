@@ -49,7 +49,13 @@ test('each broken thing is one item, sent once across restarts, gone once it rec
   expect(restarted.sweep()).toEqual([]);
 
   const view = systemViews(store, () => 'cold', undefined, undefined, () => NOW, restarted)('globalInbox') as { value: ReturnType<typeof globalInbox> };
-  expect(view.value.host?.items.map(({ projectId, item }) => [projectId, item.priority, item.canDismiss])).toContainEqual(['p-a', 'high', false]);
+  expect(view.value.host?.items.find(({ item }) => item.kind === 'preview_down')).toMatchObject({
+    projectId: 'p-a',
+    item: {
+      priority: 'high', canDismiss: false,
+      actions: [{ verb: 'restart_preview', label: 'Restart preview' }, { verb: 'open', label: 'Open preview' }],
+    },
+  });
   expect(view.value.projects).toEqual([{ projectId: 'p-a', syncedAt: null, stale: false, counts: { high: 1 }, items: [] }]);
 
   signIn(store, true);
@@ -114,7 +120,7 @@ test('a snooze holds for the listed version only, sends again when it runs out o
 const question = (entityId: string, over: Partial<InboxHead['items'][number]> = {}): InboxHead['items'][number] => ({
   kind: 'question', entityId, occurrence: '1', title: `Q${entityId}`, subtitle: 'Lead', occurredAt: Number(entityId),
   readAt: null, snoozedUntil: null, priority: 'high', badge: 'Question', canDismiss: false, canSnooze: true, alertKey: 'highQuestion',
-  actions: [{ verb: 'answer', label: 'Answer' }], ...over,
+  actions: [{ verb: 'open', label: 'Show in chat' }], ...over,
 });
 const headOf = (...items: InboxHead['items']): InboxHead => ({ items, counts: { high: 0 } });
 
@@ -160,7 +166,7 @@ test('a machine asking to join is a High item with its check code, sent once and
   expect(sent(inbox.sweep())).toEqual(['host:worker_join:highApproval']);
   expect(inbox.sweep()).toEqual([]);
   const { item } = inbox.view().items[0]!;
-  expect(item).toMatchObject({ priority: 'high', canDismiss: false, actions: [{ verb: 'approve' }, { verb: 'deny' }] });
+  expect(item).toMatchObject({ priority: 'high', canDismiss: false, actions: [{ verb: 'approve', label: 'Approve worker' }, { verb: 'deny', label: 'Deny' }] });
   expect(item.subtitle).toContain('ABC234');
 
   breakThings(store);

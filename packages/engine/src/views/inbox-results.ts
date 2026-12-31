@@ -29,7 +29,7 @@ interface FailedRow { runId: RunRef; occurrence: string; at: number; sessionId: 
 const failedItem = (row: FailedRow): Candidate => ({
   kind: 'playbook', entityId: row.runId, occurrence: row.occurrence, title: plain(row.title, 'Playbook'),
   subtitle: `Failed: ${plain(row.error, plain(row.objective, ''))}`, occurredAt: row.at, runId: row.runId,
-  ...(row.sessionId ? { sessionId: row.sessionId } : {}), ...capabilities('failed_run', [{ verb: 'retry', label: 'Run again' }]),
+  ...(row.sessionId ? { sessionId: row.sessionId } : {}), ...capabilities('failed_run', openAction('Open playbook')),
 });
 
 /** A top-level chat the owner can still open: the conditions the unread index is built on. */

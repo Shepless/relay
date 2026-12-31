@@ -66,12 +66,8 @@ function boundTo({ boundKind, boundId, releaseId, kept }: QuestionRow): Pick<Can
   return boundKind === 'playbook' && isId('run', boundId) ? { runId: boundId, ...keptAttachment(kept) } : {};
 }
 
-function questionActions({ id, kind, boundKind }: QuestionRow): InboxActions {
-  if (kind === 'question') return [{ verb: 'answer', label: 'Answer', cardId: id }];
-  const approve = { verb: 'approve', label: 'Approve', cardId: id } as const;
-  if (boundKind === 'release') return [approve, { verb: 'open', label: 'Open release' }];
-  if (boundKind === 'playbook') return [approve, { verb: 'request_changes', label: 'Ask for changes', cardId: id }];
-  return [approve, { verb: 'open', label: 'Review' }];
+function questionActions({ kind, boundKind }: QuestionRow): InboxActions {
+  return openAction(kind === 'approval' && boundKind === 'release' ? 'Open release' : 'Show in chat');
 }
 
 const questionItem = (row: QuestionRow): Candidate => ({
@@ -111,7 +107,7 @@ const parkedItem = (row: ParkedRow): Candidate => ({
   kind: 'playbook', entityId: row.runId, occurrence: row.occurrence, title: plain(row.title, 'Playbook'),
   subtitle: `Waiting for approval: ${plain(row.objective, '')}`, occurredAt: row.at, runId: row.runId,
   ...(row.sessionId ? { sessionId: row.sessionId } : {}), ...keptAttachment(row.kept),
-  ...capabilities('approval', [{ verb: 'approve', label: 'Approve' }, { verb: 'request_changes', label: 'Ask for changes' }]),
+  ...capabilities('approval', openAction('Open playbook')),
 });
 
 const RELEASE_HELD = "r.state = 'held'";

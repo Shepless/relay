@@ -99,7 +99,13 @@ test('lists only what asks the owner to act, newest first, each saying why it is
   ]);
   for (const item of inbox.items) {
     expect(item).toMatchObject({ badge: expect.any(String), canSnooze: true, alertKey: expect.any(String) });
-    expect(item.actions?.length).toBeGreaterThanOrEqual(1);
+    if (item.kind === 'question' || item.kind === 'approval') {
+      expect(item.actions).toEqual([{ verb: 'open', label: 'Show in chat' }]);
+    } else if (item.kind === 'playbook') {
+      expect(item.actions).toEqual([{ verb: 'open', label: 'Open playbook' }]);
+    } else {
+      expect(item.actions?.length).toBeGreaterThanOrEqual(1);
+    }
     expect(item.canDismiss).toBe(!isBlockingAlert(item.alertKey!));
   }
   expect(inbox.items.find((item) => item.kind === 'slice')).toMatchObject({ subtitle: 'Needs decision: Pick one', attachment: { kind: 'code', sliceId: id(10) } });
@@ -123,7 +129,7 @@ test('a failed run says why it stopped, from its card, else its failed step, els
   const engine = seeded();
   const { db } = engine.conn;
   const failed = () => load(engine).items.find((item) => item.entityId === id(21));
-  expect(failed()).toMatchObject({ subtitle: 'Failed: Look into it', actions: [{ verb: 'retry' }] });
+  expect(failed()?.subtitle).toBe('Failed: Look into it');
   db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, outcome, summary, created_at, updated_at, ended_at)
     VALUES ('d', '${id(21)}', 'think', 'agent', 'ended', 'failed', 'The model ran out of quota', 1, 1, 1)`);
   expect(failed()?.subtitle).toBe('Failed: The model ran out of quota');
@@ -449,17 +455,19 @@ test('an approval card stands for the very hold, gate or release it asks about, 
   expect(await tools.workflow!({ action: 'settle_gate', runId: id(20), approve: true, revise: false }, caller)).toEqual(requested[1]);
   expect(next).toBe(213);
   const earlier = ['approval Earlier release', 'approval Earlier gate', 'approval Two builds', 'approval Earlier hold'];
-  const approvals = () => load(engine).items.filter((item) => item.kind === 'approval').map((item) => item.entityId);
-  expect(approvals()).toEqual(['212', '211', '210', '203', '202', '201', '200', '2']);
+  const inbox = load(engine);
+  const cards = inbox.items.filter((item) => item.kind === 'approval');
+  expect(cards.map((item) => item.entityId)).toEqual(['212', '211', '210', '203', '202', '201', '200', '2']);
   const others = ['question Ship it?', 'approval Run it', 'release Train', 'release Train', 'baseline Checks failed on abcdef123456'];
-  expect(needing(load(engine)).slice(3)).toEqual([...earlier, ...others]);
-  expect(load(engine).items.find((item) => item.entityId === '210')).toMatchObject({ sliceId: id(10) });
+  expect(needing(inbox).slice(3)).toEqual([...earlier, ...others]);
+  expect(cards.find((item) => item.entityId === '210')).toMatchObject({ sliceId: id(10), actions: [{ verb: 'open', label: 'Show in chat' }] });
+  expect(cards.find((item) => item.entityId === '211')).toMatchObject({ runId: id(20), actions: [{ verb: 'open', label: 'Show in chat' }] });
 
   engine.conn.db.exec("INSERT INTO inbox_state (kind, entity_id, occurrence, snoozed_until) VALUES ('approval', '210', '210:2', 2000), ('approval', '211', '211:2', 2000)");
   expect(needing(load(engine)).slice(1)).toEqual([...earlier, ...others]);
   approvalCard(engine, next++, { title: 'Ship later', binding: { kind: 'release', id: 'later' }, approval: { releaseId: 'later', gate: { revision: { generation: 0 } } } }); // bound by the release itself
   expect(needing(load(engine)).filter((title) => title === 'release Train')).toHaveLength(1);
-  expect(load(engine).items.find((item) => item.title === 'Ship later')).toMatchObject({ releaseId: 'later', actions: [{ verb: 'approve', cardId: 213 }, { label: 'Open release' }] });
+  expect(load(engine).items.find((item) => item.title === 'Ship later')).toMatchObject({ releaseId: 'later', actions: [{ verb: 'open', label: 'Open release' }] });
   // Return to the same targets, step and timestamps before reconciliation can run.
   conn.db.exec(`UPDATE slices SET hold_code = NULL, hold_since = NULL, hold_message = NULL WHERE id = '${id(10)}';
     UPDATE slices SET hold_code = 'needs_decision', hold_since = 80, hold_message = 'Pick one' WHERE id = '${id(10)}';
