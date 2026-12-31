@@ -1217,12 +1217,14 @@ test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG 
   ] as const) expect(isAllowedAuthUrl(provider, url), `${provider} ${url}`).toBe(false);
 });
 
-test('browse rejects the retired trial op and inspections carry no detected checks', () => {
+test('browse rejects the retired trial op and inspections omit detected checks and instruction files', () => {
   const { input, output } = RPC_CATALOG['global.projects.browse'];
   expect(input.safeParse({ op: 'trial', path: '/r', checks: [{ cwd: '.', command: 'npm test' }] }).ok).toBe(false);
   expect(input.safeParse({ op: 'inspect', path: '/r' }).ok).toBe(true);
-  const inspection = { path: '/r', name: 'r', branch: 'main', branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null };
-  expect(output.safeParse({ path: '/r', entries: [], inspection }).ok).toBe(true);
+  const inspection = { path: '/r', name: 'r', branch: 'main', branches: ['main'], envFiles: ['.env'], legacyRelay: null } satisfies NonNullable<RpcOutput<'global.projects.browse'>['inspection']>;
+  const listing = { path: '/r', entries: [], inspection };
+  expect(output.safeParse(listing).ok).toBe(true);
+  expect(output.safeParse({ ...listing, inspection: { ...inspection, aiDocFiles: ['AGENTS.md'] } }).ok).toBe(false);
 });
 
 test('M106: pipeline.tests sets an ordered list of checks or the legacy command, and answers both views with the detected checks', () => {

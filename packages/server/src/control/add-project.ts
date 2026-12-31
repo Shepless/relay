@@ -112,11 +112,11 @@ export function addProjectHandlers({ store, projectsDir, home, now = Date.now }:
   const inspected = async (path: string): Promise<RpcOutput<'global.projects.browse'>> => {
     const inspection = await inspectFolder(path);
     const listing = await listFolder(inspection.path, projectPaths());
-    const { branches, envFiles, aiDocFiles, legacyRelay, ...rest } = inspection;
+    const { branches, envFiles, legacyRelay, ...rest } = inspection;
     return {
       ...listing,
       inspection: {
-        ...rest, branches: [...branches], envFiles: [...envFiles], aiDocFiles: [...aiDocFiles],
+        ...rest, branches: [...branches], envFiles: [...envFiles],
         legacyRelay: legacyRelay === null ? null : { ...legacyRelay, files: [...legacyRelay.files] },
       },
     };

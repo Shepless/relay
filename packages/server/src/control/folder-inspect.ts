@@ -1,10 +1,10 @@
 // What the add-project wizard shows of a folder before it is added: whether it is a git repository, its name and branches,
-// its local `.env*` and AI instruction files, and any legacy `.relay/`. Read-only, runs nothing from the repository, and
+// its local `.env*` files, and any legacy `.relay/`. Read-only, runs nothing from the repository, and
 // async so a slow disk never stalls the server.
-import { readdir, stat } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import { AI_DOC_FILES, isProjectFolder, MONOREPO_FOLDERS, type LegacyRelay } from '@relay-v3/contract';
+import { isProjectFolder, MONOREPO_FOLDERS, type LegacyRelay } from '@relay-v3/contract';
 import { readLegacyRelay } from '@relay-v3/storage';
 import { checkRepository, git } from './projects';
 
@@ -14,7 +14,6 @@ export interface FolderInspection {
   readonly branch: string | null;
   readonly branches: readonly string[];
   readonly envFiles: readonly string[];
-  readonly aiDocFiles: readonly (typeof AI_DOC_FILES)[number][];
   readonly legacyRelay: LegacyRelay | null;
 }
 
@@ -62,12 +61,6 @@ async function envFiles(top: string, folders: readonly string[]): Promise<string
   return files.filter((file) => ignored.has(file));
 }
 
-/** The AI instruction files at the root; a link counts when it leads to a file. */
-async function aiDocFiles(top: string): Promise<(typeof AI_DOC_FILES)[number][]> {
-  const present = await Promise.all(AI_DOC_FILES.map((file) => stat(join(top, file)).then((found) => found.isFile(), () => false)));
-  return AI_DOC_FILES.filter((_, index) => present[index]);
-}
-
 /** The local branches by name, up to the cap; the checked-out one leads the list when the cap would have cut it. */
 async function localBranches(top: string, current: string | null): Promise<string[]> {
   const listed = await git(top, 'for-each-ref', `--count=${MAX_BRANCHES}`, '--format=%(refname:lstrip=2)', 'refs/heads');
@@ -82,8 +75,8 @@ export async function inspectFolder(path: string, home?: string): Promise<Folder
   const head = (await git(top, 'rev-parse', '--abbrev-ref', 'HEAD').catch(() => '')).trim();
   const branch = head && head !== 'HEAD' ? head : null;
   const folders = await projectFolders(top);
-  const [branches, env, aiDocs, legacyRelay] = await Promise.all([
-    localBranches(top, branch), envFiles(top, folders), aiDocFiles(top), readLegacyRelay(top),
+  const [branches, env, legacyRelay] = await Promise.all([
+    localBranches(top, branch), envFiles(top, folders), readLegacyRelay(top),
   ]);
-  return { path: top, name: basename(top), branch, branches, envFiles: env, aiDocFiles: aiDocs, legacyRelay };
+  return { path: top, name: basename(top), branch, branches, envFiles: env, legacyRelay };
 }

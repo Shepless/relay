@@ -21,7 +21,7 @@ export { companionImagesSchema, matchesWatchPath, MAX_COMPANION_IMAGES, validate
 export { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsForArea, type DeploymentTarget, type IntegrationConnection, type IntegrationModule } from './integrations';
 export { ABTEST_MAX_SLICES, type AbTestArm, type AbTestCandidate, type AbTestCard, type AbTestTrial } from './abtest';
 export { SchemaError } from './schema';
-export { AI_DOC_FILES, type LegacyRelay, type LegacyRelayMode } from './rpc/project';
+export type { LegacyRelay, LegacyRelayMode } from './rpc/project';
 export type { ProjectSetupInput } from './rpc/global';
 export { ANNOTATE_LIMITS } from './rpc/preview';
 export { deepOptionsProblem, findingAreaOf, type ArchitectureFindingArea, type ArchitectureWindowDays } from './rpc/architecture';

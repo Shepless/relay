@@ -4,7 +4,7 @@ import { GITHUB_WEBHOOK_STATES, normalizePublicUrl } from '../github-webhooks';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
 import { WORKER_ADMIN_STATES, WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerFleetFields, workerIgnoredTools, workerId, workerLogCount, workerLogFields, workerName, workerProvisionResults, workerProvisionTools, workerTelemetry } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
-import { AI_DOC_FILES, legacyRelaySchema } from './project';
+import { legacyRelaySchema } from './project';
 import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema, toolBridgeSchema } from './subscriptions';
 
 export const USAGE_ROLES = ['lead', 'delivery', 'playbook', 'other'] as const;
@@ -297,7 +297,7 @@ export const GLOBAL_PROCEDURES = {
       /** Whether the repository at `path` has a legacy `.relay/` folder. */
       hasLegacyRelay: optional(boolean()),
       entries: array(object({ name, isDir: boolean(), isGitRepo: optional(boolean()), alreadyAdded: optional(boolean()), hasLegacyRelay: optional(boolean()) })),
-      /** Only for `inspect` and `clone`: what the git repository at `path` is, read from its manifest. */
+      /** Only for `inspect` and `clone`: repository details for the setup review. */
       inspection: optional(
         object({
           path: name,
@@ -307,8 +307,6 @@ export const GLOBAL_PROCEDURES = {
           branches: array(name),
           /** Its gitignored `.env*` files, as paths within it. */
           envFiles: array(name),
-          /** Which of the AI tool instruction files it has at its root. */
-          aiDocFiles: array(oneOf(AI_DOC_FILES)),
           legacyRelay: nullable(legacyRelaySchema),
         }),
       ),

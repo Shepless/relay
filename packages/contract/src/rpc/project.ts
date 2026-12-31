@@ -8,9 +8,6 @@ import { count, name, procedure, timestamp } from './common';
 export const LEGACY_RELAY_MODES = ['paused', 'keep', 'migrated'] as const;
 export type LegacyRelayMode = (typeof LEGACY_RELAY_MODES)[number];
 
-/** The instruction files other AI tools keep at a repository's root, which can become House rules. */
-export const AI_DOC_FILES = ['CLAUDE.md', 'AGENTS.md', '.cursorrules'] as const;
-
 /** What a repository's legacy `.relay/` folder holds; `files` are paths within it (bounded). */
 export const legacyRelaySchema = object({ rulesFile: boolean(), releaseFile: boolean(), knowledgeCount: count, files: array(string()) });
 export type LegacyRelay = { readonly rulesFile: boolean; readonly releaseFile: boolean; readonly knowledgeCount: number; readonly files: readonly string[] };

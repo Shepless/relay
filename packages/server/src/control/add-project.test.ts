@@ -59,15 +59,15 @@ function origin(files: Record<string, string> = {}): string {
 }
 const URL_ = 'https://example.test/o/r.git';
 
-test('inspect reports branches, gitignored .env files, AI docs and legacy .relay/, and list flags added and legacy repositories', async () => {
+test('inspect reports branches, gitignored .env files and legacy .relay/ without instruction files, and list flags added and legacy repositories', async () => {
   const { handlers } = setup();
   const root = repo('shop', {
     '.gitignore': '.env\n.env.local\n', '.env': 'A=1', '.env.production': 'NOT=ignored', '.env.example': 'A=', 'apps/web/.env.local': 'B=1', 'apps/web/package.json': '{"scripts":{"test":"x"}}', 'api/.env.test': 'C=1',
     'CLAUDE.md': '# rules', '.relay/rules.md': 'old', '.relay/knowledge/a.md': 'k',
   }, ['api/.env.test']);
   commit(root, 'branch', 'dev');
-  expect((await handlers['global.projects.browse']({ op: 'inspect', path: root })).inspection).toMatchObject({
-    branches: ['dev', 'main'], envFiles: ['.env', 'apps/web/.env.local'], aiDocFiles: ['CLAUDE.md'],
+  expect((await handlers['global.projects.browse']({ op: 'inspect', path: root })).inspection).toStrictEqual({
+    path: root, name: 'shop', branch: 'main', branches: ['dev', 'main'], envFiles: ['.env', 'apps/web/.env.local'],
     legacyRelay: { rulesFile: true, releaseFile: false, knowledgeCount: 1, files: ['knowledge/a.md', 'rules.md'] },
   });
   await handlers['global.projects.add']({ op: 'folder', path: root });

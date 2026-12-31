@@ -3,7 +3,7 @@ import { defaultChoices, setupOf, startsOnboarding } from './AddProjectStepRevie
 import type { RepositoryInspection } from './FolderInspectionCallout';
 
 const found: RepositoryInspection = {
-  path: '/repo', name: 'repo', branch: 'main', branches: ['main'], envFiles: ['.env'], aiDocFiles: ['AGENTS.md'], legacyRelay: null,
+  path: '/repo', name: 'repo', branch: 'main', branches: ['main'], envFiles: ['.env'], legacyRelay: null,
 };
 
 test('a new project starts Lead onboarding by default and submits neither checks nor repository instructions', () => {
