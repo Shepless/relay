@@ -59,15 +59,14 @@ test('installed units bake a deduplicated PATH so Homebrew, Docker Desktop and u
   const mac = context('darwin', (line) => line.startsWith('launchctl print'), { nodePath: '/Users/me/.nvm/bin/node', envPath: '/opt/homebrew/bin:/custom/bin::/usr/bin' });
   await installService(mac.ctx);
   const macPath = /<key>PATH<\/key>\s*<string>([^<]*)<\/string>/.exec(readFileSync(plistPath(mac.ctx.home), 'utf8'))?.[1]?.split(':');
-  expect(macPath?.slice(0, 4)).toEqual(['/opt/homebrew/bin', '/custom/bin', '/usr/bin', '/Users/me/.nvm/bin']);
-  expect(macPath).toEqual(expect.arrayContaining([`${mac.ctx.home}/.docker/bin`, '/opt/homebrew/sbin', '/usr/local/bin', `${mac.ctx.home}/.local/bin`, `${mac.ctx.home}/.npm-global/bin`, `${mac.ctx.home}/.relay/bin`, '/opt/relay/tools/bin', '/opt/relay/tools/cargo/bin', `${mac.ctx.home}/.cargo/bin`, '/Applications/Docker.app/Contents/Resources/bin']));
+  expect(macPath?.slice(0, 6)).toEqual(['/opt/relay/tools/bin', '/opt/relay/tools/cargo/bin', '/opt/homebrew/bin', '/custom/bin', '/usr/bin', '/Users/me/.nvm/bin']);
+  expect(macPath).toEqual(expect.arrayContaining([`${mac.ctx.home}/.docker/bin`, '/opt/homebrew/sbin', '/usr/local/bin', `${mac.ctx.home}/.local/bin`, `${mac.ctx.home}/.npm-global/bin`, `${mac.ctx.home}/.relay/bin`, `${mac.ctx.home}/.cargo/bin`, '/Applications/Docker.app/Contents/Resources/bin']));
   expect(new Set(macPath).size).toBe(macPath?.length);
 
   const linux = context('linux');
   await installService(linux.ctx);
   const unit = readFileSync(unitPath(linux.ctx.home), 'utf8');
-  expect(unit).toContain('Environment="PATH=/custom/bin:/usr/bin:/usr/local/bin:'); // node's /usr/bin is already listed
-  expect(unit).toContain(':/opt/relay/tools/bin:');
+  expect(unit).toContain('Environment="PATH=/opt/relay/tools/bin:/opt/relay/tools/cargo/bin:/custom/bin:/usr/bin:/usr/local/bin:'); // node's /usr/bin is already listed
   expect(unit).not.toContain('.relay/tools/bin');
   expect(unit).not.toContain('/opt/homebrew');
   expect(unit).not.toContain('Docker.app');
@@ -200,7 +199,7 @@ test('the worker LaunchAgent installs, reports and uninstalls under its own labe
   const plist = readFileSync(file, 'utf8');
   expect(plist).toContain('<string>dev.relay.worker</string>');
   expect(plist).toContain('<string>/home/me/.relay/current/dist/relay-worker.mjs</string>\n    <string>run</string>');
-  expect(plist).toContain('<key>PATH</key>\n    <string>/custom/bin:');
+  expect(plist).toContain('<key>PATH</key>\n    <string>/opt/relay/tools/bin:/opt/relay/tools/cargo/bin:/custom/bin:');
   expect(plist).toContain('<key>RELAY_WORKER_HOME</key>\n    <string>/srv/a&amp;b</string>');
   expect(plist).toContain('/Library/Logs/Relay/relay-worker.out.log');
   expect(plist).toContain('/Library/Logs/Relay/relay-worker.err.log');

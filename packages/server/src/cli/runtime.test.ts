@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { detectInstallMode, fetchHealth, layoutOf, nodeVersionOk, openBrowser, plistPath, portOf, unitPath, type Probe } from './runtime';
+import { detectInstallMode, fetchHealth, layoutOf, nodeVersionOk, openBrowser, plistPath, portOf, prependToolsPath, unitPath, type Probe } from './runtime';
 
 const probe = (over: Partial<Probe> & { files?: readonly string[]; real?: string } = {}): Probe => ({
   env: {},
@@ -31,6 +31,11 @@ test('each of the five install modes is detected, in precedence order', () => {
   expect(detectInstallMode(probe())).toBe('native-direct');
   expect(detectInstallMode(probe({ files: ['/.dockerenv'], env: { RELAY_INSTALL_MODE: 'homebrew' } }))).toBe('homebrew'); // the override wins
   expect(detectInstallMode(probe({ env: { RELAY_INSTALL_MODE: 'nonsense' } }))).toBe('native-direct');
+});
+
+test('managed tools lead PATH once, preserving inherited order before fallbacks', () => {
+  const path = prependToolsPath('/tools', '/usr/bin;;/tools/cargo/bin;/opt/bin;/tools/bin;/usr/bin', ['/opt/bin', '/bin'], ';');
+  expect(path).toBe('/tools/bin;/tools/cargo/bin;/usr/bin;/opt/bin;/bin');
 });
 
 test('layout and port follow the server\'s own variables', () => {

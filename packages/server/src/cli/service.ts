@@ -7,7 +7,7 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { WORKER_HOME } from '@relay-v3/contract';
 import { realClock } from '../updater/health';
-import { LAUNCHD_LABEL, SERVICE_UNIT, WORKER_LAUNCHD_LABEL, WORKER_UNIT, plistPath, unitPath, type Layout } from './runtime';
+import { LAUNCHD_LABEL, SERVICE_UNIT, WORKER_LAUNCHD_LABEL, WORKER_UNIT, plistPath, prependToolsPath, unitPath, type Layout } from './runtime';
 
 export interface CommandResult {
   readonly code: number;
@@ -74,14 +74,13 @@ const quoteUnit = (text: string): string => `"${text.replace(/[\r\n]/g, '').repl
  */
 function servicePathOf(ctx: ServiceContext): string {
   const { platform, home, nodePath, envPath, toolsBinDir } = ctx;
-  const standard = [
+  return prependToolsPath(dirname(toolsBinDir), envPath, [
+    dirname(nodePath),
     ...(platform === 'darwin' ? ['/opt/homebrew/bin', '/opt/homebrew/sbin'] : []),
     '/usr/local/bin',
     join(home, '.local', 'bin'),
     join(home, '.npm-global', 'bin'),
     join(home, '.relay', 'bin'),
-    toolsBinDir,
-    join(dirname(toolsBinDir), 'cargo', 'bin'),
     join(home, '.cargo', 'bin'),
     join(home, '.docker', 'bin'),
     ...(platform === 'darwin' ? ['/Applications/Docker.app/Contents/Resources/bin'] : []),
@@ -90,8 +89,7 @@ function servicePathOf(ctx: ServiceContext): string {
     '/bin',
     '/usr/sbin',
     '/sbin',
-  ];
-  return [...new Set([...envPath.split(':'), dirname(nodePath), ...standard].filter(Boolean))].join(':');
+  ], ':');
 }
 
 function sameFile(left: string, right: string): boolean {

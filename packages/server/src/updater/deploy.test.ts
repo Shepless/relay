@@ -39,13 +39,13 @@ test('the root compose file runs relay and relay-docker always-on, with the Dock
   expect(docker).toMatch(/RELAY_DOCKER_PORT: "4179"/);
 });
 
-test('the one runtime image carries ffmpeg/ffprobe and the pinned ACP adapter, and is stamped with the release it was built for', () => {
+test('the one runtime image carries ffmpeg/ffprobe and the unpinned ACP adapter, and is stamped with the release it was built for', () => {
   expect(runtimeStage).toMatch(/^FROM debian:bookworm-slim AS runtime$/m);
   expect(dockerfile).toMatch(/^FROM [^\n]* debian:bookworm-slim AS builder$/m);
   expect(runtimeStage).toMatch(/RELAY_TOOLS=\/opt\/relay-tools sh [^\n]*relay-setup-tools\.sh/);
   // Debian's ffmpeg package installs both ffmpeg and ffprobe
   expect(runtimeStage).toMatch(/apt-get install -y --no-install-recommends [^\n]*\bffmpeg\b/);
-  expect(runtimeStage).toMatch(/npm install -g [^\n]*@agentclientprotocol\/claude-agent-acp@0\.117\.1\b/);
+  expect(runtimeStage).toMatch(/npm install -g [^\n]*@agentclientprotocol\/claude-agent-acp(?=\s|$)/);
   // declared in the runtime stage (an ARG does not cross stages) and carried into the server's environment
   expect(runtimeStage).toMatch(/^ARG RELAY_VERSION=""$/m);
   expect(runtimeStage).toMatch(/^\s*RELAY_VERSION=\$\{RELAY_VERSION\}/m);
@@ -62,7 +62,9 @@ test('the runtime image drops onto a v2 host: its tools, PATH, a port-following 
     expect(installs).toContain(tool);
   }
   expect(runtimeStage).toMatch(/signed-by=\/etc\/apt\/keyrings\/githubcli-archive-keyring\.gpg\] https:\/\/cli\.github\.com\/packages /);
-  expect(runtimeStage).toMatch(/^\s*PATH="\/opt\/relay-tools\/node\/bin:\/home\/relay\/\.local\/bin:\/home\/relay\/\.npm-global\/bin:[^"]*\/usr\/local\/bin[^"]*"/m);
+  const path = /^\s*PATH="([^"]+)"/m.exec(runtimeStage)?.[1]?.split(':');
+  expect(path?.slice(0, 5)).toEqual(['/home/relay/.relay/tools/bin', '/home/relay/.relay/tools/cargo/bin', '/opt/relay-tools/node/bin', '/home/relay/.local/bin', '/home/relay/.npm-global/bin']);
+  expect(path).toContain('/usr/local/bin');
   // compose sets PORT; a v2 host sets RELAY_SERVER_PORT, which a baked-in PORT would hide
   expect(runtimeStage).not.toMatch(/^\s*PORT=/m);
   expect(runtimeStage).toMatch(/^\s*CHROME_PATH=\/usr\/bin\/chromium\b/m);

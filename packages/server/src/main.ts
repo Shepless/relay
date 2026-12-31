@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AuthFlowManager } from './control/auth-flows';
 import { engineArgs, pushMcp } from './control/engines';
@@ -36,7 +36,7 @@ import { GithubOwnership } from './external/github-ownership';
 import { GithubWebhooks } from './external/github-webhooks';
 import { GithubWatcher, runGh } from './external/github-watcher';
 import { updateStatusWatch } from './control/update-status-watch';
-import { detectInstallMode, layoutOf, portOf, realProbe, type InstallMode } from './cli/runtime';
+import { detectInstallMode, layoutOf, portOf, prependToolsPath, realProbe, type InstallMode } from './cli/runtime';
 import { execRun, restartService, serviceContextOf } from './cli/service';
 import { fileRoute } from './http/files';
 import { handoverRoutes, recoverImports } from './http/handover';
@@ -303,7 +303,7 @@ const cliPath = join(dirname(fileURLToPath(import.meta.url)), 'relay-cli.mjs');
 const installMode = detectInstallMode(realProbe(cliPath));
 const installLayout = layoutOf(process.env, homedir());
 // before any runner below copies the environment, so every child (probes, engines, workers) finds the CLIs Relay installs
-process.env['PATH'] = [installLayout.toolsBinDir, join(installLayout.toolsDir, 'cargo', 'bin'), process.env['PATH']].filter(Boolean).join(delimiter);
+process.env['PATH'] = prependToolsPath(installLayout.toolsDir, process.env['PATH'] ?? '');
 // one source of the daemon every Docker command below talks to; it follows a Docker context activated while Relay runs
 const dockerEndpoint = dockerEndpointOf(process.env);
 const dockerRun = endpointRunner(dockerEndpoint, dockerEnvOf);

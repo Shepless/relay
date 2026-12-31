@@ -48,7 +48,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
   && apt-get update && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin docker-buildx-plugin gh \
   && rm -rf /var/lib/apt/lists/*
 
-RUN npm install -g --no-audit --no-fund @anthropic-ai/claude-code @openai/codex @agentclientprotocol/claude-agent-acp@0.117.1 @agentclientprotocol/codex-acp \
+RUN npm install -g --no-audit --no-fund @anthropic-ai/claude-code @openai/codex @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp \
   && npm cache clean --force
 
 # UID/GID 1000 `relay` matches the owner of a bind-mounted /home/relay.
@@ -74,7 +74,7 @@ ENV NODE_ENV=production \
     RELAY_GLOBAL_DB=/home/relay/.relay-v3/global.db \
     NPM_CONFIG_YES=true \
     CHROME_PATH=/usr/bin/chromium \
-    PATH="/opt/relay-tools/node/bin:/home/relay/.local/bin:/home/relay/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    PATH="/home/relay/.relay/tools/bin:/home/relay/.relay/tools/cargo/bin:/opt/relay-tools/node/bin:/home/relay/.local/bin:/home/relay/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # Files relay creates stay private to relay (mode 0700 / 0600).
 USER relay

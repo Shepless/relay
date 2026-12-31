@@ -4,7 +4,7 @@ import { WORKER_HOME } from '@relay-v3/contract';
 import { spawn } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 
 export const MIN_NODE = [22, 20, 0] as const;
 const INSTALL_MODES = ['native-systemd', 'native-launchd', 'native-direct', 'homebrew', 'docker'] as const;
@@ -17,6 +17,12 @@ const DEFAULT_PORT = 4170;
 const HOMEBREW_PREFIXES = ['/opt/homebrew/', '/usr/local/Cellar/', '/home/linuxbrew/.linuxbrew/'];
 
 type Env = Readonly<Record<string, string | undefined>>;
+
+/** Search Relay's tools first, then the inherited PATH and finally any service fallbacks. */
+export function prependToolsPath(toolsDir: string, currentPath: string, extraDirs: readonly string[] = [], sep: string = delimiter): string {
+  const dirs = [join(toolsDir, 'bin'), join(toolsDir, 'cargo', 'bin'), ...currentPath.split(sep), ...extraDirs];
+  return [...new Set(dirs.filter(Boolean))].join(sep);
+}
 
 /** Whether `version` (`process.versions.node`) is at least {@link MIN_NODE}. */
 export function nodeVersionOk(version: string): boolean {
