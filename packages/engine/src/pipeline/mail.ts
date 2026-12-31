@@ -2,12 +2,14 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { eventPolicy, type DomainEvent } from '@relay-v3/contract';
 import { BlobStore, DomainEventsStore, type SqlConnection } from '@relay-v3/storage';
+import { saveNoticeCard } from './notice-card';
 import type { Subscription } from '../events/subscription';
 
 const [MAIL_INLINE_MAX, LEAD_IN] = [3 * 1024, 200];
 const ADD_MAIL = `INSERT INTO agent_mail (run_id, recipient_session_id, kind, body, body_hash, created_at, event_key)
   VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (event_key) WHERE event_key IS NOT NULL DO NOTHING RETURNING id`;
 
+export const REMINDER_NOTICE_PREFIX = 'reminder:';
 export const LEAD_MAIL_PREFIX = 'lead:';
 export const leadTarget = { listener: 'lead', destination: 'primary', configRevision: 1 } as const;
 
@@ -83,8 +85,23 @@ export function captureMail(conn: SqlConnection, event: DomainEvent, subject: st
   }, [target]);
   if (conn.prepare('SELECT 1 FROM agent_mail WHERE event_key = ?').get(deliveryKey(eventId, scoped))) return null;
   const id = insert(conn, mail, pendingKey(eventId, pendingMail), mailKind(route), null, blobs);
-  if (id !== null) conn.changed('agent_mail', id);
+  if (id !== null) {
+    if (event.kind === 'reminder.due') announceReminder(conn, mail, id);
+    conn.changed('agent_mail', id);
+  }
   return id;
+}
+
+/** Give the owner a real read position before a wake can run. The mail id survives receipt settlement. */
+function announceReminder(conn: SqlConnection, mail: Mail, id: number): void {
+  const key = REMINDER_NOTICE_PREFIX + id;
+  const text = mail.body.length > LEAD_IN ? `${mail.body.slice(0, LEAD_IN)}…` : mail.body;
+  saveNoticeCard(conn, mail.to, key, { noticeKind: 'reminder', state: 'due', text }, mail.at);
+  conn.prepare(`UPDATE sessions SET last_notify_ordinal = i.ordinal, last_urgent_ordinal = i.ordinal,
+      last_reply_preview = ?, updated_at = ?
+    FROM items AS i WHERE sessions.id = ? AND i.session_id = sessions.id AND i.item_key = ?`)
+    .run(text, mail.at, mail.to, key);
+  conn.changed('sessions', mail.to);
 }
 
 export function conversationListener(conn: SqlConnection): Subscription {

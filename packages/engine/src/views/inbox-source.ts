@@ -25,11 +25,11 @@ export const LISTED = 50;
 const PAGE = 100;
 const PAGES = 5;
 const TITLE_CHARS = 200;
-/** How many days failed work and reminders stay listed. */
+/** How many days failed work and pairing replies stay listed. */
 const WINDOW_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Whether time `at` (an SQL expression) is within the window. */
-const within = (at: string): string => `${at} >= $now - ${WINDOW_DAYS * DAY_MS}`;
+export const withinWindow = (at: string): string => `${at} >= $now - ${WINDOW_DAYS * DAY_MS}`;
 /** Before every row: a first page starts here. */
 const NEWEST = { at: Number.MAX_SAFE_INTEGER, id: '' };
 
@@ -102,7 +102,7 @@ export interface Statements {
 
 export function statementsOf(read: Read): Statements {
   const { columns, table, index, joins = '', at, id, kind, entityId, occurrence, eligible = '1' } = read;
-  const where = read.window ? `${read.where} AND ${within(at)}` : read.where;
+  const where = read.window ? `${read.where} AND ${withinWindow(at)}` : read.where;
   const select = `SELECT ${columns}, ${at} AS at, ${id} AS cursorId, ${occurrence} AS occurrence, coalesce(${eligible}, 0) AS eligible`;
   const from = `FROM ${table}${index ? ` INDEXED BY ${index}` : ''} ${joins} LEFT JOIN inbox_state AS x ON x.kind = ${kind} AND x.entity_id = ${entityId}`;
   const same = `x.occurrence = ${occurrence}`;

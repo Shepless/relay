@@ -14,7 +14,8 @@ import { idleMergeQueue, scriptedAdapters, sliceRow, testProject, workflow } fro
 import { subscription } from '../routing/fixture';
 import { promptAssembler } from '../files/prompt';
 import { ChatQueue } from '../views/chat-queue';
-import { wakeDelivery } from '../views/chat-writes';
+import { inboxSource } from '../views/inbox';
+import { ChatWrites, wakeDelivery } from '../views/chat-writes';
 import { rpc, seedPrimaryLead, testEngine } from '../views/fixture';
 import { dispatchProject, mockRunner } from './fixture';
 import { SessionRecords } from './records';
@@ -110,10 +111,17 @@ test('a failed wake is not retried at once, and after 3 in a row the session is 
     vi.setSystemTime(1001);
     expect(reminders.tick()).toBe(1);
     const pending = conn.prepare("SELECT id, body FROM agent_mail WHERE kind = 'reminder'").get();
+    const inbox = () => inboxSource(conn, Date.now).load().items.filter(item => item.kind === 'chat');
+    const due = inbox();
+    expect(due).toMatchObject([{ sessionId: 'lead', subtitle: 'Check the release' }]);
     dispatcher.start();
     await vi.advanceTimersByTimeAsync(1);
     await settle();
     expect(prompts).toHaveLength(3);
+    expect(inbox()).toEqual(due);
+    const writes = new ChatWrites(conn, new ChatQueue(conn, blobs, Date.now), Date.now);
+    writes.markInbox({ op: 'markRead', kind: 'chat', entityId: 'lead', occurrence: due[0]!.occurrence });
+    expect(inbox()).toEqual([]);
     expect(unread(conn)).toEqual({ n: 4 });
     expect(conn.prepare(`SELECT id, body FROM agent_mail JOIN event_deliveries ON event_key = 'lead:' || event_id
       WHERE state = 'delivered' AND read_at IS NULL AND wake_turn_id IS NULL`).get()).toEqual(pending);

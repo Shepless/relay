@@ -2,9 +2,10 @@
 // came due, and a pairing workspace's reply (the owner is working elsewhere). Finished work, other replies and reports are
 // not listed: they ask for no decision.
 import { pairedSessionSql, QUESTION_CARDS } from '@relay-v3/storage';
+import { REMINDER_NOTICE_PREFIX } from '../pipeline/mail';
 import { OPEN_QUESTION } from './chat-queue';
 import {
-  capabilities, CHAT_TITLE, plain, openAction, sourceOf, statementsOf,
+  capabilities, CHAT_TITLE, plain, openAction, sourceOf, statementsOf, withinWindow,
   type Candidate, type RunRef, type SessionRef, type Source,
 } from './inbox-source';
 
@@ -34,18 +35,29 @@ const failedItem = (row: FailedRow): Candidate => ({
 const OPEN_CHAT = 'c.parent_session_id IS NULL AND c.dispatch_id IS NULL AND c.ended_at IS NULL AND c.archived_at IS NULL';
 /** The turn chat `c`'s newest urgent reply came in. */
 const URGENT_TURN = '(SELECT u.turn_id FROM items AS u WHERE u.session_id = c.id AND u.ordinal = c.last_urgent_ordinal)';
-/** Whether any of chat `c`'s unread turns was woken by a reminder, so a later report never buries one. */
+/** The newest unread notice stands for the chat, even after a later wake or report. */
+const NOTICE = `LEFT JOIN items AS n ON n.id = (SELECT a.id FROM items AS a
+    WHERE a.session_id = c.id AND a.ordinal > c.last_read_ordinal AND a.kind = 'notice' AND a.item_key GLOB '${REMINDER_NOTICE_PREFIX}*'
+    ORDER BY a.ordinal DESC LIMIT 1)
+  LEFT JOIN agent_mail AS mail ON mail.id = CAST(substr(n.item_key, ${REMINDER_NOTICE_PREFIX.length + 1}) AS INTEGER)
+    AND mail.recipient_session_id = c.id AND mail.kind = 'reminder'`;
+/** Older reminders had only a wake turn. A read notice must never reappear with its reply. */
 const REMINDED = `EXISTS (SELECT 1 FROM turns AS t CROSS JOIN agent_mail AS m INDEXED BY mail_turn ON m.wake_turn_id = t.id
-    WHERE t.session_id = c.id AND m.kind = 'reminder' AND t.ordinal >= (SELECT f.ordinal FROM items AS u CROSS JOIN turns AS f ON f.id = u.turn_id
+    WHERE t.session_id = c.id AND m.kind = 'reminder'
+      AND NOT EXISTS (SELECT 1 FROM items AS a WHERE a.session_id = c.id AND a.item_key = '${REMINDER_NOTICE_PREFIX}' || m.id)
+      AND t.ordinal >= (SELECT f.ordinal FROM items AS u CROSS JOIN turns AS f ON f.id = u.turn_id
       WHERE u.session_id = c.id AND u.ordinal > c.last_read_ordinal ORDER BY u.ordinal LIMIT 1))`;
 
 /** Unread reminders and pairing replies, but for one whose chat has a card still open from the newest urgent turn: the card is listed as itself. */
 const REMINDERS = statementsOf({
-  columns: `c.id AS sessionId, ${CHAT_TITLE} AS title, c.last_reply_preview AS preview, ${pairedSessionSql('c.id')} AS paired`,
-  table: 'sessions AS c', index: 'sessions_urgent_unread', where: `${OPEN_CHAT} AND c.last_urgent_ordinal > c.last_read_ordinal`,
-  at: 'c.updated_at', id: 'c.id', kind: "'chat'", entityId: 'c.id', occurrence: 'CAST(c.last_urgent_ordinal AS TEXT)', window: true,
-  eligible: `(${REMINDED} OR ${pairedSessionSql('c.id')}) AND NOT EXISTS (SELECT 1 FROM worktree_sessions AS w WHERE w.session_id = c.id AND w.discarded_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM items AS i INDEXED BY items_open_questions
-    WHERE i.session_id = c.id AND i.hidden = 0 AND ${OPEN_QUESTION} AND i.turn_id = ${URGENT_TURN})`,
+  columns: `c.id AS sessionId, ${CHAT_TITLE} AS title, coalesce(mail.body, c.last_reply_preview) AS preview, ${pairedSessionSql('c.id')} AS paired`,
+  table: 'sessions AS c', index: 'sessions_urgent_unread', joins: NOTICE, where: `${OPEN_CHAT} AND c.last_urgent_ordinal > c.last_read_ordinal`,
+  at: 'c.updated_at', id: 'c.id', kind: "'chat'", entityId: 'c.id', occurrence: 'CAST(coalesce(n.ordinal, c.last_urgent_ordinal) AS TEXT)',
+  eligible: `(mail.id IS NOT NULL OR ${REMINDED} OR (${withinWindow('c.updated_at')} AND ${pairedSessionSql('c.id')}))
+    AND NOT EXISTS (SELECT 1 FROM worktree_sessions AS w WHERE w.session_id = c.id AND w.discarded_at IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM items AS i INDEXED BY items_open_questions
+      WHERE i.session_id = c.id AND i.hidden = 0 AND ${OPEN_QUESTION}
+        AND i.turn_id = CASE WHEN mail.id IS NULL THEN ${URGENT_TURN} ELSE mail.wake_turn_id END)`,
 });
 
 interface ReminderRow { sessionId: SessionRef; title: string; preview: string | null; paired: number; occurrence: string; at: number }

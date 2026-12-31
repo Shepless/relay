@@ -7,7 +7,10 @@ import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { EventDispatcher } from '../events/dispatcher';
 import { listeners } from '../events/listeners';
-import { WakeScheduler } from '../acp/wakes';
+import { ChatQueue } from '../views/chat-queue';
+import { ChatWrites, findReply, recordReply } from '../views/chat-writes';
+import { inboxSource } from '../views/inbox';
+import { settleWakeClaims, WakeScheduler } from '../acp/wakes';
 import { seedPrimaryLead } from '../views/fixture';
 import { assembleLeadTools } from '../tools/lead-tools';
 import { HostBridge } from '../tools/preview';
@@ -104,14 +107,25 @@ test('reminders wake through committed receipts, complete one-shots, catch up cr
     rmSync(dir, { recursive: true, force: true });
   });
   const delivered: { sessionId: string; prompt: string }[] = [];
+  const queue = new ChatQueue(conn, blobs, clock.now);
+  const writes = new ChatWrites(conn, queue, clock.now);
+  const inbox = () => inboxSource(conn, clock.now).load().items.filter(item => item.kind === 'chat');
   const wakes = new WakeScheduler(
     conn,
     {
       busy: () => false,
       deliver: (sessionId, prompt, mailIds) => {
         delivered.push({ sessionId, prompt });
-        // Stands in for the turn: finishing cleanly marks the mail it carried read.
-        conn.prepare('UPDATE agent_mail SET read_at = ? WHERE id IN (SELECT value FROM json_each(?))').run(clock.now(), JSON.stringify(mailIds));
+        conn.transaction(() => {
+          const { turnId } = queue.append(sessionId, queue.store({ text: prompt }, false, 'system'), false, 'system', mailIds);
+          conn.prepare("UPDATE turns SET state = 'done' WHERE id = ?").run(turnId);
+          conn.prepare(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+            SELECT ?1, ?2, 'reply', max(ordinal) + 1, 'assistant_message', '{"text":"Checked"}', ?3, ?3 FROM items WHERE session_id = ?1`)
+            .run(sessionId, turnId, clock.now());
+          settleWakeClaims(conn, turnId, clock.now());
+          const reply = findReply(conn, sessionId, turnId);
+          if (reply) recordReply(conn, reply, 'Checked');
+        });
         return Promise.resolve('delivered');
       },
     },
@@ -143,6 +157,8 @@ test('reminders wake through committed receipts, complete one-shots, catch up cr
     occurrence: `${r.reminderId}:${r.dueAt}`, state: 'pending',
     listener: r.sessionId === LEAD ? 'lead' : 'conversation', destination: r.sessionId === LEAD ? 'primary' : scoped,
   })));
+  const pending = inbox();
+  expect(pending.map(item => item.subtitle).sort()).toEqual(['Hourly status (recurring: 0 * * * * UTC)', 'Private follow-up']);
   wakes.recover();
   queued.splice(0).forEach(run => run());
   expect(delivered).toEqual([]);
@@ -151,8 +167,12 @@ test('reminders wake through committed receipts, complete one-shots, catch up cr
   expect(conn.prepare(`SELECT m.id, d.event_id AS eventId, d.state FROM event_deliveries d
     JOIN agent_mail m ON m.event_key = d.listener || ':' || d.event_id ORDER BY m.id`).all())
     .toEqual(slots.map(({ id, eventId }) => ({ id, eventId, state: 'delivered' })));
+  expect(inbox()).toEqual(pending);
   queued.splice(0).forEach(run => run());
   await Promise.resolve();
+  expect(inbox()).toEqual(pending);
+  for (const { entityId, occurrence } of pending) writes.markInbox({ op: 'markRead', kind: 'chat', entityId, occurrence });
+  expect(inbox()).toEqual([]);
 
   expect(delivered).toHaveLength(2);
   expect(delivered).toContainEqual({ sessionId: scoped, prompt: 'You have 1 new message:\n\n[reminder from Relay] Private follow-up' });
@@ -179,9 +199,14 @@ test('reminders wake through committed receipts, complete one-shots, catch up cr
   clock.add(HOUR);
   vi.setSystemTime(clock.now());
   expect(engine.tick()).toBe(1);
+  const stopped = inbox();
+  expect(stopped).toMatchObject([{ sessionId: LEAD, badge: 'Reminder' }]);
   await vi.advanceTimersByTimeAsync(1);
   queued.splice(0).forEach(run => run());
   expect(delivered).toHaveLength(2);
+  expect(inbox()).toEqual(stopped);
+  writes.markInbox({ op: 'markRead', kind: 'chat', entityId: LEAD, occurrence: stopped[0]!.occurrence });
+  expect(inbox()).toEqual([]);
   expect(conn.prepare(`SELECT occurrence FROM domain_events JOIN agent_mail ON event_key = 'lead:' || event_id
     WHERE read_at IS NULL AND wake_turn_id IS NULL`).all()).toEqual([{ occurrence: `${recurring.reminderId}:${clock.now()}` }]);
 });

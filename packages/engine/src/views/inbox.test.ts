@@ -177,11 +177,11 @@ test('a pairing reply or question is one entry that opens its workspace and clea
   expect(entries()).toHaveLength(0);
 });
 
-test('a failed run and a reminder leave after 30 days, but nothing that still stops work', () => {
+test('a failed run leaves after 30 days, but unread reminders and blockers stay', () => {
   const engine = seeded();
   const month = 30 * 24 * 60 * 60 * 1000;
   expect(load(engine, month + 60).items.map((item) => item.kind).sort())
-    .toEqual(['approval', 'playbook', 'question', 'release', 'release', 'release', 'slice']);
+    .toEqual(['approval', 'chat', 'playbook', 'question', 'release', 'release', 'release', 'slice']);
   expect(inboxStanding(engine.conn, 'playbook', id(21), month + 60)).toBeNull();
 });
 
