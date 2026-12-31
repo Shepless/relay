@@ -31,6 +31,7 @@ export interface WizardQuestion {
   readonly detail?: readonly QuestionDetailBlock[] | undefined;
   /** Without one: `choice`. With no options, only `approval` stays itself: anything else is answered in writing. */
   readonly questionKind?: QuestionKind | undefined;
+  readonly skipped?: boolean;
 }
 
 export function wizardQuestion(item: QuestionItem): WizardQuestion {
@@ -40,6 +41,7 @@ export function wizardQuestion(item: QuestionItem): WizardQuestion {
     detail: item.detail,
     options: item.options.map(({ label }) => ({ label, description: '' })),
     questionKind: asQuestionKind(item.questionKind),
+    skipped: item.state === 'skipped',
   };
 }
 
@@ -70,6 +72,7 @@ interface ApprovalCardProps {
   readonly draftScope?: ApprovalDraftScope;
   /** The chat settled these questions itself because their target changed elsewhere: `resolved` says how, as history, not a choice. */
   readonly settledExternally?: boolean;
+  readonly skipped?: boolean;
 }
 
 /** How many options a number key picks. */
@@ -78,15 +81,18 @@ const LOCAL_WIZARD_KEY = '__local__';
 const EMPTY_APPROVAL: ApprovalDraft = { step: 0, picks: {}, drafts: {}, skipped: [] };
 const stepAttachmentKey = (wizardKey: string, questionKey: string) => `${wizardKey}:step:${questionKey}`;
 
-export function ApprovalCard({ questions, stepJump, open, resolved, answers, onResolved, answer, upload, draftScope, settledExternally = false }: ApprovalCardProps) {
-  const settled = settledExternally || resolved !== undefined || open === false;
+export function ApprovalCard({
+  questions, stepJump, open, resolved, answers, onResolved, answer, upload, draftScope,
+  settledExternally = false, skipped = questions.length > 0 && questions.every((item) => item.skipped),
+}: ApprovalCardProps) {
+  const settled = settledExternally || skipped || resolved !== undefined || open === false;
   const wizard = useWizard(questions, open, settled, answer, onResolved, upload, draftScope);
   const { question, step, kind, blocked, jumpTo } = wizard;
   useLayoutEffect(() => {
     if (!settled && !blocked && stepJump?.claim()) jumpTo(stepJump.step);
   }, [settled, blocked, stepJump, jumpTo]);
   if (settled || !question) {
-    return <Outcome questions={questions} resolved={resolved} answers={answers} external={settledExternally} />;
+    return <Outcome questions={questions} resolved={resolved} answers={answers} settledExternally={settledExternally} skipped={skipped} />;
   }
   const lone = questions.length === 1;
   const approval = kind === 'approval';
@@ -193,11 +199,27 @@ function headingOf(kind: QuestionKind, question: WizardQuestion) {
   }
 }
 
-function approvedChoice(questions: readonly WizardQuestion[], resolved: string | undefined) {
-  const first = questions[0];
-  // Approval tools put the affirmative action first and may append an execution outcome.
-  const action = questions.length === 1 && first?.questionKind === 'approval' ? first.options[0]?.label : undefined;
-  return action && (resolved === action || resolved?.startsWith(`${action} — `));
+type OutcomeProps = Pick<ApprovalCardProps, 'questions' | 'resolved' | 'answers' | 'settledExternally' | 'skipped'>;
+
+function outcomeLabel({ questions, resolved, answers, settledExternally, skipped }: OutcomeProps) {
+  if (settledExternally) return 'Settled';
+  if (skipped) return 'Skipped';
+  // Approval tools put the affirmative action first and append its execution outcome.
+  for (const question of questions) {
+    if (question.questionKind !== 'approval') continue;
+    const action = question.options[0]?.label;
+    const answer = questions.length === 1 ? resolved : answers?.[question.key];
+    if (!action || !answer) continue;
+    if (answer.startsWith(`${action} — failed:`) || answer.startsWith(`${action} — not run:`)) return 'Failed';
+    // Match the exact command so exit messages in the script or its output cannot decide the status.
+    const command = question.detail?.[0];
+    if (command?.kind === 'code') {
+      const header = `${action} — \`${command.text}\` exited `;
+      if (answer.startsWith(header) && /^-?[1-9]\d*(?::|$)/.test(answer.slice(header.length))) return 'Failed';
+    }
+    if (questions.length === 1 && (answer === action || answer.startsWith(`${action} — `))) return 'Approved';
+  }
+  return 'Answered';
 }
 
 /** Skipped questions are not counted: a card with one answer among several reads as that answer, not as "2 questions". Without the chat's record, every question counts. */
@@ -205,17 +227,21 @@ const answeredCount = (questions: readonly WizardQuestion[], answers: ApprovalCa
   answers === undefined ? questions.length : questions.filter((item) => answers[item.key] !== undefined).length;
 
 /** How a settled card reads: its label, its one-line summary, and whether it opens to question/answer pairs. */
-function outcomeOf(questions: readonly WizardQuestion[], resolved: string | undefined, answers: ApprovalCardProps['answers'], external: boolean) {
-  const label = external ? 'Settled' : approvedChoice(questions, resolved) ? 'Approved' : 'Answered';
+function outcomeOf(props: OutcomeProps) {
+  const { questions, resolved, answers } = props;
+  const label = outcomeLabel(props);
+  const success = Boolean(resolved) && (label === 'Approved' || label === 'Answered');
   const answered = answeredCount(questions, answers);
-  const summary = !external && Boolean(resolved) && answered > 1 ? `${answered} questions` : resolved || plainTitle(questions[0]?.title ?? label);
-  return { label, summary, paired: !external && questions.length > 1 && answers !== undefined && answered > 0 };
+  const grouped = label !== 'Settled' && label !== 'Skipped' && questions.length > 1;
+  const summary = grouped && resolved && answered > 1 ? `${answered} questions` : resolved || plainTitle(questions[0]?.title ?? label);
+  return { label, success, summary, paired: grouped && answers !== undefined && answered > 0 };
 }
 
-function Outcome({ questions, resolved, answers, external }: Pick<ApprovalCardProps, 'questions' | 'resolved' | 'answers'> & { readonly external: boolean }) {
-  const { label, summary, paired } = outcomeOf(questions, resolved, answers, external);
+function Outcome(props: OutcomeProps) {
+  const { questions, resolved, answers } = props;
+  const { label, success, summary, paired } = outcomeOf(props);
   return (
-    <InlineCard label={label} summary={summary} success={!external && !!resolved}>
+    <InlineCard label={label} summary={summary} success={success}>
       {paired && answers !== undefined ? (
         <PairedAnswers questions={questions} answers={answers} />
       ) : (

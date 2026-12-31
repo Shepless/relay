@@ -4,7 +4,51 @@ import { createRoot } from 'react-dom/client';
 import { expect, test, vi } from 'vitest';
 import { AttachmentStore } from './attachments';
 import { CardDraftStore } from './card-draft-store';
-import { ApprovalCard } from './ApprovalCard';
+import { ApprovalCard, wizardQuestion } from './ApprovalCard';
+
+const approval = { key: 'remove', title: 'Remove slice?', questionKind: 'approval', options: [{ label: 'Remove slice', description: '' }] } as const;
+const commandApproval = (command: string) => ({
+  key: 'run', title: 'Run it', questionKind: 'approval', options: [{ label: 'Run command', description: '' }],
+  detail: [{ kind: 'code', location: 'Run in the repository', text: command }],
+} as const);
+const skippedQuestion = wizardQuestion({
+  kind: 'question', id: 1, ordinal: 1, turnId: 1, at: 0, streaming: false,
+  title: 'Which scope?', questionKind: 'text', state: 'skipped', answer: null, options: [],
+});
+
+test.each([
+  { questions: [skippedQuestion], resolved: '', label: 'Skipped', success: false },
+  { questions: [approval], skipped: true, resolved: 'Dismissed', label: 'Skipped', success: false },
+  { questions: [approval], skipped: true, settledExternally: true, resolved: 'Removed elsewhere', label: 'Settled', success: false },
+  { questions: [approval], resolved: 'Remove slice — failed: Slice is queued', label: 'Failed', success: false },
+  { questions: [approval], resolved: 'Remove slice — not run: Relay no longer has this action, so ask for it again', label: 'Failed', success: false },
+  { questions: [approval], resolved: 'Remove slice — removed', label: 'Approved', success: true },
+  { questions: [commandApproval('echo bad >&2; exit 3')], resolved: 'Run command — `echo bad >&2; exit 3` exited 3:\nbad', label: 'Failed', success: false },
+  { questions: [commandApproval('exit 2')], resolved: 'Run command — `exit 2` exited 2', label: 'Failed', success: false },
+  { questions: [commandApproval('sleep 30')], resolved: 'Run command — `sleep 30` exited 1:\nTimed out after 0.2 s', label: 'Failed', success: false },
+  {
+    questions: [commandApproval("echo '`test` exited 3'")],
+    resolved: "Run command — `echo '`test` exited 3'` exited 0:\n`test` exited 3", label: 'Approved', success: true,
+  },
+  { questions: [{ key: 'why', title: 'Why?', options: [] }], resolved: 'Remove slice — failed: Slice is queued', label: 'Answered', success: true },
+  {
+    questions: [skippedQuestion, approval], resolved: 'Remove slice — failed: Slice is queued',
+    answers: { remove: 'Remove slice — failed: Slice is queued' }, label: 'Failed', success: false,
+  },
+])('settled card $#: shows $label for "$resolved"', ({ label, success, ...props }) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<ApprovalCard {...props} open={false} onResolved={vi.fn()} answer={vi.fn()} upload={vi.fn()} />));
+    const summary = host.querySelector('summary')!;
+    expect(summary.querySelector('strong')?.textContent).toBe(label);
+    expect(Boolean(summary.querySelector('svg.lucide-check'))).toBe(success);
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
 
 test('a wizard tracks answers and skips across Back and pauses for uploads without a spinner', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
