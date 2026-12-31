@@ -33,6 +33,8 @@ test('pure patterns use exact name segments and distinguish empty calls from quo
     "const S: &'static str = \"x\"; io::read(S);",
     "'fetch()'; #fetch()",
     '#note: Date.now();',
+    '#data = open(path)',
+    'class Store:\n    #cache = open(path)\n    config = { #key = fetch(url)\n }',
   ].join('\n'), [...patterns, 'open(', 'read(', 'db.query(', 'new DatabaseSync(']);
   expect(extra.occurrences.map(hit => hit.pattern)).toEqual([
     'Date.now()', 'Math.random()', 'Date.now()', 'Date.now()', 'fetch(', 'open(', 'fetch(', 'db.query(', 'new DatabaseSync(',

@@ -37,6 +37,9 @@ function tokenize(source: string) {
   const hashComment = /[^\r\n]*/y;
   const privateName = /[\p{ID_Start}_$][\p{ID_Continue}$]*[ \t]*(=|[!?]?:|;)/uy;
   let depth = 0;
+  // Brace depths that open a class body, the only place a bare `#name` declares a private field.
+  const classBodies: number[] = [];
+  let pendingClass = false;
   function templateToken(value: string) {
     if (value === '`' || (value === '}' && substitutions.at(-1) === depth)) {
       if (value === '}') substitutions.pop();
@@ -47,8 +50,14 @@ function tokenize(source: string) {
         value += part[0];
         lexer.lastIndex = segment.lastIndex;
       }
-    } else if (value === '{') depth++;
-    else if (value === '}') depth--;
+    } else if (value === '{') {
+      depth++;
+      if (pendingClass) classBodies.push(depth);
+      pendingClass = false;
+    } else if (value === '}') {
+      if (classBodies.at(-1) === depth) classBodies.pop();
+      depth--;
+    }
     return value;
   }
 
@@ -56,13 +65,16 @@ function tokenize(source: string) {
     if (value === '#') {
       privateName.lastIndex = lexer.lastIndex;
       const field = privateName.exec(source);
-      if (tokens.at(-1) !== '.' && !(field && (depth > 0 || field[1] === '='))) {
+      if (tokens.at(-1) !== '.' && !(field && classBodies.at(-1) === depth)) {
         hashComment.lastIndex = lexer.lastIndex;
         hashComment.exec(source);
         lexer.lastIndex = hashComment.lastIndex;
         return ' ';
       }
     }
+    // A Python `class Name:` header never opens a brace body.
+    if (value === 'class') pendingClass = true;
+    else if (value === ';' || value === ':') pendingClass = false;
     return templateToken(value);
   }
 
