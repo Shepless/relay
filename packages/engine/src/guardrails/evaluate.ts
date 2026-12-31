@@ -45,14 +45,23 @@ function text(side: Input['changes'][number]['after']) {
 
 // Treat each protected span as one unit so two calls with a shared prefix
 // cannot splice together. Keep nested hits independently and in source order.
+// A `;` outside parentheses ends a statement; one inside is a loop-header slot.
 function units(source: Source, outside: Rules) {
-  const result: { key: string; hit?: Hit }[] = [];
+  const result: { key: string; hit?: Hit; terminator?: true }[] = [];
+  const depths: number[] = [];
+  let depth = 0;
+  for (const token of source.tokens) {
+    if (token === ')' && depth) depth--;
+    depths.push(depth);
+    if (token === '(') depth++;
+  }
   let cursor = 0;
   let remaining = 8 * 1024 * 1024;
   function context(end: number) {
     while (cursor < end) {
-      const token = source.tokens[cursor++]!;
-      result.push({ key: 'token:' + token });
+      const token = source.tokens[cursor];
+      result.push(token === ';' && !depths[cursor] ? { key: 'token:;', terminator: true } : { key: 'token:' + token });
+      cursor++;
     }
   }
   for (const hit of source.occurrences) {
@@ -101,11 +110,13 @@ function survivors(before: Source, after: Source, outside: Rules) {
 
 type Units = ReturnType<typeof units>;
 
-// A delimiter between two protected calls can go away with either call.
-// Other separators anchor the span just like identifiers and brackets.
+// A delimiter between two protected calls can go away with either call, and a
+// statement terminator never outweighs a surviving statement. Structural
+// separators (loop headers, array slots) anchor the span like identifiers.
 function cost(units: Units, index: number, context: number) {
   const unit = units[index]!;
   if (unit.hit) return 2;
+  if (unit.terminator) return 1;
   if ((unit.key === 'token:;' || unit.key === 'token:,') && units[index - 1]?.hit && units[index + 1]?.hit) return 1;
   return context;
 }

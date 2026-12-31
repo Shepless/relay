@@ -32,6 +32,7 @@ test('five-rule-eval keeps only surviving outside spans, including repeated call
   expect(check('connect(connect(a));', 'connect(connect(b));')).toMatchObject([
     { rule: 'outside', column: 1 }, { rule: 'outside', column: 9 },
   ]);
+  expect(check('const unused = 1;\nconnect(a);', 'connect(a);\nreturn;')).toEqual([]);
   expect(check('connect(a); run();', 'run(); connect(a);')).toMatchObject([{ rule: 'outside' }]);
   expect(check('import { one } from "db"', 'import { two } from "db"')).toMatchObject([{ rule: 'outside' }]);
   expect(check('', old, 'setup')).toEqual([]);
