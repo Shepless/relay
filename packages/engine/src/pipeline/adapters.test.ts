@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { externalMcp } from '../acp/external-mcp';
 import { DISPATCH, dispatchProject, mockRunner } from '../acp/fixture';
 import type { Worktrees } from '../git/worktrees';
@@ -22,6 +22,7 @@ import { computePublishPlan } from '../release/publish-plan';
 import { OPEN_VERSIONS, ReleaseStore } from '../release/store';
 import type { SliceId } from '@relay-v3/contract';
 import { liveAdapters, releaseNotes, runCheck, setUpBuild, stepTask, type LiveDeps } from './adapters';
+import { JobCaller } from './remote';
 import { CHANGED_FILES_ENV } from '../execution/check-execution';
 import { addPlannedSlice, assembleEngine, seedProject, waitUntil, writeIn } from './assembled.fixture';
 import { addSlice, sliceRow, testProject, workflow } from './fixture';
@@ -599,8 +600,8 @@ test('release notes list only the completed slices, at a constant query cost on 
 test('withLease grants reach the work: the budget and lease wait into runCommand and check_runs, the budget into a writable session only', async () => {
   const conn = reviewRun();
   conn.db.exec("UPDATE runs SET pipeline_json = '{\"usesWorktree\":true}'");
-  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-budget-'));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const { repo: dir, cleanup } = tempRepo();
+  cleanups.push(cleanup);
   conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'true')").run();
   const budget = { cpuCores: 2, nice: 10, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' as const };
   const leases: LeaseClient = {
@@ -757,12 +758,16 @@ test('a failing check whose early backend failure is followed by a long passing 
 
 test('every failing check is told to the repair, and one that could not run (a missing folder) is did_not_run, never a test failure', async () => {
   const { conn, run, invalidated } = checkStepOver([{ cwd: 'game', command: 'echo game broke; exit 1' }, { cwd: 'ticket fetcher', command: 'echo fetcher broke; exit 2' }], () => []);
+  const evidence = () => conn.prepare("SELECT json_extract(config_json, '$.commandEvidence') AS value FROM step_dispatches WHERE id = ?").get(DISPATCH) as { value: string };
   const failed = await run();
+  const keys = (JSON.parse(evidence().value) as { keys: string[] }).keys;
+  expect(new Set(keys).size).toBe(2);
   expect(invalidated).toEqual([]);
   expect(failed.summary).toMatch(/The project check in game: [\s\S]*game broke[\s\S]*The project check in ticket fetcher: [\s\S]*fetcher broke/);
   conn.prepare("UPDATE project_checks SET cwd = 'nowhere' WHERE position = 1").run();
   expect(await run()).toMatchObject({ outcome: 'failed', failureKind: 'did_not_run', summary: expect.stringContaining('Check folder "nowhere" does not exist') });
   // A check that could not run leaves the build's setup owed, so resuming sets it up again first.
+  expect(JSON.parse(evidence().value)).toEqual({ outcome: 'did_not_run', keys: [] });
   expect(invalidated).toEqual(['w1']);
 });
 
@@ -834,15 +839,19 @@ test('a blocked repair is judged on what it committed during its turn too, and r
   const worktrees = testWorktrees(conn, root, repo);
   const build = await worktrees.createBuild('r1', 'relay/s1/r1');
   const before = commit(build.path, { 'app.js': 'built\n' });
+  const server = new ToolServer({});
+  const granted = vi.spyOn(server, 'grant');
+  let during: ReturnType<typeof JobCaller.inputOf>;
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), worktrees,
-    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     spawn: () => mockRunner(12, {
       notification: () => undefined,
       request: (method) => {
         if (method === 'session/prompt') {
           commit(build.path, { 'unrelated.js': 'committed by the repair\n' });
+          during = JobCaller.inputOf(granted.mock.calls[0]![0]);
           writeIn(build.path, 'untracked.js', 'left behind\n');
         }
         return Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' });
@@ -855,6 +864,8 @@ test('a blocked repair is judged on what it committed during its turn too, and r
     attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null, decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   });
 
+  expect(during).toEqual({ inputCommit: before, localPath: build.path });
+  expect(JobCaller.inputOf(granted.mock.calls[0]![0])).toBeUndefined();
   expect(result).toMatchObject({ outcome: 'failed', failureKind: 'scope_violation', summary: expect.stringContaining('unrelated.js, untracked.js') });
   expect(sh(build.path, 'rev-parse', 'relay/s1/r1')).toBe(before);
   expect(sh(build.path, 'status', '--porcelain')).toBe('');

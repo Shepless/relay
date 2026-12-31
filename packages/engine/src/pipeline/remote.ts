@@ -2,7 +2,7 @@
 // worker gets only a pinned commit, the project's Setup and its local files. A check that brings no result, or cannot run there for want of
 // a tool, module or install, runs again here under a fresh lease, unless this computer does not fit what the job needs.
 import {
-  isId, WORKER_AGENT_FILES, WORKER_CHECK_FILES, workerCheckReport, type JobId, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport,
+  isId, WORKER_AGENT_FILES, WORKER_CHECK_FILES, workerCheckReport, type DispatchId, type JobId, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport,
 } from '@relay-v3/contract';
 import { readSetup, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
@@ -10,7 +10,7 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { remoteSpawn } from '../acp/remote-process';
 import type { SpawnRunner } from '../acp/session';
-import type { ToolServer } from '../tools/server';
+import type { ToolCaller, ToolServer } from '../tools/server';
 import { rollupOf, runChecks, type RanCheck } from '../execution/check-execution';
 import { packFiles } from '../execution/staged-files';
 import { createBundle, JOB_REF } from '../git/bundle';
@@ -55,8 +55,8 @@ export class BuildMovedError extends Error {
 /** Far more than every check's capped output comes to. */
 const MAX_REPORT_BYTES = 8 * 1024 * 1024;
 
-function validPass(result: WorkerCheckReport['ran'][number]['result']): boolean {
-  return result.classification === 'passed' && result.exitCode === 0 && result.signal === null;
+function validResult(result: WorkerCheckReport['ran'][number]['result']): boolean {
+  return result.passed ? result.classification === 'passed' && result.exitCode === 0 && result.signal === null : result.classification !== 'passed';
 }
 
 function checkedResults(checks: Options['checks'], ran: WorkerCheckReport['ran'], waitMs: number): RanCheck[] {
@@ -64,7 +64,7 @@ function checkedResults(checks: Options['checks'], ran: WorkerCheckReport['ran']
   for (const { check, result } of ran) {
     while (next < checks.length && (checks[next]!.cwd !== check.cwd || checks[next]!.command !== check.command)) next++;
     if (next++ >= checks.length) throw new Error('Unexpected worker check');
-    if (result.passed && !validPass(result)) throw new Error('Invalid worker pass');
+    if (!validResult(result)) throw new Error('Invalid worker result');
   }
   // A root failure can stop the sequence early. A pass must account for every selected command.
   if (!ran.length || (ran.length !== checks.length && ran.every(({ result }) => result.passed))) throw new Error('Incomplete worker checks');
@@ -208,6 +208,26 @@ function refusedHere<T>(error: unknown, fromWorker: (() => T) | undefined, unsen
   throw unsent ? error.because(unsent) : error;
 }
 
+type JobInput = { readonly inputCommit: string; readonly localPath: string | null };
+
+/** The tool server grants this exact object. Neither a dispatch ID nor copied caller fields confer access. */
+export class JobCaller implements ToolCaller {
+  readonly role = 'worker';
+  #input: JobInput | undefined;
+
+  constructor(readonly sessionId: string, readonly dispatchId: DispatchId, tree: { preTurnHead: string; path: string } | undefined, remote: boolean) {
+    if (tree) this.#input = { inputCommit: tree.preTurnHead, localPath: remote ? null : tree.path };
+  }
+
+  static inputOf(caller: ToolCaller): JobInput | undefined {
+    return caller instanceof JobCaller ? caller.#input : undefined;
+  }
+
+  expire(): void {
+    this.#input = undefined;
+  }
+}
+
 export interface RemoteTurn {
   /** Where this job's files go: the prompt's inputs are staged here before `start`. */
   readonly dir: string;
@@ -223,7 +243,7 @@ export interface RemoteTurn {
 
 interface RemoteTurnInput {
   readonly conn: SqlConnection;
-  readonly build: Worktree;
+  readonly build: Worktree & { readonly preTurnHead: string };
   readonly runId: string;
   /** The step's dispatch, whose `visual_qa` calls run on the worker while the turn does. */
   readonly dispatchId: string;
@@ -240,7 +260,8 @@ export async function openRemoteTurn(remote: RemoteJobs, { conn, build, runId, d
   if (await runGit(build.path, ['status', '--porcelain', '--untracked-files=normal'], signal)) {
     throw new RemoteJobError('The build has uncommitted files, so it cannot be sent to a worker', false);
   }
-  const inputCommit = await revParse(build.path, 'HEAD');
+  const inputCommit = build.preTurnHead;
+  if (await revParse(build.path, 'HEAD') !== inputCommit) throw new BuildMovedError();
   const jobId = randomUUID() as JobId;
   const dir = join(remote.jobsDir, jobId);
   await mkdir(dir, { recursive: true, mode: 0o700 });

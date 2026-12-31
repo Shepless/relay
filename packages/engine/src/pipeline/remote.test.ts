@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { afterAll, beforeAll, expect, test, vi } from 'vitest';
+import { afterAll, beforeAll, expect, onTestFinished, test, vi } from 'vitest';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { sliceCommitMessage } from '../git/merge-queue';
 import { subscription } from '../routing/fixture';
@@ -16,6 +16,7 @@ import type { LeaseClient, RemoteAsk } from '../views/session';
 import { savePairing, TOOLS_FOLDER } from '../worker/credential';
 import { liveAdapters, runCheck } from './adapters';
 import { addSlice, testProject, workflow } from './fixture';
+import { JobCaller } from './remote';
 import { RuntimeStore } from './runtime';
 import { AGENT, SERVER } from './remote.fixture';
 import { createRemoteJobs, type RemoteJobs } from './remote-jobs';
@@ -147,9 +148,11 @@ async function slice({ needsMachine = false, tools }: { needsMachine?: boolean; 
 
 const jobsFor = (repoDir: string): RemoteJobs => {
   const jobs = createRemoteJobs({ repoDir, jobsDir, projectId: 'project-1', send: (message) => void server.send(message) });
-  server.on('message', (message: ServerToEngine) => {
+  const receive = (message: ServerToEngine) => {
     if (message.type === 'worker.job') jobs.receive(message);
-  });
+  };
+  server.on('message', receive);
+  onTestFinished(() => { server.off('message', receive); });
   return jobs;
 };
 
@@ -223,6 +226,9 @@ test.each([
     if (startedAgoMs) conn.prepare('UPDATE step_dispatches SET created_at = ?').run(Date.now() - startedAgoMs);
     expect(await check(jobsFor(repo), '', undefined, [{ cwd: '.', command }], timeoutMs)).toMatchObject(outcome);
     expect(asked).toEqual(asks);
+    expect(conn.prepare(`SELECT json_extract(config_json, '$.commandEvidence.outcome') AS outcome,
+      json_array_length(config_json, '$.commandEvidence.keys') AS failures FROM step_dispatches`).get())
+      .toEqual(outcome.passed ? { outcome: 'passed', failures: 0 } : { outcome: 'tests_failed', failures: 1 });
     const rows = conn.prepare('SELECT outcome, output_hash AS hash FROM check_runs ORDER BY id').all() as { outcome: string; hash: string }[];
     expect(rows.map((row) => row.outcome)).toEqual(outcomes);
     expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE json_extract(config_json, '$.overruled.workerId') = ?").get(workerId)).toEqual({ n: marked });
@@ -255,6 +261,12 @@ function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<Ret
   writeFileSync(join(repo, '.git/info/exclude'), '.env\nconfig\n'); // the Setup's local files are never part of a build
   const catalog = [{ runner: 'claude', model: 'opus', available: true }];
   const tools = new ToolServer({ verdict: verdictTool(conn), task_done: cut });
+  const grant = tools.grant.bind(tools);
+  const inputs: ReturnType<typeof JobCaller.inputOf>[] = [];
+  const granted = vi.spyOn(tools, 'grant').mockImplementation(caller => {
+    inputs.push(JobCaller.inputOf(caller));
+    return grant(caller);
+  });
   const adapters = liveAdapters({
     conn, blobs, worktrees, leases, remoteJobs: jobsFor(repo), recordsDir: join(dir, 'records'), now: Date.now,
     deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
@@ -276,7 +288,7 @@ function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<Ret
     // as the runner ends it
     if (result.outcome === 'requeue') new RuntimeStore(conn).endDispatches([dispatchId], 'interrupted', result.summary ?? '', 1);
     return { ...result, ranOn: (conn.prepare('SELECT worker_id AS id FROM step_dispatches WHERE id = ?').get(dispatchId) as { id: string | null }).id };
-  }, { beats });
+  }, { beats, inputs, granted });
 }
 
 test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
@@ -286,6 +298,7 @@ test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
     const { worktree, repo } = built;
     const run = turns(built, () => void worker.kill('SIGKILL'));
 
+    const start = sh(worktree.path, 'rev-parse', 'HEAD');
     const build = await run('agent', '[write]');
     expect(build).toMatchObject({ outcome: 'succeeded', ranOn: workerId, headCommit: sh(worktree.path, 'rev-parse', 'HEAD') });
     expect(sh(worktree.path, 'log', '-1', '--format=%an')).toBe('Relay Test');
@@ -303,6 +316,8 @@ test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
 
     // the attempt after a lost worker runs here
     expect(await run('repair', '[cut]')).toMatchObject({ outcome: 'requeue', workerLost: true });
+    expect(run.inputs).toEqual([start, ...Array<string>(4).fill(build.headCommit!)].map(inputCommit => ({ inputCommit, localPath: null })));
+    for (const [caller] of run.granted.mock.calls) expect(JobCaller.inputOf(caller)).toBeUndefined();
     expect(await run('repair', '[cut]', true)).toMatchObject({ outcome: 'failed', summary: expect.stringContaining(HERE), ranOn: null });
     // each turn that may travel names its own AI tool
     expect(built.asked).toEqual([...Array<string>(5).fill('claude'), false]);

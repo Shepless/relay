@@ -2,6 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
+import { DISPATCH } from '../acp/fixture';
+import { ToolServer } from '../tools/server';
+import { JobCaller } from './remote';
 import { promptAssembler } from '../files/prompt';
 import { addSlice, testProject } from './fixture';
 import { jobInputs, MissingInputError } from './job-inputs';
@@ -83,4 +86,16 @@ test('an input that cannot be staged fails the prompt, so the step stays local',
   const late = project();
   mkdirSync(join(late.jobDir, '1-home.html'), { recursive: true });
   await expect(late.inputs.add('designs/home.html')).rejects.toThrow(MissingInputError);
+});
+
+test('job-input-binding scopes the starting commit to the authenticated caller, even on the same dispatch', async () => {
+  const server = new ToolServer({ task_done: (_, caller) => JobCaller.inputOf(caller) });
+  const input = { inputCommit: 'a'.repeat(40), localPath: null };
+  const job = new JobCaller('worker', DISPATCH, { preTurnHead: input.inputCommit, path: 'host' }, true);
+  const lookup = (token: string) => server.call(token, 'task_done', { task: 1 });
+  const token = server.grant(job);
+  expect(await lookup(token)).toEqual({ ok: true, value: input });
+  expect(await lookup(server.grant({ ...job }))).toEqual({ ok: true, value: undefined });
+  job.expire();
+  expect(await lookup(token)).toEqual({ ok: true, value: undefined });
 });

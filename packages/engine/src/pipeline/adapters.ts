@@ -4,7 +4,7 @@
 // never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-docker`, over `host.release.job`.
 import { enabledSteps, formatCheckLabel, isModelStepType, MAX_PROJECT_CHECKS, selectChecksForDiff, WORKER_RUNNABLE_AI_TOOLS, type DeploymentTarget, type MachineNeed, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkerRunnableAiTool, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, readProjectChecks, readSetup, type BlobStore, type SqlConnection } from '@relay-v3/storage';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -41,7 +41,7 @@ import type { UnifiedHold } from './fsm';
 import { REPLAN, replaysBuild, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { excerptFailures } from './log-excerpt';
 import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
-import { BuildMovedError, openRemoteTurn, placedChecks, runChecksHere, type Overruled, type PlacedCheckOptions, type RemoteTurn, type SecondOpinion } from './remote';
+import { BuildMovedError, JobCaller, openRemoteTurn, placedChecks, runChecksHere, type Overruled, type PlacedCheckOptions, type RemoteTurn, type SecondOpinion } from './remote';
 import { jobInputs, type JobInputs } from './job-inputs';
 import { RemoteJobError, type RemoteJobs } from './remote-jobs';
 import { insertCheckRun, parallelOf, PLACED_TIMEOUT_MS } from './project-check';
@@ -316,7 +316,7 @@ function docsFastCheck(deps: CheckDeps, record: CheckRecord | undefined, docs: r
   const summary = `Docs-scoped check passed (${docs.length} doc file${docs.length === 1 ? '' : 's'}; skipped project check)`;
   const durationMs = Math.max(0, deps.now() - startedAt);
   const ran: RanCheck['result'] = { passed: true, classification: 'passed', exitCode: 0, signal: null, output: summary, counts: null, durationMs, summary };
-  recordChecks(deps, record, [{ check: { cwd: '.', command: 'docs-scoped-check' }, result: ran }], docs);
+  recordChecks(deps, record, { ran: [{ check: { cwd: '.', command: 'docs-scoped-check' }, result: ran }], docsOnly: true }, docs);
   return { passed: true, summary };
 }
 
@@ -391,6 +391,7 @@ export async function setUpBuild(
   }
 }
 
+const COMMAND_EVIDENCE = `UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.commandEvidence', json(?)) WHERE id = ?`;
 /** Marks the dispatch whose worker's failure this computer overruled, for the Check Health finding that names the machine. */
 const MARK_OVERRULED = `UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.overruled', json_object('v', 1, 'workerId', ?)) WHERE id = ?`;
 const SET_WAITING = `UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.waitingFor', ?) WHERE id = ?`;
@@ -528,20 +529,15 @@ async function executeChecks(
   options: PlacedCheckOptions, lease: (remote: boolean) => Leased, need: MachineNeed | undefined,
 ): Promise<CheckRun> {
   // A check outside a slice (a merge retest, a release's clean checkout) goes to a worker only when the project needs one.
-  if (deps.remoteJobs && (record || need)) {
-    const placed = await placedChecks(deps.conn, record?.runId ?? randomUUID(), deps.remoteJobs, { ...options, timeoutMs: record?.step.timeout_ms ?? PLACED_TIMEOUT_MS }, lease,
-      (workerId) => { if (record) setWorker(deps, record.dispatchId, workerId); }, record ? secondOpinionOf(deps, record) : undefined);
-    options.signal.throwIfAborted();
-    await assertUnmoved(record);
-    placed.collision?.onCollision();
-    // Acceptance is ruled from this computer's run alone; the overruled worker's failed rows are kept beside it as evidence.
-    if (record) recordChecks(deps, record, placed.ran, docs, placed.overruled);
-    return outcomeOf(placed.ran);
-  }
-  const ran = await runChecksHere(options, lease(false));
+  const placed = deps.remoteJobs && (record || need)
+    ? await placedChecks(deps.conn, record?.runId ?? randomUUID(), deps.remoteJobs, { ...options, timeoutMs: record?.step.timeout_ms ?? PLACED_TIMEOUT_MS }, lease,
+      (workerId) => { if (record) setWorker(deps, record.dispatchId, workerId); }, record ? secondOpinionOf(deps, record) : undefined)
+    : { ran: await runChecksHere(options, lease(false)), collision: undefined };
   await assertUnmoved(record);
-  if (record) recordChecks(deps, record, ran, docs);
-  return outcomeOf(ran);
+  options.signal.throwIfAborted();
+  placed.collision?.onCollision();
+  if (record) recordChecks(deps, record, placed, docs);
+  return outcomeOf(placed.ran);
 }
 
 /**
@@ -581,21 +577,27 @@ function secondOpinionOf(deps: Pick<CheckDeps, 'conn' | 'now'>, record: CheckRec
 
 /** Keeps each run in `check_runs` (its output as a blob) and, when every check that ran passed, marks met the slice's test- and check-proved checks and, on a docs-only change (`docs`, its files), those its doc paths prove. */
 function recordChecks(
-  deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, ran: readonly RanCheck[], docs: readonly string[] | null, overruled?: Overruled,
+  deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord,
+  { ran, overruled, docsOnly }: { ran: readonly RanCheck[]; overruled?: Overruled; docsOnly?: boolean }, docs: readonly string[] | null,
 ): void {
   const { conn, blobs, now } = deps;
   conn.transaction(() => {
+    for (const { check, result } of overruled ? [...overruled.ran, ...ran] : ran) {
+      insertCheckRun(conn, blobs, { sliceId: record.sliceId, dispatchId: record.dispatchId, command: check.command, cwd: check.cwd, result, at: now() });
+    }
     if (overruled) {
-      for (const { check, result } of overruled.ran) {
-        insertCheckRun(conn, blobs, { sliceId: record.sliceId, dispatchId: record.dispatchId, command: check.command, cwd: check.cwd, result, at: now() });
-      }
       conn.prepare(MARK_OVERRULED).run(overruled.workerId, record.dispatchId);
       conn.changed('step_dispatches', record.dispatchId);
     }
-    for (const { check, result } of ran) {
-      insertCheckRun(conn, blobs, { sliceId: record.sliceId, dispatchId: record.dispatchId, command: check.command, cwd: check.cwd, result, at: now() });
+    const outcome = rollupOf(ran);
+    if (!record.batchPaths && !docsOnly) {
+      // Only a completed command round counts. Keep keys bounded regardless of command or log length.
+      const keys = outcome === 'tests_failed' ? ran.filter(({ result }) => !result.passed).map(({ check }) =>
+        createHash('sha256').update(JSON.stringify([check.cwd, check.command])).digest('base64url')) : [];
+      conn.prepare(COMMAND_EVIDENCE).run(JSON.stringify({ outcome, keys }), record.dispatchId);
+      conn.changed('step_dispatches', record.dispatchId);
     }
-    if (rollupOf(ran) !== 'passed' || record.batchPaths) return;
+    if (outcome !== 'passed' || record.batchPaths) return;
     const proved = conn.prepare(MEET_TESTS).all(record.step.step_name, now(), record.sliceId) as { id: number }[];
     const met = [...proved.map(({ id }) => id), ...(docs ? ruleDocsProofs(deps, record, docs) : [])];
     for (const id of met) conn.changed('acceptance_checks', id);
@@ -922,7 +924,7 @@ async function commitSettings(dir: string): Promise<{ name: string; email: strin
 
 /** Makes the worker's prompt and packs its job. Any failure is a `NotSentError`: nothing has run yet. */
 async function sendTurn(
-  deps: LiveDeps, context: StepContext, { source, route }: Routed, build: Worktree, { remote, grant, onLost }: Placed,
+  deps: LiveDeps, context: StepContext, { source, route }: Routed, build: TurnBuild, { remote, grant, onLost }: Placed,
   { sessionId, instructions, task }: { sessionId: string; instructions: string; task: (inputs: JobInputs) => Promise<string> },
 ): Promise<Sent> {
   let job: RemoteTurn | undefined;
@@ -952,11 +954,9 @@ interface TurnPlan {
 }
 
 async function planTurn(
-  deps: LiveDeps, context: StepContext, { source, route }: Routed, place: Workplace, buildTree: Worktree | undefined, { recovery, toolsAbsent: absent }: TurnOptions,
+  deps: LiveDeps, context: StepContext, { source, route }: Routed, place: Workplace, builds: TurnBuild | undefined, { recovery, toolsAbsent: absent }: TurnOptions,
 ): Promise<TurnPlan> {
   const conflicted = recovery?.conflicted;
-  // Read before the turn: the agent may commit, and a repair is judged and rolled back against where it started.
-  const builds = buildTree ? { ...buildTree, preTurnHead: await revParse(buildTree.path, 'HEAD') } : undefined;
   const scope = await buildScope(deps, context, place.build, builds, conflicted !== undefined, route);
   const asked = recovery && conflicted ? resolveTask(conflicted, recovery.onto) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed, recovery?.onto);
   const ask = absent ? `${asked}\n\n${NO_TOOLS_HERE}` : asked;
@@ -970,8 +970,8 @@ async function planTurn(
 /** The step's ACP session: here, or on the worker its turn was `sent` to. */
 async function startSession(
   deps: LiveDeps, context: StepContext, { route, launch }: Routed,
-  { sent, sessionId, agentName, place, budget, toolsAbsent: absent }: {
-    sent: Sent | undefined; sessionId: string; agentName: string; place: Workplace; budget: ResourceBudget | undefined; toolsAbsent: boolean | undefined;
+  { sent, caller, agentName, place, budget, toolsAbsent: absent }: {
+    sent: Sent | undefined; caller: JobCaller; agentName: string; place: Workplace; budget: ResourceBudget | undefined; toolsAbsent: boolean | undefined;
   },
 ): Promise<AcpSession> {
   // A worker's own sign-in failing says nothing about this computer's subscription.
@@ -983,7 +983,7 @@ async function startSession(
     conn: deps.conn, blobs: deps.blobs, spawn: sent?.spawn ?? deps.spawn, tools: deps.tools, toolBridge: launch.toolBridge, route, now: deps.now, cwd: place.cwd, env: { ...launch.launch.env, ...tools }, externalMcp: external.servers,
     dialect: dialectFor(launch.providerKey), agentName, command: [launch.launch.command, ...launch.launch.args],
     // Only a worktree build/repair runner is contained by the `agent` lease's budget; review/replan/main-checkout steps run uncontained.
-    caller: { role: 'worker', sessionId, dispatchId: context.dispatchId }, ...(place.writable && budget ? { budget } : {}),
+    caller, ...(place.writable && budget ? { budget } : {}),
     ...hooks, ...(!sent && onAuthFailed ? { onAuthFailed } : {}),
   }, context.signal).catch((error: unknown) => {
     context.signal.throwIfAborted();
@@ -1001,17 +1001,20 @@ async function runTurn(deps: LiveDeps, context: StepContext, routed: Routed, opt
   const { source, route } = routed;
   // A conflict resolution was set up before its replay: setting up again would run on the conflict markers.
   const place = await workplace(deps, context, source, placed !== undefined || absent === true || recovery?.conflicted !== undefined);
-  const buildTree = source.workflowKind === 'delivery' && place.writable ? place.build : undefined;
+  // One starting point for the bundle, authenticated tools and any repair rollback.
+  const tree = place.build ? { ...place.build, preTurnHead: await revParse(place.cwd, 'HEAD') } : undefined;
+  const buildTree = source.workflowKind === 'delivery' && place.writable ? tree : undefined;
   const agent = stepIdentity(context.step, buildTree !== undefined);
   const sessionId = randomUUID();
   const planned = (): Promise<TurnPlan> => planTurn(deps, context, routed, place, buildTree, options);
-  // A worker is sent its prompt with the job, so it is planned first; here the runner starts before anything is read.
+  // A worker is sent its prompt with the job, so it is planned first; here the runner starts before prompt assembly.
   let plan = placed ? await planned() : undefined;
-  const sent = placed && place.build && plan
-    ? await sendTurn(deps, context, routed, place.build, placed, { sessionId, instructions: agent.instructions, task: plan.task })
+  const sent = placed && tree && plan
+    ? await sendTurn(deps, context, routed, tree, placed, { sessionId, instructions: agent.instructions, task: plan.task })
     : undefined;
+  const caller = new JobCaller(sessionId, context.dispatchId, tree, sent !== undefined);
   try {
-    const acp = await startSession(deps, context, routed, { sent, sessionId, agentName: agent.name, place, budget, toolsAbsent: absent });
+    const acp = await startSession(deps, context, routed, { sent, caller, agentName: agent.name, place, budget, toolsAbsent: absent });
     return await whileSession(acp, context.signal, async () => {
       plan ??= await planned();
       sent?.record();
@@ -1025,6 +1028,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, routed: Routed, opt
       return { ...withLastWords(await turnOutcome(deps, context, source, { builds: plan.builds, buildFiles: plan.buildFiles, conflicted: recovery?.conflicted, local: sent === undefined }), said), ...ran };
     });
   } finally {
+    caller.expire();
     await sent?.job.close();
   }
 }
