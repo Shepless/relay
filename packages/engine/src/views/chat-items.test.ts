@@ -65,6 +65,26 @@ test('a transcript gives every item kind of a migrated chat as structured items,
   expect(transcript).not.toHaveProperty('turns');
 });
 
+test('answer messages group uploads with their question and preserve text-only legacy answers', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  seedMigratedChat(engine.conn, engine.blobs, 'Planned.');
+  const insert = engine.conn.prepare(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?1, 1, ?2, ?3, 'user_message', ?4, 14, 14)`);
+  const legacy = 'Ship it?\nAnswer: Yes';
+  insert.run(lead, 'legacy', 4, JSON.stringify({ text: legacy }));
+  insert.run(lead, 'answers', 5, JSON.stringify({
+    text: 'Review files', answers: { 'Plan?': ' Draft ', 'Plan?.files': ' a.pdf\n\n b.pdf ', 'Notes?.files': 'notes.txt' },
+  }));
+  const items = (await rpc(engine, 'chat.transcript', { sessionId: lead })).items;
+  expect(items?.at(-2)).toMatchObject({ kind: 'user_message', text: legacy });
+  expect(items?.at(-2)).not.toHaveProperty('answers');
+  expect(items?.at(-1)).toMatchObject({ kind: 'user_message', answers: [
+    { question: 'Plan?', answer: 'Draft', files: ['a.pdf', 'b.pdf'] },
+    { question: 'Notes?', answer: '', files: ['notes.txt'] },
+  ] });
+});
+
 test('a question shows its valid binding, never its approval metadata, and drops a malformed binding instead of failing the page', async () => {
   const engine = testEngine();
   made.push(engine);

@@ -981,7 +981,7 @@ test('a plain owner message supersedes prior open non-approval ask_user cards as
   // Approval cards stay open through plain and queued-then-removed messages.
   expect(cards().map(({ state }) => state)).toEqual(['skipped', 'skipped', 'open', 'open']);
 
-  // Answered while Lead's turn still runs: open approval cards settle on themselves at once, and nothing of them is queued as prose or shown as a bubble.
+  // Answered while Lead's turn still runs: open approval cards settle on themselves at once, and their answers stay out of the editable queue.
   await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { [removeCard]: 'Remove slice' } });
   await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { [retryCard]: 'Cancel' } });
   // Already-skipped ask_user cards stay skipped when an old answer arrives.
@@ -1022,10 +1022,16 @@ test('a plain owner message supersedes prior open non-approval ask_user cards as
     { state: 'answered', answer: 'Remove slice — removed' },
     { state: 'answered', answer: 'Cancel' },
   ]);
-  expect(await bubbles()).toEqual(['Tidy the views', 'Before that, what is left?', 'Keep going', 'And then this']);
+  expect(await bubbles()).toEqual([
+    'Tidy the views', 'Before that, what is left?', 'Keep going', 'And then this',
+    `${removeCard}\nAnswer: Remove slice`,
+    `${retryCard}\nAnswer: Cancel`,
+    'Which view?\nAnswer: Needs',
+    'decision-7\nAnswer: Ship the board first',
+  ]);
   expect(await queued()).toEqual([]);
 
-  // The hidden answer turn is no message of the owner's: it cannot be retried or edited, and the newest message they see still can.
+  // Only the latest ordinary message can be retried or edited, even after visible answers.
   const turnOf = (where: string): number => (conn.prepare(`SELECT max(id) AS id FROM turns WHERE ${where}`).get() as { id: number }).id;
   const answerTurn = turnOf("source = 'answer'");
   const lastMessage = turnOf("source = 'owner'");

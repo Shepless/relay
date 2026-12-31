@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { claimWakeMail, moveWakeClaims, settleWakeClaims } from '../acp/wakes';
-import { messageOf, ownerPlaybookNote, payloadOf, type Mention, type ReadBlob } from './chat-items';
+import { ANSWER_FILES, answerPairs, messageOf, ownerPlaybookNote, payloadOf, type Mention, type ReadBlob } from './chat-items';
 
 type Blobs = BlobStore;
 type QueuedMessage = RpcOutput<'chat.queue'>['queued'][number];
@@ -100,10 +100,6 @@ const WAITING = `SELECT id FROM sessions AS s WHERE ${OPEN_CHAT} AND s.stopped_b
 
 const raw = (blobs: ReadBlob, row: Row): string | null => (row.hash === null ? row.payload : blobs(row.hash));
 
-/** Where an answer card puts the uploaded paths sent with question `<q>`: under `<q>.files`, one per line. */
-const FILES = '.files';
-const questionOf = (key: string): string => (key.endsWith(FILES) ? key.slice(0, -FILES.length) : key);
-
 /** Who queued a turn: the owner writing, Relay waking a chat (`system`), or the owner answering a card in the chat (`answer`). */
 export type QueuedSource = 'owner' | 'system' | 'answer';
 
@@ -144,7 +140,7 @@ const ANSWERED_CARDS = `SELECT id FROM items WHERE session_id = ?1 AND item_key 
 function answerTo(answers: Readonly<Record<string, unknown>>, title: string): string | null {
   const filled = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
   const said = answers[title];
-  const files = answers[`${title}${FILES}`];
+  const files = answers[`${title}${ANSWER_FILES}`];
   const parts = [...(filled(said) ? [said] : []), ...(filled(files) ? [`Attached files:\n${files}`] : [])];
   return parts.length === 0 ? null : parts.join('\n\n');
 }
@@ -208,7 +204,7 @@ export function settleCards(
     const card = JSON.parse(payloads.read(id) ?? '{}') as Record<string, unknown>;
     return (card.state ?? 'open') === 'open' ? [{ id, turnId, card, title: String(card.title) }] : [];
   });
-  const named = (title: string): boolean => Object.hasOwn(answers, title) || Object.hasOwn(answers, `${title}${FILES}`);
+  const named = (title: string): boolean => Object.hasOwn(answers, title) || Object.hasOwn(answers, `${title}${ANSWER_FILES}`);
   const targeted = cardIds === undefined ? newestOfEachTitle(open.filter((card) => named(card.title))) : exactCards(open, cardIds, named);
   const askedWith = steppedThrough(targeted, open, cardIds !== undefined, leaveOthers);
   const settled = open.filter((each) => targeted.has(each)
@@ -291,21 +287,21 @@ export function dismissOpenCards(
  * or picked (`(none, files only)` when only files were sent), then `Files attached:` with one uploaded path per line.
  */
 export function formatAnswers(answers: Readonly<Record<string, string>>): string {
-  return [...new Set(Object.keys(answers).map(questionOf))].map((question) => {
-    const said = answers[question]?.trim() ?? '';
-    const files = (answers[`${question}${FILES}`] ?? '').split('\n').map((path) => path.trim()).filter((path) => path !== '');
-    const answer = said !== '' ? said : files.length > 0 ? '(none, files only)' : '(none)';
-    return [question, `Answer: ${answer}`, ...(files.length > 0 ? ['Files attached:', ...files] : [])].join('\n');
+  return formatPairs(answerPairs(answers));
+}
+
+function formatPairs(pairs: ReturnType<typeof answerPairs>): string {
+  return pairs.map(({ question, answer, files = [] }) => {
+    const said = answer || (files.length > 0 ? '(none, files only)' : '(none)');
+    return [question, `Answer: ${said}`, ...(files.length > 0 ? ['Files attached:', ...files] : [])].join('\n');
   }).join('\n\n');
 }
 
 /** An answer card's text without its answers to the questions in `omit` ('' when none is left); null when it answers none of them. */
 function answersWithout(stored: string | null, omit: ReadonlySet<string>): string | null {
-  const { answers } = payloadOf(stored);
-  if (typeof answers !== 'object' || answers === null) return null;
-  const entries = Object.entries(answers).filter((entry): entry is [string, string] => typeof entry[1] === 'string');
-  const kept = entries.filter(([key]) => !omit.has(questionOf(key)));
-  return kept.length === entries.length ? null : formatAnswers(Object.fromEntries(kept));
+  const pairs = answerPairs(payloadOf(stored).answers);
+  const kept = pairs.filter(({ question }) => !omit.has(question));
+  return kept.length === pairs.length ? null : formatPairs(kept);
 }
 
 /** One mentioned milestone or slice as the agent reads it: its code and title, then its exact ids to pass to Relay's tools. */
@@ -410,13 +406,12 @@ export class ChatQueue {
   }
 
   /**
-   * Queues a stored message as a turn with its item, inside the caller's transaction. A card's answer (`answer`) is its own turn, kept out of
-   * the owner's editable queue, and its item hidden: the card it answers shows the answer, so no message bubble repeats it. A wake's turn
-   * claims the mail it carries (`mailIds`).
+   * Queues a stored message as a turn with its item, inside the caller's transaction. Card answers appear in the transcript
+   * when taken but stay out of the editable queue. A wake's turn claims the mail it carries (`mailIds`).
    */
   append(sessionId: string, { payload, blob }: Stored, steer: boolean, source: QueuedSource = 'owner', mailIds: readonly number[] = []): { turnId: number; itemId: number } {
     const now = this.now();
-    const hidden = source === 'answer' ? 1 : 0;
+    const hidden = 0;
     const next = this.conn.prepare(NEXT_ORDINALS).get(sessionId) as { turn: number; item: number };
     const turnId = Number((this.conn.prepare(INSERT_TURN).get(sessionId, next.turn, steer ? 'steer' : source, now) as { id: number }).id);
     const itemId = Number((this.conn.prepare(INSERT_ITEM).get(sessionId, turnId, randomUUID(), next.item, blob ? null : payload, hidden, now, now) as { id: number }).id);

@@ -255,7 +255,14 @@ export function ChatFeed(props: ChatFeedProps) {
     [readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, architecture, releaseActions, sendTargets],
   );
   const last = exchanges.at(-1);
-  const offers = useMemo(() => (turnActions === null || !atLive ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions, atLive]);
+  // Card answers are visible prompts, but only ordinary messages can be edited or retried.
+  // A retry of that prompt hides its own message, so its reply can follow a card answer in a later exchange.
+  const actionableAt = useMemo(() => exchanges.findLastIndex(({ prompt }) => prompt !== null && prompt.answers === undefined), [exchanges]);
+  const actionable = exchanges[actionableAt];
+  const offers = useMemo(
+    () => (turnActions === null || !atLive || actionableAt < 0 ? null : offersFor(exchanges.slice(actionableAt), turns, running, turnActions)),
+    [exchanges, actionableAt, turns, running, turnActions, atLive],
+  );
   const jumped = useJumpScroll(jump, exchanges, rows.length - exchanges.length, atLive, list);
   return (
     // A pinned search bar already clears the header when it precedes the feed.
@@ -279,7 +286,7 @@ export function ChatFeed(props: ChatFeedProps) {
                 exchange={exchange}
                 turns={turns}
                 live={exchange.streaming || (running && atLive && exchange === last)}
-                offers={exchange === last ? offers : null}
+                offers={exchange === actionable ? offers : null}
                 highlight={exchange === exchanges[jumped.index] ? jumped.itemId : null}
                 isNewest={exchange === newestExchange}
                 context={context}
@@ -481,23 +488,22 @@ interface Offers {
 const finished = (meta: TurnMeta | undefined): boolean => meta !== undefined && meta.state !== 'queued' && meta.state !== 'running';
 
 /**
- * Retry and Edit for the newest exchange while Lead is idle, on its current turn (a retry's, once retried) unless that
- * turn was replaced: Retry once its turn is finished, Edit when it has the owner's message. The engine still checks
- * that the turn is the latest asked.
+ * Retry and Edit for the newest ordinary prompt's exchange (first of `exchanges`, followed by any card-answer exchanges
+ * after it) while Lead is idle, on its current turn (a retry's, once retried) unless that turn was replaced: Retry once
+ * its turn is finished, Edit when it has the owner's message. The engine still checks that the turn is the latest asked.
  */
-function offersFor(exchange: Exchange | undefined, turns: ReadonlyMap<number, TurnMeta>, running: boolean, actions: TurnActions): Offers | null {
-  if (exchange === undefined || running || exchange.streaming) return null;
-  const { prompt } = exchange;
-  if (prompt === null || prompt.turnId === null || prompt.answers?.length) return null;
-  const turnId = currentTurn(exchange.items, prompt.turnId, turns);
+function offersFor(exchanges: readonly Exchange[], turns: ReadonlyMap<number, TurnMeta>, running: boolean, actions: TurnActions): Offers | null {
+  const prompt = exchanges[0]?.prompt ?? null;
+  if (running || exchanges.some((exchange) => exchange.streaming) || prompt === null || prompt.turnId === null) return null;
+  const turnId = currentTurn(exchanges.flatMap((exchange) => exchange.items), prompt.turnId, turns);
   const meta = turns.get(turnId);
   if (meta?.replacedKind != null) return null;
   return { retry: finished(meta) ? () => actions.retry(turnId) : null, edit: () => actions.edit(turnId, prompt) };
 }
 
 /**
- * The turn an exchange's message stands on now: its own, or the newest retry chained back to it. A turn of another kind
- * in the exchange (a compaction run after the reply) is not the message's, so it is never offered.
+ * The turn a message stands on now: its own, or the newest retry chained back to it through `items` (its exchange and
+ * those after it). A turn of another kind (a compaction run after the reply) is not the message's, so it is never offered.
  */
 function currentTurn(items: readonly ChatItem[], promptTurn: number, turns: ReadonlyMap<number, TurnMeta>): number {
   let current = promptTurn;

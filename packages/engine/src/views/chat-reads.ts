@@ -148,7 +148,8 @@ const THREAD_USAGE = `SELECT coalesce(runner_kind, ?2) AS runner, model_id AS mo
  * What was typed into chats (`SENT_ALL`) or into one chat (`SENT_IN`, through its user-message index), newest first,
  * numbered by item id; Relay's own messages are left out once read.
  */
-const TYPED = `i.kind = 'user_message' AND i.hidden = 0 AND coalesce(json_extract(i.payload_json, '$.source'), 'owner') <> 'system'`;
+const TYPED = `i.kind = 'user_message' AND i.hidden = 0 AND t.source IS NOT 'answer'
+  AND coalesce(json_extract(i.payload_json, '$.source'), 'owner') <> 'system'`;
 const SENT_ALL = paged(ITEM_SELECT, `${TYPED} AND NOT ${pairedSessionSql('i.session_id')}`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
 const SENT_IN = paged(ITEM_SELECT, `i.session_id = ? AND ${TYPED}`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
 

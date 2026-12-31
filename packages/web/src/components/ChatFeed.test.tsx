@@ -152,6 +152,41 @@ test('card answers pair each question with its answer and files above the reply 
   act(() => root.unmount());
 });
 
+test('Edit and Retry stay on the latest ordinary prompt after a card answer and finished reply', async () => {
+  const meta = (turnId: number, more: Partial<TurnMeta> = {}): TurnMeta => ({
+    turnId, runner: 'claude', model: 'opus', effort: null, state: 'done', startedAt: 0, endedAt: 1, activeMs: 1, waitMs: 0,
+    inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, contextUsed: null, contextSize: null,
+    telemetryQuality: 'full', replacedKind: null, supersedesTurnId: null, ...more,
+  });
+  const turns = new Map<number, TurnMeta>([[1, meta(1)], [2, meta(2)]]);
+  const prompt = owner(1, 'Prepare the release');
+  const turnActions = { edit: vi.fn(), retry: vi.fn() };
+  const items: ChatItem[] = [
+    prompt, { ...question(2, 'Ship it?', ['Yes', 'No']), state: 'answered', answer: 'Yes' },
+    { ...base(3), kind: 'user_message', source: 'owner', turnId: 2, text: 'Ship it?\nAnswer: Yes', attachments: [], answers: [{ question: 'Ship it?', answer: 'Yes' }] },
+    { ...answer(4, 'Shipped.'), turnId: 2 },
+  ];
+  const offered = async (turnId: number) => {
+    turnActions.edit.mockClear();
+    turnActions.retry.mockClear();
+    for (const label of ['Edit', 'Retry']) {
+      const buttons = Array.from(document.querySelectorAll('button')).filter((button) => button.textContent?.trim() === label);
+      expect(buttons).toHaveLength(1);
+      expect(buttons[0]?.closest('article')?.textContent).toContain('Prepare the release');
+      await click(byText(label));
+    }
+    expect(turnActions.edit).toHaveBeenCalledExactlyOnceWith(turnId, prompt);
+    expect(turnActions.retry).toHaveBeenCalledExactlyOnceWith(turnId);
+  };
+  const root = render(items, undefined, undefined, { turns, turnActions });
+  await offered(1);
+  // Retry hides its own message, so its reply follows the card answer's exchange and still belongs to the prompt.
+  const retried = new Map<number, TurnMeta>([[1, meta(1, { replacedKind: 'retried' })], [2, meta(2)], [3, meta(3, { supersedesTurnId: 1 })]]);
+  render([...items, { ...answer(5, 'Prepared again.'), turnId: 3 }], undefined, root, { turns: retried, turnActions });
+  await offered(3);
+  act(() => root.unmount());
+});
+
 test('a reply batches distinct file checks and opens only existing references at their line', async () => {
   const filesExist = vi.fn<ChatActions['filesExist']>().mockResolvedValue(['src/app.ts']);
   const body = Array.from({ length: 50 }, (_, index) => `line ${index + 1}`).join('\n');

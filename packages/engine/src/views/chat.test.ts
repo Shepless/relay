@@ -469,11 +469,18 @@ test('Retry and Edit replace only the latest asked turn, once nothing is queued 
   // A live runner thread would append the edit after the old reply, so the edit starts a fresh one.
   expect(conn.prepare('SELECT external_thread_id AS thread FROM sessions WHERE id = ?').get(sessionId)).toEqual({ thread: null });
 
-  // A card's answer is a hidden turn of its own: it cannot be retried or edited, and the newest message the owner sees still can.
+  // A visible answer leaves the latest ordinary message eligible for Retry and Edit.
   answered();
   await rpc(engine, 'chat.send', { kind: 'answer', sessionId, answers: { 'Ship it?': 'Yes' } });
+  await expect(rpc(engine, 'chat.queue', { op: 'edit', sessionId, turnId: edited.turnId + 1, text: 'No', attachments: [] })).rejects.toThrow('already been sent');
   answered();
   expect(turn(edited.turnId + 1)).toMatchObject({ source: 'answer' });
+  const answer = (await rpc(engine, 'chat.transcript', { sessionId })).items?.at(-1);
+  expect(answer).toMatchObject({ kind: 'user_message', turnId: edited.turnId + 1, answers: [{ question: 'Ship it?', answer: 'Yes' }] });
+  expect((await rpc(engine, 'chat.search', { sessionId, query: 'Ship it' })).matches).toMatchObject([{ itemId: answer?.id }]);
+  const typed = ['Plan it better', 'Plan it', 'First'];
+  expect((await rpc(engine, 'chat.sentHistory', { sessionId })).messages).toEqual(typed);
+  expect((await rpc(engine, 'chat.sentHistory', {})).messages).toEqual(typed);
   await expect(rpc(engine, 'chat.retry', { sessionId, turnId: edited.turnId + 1 })).rejects.toThrow('Only the latest message can be retried or edited');
   await expect(rpc(engine, 'chat.edit', { sessionId, turnId: edited.turnId + 1, text: 'x', attachments: [] })).rejects.toThrow('Only the latest message can be retried or edited');
   const again = await rpc(engine, 'chat.retry', { sessionId, turnId: edited.turnId });
@@ -504,6 +511,21 @@ test('stopping a chat opens again the cards its unclaimed answers settled and dr
   expect(states()).toEqual(['open', 'open']);
   expect(queued()).toEqual(['owner', 'steer']);
   expect((await rpc(engine, 'chat.queue', { op: 'list', sessionId })).queued.map((message) => message.text)).toEqual(['Actually, tests first', 'Then the docs']);
+});
+
+test('closing a chat reopens an unclaimed approval and drops its queued answer', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
+  const card = { title: 'Remove slice?', questionKind: 'approval', state: 'open', answer: null };
+  engine.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, 'question:remove', 1, 'question', ?, 1, 1)`).run(sessionId, JSON.stringify(card));
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId, answers: { [card.title]: 'Remove' } });
+  const transcript = async () => (await rpc(engine, 'chat.transcript', { sessionId })).items;
+  expect(await transcript()).toMatchObject([{ state: 'answered', answer: 'Remove' }]);
+  await rpc(engine, 'chat.end', { how: 'close', sessionId });
+  expect(await transcript()).toMatchObject([card]);
+  expect(engine.conn.prepare("SELECT id FROM turns WHERE session_id = ? AND source = 'answer'").get(sessionId)).toBeUndefined();
 });
 
 test('mentions are kept beside the message text through send, queue edit and Edit, and give the agent their canonical ids', async () => {

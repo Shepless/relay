@@ -298,6 +298,24 @@ function mentionsOf(value: unknown): Mention[] {
   });
 }
 
+/** Where an answer card puts the uploaded paths sent with question `<q>`: under `<q>.files`, one per line. */
+export const ANSWER_FILES = '.files';
+const questionOf = (key: string): string => (key.endsWith(ANSWER_FILES) ? key.slice(0, -ANSWER_FILES.length) : key);
+
+type AnswerPairs = NonNullable<Extract<ChatItem, { kind: 'user_message' }>['answers']>;
+
+/** Group each question and its uploads once, in the order they were sent. */
+export function answerPairs(value: unknown): AnswerPairs {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return [];
+  const answers = value as Payload;
+  const keys = Object.keys(answers).filter((key) => typeof answers[key] === 'string');
+  return [...new Set(keys.map(questionOf))].map((question) => {
+    const answer = text(answers[question]).trim();
+    const files = text(answers[`${question}${ANSWER_FILES}`]).split('\n').map((path) => path.trim()).filter(Boolean);
+    return { question, answer, ...(files.length > 0 ? { files } : {}) };
+  });
+}
+
 /** What a message payload says: its text, the files attached to it and the roadmap items it mentions (absent when none). */
 const messageFields = (p: Payload): { text: string; attachments: string[]; mentions?: Mention[] } => {
   const mentions = mentionsOf(p.mentions);
@@ -339,9 +357,13 @@ const toolCall = (p: Payload): Fields => ({
  * (`agent_message_chunk`, `agent_thought_chunk`) shown as the messages and reasoning they are.
  */
 const SHOWN_AS: Readonly<Record<string, (p: Payload) => Fields | null>> = {
-  user_message: (p) => ({
-    kind: 'user_message', ...messageFields(p), source: p.source === 'system' ? 'system' : 'owner', ...(p.steered === true ? { steered: true } : {}),
-  }),
+  user_message: (p) => {
+    const answers = answerPairs(p.answers);
+    return {
+      kind: 'user_message', ...messageFields(p), source: p.source === 'system' ? 'system' : 'owner',
+      ...(answers.length > 0 ? { answers } : {}), ...(p.steered === true ? { steered: true } : {}),
+    };
+  },
   assistant_message: message('assistant_message'),
   agent_message_chunk: message('assistant_message'),
   reasoning: message('reasoning'),
