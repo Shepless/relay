@@ -4,7 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 import { gitRecords, gitTest, runGit, type GitProject } from '../git/git';
 import { readGuardInput } from '../git/guard-input';
 import { matchSource } from './match';
-import { isReservedPath, isTestOrFixturePath } from './paths';
+import { rulesFor } from './rules';
 
 type Snapshot = ReturnType<OwnersStore['read']>;
 type Rescan = (target: string, owners: readonly SubsystemOwner[], signal: AbortSignal) =>
@@ -37,9 +37,8 @@ async function landings(repo: string, base: string, target: string, signal: Abor
 
 function applyChange(rows: Snapshot['rows'], totals: Map<string, Map<string, number>>, change: Change) {
   const { path, before, after } = change;
-  if (isReservedPath(path) || isTestOrFixturePath(path)) return;
-  const outside = rows.filter(row => !row.paths.some(p => p.endsWith('/') ? path.startsWith(p) : path === p));
-  const patterns = [...new Set(outside.flatMap(row => row.protectedPatterns))];
+  const { outside } = rulesFor(path, rows);
+  const patterns = [...outside.keys()];
   if (!patterns.length) return;
   const delta = new Map<string, number>();
   function add(side: Change['after'], sign: number) {
@@ -52,10 +51,10 @@ function applyChange(rows: Snapshot['rows'], totals: Map<string, Map<string, num
   }
   add(before, -1);
   add(after, 1);
-  for (const row of outside) {
-    const counts = totals.get(row.id)!;
-    for (const pattern of row.protectedPatterns) {
-      counts.set(pattern, counts.get(pattern)! + (delta.get(pattern) ?? 0));
+  for (const [pattern, changeCount] of delta) {
+    for (const row of outside.get(pattern)!) {
+      const counts = totals.get(row.id)!;
+      counts.set(pattern, counts.get(pattern)! + changeCount);
     }
   }
 }

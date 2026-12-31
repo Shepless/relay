@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { matchSource } from './match';
+import { matchSource, type NamedOperation } from './match';
 
 test('matcher-accuracy preserves repeated, nested and replaced calls across line drift', () => {
   const scan = (text: string) => matchSource('tools/run', text, ['db.connect(', 'new DatabaseSync(']);
@@ -85,4 +85,28 @@ test('only actual shim comments carry a single valid UTC expiry', () => {
     { line: 4, column: 1, marker: 'compat', expiresAt: null },
     { line: 5, column: 1, marker: 'compat', expiresAt: null },
   ]);
+});
+
+test('neutral spans retain original UTF-16 positions and one operation per qualified call or import', () => {
+  const source = '/*😀*/ io :: read(new Box(`a\r\n😀`)); // ignored()\r\n' +
+    'import (\r\n http "net/http"\r\n "fmt"\r\n); require("fs"); io::read()';
+  const operations: NamedOperation[] = [];
+  const { tokens, positions, occurrences } = matchSource('script', source, [], op => operations.push(op));
+  expect(occurrences).toEqual([]);
+  expect(positions.map(({ offset, endOffset }) => source.slice(offset, endOffset))).toEqual(tokens);
+  expect(positions[0]).toMatchObject({ line: 1, column: 8, endColumn: 10 });
+  expect(positions[tokens.indexOf('`a\r\n😀`')]).toMatchObject({ line: 1, endLine: 2, endColumn: 4 });
+  expect(operations.map(({ kind, name, start, end }) =>
+    [kind, name, source.slice(positions[start]!.offset, positions[end - 1]!.endOffset)])).toEqual([
+    ['call', 'io::read', 'io :: read(new Box(`a\r\n😀`))'],
+    ['call', 'new Box', 'new Box(`a\r\n😀`)'],
+    ['import', 'net/http', 'http "net/http"'],
+    ['import', 'fmt', '"fmt"'],
+    ['import', 'fs', 'require("fs")'],
+    ['call', 'io::read', 'io::read()'],
+  ]);
+  const withRules: NamedOperation[] = [];
+  const result = matchSource('script', source, ['read(', 'io::read(', 'require('], op => withRules.push(op));
+  expect(withRules).toEqual(operations);
+  expect(result.occurrences.map(hit => hit.pattern)).toEqual(['read(', 'io::read(', 'require(', 'read(', 'io::read(']);
 });

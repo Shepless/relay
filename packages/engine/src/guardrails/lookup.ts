@@ -6,9 +6,8 @@ import { join } from 'node:path';
 import { checkPath, listTree, readBlobs, type BlobEntry } from '../git/blobs';
 import { offlineGit } from '../git/git';
 import { matchSource } from './match';
-import { isReservedPath, isTestOrFixturePath, ownsPath } from './paths';
+import { outsideOwners, rulesFor } from './rules';
 
-export { ownsPath };
 const maxBlob = 2 * 1024 * 1024;
 const maxEntries = 250_000;
 type Site = { path: string; pattern: string; line: number; column: number };
@@ -102,24 +101,15 @@ export async function scanOutside(repo: string, base: string | null, rows: reado
   const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
   stop.throwIfAborted();
   const hash = createHash('sha256').update(JSON.stringify([base, rows]));
-  const rules = new Map<string, SubsystemOwner[]>();
-  for (const row of rows) {
-    for (const pattern of row.protectedPatterns) {
-      const group = rules.get(pattern) ?? [];
-      group.push(row);
-      rules.set(pattern, group);
-    }
-  }
-  const patterns = [...rules.keys()];
-  const needsContent = (path: string) => !isReservedPath(path) && !isTestOrFixturePath(path) &&
-    rows.some(row => row.protectedPatterns.length > 0 && !ownsPath(row, path));
+  const needsContent = (path: string) => !outsideOwners(path, rows).next().done;
   function visit(path: string, bytes: Buffer) {
     stop.throwIfAborted();
     hash.update(JSON.stringify([path, bytes.length])).update(bytes);
     if (bytes.includes(0)) return;
-    for (const { pattern, line, column } of matchSource(path, bytes.toString('utf8'), patterns).occurrences) {
-      for (const row of rules.get(pattern)!) {
-        if (!ownsPath(row, path)) report(row, { path, pattern, line, column });
+    const { outside } = rulesFor(path, rows);
+    for (const { pattern, line, column } of matchSource(path, bytes.toString('utf8'), [...outside.keys()]).occurrences) {
+      for (const row of outside.get(pattern)!) {
+        report(row, { path, pattern, line, column });
       }
     }
   }

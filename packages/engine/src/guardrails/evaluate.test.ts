@@ -67,6 +67,18 @@ test('test and fixture paths exempt only outside uses', () => {
     .toMatchObject([{ rule: 'migration' }, { rule: 'shim' }]);
 });
 
+test('one site reaches both rule types once per owner, including overlapping pure folders', () => {
+  const pureRoots = ['src/', 'src/db/'].map(path => ({ path, forbiddenPatterns: ['connect('] }));
+  const rows = [{ ...owner, paths: ['setup'], pureRoots }];
+  const after = { mode: '100644', oid: '', bytes: Buffer.from('connect()') };
+  const rules = (path: string) => evaluateGuardrails({
+    complete: true, changes: [{ path, status: 'A', before: null, after }],
+  }, rows, tree, midnight).map(hit => hit.rule);
+  expect(rules('src/db/run')).toEqual(['outside', 'pure']);
+  expect(rules('src/db/fixtures/run')).toEqual(['pure']);
+  expect(rules('src/db/.relay/run')).toEqual([]);
+});
+
 test('each owner needs its exact committed type and real parents even without changes', () => {
   expect(evaluateGuardrails({ complete: true, changes: [] }, [{ ...owner, paths: ['missing.test.ts'] }], tree, midnight))
     .toEqual([{ rule: 'owner', job: owner.job, path: 'missing.test.ts' }]);

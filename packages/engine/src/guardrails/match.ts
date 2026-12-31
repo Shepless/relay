@@ -3,6 +3,21 @@ interface Location {
   column: number;
 }
 
+interface TokenPosition extends Location {
+  offset: number;
+  endOffset: number;
+  endLine: number;
+  endColumn: number;
+}
+
+/** Lexical candidates only. start and end index the token stream, end exclusive. */
+export interface NamedOperation {
+  kind: 'call' | 'import';
+  name: string;
+  start: number;
+  end: number;
+}
+
 interface Occurrence extends Location {
   pattern: string;
   start: number;
@@ -26,7 +41,7 @@ function expiry(comment: string): number | null {
 // Keep quoted arguments as single opaque tokens. Stripping them would turn Date("...") into Date().
 function tokenize(source: string) {
   const tokens: string[] = [];
-  const locations: Location[] = [];
+  const positions: TokenPosition[] = [];
   const shims: Shim[] = [];
   const closes = new Map<number, number>();
   const opens: number[] = [];
@@ -96,22 +111,27 @@ function tokenize(source: string) {
   for (let match; (match = lexer.exec(source));) {
     const value = readToken(match[0]);
     const column = match.index - lineStart + 1;
+    const startLine = line;
+    if (/[\r\n]/.test(value)) {
+      for (const newline of value.matchAll(/\r\n?|\n/g)) {
+        line++;
+        lineStart = match.index + newline.index + newline[0].length;
+      }
+    }
     if (value.startsWith('//')) {
       const marker = /^\/\/\s*(compat|legacy-shim):/.exec(value);
       if (marker) shims.push({ line, column, marker: marker[1]!, expiresAt: expiry(value) });
     } else if (!value.startsWith('/*') && !/^\s/.test(value)) {
       if (value === '(') opens.push(tokens.length);
       if (value === ')' && opens.length) closes.set(opens.pop()!, tokens.length);
-      locations.push({ line, column });
+      positions.push({
+        line: startLine, column, offset: match.index,
+        endLine: line, endColumn: lexer.lastIndex - lineStart + 1, endOffset: lexer.lastIndex,
+      });
       tokens.push(value);
     }
-    if (!/[\r\n]/.test(value)) continue;
-    for (const newline of value.matchAll(/\r\n?|\n/g)) {
-      line++;
-      lineStart = match.index + newline.index + newline[0].length;
-    }
   }
-  return { tokens, locations, shims, closes };
+  return { tokens, positions, shims, closes };
 }
 
 const qualifier = (token: string | undefined) => token === '.' || token === '::';
@@ -147,7 +167,7 @@ function parenthesizedModules(tokens: string[], i: number, close: number | undef
   const start = i + 1;
   if (close === undefined) return;
   const name = quotedName(tokens[start + 1]);
-  if (name && close === start + 2) record('import ' + name, i, close + 1);
+  if (name && close === start + 2) record(name, i, close + 1);
   else if (tokens[i] === 'import') {
     // Validate the entire group before emitting anything from a possible expression.
     const group = [];
@@ -159,7 +179,7 @@ function parenthesizedModules(tokens: string[], i: number, close: number | undef
       group.push({ literal, entry, end: pos });
       if (tokens[pos] === ';') pos++;
     }
-    for (const { literal, entry, end } of group) record('import ' + literal, entry, end);
+    for (const { literal, entry, end } of group) record(literal, entry, end);
   }
 }
 
@@ -175,7 +195,7 @@ function modulesAt(tokens: string[], i: number, close: number | undefined, recor
   if (keyword === 'export' && binding === undefined) return;
   const literal = binding ?? start;
   const name = quotedName(tokens[literal]);
-  if (name) record('import ' + name, i, literal + 1);
+  if (name) record(name, i, literal + 1);
   else if (keyword === 'import') return bareModules(tokens, i, false, record);
 }
 
@@ -206,11 +226,11 @@ function bareModules(tokens: string[], i: number, from: boolean, record: RecordM
     if (from) {
       if (tokens[end++] !== 'import') return;
       end = importedBindingsEnd(tokens, end);
-      record('import ' + name, i, end);
+      record(name, i, end);
       return end;
     }
     end = aliasEnd(tokens, end);
-    record('import ' + name, start === i + 1 ? i : start, end);
+    record(name, start === i + 1 ? i : start, end);
     if (tokens[end] !== ',') return;
     start = end + 1;
   }
@@ -245,7 +265,8 @@ function isDeclaration(tokens: string[], first: number, callee: number, close: n
   return (after === '{' || after === ':') && (first === 0 || methodPrefixes.has(tokens[first - 1]!));
 }
 
-function callsAt(tokens: string[], open: number, close: number | undefined, limit: number, record: RecordMatch) {
+function callsAt(tokens: string[], open: number, close: number | undefined, limit: number, record: RecordMatch,
+  visit?: (operation: NamedOperation) => void) {
   const callee = calleeIndex(tokens, open);
   if (callee === undefined) return;
   let first = callee;
@@ -255,6 +276,10 @@ function callsAt(tokens: string[], open: number, close: number | undefined, limi
   const constructor = tokens[first - 1] === 'new';
   const at = constructor ? first - 1 : first;
   const end = close === undefined ? tokens.length : close + 1;
+  if (visit) {
+    const qualified = tokens.slice(first, callee + 1).join('');
+    visit({ kind: 'call', name: constructor ? 'new ' + qualified : qualified, start: at, end });
+  }
   let name = '';
   for (let start = callee; start >= first; start -= 2) {
     name = tokens[start]! + name;
@@ -270,26 +295,37 @@ function callsAt(tokens: string[], open: number, close: number | undefined, limi
  * Pass the union of validated protected and forbidden patterns for this path.
  * Spans are half-open indices into the returned token stream, independent of line drift.
  * Compare spans within the same path only. Locations are one-based UTF-16 coordinates.
+ * positions maps each token to its original UTF-16 offsets and one-based coordinates.
+ * The optional visitor receives each named operation once, independent of rule selection.
  * Calls match complete name segments, including qualified suffixes. This is lexical,
  * not scope analysis. Quoted text is opaque except for literal imports and template substitutions.
  */
-export function matchSource(path: string, source: string, patterns: readonly string[]) {
-  const { tokens, locations, shims, closes } = tokenize(source);
+export function matchSource(path: string, source: string, patterns: readonly string[],
+  visit?: (operation: NamedOperation) => void) {
+  const { tokens, positions, shims, closes } = tokenize(source);
   const wanted = new Set(patterns);
   const occurrences: Occurrence[] = [];
   function record(pattern: string, start: number, end: number) {
-    if (wanted.has(pattern)) occurrences.push({ pattern, start, end, ...locations[start]! });
+    if (!wanted.has(pattern)) return;
+    const { line, column } = positions[start]!;
+    occurrences.push({ pattern, start, end, line, column });
   }
 
+  // Literal require/import groups are imports for the visitor. Keep lexical call rules intact.
+  let importOpen = -1;
   const limit = patterns.reduce((max, pattern) => Math.max(max, pattern.length), 0);
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!;
-    if (token === '(') callsAt(tokens, i, closes.get(i), limit, record);
+    if (token === '(') callsAt(tokens, i, closes.get(i), limit, record, i === importOpen ? undefined : visit);
     if (token === 'import' || token === 'require' || token === 'from' || token === 'export') {
+      const end = modulesAt(tokens, i, closes.get(i + 1), (name, start, end) => {
+        importOpen = i + 1;
+        record('import ' + name, start, end);
+        visit?.({ kind: 'import', name, start, end });
+      });
       // Skip member bindings in "from pkg.io import read".
-      const end = modulesAt(tokens, i, closes.get(i + 1), record);
       if (end !== undefined) i = end - 1;
     }
   }
-  return { path, tokens, occurrences, shims };
+  return { path, tokens, positions, occurrences, shims };
 }

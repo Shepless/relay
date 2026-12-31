@@ -3,7 +3,8 @@ import type { OwnersStore } from '@relay-v3/storage';
 import { runGit, type GitProject } from '../git/git';
 import { draftOwners } from './draft';
 import { evaluateGuardrails } from './evaluate';
-import { ownsPath, pinnedOwnerModes, scanOutside, sitePage } from './lookup';
+import { pinnedOwnerModes, scanOutside, sitePage } from './lookup';
+import { ownsPath } from './paths';
 
 type Proposal = { expectedRev: number; base: string; rows: readonly SubsystemOwner[] };
 type Impact = { id: string; pattern: string; path: string; line: number; column: number };

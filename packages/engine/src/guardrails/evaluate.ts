@@ -1,11 +1,10 @@
 import type { SubsystemOwner } from '@relay-v3/contract';
 import type { readGuardInput } from '../git/guard-input';
 import { matchSource } from './match';
-import { isTestOrFixturePath } from './paths';
+import { rulesFor, type Rules } from './rules';
 
 type Input = Extract<Awaited<ReturnType<typeof readGuardInput>>, { complete: true }>;
 type Source = ReturnType<typeof matchSource>;
-type Rules = Map<string, SubsystemOwner[]>;
 type Hit = Source['occurrences'][number];
 type Finding =
   | { rule: 'migration'; path: string }
@@ -182,26 +181,6 @@ function traceMatches(directions: Uint8Array, width: number, radius: number, i: 
       i--;
     }
   }
-}
-
-function addRule(rules: Rules, pattern: string, owner: SubsystemOwner) {
-  const group = rules.get(pattern);
-  if (group) group.push(owner);
-  else rules.set(pattern, [owner]);
-}
-
-function rulesFor(path: string, owners: readonly SubsystemOwner[]) {
-  const outside = new Map<string, SubsystemOwner[]>();
-  const pure = new Map<string, SubsystemOwner[]>();
-  const checkOutside = !isTestOrFixturePath(path);
-  for (const owner of owners) {
-    if (checkOutside && !owner.paths.some(p => p.endsWith('/') ? path.startsWith(p) : path === p)) {
-      for (const pattern of owner.protectedPatterns) addRule(outside, pattern, owner);
-    }
-    const forbidden = owner.pureRoots.filter(root => path.startsWith(root.path)).flatMap(root => root.forbiddenPatterns);
-    for (const pattern of new Set(forbidden)) addRule(pure, pattern, owner);
-  }
-  return { outside, pure };
 }
 
 function checkOccurrences(next: Source, before: Input['changes'][number]['before'],
