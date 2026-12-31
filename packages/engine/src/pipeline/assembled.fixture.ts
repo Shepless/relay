@@ -2,8 +2,16 @@
 // gate drive: the real `Worktrees` + `worktree-setup`, `liveAdapters`, `MergeQueue`, `WorkflowRunner`,
 // `PipelineCoordinator`, `ToolServer`, `ChatRunner`, `WakeScheduler` and the `worker_read`, `task_done` and `verdict` tools, on a real temp git repository,
 // with a fast in-memory ACP runner whose every turn is answered by the test's `onTurn`.
+import { vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { ArchitectureService } from '../architecture/service';
+import { setArchitectureEnabled, setAuditSchedule } from '../architecture/store';
+import { EventDispatcher } from '../events/dispatcher';
+import { listeners } from '../events/listeners';
+import type { Listeners } from '../events/subscription';
+import { testWorktrees } from '../git/fixture';
 import { seedPrimaryLead } from '../views/fixture';
-import { isModelStepType, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { isModelStepType, type RunId, type TriggerId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -50,6 +58,90 @@ interface AssembledEngine {
   readonly leadToken: string;
   close(): Promise<void>;
   crashClose(): void;
+}
+
+const ADD_RUN = "INSERT INTO runs (id, trigger_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, ?, ?, '{}', 'running', ?, ?)";
+/** The playbook runner a trigger starts runs on: each run a plain `runs` row, left open. */
+export const openRuns = (conn: SqlConnection, at: number) => ({
+  runTriggered: ({ objective, triggerId, onInserted }: { objective: string; triggerId: TriggerId; onInserted: (runId: RunId, at: number) => void }) => {
+    const runId = randomUUID() as RunId;
+    const insert = () => {
+      conn.prepare(ADD_RUN).run(runId, triggerId, objective, at, at);
+      onInserted(runId, at);
+      conn.changed('runs', runId);
+    };
+    if (conn.db.isTransaction) insert();
+    else conn.transaction(insert);
+    return { runId };
+  },
+});
+
+// `structure` answers the Structure pass of a Deep audit; other passes read `findings`.
+export const NO_QUALITY = JSON.stringify({ findings: [], approaches: [], structure: [] });
+export const webRoles = [{ id: 'web', name: 'Web', partId: 'packages/web', paths: ['packages/web/src/screens/Home.ts'] }];
+export const DRAWN_MAP = JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles });
+/** The complete envelope a Reader owes: every receipt, the claims about its own files and a verdict per earlier finding. */
+export function readerReply(prompt: string, text = NO_QUALITY, status = 'still_present'): string {
+  let json: { findings?: { path: string }[]; approaches?: { files: string[] }[] };
+  try { json = JSON.parse(text) as typeof json; } catch { return text; }
+  const owns = (path: string): boolean => prompt.includes(`=== file ${JSON.stringify(path)}`);
+  const earlier = prompt.split('\nEarlier findings:\n')[1]?.split(/\n(?!- id=)/)[0] ?? '';
+  return JSON.stringify({
+    receipts: [...prompt.matchAll(/^receipt: (\S+)$/gm)].map((match) => match[1]),
+    bugs: (json.findings ?? []).filter(({ path }) => owns(path)),
+    structure: [],
+    approaches: (json.approaches ?? []).filter(({ files }) => files.every(owns)),
+    priorVerdicts: [...earlier.matchAll(/^- id="([^"]+)"/gm)].map((match) => ({ id: match[1], status })),
+  });
+}
+
+/** Keeps everything the synthesis pass was offered. */
+export const synthesisReply = (prompt: string): string => JSON.stringify({
+  keepFindings: [...prompt.matchAll(/^(F\d+) /gm)].map((match) => match[1]),
+  keepApproaches: [...prompt.matchAll(/^(A\d+) /gm)].map((match) => match[1]),
+  duplicates: [], reject: [],
+});
+
+/** The reply of any pass of a clean audit. */
+export const cleanReply = ({ pass, prompt }: { readonly pass: string; readonly prompt: string }): string => {
+  if (pass === 'map') return DRAWN_MAP;
+  if (pass === 'reader') return readerReply(prompt);
+  return pass === 'synthesis' ? synthesisReply(prompt) : NO_QUALITY;
+};
+
+/** The context window `model` reported in an earlier turn; a Deep audit cannot size a Reader without one. */
+export function knownWindow(conn: SqlConnection, runner = 'claude', model = 'opus', size = 200_000): void {
+  conn.db.prepare(`INSERT OR IGNORE INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at)
+    VALUES ('window-seed', 'Seed', 'claude', 'opus', 'closed', 1, 1)`).run();
+  conn.db.prepare(`INSERT INTO turns (session_id, ordinal, source, state, runner_kind, model_id, context_size, created_at)
+    VALUES ('window-seed', (SELECT count(*) + 1 FROM turns), 'system', 'done', ?, ?, ?, 1)`).run(runner, model, size);
+}
+
+export const architectSnapshots = () => ({ config: { settings: { leadDefault: { runner: 'claude', model: 'opus' } } }, workflows: null, quota: null } as const);
+
+export async function dispatchPending(conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore, routes: Listeners) {
+  const dispatcher = new EventDispatcher(conn, blobs, routes);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    dispatcher.start();
+    await vi.advanceTimersByTimeAsync(1);
+    await dispatcher.drain();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+export function scheduledAudit(conn: ReturnType<typeof openProjectDatabase>, root: string, repoDir: string, blobs: BlobStore,
+  event: 'milestone_completed' | 'release_shipped' | 'after_merge') {
+  setArchitectureEnabled(conn, true);
+  setAuditSchedule(conn, { mode: 'event', event }, 12);
+  knownWindow(conn);
+  const architecture = new ArchitectureService({
+    conn, repoDir, blobs, worktrees: testWorktrees(conn, root, repoDir), snapshots: architectSnapshots,
+    analyzeRunner: async request => ({ model: null, text: cleanReply(request) }),
+  });
+  const routes = listeners(conn, blobs, architecture);
+  return { architecture, routes };
 }
 
 export function pipelineFacts(conn: SqlConnection) {

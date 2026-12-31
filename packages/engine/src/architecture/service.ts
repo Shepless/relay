@@ -2,7 +2,7 @@
 // debounced post-merge scans, code-reading AI passes (map, saved as soon as it is drawn, then quality review) under `agent` leases (one
 // for a whole Fast review, one per pass of a Deep audit, whose passes run side by side and save each answer),
 // live multi-stage checking progress, cancel support, and compact RPC views.
-import { deepOptionsProblem, findingAreaOf, type ArchitectureAuditSchedule, type ArchitectureFindingArea, type ArchitectureWindowDays, type RpcHandlerMap, type RpcOutput, type StepSlotConfig, type ViewPatch } from '@relay-v3/contract';
+import { defaultScheduleForAutoRefresh, deepOptionsProblem, findingAreaOf, type ArchitectureAuditSchedule, type ArchitectureFindingArea, type ArchitectureWindowDays, type RpcHandlerMap, type RpcOutput, type StepSlotConfig, type ViewPatch } from '@relay-v3/contract';
 import { ItemPayloads, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -50,7 +50,7 @@ import {
   addActiveReview, ADD_REVIEW_SESSION, CLOSE_REVIEW_SESSION, ENSURE_BACKGROUND_OWNER, LAST_ASSISTANT_ITEM, LAST_TOOL_CALL_ITEM, TOOL_CALL_ITEMS,
   listedFindingCount, isArchitectureEnabled, latestScannerVersion, latestSnapshotRow, parseStoredSnapshot,
   latestReview, nextScheduledRunAt, readAuditScheduleConfig, readAutoRefresh, readHistory, readViewSettings, readSuppressions, recordAutoRefresh, saveSnapshotRow, setArchitectureEnabled,
-  latestSnapshotId, markPublished, reviewDetail, writeAutoRefresh, saveSkippedAudit, setAuditSchedule, setAutoRefresh, updateSnapshotReview, upsertSuppression, writeSnapshotReview,
+  latestSnapshotId, markPublished, reviewDetail, writeAutoRefresh, saveSkippedAudit, setAuditSchedule, updateSnapshotReview, upsertSuppression, writeSnapshotReview,
   type StoredSnapshot, type SuppressionEntry,
 } from './store';
 
@@ -474,8 +474,6 @@ export class ArchitectureService {
   /** The review whose progress `checking` shows, and the session its current AI pass runs in. */
   private current: ReviewRun | null = null;
   private passSessionId: string | null = null;
-  /** Windows whose next saved scan follows a merge, and so may start the daily refresh. */
-  private readonly mergedWindows = new Set<ArchitectureWindowDays>();
   /** When a merge may retry a failed daily refresh. Kept in memory: after a restart the 24-hour wait simply applies. */
   private refreshRetryAt: number | null = null;
   /** Kept in memory: after a restart the next merge may simply re-check. */
@@ -522,7 +520,6 @@ export class ArchitectureService {
       for (const timer of this.scanTimers.values()) clearTimeout(timer);
       this.scanTimers.clear();
       this.rescanPending.clear();
-      this.mergedWindows.clear();
       this.abortActiveAnalysis();
       return this.get(windowDays);
     }
@@ -531,9 +528,7 @@ export class ArchitectureService {
   }
 
   async setAutoRefresh(enabled: boolean, requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
-    setAutoRefresh(this.options.conn, enabled);
-    this.syncScheduleTimer();
-    return this.get(requestedWindow);
+    return this.setSchedule(defaultScheduleForAutoRefresh(enabled), requestedWindow);
   }
 
   /** Chooses when the Deep audit runs on its own; a time-based schedule counts from now, so choosing it never fires it at once. */
@@ -543,12 +538,14 @@ export class ArchitectureService {
     return this.get(requestedWindow);
   }
 
-  auditSubscription(event: 'release_shipped' | 'milestone_completed'): Subscription {
+  auditSubscription(event: Extract<ArchitectureAuditSchedule, { mode: 'event' }>['event']): Subscription {
     const { conn } = this.options;
     const windowDays = DEFAULT_WINDOW_DAYS;
     const revision = (destination: string): number | null => {
       if (destination !== 'architecture' || !isArchitectureEnabled(conn) || !readAutoRefresh(conn).autoRefresh) return null;
       const { schedule, updatedAt } = readAuditScheduleConfig(conn);
+      // Fast checks remain eligible between Deep audits, including on a time-based schedule.
+      if (event === 'after_merge') return updatedAt ?? 0;
       return schedule.mode === 'event' && schedule.event === event ? updatedAt : null;
     };
     const available = (signal: AbortSignal) => {
@@ -559,28 +556,43 @@ export class ArchitectureService {
       revision,
       prepare: async ({ signal: attempt, destination }) => {
         const signal = AbortSignal.any([attempt, this.abort.signal]);
-        if (revision(destination) === null || !this.canAutoAnalyze('deep')) return 'skipped';
+        if (revision(destination) === null) return 'skipped';
         available(signal);
         this.scheduledRun = true;
         try {
+          // This scan also satisfies the pending free map refresh for the same merge.
+          clearTimeout(this.scanTimers.get(windowDays));
+          this.scanTimers.delete(windowDays);
           await this.runScan(windowDays, signal);
           signal.throwIfAborted();
-          const target = await this.changedAuditTarget(windowDays, signal);
-          if (!target) return 'skipped';
-          const plan = await this.withDeepPlan(windowDays, target.stored.review ?? null, {}, signal, async result => result.plan);
-          signal.throwIfAborted();
-          if (plan.state !== 'ready' || !plan.planId) return 'skipped';
-          if (plan.commitSha !== target.stored.commitSha) throw new Error('Architecture revision changed');
-          const run = this.newRun(windowDays, 'deep', { planId: plan.planId });
+          const candidate = event === 'after_merge'
+            ? await this.mergeReview(windowDays, signal)
+            : { target: await this.changedAuditTarget(windowDays, signal), depth: 'deep' as const };
+          if (!candidate?.target || !this.canAutoAnalyze(candidate.depth)) return 'skipped';
+          const { target, depth } = candidate;
+          let request: DeepRequest = {};
+          if (depth === 'deep') {
+            const plan = await this.withDeepPlan(windowDays, target.stored.review ?? null, {}, signal, async result => result.plan);
+            signal.throwIfAborted();
+            if (plan.state !== 'ready' || !plan.planId) return 'skipped';
+            if (plan.commitSha !== target.stored.commitSha) throw new Error('Architecture revision changed');
+            request = { planId: plan.planId };
+          }
+          const run = this.newRun(windowDays, depth, request);
           return () => {
             available(signal);
             if (latestSnapshotId(conn, windowDays) !== target.rowId) throw new Error('Architecture snapshot changed');
             this.store(run);
-            writeAutoRefresh(conn, run.startedAt);
+            if (depth === 'deep') writeAutoRefresh(conn, run.startedAt);
             // The dispatcher may still roll this transaction back on a lost receipt fence.
-            void Promise.resolve().then(() => {
-              if (this.isOpen() && reviewDetail(conn, run.runId)) return this.launch(run, false);
-              return undefined;
+            void Promise.resolve().then(async () => {
+              if (!this.isOpen() || !reviewDetail(conn, run.runId)) return;
+              if (depth === 'deep') {
+                this.auditSkippedAt = null;
+                return this.runDailyRefresh(run);
+              }
+              this.lastFastRecheckAt = run.startedAt;
+              await this.launch(run, false);
             }).catch((error: unknown) => {
               if (!this.closed) console.warn('relay-engine: scheduled architecture audit failed', error);
             });
@@ -613,7 +625,7 @@ export class ArchitectureService {
     try {
       await this.runScan(windowDays);
       if (this.canAutoAnalyze('deep') && await this.changedAuditTarget(windowDays, this.abort.signal) && this.isIdle()) {
-        await this.refreshDeep(windowDays, nowMs, 'scheduled');
+        await this.refreshDeep(windowDays, nowMs);
       }
     } catch (error: unknown) {
       if (!this.closed) console.warn('relay-engine: scheduled architecture audit failed', error);
@@ -659,12 +671,6 @@ export class ArchitectureService {
     return this.get(windowDays);
   }
 
-  /** Re-scans after a merge, then starts the daily AI audit, or a Fast re-check of flagged items, if one is due. */
-  onPostMerge(windowDays: ArchitectureWindowDays = DEFAULT_WINDOW_DAYS): void {
-    this.mergedWindows.add(windowDays);
-    this.scheduleScan(windowDays);
-  }
-
   scheduleScan(windowDays: ArchitectureWindowDays = DEFAULT_WINDOW_DAYS): void {
     if (this.closed || !this.options.conn.db.isOpen || !isArchitectureEnabled(this.options.conn)) return;
     clearTimeout(this.scanTimers.get(windowDays));
@@ -673,7 +679,6 @@ export class ArchitectureService {
       if (this.closed || !this.options.conn.db.isOpen || !isArchitectureEnabled(this.options.conn)) return;
       if (this.scans.has(windowDays)) { this.rescanPending.add(windowDays); return; }
       void this.runScan(windowDays)
-        .then(() => (this.mergedWindows.delete(windowDays) ? this.refreshDaily(windowDays) : undefined))
         .catch((error: unknown) => { if (!this.closed) console.error('relay-engine: architecture auto-scan failed', error); });
     }, this.debounceMs);
     this.scanTimers.set(windowDays, timer.unref());
@@ -767,7 +772,7 @@ export class ArchitectureService {
     // Invalidate the cached map only for committed changes to the target branch.
     this.stopScanInvalidation = conn.onChange?.(({ table, entityId }) => {
       if (table === 'domain_events' && conn.prepare(`SELECT 1 FROM domain_events WHERE event_id = ?
-        AND kind IN ('slice.completed', 'milestone.landed', 'pr.merged')`).get(entityId)) this.onPostMerge();
+        AND kind IN ('slice.completed', 'milestone.landed')`).get(entityId)) this.scheduleScan();
     });
     this.syncScheduleTimer();
     void this.runDueSchedule();
@@ -968,45 +973,45 @@ export class ArchitectureService {
     return { ...settings, lastAutoRefreshAt: Math.max(this.auditSkippedAt, settings.lastAutoRefreshAt ?? 0) };
   }
 
-  private async refreshDaily(windowDays: ArchitectureWindowDays): Promise<void> {
+  private async mergeReview(windowDays: ArchitectureWindowDays, signal: AbortSignal) {
     const { conn, repoDir } = this.options;
-    // Read before the diff below, so turning the toggle on meanwhile cannot spend the day's refresh on a merge from while it was off.
     const target = this.refreshTarget(windowDays);
     if (!target) return;
     const { stored, review } = target;
     const suppressions = readSuppressions(conn);
-    const changedPaths = await computeChangedSinceReview(repoDir, stored, review.reviewCommitId, suppressions, this.abort.signal);
-    // No await from here to the claim, so two merges can never both start a run.
-    if (!this.isIdle()) return;
+    const changedPaths = await computeChangedSinceReview(repoDir, stored, review.reviewCommitId, suppressions, signal);
+    signal.throwIfAborted();
     const nowMs = this.now();
     const common = {
       enabled: isArchitectureEnabled(conn), ...this.refreshSettings(), nowMs, review, changedPaths, mapChanged: isMapDue(stored, review),
     };
-    const mergeAudits = (() => { const { schedule } = readAuditScheduleConfig(conn); return schedule.mode === 'event' && schedule.event === 'after_merge'; })();
-    const deepDue = mergeAudits && this.canAutoAnalyze('deep') && shouldAutoRefreshDaily({
+    const { schedule } = readAuditScheduleConfig(conn);
+    if (schedule.mode === 'event' && schedule.event === 'after_merge' && this.canAutoAnalyze('deep') && shouldAutoRefreshDaily({
       ...common, retryAt: this.refreshRetryAt, trackedPaths: reviewedPaths(review, stored.files, stored.candidates ?? []),
-    });
-    if (deepDue && await this.refreshDeep(windowDays, nowMs) !== 'skipped') return;
-    await this.recheckFlagged(windowDays, deepDue ? { ...common, lastAutoRefreshAt: nowMs } : common, suppressions);
+    })) return { target, depth: 'deep' as const };
+    const suppressedKeys = new Set([...suppressions].filter(([, entry]) => entry.keptAsIs).map(([key]) => key));
+    if (shouldAutoRecheckFast({ ...common, suppressedKeys, lastFastRecheckAt: this.lastFastRecheckAt })) {
+      return { target, depth: 'fast' as const };
+    }
   }
 
-  /** Runs the automatic audit unless it cannot start; `skipped` once its reason is saved instead. */
-  private async refreshDeep(windowDays: ArchitectureWindowDays, nowMs: number, trigger: 'merge' | 'scheduled' = 'merge'): Promise<'settled' | 'skipped'> {
+  private async refreshDeep(windowDays: ArchitectureWindowDays, nowMs: number): Promise<void> {
     const { conn } = this.options;
     const plan = await this.planRefresh(windowDays);
     // The owner may have turned refreshes or the map off, and a scan may have saved a newer row, while it was planned.
-    const latest = trigger === 'scheduled' ? this.autoTarget(windowDays) : this.refreshTarget(windowDays);
-    if (!latest || !this.isIdle() || plan.state === 'current') return 'settled';
+    const latest = this.autoTarget(windowDays);
+    if (!latest || !this.isIdle() || plan.state === 'current') return;
     if (plan.state === 'blocked') {
       this.refreshRetryAt = null;
       this.auditSkippedAt = nowMs;
       saveSkippedAudit(conn, latest.rowId, { ...plan, reason: skipReason(plan) });
-      return 'skipped';
+      return;
     }
     this.auditSkippedAt = null;
     recordAutoRefresh(conn, nowMs);
-    await this.runDailyRefresh(windowDays);
-    return 'settled';
+    const run = this.newRun(windowDays, 'deep', {});
+    conn.transaction(() => this.store(run));
+    await this.runDailyRefresh(run);
   }
 
   /** Claims the refresh synchronously, so a merge landing while it plans cannot start a second one. */
@@ -1019,25 +1024,11 @@ export class ArchitectureService {
     }
   }
 
-  /** Leaves `lastAutoRefreshAt` alone, so the daily audit still falls due on time. */
-  private async recheckFlagged(
-    windowDays: ArchitectureWindowDays,
-    state: Omit<Parameters<typeof shouldAutoRecheckFast>[0], 'lastFastRecheckAt' | 'suppressedKeys'>,
-    suppressions: ReadonlyMap<string, SuppressionEntry>,
-  ): Promise<void> {
-    const suppressedKeys = new Set([...suppressions].filter(([, entry]) => entry.keptAsIs).map(([key]) => key));
-    if (!this.canAutoAnalyze('fast') || !shouldAutoRecheckFast({ ...state, suppressedKeys, lastFastRecheckAt: this.lastFastRecheckAt })) return;
-    this.lastFastRecheckAt = state.nowMs;
-    await this.startAnalysis(windowDays, 'fast');
-  }
-
-  private async runDailyRefresh(windowDays: ArchitectureWindowDays): Promise<void> {
+  private async runDailyRefresh(run: ReviewRun): Promise<void> {
     const isRetry = this.refreshRetryAt !== null;
     this.refreshRetryAt = null;
     try {
-      const work = this.startAnalysis(windowDays, 'deep');
-      const { run } = this.analyses.get(windowDays)!;
-      await work;
+      await this.launch(run, false);
       // Nobody asked for this audit, so only the page can say why it was refused.
       if (run.refusal !== undefined && run === this.current) {
         this.checking = { ...this.checking, error: run.refusal };

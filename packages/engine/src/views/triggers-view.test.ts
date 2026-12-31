@@ -1,3 +1,4 @@
+import { openRuns } from '../pipeline/assembled.fixture';
 import type { EngineToServer, RpcName, RunId, TriggerId } from '@relay-v3/contract';
 import { BlobStore, DomainEventsStore, openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
@@ -6,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { EventDispatcher } from '../events/dispatcher';
-import { listeners, releaseWriter } from '../events/listeners';
+import { listeners } from '../events/listeners';
 import { addSlice, testClock, testProject, workflow } from '../pipeline/fixture';
 import { Releases } from '../pipeline/releases';
 import type { TriggerItem } from '../pipeline/triggers';
@@ -23,7 +24,6 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 
 /** 2026-12-10T00:30:00Z. */
 const T0 = Date.UTC(2026, 11, 10, 0, 30);
-const ADD_RUN = "INSERT INTO runs (id, trigger_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, ?, ?, '{}', 'running', ?, ?)";
 /** Lets the session's post-commit work, view flush and `sync.*` debounce (0 ms here) run. */
 const settle = () => vi.advanceTimersByTimeAsync(1);
 
@@ -34,21 +34,6 @@ const EMPTY_SCAN: ArchitectureScanSnapshot = {
   cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], parts: [], links: [], files: [], coChangeGroups: [],
   candidates: [], skippedFolders: [], findings: [], changedFiles: 0,
 };
-
-/** The playbook runner a trigger starts runs on: each run a plain `runs` row, left open. */
-const openRuns = (conn: ReturnType<typeof openProjectDatabase>) => ({
-  runTriggered: ({ objective, triggerId, onInserted }: { objective: string; triggerId: TriggerId; onInserted: (runId: RunId, at: number) => void }) => {
-    const runId = randomUUID() as RunId;
-    const insert = () => {
-      conn.prepare(ADD_RUN).run(runId, triggerId, objective, T0, T0);
-      onInserted(runId, T0);
-      conn.changed('runs', runId);
-    };
-    if (conn.db.isTransaction) insert();
-    else conn.transaction(insert);
-    return { runId };
-  },
-});
 
 /**
  * An engine session serving its project's triggers over a real `TriggerEngine`, whose playbook runs are plain `runs`
@@ -65,12 +50,12 @@ function engine({ beforeStart, open = openProjectDatabase }: { open?: typeof ope
   const architecture = new ArchitectureService({ conn, repoDir: dir, now: () => T0 });
   const sent: EngineToServer[] = [];
   let ticking = false;
-  const playbooks = openRuns(conn);
+  const playbooks = openRuns(conn, T0);
   const triggers = new TriggerEngine({
     conn, playbooks, workflows: () => [workflow('research')], now: clock.now,
     every: () => ((ticking = true), () => void (ticking = false)),
   });
-  const reminders = new ReminderEngine({ conn, onMail: () => undefined, now: () => T0, setTimer: () => () => undefined });
+  const reminders = new ReminderEngine({ conn, now: () => T0, setTimer: () => () => undefined });
   const session = new EngineSession({
     conn, blobs,
     send: (message) => sent.push(message), triggers, reminders, architecture, version: '3.0.0', onClosed: () => undefined, now: () => T0, summaryDebounceMs: 0,
@@ -226,9 +211,9 @@ test('a milestone release completing fires an enabled release_shipped trigger wi
   const { conn, blobs, triggers } = engine({ open: testProject });
   conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1").run();
   addSlice(conn, 's1', 'completed');
+  const routes = listeners(conn, blobs);
   const releases = new Releases({
-    conn, now: () => T0, workflows: () => [workflow('release')],
-    onReleased: releaseWriter(conn, blobs, triggers),
+    conn, blobs, listeners: routes, now: () => T0, workflows: () => [workflow('release')],
     adapters: {
       notes: () => Promise.resolve({ notes: 'Engine release', version: 'v1.0.0' }),
       check: () => Promise.resolve(),
@@ -250,7 +235,7 @@ test('a milestone release completing fires an enabled release_shipped trigger wi
   expect(conn.prepare('SELECT state FROM event_deliveries').all()).toEqual([{ state: 'pending' }]);
   const objectives = () => conn.prepare('SELECT objective FROM runs WHERE release_id IS NULL').all();
   expect(objectives()).toEqual([]);
-  const dispatcher = new EventDispatcher(conn, blobs, listeners(conn, blobs));
+  const dispatcher = new EventDispatcher(conn, blobs, routes);
   dispatcher.start();
   await settle();
   await dispatcher.drain();

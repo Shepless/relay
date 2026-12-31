@@ -6,9 +6,7 @@ import { commit, sh, tempRepo } from '../git/fixture';
 import { commandPublisher, gitTagPublisher, reconcileAfterRestart, registryPublisher, ReleaseRunner, ReleaseStore, type ReleaseAdapters } from '../index';
 import { addSlice, plainConnection, testClock, testProject, workflow } from '../pipeline/fixture';
 import { BlobStore } from '@relay-v3/storage';
-import { ArchitectureService } from '../architecture/service';
-import { listeners } from '../events/listeners';
-import { setArchitectureEnabled, setAuditSchedule } from '../architecture/store';
+import { dispatchPending, openRuns, scheduledAudit } from '../pipeline/assembled.fixture';
 import { TriggerEngine } from '../pipeline/triggers';
 import { Releases } from '../pipeline/releases';
 import type { HostInput } from '../tools/preview';
@@ -53,16 +51,15 @@ test('"Not yet" with a note is kept and announced; a later go forgets it, passes
   const releaseId = conn.transaction(() => new ReleaseStore(conn).sync('s2', 'git-tag', 1));
   if (releaseId === null) throw new Error('the milestone should be ready to release');
   const published: string[] = [];
-  setArchitectureEnabled(conn, true);
-  setAuditSchedule(conn, { mode: 'event', event: 'release_shipped' }, 12);
-  const triggers = new TriggerEngine({ conn, workflows: () => [], playbooks: { runTriggered: () => { throw new Error('Unexpected inline run'); } } });
+  const triggers = new TriggerEngine({ conn, workflows: () => [workflow('research')], playbooks: openRuns(conn, 2_000_000) });
   conn.db.exec(`INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, created_at, updated_at)
     VALUES ('t', 'research', 'Review', 'release_shipped', 1, 1)`);
-  const { repo, cleanup } = tempRepo();
+  const { root, repo, cleanup } = tempRepo();
   repos.push({ cleanup });
-  const blobs = new BlobStore(join(repo, 'blobs'));
-  const architecture = new ArchitectureService({ conn, repoDir: repo, blobs });
-  const runner = new ReleaseRunner({ conn, blobs, listeners: listeners(conn, blobs, architecture), now: testClock().now, adapters: {
+  commit(repo, { 'packages/web/src/screens/Home.ts': 'export const version = 1;' }, 'release');
+  const blobs = new BlobStore(join(root, 'blobs'));
+  const { architecture, routes } = scheduledAudit(conn, root, repo, blobs, 'release_shipped');
+  const runner = new ReleaseRunner({ conn, blobs, listeners: routes, now: testClock().now, adapters: {
     notes: () => Promise.resolve({ notes: 'Engine release', version: 'v1.0.0' }),
     check: () => Promise.resolve(),
     publish: { publish: ({ idempotencyKey, version }) => (published.push(idempotencyKey), Promise.resolve({ version, commitId: null })) },
@@ -98,6 +95,12 @@ test('"Not yet" with a note is kept and announced; a later go forgets it, passes
     .toEqual([{ listener: 'audit:release_shipped', destination: 'architecture', configRevision: 12 }, {
       listener: 'trigger:release_shipped', destination: 't', configRevision: triggers.revision('t', 'release_shipped'),
     }]);
+  await dispatchPending(conn, blobs, routes);
+  expect(conn.prepare("SELECT state FROM event_deliveries WHERE listener LIKE '%:release_shipped'").all())
+    .toEqual([{ state: 'delivered' }, { state: 'delivered' }]);
+  expect(conn.prepare("SELECT id FROM runs WHERE trigger_id = 't'").all()).toHaveLength(1);
+  expect((await architecture.analyze()).review?.depth).toBe('deep');
+  expect(conn.prepare("SELECT subject FROM domain_events WHERE kind = 'architecture.audit_ready'").all()).toHaveLength(1);
   triggers.close();
   await architecture.close();
 });

@@ -26,17 +26,15 @@ function project() {
 
 /** An engine over `conn`, as a fresh process would be: it shares nothing with another but the database. */
 function engine(conn: ReturnType<typeof testProject>, now = testClock().now) {
-  const woken: string[] = [];
   const pipeline = new PipelineCoordinator({
     conn, now, steps: {} as never, settled: () => Promise.resolve(), release: {} as never, milestoneLanding: {} as never,
     snapshots: () => ({ workflows: { workflows: [], catalog: [] }, quota: { subscriptions: [] }, config: null }) as never,
     mergeQueue: idleMergeQueue(),
     worktrees: { recover: () => Promise.resolve(), stopMilestoneSetups: () => undefined } as never,
-    onMail: (id) => woken.push(id),
   });
   open.push(pipeline);
   const land = (detached = true) => pipeline.handlers['release.landMilestone']({ milestoneId: 'm1' as never, mode: 'direct', async: detached, leadSessionId: 'a' as never });
-  return { pipeline, woken, land };
+  return { pipeline, land };
 }
 
 const mail = (conn: ReturnType<typeof testProject>) => conn.prepare('SELECT recipient_session_id AS recipient, body FROM agent_mail ORDER BY recipient_session_id').all();
@@ -47,7 +45,7 @@ const attempts = (conn: ReturnType<typeof testProject>) => conn.prepare("SELECT 
 describe('a detached milestone landing', () => {
   test('records one attempt before git starts and saves the commit range and push warning quietly', async () => {
     const conn = project();
-    const { land, woken } = engine(conn);
+    const { land } = engine(conn);
     let finish!: (landed: Landed) => void;
     vi.mocked(landMilestoneBranch).mockImplementation(() => {
       expect(attempts(conn)).toHaveLength(1);
@@ -66,7 +64,7 @@ describe('a detached milestone landing', () => {
       message: 'Landed on the target branch (commits aaaaaaaaaaaa..bbbbbbbbbbbb). Warning: main could not be pushed' });
     expect(attempts(conn)).toEqual([]);
     expect(mail(conn)).toEqual([]);
-    expect(woken).toEqual([]);
+    expect(conn.prepare("SELECT listener FROM event_deliveries WHERE listener = 'lead'").all()).toEqual([]);
   });
 
   test('one cut off by a restart is reported interrupted once, without running git again', async () => {
@@ -100,7 +98,7 @@ describe('a detached milestone landing', () => {
     expect(attempts(conn)).toEqual([]);
     expect(conn.prepare('SELECT * FROM lead_watch').all()).toEqual([]);
     expect(mail(conn)).toEqual([]);
-    expect([...before.woken, ...after.woken, ...again.woken]).toEqual([]);
+    expect(conn.prepare("SELECT listener FROM event_deliveries WHERE listener = 'lead'").all()).toEqual([]);
     expect(landMilestoneBranch).toHaveBeenCalledTimes(1);
   });
 });

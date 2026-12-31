@@ -37,7 +37,6 @@ interface ChangeBus {
 interface ReminderEngineOptions {
   readonly conn: SqlConnection;
   readonly blobs?: Pick<BlobStore, 'put'>;
-  readonly onMail?: (sessionId: string) => void;
   readonly now?: () => number;
   readonly setTimer?: (run: () => void, ms: number) => () => void;
 }

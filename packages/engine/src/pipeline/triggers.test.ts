@@ -55,7 +55,7 @@ function harness() {
   const start = () => {
     const playbooks = new PlaybookRunner({
       conn, blobs, worktrees, spawn, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-      snapshots, recordsDir: join(dir, 'records'), onMail: () => { throw new Error('a triggered run never mails Lead'); }, now: clock.now,
+      snapshots, recordsDir: join(dir, 'records'), now: clock.now,
     });
     const triggers = new TriggerEngine({ conn, playbooks, workflows: () => host.workflows, recordsDir: join(dir, 'records'), now: clock.now, every: () => () => undefined });
     started.push({ playbooks, triggers });

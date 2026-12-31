@@ -34,13 +34,11 @@ function harness(script: Parameters<typeof scriptedAdapters>[0] = {}, slug = 'do
     quota: { subscriptions: [subscription('claude', 0)] },
     config: null,
   } as unknown as Snapshots;
-  const woken: string[] = [];
   const pipeline = new PipelineCoordinator({
     conn, steps: adapters ?? scriptedAdapters(script).adapters, snapshots: () => snapshots, now: clock.now, settled: () => Promise.resolve(),
     mergeQueue: idleMergeQueue(),
     worktrees: { project: { repoDir: '/nowhere' }, removeForRun: () => Promise.resolve(), stopMilestoneSetups: () => undefined } as never,
     release: {} as never,
-    onMail: (id) => woken.push(id),
   });
   open.push(pipeline);
   const mail = () => (conn.prepare('SELECT body FROM agent_mail ORDER BY id').all() as { body: string }[]).map(({ body }) => body);
@@ -51,7 +49,7 @@ function harness(script: Parameters<typeof scriptedAdapters>[0] = {}, slug = 'do
     expect(done()).toBe(true);
   };
   const held = () => reaches(() => sliceRow(conn, 's1').hold !== null);
-  return { conn, pipeline, clock, snapshots, woken, mail, build, stop, reaches, held };
+  return { conn, pipeline, clock, snapshots, mail, build, stop, reaches, held };
 }
 
 describe('only closing results reach the Lead outbox', () => {
@@ -70,7 +68,7 @@ describe('only closing results reach the Lead outbox', () => {
 
     await h.pipeline.close();
     expect(h.mail()).toEqual(completed ? [expect.stringContaining('completed in')] : []);
-    expect(h.woken).toEqual([]);
+    expect(h.conn.prepare("SELECT listener FROM event_deliveries WHERE listener = 'lead'").all()).toHaveLength(completed ? 1 : 0);
   });
 
   test('a slice whose next step has no quota left stays in its batch until recovery', async () => {
@@ -105,7 +103,7 @@ describe('only closing results reach the Lead outbox', () => {
     expect(h.conn.prepare("SELECT count(*) AS n FROM pipeline_events WHERE to_state = 'completed'").get()).toEqual({ n: 0 });
     expect(h.conn.prepare('SELECT kind FROM domain_events').all()).toEqual([]);
     expect(h.conn.prepare('SELECT batch_id FROM slices').get()?.batch_id).toBeTruthy();
-    expect([h.mail(), h.woken]).toEqual([[], []]);
+    expect(h.mail()).toEqual([]);
   });
 
   test('repeated holds stay quiet and acceptance reports completion once', async () => {

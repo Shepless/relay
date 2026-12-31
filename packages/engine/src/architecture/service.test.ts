@@ -1,6 +1,10 @@
+import {
+  architectSnapshots, cleanReply, dispatchPending, DRAWN_MAP, knownWindow, NO_QUALITY, readerReply, synthesisReply, webRoles,
+} from '../pipeline/assembled.fixture';
+import { randomUUID } from 'node:crypto';
 import { seedPrimaryLead } from '../views/fixture';
 import { EventDispatcher } from '../events/dispatcher';
-import { listeners } from '../events/listeners';
+import { auditTargets, listeners } from '../events/listeners';
 import { BlobStore, DomainEventsStore, openProjectDatabase } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';;
@@ -10,7 +14,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { CAPTURED, mockRunner } from '../acp/fixture';
 import { copyEmptyGitRepo, testWorktrees } from '../git/fixture';
 import { LeaseError } from '../pipeline/containment';
-import { testProject } from '../pipeline/fixture';
+import { addSlice, scriptedAdapters, testProject, testRunner, workflow } from '../pipeline/fixture';
 import { ChatReads } from '../views/chat-reads';
 import { assemblePrompt, promptAssembler } from '../files/prompt';
 import { ReminderEngine } from '../pipeline/reminders';
@@ -63,49 +67,8 @@ function git(cwd: string, ...args: string[]): string {
   }).trim();
 }
 
-// `structure` answers the Structure pass of a Deep audit; other passes read `findings`.
-const NO_QUALITY = JSON.stringify({ findings: [], approaches: [], structure: [] });
-const webRoles = [{ id: 'web', name: 'Web', partId: 'packages/web', paths: ['packages/web/src/screens/Home.ts'] }];
-const DRAWN_MAP = JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles });
 /** How a Reader's prompt names a file of the web part. */
 const OF_WEB = '=== file "packages/web/';
-
-/** The complete envelope a Reader owes: every receipt, the claims about its own files and a verdict per earlier finding. */
-function readerReply(prompt: string, text = NO_QUALITY, status = 'still_present'): string {
-  let json: { findings?: { path: string }[]; approaches?: { files: string[] }[] };
-  try { json = JSON.parse(text) as typeof json; } catch { return text; }
-  const owns = (path: string): boolean => prompt.includes(`=== file ${JSON.stringify(path)}`);
-  const earlier = prompt.split('\nEarlier findings:\n')[1]?.split(/\n(?!- id=)/)[0] ?? '';
-  return JSON.stringify({
-    receipts: [...prompt.matchAll(/^receipt: (\S+)$/gm)].map((match) => match[1]),
-    bugs: (json.findings ?? []).filter(({ path }) => owns(path)),
-    structure: [],
-    approaches: (json.approaches ?? []).filter(({ files }) => files.every(owns)),
-    priorVerdicts: [...earlier.matchAll(/^- id="([^"]+)"/gm)].map((match) => ({ id: match[1], status })),
-  });
-}
-
-/** Keeps everything the synthesis pass was offered. */
-const synthesisReply = (prompt: string): string => JSON.stringify({
-  keepFindings: [...prompt.matchAll(/^(F\d+) /gm)].map((match) => match[1]),
-  keepApproaches: [...prompt.matchAll(/^(A\d+) /gm)].map((match) => match[1]),
-  duplicates: [], reject: [],
-});
-
-/** The reply of any pass of a clean audit. */
-const cleanReply = ({ pass, prompt }: { readonly pass: string; readonly prompt: string }): string => {
-  if (pass === 'map') return DRAWN_MAP;
-  if (pass === 'reader') return readerReply(prompt);
-  return pass === 'synthesis' ? synthesisReply(prompt) : NO_QUALITY;
-};
-
-/** The context window `model` reported in an earlier turn; a Deep audit cannot size a Reader without one. */
-function knownWindow(conn: ReturnType<typeof testProject>, runner = 'claude', model = 'opus', size = 200_000): void {
-  conn.db.prepare(`INSERT OR IGNORE INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at)
-    VALUES ('window-seed', 'Seed', 'claude', 'opus', 'closed', 1, 1)`).run();
-  conn.db.prepare(`INSERT INTO turns (session_id, ordinal, source, state, runner_kind, model_id, context_size, created_at)
-    VALUES ('window-seed', (SELECT count(*) + 1 FROM turns), 'system', 'done', ?, ?, ?, 1)`).run(runner, model, size);
-}
 
 /** What a Deep audit needs that a Fast review does not: saved answers, a checkout of its own, and a sized model. */
 function deepDeps({ root, repoDir, conn }: { root: string; repoDir: string; conn: ReturnType<typeof testProject> }) {
@@ -350,25 +313,58 @@ test('a Deep audit does not redraw an unchanged map that holds no journeys', asy
   expect(passes).not.toContain('map');
 });
 
+async function completeSlice(conn: ReturnType<typeof testProject>) {
+  addSlice(conn, 's1');
+  const runner = testRunner(conn, scriptedAdapters().adapters);
+  runner.start('s1', workflow('docs'));
+  expect(await runner.run('s1')).toMatchObject({ status: 'done' });
+}
+
+async function dispatchMerge(conn: ReturnType<typeof testProject>, blobs: BlobStore, service: ArchitectureService) {
+  const routes = listeners(conn, blobs, service);
+  const targets = auditTargets(conn, 'after_merge');
+  if (!targets.length) {
+    await service.scan();
+    return;
+  }
+  const store = new DomainEventsStore(conn, blobs);
+  conn.transaction(() => store.record({
+    kind: 'milestone.landed', subject: 'm1', occurrence: randomUUID(),
+    occurredAt: 1, schemaVersion: 1, payload: { target: 'main' },
+  }, targets));
+  await dispatchPending(conn, blobs, new Map([['audit:after_merge', routes.get('audit:after_merge')!]]));
+}
+
 test('a committed merge schedules a scan without losing an in-flight review', async () => {
-  const { root, repoDir, conn, firstCommit } = makeFixture();
-  const events = new DomainEventsStore(conn, new BlobStore(join(root, 'blobs')));
+  const fixture = makeFixture();
+  const { repoDir, conn, firstCommit } = fixture;
+  const deps = deepDeps(fixture);
+  const events = new DomainEventsStore(conn, deps.blobs);
+  let paid = 0;
   let tick = 1000;
   const service = new ArchitectureService({
-    conn, repoDir, now: () => ++tick, debounceMs: 10,
-    analyzeRunner: async ({ pass }) => {
+    conn, repoDir, ...deps, now: () => ++tick, debounceMs: 10,
+    analyzeRunner: async ({ pass, prompt, depth }) => {
+      if (depth === 'deep') {
+        paid++;
+        return { model: null, text: cleanReply({ pass, prompt }) };
+      }
       if (pass === 'quality') return { model: 'claude/sonnet', text: NO_QUALITY };
       writeFiles(repoDir, { 'packages/server/src/new.ts': 'export const added = true;' });
       git(repoDir, 'add', '.');
       git(repoDir, 'commit', '-m', 'merged slice');
-      const saved = nextChange(conn, 'architecture_snapshots');
       conn.transaction(() => events.record({ kind: 'pr.merged', subject: '5', occurrence: 'merge',
         occurredAt: tick, schemaVersion: 1, payload: { target: 'main' } }, []));
+      vi.advanceTimersByTime(10);
+      expect((await service.get()).commitSha).toBe(firstCommit);
+      const saved = nextChange(conn, 'architecture_snapshots');
+      await completeSlice(conn);
       vi.advanceTimersByTime(10);
       await saved;
       return { model: 'claude/sonnet', text: JSON.stringify({ systemSummary: 'Shows pages and checks logins.', roles: webRoles, parts: { 'packages/web': { summary: 'Pages' } } }) };
     },
   });
+  const routes = listeners(conn, deps.blobs, service);
   service.start();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
@@ -378,6 +374,16 @@ test('a committed merge schedules a scan without losing an in-flight review', as
     expect(result.reviewCommitId).toBe(firstCommit);
     expect(result.changedPathsSinceReview).toEqual(['packages/server/src/new.ts']);
     expect((await service.scan()).reviewCommitId).toBe(firstCommit);
+    const receipts = () => conn.prepare("SELECT state FROM event_deliveries WHERE listener = 'audit:after_merge'").all();
+    expect(receipts()).toEqual([{ state: 'pending' }]);
+    expect(paid).toBe(0);
+    const dispatcher = new EventDispatcher(conn, deps.blobs, routes);
+    dispatcher.start();
+    await vi.advanceTimersByTimeAsync(1);
+    await dispatcher.drain();
+    expect(receipts()).toEqual([{ state: 'delivered' }]);
+    expect((await service.analyze()).review?.depth).toBe('deep');
+    expect(paid).toBeGreaterThan(0);
   } finally {
     vi.useRealTimers();
     await service.close();
@@ -421,9 +427,7 @@ async function reviewedProject(
     writeFiles(repoDir, files);
     git(repoDir, 'add', '.');
     git(repoDir, 'commit', '-m', 'merge');
-    const saved = nextChange(conn, 'architecture_snapshots');
-    service.onPostMerge();
-    await saved;
+    await dispatchMerge(conn, deps.blobs, service);
   };
   const statuses = async () => (await service.get()).findings.map((f) => [f.path, f.status]).sort();
   /** Runs `meanwhile` while the next Deep audit is being planned, before its checkout is made. */
@@ -509,11 +513,7 @@ test('between daily audits, a merge touching a flagged finding starts one scoped
 });
 
 test('a chosen schedule starts the Deep audit on its clock or event, never on a merge, and skips for free when no source changed', async () => {
-  let started: ReturnType<typeof runnerEntry> | undefined;
-  const { service, prompts, clock, merge, conn, blobs } = await reviewedProject(async () => {
-    started?.entered();
-    return NO_QUALITY;
-  }, () => [], 'resolved');
+  const { service, prompts, clock, merge, conn, blobs } = await reviewedProject(async () => NO_QUALITY, () => [], 'resolved');
   const DAY = 86_400_000;
   const lastAt = async () => (await service.get()).lastAutoRefreshAt;
   /** A due run, retried while the last audit may still be closing out (which defers it to the next tick). */
@@ -546,27 +546,19 @@ test('a chosen schedule starts the Deep audit on its clock or event, never on a 
   await runDue();
   expect(prompts.length).toBeGreaterThan(ran);
 
-  const routes = listeners(conn, blobs, service);
-  const store = new DomainEventsStore(conn, blobs);
-  const destination = 'architecture';
   await service.setSchedule({ mode: 'event', event: 'milestone_completed' });
   await merge({ [LOGIN]: 'export const login = 3;\n' });
-  expect(routes.get('audit:release_shipped')!.revision(destination)).toBeNull();
-  const listener = 'audit:milestone_completed';
-  const configRevision = routes.get(listener)!.revision(destination)!;
-  started = runnerEntry();
-  const id = conn.transaction(() => store.record({
-    kind: 'milestone.target_reached', subject: 'm1', occurrence: 'run', occurredAt: clock.now, schemaVersion: 1, payload: { target: 'main' },
-  }, [{ listener, destination, configRevision }]));
-  const dispatcher = new EventDispatcher(conn, blobs, routes);
-  dispatcher.start();
-  try {
-    await started.started;
-    expect(conn.prepare('SELECT state FROM event_deliveries WHERE event_id = ?').get(id)).toEqual({ state: 'delivered' });
-    await service.analyze();
-  } finally {
-    await dispatcher.drain();
-  }
+  const routes = listeners(conn, blobs, service);
+  expect(routes.get('audit:release_shipped')!.revision('architecture')).toBeNull();
+  const audits = () => conn.prepare("SELECT count(*) AS n FROM domain_events WHERE kind = 'architecture.audit_ready'").get()!.n;
+  const before = Number(audits());
+  await completeSlice(conn);
+  const receipts = () => conn.prepare("SELECT state FROM event_deliveries WHERE listener = 'audit:milestone_completed'").all();
+  expect(receipts()).toEqual([{ state: 'pending' }]);
+  await dispatchPending(conn, blobs, routes);
+  expect(receipts()).toEqual([{ state: 'delivered' }]);
+  expect((await service.analyze()).review?.depth).toBe('deep');
+  expect(audits()).toBe(before + 1);
 
   await service.setSchedule({ mode: 'manual' });
   expect(await service.get()).toMatchObject({ autoRefresh: false, nextRunAt: null });
@@ -938,7 +930,6 @@ test('a missing Git baseline re-reviews every file without redrawing an unchange
   }
 });
 
-const architectSnapshots = () => ({ config: { settings: { leadDefault: { runner: 'claude', model: 'opus' } } }, workflows: null, quota: null } as const);
 
 function runnerEntry() {
   let entered!: () => void;
@@ -2533,7 +2524,7 @@ test('a Deep plan counts the files and names both models without asking any mode
 });
 
 test('a Deep audit of more than 8 or 32 groups is ready and starts without confirmation, also after a merge', async () => {
-  const { service, repoDir, asked } = auditedFixture({ debounceMs: 0 });
+  const { service, repoDir, asked, conn, blobs } = auditedFixture({ debounceMs: 0 });
   addGroups(repoDir, 9);
   const plan = await service.planDeep();
   expect(plan).toMatchObject({ state: 'ready', planId: expect.any(String) });
@@ -2550,7 +2541,7 @@ test('a Deep audit of more than 8 or 32 groups is ready and starts without confi
 
   // The default after-merge schedule audits every group on its own, never refusing for their count.
   const readers = asked.filter(({ pass }) => pass === 'reader').length;
-  service.onPostMerge();
+  await dispatchMerge(conn, blobs, service);
   await eventually(async () => expect((await service.get()).review?.deepAudit).toMatchObject({ state: 'complete', chunks: huge.chunks }));
   expect(asked.filter(({ pass }) => pass === 'reader').length - readers).toBe(huge.chunks);
 });

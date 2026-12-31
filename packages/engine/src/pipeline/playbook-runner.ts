@@ -52,8 +52,6 @@ interface PlaybookRunnerOptions {
   readonly snapshots: () => Snapshots;
   /** Where a step's reports are kept, as `artifact` keeps them. */
   readonly recordsDir: string;
-  /** Accepted by the trigger fixture. Only outbox settlement can wake Lead. */
-  readonly onMail?: (sessionId: string) => void;
   /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];

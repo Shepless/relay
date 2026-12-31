@@ -4,6 +4,7 @@
 import { BlobStore, DomainEventsStore, writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { auditTargets } from '../events/listeners';
 import { tmpdir } from 'node:os';
 import { syncTargetReady } from '../events/milestones';
 import { readySlice } from '../release/store';
@@ -77,7 +78,7 @@ function commitLandings(deps: PrSyncDeps, candidates: Set<string>, write: (event
     const effects = prepareTargets(conn, candidates, at);
     for (const milestoneId of effects.reached) {
       events.record({ kind: 'milestone.target_reached', subject: milestoneId, occurrence: randomUUID(), occurredAt: at,
-        schemaVersion: 1, payload: { target: deps.worktrees.project.mainBranch } }, []);
+        schemaVersion: 1, payload: { target: deps.worktrees.project.mainBranch } }, auditTargets(conn, 'milestone_completed'));
     }
     return { merged, effects };
   });
@@ -305,7 +306,7 @@ async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, b
     retargetSlices(conn, milestone.id, branch, target, tip === main ? null : { from: main, to: tip, paths }, at);
     conn.changed('milestones', milestone.id);
     events.record({ kind: 'milestone.landed', subject: milestone.id, occurrence: randomUUID(), occurredAt: at,
-      schemaVersion: 1, payload: { target, from: main, to: tip } }, []);
+      schemaVersion: 1, payload: { target, from: main, to: tip } }, auditTargets(conn, 'after_merge'));
     return { sliceIds: [], milestoneIds: [milestone.id] };
   });
   await removeLandedBranch(worktrees, milestone.id, branch, tip);

@@ -1,7 +1,6 @@
-import { TRIGGER_EVENT_KINDS, type ServerToEngine, type TriggerEventKind } from '@relay-v3/contract';
+import { AUDIT_EVENTS, TRIGGER_EVENT_KINDS, type ServerToEngine, type TriggerEventKind } from '@relay-v3/contract';
 import { DomainEventsStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { ArchitectureService } from '../architecture/service';
-import type { ReleaseRow } from '../release/store';
 import type { EventFacts, TriggerReceiver } from '../views/triggers-view';
 import { leadListener } from './lead';
 import type { Listeners, Subscription } from './subscription';
@@ -15,7 +14,9 @@ type TriggerTargets = { targets(kind: TriggerEventKind): Destinations };
 
 export const triggerReceiver = Symbol('project trigger receiver');
 // The runner and dispatcher share one project connection. Keep their binding local to its lifetime.
+const auditListeners = Symbol('project audit subscriptions');
 export type ProjectConnection = SqlConnection & {
+  [auditListeners]?: Listeners;
   [triggerReceiver]?: { receiver: TriggerReceiver & TriggerTargets };
 };
 
@@ -64,26 +65,19 @@ export function listeners(conn: ProjectConnection, blobs: BlobStore, architectur
     for (const kind of TRIGGER_EVENT_KINDS) result.set(`trigger:${kind}`, triggerListener(binding.receiver, kind));
   }
   if (architecture) {
-    for (const event of ['milestone_completed', 'release_shipped'] as const) {
+    for (const event of AUDIT_EVENTS) {
       result.set(`audit:${event}`, architecture.auditSubscription(event));
     }
+    conn[auditListeners] = result;
   }
   return result;
 }
 
-export function releaseWriter(conn: SqlConnection, blobs: BlobStore, triggers: TriggerTargets) {
-  const store = new DomainEventsStore(conn, blobs);
-  return (release: ReleaseRow, milestoneIds: readonly string[]): void => {
-    const source = {
-      expected: release.idempotencyKey,
-      current: () => conn.prepare("SELECT idempotency_key FROM releases WHERE id = ? AND state = 'released'")
-        .get(release.id)?.idempotency_key as string | undefined ?? null,
-    };
-    store.withPrepared({
-      kind: 'release.shipped', subject: release.id, occurrence: 'ship', occurredAt: Date.now(), schemaVersion: 1,
-      payload: { milestoneIds, version: release.version },
-    }, source, record => conn.transaction(() => record(triggers.targets('release_shipped'))));
-  };
+export function auditTargets(conn: ProjectConnection, event: typeof AUDIT_EVENTS[number], routes = conn[auditListeners]): Destinations {
+  const listener = `audit:${event}` as const;
+  const destination = 'architecture';
+  const configRevision = routes?.get(listener)?.revision(destination) ?? null;
+  return configRevision === null ? [] : [{ listener, destination, configRevision }];
 }
 
 function previewTargets(conn: ProjectConnection) {
