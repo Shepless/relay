@@ -292,9 +292,7 @@ export class GithubActions {
     const parsed = parsePrDetailResponse(reply.raw);
     if (parsed.ok) return parsed.value;
     if (parsed.code !== 'github_error') return parseFailure(parsed);
-    const body = reply.raw as { data?: { repository?: { pullRequest?: unknown } }; errors?: { type?: string }[] };
-    if (body.data?.repository?.pullRequest === null && (!body.errors?.length ||
-        (Array.isArray(body.errors) && body.errors.every(error => error?.type === 'NOT_FOUND')))) return missingPull();
+    if (isMissingPull(reply.raw)) return missingPull();
     return fault('offline', 'GitHub could not confirm the pull request. Check your access and try again.');
   }
 
@@ -524,6 +522,12 @@ const rowOf = (i: GithubIssueDetail['issue'], linkId: string | null): Row => ({
 const startedOf = (link: WorkLink, repeated: boolean): Started => ({
   op: 'started', started: { linkId: externalLinkId(link.requestId), kind: link.kind, sliceId: link.sliceId as Started['started']['sliceId'], sessionId: link.sessionId as Started['started']['sessionId'], milestoneId: link.milestoneId as Started['started']['milestoneId'], repeated },
 });
+
+function isMissingPull(raw: unknown): boolean {
+  const body = raw as { data?: { repository?: { pullRequest?: unknown } }; errors?: { type?: string }[] };
+  return body.data?.repository?.pullRequest === null && (!body.errors?.length ||
+      (Array.isArray(body.errors) && body.errors.every(error => error?.type === 'NOT_FOUND')));
+}
 
 const missingPull = (): Fault => fault('not_found', 'That pull request was not found on GitHub.');
 

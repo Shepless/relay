@@ -257,9 +257,10 @@ export class GithubWatcher {
       const status = byNumber.get(due.prNumber);
       const alias = `pr${due.prNumber}`;
       const node = nodes[Object.hasOwn(nodes, alias) ? alias : `${alias}of${size}`];
-      if (!status && node === null) this.gone(due);
-      else if (!status) this.fail([due], { code: 'github_error', message: 'Missing pull request in GitHub batch.' });
-      else {
+      if (!status) {
+        if (node === null) this.gone(due);
+        else this.fail([due], { code: 'github_error', message: 'Missing pull request in GitHub batch.' });
+      } else {
         const result = await this.record(repo, due, status, node);
         if (result === 'stop') break;
         if (result === 'queued') pending = true;
@@ -274,19 +275,12 @@ export class GithubWatcher {
     const prior = parseSummary(due.summaryJson, repo, due.review);
     const conflicting = settleConflict(prior.conflicting, status.conflicting);
     const open = status.state === 'OPEN';
-    // a closed or merged pull request nobody's slice owns has nothing left to watch; a linked one waits for its project's report
     const { ci, review: current, conflict } = fingerprints(status, conflicting);
-    // A resolved thread can expose older activity. Keep the high-water mark even across empty windows.
-    const mark = latestSummaryMark(status.latestReview);
-    // With no recoverable ordering, baseline a checked legacy row silently. A modern empty window can receive its first comment.
-    const newer = mark && (prior.latest ? compareByActivity(mark, prior.latest) > 0
-      : due.firstCheck || (due.review === null && !!prior.headOid));
-    const latest = newer ? mark : prior.latest ?? mark;
-    const review = newer || current === due.review ? current : null;
+    const { review, latest } = reviewObservation(due, prior, status, current);
     const changed = ci !== due.ci || review !== due.review || conflict !== due.conflict;
     let detail: ParsedSummary['detail'] = null;
     let legacy = false;
-    if (changed && (ci ?? review ?? conflict) !== null) {
+    if (changed && [ci, review, conflict].some(marker => marker !== null)) {
       const fetched = await this.detailFor(repo, due, status);
       if ('stop' in fetched) return fetched.stop ? 'stop' : 'continue';
       detail = fetched;
@@ -409,6 +403,17 @@ function isHistory(due: Due, status: GithubPrStatus): boolean {
 function fingerprints(status: GithubPrStatus, conflicting: boolean | null): { ci: string | null; review: string | null; conflict: string | null } {
   if (status.state !== 'OPEN') return { ci: null, review: null, conflict: null };
   return { ci: ciFingerprint(status), review: reviewFingerprint(status), conflict: conflictFingerprint({ headOid: status.headOid, conflicting }) };
+}
+
+function reviewObservation(due: Due, prior: ParsedSummary, status: GithubPrStatus, current: string | null) {
+  // A resolved thread can expose older activity. Keep the high-water mark even across empty windows.
+  const mark = latestSummaryMark(status.latestReview);
+  // With no recoverable ordering, baseline a checked legacy row silently. A modern empty window can receive its first comment.
+  const newer = mark && (prior.latest ? compareByActivity(mark, prior.latest) > 0
+    : due.firstCheck || (due.review === null && !!prior.headOid));
+  const latest = newer ? mark : prior.latest ?? mark;
+  const review = newer || current === due.review ? current : null;
+  return { review, latest };
 }
 
 interface SummaryAnnotation {
@@ -634,30 +639,38 @@ function legacyDetail(d: unknown): LegacyDetail | null {
   return failedChecks.length || items.length ? { failedChecks, items } : null;
 }
 
+function legacyTime(value: unknown): value is string {
+  return typeof value === 'string' && timeField(value) && Number.isFinite(Date.parse(value));
+}
+
 // Legacy items saved creation time only. The matching fingerprint carries the last edit.
 function legacyMark(detail: unknown, fingerprint: string | null): SummaryEnvelope['latest'] {
   if (!fingerprint || !isRecord(detail) || !Array.isArray(detail.items)) return undefined;
   const [id, editedAt] = fingerprint.split('@');
-  if (!id || !idField(id) || editedAt === undefined || (editedAt && (!timeField(editedAt) || !Number.isFinite(Date.parse(editedAt))))) return undefined;
-  for (const item of detail.items) {
-    if (isRecord(item) && item.id === id && typeof item.at === 'string' && timeField(item.at) && Number.isFinite(Date.parse(item.at))) {
-      return { id, at: item.at, ...optional('editedAt', editedAt) };
-    }
-  }
-  return undefined;
+  if (!id || !idField(id) || editedAt === undefined || (editedAt && !legacyTime(editedAt))) return undefined;
+  const item = detail.items.find((i: unknown): i is { id: string; at: string } =>
+    isRecord(i) && i.id === id && legacyTime(i.at));
+  return item ? { id, at: item.at, ...optional('editedAt', editedAt) } : undefined;
+}
+
+function savedMark(mark: unknown): SummaryEnvelope['latest'] {
+  if (!isRecord(mark) || typeof mark.id !== 'string' || !idField(mark.id) || typeof mark.at !== 'string' || !timeField(mark.at)) return undefined;
+  const editedAt = typeof mark.editedAt === 'string' && timeField(mark.editedAt) ? { editedAt: mark.editedAt } : {};
+  return { id: mark.id, at: mark.at, ...editedAt };
+}
+
+function savedDeadline(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 function parseSummary(json: string, repo: string, fingerprint: string | null): ParsedSummary {
   try {
     const value: unknown = JSON.parse(json);
     if (!isRecord(value)) return { conflicting: null, detail: null, legacy: false, finalAt: 0 };
-    const finalAt = typeof value.finalAt === 'number' && Number.isFinite(value.finalAt) && value.finalAt > 0 ? value.finalAt : 0;
+    const finalAt = savedDeadline(value.finalAt);
     const conflicting = typeof value.conflicting === 'boolean' ? value.conflicting : null;
     if (Buffer.byteLength(json) > SUMMARY_MAX_BYTES) return { conflicting, detail: null, legacy: false, finalAt };
-    const mark = value.latest;
-    const latest = isRecord(mark) && typeof mark.id === 'string' && idField(mark.id) && typeof mark.at === 'string' && timeField(mark.at)
-      ? { id: mark.id, at: mark.at, ...(typeof mark.editedAt === 'string' && timeField(mark.editedAt) ? { editedAt: mark.editedAt } : {}) }
-      : undefined;
+    const latest = savedMark(value.latest);
     const headOid = typeof value.headOid === 'string' ? value.headOid : undefined;
     if (value.v === SUMMARY_VERSION) {
       return { conflicting, latest, headOid, detail: isV1Detail(value.detail, repo) ? value.detail : null, legacy: false, finalAt };
