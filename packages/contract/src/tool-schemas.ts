@@ -178,6 +178,7 @@ const question = obj({ question: text(`What is asked, ${OWNER_WORDS}; worded dif
   upload,
 });
 const finding = obj({ text: text('What is wrong and what to do about it.') }, {
+  defectClass: text('For each "must" finding on a slice with no unmet check, give a stable lowercase slug such as stale-cache-read (up to 64 letters, digits and hyphens). Reuse it across reviews.'),
   severity: choice(['must', 'small'], '"must" blocks approval; "small" is a fix worth making.'),
   file: str('The file it is in, from the project\'s top folder.'), line: int('The line it is at.', 1),
 });

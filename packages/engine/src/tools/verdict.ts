@@ -7,14 +7,14 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { MOST_LOOK_CLOSELY, type CheckRuling, type LookClosely } from '../pipeline/dual-review';
 import type { ToolCaller, ToolHandler } from './server';
 
-interface Finding { readonly text: string; readonly file?: string; readonly line?: number; readonly severity?: string }
+interface Finding { readonly text: string; readonly file?: string; readonly line?: number; readonly severity?: string; readonly defectClass?: string }
 
 /** Whether a dispatch is a review step's, through its primary key. */
 const IS_REVIEW = "SELECT 1 AS yes FROM step_dispatches WHERE id = ? AND step_type = 'review'";
 const SET_VERDICT = `UPDATE step_dispatches SET verdict = ?1, summary = ?2, findings_json = ?3,
     config_json = CASE
-      WHEN ?4 IS NULL AND ?7 IS NULL AND config_json IS NULL THEN NULL
-      ELSE json_patch(coalesce(config_json, '{}'), json_object('checkRulings', json(?4), 'lookClosely', json(?7))) -- a null clears the key (RFC 7396)
+      WHEN ?4 IS NULL AND ?7 IS NULL AND ?8 IS NULL AND config_json IS NULL THEN NULL
+      ELSE json_patch(coalesce(config_json, '{}'), json_object('checkRulings', json(?4), 'lookClosely', json(?7), 'defectKeys', json(?8))) -- a null clears the key (RFC 7396)
     END,
     updated_at = ?5
   WHERE id = ?6 AND step_type = 'review' AND ended_at IS NULL
@@ -51,6 +51,27 @@ const findingLine = ({ text, file, line: at, severity }: Finding): string =>
   [severity ? `[${severity}]` : '', file ? `${file}${at === undefined ? '' : `:${at}`}` : '', text].filter(Boolean).join(' ');
 /** A check ruled not met is a finding too, so the repair sees why. */
 const unmet = ({ checkId, met, reason }: CheckRuling): string[] => (met ? [] : [`Acceptance check ${checkId} is not met${reason ? `: ${reason}` : ''}`]);
+
+// Keep each reviewer's evidence separate until settlement chooses the primary. Historical findings stay plain lines.
+function defectKeys(findings: readonly Finding[], rulings: readonly CheckRuling[]): string[] {
+  const keys = new Set<string>();
+  for (const { checkId, met } of rulings) {
+    if (met) continue;
+    if (checkId.length > 128) throw new Error('Unmet check IDs must fit in 128 characters');
+    keys.add(`check:${checkId}`);
+  }
+  if (!keys.size) {
+    for (const { severity, defectClass } of findings) {
+      if (severity !== 'must') continue;
+      if (!defectClass || defectClass.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(defectClass)) {
+        throw new Error('Each must finding without an unmet check needs a lowercase defectClass such as stale-cache-read (up to 64 characters)');
+      }
+      keys.add(`class:${defectClass}`);
+    }
+  }
+  if (keys.size > 32) throw new Error('A verdict can identify at most 32 distinct blockers');
+  return [...keys].sort();
+}
 
 /** Why an approval is refused: it names a blocking finding or an unmet check, so `changes_needed` is the verdict that fits. Null when the verdict is consistent. */
 function contradiction(verdict: ReviewVerdict, findings: readonly Finding[], rulings: readonly CheckRuling[]): string | null {
@@ -89,18 +110,18 @@ export function verdictTool(conn: SqlConnection, now: () => number = Date.now): 
     const looks = lookClosely(args.lookClosely);
     const refused = contradiction(verdict, raw, rulings);
     if (refused) throw new Error(refused);
-    const findings = [...raw.map(findingLine), ...rulings.flatMap(unmet)];
     const { dispatchId } = caller;
     const written = dispatchId !== null && conn.transaction(() => {
+      const hasSlice = (conn.prepare(HAS_SLICE).get(dispatchId) as { yes: number } | undefined)?.yes === 1;
+      const keys = hasSlice ? defectKeys(raw, rulings) : [];
+      const findings = [...raw.map(findingLine), ...rulings.flatMap(unmet)];
       const at = now();
       const row = conn.prepare(SET_VERDICT).get(
         verdict, summary, findings.length > 0 ? JSON.stringify(findings) : null, rulings.length > 0 ? JSON.stringify(rulings) : null, at, dispatchId,
-        looks.length > 0 ? JSON.stringify(looks) : null,
+        looks.length > 0 ? JSON.stringify(looks) : null, keys.length > 0 ? JSON.stringify(keys) : null,
       ) as { parallel: number } | undefined;
       if (!row) return false;
-      // Without a slice there are no checks: an unmet ruling still reaches the findings above, and nothing else is written.
-      const sliceRulings = (conn.prepare(HAS_SLICE).get(dispatchId) as { yes: number } | undefined)?.yes === 1 ? rulings : [];
-      recordChecks(conn, dispatchId, row.parallel === 1, sliceRulings, at);
+      if (hasSlice) recordChecks(conn, dispatchId, row.parallel === 1, rulings, at);
       conn.changed('step_dispatches', dispatchId);
       return true;
     });
