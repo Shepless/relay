@@ -49,7 +49,7 @@ const MILESTONE_DONE = `SELECT 1 FROM milestones AS m WHERE m.id = ? AND EXISTS 
   AND NOT EXISTS (SELECT 1 FROM slices AS o WHERE o.milestone_id = m.id
     AND (o.state NOT IN ('completed', 'released') OR (o.state = 'completed' AND NOT (${readySlice('o')}))))`;
 
-export function milestoneReady(conn: SqlConnection, id: string): boolean {
+function milestoneReady(conn: SqlConnection, id: string): boolean {
   return conn.prepare(MILESTONE_DONE).get(id) !== undefined;
 }
 

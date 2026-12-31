@@ -1,7 +1,9 @@
 // The one way a slice's lifecycle row changes: the contract's transition allowlist, checked inside the caller's
 // `BEGIN IMMEDIATE`, with its audit event written in the same transaction.
 import { assertTransition, describeProblem, ownerLabel, problem, type HoldCode, type LifecycleState, type RpcOutput } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { BlobStore, DomainEventsStore, type SqlConnection } from '@relay-v3/storage';
+import { tmpdir } from 'node:os';
+import { joinBatches, recordOutcome } from './outcomes';
 
 /** A hold's structured detail, keyed by its unified code, for a screen to act on. */
 export type HoldDetail = NonNullable<RpcOutput<'pipeline.slice'>['holdDetail']>;
@@ -35,7 +37,16 @@ export interface Move {
   readonly data?: unknown;
 }
 
-const SELECT_SLICE = 'SELECT state, current_step AS step FROM slices WHERE id = ?';
+interface Prior {
+  state: LifecycleState;
+  step: string | null;
+  hold: HoldCode | null;
+  milestone: string | null;
+  batch: string | null;
+}
+
+const SELECT_SLICE = `SELECT state, current_step AS step, hold_code AS hold,
+  milestone_id AS milestone, batch_id AS batch FROM slices WHERE id = ?`;
 const UPDATE_SLICE = `UPDATE slices SET state = ?, current_step = ?, hold_code = ?, hold_message = ?, hold_since = ?,
     hold_detail_json = ?, updated_at = ?
   WHERE id = ?`;
@@ -90,13 +101,13 @@ function holdColumns(given: Hold | null, at: number): [string | null, string | n
 }
 
 /**
- * Applies `move` and returns the slice's state after it. Must run inside `conn.transaction()` (it throws outside
+ * Applies `move` and returns both sides of the transition. Must run inside `conn.transaction()` (it throws outside
  * one), so the move, its event and whatever runtime the caller writes beside it commit or roll back together.
  * Throws when the slice does not exist, is not in `move.from`, or the move is not in the allowlist.
  */
-export function writeMove(conn: SqlConnection, move: Move): LifecycleState {
+function applyMove(conn: SqlConnection, move: Move) {
   conn.changed('slices', move.sliceId);
-  const row = conn.prepare(SELECT_SLICE).get(move.sliceId) as { state: LifecycleState; step: string | null } | undefined;
+  const row = conn.prepare(SELECT_SLICE).get(move.sliceId) as Prior | undefined;
   if (!row) throw problem('slice_gone', undefined, `No slice ${move.sliceId}`);
   if (move.from !== undefined && row.state !== move.from) {
     throw problem('slice_changed', undefined, `Slice ${move.sliceId} is ${row.state}, not ${move.from}: ${move.event} does not apply`);
@@ -110,29 +121,75 @@ export function writeMove(conn: SqlConnection, move: Move): LifecycleState {
     move.sliceId, move.runId ?? null, move.dispatchId ?? null, move.event,
     row.state, to, data, move.at,
   );
+  return { row, to };
+}
+
+/** A row in a multi-slice queue or resume. Join the whole set after assigning its final queue origins. */
+export function writeMove(conn: SqlConnection, move: Move): LifecycleState {
+  return applyMove(conn, move).to;
+}
+
+interface MoveContext {
+  readonly blobs?: Pick<BlobStore, 'put'>;
+  readonly target?: string;
+}
+
+type PrepareTargets = (conn: SqlConnection, candidates: Set<string>, at: number) => { readonly reached: readonly string[] };
+type Blobs = MoveContext['blobs'];
+
+/** A runner settles one slice per write. Dispatch and step changes alone have no domain effect. */
+export function settleMove(conn: SqlConnection, move: Move, context: MoveContext, prepareTargets: PrepareTargets): LifecycleState {
+  const { blobs } = context;
+  const { row, to } = applyMove(conn, move);
+  const { sliceId, at, hold } = move;
+  if (row.state === to && row.hold === (hold ? hold.code : null)) return to;
+
+  if (hold && hold.code !== row.hold) {
+    const generation = conn.prepare('SELECT wait_generation FROM slices WHERE id = ?').get(sliceId)!.wait_generation;
+    events(conn, blobs).record({ kind: 'slice.held', scope: hold.code, subject: sliceId,
+      occurrence: String(generation), occurredAt: at, schemaVersion: 1, payload: {} }, []);
+    recordOutcome(conn, sliceId, 'held', at, blobs);
+  } else if (to === 'completed' && row.state !== to) {
+    complete(conn, move, row, context, prepareTargets);
+  } else if (to === 'planned') {
+    recordOutcome(conn, sliceId, 'put back', at, blobs);
+  }
+  if (row.hold && !hold && resumesBatch(to)) {
+    joinBatches(conn, [sliceId], at, 'resume');
+  }
   return to;
 }
 
-/** A move's news: the slice is now held, or done. */
-export type Outcome = 'completed' | 'held';
+function resumesBatch(state: LifecycleState): boolean {
+  return state === 'active' || state === 'queued' || state === 'completed';
+}
 
-/** Writes down a slice's outcome inside the transaction that makes it; answers what to do once that committed. */
-export type Report = (sliceId: string, outcome: Outcome) => () => void;
+// Inline facts only. Large closing reports are stored by recordOutcome.
+function events(conn: SqlConnection, blobs: Blobs): DomainEventsStore {
+  return new DomainEventsStore(conn, blobs instanceof BlobStore ? blobs : new BlobStore(tmpdir(), 0));
+}
 
-/**
- * `conn.transaction()` for moves whose news is told: each hold or completion in `heard` that `work` writes is reported
- * inside the same transaction, so the move and its report commit or roll back together.
- */
-export function commitMoves<T>(
-  conn: SqlConnection, report: Report, heard: readonly Outcome[], work: (write: (move: Move) => LifecycleState) => T,
-): T {
-  const after: (() => void)[] = [];
-  const result = conn.transaction(() => work((move) => {
-    const to = writeMove(conn, move);
-    const outcome = move.hold ? 'held' : move.to === 'completed' ? 'completed' : null;
-    if (outcome && heard.includes(outcome)) after.push(report(move.sliceId, outcome));
-    return to;
-  }));
-  for (const run of after) run();
-  return result;
+function complete(conn: SqlConnection, { sliceId, at, runId }: Move, { milestone, batch }: Prior, { blobs, target }: MoveContext, prepareTargets: PrepareTargets): void {
+  if (!runId) throw new Error('A completion needs its run');
+  const store = events(conn, blobs);
+  const grouped = batch !== null && conn.prepare('SELECT 1 FROM slices WHERE batch_id = ? AND id <> ? LIMIT 1').get(batch, sliceId) !== undefined;
+  // A standalone Quick's completion is itself the summary captured by recordOutcome.
+  if (milestone || grouped) {
+    store.record({ kind: 'slice.completed', scope: milestone ? 'milestone' : 'batch', subject: sliceId,
+      occurrence: runId, occurredAt: at, schemaVersion: 1, payload: { milestone, batch } }, []);
+  }
+  const reached = milestone && prepareTargets(conn, new Set([milestone]), at).reached.length > 0;
+  recordOutcome(conn, sliceId, 'completed', at, blobs);
+  if (!milestone) return;
+
+  // A simultaneous close combines the two sections in the milestone's mail. Keep the batch fact independently.
+  if (grouped && !conn.prepare('SELECT 1 FROM slices WHERE batch_id = ? LIMIT 1').get(batch)
+    && conn.prepare("SELECT 1 FROM domain_events WHERE kind = 'milestone.completed' AND subject = ? AND occurrence = ?").get(milestone, runId)) {
+    store.record({ kind: 'batch.completed', subject: batch, occurrence: batch, occurredAt: at,
+      schemaVersion: 1, payload: { milestone, runId } }, []);
+  }
+  if (reached) {
+    store.record({ kind: 'milestone.target_reached', subject: milestone, occurrence: runId, occurredAt: at,
+      schemaVersion: 1, payload: { target } }, []);
+  }
 }

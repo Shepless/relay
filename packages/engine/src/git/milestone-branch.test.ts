@@ -380,14 +380,15 @@ test('a slice landed on the milestone branch after its pull request was opened s
     { id: 's1', landed: 'main', f: sh(repo.repo, 'rev-parse', `${head}^`), t: head }, { id: 's2', landed: BRANCH, f: head, t: later },
   ]);
   expect(conn.prepare("SELECT pr_state AS state FROM milestones WHERE id = 'm1'").get()).toEqual({ state: 'merged' });
-  expect(transitions(conn)).toEqual(['pr.merged']);
+  const merged = ['slice.completed', 'milestone.completed', 'slice.completed', 'milestone.completed', 'pr.merged'];
+  expect(transitions(conn)).toEqual(merged);
   expect(conn.prepare('SELECT id FROM releases').all()).toEqual([]);
   await worktrees.removeMilestoneWorktree('m1');
   expect(sh(repo.repo, 'branch', '--list', BRANCH)).toBe('');
   expect(await landMilestoneBranch(deps, 'm1', 'direct', never)).toMatchObject({ ok: false, reason: expect.stringContaining('Cannot verify') });
   expect(sh(repo.repo, 'branch', '--list', BRANCH)).toBe('');
   expect(conn.prepare("SELECT landed_branch FROM slices WHERE id = 's2'").get()).toEqual({ landed_branch: BRANCH });
-  expect(transitions(conn)).toEqual(['pr.merged']);
+  expect(transitions(conn)).toEqual(merged);
   expect(conn.prepare('SELECT id FROM releases').all()).toEqual([]);
   sh(repo.repo, 'branch', BRANCH, later);
   // What is left still lands. Stop after the commit, before any driver prepares the release.
@@ -396,7 +397,7 @@ test('a slice landed on the milestone branch after its pull request was opened s
   const live = openProjectDatabase(db);
   try {
     expect(await syncOpenPrStates({ ...deps, conn: live, worktrees: testWorktrees(live, repo.root, repo.repo) })).toMatchObject({ settled: 0 });
-    expect(transitions(live)).toEqual(['pr.merged', 'milestone.landed', 'milestone.target_reached']);
+    expect(transitions(live)).toEqual([...merged, 'milestone.landed', 'milestone.target_reached']);
     expect(live.prepare(`SELECT r.state, count(s.id) AS members FROM releases r LEFT JOIN slices s ON s.release_id = r.id
       GROUP BY r.id`).all()).toEqual([{ state: 'pending', members: 2 }]);
   } finally { live.db.close(); }

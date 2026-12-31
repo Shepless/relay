@@ -5,7 +5,7 @@ import { isId, plainLabel, problem, type EngineToServer, type ReviewVerdict, typ
 import { EfficiencyStore, readProjectChecks, moveLinkToPlan, RevisionConflict, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { clearJobRefs } from '../git/bundle';
 import type { MergeQueue } from '../git/merge-queue';
-import { landMilestoneBranch, milestoneReady, prepareTargets, syncOpenPrStates, type PrSync, type MergedPullRequests, type WaitingPullRequest } from '../git/milestone-branch';
+import { landMilestoneBranch, prepareTargets, syncOpenPrStates, type PrSync, type MergedPullRequests, type WaitingPullRequest } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
 import type { ImageOverrides } from '../release/publish-plan';
 import type { ReleaseAdapters, ReleaseRunnerOptions } from '../release/runner';
@@ -14,7 +14,7 @@ import { parallelSlicesOf, type Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
 import { approves } from './dual-review';
 import { MergeCoalesce } from './merge-coalesce';
-import { commitMoves, told, writeMove, type Report, type UnifiedHold } from './fsm';
+import { settleMove, told, writeMove, type Move, type UnifiedHold } from './fsm';
 import type { AbTestRunner } from './abtest-runner';
 import { LEAD_CHAT, type PlaybookRunner } from './playbook-runner';
 import { quickFileHints, quickIntent, quickTaskId, quickTitle } from './quick-task';
@@ -23,7 +23,7 @@ import { busyWorkspaceHold, missingWorkspaceHold, pairedWorkflow, pairedWorkOf }
 import { nextStep, WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { LandingWatch, type LandingEnd } from './landing-watch';
-import { joinBatches, recordOutcome } from './outcomes';
+import { joinBatches } from './outcomes';
 import { addRevertSlice } from './revert';
 import { reconcileAfterRestart, RuntimeStore, type SliceRuntime } from './runtime';
 import { reapActiveProcesses, sweepStaleDispatches } from './watchdog';
@@ -232,6 +232,10 @@ export class PipelineCoordinator {
   /** Merged pull requests the last sync that reached GitHub had to leave open; kept through a failed one, as they are still merged. */
   private waitingPrs: readonly WaitingPullRequest[] = [];
 
+  private settle(move: Move) {
+    return settleMove(this.conn, move, this.options, prepareTargets);
+  }
+
   constructor(private readonly options: CoordinatorOptions) {
     const { conn } = options;
     this.conn = conn;
@@ -240,7 +244,9 @@ export class PipelineCoordinator {
     // Read at each failure, so a replan runs on the host's workflows as last pushed (they arrive after the engine starts).
     this.coalesce = new MergeCoalesce({ conn, now: this.now, mergeQueue: options.mergeQueue });
     this.runner = new WorkflowRunner({
-      conn, adapters: options.steps, now: this.now, report: this.report, beforeMerge: (rt) => this.beforeMerge(rt),
+      conn, adapters: options.steps, now: this.now, ...(options.blobs ? { blobs: options.blobs } : {}),
+      get target() { return options.worktrees.project.mainBranch; },
+      beforeMerge: (rt) => this.beforeMerge(rt),
       get replanStep() { return replanStepOf(options.snapshots()); },
     });
     this.releases = new Releases({
@@ -618,7 +624,7 @@ export class PipelineCoordinator {
     if (!isId('milestone', milestoneId)) throw new Error(`randomUUID gave a non-canonical id ${milestoneId}`);
     const next = roadmap.promoteQuickTask(sliceId, revision, { id: milestoneId, title: milestoneTitle ?? task.title, ...roadmap.nextMilestone() },
       () => {
-        writeMove(this.conn, { sliceId, event: 'promoted', at: this.now() });
+        this.settle({ sliceId, event: 'promoted', at: this.now() });
         moveLinkToPlan(this.conn, sliceId, milestoneId);
       });
     return { milestoneId, sliceId, revision: next };
@@ -654,8 +660,7 @@ export class PipelineCoordinator {
   private unqueue(sliceId: string): void {
     const at = this.now();
     this.conn.transaction(() => {
-      writeMove(this.conn, { sliceId, event: 'unqueued', from: 'queued', to: 'planned', at });
-      recordOutcome(this.conn, sliceId, 'put back', at, this.options.blobs);
+      this.settle({ sliceId, event: 'unqueued', from: 'queued', to: 'planned', at });
     });
   }
 
@@ -663,12 +668,12 @@ export class PipelineCoordinator {
   private async stop(sliceId: string, actor: StopActor = 'owner'): Promise<void> {
     this.building(sliceId);
     const reason = STOP_REASON[actor];
-    await this.halt(sliceId, () => commitMoves(this.conn, this.report, ['held'], (write) => {
+    await this.halt(sliceId, () => this.conn.transaction(() => {
       const rt = this.building(sliceId);
       const at = this.now();
       this.runtime.saveCounters(sliceId, { ...rt, nextRetryAt: null, mergeQueueSeq: null }, at);
       if (Number(this.conn.prepare(STOP_RUN).run(at, rt.runId).changes) > 0) this.conn.changed('runs', rt.runId);
-      write({ sliceId, event: 'stopped', at, runId: rt.runId, hold: { code: 'stopped', reason } });
+      this.settle({ sliceId, event: 'stopped', at, runId: rt.runId, hold: { code: 'stopped', reason } });
     }), reason);
     this.options.mergeQueue.resume();
     this.pump();
@@ -679,8 +684,7 @@ export class PipelineCoordinator {
     const runId = await this.halt(sliceId, () => this.conn.transaction(() => {
       const at = this.now();
       const run = this.runtime.load(sliceId)?.runId ?? null;
-      writeMove(this.conn, { sliceId, event: 'put_back', to: 'planned', step: null, hold: null, runId: run, at, data: { reason } });
-      recordOutcome(this.conn, sliceId, 'put back', at, this.options.blobs);
+      this.settle({ sliceId, event: 'put_back', to: 'planned', step: null, hold: null, runId: run, at, data: { reason } });
       if (run !== null) {
         this.conn.prepare(STOP_RUN).run(at, run);
         this.conn.prepare(FORGET_RUNTIME).run(sliceId);
@@ -712,9 +716,7 @@ export class PipelineCoordinator {
     const state = this.conn.transaction(() => {
       const at = this.now();
       if (!this.runtime.load(sliceId)) {
-        const queued = writeMove(this.conn, { sliceId, event: 'retry', from: 'queued', at, hold: null });
-        joinBatches(this.conn, [sliceId], at, 'resume');
-        return queued;
+        return this.settle({ sliceId, event: 'retry', from: 'queued', at, hold: null });
       }
       const building = this.building(sliceId);
       assertHeldAtStep(sliceId, building);
@@ -737,8 +739,7 @@ export class PipelineCoordinator {
       };
       this.runtime.saveCounters(sliceId, counters, at);
       this.runtime.reopenRun(rt.runId, at);
-      writeMove(this.conn, { sliceId, at, runId: rt.runId, hold: null, ...restartMove(rt.currentStep, plan) });
-      joinBatches(this.conn, [sliceId], at, 'resume');
+      this.settle({ sliceId, at, runId: rt.runId, hold: null, ...restartMove(rt.currentStep, plan) });
       return leavesQueue ? 'requeued' : 'active';
     });
     if (state === 'queued') return this.pump();
@@ -903,7 +904,7 @@ export class PipelineCoordinator {
   /** Starts one queued slice and drives it, or holds it; true when it was held. */
   private startQueued(id: string, found: Workflow | undefined, slug: string, availability: Availability): boolean {
     const { hold, workflow, paired } = this.queuedHold(id, found, slug, availability);
-    if (hold) commitMoves(this.conn, this.report, ['held'], (write) => write({ sliceId: id, event: 'hold', at: this.now(), hold }));
+    if (hold) this.conn.transaction(() => this.settle({ sliceId: id, event: 'hold', at: this.now(), hold }));
     else if (workflow) {
       this.runner.start(id, workflow, paired ?? undefined);
       this.drive(id);
@@ -1003,26 +1004,22 @@ export class PipelineCoordinator {
     const rt = this.runtime.load(sliceId);
     if (!rt || rt.state !== 'active' || rt.hold !== null) return false;
     const hold = routeHold(this.conn, rt, availability, replanStepOf(this.options.snapshots()));
-    if (hold) commitMoves(this.conn, this.report, ['held'], (write) => write({ sliceId, event: 'hold', runId: rt.runId, at: this.now(), hold }));
+    if (hold) this.conn.transaction(() => this.settle({ sliceId, event: 'hold', runId: rt.runId, at: this.now(), hold }));
     return hold !== null;
   }
 
   private async completed(sliceId: string): Promise<void> {
-    const runId = this.runtime.load(sliceId)?.runId;
-    if (runId) await this.options.worktrees.removeForRun(runId);
-    const milestoneId = this.milestoneOf(sliceId);
-    if (milestoneId && milestoneReady(this.conn, milestoneId)) this.options.onMilestoneCompleted?.();
+    // Observe the committed edge. A later PR may change readiness while the worktree is being removed.
+    const result = this.conn.prepare(`SELECT p.run_id AS runId, r.id AS pending, e.event_id AS reached
+      FROM slices s JOIN pipeline_runtime p ON p.slice_id = s.id
+      LEFT JOIN releases r ON r.id = s.release_id AND r.state = 'pending'
+      LEFT JOIN domain_events e ON e.kind = 'milestone.target_reached' AND e.subject = s.milestone_id AND e.occurrence = p.run_id
+      WHERE s.id = ?`).get(sliceId);
+    if (result?.pending) this.prepareRelease(String(result.pending));
+    if (result?.runId) await this.options.worktrees.removeForRun(String(result.runId));
+    if (result?.reached) this.options.onMilestoneCompleted?.();
     this.options.onMerged?.();
   }
-
-  // The queue records Git provenance while the slice is active. Only completion can make it releasable.
-  private readonly report: Report = (sliceId, outcome) => {
-    const releaseId = outcome === 'completed' ? this.releases.sliceDone(sliceId) : null;
-    recordOutcome(this.conn, sliceId, outcome, this.now(), this.options.blobs);
-    return () => {
-      if (releaseId) this.prepareRelease(releaseId);
-    };
-  };
 
   /** Only drive a release after its landing transaction has committed. */
   readonly pullRequestsMerged = (merged: MergedPullRequests, effects: ReturnType<typeof prepareTargets> = this.readyAfterMerge(merged)): void => {

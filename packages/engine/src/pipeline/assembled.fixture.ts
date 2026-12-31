@@ -52,6 +52,11 @@ interface AssembledEngine {
   crashClose(): void;
 }
 
+export function pipelineFacts(conn: SqlConnection) {
+  return conn.prepare(`SELECT kind, subject, json_extract(payload_json, '$.scope') AS scope
+    FROM domain_events ORDER BY sequence`).all();
+}
+
 // Capture what a reader sees at the first qualifying commit, before a later write can hide a partial result.
 export function firstSliceCommit<T>(conn: ReturnType<typeof openProjectDatabase>, read: () => T | undefined): () => T | undefined {
   let snapshot: T | undefined;

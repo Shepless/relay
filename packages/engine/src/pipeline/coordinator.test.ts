@@ -17,7 +17,7 @@ import { rpc, seedPrimaryLead } from '../views/fixture';
 import { workRailSource } from '../views/work-rail';
 import { liveAdapters } from './adapters';
 import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
-import { firstSliceCommit } from './assembled.fixture';
+import { firstSliceCommit, pipelineFacts } from './assembled.fixture';
 import { addSlice, drive, idleMergeQueue, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
 import { RemoteJobError } from './remote-jobs';
 import type { StepAdapter, StepAdapters } from './runner';
@@ -270,11 +270,18 @@ describe('Work mutations run live through relay-engine', () => {
       await e.session.receive({ type: 'view.sub', subId: view.name, view: { ...view, projectId: 'p1' } });
     }
 
-    const completion = firstSliceCommit(e.conn, () => e.conn.prepare(`SELECT r.state FROM slices s
-      LEFT JOIN releases r ON r.id = s.release_id WHERE s.id = ? AND s.state = 'completed'`).get(ids.s1));
+    const completion = firstSliceCommit(e.conn, () => {
+      const row = e.conn.prepare(`SELECT r.state FROM slices s LEFT JOIN releases r ON r.id = s.release_id
+        WHERE s.id = ? AND s.state = 'completed'`).get(ids.s1);
+      return row && { ...row, facts: pipelineFacts(e.conn) };
+    });
     expect(await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never })).toEqual({ queued: [ids.s1] });
     await until(() => releaseState(e) === 'awaiting_gate', true);
-    expect(completion()).toEqual({ state: 'pending' });
+    expect(completion()).toEqual({ state: 'pending', facts: [
+      { kind: 'slice.completed', subject: ids.s1, scope: 'milestone' },
+      { kind: 'milestone.completed', subject: M1, scope: null },
+      { kind: 'milestone.target_reached', subject: M1, scope: null },
+    ] });
 
     expect(e.calls).toEqual(['build', 'merge']);
     await until(() => (e.view('releases') as { releases: { state: string }[] } | undefined)?.releases[0]?.state === 'awaiting_gate');
@@ -474,6 +481,37 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.milestonesCompleted()).toBe(1);
     await until(() => releaseState(e) === 'awaiting_gate', true);
     expect(e.conn.prepare('SELECT milestone_id AS milestoneId FROM releases').get()).toEqual({ milestoneId: M1 });
+  });
+
+  test('a final gate records quiet moves and rolls back the entire completion if its last event fails', async () => {
+    const conn = testProject();
+    try {
+      const runner = testRunner(conn, scriptedAdapters().adapters);
+      addSlice(conn, 's1');
+      runner.start('s1', { ...gated, steps: [{ ...HUMAN_GATE, enabled: true }] });
+      await runner.run('s1');
+      const gate = { kind: 'slice.held', subject: 's1', scope: 'waiting_owner' };
+      expect(pipelineFacts(conn)).toEqual([gate]);
+      conn.db.exec(`UPDATE project_settings SET release_policy = 'auto_on_milestone';
+        CREATE TRIGGER reject_target BEFORE INSERT ON domain_events WHEN NEW.kind = 'milestone.target_reached'
+        BEGIN SELECT RAISE(ABORT, 'cannot save target'); END`);
+      expect(() => runner.resolveGate('s1', true)).toThrow('cannot save target');
+      expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', hold: { code: 'waiting_owner' } });
+      expect(pipelineFacts(conn)).toEqual([gate]);
+      expect(conn.prepare("SELECT kind FROM pipeline_events WHERE to_state = 'completed'").all()).toEqual([]);
+      expect(conn.prepare('SELECT id FROM releases').all()).toEqual([]);
+      expect(conn.prepare('SELECT event_id FROM event_deliveries').all()).toEqual([]);
+      conn.db.exec('DROP TRIGGER reject_target');
+      runner.resolveGate('s1', true);
+      expect(conn.prepare('SELECT listener FROM event_deliveries').all()).toEqual([{ listener: 'lead' }]);
+      expect(pipelineFacts(conn)).toEqual([
+        gate, { kind: 'slice.completed', subject: 's1', scope: 'milestone' },
+        { kind: 'milestone.completed', subject: 'm1', scope: null },
+        { kind: 'milestone.target_reached', subject: 'm1', scope: null },
+      ]);
+    } finally {
+      conn.db.close();
+    }
   });
 
   test("the owner's answers at a gate and at a held failure move the slice on", async () => {
@@ -1246,7 +1284,13 @@ describe('liveAdapters', () => {
     pulls.push({ number: 5, url: 'u5', state: gh, headRefName: 'h', baseRefName: 'main', ...(gh === 'MERGED' ? { headRefOid: sh(e.repo, 'rev-parse', 'M1/engine'), mergeCommit: { oid: squash } } : {}) });
     e.conn.prepare('DROP TRIGGER gate_waits').run();
     e.conn.prepare('UPDATE project_settings SET release_policy = ? WHERE id = 1').run(policy);
-    e.conn.prepare("UPDATE slices SET pr_number = 5, pr_url = 'https://github.com/O/R/pull/5', pr_state = 'open' WHERE id = ?").run(ids.s1);
+    e.conn.prepare("UPDATE slices SET state = 'queued', pr_number = 5, pr_url = 'https://github.com/O/R/pull/5', pr_state = 'open' WHERE id = ?").run(ids.s1);
+    const runner = testRunner(e.conn, scriptedAdapters().adapters);
+    runner.start(ids.s1, docs);
+    await runner.run(ids.s1);
+    const completed = ['slice.completed', 'milestone.completed'];
+    expect(pipelineFacts(e.conn).map(row => row.kind)).toEqual(completed);
+
     const pull = { type: 'handoff.pull', repo: 'o/r', prNumber: 5, generation: 3 } as const;
     const deliver = async (outcome: string) => {
       const start = e.sent.length;
@@ -1262,6 +1306,9 @@ describe('liveAdapters', () => {
     }
     await deliver('reconciled');
     await deliver('unlinked');
+    expect(pipelineFacts(e.conn).map(row => row.kind)).toEqual([
+      ...completed, ...(settled === 'merged' ? ['pr.merged', 'milestone.target_reached'] : ['pr.closed']),
+    ]);
 
     expect(e.conn.prepare('SELECT pr_state AS state FROM slices WHERE id = ?').get(ids.s1)).toEqual({ state: settled });
     expect(sh(e.repo, 'rev-parse', 'main')).toBe(settled === 'merged' ? squash : before);
@@ -1547,10 +1594,18 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
   ] as const)('a batch of %s sends one closing note', async (_case, names, note) => {
     const { e, mail, build, finished } = await leadEngine();
     await build(names);
+    const batch = e.conn.prepare('SELECT batch_id FROM slices WHERE id = ?').get(ids.s1)!.batch_id;
     await e.connect();
     await finished(...names);
 
     expect(mail()).toEqual([expect.stringMatching(note) as string]);
+    const facts = pipelineFacts(e.conn);
+    expect(facts.filter(row => row.kind === 'batch.completed')).toEqual([{ kind: 'batch.completed', subject: batch, scope: null }]);
+    expect(facts.map(row => row.kind).sort()).toEqual([
+      'batch.completed', ...(names.length === 3 ? ['milestone.completed', 'milestone.target_reached'] : []),
+      ...names.map(() => 'slice.completed'),
+    ]);
+    expect(e.conn.prepare("SELECT count(*) AS n FROM event_deliveries WHERE listener = 'lead'").get()).toEqual({ n: 1 });
     expect(e.mailed).toEqual([]);
   });
 
@@ -1565,8 +1620,11 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
     expect(mail()).toHaveLength(2);
     expect(mail()).toContainEqual(expect.stringMatching(/^Slice "Slice s1" completed in \w+\.$/));
     expect(mail()).toContainEqual(expect.stringContaining('2 done, 0 held, 0 put back'));
-    expect(e.conn.prepare("SELECT kind FROM domain_events WHERE kind IN ('slice.completed','milestone.completed','batch.completed') ORDER BY kind").all())
-      .toEqual([{ kind: 'milestone.completed' }, { kind: 'slice.completed' }]);
+    expect(pipelineFacts(e.conn).filter(row => row.kind === 'slice.completed').sort((a, b) => String(a.subject).localeCompare(String(b.subject)))).toEqual([
+      { kind: 'slice.completed', subject: ids.s1, scope: 'standalone_quick' },
+      { kind: 'slice.completed', subject: ids.s2, scope: 'milestone' },
+      { kind: 'slice.completed', subject: ids.s3, scope: 'milestone' },
+    ]);
   });
 
   test('a hold is included only when the rest finishes', async () => {
@@ -1579,7 +1637,7 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
   });
 
   test('work queued behind a held slice, however indirectly, is stopped: one summary names every blocker', async () => {
-    const { e, mail, build } = await leadEngine(ALL, { build: [BLOCKED] }, [['s2', 's1'], ['s3', 's2']]);
+    const { e, mail, build, finished } = await leadEngine({ ...ALL, s1: 'research' }, { investigate: [BLOCKED] }, [['s2', 's1'], ['s3', 's2']]);
     await build(['s1', 's2', 's3']);
     await e.connect();
     await until(() => mail().length > 0);
@@ -1588,6 +1646,20 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
     expect(mail()[0]).toContain('0 done, 3 held, 0 put back.');
     expect(mail()[0]).toContain(`Slice s1 (${ids.s1}): Which way?`);
     for (const name of ['s2', 's3'] as const) expect(mail()[0]).toContain(`Slice ${name} (${ids[name]}): Waiting on Slice s1 (${ids.s1}): Which way?`);
+
+    const closures = () => pipelineFacts(e.conn).filter(row => row.kind === 'batch.completed').map(row => row.subject);
+    const first = closures();
+    expect(first).toHaveLength(1);
+    await rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s1 as never, settle: 'accept' });
+    expect(state(e, 's1')).toBe('completed');
+    const members = e.conn.prepare('SELECT id, batch_id AS batch FROM slices WHERE batch_id IS NOT NULL ORDER BY position').all();
+    const batch = members[0]?.batch;
+    expect(batch).toBeTruthy();
+    expect(first).not.toContain(batch);
+    expect(members).toEqual([{ id: ids.s2, batch }, { id: ids.s3, batch }]);
+    await finished('s2', 's3');
+    expect(closures()).toEqual([...first, batch]);
+    expect(mail()).toEqual([expect.any(String), expect.stringContaining('2 done, 0 held, 0 put back')]);
   });
 
   test.each(['put back', 'unqueued'] as const)('the last moving slice being %s closes the batch, unless a quota hold is still to be retried', async (how) => {

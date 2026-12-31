@@ -1,11 +1,12 @@
 // The flat step-table workflow runner: one workflow row after another, each step type handled by an injected
 // adapter, every move committed with its runtime in one `BEGIN IMMEDIATE` so a restart resumes where it stopped.
 import { describeProblem, problem, type DispatchId, type MergePhase, type ReviewVerdict, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { prepareTargets } from '../git/milestone-branch';
 import { checksSignOffHold, isChecksSignOff, unruledChecks } from './acceptance-gate';
 import { approves, hasFallbackSlot, mergeCheckRulings, mergeLookClosely, mergeRulings, reviewerCount, reviewRound } from './dual-review';
-import { commitMoves, holdOf, stepLabel, writeMove, type HoldDetail, type Move, type Outcome, type Report, type UnifiedHold } from './fsm';
+import { holdOf, settleMove, stepLabel, type HoldDetail, type Move, type UnifiedHold } from './fsm';
 import { isMergeRepair, isRunnerAbort, laneOf, onFailure, REPLAN, recheckStep, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
 import { attachPaired } from './paired';
 import { RemoteJobError } from './remote-jobs';
@@ -78,8 +79,8 @@ export interface RunnerOptions {
   /** The `architecture` workflow's `design` step: the models the one replan runs on. Null: replan holds for the owner. */
   readonly replanStep: WorkflowStep | null;
   readonly now?: () => number;
-  /** Told of each hold or completion a drive or accept makes, inside its transaction. */
-  readonly report?: Report;
+  readonly blobs?: Pick<BlobStore, 'put'>;
+  readonly target?: string;
   /** Asked before the merge at the head of the queue is dispatched: what `advance` answers instead, or null to go ahead. */
   readonly beforeMerge?: (rt: SliceRuntime) => Promise<Advance | null>;
 }
@@ -192,30 +193,14 @@ export class WorkflowRunner {
   private readonly busy = new Set<string>();
   /** Dispatches being interrupted (the engine drains, the owner stops), with why: they end `interrupted`, never failed. */
   private readonly interrupting = new Map<string, string>();
-  /** How the running transaction moves a slice: inside `commit`, also reporting what it makes of it. */
-  private write: (move: Move) => void;
-
   constructor(private readonly options: RunnerOptions) {
     this.conn = options.conn;
     this.store = new RuntimeStore(options.conn);
     this.now = options.now ?? Date.now;
-    this.write = this.writeQuietly;
   }
 
-  private readonly writeQuietly = (move: Move): void => void writeMove(this.conn, move);
-
-  /** A transaction whose holds and completions are news, those in `heard` reported inside it (`report`). */
-  private commit<T>(work: () => T, heard: readonly Outcome[] = ['held', 'completed']): T {
-    const { report } = this.options;
-    if (!report) return this.conn.transaction(work);
-    return commitMoves(this.conn, report, heard, (write) => {
-      this.write = write;
-      try {
-        return work();
-      } finally {
-        this.write = this.writeQuietly;
-      }
-    });
+  private write(move: Move): void {
+    settleMove(this.conn, move, this.options, prepareTargets);
   }
 
   /** Starts a queued slice on `workflow`: opens its run on a snapshot of the workflow and makes it active; a handed-off pairing workspace (`pairedWorktreeId`) is attached to the run in the same transaction. */
@@ -251,7 +236,7 @@ export class WorkflowRunner {
     const rt = step.step_type === 'merge' ? this.mergeTurn(loaded) : loaded;
     if (!rt) return { status: 'waiting', until: null };
     const breach = this.budgetBreach(rt, step);
-    if (breach) return this.commit(() => this.hold(rt, rt, holdOf(breach), this.now()));
+    if (breach) return this.conn.transaction(() => this.hold(rt, rt, holdOf(breach), this.now()));
     const wait = step.step_type === 'merge' ? await this.beforeMerge(rt) : null;
     if (wait) return wait;
     return (await this.dispatch(rt, step)) ? { status: 'progressed' } : { status: 'waiting', until: null };
@@ -308,8 +293,7 @@ export class WorkflowRunner {
    * it is the owner's sign-off, so the checks are ruled met and the slice merges (when it has not yet) or completes.
    */
   accept(sliceId: string): 'completed' | 'active' | 'held' {
-    // A hold the owner's own accept leads to is no news to them.
-    return this.commit(() => {
+    return this.conn.transaction(() => {
       const { rt, current, signOff } = acceptancePlan(this.store, sliceId, this.options.replanStep);
       const at = this.now();
       if (signOff) return this.signOffChecks(rt, current, at);
@@ -317,7 +301,7 @@ export class WorkflowRunner {
       // Accepting into completion is the owner's sign-off on the checks; a merge asks for it itself, after its own check.
       if (next === null) this.ruleOwnerChecks(sliceId, at);
       return this.acceptInto(rt, next, at);
-    }, ['completed']);
+    });
   }
 
   private acceptInto(rt: SliceRuntime, next: WorkflowStep | null, at: number): 'completed' | 'active' | 'held' {
@@ -382,7 +366,7 @@ export class WorkflowRunner {
   private enterGate(rt: SliceRuntime, step: WorkflowStep): Advance {
     const at = this.now();
     const hold: UnifiedHold = { code: 'waiting_owner', reason: describeProblem('waiting_for_approval', { step: stepLabel(step.step_name) }).body };
-    this.commit(() => this.write({ sliceId: rt.sliceId, event: 'gate', runId: rt.runId, at, hold, data: { step: step.step_name } }));
+    this.conn.transaction(() => this.write({ sliceId: rt.sliceId, event: 'gate', runId: rt.runId, at, hold, data: { step: step.step_name } }));
     return { status: 'held' };
   }
 
@@ -435,7 +419,7 @@ export class WorkflowRunner {
       const interrupted = this.interrupting.get(id);
       if (interrupted !== undefined || result.outcome === 'requeue') {
         const lost = interrupted === undefined && result.workerLost === true;
-        this.commit(() => {
+        this.conn.transaction(() => {
           this.store.endDispatches([id], 'interrupted', interrupted ?? (lost ? WORKER_LOST : result.summary ?? 'Run again'), this.now());
           this.conn.changed('step_dispatches', id);
           if (lost) this.holdRepeatedLoss(rt.sliceId, id);
@@ -443,7 +427,7 @@ export class WorkflowRunner {
         return interrupted === undefined;
       }
       // Settles on the runtime as stored now, not as it was before the await.
-      this.commit(() => this.settle(this.load(rt.sliceId), step, id, attempt, result));
+      this.conn.transaction(() => this.settle(this.load(rt.sliceId), step, id, attempt, result));
       return true;
     } finally {
       this.interrupting.delete(id);
@@ -499,7 +483,7 @@ export class WorkflowRunner {
       if (interrupted || requeued) {
         const lost = interrupted ? undefined : ends.find((end) => end.result.workerLost);
         const why = interrupted ? this.interrupting.get(interrupted.id) ?? 'interrupted' : lost ? WORKER_LOST : requeued?.result.summary ?? 'Run again';
-        this.commit(() => {
+        this.conn.transaction(() => {
           this.store.interruptDispatches(ends.map(({ id }) => id), why, this.now());
           for (const { id } of ends) this.conn.changed('step_dispatches', id);
           if (lost) this.holdRepeatedLoss(rt.sliceId, lost.id);
@@ -507,7 +491,7 @@ export class WorkflowRunner {
         return !interrupted;
       }
       // The last lane finishes with the settle: a restart never finds a round whose lanes all ended but that never ruled.
-      this.commit(() => {
+      this.conn.transaction(() => {
         const finished = ends.map((end) => (end.deferred ? { ...end, recorded: this.store.finishDispatch(end.id, toEnd(end.result), this.now()) } : end));
         this.settleDual(rt.sliceId, step, finished, shared.crashed);
       });

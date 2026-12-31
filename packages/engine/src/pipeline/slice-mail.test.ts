@@ -131,13 +131,14 @@ describe('only closing results reach the Lead outbox', () => {
     expect(h.mail()).toHaveLength(0);
   });
 
-  test.each([true, false])("the owner's own gate answer (approve %s) is not reported back", async (approve) => {
+  test.each([true, false])('a final gate reports only a completed milestone (approve %s)', async (approve) => {
     const h = harness({}, 'gate-last');
     await h.build();
     await h.held();
+    h.clock.add(125_000);
     await h.pipeline.handlers['pipeline.resolve']({ of: 'gate', sliceId: 's1' as never, approve });
     await h.pipeline.close();
 
-    expect(h.mail()).toHaveLength(0);
+    expect(h.mail()).toEqual(approve ? ['Slice "Slice s1" completed in 2m 5s.\nMilestone "Engine" is complete: 1 slice(s) done.'] : []);
   });
 });
