@@ -12,7 +12,7 @@ import { testClock } from '../pipeline/fixture';
 import { AcpSession, runnerLaunch, spawnRunner, ToolServer } from '../index';
 import { sessionRuntimeRoot, sweepSessionRuntime } from './runtime-dir';
 import { CAPTURED, DISPATCH, dispatchProject, mockRunner } from './fixture';
-import { RpcError } from './rpc';
+import { type MessageId, RpcError } from './rpc';
 import { isAcpAuthError } from '../execution/agent-launch';
 import { whileSession, type AcpSessionOptions } from './session';
 import { minActiveTurnId } from './usage-sync';
@@ -863,32 +863,36 @@ test.each([
         opened = params;
         return { sessionId: 'private-thread', configOptions: [{ id: 'model', category: 'model' }] };
       }
-      if (method !== 'session/prompt') return {};
-      const update = (sessionUpdate: string, text: string) => runner.peer.notify('session/update', {
-        sessionId: 'private-thread', update: { sessionUpdate, content: { type: 'text', text } },
-      });
-      stderr(11);
-      if (scenario === 'frame') {
-        update('agent_thought_chunk', 'x'.repeat(50000));
-        return new Promise<never>(() => {});
-      }
-      update('agent_thought_chunk', 'private reasoning');
-      update('agent_message_chunk', 'é'.repeat(16384));
-      if (scenario.startsWith('trailing')) {
-        const response = JSON.stringify({ jsonrpc: '2.0', id, result: CAPTURED.claude.promptResult });
-        const tail = scenario === 'trailing JSON' ? '{private' : 'x'.repeat(50000);
-        runner.child.stdout.push(Buffer.from(`${response}\n${tail}\n`));
-        return new Promise<never>(() => {});
-      }
-      if (scenario === 'success' || scenario === 'drain') return CAPTURED.claude.promptResult;
-      if (scenario === 'error') throw new RpcError(-32000, 'private diagnostic');
-      if (scenario === 'stderr') stderr(100000 - 12);
-      else if (scenario === 'answer') update('agent_message_chunk', '!');
-      else if (scenario.startsWith('tool')) update(scenario, 'private tool');
-      else return runner.peer.request(scenario, { path: 'private request' });
-      return new Promise<never>(() => {});
+      return method === 'session/prompt' ? respondToPrompt(id) : {};
     },
   });
+
+  function respondToPrompt(id: MessageId) {
+    const update = (sessionUpdate: string, text: string) => runner.peer.notify('session/update', {
+      sessionId: 'private-thread', update: { sessionUpdate, content: { type: 'text', text } },
+    });
+    stderr(11);
+    if (scenario === 'frame') {
+      update('agent_thought_chunk', 'x'.repeat(50000));
+      return new Promise<never>(() => {});
+    }
+    update('agent_thought_chunk', 'private reasoning');
+    update('agent_message_chunk', 'é'.repeat(16384));
+    if (scenario.startsWith('trailing')) {
+      const response = JSON.stringify({ jsonrpc: '2.0', id, result: CAPTURED.claude.promptResult });
+      const tail = scenario === 'trailing JSON' ? '{private' : 'x'.repeat(50000);
+      runner.child.stdout.push(Buffer.from(`${response}\n${tail}\n`));
+      return new Promise<never>(() => {});
+    }
+    if (scenario === 'success' || scenario === 'drain') return CAPTURED.claude.promptResult;
+    if (scenario === 'error') throw new RpcError(-32000, 'private diagnostic');
+    if (scenario === 'stderr') stderr(100000 - 12);
+    else if (scenario === 'answer') update('agent_message_chunk', '!');
+    else if (scenario.startsWith('tool')) update(scenario, 'private tool');
+    else return runner.peer.request(scenario, { path: 'private request' });
+    return new Promise<never>(() => {});
+  }
+
   if (scenario === 'drain') {
     // The prompt promise has already resolved when finishReview stops the child.
     const kill = runner.child.kill;

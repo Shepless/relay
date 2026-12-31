@@ -109,6 +109,11 @@ function reviewPolicy({ isolatedReview, dialect, command, spawn, fork, resume, r
   return policy;
 }
 
+function verifyReviewAgent(init: unknown, policy: Exclude<RunnerDialect['isolatedNoTools'], false | undefined>): void {
+  const info = (init as { agentInfo?: { name?: unknown; version?: unknown } } | null)?.agentInfo;
+  if (info?.name !== policy.agentName || info.version !== policy.version) throw new Error('isolation_unavailable');
+}
+
 const REVIEW_LIMITS: WireLimits = {
   maxInboundFrameBytes: 256 * 1024, maxInboundTotalBytes: 2 * 1024 * 1024,
   maxOutboundFrameBytes: 512 * 1024, maxOutboundTotalBytes: 1024 * 1024,
@@ -552,10 +557,7 @@ export class AcpSession {
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, ...(permissions === 'none' ? NO_TOOLS_CAPABILITIES : {}) },
       })) as { agentCapabilities?: { loadSession?: unknown } } | null;
       const { isolation } = this;
-      if (isolation) {
-        const info = (init as { agentInfo?: { name?: unknown; version?: unknown } } | null)?.agentInfo;
-        if (info?.name !== isolation.agentName || info.version !== isolation.version) throw new Error('isolation_unavailable');
-      }
+      if (isolation) verifyReviewAgent(init, isolation);
       const capabilities = parseAcpCapabilities(init);
       this.steerable = capabilities.steer;
       this.closable = capabilities.closeSession;
