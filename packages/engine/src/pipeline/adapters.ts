@@ -1001,9 +1001,11 @@ async function runTurn(deps: LiveDeps, context: StepContext, routed: Routed, opt
   const { source, route } = routed;
   // A conflict resolution was set up before its replay: setting up again would run on the conflict markers.
   const place = await workplace(deps, context, source, placed !== undefined || absent === true || recovery?.conflicted !== undefined);
-  // One starting point for the bundle, authenticated tools and any repair rollback.
-  const tree = place.build ? { ...place.build, preTurnHead: await revParse(place.cwd, 'HEAD') } : undefined;
-  const buildTree = source.workflowKind === 'delivery' && place.writable ? tree : undefined;
+  // Thinking workflows can use an isolated folder without needing a delivery snapshot.
+  const tree = source.workflowKind === 'delivery' && place.build
+    ? { ...place.build, preTurnHead: await revParse(place.cwd, 'HEAD') }
+    : undefined;
+  const buildTree = place.writable ? tree : undefined;
   const agent = stepIdentity(context.step, buildTree !== undefined);
   const sessionId = randomUUID();
   const planned = (): Promise<TurnPlan> => planTurn(deps, context, routed, place, buildTree, options);
