@@ -34,11 +34,7 @@ export class GithubPullList {
     const { run, repoDir } = this.deps;
     const repo = await readGithubRepo(run, repoDir);
     if (!repo) return fault('unsupported', 'This project has no GitHub remote named origin.');
-    if (input.op === 'pull_status') {
-      const answer = await this.deps.pulls({ op: input.op, repo, prNumber: input.prNumber });
-      return answer.op === input.op && answer.prNumber === input.prNumber && (!answer.status || answer.status.repo === repo)
-        ? answer : fault('offline', 'The host could not read the saved pull request.');
-    }
+    if (input.op === 'pull_status') return this.cachedStatus(repo, input.prNumber);
     const [owner = '', name = ''] = repo.split('/');
     const reply = await ghGraphql(run, repoDir, GITHUB_REPO_PULLS_QUERY, [['owner', owner], ['name', name]], { first: input.limit ?? PAGE, ...(input.cursor ? { after: input.cursor } : {}) });
     if (!('raw' in reply)) return reply.failed === '' ? fault('offline', 'GitHub sent an answer that could not be read.') : failure(reply.failed);
@@ -51,6 +47,12 @@ export class GithubPullList {
     const owners = seen.op === 'observed' ? seen.owners : [];
     const rows = pulls.map((p) => this.row(p, { canPush, watching, owners }));
     return { op: 'pulls', rows, next: nextCursor, total, alertsOn: this.deps.alertsOn() };
+  }
+
+  private async cachedStatus(repo: string, prNumber: number): Promise<Extract<PullReadResult, { op: 'pull_status' }> | Fault> {
+    const answer = await this.deps.pulls({ op: 'pull_status', repo, prNumber });
+    return answer.op === 'pull_status' && answer.prNumber === prNumber && (!answer.status || answer.status.repo === repo)
+      ? answer : fault('offline', 'The host could not read the saved pull request.');
   }
 
   /** One click of Own: checked against the same safety rules as a fix, then recorded by the host (repeats are harmless). */

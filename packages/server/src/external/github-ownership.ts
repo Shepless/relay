@@ -25,12 +25,10 @@ export class GithubOwnership {
       const { op, prNumber } = call;
       const row = githubPulls.pullStatus(projectId, call.repo, prNumber);
       const missing = { op, prNumber, status: null };
-      if (!row || Buffer.byteLength(row.summaryJson) > 4096) return missing;
-      // Storage strips internal timestamps with SQLite JSON functions. Only versioned evidence carries author roles.
-      const saved = JSON.parse(row.summaryJson) as Record<string, unknown> | null;
-      if (!saved || (saved['v'] !== undefined && saved['v'] !== 1)) return missing;
-      if (saved['headOid'] !== undefined && saved['headOid'] !== row.headSha) return missing;
-      if (saved['prUrl'] !== undefined && saved['prUrl'] !== `https://github.com/${row.repo}/pull/${prNumber}`) return missing;
+      if (!row) return missing;
+      const saved = readSummary(row.summaryJson, row.headSha, `https://github.com/${row.repo}/pull/${prNumber}`);
+      if (!saved) return missing;
+      // Only versioned evidence carries author roles.
       const { state, draft, checks, review, conflicting, conflictCertain, checksPartial, activityPartial, detail } = saved;
       const parsed = RPC_CATALOG['external.items'].output.safeParse({
         op, prNumber, status: {
@@ -52,4 +50,13 @@ export class GithubOwnership {
     await this.options.watcher.tick();
     return { op: 'owned' };
   }
+}
+
+function readSummary(json: string, headSha: string | null, prUrl: string): Record<string, unknown> | null {
+  if (Buffer.byteLength(json) > 4096) return null;
+  const saved = JSON.parse(json) as Record<string, unknown> | null;
+  if (!saved || (saved['v'] !== undefined && saved['v'] !== 1)) return null;
+  if (saved['headOid'] !== undefined && saved['headOid'] !== headSha) return null;
+  if (saved['prUrl'] !== undefined && saved['prUrl'] !== prUrl) return null;
+  return saved;
 }
