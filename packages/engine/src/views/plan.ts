@@ -198,9 +198,11 @@ function attachmentsOf(json: string): { attachments: Attachment[] } | Record<str
 const sameAttachments = (a: readonly Attachment[] = [], b: readonly Attachment[] = []): boolean =>
   a.length === b.length && a.every((item, i) => item.path === b[i]?.path && item.note === b[i].note);
 
+const sameLandingResult = (a: MilestoneView['landingResult'], b: MilestoneView['landingResult']): boolean =>
+  a === b || (a !== undefined && b !== undefined && a.status === b.status && a.message === b.message && a.finishedAt === b.finishedAt);
+
 const sameMilestoneDelivery = (a: MilestoneView, b: MilestoneView): boolean =>
-  a.landingResult?.status === b.landingResult?.status && a.landingResult?.message === b.landingResult?.message &&
-  a.landingResult?.finishedAt === b.landingResult?.finishedAt &&
+  sameLandingResult(a.landingResult, b.landingResult) &&
   a.branchName === b.branchName && a.prNumber === b.prNumber && a.prUrl === b.prUrl && a.prState === b.prState;
 
 const sameTicket = (a: MilestoneView['ticket'], b: MilestoneView['ticket']): boolean =>
