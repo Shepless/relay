@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { AttachmentChips, useAttachments, type Upload } from './attachments';
 import type { ChatItem } from './chat-exchanges';
 import { ChatFeed, type ChatActions } from './ChatFeed';
-import { FileViewerModal, type FileKind } from './FileViewerModal';
+import { fileKindOf, FileViewerModal, type FileKind } from './FileViewerModal';
 import { BELOW_MD } from '../ui/use-media-query';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -13,7 +13,7 @@ import { BELOW_MD } from '../ui/use-media-query';
 const pdf = vi.hoisted(() => ({ imported: false, opened: [] as { url: string; disableAutoFetch?: boolean; disableStream?: boolean }[] }));
 vi.mock('pdfjs-dist', () => {
   pdf.imported = true;
-  const page = { getViewport: () => ({ width: 600, height: 800 }), render: () => ({ promise: Promise.resolve(), cancel: () => undefined }) };
+  const page = { getViewport: ({ scale }: { scale: number }) => ({ width: 400 * scale, height: 600 * scale }), render: () => ({ promise: Promise.resolve(), cancel: () => undefined }) };
   return {
     GlobalWorkerOptions: { workerSrc: '' },
     getDocument: (options: { url: string; disableAutoFetch?: boolean; disableStream?: boolean }) => {
@@ -103,10 +103,6 @@ test('the viewer shows each type in its own view, opens text at its line, and lo
   await settle();
   expect(dialog()?.querySelectorAll('[role="listitem"]').length).toBeLessThan(100); // only lines near it are drawn
   act(() => code.unmount());
-  const image = open('image', 'shot.png');
-  await act(async () => button('Show at full size')?.click());
-  expect(button('Fit to screen')).toBeDefined();
-  act(() => image.unmount());
   expect(pdf.imported).toBe(false); // nothing above loaded the PDF renderer
   act(() => open('pdf', 'spec.pdf').unmount()); // closed before the renderer loads
   await settle();
@@ -120,6 +116,76 @@ test('the viewer shows each type in its own view, opens text at its line, and lo
   act(() => doc.unmount());
 });
 
+const percent = () => dialog()?.querySelector('[aria-label="Zoom"]')?.textContent;
+function dispatch(target: Element, event: Event) {
+  act(() => void target.dispatchEvent(event));
+  return event.defaultPrevented;
+}
+
+test('an SVG shares image wheel, pinch and reset controls', () => {
+  const root = open(fileKindOf('image/svg+xml'), 'drawing.svg');
+  const image = dialog()!.querySelector('img')!;
+  expect(dispatch(image, new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -500 }))).toBe(true);
+  expect(percent()).toBe('112%');
+  dispatch(image, new MouseEvent('dblclick', { bubbles: true }));
+  expect(percent()).toBe('100%');
+  const pointer = (type: string, pointerId: number, clientX: number) =>
+    dispatch(image, new PointerEvent(type, { bubbles: true, pointerType: 'touch', pointerId, clientX }));
+  pointer('pointerdown', 1, 10);
+  pointer('pointerdown', 2, 40);
+  pointer('pointermove', 2, 70);
+  expect(percent()).toBe('200%');
+  act(() => button('Reset')!.click());
+  expect(percent()).toBe('100%');
+  act(() => root.unmount());
+});
+
+test('PDF zoom leaves plain wheel and one finger free to scroll and redraws pages at the settled scale', async () => {
+  const root = open('pdf', 'spec.pdf');
+  await settle();
+  await settle();
+  const pages = dialog()!.querySelector('[aria-label="Pages"]')!;
+  const page = pages.querySelector('canvas')!;
+  const original = page.width;
+  const wheel = (options: WheelEventInit) => dispatch(pages, new WheelEvent('wheel', { cancelable: true, deltaY: -100, ...options }));
+  const touch = (type: string, ...xs: number[]) => dispatch(pages, Object.assign(new Event(type, { cancelable: true }), {
+    touches: xs.map(clientX => ({ clientX, clientY: 10 })),
+  }));
+  vi.useFakeTimers();
+  try {
+    expect(wheel({})).toBe(false);
+    touch('touchstart', 10);
+    expect(touch('touchmove', 20)).toBe(false);
+    expect(percent()).toBe('100%');
+    expect(wheel({ ctrlKey: true })).toBe(true);
+    expect(percent()).toBe('112%');
+    expect(wheel({ metaKey: true, deltaY: 100 })).toBe(true);
+    expect(percent()).toBe('100%');
+    act(() => button('Zoom in')!.click());
+    expect(percent()).toBe('125%');
+    await act(async () => vi.advanceTimersByTimeAsync(100));
+    expect(page.width).toBe(original * 1.25);
+    act(() => button('Zoom out')!.click());
+    expect(percent()).toBe('100%');
+    touch('touchstart', 20, 50);
+    expect(touch('touchmove', 20, 80)).toBe(true);
+    expect(percent()).toBe('200%');
+    touch('touchmove', 20, 320);
+    expect(percent()).toBe('400%');
+    touch('touchmove', 20, 50);
+    expect(percent()).toBe('100%');
+    touch('touchmove', 20, 22);
+    expect(percent()).toBe('50%');
+    touch('touchend', 20);
+    expect(touch('touchmove', 30)).toBe(false);
+    act(() => button('Reset')!.click());
+    expect(percent()).toBe('100%');
+  } finally {
+    act(() => root.unmount());
+    vi.useRealTimers();
+  }
+});
+
 const UPLOADS = '/srv/relay/projects/p-a/uploads';
 const sent = (attachments: string[]): ChatItem => ({ kind: 'user_message', id: 1, ordinal: 1, turnId: 1, at: 1_796_637_600_000, streaming: false, text: 'Look', source: 'owner', attachments });
 test('a sent image opens full screen and a sent PDF in the pdf.js viewer, each from the uploads route', async () => {
@@ -130,6 +196,8 @@ test('a sent image opens full screen and a sent PDF in the pdf.js viewer, each f
   await act(async () => button('Open shot one.png')?.click());
   await settle();
   expect(dialog()?.querySelector('img')?.getAttribute('src')).toBe(image);
+  act(() => button('Zoom in')!.click());
+  expect(percent()).toBe('125%');
   await act(async () => button('Close', dialog() as HTMLElement)?.click());
   await act(async () => button('Open spec — v2.pdf')?.click());
   await settle();

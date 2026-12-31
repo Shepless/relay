@@ -1,6 +1,6 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button as UiButton } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
@@ -10,6 +10,7 @@ import { ChatMarkdown } from './ChatMarkdown';
 import { HtmlFrame, openPreview, PreviewToolbar } from './InlineHtmlPreview';
 import { Button, IconButton } from './relay/Button';
 import { Icon, Spinner, type IconName } from './relay/Icon';
+import { clampZoom, pinchStep, useZoomPan, wheelZoomFactor, ZoomPanSurface } from './relay/ZoomPanSurface';
 import { messageOf } from '../transport/error';
 
 /** How a file is shown: decided by the type the file route sends it as, so the server's one MIME table is the only rule. */
@@ -186,7 +187,7 @@ export function FileView({ url, name, meta, line }: { readonly url: string; read
     case 'code':
       return <TextView url={url} size={meta.size}>{(text) => <CodeLines text={text} line={line} />}</TextView>;
     case 'image':
-      return <ImageView url={url} name={name} />;
+      return <ImageView key={url} url={url} name={name} />;
     case 'pdf':
       return <PdfView url={url} />;
     case 'html':
@@ -335,14 +336,17 @@ function CodeLines({ text, line }: { readonly text: string; readonly line: numbe
   );
 }
 
-/** Fitted to the screen; a click shows it at its own size (scrolling), and another fits it again. */
 function ImageView({ url, name }: { readonly url: string; readonly name: string }) {
-  const [fit, setFit] = useState(true);
+  const controller = useZoomPan();
   return (
-    <div className="flex min-h-0 flex-1 overflow-auto bg-sidebar p-2">
-      <button type="button" aria-label={fit ? 'Show at full size' : 'Fit to screen'} onClick={() => setFit(!fit)} className={cn('m-auto shrink-0', fit ? 'flex h-full w-full cursor-zoom-in items-center justify-center' : 'cursor-zoom-out')}>
-        <img src={url} alt={name} className={fit ? 'max-h-full max-w-full object-contain' : 'max-w-none'} />
-      </button>
+    <div className="min-h-0 flex-1 bg-sidebar" onDoubleClick={event => {
+      if (!(event.target instanceof Element && event.target.closest('button'))) controller.reset();
+    }}>
+      <ZoomPanSurface controller={controller} floatingControls>
+        <div className="flex size-full items-center justify-center p-2">
+          <img src={url} alt={name} draggable={false} className="max-h-full max-w-full object-contain" />
+        </div>
+      </ZoomPanSurface>
     </div>
   );
 }
@@ -383,35 +387,98 @@ function PdfView({ url }: { readonly url: string }) {
 
 const PAGE_PX = 1100;
 
+const PDF_MIN = 0.5;
+const PDF_MAX = 4;
+
+function pdfZoom(value: number) {
+  return Math.min(PDF_MAX, Math.max(PDF_MIN, clampZoom(value)));
+}
+
+function touchPair({ touches }: TouchEvent) {
+  const [a, b] = touches;
+  if (touches.length !== 2 || !a || !b) return null;
+  return { a: { x: a.clientX, y: a.clientY }, b: { x: b.clientX, y: b.clientY } };
+}
+
 function PdfPages({ doc }: { readonly doc: PDFDocumentProxy }) {
   const scroller = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(1);
+  const currentZoom = useEffectEvent(() => zoom);
   const virtualizer = useVirtualizer({ count: doc.numPages, getScrollElement: () => scroller.current, estimateSize: () => PAGE_PX, overscan: 1 });
   const rows = virtualizer.getVirtualItems();
+
+  useEffect(() => {
+    const element = scroller.current!;
+    const wheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const factor = wheelZoomFactor(event.deltaY, event.deltaMode);
+      setZoom(current => pdfZoom(current * factor));
+    };
+    // Always measure from the start, even after the fingers pass a zoom limit.
+    let start: ReturnType<typeof touchPair> = null;
+    let startZoom = 1;
+    const track = (event: TouchEvent) => {
+      start = touchPair(event);
+      startZoom = currentZoom();
+    };
+    const move = (event: TouchEvent) => {
+      if (!start) return;
+      const to = touchPair(event);
+      if (!to) return;
+      event.preventDefault();
+      const view = { zoom: startZoom, pan: { x: 0, y: 0 } };
+      setZoom(pdfZoom(pinchStep(view, start.a, start.b, to.a, to.b).zoom));
+    };
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    element.addEventListener('wheel', wheel, { signal, passive: false });
+    element.addEventListener('touchstart', track, { signal, passive: true });
+    element.addEventListener('touchmove', move, { signal, passive: false });
+    element.addEventListener('touchend', track, { signal });
+    element.addEventListener('touchcancel', track, { signal });
+    return () => listeners.abort();
+  }, []);
+
   return (
-    <div ref={scroller} role="list" aria-label="Pages" className="min-h-0 flex-1 overflow-auto bg-sidebar">
-      <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
-        {rows.map((row) => (
-          <div key={row.key} role="listitem" data-index={row.index} ref={virtualizer.measureElement} className="absolute left-0 w-full px-2 py-2" style={{ transform: `translateY(${row.start}px)` }}>
-            <PdfPage doc={doc} number={row.index + 1} />
-          </div>
-        ))}
+    <>
+      <div role="group" aria-label="Zoom" className="flex shrink-0 items-center justify-center gap-1 border-b border-hairline bg-sidebar py-1.5 pointer-coarse:gap-3">
+        <IconButton size="sm" label="Zoom out" icon="minus" disabled={zoom <= PDF_MIN} onClick={() => setZoom(pdfZoom(zoom / 1.25))} />
+        <span className="w-11 text-center text-xs tabular-nums">{Math.round(zoom * 100)}%</span>
+        <IconButton size="sm" label="Zoom in" icon="plus" disabled={zoom >= PDF_MAX} onClick={() => setZoom(pdfZoom(zoom * 1.25))} />
+        <IconButton size="sm" label="Reset" icon="rotate-ccw" onClick={() => setZoom(1)} />
       </div>
-    </div>
+      <div ref={scroller} role="list" aria-label="Pages" className="min-h-0 flex-1 overflow-auto bg-sidebar" style={{ touchAction: 'pan-x pan-y' }}>
+        <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+          {rows.map((row) => (
+            <div key={row.key} role="listitem" data-index={row.index} ref={virtualizer.measureElement} className="absolute left-0 w-full p-2" style={{ transform: `translateY(${row.start}px)` }}>
+              <PdfPage doc={doc} number={row.index + 1} zoom={zoom} />
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
   );
 }
 
-function PdfPage({ doc, number }: { readonly doc: PDFDocumentProxy; readonly number: number }) {
+function PdfPage({ doc, number, zoom }: { readonly doc: PDFDocumentProxy; readonly number: number; readonly zoom: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const [baseWidth, setBaseWidth] = useState<number>();
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     let cancel: (() => void) | null = null;
-    doc
+    // Resize immediately in CSS. Keep the last bitmap during a gesture and redraw once it settles.
+    const draw = () => doc
       .getPage(number)
       .then((page) => {
         const element = canvas.current;
         if (cancelled || element === null) return;
-        const viewport = page.getViewport({ scale: 1.5 });
+        const base = page.getViewport({ scale: 1.5 });
+        setBaseWidth(base.width);
+        // Bound bitmap memory independently of the displayed size.
+        const scale = Math.min(zoom, Math.sqrt(8_000_000 / (base.width * base.height)));
+        const viewport = page.getViewport({ scale: 1.5 * scale });
         element.width = viewport.width;
         element.height = viewport.height;
         const task = page.render({ canvas: element, viewport });
@@ -421,13 +488,17 @@ function PdfPage({ doc, number }: { readonly doc: PDFDocumentProxy; readonly num
       .catch((failure: unknown) => {
         if (!cancelled) setError(messageOf(failure));
       });
+    const timer = canvas.current?.hasAttribute('width') ? window.setTimeout(draw, 100) : undefined;
+    if (timer === undefined) void draw();
     return () => {
+      window.clearTimeout(timer);
       cancelled = true;
       cancel?.();
     };
-  }, [doc, number]);
+  }, [doc, number, zoom]);
   return error === null ? (
-    <canvas ref={canvas} aria-label={`Page ${number}`} className="mx-auto block h-auto max-w-full bg-white shadow-sm" />
+    <canvas ref={canvas} aria-label={`Page ${number}`} className="mx-auto block h-auto bg-white shadow-sm"
+      style={{ width: `${zoom * 100}%`, maxWidth: baseWidth === undefined ? '100%' : baseWidth * zoom }} />
   ) : (
     <p role="alert" className="text-center text-sm text-destructive">
       Page {number} could not be drawn: {error}
