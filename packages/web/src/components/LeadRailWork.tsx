@@ -124,13 +124,14 @@ function WorkMetadata({ workflow, host, stepType, activeModel, activeRunner, act
 
 const currentStepType = ({ currentStep, stepTypes }: WorkRailSlice) => (currentStep ? stepTypes?.[currentStep] : undefined);
 
-function sliceElapsedMs(slice: WorkRailSlice, elapsedMs: number | undefined) {
+function sliceTiming(slice: WorkRailSlice, now: number | undefined) {
+  const elapsedMs = now !== undefined && slice.stepStartedAt !== undefined ? now - slice.stepStartedAt : undefined;
   const active = slice.currentStep ? slice.stepNames?.indexOf(slice.currentStep) : undefined;
   let total = elapsedMs;
   slice.stepDurationsMs?.forEach((ms, index) => {
     if (ms !== null && index !== active) total = (total ?? 0) + ms;
   });
-  return total;
+  return { elapsedMs, totalMs: total };
 }
 
 /** Said of the live step in place of the runner: a slot it still waits for, else what the merge is doing. */
@@ -139,8 +140,7 @@ function waitingWords(slice: WorkRailSlice, status: SliceStatus): string | undef
 }
 
 function SliceCard({ slice, status, cue, now, onOpenSlice, worker, machineName }: SliceCardProps) {
-  const elapsedMs = now !== undefined && slice.stepStartedAt !== undefined ? now - slice.stepStartedAt : undefined;
-  const totalMs = sliceElapsedMs(slice, elapsedMs);
+  const { elapsedMs, totalMs } = sliceTiming(slice, now);
   const showSteps = now !== undefined && slice.currentStep;
   const waiting = waitingWords(slice, status);
   return (
