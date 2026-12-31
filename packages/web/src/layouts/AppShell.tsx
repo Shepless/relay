@@ -1,8 +1,11 @@
-import { useState, type ComponentProps, type ReactNode } from 'react';
+import { GlobalInboxPanel, useGlobalInbox } from '../components/home/GlobalInboxTile';
+import type { HomeScope } from '../components/home/global-inbox-model';
+import { Button } from '../components/relay/Button';
+import { createContext, useState, type ComponentProps, type ReactNode } from 'react';
 import { HomeCommandBar, HomePhoneHeader } from '../components/home/HomeCommandBar';
 import { Icon } from '../components/relay/Icon';
 import { NavDrawer, NavGroups, NavRail, TopBar } from '../components/relay/Shell';
-import { AppShell as ShellFrame } from '../components/relay/Templates';
+import { AppShell as ShellFrame, Sheet } from '../components/relay/Templates';
 import { ContextSwitcher } from '../components/ContextSwitcher';
 import type { Attention } from '../components/relay/Badge';
 import { SettingsDock } from '../components/SettingsDock';
@@ -19,7 +22,7 @@ interface AppShellProps {
   readonly projectChoices?: ComponentProps<typeof ContextSwitcher>['choices'];
   readonly projectTitle?: string | null;
   readonly onOpenQuickSwitcher?: ComponentProps<typeof ContextSwitcher>['onOpenQuickSwitcher'];
-  /** Each project's High count, marked on Lead and in the switcher; given by the app, like the switcher's choices. */
+  /** The live workspace supplies this even while counts load. Standalone frames without a transport omit it. */
   readonly attention?: ReadonlyMap<string, Attention> | undefined;
   /** The running Relay's version, once the `host` view has it. */
   readonly version: string | null;
@@ -85,7 +88,59 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
     : <NavRail {...sidebar} className="w-[var(--workspace-left)] border-r border-hairline" />;
 }
 
-export function AppShell({ children, offline = false, projectTitle = null, ...props }: AppShellProps) {
+export const ShellInbox = createContext({ open: false, strip: false, available: false });
+
+export function AppShell(props: AppShellProps) {
+  return 'attention' in props && props.projectChoices
+    ? <ConnectedShell {...props} projectChoices={props.projectChoices} />
+    : <Frame {...props} />;
+}
+
+function ConnectedShell(props: AppShellProps & { projectChoices: NonNullable<AppShellProps['projectChoices']> }) {
+  const { location, projectTitle, offline, projectChoices: choices } = props;
+  const source = useGlobalInbox(choices.projects);
+  const { all, entry } = source;
+  const [drawer, setDrawer] = useState<{ location: AppLocation; scope: HomeScope } | null>(null);
+  // Also close on navigation outside the Inbox, including browser history.
+  if (drawer && drawer.location !== location) setDrawer(null);
+  const open = (scope: HomeScope) => setDrawer({ location, scope });
+  const projectId = location.kind === 'project' ? location.projectId : null;
+  const local = projectId && all ? all.rows.filter(row => row.projectId === projectId) : [];
+  const latest = local.reduce<typeof local[number] | undefined>((top, row) =>
+    !top || row.item.occurredAt > top.item.occurredAt ? row : top, undefined);
+  const waiting = local.length + (all?.more.find(row => row.projectId === projectId)?.count ?? 0);
+  const count = all && all.rows.length + all.more.reduce((total, row) => total + row.count, 0);
+  const outdated = offline || choices.error !== null || entry.status === 'error' || !!all?.stale.length;
+  const trigger = (
+    <Button size="sm" variant="toolbar" icon="inbox" aria-haspopup="dialog" aria-expanded={!!drawer}
+      aria-label={`Inbox${count === null ? '' : `, ${count} waiting`}${outdated ? ', may be out of date' : ''}`}
+      className="gap-1 px-2" onClick={() => open('all')}>
+      <span className="hidden md:inline">Inbox</span>
+      <span aria-live="polite" className="rounded-full bg-selection px-1.5 text-xs text-primary tabular-nums">{count ?? (outdated ? '!' : '…')}</span>
+    </Button>
+  );
+  const strip = projectId && waiting > 0 ? (
+    <Button variant="ghost" iconRight="chevron-right" onClick={() => open({ projectId })}
+      className="h-11 min-w-0 justify-start rounded-none border-b-hairline bg-primary/5 px-3 text-xs text-foreground hover:bg-primary/10 md:h-9 md:px-5">
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />
+      <span className="truncate">{waiting} waiting in {projectTitle ?? latest?.project ?? 'this project'} · {latest?.item.title ?? 'Open Inbox'}</span>
+    </Button>
+  ) : null;
+  return (
+    <ShellInbox.Provider value={{ open: !!drawer, strip: !!strip, available: true }}>
+      <Frame {...props} trigger={trigger} strip={strip} />
+      <Sheet open={!!drawer} onOpenChange={shown => { if (!shown) setDrawer(null); }} title="Inbox" kind="inspector"
+        className="max-md:h-[90dvh] md:w-[clamp(28rem,38vw,34rem)] md:max-w-none">
+        <div className="min-w-0 px-4 pb-4 md:px-6">
+          {choices.error && <p role="alert">{choices.error}</p>}
+          <GlobalInboxPanel projects={choices.projects ?? []} source={source} drawerScope={drawer?.scope ?? 'all'} onNavigate={() => setDrawer(null)} />
+        </div>
+      </Sheet>
+    </ShellInbox.Provider>
+  );
+}
+
+function Frame({ children, offline = false, projectTitle = null, trigger, strip, ...props }: AppShellProps & { trigger?: ReactNode; strip?: ReactNode }) {
   const { location } = props;
   const phone = useMediaQuery(BELOW_DESKTOP);
   const home = location.kind === 'home';
@@ -98,7 +153,7 @@ export function AppShell({ children, offline = false, projectTitle = null, ...pr
         <ShellFrame
           className="min-w-0 flex-1"
           aside={<RightRailSlotOutlet />}
-          topBar={<ShellTopBar {...props} offline={offline} phone={phone} drawerOpen={drawerOpen} onMenu={() => setDrawerOpen(true)} />}
+          topBar={<><ShellTopBar {...props} trigger={trigger} offline={offline} phone={phone} drawerOpen={drawerOpen} onMenu={() => setDrawerOpen(true)} />{strip}</>}
         >
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto">{children}</div>
         </ShellFrame>
@@ -107,16 +162,29 @@ export function AppShell({ children, offline = false, projectTitle = null, ...pr
   );
 }
 
-type ShellTopBarProps = Omit<NavigationProps, 'setDrawerOpen'> & { readonly onMenu: () => void };
+type ShellTopBarProps = Omit<NavigationProps, 'setDrawerOpen'> & { readonly trigger: ReactNode; readonly onMenu: () => void };
 
 /** Home brings its own bar (the command bar on desktop, the brand header on a phone, neither with a menu); project screens get the slot bar. */
-function ShellTopBar({ location, attention, updateTo, version, onReload = null, offline, onOpenQuickSwitcher, phone, drawerOpen, onMenu }: ShellTopBarProps) {
+function ShellTopBar({ trigger, location, attention, updateTo, version, onReload = null, offline, onOpenQuickSwitcher, phone, drawerOpen, onMenu }: ShellTopBarProps) {
   if (location.kind === 'home') {
     const bar = { version, updateTo, offline, onReload, onOpenQuickSwitcher };
-    return phone ? <TopBar><HomePhoneHeader {...bar} /></TopBar> : <HomeCommandBar location={location} {...bar} />;
+    if (phone) return (
+      <TopBar>
+        <div className={cn('flex min-w-0 flex-1 items-center gap-1.5', !offline && (onReload || updateTo) && 'max-sm:[&>h1]:sr-only')}>
+          <HomePhoneHeader {...bar} />
+        </div>
+        {trigger}
+      </TopBar>
+    );
+    return (
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-hairline bg-sidebar px-4 py-2 [&>header]:contents max-[92rem]:[&_nav]:order-last max-[92rem]:[&_nav]:basis-full">
+        <HomeCommandBar location={location} {...bar} />
+        {trigger}
+      </div>
+    );
   }
   const leading = phone ? <PhoneLeading menuDot={hasNews(location, attention, updateTo)} drawerOpen={drawerOpen} onMenu={onMenu} /> : undefined;
-  return <TopBar leading={leading}><HeaderSlotOutlet /></TopBar>;
+  return <TopBar leading={leading}><HeaderSlotOutlet />{trigger}</TopBar>;
 }
 
 /** Whether anything outside the open page wants the owner: an update, or High items while away from Lead. */

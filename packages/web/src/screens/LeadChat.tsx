@@ -1,6 +1,8 @@
+import { cn } from '../ui/cn';
 import { Skeleton } from '../components/relay/Extras';
 import { recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
+import { ShellInbox } from '../layouts/AppShell';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type ModelSwitchItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import type { AbTestActions } from '../components/AbTestCard';
 import { AbTestPickerCard, type AbTestStart } from '../components/AbTestPickerCard';
@@ -424,7 +426,7 @@ function useWatchPresence(
   const unread = summary?.unread === true;
   const received = caughtUp ? newest?.ordinal : undefined;
   const tabShown = useSyncExternalStore(subscribeVisibility, tabVisible, () => true);
-  const visible = tabShown && (docked || panel.tab !== 'inbox');
+  const visible = !useContext(ShellInbox).open && tabShown && (docked || panel.tab !== 'inbox');
   const online = useStore(socket.connection, isOpen);
   useEffect(() => {
     socket.setWatching(visible ? projectId : null, visible ? opened : null);
@@ -1012,14 +1014,15 @@ function useSheetOpen(docked: boolean, { tab, close }: ReturnType<typeof useLead
 function ChatHeader({ onSearch, rail }: ChatHeaderProps) {
   const docked = useMediaQuery(XL_UP);
   const panel = useLeadPanel(rail.projectId);
+  const inbox = useContext(ShellInbox);
   const sheetOpen = useSheetOpen(docked, panel);
   return (
     <>
       <PageHeader
-        floating
+        floating={!inbox.strip}
         title={<h1 className="sr-only">Lead</h1>}
         actions={
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className={cn('flex shrink-0 items-center gap-1.5', inbox.available && '[&>button[title=Inbox]]:hidden')}>
             {onSearch && <IconButton variant="toolbar" icon="search" label="Search this chat" size="md" onClick={onSearch} />}
             {!docked && <LeadShortcuts projectId={rail.projectId} runningAgents={rail.runningAgents} onPick={panel.show} />}
           </div>

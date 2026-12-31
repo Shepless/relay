@@ -95,7 +95,7 @@ function reconcileAlerts(
  * Each thing the owner can do with an Inbox item, in whichever project it belongs to. The item leaves the waiting list at once; a
  * refusal (it changed meanwhile) puts it back and is shown, and nothing is offered to undo.
  */
-export function useInboxActions() {
+export function useInboxActions(onNavigate?: () => void) {
   const socket = useTransport();
   const [alerts, setAlerts] = useState<ReadonlyMap<string, StaleAlert>>(new Map());
   const inbox = useView({ name: 'globalInbox' });
@@ -167,7 +167,11 @@ export function useInboxActions() {
     if (undoToast.current !== null) socket.dismissToast(undoToast.current);
     undoToast.current = socket.pushToast({ tone: 'success', title, body, action: { label: 'Undo', run: undo } });
   };
-  const open = (target: InboxTarget, item: InboxItem) => navigate(inboxHref(target.projectId, item));
+  const openDestination = (href: string) => {
+    navigate(href);
+    onNavigate?.();
+  };
+  const open = (target: InboxTarget, item: InboxItem) => openDestination(inboxHref(target.projectId, item));
   const gone = (target: InboxTarget, item: InboxItem) => ({ key: moveKey(target, item), to: GONE });
   /** Each button that does more than open where the item is dealt with. */
   const press: Partial<Record<InboxButton['verb'], (target: InboxTarget & { readonly projectId: string }, item: InboxItem) => void>> = {
@@ -206,7 +210,7 @@ export function useInboxActions() {
           if (!(failure instanceof RpcFailure && failure.code === 'conflict')) setError(messageOf(failure));
         });
         const href = reactionHref(projectId, action, answer.started);
-        if (href !== null) navigate(href);
+        if (href !== null) openDestination(href);
       },
       (failure: unknown) => setError(messageOf(failure)),
     ).finally(() => setReacting(null));
@@ -227,6 +231,7 @@ export function useInboxActions() {
     react,
     moves,
     report,
+    openDestination,
     open,
     act(target: InboxTarget, item: InboxItem, { verb }: InboxButton) {
       // a machine asking to join is the host's, answered where it is listed

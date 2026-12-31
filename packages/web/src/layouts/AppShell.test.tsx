@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
+import { PARITY_VIEW } from '@relay-v3/contract/testing';
 import { act, useState, type ComponentProps, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, expect, test } from 'vitest';
 import { DrillPage } from '../components/relay/Mobile';
 import { PageHeader } from '../components/relay/Shell';
 import { MasterDetail, Rail, RailItem } from '../components/relay/Templates';
-import { pageRoot, unmountPages } from '../transport/fake-wire';
+import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { AppShell } from './AppShell';
-import type { AppLocation } from './nav';
+import { useLocation, type AppLocation } from './nav';
 
 const WORK_LOC: AppLocation = { kind: 'project', projectId: 'p1', screen: 'work', params: new URLSearchParams(), settings: null };
 const HOME_LOC: AppLocation = { kind: 'home', params: new URLSearchParams(), settings: null };
@@ -33,29 +34,25 @@ interface ShellOptions {
 }
 
 function renderShell(children: ReactNode, extra: ShellOptions = {}) {
-  const root = pageRoot();
   const hasQuickSwitcher = Object.hasOwn(extra, 'onOpenQuickSwitcher');
-  act(() => {
-    root.render(
-      <AppShell
-        location={extra.location ?? WORK_LOC}
-        projectTitle={extra.projectTitle === undefined ? 'Relay v3' : extra.projectTitle}
-        projectChoices={extra.projectChoices ?? {
-          projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'Relay v3', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } }],
-          error: null,
-        }}
-        onOpenQuickSwitcher={hasQuickSwitcher ? extra.onOpenQuickSwitcher : () => undefined}
-        version={extra.version === undefined ? '3.40.0' : extra.version}
-        updateTo={extra.updateTo ?? null}
-        attention={extra.attention}
-        onReload={extra.onReload ?? null}
-        offline={extra.offline ?? false}
-      >
-        {children}
-      </AppShell>,
-    );
-  });
-  return root;
+  return renderOnWire(
+    <AppShell
+      location={extra.location ?? WORK_LOC}
+      projectTitle={extra.projectTitle === undefined ? 'Relay v3' : extra.projectTitle}
+      projectChoices={extra.projectChoices ?? {
+        projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'Relay v3', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } }],
+        error: null,
+      }}
+      onOpenQuickSwitcher={hasQuickSwitcher ? extra.onOpenQuickSwitcher : () => undefined}
+      version={extra.version === undefined ? '3.40.0' : extra.version}
+      updateTo={extra.updateTo ?? null}
+      attention={extra.attention}
+      onReload={extra.onReload ?? null}
+      offline={extra.offline ?? false}
+    >
+      {children}
+    </AppShell>,
+  );
 }
 
 const topBar = () => document.querySelector('header') as HTMLElement;
@@ -71,8 +68,6 @@ function openProjectDrawer(extra: ShellOptions = {}) {
   renderShell(null, extra);
   clickButton(buttonsByLabel('Open navigation', topBar())[0]);
 }
-
-const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
 beforeAll(() => {
   // jsdom has no layout: Radix tooltip only needs ResizeObserver to exist.
@@ -450,7 +445,47 @@ test('the open page is marked with the accent tint and icon colour', () => {
   expect(active.querySelector('svg')!.classList).toContain('text-primary');
 });
 
-test('desktop Home drops the sidebar for the command bar: settings links, connection, update and offline states', async () => {
+test('unmissable-inbox-shell and project-attention-strip follow live waiting items and reopen at the requested scope', async () => {
+  setPhone(false);
+  const projects = PARITY_VIEW.projects.map(({ projectId }) => ({
+    projectId, engine: 'cold' as const, summary: { title: projectId, active: 0, queued: 0, releaseReady: 0, updatedAt: 1 },
+  }));
+  window.history.replaceState(null, '', '#/p/p-a/work');
+  function Workspace() {
+    return (
+      <AppShell location={useLocation()} projectTitle="Relay v3" projectChoices={{ projects, error: null }}
+        attention={undefined} version={null} updateTo={null}>
+        <PageHeader title="Work" />
+      </AppShell>
+    );
+  }
+  const wire = renderOnWire(<Workspace />);
+  const strip = () => Array.from(document.querySelectorAll('button')).find(button => button.textContent?.includes('waiting in Relay v3'));
+  const dialog = () => document.querySelector('[role="dialog"]');
+  const titles = () => Array.from(dialog()!.querySelectorAll('h4'), row => row.textContent);
+  await wire.show('globalInbox', PARITY_VIEW);
+  expect(strip()?.textContent).toContain('4 waiting');
+  clickButton(strip());
+  expect(dialog()?.getAttribute('data-side')).toBe('right');
+  expect(titles()).toEqual(['Preview stopped working', 'Which colour?', 'Checkout build', 'Nightly audit']);
+  const openPreview = () => {
+    clickButton(buttonsByLabel('Open: Preview stopped working')[0]);
+    clickButton(Array.from(dialog()!.querySelectorAll('button')).find(button => button.textContent === 'Open preview'));
+    expect(window.location.hash).toBe('#/p/p-a/preview');
+    expect(dialog()).toBeNull();
+    clickButton(buttonsByLabel('Inbox, 7 waiting', topBar())[0]);
+  };
+  openPreview();
+  openPreview();
+  expect(titles()).toHaveLength(7);
+  await wire.show('globalInbox', { projects: [PARITY_VIEW.projects[1]] });
+  expect(titles()).toEqual(['Ship the plan?', 'Check the deploy']);
+  clickButton(buttonsByLabel('Close')[0]);
+  expect(strip()).toBeUndefined();
+  expect(buttonsByLabel('Inbox, 2 waiting', topBar())).toHaveLength(1);
+});
+
+test('desktop Home drops the sidebar for the command bar: settings links, connection, update and offline states', () => {
   setPhone(false);
   window.location.hash = '#/home';
   let searches = 0;
@@ -463,10 +498,8 @@ test('desktop Home drops the sidebar for the command bar: settings links, connec
   clickButton(buttonsByLabel('Search projects and commands')[0]);
   expect(searches).toBe(1);
   clickButton(links()[1]);
-  await settle();
   expect(window.location.hash).toBe('#/home?settings=subscriptions');
   clickButton(Array.from(topBar().querySelectorAll('button')).find((each) => each.textContent === 'Add project'));
-  await settle();
   expect(window.location.hash).toBe('#/home?add=1');
 
   unmountPages();
@@ -474,7 +507,6 @@ test('desktop Home drops the sidebar for the command bar: settings links, connec
   renderShell(null, { location: HOME_LOC, updateTo: '3.41.0' });
   expect(links()[4]!.querySelector('[aria-label="Update available"]')).not.toBeNull();
   clickButton(Array.from(topBar().querySelectorAll('button')).find((each) => each.textContent === 'v3.40.0 · Update to v3.41.0'));
-  await settle();
   expect(window.location.hash).toBe('#/home?settings=server.updates');
 
   unmountPages();
@@ -485,16 +517,17 @@ test('desktop Home drops the sidebar for the command bar: settings links, connec
   expect(Array.from(topBar().querySelectorAll('button')).find((each) => each.textContent === 'Add project')?.disabled).toBe(true);
 });
 
-test('phone Home has no menu or drawer: brand, title, search, add and Quick task, with reload or update only when due', async () => {
+test('phone Home has no menu or drawer: brand, title, search, add and Quick task, with reload or update only when due', () => {
   window.location.hash = '#/home';
   renderShell(null, { location: HOME_LOC });
   expect(buttonsByLabel('Open navigation')).toHaveLength(0);
   expect(document.querySelector('[role="dialog"], footer')).toBeNull();
   expect(topBar().querySelector('h1')?.textContent).toBe('Home');
-  expect(topBar().textContent).toBe('HomeQuick task');
+  clickButton(buttonsByLabel('Inbox', topBar())[0]);
+  expect(document.querySelector('[role="dialog"]')?.getAttribute('data-side')).toBe('bottom');
+  clickButton(buttonsByLabel('Close')[0]);
   expect(buttonsByLabel('Search', topBar())).toHaveLength(1);
   clickButton(buttonsByLabel('Add project', topBar())[0]);
-  await settle();
   expect(window.location.hash).toBe('#/home?add=1');
 
   unmountPages();
