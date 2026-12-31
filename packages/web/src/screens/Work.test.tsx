@@ -106,6 +106,126 @@ const railItem = (text: string) => Array.from(document.querySelectorAll<HTMLElem
 const rowTitles = () => Array.from(document.querySelectorAll('[data-slice]')).map((each) => each.getAttribute('data-slice'));
 const DETAIL = { hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
 const PHONE = ((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+const pullRow = (number: number) => ({
+  number, title: `Change ${number}`, url: `https://github.com/o/r/pull/${number}`, branch: 'topic', baseBranch: 'main', draft: false,
+  author: { login: 'sam', kind: 'team', mine: false }, updatedAt: 1, checks: 'pending', review: 'none', conflict: null,
+  ownership: 'none', ownedBy: null, local: false, blocked: null, blockedReason: null,
+} as const);
+
+test('work-pulls-navigation: page through teammates, own once and return from linked work on a phone', async () => {
+  vi.stubGlobal('matchMedia', PHONE);
+  const hash = '#/p/p1/work?view=pulls';
+  const screen = await render(hash, true);
+  const page = { op: 'pulls', next: 'second', total: 4, alertsOn: true, rows: [pullRow(12)] };
+  await screen.answer('external.items', page);
+  const plan = { milestones: [{ ...PLAN.milestones[0], prUrl: pullRow(12).url, slices: [
+    slice(READY, 'Screen', { relatedPrNumber: 11 }),
+    slice(BLOCKED, 'Docs', { prUrl: pullRow(10).url }),
+    slice(LATER, 'Follow-up', { relatedPrNumber: 10 }),
+    slice(MERGED, 'Contract', { prUrl: pullRow(9).url }),
+  ] }] };
+  await screen.show('plan', plan);
+  await screen.show('pullSummary', { repo: 'o/r', partial: false, pulls: [] });
+  const pointer = (id: string) => document.querySelector<HTMLAnchorElement>(`a[href*="${id}"]`);
+  expect(pointer(M1)?.textContent).toContain('#12');
+  await click(byLabel('Own #12'));
+  expect(screen.calls('external.items')).toEqual([{ op: 'pulls' }, { op: 'own', prNumber: 12 }]);
+  await screen.answer('external.items', { op: 'owned', prNumber: 12, ownership: 'adopted' });
+  expect(byLabel('Own #12')).toBeNull();
+  expect(document.body.textContent).toContain('Owned');
+  expect(document.body.textContent).not.toContain('Stop owning');
+  await click(button('Next page'));
+  expect(screen.calls('external.items').at(-1)).toEqual({ op: 'pulls', cursor: 'second' });
+  const row = { ...pullRow(11), local: true, ownership: 'relay' };
+  await screen.answer('external.items', { ...page, alertsOn: false, next: null, rows: [row, pullRow(10), { ...pullRow(9), blocked: 'fork' }] });
+  expect(pointer(BLOCKED)?.textContent).toContain('#10');
+  expect(pointer(LATER)).toBeNull();
+  expect(byLabel<HTMLButtonElement>('Own #10').disabled).toBe(true);
+  expect(pointer(MERGED)?.textContent).toContain('#9');
+  expect(document.body.textContent).toContain('From a fork');
+  expect(document.body.textContent).not.toContain('Change 12');
+  await click(pointer(READY)!);
+  expect(window.location.hash).toContain(`slice=${READY}`);
+  expect(window.location.hash).not.toContain('view=pulls');
+  const backToPulls = async () => {
+    const popped = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
+    await click(byLabel('Back to Pull requests'));
+    await act(() => popped);
+    expect(window.location.hash).toBe(hash);
+  };
+  await backToPulls();
+  await screen.answer('external.items', page);
+  await click(pointer(M1)!);
+  expect(window.location.hash).not.toContain('view=pulls');
+  expect(screen.calls('external.items').at(-1)).toEqual({ op: 'pull_status', prNumber: 12 });
+  expect(byLabel('Pull request #12')).not.toBeNull();
+  await backToPulls();
+});
+
+test('work-pulls-navigation: a late page cannot cross project boundaries', async () => {
+  window.history.replaceState(null, '', '#/p/p1/work?view=pulls');
+  const { sent, events, socket } = openWire<{ call?: { name: string; input: unknown }; callId: number }>();
+  const root = pageRoot();
+  const select = (projectId: string) => act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><Work projectId={projectId} /></TooltipProvider></TransportProvider>));
+  const calls = () => sent.filter(frame => frame.call?.name === 'external.items');
+  const answer = (index: number, number: number) => act(async () => events?.message(JSON.stringify({
+    type: 'rpc.answer', callId: calls()[index]?.callId, answer: { name: 'external.items', output: { op: 'pulls', next: 'more', total: 3, alertsOn: true, rows: [pullRow(number)] } },
+  })));
+  select('p1');
+  await answer(0, 10);
+  await click(button('Next page'));
+  select('p2');
+  expect(byLabel('Own #10')).toBeNull();
+  expect(calls()[2]?.call?.input).toEqual({ op: 'pulls' });
+  await answer(2, 20);
+  await answer(1, 11);
+  expect(byLabel('Own #20')).not.toBeNull();
+  expect(byLabel('Own #11')).toBeNull();
+});
+
+test('work-detail-pr-section: an overflow read follows selection and only refreshes on new evidence', async () => {
+  const screen = await render(`#/p/p1/work?slice=${READY}`, true);
+  await screen.show('plan', { milestones: [
+    { ...PLAN.milestones[0], prNumber: 14, slices: [slice(READY, 'Screen', { prNumber: 12 }), slice(BLOCKED, 'Docs', { prNumber: 13 })] },
+    { ...PLAN.milestones[1], prNumber: 15 },
+  ] });
+  const summary = { repo: 'o/r', partial: true, pulls: [] };
+  const first = screen.calls('external.items').length;
+  await screen.show('pullSummary', summary);
+  await go(`#/p/p1/work?slice=${BLOCKED}`);
+  expect(screen.calls('external.items').slice(first)).toEqual([{ op: 'pull_status', prNumber: 12 }, { op: 'pull_status', prNumber: 13 }]);
+  const status = { repo: 'o/r', stale: false, headSha: null, state: 'OPEN', checks: 'FAILURE', review: 'CHANGES_REQUESTED', conflicting: true };
+  const detail = {
+    title: 'Review docs', failedChecks: [{ name: 'Build docs', annotations: [{ level: 'error', message: 'Missing page' }] }],
+    groups: [{ kind: 'thread', path: 'index.md', line: 42 }],
+    items: ['Fix this link', 'Done'].map((body, index) => ({ id: String(index), g: 0, body, author: { login: 'sam' }, at: '2026-01-01' })),
+  };
+  await screen.answer('external.items', { op: 'pull_status', prNumber: 13, status: { ...status, conflictCertain: true, detail } });
+  await screen.answer('external.items', { op: 'pull_status', prNumber: 12, status: null }, first);
+  const section = () => byLabel('Pull request #13').textContent;
+  for (const word of ['Checks failed', 'Missing page', 'Changes requested', 'Conflict', 'index.md:42', 'Fix this link', 'Done']) expect(section()).toContain(word);
+  const update = (evidenceRevision: string) => screen.show('pullSummary', { ...summary, pulls: [{
+    ...status, prNumber: 13, localId: BLOCKED, prKind: 'slice', openThreads: 1, threadsPartial: false,
+    checksPartial: false, activityPartial: false, ciFailed: true, reviewActivity: true, evidenceRevision,
+  }] });
+  await update('first');
+  await update('first');
+  await update('second');
+  expect(screen.calls('external.items').slice(first)).toHaveLength(4);
+  await screen.answer('external.items', { op: 'pull_status', prNumber: 13, status: null });
+  await screen.answer('external.items', { op: 'pull_status', prNumber: 13, status: { ...status, conflictCertain: true, detail } }, first + 2);
+  expect(section()).not.toContain('Missing page');
+
+  await go(`#/p/p1/work?milestone=${M1}`);
+  await click(railItem('Cutover'));
+  expect(screen.calls('external.items').slice(first + 4)).toEqual([{ op: 'pull_status', prNumber: 14 }, { op: 'pull_status', prNumber: 15 }]);
+  await screen.answer('external.items', { op: 'pull_status', prNumber: 15, status: { ...status, conflictCertain: true, detail } });
+  await screen.answer('external.items', { op: 'pull_status', prNumber: 14, status: null }, first + 4);
+  expect(byLabel('Pull request #14')).toBeNull();
+  const milestone = byLabel('Pull request #15').textContent;
+  for (const word of ['Checks failed', 'Changes requested', 'Conflict', 'Fix this link']) expect(milestone).toContain(word);
+});
+
 test('work-states: the pending roadmap and a failed read replaces the busy state with an inline alert', async () => {
   const screen = await render(undefined, true);
   expect(byLabel('Loading roadmap').getAttribute('aria-busy')).toBe('true');

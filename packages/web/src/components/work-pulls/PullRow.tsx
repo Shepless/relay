@@ -1,3 +1,4 @@
+import { followLink } from '../../layouts/nav';
 import { Button } from '../relay/Button';
 import { FlatListRow } from '../relay/Panel';
 import { Icon } from '../relay/Icon';
@@ -5,6 +6,7 @@ import { StatusIcon } from '../relay/Status';
 import { canOwn, pullOwnState, pullSignals, type PullNames, type PullOwnState, type PullRow as Row } from './pull-row-model';
 
 interface RowProps {
+  readonly pointer: { href: string; label: string } | undefined;
   readonly row: Row;
   readonly alertsOn: boolean;
   readonly names: PullNames;
@@ -35,8 +37,20 @@ function OwnColumn({ state, row, alertsOn, owning, error, onOwn }: { readonly st
 }
 
 /** One open pull request: what it is and how it stands on the left, who holds it (or the one Own button) on the right. */
-export function PullRow({ row, alertsOn, names, owning, error, onOwn }: RowProps) {
+export function PullRow({ pointer, row, alertsOn, names, owning, error, onOwn }: RowProps) {
   const state = pullOwnState(row, alertsOn, names);
+  const ownership = <OwnColumn state={state} row={row} alertsOn={alertsOn} owning={owning} error={error} onOwn={onOwn} />;
+  const failure = error && <p id={`pull-error-${row.number}`} role="alert" className="col-start-2 mt-1.5 text-xs break-words text-destructive md:col-span-2">{error}</p>;
+  if (pointer) return (
+    <FlatListRow className="flex min-w-0 flex-wrap items-center gap-2 px-4 text-sm tabular-nums">
+      <a className="touch-target flex min-w-0 flex-1 items-center hover:underline" href={pointer.href} onClick={followLink}>
+        <span className="truncate">#{row.number} · {pointer.label}</span>
+      </a>
+      <a className="touch-target inline-flex items-center text-primary hover:underline" href={row.url} target="_blank" rel="noreferrer">GitHub</a>
+      {ownership}
+      {failure}
+    </FlatListRow>
+  );
   return (
     <FlatListRow className="grid grid-cols-[20px_minmax(0,1fr)] items-center gap-x-2.5 px-4 py-2.5 md:px-3 md:grid-cols-[20px_minmax(0,1fr)_auto]">
       <Icon name="git-pull-request" size={16} className="mt-0.5 self-start justify-self-center text-muted-foreground" />
@@ -54,9 +68,9 @@ export function PullRow({ row, alertsOn, names, owning, error, onOwn }: RowProps
         </div>
       </div>
       <div className="col-start-2 flex min-w-0 flex-col items-start gap-0.5 pt-1.5 text-sm text-muted-foreground md:col-start-3 md:max-w-60 md:items-end md:pt-0 md:pl-3 md:text-right">
-        <OwnColumn state={state} row={row} alertsOn={alertsOn} owning={owning} error={error} onOwn={onOwn} />
+        {ownership}
       </div>
-      {error ? <p id={`pull-error-${row.number}`} role="alert" className="col-start-2 mt-1.5 text-xs break-words text-destructive md:col-span-2">{error}</p> : null}
+      {failure}
     </FlatListRow>
   );
 }

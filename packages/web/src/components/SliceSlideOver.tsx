@@ -1,7 +1,7 @@
 import { HoldHints } from './HoldHints';
 import { isDone, sliceStatusOf, type Key, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { followLink, settingsOverlayHref, useLocation, type AppLocation } from '../layouts/nav';
+import { followLink, projectHref, settingsOverlayHref, useLocation, type AppLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { messageOf } from '../transport/error';
 import { ConfirmModal } from '../ui/modal';
@@ -9,7 +9,7 @@ import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { ActionMenu } from './relay/Menu';
 import { Button } from './relay/Button';
 import { plainTitle } from './display-subject';
-import { Callout, Chip, Skeleton, TextLink } from './relay/Extras';
+import { Callout, Chip, Skeleton } from './relay/Extras';
 import { Textarea } from './relay/Form';
 import { Icon, type IconName } from './relay/Icon';
 import { DrillPage } from './relay/Mobile';
@@ -30,12 +30,13 @@ import { AgentTranscriptSlideOver } from './AgentTranscriptSlideOver';
 import { stepTranscriptOf, type TranscriptStep } from './SliceStepTrack';
 import { FailureTail, SliceTabPanel, sliceTabItems, type Run, type SliceDep, type SliceTab } from './SliceTabs';
 import { ExitPresence } from '../ui/presence';
+import { statusText, type Milestone } from './work-index';
 import { TicketLink } from './TicketLink';
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
 /** The pull request a planned slice or a quick task carries. */
-type PullRequest = Pick<PlanSlice, 'prNumber' | 'prUrl' | 'prState'>;
+type PullRequest = Pick<PlanSlice, 'prNumber' | 'prUrl' | 'prState' | 'relatedPrNumber'>;
 type HoldDetail = NonNullable<Detail['holdDetail']>;
 /** Every hold with a reason card: all but the gate, which has its own. */
 type CardCode = Exclude<Extract<SliceStatus, { readonly code: string }>['code'], 'waiting_owner'>;
@@ -206,10 +207,11 @@ function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queueP
   const headerControls = shown === null ? null : <>{quick.button('sm')}<SliceActions status={shown.status} actions={actions} touch={false} inHeader onPutBack={() => setPutting(true)} /></>;
   const title = sliceTitle(item.value);
   const notice = holdOf({ tab, shown, projectId, actions, phone, changes });
-  const header = sliceHeader(label, shown, pr, <TicketLink projectId={projectId} ticket={quick.ticket} />);
+  const header = sliceHeader(label, shown, pr, planned.parent, <TicketLink projectId={projectId} ticket={quick.ticket} />);
   const navigation = <SliceNavigation failed={failed} ready={shown !== null} tab={tab} onTab={setTab} />;
   const body = (
     <TabViewport order={SLICE_TAB_ORDER} value={tab} className={SLICE_BODY_CLASS}>
+      {tab === 'overview' && <PullSection projectId={projectId} link={pr} parent={planned.parent} />}
       {shown !== null ? (
         <SliceContent projectId={projectId} sliceId={sliceId} changes={changes} shown={shown} tab={tab} notice={notice} branch={pr?.deliveryBranch} phone={phone} note={note} plan={planOf(item)} runs={runs.runs} deps={deps}
           place={place} actions={actions} onOpenSlice={onOpenSlice} onOpenTranscript={setOpened} />
@@ -275,12 +277,13 @@ function SliceNavigation({ failed, ready, tab, onTab }: { failed: string | null;
 function usePlanSlice(projectId: string, sliceId: SliceId, suppliedPlace: string | undefined) {
   const plan = useLastReady(useView({ name: 'plan', projectId }));
   return useMemo(() => {
-    for (const { code, title, slices, ticket } of plan?.milestones ?? []) {
+    for (const milestone of plan?.milestones ?? []) {
+      const { code, title, slices, ticket } = milestone;
       const index = slices.findIndex((slice) => slice.sliceId === sliceId);
       if (index === -1) continue;
       const rank = index + 1;
       return {
-        pr: slices[index],
+        pr: slices[index], parent: milestone,
         ticket,
         code: code === null ? null : `${code}-${rank}`,
         place: suppliedPlace ?? `${code ?? title} · ${String(rank).padStart(2, '0')}`,
@@ -339,34 +342,115 @@ function SliceContent({ projectId, sliceId, changes, shown, tab, notice, branch,
   );
 }
 
-function sliceHeader(place: string | undefined, shown: Shown | null, pr: PullRequest | undefined, ticket: ReactNode) {
+function sliceHeader(place: string | undefined, shown: Shown | null, pr: PullRequest | undefined, parent: Milestone | undefined, ticket: ReactNode) {
   return {
     breadcrumb: place && crumbsOf(place).filter(Boolean).join(' › '),
-    badges: shown && <><SliceMetadata {...shown} pr={pr} />{ticket}</>,
+    badges: shown && <><SliceMetadata {...shown} pr={pr} parent={parent} />{ticket}</>,
   };
 }
 
-/** Its work type, its one status, then its pull request when it has one. */
-function SliceMetadata({ detail, status, pr }: Shown & { readonly pr: PullRequest | undefined }) {
-  const url = httpUrl(pr?.prUrl ?? null);
+function SliceMetadata({ detail, status, pr, parent }: Shown & { pr: PullRequest | undefined; parent: Milestone | undefined }) {
+  const link = pr?.prUrl ?? pr?.prNumber ?? pr?.relatedPrNumber ?? parent?.prNumber;
   return (
     <>
       <WorkTypeLabel type={workTypeFromSlug(detail.workflowSlug)} />
       <span aria-hidden="true" className="text-muted-foreground">·</span>
       <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
-        <SliceStatusIcon status={status} size={14} animate={false} />{status.label}
+        <SliceStatusIcon status={status} size={14} animate={false} />{link == null ? status.label : statusText(status, { tone: 'pull', link: String(link), local: null })}
       </span>
-      {url && <>
-        <span aria-hidden="true" className="text-muted-foreground">·</span>
-        <TextLink onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}>
-          <Icon name="git-branch" size={14} />
-          <span className="sr-only">Pull request</span>
-          <span className="tabular-nums">{pr?.prNumber == null ? 'PR' : `#${pr.prNumber}`}</span>
-          {pr?.prState}
-        </TextLink>
-      </>}
     </>
   );
+}
+
+type SavedPull = NonNullable<Extract<RpcOutput<'external.items'>, { op: 'pull_status' }>['status']>;
+type Conversation = NonNullable<SavedPull['detail']>;
+
+export function PullSection({ projectId, link, parent }: {
+  projectId: string; link: PullRequest | undefined; parent?: Milestone | undefined;
+}) {
+  const saved = link?.prUrl?.match(/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/([1-9]\d*)$/i);
+  const number = link?.prNumber ?? (saved ? Number(saved[1]) : link?.relatedPrNumber);
+  if (link && number != null && Number.isSafeInteger(number)) return <SelectedPull projectId={projectId} link={link} number={number} />;
+  const url = httpUrl(link?.prUrl ?? null);
+  if (url) return <a className="touch-target text-primary" href={url} target="_blank" rel="noreferrer">Pull request</a>;
+  if (parent?.prNumber == null) return null;
+  return <a className="touch-target inline-flex items-center text-primary tabular-nums" href={projectHref(projectId, 'work', { milestone: parent.milestoneId })} onClick={followLink}>Milestone PR #{parent.prNumber}</a>;
+}
+
+function SelectedPull({ projectId, link, number }: { projectId: string; link: PullRequest; number: number }) {
+  const view = useView({ name: 'pullSummary', projectId });
+  const summary = view.status === 'ready' ? view.value : null;
+  const row = summary?.pulls.find(pull => pull.prNumber === number);
+  const repo = summary?.repo;
+  const github = repo && `https://github.com/${repo}/pull/${number}`;
+  const url = httpUrl(link.prUrl ?? github ?? null);
+  const label = `${link.relatedPrNumber === number ? 'Related fix' : 'Pull request'} #${number}`;
+  const terminal = link.prState === 'merged' ? 'Merged' : link.prState === 'closed' ? 'Closed' : null;
+  return (
+    <FlatGroup label={label} icon="git-pull-request" actions={url && <a className="touch-target inline-flex items-center text-primary" href={url} target="_blank" rel="noreferrer">GitHub</a>}>
+      <div className="flex min-w-0 flex-col gap-2 text-sm wrap-anywhere tabular-nums">
+        {view.status === 'loading' ? <Skeleton className="h-10 w-full" />
+          : !summary ? 'Status unavailable'
+          : !repo || !github ? terminal ?? 'Tracking off'
+          : url?.toLowerCase() !== github.toLowerCase() ? 'Status unavailable'
+          : <PullRead key={JSON.stringify([projectId, github, row?.evidenceRevision])} projectId={projectId} repo={repo} number={number} terminal={terminal} threads={row?.openThreads} partial={row?.threadsPartial === true} />}
+      </div>
+    </FlatGroup>
+  );
+}
+
+function PullRead({ projectId, repo, number, terminal, threads, partial }: {
+  projectId: string; repo: string; number: number; terminal: string | null; threads: number | null | undefined; partial: boolean;
+}) {
+  const socket = useTransport();
+  const { value, error } = useRead(() => socket.call('external.items', { op: 'pull_status', prNumber: number }, projectId));
+  if (error || value?.op === 'fault') return <p role="alert">{value?.op === 'fault' ? value.fault.message : error}</p>;
+  if (!value) return <Skeleton className="h-10 w-full" />;
+  if (value.op !== 'pull_status' || value.prNumber !== number || value.status?.repo !== repo) return <p>{terminal ?? 'Status unknown'}</p>;
+  const status = value.status;
+  const detail = status.detail;
+  return <>
+    {detail?.title && <strong>{plainTitle(detail.title)}</strong>}
+    <p>{pullWords(status, terminal)}</p>
+    {threads != null && !terminal && status.state === 'OPEN' && <p>{threads}{partial && '+'} open {threads === 1 && !partial ? 'thread' : 'threads'}</p>}
+    {detail && <PullEvidence detail={detail} />}
+  </>;
+}
+
+function pullWords(status: SavedPull, terminal: string | null) {
+  const state = terminal ?? (status.state && { OPEN: 'Open', CLOSED: 'Closed', MERGED: 'Merged', GONE: 'Unavailable' }[status.state]) ?? 'Unknown';
+  const checks = status.checks === 'NONE' ? 'No checks' : status.checks === 'FAILURE' ? 'Checks failed'
+    : status.checks === 'SUCCESS' ? 'Checks passed' : `Checks ${status.checks?.toLowerCase() ?? 'unknown'}`;
+  const review = status.review ? status.review.charAt(0).toUpperCase() + status.review.slice(1).toLowerCase().replaceAll('_', ' ') : 'Review unknown';
+  const conflicts = !status.conflictCertain || status.conflicting == null ? 'Conflict unknown' : status.conflicting ? 'Conflict' : 'No conflicts';
+  return [status.stale && 'Stale', state, status.draft && 'Draft', checks, review, conflicts,
+    (status.checksPartial || status.activityPartial || status.detail?.partial || status.detail?.activityPartial || status.detail?.checksPartial) && 'Partial',
+  ].filter(Boolean).join(' · ');
+}
+
+function PullEvidence({ detail }: { detail: Conversation }) {
+  const messages = detail.groups.map((): Conversation['items'][number][] => []);
+  for (const item of detail.items) messages[item.g]?.push(item);
+  return <>
+    {detail.failedChecks.map((check, index) => (
+      <div key={index} className="border-t border-hairline pt-2">
+        {check.url ? <a className="text-primary hover:underline" href={check.url} target="_blank" rel="noreferrer">{check.name}</a> : <strong>{check.name}</strong>}
+        {check.annotations.map((note, i) => <p key={i} className="whitespace-pre-wrap">{[note.path, note.line].filter(Boolean).join(':')} {note.message}{note.excerpted && '…'}</p>)}
+        {check.truncated && <p>Some annotations omitted</p>}
+      </div>
+    ))}
+    {detail.groups.map((group, index) => (
+      <div key={index} className="flex min-w-0 flex-col gap-1 border-t border-hairline pt-2">
+        <p className="small text-muted-foreground">{group.path ?? group.kind}{group.line && `:${group.startLine ? group.startLine + '–' : ''}${group.line}`}{group.outdated && ' · Outdated'}{group.partial && ' · Partial'}</p>
+        {messages[index]?.map(item => (
+          <div key={item.id}>
+            <strong>{item.author.login}</strong> <span className="small text-muted-foreground">{[item.author.role, item.verdict, item.at].filter(Boolean).join(' · ')}</span>
+            <p className="whitespace-pre-wrap">{item.body}{item.excerpted && '…'}</p>
+          </div>
+        ))}
+      </div>
+    ))}
+  </>;
 }
 
 /** The plan once read; empty when it could not be, so the tabs stop waiting for it. */

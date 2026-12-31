@@ -7,6 +7,7 @@ import { DrillPage, MobileBody, MobileFooter } from './relay/Mobile';
 import { EmptyState, FlatList, FlatListRow, StatusRow } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { MILESTONE_STATUS_TONE } from './relay/Status';
+import { PullSection } from './SliceSlideOver';
 import { MilestoneBranch } from './MilestoneBranch';
 import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
 import { BuildReady, plannedIn } from './BuildReady';
@@ -28,6 +29,7 @@ interface PhoneRoadmapProps {
   readonly onDrill: (milestoneId: MilestoneId) => void;
   /** The list's route: Back from a milestone goes there. */
   readonly backTo: string;
+  readonly backLabel: string;
   readonly index: PlanIndex;
   readonly filter: WorkFilter;
   readonly onFilter: (filter: WorkFilter) => void;
@@ -44,8 +46,8 @@ interface PhoneRoadmapProps {
   readonly lead?: ReactNode;
 }
 
-export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo, index, filter, onFilter, archived, archiveBusy, onArchive, onUnarchive, opened, onOpen, highlighted, types, lead }: PhoneRoadmapProps) {
-  if (milestone !== undefined) return <MilestonePage projectId={projectId} milestone={milestone} backTo={backTo} index={index} filter={filter} onFilter={onFilter} onArchive={onArchive} opened={opened} onOpen={onOpen} highlighted={highlighted} types={types} />;
+export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo, backLabel, index, filter, onFilter, archived, archiveBusy, onArchive, onUnarchive, opened, onOpen, highlighted, types, lead }: PhoneRoadmapProps) {
+  if (milestone !== undefined) return <MilestonePage projectId={projectId} milestone={milestone} backTo={backTo} backLabel={backLabel} index={index} filter={filter} onFilter={onFilter} onArchive={onArchive} opened={opened} onOpen={onOpen} highlighted={highlighted} types={types} />;
   const ready = filter.scope === 'active' && milestones.length > 0 ? readyIn(index) : 0;
   return (
     <>
@@ -91,10 +93,10 @@ function MilestoneRows({ projectId, milestones, onDrill }: { readonly projectId:
 /** Slices ready to build anywhere in the plan; the list's one quiet `Build ready` line shows only while it is above zero. */
 const readyIn = (index: PlanIndex): number => [...index.entries.values()].filter((entry) => entry.status.kind === 'planned').length;
 
-type PageProps = Pick<PhoneRoadmapProps, 'projectId' | 'backTo' | 'index' | 'filter' | 'onFilter' | 'onArchive' | 'opened' | 'onOpen' | 'highlighted' | 'types'> & { readonly milestone: Milestone };
+type PageProps = Pick<PhoneRoadmapProps, 'projectId' | 'backTo' | 'backLabel' | 'index' | 'filter' | 'onFilter' | 'onArchive' | 'opened' | 'onOpen' | 'highlighted' | 'types'> & { readonly milestone: Milestone };
 
 /** A milestone opened from the list: its progress, its slices that match the filters, its records; Back returns to the list. */
-function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, onArchive, opened, onOpen, highlighted, types }: PageProps) {
+function MilestonePage({ projectId, milestone, backTo, backLabel, index, filter, onFilter, onArchive, opened, onOpen, highlighted, types }: PageProps) {
   const status = MILESTONE_STATUS_TONE[milestone.status];
   const code = shownMilestoneCode(milestone);
   const entries = matchingEntries(milestone, index, filter);
@@ -105,7 +107,7 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
   return (
     <DrillPage
       title={code ?? 'Milestone'}
-      backLabel="Roadmap"
+      backLabel={backLabel}
       backTo={backTo}
       meta={<WorkStatus {...status} />}
       actions={<MilestoneMenu milestone={milestone} onArchive={onArchive} touch />}
@@ -125,6 +127,7 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
           <Parallelism projectId={projectId} milestone={milestone} />
         </div>
         <MilestoneBranch key={`branch-${milestone.milestoneId}`} projectId={projectId} milestone={milestone} touch />
+        <PullSection projectId={projectId} link={milestone} />
         <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
         <div className="flex min-w-0 flex-wrap items-center gap-x-2">
           {hasWaves && <SegmentedControl aria-label="Roadmap layout" size="touch" items={[{ value: 'list', label: 'List' }, { value: 'waves', label: 'Waves' }]} value={mode} onValueChange={(next) => setMode(next as 'list' | 'waves')} />}

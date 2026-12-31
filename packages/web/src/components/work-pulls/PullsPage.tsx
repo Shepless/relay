@@ -1,5 +1,5 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { navigate, projectHref } from '../../layouts/nav';
 import { messageOf } from '../../transport/error';
 import { useLastReady, useTransport, useView } from '../../transport/react';
@@ -10,12 +10,15 @@ import { DrillPage } from '../relay/Mobile';
 import { EmptyState, FlatList, FlatListRow, StatusRow } from '../relay/Panel';
 import { PageHeader } from '../relay/Shell';
 import { mainBranchOf } from '../worktrees/worktree-state';
+import { useQuickTasks } from '../QuickTaskSection';
+import { plainTitle } from '../display-subject';
 import { PullRow } from './PullRow';
 import type { PullNames, PullRow as Row } from './pull-row-model';
 
 type Items = RpcOutput<'external.items'>;
 
 interface Listing {
+  readonly first: boolean;
   readonly rows: readonly Row[];
   readonly next: string | null;
   readonly total: number;
@@ -28,23 +31,26 @@ function usePulls(projectId: string) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [loading, setLoading] = useState(true);
   const [fault, setFault] = useState<string | null>(null);
-  const live = useRef(true);
-  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const request = useRef(0);
 
   const load = useCallback((cursor: string | null) => {
+    const id = ++request.current;
     setLoading(true);
     setFault(null);
     socket.call('external.items', cursor === null ? { op: 'pulls' } : { op: 'pulls', cursor }, projectId).then(
       (answer: Items) => {
-        if (!live.current) return;
+        if (id !== request.current) return;
         setLoading(false);
-        if (answer.op === 'pulls') setListing((was) => ({ rows: cursor === null || was === null ? answer.rows : [...was.rows, ...answer.rows], next: answer.next, total: answer.total, alertsOn: answer.alertsOn }));
+        if (answer.op === 'pulls') setListing({ ...answer, first: cursor === null });
         else setFault(answer.op === 'fault' ? answer.fault.message : 'GitHub sent back something unexpected.');
       },
-      (failure: unknown) => { if (live.current) { setLoading(false); setFault(messageOf(failure)); } },
+      (failure: unknown) => { if (id === request.current) { setLoading(false); setFault(messageOf(failure)); } },
     );
   }, [socket, projectId]);
-  useEffect(() => { load(null); }, [load]);
+  useEffect(() => {
+    load(null);
+    return () => { request.current++; };
+  }, [load]);
 
   const owned = (prNumber: number, ownership: Row['ownership']) => setListing((was) => was && ({ ...was, rows: was.rows.map((row) => (row.number === prNumber ? { ...row, ownership, blocked: null, blockedReason: null } : row)) }));
   return { listing, loading, fault, load, owned };
@@ -107,28 +113,63 @@ function Loading() {
   );
 }
 
+function usePointers(projectId: string) {
+  const plan = useLastReady(useView({ name: 'plan', projectId }));
+  const { tasks } = useQuickTasks(projectId);
+  const summary = useView({ name: 'pullSummary', projectId });
+  const repo = summary.status === 'ready' ? summary.value.repo : null;
+  return useMemo(() => {
+    const links = new Map<string, { href: string; label: string }>();
+    const add = (link: { prNumber?: number | null; prUrl?: string | null; relatedPrNumber?: number | null }, label: string, target: Record<string, string>) => {
+      const number = link.prNumber ?? link.relatedPrNumber;
+      const url = link.prUrl ?? (repo && number ? `https://github.com/${repo}/pull/${number}` : null);
+      if (!link.prUrl && link.prNumber == null && url && links.has(url.toLowerCase())) return;
+      if (url) links.set(url.toLowerCase(), { label: plainTitle(label), href: projectHref(projectId, 'work', { ...target, from: 'pulls' }) });
+    };
+    for (const task of tasks ?? []) add(task, task.title, { slice: task.sliceId });
+    for (const milestone of plan?.milestones ?? []) {
+      const code = milestone.code ?? milestone.title;
+      for (const slice of milestone.slices) {
+        add(slice, `${code} · ${slice.title}`, { milestone: milestone.milestoneId, slice: slice.sliceId });
+      }
+      add(milestone, milestone.code ? `${code} · ${milestone.title}` : milestone.title, { milestone: milestone.milestoneId });
+    }
+    return links;
+  }, [plan, tasks, repo, projectId]);
+}
+
 interface ListProps {
+  readonly projectId: string;
   readonly listing: Listing;
   readonly loading: boolean;
   readonly fault: string | null;
   readonly load: (cursor: string | null) => void;
-  readonly rowProps: { readonly alertsOn: boolean; readonly names: PullNames; readonly busy: number | null; readonly errors: ReadonlyMap<number, string>; readonly onOwn: (prNumber: number) => void };
+  readonly names: PullNames;
+  readonly owned: ReturnType<typeof usePulls>['owned'];
 }
 
-function PullList({ listing, loading, fault, load, rowProps }: ListProps) {
+function PullList({ projectId, listing, loading, fault, load, names, owned }: ListProps) {
+  const { busy, errors, own } = useOwn(projectId, owned);
+  const links = usePointers(projectId);
+  const disabled = loading || busy !== null;
   return (
-        <div className="pt-2 pb-4 md:px-6">
-          <FlatList aria-label="Open pull requests">
-            {listing.rows.map((row) => (
-              <PullRow key={row.number} row={row} alertsOn={rowProps.alertsOn} names={rowProps.names} owning={rowProps.busy === row.number} error={rowProps.errors.get(row.number) ?? null} onOwn={rowProps.onOwn} />
-            ))}
-          </FlatList>
-          <div className="mt-1 flex items-center justify-between gap-3 border-t border-hairline px-4 pt-3 text-xs md:px-0 text-muted-foreground">
-            <span>Showing {listing.rows.length} of {listing.total}</span>
-            {fault !== null ? <span role="alert" className="text-destructive">{fault}</span> : null}
-            {listing.next !== null ? <Button size="sm" loading={loading} onClick={() => load(listing.next)}>Load more</Button> : null}
-          </div>
-        </div>
+    <div className="pt-2 pb-4 md:px-6">
+      <fieldset aria-busy={loading} disabled={disabled} className="min-w-0">
+        <FlatList aria-label="Open pull requests">
+          {listing.rows.map((row) => {
+            const pointer = links.get(row.url.toLowerCase());
+            return <PullRow key={row.number} pointer={pointer} row={row} alertsOn={listing.alertsOn} names={names} owning={busy === row.number} error={errors.get(row.number) ?? null} onOwn={own} />;
+          })}
+        </FlatList>
+      </fieldset>
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-3 border-t border-hairline px-4 pt-3 text-xs md:px-0 text-muted-foreground">
+        {loading && <Skeleton aria-label="Loading pull requests" className="h-4 w-24" />}
+        <span className="tabular-nums">Showing {listing.rows.length} of {listing.total}</span>
+        {fault !== null ? <span role="alert" className="text-destructive">{fault}</span> : null}
+        {!listing.first && <Button size="sm" disabled={disabled} onClick={() => load(null)}>First page</Button>}
+        {listing.next !== null ? <Button size="sm" disabled={disabled} onClick={() => load(listing.next)}>Next page</Button> : null}
+      </div>
+    </div>
   );
 }
 
@@ -155,22 +196,20 @@ function FirstLoad({ loading, fault, load }: { readonly loading: boolean; readon
 interface BodyProps {
   readonly projectId: string;
   readonly state: ReturnType<typeof usePulls>;
-  readonly own: ReturnType<typeof useOwn>;
 }
 
-function PullsBody({ projectId, state, own }: BodyProps) {
+function PullsBody({ projectId, state }: BodyProps) {
   const { listing, loading, fault, load } = state;
-  const { busy, errors } = own;
   const projects = useLastReady(useView({ name: 'projects' }))?.projects ?? [];
-  const alertsOn = listing?.alertsOn ?? true;
+  const empty = listing?.first && !listing.rows.length && !listing.next;
   const names = { mainBranch: useMainBranch(projectId), projectName: projectNameOf(projects) };
   return (
     <>
       <p className="small px-4 pt-2 text-muted-foreground md:px-6">Every open pull request in this repository. Relay watches yours and the ones you own, and puts their alerts in your Inbox.</p>
-      {listing !== null && !alertsOn ? <AlertsOffNote projectId={projectId} /> : null}
+      {listing !== null && !listing.alertsOn ? <AlertsOffNote projectId={projectId} /> : null}
       {listing === null ? <FirstLoad loading={loading} fault={fault} load={load} /> : null}
-      {listing !== null && listing.rows.length === 0 ? <EmptyState icon="git-pull-request" title="No open pull requests" description="Open pull requests in this repository appear here." /> : null}
-      {listing !== null && listing.rows.length > 0 ? <PullList listing={listing} loading={loading} fault={fault} load={load} rowProps={{ alertsOn, names, busy, errors, onOwn: own.own }} /> : null}
+      {empty ? <EmptyState icon="git-pull-request" title="No open pull requests" description="Open pull requests in this repository appear here." /> : null}
+      {listing !== null && !empty ? <PullList key={listing.next} projectId={projectId} listing={listing} loading={loading} fault={fault} load={load} names={names} owned={state.owned} /> : null}
     </>
   );
 }
@@ -178,10 +217,9 @@ function PullsBody({ projectId, state, own }: BodyProps) {
 /** Work's Pull requests: every open pull request in the repository, newest first, with one-click Own. */
 export function PullsPage({ projectId }: { readonly projectId: string }) {
   const state = usePulls(projectId);
-  const own = useOwn(projectId, state.owned);
   const phone = useMediaQuery(BELOW_MD);
   const back = projectHref(projectId, 'work');
-  const body = <PullsBody projectId={projectId} state={state} own={own} />;
+  const body = <PullsBody projectId={projectId} state={state} />;
 
   if (phone) return <DrillPage title="Pull requests" backLabel="Work" backTo={back} flush>{body}</DrillPage>;
   return (

@@ -67,7 +67,7 @@ async function open(plan = PLAN) {
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
     /** The plan view with the slice carrying `over`. */
-    showPlan: (over: object) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'plan')?.subId, rev: (rev += 1), view: { name: 'plan', value: { milestones: [{ milestoneId: '33333333-3333-4333-8333-333333333333', code: 'M6', title: 'Work', purpose: '', status: 'active', slices: [{ sliceId: SLICE, title: 'Gate cards', state: 'completed', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', releaseId: null, deps: [], ...over }] }] } } }),
+    showPlan: (over: object, parent: object = {}) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'plan')?.subId, rev: (rev += 1), view: { name: 'plan', value: { milestones: [{ milestoneId: '33333333-3333-4333-8333-333333333333', code: 'M6', title: 'Work', purpose: '', status: 'active', ...parent, slices: [{ sliceId: SLICE, title: 'Gate cards', state: 'completed', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', releaseId: null, deps: [], ...over }] }] } } }),
     /** The work rail with the slice carrying `over`. */
     showRail: (over: object) => say({ type: 'view.patch', subId: sent.findLast((message) => message.view?.name === 'workRail')?.subId, rev: (rev += 1), view: { name: 'workRail', value: { active: [{ sliceId: SLICE, milestoneId: '33333333-3333-4333-8333-333333333333', milestoneCode: 'M6', milestoneTitle: 'Work', title: 'Gate cards', state: 'active', hold: null, nextRetryAt: null, currentStep: 'build', workflowSlug: 'feature', queuedSeq: null, updatedAt: 0, ...over }], queued: [], playbooks: [], gates: [] } } }),
     show: (value: Detail) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'slice')?.subId, rev: (rev += 1), view: { name: 'slice', value } }),
@@ -440,4 +440,19 @@ test('the plan reads outcome, then acceptance checks, then implementation steps;
   expect(text).not.toContain('Full plan');
   expect(text).not.toContain('Additional notes');
   screen.hide();
+});
+
+test('work-detail-pr-section: a related fix before push points to the original without claiming it is open', async () => {
+  const screen = await open();
+  await screen.show(detail({ state: 'completed', currentStep: null }));
+  await screen.showPlan({}, { prNumber: 10, prState: 'open' });
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Complete locally');
+  expect(hrefs()).toContain('#/p/p1/work?milestone=33333333-3333-4333-8333-333333333333');
+  await screen.showPlan({ relatedPrNumber: 14 });
+  const related = panel('Related fix #14');
+  expect(related).toBeDefined();
+  expect(related?.textContent).not.toMatch(/open/i);
+  await screen.showPlan({ prNumber: 15, prUrl: 'https://github.com/o/r/pull/15' });
+  expect(panel('Related fix #14')).toBeUndefined();
+  expect(hrefs()).toContain('https://github.com/o/r/pull/15');
 });

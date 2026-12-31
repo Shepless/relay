@@ -16,7 +16,7 @@ import { MasterDetail, Rail, RailItem, RailLabel } from './relay/Templates';
 import { QuickTaskRailItem, QuickTaskSection } from './QuickTaskSection';
 import { RoadmapGraph } from './RoadmapGraph';
 import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
-import { SliceDetailPane } from './SliceSlideOver';
+import { PullSection, SliceDetailPane } from './SliceSlideOver';
 import { TicketLink } from './TicketLink';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -73,6 +73,7 @@ interface WorkRoadmapProps {
   readonly onDrill: (milestoneId: MilestoneId) => void;
   /** Phone: where the milestone page's Back goes. */
   readonly backTo: string;
+  readonly backLabel?: string;
   /** Quick tasks beside the milestones: whether their list, or one opened from it, is what shows, and the moves to it and back off it. */
   readonly quick?: { readonly picked: boolean; readonly onPick: () => void; readonly onLeave: () => void };
   /** Desktop: opens the Pull requests page from the rail. No count, so opening Work costs no GitHub call. */
@@ -136,7 +137,7 @@ export function WorkRoadmap(props: WorkRoadmapProps) {
   const body = phone ? (
     <>
       {empty && !props.drilled ? empty : <PhoneRoadmap
-        projectId={props.projectId} milestones={milestones} milestone={props.drilled} onDrill={props.onDrill} backTo={props.backTo} index={index} filter={filter} onFilter={onFilter}
+        projectId={props.projectId} milestones={milestones} milestone={props.drilled} onDrill={props.onDrill} backTo={props.backTo} backLabel={props.backLabel ?? 'Roadmap'} index={index} filter={filter} onFilter={onFilter}
         lead={props.lead} archived={archiveList} archiveBusy={changes.busy} onArchive={changes.archive} onUnarchive={changes.unarchive} opened={props.opened ?? null} onOpen={onOpen} highlighted={highlightSliceIds} types={props.types}
       />}
     </>
@@ -304,7 +305,10 @@ function MilestoneDetail({ projectId, index, opened = null, onOpen, onCloseSlice
   const drill = opened === null ? undefined : (
     <SliceDetailPane projectId={projectId} sliceId={opened} {...sliceDetailOf(index, opened)} backLabel={milestoneLabel(milestone)} onClose={onCloseSlice} onOpenSlice={onOpen} />
   );
-  return <MasterDetail {...layout} detailHeader={header} listBar={listBar} drill={drill}>{content}</MasterDetail>;
+  return <MasterDetail {...layout} detailHeader={header} listBar={listBar} drill={drill}>
+    <PullSection projectId={projectId} link={milestone} />
+    {content}
+  </MasterDetail>;
 }
 
 interface RowsProps {
