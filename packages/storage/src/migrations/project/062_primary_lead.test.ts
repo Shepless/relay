@@ -23,6 +23,8 @@ beforeAll(() => {
     UPDATE runs SET lead_session_id = 'extra';
     UPDATE agent_mail SET recipient_session_id = 'extra';
     INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES ('ended','report','stale',1),('archived','report','hidden',1);
+    -- An archived chat's one-shot reminder fired, disabled itself and left one claimed unread delivery.
+    INSERT INTO chat_reminders (id,session_id,note,enabled,fire_count,created_at,updated_at) VALUES ('fired','archived','Ping',0,1,1,1);
     INSERT INTO lead_background VALUES ('review','shared',1,'{}');
     INSERT INTO lead_watch VALUES ('review','shared','extra'),('review','shared','ended');
     INSERT INTO lead_background VALUES ('review','r',1,'{}'),('landing','m',1,'{}');
@@ -32,12 +34,13 @@ beforeAll(() => {
       (2,'lead',1,'owner','done',1),(3,'extra',1,'owner','done',1),
       (4,'extra',2,'answer','queued',2),(5,'alias',1,'owner','queued',3),
       (6,'archived',1,'owner','queued',4),(7,'ended',1,'owner','queued',5);
+    INSERT INTO agent_mail (recipient_session_id, kind, body, created_at, wake_turn_id) VALUES ('archived','reminder','Ping',1,6);
     INSERT INTO items (id,session_id,turn_id,item_key,ordinal,kind,payload_json,created_at,updated_at) VALUES
       (2,'lead',2,'first',1,'user_message','{}',1,1),
       (3,'extra',3,'question:pick',1,'question','{"title":"Which?","state":"answered","answeredBy":4}',1,1),
       (4,'extra',4,'answer',2,'user_message','{"answers":{"Which?":"A"}}',2,2),
       (5,'alias',5,'answer',1,'user_message','{"text":"next"}',3,3),
-      (6,'extra',3,'question:approve',3,'question',NULL,1,1),
+      (6,'archived',NULL,'question:approve',3,'question',NULL,1,1),
       (7,'extra',3,'question:why',4,'question','{"title":"Why?","state":"open"}',1,1),
       (8,'extra',3,'past',5,'assistant_message','{}',1,1),
       (9,'lead',NULL,'architecture:r',2,'notice','{}',1,1),
@@ -93,11 +96,11 @@ test('migration-062-upgrade-safe transfers live work and keeps one answerable oc
   expect(db.prepare("SELECT id FROM items WHERE session_id = 'lead' AND kind = 'notice' ORDER BY id").all()).toEqual([{ id: 9 }, { id: 12 }]);
   expect(db.prepare("SELECT draft_text FROM sessions WHERE id = 'archived'").get()).toEqual({ draft_text: '' });
   expect(db.prepare("SELECT session_id FROM turns WHERE id = 7").get()).toEqual({ session_id: 'ended' });
-  expect(db.prepare("SELECT session_id FROM items WHERE id IN (14,16) ORDER BY id").all()).toEqual([{ session_id: 'ended' }, { session_id: 'archived' }]);
-  expect(db.prepare("SELECT recipient_session_id FROM agent_mail WHERE body IN ('stale','hidden') ORDER BY id").all())
-    .toEqual([{ recipient_session_id: 'ended' }, { recipient_session_id: 'archived' }]);
+  expect(db.prepare("SELECT session_id FROM items WHERE id IN (14,16) ORDER BY id").all()).toEqual([{ session_id: 'ended' }, { session_id: 'lead' }]);
+  expect(db.prepare("SELECT recipient_session_id AS mail, wake_turn_id AS claim FROM agent_mail WHERE body IN ('stale','hidden','Ping') ORDER BY id").all())
+    .toEqual([{ mail: 'ended', claim: null }, { mail: 'archived', claim: null }, { mail: 'lead', claim: null }]);
   expect(db.prepare(`SELECT lead_session_id AS run, queued_by_session_id AS slice, recipient_session_id AS mail, session_id AS reminder
-    FROM runs JOIN slices ON slices.id = runs.slice_id CROSS JOIN agent_mail CROSS JOIN chat_reminders WHERE agent_mail.run_id = 'r1'`).get())
+    FROM runs JOIN slices ON slices.id = runs.slice_id CROSS JOIN agent_mail CROSS JOIN chat_reminders WHERE agent_mail.run_id = 'r1' AND chat_reminders.id = 'rem'`).get())
     .toEqual({ run: 'lead', slice: 'lead', mail: 'lead', reminder: 'lead' });
   expect(db.prepare(`SELECT t.id FROM turns t JOIN items i ON i.turn_id = t.id AND i.session_id = t.session_id
     WHERE t.session_id = 'lead' AND t.state = 'queued' ORDER BY t.ordinal`).all()).toEqual([{ id: 4 }, { id: 5 }, { id: 6 }]);
@@ -105,8 +108,8 @@ test('migration-062-upgrade-safe transfers live work and keeps one answerable oc
   expect(() => db.exec("DELETE FROM sessions WHERE id = 'extra'")).toThrow(/primary Lead/);
   expect(() => db.exec("DELETE FROM turns WHERE id = 3")).toThrow(/primary Lead/);
   expect(db.prepare("SELECT id FROM items WHERE id = 6 AND item_key >= 'question:' AND item_key < 'question;'").get()).toEqual({ id: 6 });
-  expect(db.prepare("SELECT id,revision FROM items WHERE session_id = 'lead' AND kind = 'question' AND turn_id = 3 ORDER BY id").all())
-    .toEqual([{ id: 3, revision: 1 }, { id: 6, revision: 2 }, { id: 7, revision: 1 }]);
+  expect(db.prepare("SELECT id,revision FROM items WHERE session_id = 'lead' AND kind = 'question' AND id IN (3,6,7,16) ORDER BY id").all())
+    .toEqual([{ id: 3, revision: 1 }, { id: 6, revision: 2 }, { id: 7, revision: 1 }, { id: 16, revision: 1 }]);
   expect(JSON.parse(payloads.read(3) ?? 'null')).toMatchObject({ state: 'answered', answeredBy: 4 });
   expect(reference.get()).toEqual(before);
   expect(JSON.parse(payloads.read(6) ?? 'null')).toEqual(approval);

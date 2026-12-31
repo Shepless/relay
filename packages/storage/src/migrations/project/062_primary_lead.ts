@@ -10,6 +10,10 @@ const identity = `SELECT RAISE(ABORT, 'Invalid primary Lead identity')
 const liveSlices = "(state IN ('queued', 'active', 'completed') OR hold_code IS NOT NULL)";
 
 const liveLeads = 'SELECT id FROM lead_candidates WHERE unended AND visible';
+const unendedLeads = 'SELECT id FROM lead_candidates WHERE unended';
+// Archiving hides a chat without ending it, so its reminders still fire; their unread mail must follow.
+const movedMail = `read_at IS NULL AND (recipient_session_id IN (${liveLeads})
+  OR (kind = 'reminder' AND recipient_session_id IN (${unendedLeads})))`;
 const ownsSharedTurn = (session: string) => `EXISTS (
   SELECT 1 FROM turns t JOIN items i ON i.turn_id = t.id
   WHERE t.session_id = ${session} AND i.session_id <> t.session_id)`;
@@ -51,7 +55,7 @@ CREATE TEMP TABLE lead_turns AS
     + row_number() OVER (ORDER BY created_at, session_id, ordinal) AS position
   FROM turns WHERE (state IN ('queued','running') AND session_id IN (${liveLeads}))
     -- Archiving can hide a stopped owner's queue. Preserve it with the stop flag, without replaying wakes.
-    OR (state = 'queued' AND source <> 'system' AND session_id IN (SELECT id FROM lead_candidates WHERE unended));
+    OR (state = 'queued' AND source <> 'system' AND session_id IN (${unendedLeads}));
 -- Notices address one shared job by key. Keep the primary copy or the newest incoming one.
 -- Questions and messages have independent IDs, so only their conflicting keys change.
 CREATE TEMP TABLE lead_items AS
@@ -62,7 +66,8 @@ WITH ranked AS (
     turn_id IN (SELECT id FROM lead_turns)
     OR (kind = 'question' AND CASE WHEN json_valid(payload_json) THEN payload_json ->> 'answeredBy' IN (
       SELECT id FROM items WHERE turn_id IN (SELECT id FROM lead_turns)) END)
-    OR (kind = 'question' AND session_id IN (${liveLeads})
+    -- Archived chats keep answerable cards, so every unended candidate hands its open cards over.
+    OR (kind = 'question' AND session_id IN (${unendedLeads})
       AND CASE WHEN json_valid(payload_json) THEN coalesce(payload_json ->> 'state','open') = 'open'
       OR (json_type(payload_json,'$.approval') = 'object' AND payload_json ->> '$.approval.settledAt' IS NULL)
       ELSE 1 END)
@@ -91,13 +96,12 @@ DELETE FROM lead_watch AS old WHERE session_id IN (SELECT id FROM lead_candidate
   AND EXISTS (SELECT 1 FROM lead_watch dest WHERE dest.session_id = ${primary}
     AND dest.kind = old.kind AND dest.work_key = old.work_key);
 UPDATE chat_reminders SET session_id = ${primary} WHERE session_id IN (SELECT id FROM lead_candidates) AND enabled = 1;
-UPDATE agent_mail SET recipient_session_id = ${primary}, wake_turn_id = NULL
-  WHERE recipient_session_id IN (${liveLeads}) AND read_at IS NULL;
+UPDATE agent_mail SET recipient_session_id = ${primary}, wake_turn_id = NULL WHERE ${movedMail};
 
 CREATE TEMP TABLE incoming AS
   SELECT group_concat(nullif(draft_text,''), char(10,10) ORDER BY updated_at,id) AS draft,
     max(stopped_by_owner) AS stopped, max(wake_failures) AS failures
-  FROM sessions WHERE id IN (SELECT id FROM lead_candidates WHERE unended);
+  FROM sessions WHERE id IN (${unendedLeads});
 UPDATE sessions SET draft_text = concat_ws(char(10,10), nullif(draft_text,''), draft),
     draft_revision = draft_revision + (draft IS NOT NULL),
     stopped_by_owner = max(stopped_by_owner, stopped), wake_failures = max(wake_failures, failures)
@@ -120,7 +124,7 @@ INSERT INTO lead_check SELECT NOT EXISTS (
   UNION ALL SELECT 1 FROM slices WHERE queued_by_session_id IN (SELECT id FROM lead_candidates) AND ${liveSlices}
   UNION ALL SELECT 1 FROM lead_watch WHERE session_id IN (SELECT id FROM lead_candidates)
   UNION ALL SELECT 1 FROM chat_reminders WHERE session_id IN (SELECT id FROM lead_candidates) AND enabled = 1
-  UNION ALL SELECT 1 FROM agent_mail WHERE recipient_session_id IN (${liveLeads}) AND read_at IS NULL
+  UNION ALL SELECT 1 FROM agent_mail WHERE ${movedMail}
   UNION ALL SELECT 1 FROM sessions WHERE is_primary_lead = 0 AND ${reserved('agent_name')});
 DROP TABLE lead_check;
 DROP TABLE lead_items;
