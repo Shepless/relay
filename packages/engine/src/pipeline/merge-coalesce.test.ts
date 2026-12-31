@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { subscription } from '../routing/fixture';
 import type { Snapshots } from '../views/session';
 import { PipelineCoordinator } from './coordinator';
-import { idleMergeQueue, addSlice, MINUTE, scriptedAdapters, sliceRow, testClock, testProject, workflow } from './fixture';
+import { idleMergeQueue, addSlice, MINUTE, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, workflow } from './fixture';
 import { COALESCE_WAIT_MS, MergeCoalesce, RUNNING_NEIGHBOURS, STEP_DURATIONS } from './merge-coalesce';
 import { WorkflowRunner, type StepAdapter, type StepAdapters, type StepResult } from './runner';
 
@@ -113,6 +113,12 @@ describe('a merge a neighbour is about to join', () => {
   test.each<[string, (h: Awaited<ReturnType<typeof lane>>) => Promise<unknown>]>([
     ['enters the merge queue', async (h) => (h.end(), await h.neighbour, h.runner.advance('s2'))],
     ['fails its step', async (h) => (h.end({ outcome: 'failed', summary: 'no' }), h.neighbour)],
+    ['is interrupted', async h => {
+      const review = h.conn.prepare("SELECT id FROM step_dispatches WHERE step_type = 'review' AND ended_at IS NULL").get();
+      h.runner.interrupt(String(review?.['id']), 'Stopped by the owner');
+      await h.neighbour;
+      expect(runtimeRow(h.conn, 's2')).toMatchObject({ failure_count: 0, merge_queue_seq: null });
+    }],
     ['is held', (h) => Promise.resolve(h.conn.db.exec("UPDATE slices SET hold_code = 'stopped', hold_message = 'Stopped', hold_since = 1 WHERE id = 's2'"))],
   ])('is released, once, when the neighbour %s', async (_case, leave) => {
     const h = await lane();

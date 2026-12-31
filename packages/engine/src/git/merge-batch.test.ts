@@ -1,11 +1,13 @@
-import { writeFileSync } from 'node:fs';
+import { OwnersStore } from '@relay-v3/storage';
+import { renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { addSlice, runtimeRow, scriptedAdapters, testClock, testProject, testRunner, workflow } from '../pipeline/fixture';
+import { addSlice, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from '../pipeline/fixture';
 import type { StepAdapter } from '../pipeline/runner';
 import { commit, sh, tempRepo, testWorktrees } from './fixture';
 import { carriedRefs, runGit, UNTESTED_REF } from './git';
-import { MAX_MERGE_BATCH, publishBatch, recoverCarried, stackBatch } from './merge-batch';
+import { MergeQueue } from './merge-queue';
+import { guardBatch, MAX_MERGE_BATCH, publishBatch, recoverCarried, stackBatch } from './merge-batch';
 
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
@@ -23,10 +25,10 @@ const signal = new AbortController().signal;
 async function queued(...slices: Record<string, string>[][]) {
   const conn = testProject();
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
-  let merging: () => void = () => undefined;
-  const atMerge = new Promise<void>((resolve) => (merging = resolve));
-  const hangs: StepAdapter = { run: () => (merging(), new Promise(() => {})) };
-  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: hangs }, testClock());
+  let resume!: (adapter: StepAdapter) => void;
+  const ready = new Promise<StepAdapter>(resolve => (resume = resolve));
+  const merge: StepAdapter = { run: async context => (await ready).run(context) };
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge }, testClock());
   const builds: { sliceId: string; runId: string; path: string; branch: string }[] = [];
   for (const [index, commits] of slices.entries()) {
     const sliceId = `s${index + 1}`;
@@ -37,12 +39,13 @@ async function queued(...slices: Record<string, string>[][]) {
     for (const files of commits) commit(build.path, files, sliceId);
     builds.push({ sliceId, runId, path: build.path, branch: `relay/${sliceId}` });
   }
-  void runner.run('s1');
-  await atMerge;
+  while (sliceRow(conn, 's1').step !== 'merge') await runner.advance('s1');
+  const first = runner.advance('s1');
   for (const { sliceId } of builds.slice(1)) await runner.run(sliceId);
   const deps = { conn, worktrees };
   const lane = { branch: 'main', base: sh(repo.repo, 'rev-parse', 'main') };
-  return { conn, deps, lane, builds, stack: () => stackBatch(deps, lane, builds[0]!, signal, () => false, () => undefined) };
+  const run = (adapter: StepAdapter) => { resume(adapter); return first; };
+  return { conn, deps, lane, builds, runner, run, stack: () => stackBatch(deps, lane, builds[0]!, signal, () => false, () => undefined) };
 }
 
 const tipOf = (branch: string): string => sh(repo.repo, 'rev-parse', branch);
@@ -124,10 +127,49 @@ test('a slice with an open acceptance check is never stacked behind a head, and 
   expect(await stack()).toBeNull();
 });
 
+async function checked(conn: ReturnType<typeof testProject>, batch: NonNullable<Awaited<ReturnType<typeof stackBatch>>>) {
+  const result = await guardBatch(conn, batch, signal);
+  if (!result.passed) throw new Error(result.summary);
+  return result.members;
+}
+
+test.each(['intermediate', 'final'])('batch-merge-guard splits on a breach in the %s member before commands and charges only a solo failure', async position => {
+  const migration = 'migrations/001_init.sql';
+  // A base-to-tip check would see only a new migration. The second member edits the first one's migration.
+  const { conn, deps, builds, runner, run } = await queued(
+    [{ [migration]: 'original' }], [], ...(position === 'intermediate' ? [[{ c: 'clean' }]] : []),
+  );
+  sh(builds[1]!.path, 'merge', '--ff-only', 'relay/s1');
+  commit(builds[1]!.path, { [migration]: 'edited' });
+  conn.db.exec("INSERT INTO project_checks (position, command) VALUES (0, 'true')");
+  const main = commit(repo.repo, { moved: 'ahead' });
+  const retest = vi.fn(async () => ({ passed: true, summary: 'passed' }));
+  await run(new MergeQueue({ ...deps, retest }));
+  expect([tipOf('main'), carried(), sh(builds[0]!.path, 'branch', '--show-current')]).toEqual([main, '', 'relay/s1']);
+  expect(retest).not.toHaveBeenCalled();
+  for (const { sliceId } of builds) {
+    expect(runtimeRow(conn, sliceId)).toMatchObject({ failure_count: 0, rebase_repairs: 0, merge_queue_seq: expect.any(Number) });
+  }
+  expect(await runner.run('s1')).toEqual({ status: 'done' });
+  await runner.advance('s2');
+  expect(runtimeRow(conn, 's2')).toMatchObject({ rebase_repairs: 1 });
+  expect(retest).toHaveBeenCalledTimes(1);
+});
+
 test('publishes the stack in one move, refusing it when a member changed or another worktree has the branch checked out', async () => {
   const { conn, deps, lane, builds, stack } = await queued([{ 'a.txt': 'a' }], [{ 'b.txt': 'b' }]);
   const batch = (await stack())!;
-  const publish = () => publishBatch(deps, lane, batch.members, signal);
+  const owner = { id: 'shared', job: 'Shared', paths: ['shared.txt'], protectedPatterns: ['connect('], pureRoots: [] };
+  const owners = new OwnersStore(conn);
+  owners.saveApproved(0, lane.base, [owner], new Map([[owner.id, new Map([['connect(', 0]])]]));
+  const path = join(builds[0]!.path, 'shared.txt');
+  renameSync(path, path + '.missing');
+  expect(await guardBatch(conn, batch, signal)).toMatchObject({
+    passed: false, basis: { to: batch.members.at(-1)!.to }, findings: [{ rule: 'owner', path: 'shared.txt' }],
+  });
+  renameSync(path + '.missing', path);
+  const members = await checked(conn, batch);
+  const publish = () => publishBatch(deps, lane, members, signal);
   const extra = join(repo.root, 'extra');
   sh(repo.repo, 'worktree', 'add', '--quiet', '--force', extra, 'main');
   expect(await publish()).toEqual({ ok: false, stale: false, reason: expect.stringContaining('main is also checked out in') });
@@ -142,8 +184,11 @@ test('publishes the stack in one move, refusing it when a member changed or anot
   expect([tipOf('main'), carried()]).toEqual([lane.base, '']);
   sh(builds[1]!.path, 'reset', '--quiet', '--hard', tip);
 
+  owners.saveApproved(1, lane.base, [], new Map());
+  expect(await publish()).toMatchObject({ ok: false, stale: true });
+  expect([tipOf('main'), carried()]).toEqual([lane.base, '']);
   const [first, second] = batch.members;
-  expect(await publish()).toMatchObject({ ok: true, landed: [{ sliceId: 's1', paths: ['a.txt'] }, { sliceId: 's2', paths: ['b.txt'] }] });
+  expect(await publishBatch(deps, lane, await checked(conn, batch), signal)).toMatchObject({ ok: true, landed: [{ sliceId: 's1', paths: ['a.txt'] }, { sliceId: 's2', paths: ['b.txt'] }] });
   expect([tipOf('main'), sh(repo.repo, 'status', '--porcelain'), carried()]).toEqual([second!.to, '', '']);
   expect(landedRow(conn, 's1')).toEqual({ branch: 'main', from: lane.base, to: first!.to, paths: '["a.txt"]', build: 'merged' });
   expect(landedRow(conn, 's2')).toEqual({ branch: 'main', from: first!.to, to: second!.to, paths: '["b.txt"]', build: 'merged' });
@@ -162,7 +207,7 @@ test('recovers from a crash mid-stack and between keeping the refs and moving th
   // The ref-only move fails after the carried refs are written, as dying there would leave it.
   sh(repo.repo, 'checkout', '--quiet', '--detach');
   writeFileSync(join(repo.repo, '.git', 'refs', 'heads', 'main.lock'), '');
-  await expect(publishBatch(deps, lane, batch.members, signal)).rejects.toThrow('main.lock');
+  await expect(publishBatch(deps, lane, await checked(deps.conn, batch), signal)).rejects.toThrow('main.lock');
   expect(carried()).not.toBe('');
   for (const slice of builds) expect(await recoverCarried(deps, lane, slice)).toBeNull();
   expect([tipOf('main'), carried()]).toEqual([lane.base, '']);
@@ -170,7 +215,7 @@ test('recovers from a crash mid-stack and between keeping the refs and moving th
 
 test('recovers a moved branch the database never recorded, except for a slice rebuilt since', async () => {
   const { conn, deps, lane, builds, stack } = await queued([{ 'a.txt': 'a' }], [{ 'b.txt': 'b' }], [{ 'c.txt': 'c' }]);
-  const { members } = (await stack())!;
+  const members = await checked(conn, (await stack())!);
   vi.spyOn(conn, 'transaction').mockImplementationOnce(() => {
     throw new Error('engine died');
   });

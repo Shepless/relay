@@ -14,7 +14,7 @@ import { clearResolution, pendingResolution } from '../pipeline/resolve-conflict
 import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
 import { backToBranch, changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit, UNTESTED_REF } from './git';
 import { enableAutoMerge, pushBranch, pushLeaseFor, readPullRequest, runCommand, upsertPullRequest, type RunCommand } from './github';
-import { publishBatch, recoverCarried, stackBatch } from './merge-batch';
+import { guardBatch, policyCurrent, publishBatch, recoverCarried, stackBatch } from './merge-batch';
 import { formatSliceBranch, pickAvailableBranch, resolveBranchContext } from './branch-name';
 import { ensureMilestoneBranch, fastForwardBranch, followPushedTip, mergedRange, pushIfConfigured, serializePublication, syncTargetBranch } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
@@ -372,15 +372,22 @@ export class MergeQueue implements StepAdapter {
     const replaying = (): void => this.record(context, 'rebasing');
     const batch = await stackBatch(this.options, onto, { sliceId, runId }, signal, (each) => this.alone.has(each), replaying);
     if (!batch) return null;
-    this.record(context, 'batch_checking', { basis: 'rebased', slices: batch.members.map((member) => member.sliceId) });
-    const retest = await this.options.retest({ ...build, baseCommit: lane.base }, context, batch.paths);
-    if (retest.passed) return this.publish(context, build, branch, onto, batch.members);
-    await backToBranch(build.path, branch, signal);
-    return this.split(context, batch.members, retest);
+    try {
+      this.record(context, 'batch_checking', { basis: 'rebased', slices: batch.members.map((member) => member.sliceId) });
+      const guard = await guardBatch(this.options.conn, batch, signal);
+      signal.throwIfAborted();
+      if (!guard.passed) return this.split(context, batch.members, guard);
+      const retest = await this.options.retest({ ...build, baseCommit: lane.base }, context, batch.paths);
+      signal.throwIfAborted();
+      if (!retest.passed) return this.split(context, batch.members, retest);
+      return await this.publish(context, build, onto, guard.members);
+    } finally {
+      await this.restoreDetached(build, branch);
+    }
   }
 
   /** A batch whose check did not pass lands nothing. When its tests failed, each of its slices is then checked alone. */
-  private split({ dispatchId }: StepContext, members: Members, { summary, failureKind = 'tests_failed' }: Retest): StepResult {
+  private split({ dispatchId }: StepContext, members: readonly { runId: string }[], { summary, failureKind = 'tests_failed' }: Retest): StepResult {
     // Not the code's fault: testing the slices apart would fare no better.
     if (failureKind !== 'tests_failed') return failed(`Tests failed when re-tested before merging: ${summary}`, failureKind);
     const cohort = members.map((member) => member.runId);
@@ -390,16 +397,21 @@ export class MergeQueue implements StepAdapter {
   }
 
   /** Lands a batch whose check passed, fencing every slice in it against a stop or put-back while the branch moves. */
-  private async publish(context: StepContext, build: Worktree, branch: string, lane: Lane & { branch: string }, members: Members): Promise<StepResult> {
+  private async publish(context: StepContext, build: Worktree, lane: Lane & { branch: string }, members: Members): Promise<StepResult> {
     const { sliceId, signal } = context;
     signal.throwIfAborted();
     this.record(context, 'landing');
-    const publishing = publishBatch(this.options, lane, members, signal);
+    const publishing = serializePublication(this.options.conn, async () => {
+      this.assertOpen(context, 'publication');
+      if (!isDeepStrictEqual(await this.laneOf(sliceId, lane), lane)) {
+        return { ok: false, stale: true, reason: 'The batch destination changed' } as const;
+      }
+      return publishBatch(this.options, lane, members, signal);
+    }, signal);
     // The head is already tracked by its own dispatch. Registered before anything is awaited, so no stop slips between.
     for (const member of members.slice(1)) void this.options.track?.(member.sliceId, publishing);
     const published = await publishing;
     if (!published.ok) {
-      await backToBranch(build.path, branch, signal);
       return published.stale ? { outcome: 'requeue', summary: `${published.reason}: the merge queue is checked again` } : failed(published.reason);
     }
     const title = this.deliveryOf(sliceId).title.trim() || sliceId;
@@ -508,9 +520,13 @@ export class MergeQueue implements StepAdapter {
       }
       return await this.guardAndLand(context, build, branch, lane, tip, unchecked, { behind });
     } finally {
-      if (this.options.worktrees.buildFor(context.runId) && await currentBranch(build.path) !== `refs/heads/${branch}`) {
-        await backToBranch(build.path, branch, AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs));
-      }
+      await this.restoreDetached(build, branch);
+    }
+  }
+
+  private async restoreDetached(build: Worktree, branch: string): Promise<void> {
+    if (build.runId && this.options.worktrees.buildFor(build.runId) && await currentBranch(build.path) !== `refs/heads/${branch}`) {
+      await backToBranch(build.path, branch, AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs));
     }
   }
 
@@ -539,12 +555,10 @@ export class MergeQueue implements StepAdapter {
     return serializePublication(conn, async () => {
       this.assertOpen(context, 'publication');
       const current = await this.laneOf(context.sliceId, lane);
-      const { ownerRev, utcDay } = guard.basis;
       const ref = `refs/heads/${branch}`;
       if (!isDeepStrictEqual(current, lane) || await refOf(build.path, ref) !== original ||
           await revParse(build.path, 'HEAD') !== guard.basis.to ||
-          conn.prepare('SELECT owners_rev FROM project_settings WHERE id = 1').get()?.['owners_rev'] !== ownerRev ||
-          new Date().toISOString().slice(0, 10) !== utcDay) {
+          !policyCurrent(conn, guard.basis)) {
         return { outcome: 'requeue', summary: 'The build, destination or guardrails changed. Checking again.' };
       }
       this.assertOpen(context, 'landing');

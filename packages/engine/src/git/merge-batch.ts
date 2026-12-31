@@ -1,9 +1,11 @@
 // Landing several waiting slices at once: the ones queued behind the merge queue's head, on its lane, are stacked onto it
 // in the head's own build worktree (whose installs and caches are warm), so one check covers them all and the branch moves
 // once. The stack is detached, so no branch moves until then. Git refs alone say what a crash interrupted: no table does.
+import { DIFF_LIMITS } from '@relay-v3/contract';
 import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { hasOpenCheck } from '../pipeline/acceptance-gate';
 import { readSliceDelivery, type SliceDelivery } from '../pipeline/delivery-target';
+import { checkGuardrails } from '../pipeline/project-check';
 import { pendingResolution } from '../pipeline/resolve-conflict';
 import {
   backToBranch, carriedRefs, CARRIED_FROM_REF, CARRIED_SOURCE_REF, CARRIED_TO_REF, changedPaths, currentBranch, deleteRefs, gitTest,
@@ -182,19 +184,51 @@ export async function stackBatch(
       }
     }
   } catch (error) {
-    await backToBranch(path, branch);
+    await backToBranch(path, branch, AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs));
     throw error;
   }
-  await backToBranch(path, branch, signal);
+  await backToBranch(path, branch, AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs));
+  signal.throwIfAborted();
   return null;
 }
 
+interface GuardPolicy {
+  readonly ownerRev: number;
+  readonly utcDay: string;
+}
+
+type CheckedMember = BatchMember & GuardPolicy;
+
+export function policyCurrent(conn: SqlConnection, { ownerRev, utcDay }: GuardPolicy): boolean {
+  return conn.prepare('SELECT owners_rev FROM project_settings WHERE id = 1').get()?.['owners_rev'] === ownerRev
+    && new Date().toISOString().slice(0, 10) === utcDay;
+}
+
+/** Only the last tree exists on disk. Keep each verdict tied to its own consecutive range. */
+export async function guardBatch(conn: SqlConnection, { members }: Batch, signal: AbortSignal) {
+  const path = members[0]!.build.path;
+  const checked: CheckedMember[] = [];
+  for (const member of members) {
+    const { from, to } = member;
+    const guard = await checkGuardrails(conn, path, { from, to, materialized: member === members.at(-1), signal });
+    if (!guard.passed) return guard;
+    const { ownerRev, utcDay } = guard.basis;
+    checked.push({ ...member, ownerRev, utcDay });
+  }
+  return { passed: true, members: checked } as const;
+}
+
 /** Why the batch can no longer land as it was checked, or null. */
-async function changedSince({ conn, worktrees }: BatchDeps, lane: BatchLane, members: readonly BatchMember[]): Promise<string | null> {
+async function changedSince({ conn, worktrees }: BatchDeps, lane: BatchLane, members: readonly CheckedMember[]): Promise<string | null> {
   const repo = worktrees.project.repoDir;
   if ((await refOf(repo, `refs/heads/${lane.branch}`)) !== lane.base) return `${lane.branch} moved while the batch was checked`;
   for (const member of members) {
     if ((await refOf(repo, `refs/heads/${member.branch}`)) !== member.sourceTip) return `${member.branch} changed while the batch was checked`;
+  }
+  if (await revParse(members[0]!.build.path, 'HEAD') !== members.at(-1)!.to) return 'The checked batch changed';
+  const first = members[0]!;
+  if (!policyCurrent(conn, first) || members.some(m => m.ownerRev !== first.ownerRev || m.utcDay !== first.utcDay)) {
+    return 'Guardrails changed while the batch was checked';
   }
   const gone = members.find((member) => !conn.prepare(STILL_QUEUED).get(member.sliceId, member.runId));
   return gone ? `Slice ${gone.sliceId} left the merge queue while the batch was checked` : null;
@@ -222,7 +256,7 @@ async function settle(
  * Lands a batch whose check passed: each member's range is kept in refs, then the lane's branch moves once to the tip of
  * the stack and every slice is recorded as landed. Refused, with nothing moved, when anything changed since it was stacked.
  */
-export async function publishBatch(deps: BatchDeps, lane: BatchLane, members: readonly BatchMember[], signal: AbortSignal): Promise<Publication> {
+export async function publishBatch(deps: BatchDeps, lane: BatchLane, members: readonly CheckedMember[], signal: AbortSignal): Promise<Publication> {
   const repo = deps.worktrees.project.repoDir;
   const changed = await changedSince(deps, lane, members);
   if (changed) return { ok: false, stale: true, reason: changed };
