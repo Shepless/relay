@@ -69,6 +69,16 @@ test('updates check the ACP Registry first, then npm or PyPI, and a CLI its own 
   expect(version('agy')).toMatchObject({ current: '2.0.0', available: null, note: null });
 });
 
+test('an offline check keeps the update failure for a pinned package', async () => {
+  const { store, service } = updating();
+  const failure = { bad: true, text: 'Update failed', undo: null };
+  store.subscriptions.recordVersion('oc', { ...store.subscriptions.get('oc')!.version, note: failure });
+
+  await service.checkUpdates('oc');
+
+  expect(store.subscriptions.get('oc')!.version).toMatchObject({ current: '1.0.0', available: null, note: failure });
+});
+
 test('a probe checks for updates at once, an installed built-in adapter against its npm package', async () => {
   const fetched: string[] = [];
   const tools = fakeTools({
