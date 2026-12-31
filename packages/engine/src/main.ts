@@ -230,7 +230,7 @@ const workspaceGit = new AbortController();
 // that writes into a chat's turn reaches it through the runner; one that acts on the pipeline or chats goes through the
 // session's own procedures, as the owner's window does. The engine's data folder is named after its project (`projectDataDir`).
 const lead = assembleLeadTools({
-  githubAlerts: () => bridge.host('host.github.pulls', { op: 'alerts' }),
+  hostInbox: (input) => bridge.host('host.inbox', input),
   conn, blobs, repoDir, recordsDir,
   // A tool posts into a chat's turn, else a playbook step's (which keeps the report or design it names as the step's output).
   post: (sessionId, update): boolean => runner.post(sessionId, update) || playbooks.post(sessionId, update),

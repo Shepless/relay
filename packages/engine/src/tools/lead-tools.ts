@@ -768,7 +768,7 @@ export async function settleQuestions(
 
 /** Where every Lead tool reaches what it works on: the places of each of the six tool modules. */
 interface LeadAssemblyPlaces extends LeadToolPlaces {
-  readonly githubAlerts?: NonNullable<PipelineToolPlaces['githubAlerts']>['read'];
+  readonly hostInbox?: PipelineToolPlaces['hostInbox'];
   readonly bridge: HostBridge;
   /** The project this engine serves. */
   readonly projectId: string;
@@ -808,8 +808,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
       workTools(procedures),
       externalTools(procedures),
       pipelineTools({
-        conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs,
-        ...(places.githubAlerts ? { githubAlerts: { projectId, read: places.githubAlerts } } : {}),
+        conn, repoDir, blobs, projectId, hostInbox: places.hostInbox, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs,
         ...(places.handovers ? { handovers: places.handovers } : {}), ...(places.leases ? { leases: places.leases } : {}),
         ...(places.remoteJobs ? { remoteJobs: places.remoteJobs } : {}), worktrees, now,
       }),

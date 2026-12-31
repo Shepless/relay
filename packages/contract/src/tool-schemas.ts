@@ -5,7 +5,7 @@
  * from the tools that change things, so a runner may make read calls side by side.
  */
 import { AUDIT_EVENTS } from './architecture-schedule';
-import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS } from './inbox-policy';
+import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS, INBOX_PRIORITIES } from './inbox-policy';
 import { CANONICAL_UUID } from './ids';
 import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest';
 import { INTEGRATION_AREAS, INTEGRATION_KEYS } from './integrations';
@@ -94,6 +94,22 @@ function obj(required: Fields, optional: Fields = {}): ObjectSchema {
   const names = Object.keys(required);
   return { type: 'object', properties: { ...required, ...optional }, ...(names.length > 0 ? { required: names } : {}), additionalProperties: false };
 }
+
+const hostPosition = {
+  priority: choice(INBOX_PRIORITIES, 'Item priority.'), occurredAt: int('Occurrence time.', 0),
+  kind: text('Item kind.'), entityId: text('Item identifier.'), occurrence: text('Current occurrence.'),
+};
+const inboxAfter: JsonSchema = {
+  type: 'object', description: 'Pass each cursor from "more" unchanged in a separate inbox call. Follow each page until its "more" is empty.',
+  oneOf: [
+    obj({
+      source: choice(['question', 'slice', 'parkedPlaybook', 'release', 'failedPlaybook', 'urgentChat', 'snoozed'], 'Project list.'),
+      at: int('Cursor time.', 0), id: text('Cursor identifier.'),
+    }),
+    obj({ source: choice(['host'], 'Open host items.'), position: { ...obj(hostPosition), description: 'Last open item.' } }),
+    obj({ source: choice(['hostSnoozed'], 'Snoozed host items.'), position: { ...obj({ ...hostPosition, until: int('Snooze end.', 0) }), description: 'Last snoozed item.' } }),
+  ],
+};
 
 /** Exactly one of `fields` is given: each alternative requires its own. */
 const exactlyOne = (...fields: readonly string[]): readonly JsonSchema[] => fields.map((field) => ({ type: 'object', required: [field] }));
@@ -447,6 +463,7 @@ const ACTION_SETS = {
   },
   chat: {
     fields: {
+      after: inboxAfter,
       chatIds: { ...texts('Chat ids, or a step\'s session id ("read" only: steer or stop a step through its slice or workflow run).'), minItems: 1 },
       chatId: text('The chat ("rename" and the handover actions; for "handover_read", the chat that took over).'), title: text('The chat\'s new title ("rename").'),
       text: text('What to send or steer with.'), question: str('Only this question of the chat\'s needs ("dismiss_need"); none dismisses all.'),
@@ -458,7 +475,7 @@ const ACTION_SETS = {
     },
     actions: {
       list: { does: 'Every chat not marked done.', takes: ['includeArchived'] },
-      inbox: { does: 'Read this project\'s Inbox as the owner sees it: the items that need the owner to act, with their counts. Read only: only the owner snoozes or dismisses.' },
+      inbox: { does: 'Read this project\'s Inbox as the owner sees it, including host alerts and snoozes. If incomplete, retry this call for missing host items. Only the owner snoozes or dismisses.', takes: ['after'] },
       read: { does: 'Each chat\'s latest messages.', needs: ['chatIds'] },
       send: { does: 'Post a new message to each chat, as the owner\'s message box does.', needs: ['chatIds', 'text'] },
       steer: { does: 'Redirect each chat\'s turn in flight.', needs: ['chatIds', 'text'] },

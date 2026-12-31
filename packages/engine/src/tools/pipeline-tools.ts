@@ -2,7 +2,7 @@
 // retrying slices (through the coordinator's own procedures, as the Work screen does), the project check run on a
 // slice's copy or the repository, house rules, set-up items, and chats and what they wait on (through
 // the chat procedures). Each answers through the procedure or table that already owns its data.
-import { compareInboxItems, formatCheckLabel, INBOX_TYPES, isId, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
+import { compareInboxItems, formatCheckLabel, isId, type InboxCursor, type ProjectInbox, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
 import { readProjectChecks, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import type { RoadmapChange } from '../acp/stream';
 import { loadLivingDocs } from '../files/docs';
@@ -18,7 +18,7 @@ import { inboxSource } from '../views/inbox';
 import { leasedBy, placementOf, type LeaseClient } from '../views/session';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { ToolParts } from './actions';
-import type { HostOutput } from './preview';
+import type { HostInput, HostOutput } from './preview';
 import type { ToolHandler } from './server';
 import { clipOutput, TESTS_OUTPUT_CHARS, TestsJobs, type TestsReport } from './tests-jobs';
 
@@ -46,10 +46,8 @@ export interface PipelineToolPlaces {
   readonly recordsDir: string;
   readonly pipeline: PipelineProcedures;
   readonly chats: ChatProcedures;
-  readonly githubAlerts?: {
-    readonly projectId: string;
-    read(): Promise<HostOutput<'host.github.pulls'>>;
-  };
+  readonly projectId?: string;
+  readonly hostInbox?: ((input: HostInput<'host.inbox'>) => Promise<HostOutput<'host.inbox'>>) | undefined;
   /** Takes the handover Lead asks of its own chat, to start once its reply ends; an engine that runs no chats has none. */
   readonly handovers?: { start(request: HandoverStart): unknown };
   readonly host: HostCall;
@@ -155,27 +153,39 @@ const FORGET_CONSENT = 'DELETE FROM standing_consents WHERE key = ?';
 const SETUP_ITEMS = { check: 'The project check', release: 'How the project is released', rules: 'House rules', docs: 'Living Docs' } as const;
 type SetupId = keyof typeof SETUP_ITEMS;
 
-async function leadInbox({ conn, githubAlerts }: PipelineToolPlaces, now: () => number) {
-  const local = inboxSource(conn, now).load();
-  if (!githubAlerts) return local;
-  let reply;
-  try {
-    reply = await githubAlerts.read();
-  } catch {
-    console.warn('relay-engine: GitHub alerts unavailable, returning the local Inbox');
-    return local;
-  }
-  if (reply.op !== 'alerts' || !reply.alerts.length) return local;
-  // The local totals include items beyond the first page.
+type LeadCursor = InboxCursor
+  | { source: 'host'; position: NonNullable<HostInput<'host.inbox'>['after']> }
+  | { source: 'hostSnoozed'; position: NonNullable<HostInput<'host.inbox'>['snoozedAfter']> };
+
+async function leadInbox({ conn, hostInbox, projectId }: PipelineToolPlaces, now: () => number, after?: LeadCursor) {
+  const hostPage = after && 'position' in after;
+  const local: ProjectInbox = hostPage
+    ? { items: [], snoozed: [], more: [], counts: { high: 0, normal: 0, low: 0 } }
+    : inboxSource(conn, now, after).load();
+  const items = local.items.map((item) => ({ ...item, projectId }));
+  const snoozed = local.snoozed.map(({ item, until }) => ({ item: { ...item, projectId }, until }));
+  const more: LeadCursor[] = [...local.more];
   const counts = { ...local.counts };
-  const items = reply.alerts.map(({ fingerprint, ...alert }) => {
-    const { priority, badge } = INBOX_TYPES[alert.kind];
-    counts[priority]++;
-    return {
-      ...alert, entityId: `${githubAlerts.projectId}#${alert.prNumber}`, occurrence: fingerprint, priority, badge, readAt: null,
-    };
-  });
-  return { ...local, counts, items: [...local.items, ...items].sort(compareInboxItems) };
+  const page = { items, snoozed, more, counts };
+  if (after && !hostPage) return { ...page, incomplete: false };
+
+  const input = !after ? {} : after.source === 'host' ? { after: after.position } : { snoozedAfter: after.position };
+  const remote = await hostInbox?.(input).catch(() => null);
+  if (!remote) return { ...page, incomplete: true };
+  // The host returns both lists on every read. Only advance the requested one on subsequent pages.
+  if (after?.source !== 'hostSnoozed') {
+    items.push(...remote.items.map(({ item, projectId, ...pull }) => ({ ...item, projectId, ...pull })));
+    items.sort(compareInboxItems);
+    // All host decisions are High. Like the project view, count the full list only on the first page.
+    counts.high += after ? remote.items.length : remote.counts.open;
+    if (remote.next) more.push({ source: 'host', position: remote.next });
+  }
+  if (after?.source !== 'host') {
+    snoozed.push(...remote.snoozed.map(({ item, projectId, until }) => ({ item: { ...item, projectId }, until })));
+    snoozed.sort((a, b) => a.until - b.until || compareInboxItems(a.item, b.item));
+    if (remote.snoozedNext) more.push({ source: 'hostSnoozed', position: remote.snoozedNext });
+  }
+  return { ...page, hostCounts: remote.counts, incomplete: false };
 }
 
 export function pipelineTools(places: PipelineToolPlaces): ToolParts {
@@ -359,7 +369,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
       ...handoverActs(conn, chats, places.handovers),
       snooze_checks: () => chats['chat.inbox']({ op: 'snoozeChecks' }),
       /** The same read as the owner's Inbox view: nothing is marked read or put away. */
-      inbox: () => leadInbox(places, now),
+      inbox: (args) => leadInbox(places, now, args.after as LeadCursor | undefined),
       dismiss_need: async (args) => {
         const question = optionalText(args, 'question') ?? '';
         const dismissed = [...new Set(chatIdsOf(args))].filter((id) => conn.prepare(WAITING_CHAT).get(id, question) !== undefined);
