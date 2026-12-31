@@ -109,7 +109,11 @@ function ConnectedShell(props: AppShellProps & { projectChoices: NonNullable<App
   const [drawer, setDrawer] = useState<{ location: AppLocation; scope: HomeScope } | null>(null);
   // Also close on navigation outside the Inbox, including browser history.
   if (drawer && drawer.location !== location) setDrawer(null);
-  const open = (scope: HomeScope) => setDrawer({ location, scope });
+  const [opening, setOpening] = useState(0);
+  const open = (scope: HomeScope) => {
+    setOpening(count => count + 1);
+    setDrawer({ location, scope });
+  };
   const outdated = offline || choices.error !== null || entry.status === 'error' || !!all?.stale.length;
   const trigger = <InboxTrigger all={all} outdated={outdated} expanded={!!drawer} onOpen={() => open('all')} />;
   const { leadTrigger, frameTrigger } = placeInboxTrigger(location, trigger);
@@ -121,7 +125,7 @@ function ConnectedShell(props: AppShellProps & { projectChoices: NonNullable<App
         className="max-md:h-[90dvh] md:w-[clamp(28rem,38vw,34rem)] md:max-w-none">
         <div className="min-w-0 px-4 pb-4 md:px-6">
           {choices.error && <p role="alert">{choices.error}</p>}
-          <GlobalInboxPanel projects={choices.projects ?? []} source={source} drawerScope={drawer?.scope ?? 'all'} onNavigate={() => setDrawer(null)} />
+          <GlobalInboxPanel key={opening} projects={choices.projects ?? []} source={source} drawerScope={drawer?.scope ?? 'all'} onNavigate={() => setDrawer(null)} />
         </div>
       </Sheet>
     </ShellInbox.Provider>

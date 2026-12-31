@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { type RunId, type SessionId } from '@relay-v3/contract';
+import { PARITY_VIEW } from '@relay-v3/contract/testing';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { XL_UP } from '../ui/use-media-query';
-import { LeadActivity, LeadRail } from './LeadRail';
+import { useLocation } from '../layouts/nav';
+import { LeadActivity, LeadRail, useLeadPanel } from './LeadRail';
 afterEach(() => { unmountPages(); vi.unstubAllGlobals(); localStorage.removeItem('relay.leadRail.width'); window.location.hash = ''; });
 const noop = () => undefined;
 const props = { projectId: 'p', runningAgents: [], leadChats: [], onOpenSlice: noop, onViewCode: noop, onOpenAgent: noop, onOpenMessage: noop, onOpenPlaybook: noop };
@@ -79,13 +81,16 @@ test('a card about a Lead message goes to it, with no button to open the chat', 
       onOpenMessage={(id, ordinal) => void opened.push([id, ordinal])} />,
   );
   const question = report('31', { kind: 'question', alertKey: 'highQuestion', canDismiss: false, occurrence: '10:1', ordinal: 12, title: 'Which view first?', actions: [{ verb: 'answer', label: 'Answer', cardId: 31 }, { verb: 'open', label: 'Open chat' }] });
-  await wire.show('inbox', { ...inbox, items: [...inbox.items, question] });
+  await wire.show('inbox', { ...inbox, items: [...inbox.items, question], more: [{ source: 'question', at: 9, id: '9' }] });
   const openButtons = () => Array.from(document.querySelectorAll('button')).filter((each) => each.textContent === 'Open chat');
   expect(openButtons()).toHaveLength(1); // only the chat that is not one of Lead's keeps its button
   expect(document.querySelector('[aria-label="Show in chat: Elsewhere"]')).toBeNull();
   act(() => document.querySelector<HTMLButtonElement>('[aria-label="Show in chat: Check the deploy"]')!.click());
   act(() => document.querySelector<HTMLButtonElement>('[aria-label="Show in chat: Which view first?"]')!.click());
-  expect(opened).toEqual([[CHAT, 7], [CHAT, 12]]);
+  act(() => Array.from(document.querySelectorAll('button')).find(each => each.textContent === 'Show older questions')!.click());
+  await wire.show('inbox', { ...inbox, items: [{ ...question, entityId: '21', title: 'Older question', ordinal: 5 }] });
+  act(() => document.querySelector<HTMLButtonElement>('[aria-label="Show in chat: Older question"]')!.click());
+  expect(opened).toEqual([[CHAT, 7], [CHAT, 12], [CHAT, 5]]);
 });
 
 test('Open on a waiting or failed playbook opens it over Lead, its chat open or none, closing the phone sheet first', async () => {
@@ -140,4 +145,23 @@ test('the phone sheet subscribes only once opened and shows the named panel with
   expect(head.querySelector('[data-slot="sheet-title"]')?.textContent).toBe('Agents');
   expect(head.querySelector('[aria-label="Close"]')).not.toBeNull();
   expect(tabs()).toHaveLength(0);
+});
+
+test('Sign in opens Settings and closes the phone Inbox without losing the chat', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener: noop, removeEventListener: noop }));
+  window.history.replaceState(null, '', '#/p/p/lead?chat=plan&panel=inbox');
+  function Phone() {
+    const panel = useLeadPanel('p');
+    const { settings, params } = useLocation();
+    return <>
+      <output>{settings?.section} {params.get('chat')}</output>
+      <LeadActivity {...props} open={panel.tab !== null} onOpenChange={open => !open && panel.close()} />
+    </>;
+  }
+  const wire = renderOnWire(<Phone />);
+  await wire.show('inbox', { ...inbox, items: [] });
+  await wire.show('globalInbox', PARITY_VIEW);
+  act(() => Array.from(document.querySelectorAll('button')).find(each => each.textContent === 'Sign in')!.click());
+  expect(document.querySelector('output')?.textContent).toBe('subscriptions plan');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
 });

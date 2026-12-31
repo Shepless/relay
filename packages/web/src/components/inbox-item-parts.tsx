@@ -27,7 +27,12 @@ interface InlineAnswerProps {
 }
 
 /** The very card an item stands for, read from its chat when opened, so an answer is bound to its own id. */
-export function InlineAnswer({ projectId, item, cardId, onAnswered }: InlineAnswerProps) {
+export function InlineAnswer(props: InlineAnswerProps) {
+  const { cardId, item } = props;
+  return <AnswerCard key={JSON.stringify([cardId, item.sessionId, item.occurrence])} {...props} />;
+}
+
+function AnswerCard({ projectId, item, cardId, onAnswered }: InlineAnswerProps) {
   const socket = useTransport();
   const sessionId = item.sessionId!;
   const { ordinal } = item;
@@ -45,7 +50,7 @@ export function InlineAnswer({ projectId, item, cardId, onAnswered }: InlineAnsw
     return () => {
       current = false;
     };
-  }, [socket, projectId, sessionId, cardId, ordinal, item.occurrence]);
+  }, [socket, projectId, sessionId, cardId, ordinal]);
   const upload = useCallback((file: File) => uploadFile(projectId, file), [projectId]);
   if (card === null) return <Skeleton className="h-16 w-full" />;
   if ('failure' in card) return <p role="alert" className="caption text-destructive wrap-anywhere">{card.failure}</p>;
@@ -56,6 +61,8 @@ export function InlineAnswer({ projectId, item, cardId, onAnswered }: InlineAnsw
       <ApprovalCard
         questions={[wizardQuestion(question)]}
         open={question.state === 'open' && question.answer === null}
+        settledExternally={question.state === 'settled'}
+        skipped={question.state === 'skipped'}
         resolved={sent ?? question.answer ?? undefined}
         onResolved={(answer) => {
           setSent(answer);

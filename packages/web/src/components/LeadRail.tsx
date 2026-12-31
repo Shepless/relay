@@ -1,8 +1,8 @@
 import { type InboxCursor, type InboxItem, type RpcOutput, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
-import { lazy, Suspense, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
-import { navigate, projectHref, useLocation } from '../layouts/nav';
+import { navigate, projectHref, settingsOverlayHref, useLocation } from '../layouts/nav';
 import { useLastReady, useRetryView, useView } from '../transport/react';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { ActiveWork, QueuedWork, useRailWork, type RailWork } from './LeadRailWork';
@@ -36,15 +36,21 @@ const PANEL_TITLES = { agents: 'Agents', inbox: 'Inbox', terminal: 'Terminal' } 
  * open exactly while one is named, so a link can open it.
  */
 export function useLeadPanel(projectId: string) {
-  const { params } = useLocation();
+  const location = useLocation();
+  const { params, settings } = location;
   const named = params.get('panel');
+  const active = LEAD_TABS.find(tab => tab === named) ?? null;
   const go = (tab: LeadTab | null) => {
+    if (tab === null && active === null) return;
     const next = new URLSearchParams(params);
     if (tab === null) next.delete('panel');
     else next.set('panel', tab);
-    navigate(projectHref(projectId, 'lead', Object.fromEntries(next)), { replace: true });
+    const href = settings
+      ? settingsOverlayHref({ ...location, params: next }, settings.section, settings.tab)
+      : projectHref(projectId, 'lead', Object.fromEntries(next));
+    navigate(href, { replace: true });
   };
-  return { tab: LEAD_TABS.find((tab) => tab === named) ?? null, show: (tab: LeadTab) => go(tab), close: () => go(null) };
+  return { tab: active, show: (tab: LeadTab) => go(tab), close: () => go(null) };
 }
 
 interface LeadRailProps {
@@ -193,10 +199,17 @@ function OpenActivity({ onOpenChange, onOpenMessage, onOpenAgent, onOpenSlice, o
       onOpenChange(false);
       act(...args);
     };
+  // Inbox navigates first. Close against the new location so we keep any Settings overlay.
+  const [navigated, setNavigated] = useState(false);
+  useLayoutEffect(() => {
+    if (!navigated) return;
+    setNavigated(false);
+    onOpenChange(false);
+  }, [navigated, onOpenChange]);
   const view = useRailView({
     ...rail, onOpenMessage: closeThen(onOpenMessage), onOpenAgent: closeThen(onOpenAgent), onOpenSlice: closeThen(onOpenSlice),
     onViewCode: closeThen(onViewCode), onOpenPlaybook: closeThen(onOpenPlaybook),
-  });
+  }, () => setNavigated(true));
   return (
     <Sheet
       open
@@ -298,10 +311,10 @@ function ProjectInboxShortcut({ projectId, onPick }: Pick<LeadShortcutsProps, 'p
 }
 
 /** The selected panel, its sheet title and the docked rail's tabs. */
-function useRailView(props: LeadRailProps) {
+function useRailView(props: LeadRailProps, onNavigate?: () => void) {
   const facts = useRailFacts(props.projectId, props.runningAgents);
   const inbox = useRailInbox(props.projectId);
-  const actions = useInboxActions();
+  const actions = useInboxActions(onNavigate);
   const panel = useLeadPanel(props.projectId);
   const tab = panel.tab ?? 'agents';
   return {
@@ -350,7 +363,7 @@ function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { i
     return () => onOpenMessage(target.sessionId, target.ordinal);
   };
   const shown = withPlaybooks(actions, onOpenPlaybook);
-  const older = (view: InboxView) => <OlderItems projectId={projectId} label={label} cursors={olderCursors(inbox?.more ?? [], view)} actions={shown} />;
+  const older = (view: InboxView) => <OlderItems projectId={projectId} label={label} cursors={olderCursors(inbox?.more ?? [], view)} actions={shown} jumpOf={jumpOf} />;
   return (
     <div className="flex min-h-full flex-1 flex-col p-1">
       <InboxPanel rows={panel.rows} snoozed={panel.snoozed} uncarried={panel.uncarried} actions={shown} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />

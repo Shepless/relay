@@ -180,7 +180,7 @@ function Answering({ row, actions, cardId }: { readonly row: InboxRowData; reado
   if (cardId === null || projectId === null) return null;
   return (
     <div className="relative min-w-0">
-      <InlineAnswer projectId={projectId} item={item} cardId={cardId} onAnswered={(summary) => actions.answered(row, item, summary)} />
+      <InlineAnswer key={moveKey(row, item)} projectId={projectId} item={item} cardId={cardId} onAnswered={(summary) => actions.answered(row, item, summary)} />
     </div>
   );
 }

@@ -42,13 +42,16 @@ export function inboxHref(projectId: string | null, item: InboxLink): string {
   switch (to.to) {
     case 'work': return projectHref(projectId, to.to, { panel: to.panel });
     case 'releases': return projectHref(projectId, 'releases', { release: to.releaseId });
-    case 'chat': {
+    case 'chat':
+    case 'worktree': {
       const target = messageTargetOf(item);
-      return projectHref(projectId, 'lead', { chat: to.sessionId, at: target ? String(target.ordinal) : undefined });
+      const at = target ? String(target.ordinal) : undefined;
+      return to.to === 'chat'
+        ? projectHref(projectId, 'lead', { chat: to.sessionId, at })
+        : projectHref(projectId, 'work', { view: 'worktrees', worktree: to.sessionId, at });
     }
-    case 'worktree': return projectHref(projectId, 'work', { view: 'worktrees', worktree: to.sessionId });
     case 'slice': return projectHref(projectId, 'work', { slice: to.sliceId });
-    case 'run': return projectHref(projectId, 'lead');
+    case 'run': return projectHref(projectId, 'lead', { run: to.runId });
     default: return projectHref(projectId, to.to);
   }
 }

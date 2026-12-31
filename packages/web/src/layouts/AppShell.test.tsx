@@ -468,6 +468,11 @@ test('unmissable-inbox-shell and project-attention-strip follow live waiting ite
   clickButton(strip());
   expect(dialog()?.getAttribute('data-side')).toBe('right');
   expect(titles()).toEqual(['Preview stopped working', 'Which colour?', 'Checkout build', 'Nightly audit']);
+  act(() => {
+    buttonsByLabel('Close')[0]!.click();
+    buttonsByLabel('Inbox, 7 waiting', topBar())[0]!.click();
+  });
+  expect(titles()).toHaveLength(7);
   const openPreview = () => {
     clickButton(buttonsByLabel('Open: Preview stopped working')[0]);
     clickButton(Array.from(dialog()!.querySelectorAll('button')).find(button => button.textContent === 'Open preview'));
@@ -475,7 +480,6 @@ test('unmissable-inbox-shell and project-attention-strip follow live waiting ite
     expect(dialog()).toBeNull();
     clickButton(buttonsByLabel('Inbox, 7 waiting', topBar())[0]);
   };
-  openPreview();
   openPreview();
   expect(titles()).toHaveLength(7);
   await wire.show('globalInbox', { projects: [PARITY_VIEW.projects[1]] });

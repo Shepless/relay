@@ -2,9 +2,9 @@ import type { InboxCursor, ProjectInbox } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { useLastReady, useRetryView, useView } from '../transport/react';
 import type { InboxProject } from './home/global-inbox-model';
-import { useReportedRows, type InboxActions } from './inbox-actions';
+import { moveKey, useReportedRows, type InboxActions } from './inbox-actions';
 import { olderLabel } from './inbox-model';
-import { InboxRow } from './InboxRow';
+import { InboxRow, type InboxRowData } from './InboxRow';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { FlatList } from './relay/Panel';
@@ -13,6 +13,7 @@ interface OlderProps {
   readonly projectId: string;
   readonly label: InboxProject;
   readonly actions: InboxActions;
+  readonly jumpOf?: (row: InboxRowData) => (() => void) | undefined;
 }
 
 /** One button for each source with older items; each press reads one more bounded page of it. */
@@ -43,13 +44,13 @@ interface PageProps extends OlderProps {
   readonly next: (after: InboxCursor) => void;
 }
 
-function OlderPage({ projectId, label, cursor, actions, previous, next }: PageProps) {
+function OlderPage({ projectId, label, cursor, previous, next, ...props }: PageProps) {
   const view = { name: 'inbox', projectId, after: cursor } as const;
   const entry = useView(view);
   const retry = useRetryView(view);
   const inbox = useLastReady(entry);
   // Each page reports its own rows: an item moved on an older page is not on the first one.
-  useReportedRows(actions, useMemo(() => inbox?.items.map((item) => ({ projectId, item })) ?? null, [projectId, inbox]));
+  useReportedRows(props.actions, useMemo(() => inbox?.items.map((item) => ({ projectId, item })) ?? null, [projectId, inbox]));
   const after = inbox?.more[0];
   return (
     <>
@@ -59,7 +60,7 @@ function OlderPage({ projectId, label, cursor, actions, previous, next }: PagePr
           <Button variant="outline" size="sm" icon="rotate-cw" onClick={retry}>Retry</Button>
         </div>
       )}
-      {inbox !== null ? <PageRows projectId={projectId} label={label} inbox={inbox} actions={actions} />
+      {inbox !== null ? <PageRows projectId={projectId} label={label} inbox={inbox} {...props} />
         : entry.status !== 'error' && <Skeleton aria-label="Loading older items" className="h-12 w-3/5" />}
       <div className="flex flex-wrap gap-2">
         <Button variant="ghost" size="sm" onClick={previous}>Previous</Button>
@@ -69,7 +70,7 @@ function OlderPage({ projectId, label, cursor, actions, previous, next }: PagePr
   );
 }
 
-function PageRows({ projectId, label, inbox, actions }: OlderProps & { readonly inbox: ProjectInbox }) {
+function PageRows({ projectId, label, inbox, actions, jumpOf }: OlderProps & { readonly inbox: ProjectInbox }) {
   const rows = [
     ...inbox.snoozed.map(({ item, until }) => ({ item, state: { view: 'snoozed', until } as const })),
     ...inbox.items.map((item) => ({ item, state: undefined })),
@@ -77,9 +78,10 @@ function PageRows({ projectId, label, inbox, actions }: OlderProps & { readonly 
   if (rows.length === 0) return <p className="caption py-2 text-muted-foreground">No current items on this page.</p>;
   return (
     <FlatList aria-label="Older">
-      {rows.map(({ item, state }) => (
-        <InboxRow key={`${item.kind}:${item.entityId}`} row={{ projectId, ...label, item }} actions={actions} {...(state && { state })} />
-      ))}
+      {rows.map(({ item, state }) => {
+        const row = { projectId, ...label, item };
+        return <InboxRow key={moveKey(row, item)} row={row} actions={actions} onJump={jumpOf?.(row)} {...(state && { state })} />;
+      })}
     </FlatList>
   );
 }

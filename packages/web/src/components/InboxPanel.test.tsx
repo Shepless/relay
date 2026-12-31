@@ -83,6 +83,10 @@ test('the project Inbox keeps its name and icon while reading, paging and viewin
     await press('Show older questions');
     await wire.show('inbox', { ...PARITY_LIVE, items: [ASK], more: [], snoozed: [] });
     checkProject(row('Any day?'));
+    await press('Open: Any day?');
+    expect(row('Any day?')).toBeUndefined();
+    await wire.show('inbox', { ...PARITY_LIVE, items: [{ ...ASK, occurrence: '2' }], more: [], snoozed: [] });
+    checkProject(row('Any day?'));
     await press('Snoozed3');
     checkProject(row(PARITY_LIVE.snoozed[0]!.item.title));
   } finally {
@@ -111,7 +115,7 @@ test('what waits is one flat list newest first, narrowed by type, under Needs yo
   expect(titles()).toEqual(['Held', 'Any day?', 'Weekly']);
 });
 
-test('reading an older approval opens its card and offers a direct link to it', async () => {
+test('an approval shows each new outcome and links to the message when reopened', async () => {
   const wire = renderOnWire(<Panel />);
   const approval: InboxItem = { ...ASK, kind: 'approval', alertKey: 'highApproval', ordinal: 32,
     actions: [{ verb: 'approve', label: 'Approve', cardId: 7 }, { verb: 'open', label: 'Review' }] };
@@ -119,8 +123,19 @@ test('reading an older approval opens its card and offers a direct link to it', 
   await press('Open: Any day?');
   expect(wire.calls('chat.transcript')).toEqual([{ sessionId: SESSION, around: 32 }]);
   const card = { kind: 'question', id: 7, ordinal: 32, turnId: 1, at: 1, streaming: false, title: 'Any day?',
-    questionKind: 'approval', state: 'open', options: [{ id: 'y', label: 'Approve' }], answer: null };
-  await wire.answer('chat.transcript', { items: [card], turnMeta: [], queued: [], more: true, hasMoreBefore: true, hasMoreAfter: true, oldestOrdinal: 32, newestOrdinal: 32 });
+    questionKind: 'approval', options: [{ id: 'y', label: 'Approve' }] };
+  const transcript = (state: 'settled' | 'skipped' | 'open', answer: string | null = null) => wire.answer('chat.transcript', {
+    items: [{ ...card, state, answer }], turnMeta: [], queued: [], more: true, hasMoreBefore: true, hasMoreAfter: true, oldestOrdinal: 32, newestOrdinal: 32,
+  });
+  const update = (occurrence: string) => act(async () => report({ rows: [{ projectId: 'p1', item: { ...approval, occurrence } }], snoozed: [] }));
+  await transcript('settled', 'Handled elsewhere');
+  expect(document.body.textContent).toContain('Settled');
+  await update('2');
+  expect(document.body.textContent).not.toContain('Handled elsewhere');
+  await transcript('skipped');
+  expect(document.body.textContent).toContain('Skipped');
+  await update('3');
+  await transcript('open');
   await press('Approve');
   expect(wire.calls('chat.send')).toMatchObject([{ kind: 'answer', sessionId: SESSION, cardIds: [7], answers: { 'Any day?': 'Approve' } }]);
   await press('Show in chat');

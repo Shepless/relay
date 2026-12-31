@@ -22,10 +22,11 @@ test('each item opens where it is dealt with', () => {
   expect(href({ kind: 'question', sessionId: 'c1' as never, ordinal: 42 })).toBe('#/p/p1/lead?chat=c1&at=42');
   expect(href({ kind: 'chat', sessionId: 'c1' as never, occurrence: '23' })).toBe('#/p/p1/lead?chat=c1&at=23');
   expect(href({ sliceId: 's1' as never })).toBe('#/p/p1/work?slice=s1');
-  expect(href({ kind: 'chat', sessionId: 'c1' as never, paired: true })).toBe('#/p/p1/work?view=worktrees&worktree=c1');
+  expect(href({ kind: 'chat', sessionId: 'c1' as never, paired: true, occurrence: '23' })).toBe('#/p/p1/work?view=worktrees&worktree=c1&at=23');
+  expect(href({ kind: 'question', sessionId: 'c1' as never, paired: true })).toBe('#/p/p1/work?view=worktrees&worktree=c1');
   expect(href({ kind: 'release', releaseId: 'r1' })).toBe('#/p/p1/releases?release=r1');
   expect(href({ kind: 'release' })).toBe('#/p/p1/releases');
-  expect(href({ kind: 'playbook', runId: 'run1' as never })).toBe('#/p/p1/lead');
+  expect(href({ kind: 'playbook', runId: 'run1' as never })).toBe('#/p/p1/lead?run=run1');
 });
 
 test('each item falls under one type filter, pull-request alerts under PRs whatever their alert group', () => {
