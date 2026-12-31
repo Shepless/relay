@@ -390,6 +390,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
       host_standards: () => host({ name: 'global.rules', input: { op: 'standards' } }),
       save_host_standards: (args) => host({ name: 'global.rules', input: RPC_CATALOG['global.rules'].input.parse({ ...args, op: 'saveStandards' }) }),
       owners: (args) => settings['roadmap.rules'](RPC_CATALOG['roadmap.rules'].input.parse({ ...args, op: 'owners' })),
+      preview_owners: (args) => settings['roadmap.rules'](RPC_CATALOG['roadmap.rules'].input.parse({ ...args, op: 'previewOwners' })),
       draft_owners: (args) => settings['roadmap.rules'](RPC_CATALOG['roadmap.rules'].input.parse({ ...args, op: 'draftOwners' })),
       project_standards: () => settings['roadmap.rules']({ op: 'standards' }),
       save_project_standards: (args) => settings['roadmap.rules'](RPC_CATALOG['roadmap.rules'].input.parse({ ...args, op: 'saveStandards' })),

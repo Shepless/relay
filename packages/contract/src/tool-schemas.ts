@@ -348,6 +348,10 @@ const ownerRow = obj({
   }), 'Folders with forbidden uses.', ENGINEERING_LIMITS.pureRoots),
 });
 const standardRows = { rows: list(standardRow, 'Ordered standards.', ENGINEERING_LIMITS.standards) };
+const ownerPaging = {
+  cursor: text('Pass nextCursor unchanged to continue the same owner lookup or preview.'),
+  limit: int('Sites per page (default 50).', 1, 200),
+};
 const ownerRows = { rows: list(ownerRow, 'Ordered owners.', ENGINEERING_LIMITS.owners) };
 
 const ACTION_SETS = {
@@ -580,8 +584,9 @@ const ACTION_SETS = {
       setup: choice(SETUP_ACTS, 'What to do to the set-up items: list them, or act on one.'), setupItemId: choice(['check', 'release', 'docs'], 'The set-up item acted on.'),
       expectedRev: int('Revision returned by owners, host_standards or project_standards for the scope being saved.', 0),
       base: text('Full target commit returned by owners.'),
+      ...ownerPaging,
       rows: list({ type: 'object', oneOf: [standardRow, ownerRow] },
-        `Complete ordered replacement. For save_owners send definitions without counts. For standards send do/dont pairs of up to ${ENGINEERING_LIMITS.cell} characters per cell.`,
+        `Complete ordered replacement. For preview_owners and save_owners send definitions without counts. For standards send do/dont pairs of up to ${ENGINEERING_LIMITS.cell} characters per cell.`,
         Math.max(ENGINEERING_LIMITS.standards, ENGINEERING_LIMITS.owners)),
       onboarding: choice(ONBOARDING_ACTS, 'What to do with the first-run onboarding.'),
       legacyMode: choice(LEGACY_RELAY_MODES, 'With "setLegacyMode": "keep" reads .relay/release.json again; "paused" or "migrated" skips it.'),
@@ -626,6 +631,7 @@ const ACTION_SETS = {
       host_standards: { does: 'Read engineering standards for every project and their revision.' },
       save_host_standards: { does: 'Replace engineering standards for every project at the revision read.', needs: ['expectedRev', 'rows'], narrow: standardRows },
       owners: { does: 'Read this project’s Subsystem Owner List, revision, target commit and outside counts.' },
+      preview_owners: { does: 'Check proposed owners for missing paths and newly exposed uses without saving.', needs: ['expectedRev', 'base', 'rows'], takes: ['cursor', 'limit'], narrow: ownerRows },
       save_owners: { does: 'Ask the owner to approve the full Subsystem Owner List. The first list must have at least one row.', needs: ['expectedRev', 'base', 'rows'], narrow: ownerRows },
       draft_owners: { does: 'Scan committed code for proposed subsystem owners without using model tokens or saving changes.' },
       project_standards: { does: 'Read this project’s engineering standards and their revision.' },
@@ -814,8 +820,7 @@ const ACTION_SETS = {
     fields: {
       kind: choice(FILE_KINDS, 'Only files of this kind ("list"); none lists every kind.'),
       ownerId: text('The saved subsystem owner ID ("owner_sites").'),
-      cursor: text('Pass nextCursor unchanged to continue the same owner lookup.'),
-      limit: int('Sites per page (default 50).', 1, 200),
+      ...ownerPaging,
       name: choice(['testing', 'boundaries', 'performance', 'hygiene'], 'The built-in practice guide to read ("guide").'),
       path: text('The Living Doc read ("read_doc"): "docs/x.md".'),
     },

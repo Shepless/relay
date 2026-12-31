@@ -34,9 +34,12 @@ function checkedSize(size: number) {
   return size;
 }
 
-async function pinned(repo: string, base: string, signal: AbortSignal, needsContent: NeedsContent, visit: Visit) {
+async function pinned(repo: string, base: string, signal: AbortSignal, needsContent: NeedsContent, visit: Visit, paths?: string[]) {
   if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base)) throw new Error('Expected a pinned commit');
-  const records = await listing(repo, ['ls-tree', '-rltz', '--full-tree', base + '^{commit}'], signal);
+  const target = base + '^{commit}';
+  const records = await listing(repo, paths
+    ? ['--literal-pathspecs', 'ls-tree', '-tz', '--full-tree', target, '--', ...paths]
+    : ['ls-tree', '-rltz', '--full-tree', target], signal);
   const modes = new Map<string, string>();
   const batch: { path: string; oid: string; size: number }[] = [];
   let budget = batchBytes;
@@ -79,6 +82,15 @@ async function pinned(repo: string, base: string, signal: AbortSignal, needsCont
   }
   await flush();
   return modes;
+}
+
+// Include ancestor modes for the guard evaluator without walking unrelated subtrees or reading blobs.
+export function pinnedOwnerModes(repo: string, base: string, rows: readonly SubsystemOwner[], signal?: AbortSignal) {
+  const paths = new Set(rows.flatMap(row => [...row.paths, ...row.pureRoots.map(root => root.path)])
+    .map(path => path.replace(/\/$/, '')));
+  const deadline = AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs);
+  const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  return pinned(repo, base, stop, () => false, () => {}, [...paths]);
 }
 
 async function liveFile(root: string, path: string) {

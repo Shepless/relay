@@ -583,7 +583,7 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'project',
     calls: ({ repo }) => {
-      commit(repo, { 'src/store.ts': 'db.write(value)\n' });
+      commit(repo, { 'src/store.ts': 'db.write(value)\ndb.write(other)\n' });
       return [{ action: 'owners' }, { action: 'draft_owners' }, { action: 'owners' }];
     },
     proves: async ([before, draft, after], p) => {
@@ -594,6 +594,13 @@ const PLAN: readonly Plan[] = [
       const proposal = output.parse(draft);
       expect(proposal).toMatchObject({ hasCode: true, rows: [{ paths: ['src/'], protectedPatterns: ['db.write('] }] });
       if (!('hasCode' in proposal)) throw new Error('Missing owner proposal');
+      const moved = { ...proposal.rows[0]!, paths: ['new/'] };
+      const preview = { action: 'preview_owners', expectedRev: 0, base, rows: [moved], limit: 1 };
+      const first = output.parse(await p.call('project', preview));
+      expect(first).toMatchObject({ missing: [{ job: moved.job, path: 'new/' }], impacted: { total: 2, sites: [{ line: 1 }] } });
+      if (!('impacted' in first) || !first.impacted.nextCursor) throw new Error('Missing impact cursor');
+      expect(output.parse(await p.call('project', { ...preview, cursor: first.impacted.nextCursor })))
+        .toMatchObject({ impacted: { sites: [{ line: 2 }], nextCursor: null } });
       const pending = await p.call('project', { action: 'save_owners', expectedRev: 0, base, rows: proposal.rows });
       expect(pending).toMatchObject({ awaitingOwner: true, card: expect.stringContaining(JSON.stringify(proposal.rows[0])) });
       expect(await p.call('project', { action: 'owners' })).toEqual(before);

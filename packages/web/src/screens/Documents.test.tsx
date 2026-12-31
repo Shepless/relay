@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
-import type { RpcOutput } from '@relay-v3/contract';
+import { RPC_CATALOG, type RpcOutput } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { navigate } from '../layouts/nav';
@@ -287,7 +287,7 @@ test('Upload queues overlapping batches sequentially, reloads only when at least
 test('Documents inherits host standards, saves only project rows and opens host editing over the same tab', async () => {
   const screen = renderDocuments('#/p/p-a/documents?tab=standards');
   await screen.answer('global.rules', { rev: 8, rows: [{ do: 'Reuse helpers', dont: 'Duplicate logic' }], tokens: 10 });
-  await screen.answer('roadmap.rules', { rev: 2, rows: [{ do: 'Check inputs', dont: 'Trust requests' }], tokens: 9 });
+  await screen.answer('roadmap.rules', { rev: 2, rows: [{ do: 'Check inputs', dont: 'Trust requests' }], tokens: 9 }, 0);
   expect(document.querySelector('[aria-label="Host standards"]')?.textContent).toContain('Reuse helpers');
   expect(document.querySelector('[aria-label="Host standards"] input')).toBeNull();
   type('input[aria-label="Do 1"]', 'Validate inputs');
@@ -301,10 +301,129 @@ test('Documents inherits host standards, saves only project rows and opens host 
   expect(document.querySelector('[aria-label="Host standards"]')?.textContent).toContain('Share helpers');
   click('Save');
   const rows = [{ do: 'Validate inputs', dont: 'Trust requests' }];
-  expect(screen.calls('roadmap.rules')).toEqual([{ op: 'standards' }, { op: 'saveStandards', expectedRev: 2, rows }]);
-  expect(screen.calledIn('roadmap.rules')).toEqual(['p-a', 'p-a']);
+  expect(screen.calls('roadmap.rules')).toEqual([{ op: 'standards' }, { op: 'owners' }, { op: 'saveStandards', expectedRev: 2, rows }]);
+  expect(screen.calledIn('roadmap.rules')).toEqual(['p-a', 'p-a', 'p-a']);
   expect(screen.calls('global.rules')).toEqual([{ op: 'standards' }, { op: 'standards' }]);
   await screen.answer('roadmap.rules', { rev: 3, rows, tokens: 9 });
+});
+
+test('Documents approves only reviewed definitions, pages by owner and recovers a stale save before removing and adding owners', async () => {
+  const screen = renderDocuments('#/p/p-a/documents?tab=standards');
+  const rpc = 'roadmap.rules';
+  const base = 'a'.repeat(40);
+  const owner = { id: 'io', job: 'Storage', paths: ['src/'], protectedPatterns: ['open('], pureRoots: [] };
+  const counts = [{ pattern: 'open(', current: 0, ceiling: 0 }];
+  const saved = { configured: true, base, rev: 1, rows: [{ ...owner, counts }] };
+  const initial = { configured: false, rev: 0, base, rows: [] };
+  const snapshot = 'b'.repeat(64);
+  const cursor = snapshot + ':1';
+  const site = { path: 'app', line: 4, column: 2, pattern: 'open(' };
+  const page = { paths: owner.paths, total: 2, snapshot };
+  type Impact = Extract<RpcOutput<'roadmap.rules'>, { impacted: unknown }>['impacted'];
+  const preview = async (impacted: Impact = { total: 0, snapshot, sites: [], nextCursor: null }) => {
+    const input = RPC_CATALOG[rpc].input.parse(screen.calls(rpc).at(-1));
+    if (input.op !== 'previewOwners') throw new Error('Expected owner preview');
+    const rows = input.rows.map(row => ({ ...row, counts: row.protectedPatterns.map(pattern => ({ pattern, current: impacted.total })) }));
+    await screen.answer(rpc, { expectedRev: input.expectedRev, base: input.base, rows, missing: [], impacted });
+  };
+  const tag = (label: string, value: string) => {
+    const selector = 'input[aria-label="Add to ' + label + '"]';
+    type(selector, value);
+    act(() => void document.querySelector(selector)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  };
+  await screen.answer(rpc, initial);
+  click('Draft from repo');
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'draftOwners' });
+  await screen.answer(rpc, { hasCode: true, rows: [owner] });
+  click('Review draft');
+  clickIn('Check impacted uses');
+  const proposal = { expectedRev: 0, base, rows: [owner] };
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'previewOwners', ...proposal });
+  await screen.fail(rpc, 'Inspection failed');
+  await screen.answer(rpc, initial);
+  expect(() => button('Approve Owner List')).toThrow();
+  clickIn('Check impacted uses');
+  await preview({ total: 2, snapshot, sites: [{ ...site, id: owner.id }], nextCursor: cursor });
+  clickIn('Next page');
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'previewOwners', ...proposal, cursor });
+  await preview({ total: 2, snapshot, sites: [{ ...site, id: owner.id, line: 7 }], nextCursor: null });
+  expect(dialog().textContent).toContain('app:7:2');
+  clickIn('Approve Owner List');
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'saveOwners', ...proposal });
+  await screen.answer(rpc, saved);
+  click('Storage');
+  clickIn('Show outside uses');
+  await screen.answer(rpc, { ...page, sites: [site], nextCursor: cursor });
+  clickIn('Next page');
+  expect(screen.calls(rpc).slice(-2)).toEqual([{ op: 'lookupOwner', id: owner.id }, { op: 'lookupOwner', id: owner.id, cursor }]);
+  await screen.answer(rpc, { ...page, sites: [{ ...site, line: 9 }], nextCursor: null });
+  expect(dialog().textContent).toContain('app:9:2');
+  type('input[aria-label="Job title"]', 'Local');
+  const save = async () => {
+    clickIn('Review changes');
+    await preview();
+    clickIn('Save changes');
+  };
+  await save();
+  await screen.fail(rpc, 'Changed', 'conflict');
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'owners' });
+  await screen.answer(rpc, { ...saved, rev: 2 });
+  clickIn('Use latest list with my edits');
+  await save();
+  const local = { ...owner, job: 'Local' };
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'saveOwners', expectedRev: 2, base, rows: [local] });
+  await screen.answer(rpc, { ...saved, rev: 3, rows: [{ ...local, counts }] });
+  click('Local');
+  clickIn('Remove');
+  act(() => buttonIn(document.querySelector('[role=alertdialog]')!, 'Remove owner').click());
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'saveOwners', expectedRev: 3, base, rows: [] });
+  await screen.answer(rpc, { ...saved, rev: 4, rows: [] });
+  expect(document.querySelector('[role=dialog]')).toBeNull();
+  click('Add owner');
+  type('input[aria-label="Job title"]', 'Storage');
+  tag('Canonical paths', 'src/');
+  tag('Protected patterns', 'open(');
+  clickIn('Review changes');
+  await preview();
+  clickIn('Save owner');
+  const added = screen.calls(rpc).at(-1);
+  expect(added).toEqual({ op: 'saveOwners', expectedRev: 4, base, rows: [{ ...owner, id: expect.any(String) }] });
+  await screen.fail(rpc, 'Missing or invalid owner path');
+  const other = { ...owner, id: 'net', job: 'Network', paths: ['net/'] };
+  const broken = { ...saved, rev: 5, rows: [...saved.rows, { ...other, counts }],
+    missing: [owner, other].map(row => ({ job: row.job, path: row.paths[0]! })) };
+  await screen.answer(rpc, broken);
+  expect(dialog().textContent).toContain('path is missing');
+  expect(dialog().querySelector<HTMLInputElement>('[aria-label="Job title"]')?.value).toBe('Storage');
+  clickIn('Cancel');
+
+  for (const row of [owner, other]) {
+    click(row.job);
+    clickIn('Remove ' + row.paths[0]);
+    tag('Canonical paths', 'lib/' + row.paths[0]);
+    clickIn('Update draft');
+  }
+  click('Review draft');
+  clickIn('Check impacted uses');
+  const repairs = { expectedRev: 5, base, rows: [owner, other].map(row => ({ ...row, paths: ['lib/' + row.paths[0]] })) };
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'previewOwners', ...repairs });
+  await preview();
+  clickIn('Approve Owner List');
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'saveOwners', ...repairs });
+  await screen.fail(rpc, 'Owner target changed. Reload before saving.');
+  const latest = 'c'.repeat(40);
+  await screen.answer(rpc, { ...broken, base: latest });
+  expect(buttonIn(dialog(), 'Check impacted uses').disabled).toBe(true);
+  clickIn('Use latest list with my edits');
+  expect(() => button('Approve Owner List')).toThrow();
+  clickIn('Check impacted uses');
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'previewOwners', ...repairs, base: latest });
+  await preview();
+  clickIn('Approve Owner List');
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'saveOwners', ...repairs, base: latest });
+  await screen.answer(rpc, { ...saved, rev: 6, base: latest, rows: repairs.rows.map(row => ({ ...row, counts })) });
+  expect(document.querySelector('[role=dialog]')).toBeNull();
+  expect(new Set(screen.calledIn(rpc))).toEqual(new Set(['p-a']));
 });
 
 test('A retired house rules link opens Files with selection for bulk attach and delete', async () => {

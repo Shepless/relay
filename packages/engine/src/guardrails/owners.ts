@@ -3,10 +3,19 @@ import type { OwnersStore } from '@relay-v3/storage';
 import { runGit, type GitProject } from '../git/git';
 import { draftOwners } from './draft';
 import { evaluateGuardrails } from './evaluate';
-import { ownsPath, scanOutside, sitePage } from './lookup';
+import { ownsPath, pinnedOwnerModes, scanOutside, sitePage } from './lookup';
 
 type Proposal = { expectedRev: number; base: string; rows: readonly SubsystemOwner[] };
 type Impact = { id: string; pattern: string; path: string; line: number; column: number };
+
+function missingPaths(rows: readonly SubsystemOwner[], modes: ReadonlyMap<string, string>) {
+  return evaluateGuardrails({ complete: true, changes: [] }, rows, modes, 0)
+    .filter(item => item.rule === 'owner').map(({ job, path }) => ({ job, path }));
+}
+
+export async function inspectOwnerPaths(repo: string, base: string, rows: readonly SubsystemOwner[], signal?: AbortSignal) {
+  return missingPaths(rows, await pinnedOwnerModes(repo, base, rows, signal));
+}
 
 export class OwnerService {
   constructor(private readonly project: Pick<GitProject, 'repoDir' | 'mainBranch'>, private readonly store: OwnersStore) {}
@@ -44,7 +53,7 @@ export class OwnerService {
       const old = previous.get(row.id);
       if (!old?.protectedPatterns.includes(site.pattern) || ownsPath(old, site.path)) impact.add({ id: row.id, ...site });
     }, stop);
-    const missing = evaluateGuardrails({ complete: true, changes: [] }, rows, modes, 0);
+    const missing = missingPaths(rows, modes);
     const preview = { expectedRev, base, rows: rows.map(row => ({
       ...row, counts: [...counts.get(row.id)!].map(([pattern, current]) => ({ pattern, current })),
     })), missing, impacted: impact.finish(expectedRev, 'impact:' + snapshot) };

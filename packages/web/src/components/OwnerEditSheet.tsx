@@ -16,7 +16,7 @@ type Page = {
   sites: readonly { path: string; line: number; column: number; pattern: string }[];
   total: number; snapshot: string; nextCursor: string | null;
 };
-type Preview = { rows: Counted[]; missing: Missing; impacted: Page };
+type Preview = { rows: readonly Counted[]; missing: Missing; impacted: Page };
 
 export interface OwnerActions {
   saved: { configured: boolean; rev: number; base: string | null; rows: Counted[]; missing: Missing };
@@ -208,13 +208,21 @@ export function OwnerEditSheet({ initial, draft, saved, disabled, onStage, onPre
     return <>
       {stale && <div role="alert" className="space-y-2">
         <p>Owner List changed. Your edits are still here. Review the latest version before saving.</p>
-        {changed && current && <Details row={current} />}
-        {changed && !draft && <Button disabled={!saved.base} onClick={() => {
-          setBasis(saved);
+        {changed && !draft && current && <Details row={current} />}
+        {changed && draft && <div>
+          <h3>Latest approved owners</h3>
+          {saved.rows.map(item => <Details key={item.id} row={item} />)}
+        </div>}
+        {changed && <Button disabled={busy || disabled || !saved.base} onClick={() => {
+          if (!saved.base) return;
+          if (draft) {
+            onStage({ expectedRev: saved.rev, base: saved.base, rows: draft.rows });
+            setBasis({ ...draft, rev: saved.rev, base: saved.base });
+          } else setBasis(saved);
+          setError('');
           setConflict(false);
           setPreview(undefined);
         }}>Use latest list with my edits</Button>}
-        {draft && <p>Discard this draft and scan again.</p>}
       </div>}
     </>;
   }
@@ -235,7 +243,7 @@ export function OwnerEditSheet({ initial, draft, saved, disabled, onStage, onPre
         </fieldset>
         {!draft && current && <div className="space-y-2">
           <p className="tabular-nums">Existing uses · {outside(current)}</p>
-          {current.counts.some(rule => rule.current) && <Sites key={saved.rev + '/' + saved.base} load={cursor => onLookup(current.id, cursor)} />}
+          <Sites key={saved.rev + '/' + saved.base} load={cursor => onLookup(current.id, cursor)} />
         </div>}
       </>}
     </>;

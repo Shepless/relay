@@ -56,7 +56,7 @@ test('a cancelled scan cannot replace the edited draft, which stays inert until 
   await click('Check impacted uses');
   expect(onSave).not.toHaveBeenCalled();
   await click('Approve Owner List');
-  expect(onSave).toHaveBeenCalledWith({ expectedRev: 2, base: saved.base, rows: [{ ...owner, job: 'Database' }] });
+  expect(onSave).toHaveBeenCalledExactlyOnceWith({ expectedRev: 2, base: saved.base, rows: [{ ...owner, job: 'Database' }] });
 });
 
 test('validates paths and pure restrictions and saves the exact preview without observations', async () => {

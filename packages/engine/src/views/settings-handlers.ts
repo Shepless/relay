@@ -4,7 +4,7 @@ import { EngineeringStandardsStore, OwnersStore, readProjectChecks, writeProject
 import { probeGitHub, refused, repoOf, runCommand, type RunCommand } from '../git/github';
 import { reconcileTarget, serializePublication, syncOpenPrStates, type MergedPullRequests, type PrSync } from '../git/milestone-branch';
 import { lookupOwner } from '../guardrails/lookup';
-import { OwnerService } from '../guardrails/owners';
+import { inspectOwnerPaths, OwnerService } from '../guardrails/owners';
 import { draftOwners } from '../guardrails/draft';
 import { currentBranch, gitStatus } from '../git/git';
 import { checkoutMismatch, resolveTargetBranch, validateTargetBranch } from '../git/target-branch';
@@ -85,7 +85,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     if (result.code === 1 && (!branch || await currentBranch(repoDir, stop) === ref)) return null;
     throw new Error('Could not resolve the owner target commit.');
   };
-  const readOwners = async () => {
+  const readOwnerTarget = async () => {
     const saved = owners.read();
     const base = await ownerTarget(saved.base);
     if (!saved.configured) return { ...saved, base };
@@ -97,6 +97,12 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     const refreshed = owners.read();
     if (refreshed.base !== base) throw new Error('Owner target changed. Reload before saving.');
     return refreshed;
+  };
+  const readOwners = async () => {
+    const list = await readOwnerTarget();
+    if (!repoDir || !list.base || !list.rows.length) return list;
+    const missing = await inspectOwnerPaths(repoDir, list.base, list.rows, check?.signal);
+    return missing.length ? { ...list, missing } : list;
   };
   const draftTargetOwners = async () => {
     const base = await ownerTarget().catch(() => {
@@ -162,6 +168,10 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         if (!repoDir) throw new Error('No repository available for owner lookup');
         const { id, op: _op, ...page } = input;
         return lookupOwner(repoDir, owners.read(), id, { ...page, ...lookupSignal });
+      }
+      if (input.op === 'previewOwners') {
+        const { op: _op, expectedRev, base, rows, ...page } = input;
+        return new OwnerService(await ownerProject(), owners).preview({ expectedRev, base, rows }, { ...page, ...lookupSignal });
       }
       if (input.op === 'saveOwners') return new OwnerService(await ownerProject(), owners).saveApproved(input, check?.signal);
       if (input.op === 'owners') return readOwners();

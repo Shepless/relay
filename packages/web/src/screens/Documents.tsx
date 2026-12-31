@@ -9,6 +9,7 @@ import {
   filterProjectFiles, formatBytes, groupFilesByType, groupFilesByWork, kindCounts, KIND_LABEL, KIND_PLURAL, listRecent, RECENT_PAGE,
   type FileGroup, type GroupedFile, type GroupMode, type KindFilter, type ProjectFile,
 } from '../components/files-grouping';
+import { OwnerList } from '../components/OwnerList';
 import { OpenedRecord } from '../components/records';
 import { Button, IconButton } from '../components/relay/Button';
 import { Chip, Skeleton } from '../components/relay/Extras';
@@ -58,6 +59,7 @@ export function Documents({ projectId }: { readonly projectId: string }) {
         {tab === 'standards' && header()}
         <Page width="narrow" gap={4}>
           <ProjectStandards projectId={projectId} />
+          <ProjectOwners projectId={projectId} />
         </Page>
       </DocumentPanel>
     </Fragment>
@@ -112,6 +114,59 @@ function ProjectStandards({ projectId }: { readonly projectId: string }) {
       ) : !failed && <Skeleton className="h-48 w-full" />}
     </>
   );
+}
+
+function ProjectOwners({ projectId }: { readonly projectId: string }) {
+  const socket = useTransport();
+  const online = useStore(socket.connection, status => status === 'open');
+  const call = (input: RpcInput<'roadmap.rules'>) => socket.call('roadmap.rules', input, projectId);
+  const list = async (input: Extract<RpcInput<'roadmap.rules'>, { op: 'owners' | 'saveOwners' }>) => {
+    const result = await call(input);
+    if (!('configured' in result)) throw new Error('Expected the project owner list.');
+    return { ...result, rows: [...result.rows], missing: result.missing ?? [] };
+  };
+  const read = () => list({ op: 'owners' });
+  const owners = useRemote(read);
+  const reload = () => owners.run(read, 'Could not read subsystem owners');
+
+  return <>
+    {owners.failed && <div><ErrorNote {...owners.failed} /><Button size="sm" onClick={reload}>Retry</Button></div>}
+    {owners.value ? <OwnerList saved={owners.value} disabled={!online}
+      onDraft={async () => {
+        const result = await call({ op: 'draftOwners' });
+        if (!('hasCode' in result)) throw new Error('Expected a draft owner list.');
+        return result;
+      }}
+      onPreview={async (proposal, cursor) => {
+        try {
+          const result = await call({ op: 'previewOwners', ...proposal, ...(cursor && { cursor }) });
+          if (!('impacted' in result)) throw new Error('Expected an owner preview.');
+          return result;
+        } catch (error) {
+          void reload();
+          throw error;
+        }
+      }}
+      onLookup={async (id, cursor) => {
+        const result = await call({ op: 'lookupOwner', id, ...(cursor && { cursor }) });
+        if (!('sites' in result)) throw new Error('Expected outside uses.');
+        return result;
+      }}
+      onSave={async proposal => {
+        try {
+          const saved = await list({ op: 'saveOwners', ...proposal });
+          await owners.run(async () => saved);
+        } catch (error) {
+          // A target change can arrive as an ordinary engine failure. Refresh without remounting the sheet.
+          void reload();
+          if (error instanceof RpcFailure && error.message === 'Missing or invalid owner path') {
+            throw new Error('An owner path is missing or invalid. Check that each file or folder is committed.');
+          }
+          throw error;
+        }
+      }}
+    /> : !owners.failed && <Skeleton className="h-32 w-full" />}
+  </>;
 }
 
 /** A line of what is happening or what went wrong. */

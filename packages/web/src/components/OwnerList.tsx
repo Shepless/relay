@@ -10,7 +10,7 @@ import { FlatGroup, FlatList, FlatListRow } from './relay/Panel';
 type Draft = { rev: number; base: string; rows: SubsystemOwner[] };
 type Editor = { row: SubsystemOwner | null; trigger: HTMLElement };
 interface Props extends OwnerActions {
-  onDraft: (signal: AbortSignal) => Promise<{ hasCode: boolean | null; rows: SubsystemOwner[] }>;
+  onDraft: (signal: AbortSignal) => Promise<{ hasCode: boolean | null; rows: readonly SubsystemOwner[] }>;
 }
 
 function waitingForCode({ base, configured }: OwnerActions['saved'], emptyBase?: string) {
@@ -30,6 +30,11 @@ export function OwnerList({ onDraft, ...actions }: Props) {
   const deferred = waitingForCode(saved, emptyBase);
   const locked = disabled || scanning || deferred;
   const rows = draft?.rows ?? saved.rows;
+
+  function close(committed = false) {
+    if (committed) setDraft(undefined);
+    setEditor(undefined);
+  }
 
   async function start() {
     if (request.current || !saved.base) return;
@@ -51,7 +56,7 @@ export function OwnerList({ onDraft, ...actions }: Props) {
 
   function status() {
     return (
-      <div role="status" className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
+      <div role="status" className="flex flex-wrap items-center justify-between gap-2 empty:hidden max-md:px-4 text-sm text-muted-foreground">
         {disabled ? 'Read-only. Reconnect to edit owners.' : deferred ? 'Waiting for code. Commit code to start setup.'
           : scanning ? <>Scanning tracked code · 0 tokens<Button onClick={() => {
             request.current?.abort();
@@ -69,15 +74,15 @@ export function OwnerList({ onDraft, ...actions }: Props) {
   }
 
   return (
-    <section className="min-w-0 space-y-3 border-t border-hairline pt-5 max-md:px-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="min-w-0 space-y-3 border-t border-hairline max-md:border-0 md:pt-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 max-md:px-4">
         <div>
           <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold">Subsystem Owner List</h2>
           <p className="text-[13px] text-muted-foreground">New uses outside these paths fail the check.</p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2 max-md:[&>button]:min-h-11">
           {draft ? <Button variant="ghost" onClick={() => setDraft(undefined)}>Discard draft</Button>
-            : <Button disabled={locked} onClick={start}>{scan === 'error' ? 'Try again' : 'Draft from repo'}</Button>}
+            : <Button icon="scan" disabled={locked} onClick={start}>{scan === 'error' ? 'Try again' : 'Draft from repo'}</Button>}
           <Button icon="plus" disabled={locked || rows.length >= ENGINEERING_LIMITS.owners}
             onClick={e => setEditor({ trigger: e.currentTarget, row: { id: mintKey(), job: '', paths: [], protectedPatterns: [], pureRoots: [] } })}>
             Add owner
@@ -85,7 +90,7 @@ export function OwnerList({ onDraft, ...actions }: Props) {
         </div>
       </div>
       {status()}
-      {rows.length > 0 && <FlatGroup label={draft ? 'Proposed owners' : 'Approved owners'} count={rows.length}>
+      {rows.length > 0 && <FlatGroup label={draft ? 'Proposed owners' : 'Approved owners'} count={rows.length} className="pt-0">
         <FlatList>
           {rows.map((row, i) => {
             const count = draft ? 'Draft' : outside(saved.rows[i]!);
@@ -108,10 +113,7 @@ export function OwnerList({ onDraft, ...actions }: Props) {
       </FlatGroup>}
       {editor && <OwnerEditSheet {...actions} initial={editor.row} draft={draft}
         onStage={({ expectedRev, base, rows }) => setDraft({ rev: expectedRev, base, rows })}
-        onClose={saved => {
-          if (saved) setDraft(undefined);
-          setEditor(undefined);
-        }}
+        onClose={close}
         returnFocus={() => (editor.trigger.isConnected ? editor.trigger : heading.current)?.focus()} />}
     </section>
   );
