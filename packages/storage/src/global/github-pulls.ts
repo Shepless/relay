@@ -73,7 +73,7 @@ function observationAction(prior: Record<string, unknown>, state: unknown): 'res
 
 function summarizeAlerts(prior: Record<string, unknown>, o: PullObservation, now: number) {
   const times: Partial<Record<PullAlertKind, number>> = {};
-  let changed = false;
+  let changed = prior.failures !== 0 || prior.head_sha !== o.headSha || Boolean(prior.evidenceChanged);
   for (const kind of ALERT_KINDS) {
     const same = prior[kind] === o[kind];
     if (!same) changed = true;
@@ -376,7 +376,7 @@ export class GithubPullsStore {
           review_dismissed = CASE WHEN ? THEN ? ELSE review_dismissed END,
           summary_json = ?, last_checked_at = ?, next_at = ?, failures = 0 WHERE project_id = ? AND pr_number = ?`)
         .run(o.headSha, o.ci, o.review, o.conflict, Number(baseline), o.review, JSON.stringify(summary), now, o.nextAt, projectId, prNumber);
-      if (changed || baseline || prior.failures !== 0 || prior.head_sha !== o.headSha || prior.evidenceChanged) {
+      if (changed || baseline) {
         this.conn.changed('github_pulls', pullKey(projectId, prNumber));
       }
       if (action !== 'sync') return false;
