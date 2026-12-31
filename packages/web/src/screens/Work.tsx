@@ -232,7 +232,8 @@ interface ProjectRoadmapShellProps extends ReturnType<typeof useWorkData> {
 }
 
 function ProjectRoadmapShell({ projectId, phone, checks, plan, pending, filter, setFilter, query, setQuery, archived, changes, index, types, highlight, linked, linkedSlice, initialMilestoneId, onOpen, onCloseSlice, onClearHighlight, quick, worktrees, pulls }: ProjectRoadmapShellProps) {
-  const scope = <WorkScope filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} phone={false} />;
+  const scopeProps = { filter, onChange: setFilter, active: plan?.milestones.length, archived: archived.plan?.milestones.length };
+  const scope = <WorkScope {...scopeProps} phone={false} />;
   // a phone shows the linked milestone as its own page; a desktop keeps it as the rail's pick
   const drilled = phone && filter.scope === 'active' && pending.error === null ? milestoneOf(plan, linked) : undefined;
   const content = plan === null ? null : (
@@ -274,7 +275,7 @@ function ProjectRoadmapShell({ projectId, phone, checks, plan, pending, filter, 
   const top = <><BacklogSection projectId={projectId} /><QuickTaskComposer projectId={projectId} onStarted={showStarted} /></>;
   const body = <PlanBody phone={phone} {...pending} scope={scope}>{content}</PlanBody>;
   const tests = <MainTests projectId={projectId} phone={phone} {...checks} />;
-  const phoneHeader = drilled === undefined ? <PhoneWorkHeader filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} query={query} onQuery={setQuery} /> : null;
+  const phoneHeader = drilled === undefined ? <PhoneWorkHeader {...scopeProps} query={query} onQuery={setQuery} /> : null;
   return (
     <>
       {phone ? <PhoneWork header={phoneHeader}>{checks.open && tests}{drilled === undefined && top}{body}</PhoneWork> : <DesktopWork tests={tests} projectId={projectId} onQuickTask={quick.onPick} worktrees={worktrees}>{top}{body}</DesktopWork>}
@@ -378,16 +379,17 @@ function MainTests({ projectId, ...panel }: ChecksPanelProps & { readonly projec
   const entry = useView(ref);
   const retry = useRetryView(ref);
   const baseline = useLastReady(entry);
+  const standing = baseline?.standing;
   const checked = baseline?.checkedAt == null ? null : ago(baseline.checkedAt);
-  if (entry.status !== 'error' && baseline?.standing === 'failing') return <FailingMain projectId={projectId} checked={checked} {...panel} />;
+  if (entry.status !== 'error' && standing === 'failing') return <FailingMain projectId={projectId} checked={checked} {...panel} />;
   const passing = checked === null ? 'Main passing' : `Main passing · checked ${checked}`;
   if (!panel.open) {
-    if (baseline?.standing !== 'passing') return null;
+    if (standing !== 'passing') return null;
     return <span role="status" aria-label={passing} title={passing} className="inline-flex items-center gap-1.5"><StatusDot tone="completed" />main passing</span>;
   }
   const details = entry.status === 'error' ? <PlanError message={entry.message} retry={retry} />
     : baseline === null ? <Skeleton aria-label="Loading main checks" className="h-4 w-40" />
-    : <p>{baseline.standing === 'passing' ? passing : 'No check result is available for main.'}</p>;
+    : <p>{standing === 'passing' ? passing : 'No check result is available for main.'}</p>;
   return <ChecksPanel {...panel} failing={false}>{details}</ChecksPanel>;
 }
 
