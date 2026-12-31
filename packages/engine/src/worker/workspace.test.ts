@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { afterAll, expect, test } from 'vitest';
 import { createBundle, JOB_REF } from '../git/bundle';
 import { commit, read, sh, tempRepo } from '../git/fixture';
+import { commitLeft } from './agent-jobs';
 import { runWorkerChecks } from './checks';
 import { checkpointWorkspace } from '../execution/setup-runner';
 import { probeCapabilities } from './probe';
@@ -78,9 +79,25 @@ test('checks out the exact commit, places the local files, and sets up again onl
   sh(dir, 'config', 'filter.lfs.process', 'false');
   sh(dir, 'config', 'filter.lfs.required', 'true');
   const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'a'.repeat(64)}\nsize 42\n`;
-  const third = commit(repo, { '.gitattributes': '*.step filter=lfs\n', 'part.step': pointer });
-  await step(8, third, second);
+  sh(dir, 'config', 'filter.lfs.clean', `cat >/dev/null && printf '${pointer}'`);
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff]);
+  writeFileSync(join(repo, 'image.png'), bytes);
+  const third = commit(repo, { '.gitattributes': '*.step filter=lfs\n*.png filter=lfs\n', 'part.step': pointer });
+  await step(8, third, second, { ...setup, localFiles: [] });
   expect(read(dir, 'part.step')).toBe(pointer);
+  for (const filter of ['clean', 'smudge', 'process']) {
+    expect(sh(dir, 'config', '--local', '--get', `filter.lfs.${filter}`)).toBe('');
+  }
+  expect(sh(dir, 'config', '--local', '--get', 'filter.lfs.required')).toBe('false');
+  const image = join(dir, 'image.png');
+  expect(readFileSync(image)).toEqual(bytes);
+  // Invalidate Git's stat cache without changing the image, so status must compare its contents.
+  utimesSync(image, 1, 1);
+  expect(sh(dir, 'status', '--porcelain')).toBe('');
+  writeFileSync(join(dir, 'a.txt'), 'worker edit');
+  const tip = await commitLeft(dir, 'worker edit');
+  expect(sh(dir, 'diff', '--name-only', third, tip)).toBe('a.txt');
+  expect(execFileSync('git', ['show', 'HEAD:image.png'], { cwd: dir })).toEqual(bytes);
 });
 
 test('prepares the machine tools in the project\'s own folder before the workspace command, and keeps them across restarts', async () => {

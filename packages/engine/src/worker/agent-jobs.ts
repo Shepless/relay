@@ -36,7 +36,7 @@ interface AgentJobsOptions extends JobFilesOptions {
 }
 
 /** Commits what the turn left, as the main computer would, and answers where the checkout now stands. */
-async function commitLeft(dir: string, message: string): Promise<string> {
+export async function commitLeft(dir: string, message: string): Promise<string> {
   if ((await runGit(dir, ['status', '--porcelain'])).trim() !== '') {
     await runGit(dir, ['add', '-A']);
     await runGit(dir, ['commit', '--quiet', '--no-verify', '-m', message]);
