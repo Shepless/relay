@@ -12,6 +12,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { tempRepo, testWorktrees } from '../git/fixture';
+import { readGuide } from '../guardrails/guides';
 import { ReminderEngine } from '../pipeline/reminders';
 import { ProjectIntegrationsStore } from '../integrations/registry';
 import { projectSources } from '../integrations/sources';
@@ -1038,7 +1039,15 @@ test('Lead reads, sets and resets the Deep Code Reader model, and a malformed va
 test('every worker tool is live in the assembled ToolServer, the verdict only on a review step', async () => {
   const parity = leadParity();
   made(parity);
-  sliceRun(parity);
+  const build = sliceRun(parity)(BUILD);
+  for (const name of ['testing', 'boundaries', 'performance', 'hygiene']) {
+    const args = { action: 'guide', name };
+    const body = readGuide(name);
+    expect(await parity.call('files_read', args)).toBe(body);
+    expect(await build('files_read', args)).toEqual({ ok: true, value: body });
+  }
+  const chat = parity.server.grant({ role: 'chat', sessionId: WORKER, dispatchId: null });
+  expect(await parity.server.call(chat, 'files_read', { action: 'guide', name: 'testing' })).toMatchObject({ ok: false, error: expect.stringContaining('action') });
   const listing = (dispatchId: string) =>
     parity.server.list(parity.server.grant({ role: 'worker', sessionId: WORKER, dispatchId: dispatchId as never })) ?? [];
   const listed = (dispatchId: string): string[] => listing(dispatchId).map((tool) => tool.name).sort();

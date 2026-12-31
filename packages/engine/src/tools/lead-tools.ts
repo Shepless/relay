@@ -7,6 +7,7 @@ import { ItemPayloads, RoadmapStore, sweepOrphanBlobs, type BlobStore, type SqlC
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import type { RoadmapChange } from '../acp/stream';
+import { readGuide } from '../guardrails/guides';
 import type { Worktrees } from '../git/worktrees';
 import { cdpBrowserDriver } from '../visual-qa/cdp';
 import { runVisualQa } from '../visual-qa/runner';
@@ -266,6 +267,7 @@ function filesTools(procedures: Pick<Procedures, FilesProcedure>): ToolParts {
     files_read: {
       list: (args) => procedures['files.list'](input('files.list', args)),
       read_doc: (args) => procedures['files.readDoc'](input('files.readDoc', args)),
+      guide: (args) => readGuide(text(args, 'name')),
       cleanup_preview: async () => {
         const [preview, { retentionDays }] = await Promise.all([procedures['files.cleanup']({ op: 'preview' }), procedures['files.settings']({ op: 'get' })]);
         return { ...preview, retentionDays };

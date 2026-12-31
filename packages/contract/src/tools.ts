@@ -118,7 +118,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   // An agent's own: questions, artifacts and chats
   ask_user: change(ANY),
   artifact: change(ANY, [], OUTSIDE, { show_file: { audiences: CHAT } }),
-  files_read: look(ANY, ['files.list', 'files.readDoc', 'files.cleanup', 'files.settings'], { cleanup_preview: LEAD_ONLY }),
+  files_read: look(ANY, ['files.list', 'files.readDoc', 'files.cleanup', 'files.settings'], { guide: { audiences: ['lead', 'worker'] }, cleanup_preview: LEAD_ONLY }),
   files: destroy(ANY, ['files.saveDoc', 'files.delete', 'files.cleanup'], {}, { delete: LEAD_CARD, cleanup: LEAD_CARD }),
   chat_history: { ...look(CHAT, ['chat.transcript', 'chat.search']), leadFields: ['previousSessionId'] },
   reminder: destroy(CHAT, ['triggers.cancelReminder', 'triggers.clearSentReminders']),
