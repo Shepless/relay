@@ -52,7 +52,7 @@ const HOST: NonNullable<GlobalInbox['host']> = {
       item: {
         kind: 'preview_down', entityId: 'p-a', occurrence: '900', title: 'Preview stopped working', subtitle: 'Restart it, or open it to see why',
         occurredAt: 900, readAt: null, priority: 'high', badge: 'Preview down', alertKey: 'highPreviewDown', canDismiss: false, canSnooze: true,
-        actions: [{ verb: 'restart_preview', label: 'Restart' }, { verb: 'open', label: 'Open preview' }],
+        actions: [{ verb: 'restart_preview', label: 'Restart preview' }, { verb: 'open', label: 'Open preview' }],
       },
     },
   ],
@@ -94,7 +94,7 @@ const worker: { item: InboxItem } = {
   item: {
     ...reported('approval', 'worker_join', 'box wants to join as a worker', 5), entityId: 'join', occurrence: 'join',
     subtitle: 'Approve only if it shows the check code ABC234', badge: 'Worker request',
-    actions: [{ verb: 'approve', label: 'Approve' }, { verb: 'deny', label: 'Deny' }],
+    actions: [{ verb: 'approve', label: 'Approve worker' }, { verb: 'deny', label: 'Deny' }],
   },
 };
 const preview = (projectId: string) => ({ projectId, item: { ...HOST.items[1]!.item, entityId: projectId } });
