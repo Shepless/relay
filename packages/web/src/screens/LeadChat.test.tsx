@@ -3,7 +3,7 @@ import { DEFAULT_VERSION, DEFAULT_WORKFLOW_TEMPLATES, EMPTY_CAPABILITIES, type S
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi, type MockInstance } from 'vitest';
-import { setPendingLeadDraft } from '../components/architecture/lead-draft-handoff';
+import { setPendingLeadDraft } from '../components/lead-draft-handoff';
 import { inboxHref } from '../components/inbox-model';
 import { AppShell } from '../layouts/AppShell';
 import { navigate, parseHash, projectHref } from '../layouts/nav';

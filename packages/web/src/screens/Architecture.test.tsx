@@ -2,7 +2,7 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
-import { pendingLeadDraft, setPendingLeadDraft } from '../components/architecture/lead-draft-handoff';
+import { pendingLeadDraft, setPendingLeadDraft } from '../components/lead-draft-handoff';
 import { resolveMapData, type MapData } from '../components/architecture/system-map-data';
 import { layoutMapWithElk } from '../components/architecture/system-map-layout';
 import { SystemMapCanvas } from '../components/architecture/SystemMapCanvas';

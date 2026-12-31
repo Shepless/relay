@@ -8,7 +8,7 @@ import { Button, IconButton } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { EmptyState, FlatList, FlatListRow } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
-import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
+import { enqueueLeadDraftHandoff } from '../lead-draft-handoff';
 import { PathLink, type OpenFile } from './PathLink';
 import { TechnicalDetails } from './TechnicalDetails';
 import { FILTER_SCROLL, isOpenFinding, NOTE_PILL, openAreaCounts, SEVERITY, type ArchitectureFinding, type ArchitectureView } from './tone';

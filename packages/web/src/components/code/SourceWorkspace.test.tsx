@@ -3,7 +3,7 @@ import type { MilestoneId } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../../transport/fake-wire';
-import { pendingLeadDraft, setPendingLeadDraft } from '../architecture/lead-draft-handoff';
+import { pendingLeadDraft, setPendingLeadDraft } from '../lead-draft-handoff';
 import type { Diff, DiffFileData } from '../diff/diff-state';
 import { SourceWorkspace } from './SourceWorkspace';
 

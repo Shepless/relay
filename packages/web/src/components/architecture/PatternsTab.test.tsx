@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
-import { pendingLeadDraft, setPendingLeadDraft } from './lead-draft-handoff';
+import { pendingLeadDraft, setPendingLeadDraft } from '../lead-draft-handoff';
 import { PatternsTab } from './PatternsTab';
 import type { ArchitecturePattern } from './tone';
 

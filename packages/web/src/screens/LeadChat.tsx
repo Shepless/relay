@@ -35,7 +35,7 @@ import { StatusCard } from '../components/StatusCard';
 import { UsageCard } from '../components/UsageCard';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
 import { navigate, openSettings, projectHref, useLocation, workHref } from '../layouts/nav';
-import { usePendingLeadDraft } from '../components/architecture/lead-draft-handoff';
+import { usePendingLeadDraft } from '../components/lead-draft-handoff';
 import { usePendingDiffComments } from '../components/diff/lead-handoff';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';

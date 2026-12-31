@@ -7,7 +7,7 @@ import { Badge } from '../relay/Badge';
 import { Button } from '../relay/Button';
 import { EmptyState } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
-import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
+import { enqueueLeadDraftHandoff } from '../lead-draft-handoff';
 import { PathLink, type OpenFile } from './PathLink';
 import { TechnicalDetails } from './TechnicalDetails';
 import { FILTER_SCROLL, isPatternTouched, NOTE_PILL, PatternTag, type ArchitecturePattern } from './tone';

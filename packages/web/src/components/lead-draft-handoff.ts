@@ -1,5 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react';
-import { navigate, projectHref } from '../../layouts/nav';
+import { navigate, projectHref } from '../layouts/nav';
 
 /** How long a handed-off draft waits for Lead Chat to open before it is dropped as stale. */
 const DRAFT_HANDOFF_TTL_MS = 15 * 60_000;

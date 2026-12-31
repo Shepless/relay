@@ -7,7 +7,7 @@ import { openWire } from '../transport/fake-wire';
 import { TransportProvider } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
-import { pendingLeadDraft, setPendingLeadDraft } from './architecture/lead-draft-handoff';
+import { pendingLeadDraft, setPendingLeadDraft } from './lead-draft-handoff';
 import { AttachmentStore } from './attachments';
 import { CardDraftStore } from './card-draft-store';
 import { ChatFeed, type ChatActions } from './ChatFeed';

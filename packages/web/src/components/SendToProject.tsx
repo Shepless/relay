@@ -1,7 +1,7 @@
 import { projectDisplayName } from '@relay-v3/contract';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useLastReady, useView } from '../transport/react';
-import { enqueueLeadDraftHandoff } from './architecture/lead-draft-handoff';
+import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
 import { Button } from './relay/Button';
 import { Menu } from './relay/Menu';
 

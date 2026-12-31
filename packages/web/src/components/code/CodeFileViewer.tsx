@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { enqueueLeadDraftHandoff } from '../architecture/lead-draft-handoff';
+import { enqueueLeadDraftHandoff } from '../lead-draft-handoff';
 import { ChangedFilesList } from '../diff/ChangedFilesList';
 import { DiffStat, hasChanges } from '../diff/DiffFile';
 import type { Diff, DiffFileData } from '../diff/diff-state';
