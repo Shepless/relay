@@ -1,7 +1,7 @@
 import { messageOf } from '../transport/error';
-import { HoldHints } from './HoldHints';
-import { isDone, isInFlight, readPlan, sliceStatusOf, type SliceId } from '@relay-v3/contract';
-import { openSettings } from '../layouts/nav';
+import { Textarea } from './relay/Form';
+import { isDone, isInFlight, readPlan, sliceStatusOf, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
 import { useTransport, useView } from '../transport/react';
 import { plainTitle } from './display-subject';
 import { cn } from '../ui/cn';
@@ -16,7 +16,7 @@ import { Sheet } from './relay/Templates';
 import { Button } from './relay/Button';
 import type { ChatCard } from './chat-text';
 import { CardActions, CardError, CardStatus, chatSurface, InlineCard, useCardAction } from './InlineCard';
-import { PlanSections } from './SliceTabs';
+import { FailureTail, PlanSections } from './SliceTabs';
 
 type SliceCardData = Extract<ChatCard, { type: 'slice' }>;
 
@@ -150,14 +150,14 @@ function SliceMetadata({ slice, status, children }: {
 function SliceProgress({ slice, status, projectId, readOnly }: {
   slice: ScopeSlice; status: Status; projectId: string | null; readOnly: boolean | undefined;
 }) {
-  const decision = status.kind === 'waiting_owner' && status.code === 'needs_decision';
+  if (status.kind === 'waiting_owner' && (status.code === 'needs_decision' || status.code === 'escalation_exhausted')) {
+    if (projectId && !readOnly) return <ChatHold key={`${status.code}:${status.reason}`} projectId={projectId} slice={slice} code={status.code} reason={status.reason} />;
+    return status.code === 'needs_decision' ? <p>{plainTitle(status.reason)}</p> : null;
+  }
   return <>
     {'reason' in status && !isSignoffHold(status) && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(status.reason)}</p>}
-    {!decision && <>
-      {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
-      <LiveTrack slice={slice} projectId={projectId} status={status} />
-    </>}
-    {projectId && !readOnly && decision && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}
+    {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
+    <LiveTrack slice={slice} projectId={projectId} status={status} />
   </>;
 }
 
@@ -185,26 +185,64 @@ export function LiveSliceCard({ slice, code, projectId, readOnly, open, children
   );
 }
 
-function Decision({ projectId, sliceId }: { projectId: string; sliceId: SliceId }) {
+type HoldDetail = RpcOutput<'pipeline.slice'>['holdDetail'];
+type Answer = { of: 'failure'; settle: 'retry'; note: string } | { of: 'failure'; settle: 'accept' };
+
+function ChatHold({ projectId, slice, code, reason }: {
+  projectId: string; slice: ScopeSlice; code: 'needs_decision' | 'escalation_exhausted'; reason: string;
+}) {
+  const { sliceId } = slice;
+  const view = useView({ name: 'slice', projectId, sliceId });
+  const detail = view.status === 'ready' ? view.value.holdDetail : null;
   const socket = useTransport();
   const action = useCardAction();
   const [resolved, setResolved] = useState(false);
-  const disabled = action.pending || resolved;
-  const resolve = (settle: 'retry' | 'accept') => action.run(
-    () => socket.call('pipeline.resolve', { sliceId, of: 'failure', settle }, projectId), () => setResolved(true),
-  );
+  if (code === 'escalation_exhausted') return <StuckBuild projectId={projectId} title={slice.title} reason={reason} detail={detail} />;
+  const resolve = (answer: Answer) => action.run(async () => {
+    const result = await socket.call('pipeline.resolve', { sliceId, ...answer }, projectId);
+    if (!result.ok) throw new Error('This decision has changed. Review the latest question.');
+  }, () => setResolved(true));
   return <>
-    <HoldHints decision chat />
-    <CardActions>
-      <Button size="sm" disabled={disabled} title="Change the model in workflow settings" onClick={() => openSettings('workflows')}>Switch model</Button>
-      <Button size="sm" disabled={disabled} onClick={() => resolve('retry')}>Retry with updated models</Button>
-      <Button size="sm" variant="primary" disabled={disabled} title="Accept as is" onClick={() => resolve('accept')}>Allow</Button>
-      <Button size="sm" variant="ghost" disabled={disabled} onClick={() => action.run(
-        () => socket.call('pipeline.putBack', { sliceId, reason: 'Put back by owner from Lead Chat' }, projectId), () => setResolved(true),
-      )}>Put back</Button>
-    </CardActions>
+    <DecisionReply reason={reason} detail={detail} busy={action.pending || resolved} resolve={resolve} />
     <CardError error={action.error} />
   </>;
+}
+
+function Findings({ items }: { items: readonly string[] }) {
+  return <ul className="max-h-48 list-disc overflow-y-auto pl-5">{items.map((finding, at) => <li key={at}>{finding}</li>)}</ul>;
+}
+
+export function StuckBuild({ projectId, title, reason, detail, onClose, busy }: {
+  projectId: string; title: string; reason: string; detail: HoldDetail; onClose?: () => void; busy?: boolean;
+}) {
+  const stuck = detail?.code === 'escalation_exhausted' ? detail : null;
+  const findings = stuck?.findings;
+  const ask = () => {
+    onClose?.();
+    const evidence = findings?.length ? findings.map(item => `- ${item}`).join('\n') : stuck?.lastError;
+    enqueueLeadDraftHandoff(projectId, [`Please fix the stuck build “${plainTitle(title)}”.`, reason, evidence].filter(Boolean).join('\n'));
+  };
+  return <div className="space-y-2">
+    {findings?.length ? <Findings items={findings} /> : <FailureTail text={stuck?.lastError ?? ''} />}
+    <Button variant="primary" size="md" disabled={busy} onClick={ask}>Ask Lead to fix</Button>
+  </div>;
+}
+
+export function DecisionReply({ reason, detail, busy, resolve }: {
+  reason: string; detail: HoldDetail; busy: boolean; resolve: (answer: Answer) => void;
+}) {
+  const decision = detail?.code === 'needs_decision' ? detail : null;
+  const [reply, setReply] = useState('');
+  const note = reply.trim();
+  return <div className="min-w-0 space-y-2 wrap-anywhere">
+    <p>{plainTitle(decision?.summary.trim() || reason)}</p>
+    {!!decision?.findings.length && <Findings items={decision.findings} />}
+    <Textarea aria-label="Reply" rows={3} value={reply} disabled={busy} onChange={event => setReply(event.target.value)} />
+    <CardActions>
+      <Button size="md" variant="primary" disabled={busy || !note} onClick={() => resolve({ of: 'failure', settle: 'retry', note })}>Reply &amp; continue</Button>
+      <Button size="md" variant="outline" disabled={busy} onClick={() => resolve({ of: 'failure', settle: 'accept' })}>Approve as-is</Button>
+    </CardActions>
+  </div>;
 }
 
 type PlanState = { readonly status: 'loading' } | { readonly status: 'ready'; readonly plan: string } | { readonly status: 'error'; readonly message: string };

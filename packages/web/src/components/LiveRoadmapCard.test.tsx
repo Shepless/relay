@@ -135,8 +135,19 @@ test('a read-only card follows its slice through the slot queue but offers no de
   expect(text()).toContain('Review keeps failing');
   expect(all('button').map((each) => each.textContent)).toEqual(['Open slice']);
   unmountPages();
-  await card(false).show('roadmapScope', undecided);
-  expect(button(/^Put back$/)).toBeDefined();
+  const active = card(false);
+  await active.show('roadmapScope', undecided);
+  expect(all('button').map(each => each.textContent)).toEqual(['Reply & continue', 'Approve as-is', 'Open slice']);
+  const hold = { code: 'escalation_exhausted', reason: 'Repair budget exhausted', since: 2 };
+  await active.show('roadmapScope', { milestones: [], slices: [{ ...running, hold }] });
+  await active.show('slice', {
+    sliceId: sid(1), state: 'active', hold, nextRetryAt: null, workflowSlug: 'feature', currentStep: 'test',
+    holdDetail: { code: hold.code, stepName: 'test', attempts: 3, lastError: 'Review failed', findings: ['Missing validation'] },
+    steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false,
+  });
+  expect(text()).toContain('Missing validation');
+  expect(text()).not.toContain(hold.reason);
+  expect(all('button').map(each => each.textContent)).toEqual(['Ask Lead to fix', 'Open slice']);
 });
 
 test('a merging card says its live merge phase and "Project checks off"; sign-off opens the slice without approving', async () => {

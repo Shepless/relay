@@ -60,7 +60,8 @@ test.each([
     expect(window.location.hash).toBe('#/p/p2/lead');
     const draft = pendingLeadDraft('p2');
     setPendingLeadDraft('p2', null);
-    for (const context of [row.item.title, SLICE, row.item.subtitle]) expect(draft).toContain(context);
+    expect(draft).not.toContain(SLICE);
+    for (const context of [row.item.title, row.item.subtitle]) expect(draft).toContain(context);
   }
 });
 

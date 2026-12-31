@@ -92,6 +92,17 @@ test('a card about a Lead message goes to it, with no button to open the chat', 
   expect(opened).toEqual([[CHAT, 7], [CHAT, 12], [CHAT, 5]]);
 });
 
+test('Open closes the Inbox and shows the held slice over Lead', async () => {
+  window.location.hash = '#/p/p/lead?panel=inbox';
+  const sliceId = '11111111-1111-4111-8111-111111111111';
+  const events: string[] = [];
+  const wire = renderOnWire(<LeadActivity {...props} open onOpenChange={open => { if (!open) events.push('closed'); }}
+    onOpenSlice={id => events.push(id)} />);
+  await wire.show('inbox', { ...inbox, items: [report(sliceId, { kind: 'slice', sliceId, alertKey: 'highHeldBuild', canDismiss: false, sessionId: undefined, actions: [{ verb: 'open', label: 'Open' }] })] });
+  act(() => Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Open')!.click());
+  expect(events).toEqual(['closed', sliceId]);
+});
+
 test('Open on a waiting or failed playbook opens it over Lead, its chat open or none, closing the phone sheet first', async () => {
   const runs = ['88888888-8888-4777-8666-555555555555', '99999999-8888-4777-8666-555555555555'] as RunId[];
   const items = [

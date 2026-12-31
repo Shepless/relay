@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { PARITY_VIEW } from '@relay-v3/contract/testing';
 import { act, useState, type ComponentProps, type ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { DrillPage } from '../components/relay/Mobile';
 import { PageHeader } from '../components/relay/Shell';
 import { MasterDetail, Rail, RailItem } from '../components/relay/Templates';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { AppShell } from './AppShell';
-import { useLocation, type AppLocation } from './nav';
+import { closeSettings, currentLocation, navigate, openSettings, useLocation, type AppLocation } from './nav';
 
 const WORK_LOC: AppLocation = { kind: 'project', projectId: 'p1', screen: 'work', params: new URLSearchParams(), settings: null };
 const HOME_LOC: AppLocation = { kind: 'home', params: new URLSearchParams(), settings: null };
@@ -474,6 +474,29 @@ test('unmissable-inbox-shell and project-attention-strip follow live waiting ite
     buttonsByLabel('Inbox, 7 waiting', topBar())[0]!.click();
   });
   expect(titles()).toHaveLength(7);
+  const sliceId = '11111111-1111-4111-8111-111111111111';
+  const project = PARITY_VIEW.projects[0]!;
+  await wire.show('globalInbox', { ...PARITY_VIEW, projects: [
+    { ...project, items: project.items.map(item => item.kind === 'slice' ? { ...item, sliceId, entityId: sliceId } : item) },
+    PARITY_VIEW.projects[1],
+  ] });
+  clickButton(Array.from(dialog()!.querySelectorAll('button')).find(button => button.textContent === 'Open'));
+  expect(wire.calls('roadmap.item')).toEqual([{ target: 'slice', sliceId }]);
+  expect(dialog()?.querySelector('[aria-label="Loading slice"]')).toBeTruthy();
+  expect(window.location.hash).toBe('#/p/p-a/work');
+  // Settings opened over the page hide the slice, and closing them brings it back.
+  act(() => openSettings('subscriptions'));
+  expect(dialog()).toBeNull();
+  act(() => navigate('#/p/p-a/work?settings=workflows', { replace: true }));
+  act(() => closeSettings(currentLocation()));
+  await act(() => vi.waitFor(() => expect(window.location.hash).toBe('#/p/p-a/work')));
+  expect(dialog()?.querySelector('[aria-label="Loading slice"]')).toBeTruthy();
+  // Leaving the page closes the slice for good, so returning does not reopen it.
+  act(() => navigate('#/p/p-a/preview'));
+  expect(dialog()).toBeNull();
+  act(() => navigate('#/p/p-a/work'));
+  expect(dialog()).toBeNull();
+  clickButton(buttonsByLabel('Inbox, 7 waiting', topBar())[0]);
   const openPreview = () => {
     clickButton(buttonsByLabel('Open: Preview stopped working')[0]);
     clickButton(Array.from(dialog()!.querySelectorAll('button')).find(button => button.textContent === 'Open preview'));

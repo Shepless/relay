@@ -1,5 +1,7 @@
+import type { SliceId } from '@relay-v3/contract';
+import { SliceSlideOver } from '../SliceSlideOver';
 import { useMemo, useState } from 'react';
-import { projectHref } from '../../layouts/nav';
+import { projectHref, settingsCloseHref, useLocation } from '../../layouts/nav';
 import { useLastReady, useRetryView, useView } from '../../transport/react';
 import type { ViewValue } from '../../transport/ws';
 import { cn } from '../../ui/cn';
@@ -28,23 +30,35 @@ export function useGlobalInbox(projects: Projects | null) {
   return { entry, retry, inbox, all };
 }
 
+/** The slice opened from an Inbox row, over the page it was opened on: leaving that page closes it, while settings opened over the page keep it. */
+export function useInboxSlice() {
+  const page = settingsCloseHref(useLocation());
+  const [slice, setSlice] = useState<{ projectId: string; sliceId: SliceId; page: string } | null>(null);
+  if (slice && slice.page !== page) setSlice(null);
+  const open = (projectId: string, sliceId: SliceId) => setSlice({ projectId, sliceId, page });
+  const drawer = slice && <SliceSlideOver projectId={slice.projectId} sliceId={slice.sliceId} onClose={() => setSlice(null)} onOpenSlice={id => open(slice.projectId, id)} />;
+  return { open, drawer };
+}
+
 export function GlobalInboxTile({ projects }: { readonly projects: Projects }) {
   const source = useGlobalInbox(projects);
-  return <HomeTile title="Inbox"><GlobalInboxPanel projects={projects} source={source} /></HomeTile>;
+  const slice = useInboxSlice();
+  return <HomeTile title="Inbox"><GlobalInboxPanel projects={projects} source={source} onOpenSlice={slice.open} />{slice.drawer}</HomeTile>;
 }
 
 interface PanelProps {
   readonly projects: Projects;
   readonly source: ReturnType<typeof useGlobalInbox>;
   readonly drawerScope?: HomeScope;
+  readonly onOpenSlice: (projectId: string, sliceId: SliceId) => void;
   readonly onNavigate?: () => void;
 }
 
-export function GlobalInboxPanel({ projects, source: { entry, retry, inbox, all }, drawerScope, onNavigate }: PanelProps) {
+export function GlobalInboxPanel({ projects, source: { entry, retry, inbox, all }, drawerScope, onNavigate, onOpenSlice }: PanelProps) {
   const [picked, setScope] = useState<HomeScope>(drawerScope ?? 'all');
   // a removed project's pill is gone, so its filter goes with it
   const scope = typeof picked === 'object' && !projects.some((project) => project.projectId === picked.projectId) ? 'all' : picked;
-  const actions = useInboxActions(onNavigate);
+  const actions = useInboxActions(onNavigate, onOpenSlice);
   // every project's rows, so a move is remembered while another pill is up
   useReportedRows(actions, all?.rows ?? null);
   const model = useMemo(() => {

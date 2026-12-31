@@ -1,7 +1,8 @@
-import { HoldHints } from './HoldHints';
+import { DecisionReply, StuckBuild } from './SliceCard';
+import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
 import { isDone, sliceStatusOf, type Key, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { followLink, projectHref, settingsOverlayHref, useLocation, type AppLocation } from '../layouts/nav';
+import { followLink, navigate, projectHref, settingsOverlayHref, useLocation } from '../layouts/nav';
 import { type TypedViewEntry, useLastReady, useTransport, useView } from '../transport/react';
 import { messageOf } from '../transport/error';
 import { ConfirmModal } from '../ui/modal';
@@ -208,7 +209,7 @@ function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queueP
   );
   const headerControls = shown === null ? null : <>{quick.button('sm')}<SliceActions status={shown.status} actions={actions} touch={false} inHeader onPutBack={() => setPutting(true)} /></>;
   const title = sliceTitle(item.value);
-  const notice = holdOf({ tab, shown, projectId, actions, phone, changes });
+  const notice = holdOf({ tab, shown, projectId, actions, phone, changes, title, onClose });
   const header = sliceHeader(label, shown, <TicketLink projectId={projectId} ticket={quick.ticket} />);
   const navigation = <SliceNavigation failed={failed} ready={shown !== null} tab={tab} onTab={setTab} />;
   const body = (
@@ -535,7 +536,7 @@ function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: 
     }),
   };
 }
-type Resolve = { of: 'gate'; approve: boolean; note?: string; revise?: boolean } | { of: 'failure'; settle: 'retry' | 'accept' | 'putBack'; note?: string; expectedHold?: SignOff['expectedHold'] };
+type Resolve = { of: 'gate'; approve: boolean; note?: string; revise?: boolean } | { of: 'failure'; settle: 'retry' | 'accept'; note?: string; expectedHold?: SignOff['expectedHold'] };
 type Actions = ReturnType<typeof useActions>;
 
 /** What the Changes tab can answer: the owner gate, or a decision the slice is held for. */
@@ -554,7 +555,7 @@ function resolveReview(status: SliceStatus, approve: boolean, note: string): Res
 type Act = 'Build' | 'Unqueue' | 'Stop' | 'Retry' | 'Revert' | 'Put back';
 /**
  * The actions each status allows, each once. A hold's card carries its own way on (resume, retry, settle), so the
- * header does not offer it again: a decision puts itself back.
+ * header does not offer it again.
  */
 const STATUS_ACTS: Readonly<Record<SliceStatus['kind'], readonly Act[]>> = {
   planned: ['Build'], queued: ['Unqueue', 'Put back'], building: ['Stop', 'Put back'], retrying: ['Stop', 'Put back', 'Retry'],
@@ -563,7 +564,7 @@ const STATUS_ACTS: Readonly<Record<SliceStatus['kind'], readonly Act[]>> = {
 
 /** A hold met before the build started (a preflight hold) leaves the slice queued, with nothing running to stop: it is unqueued. */
 const allowed = (status: SliceStatus): readonly Act[] => {
-  const acts = status.kind === 'waiting_owner' && status.code === 'needs_decision' ? ['Stop' as const] : STATUS_ACTS[status.kind];
+  const acts = STATUS_ACTS[status.kind];
   return 'queued' in status && status.queued ? acts.map((act) => (act === 'Stop' ? 'Unqueue' : act)) : acts;
 };
 
@@ -639,127 +640,133 @@ interface HoldProps {
   readonly code: CardCode | 'waiting_owner';
   readonly heading: string;
   readonly children?: ReactNode;
-  readonly actions: ReactNode;
+  readonly actions?: ReactNode;
   readonly touch: boolean;
 }
 
 /** The slice's one card for what it waits on: its heading and what it carries, then the controls that move it on (the header never repeats them). */
 function Hold({ code, heading, children, actions, touch }: HoldProps) {
   return (
-    <div role="region" aria-label={heading} className="w-full min-w-0 wrap-anywhere [&>section]:border-0 [&>section>div:first-child]:max-h-[22dvh] [&>section>div:first-child]:overflow-y-auto">
-      <Callout tone="attention" icon={HOLD_ICON[code]} title={heading} description={children} actions={actions} stacked={touch} />
+    <div role="region" aria-label={heading} className="w-full min-w-0 wrap-anywhere [&>section]:border-0">
+      <Callout tone="attention" icon={HOLD_ICON[code]} title={heading} actions={actions} stacked={touch}>{children}</Callout>
     </div>
   );
 }
 
 /** What holds the slice, with the way on that resolves it: the gate's own card, else the hold's reason and its controls. */
-function holdOf({ tab, shown, projectId, actions, phone: touch, changes }: Pick<SliceContentProps, 'tab' | 'projectId' | 'actions' | 'phone' | 'changes'> & { readonly shown: Shown | null }) {
+function holdOf({ tab, shown, projectId, actions, phone: touch, changes, title, onClose }: Pick<SliceContentProps, 'tab' | 'projectId' | 'actions' | 'phone' | 'changes'> & { readonly shown: Shown | null; title: string; onClose: () => void }) {
   if (tab !== 'overview' || shown === null) return null;
   if (shown.status.kind === 'retrying') return <Callout tone="attention" icon="rotate-ccw" title="Retry scheduled"
     description="Relay will retry automatically. Choose Retry to start now." />;
   if (!('code' in shown.status)) return null;
   const { detail, status } = shown;
-  const { code } = status;
-  if (code === 'waiting_owner') return <GateCard projectId={projectId} attachments={detail.attachments} worktree={changes.diff?.worktree ?? null} actions={actions} touch={touch} />;
-  const found = of(detail.holdDetail, code);
-  if (found?.code === 'owner_requested') return <CheckApproval detail={found} actions={actions} />;
-  return <ReasonCard code={code} signOff={status.kind === 'waiting_owner' ? status.signOff : undefined} reason={status.reason.trim() || status.label} detail={found} actions={actions} touch={touch} />;
+  return <PausedBuild changes={changes} status={status} detail={detail} projectId={projectId} title={title} actions={actions} touch={touch} onClose={onClose} />;
 }
 
-const go = (href: string, label: string) => <a key={href} href={href} onClick={followLink} className="inline-flex items-center text-xs text-primary underline-offset-2 hover:underline touch-target">{label}</a>;
-const muted = (text: string) => <p className="text-muted-foreground">{text}</p>;
+function PausedBuild({ changes, status, detail, projectId, title, actions, touch, onClose }: Pick<ReasonCardProps, 'projectId' | 'title' | 'actions' | 'touch' | 'onClose'> & {
+  status: Extract<SliceStatus, { code: string }>; detail: Detail; changes: SliceDiff;
+}) {
+  const { code } = status;
+  if (code === 'waiting_owner') return <GateCard projectId={projectId} attachments={detail.attachments} worktree={changes.diff?.worktree ?? null} actions={actions} touch={touch} />;
+  const found = detail.holdDetail;
+  if (code === 'owner_requested' && found?.code === code) return <CheckApproval detail={found} actions={actions} />;
+  const reason = status.reason.trim() || status.label;
+  if (code === 'needs_decision') return <DecisionHold heading={status.label} reason={reason} detail={of(found, code)} actions={actions} touch={touch} />;
+  if (code === 'escalation_exhausted') return <Hold code={code} heading={status.label} touch={touch}>
+    <StuckBuild title={title} reason={reason} detail={found} projectId={projectId} busy={actions.busy} onClose={onClose} />
+  </Hold>;
+  return <ReasonCard code={code} signOff={status.kind === 'waiting_owner' ? status.signOff : undefined}
+    reason={reason} heading={statusWords(status)} detail={found} actions={actions} touch={touch} projectId={projectId} title={title} onClose={onClose} />;
+}
+
+/** A decision the build waits for: the question and the shared reply, started afresh for each new question. */
+function DecisionHold({ heading, reason, detail, actions, touch }: Pick<ReasonCardProps, 'heading' | 'reason' | 'actions' | 'touch'> & {
+  readonly detail: Extract<HoldDetail, { code: 'needs_decision' }> | null;
+}) {
+  return <Hold code="needs_decision" heading={heading} touch={touch}>
+    <DecisionReply key={detail?.dispatchId ?? reason} reason={reason} detail={detail} busy={actions.busy} resolve={actions.resolve} />
+  </Hold>;
+}
+
 const of = <C extends CardCode>(detail: HoldDetail | null, code: C) => (detail?.code === code ? (detail as Extract<HoldDetail, { code: C }>) : null);
 
 interface ReasonCardProps {
-  readonly code: CardCode;
+  readonly code: Exclude<CardCode, 'needs_decision' | 'escalation_exhausted'>;
   readonly signOff: Extract<SliceStatus, { kind: 'waiting_owner' }>['signOff'];
-  /** The hold's plain words for the owner. */
   readonly reason: string;
-  /** What the hold carries beyond its words, when it has any. */
+  readonly heading: string;
   readonly detail: HoldDetail | null;
   readonly actions: Actions;
   readonly touch: boolean;
+  readonly projectId: string;
+  readonly title: string;
+  readonly onClose: () => void;
 }
 
-/** The controls a card can offer: a resolve or resume on the slide-over's actions. */
-interface Controls {
-  readonly again: ReactNode;
-  readonly settle: (label: string, settle: 'retry' | 'accept' | 'putBack', variant: 'primary' | 'outline') => ReactNode;
-  /** Where the card's Settings links open over. */
-  readonly location: AppLocation;
-  readonly signOff: ReasonCardProps['signOff'];
-  /** The card's heading, so its body does not say it again. */
-  readonly reason: string;
-  /** A phone's stacked card, where a row of three buttons has to wrap. */
-  readonly touch: boolean;
+function ReasonCard({ code, signOff, reason, heading, detail, actions, touch, projectId, title, onClose }: ReasonCardProps) {
+  const location = useLocation();
+  const button = (label: string, onClick: () => void, variant: 'primary' | 'outline' = 'primary') =>
+    <Button variant={variant} size="md" disabled={actions.busy} onClick={onClick}>{label}</Button>;
+  const retry = (label: string, variant?: 'primary' | 'outline') => button(label, actions.retry, variant);
+  const ask = (label: string, evidence?: string, variant?: 'primary' | 'outline') => button(label, () => {
+    onClose();
+    const request = code === 'baseline_failing' ? 'fix the checks on main for' : 'unblock';
+    enqueueLeadDraftHandoff(projectId, [`Please ${request} “${title}”.`, reason, evidence === reason ? null : evidence].filter(Boolean).join('\n'));
+  }, variant);
+  const settings = (section: 'subscriptions' | 'workflows') =>
+    <a href={settingsOverlayHref(location, section)} onClick={followLink} className="touch-target inline-flex items-center text-xs text-primary hover:underline">
+      {section === 'subscriptions' ? 'Open Subscriptions' : 'Edit workflow'}
+    </a>;
+  const card = (controls: ReactNode, body?: ReactNode, label = heading) =>
+    <Hold code={code} heading={label} actions={controls} touch={touch}>{body}</Hold>;
+  const failureCard = (failure: Extract<HoldDetail, { code: 'merge_failed' | 'check_did_not_run' }> | null) => {
+    const files = failure?.code === 'merge_failed' ? failure.files : [];
+    const error = failure?.lastError || reason;
+    const controls = code === 'merge_failed'
+      ? <>{ask('Ask Lead to resolve', [...files, error].join('\n'))}{retry('Try again', 'outline')}</>
+      : <>{retry('Try again')}{ask('Ask Lead to fix', error, 'outline')}</>;
+    return card(controls, <>
+      {files.length > 0 && <span className="flex flex-wrap gap-1">{files.map(file => <Chip key={file} code>{file}</Chip>)}</span>}
+      <FailureTail text={error} />
+    </>);
+  };
+  const slots = () => {
+    const missing = of(detail, 'no_model')?.missingSlots ?? [];
+    return missing.length > 0 && <ul className="flex flex-col gap-1">
+      {missing.map(slot => <li key={`${slot.runner}/${slot.model}`} className="flex items-center justify-between gap-2">
+        <span className="text-xs">{slot.model}</span>
+        <StatusBadge tone="needs_user" icon={false}>{SLOT_REASON[slot.reason]}</StatusBadge>
+      </li>)}
+    </ul>;
+  };
+  switch (code) {
+    case 'merge_failed':
+    case 'check_did_not_run':
+      return failureCard(of(detail, code));
+    case 'no_model':
+      return card(<>{settings('subscriptions')}{retry('Resume')}</>, slots());
+    case 'no_reviewer':
+      return card(<>{settings('workflows')}{retry('Resume')}</>, 'Add a reviewer from another AI provider for an independent review.');
+    case 'quota':
+      return card(<>{retry('Resume now')}{settings('workflows')}</>, quotaMessage(of(detail, code)?.earliestResetAt));
+    case 'baseline_failing':
+      return card(<>
+        {button('View main checks', () => { onClose(); navigate(projectHref(projectId, 'work', { panel: 'checks' })); })}
+        {ask('Ask Lead to fix main', of(detail, code)?.summary, 'outline')}
+        {retry('Recheck now', 'outline')}
+      </>, 'Paused until checks on main pass again.');
+    case 'owner_requested':
+      // Approval requires the current check snapshot.
+      return signOff ? card(retry('Re-run checks'), 'Re-run checks before approving.', signOff.heading)
+        : card(retry('Resume'), null, plainTitle(reason));
+    case 'stopped':
+      return card(null, 'You stopped this build.');
+  }
 }
-interface Way { readonly body?: ReactNode; readonly controls: ReactNode }
 
-/** A summary beyond the heading: empty when the engine gave the hold the same words. */
-const beyond = (text: string | undefined, reason: string): string => (text === undefined || text.trim() === reason ? '' : text);
-
-const findingList = (findings?: readonly string[]) => findings?.length
-  ? <ul className="list-disc pl-5 text-muted-foreground">{findings.map((finding, at) => <li key={at}>{finding}</li>)}</ul>
-  : null;
-
-const decide = (detail: HoldDetail | null, { settle, reason, touch }: Controls): Way => {
-  const decision = of(detail, 'needs_decision');
-  const summary = beyond(decision?.summary, reason);
-  const settles = [settle('Allow', 'accept', 'primary'), settle('Retry', 'retry', 'outline'), settle('Put back', 'putBack', 'outline')];
-  return {
-    // three 44px buttons are wider than a 390px card: they wrap there rather than clip
-    controls: touch ? <div className="flex min-w-0 flex-1 flex-wrap gap-2 [&>button]:flex-1">{settles}</div> : settles,
-    body: decision !== null && (
-      <>
-        {summary !== '' && <p>{summary}</p>}
-        {findingList(decision.findings)}
-      </>
-    ),
-  };
-};
-
-const noModel = (detail: HoldDetail | null, { again, location }: Controls): Way => {
-  const slots = of(detail, 'no_model')?.missingSlots ?? [];
-  return {
-    controls: [go(settingsOverlayHref(location, 'subscriptions'), 'Open Subscriptions'), again],
-    body: slots.length > 0 && (
-      <ul className="flex flex-col gap-1">
-        {slots.map((slot) => (
-          <li key={`${slot.runner}/${slot.model}`} className="flex items-center justify-between gap-2">
-            <span className="text-xs">{slot.model}</span>
-            <StatusBadge tone="needs_user" icon={false}>{SLOT_REASON[slot.reason]}</StatusBadge>
-          </li>
-        ))}
-      </ul>
-    ),
-  };
-};
-
-const noReviewer = (detail: HoldDetail | null, { again, location }: Controls): Way => {
-  const reviewer = of(detail, 'no_reviewer');
-  return { controls: [go(settingsOverlayHref(location, 'workflows'), 'Edit workflow'), again], body: reviewer !== null && muted(`${reviewer.configuredCount} configured, all from the ${reviewer.builderFamily} family.`) };
-};
-
-const mergeFailed = (detail: HoldDetail | null, { again }: Controls): Way => {
-  const merge = of(detail, 'merge_failed');
-  return {
-    controls: again,
-    body: merge !== null && (
-      <>
-        {merge.files.length > 0 && <span className="flex flex-wrap gap-1">{merge.files.map((file) => <Chip key={file} code>{file}</Chip>)}</span>}
-        <FailureTail text={merge.lastError} />
-      </>
-    ),
-  };
-};
-
-const quota = (detail: HoldDetail | null, { again }: Controls): Way => {
-  const resetAt = of(detail, 'quota')?.earliestResetAt ?? null;
-  return { controls: again, body: resetAt !== null && muted(`Resets ${when(resetAt)}.`) };
-};
-
-/** A failure's output, when the hold carries one. */
-const failure = (text: string | undefined): ReactNode => <FailureTail text={text ?? ''} />;
+function quotaMessage(reset: number | null | undefined) {
+  return `Resumes automatically ${reset == null ? 'when usage resets' : 'at ' + when(reset)}, or switch models in workflow settings.`;
+}
 
 function nextDestination(target: SignOff['destination']): string {
   switch (target.mode) {
@@ -795,54 +802,10 @@ function CheckApproval({ detail, actions }: { detail: SignOff; actions: Actions 
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" size="md" disabled={disabled || !checks.length}
           onClick={() => void actions.resolve({ of: 'failure', settle: 'accept', expectedHold })}>Approve checks</Button>
-        <Button variant="outline" size="md" disabled={disabled} onClick={() => void actions.resolve({ of: 'failure', settle: 'retry', expectedHold })}>Retry</Button>
+        <Button variant="outline" size="md" disabled={disabled} onClick={() => void actions.resolve({ of: 'failure', settle: 'retry', expectedHold })}>Re-run checks</Button>
       </div>
     </FlatGroup>
   );
-}
-
-/** Each hold's way on: what its card shows beyond the reason, and the controls that move the slice on. */
-const WAYS: Readonly<Record<CardCode, (detail: HoldDetail | null, controls: Controls) => Way>> = {
-  needs_decision: decide,
-  no_model: noModel,
-  no_reviewer: noReviewer,
-  escalation_exhausted: (detail, { again }) => {
-    const stuck = of(detail, 'escalation_exhausted');
-    return { controls: again, body: <>{failure(stuck?.lastError)}{findingList(stuck?.findings)}</> };
-  },
-  check_did_not_run: (detail, { again }) => ({ controls: again, body: failure(of(detail, 'check_did_not_run')?.lastError) }),
-  merge_failed: mergeFailed,
-  quota,
-  baseline_failing: (detail, { again, reason }) => ({ controls: again, body: failure(beyond(of(detail, 'baseline_failing')?.summary, reason)) }),
-  // Legacy reasons identify a sign-off but cannot authorize one without a current snapshot.
-  owner_requested: (_, { again, signOff }) => ({
-    controls: again,
-    body: signOff && <p>Retry to get the current checks before approving.</p>,
-  }),
-  stopped: () => ({ controls: null }),
-};
-
-/** Any hold but the gate, and a stop: its plain reason as the heading, what it carries, and the controls that move it on. */
-function ReasonCard({ code, signOff, reason, detail, actions, touch }: ReasonCardProps) {
-  const location = useLocation();
-  const act = (label: string, onClick: () => void, variant: 'primary' | 'outline') => (
-    <Button key={label} variant={variant} size="md" disabled={actions.busy} onClick={onClick}>{label}</Button>
-  );
-  const resume = code === 'no_model' || code === 'no_reviewer' || code === 'quota'
-    || (code === 'owner_requested' && !signOff);
-  const controls: Controls = {
-    again: act(resume ? 'Resume' : 'Retry', () => void actions.retry(), 'primary'),
-    settle: (label, settle, variant) => act(label, () => void actions.resolve({ of: 'failure', settle }), variant),
-    location,
-    signOff,
-    reason,
-    touch,
-  };
-  const way = WAYS[code](detail, controls);
-  return <Hold code={code} heading={signOff?.heading ?? plainTitle(reason)} actions={way.controls} touch={touch}>
-    {way.body}
-    <HoldHints decision={code === 'needs_decision'} resume={resume} />
-  </Hold>;
 }
 
 const SLOT_REASON = { unconfigured: 'Not set up', signed_out: 'Signed out', unavailable: 'Unavailable', over_quota: 'Over quota' } as const;
@@ -854,9 +817,9 @@ function GateCard({ projectId, attachments, worktree, actions, touch }: { readon
   const trimmed = note.trim();
   const changes = () => (trimmed === '' ? setMissing(true) : void actions.resolve({ of: 'gate', approve: false, note: trimmed, revise: true }));
   return (
-    <Hold code="waiting_owner" heading="Review the work at its gate" touch={touch} actions={[
-      <Button key="approve" variant="primary" size="md" disabled={actions.busy} onClick={() => void actions.resolve({ of: 'gate', approve: true, ...(trimmed === '' ? {} : { note: trimmed }) })}>Approve</Button>,
-      <Button key="changes" size="md" disabled={actions.busy} onClick={changes}>Changes needed</Button>,
+    <Hold code="waiting_owner" heading="Ready for your review" touch={touch} actions={[
+      <Button key="approve" variant="primary" size="md" disabled={actions.busy} onClick={() => void actions.resolve({ of: 'gate', approve: true, ...(trimmed === '' ? {} : { note: trimmed }) })}>Approve &amp; continue</Button>,
+      <Button key="changes" size="md" disabled={actions.busy} onClick={changes}>Request changes</Button>,
     ]}>
       <div className="flex flex-col gap-2">
         <QaProofStrip projectId={projectId} attachments={attachments} />

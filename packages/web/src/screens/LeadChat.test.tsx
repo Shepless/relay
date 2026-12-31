@@ -123,8 +123,8 @@ const button = (label: string) => {
   if (found === null) throw new Error(`no button labelled ${label}`);
   return found;
 };
-function type(text: string) {
-  const box = document.querySelector('textarea[aria-label="Message Lead"]') as HTMLTextAreaElement;
+function type(text: string, label = 'Message Lead') {
+  const box = document.querySelector(`textarea[aria-label="${label}"]`) as HTMLTextAreaElement;
   const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
   act(() => { setValue?.call(box, text); box.dispatchEvent(new Event('input', { bubbles: true })); });
   return box;
@@ -692,20 +692,18 @@ async function roadmapTurn(screen: ReturnType<typeof renderLeadChat>) {
     screen.say({ type: 'view.patch', subId, rev, view: { name: 'roadmapScope', value: { milestones, slices: [slice] } } });
   };
 }
-test('Switch model opens workflow settings and waits for an explicit retry of the held slice', async () => {
+test('Lead keeps the decision reply after a failed request and submits it once on success', async () => {
   followChat(CHAT);
   const screen = renderLeadChat();
   const update = await roadmapTurn(screen);
   update(1, true);
-  act(() => textButton('Switch model').click());
-  expect(parseHash(window.location.hash).settings?.section).toBe('workflows');
-  followChat(CHAT);
-  expect(screen.callOf('pipeline.resolve')).toBeUndefined();
-  const retry = () => textButton('Retry with updated models');
+  const retry = () => textButton('Reply & continue');
+  expect(retry().disabled).toBe(true);
+  type('  Keep the first version  ', 'Reply');
   act(() => retry().click());
   const call = screen.callOf('pipeline.resolve');
-  expect(call).toMatchObject({ projectId: 'p-a', call: { input: { sliceId: THIRD_SLICE, of: 'failure', settle: 'retry' } } });
-  expect(textButton('Allow').disabled).toBe(true);
+  expect(call).toMatchObject({ projectId: 'p-a', call: { input: { sliceId: THIRD_SLICE, of: 'failure', settle: 'retry', note: 'Keep the first version' } } });
+  expect(textButton('Approve as-is').disabled).toBe(true);
   await act(async () => void screen.say({ type: 'rpc.error', callId: call?.callId, error: { code: 'failed', message: 'Retry failed' } }));
   expect(feedText()).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
   expect(feedText()).not.toContain('Retry failed');
@@ -714,7 +712,7 @@ test('Switch model opens workflow settings and waits for an explicit retry of th
   expect(feedText()).not.toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
   expect(retry().disabled).toBe(true);
   update(2, false);
-  expect(maybeButton('Retry with updated models')).toBeUndefined();
+  expect(maybeButton('Reply & continue')).toBeUndefined();
   act(() => screen.root.unmount());
   window.location.hash = '';
 });
@@ -1382,20 +1380,6 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   expect(window.location.hash).toBe('#/p/p-a/preview');
   window.location.hash = '';
   act(() => screen.root.unmount());
-});
-test('a live roadmap hold accepts or puts back the selected slice', async ({ onTestFinished }) => {
-  const screen = renderLeadChat();
-  onTestFinished(() => { act(() => screen.root.unmount()); });
-  const update = await roadmapTurn(screen);
-  update(1, false);
-  update(2, true);
-  act(() => textButton('Allow').click());
-  expect(screen.callOf('pipeline.resolve')?.call?.input).toEqual({ sliceId: THIRD_SLICE, of: 'failure', settle: 'accept' });
-  expect(textButton('Switch model').disabled).toBe(true);
-  await screen.answer('pipeline.resolve', { ok: true });
-  update(3, true);
-  act(() => textButton('Put back').click());
-  expect(screen.callOf('pipeline.putBack')?.call?.input).toMatchObject({ sliceId: THIRD_SLICE });
 });
 test('clicking a reply or reminder card in the Inbox jumps to and highlights its message, switching to its chat first', async ({ onTestFinished }) => {
   screenWidth(true);

@@ -1,4 +1,4 @@
-import { GlobalInboxPanel, useGlobalInbox } from '../components/home/GlobalInboxTile';
+import { GlobalInboxPanel, useGlobalInbox, useInboxSlice } from '../components/home/GlobalInboxTile';
 import type { HomeInbox, HomeScope } from '../components/home/global-inbox-model';
 import { Button } from '../components/relay/Button';
 import { createContext, useState, type ComponentProps, type ReactNode } from 'react';
@@ -104,6 +104,7 @@ function placeInboxTrigger(location: AppLocation, trigger: ReactNode) {
 
 function ConnectedShell(props: AppShellProps & { projectChoices: NonNullable<AppShellProps['projectChoices']> }) {
   const { location, projectTitle, offline, projectChoices: choices } = props;
+  const slice = useInboxSlice();
   const source = useGlobalInbox(choices.projects);
   const { all, entry } = source;
   const [drawer, setDrawer] = useState<{ location: AppLocation; scope: HomeScope } | null>(null);
@@ -125,9 +126,11 @@ function ConnectedShell(props: AppShellProps & { projectChoices: NonNullable<App
         className="max-md:h-[90dvh] md:w-[clamp(28rem,38vw,34rem)] md:max-w-none">
         <div className="min-w-0 px-4 pb-4 md:px-6">
           {choices.error && <p role="alert">{choices.error}</p>}
-          <GlobalInboxPanel key={opening} projects={choices.projects ?? []} source={source} drawerScope={drawer?.scope ?? 'all'} onNavigate={() => setDrawer(null)} />
+          <GlobalInboxPanel key={opening} projects={choices.projects ?? []} source={source} drawerScope={drawer?.scope ?? 'all'} onNavigate={() => setDrawer(null)}
+            onOpenSlice={(projectId, sliceId) => { setDrawer(null); slice.open(projectId, sliceId); }} />
         </div>
       </Sheet>
+      {slice.drawer}
     </ShellInbox.Provider>
   );
 }

@@ -150,7 +150,8 @@ interface InboxRowProps {
 function useRowNavigation({ row, actions, state, onJump, onRead, onBack }: InboxRowProps) {
   const [expanded, expand] = useState(false);
   const back = onBack ?? (expanded ? () => expand(false) : undefined);
-  const press = onJump ?? onRead ?? (state?.view === 'snoozed' ? () => actions.open(row, row.item) : () => expand(true));
+  const direct = row.item.kind === 'slice' || state?.view === 'snoozed';
+  const press = onJump ?? (direct ? () => actions.open(row, row.item) : onRead ?? (() => expand(true)));
   return { back, press };
 }
 
@@ -217,7 +218,7 @@ function MailContent({ row, state, reading }: PartProps & { reading: boolean }) 
 function Mail(props: BodyProps & { back: (() => void) | undefined }) {
   const { row, actions, back } = props;
   const { item, url } = row;
-  const compact = props.message || !!pullOfAlert(item);
+  const compact = (props.message && item.kind !== 'slice') || !!pullOfAlert(item);
   const recovery = actions.recovery(row, item);
   return (
     <>
@@ -261,7 +262,7 @@ function SnoozedBody({ row, actions, state, message }: BodyProps) {
 function Attachment({ row: { projectId, item } }: { readonly row: InboxRowData }) {
   const [viewing, setViewing] = useState(false);
   const { attachment } = item;
-  if (attachment === undefined || projectId === null) return null;
+  if (item.kind === 'slice' || attachment === undefined || projectId === null) return null;
   return (
     <>
       <Button variant="ghost" size="sm" className="max-w-full min-w-0" onClick={() => setViewing(true)}><span className="truncate">{attachment.label}</span></Button>

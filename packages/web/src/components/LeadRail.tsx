@@ -336,9 +336,9 @@ function withPlaybooks(actions: InboxActions, onOpenPlaybook: LeadRailProps['onO
   };
 }
 
-function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, onNavigate }: LeadRailProps & { onNavigate: () => void }) {
+function Inbox({ projectId, onOpenSlice, leadChats, onOpenMessage, onOpenPlaybook, onNavigate }: LeadRailProps & { onNavigate: () => void }) {
   const { inbox, panel, label, error, retry } = useRailInbox(projectId);
-  const actions = useInboxActions(onNavigate);
+  const actions = useInboxActions(onNavigate, (_, sliceId) => onOpenSlice(sliceId));
   const jumpOf = ({ item }: InboxRowData) => {
     const target = messageTargetOf(item);
     if (target === null || !leadChats.some((chat) => chat.sessionId === target.sessionId)) return undefined;

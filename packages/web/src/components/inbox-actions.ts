@@ -1,6 +1,7 @@
-import { GITHUB_ALERT_KINDS, inboxSenderOf, type GlobalInbox, type InboxItem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { GITHUB_ALERT_KINDS, inboxSenderOf, type SliceId, type GlobalInbox, type InboxItem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { navigate, openSettings, projectHref } from '../layouts/nav';
+import { plainTitle } from './display-subject';
 import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
 import { useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
@@ -96,7 +97,7 @@ function reconcileAlerts(
  * Each thing the owner can do with an Inbox item, in whichever project it belongs to. The item leaves the waiting list at once; a
  * refusal (it changed meanwhile) puts it back and is shown, and nothing is offered to undo.
  */
-export function useInboxActions(onNavigate?: () => void) {
+export function useInboxActions(onNavigate?: () => void, onOpenSlice?: (projectId: string, sliceId: SliceId) => void) {
   const socket = useTransport();
   const [alerts, setAlerts] = useState<ReadonlyMap<string, StaleAlert>>(new Map());
   const inbox = useView({ name: 'globalInbox' });
@@ -173,13 +174,18 @@ export function useInboxActions(onNavigate?: () => void) {
     onNavigate?.();
     navigate(typeof href === 'string' ? href : href());
   };
-  const open = (target: InboxTarget, item: InboxItem) => openDestination(() => inboxHref(target.projectId, item));
+  const open = (target: InboxTarget, item: InboxItem) => {
+    if (item.kind === 'slice' && item.sliceId && target.projectId && onOpenSlice) {
+      return onOpenSlice(target.projectId, item.sliceId);
+    }
+    openDestination(() => inboxHref(target.projectId, item));
+  };
   const gone = (target: InboxTarget, item: InboxItem) => ({ key: moveKey(target, item), to: GONE });
   /** Each button that does more than open where the item is dealt with. */
   const press: Partial<Record<InboxButton['verb'], (target: InboxTarget & { readonly projectId: string }, item: InboxItem, button: InboxButton) => void>> = {
     ask_lead({ projectId }, item) {
       onNavigate?.();
-      enqueueLeadDraftHandoff(projectId, `Please help me unblock the build “${item.title}” (${item.sliceId ?? item.entityId}).\n${item.subtitle}`);
+      enqueueLeadDraftHandoff(projectId, `Please help me unblock the build “${plainTitle(item.title)}”.\n${item.subtitle}`);
     },
     open_settings(target, item, { section }) {
       if (!section) return open(target, item);

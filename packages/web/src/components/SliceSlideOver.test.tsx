@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pendingLeadDraft, setPendingLeadDraft } from './lead-draft-handoff';
 import { pageRoot, unmountPages } from '../transport/fake-wire';
 import type { DispatchId, RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
@@ -158,41 +159,52 @@ test('a planned slice is deleted only after a confirmation, then the drawer clos
 test('a gate needs a note to send back, and each owner hold resolves through its own card without repeating the header', async () => {
   const screen = await open();
   await screen.show(detail({ ...held('waiting_owner', 'Waiting at the review gate') })); // the runner's gate hold
-  click('Changes needed');
+  click('Request changes');
   expect(document.querySelector('textarea[aria-label="Note"]')?.getAttribute('aria-invalid')).toBe('true');
   expect(screen.calls('pipeline.resolve')).toEqual([]);
   type('Note', 'Split the card');
-  click('Changes needed');
+  click('Request changes');
   await screen.answer('pipeline.resolve', { ok: true });
-  click('Approve');
+  click('Approve & continue');
   expect(screen.calls('pipeline.resolve')).toEqual([
     { sliceId: SLICE, of: 'gate', approve: false, note: 'Split the card', revise: true },
     { sliceId: SLICE, of: 'gate', approve: true, note: 'Split the card' },
   ]);
   await screen.answer('pipeline.resolve', { ok: true });
   await screen.show(detail({ ...held('needs_decision', 'The review and the tests disagree', { code: 'needs_decision', dispatchId: '33333333-3333-4333-8333-333333333333' as never, summary: 'The review and the tests disagree', findings: ['No test'] }) }));
-  expect(buttons().filter((text) => text === 'Put back')).toHaveLength(1); // the card's settle, not the header's too
-  click('Allow');
+  expect(buttons().filter((text) => text === 'Put back')).toHaveLength(1);
+  expect(card('Needs decision')?.textContent).toContain('No test');
+  click('Approve as-is');
   expect(screen.calls('pipeline.resolve').at(-1)).toEqual({ sliceId: SLICE, of: 'failure', settle: 'accept' });
   window.location.hash = '#/p/p1/work?tab=board';
   await screen.show(detail({
     ...held('no_model', 'No model is available for review', { code: 'no_model', workflowSlug: 'delivery', stepName: 'review', stepType: 'review', missingSlots: [{ runner: 'codex', model: 'gpt-5.5', reason: 'signed_out' }] }),
   }));
+  expect(card('No model ready')?.textContent).toContain('gpt-5.5');
   expect(hrefs()).toContain('#/p/p1/work?tab=board&settings=subscriptions');
   await screen.answer('pipeline.resolve', { ok: true });
   click('Resume');
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'slice', sliceId: SLICE }]);
   await screen.answer('pipeline.retry', { ok: true });
   await screen.show(detail({ ...held('no_reviewer', 'No reviewer outside the claude family for review', { code: 'no_reviewer', workflowSlug: 'delivery', stepName: 'review', builderFamily: 'claude', configuredCount: 2 }) }));
-  expect(card('No reviewer outside the claude family for review')?.textContent).toContain('2 configured, all from the claude family.');
+  expect(card('Reviewer needed')?.textContent).toContain('Add a reviewer from another AI provider for an independent review.');
   expect(hrefs()).toContain('#/p/p1/work?tab=board&settings=workflows');
 });
-test('a stuck build shows the review summary and any blocking findings', async () => {
+test('a stuck build shows findings instead of internal details and prepares a Lead draft', async () => {
   const screen = await open();
   const summary = { code: 'escalation_exhausted', stepName: 'review', attempts: 3, lastError: 'Saving failed' } as const;
   const findings = ['Write lost', 'Missing error message'];
-  await screen.show(detail(held(summary.code, 'Build stuck', { ...summary, findings })));
-  expect(card('Build stuck')?.textContent).toContain(summary.lastError);
+  const reason = 'The same check failed three times.';
+  await screen.show(detail(held(summary.code, reason, { ...summary, findings })));
+  const stuck = card('Build stuck')!;
+  expect(stuck.textContent).not.toContain(summary.lastError);
+  expect(stuck.textContent).not.toContain('Put back');
+  expect(Array.from(stuck.querySelectorAll('button'), button => button.textContent)).toEqual(['Ask Lead to fix']);
+  click('Ask Lead to fix');
+  const draft = pendingLeadDraft('p1');
+  setPendingLeadDraft('p1', null);
+  for (const context of ['Gate cards', reason, ...findings]) expect(draft).toContain(context);
+  expect(screen.closed()).toBe(1);
   expect(Array.from(card('Build stuck')!.querySelectorAll('li'), li => li.textContent)).toEqual(findings);
   await screen.show(detail(held(summary.code, 'Build stuck', summary)));
   expect(card('Build stuck')?.textContent).toContain(summary.lastError);
@@ -203,11 +215,35 @@ test('failure holds offer recovery through the control that moves it on; retryin
   const log = Array.from({ length: 20 }, (_, at) => `line ${at + 1}`).join('\n');
   await screen.show(detail(held('check_did_not_run', 'The tests did not run', { code: 'check_did_not_run', stepName: 'test', lastError: log })));
   expect(document.querySelector('pre[aria-label="Failure output"]')?.textContent).toBe(log.split('\n').slice(-12).join('\n'));
-  click('Retry');
+  expect(buttons()).toContain('Ask Lead to fix');
+  click('Try again');
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'slice', sliceId: SLICE }]);
   await screen.answer('pipeline.retry', { ok: true });
   await screen.show(detail({ state: 'active', nextRetryAt: 5 }));
   expect(document.body.textContent).toContain('Retry scheduled');
+});
+test('merge, quota, stopped and main check holds offer recovery for their cause', async () => {
+  const screen = await open();
+  await screen.show(detail(held('merge_failed', 'Merge failed', { code: 'merge_failed', files: ['index.ts'], lastError: 'Conflict on line 4' })));
+  const conflict = card('Merge conflict')!;
+  expect(conflict.textContent).toContain('index.ts');
+  expect(conflict.textContent).toContain('Conflict on line 4');
+  expect(Array.from(conflict.querySelectorAll('button'), b => b.textContent)).toEqual(['Ask Lead to resolve', 'Try again']);
+  await screen.show(detail(held('quota', 'Limit', { code: 'quota', runners: ['codex'], earliestResetAt: 1000 })));
+  expect(document.body.textContent).toContain('Resumes automatically at ');
+  expect(hrefs().some(href => href?.includes('settings=workflows'))).toBe(true);
+  click('Resume now');
+  expect(screen.calls('pipeline.retry')).toEqual([{ target: 'slice', sliceId: SLICE }]);
+  await screen.answer('pipeline.retry', { ok: true });
+  await screen.show(detail(held('stopped', 'Stopped')));
+  expect(card('Stopped')?.textContent).toContain('You stopped this build.');
+  expect(card('Stopped')?.querySelector('button')).toBeNull();
+  expect(buttons().filter(label => ACTS.includes(label))).toEqual(['Put back', 'Retry']);
+  await screen.show(detail(held('baseline_failing', 'Main failed')));
+  expect(document.body.textContent).toContain('Paused until checks on main pass again.');
+  expect(buttons()).toEqual(expect.arrayContaining(['Recheck now', 'Ask Lead to fix main']));
+  click('View main checks');
+  expect(window.location.hash).toBe('#/p/p1/work?panel=checks');
 });
 test('sign-off approves only the displayed checks and refreshes a stale decision without replaying it', async () => {
   const screen = await open();
@@ -257,6 +293,8 @@ test('sign-off approves only the displayed checks and refreshes a stale decision
   expect(review()?.textContent).toContain('updates pull request #185 on filters');
   await show(snapshot({ mode: 'no_merge' }, 5));
   expect(review()?.textContent).toContain('without a merge or pull request');
+  click('Re-run checks');
+  expect(screen.calls('pipeline.resolve').at(-1)).toMatchObject({ of: 'failure', settle: 'retry', expectedHold: expect.anything() });
 });
 test('drawer-line: Overview lists attached records and only own records can be detached', async () => {
   const screen = await open();
@@ -290,12 +328,17 @@ test('on a phone the actions move to a sticky footer of 44px buttons, Put back a
   click('Put back'); // the form's confirm
   expect(screen.calls('pipeline.putBack')).toEqual([{ sliceId: SLICE, reason: 'Wrong approach' }]);
   expect(dialog.querySelector('footer textarea')).toBeNull();
+  await screen.answer('pipeline.putBack', { ok: true });
   await screen.show(detail({ ...held('owner_requested', 'Changes asked for at the gate') }));
   expect(actionsOf('footer')).toEqual(['Stop', 'Put back']);
   expect(card('Changes asked for at the gate')?.textContent?.endsWith('Resume')).toBe(true);
   await screen.show(detail({ ...held('needs_decision', 'The review and the tests disagree') }));
-  const settles = Array.from(card('The review and the tests disagree')?.querySelectorAll('button') ?? []);
-  expect(settles.map((each) => each.textContent)).toEqual(['Allow', 'Retry', 'Put back']);
+  const settles = Array.from(card('Needs decision')?.querySelectorAll('button') ?? []);
+  expect(settles.map((each) => each.textContent)).toEqual(['Reply & continue', 'Approve as-is']);
+  expect(actionsOf('footer')).toEqual(['Stop', 'Put back']);
+  type('Reply', 'Keep the tests');
+  click('Reply & continue');
+  expect(screen.calls('pipeline.resolve')).toEqual([{ sliceId: SLICE, of: 'failure', settle: 'retry', note: 'Keep the tests' }]);
 });
 test('canceling Put back on a phone restores the pending gate note', async () => {
   stubPhone();
@@ -419,7 +462,7 @@ test('the gate card shows the slice\'s Visual QA proof, opening it in the lightb
   const screen = await open();
   await screen.show(detail({ ...held('waiting_owner', 'Waiting at the review gate'), attachments: [{ path: 'qa/gate-shot.png', kind: 'screenshot', note: '', source: 'slice' }] }));
   await screen.answer('git.diff', { source: 'worktree', baseCommit: null, headCommit: null, worktree: { path: '/w/build/1', branch: 'relay/one' }, totalFiles: 0, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0, slices: [], files: [] });
-  const gate = card('Review the work at its gate');
+  const gate = card('Ready for your review');
   const fetched = vi.fn(() => new Promise<Response>(() => undefined));
   vi.stubGlobal('fetch', fetched);
   act(() => gate?.querySelector<HTMLButtonElement>('button[aria-label="Open Gate shot"]')?.click());
