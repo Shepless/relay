@@ -1,0 +1,57 @@
+import { expect, test } from 'vitest';
+import { matchSource } from './match';
+
+test('matcher-accuracy preserves repeated, nested and replaced calls across line drift', () => {
+  const scan = (text: string) => matchSource('tools/run', text, ['db.connect(', 'new DatabaseSync(']);
+  const source = 'db.connect("a"); db.connect(new DatabaseSync(")"));';
+  const before = scan(source);
+  const shifted = scan('\r\n// db.connect()\r\n' + source);
+  const spans = ({ tokens, occurrences }: typeof before) =>
+    occurrences.map(({ start, end }) => tokens.slice(start, end).join(''));
+  expect(spans(before)).toEqual(['db.connect("a")', 'db.connect(newDatabaseSync(")"))', 'newDatabaseSync(")")']);
+  expect(spans(shifted)).toEqual(spans(before));
+  expect(shifted.occurrences.map(({ line, column }) => [line, column])).toEqual([[3, 1], [3, 18], [3, 29]]);
+  expect(spans(scan(source.replace('"a"', '"b"')))[0]).toBe('db.connect("b")');
+});
+
+test('pure patterns use exact name segments and distinguish empty calls from quoted arguments', () => {
+  const patterns = ['fetch(', 'io::read(', 'Date.now()', 'new Date()', 'Math.random()'];
+  const result = matchSource('pure/test.unknown', [
+    'function fetch() {} prefetch(); λfetch(); $fetch(); NotDate.now(); new Date("now"); Date(); Math.random(seed);',
+    '"fetch()"; `Date.now()`; /* Math.random() */ # io::read()',
+    'global.fetch(url); sys::io::read(file); clock.Date . now(/* empty */);',
+    'new /* UTC */ global.Date(\n); Math.random();',
+  ].join('\n'), patterns);
+  expect(result.occurrences.map(hit => hit.pattern)).toEqual(patterns);
+  const fetch = result.occurrences[0]!;
+  expect(result.tokens.slice(fetch.start, fetch.end)).toEqual(['global', '.', 'fetch', '(', 'url', ')']);
+});
+
+test('only literal module imports match across import forms and module boundaries', () => {
+  const result = matchSource('pure/script', [
+    'import fs from "node:fs"; import "node:fs/promises"; require("node:fs" + suffix);',
+    'import("@org/io"); require("fs"); from pkg.io import read',
+    'import pkg.io.extra; import pkg.io; import fs-extra; export { read } from "node:fs"',
+    'log("node:fs"); obj.require("fs"); // import "node:fs"',
+  ].join('\n'), ['import fs', 'import node:fs', 'import @org/io', 'import pkg.io', 'import read']);
+  expect(result.occurrences.map(hit => hit.pattern)).toEqual([
+    'import node:fs', 'import @org/io', 'import fs', 'import pkg.io', 'import pkg.io', 'import node:fs',
+  ]);
+});
+
+test('only actual shim comments carry a single valid UTC expiry', () => {
+  const { shims } = matchSource('src/x', [
+    String.raw`"escaped \" // compat: 2028-02-29"; /* // legacy-shim: */`,
+    'x(); // compat: remove by 2028-02-29',
+    '// legacy-shim: 2027-02-29',
+    '// compat: 2027-2-01',
+    '// compat: 2027-02-01 or 2027-02-02',
+    '// ordinary // compat:',
+  ].join('\n'), []);
+  expect(shims).toEqual([
+    { line: 2, column: 6, marker: 'compat', expiresAt: Date.UTC(2028, 1, 29) },
+    { line: 3, column: 1, marker: 'legacy-shim', expiresAt: null },
+    { line: 4, column: 1, marker: 'compat', expiresAt: null },
+    { line: 5, column: 1, marker: 'compat', expiresAt: null },
+  ]);
+});
