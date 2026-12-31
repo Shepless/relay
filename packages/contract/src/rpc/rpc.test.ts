@@ -1,12 +1,10 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
+import contractPackage from '../../package.json';
 import { ADAPTER_CAPABILITIES, clientPing, clientWatching, engineToServer, deepOptionsProblem, findingAreaOf, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, serverToEngine, SUBSCRIPTION_AUTH_PHASES, TOOL_BRIDGES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type QuestionDetailBlock, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
 import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
 
-const CONTRACT = join(import.meta.dirname, '..');
 const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'preview', 'release', 'efficiency', 'triggers', 'files', 'integrations', 'git', 'terminal', 'architecture', 'project', 'work', 'external'];
 
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
@@ -666,7 +664,7 @@ test('schemas round-trip valid payloads and reject malformed ones in all twelve 
   const answersGiven = parsed.kind === 'answer' ? parsed.answers : {};
   expect(Object.getPrototypeOf(answersGiven)).toBe(Object.prototype);
   expect(Object.entries(answersGiven)).toEqual([['__proto__', 'yes']]);
-  expect(JSON.parse(readFileSync(join(CONTRACT, '..', 'package.json'), 'utf8'))).not.toHaveProperty('dependencies');
+  expect(contractPackage).not.toHaveProperty('dependencies');
 });
 
 test('the roadmap carries milestone code, purpose and status, and each slice its step, workflow, dependencies and summary', () => {
