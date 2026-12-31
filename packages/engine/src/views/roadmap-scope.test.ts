@@ -4,6 +4,7 @@ import { afterEach, expect, test } from 'vitest';
 import { legacyCheckedTemplate } from '../pipeline/fixture';
 import { testEngine } from './fixture';
 import type { Changes } from './hub';
+import { planSource } from './plan';
 import { roadmapScopeSource } from './roadmap-scope';
 
 const made: ReturnType<typeof testEngine>[] = [];
@@ -63,6 +64,18 @@ test('a card of 1, 20 or 50 slices loads in at most 4 indexed statements, and co
   for (let n = 1; n <= 50; n += 2) seedRun(engine, n);
   seedSlices(engine, M3, 100, 1);
   seedRun(engine, 100);
+  engine.conn.db.exec(`UPDATE project_settings SET github_pr_alerts = 0;
+    UPDATE milestones SET pr_number = 41 WHERE id = '${M1}';
+    UPDATE slices SET pr_number = 42, pr_state = 'closed' WHERE id = '${slice(1)}';
+    INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, slice_id, pr_number, pr_branch, updated_at)
+      VALUES ('fix', 'github', 'o/r', 'pr_fix', '43', '#43', 'https://github.com/o/r/pull/43', 'Fix', '${slice(2)}', 43, 'topic', 1);`);
+  const plan = await withinBudget(engine.conn.db, { maxQueries: 1, allowScans: { m: 'all live milestones in plan order' } },
+    (db) => planSource({ prepare: (sql) => db.prepare(sql) }).load());
+  const parent = plan.milestones[0];
+  expect(parent).toMatchObject({ milestoneId: M1, prNumber: 41 });
+  expect(parent?.slices[0]).toMatchObject({ sliceId: slice(1), prNumber: 42, prState: 'closed' });
+  expect(parent?.slices[1]).not.toHaveProperty('prState');
+  expect(parent?.slices[2]).not.toHaveProperty('prNumber');
   const sourceOn = (db: typeof engine.conn.db, n: number) => roadmapScopeSource(
     { prepare: (sql) => db.prepare(sql) }, { sliceIds: Array.from({ length: n }, (_, i) => slice(i + 1)), milestoneIds: [M2] }, () => null,
   );
