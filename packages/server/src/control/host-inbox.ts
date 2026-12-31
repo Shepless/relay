@@ -15,7 +15,23 @@ export interface InboxAlert {
   readonly item: InboxItem;
 }
 
+type Position = Pick<InboxItem, 'priority' | 'occurredAt' | 'kind' | 'entityId' | 'occurrence'>;
+type Snoozed = Entry & { until: number };
+type SnoozePosition = Position & { until: number };
+interface PageOptions {
+  readonly limit?: number;
+  readonly after?: Position;
+  readonly snoozedAfter?: SnoozePosition;
+}
+
+function position({ priority, occurredAt, kind, entityId, occurrence }: InboxItem): Position {
+  return { priority, occurredAt, kind, entityId, occurrence };
+}
+
 interface Entry {
+  readonly url?: string;
+  readonly prNumber?: number;
+  readonly fingerprint?: string;
   readonly projectId?: string;
   readonly item: InboxItem;
 }
@@ -108,7 +124,7 @@ function latestComment({ items }: PullDetail): string | null {
 
 type PullAlert = ReturnType<GlobalStore['githubPulls']['listActiveAlerts']>[number];
 
-export function describePullAlert({ prNumber, kind, fingerprint, title, url, summaryJson, lastCheckedAt }: PullAlert) {
+export function describePullAlert({ prNumber, kind, fingerprint, title, url, summaryJson, occurredAt }: PullAlert) {
   const headline = {
     ci: `Checks failed on pull request #${prNumber}`,
     review: `New review comment on pull request #${prNumber}`,
@@ -116,7 +132,7 @@ export function describePullAlert({ prNumber, kind, fingerprint, title, url, sum
   }[kind];
   return {
     kind: GITHUB_KIND_OF[kind], prNumber, fingerprint, title: headline,
-    subtitle: pullSubtitle(kind, title, summaryJson), url, occurredAt: lastCheckedAt ?? 0,
+    subtitle: pullSubtitle(kind, title, summaryJson), url, occurredAt,
   };
 }
 
@@ -136,16 +152,43 @@ export class HostInbox {
 
   /** The host's items as `globalInbox` lists them: open and snoozed (until when). */
   view(): HostSection {
-    const states = this.states();
+    const section = this.partition(this.entries());
+    section.items.sort((a, b) => compareInboxItems(a.item, b.item));
+    return section;
+  }
+
+  /** Project alerts plus the live host-wide decisions, which have no projectId. */
+  page(projectId: string, { limit = INBOX_HEAD_CAP, after, snoozedAfter }: PageOptions = {}) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > INBOX_HEAD_CAP) throw new RangeError('Invalid host Inbox page size');
+    const pulls = this.options.store.githubPulls.alertPage(projectId, limit + 1, after);
+    const { items, snoozed } = this.partition(this.decisions(projectId), projectId);
+    // Pull alerts cannot snooze and already start after the cursor.
+    const open = items.filter(({ item }) => !after || compareInboxItems(item, after) > 0);
+    open.push(...this.pullAlerts(pulls.alerts));
+    open.sort((a, b) => compareInboxItems(a.item, b.item));
+    const sleeping = snoozed.filter(({ item, until }) => !snoozedAfter || until > snoozedAfter.until
+      || (until === snoozedAfter.until && compareInboxItems(item, snoozedAfter) > 0));
+    const last = sleeping[limit - 1];
+    return {
+      counts: { open: items.length + pulls.total, snoozed: snoozed.length },
+      items: open.slice(0, limit),
+      snoozed: sleeping.slice(0, limit),
+      next: open.length > limit ? position(open[limit - 1]!.item) : null,
+      snoozedNext: sleeping.length > limit && last ? { ...position(last.item), until: last.until } : null,
+    };
+  }
+
+  private partition(entries: Entry[], projectId?: string) {
+    const states = this.states(projectId);
     const now = this.now();
     const items: Entry[] = [];
-    const snoozed: HostSection['snoozed'][number][] = [];
-    for (const entry of this.entries()) {
-      const state = states.get(inboxKey(entry.item));
-      if (state?.snoozedUntil != null && state.snoozedUntil > now) snoozed.push({ ...entry, until: state.snoozedUntil });
+    const snoozed: Snoozed[] = [];
+    for (const entry of entries) {
+      const until = entry.item.canSnooze ? states.get(inboxKey(entry.item))?.snoozedUntil : null;
+      if (until != null && until > now) snoozed.push({ ...entry, until });
       else items.push(entry);
     }
-    items.sort((a, b) => compareInboxItems(a.item, b.item));
+    snoozed.sort((a, b) => a.until - b.until || compareInboxItems(a.item, b.item));
     return { items, snoozed };
   }
 
@@ -155,30 +198,25 @@ export class HostInbox {
     if (input.op === 'dismiss' || input.op === 'undismiss') return this.triagePull(input);
     const entry = this.entries().find(({ item }) => inboxKey(item) === inboxKey(input));
     if (entry === undefined) throw new CodedError('conflict', GONE);
+    if (!entry.item.canSnooze) throw new CodedError('invalid', 'This alert cannot be snoozed.');
     const ref = { kind: input.kind, entityId: input.entityId, occurrence: input.occurrence, projectId: entry.projectId ?? null };
     if (input.op === 'snooze') {
-      // the wire refuses it too; this keeps an item's own rule the one that decides
-      if (!entry.item.canSnooze) throw new CodedError('invalid', 'This alert cannot be snoozed.');
       const now = this.now();
       if (input.until <= now || input.until > now + MAX_SNOOZE_MS) throw new CodedError('invalid', 'Snooze until a time within the next year.');
       hostInbox.snooze(ref, input.until);
     } else hostInbox.unsnooze(ref);
   }
 
-  /**
-   * Puts a GitHub alert away or back. A dismissal names the version the owner saw, so it is refused once that changed;
-   * the undo needs no listed entry, since the dismissed alert is not listed.
-   */
   private triagePull(input: Extract<RpcInput<'global.inbox.triage'>, { op: 'dismiss' | 'undismiss' }>): void {
     const { githubPulls } = this.options.store;
     const kind = PULL_KIND_OF[input.kind]!;
     const projectId = input.entityId.slice(0, Math.max(input.entityId.lastIndexOf('#'), 0)) || null;
     const prNumber = pullOf(input.entityId, projectId);
     if (projectId === null || prNumber === null) throw new CodedError('conflict', GONE);
-    if (input.op === 'undismiss') return githubPulls.undismissAlert(projectId, prNumber, kind);
-    const live = githubPulls.listActiveAlerts(projectId).some((a) => a.prNumber === prNumber && a.kind === kind && a.fingerprint === input.occurrence);
-    if (!live) throw new CodedError('conflict', GONE);
-    githubPulls.dismissAlert(projectId, prNumber, kind, input.occurrence);
+    const changed = input.op === 'undismiss'
+      ? githubPulls.undismissAlert(projectId, prNumber, kind, input.occurrence)
+      : githubPulls.dismissAlert(projectId, prNumber, kind, input.occurrence);
+    if (!changed) throw new CodedError('conflict', GONE);
   }
 
   /** The soonest host or project snooze still ahead, for the server's one timer. */
@@ -249,12 +287,18 @@ export class HostInbox {
       });
   }
 
-  private states() {
-    return new Map(this.options.store.hostInbox.list().map((state) => [inboxKey(state), state]));
+  private states(projectId?: string) {
+    return new Map(this.options.store.hostInbox.list(projectId).map((state) => [inboxKey(state), state]));
   }
 
   private entries(): Entry[] {
-    return [...this.signIns(), ...this.previews(), ...this.workerJoins(), ...this.pullAlerts()];
+    // The public globalInbox schema admits only projectId and item.
+    const pulls = this.pullAlerts(this.options.store.githubPulls.listActiveAlerts()).map(({ projectId, item }) => ({ projectId, item }));
+    return [...this.decisions(), ...pulls];
+  }
+
+  private decisions(projectId?: string): Entry[] {
+    return [...this.signIns(), ...this.previews(projectId), ...this.workerJoins()];
   }
 
   private signIns(): Entry[] {
@@ -266,8 +310,9 @@ export class HostInbox {
     }));
   }
 
-  private previews(): Entry[] {
-    return this.options.store.previews.failed().map(({ projectId, failureOccurrence, lastActiveAt }) => ({
+  private previews(scope?: string): Entry[] {
+    const { previews, hostInbox } = this.options.store;
+    return (scope === undefined ? previews.failed() : hostInbox.failedPreview(scope)).map(({ projectId, failureOccurrence, lastActiveAt }) => ({
       projectId,
       item: itemOf({
         kind: 'preview_down', entityId: projectId, occurrence: String(failureOccurrence === 0 ? lastActiveAt ?? 0 : failureOccurrence), title: 'Preview stopped working',
@@ -278,12 +323,12 @@ export class HostInbox {
   }
 
   /** Each open alert of a project's GitHub pull requests; read from the server's own table, so no engine wakes for it. */
-  private pullAlerts(): Entry[] {
-    return this.options.store.githubPulls.listActiveAlerts().map((alert) => {
+  private pullAlerts(alerts: PullAlert[]) {
+    return alerts.map((alert) => {
       const { projectId } = alert;
       const { kind, prNumber, fingerprint, title, subtitle, occurredAt } = describePullAlert(alert);
       return {
-        projectId,
+        projectId, url: alert.url, prNumber, fingerprint,
         item: itemOf({
           kind, entityId: pullEntity(projectId, prNumber), occurrence: fingerprint, title, subtitle, occurredAt,
           actions: [action('open', kind === 'github_review' ? 'Open' : 'Fix')],

@@ -163,7 +163,22 @@ test('a machine asking to join is a High item with its check code, sent once and
   expect(item).toMatchObject({ priority: 'high', canDismiss: false, actions: [{ verb: 'approve' }, { verb: 'deny' }] });
   expect(item.subtitle).toContain('ABC234');
 
+  breakThings(store);
+  store.previews.save({ ...store.previews.get('p-a')!, projectId: 'p-b' });
+  for (const kind of ['sign_in', 'preview_down']) {
+    inbox.triage({ op: 'snooze', ...refOf(inbox, kind), until: NOW + 100 });
+  }
+  const first = inbox.page('p-a', { limit: 1 });
+  expect(first).toMatchObject({
+    counts: { open: 1, snoozed: 2 }, items: [{ item }], next: null,
+    snoozed: [{ item: { kind: 'sign_in' } }],
+  });
+  const second = inbox.page('p-a', { limit: 1, snoozedAfter: first.snoozedNext! });
+  expect(second).toMatchObject({ counts: first.counts, snoozed: [{ projectId: 'p-a', item: { kind: 'preview_down' } }], snoozedNext: null });
   waiting = [];
+  expect(inbox.page('p-a').items).toEqual([]);
+  expect(inbox.page('p-b').items.map(entry => entry.projectId)).toEqual(['p-b']);
+  store.previews.save({ ...store.previews.get('p-b')!, state: 'stopped' });
   expect(inbox.view().items).toEqual([]);
 });
 
@@ -198,7 +213,7 @@ test('GitHub pull-request alerts reach the Inbox live as they change, name the f
   expect(live().sort()).toEqual(['p-a:github_ci:highGithubCi', 'p-a:github_conflict:highGithubConflict', 'p-a:github_review:highGithubReview'].sort());
   clock.now = NOW + 60_000;
   const items = inbox.view().items.map(({ item }) => item);
-  // the time is when GitHub was asked, not when the Inbox was read
+  // Each alert keeps the time its fingerprint first appeared.
   expect(items.map(({ kind, subtitle, occurredAt, canDismiss, canSnooze, actions }) => ({ kind, subtitle, occurredAt, canDismiss, canSnooze, actions })).sort((a, b) => a.kind.localeCompare(b.kind))).toEqual([
     { kind: 'github_ci', subtitle: 'lint · Add login', occurredAt: NOW + 5, canDismiss: true, canSnooze: false, actions: [{ verb: 'open', label: 'Fix' }] },
     // GitHub names no conflicting files, so the copy never does
@@ -211,10 +226,26 @@ test('GitHub pull-request alerts reach the Inbox live as they change, name the f
   expect(view.value.projects).toMatchObject([{ projectId: 'p-a', counts: { high: 3 } }]);
   expect(view.value.host?.items.every(({ projectId }) => projectId === 'p-a')).toBe(true);
 
+  store.projects.add({ id: 'p-b', name: 'B', path: '/projects/b', position: 1 });
+  store.githubPulls.syncProjectPulls('p-b', [pull]);
+  store.githubPulls.recordObservation('p-b', 7, seen('other', null, null));
+  const first = inbox.page('p-a', { limit: 1 });
+  expect(first).toMatchObject({
+    counts: { open: 3, snoozed: 0 },
+    items: [{ projectId: 'p-a', url: pull.url, prNumber: 7, fingerprint: 'h1|lint#1', item: items[0] }],
+  });
+  store.githubPulls.resolve('p-b', 7);
   const ci = refOf(inbox, 'github_ci');
   expect(() => inbox.triage({ op: 'snooze', ...ci, until: NOW + 1 } as RpcInput<'global.inbox.triage'>)).toThrow('cannot be snoozed');
   inbox.triage({ op: 'dismiss', ...ci, kind: 'github_ci' });
   expect(listed(inbox)).toEqual(['github_conflict', 'github_review']);
+  store.githubPulls.recordObservation('p-a', 7, seen('h1|lint#1', 'c2@', 'h1'));
+  expect(inbox.view().items.map(({ item }) => item)).toEqual(items.slice(1));
+  const second = inbox.page('p-a', { limit: 1, after: first.next! });
+  expect(second).toMatchObject({ counts: { open: 2 }, items: [{ item: items[1] }] });
+  expect(inbox.page('p-a', { limit: 1, after: second.next! })).toMatchObject({
+    counts: { open: 2 }, items: [{ item: items[2] }], next: null,
+  });
   expect(() => inbox.triage({ op: 'dismiss', ...ci, kind: 'github_ci' })).toThrow('no longer there');
   inbox.triage({ op: 'undismiss', ...ci, kind: 'github_ci' });
   expect(listed(inbox)).toEqual(['github_ci', 'github_conflict', 'github_review']);
@@ -226,6 +257,12 @@ test('GitHub pull-request alerts reach the Inbox live as they change, name the f
   expect(live()).toEqual(['p-a:github_ci:highGithubCi']);
   store.githubPulls.recordObservation('p-a', 7, seen('h2|lint#2', 'c2@', 'h1'));
   expect(live()).toEqual([]);
+
+  expect(() => inbox.triage({ op: 'dismiss', ...ci, kind: 'github_ci' })).toThrow('no longer there');
+  const current = refOf(inbox, 'github_ci');
+  inbox.triage({ op: 'dismiss', ...current, kind: 'github_ci' });
+  expect(() => inbox.triage({ op: 'undismiss', ...ci, kind: 'github_ci' })).toThrow('no longer there');
+  expect(listed(inbox)).toEqual(['github_conflict', 'github_review']);
 
   // checks pass and the conflict is resolved: those clear
   store.githubPulls.recordObservation('p-a', 7, seen(null, 'c2@', null));

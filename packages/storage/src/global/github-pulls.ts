@@ -1,4 +1,4 @@
-import type { EngineToServer } from '@relay-v3/contract';
+import type { EngineToServer, InboxItem } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
 import { PendingHandoffs } from './pending-handoffs';
 import { writeOne } from './write';
@@ -16,7 +16,8 @@ const OWNERS_LIMIT = 100;
  */
 const repoKey = (repo: string): string => repo.toLowerCase();
 
-type PullAlertKind = 'ci' | 'review' | 'conflict';
+const ALERT_KINDS = ['ci', 'review', 'conflict'] as const;
+type PullAlertKind = typeof ALERT_KINDS[number];
 
 /** A pull request the owner opened by hand or chose to take over, before it has a Relay slice. */
 interface ClaimedPull {
@@ -99,31 +100,27 @@ interface PullAlert {
   readonly url: string;
   /** What the check that raised it kept for the alert text (`PullObservation.summary`), as stored. */
   readonly summaryJson: string;
-  /** When GitHub was last asked about it, for the alert's time. */
-  readonly lastCheckedAt: number | null;
+  readonly occurredAt: number;
 }
 
-interface AlertRow {
-  readonly projectId: string;
-  readonly prNumber: number;
-  readonly title: string;
-  readonly url: string;
-  readonly summaryJson: string;
-  readonly lastCheckedAt: number | null;
-  readonly ci: string | null;
-  readonly ciDismissed: string | null;
-  readonly review: string | null;
-  readonly reviewDismissed: string | null;
-  readonly conflict: string | null;
-  readonly conflictDismissed: string | null;
+// Column names come only from the fixed list above. A stale action must not announce a change.
+function dismissalSql(kind: PullAlertKind, undo: boolean): string {
+  if (!ALERT_KINDS.includes(kind)) throw new RangeError('Invalid pull alert kind');
+  return `UPDATE github_pulls SET ${kind}_dismissed = ?
+    WHERE project_id = ? AND pr_number = ? AND resolved_at IS NULL
+      AND ${kind}_fingerprint = ? AND ${kind}_dismissed IS ${undo ? '' : 'NOT '}${kind}_fingerprint`;
 }
 
-// Fixed column pairs per kind: the only SQL text that varies, never built from input.
-const DISMISS_SQL: Record<PullAlertKind, string> = {
-  ci: 'UPDATE github_pulls SET ci_dismissed = ? WHERE project_id = ? AND pr_number = ?',
-  review: 'UPDATE github_pulls SET review_dismissed = ? WHERE project_id = ? AND pr_number = ?',
-  conflict: 'UPDATE github_pulls SET conflict_dismissed = ? WHERE project_id = ? AND pr_number = ?',
-};
+// Older summaries have only the last poll time. Preserve that value on their first unchanged refresh.
+const alertTime = (kind: PullAlertKind) => `coalesce(summary_json->>'$.alertTimes.${kind}', last_checked_at, 0)`;
+const alertTimes = ALERT_KINDS.map(kind => `${alertTime(kind)} AS ${kind}At`).join(', ');
+const alertSummary = "json_remove(summary_json, '$.alertTimes') AS summaryJson";
+
+const active = (kind: PullAlertKind) => `${kind}_fingerprint IS NOT NULL AND ${kind}_fingerprint IS NOT ${kind}_dismissed`;
+const countAlerts = `SELECT coalesce(sum(${ALERT_KINDS.map(kind => `(${active(kind)})`).join(' + ')}), 0) AS total
+  FROM github_pulls WHERE project_id = ? AND resolved_at IS NULL`;
+
+type AlertPosition = Pick<InboxItem, 'occurredAt' | 'kind' | 'entityId' | 'occurrence'>;
 
 /**
  * The `github_pulls` table: pull requests Relay watches across every project (its own, the owner's by hand, and ones taken over) with their latest check, review and conflict
@@ -323,7 +320,7 @@ export class GithubPullsStore {
   recordObservation(projectId: string, prNumber: number, o: PullObservation, opts: { baselineReview?: boolean; repo?: string } = {}): boolean {
     return this.conn.transaction(() => {
       const prior = this.conn
-        .prepare(`SELECT repo, pr_kind, sync_generation, summary_json->>'state' AS state,
+        .prepare(`SELECT repo, pr_kind, sync_generation, summary_json->>'state' AS state, ${alertTimes},
           ci_fingerprint AS ci, review_fingerprint AS review, conflict_fingerprint AS conflict
           FROM github_pulls WHERE project_id = ? AND pr_number = ? AND resolved_at IS NULL`)
         .get(projectId, prNumber);
@@ -334,12 +331,21 @@ export class GithubPullsStore {
         this.resolvePull(projectId, prNumber);
         return false;
       }
+      const now = this.now();
+      const times: Partial<Record<PullAlertKind, number>> = {};
+      let changed = false;
+      for (const kind of ALERT_KINDS) {
+        const same = prior[kind] === o[kind];
+        if (!same) changed = true;
+        if (o[kind] !== null) times[kind] = same ? Number(prior[`${kind}At`]) : now;
+      }
+      const summary = { ...o.summary, alertTimes: Object.keys(times).length ? times : undefined };
       this.conn
         .prepare(`UPDATE github_pulls SET head_sha = ?, ci_fingerprint = ?, review_fingerprint = ?, conflict_fingerprint = ?,
           review_dismissed = CASE WHEN ? = 1 AND ? IS NOT NULL THEN ? ELSE review_dismissed END,
           summary_json = ?, last_checked_at = ?, next_at = ?, failures = 0 WHERE project_id = ? AND pr_number = ?`)
-        .run(o.headSha, o.ci, o.review, o.conflict, opts.baselineReview === true ? 1 : 0, o.review, o.review, JSON.stringify(o.summary), this.now(), o.nextAt, projectId, prNumber);
-      if (prior.ci !== o.ci || prior.review !== o.review || prior.conflict !== o.conflict) this.conn.changed('github_pulls', pullKey(projectId, prNumber));
+        .run(o.headSha, o.ci, o.review, o.conflict, opts.baselineReview === true ? 1 : 0, o.review, o.review, JSON.stringify(summary), now, o.nextAt, projectId, prNumber);
+      if (changed) this.conn.changed('github_pulls', pullKey(projectId, prNumber));
       if (action !== 'sync') return false;
       new PendingHandoffs(this.conn, this.now).enqueuePull(projectId, prior.repo as string, prNumber);
       return true;
@@ -366,37 +372,46 @@ export class GithubPullsStore {
     this.conn.prepare('UPDATE github_pulls SET failures = failures + 1, next_at = ? WHERE project_id = ? AND pr_number = ?').run(nextAt, projectId, prNumber);
   }
 
-  /** Hides the alert while its fingerprint stays `fingerprint`; a changed fingerprint shows it again. */
-  dismissAlert(projectId: string, prNumber: number, kind: PullAlertKind, fingerprint: string): void {
-    writeOne(this.conn, 'github_pulls', pullKey(projectId, prNumber), DISMISS_SQL[kind], fingerprint, projectId, prNumber);
+  dismissAlert(projectId: string, prNumber: number, kind: PullAlertKind, fingerprint: string): boolean {
+    return writeOne(this.conn, 'github_pulls', pullKey(projectId, prNumber), dismissalSql(kind, false), fingerprint, projectId, prNumber, fingerprint);
   }
 
-  /** Shows the alert again without waiting for its fingerprint to change. */
-  undismissAlert(projectId: string, prNumber: number, kind: PullAlertKind): void {
-    writeOne(this.conn, 'github_pulls', pullKey(projectId, prNumber), DISMISS_SQL[kind], null, projectId, prNumber);
+  undismissAlert(projectId: string, prNumber: number, kind: PullAlertKind, fingerprint: string): boolean {
+    return writeOne(this.conn, 'github_pulls', pullKey(projectId, prNumber), dismissalSql(kind, true), null, projectId, prNumber, fingerprint);
   }
 
-  /** Undismissed alerts of open pull requests, for one project or all: a closed or merged one has nothing left to do. */
+  /** All host alerts are High. Seek in compareInboxItems order, even when the previous item was removed. */
+  alertPage(projectId: string, limit: number, after?: AlertPosition) {
+    const total = Number(this.conn.prepare(countAlerts).get(projectId)!.total);
+    const branches = ALERT_KINDS.map(kind => `SELECT project_id AS projectId, pr_number AS prNumber,
+      title, url, ${alertSummary}, ${alertTime(kind)} AS occurredAt,
+      '${kind}' AS kind, ${kind}_fingerprint AS fingerprint
+      FROM github_pulls WHERE project_id = $project AND resolved_at IS NULL AND ${active(kind)}
+      ${after ? `AND (-occurredAt, 'github_${kind}', project_id || '#' || pr_number, ${kind}_fingerprint)
+        > ($time, $kind, $entity, $occurrence)` : ''}`);
+    const alerts = this.conn.prepare(`SELECT * FROM (${branches.join(' UNION ALL ')})
+      ORDER BY occurredAt DESC, kind, projectId || '#' || prNumber, fingerprint LIMIT $limit`).all({
+        $project: projectId, $limit: limit,
+        ...(after ? { $time: -after.occurredAt, $kind: after.kind, $entity: after.entityId, $occurrence: after.occurrence } : {}),
+      }) as unknown as PullAlert[];
+    return { total, alerts };
+  }
+
+  /** The global sweep needs each pull's summary only once, even with multiple active alerts. */
   listActiveAlerts(projectId?: string): PullAlert[] {
-    const rows = this.conn
-      .prepare(`SELECT project_id AS projectId, pr_number AS prNumber, title, url, summary_json AS summaryJson, last_checked_at AS lastCheckedAt,
-          ci_fingerprint AS ci, ci_dismissed AS ciDismissed, review_fingerprint AS review, review_dismissed AS reviewDismissed,
-          conflict_fingerprint AS conflict, conflict_dismissed AS conflictDismissed
-        FROM github_pulls WHERE resolved_at IS NULL AND (? IS NULL OR project_id = ?)
-        ORDER BY project_id, pr_number`)
-      .all(projectId ?? null, projectId ?? null) as unknown as AlertRow[];
+    type Row = Omit<PullAlert, 'kind' | 'fingerprint' | 'occurredAt'> & Record<PullAlertKind, string | null> & Record<`${PullAlertKind}At`, number>;
+    const columns = ALERT_KINDS.map(kind => `CASE WHEN ${active(kind)} THEN ${kind}_fingerprint END AS ${kind}`);
+    const rows = this.conn.prepare(`SELECT project_id AS projectId, pr_number AS prNumber, title, url,
+      ${alertSummary}, ${alertTimes}, ${columns.join(', ')}
+      FROM github_pulls WHERE resolved_at IS NULL ${projectId === undefined ? '' : 'AND project_id = ?'}
+      ORDER BY project_id, pr_number`).all(...(projectId === undefined ? [] : [projectId])) as unknown as Row[];
     const alerts: PullAlert[] = [];
     for (const row of rows) {
-      const kinds: [PullAlertKind, string | null, string | null][] = [
-        ['ci', row.ci, row.ciDismissed],
-        ['review', row.review, row.reviewDismissed],
-        ['conflict', row.conflict, row.conflictDismissed],
-      ];
-      for (const [kind, fingerprint, dismissed] of kinds) {
-        if (fingerprint !== null && fingerprint !== dismissed) {
-          const { projectId: id, prNumber, title, url, summaryJson, lastCheckedAt } = row;
-          alerts.push({ projectId: id, prNumber, kind, fingerprint, title, url, summaryJson, lastCheckedAt });
-        }
+      for (const kind of ALERT_KINDS) {
+        const fingerprint = row[kind];
+        if (fingerprint === null) continue;
+        const { projectId: id, prNumber, title, url, summaryJson } = row;
+        alerts.push({ projectId: id, prNumber, kind, fingerprint, title, url, summaryJson, occurredAt: row[`${kind}At`] });
       }
     }
     return alerts;

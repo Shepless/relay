@@ -1,4 +1,5 @@
 import type { SqlConnection } from '../migrations/runner';
+import type { Previews } from './previews';
 
 const TABLE = 'host_inbox_state';
 
@@ -41,11 +42,18 @@ export class HostInboxState {
     private readonly now: () => number,
   ) {}
 
-  list(): HostAlertState[] {
+  /** Only the requested preview can join the host-wide sign-ins and worker requests. */
+  failedPreview(projectId: string) {
+    return this.conn.prepare(`SELECT project_id AS projectId, failure_occurrence AS failureOccurrence, last_active_at AS lastActiveAt
+      FROM previews WHERE project_id = ? AND state = 'failed'`).all(projectId) as ReturnType<Previews['failed']>;
+  }
+
+  list(projectId?: string): HostAlertState[] {
     return this.conn
       .prepare(`SELECT kind, entity_id AS entityId, project_id AS projectId, occurrence, snoozed_until AS snoozedUntil,
-        alerted_at AS alertedAt FROM host_inbox_state`)
-      .all() as unknown as HostAlertState[];
+        alerted_at AS alertedAt FROM host_inbox_state
+        ${projectId === undefined ? '' : 'WHERE (project_id = ? OR project_id IS NULL) AND snoozed_until IS NOT NULL'}`)
+      .all(...(projectId === undefined ? [] : [projectId])) as unknown as HostAlertState[];
   }
 
   snooze(ref: HostAlertRef, until: number): void {

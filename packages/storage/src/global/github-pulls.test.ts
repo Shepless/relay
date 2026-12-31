@@ -96,8 +96,8 @@ test('due checks respect failure backoff and commit terminal observations with t
   });
 });
 
-test('a dismissed alert stays hidden until its fingerprint changes, can be restored, each announced, and a resolved one is not listed', () => {
-  const { pulls, told } = setup();
+test('a dismissed alert stays hidden until its fingerprint changes, can be restored, each announced, and a resolved one is not listed', async () => {
+  const { pulls, told, db, clock } = setup();
   pulls.syncProjectPulls('p1', [pull(1), pull(2)]);
   pulls.syncProjectPulls('p2', [pull(1)]);
   pulls.recordObservation('p1', 1, seen({ ci: 'red-1', conflict: 'c-1' }));
@@ -106,7 +106,10 @@ test('a dismissed alert stays hidden until its fingerprint changes, can be resto
   const summary = (id?: string) => pulls.listActiveAlerts(id).map((a) => `${a.projectId}#${a.prNumber}:${a.kind}=${a.fingerprint}`);
   expect(summary('p1')).toEqual(['p1#1:ci=red-1', 'p1#1:conflict=c-1', 'p1#2:review=r-1']);
   expect(summary()).toHaveLength(4);
-  expect(pulls.listActiveAlerts('p1')[0]).toMatchObject({ summaryJson: '{"checks":1}', lastCheckedAt: 1000 });
+  const page = await withinBudget(db, { maxQueries: 2 }, counted =>
+    storeAt(counted, clock).githubPulls.alertPage('p1', 1, { occurredAt: 1000, kind: 'github_ci', entityId: 'p1#1', occurrence: 'red-1' }));
+  expect(page).toMatchObject({ total: 3, alerts: [{ kind: 'conflict', prNumber: 1 }] });
+  expect(pulls.listActiveAlerts('p1')[0]).toMatchObject({ summaryJson: '{"checks":1}', occurredAt: 1000 });
   told();
 
   pulls.dismissAlert('p1', 1, 'ci', 'red-1');
@@ -115,16 +118,26 @@ test('a dismissed alert stays hidden until its fingerprint changes, can be resto
   pulls.recordObservation('p1', 1, seen({ ci: 'red-1', conflict: 'c-1' }));
   expect(summary('p1')).not.toContain('p1#1:ci=red-1');
   expect(told()).toEqual(['p1#1']);
+  clock.now = 2000;
+  pulls.recordObservation('p1', 1, seen({ ci: 'red-2', conflict: 'c-1' }));
+  expect(pulls.listActiveAlerts('p1').map(a => [a.kind, a.occurredAt])).toEqual([
+    ['ci', 2000], ['conflict', 1000], ['review', 1000],
+  ]);
   pulls.recordObservation('p1', 1, seen({ ci: 'red-2', conflict: null }));
   expect(summary('p1')).toEqual(['p1#1:ci=red-2', 'p1#2:review=r-1']);
-  pulls.dismissAlert('p1', 1, 'ci', 'red-2');
-  pulls.undismissAlert('p1', 1, 'ci');
+  expect(pulls.dismissAlert('p1', 1, 'ci', 'red-1')).toBe(false);
+  expect(pulls.undismissAlert('p1', 1, 'ci', 'red-1')).toBe(false);
+  expect(pulls.dismissAlert('p1', 1, 'ci', 'red-2')).toBe(true);
+  expect(pulls.undismissAlert('p1', 1, 'ci', 'red-1')).toBe(false);
+  expect(summary('p1')).toEqual(['p1#2:review=r-1']);
+  expect(pulls.undismissAlert('p1', 1, 'ci', 'red-2')).toBe(true);
   expect(summary('p1')).toContain('p1#1:ci=red-2');
-  expect(told()).toEqual(['p1#1', 'p1#1', 'p1#1']);
+  expect(told()).toEqual(['p1#1', 'p1#1', 'p1#1', 'p1#1']);
 
   // closed or merged: nothing left to do, so nothing is listed
   pulls.resolve('p1', 1);
   expect(summary('p1')).toEqual(['p1#2:review=r-1']);
+  expect(pulls.dismissAlert('p1', 1, 'ci', 'red-2')).toBe(false);
   expect(told()).toEqual(['p1']);
 });
 
