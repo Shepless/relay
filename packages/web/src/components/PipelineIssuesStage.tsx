@@ -166,19 +166,26 @@ export function WorkSourceFailure({ state }: { readonly state: GithubSettingsSta
   );
 }
 
+function useIssueImportProblem(repo: string | null | undefined) {
+  const hint = ghHint(useHostTools().gh, 'import issues');
+  if (hint !== undefined) return hint;
+  if (repo === undefined) return 'GitHub connection status is unavailable.';
+  if (repo === null) return 'Connect a GitHub repository to import its issues.';
+  return undefined;
+}
+
 /** General → Work: where the project's backlog comes from (saved at once), and for GitHub Issues the label and milestone filters (Save bar). */
 export function WorkSourceRows({ state, repo, report }: { readonly state: GithubSettingsState; readonly repo: string | null | undefined; readonly report: ReportSection }) {
   const { remote, save } = state;
-  const { gh } = useHostTools();
+  const unavailable = useIssueImportProblem(repo);
   const settings = remote.value;
   if (settings === null && remote.failed === null) return <Skeleton className="my-2.5 h-9 w-full" />;
-  const unavailable = ghHint(gh, 'import issues') ?? (repo === undefined ? 'GitHub connection status is unavailable.' :
-    repo === null ? 'Connect a GitHub repository to import its issues.' : undefined);
-  const hint = unavailable ?? (settings?.workSource === 'github' ? `Issues from ${repo}` : 'Where new work comes from');
+  const source = settings?.workSource ?? '';
+  const hint = unavailable ?? (source === 'github' ? `Issues from ${repo}` : 'Where new work comes from');
   return (
     <>
       <SettingRow label="Work source" hint={hint}>
-        <SegmentedControl size="sm" aria-label="Work source" value={settings?.workSource ?? ''} items={[
+        <SegmentedControl size="sm" aria-label="Work source" value={source} items={[
           { value: 'local', label: 'Relay', disabled: remote.busy },
           { value: 'github', label: 'GitHub Issues', disabled: remote.busy || unavailable !== undefined },
         ]} onValueChange={(next) => (next === 'local' || next === 'github') && void save({ workSource: next })} />
