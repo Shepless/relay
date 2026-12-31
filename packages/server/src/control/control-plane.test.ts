@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { INTEGRATION_CATALOG, engineToServer, serverToEngine, viewPatch, WORKER_PATHS, type EngineToServer, type ReleaseJobOutput, type RunId, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
+import { INTEGRATION_CATALOG, engineToServer, renderEngineeringStandards, serverToEngine, viewPatch, WORKER_PATHS, type EngineToServer, type ReleaseJobOutput, type RunId, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild, type ProviderTools } from '../index';
@@ -831,9 +831,13 @@ test("an engine's host calls reach only its own project: its preview is configur
   // a config names no project: it is always the calling engine's own product's
   expect(configure).toHaveBeenCalledWith('p-a', { config, startNew: true });
 
-  // the host's house rules live in Relay's home, reached by the same global.rules the owner's screens call
-  await answerOf({ name: 'global.rules', input: { op: 'set', content: '# Rules' } });
-  expect(await answerOf({ name: 'global.rules', input: { op: 'get' } })).toMatchObject({ answer: { name: 'global.rules', output: { content: '# Rules' } } });
+  const rows = [{ do: 'Keep it small', dont: 'Duplicate code' }];
+  const save = { name: 'global.rules', input: { op: 'saveStandards', expectedRev: 0, rows } } as const;
+  expect(await answerOf(save)).toMatchObject({ type: 'host.answer', answer: { output: { rev: 1, rows } } });
+  expect(await answerOf(save)).toMatchObject({ type: 'host.error', error: { message: expect.stringContaining('Reload') } });
+  const current = await h.rpc['global.rules']({ op: 'standards' });
+  expect(current).toMatchObject({ rev: 1, rows });
+  expect(await answerOf({ name: 'global.rules', input: { op: 'standards' } })).toMatchObject({ answer: { output: current } });
 
   // raw auth codes and API keys/tokens are owner-only: engine host.call may never submit or setSecret
   expect(await answerOf({ name: 'global.subscriptions.signIn', input: { op: 'submit', id: 'claude', code: 'secret-code' } })).toMatchObject({
@@ -982,17 +986,18 @@ test('a second installCli while one runs is rejected with conflict, and installs
   expect(await install(['codex'])).toEqual([{ cli: 'codex', ok: true, error: null }]);
 });
 
-test('global.rules reads none as empty and saves atomically through a temp file it never leaves behind', async () => {
+test('host standards ignore legacy prose and reject stale edits without losing the saved rows', async () => {
   const h = host();
-  expect(await h.rpc['global.rules']({ op: 'get' })).toEqual({ content: '' });
-  expect(await h.rpc['global.rules']({ op: 'set', content: '# Rules' })).toEqual({ content: '# Rules' });
-  expect(readFileSync(join(h.home, 'rules.md'), 'utf8')).toBe('# Rules');
-  const before = readdirSync(h.home);
-  // a save whose rename fails surfaces the error and removes its temp file
-  rmSync(join(h.home, 'rules.md'));
-  mkdirSync(join(h.home, 'rules.md'));
-  await expect(h.rpc['global.rules']({ op: 'set', content: '# Lost' })).rejects.toThrow();
-  expect(readdirSync(h.home).sort()).toEqual(before.sort());
+  const rules = h.rpc['global.rules'];
+  const legacy = join(h.home, 'rules.md');
+  writeFileSync(legacy, 'Old rules');
+  expect(await rules({ op: 'standards' })).toMatchObject(h.store.standards.read());
+  const rows = [{ do: 'Use | safely', dont: 'Break the table' }];
+  const saved = await rules({ op: 'saveStandards', expectedRev: 0, rows });
+  expect(saved).toEqual({ rev: 1, rows, tokens: renderEngineeringStandards(rows, []).tokens });
+  await expect(rules({ op: 'saveStandards', expectedRev: 0, rows: [] })).rejects.toThrow('Reload');
+  expect(await rules({ op: 'standards' })).toEqual(saved);
+  expect(readFileSync(legacy, 'utf8')).toBe('Old rules');
 });
 
 test('server status names the configured local registry, and leaves it out when none is set', async () => {

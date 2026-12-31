@@ -3,7 +3,7 @@
 // engine's ToolServer and every Lead tool on loopback), builds and releases its slices live through one `PipelineCoordinator`, and exits once the session has drained, ended every runner, closed the
 // database and stopped listening.
 import { randomUUID } from 'node:crypto';
-import { WORKER_JOBS_FOLDER, type EngineToServer } from '@relay-v3/contract';
+import { renderEngineeringStandards, WORKER_JOBS_FOLDER, type EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { ENVIRONMENTS_FOLDER } from '@relay-v3/storage/machine-probe';
 import { basename, join } from 'node:path';
@@ -79,7 +79,7 @@ const settings = settingsHandlers(conn, repoDir);
 // this project's, and the always-included Living Docs, each doc given recorded against its session.
 const assemble = promptAssembler(conn, {
   recordsDir,
-  globalRules: async () => (await bridge.host('global.rules', { op: 'get' })).content,
+  globalRules: async () => renderEngineeringStandards((await bridge.host('global.rules', { op: 'standards' })).rows, []).markdown,
   projectRules: async () => (await settings['roadmap.rules']({ op: 'get' })).content,
 });
 const mcp = {

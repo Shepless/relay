@@ -53,13 +53,11 @@ function project() {
   return { root, repo, conn, blobs, recordsDir: join(root, 'records'), worktrees: testWorktrees(conn, root, repo) };
 }
 
-/** The host across the IPC hop: its app rules and server status, each call kept. */
+/** The host across the IPC hop: its server status, each call kept. */
 function host(): { call: HostCall; calls: unknown[] } {
-  let rules = '';
   const calls: unknown[] = [];
   const call: HostCall = (request) => {
     calls.push(request);
-    if (request.name === 'global.rules') return Promise.resolve({ content: request.input.op === 'set' ? (rules = request.input.content) : rules });
     return Promise.resolve({ version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 });
   };
   return { call, calls };
@@ -115,11 +113,12 @@ test('the pipeline tools work the real pipeline, roadmap, settings, chats and ch
   expect(await call(tools, 'tests_run', { sliceId: S3 })).toMatchObject({ results: [{ sliceId: S3, passed: true }] });
   expect(conn.prepare('SELECT slice_id AS sliceId, outcome FROM check_runs ORDER BY id').all()).toEqual([{ sliceId: null, outcome: 'passed' }, { sliceId: S3, outcome: 'passed' }]);
 
-  // House rules: the project's in project.db, a note added below them; the app's through the host.
+  // Project prose stays local. Invalid host edits must fail before crossing the bridge.
   await call(tools, 'project', { action: 'house_rules', scope: 'project', content: '- Keep it small' });
   expect(await call(tools, 'project', { action: 'house_rules', scope: 'project', note: 'No new tables' })).toEqual({ scope: 'project', content: '- Keep it small\n- No new tables\n' });
-  expect(await call(tools, 'project', { action: 'house_rules', scope: 'app', note: 'Be kind' })).toEqual({ scope: 'app', content: '- Be kind\n' });
-  expect(calls.map((each) => (each as { input: { op: string } }).input.op)).toEqual(['get', 'set']);
+  await expect(call(tools, 'project', { action: 'house_rules', scope: 'app', note: 'Be kind' })).rejects.toThrow('project only');
+  await expect(call(tools, 'project', { action: 'save_host_standards', expectedRev: 0, rows: [{ do: ' ', dont: 'Repeat' }] })).rejects.toThrow();
+  expect(calls).toEqual([]);
 
   // The set-up items: the release item fixed through the deployment binding, the check, the rules and the Living Docs.
   await call(tools, 'project', { action: 'setup', setup: 'fix', setupItemId: 'release', value: 'npm publish' });

@@ -1,3 +1,4 @@
+import { engineeringStandards } from '../engineering';
 import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { machineLabels } from '../environment';
 import { GITHUB_WEBHOOK_STATES, normalizePublicUrl } from '../github-webhooks';
@@ -362,10 +363,12 @@ export const GLOBAL_PROCEDURES = {
       ...hostFacts,
     }),
   ),
-  /** The host-wide house rules every project's agents follow (`<home>/rules.md`), read or replaced; none yet reads as empty. */
   'global.rules': procedure(
-    discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), content: string() })),
-    object({ content: string() }),
+    discriminated('op',
+      object({ op: literal('standards') }),
+      object({ op: literal('saveStandards'), expectedRev: count, rows: engineeringStandards }),
+    ),
+    object({ rev: count, rows: engineeringStandards, tokens: count }),
   ),
   /**
    * How the host listens and signs people in: read it, change it (a field left out is kept), test a Cloudflare team's

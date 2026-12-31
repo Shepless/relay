@@ -2,7 +2,7 @@
 // retrying slices (through the coordinator's own procedures, as the Work screen does), the project check run on a
 // slice's copy or the repository, house rules, set-up items, and chats and what they wait on (through
 // the chat procedures). Each answers through the procedure or table that already owns its data.
-import { compareInboxItems, formatCheckLabel, GITHUB_ALERT_KINDS, isId, type InboxCursor, type ProjectInbox, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
+import { compareInboxItems, formatCheckLabel, GITHUB_ALERT_KINDS, isId, RPC_CATALOG, type InboxCursor, type ProjectInbox, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
 import { readProjectChecks, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import type { RoadmapChange } from '../acp/stream';
 import { loadLivingDocs } from '../files/docs';
@@ -299,10 +299,9 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
 
   const houseRules: ToolHandler = async (args) => {
     const scope = text(args, 'scope');
-    const read = async (): Promise<string> =>
-      scope === 'app' ? ((await host({ name: 'global.rules', input: { op: 'get' } })) as { content: string }).content : (await settings['roadmap.rules']({ op: 'get' })).content;
-    const write = async (content: string): Promise<string> =>
-      scope === 'app' ? ((await host({ name: 'global.rules', input: { op: 'set', content } })) as { content: string }).content : (await settings['roadmap.rules']({ op: 'set', content })).content;
+    if (scope !== 'project') throw new Error('House rules apply to this project only.');
+    const read = async () => (await settings['roadmap.rules']({ op: 'get' })).content;
+    const write = async (content: string) => (await settings['roadmap.rules']({ op: 'set', content })).content;
     const replaced = optionalText(args, 'content');
     const note = optionalText(args, 'note');
     if (replaced === undefined && note === undefined) return { scope, content: await read() };
@@ -401,7 +400,12 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     },
     slice: { move: sliceMove },
     tests_run: testsRun,
-    project: { house_rules: houseRules, setup: projectSetup },
+    project: {
+      host_standards: () => host({ name: 'global.rules', input: { op: 'standards' } }),
+      save_host_standards: (args) => host({ name: 'global.rules', input: RPC_CATALOG['global.rules'].input.parse({ ...args, op: 'saveStandards' }) }),
+      house_rules: houseRules,
+      setup: projectSetup,
+    },
     chat: {
       ...chatActs(conn, chats),
       ...handoverActs(conn, chats, places.handovers),

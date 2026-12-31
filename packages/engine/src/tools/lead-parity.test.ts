@@ -244,7 +244,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.server.status': { version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 },
   'global.settings.get': { settings: { theme: 'pitch', governorTestSlots: null, architectureReaderModel: SLOT } },
   'global.usage.summary': { days: 7 },
-  'global.rules': { content: '- Be plain' },
+  'global.rules': { rev: 3, rows: [], tokens: 0 },
   'global.host.access': { access: { listenMode: 'local', authMode: 'local' }, certTest: { ok: true, url: 'https://team.cloudflareaccess.com/cdn-cgi/access/certs', keyCount: 2 } },
   'global.host.environment': { probedAt: 1, capabilities: {}, installMode: 'native-direct', service: {}, onboarding: { required: false } },
   'integrations.connections': { catalog: [], mcpServers: [], connections: [{ id: 'c1', label: 'Hub', config: { registry: 'docker.io', username: 'me' } }] },
@@ -568,11 +568,13 @@ const PLAN: readonly Plan[] = [
   },
   {
     tool: 'project',
-    calls: () => acts('house_rules', { scope: 'app' }, { scope: 'app', note: 'Stay host-wide' }),
-    // the host's rules are read and saved through global.rules, the note appended to what the host answered
+    calls: () => [
+      { action: 'host_standards' },
+      { action: 'save_host_standards', expectedRev: 3, rows: [{ do: 'Reuse', dont: 'Duplicate' }] },
+    ],
     proves: (answers) => {
-      expect(answers[0]).toEqual({ scope: 'app', content: '- Be plain' });
-      expect(reached).toContainEqual({ name: 'global.rules', input: { op: 'set', content: '- Be plain\n- Stay host-wide\n' } });
+      expect(answers[0]).toEqual(HOST_OUTPUT['global.rules']);
+      expect(reached).toContainEqual({ name: 'global.rules', input: { op: 'saveStandards', expectedRev: 3, rows: [{ do: 'Reuse', dont: 'Duplicate' }] } });
     },
   },
   {

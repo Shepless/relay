@@ -4,6 +4,7 @@
  * actions takes the one it does as `action`, and every id as `<thing>Id`; pure reads are tools of their own, apart
  * from the tools that change things, so a runner may make read calls side by side.
  */
+import { ENGINEERING_LIMITS } from './engineering';
 import { AUDIT_EVENTS } from './architecture-schedule';
 import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS, INBOX_PRIORITIES } from './inbox-policy';
 import { CANONICAL_UUID } from './ids';
@@ -562,7 +563,10 @@ const ACTION_SETS = {
         + 'a registry connection id or "none" for updateConnectionId, a whole number of days or "off" for file_retention_days, "on" or "off" for parallel_checks: separate subfolder checks side by side), '
         + 'or the fix\'s value or the note ("setup").'),
       setup: choice(SETUP_ACTS, 'What to do to the set-up items: list them, or act on one.'), setupItemId: str('The set-up item acted on.'),
-      scope: choice(['project', 'app'], 'This project\'s rules, or every project\'s.'), content: str('The rules\' whole new text.'), note: str('One rule added as the last line.'),
+      expectedRev: int('Revision returned by host_standards.', 0),
+      rows: list(obj({ do: text('What to do.'), dont: text('What to avoid.') }),
+        `Ordered standards for every project. Each cell takes one line of up to ${ENGINEERING_LIMITS.cell} characters. An empty list clears them.`, ENGINEERING_LIMITS.standards),
+      scope: choice(['project'], 'This project only.'), content: str('The rules\' whole new text.'), note: str('One rule added as the last line.'),
       onboarding: choice(ONBOARDING_ACTS, 'What to do with the first-run onboarding.'),
       legacyMode: choice(LEGACY_RELAY_MODES, 'With "setLegacyMode": "keep" reads .relay/rules.md and .relay/release.json again; "paused" or "migrated" reads neither.'),
       machineSetup: { description: 'The command that prepares a computer to run this project\'s work, with the tools folders it puts on PATH and the systems it supports; null clears all of it together.', ...obj(
@@ -603,7 +607,9 @@ const ACTION_SETS = {
       checks: { does: 'Read the project\'s checks with the baseline standing and whether subfolder checks run side by side, or replace all its checks when `checks` is given.', takes: ['checks'] },
       set_setting: { does: 'Set one of the project\'s or the host\'s settings.', needs: ['setting', 'value'] },
       setup: { does: 'The project\'s set-up items: list them (the release item its recipe source and any problem), or act on one.', needs: ['setup'], takes: ['setupItemId', 'value'] },
-      house_rules: { does: 'Read the house rules, or change them with content or note.', needs: ['scope'], takes: ['content', 'note'] },
+      host_standards: { does: 'Read engineering standards for every project and their revision.' },
+      save_host_standards: { does: 'Replace engineering standards for every project at the revision read.', needs: ['expectedRev', 'rows'] },
+      house_rules: { does: 'Read the project house rules, or change them with content or note.', needs: ['scope'], takes: ['content', 'note'] },
       setup_commands: { does: 'Read the project\'s setup (machine setup, workspace setup, local files, and which connected computers fit its system requirement, or why none does), or change only the fields given.', takes: ['machineSetup', 'workspaceSetup', 'localFiles'] },
       onboarding: { does: 'First-run readiness (branch, checks, .env copying, Living Docs, any legacy .relay/ folder): read it ("status"), mark the onboarding done ("complete") or dismissed ("dismiss"), or set whether legacy .relay/ files are read ("setLegacyMode").', needs: ['onboarding'], takes: ['legacyMode'] },
       icon: { does: 'Set the project\'s icon from a file of its repository, detect one there, or clear it.', needs: ['iconAction'], takes: ['path'] },
@@ -979,7 +985,7 @@ export const TOOL_SCHEMAS = {
   external: actionTool('GitHub', 'Change the Work Source and GitHub alert settings, start work from an issue, remove an issue link, and act on a GitHub pull-request alert.', ACTION_SETS.external),
   recipe: actionTool('Recipe', 'Save how the product is run.', ACTION_SETS.recipe),
   // Settings, set-up and the host's AI tools
-  project: actionTool('Project', 'The project\'s settings, set-up items and house rules, how the host listens and signs people in, and asking the owner to remove it.', ACTION_SETS.project),
+  project: actionTool('Project', 'The project\'s settings, set-up items and house rules, host engineering standards, how the host listens and signs people in, and asking the owner to remove it.', ACTION_SETS.project),
   ai_tools: tool('AI tools', 'The host\'s AI tools (subscriptions) and its workflows; the presets and registry agents a subscription can be added '
     + 'from, and the host\'s live settings (theme, Lead default, spill watermark, resource governor cores, test slots and max parallel slices) and host-wide token usage, only when asked.', {}, {
     include: list(choice(['subscriptions', 'workflows', 'presets', 'registry', 'settings', 'usage'], 'One part.'), 'What to list (default: subscriptions and workflows).'),

@@ -1,8 +1,5 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, githubWebhookUrl, isNewerVersion, type EngineToServer, type ReleaseJobOutput, type ResolvedMcpServer, type RpcHandler, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToEngine, type ViewPatch } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, githubWebhookUrl, isNewerVersion, renderEngineeringStandards, type EngineToServer, type ReleaseJobOutput, type ResolvedMcpServer, type RpcHandler, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToEngine, type ViewPatch } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
-import { randomUUID } from 'node:crypto';
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { CodedError, replyErrorOf, type ProjectServices } from '../ws/project-served';
 import { addProjectHandlers } from './add-project';
 import { HostInbox } from './host-inbox';
@@ -220,7 +217,7 @@ function availableUpdate(sidecar: UpdaterStatus | null, version: string): string
 
 /** The host's own operations and, from {@link projectOpsHandlers}, those on one project's engine and files. */
 export function serverHandlers(plane: ServerPlane): { readonly [N in HostName | ProjectOpsName]: RpcHandler<N> } {
-  const { store, engines, updater, home } = plane;
+  const { store, engines, updater } = plane;
   const cpuPercent = cpuSampler();
   const hostInfo = plane.hostInfo ?? hostInfoReader(plane);
   const mediaProbe = plane.mediaTools ? null : new MediaToolProbe();
@@ -246,7 +243,10 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in HostName | 
         ...(plane.governor ? { governor: plane.governor() } : {}),
       };
     },
-    'global.rules': (input: RpcInput<'global.rules'>) => appRules(home, input),
+    'global.rules': async (input: RpcInput<'global.rules'>) => {
+      const result = input.op === 'standards' ? store.standards.read() : store.standards.save(input.expectedRev, input.rows);
+      return { ...result, tokens: renderEngineeringStandards(result.rows, []).tokens };
+    },
     'global.inbox.triage': async (input: RpcInput<'global.inbox.triage'>) => {
       hostInbox.triage(input);
       return DONE;
@@ -855,29 +855,4 @@ async function releaseProbe(
 ): Promise<Extract<HostAnswer, { name: 'host.release.probe' }>['output']> {
   const access = input.connectionId === undefined ? undefined : integrations.resolveRegistryAuth(input.connectionId, input.registry);
   return { results: await probeRegistryTags(registryFetch, input.registry, input.targets, access?.auth, access?.scheme) };
-}
-
-/**
- * The host's own house rules, `<home>/rules.md`: none yet reads as empty. A save writes a sibling temp file and renames
- * it over the rules, so a crash mid-write never leaves them truncated; the temp file is removed when the save fails.
- */
-async function appRules(home: string, input: RpcInput<'global.rules'>): Promise<RpcOutput<'global.rules'>> {
-  const file = join(home, 'rules.md');
-  if (input.op === 'set') {
-    const temp = `${file}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temp, input.content, 'utf8');
-      await rename(temp, file);
-    } catch (error) {
-      await rm(temp, { force: true });
-      throw error;
-    }
-    return { content: input.content };
-  }
-  try {
-    return { content: await readFile(file, 'utf8') };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { content: '' };
-    throw error;
-  }
 }
