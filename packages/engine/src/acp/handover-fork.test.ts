@@ -163,7 +163,7 @@ async function until(ready: () => boolean): Promise<void> {
 
 test.each(['claude', 'agy', 'codex'] as const)('%s: the brief comes from a distinct tool-free copy, the source conversation never loaded or prompted', async (runner) => {
   const { initialize, fork, model } = CAPTURED[runner];
-  const { live, run, source, spotless, settled } = project({ initialize, fork }, runner, model);
+  const { conn, live, run, source, spotless, settled } = project({ initialize, fork }, runner, model);
   const before = source();
   await expect(run()).resolves.toEqual({ text: 'the brief', mode: 'fork' });
   await settled();
@@ -171,6 +171,8 @@ test.each(['claude', 'agy', 'codex'] as const)('%s: the brief comes from a disti
   expect(live.calls[1]?.[1]).toMatchObject({ sessionId: 'main-thread', cwd: '/project', mcpServers: [], _meta: { disableBuiltInTools: true } });
   // Everything after the copy speaks to the copy alone.
   expect(new Set(live.calls.slice(2).map(([, params]) => params['sessionId']))).toEqual(new Set([fork.sessionId]));
+  expect(conn.prepare('SELECT agent_name, is_primary_lead FROM sessions WHERE parent_session_id = ?').all(LEAD_CHAT))
+    .toEqual([{ agent_name: 'Handover brief', is_primary_lead: 0 }]);
   expect(source()).toEqual(before);
   expect(live.signals).toContain('SIGTERM');
   spotless();

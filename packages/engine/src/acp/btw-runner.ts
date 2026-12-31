@@ -10,7 +10,7 @@ import { dialectFor } from '../dialects/registry';
 import { activeTurnSummary, handoffSummary } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED, type Ending } from '../views/chat-queue';
 import { withLease, type LeaseClient } from '../views/session';
-import { isLead, routeOf, type ChatRoute } from './chat-runner';
+import { primarySource, routeOf } from './chat-runner';
 import { AcpSession, type AcpSessionOptions } from './session';
 import { runnerLaunch, secretEnvFor } from './spawn';
 
@@ -35,10 +35,9 @@ export const BTW_TIMEOUT_MS = 120_000;
 /** At most this many side questions run at once in a project: each holds a runner and a `chat` lease. */
 const BTW_MAX_RUNNING = 2;
 
-const LEAD_CHAT = `SELECT agent_name AS agent, is_primary_lead AS primaryLead, runner_kind AS runner, model_id AS model, effort,
-  external_thread_id AS thread FROM sessions WHERE id = ? AND parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL`;
+const HELPER = 'Side question';
 const ADD_SESSION = `INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, parent_session_id, title, state, created_at, updated_at)
-  VALUES (?, 'Lead', ?, ?, ?, ?, ?, 'open', ?, ?)`;
+  VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`;
 const CLOSE_SESSION = "UPDATE sessions SET state = 'closed', updated_at = ?1, ended_at = coalesce(ended_at, ?1) WHERE id = ?2";
 const TITLE_CHARS = 80;
 const FRAMING = [
@@ -77,8 +76,8 @@ export class BtwRunner {
     const text = question.trim();
     if (text === '') throw new Error('Write a side question after /btw');
     const { conn, blobs } = this.options;
-    const chat = conn.prepare(LEAD_CHAT).get(leadSessionId) as ChatRoute | undefined;
-    if (!chat || !isLead(chat)) throw problem('chat_gone');
+    const chat = primarySource(conn, leadSessionId);
+    if (!chat) throw problem('chat_gone');
     const route = routeOf(chat);
     if (typeof route === 'string') throw new Error(route);
     // Read before the write lock, as the prompt is made: only what the chat has said so far, never its runner's thread.
@@ -86,15 +85,16 @@ export class BtwRunner {
     const stored = this.queue.store({ text, attachments: [] });
     const id = randomUUID() as SessionId;
     const at = this.now();
-    conn.transaction(() => {
-      conn.prepare(ADD_SESSION).run(id, route.runner, route.model, route.effort ?? null, leadSessionId, text.slice(0, TITLE_CHARS), at, at);
+    const turnId = conn.transaction(() => {
+      conn.prepare(ADD_SESSION).run(id, HELPER, route.runner, route.model, route.effort ?? null, leadSessionId, text.slice(0, TITLE_CHARS), at, at);
       conn.changed('sessions', id);
-      this.queue.append(id, stored, false);
+      // A one-shot helper has no batch to take. Only its turn runs, keeping the session off the Agents list.
+      const turn = this.queue.append(id, stored, false);
+      conn.prepare("UPDATE turns SET state = 'running', started_at = ? WHERE id = ?").run(at, turn.turnId);
+      return turn.turnId;
     });
-    const turnId = this.queue.take(id);
-    if (turnId === null) throw new Error(`Side question ${id} could not start`);
     const abort = new AbortController();
-    const done = this.run(id, turnId, chat, route, prompt, abort);
+    const done = this.run(id, turnId, route, prompt, abort);
     this.running.set(id, { abort, done });
     return id;
   }
@@ -113,7 +113,7 @@ export class BtwRunner {
     await Promise.all([...this.running.values()].map(({ done }) => done));
   }
 
-  private async run(id: string, turnId: number, chat: ChatRoute, route: StepSlotConfig, prompt: string, abort: AbortController): Promise<void> {
+  private async run(id: string, turnId: number, route: StepSlotConfig, prompt: string, abort: AbortController): Promise<void> {
     const { signal } = abort;
     const timer = setTimeout(() => abort.abort(TIMED_OUT), BTW_TIMEOUT_MS);
     try {
@@ -124,7 +124,7 @@ export class BtwRunner {
         const { conn, blobs, spawn, cwd } = this.options;
         const acp = await AcpSession.start({
           conn, blobs, spawn, cwd, route, now: this.now, resume: null, deferThreadSave: true, env: runner.launch.env, permissions: 'read-only',
-          dialect: dialectFor(runner.providerKey), agentName: chat.agent, command: [runner.launch.command, ...runner.launch.args],
+          dialect: dialectFor(runner.providerKey), agentName: HELPER, command: [runner.launch.command, ...runner.launch.args],
           caller: { role: 'chat', sessionId: id, dispatchId: null },
           ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
           ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),

@@ -9,7 +9,7 @@
 // a turn runs on it; compacting runs `/compact`, else a fresh-session hand-over.
 import { createHash } from 'node:crypto';
 import { describeProblem, EFFORTS, problem, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
-import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { pairedSessionSql, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
 import { addCompacting, compactPrompt, completeCompacted, discardCompacting, handoffBlob, handoffSummaryWithMeta, hasPendingSwitch, markSwitched, payloadOf, prepareHandoff, withHandOver, type HandoffSource } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
@@ -75,7 +75,10 @@ interface Compaction { readonly acp: AcpSession; readonly prompt: string; readon
 const STOP_GRACE_MS = 5_000;
 /** Upper bound on the safety margin before a runner's OAuth bearer expires. */
 const BEARER_MARGIN_MAX_MS = 600_000;
-const CHAT = 'SELECT agent_name AS agent, is_primary_lead AS primaryLead, runner_kind AS runner, model_id AS model, effort, external_thread_id AS thread FROM sessions WHERE id = ?';
+const CHAT = `SELECT agent_name AS agent, runner_kind AS runner, model_id AS model, effort, external_thread_id AS thread,
+  (is_primary_lead = 1 AND parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL
+    AND archived_at IS NULL AND state <> 'closed' AND NOT ${pairedSessionSql('sessions.id')}) AS primaryLead
+  FROM sessions WHERE id = ?`;
 const TO_IDLE = "UPDATE sessions SET state = 'idle', updated_at = ? WHERE id = ? AND state = 'running'";
 const TO_NEEDS_USER = "UPDATE sessions SET state = 'needs_user', updated_at = ? WHERE id = ? AND state = 'running'";
 /** Open question or approval candidates for a chat (`payload_json IS NULL` is checked in `blobs/` outside the write lock). */
@@ -95,10 +98,16 @@ const HALTED = 'This chat was stopped before it could be compacted';
 const STOPPED_STARTING = 'This chat was stopped before its runner started';
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-export const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead';
+const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1;
+
+export function primarySource(conn: SqlConnection, sessionId: string): ChatRoute | undefined {
+  const chat = conn.prepare(CHAT).get(sessionId) as ChatRoute | undefined;
+  return chat && isLead(chat) ? chat : undefined;
+}
+
 /**
  * `prompt` as chat `sessionId` is sent it: a fresh thread (`fresh`) is first told its role, assembled with the rules and docs when it can be. Lead gets Relay's own
- * instructions; a legacy chat of another agent name (kept in an existing `project.db`) gets only its role, so its rules and docs still frame it.
+ * instructions; other chats still get their rules and docs.
  */
 function framed(sessionId: string, chat: ChatRoute, prompt: string, fresh: boolean, { assemble }: ChatRunnerOptions, onAssembled?: (attachedDocs: readonly string[]) => void): Promise<string> | string {
   if (!fresh) return prompt;
@@ -526,7 +535,7 @@ export class ChatRunner {
       const live = this.live.get(sessionId);
       const cwd = place?.cwd ?? this.options.cwd;
       // The folder is keyed too, so a runner started in the project is never reused in a workspace, nor the other way round.
-      const key = routeKey(route, runner, secretEnv, external.fingerprint, cwd);
+      const key = routeKey(route, runner, secretEnv, external.fingerprint, cwd, role);
       if (live?.route === key && chat.thread !== null && isFresh(live, this.now())) return live.acp;
       await this.retireLive(sessionId);
       const { conn, blobs, spawn, tools } = this.options;
@@ -580,12 +589,12 @@ const stallOf = (place: Place | null, end: TurnEnd): TurnEnd => (end.state === '
 const compactMode = (acp: AcpSession): 'native' | 'handoff' => (acp.supportsCommand('compact') ? 'native' : 'handoff');
 
 /** What a chat's live runner is keyed on: its route, folder, launch and plaintext env, with its secrets and external MCP servers by fingerprint, so a change to any restarts it (including how it reaches Relay's tools). */
-function routeKey(route: StepSlotConfig, { launch, providerKey, toolBridge }: RunnerLaunch, secretEnv: Readonly<Record<string, string>> | undefined, externalFingerprint: string, cwd: string): string {
+function routeKey(route: StepSlotConfig, { launch, providerKey, toolBridge }: RunnerLaunch, secretEnv: Readonly<Record<string, string>> | undefined, externalFingerprint: string, cwd: string, role: 'lead' | 'chat'): string {
   // Omit secret keys from the plaintext env portion of the route key; secret rotation is detected via SHA-256 fingerprint.
   const baseEnv = Object.entries(launch.env)
     .filter(([envKey]) => !(secretEnv && Object.hasOwn(secretEnv, envKey)))
     .sort(([a], [b]) => a.localeCompare(b));
-  return JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, toolBridge, launch.command, launch.args, baseEnv, secretFingerprint(secretEnv), externalFingerprint, cwd]);
+  return JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, toolBridge, launch.command, launch.args, baseEnv, secretFingerprint(secretEnv), externalFingerprint, cwd, role]);
 }
 
 /** Whether a live runner's OAuth bearer is still outside its expiry safety margin (`min(10 min, lifetime / 2)`). */

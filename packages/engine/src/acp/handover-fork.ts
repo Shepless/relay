@@ -10,7 +10,7 @@ import { rmSync } from 'node:fs';
 import { dialectFor } from '../dialects/registry';
 import { messageOf } from '../views/chat-items';
 import { withLease, type LeaseClient } from '../views/session';
-import { isLead, routeOf, type ChatRoute } from './chat-runner';
+import { primarySource, routeOf, type ChatRoute } from './chat-runner';
 import { buildTranscriptDigest } from './handover-brief';
 import { makeSessionDir } from './runtime-dir';
 import { AccountError } from '../execution/agent-launch';
@@ -64,10 +64,9 @@ export class HandoverError extends Error {
   }
 }
 
-const SOURCE = `SELECT agent_name AS agent, is_primary_lead AS primaryLead, runner_kind AS runner, model_id AS model, effort,
-  external_thread_id AS thread FROM sessions WHERE id = ? AND parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL`;
+const HELPER = 'Handover brief';
 const ADD_SESSION = `INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, parent_session_id, title, state, created_at, updated_at)
-  VALUES (?, 'Lead', ?, ?, ?, ?, 'Handover brief', 'open', ?, ?)`;
+  VALUES (?, ?, ?, ?, ?, ?, 'Handover brief', 'open', ?, ?)`;
 const CLOSE_SESSION = "UPDATE sessions SET state = 'closed', updated_at = ?1, ended_at = coalesce(ended_at, ?1) WHERE id = ?2";
 const REPLY = `SELECT id FROM items WHERE session_id = ?1 AND turn_id = (SELECT max(id) FROM turns WHERE session_id = ?1)
   AND kind = 'agent_message_chunk' ORDER BY ordinal`;
@@ -108,7 +107,7 @@ export async function generateHandover(options: HandoverForkOptions, request: Ha
     abort.signal.throwIfAborted();
     const { route } = source;
     conn.transaction(() => {
-      conn.prepare(ADD_SESSION).run(id, route.runner, route.model, route.effort ?? null, request.sourceSessionId, now(), now());
+      conn.prepare(ADD_SESSION).run(id, HELPER, route.runner, route.model, route.effort ?? null, request.sourceSessionId, now(), now());
       conn.changed('sessions', id);
     });
     const attempt: Attempt = { ...source, id, abort };
@@ -126,8 +125,8 @@ export async function generateHandover(options: HandoverForkOptions, request: Ha
 
 /** What chat `sessionId` hands over with: its own route (at low effort where offered) and runner; refused before anything is started. */
 function sourceOf(options: HandoverForkOptions, sessionId: string): Pick<Attempt, 'chat' | 'route' | 'runner'> {
-  const chat = options.conn.prepare(SOURCE).get(sessionId) as ChatRoute | undefined;
-  if (!chat || !isLead(chat)) throw new HandoverError('unsupported', `No open Lead chat ${sessionId}`);
+  const chat = primarySource(options.conn, sessionId);
+  if (!chat) throw new HandoverError('unsupported', `No open Lead chat ${sessionId}`);
   const route = routeOf(chat);
   if (typeof route === 'string') throw new HandoverError('unsupported', route);
   const runner = runnerLaunch(route.runner, options.subscriptions(), secretEnvFor(options.secrets?.(), route.runner));
@@ -218,14 +217,14 @@ function endBehind(acp: AcpSession, sessionId: string, discard?: () => void): Pr
   return acp.shutdown().catch(report).then(discard).catch(report);
 }
 
-function start(options: HandoverForkOptions, { id, chat, route, runner, abort }: Attempt, how: Opening): Promise<AcpSession> {
+function start(options: HandoverForkOptions, { id, route, runner, abort }: Attempt, how: Opening): Promise<AcpSession> {
   const { conn, blobs, spawn, now = Date.now } = options;
   return AcpSession.start({
     conn, blobs, spawn, route, now, cwd: how.cwd, budget: how.budget, resume: null, deferThreadSave: true, permissions: 'none',
     onToolAttempt: () => abort.abort(new HandoverError('generation_failed', 'The handover tried to use a tool, which it may not')),
     ...(how.fork ? { fork: how.fork } : {}),
     ...(options.runtimeRoot === undefined ? {} : { runtimeRoot: options.runtimeRoot }),
-    env: runner.launch.env, dialect: dialectFor(runner.providerKey), agentName: chat.agent, command: [runner.launch.command, ...runner.launch.args],
+    env: runner.launch.env, dialect: dialectFor(runner.providerKey), agentName: HELPER, command: [runner.launch.command, ...runner.launch.args],
     caller: { role: 'chat', sessionId: id, dispatchId: null },
     ...(options.onAuthFailed ? { onAuthFailed: options.onAuthFailed } : {}),
     ...(options.onTurnUsage ? { onTurnUsage: options.onTurnUsage } : {}),

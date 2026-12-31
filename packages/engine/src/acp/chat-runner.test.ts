@@ -16,6 +16,7 @@ import type { LeaseClient } from '../views/session';
 import { externalMcp, type ExternalMcp } from './external-mcp';
 import type { ResolvedMcpServer } from '@relay-v3/contract';
 import { CAPTURED, mockRunner } from './fixture';
+import { BtwRunner } from './btw-runner';
 import { HandoverRunner } from './handover-runner';
 import type { RunnerProcess } from '../execution/agent-launch';
 import type { AcpSessionOptions } from './session';
@@ -250,7 +251,7 @@ test('an agent chat reuses its live runner across turns and ACP permissions auto
   expect(live.calls).toHaveLength(1);
 });
 
-test('a fresh chat is framed once without any agents push: Lead with its instructions, the rules and always-included docs; a legacy agent chat with the same rules and docs', async () => {
+test('only the primary Lead gets Lead instructions, tools and side questions, while legacy chats retain rules and docs', async () => {
   const recordsDir = mkdtempSync(join(tmpdir(), 'relay-chat-docs-'));
   made.push({ remove: () => rmSync(recordsDir, { recursive: true, force: true }) });
   mkdirSync(join(recordsDir, 'docs'));
@@ -276,6 +277,20 @@ test('a fresh chat is framed once without any agents push: Lead with its instruc
   expect(inOrder(lead, [LEAD_INSTRUCTIONS, '- Be plain.', 'House notes.', '- docs/web.md — web guide.', 'Plan.'])).toSatisfy(ascending);
   expect(lead).not.toContain('Web notes.');
   expect(await send(engine.lead, 'Again.')).toBe('Again.');
+  const btw = new BtwRunner({ conn: engine.conn, blobs: engine.blobs, spawn: live.spawn, cwd: '/project', subscriptions: () => null });
+  made.push({ remove: () => btw.close() });
+  const side = btw.ask(engine.lead, 'Which task?');
+  await until(() => Boolean(engine.conn.prepare('SELECT 1 FROM sessions WHERE id = ? AND ended_at IS NOT NULL').get(side)));
+  expect(live.prompts.at(-1)).toContain('Plan.');
+  expect(engine.conn.prepare('SELECT agent_name, is_primary_lead, parent_session_id FROM sessions WHERE id = ?').get(side))
+    .toEqual({ agent_name: 'Side question', is_primary_lead: 0, parent_session_id: engine.lead });
+
+  // A legacy Lead that loses primary status must also lose its warm runner's tools.
+  engine.conn.prepare('UPDATE sessions SET is_primary_lead = 0 WHERE id = ?').run(engine.lead);
+  expect(() => btw.ask(engine.lead, 'Which task?')).toThrow('This chat no longer exists');
+  await send(engine.lead, 'Continue.');
+  expect(live.mcpServers.at(-1)).toMatchObject([{ name: 'relay-chat' }]);
+
   const researcher = await open('Researcher');
   const first = await send(researcher, 'Look.');
   expect(inOrder(first, ['- Be plain.', '- v3 only.', 'House notes.', 'Look.'])).toSatisfy(ascending);
