@@ -6,7 +6,7 @@ import { readProjectChecks, readsLegacyRelay, writeProjectChecks, type SqlConnec
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { probeGitHub, refused, repoOf, runCommand, type RunCommand } from '../git/github';
-import { syncOpenPrStates, type MergedPullRequests } from '../git/milestone-branch';
+import { syncOpenPrStates, type MergedPullRequests, type PrSync } from '../git/milestone-branch';
 import { checkoutMismatch, validateTargetBranch } from '../git/target-branch';
 import type { Worktrees } from '../git/worktrees';
 import { retentionDaysOf } from '../files/store';
@@ -57,11 +57,12 @@ type SettingsProcedures = Pick<RpcHandlerMap,
  * its GitHub remote are; without it, none of those can be found. `check`: where a run of the project check keeps its
  * output, what stops it (the session's drain), the clock its outcome is kept by, and the `test` lease it runs under
  * (contained by the lease's budget); without it, the check cannot run. `worktrees`: with them, reading the pull requests
- * also settles the open ones GitHub has merged or closed (telling `onMerged` which merged) and fast-forwards the local target.
+ * also settles the open ones GitHub has merged or closed and fast-forwards the local target.
  */
 export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand,
   check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number; readonly lease?: Leased; readonly placement?: CheckPlacement },
-  env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees, onMerged?: (merged: MergedPullRequests) => void): SettingsProcedures {
+  env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees,
+  pipeline?: { syncPullRequests(alwaysFastForward: boolean): Promise<PrSync> } | ((merged: MergedPullRequests) => void)): SettingsProcedures {
   const writeRules = (value: string | null): void => {
     conn.prepare('UPDATE project_settings SET house_rules = ? WHERE id = 1').run(value);
   };
@@ -69,8 +70,8 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     if (repoDir === undefined) return refused('This engine was not told where the repository is');
     const standing = await probeGitHub(repoDir, run);
     if (!standing.canOpen || worktrees === undefined) return standing;
-    const synced = await syncOpenPrStates({ conn, worktrees, run, now: check?.now ?? Date.now }, true);
-    if (synced.ok) onMerged?.(synced.merged);
+    const synced = typeof pipeline === 'object' ? await pipeline.syncPullRequests(true)
+      : await syncOpenPrStates({ conn, worktrees, run, now: check?.now ?? Date.now, ...(pipeline && { onCommitted: pipeline }) }, true);
     const problem = synced.ok ? synced.waiting[0]?.reason : synced.reason;
     return problem === undefined ? standing : { ...standing, reason: problem };
   };

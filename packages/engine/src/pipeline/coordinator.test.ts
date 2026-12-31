@@ -1090,9 +1090,9 @@ describe('liveAdapters', () => {
     await e.connect();
     const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
     const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
-    commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
+    const tip = commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
     commit(e.repo, { 'other.txt': 'o' }, 'main moved');
-    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ? WHERE id = ?").run(branch, ids.s1);
+    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ?, landed_to = ? WHERE id = ?").run(branch, tip, ids.s1);
 
     expect(await rpc(e, 'release.landMilestone', { milestoneId: M1 as never })).toEqual({ mode: 'direct', prUrl: null, prNumber: null });
     expect([read(e.repo, 'm.txt'), sh(e.repo, 'log', '-1', '--format=%s', 'main'), sh(e.repo, 'branch', '--list', branch)]).toEqual(['m', 'milestone work', '']);
@@ -1109,9 +1109,9 @@ describe('liveAdapters', () => {
     await e.connect();
     const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
     const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
-    commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
+    const tip = commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
     commit(e.repo, { 'other.txt': 'o' }, 'main moved');
-    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ? WHERE id = ?").run(branch, ids.s1);
+    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ?, landed_to = ? WHERE id = ?").run(branch, tip, ids.s1);
 
     // Without the guard the second call would find the branch already landed and tidied away, and be refused.
     const both = await Promise.all([1, 2].map(() => rpc(e, 'release.landMilestone', { milestoneId: M1 as never })));
@@ -1127,9 +1127,9 @@ describe('liveAdapters', () => {
     await e.connect();
     const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
     const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
-    commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
+    const tip = commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
     commit(e.repo, { 'other.txt': 'o' }, 'main moved');
-    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ? WHERE id = ?").run(branch, ids.s1);
+    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ?, landed_to = ? WHERE id = ?").run(branch, tip, ids.s1);
     if (withLead) seedPrimaryLead(e.conn, 'lead', { model: 'opus', state: 'open' });
     return { e, branch };
   }
@@ -1138,7 +1138,10 @@ describe('liveAdapters', () => {
     ['test -f m.txt -a -f other.txt', /^Milestone "M1.*" landed on the target branch \(commits [0-9a-f]{12}\.\.[0-9a-f]{12}\)\.$/],
     ['false', /^Landing milestone "M1.*" failed: Tests failed after rebasing/],
   ])('an async direct landing answers at once and mails Lead how it ended (check `%s`)', async (check, outcome) => {
-    const { e } = await milestoneToLand(check);
+    const github = fakeGitHub(args => args.startsWith('pr list --state all') ? { ok: false, reason: 'offline' } : undefined);
+    const { e } = await milestoneToLand(check, github.run, true, { s1: 'docs', s2: 'docs' });
+    addOrigin(join(e.repo, '..'), e.repo);
+    e.conn.prepare("UPDATE slices SET pr_number = 9, pr_state = 'open' WHERE id = ?").run(ids.s2);
 
     const started = { mode: 'direct', started: true, prUrl: null, prNumber: null };
     expect(await rpc(e, 'release.landMilestone', { milestoneId: M1 as never, async: true })).toEqual(started);
@@ -1171,7 +1174,7 @@ describe('liveAdapters', () => {
 
   /** GitHub reporting pull request 5 merged, as the `main` and the milestone branch in `at.repo` stand. */
   const merged5 = (at: { repo?: string } = {}) => fakeGitHub((args) => (args.startsWith('pr list --state all')
-    ? { ok: true, stdout: JSON.stringify([{ number: 5, url: 'u5', state: 'MERGED', headRefName: 'h', baseRefName: 'main', ...(at.repo ? { headRefOid: sh(at.repo, 'rev-parse', 'M1/engine'), mergeCommit: { oid: sh(at.repo, 'rev-parse', 'main') } } : {}) }]) } : undefined));
+    ? { ok: true, stdout: JSON.stringify([{ number: 5, url: 'u5', state: 'MERGED', headRefName: 'M1/engine', baseRefName: 'main', ...(at.repo ? { headRefOid: sh(at.repo, 'rev-parse', 'M1/engine'), mergeCommit: { oid: sh(at.repo, 'rev-parse', 'main') } } : {}) }]) } : undefined));
   const openPr = (e: Engine): void => void e.conn.prepare("UPDATE milestones SET pr_number = 5, pr_url = 'u5', pr_state = 'open' WHERE id = ?").run(M1);
 
   test('landing a milestone whose pull request GitHub already merged settles it without testing again', async () => {
@@ -1236,7 +1239,7 @@ describe('liveAdapters', () => {
     const squash = commit(e.repo, { 'm.txt': 'm' }, 'squashed on GitHub');
     sh(e.repo, 'push', '--quiet', 'origin', 'main');
     sh(e.repo, 'reset', '--hard', '--quiet', before);
-    pulls.push({ number: 5, url: 'u5', state: gh, headRefName: 'h', baseRefName: 'main', ...(gh === 'MERGED' ? { mergeCommit: { oid: squash } } : {}) });
+    pulls.push({ number: 5, url: 'u5', state: gh, headRefName: 'h', baseRefName: 'main', ...(gh === 'MERGED' ? { headRefOid: sh(e.repo, 'rev-parse', 'M1/engine'), mergeCommit: { oid: squash } } : {}) });
     e.conn.prepare('DROP TRIGGER gate_waits').run();
     e.conn.prepare('UPDATE project_settings SET release_policy = ? WHERE id = 1').run(policy);
     e.conn.prepare("UPDATE slices SET pr_number = 5, pr_state = 'open' WHERE id = ?").run(ids.s1);
@@ -1274,9 +1277,9 @@ describe('liveAdapters', () => {
     await e.connect();
     const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
     const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
-    commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
+    const tip = commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
     commit(e.repo, { 'other.txt': 'o' }, 'main moved');
-    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ? WHERE id = ?").run(branch, ids.s1);
+    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ?, landed_to = ? WHERE id = ?").run(branch, tip, ids.s1);
 
     const order: string[] = [];
     // Straight to the handler: the rpc layer's own promise hops would blur the order against close().
@@ -1296,7 +1299,7 @@ describe('liveAdapters', () => {
     const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
     const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
     const tip = commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
-    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ? WHERE id = ?").run(branch, ids.s1);
+    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ?, landed_to = ? WHERE id = ?").run(branch, tip, ids.s1);
     rmSync(worktree.path, { recursive: true });
     e.conn.transaction(() => writeSetup(e.conn, { workspaceCommand: `touch '${join(dir, 'installing')}'; sleep 30` }));
 

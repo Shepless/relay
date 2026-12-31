@@ -488,7 +488,11 @@ test('release.pullRequests settles open pull requests GitHub merged or closed, r
     UPDATE slices SET delivery_branch = 'relay/chats', pr_number = 11, pr_url = 'u11', pr_state = 'open' WHERE id = '${SLICE}';
     UPDATE slices SET pr_number = 12, pr_url = 'u12', pr_state = 'open' WHERE id = '${SPARE}';
     UPDATE milestones SET branch_name = 'relay/milestone-m1', pr_number = 13, pr_url = 'u13', pr_state = 'open' WHERE id = 'm1'`);
-  const row = (number: number, state: string) => ({ number, url: `u${number}`, state, headRefName: `h${number}`, baseRefName: 'main', mergeCommit: state === 'MERGED' ? { oid: sh(repo, 'rev-parse', 'main') } : null });
+  const headRefOid = sh(repo, 'rev-parse', 'main');
+  const row = (number: number, state: string) => ({
+    number, url: `u${number}`, state, headRefName: number === 11 ? 'relay/chats' : `h${number}`, headRefOid,
+    baseRefName: 'main', mergeCommit: state === 'MERGED' ? { oid: headRefOid } : null,
+  });
   let listed: Awaited<ReturnType<RunCommand>> = { ok: true, stdout: JSON.stringify([row(11, 'MERGED'), row(12, 'CLOSED'), row(13, 'OPEN')]) };
   const github = fakeGitHub((args) => (args === 'auth status' ? { ok: true, stdout: '' }
     : args.startsWith('pr list --state open') ? { ok: true, stdout: '[]' } : args.startsWith('pr list --state all') ? listed : undefined));
@@ -523,8 +527,15 @@ test('release.pullRequests settles open pull requests GitHub merged or closed, r
     { deliveryBranch: undefined, prNumber: 12, prState: 'closed', landedBranch: undefined },
   ]);
 
-  // One merged on GitHub whose commits the local target does not hold says why it still shows as open.
+  // Even without a saved push, a local merge alone cannot identify the tracked head.
   engine.conn.db.exec(`UPDATE slices SET pr_state = 'open' WHERE id = '${SLICE}'`);
+  for (const proof of [{ headRefName: 'h11' }, { headRefOid: undefined }]) {
+    listed = { ok: true, stdout: JSON.stringify([{ ...row(11, 'MERGED'), ...proof }, row(13, 'OPEN')]) };
+    expect((await handlers['release.pullRequests']({})).reason).toContain('Pull request #11 is merged on GitHub, but');
+    expect(engine.conn.prepare('SELECT pr_state FROM slices WHERE id = ?').get(SLICE)).toEqual({ pr_state: 'open' });
+  }
+
+  // One merged on GitHub whose commits the local target does not hold says why it still shows as open.
   listed = { ok: true, stdout: JSON.stringify([{ ...row(11, 'MERGED'), mergeCommit: { oid: 'f'.repeat(40) } }]) };
   expect((await handlers['release.pullRequests']({})).reason).toBe('Pull request #11 is merged on GitHub, but local main does not hold its merge commit yet');
 

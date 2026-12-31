@@ -25,7 +25,7 @@ import { liveSource } from './source';
 import { earliestSnooze, inboxHeadSource, inboxSource, latestSender } from './inbox';
 import { gitHandlers } from './git-handlers';
 import { ViewHub, type ViewSource, type ViewSources } from './hub';
-import type { MergedPullRequests } from '../git/milestone-branch';
+import type { PrSync } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
 import { openPulls } from './open-pulls';
 import { planSource, quickTasksSource, roadmapPlan } from './plan';
@@ -290,10 +290,9 @@ export interface EngineSessionOptions {
   readonly version: string;
   /**
    * The live pipeline: told to carry on whenever the host's workflows or quota arrive, and closed by the drain (after
-   * the chats' runners, before the database). Its procedures come in through `handlers`; it is also told which pull
-   * requests a settings read found merged, so the releases follow.
+   * the chats' runners, before the database). Settings reads and GitHub nudges share its pull request reconciliation.
    */
-  readonly pipeline?: { resume(): void; close(): Promise<void>; pullRequestsMerged(merged: MergedPullRequests): void; syncPullRequests(): Promise<void> };
+  readonly pipeline?: { resume(): void; close(): Promise<void>; syncPullRequests(alwaysFastForward?: boolean): Promise<PrSync> };
   /**
    * The agents' one hop to the host (`HostBridge`): given every preview and host reply, and closed first by the drain,
    * so a tool call still waiting on the host is refused rather than left hanging.
@@ -444,7 +443,7 @@ export class EngineSession {
       ...settingsHandlers(conn, options.repoDir, undefined, {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
         ...(placement ? { placement } : {}),
-      }, process.env, options.worktrees, (merged) => options.pipeline?.pullRequestsMerged(merged)),
+      }, process.env, options.worktrees, options.pipeline),
       ...onboardingHandlers(conn, options.repoDir, options.recordsDir, this.now),
       ...setupHandlers(conn, options.machines),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
@@ -499,7 +498,7 @@ export class EngineSession {
         send({ type: 'handoff.pullAck', ...pull, outcome });
       }));
     },
-    'github.syncPullRequests': () => this.options.pipeline?.syncPullRequests(),
+    'github.syncPullRequests': async () => { await this.options.pipeline?.syncPullRequests(); },
     'quota.carryOn': ({ subscriptionId }) => this.options.onCarryOn?.(subscriptionId),
     'lease.grant': ({ requestId, leaseId, resourceBudget, workerId }) => {
       let cancelled: AbortSignal | undefined;

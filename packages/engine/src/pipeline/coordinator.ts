@@ -5,11 +5,10 @@ import { isId, plainLabel, problem, type ReviewVerdict, type RpcHandlerMap, type
 import { EfficiencyStore, readProjectChecks, moveLinkToPlan, RevisionConflict, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { clearJobRefs } from '../git/bundle';
 import type { MergeQueue } from '../git/merge-queue';
-import { landMilestoneBranch, syncOpenPrStates, type MergedPullRequests, type WaitingPullRequest } from '../git/milestone-branch';
+import { landMilestoneBranch, milestoneReady, prepareTargets, syncOpenPrStates, type PrSync, type MergedPullRequests, type WaitingPullRequest } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
 import type { ImageOverrides } from '../release/publish-plan';
 import type { ReleaseAdapters, ReleaseRunnerOptions } from '../release/runner';
-import { readySlice } from '../release/store';
 import { preflight } from '../routing/router';
 import { parallelSlicesOf, type Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
@@ -90,14 +89,7 @@ type RunningLanding = { readonly how: MergeMode; readonly done: Promise<Landing>
 /** A milestone whose combined pull request merged and left no branch to land. */
 const MERGED_MILESTONE_PR = "SELECT pr_number AS prNumber, pr_url AS prUrl FROM milestones WHERE id = ? AND pr_state = 'merged' AND branch_name IS NULL";
 const MILESTONE_MERGE_MODE = 'SELECT milestone_merge_mode AS mode FROM project_settings WHERE id = 1';
-/** A completed slice of a just-landed milestone still on no release: syncing it gives `auto_on_milestone` its milestone release. */
-/** A milestone whose every slice is done and on the target branch, whatever the release cadence (`?` its id). */
-const MILESTONE_DONE = `SELECT 1 AS done FROM milestones AS m WHERE m.id = ? AND EXISTS (SELECT 1 FROM slices WHERE milestone_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM slices AS o WHERE o.milestone_id = m.id
-    AND (o.state NOT IN ('completed', 'released') OR (o.state = 'completed' AND NOT (${readySlice('o')}))))`;
 const SLICE_MILESTONE = 'SELECT milestone_id AS id FROM slices WHERE id = ?';
-const LANDED_UNPINNED = "SELECT id FROM slices WHERE milestone_id = ? AND state = 'completed' AND release_id IS NULL LIMIT 1";
-
 const WATCHDOG_INTERVAL_MS = 15_000;
 const PR_SYNC_INTERVAL_MS = 45_000;
 
@@ -234,7 +226,7 @@ export class PipelineCoordinator {
   private unwoken: readonly string[] = [];
   private prSync: NodeJS.Timeout | null = null;
   /** Pull request syncs in flight, awaited by `close` so none writes to a closed database. */
-  private readonly syncs = new Set<Promise<void>>();
+  private readonly syncs = new Set<Promise<PrSync>>();
   private syncFailure: string | null = null;
   /** Merged pull requests the last sync that reached GitHub had to leave open; kept through a failed one, as they are still merged. */
   private waitingPrs: readonly WaitingPullRequest[] = [];
@@ -339,12 +331,15 @@ export class PipelineCoordinator {
 
   /** The answer for a milestone GitHub has already merged, which is never landed again; null when it still needs landing. */
   private async mergedAlready(milestoneId: string): Promise<Landed | null> {
-    await this.syncPullRequests();
+    const result = await this.syncPullRequests();
     const merged = this.conn.prepare(MERGED_MILESTONE_PR).get(milestoneId) as { prNumber: number | null; prUrl: string | null } | undefined;
     if (merged) return { mode: 'pull_request', prUrl: merged.prUrl, prNumber: merged.prNumber, alreadyMerged: true };
     // Already on GitHub's target: landing it again would open a duplicate pull request or diverge the local target.
     const waiting = this.waitingPrs.find(({ id }) => id === milestoneId);
     if (waiting) throw new Error(waiting.reason);
+    if (!result.ok && this.conn.prepare("SELECT 1 FROM milestones WHERE id = ? AND pr_state = 'open'").get(milestoneId)) {
+      throw new Error(result.reason);
+    }
     this.refuseClosing();
     return null;
   }
@@ -372,11 +367,9 @@ export class PipelineCoordinator {
   }
 
   private async landMilestone(landing: NonNullable<CoordinatorOptions['milestoneLanding']>, milestoneId: string, how: MergeMode): Promise<Landing> {
-    const landed = await landMilestoneBranch(landing, milestoneId, how, this.landing.signal);
+    const landed = await landMilestoneBranch({ ...landing, onCommitted: this.pullRequestsMerged }, milestoneId, how, this.landing.signal);
     if (!landed.ok) throw new Error(landed.reason);
     if (landed.mode === 'direct') {
-      this.milestoneLanded(milestoneId);
-      this.milestonesDone([milestoneId]);
       const warning = !landed.warning ? {} : { warning: landed.warning.replace(/^\. /, '') };
       return { answer: { mode: how, prUrl: null, prNumber: null, ...warning }, range: `${landed.from.slice(0, 12)}..${landed.to.slice(0, 12)}`, ...warning };
     }
@@ -397,19 +390,17 @@ export class PipelineCoordinator {
     for (const sessionId of sessionIds) this.options.onMail?.(sessionId);
   }
 
-  /** Settles the pull requests GitHub has merged or closed and tells the releases; it never calls GitHub with none open, and never throws. */
-  syncPullRequests(): Promise<void> {
+  /** The caller can distinguish settled, waiting for local proof, and failed reads. */
+  syncPullRequests(alwaysFastForward = false): Promise<PrSync> {
     const deps = this.options.milestoneLanding;
-    if (!deps || this.closed) return Promise.resolve();
-    const sync: Promise<void> = syncOpenPrStates(deps).then((synced) => {
-      // Said once per reason: the timer would otherwise repeat it for as long as GitHub is unreachable or the local target is blocked.
+    if (!deps || this.closed) return Promise.resolve({ ok: false, reason: this.closed ? 'Engine is closing' : 'Pull request sync unavailable' });
+    const sync = syncOpenPrStates({ ...deps, onCommitted: this.pullRequestsMerged }, alwaysFastForward).then((synced) => {
       const failure = synced.ok ? synced.waiting.map(({ reason }) => reason).join('\n') || null : synced.reason;
       if (failure !== null && failure !== this.syncFailure) console.error('relay-engine: syncing pull requests:', failure);
       this.syncFailure = failure;
-      if (!synced.ok) return;
-      this.waitingPrs = synced.waiting;
-      this.pullRequestsMerged(synced.merged);
-    }).catch(fail('syncing pull requests')).finally(() => this.syncs.delete(sync));
+      if (synced.ok) this.waitingPrs = synced.waiting;
+      return synced;
+    }).finally(() => this.syncs.delete(sync));
     this.syncs.add(sync);
     return sync;
   }
@@ -1010,7 +1001,8 @@ export class PipelineCoordinator {
   private async completed(sliceId: string): Promise<void> {
     const runId = this.runtime.load(sliceId)?.runId;
     if (runId) await this.options.worktrees.removeForRun(runId);
-    this.milestonesDone([this.milestoneOf(sliceId)]);
+    const milestoneId = this.milestoneOf(sliceId);
+    if (milestoneId && milestoneReady(this.conn, milestoneId)) this.options.onMilestoneCompleted?.();
     this.options.onMerged?.();
   }
 
@@ -1023,34 +1015,24 @@ export class PipelineCoordinator {
     };
   };
 
-  /** Pull requests a sync found merged put their slices (or a milestone's) on the target branch: the releases they complete are prepared. */
-  pullRequestsMerged({ sliceIds, milestoneIds }: MergedPullRequests): void {
-    for (const sliceId of sliceIds) {
-      const releaseId = this.releases.sliceDone(sliceId);
-      if (releaseId) this.prepareRelease(releaseId);
-    }
-    for (const milestoneId of milestoneIds) this.milestoneLanded(milestoneId);
-    // Several slices of one milestone may land in one sync: it finished once.
-    this.milestonesDone([...sliceIds.map((sliceId) => this.milestoneOf(sliceId)), ...milestoneIds]);
-    if (sliceIds.length > 0 && milestoneIds.length === 0) this.options.onMerged?.();
-  }
-
-  /** Its slices now sit on the target branch: under `auto_on_milestone` the milestone's release is prepared, as a last slice's merge would. */
-  private milestoneLanded(milestoneId: string): void {
-    const row = this.conn.prepare(LANDED_UNPINNED).get(milestoneId) as { id: string } | undefined;
-    const releaseId = row ? this.releases.sliceDone(row.id) : null;
-    if (releaseId) this.prepareRelease(releaseId);
+  /** Only drive a release after its landing transaction has committed. */
+  readonly pullRequestsMerged = (merged: MergedPullRequests, effects: ReturnType<typeof prepareTargets> = this.readyAfterMerge(merged)): void => {
+    if (effects.releaseId) this.prepareRelease(effects.releaseId);
+    if (effects.reached.length) this.options.onMilestoneCompleted?.();
     this.options.onMerged?.();
+  };
+
+  private readyAfterMerge({ sliceIds, milestoneIds }: MergedPullRequests) {
+    const ids = new Set(milestoneIds);
+    for (const sliceId of sliceIds) {
+      const id = this.milestoneOf(sliceId);
+      if (id) ids.add(id);
+    }
+    return this.conn.transaction(() => prepareTargets(this.conn, ids, this.now()));
   }
 
   private milestoneOf(sliceId: string): string | null {
     return (this.conn.prepare(SLICE_MILESTONE).get(sliceId) as { id: string | null } | undefined)?.id ?? null;
-  }
-
-  /** Tells `onMilestoneCompleted` once when any of `milestoneIds` just finished, independent of release cadence and open releases. */
-  private milestonesDone(milestoneIds: readonly (string | null)[]): void {
-    const done = [...new Set(milestoneIds)].some((id) => id !== null && this.conn.prepare(MILESTONE_DONE).get(id) !== undefined);
-    if (done) this.options.onMilestoneCompleted?.();
   }
 
   private prepareRelease(releaseId: string): void { if (this.releases.prepare(releaseId)) this.driveRelease(releaseId); }
