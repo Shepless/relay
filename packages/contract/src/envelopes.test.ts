@@ -107,7 +107,12 @@ const BUDGET = { cpuCores: 2, cpuSet: '2-3', memoryMb: 2048, nice: 10, ioniceCla
 
 test('server-engine IPC and server-to-tab envelopes round-trip each message kind (sub.error included), the workflow and agent snapshots and lease renewal, and type relayed RPC by procedure', () => {
   const call: ServerToEngine = { type: 'rpc.call', callId: 7, call: { name: 'roadmap.tick', input: { sliceId: SLICE, task: 1, done: true } } };
+  const failure = { sequence: 4, occurredAt: 12, detail: 'web exited' };
+  const previews = { type: 'handoff.previews', failures: [failure, { ...failure, sequence: 7 }] };
+  const pull = { type: 'handoff.pull', repo: 'o/r', prNumber: 8, generation: 3 };
+  const pullAck = { ...pull, type: 'handoff.pullAck', outcome: 'pending' };
   roundTrips(serverToEngine, [
+    previews, pull,
     { type: 'lifecycle.wake', projectId: 'relay' },
     { type: 'lifecycle.drain', reason: 'idle' },
     { type: 'lifecycle.shutdown' },
@@ -134,6 +139,13 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     { type: 'view.sub', subId: 'v1', view: { name: 'plan', projectId: 'relay' } },
     { type: 'stream.unsub', subId: 's1' },
   ], [
+    [{ ...previews, failures: [] }, '$.failures'],
+    [{ ...previews, failures: Array.from({ length: 33 }, (_, i) => ({ ...failure, sequence: i + 1 })) }, '$.failures'],
+    [{ ...previews, failures: [failure, failure] }, '$.failures'],
+    [{ ...previews, failures: [...previews.failures].reverse() }, '$.failures'],
+    [{ ...previews, failures: [{ ...failure, detail: 'é'.repeat(1025) }] }, '$.failures[0].detail'],
+    [{ ...pull, projectId: 'other' }, '$.projectId'],
+    [{ ...pull, generation: Number.MAX_SAFE_INTEGER + 1 }, '$.generation'],
     [{ type: 'lifecycle.drain', reason: 'bored' }, '$.reason'],
     [{ type: 'event.internal', event: 'baseline_failed', detail: '', at: 9 }, '$.event'],
     [{ ...call, call: { name: 'roadmap.tick', input: { sliceId: SLICE } } }, '$.call.input.task'],
@@ -157,6 +169,8 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
   roundTrips(engineToServer, [
     { type: 'lifecycle.ready', version: '3.0.0' },
     { type: 'lifecycle.drained' },
+    { type: 'lifecycle.drained', schedule: { nextScheduleAt: null, hasPreviewTrigger: true } },
+    { type: 'handoff.previewsAck', through: 7 }, pullAck,
     { type: 'sync.summary', summary: { title: 'Relay', active: 1, queued: 2, releaseReady: 1, updatedAt: 9 } },
     { type: 'sync.models', models: [{ runner: 'claude', model: 'opus', available: false }] },
     { type: 'sync.triggers', nextScheduleAt: 60_000, hasPreviewTrigger: true },
@@ -175,6 +189,10 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     { type: 'view.patch', subId: 'v1', rev: 0, view: { name: 'baseline', value: { standing: 'unknown', checkedAt: null } } },
     { type: 'stream.delta', subId: 's1', seq: 1, stream: { name: 'chat', chunk: { items: [{ kind: 'assistant_message', id: 1, ordinal: 1, turnId: 1, at: 2, streaming: false, text: 'hi' }], more: false } } },
   ], [
+    [{ type: 'lifecycle.drained', schedule: { nextScheduleAt: 12 } }, '$.schedule.hasPreviewTrigger'],
+    [{ type: 'handoff.previewsAck', through: 0 }, '$.through'],
+    [{ ...pullAck, generation: 0 }, '$.generation'],
+    [{ ...pullAck, outcome: 'done' }, '$.outcome'],
     [{ ...answer, answer: { name: 'pipeline.baseline', output: { standing: 'unknown' } } }, '$.answer.output.checkedAt'],
     [{ type: 'lease.request', requestId: 'r1', kind: 'agent', runId: 'run-1' }, '$.runId'],
     [{ type: 'lease.request', requestId: 'r1', runId: RUN }, '$.kind'],

@@ -326,6 +326,27 @@ const hostAnswer = byProcedure<HostAnswer>(
   object({ name: literal('host.github.webhook'), output: webhookStatus }),
 );
 
+// The authenticated child channel supplies the project. Preview sequences are host-wide, so gaps are valid.
+const positiveId = number({ integer: true, min: 1, max: Number.MAX_SAFE_INTEGER });
+const previewFailure = object({
+  sequence: positiveId,
+  occurredAt: timestamp,
+  detail: refine(string(), (detail) => {
+    // Match the host store's UTF-8 byte limit without depending on Node or browser APIs.
+    let bytes = 0;
+    for (const character of detail) {
+      const code = character.codePointAt(0)!;
+      bytes += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+      if (bytes > 2048) return 'preview detail exceeds 2048 bytes';
+    }
+    return null;
+  }),
+});
+const previewPage = refine(listOf(previewFailure, 32), (page) =>
+  page.every((item, i) => i === 0 || item.sequence > page[i - 1]!.sequence) ? null : 'expected increasing preview sequences');
+const pullSync = { repo: name, prNumber: positiveId, generation: positiveId };
+const wakeSchedule = { nextScheduleAt: nullable(timestamp), hasPreviewTrigger: boolean() };
+
 /** Sent by the server: lifecycle, the host's snapshots, lease answers, preview tool and host call answers, and the client calls and subscriptions it forwards. */
 export const serverToEngine = discriminated(
   'type',
@@ -347,6 +368,8 @@ export const serverToEngine = discriminated(
   object({ type: literal('snapshot.quota'), quota: RPC_CATALOG['global.subscriptions.list'].output }),
   /** Wakes work held on usage for `subscriptionId` (or for every subscription) at once: the owner chose to carry on. */
   object({ type: literal('quota.carryOn'), subscriptionId: optional(name) }),
+  object({ type: literal('handoff.previews'), failures: previewPage }),
+  object({ type: literal('handoff.pull'), ...pullSync }),
   /** A linked pull request was merged or closed on GitHub: settle the project's open pull requests now. */
   object({ type: literal('github.syncPullRequests') }),
   /** The project's effective workflows (its overrides over the host's), with the host's model catalog for preflight. */
@@ -412,7 +435,10 @@ const openPull = object({
 export const engineToServer = discriminated(
   'type',
   object({ type: literal('lifecycle.ready'), version: name }),
-  object({ type: literal('lifecycle.drained') }),
+  /** A host-requested drain carries its final schedule in the same frame, including an empty schedule. */
+  object({ type: literal('lifecycle.drained'), schedule: optional(object(wakeSchedule)) }),
+  object({ type: literal('handoff.previewsAck'), through: positiveId }),
+  object({ type: literal('handoff.pullAck'), ...pullSync, outcome: oneOf(['reconciled', 'unlinked', 'pending']) }),
   /** `openPulls` (absent from an engine that does not report it) is the project's whole open set, empty when its pull-request alerts are off. */
   object({
     type: literal('sync.summary'), summary: projectSummary,
@@ -427,7 +453,7 @@ export const engineToServer = discriminated(
    * What the server needs to wake this engine once it hibernates: when its next scheduled trigger comes due, and
    * whether a preview turning unhealthy fires any trigger, so the server never opens `project.db` to learn either.
    */
-  object({ type: literal('sync.triggers'), nextScheduleAt: nullable(timestamp), hasPreviewTrigger: boolean() }),
+  object({ type: literal('sync.triggers'), ...wakeSchedule }),
   /** The slot may be on a remote worker when an `agent` turn names the AI tool it needs there, or a `test` run says `remote`. */
   object({
     type: literal('lease.request'), requestId: name, kind: leaseKind, runId,

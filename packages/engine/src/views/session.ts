@@ -1,7 +1,7 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
 import { effectiveProviderKey, isId, ProblemError, serverToEngine, type MachineNeed, type EngineToServer, type InboxHead, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine, type WorkerRunnableAiTool } from '@relay-v3/contract';
-import { backfillBlobSearch, backfillQuestionSummaries, backfillToolCallSummaries, snoozeTimer, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
+import { backfillBlobSearch, backfillQuestionSummaries, backfillToolCallSummaries, DomainEventsStore, snoozeTimer, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { LeaseError, type LeaseGrant, type Leased, type ResourceBudget } from '../pipeline/containment';
 import { noMachine, type Machine } from '../pipeline/machine-need';
@@ -267,7 +267,7 @@ export interface EngineSessionOptions {
   /** The project's `blobs/`: chat payloads too large to keep inline in `items`. */
   readonly blobs: BlobStore;
   readonly send: (message: EngineToServer) => void;
-  /** `send` for terminal output and Inbox heads, which wait for the host: a buffered IPC transport resolves it only when its write has flushed. */
+  /** `send` for terminal output, Inbox heads and the final drain, which wait for the host: a buffered IPC transport resolves it only when its write has flushed. */
   readonly sendFlushed?: (message: EngineToServer) => Promise<void>;
   /** The project's repository: without it, `chat.files` stays unanswered, and the repository's own rules file, Dockerfiles and pull requests are not found. */
   readonly repoDir?: string;
@@ -309,6 +309,10 @@ export interface EngineSessionOptions {
    * the drain, which sends their final summary.
    */
   readonly triggers?: Triggers;
+  /** Return only after committing the page and its accepted prefix. A failed import stays unacknowledged. */
+  readonly importPreviews?: (failures: Snapshot<'handoff.previews'>['failures']) => void | Promise<void>;
+  readonly reconcilePull?: (pull: Snapshot<'handoff.pull'>, signal: AbortSignal) =>
+    Promise<Extract<EngineToServer, { type: 'handoff.pullAck' }>['outcome']>;
   readonly events?: { drain(): Promise<void> };
   /**
    * Durable chat reminders: listed and cancelled with the triggers, and their earliest due time is merged into
@@ -480,6 +484,20 @@ export class EngineSession {
     },
     'snapshot.secrets': ({ secrets }) => void (this.snapshots.secrets = secrets),
     'snapshot.mcp': ({ servers }) => void (this.snapshots.mcp = servers),
+    'handoff.previews': ({ failures }) => {
+      if (!this.options.importPreviews) return;
+      return this.track(Promise.resolve(this.options.importPreviews(failures)).then(() => {
+        this.options.send({ type: 'handoff.previewsAck', through: failures[failures.length - 1]!.sequence });
+      }));
+    },
+    'handoff.pull': ({ repo, prNumber, generation }) => {
+      const { reconcilePull, send } = this.options;
+      if (!reconcilePull) return;
+      const pull = { repo, prNumber, generation };
+      return this.track(reconcilePull(pull, this.stopCalls.signal).then(outcome => {
+        send({ type: 'handoff.pullAck', ...pull, outcome });
+      }));
+    },
     'github.syncPullRequests': () => this.options.pipeline?.syncPullRequests(),
     'quota.carryOn': ({ subscriptionId }) => this.options.onCarryOn?.(subscriptionId),
     'lease.grant': ({ requestId, leaseId, resourceBudget, workerId }) => {
@@ -500,8 +518,8 @@ export class EngineSession {
     'rpc.call': (message) => this.track(this.call(message)),
     'view.sub': ({ subId, view }) => this.subscribe(subId, view),
     'view.unsub': ({ subId }) => this.hub.unsubscribe(subId),
-    'lifecycle.drain': () => this.drain(),
-    'lifecycle.shutdown': () => this.drain(),
+    'lifecycle.drain': message => this.drain(message),
+    'lifecycle.shutdown': message => this.drain(message),
     // Already awake; the host's token ledger is told of any finished turn it missed (after `recover()` closed stale running ones).
     // The host sends this before its quota snapshot, which names the providers the backfill's buckets carry: it waits for it.
     // Reconcile `global.db`'s summary immediately in case a prior restart/crash left a stale count.
@@ -545,9 +563,11 @@ export class EngineSession {
     }
   }
 
-  /** Handles one message from the server, checked in full unless `checkInFull` is false (then by its type alone); one that fails is refused with the reason. */
+  /** Handles one message from the server, always checking durable handoffs in full even on the trusted fast path. */
   async receive(raw: unknown): Promise<void> {
-    const message = serverToEngine.parseTrusted(raw, this.options.checkInFull ?? true);
+    const tagged = serverToEngine.parseTrusted(raw, false);
+    const message = this.options.checkInFull === false && tagged.type !== 'handoff.previews' && tagged.type !== 'handoff.pull'
+      ? tagged : serverToEngine.parse(raw);
     if (this.draining && message.type !== 'lifecycle.shutdown') return; // the database is closing: nothing new starts
     await (this.on[message.type] as (message: ServerToEngine) => void | Promise<void>)(message);
   }
@@ -594,8 +614,8 @@ export class EngineSession {
    * `incremental_vacuum` and `optimize` run, the final `sync.summary` is sent, and SQLite is closed. Running chat turns
    * are cancelled and their runners ended first, so their last writes land. Runs once.
    */
-  drain(): Promise<void> {
-    this.draining ??= this.close();
+  drain(request?: Extract<ServerToEngine, { type: 'lifecycle.drain' | 'lifecycle.shutdown' }>): Promise<void> {
+    this.draining ??= this.close(request !== undefined);
     return this.draining;
   }
 
@@ -603,8 +623,35 @@ export class EngineSession {
    * Waits for calls still being answered, then leaves the project complete. The database is closed and `onClosed`
    * called even when a step fails (a closed IPC channel, a failed flush); `lifecycle.drained` is sent only on success.
    */
-  private async close(): Promise<void> {
+  private async close(hostRequested: boolean): Promise<void> {
+    let schedule: Extract<EngineToServer, { type: 'lifecycle.drained' }>['schedule'];
     const { conn, send } = this.options;
+    try {
+      try {
+        await this.stopWriters();
+        this.hub.flush();
+        conn.maintain();
+        this.syncInbox(true);
+        send(this.summaryFrame());
+        if (hostRequested) schedule = this.wakeSchedule();
+        else this.sendTriggersSync();
+      } finally {
+        this.hub.close();
+        this.streams.close();
+        this.cards.close();
+        this.stopChanges();
+        conn.db.close();
+        await this.headSender.flushed(); // `onClosed` disconnects; a host that never reads kills this process past its grace
+      }
+      if (schedule) await (this.options.sendFlushed ?? send)({ type: 'lifecycle.drained', schedule });
+      else send({ type: 'lifecycle.drained' });
+    } finally {
+      this.options.onClosed();
+    }
+  }
+
+  /** The final schedule must include writes made by runners and handoffs as they stop. */
+  private async stopWriters(): Promise<void> {
     const events = this.options.events?.drain();
     this.closeSchedulers();
     const cleaning = this.autoCleanup?.close(); // its timers stop now; a sweep under way is awaited below, before the database closes
@@ -618,34 +665,15 @@ export class EngineSession {
     this.stopCalls.abort();
     this.options.worktrees?.events.close();
     this.options.bridge?.close(new Error('The engine is draining')); // nor are the host's answers
-    try {
-      try {
-        await events;
-        // A failed terminal teardown must not skip the other runners or close SQLite under them.
-        await this.options.handovers?.close(); // an attempt under way ends first: it retires a chat's runner
-        const terminal = this.terminal.close().catch(error => console.error('relay-engine: closing terminal failed', error));
-        await Promise.all([terminal, this.options.runner?.close(), this.options.btw?.close()]);
-        await this.options.tools?.drain();
-        await this.options.pipeline?.close();
-        await Promise.allSettled(this.calls);
-        await Promise.allSettled([cleaning, archClosing]);
-        this.hub.flush();
-        conn.maintain();
-        this.syncInbox(true);
-        send(this.summaryFrame());
-        this.sendTriggersSync();
-      } finally {
-        this.hub.close();
-        this.streams.close();
-        this.cards.close();
-        this.stopChanges();
-        conn.db.close();
-        await this.headSender.flushed(); // `onClosed` disconnects; a host that never reads kills this process past its grace
-      }
-      send({ type: 'lifecycle.drained' });
-    } finally {
-      this.options.onClosed();
-    }
+    await events;
+    // A failed terminal teardown must not skip the other runners or close SQLite under them.
+    await this.options.handovers?.close(); // an attempt under way ends first: it retires a chat's runner
+    const terminal = this.terminal.close().catch(error => console.error('relay-engine: closing terminal failed', error));
+    await Promise.all([terminal, this.options.runner?.close(), this.options.btw?.close()]);
+    await this.options.tools?.drain();
+    await this.options.pipeline?.close();
+    await Promise.allSettled(this.calls);
+    await Promise.allSettled([cleaning, archClosing]);
   }
 
   /** Keeps `call` among the calls the drain waits for until it settles. */
@@ -734,20 +762,20 @@ export class EngineSession {
   }
 
   private sendTriggersSync(): void {
-    if (this.options.triggers || this.options.reminders || this.options.architecture) this.options.send(this.triggersSync());
+    if (this.options.triggers || this.options.reminders || this.options.architecture) this.options.send({ type: 'sync.triggers', ...this.wakeSchedule() });
   }
 
   /**
-   * What the host wakes this engine by once it hibernates: the earliest trigger, reminder or timed Deep audit schedule,
+   * What the host wakes this engine by once it hibernates: the earliest trigger, reminder, audit or pending event delivery,
    * and whether a preview crash fires anything.
    */
-  private triggersSync(): Extract<EngineToServer, { type: 'sync.triggers' }> {
-    const { triggers, reminders, architecture } = this.options;
+  private wakeSchedule() {
+    const { triggers, reminders, architecture, conn, blobs } = this.options;
     const summary = triggers ? triggers.scheduleSummary() : { nextScheduleAt: null, hasPreviewTrigger: false };
-    const times = [summary.nextScheduleAt, reminders?.nextScheduleAt() ?? null, architecture?.nextScheduleAt() ?? null]
+    const times = [summary.nextScheduleAt, reminders?.nextScheduleAt() ?? null, architecture?.nextScheduleAt() ?? null, new DomainEventsStore(conn, blobs).nextDue()]
       .filter((at): at is number => at !== null);
     const nextScheduleAt = times.length > 0 ? Math.min(...times) : null;
-    return { type: 'sync.triggers', nextScheduleAt, hasPreviewTrigger: summary.hasPreviewTrigger };
+    return { nextScheduleAt, hasPreviewTrigger: summary.hasPreviewTrigger };
   }
 
   /** Fires the `baseline_failed` triggers when baseline `baselineId` was kept as failed. */

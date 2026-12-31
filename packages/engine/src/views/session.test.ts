@@ -1,5 +1,5 @@
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES, problem, type EngineToServer, type SessionId, type SliceId, type Subscription } from '@relay-v3/contract';
-import { openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
+import { DomainEventsStore, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -42,6 +42,29 @@ test('the engine keeps the host snapshots, answers views and RPC, and renews lea
     { type: 'rpc.error', callId: 2, error: { code: 'notFound', message: 'This engine does not answer global.server.status', reason: 'not_available_here' } },
   ]);
   await expect(session.receive({ type: 'snapshot.quota' } as never)).rejects.toThrow();
+});
+
+test('a pull can report its generation while a preview page still waits for commit', async () => {
+  const { dir, blobs } = engine();
+  const conn = openProjectDatabase(join(dir, 'handoff.db'));
+  const sent: EngineToServer[] = [];
+  let commit!: () => void;
+  const session = new EngineSession({
+    conn, blobs, version: '3.0.0', checkInFull: false, onClosed: () => undefined, send: message => sent.push(message),
+    importPreviews: () => new Promise<void>(resolve => { commit = resolve; }),
+    reconcilePull: async () => 'pending',
+  });
+  made.push({ remove: () => session.drain() });
+  const first = { sequence: 2, occurredAt: 12, detail: 'web exited' };
+  await expect(session.receive({ type: 'handoff.previews', failures: [first, first] })).rejects.toThrow();
+  const importing = session.receive({ type: 'handoff.previews', failures: [first, { ...first, sequence: 5 }] });
+  const pull = { repo: 'o/r', prNumber: 9, generation: 4 };
+  await session.receive({ type: 'handoff.pull', ...pull });
+  expect(sent.slice(1)).toEqual([{ type: 'handoff.pullAck', ...pull, outcome: 'pending' }]);
+  const draining = session.receive({ type: 'lifecycle.shutdown' });
+  commit();
+  await Promise.all([importing, draining]);
+  expect(sent[2]).toEqual({ type: 'handoff.previewsAck', through: 5 });
 });
 
 test('a refusal that names a reason reaches the server with its reason, values and detail; any other failure stays plain', async () => {
@@ -166,7 +189,7 @@ test('an idle drain maintains and closes the database, and reports its summary l
   expect(closed()).toBe(true);
   expect(sent.slice(-2)).toEqual([
     { type: 'sync.summary', summary: { title: '', active: 2, queued: 1, releaseReady: 0, updatedAt: 42 }, openPulls: [] },
-    { type: 'lifecycle.drained' },
+    { type: 'lifecycle.drained', schedule: { nextScheduleAt: null, hasPreviewTrigger: false } },
   ]);
   // Its counts each seek an index (running and queued slices through `slices_active`).
   const reopened = openProjectDatabase(join(dir, 'project.db'), () => 1);
@@ -184,13 +207,21 @@ test('an idle drain maintains and closes the database, and reports its summary l
   ]);
 });
 
-test('the drain stops the file auto-clean\'s timers, even when it fails part-way', async () => {
+test('a lost final frame stops cleanup timers and leaves the pending wake recoverable on restart', async () => {
   vi.useFakeTimers();
   try {
-    const { session } = engine(undefined, 'lifecycle.drained');
+    const { session, conn, blobs, dir, sent } = engine(undefined, 'lifecycle.drained');
+    const events = new DomainEventsStore(conn, blobs);
+    conn.transaction(() => events.record({
+      kind: 'preview.unhealthy', subject: 'web', occurrence: '4', occurredAt: 123, schemaVersion: 1, payload: {},
+    }, [{ listener: 'trigger:preview_unhealthy', destination: 't', configRevision: 1 }]));
     const armed = vi.getTimerCount();
-    await expect(session.drain()).rejects.toThrow('Channel closed');
+    await expect(session.receive({ type: 'lifecycle.shutdown' })).rejects.toThrow('Channel closed');
     expect([armed, vi.getTimerCount()]).toEqual([2, 0]);
+    expect(sent.at(-1)?.type).toBe('sync.summary');
+    const restarted = engine(undefined, undefined, undefined, undefined, dir);
+    await restarted.session.receive({ type: 'lifecycle.drain', reason: 'idle' });
+    expect(restarted.sent.at(-1)).toEqual({ type: 'lifecycle.drained', schedule: { nextScheduleAt: 123, hasPreviewTrigger: false } });
   } finally {
     vi.useRealTimers();
   }
@@ -571,15 +602,17 @@ test('the Inbox head is reported on wake, within 250 ms under sustained writes, 
 
 test('a stalled host has one Inbox head in flight and only the newest waiting, and the drain closes after the last has flushed', async () => {
   vi.useFakeTimers();
-  const conn = openProjectDatabase(':memory:', () => 1);
-  const { blobs } = engine();
+  const { dir, blobs } = engine();
+  const conn = openProjectDatabase(join(dir, 'stalled.db'), () => 1);
   const heads: (string | undefined)[] = [];
+  const final: EngineToServer[] = [];
   const flushes: (() => void)[] = [];
   const onClosed = vi.fn();
   const session = new EngineSession({
     conn, blobs, version: '3.0.0', onClosed, now: () => 42, send: () => undefined,
     sendFlushed: (message: EngineToServer) => new Promise((resolve) => {
       if (message.type === 'sync.inbox') heads.push(message.head.items[0]?.entityId);
+      else final.push(message);
       flushes.push(resolve);
     }),
   });
@@ -602,15 +635,21 @@ test('a stalled host has one Inbox head in flight and only the newest waiting, a
   expect(heads).toEqual([undefined, 's3']);
 
   hold(4);
-  vi.useRealTimers();
-  const drained = session.drain();
-  await vi.waitFor(() => expect(conn.db.isOpen).toBe(false));
+  const drained = session.receive({ type: 'lifecycle.shutdown' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(conn.db.isOpen).toBe(false);
   expect([heads.length, onClosed.mock.calls.length]).toEqual([2, 0]);
   flushes[1]!();
-  await vi.waitFor(() => expect(heads).toEqual([undefined, 's3', 's4']));
-  expect(onClosed).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(heads).toEqual([undefined, 's3', 's4']);
+  expect(final).toEqual([]);
   flushes[2]!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(final).toEqual([{ type: 'lifecycle.drained', schedule: { nextScheduleAt: null, hasPreviewTrigger: false } }]);
+  expect(onClosed).not.toHaveBeenCalled();
+  flushes[3]!();
   await drained;
+  vi.useRealTimers();
   expect(onClosed).toHaveBeenCalledTimes(1);
 });
 

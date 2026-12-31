@@ -9,7 +9,8 @@ import type { LeaseArbiter } from '../control/leases';
 export type EngineChild = Pick<ChildProcess, 'send' | 'on' | 'once' | 'kill' | 'connected' | 'channel' | 'disconnect'>;
 
 type LeaseMessage = Extract<EngineToServer, { type: 'lease.request' | 'lease.renew' | 'lease.release' }>;
-type Handled = LeaseMessage | Extract<EngineToServer, { type: 'lifecycle.ready' | 'lifecycle.drained' | 'sync.summary' | 'sync.inbox' | 'usage.turn' | 'usage.backfill' }>;
+type HandoffAck = Extract<EngineToServer, { type: 'handoff.previewsAck' | 'handoff.pullAck' }>;
+type Handled = LeaseMessage | HandoffAck | Extract<EngineToServer, { type: 'lifecycle.ready' | 'lifecycle.drained' | 'sync.summary' | 'sync.inbox' | 'usage.turn' | 'usage.backfill' }>;
 /** What the bridge does not answer itself: RPC, view and stream answers, models and preview calls, for the server's router. */
 type Routed = Exclude<EngineToServer, Handled>;
 
@@ -18,6 +19,7 @@ export interface BridgeOptions {
   readonly leases: Pick<LeaseArbiter, 'receive' | 'drop'>;
   /** The slices one project may build at once, sent with its config snapshot. */
   readonly maxParallelSlices?: () => number;
+  readonly receiveHandoff?: (projectId: string, ack: HandoffAck) => void;
   readonly route: (projectId: string, message: Routed) => void;
   /** Takes a reported Inbox head in place of the plain store: the server alerts from what changed in it. */
   readonly receiveHead?: (projectId: string, head: Parameters<typeof storeInboxHead>[2]) => void;
@@ -114,8 +116,12 @@ export class EngineLink {
 
   private readonly on: Handlers = {
     'lifecycle.ready': () => this.events.ready(),
-    // The drain's end is the process exiting, which the supervisor watches: a failed drain sends no `drained` but still exits.
-    'lifecycle.drained': () => undefined,
+    // Route synchronously before the supervisor commits this frame against the spawning child's generation.
+    'lifecycle.drained': ({ schedule }) => {
+      if (schedule) this.options.route(this.projectId, { type: 'sync.triggers', ...schedule });
+    },
+    'handoff.previewsAck': (ack) => this.options.receiveHandoff?.(this.projectId, ack),
+    'handoff.pullAck': (ack) => this.options.receiveHandoff?.(this.projectId, ack),
     'sync.summary': ({ summary, openPulls, githubRepo }) => {
       writeSummary(this.options.store, this.projectId, summary);
       if (githubRepo !== undefined) this.options.store.githubPulls.setProjectRepo(this.projectId, githubRepo);
