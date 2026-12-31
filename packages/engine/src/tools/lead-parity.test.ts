@@ -616,9 +616,9 @@ const PLAN: readonly Plan[] = [
       expect(output.parse(await p.call('project', { ...preview, cursor: first.impacted.nextCursor })))
         .toMatchObject({ impacted: { sites: [{ line: 2 }], nextCursor: null } });
       const pending = await p.call('project', { action: 'save_owners', expectedRev: 0, base, rows: proposal.rows });
-      expect(pending).toMatchObject({ awaitingOwner: true, card: 'Approve Subsystem Owner List (1 owner)?' });
+      expect(pending).toMatchObject({ awaitingOwner: true, card: 'Approve Modules (1 module)?' });
       expect(await p.call('project', { action: 'owners' })).toEqual(before);
-      expect((await p.executeApproval()).note).toContain('Saved the Subsystem Owner List');
+      expect((await p.executeApproval()).note).toContain('Saved Modules');
       const saved = output.parse(await p.call('project', { action: 'owners' }));
       expect(saved).toEqual({ configured: true, rev: 1, base, rows: [
         { ...proposal.rows[0], counts: [{ pattern: 'db.write(', current: 0, ceiling: 0 }] },
@@ -638,8 +638,8 @@ const PLAN: readonly Plan[] = [
       await expect(p.call('project', { action: 'save_owners', expectedRev: 1, base, rows: [] })).rejects.toThrow(/target changed/);
       const replacement = { ...proposal.rows[0]!, job: 'Own storage writes' };
       const fresh = await p.call('project', { action: 'save_owners', expectedRev: 1, base: next, rows: [replacement] });
-      expect(fresh).toMatchObject({ awaitingOwner: true, card: 'Update Subsystem Owner List?' });
-      expect((await p.executeApproval()).note).toContain('Saved the Subsystem Owner List at revision 2');
+      expect(fresh).toMatchObject({ awaitingOwner: true, card: 'Update Modules?' });
+      expect((await p.executeApproval()).note).toContain('Saved Modules at revision 2');
       const updated = output.parse(await p.call('project', { action: 'owners' }));
       expect(updated).toEqual({ configured: true, rev: 2, base: next, rows: [
         { ...replacement, counts: [{ pattern: 'db.write(', current: 0, ceiling: 0 }] },

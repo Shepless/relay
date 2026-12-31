@@ -13,17 +13,17 @@ type Readiness = RpcOutput<'project.onboarding'>;
 function ownerSetup({ ownersConfigured, hasCode }: Readiness) {
   if (ownersConfigured) return null;
   if (hasCode === false) return {
-    summary: 'The Subsystem Owner List can wait until you commit code.',
-    instruction: 'Defer the Subsystem Owner List until there is committed code. Leave owner setup pending.',
+    summary: 'You can set up modules once you commit code.',
+    instruction: 'Defer module setup until there is committed code.',
   };
   return {
     summary: hasCode === null
-      ? 'Relay couldn’t check for code. Lead will retry before drafting the Subsystem Owner List.'
-      : 'Lead will draft a Subsystem Owner List for your approval.',
+      ? 'Relay couldn’t check for code. Lead will retry before drafting modules.'
+      : 'Lead will draft modules for your approval.',
     instruction: [
-      'Read the Subsystem Owner List, revision and target with "project" "owners". If still unconfigured, use "draft_owners".',
-      'Report scan errors. Defer owner setup on error, without committed code or with an empty draft.',
-      'Otherwise, show me the exact proposed list and request my approval through "save_owners". Leave owner setup pending unless I approve and the save succeeds.',
+      'Read the current modules, revision and target with "project" "owners". If still unconfigured, use "draft_owners".',
+      'Report scan errors. Defer module setup on error, without committed code or with an empty draft.',
+      'Otherwise, show me the exact proposed list and request my approval through "save_owners". Leave module setup pending unless I approve and the save succeeds.',
     ].join(' '),
   };
 }

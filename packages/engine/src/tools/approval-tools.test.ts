@@ -232,7 +232,7 @@ test('owner updates show jobs, changes and literal rules in proposal order', asy
     io, { ...io, id: 'writes', job: 'File writes', protectedPatterns: ['write('] }, { ...core, job: 'Pure logic', paths: ['logic/'] },
   ] }, LEAD);
   expect(p.cards()[0]).toMatchObject({
-    title: 'Update Subsystem Owner List?',
+    title: 'Update Modules?',
     detail: [{ kind: 'note' }, { kind: 'list', items: [
       { label: 'File access', tag: 'unchanged' },
       { label: 'File writes', tag: 'added', lines: ['Paths: src/', 'Protected patterns: write(', 'Pure folders: None'] },
@@ -256,7 +256,7 @@ test('owner-approval-save preserves the previous list across a claimed interrupt
     return p.cards().at(-1)!.title;
   };
   const title = await ask(first);
-  expect(title).toBe('Remove all subsystem owners?');
+  expect(title).toBe('Remove all modules?');
   expect(first.cards().at(-1)?.detail).toEqual([
     { kind: 'note', text: `Revision ${saved.rev} · Base commit ${base}` },
     { kind: 'list', items: [{ label: 'File access', tag: 'removed', lines: [
@@ -266,7 +266,7 @@ test('owner-approval-save preserves the previous list across a claimed interrupt
   first.answer({ [title]: 'Cancel' });
   expect((await executeApproval(first.places, LEAD_CHAT)).ran).toEqual([]);
 
-  first.answer({ [await ask(first)]: 'Approve Owner List' });
+  first.answer({ [await ask(first)]: 'Approve Modules' });
   const write = ItemPayloads.prototype.write;
   const crash = vi.spyOn(ItemPayloads.prototype, 'write').mockImplementationOnce(function (this: ItemPayloads, ...args) {
     write.apply(this, args);
@@ -288,11 +288,11 @@ test('owner-approval-save preserves the previous list across a claimed interrupt
   expect(store.read()).toEqual(saved);
   const fresh = await ask(restarted);
   const competing = await ask(restarted, [{ ...row, job: 'Other job' }]);
-  restarted.answer({ [fresh]: 'Approve Owner List' });
+  restarted.answer({ [fresh]: 'Approve Modules' });
   const [once, duplicate] = await Promise.all([run(), run()]);
   expect(once.ran).toEqual([fresh]);
   expect(duplicate.ran).toEqual([]);
-  restarted.answer({ [competing]: 'Approve Owner List' });
+  restarted.answer({ [competing]: 'Approve Modules' });
   expect((await run()).note).toContain('failed: Owners or target changed');
   expect(store.read()).toEqual({ configured: true, rev: 2, base, rows: [] });
 });

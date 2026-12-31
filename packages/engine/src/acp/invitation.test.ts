@@ -41,7 +41,11 @@ test('a failed receipt rolls back the question and event, then a retry delivers 
   expect(readOnboarding(conn).state).toMatchObject({ completedAt: 42, ownersInvitedItemId: id });
   expect(changes.filter((table) => table === QUESTION_CARDS)).toHaveLength(1);
   const card = JSON.parse(payloads.read(id) ?? '{}') as Record<string, unknown>;
-  expect(card).toMatchObject({ questionKind: 'choice', state: 'open' });
+  expect(card).toMatchObject({
+    questionKind: 'choice', state: 'open',
+    title: 'Should I draft a list of this project’s modules for your review? It shows which part of the code handles each job.',
+    options: [{ label: 'Draft modules' }, { label: 'No thanks' }],
+  });
   payloads.write(id, JSON.stringify({ ...card, state: 'skipped' }));
   expect(events.all()).toEqual([{ subject: 'lead', id }]);
   await session.drain();

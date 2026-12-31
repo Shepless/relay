@@ -9,8 +9,8 @@ const ELIGIBLE = `SELECT 1 FROM turns t JOIN sessions s ON s.id = t.session_id
 
 const QUESTION = {
   sessionUpdate: 'question', questionKind: 'choice', state: 'open', answer: null,
-  title: 'Should I draft an owner list for your review? It shows which part of the code handles each job.',
-  options: [{ id: '1', label: 'Draft the owner list' }, { id: '2', label: 'No thanks' }],
+  title: 'Should I draft a list of this project’s modules for your review? It shows which part of the code handles each job.',
+  options: [{ id: '1', label: 'Draft modules' }, { id: '2', label: 'No thanks' }],
 } as const;
 
 /** The caller checks onboarding and repository readiness before entering this short write. */

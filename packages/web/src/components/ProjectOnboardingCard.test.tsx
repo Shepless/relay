@@ -30,6 +30,7 @@ test('a fresh repository shows what is ready, says why a start failed, and a ret
   await wire.answer('project.onboarding', readiness());
   expect(text()).toContain('Branchmain');
   expect(text()).toContain('Checks2 saved');
+  expect(text()).toContain('Lead will draft modules for your approval.');
   expect(text()).toContain('Living Docsnone yet');
   expect(text()).not.toContain('needs review');
   await press('Start onboarding with Lead');
@@ -67,7 +68,7 @@ test('a .relay/ folder the owner chose to ignore gets no legacy row and the fres
   expect(text()).not.toContain('.relay/');
   await press('Start onboarding with Lead');
   expect(deliver.mock.lastCall?.[0]).toContain('Onboard this repository');
-  expect(deliver.mock.lastCall?.[0]).not.toMatch(/Subsystem Owner List|draft_owners|save_owners/);
+  expect(deliver.mock.lastCall?.[0]).not.toMatch(/modules|draft_owners|save_owners/);
   expect(deliver.mock.lastCall?.[0]).not.toContain('.relay/');
 });
 

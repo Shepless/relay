@@ -57,18 +57,18 @@ export function OwnerList({ onDraft, ...actions }: Props) {
   function status() {
     return (
       <div role="status" className="flex flex-wrap items-center justify-between gap-2 empty:hidden max-md:px-4 text-sm text-muted-foreground">
-        {disabled ? 'Read-only. Reconnect to edit owners.' : deferred ? 'Waiting for code. Commit code to start setup.'
+        {disabled ? 'Read-only. Reconnect to edit modules.' : deferred ? 'Waiting for code. Commit code to start setup.'
           : scanning ? <>Scanning tracked code · 0 tokens<Button onClick={() => {
             request.current?.abort();
             request.current = null;
             setScan('cancelled');
           }}>Cancel</Button></>
-          : draft ? <>Draft only. Review before replacing the Owner List.
+          : draft ? <>Draft only. Review before replacing the current modules.
             <Button variant="primary" disabled={!saved.configured && !rows.length} onClick={e => setEditor({ row: null, trigger: e.currentTarget })}>Review draft</Button></>
           : scan === 'error' ? 'Couldn’t read the repository. Check access and try again.'
           : scan === 'cancelled' ? 'Scan cancelled. Nothing was saved.'
-          : scan === 'empty' ? 'No owners suggested. Add an owner manually.'
-          : !rows.length ? 'No owners yet. Draft a list from tracked code for 0 tokens.' : null}
+          : scan === 'empty' ? 'No modules suggested. Add a module manually.'
+          : !rows.length ? 'No modules yet. Draft a list from tracked code for 0 tokens.' : null}
       </div>
     );
   }
@@ -77,7 +77,7 @@ export function OwnerList({ onDraft, ...actions }: Props) {
     <section className="min-w-0 space-y-3 border-t border-hairline max-md:border-0 md:pt-5">
       <div className="flex flex-wrap items-center justify-between gap-3 max-md:px-4">
         <div>
-          <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold">Subsystem Owner List</h2>
+          <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold">Modules</h2>
           <p className="text-[13px] text-muted-foreground">New uses outside these paths fail the check.</p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -85,12 +85,12 @@ export function OwnerList({ onDraft, ...actions }: Props) {
             : <Button icon="scan" disabled={locked} onClick={start}>{scan === 'error' ? 'Try again' : 'Draft from repo'}</Button>}
           <Button icon="plus" disabled={locked || rows.length >= ENGINEERING_LIMITS.owners}
             onClick={e => setEditor({ trigger: e.currentTarget, row: { id: mintKey(), job: '', paths: [], protectedPatterns: [], pureRoots: [] } })}>
-            Add owner
+            Add module
           </Button>
         </div>
       </div>
       {status()}
-      {rows.length > 0 && <FlatGroup label={draft ? 'Proposed owners' : 'Approved owners'} count={rows.length} className="pt-0">
+      {rows.length > 0 && <FlatGroup label={draft ? 'Proposed modules' : 'Approved modules'} count={rows.length} className="pt-0">
         <FlatList>
           {rows.map((row, i) => {
             const count = draft ? 'Draft' : outside(saved.rows[i]!);

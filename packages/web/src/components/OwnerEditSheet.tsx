@@ -102,13 +102,13 @@ function Fields({ row, change, missing }: { row: SubsystemOwner; change: (row: S
   }] });
   return <>
     <SettingRow label="Job title" stacked>
-      <Input aria-label="Job title" placeholder="What does this code own?" value={row.job} onChange={e => change({ ...row, job: e.target.value })} />
+      <Input aria-label="Job title" placeholder="What does this module do?" value={row.job} onChange={e => change({ ...row, job: e.target.value })} />
     </SettingRow>
     <SettingRow label="Canonical paths" stacked hint="End folders with /. Press Enter after each entry.">
       <TagInput aria-label="Canonical paths" placeholder="Add file or folder" value={row.paths}
         isInvalid={path => missing.includes(path)} onChange={paths => change({ ...row, paths })} />
     </SettingRow>
-    <SettingRow label="Protected patterns" stacked hint="New matches outside the owner paths will fail the check.">
+    <SettingRow label="Protected patterns" stacked hint="New matches outside the module’s paths will fail the check.">
       <TagInput aria-label="Protected patterns" placeholder="Add call or import" value={row.protectedPatterns}
         onChange={protectedPatterns => change({ ...row, protectedPatterns })} />
     </SettingRow>
@@ -142,7 +142,7 @@ function prepare(row: Props['initial'], basis: Pick<Props['saved'], 'rev' | 'bas
     (row?.paths.includes(item.path) || row?.pureRoots.some(root => root.path === item.path))));
   const invalid = validation.ok ? null : validation.issues[0]!.message;
 
-  const title = !row ? 'Review draft' : existing ? 'Edit owner' : 'Add owner';
+  const title = !row ? 'Review draft' : existing ? 'Edit module' : 'Add module';
 
   return { index, existing, current, proposal, missing, invalid, title };
 }
@@ -200,17 +200,17 @@ export function OwnerEditSheet({ initial, draft, saved, disabled, onStage, onPre
   function buttonText() {
     if (staging) return 'Update draft';
     if (!preview) return row ? 'Review changes' : 'Check impacted uses';
-    if (draft || !saved.configured) return 'Approve Owner List';
-    return existing ? 'Save changes' : 'Save owner';
+    if (draft || !saved.configured) return 'Approve Modules';
+    return existing ? 'Save changes' : 'Save module';
   }
 
   function warning() {
     return <>
       {stale && <div role="alert" className="space-y-2">
-        <p>Owner List changed. Your edits are still here. Review the latest version before saving.</p>
+        <p>Modules changed. Your edits are still here. Review the latest version before saving.</p>
         {changed && !draft && current && <Details row={current} />}
         {changed && draft && <div>
-          <h3>Latest approved owners</h3>
+          <h3>Latest approved modules</h3>
           {saved.rows.map(item => <Details key={item.id} row={item} />)}
         </div>}
         {changed && <Button disabled={busy || disabled || !saved.base} onClick={() => {
@@ -252,7 +252,7 @@ export function OwnerEditSheet({ initial, draft, saved, disabled, onStage, onPre
   function errors() {
     return <>
       {missing.map(item => <p role="alert" className="text-destructive" key={item.job + item.path}>
-        Missing path for {item.job} · {item.path}. Commit the path first or update the owner.
+        Missing path for {item.job} · {item.path}. Commit the path first or update the module.
       </p>)}
       {invalid && <p role="alert" className="text-destructive">
         {!row?.job.trim() || !row.paths.length || !row.protectedPatterns.length ? 'Enter a job, at least one path and a protected pattern.'
@@ -270,8 +270,8 @@ export function OwnerEditSheet({ initial, draft, saved, disabled, onStage, onPre
       {body()}
       {errors()}
     </div>
-    <ConfirmModal open={confirm} title={`Remove ${basis.rows[index]?.job}?`} action="Remove owner"
-      message={staging ? 'This removes the job from the draft only.' : 'Relay will stop checking this job’s paths and patterns. The files will stay in the repository.'}
+    <ConfirmModal open={confirm} title={`Remove ${basis.rows[index]?.job}?`} action="Remove module"
+      message={staging ? 'This removes the module from the draft only.' : 'Relay will stop checking this module’s paths and patterns. The files will stay in the repository.'}
       onCancel={() => setConfirm(false)} onConfirm={() => submit(true)} />
   </Sheet>;
 }

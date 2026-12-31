@@ -1645,7 +1645,7 @@ test('arriving from the wizard with ?onboard=1 sends the onboarding brief once, 
   await act(async () => textButton('Try again').click());
   await answer('project.onboarding', { branch: 'main', ownersConfigured: false, hasCode: false, checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, migrationPending: false, pending: true, mode: 'paused', dismissedAt: null });
   expect(window.location.hash).toBe('#/p/p-a/lead');
-  expect(callOf('chat.send')?.call?.input).toMatchObject({ kind: 'message', sessionId: CHAT, text: expect.stringMatching(/Onboard this repository[\s\S]*Defer the Subsystem Owner List until there is committed code/) });
+  expect(callOf('chat.send')?.call?.input).toMatchObject({ kind: 'message', sessionId: CHAT, text: expect.stringMatching(/Onboard this repository[\s\S]*Defer module setup until there is committed code/) });
   expect(callOf('chat.send')?.call?.input).not.toMatchObject({ text: expect.stringMatching(/draft_owners|save_owners/) });
   expect(textButton('Starting…').disabled).toBe(true);
   await answer('chat.send', { ok: true });

@@ -289,11 +289,11 @@ test.each(['first message', 'approval answer', 'accepted invitation'])(
   await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Start here' });
   await engine.runner.sent(sessionId);
   const first = cards.get()!;
-  if (proposalTurn === 2) await answer(String(first.title), source === 'accepted invitation' ? 'Draft the owner list' : 'Cancel');
+  if (proposalTurn === 2) await answer(String(first.title), source === 'accepted invitation' ? 'Draft modules' : 'Cancel');
   const all = cards.all();
   expect(all).toHaveLength(proposalTurn);
   const proposal = all.at(-1)!;
-  expect(proposal.title).toBe('Approve Subsystem Owner List (1 owner)?');
+  expect(proposal.title).toBe('Approve Modules (1 module)?');
   const transcript = await rpc(engine, 'chat.transcript', { sessionId });
   expect(transcript.items?.find((item) => item.id === proposal.id)).toMatchObject({
     detail: [{ kind: 'note', text: expect.stringContaining(base) }, { kind: 'list', items: [{ label: 'File access', tag: 'added' }] }],

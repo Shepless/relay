@@ -41,7 +41,7 @@ import { ExitPresence } from '../ui/presence';
 export function Documents({ projectId }: { readonly projectId: string }) {
   const phone = useMediaQuery(BELOW_MD);
   const tab = useLocation().params.get('tab') === 'standards' ? 'standards' : 'files';
-  const tabs = <Tabs items={[{ value: 'files', label: 'Files' }, { value: 'standards', label: 'Standards & owners' }]}
+  const tabs = <Tabs items={[{ value: 'files', label: 'Files' }, { value: 'standards', label: 'Standards & modules' }]}
     value={tab} variant={phone ? 'touch' : 'bar'}
     onValueChange={next => navigate(projectHref(projectId, 'documents', { tab: next === 'files' ? undefined : next }))} />;
   const header = (actions?: ReactNode) => (
@@ -80,7 +80,7 @@ function ProjectStandards({ projectId }: { readonly projectId: string }) {
   const readHost = () => socket.call('global.rules', { op: 'standards' });
   const projectStandards = async (input: RpcInput<'global.rules'>) => {
     const result = await socket.call('roadmap.rules', input, projectId);
-    if (!('tokens' in result)) throw new Error('Expected project standards but received subsystem owners.');
+    if (!('tokens' in result)) throw new Error('Expected project standards but received modules.');
     return result;
   };
   const readProject = () => projectStandards({ op: 'standards' });
@@ -122,25 +122,25 @@ function ProjectOwners({ projectId }: { readonly projectId: string }) {
   const call = (input: RpcInput<'roadmap.rules'>) => socket.call('roadmap.rules', input, projectId);
   const list = async (input: Extract<RpcInput<'roadmap.rules'>, { op: 'owners' | 'saveOwners' }>) => {
     const result = await call(input);
-    if (!('configured' in result)) throw new Error('Expected the project owner list.');
+    if (!('configured' in result)) throw new Error('Expected the project modules.');
     return { ...result, rows: [...result.rows], missing: result.missing ?? [] };
   };
   const read = () => list({ op: 'owners' });
   const owners = useRemote(read);
-  const reload = () => owners.run(read, 'Could not read subsystem owners');
+  const reload = () => owners.run(read, 'Could not read modules');
 
   return <>
     {owners.failed && <div><ErrorNote {...owners.failed} /><Button size="sm" onClick={reload}>Retry</Button></div>}
     {owners.value ? <OwnerList saved={owners.value} disabled={!online}
       onDraft={async () => {
         const result = await call({ op: 'draftOwners' });
-        if (!('hasCode' in result)) throw new Error('Expected a draft owner list.');
+        if (!('hasCode' in result)) throw new Error('Expected a draft list of modules.');
         return result;
       }}
       onPreview={async (proposal, cursor) => {
         try {
           const result = await call({ op: 'previewOwners', ...proposal, ...(cursor && { cursor }) });
-          if (!('impacted' in result)) throw new Error('Expected an owner preview.');
+          if (!('impacted' in result)) throw new Error('Expected a module preview.');
           return result;
         } catch (error) {
           void reload();
@@ -160,7 +160,7 @@ function ProjectOwners({ projectId }: { readonly projectId: string }) {
           // A target change can arrive as an ordinary engine failure. Refresh without remounting the sheet.
           void reload();
           if (error instanceof RpcFailure && rawTextOf(error) === 'Missing or invalid owner path') {
-            throw new Error('An owner path is missing or invalid. Check that each file or folder is committed.');
+            throw new Error('A module path is missing or invalid. Check that each file or folder is committed.');
           }
           throw error;
         }

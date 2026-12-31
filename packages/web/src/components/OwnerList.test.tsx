@@ -45,6 +45,7 @@ test('a cancelled scan cannot replace the edited draft, which stays inert until 
   const pending = new Promise<void>(resolve => { finish = resolve; });
   const { onSave } = setup({ saved: { ...saved, configured: false, rows: [] },
     onDraft: vi.fn<Props['onDraft']>().mockReturnValueOnce(pending.then(() => ({ hasCode: true, rows: [owner] }))).mockResolvedValue({ hasCode: true, rows: [owner] }) });
+  expect(document.querySelector('h2')?.textContent).toBe('Modules');
   await click('Draft from repo');
   await click('Cancel');
   await click('Draft from repo');
@@ -55,13 +56,13 @@ test('a cancelled scan cannot replace the edited draft, which stays inert until 
   await click('Review draft');
   await click('Check impacted uses');
   expect(onSave).not.toHaveBeenCalled();
-  await click('Approve Owner List');
+  await click('Approve Modules');
   expect(onSave).toHaveBeenCalledExactlyOnceWith({ expectedRev: 2, base: saved.base, rows: [{ ...owner, job: 'Database' }] });
 });
 
 test('validates paths and pure restrictions and saves the exact preview without observations', async () => {
   const { onSave, onPreview } = setup();
-  await click('Add owner');
+  await click('Add module');
   edit('Job title', 'Logic');
   edit('Add to Canonical paths', '../bad');
   edit('Add to Protected patterns', 'compute(');
@@ -74,7 +75,7 @@ test('validates paths and pure restrictions and saves the exact preview without 
   await click('Review changes');
   await click('Next page');
   expect(onPreview.mock.calls[1]?.[1]).toBe('next');
-  await click('Save owner');
+  await click('Save module');
   const proposal = onPreview.mock.calls[0]![0];
   expect(proposal.rows).toEqual([owner, { id: expect.any(String), job: 'Logic', paths: ['logic/'],
     protectedPatterns: ['compute('], pureRoots: [{ path: 'logic/', forbiddenPatterns: ['fetch('] }] }]);
@@ -124,7 +125,7 @@ test('repairs missing owners together and allows confirmed last removal after a 
   ] };
   expect(onPreview).toHaveBeenCalledWith(proposal);
   expect(onSave).not.toHaveBeenCalled();
-  await click('Approve Owner List');
+  await click('Approve Modules');
   expect(onSave).toHaveBeenCalledExactlyOnceWith(proposal);
 
   onSave.mockClear();
@@ -136,6 +137,6 @@ test('repairs missing owners together and allows confirmed last removal after a 
   await click('Remove');
   expect(document.querySelector('[role=alertdialog]')).not.toBeNull();
   expect(onSave).not.toHaveBeenCalled();
-  await click('Remove owner');
+  await click('Remove module');
   expect(onSave).toHaveBeenCalledWith({ expectedRev: 4, base: saved.base, rows: [] });
 });

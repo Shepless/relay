@@ -625,7 +625,7 @@ function commandOutcome(command: string, { exitCode, stdout, stderr }: CommandRe
 
 function ownerProposal(args: Args) {
   const input = RPC_CATALOG['roadmap.rules'].input.parse({ ...args, op: 'saveOwners' });
-  if (input.op !== 'saveOwners') throw new Error('Expected an owner proposal');
+  if (input.op !== 'saveOwners') throw new Error('Expected a module proposal');
   return input;
 }
 
@@ -759,18 +759,18 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         const { expectedRev, base, rows } = ownerProposal(args);
         const current = await settingsHandlers(conn, places.repoDir)['roadmap.rules']({ op: 'owners' });
         if (!('configured' in current) || current.rev !== expectedRev || current.base !== base) {
-          throw new Error('Owners or target changed. Reload before saving.');
+          throw new Error('Modules or target changed. Reload before saving.');
         }
-        if (!current.configured && !rows.length) throw new Error('Approve at least one initial owner');
-        const title = !current.configured ? `Approve Subsystem Owner List (${rows.length} owner${rows.length === 1 ? '' : 's'})?`
-          : rows.length ? 'Update Subsystem Owner List?' : 'Remove all subsystem owners?';
+        if (!current.configured && !rows.length) throw new Error('Approve at least one initial module');
+        const title = !current.configured ? `Approve Modules (${rows.length} module${rows.length === 1 ? '' : 's'})?`
+          : rows.length ? 'Update Modules?' : 'Remove all modules?';
         const detail = ownerChanges(expectedRev, base, current.rows.map(({ counts: _counts, ...row }) => row), rows);
-        return { title, detail, approveLabel: 'Approve Owner List', args: { expectedRev, base, rows } };
+        return { title, detail, approveLabel: 'Approve Modules', args: { expectedRev, base, rows } };
       },
       async run(args) {
         const saved = await settingsHandlers(conn, places.repoDir)['roadmap.rules'](ownerProposal(args));
-        if (!('configured' in saved)) throw new Error('Could not confirm the owner list save');
-        return `Saved the Subsystem Owner List at revision ${saved.rev}.`;
+        if (!('configured' in saved)) throw new Error('Could not confirm that the modules were saved');
+        return `Saved Modules at revision ${saved.rev}.`;
       },
     },
     'project.remove': {
@@ -1105,7 +1105,7 @@ function claim(payloads: ItemPayloads, id: number, at: number, only?: ReadonlySe
 
 function claimAnswer(approval: PendingApproval) {
   return keyOf(approval) === 'project.save_owners'
-    ? 'Save unconfirmed. Check the current owner list and ask Lead for a fresh proposal if needed.'
+    ? 'Save unconfirmed. Check the current modules and ask Lead for a fresh proposal if needed.'
     : approval.approveLabel;
 }
 
