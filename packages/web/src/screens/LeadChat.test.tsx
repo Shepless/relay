@@ -63,7 +63,7 @@ function renderLeadChat(inShell = false) {
         <TransportProvider socket={socket}>
           <TooltipProvider>
             {inShell ? (
-              <AppShell location={parseHash('#/p/p-a/lead')} projectTitle="Alpha" sidebarHeader={<div>Context switcher</div>} version={null} updateTo={null}>
+              <AppShell location={parseHash('#/p/p-a/lead')} projectTitle="Alpha" attention={undefined} projectChoices={{ projects: [], error: null }} sidebarHeader={<div>Context switcher</div>} version={null} updateTo={null}>
                 <LeadChat projectId="p-a" />
               </AppShell>
             ) : (
@@ -447,6 +447,20 @@ test('on a phone a playbook run in the Agents sheet closes it and opens the play
   feedPlaybook(screen);
   expect(playbookSheet()?.textContent).toContain('Find the best launch week');
   act(() => screen.root.unmount());
+});
+test('the phone Lead header puts the global Inbox between the idle Agents count and Terminal', () => {
+  screenWidth(false, true);
+  const screen = renderLeadChat(true);
+  try {
+    const agents = button('Agents, 0 running');
+    expect(agents.textContent).toBe('0');
+    const inbox = button('Inbox');
+    expect(document.querySelectorAll('button[aria-label^="Inbox"]')).toHaveLength(1);
+    expect(agents.nextElementSibling).toBe(inbox);
+    expect(inbox.nextElementSibling).toBe(button('Terminal'));
+    act(() => inbox.click());
+    expect(inbox.getAttribute('aria-expanded')).toBe('true');
+  } finally { act(() => screen.root.unmount()); }
 });
 test('phone header shortcuts count what waits and runs, and each opens the one sheet on its tab, the address following', async () => {
   screenWidth(false, true);

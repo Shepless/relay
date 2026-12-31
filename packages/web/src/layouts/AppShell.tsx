@@ -88,7 +88,7 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
     : <NavRail {...sidebar} className="w-[var(--workspace-left)] border-r border-hairline" />;
 }
 
-export const ShellInbox = createContext({ open: false, strip: false, available: false });
+export const ShellInbox = createContext({ open: false, strip: false, trigger: null as ReactNode });
 
 export function AppShell(props: AppShellProps) {
   return 'attention' in props && props.projectChoices
@@ -106,10 +106,11 @@ function ConnectedShell(props: AppShellProps & { projectChoices: NonNullable<App
   const open = (scope: HomeScope) => setDrawer({ location, scope });
   const outdated = offline || choices.error !== null || entry.status === 'error' || !!all?.stale.length;
   const trigger = <InboxTrigger all={all} outdated={outdated} expanded={!!drawer} onOpen={() => open('all')} />;
+  const lead = location.kind === 'project' && location.screen === 'lead';
   const strip = projectAttentionStrip(all, location, projectTitle, open);
   return (
-    <ShellInbox.Provider value={{ open: !!drawer, strip: !!strip, available: true }}>
-      <Frame {...props} trigger={trigger} strip={strip} />
+    <ShellInbox.Provider value={{ open: !!drawer, strip: !!strip, trigger: lead ? trigger : null }}>
+      <Frame {...props} trigger={lead ? null : trigger} strip={strip} />
       <Sheet open={!!drawer} onOpenChange={shown => { if (!shown) setDrawer(null); }} title="Inbox" kind="inspector"
         className="max-md:h-[90dvh] md:w-[clamp(28rem,38vw,34rem)] md:max-w-none">
         <div className="min-w-0 px-4 pb-4 md:px-6">

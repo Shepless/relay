@@ -1,4 +1,3 @@
-import { cn } from '../ui/cn';
 import { Skeleton } from '../components/relay/Extras';
 import { recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { ShellInbox } from '../layouts/AppShell';
@@ -1022,9 +1021,9 @@ function ChatHeader({ onSearch, rail }: ChatHeaderProps) {
         floating={!inbox.strip}
         title={<h1 className="sr-only">Lead</h1>}
         actions={
-          <div className={cn('flex shrink-0 items-center gap-1.5', inbox.available && '[&>button[title=Inbox]]:hidden')}>
+          <div className="flex shrink-0 items-center gap-1.5">
             {onSearch && <IconButton variant="toolbar" icon="search" label="Search this chat" size="md" onClick={onSearch} />}
-            {!docked && <LeadShortcuts projectId={rail.projectId} runningAgents={rail.runningAgents} onPick={panel.show} />}
+            {docked ? inbox.trigger : <LeadShortcuts inbox={inbox.trigger} projectId={rail.projectId} runningAgents={rail.runningAgents} onPick={panel.show} />}
           </div>
         }
       />

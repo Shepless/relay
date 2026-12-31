@@ -1,5 +1,5 @@
 import { type InboxCursor, type InboxItem, type RpcOutput, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
-import { lazy, Suspense, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
+import { lazy, Suspense, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
@@ -264,25 +264,32 @@ function RunningCount({ count }: { readonly count: number }) {
 }
 
 interface LeadShortcutsProps {
+  readonly inbox: ReactNode;
   readonly projectId: string;
   readonly runningAgents: readonly RunningAgent[];
   readonly onPick: (tab: LeadTab) => void;
 }
 
 /** Below `xl`, in the header: one button for each of the sheet's tabs. */
-export function LeadShortcuts({ projectId, runningAgents, onPick }: LeadShortcutsProps) {
+export function LeadShortcuts({ inbox, projectId, runningAgents, onPick }: LeadShortcutsProps) {
   const { activeCount } = useRailFacts(projectId, runningAgents);
-  const { high } = useRailInbox(projectId);
   return (
     <>
-      <Button variant="toolbar" icon="bot" title="Agents" aria-label={activeCount ? `Agents, ${activeCount} running` : 'Agents'} onClick={() => onPick('agents')}>
-        <RunningCount count={activeCount} />
+      <Button variant="toolbar" icon="bot" title="Agents" aria-label={`Agents, ${activeCount} running`} onClick={() => onPick('agents')}>
+        <span className="rounded-full bg-info/15 px-1.5 text-xs text-info tabular-nums">{activeCount}</span>
       </Button>
-      <Button variant="toolbar" icon="inbox" title="Inbox" aria-label={high ? `Inbox, ${high} high priority` : 'Inbox'} onClick={() => onPick('inbox')}>
-        <HighCount count={high} />
-      </Button>
+      {inbox ?? <ProjectInboxShortcut projectId={projectId} onPick={onPick} />}
       <IconButton variant="toolbar" icon="terminal" label="Terminal" onClick={() => onPick('terminal')} />
     </>
+  );
+}
+
+function ProjectInboxShortcut({ projectId, onPick }: Pick<LeadShortcutsProps, 'projectId' | 'onPick'>) {
+  const { high } = useRailInbox(projectId);
+  return (
+    <Button variant="toolbar" icon="inbox" title="Inbox" aria-label={high ? `Inbox, ${high} high priority` : 'Inbox'} onClick={() => onPick('inbox')}>
+      <HighCount count={high} />
+    </Button>
   );
 }
 
