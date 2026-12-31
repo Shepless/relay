@@ -73,6 +73,14 @@ export const told = (...args: Parameters<typeof describeProblem>): string => {
 
 const summaryOr = (summary: string, fallback: string): string => summary.trim() || fallback;
 
+function exhaustionReason(detail: Extract<HoldDetail, { code: 'escalation_exhausted' }>, step: string): string {
+  if (!detail.repeatedClass) return told('step_failed_repeatedly', { step, attempts: detail.attempts });
+  const cause = detail.repeatedClass.lane === 'check'
+    ? 'The same check failed three times in a row.'
+    : 'The same issue blocked three reviews in a row.';
+  return `${cause} Rethink the root cause before trying another fix.`;
+}
+
 /** The one plain sentence each structured hold is told to the owner in; no step slug, family or runner key appears raw. */
 function sentenceOf(detail: HoldDetail): string {
   const step = stepLabel(stepNameOf(detail));
@@ -90,7 +98,7 @@ function sentenceOf(detail: HoldDetail): string {
     case 'needs_decision':
       return summaryOr(detail.summary, 'A decision is needed before the slice can go on.');
     case 'escalation_exhausted':
-      return told('step_failed_repeatedly', { step, attempts: detail.attempts });
+      return exhaustionReason(detail, step);
     case 'baseline_failing':
       return summaryOr(detail.summary, 'The main branch fails its checks, so new work can’t be checked against it.');
     case 'check_did_not_run':
