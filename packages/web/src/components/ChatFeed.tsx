@@ -486,8 +486,9 @@ const finished = (meta: TurnMeta | undefined): boolean => meta !== undefined && 
  * that the turn is the latest asked.
  */
 function offersFor(exchange: Exchange | undefined, turns: ReadonlyMap<number, TurnMeta>, running: boolean, actions: TurnActions): Offers | null {
-  const prompt = exchange?.prompt ?? null;
-  if (exchange === undefined || running || exchange.streaming || prompt === null || prompt.turnId === null || prompt.answers?.length) return null;
+  if (exchange === undefined || running || exchange.streaming) return null;
+  const { prompt } = exchange;
+  if (prompt === null || prompt.turnId === null || prompt.answers?.length) return null;
   const turnId = currentTurn(exchange.items, prompt.turnId, turns);
   const meta = turns.get(turnId);
   if (meta?.replacedKind != null) return null;
