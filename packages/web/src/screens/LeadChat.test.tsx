@@ -1623,7 +1623,7 @@ test('arriving from the wizard with ?onboard=1 sends the onboarding brief once, 
   await act(async () => void screen.say({ type: 'rpc.error', callId: callOf('project.onboarding')?.callId, error: { code: 'failed', message: 'The project is starting.' } }));
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
   await act(async () => textButton('Try again').click());
-  await answer('project.onboarding', { branch: 'main', checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, migrationPending: false, pending: true, mode: 'paused', dismissedAt: null });
+  await answer('project.onboarding', { branch: 'main', ownersConfigured: false, hasCode: true, checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, migrationPending: false, pending: true, mode: 'paused', dismissedAt: null });
   expect(window.location.hash).toBe('#/p/p-a/lead');
   expect(callOf('chat.send')?.call?.input).toMatchObject({ kind: 'message', sessionId: CHAT, text: expect.stringContaining('Onboard this repository') });
   expect(textButton('Starting…').disabled).toBe(true);

@@ -5,7 +5,7 @@ import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { ProjectOnboardingCard, useProjectOnboarding } from './ProjectOnboardingCard';
 
 const readiness = (over: object = {}) => ({
-  branch: 'main', checksCount: 2, worktreeEnv: true, livingDocsCount: 0, legacyRelay: null, migrationPending: false, pending: true, mode: 'paused', dismissedAt: null, ...over,
+  branch: 'main', ownersConfigured: false, hasCode: true, checksCount: 2, worktreeEnv: true, livingDocsCount: 0, legacyRelay: null, migrationPending: false, pending: true, mode: 'paused', dismissedAt: null, ...over,
 });
 const LEGACY = { releaseFile: true, knowledgeCount: 6, files: [] };
 
