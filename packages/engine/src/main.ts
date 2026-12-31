@@ -179,7 +179,7 @@ const architecture = new ArchitectureService({
   onTurnUsage,
 });
 const integrations = new ProjectIntegrationsStore(conn);
-// Playbooks: thinking workflows run once on an objective from a chat, their steps' reports kept beside the roadmap's records.
+// Owner, Lead and trigger runs share the dispatcher’s Primary Lead listener for terminal results.
 const playbooks = new PlaybookRunner({
   conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases, onAuthFailed, onTurnUsage, externalMcp: external,
 });

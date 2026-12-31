@@ -5,8 +5,10 @@ import { BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
+import { EventDispatcher } from '../events/dispatcher';
+import { listeners } from '../events/listeners';
 import { ensureRecordIndex, recentRecords } from '../files/record-index';
 import { subscription } from '../routing/fixture';
 import { composeTools } from '../tools/actions';
@@ -91,19 +93,31 @@ const gate = step('approve', { step_type: 'gate', role: null, adapter: 'owner-ga
 function playbooks(steps: WorkflowStep[], onStep: (name: string, keep: (action: string, args: object) => Promise<unknown>) => Promise<unknown> | void) {
   const { dir, conn } = project();
   const recordsDir = join(dir, 'records');
-  const mailed: string[] = [];
+  const blobs = new BlobStore(join(dir, 'blobs'));
   const keep = (type: 'report' | 'design') => async (args: Readonly<Record<string, unknown>>) =>
     ({ path: await keepRecord(conn, recordsDir, type, String(args.title), String(args.markdown ?? args.html)) });
   const server = new ToolServer(composeTools({}, { artifact: { write_report: keep('report'), save_design: keep('design') } }));
   const flow: Workflow = { ...workflow('research'), id: 'wf-pb', slug: 'pb', title: 'Probe', steps };
   const runner = new PlaybookRunner({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), recordsDir, snapshots: snapshots(flow), tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    conn, blobs, recordsDir, snapshots: snapshots(flow), tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     worktrees: { project: { repoDir: dir }, removeForRun: () => Promise.resolve() } as never,
     spawn: scripted(async (token, prompt) => onStep(/Do step "([^"]+)"/.exec(prompt)![1]!, (action, args) => server.call(token, 'artifact', { action, ...args }))),
-    onMail: (sessionId) => mailed.push(sessionId),
   });
   cleanups.push(() => runner.close());
-  return { conn, recordsDir, runner, mailed };
+  const deliver = async () => {
+    expect(mailedChats(conn)).toEqual([]);
+    const dispatcher = new EventDispatcher(conn, blobs, listeners(conn, blobs));
+    vi.useFakeTimers();
+    try {
+      dispatcher.start();
+      await vi.advanceTimersByTimeAsync(1);
+    } finally {
+      await dispatcher.drain();
+      vi.useRealTimers();
+    }
+    return mailedChats(conn);
+  };
+  return { conn, recordsDir, runner, deliver };
 }
 
 test('a running playbook, its gate, a revision and its outcome all follow a handover, on one card in the successor', async () => {
@@ -120,10 +134,10 @@ test('a running playbook, its gate, a revision and its outcome all follow a hand
 
   // the old chat's card stays as it was at the handover
   expect(cards(h.conn, playbookCardKey(runId))).toEqual({ [OLD]: 'running', [NEW]: 'completed' });
-  expect([mailedChats(h.conn), h.mailed]).toEqual([[NEW, NEW, NEW], [NEW, NEW, NEW]]);
+  expect(await h.deliver()).toEqual([NEW]);
 });
 
-test('owner-run and triggered playbooks gated at a handover settle in the successor, mailing no one and keeping their trigger', async () => {
+test('owner-run and triggered playbooks gated at a handover settle in the successor, reporting only the completed run and keeping their trigger', async () => {
   const h = playbooks([gate], () => undefined);
   h.conn.db.exec(`INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, created_at, updated_at)
     VALUES ('t1', 'pb', 'Go', 'release_shipped', 1, 1)`);
@@ -136,7 +150,9 @@ test('owner-run and triggered playbooks gated at a handover settle in the succes
   await waitUntil(ended(h.conn, owned));
 
   expect([cards(h.conn, playbookCardKey(owned))[NEW], cards(h.conn, playbookCardKey(triggered))[NEW]]).toEqual(['completed', 'stopped']);
-  expect([Object.keys(cards(h.conn, playbookCardKey(owned))), h.mailed]).toEqual([[OLD, NEW], []]);
+  expect(Object.keys(cards(h.conn, playbookCardKey(owned)))).toEqual([OLD, NEW]);
+  expect(await h.deliver()).toEqual([NEW]);
+  expect(h.conn.prepare('SELECT body FROM agent_mail').get()?.body).toContain(owned);
   expect(h.conn.prepare('SELECT trigger_id AS trigger, lead_session_id AS chat FROM runs WHERE id = ?').get(triggered)).toEqual({ trigger: 't1', chat: NEW });
 });
 

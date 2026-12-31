@@ -4,14 +4,14 @@
 // progress is one notice card (`playbook:<runId>`) in the chat that owns the run (`runs.lead_session_id`: the one it was started
 // from, until a handover moves it), written whole in one statement on each change. The owner is read at every write and never held
 // across an await, so ongoing work follows a handover. Everything a restart needs is in `project.db`: a restarted engine resumes each open run at its first step not yet
-// succeeded. Its copy is removed whenever it stops being driven, and only a run Lead started mails Lead its outcome. A run a
-// trigger started (`runTriggered`) has its card in the project's Lead chat when one is open, and wakes no one. A `gate` step
+// succeeded. Its copy is removed whenever it stops being driven, and every success or failure goes through the outbox to Primary Lead.
+// A triggered run has its card in the project's Lead chat when one is open. A `gate` step
 // parks the run (`runs.state = 'awaiting_gate'`) with no dispatch open and no lease held, so the watchdog never reaps an
 // overnight wait and the engine may hibernate; the owner's answer (`resolveGate`) or a stop is what moves it on. The owner may
 // also send the step before the gate back (`revise`): that step's succeeded dispatch becomes `outcome = 'revised'`, the gate
 // keeps their note as a `revised` dispatch of its own, and the redo is handed both, so a restart in the redo resumes the same way.
 import { enabledSteps, isId, withoutRepeatedSlots, type DispatchHandoffKind, isModelStepType, playbookCardKey, stepOutputOf, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { DomainEventsStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { liveLeadChatSql } from '../acp/usage-sync';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
@@ -27,7 +27,7 @@ import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
 import { availabilityOf, briefOf, lastWords, OUTPUT_DONE, promptOf, runCheck, turnUsage } from './adapters';
-import { captureMail, keepMail } from './mail';
+import { leadTarget } from './mail';
 import { saveNoticeCard } from './notice-card';
 import { doneSteps, laneLabel, parkedGate, type Handed, type ParkedGate } from './parked-gate';
 import { lanesOf, roundOf, type LaneDetail } from './playbook-steps';
@@ -52,6 +52,7 @@ interface PlaybookRunnerOptions {
   readonly snapshots: () => Snapshots;
   /** Where a step's reports are kept, as `artifact` keeps them. */
   readonly recordsDir: string;
+  /** Accepted by the trigger fixture. Only outbox settlement can wake Lead. */
   readonly onMail?: (sessionId: string) => void;
   /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
@@ -153,7 +154,7 @@ const OPEN_RUNS = `SELECT id FROM runs WHERE ended_at IS NULL AND state <> 'awai
   ORDER BY created_at`;
 const PARK_RUN = "UPDATE runs SET state = 'awaiting_gate', updated_at = ? WHERE id = ? AND ended_at IS NULL AND state <> 'awaiting_gate'";
 const UNPARK_RUN = "UPDATE runs SET state = 'active', updated_at = ? WHERE id = ? AND ended_at IS NULL AND state = 'awaiting_gate'";
-const END_RUN = 'UPDATE runs SET state = ?1, updated_at = ?2, ended_at = ?2 WHERE id = ?3 AND ended_at IS NULL';
+const END_RUN = 'UPDATE runs SET state = ?1, updated_at = ?2, ended_at = ?2 WHERE id = ?3 AND ended_at IS NULL RETURNING id';
 /** What owner revisions left, in order: a step's output they sent back, and the gate dispatch holding their note. */
 const REVISED_STEPS = `SELECT step_name AS step, summary, runner_kind AS runner, model_id AS model,
     json_extract(config_json, '$.round') AS round, json_extract(config_json, '$.lane') AS lane
@@ -370,7 +371,7 @@ export class PlaybookRunner {
     }
     await this.discardCopy(runId);
     const run = this.load(runId);
-    if (run) this.finish(run, this.cardOf(run), 'stopped', STOP_REASON[actor], actor !== 'lead');
+    if (run) this.finish(run, this.cardOf(run), 'stopped', STOP_REASON[actor]);
   }
 
   /** Drives every open playbook run not driven now: after a restart, each resumes at its first step not yet succeeded. Called once the host's snapshots are in. */
@@ -432,9 +433,9 @@ export class PlaybookRunner {
       if (doneNames.has(step.step_name)) continue;
       if (driven.abort.signal.aborted) return;
       if (step.step_type === 'gate') {
-        // Release the run before parking: enterGate's callbacks may settle the gate at once, and that resume must start a fresh driver.
+        // Release the run before parking: commit listeners may settle the gate at once, and that resume must start a fresh driver.
         this.driving.delete(runId);
-        this.enterGate(run, card, step, done);
+        this.enterGate(run, card, step);
         return;
       }
       mark(step.step_name, { status: 'running', startedAt: this.now(), endedAt: null, runner: null, model: null, effort: null });
@@ -447,40 +448,25 @@ export class PlaybookRunner {
         return;
       }
       if (outcome.kind === 'failed') {
-        this.finish(run, this.withLanes(card), 'failed', `Step ${step.step_name} failed: ${outcome.reason}`);
+        this.finish(run, this.withLanes(card), 'failed', `Step ${step.step_name} failed: ${outcome.reason}`, done);
         return await this.discardCopy(runId);
       }
       done.push(...outcome.handed);
       mark(step.step_name, { status: 'succeeded', artifacts: outcome.artifacts, endedAt: this.now() });
     }
-    this.finish(run, card, 'completed', null);
+    this.finish(run, card, 'completed', null, done);
     await this.discardCopy(runId);
   }
 
-  /**
-   * Parks the run at gate `step`: the run and its card say so in one transaction, with no dispatch open and no lease held, so
-   * the wait survives the watchdog, a restart and hibernation. Only the call that parks it tells Lead (when Lead started it) and
-   * the owner; a run already parked changes nothing.
-   */
-  private enterGate(run: Run, card: PlaybookCard, step: WorkflowStep, done: readonly Handed[]): void {
+  /** Inbox reads the parked run directly. No dispatch or lease stays open during the wait. */
+  private enterGate(run: Run, card: PlaybookCard, step: WorkflowStep): void {
     const at = this.now();
-    const parked = this.conn.transaction((): { sessionId: string | null } | null => {
-      if (Number(this.conn.prepare(PARK_RUN).run(at, run.runId).changes) === 0) return null;
+    this.conn.transaction(() => {
+      if (Number(this.conn.prepare(PARK_RUN).run(at, run.runId).changes) === 0) return;
       this.conn.changed('runs', run.runId);
-      const sessionId = this.sessionOf(run.runId);
       const steps = card.steps.map((each) => (each.name === step.step_name ? { ...each, status: 'waiting' as const, startedAt: each.startedAt ?? at, endedAt: null } : each));
       this.saveCard({ ...card, state: 'awaiting_gate', steps }, at);
-      if (run.playbook.initiatedBy === 'lead' && sessionId !== null) {
-        const revision = parkedGate(this.conn, run.runId)!.revision;
-        const left = handoffOf(done, this.options.recordsDir);
-        const head = `Playbook "${run.playbook.title}" (run ${run.runId}) is waiting for the owner at its gate ${step.step_name}; it carries on when they approve it, or stops.`;
-        keepMail(this.conn, { runId: run.runId, from: null, to: sessionId, kind: 'report', eventKey: `gate:${run.runId}:${step.step_name}:${revision}`, body: left ? `${head}\n\n${left}` : head, at }, this.options.blobs);
-      }
-      return { sessionId };
     });
-    if (!parked) return;
-    const { sessionId } = parked;
-    if (sessionId !== null && isId('session', sessionId) && run.playbook.initiatedBy === 'lead') this.options.onMail?.(sessionId);
   }
 
   /**
@@ -503,7 +489,7 @@ export class PlaybookRunner {
     }
     if (!approve) {
       const { run, gate } = this.waitingGate(runId);
-      this.finish(run, this.cardOf(run), 'stopped', trimmed ? `Stopped at ${gate.step_name}: ${trimmed}` : STOP_REASON[actor], actor !== 'lead');
+      this.finish(run, this.cardOf(run), 'stopped', trimmed ? `Stopped at ${gate.step_name}: ${trimmed}` : STOP_REASON[actor]);
       await this.discardCopy(runId);
       return;
     }
@@ -789,34 +775,32 @@ export class PlaybookRunner {
     return copy;
   }
 
-  /** Ends the run as `state` with its card, and mails Lead how it ended (what its steps left, on completion) when Lead started it and `notify`. */
-  private finish(run: Run, card: PlaybookCard, state: RunState, error: string | null, notify = true): void {
+  /** Only the transaction that ends the run may publish its outcome. */
+  private finish(run: Run, card: PlaybookCard, state: RunState, error: string | null, done: readonly Handed[] = []): void {
     const at = this.now();
     const settled: PlaybookCard = {
       ...card, state, error: error === null ? null : clip(error, CARD_TEXT_BYTES),
       steps: card.steps.map((each) => (each.status === 'running' || each.status === 'waiting' ? { ...each, status: state === 'stopped' ? 'stopped' : 'failed', endedAt: at } : each)),
     };
-    const ended = this.conn.transaction((): { mailedTo: string | null } | null => {
-      if (Number(this.conn.prepare(END_RUN).run(state, at, run.runId).changes) === 0) return null;
-      this.conn.changed('runs', run.runId);
-      const sessionId = this.sessionOf(run.runId);
+    const { runId } = run;
+    let endedId: string | null = null;
+    const commit = (publish?: () => void) => this.conn.transaction(() => {
+      const row = this.conn.prepare(END_RUN).get(state, at, runId);
+      if (!row) return;
+      endedId = String(row.id);
+      this.conn.changed('runs', runId);
       this.saveCard(settled, at);
-      if (!notify || run.playbook.initiatedBy !== 'lead' || sessionId === null) return { mailedTo: null };
-      const mail = { eventKey: `playbook:${run.runId}`, to: sessionId, body: this.outcomeNote(run, state, error), at };
-      if (state === 'stopped') keepMail(this.conn, { ...mail, runId: run.runId, from: null, kind: 'report' }, this.options.blobs);
-      else captureMail(this.conn, { kind: `playbook.${state}` }, run.runId, mail, this.options.blobs);
-      return { mailedTo: sessionId };
+      publish?.();
     });
-    // A run already ended (stopped, say, before a step in flight failed) is no news: only the call that ends it tells anyone.
-    if (ended === null) return;
-    if (ended.mailedTo !== null) this.options.onMail?.(ended.mailedTo);
-  }
+    if (state === 'stopped') return commit();
 
-  private outcomeNote(run: Run, state: RunState, error: string | null): string {
-    const head = `Playbook "${run.playbook.title}" (run ${run.runId}) ${state}${error === null ? '.' : `: ${error}`}`;
-    if (state !== 'completed') return head;
-    const left = handoffOf(doneSteps(this.conn, run.runId), this.options.recordsDir);
-    return left ? `${head}\n\n${left}` : head;
+    const head = `Playbook "${run.playbook.title}" (run ${runId}) ${state}${settled.error === null ? '.' : `: ${settled.error}`}`;
+    const left = handoffOf(done, this.options.recordsDir);
+    const events = new DomainEventsStore(this.conn, this.options.blobs);
+    events.withPrepared({
+      kind: `playbook.${state}`, subject: runId, occurrence: runId, occurredAt: at, schemaVersion: 1,
+      payload: { summary: left ? `${head}\n\n${left}` : head },
+    }, { expected: runId, current: () => endedId }, record => commit(() => record([leadTarget])));
   }
 
   private load(runId: string): Run | undefined {
