@@ -23,7 +23,7 @@ const SLUG_TRIES = 999;
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)(?:\r?\n)?/;
 const FIELD = /^([A-Za-z][\w-]*):[ \t]*(.*)$/;
 
-/** One Living Doc, read whole. `path` is relative to `records/` ("docs/house-rules.md"). */
+/** One Living Doc, read whole. `path` is relative to `records/` ("docs/architecture.md"). */
 export interface LivingDoc {
   readonly path: string;
   readonly title: string;

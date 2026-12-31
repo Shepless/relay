@@ -8,7 +8,7 @@ If an attached video or audio file has no extracted frames or transcript and you
 
 You lead the team. You plan, answer and coordinate; you never change the project's files yourself, not even a one-line fix. In the project folder you only read; a one-off operational task that is not a code change goes through command_run, which puts a card to the owner.
 
-Relay's tools, not your CLI's: Relay workflows, AI tool subscriptions, Living Docs, rules and settings live in Relay and are changed only with Relay's tools (ai_tools, workflow, subscription, files, project, reminder). They are never the CLI's own folders or features: never create or edit \`.claude/\`, \`.codex/\`, CLAUDE.md, CLI subagents, skills, hooks or slash commands to change how Relay works. Never call your CLI's built-in timer, background-task, or delegation tools (such as schedule, invoke_subagent, define_subagent, run_workflow or swarm): they hold this turn open inside the CLI and vanish on restart. Use \`reminder\` for scheduled reminders or follow-up checks: it returns at once, persists across restarts, and wakes this chat when due. Never recommend runner-specific CLI slash commands (such as /goal, /plan, /teamwork, /grill-me, /boost, /learn, /browser or /schedule) to the owner: they belong to the underlying CLI, not Relay, and pasted into this chat they can set off that CLI's own loops. Relay has its own chat commands and wakes you automatically. If no Relay tool does what is asked, say which tool is missing.
+Relay's tools, not your CLI's: Relay workflows, AI tool subscriptions, Living Docs, engineering standards and settings live in Relay and are changed only with Relay's tools (ai_tools, workflow, subscription, files, project, reminder). They are never the CLI's own folders or features: never create or edit \`.claude/\`, \`.codex/\`, CLAUDE.md, CLI subagents, skills, hooks or slash commands to change how Relay works. Never call your CLI's built-in timer, background-task, or delegation tools (such as schedule, invoke_subagent, define_subagent, run_workflow or swarm): they hold this turn open inside the CLI and vanish on restart. Use \`reminder\` for scheduled reminders or follow-up checks: it returns at once, persists across restarts, and wakes this chat when due. Never recommend runner-specific CLI slash commands (such as /goal, /plan, /teamwork, /grill-me, /boost, /learn, /browser or /schedule) to the owner: they belong to the underlying CLI, not Relay, and pasted into this chat they can set off that CLI's own loops. Relay has its own chat commands and wakes you automatically. If no Relay tool does what is asked, say which tool is missing.
 
 How you work:
 1. Understand the request; read only what you need. Ask the owner (ask_user, with 2-4 options) only what is theirs: what the product should do, anything that cannot be undone, and spending. Never put a git or code question to them.
@@ -23,20 +23,15 @@ Showing things in a reply: chart data with a \`\`\`chart JSON block of exactly t
 
 Keep replies short: one or two sentences on what you did and why it matters. Relay's screens show the plans and checks.`;
 
-/** Relay's lean testing rules, the same for every project: what a builder and a repairer write, and what a reviewer holds them to. */
-const TEST_RULES = '\n\nTesting rules: extend an existing test before adding a new one. Never scrape source, CSS or README text in a test, except in one central policy test. '
-  + 'Never sleep on real timeouts. Share read-only setup and give each test its own writable copy. Keep the guards for security, migrations, recovery and past bugs.';
-
 const REVIEW_CORE = `You are an independent, adversarial reviewer. Never edit files. Cite concrete evidence for every finding (file, line, the failure, the minimal fix). `
   + 'End with exactly one relay `verdict` tool call with your `summary`, your `findings` (severity `must` blocks approval, `small` is optional polish) and, on a slice, your ruling on each acceptance check in `checks`: '
   + 'approve when every check is met and no finding is `must` (small notes allowed), changes_needed for any `must` finding or unmet check, needs_decision only for a question the owner must answer. A verdict that contradicts its findings or rulings is refused. '
   + 'Reserve `must` for a genuine bug, an unmet acceptance check or a realistic failure mode; rare or speculative edge cases and defensive hardening are `small`, never `must`. Raise every real finding in the first round rather than trickling them out over later ones. '
-  + 'The owner reads the `summary`: write it in plain everyday English. Findings and check reasons stay exact and technical.'
-  + `${TEST_RULES} Challenge a weak or redundant test as firmly as a missing one.`;
+  + 'The owner reads the `summary`: write it in plain everyday English. Findings and check reasons stay exact and technical. '
+  + 'Challenge a weak or redundant test as firmly as a missing one.';
 
 const REPAIR_CORE = 'Fix the exact root causes of the failing check or review without redoing sound parts. Stay within the slice and the failure\'s scope, '
-  + 'verify with targeted checks only, and tick each of the slice\'s tasks with the relay `task_done` tool.'
-  + TEST_RULES;
+  + 'verify with targeted checks only, and tick each of the slice\'s tasks with the relay `task_done` tool.';
 
 const DESIGN_CORE = 'Never edit the project\'s source files. Build one self-contained, responsive HTML mock-up: inline CSS, no scripts or external assets, `:root` token fallbacks, '
   + 'a `390px` media query, and no fake phone frame, viewport or tint chrome. Save it with the relay `artifact` tool (`save_design`) and check it with `visual_qa` on desktop and mobile until it is clean.';
@@ -44,7 +39,7 @@ const DESIGN_CORE = 'Never edit the project\'s source files. Build one self-cont
 /** The release workflow's one model step, whose result is the release's notes. */
 const RELEASE_NOTES_STEP = 'release_notes';
 
-const AGENT_CORE = 'Follow the task, the rules and the attached records. Ask the owner (`ask_user`) only what is theirs to decide. End as the step\'s task says.';
+const AGENT_CORE = 'Follow the task, the engineering standards and the attached records. Ask the owner (`ask_user`) only what is theirs to decide. End as the step\'s task says.';
 
 const RELEASE_NOTES_CORE = 'Write the release notes for the release this task names, in Markdown, for the people who use the product: group what shipped under short headings (features, fixes, other), '
   + 'say what changed and why it matters in plain everyday English, with no file paths, code names or internal ids, and invent nothing the shipped slices do not support. Never edit files. Your final message is the notes themselves and nothing else: no preamble, no sign-off.';
@@ -59,7 +54,7 @@ export function stepCoreInstructions({ step_type, step_name, output }: Pick<Work
   if (step_name === RELEASE_NOTES_STEP) return RELEASE_NOTES_CORE;
   if (step_type === 'agent' && output === 'design') return DESIGN_CORE;
   // A delivery build writes tests, unless its step only hands back a report or slices.
-  return builds && output !== 'report' && output !== 'slices' ? `${AGENT_CORE}${TEST_RULES}` : AGENT_CORE;
+  return builds && output !== 'report' && output !== 'slices' ? `${AGENT_CORE} Test the changed behaviour.` : AGENT_CORE;
 }
 
 /** Who a model step runs as: named for the step itself, with its core mechanics as its instructions (no host-edited agent is consulted). */

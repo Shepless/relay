@@ -15,7 +15,7 @@ const modelSwitchHandoff = object({
   carriedSummary: optional(string()),
   /** Set when the full carried text is kept in `blobs/`; read lazily through `chat.itemBlob`. */
   handoffBlobHash: optional(name),
-  /** The house rules and Living Docs the fresh session was given. */
+  /** Labels for engineering standards and Living Docs included in the fresh session. */
   attachedDocs: array(name),
   strategy: handoffStrategy,
 });

@@ -91,7 +91,8 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
   await waitUntil(() => sliceRow(engine.conn, 's-check').state === 'completed');
 
   expect(prompts[0]).toContain('Recent passing run took 95 s');
-  expect(prompts[0]).toContain('Testing rules: extend an existing test'); // the owner renamed this builder
+  expect(prompts[0]).toContain('Test the changed behaviour');
+  expect(prompts[0]).not.toContain('Testing rules:');
   expect(engine.conn.prepare('SELECT command, outcome FROM check_runs WHERE slice_id = ?').all('s-check')).toEqual([{ command: 'true', outcome: 'passed' }]);
   expect(engine.conn.prepare("SELECT step_name FROM step_dispatches WHERE step_name IN ('test', 'merge')").all()).toEqual([{ step_name: 'merge' }]);
   expect(engine.conn.prepare('SELECT check_key, met FROM acceptance_checks WHERE slice_id = ? ORDER BY position').all('s-check'))

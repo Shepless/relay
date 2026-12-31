@@ -20,24 +20,17 @@ test('owner-facing words are plain and technical detail stays exact in the role 
 });
 
 test.each([
-  { name: 'a review', step: { step_name: 'review', step_type: 'review' }, expected: /adversarial reviewer[^]*Never edit files[^]*one relay `verdict` tool call/ },
+  { name: 'a review', step: { step_name: 'review', step_type: 'review' }, expected: /adversarial reviewer[^]*Never edit files[^]*one relay `verdict` tool call[^]*Challenge a weak or redundant test as firmly as a missing one/ },
   { name: 'a step that outputs a verdict', step: { step_name: 'x', step_type: 'agent', output: 'verdict' }, expected: /adversarial reviewer/ },
   { name: 'a repair', step: { step_name: 'repair', step_type: 'repair' }, expected: /root causes[^]*targeted checks only[^]*`task_done`/ },
   { name: 'a design agent', step: { step_name: 'x', step_type: 'agent', output: 'design' }, expected: /Never edit the project's source files[^]*`save_design`[^]*`visual_qa`/ },
+  { name: 'a delivery build', step: { step_name: 'build', step_type: 'agent' }, expected: /`ask_user`[^]*Test the changed behaviour/ },
   { name: 'any other agent', step: { step_name: 'x', step_type: 'agent', output: 'report' }, expected: /`ask_user`/ },
   { name: 'the release notes step', step: { step_name: 'release_notes', step_type: 'agent', output: 'report' }, expected: /release notes[^]*final message is the notes themselves/ },
 ] as const)('$name gets its own core mechanics', ({ step, expected }) => {
-  expect(stepCoreInstructions(step)).toMatch(expected);
-});
-
-test.each([
-  { name: 'a delivery build', step: { step_name: 'build', step_type: 'agent' }, has: true },
-  { name: 'a renamed delivery build', step: { step_name: 'implement', step_type: 'agent', output: 'code' }, has: true },
-  { name: 'repair', step: { step_name: 'repair', step_type: 'repair' }, has: true },
-  { name: 'review', step: { step_name: 'review', step_type: 'review' }, has: true },
-  { name: 'a report-only agent', step: { step_name: 'x', step_type: 'agent', output: 'report' }, has: false },
-] as const)('the lean testing rules are built into $name: $has', ({ step, has }) => {
-  expect(stepCoreInstructions(step, true).includes('Testing rules: extend an existing test')).toBe(has);
+  const instructions = stepCoreInstructions(step, true);
+  expect(instructions).toMatch(expected);
+  expect(instructions).not.toMatch(/Testing rules:|extend an existing test|Never scrape source/i);
 });
 
 test('a step runs as itself with its core mechanics, never a host agent', () => {
