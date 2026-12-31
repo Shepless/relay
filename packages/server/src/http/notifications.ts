@@ -12,6 +12,7 @@ function itemUrl(projectId: string | null, item: InboxItem): string {
   if (to.to === 'settings') return `/#/?settings=${to.section}`;
   if (projectId === null) return '/#/home';
   const base = `/#/p/${encodeURIComponent(projectId)}`;
+  if (to.to === 'work') return `${base}/work?panel=${to.panel}`;
   if (to.to === 'slice') return `${base}/work?slice=${encodeURIComponent(to.sliceId)}`;
   if (to.to === 'chat') return `${base}/lead?chat=${encodeURIComponent(to.sessionId)}`;
   if (to.to === 'worktree') return `${base}/work?view=worktrees&worktree=${encodeURIComponent(to.sessionId)}`;

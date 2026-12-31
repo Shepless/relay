@@ -124,6 +124,10 @@ test('an Inbox item is sent only with its type switched on and its chat unwatche
     type: 'server.toast', id: 'host:sign_in:claude:9', event: 'highSignIn', tone: 'error', title: 'Claude sign-in expired',
     body: 'Sign in again', url: '/#/?settings=subscriptions', at: 1_234,
   });
+
+  await notifications.alert('p-a', item({ kind: 'baseline', entityId: 'main', alertKey: 'highBaselineFailed', title: 'Checks failed on def456' }));
+  expect(posted.at(-1)?.['url']).toBe('/#/p/p-a/work?panel=checks');
+  expect(toasts.at(-1)?.url).toBe('/#/p/p-a/work?panel=checks');
 });
 
 test('a project notification title is led by its project name once, on the toast and the push', async () => {

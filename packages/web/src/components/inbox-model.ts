@@ -31,7 +31,7 @@ export function byGroup<T>(rows: readonly T[], itemOf: (row: T) => InboxItem): r
 }
 
 /** Where opening an item leads. A host item (no project) opens over the page the owner is on, or Home. */
-export function inboxHref(projectId: string | null, item: InboxItem): string {
+export function inboxHref(projectId: string | null, item: Parameters<typeof inboxDestination>[0]): string {
   const to = inboxDestination(item);
   if (to.to === 'settings') {
     const [section, tab] = to.section.split('.') as [SettingsSection, string?];
@@ -39,6 +39,7 @@ export function inboxHref(projectId: string | null, item: InboxItem): string {
   }
   if (projectId === null) return homeHref();
   switch (to.to) {
+    case 'work': return projectHref(projectId, to.to, { panel: to.panel });
     case 'releases': return projectHref(projectId, 'releases', { release: to.releaseId });
     case 'chat': return projectHref(projectId, 'lead', { chat: to.sessionId });
     case 'worktree': return projectHref(projectId, 'work', { view: 'worktrees', worktree: to.sessionId });

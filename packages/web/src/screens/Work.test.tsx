@@ -6,6 +6,7 @@ import { validatePlan, type HoldCode, type MilestoneId, type RpcOutput, type Sli
 import { act } from 'react';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { HeaderSlotOutlet, HeaderSlotProvider } from '../layouts/header-slot';
+import { inboxHref } from '../components/inbox-model';
 import { workHref } from '../layouts/nav';
 import { Work } from './Work';
 beforeAll(() => {
@@ -132,22 +133,41 @@ test('the Roadmap keeps its selection across a plan error and resubscription', a
   expect(card(LATER).closest('[hidden]')).toBeNull();
 });
 
-test('Work has no view switch, and main tests show as `main passing`, a failing popover that runs them again, or nothing; never as "Baseline"', async () => {
-  const screen = await render();
-  expect(document.querySelector('[role="tab"]')).toBeNull();
-  expect(document.querySelector('[role="status"]')?.getAttribute('aria-label')).toBe('Main passing · checked 2h ago');
+test.each([['desktop', false], ['phone at 390px', true]])('baseline-inbox-destination: main checks open directly and rerun on %s', async (_where, phone) => {
+  if (phone) vi.stubGlobal('matchMedia', PHONE);
+  const screen = await render(inboxHref('p1', { kind: 'baseline' }), true);
+  expect(dialog()).not.toBeNull();
+  await screen.show('plan', PLAN);
   await screen.show('baseline', { standing: 'failing', checkedAt: Date.now() - 2 * HOUR });
-  expect(document.querySelector('[role="status"]')).toBeNull();
-  await click(button('Tests failing on main'));
-  expect(document.body.textContent).toContain('failed when checked 2h ago');
+  expect(dialog()?.textContent).toContain('failed when checked 2h ago');
   // Run again runs the check on main, held while it runs, and says inline why it could not
   await click(button('Run again'));
   // the composer's one read for a missing check, then the run
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'run' }]);
   expect(button('Running…').disabled).toBe(true);
+  if (!phone) {
+    await press(button('Running…'), 'Escape');
+    expect(dialog()).toBeNull();
+    expect(window.location.hash).toBe('#/p/p1/work');
+    await click(button('Tests failing on main'));
+    expect(button('Running…').disabled).toBe(true);
+  }
   await screen.fail('pipeline.tests', 'The project has no check command');
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
   expect(button('Run again').disabled).toBe(false);
+  if (phone) {
+    const popped = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
+    await act(async () => { window.history.back(); await popped; });
+    expect(dialog()).toBeNull();
+    expect(window.location.hash).toBe('#/p/p1/work');
+    return;
+  }
+  expect(document.querySelector('[role="tab"]')).toBeNull();
+  expect(document.querySelector('[role="status"]')).toBeNull();
+  await screen.show('baseline', { standing: 'passing', checkedAt: Date.now() - 2 * HOUR });
+  expect(dialog()?.textContent).toContain('Main passing');
+  await press(dialog()!, 'Escape');
+  expect(document.querySelector('[role="status"]')?.getAttribute('aria-label')).toBe('Main passing · checked 2h ago');
   await screen.show('baseline', { standing: 'unknown', checkedAt: null });
   expect(document.body.textContent).not.toContain('Tests failing on main');
   expect(document.querySelector('[role="status"]')).toBeNull();

@@ -13,7 +13,7 @@ import { QuickTaskEntry, QuickTaskSection, useQuickTasks } from '../components/Q
 import { NewWorkMenu, WorktreesEntry } from '../components/worktrees/WorktreeEntry';
 import { WorktreesPage } from '../components/worktrees/WorktreesPage';
 import { PullsEntry, PullsPage } from '../components/work-pulls/PullsPage';
-import { MasterDetail, Rail } from '../components/relay/Templates';
+import { MasterDetail, Rail, Sheet } from '../components/relay/Templates';
 import { SliceDetailPage } from '../components/SliceSlideOver';
 import { ticketOfParams } from '../components/TicketLink';
 import { ago, indexOf, sliceDetailOf, type Plan } from '../components/work-index';
@@ -46,7 +46,12 @@ const milestoneOf = (plan: Plan | null, milestoneId: MilestoneId | null) => plan
 /** What the link says of Work: the milestone and slice it names and what it highlights, and the moves that change them. */
 function useWorkLocation(projectId: string) {
   const location = useLocation();
-  const params = location.kind === 'project' ? location.params : NO_PARAMS;
+  const route = location.kind === 'project' ? location.params : NO_PARAMS;
+  const params = useMemo(() => {
+    const next = new URLSearchParams(route);
+    next.delete('panel');
+    return next;
+  }, [route]);
   const rawSlice = params.get('slice');
   const rawWorktree = params.get('worktree');
   const highlight = useMemo(() => ({ slices: idsOf<SliceId>(params.get('hl')), milestones: idsOf<MilestoneId>(params.get('hlm')) }), [params]);
@@ -65,6 +70,14 @@ function useWorkLocation(projectId: string) {
     navigate(hrefFor(next));
   };
   return {
+    checks: {
+      open: route.get('panel') === 'checks',
+      onOpenChange: (open: boolean) => {
+        const next = new URLSearchParams(params);
+        if (open) next.set('panel', 'checks');
+        navigate(hrefFor(next), { replace: true });
+      },
+    },
     highlight,
     linked: params.get('milestone') as MilestoneId | null,
     /** A pushed notification's deep link or row tap opens this slice inline (desktop) or pushed (phone). */
@@ -159,7 +172,7 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
 }
 
 function RoadmapWork({ projectId }: { readonly projectId: string }) {
-  const { highlight, linked, linkedSlice, clearHighlight, clearSlice, openSlice, quickPicked, pickQuick, leaveQuick, worktrees, pulls } = useWorkLocation(projectId);
+  const { checks, highlight, linked, linkedSlice, clearHighlight, clearSlice, openSlice, quickPicked, pickQuick, leaveQuick, worktrees, pulls } = useWorkLocation(projectId);
   const phone = useMediaQuery(BELOW_MD);
   const data = useWorkData(projectId);
   const sliceEntry = linkedSlice === null ? undefined : data.index.entries.get(linkedSlice);
@@ -187,6 +200,7 @@ function RoadmapWork({ projectId }: { readonly projectId: string }) {
       {...data}
       projectId={projectId}
       phone={phone}
+      checks={checks}
       highlight={highlight}
       linked={linked}
       linkedSlice={linkedSlice}
@@ -204,6 +218,7 @@ function RoadmapWork({ projectId }: { readonly projectId: string }) {
 interface ProjectRoadmapShellProps extends ReturnType<typeof useWorkData> {
   readonly projectId: string;
   readonly phone: boolean;
+  readonly checks: ReturnType<typeof useWorkLocation>['checks'];
   readonly highlight: ReturnType<typeof useWorkLocation>['highlight'];
   readonly linked: MilestoneId | null;
   readonly linkedSlice: SliceId | null;
@@ -216,7 +231,7 @@ interface ProjectRoadmapShellProps extends ReturnType<typeof useWorkData> {
   readonly pulls: ReturnType<typeof useWorkLocation>['pulls'];
 }
 
-function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilter, query, setQuery, archived, changes, index, types, highlight, linked, linkedSlice, initialMilestoneId, onOpen, onCloseSlice, onClearHighlight, quick, worktrees, pulls }: ProjectRoadmapShellProps) {
+function ProjectRoadmapShell({ projectId, phone, checks, plan, pending, filter, setFilter, query, setQuery, archived, changes, index, types, highlight, linked, linkedSlice, initialMilestoneId, onOpen, onCloseSlice, onClearHighlight, quick, worktrees, pulls }: ProjectRoadmapShellProps) {
   const scope = <WorkScope filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} phone={false} />;
   // a phone shows the linked milestone as its own page; a desktop keeps it as the rail's pick
   const drilled = phone && filter.scope === 'active' && pending.error === null ? milestoneOf(plan, linked) : undefined;
@@ -258,10 +273,11 @@ function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilte
   };
   const top = <><BacklogSection projectId={projectId} /><QuickTaskComposer projectId={projectId} onStarted={showStarted} /></>;
   const body = <PlanBody phone={phone} {...pending} scope={scope}>{content}</PlanBody>;
+  const tests = <MainTests projectId={projectId} phone={phone} {...checks} />;
   const phoneHeader = drilled === undefined ? <PhoneWorkHeader filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} query={query} onQuery={setQuery} /> : null;
   return (
     <>
-      {phone ? <PhoneWork header={phoneHeader}>{drilled === undefined && top}{body}</PhoneWork> : <DesktopWork projectId={projectId} onQuickTask={quick.onPick} worktrees={worktrees}>{top}{body}</DesktopWork>}
+      {phone ? <PhoneWork header={phoneHeader}>{checks.open && tests}{drilled === undefined && top}{body}</PhoneWork> : <DesktopWork tests={tests} projectId={projectId} onQuickTask={quick.onPick} worktrees={worktrees}>{top}{body}</DesktopWork>}
       <ArchiveToast changes={changes} />
     </>
   );
@@ -310,10 +326,10 @@ function PhoneWork({ header, children }: { readonly header: ReactNode; readonly 
 }
 
 /** Work on a desktop: one header with the tests on main over the Roadmap. */
-function DesktopWork({ projectId, onQuickTask, worktrees, children }: { readonly projectId: string; readonly onQuickTask: () => void; readonly worktrees: ReturnType<typeof useWorkLocation>['worktrees']; readonly children: ReactNode }) {
+function DesktopWork({ tests, projectId, onQuickTask, worktrees, children }: { readonly tests: ReactNode; readonly projectId: string; readonly onQuickTask: () => void; readonly worktrees: ReturnType<typeof useWorkLocation>['worktrees']; readonly children: ReactNode }) {
   return (
     <>
-      <PageHeader title="Work" meta={<MainTests projectId={projectId} />} actions={<NewWorkMenu projectId={projectId} onQuickTask={onQuickTask} onWorktrees={worktrees.list} onStarted={worktrees.open} />} />
+      <PageHeader title="Work" meta={tests} actions={<NewWorkMenu projectId={projectId} onQuickTask={onQuickTask} onWorktrees={worktrees.list} onStarted={worktrees.open} />} />
       {children}
     </>
   );
@@ -355,23 +371,46 @@ function PlanPending({ error, phone, scope, retry }: { readonly scope: ReactNode
   );
 }
 
-/**
- * How the tests on main stand, said only when it matters: failing is a button that says so and offers to run them
- * again; passing is a quiet dot and `main passing`, with when it was checked on hover; not yet run says nothing.
- */
-function MainTests({ projectId }: { readonly projectId: string }) {
-  const baseline = useLastReady(useView({ name: 'baseline', projectId }));
-  if (baseline === null || baseline.standing === 'unknown') return null;
-  const checked = baseline.checkedAt === null ? null : ago(baseline.checkedAt);
-  if (baseline.standing === 'passing') {
-    const words = checked === null ? 'Main passing' : `Main passing · checked ${checked}`;
-    return <span role="status" aria-label={words} title={words} className="inline-flex items-center gap-1.5"><StatusDot tone="completed" />main passing</span>;
+type ChecksPanelProps = ProjectRoadmapShellProps['checks'] & { readonly phone: boolean };
+
+function MainTests({ projectId, ...panel }: ChecksPanelProps & { readonly projectId: string }) {
+  const ref = { name: 'baseline', projectId } as const;
+  const entry = useView(ref);
+  const retry = useRetryView(ref);
+  const baseline = useLastReady(entry);
+  const checked = baseline?.checkedAt == null ? null : ago(baseline.checkedAt);
+  if (entry.status !== 'error' && baseline?.standing === 'failing') return <FailingMain projectId={projectId} checked={checked} {...panel} />;
+  const passing = checked === null ? 'Main passing' : `Main passing · checked ${checked}`;
+  if (!panel.open) {
+    if (baseline?.standing !== 'passing') return null;
+    return <span role="status" aria-label={passing} title={passing} className="inline-flex items-center gap-1.5"><StatusDot tone="completed" />main passing</span>;
   }
-  return <FailingMain projectId={projectId} checked={checked} />;
+  const details = entry.status === 'error' ? <PlanError message={entry.message} retry={retry} />
+    : baseline === null ? <Skeleton aria-label="Loading main checks" className="h-4 w-40" />
+    : <p>{baseline.standing === 'passing' ? passing : 'No check result is available for main.'}</p>;
+  return <ChecksPanel {...panel} failing={false}>{details}</ChecksPanel>;
+}
+
+function ChecksPanel({ phone, open, onOpenChange, failing, children }: ChecksPanelProps & { readonly failing: boolean; readonly children: ReactNode }) {
+  if (phone) {
+    return (
+      <Sheet open={open} onOpenChange={onOpenChange} kind="form" side="bottom" title="Main checks">
+        <div className="flex flex-col gap-3 p-4">{children}</div>
+      </Sheet>
+    );
+  }
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverTrigger asChild>
+        <Button size="sm" variant={failing ? 'danger' : 'outline'}>{failing ? 'Tests failing on main' : 'Main checks'}</Button>
+      </PopoverTrigger>
+      <PopoverContent aria-label="Main checks" align="end" className="flex w-72 flex-col items-start gap-3">{children}</PopoverContent>
+    </Popover>
+  );
 }
 
 /** Failing tests on main: when they were checked, and `Run again`, which runs the check on main; the `baseline` view then shows how it stands. */
-function FailingMain({ projectId, checked }: { readonly projectId: string; readonly checked: string | null }) {
+function FailingMain({ projectId, checked, ...panel }: ChecksPanelProps & { readonly projectId: string; readonly checked: string | null }) {
   const socket = useTransport();
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -382,15 +421,10 @@ function FailingMain({ projectId, checked }: { readonly projectId: string; reado
     setRunning(false);
   };
   return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button size="sm" variant="danger">Tests failing on main</Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="flex w-72 flex-col items-start gap-3">
-        <p>{checked === null ? 'The tests on main are failing.' : `The tests on main failed when checked ${checked}.`} Slices wait until they pass.</p>
-        {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
-        <Button size="sm" disabled={running} onClick={() => void runAgain()}>{running ? 'Running…' : 'Run again'}</Button>
-      </PopoverContent>
-    </Popover>
+    <ChecksPanel {...panel} failing>
+      <p>{checked === null ? 'The tests on main are failing.' : `The tests on main failed when checked ${checked}.`} Slices wait until they pass.</p>
+      {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      <Button size="sm" disabled={running} onClick={() => void runAgain()}>{running ? 'Running…' : 'Run again'}</Button>
+    </ChecksPanel>
   );
 }

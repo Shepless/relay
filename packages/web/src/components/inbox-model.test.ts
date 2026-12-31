@@ -15,6 +15,7 @@ test('tomorrow 9:00 AM is the next local calendar day, across a month and year e
 
 test('each item opens where it is dealt with', () => {
   const href = (over: Partial<InboxItem>) => inboxHref('p1', item('x', over));
+  expect(href({ kind: 'baseline', entityId: 'main', alertKey: 'highBaselineFailed' })).toBe('#/p/p1/work?panel=checks');
   expect(href({ kind: 'question', sessionId: 'c1' as never, sliceId: 's1' as never })).toBe('#/p/p1/lead?chat=c1');
   expect(href({ sliceId: 's1' as never })).toBe('#/p/p1/work?slice=s1');
   expect(href({ kind: 'chat', sessionId: 'c1' as never, paired: true })).toBe('#/p/p1/work?view=worktrees&worktree=c1');
