@@ -1,6 +1,10 @@
-import type { BlobStore } from '@relay-v3/storage';
+import { OwnersStore, type BlobStore } from '@relay-v3/storage';
 import { expect, test } from 'vitest';
 import { DISPATCH, dispatchProject } from '../acp/fixture';
+import { commit, tempRepo } from '../git/fixture';
+import { JobCaller } from '../pipeline/remote';
+import { ownerReadTool } from './owner-read';
+import { hideFromRemoteSteps } from './remote-bridge';
 import { assembleLeadTools } from './lead-tools';
 import { ToolServer } from './server';
 import { verdictTool } from './verdict';
@@ -48,4 +52,29 @@ test('a review on a worker gives its verdict as a local one does', async () => {
 
   expect(await server.call(token, 'verdict', { verdict: 'approve' })).toEqual({ ok: true, value: { verdict: 'approve' } });
   expect(conn.prepare('SELECT verdict FROM step_dispatches').get()).toEqual({ verdict: 'approve' });
+});
+
+test('authorized-owner-read keeps the starting snapshot only for the authenticated remote job', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  onTestFinished(cleanup);
+  const conn = dispatchProject();
+  onTestFinished(() => conn.db.close());
+  conn.db.exec("UPDATE step_dispatches SET worker_id = 'box'");
+  const inputCommit = commit(repo, { 'io/run': 'open()', client: 'open()' });
+  const head = commit(repo, { client: 'closed()' });
+  new OwnersStore(conn).saveApproved(0, head, [
+    { id: 'io', job: 'IO', paths: ['io/'], protectedPatterns: ['open('], pureRoots: [] },
+  ], new Map([['io', new Map([['open(', 0]])]]));
+  const read = hideFromRemoteSteps(conn, { files_read: ownerReadTool({ conn, repoDir: repo }) }).files_read!;
+  const job = new JobCaller('w', DISPATCH, { preTurnHead: inputCommit, path: 'unavailable' }, true);
+  const args = { ownerId: 'io' };
+  await expect(read(args, job)).resolves.toMatchObject({
+    source: 'starting snapshot', inputCommit, paths: ['io/'], total: 1,
+    sites: [{ path: 'client', pattern: 'open(', line: 1, column: 1 }], nextCursor: null,
+  });
+  await expect(read(args, { ...job })).rejects.toThrow(/active job/);
+  const pending = read(args, job);
+  job.expire();
+  await expect(pending).rejects.toThrow(/expired/);
+  await expect(read(args, job)).rejects.toThrow(/active job/);
 });
