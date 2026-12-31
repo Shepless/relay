@@ -35,6 +35,19 @@ test('five-rule-eval keeps only surviving outside spans, including repeated call
   expect(check('connect(a); run();', 'run(); connect(a);')).toMatchObject([{ rule: 'outside' }]);
   expect(check('import { one } from "db"', 'import { two } from "db"')).toMatchObject([{ rule: 'outside' }]);
   expect(check('', old, 'setup')).toEqual([]);
+  expect(check('for (connect(a);;) { work(); }', 'for (;;connect(a)) { work(); }'))
+    .toMatchObject([{ rule: 'outside', column: 8 }]);
+  expect(check('[connect(a),,]', '[,connect(a),]')).toMatchObject([{ rule: 'outside', column: 3 }]);
+  const middle = 'value '.repeat(750) + 'connect(a); ' + 'value '.repeat(750);
+  expect(check('first ' + middle + 'last', 'start ' + middle + 'end')).toEqual([]);
+
+  const owners = Array.from({ length: 64 }, (_, i) => ({ ...owner, id: 'db' + i, job: 'Database ' + i }));
+  const changes = ['one', 'two'].map(path => ({
+    path, before: null, status: 'A', after: { mode: '100644', oid: '', bytes: Buffer.from('connect(a);'.repeat(9)) },
+  }));
+  expect(evaluateGuardrails({ complete: true, changes: changes.slice(0, 1) }, owners, tree, midnight)).toHaveLength(576);
+  expect(() => evaluateGuardrails({ complete: true, changes }, owners, tree, midnight))
+    .toThrow('Guardrail findings exceed');
 });
 
 test('each owner needs its exact committed type and real parents even without changes', () => {

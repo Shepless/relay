@@ -52,7 +52,7 @@ function units(source: Source, outside: Rules) {
   function context(end: number) {
     while (cursor < end) {
       const token = source.tokens[cursor++]!;
-      if (token !== ';' && token !== ',') result.push({ key: 'token:' + token });
+      result.push({ key: 'token:' + token });
     }
   }
   for (const hit of source.occurrences) {
@@ -91,40 +91,80 @@ function survivors(before: Source, after: Source, outside: Rules) {
   }
   // Unrelated edits can span a large file. Only align a middle region
   // when there are protected occurrences left on both sides to compare.
-  if (!a.slice(start, end).some(unit => unit.hit) || !b.slice(start, stop).some(unit => unit.hit)) return kept;
-
-  const { width, score } = alignmentScores(a, b, start, end, stop);
-  traceMatches(score, width, index => keep(start + index));
+  const oldUnits = a.slice(start, end);
+  const newUnits = b.slice(start, stop);
+  if (oldUnits.some(unit => unit.hit) && newUnits.some(unit => unit.hit)) {
+    align(oldUnits, newUnits, index => keep(start + index));
+  }
   return kept;
 }
 
-function alignmentScores(a: ReturnType<typeof units>, b: ReturnType<typeof units>, start: number, end: number, stop: number) {
-  // Bound the middle diff independently of Git's byte limit. Never grant an
-  // allowance when the comparison cannot be completed.
-  const width = stop - start + 1;
-  const cells = width * (end - start + 1);
-  if (cells > 2_000_000) throw new Error('Guardrail token comparison exceeds the check budget');
-  const score = new Float64Array(cells);
-  for (let i = start; i < end; i++) {
-    const weight = a[i]!.hit ? 1 : end + 1;
-    let k = (i - start + 1) * width;
-    for (let j = start; j < stop; j++) {
-      k++;
-      score[k] = Math.max(score[k - 1]!, score[k - width]!,
-        a[i]!.key === b[j]!.key ? score[k - width - 1]! + weight : 0);
-    }
-  }
-  return { width, score };
+type Units = ReturnType<typeof units>;
+
+// A delimiter between two protected calls can go away with either call.
+// Other separators anchor the span just like identifiers and brackets.
+function cost(units: Units, index: number, context: number) {
+  const unit = units[index]!;
+  if (unit.hit) return 2;
+  if ((unit.key === 'token:;' || unit.key === 'token:,') && units[index - 1]?.hit && units[index + 1]?.hit) return 1;
+  return context;
 }
 
-function traceMatches(score: Float64Array, width: number, keep: (index: number) => void) {
-  let k = score.length - 1;
-  while (k >= width && k % width) {
-    if (score[k] === score[k - width]) k -= width;
-    else if (score[k] === score[k - 1]) k--;
+// Widen the diagonal band until no path leaving it can tie the best edit cost.
+// Store only traceback directions and two rows of costs.
+function align(a: Units, b: Units, keep: (index: number) => void) {
+  const context = 2 * (a.length + b.length) + 1;
+  const limit = Math.max(a.length, b.length);
+  let radius = Math.max(4, Math.abs(a.length - b.length));
+  for (;;) {
+    const width = Math.min(b.length + 1, 2 * radius + 1);
+    const cells = width * (a.length + 1);
+    if (cells > 2_000_000) throw new Error('Guardrail token comparison exceeds the check budget');
+    const directions = new Uint8Array(cells);
+    let previous = new Float64Array(width);
+    let row = new Float64Array(width);
+    let boundary = Infinity;
+    function scoreRow(i: number) {
+      const left = Math.max(0, i - radius);
+      const offset = left - Math.max(0, i - 1 - radius);
+      const right = Math.min(b.length, i + radius);
+      for (let j = left; j <= right; j++) {
+        const k = j - left;
+        if (i + j === 0) {
+          row[k] = 0;
+          continue;
+        }
+        const remove = i && j < i + radius ? previous[k + offset]! + cost(a, i - 1, context) : Infinity;
+        const insert = k ? row[k - 1]! + cost(b, j - 1, context) : Infinity;
+        const match = Math.min(i, j) && a[i - 1]!.key === b[j - 1]!.key ? previous[k + offset - 1]! : Infinity;
+        const best = Math.min(remove, insert, match);
+        row[k] = best;
+        directions[i * width + k] = best === remove ? 1 : best === insert ? 2 : 0;
+        if (Math.abs(i - j) === radius) boundary = Math.min(boundary, best);
+      }
+    }
+    for (let i = 0; i <= a.length; i++) {
+      scoreRow(i);
+      [previous, row] = [row, previous];
+    }
+    const total = previous[b.length - Math.max(0, a.length - radius)]!;
+    if (radius >= limit || total <= boundary) {
+      traceMatches(directions, width, radius, a.length, b.length, keep);
+      return;
+    }
+    radius = Math.min(limit, radius * 2);
+  }
+}
+
+function traceMatches(directions: Uint8Array, width: number, radius: number, i: number, j: number,
+  keep: (index: number) => void) {
+  while (i && j) {
+    const direction = directions[i * width + j - Math.max(0, i - radius)];
+    if (direction === 1) i--;
+    else if (direction === 2) j--;
     else {
-      keep(k % width - 1);
-      k -= width + 1;
+      keep(--j);
+      i--;
     }
   }
 }
@@ -149,7 +189,7 @@ function rulesFor(path: string, owners: readonly SubsystemOwner[]) {
 }
 
 function checkOccurrences(next: Source, before: Input['changes'][number]['before'],
-  { outside, pure }: ReturnType<typeof rulesFor>, findings: Finding[]) {
+  { outside, pure }: ReturnType<typeof rulesFor>, report: (finding: Finding) => void) {
   const { path } = next;
   const previous = before && next.occurrences.some(hit => outside.has(hit.pattern))
     ? matchSource(path, text(before), [...outside.keys()]) : undefined;
@@ -158,10 +198,10 @@ function checkOccurrences(next: Source, before: Input['changes'][number]['before
     const { pattern, line, column } = hit;
     const outsideOwners = outside.get(pattern);
     if (outsideOwners && !survived?.has(hit)) {
-      for (const { job, paths } of outsideOwners) findings.push({ rule: 'outside', path, line, column, pattern, job, paths });
+      for (const { job, paths } of outsideOwners) report({ rule: 'outside', path, line, column, pattern, job, paths });
     }
     for (const { job, paths } of pure.get(pattern) ?? []) {
-      findings.push({ rule: 'pure', path, line, column, pattern, job, paths });
+      report({ rule: 'pure', path, line, column, pattern, job, paths });
     }
   }
 }
@@ -175,22 +215,26 @@ export function evaluateGuardrails(input: Input, owners: readonly SubsystemOwner
   modes: ReadonlyMap<string, string>, now: number): Finding[] {
   if (!Number.isFinite(now)) throw new Error('Invalid guardrail clock');
   const findings: Finding[] = [];
+  function report(finding: Finding) {
+    if (findings.length >= 1024) throw new Error('Guardrail findings exceed the check budget');
+    findings.push(finding);
+  }
   for (const owner of owners) {
     for (const path of new Set([...owner.paths, ...owner.pureRoots.map(root => root.path)])) {
-      if (!present(path, modes)) findings.push({ rule: 'owner', path, job: owner.job });
+      if (!present(path, modes)) report({ rule: 'owner', path, job: owner.job });
     }
   }
   for (const { path, before, after } of input.changes) {
     // --no-renames exposes a rename away as a deletion, including binary entries.
-    if (before && migration(path)) findings.push({ rule: 'migration', path });
+    if (before && migration(path)) report({ rule: 'migration', path });
     const source = text(after);
     if (!source) continue;
     const rules = rulesFor(path, owners);
     const next = matchSource(path, source, [...rules.outside.keys(), ...rules.pure.keys()]);
     for (const shim of next.shims) {
-      if (shim.expiresAt === null || shim.expiresAt <= now) findings.push({ rule: 'shim', path, ...shim });
+      if (shim.expiresAt === null || shim.expiresAt <= now) report({ rule: 'shim', path, ...shim });
     }
-    checkOccurrences(next, before, rules, findings);
+    checkOccurrences(next, before, rules, report);
   }
   return findings;
 }
