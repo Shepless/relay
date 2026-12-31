@@ -127,6 +127,22 @@ const pullEvidence = discriminated(
   object({ kind: literal('github_conflict'), conflictCertain: boolean() }),
 );
 
+function reviewProblem({ groups, items, focusId }: Extract<Infer<typeof pullEvidence>, { kind: 'github_review' }>) {
+  if (groups.length > 3 || items.length > 5 || items.some(m => m.g >= groups.length)
+    || (focusId !== undefined && !items.some(m => m.id === focusId))) return 'invalid review groups';
+  return null;
+}
+
+function failedChecksProblem(checks: readonly Infer<typeof failedCheck>[], repo: string) {
+  const prefix = 'https://github.com/' + repo.toLowerCase() + '/actions/runs/';
+  if (checks.length > 3) return 'too many failed checks';
+  for (const check of checks) {
+    if (check.annotations.length > 2) return 'too many annotations';
+    if (check.url && (!check.url.startsWith(prefix) || !/^[1-9]\d*(?:\/job\/[1-9]\d*)?$/.test(check.url.slice(prefix.length)))) return 'invalid Actions link';
+  }
+  return null;
+}
+
 const hostEntry = { projectId: optional(name), item: inboxItem };
 const openEntry = refine(object({
   ...hostEntry, url: optional(string()), prNumber: optional(positive), fingerprint: optional(name), evidence: optional(pullEvidence),
@@ -136,18 +152,8 @@ const openEntry = refine(object({
   if (!repo || Number(repo[2]) !== prNumber || repo[1]!.split('/').some(part => part === '.' || part === '..')) return 'invalid pull request link';
   if (!evidence) return null;
   if (item.kind !== evidence.kind) return 'unexpected evidence for this alert';
-  if (evidence.kind === 'github_review') {
-    if (evidence.groups.length > 3 || evidence.items.length > 5 || evidence.items.some(m => m.g >= evidence.groups.length)
-      || (evidence.focusId !== undefined && !evidence.items.some(m => m.id === evidence.focusId))) return 'invalid review groups';
-  }
-  if (evidence.kind === 'github_ci') {
-    const prefix = 'https://github.com/' + repo[1]!.toLowerCase() + '/actions/runs/';
-    if (evidence.failedChecks.length > 3) return 'too many failed checks';
-    for (const check of evidence.failedChecks) {
-      if (check.annotations.length > 2) return 'too many annotations';
-      if (check.url && (!check.url.startsWith(prefix) || !/^[1-9]\d*(?:\/job\/[1-9]\d*)?$/.test(check.url.slice(prefix.length)))) return 'invalid Actions link';
-    }
-  }
+  if (evidence.kind === 'github_review') return reviewProblem(evidence);
+  if (evidence.kind === 'github_ci') return failedChecksProblem(evidence.failedChecks, repo[1]!);
   return null;
 });
 

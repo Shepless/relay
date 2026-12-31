@@ -118,6 +118,14 @@ const excerpt = (text: string) => {
   return flat.length > EXCERPT ? `${flat.slice(0, EXCERPT - 1)}…` : flat;
 };
 
+function latestReviewQuote(items: unknown): string | undefined {
+  if (!Array.isArray(items)) return undefined;
+  const latest = items.at(-1) as { author?: { login?: unknown }; body?: unknown } | undefined;
+  const who = latest?.author?.login;
+  const said = typeof latest?.body === 'string' ? excerpt(latest.body) : '';
+  return typeof who === 'string' && said ? `${who}: “${said}”` : undefined;
+}
+
 /**
  * The failed check names, or who last commented and what they said, then the pull request's title; just the title
  * when the detail is missing. A conflict names no files, since GitHub never says which.
@@ -127,11 +135,9 @@ function pullSubtitle(kind: PullAlert['kind'], title: string, detail: PullSummar
     const names = detail.failedChecks.map((c: { name?: unknown } | null) => c?.name).filter((n): n is string => typeof n === 'string' && n !== '');
     if (names.length) return names.join(', ') + ' · ' + title;
   }
-  if (kind === 'review' && Array.isArray(detail?.items)) {
-    const latest = detail.items.at(-1) as { author?: { login?: unknown }; body?: unknown } | undefined;
-    const who = latest?.author?.login;
-    const said = typeof latest?.body === 'string' ? excerpt(latest.body) : '';
-    if (typeof who === 'string' && said) return `${who}: “${said}” · ${title}`;
+  if (kind === 'review') {
+    const quote = latestReviewQuote(detail?.items);
+    if (quote) return `${quote} · ${title}`;
   }
   return title;
 }
