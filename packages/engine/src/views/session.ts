@@ -309,6 +309,7 @@ export interface EngineSessionOptions {
    * the drain, which sends their final summary.
    */
   readonly triggers?: Triggers;
+  readonly events?: { drain(): Promise<void> };
   /**
    * Durable chat reminders: listed and cancelled with the triggers, and their earliest due time is merged into
    * `sync.triggers` so hibernated engines wake on time.
@@ -604,6 +605,7 @@ export class EngineSession {
    */
   private async close(): Promise<void> {
     const { conn, send } = this.options;
+    const events = this.options.events?.drain();
     this.closeSchedulers();
     const cleaning = this.autoCleanup?.close(); // its timers stop now; a sweep under way is awaited below, before the database closes
     const archClosing = this.options.architecture?.close();
@@ -618,6 +620,7 @@ export class EngineSession {
     this.options.bridge?.close(new Error('The engine is draining')); // nor are the host's answers
     try {
       try {
+        await events;
         // A failed terminal teardown must not skip the other runners or close SQLite under them.
         await this.options.handovers?.close(); // an attempt under way ends first: it retires a chat's runner
         const terminal = this.terminal.close().catch(error => console.error('relay-engine: closing terminal failed', error));

@@ -8,6 +8,8 @@ import { BlobStore, ExternalLinksStore, openProjectDatabase } from '@relay-v3/st
 import { ENVIRONMENTS_FOLDER } from '@relay-v3/storage/machine-probe';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { EventDispatcher } from './events/dispatcher';
+import { listeners } from './events/listeners';
 import { BtwRunner } from './acp/btw-runner';
 import type { AcpSessionOptions } from './acp/session';
 import { migrateKnowledgePacksToDocs } from './files/migrate';
@@ -246,6 +248,7 @@ await pipeline.recover();
 architecture.recover();
 // Read once: a remote that cannot be read now stays unreported (the host keeps what it has) rather than being called non-GitHub.
 const githubRepo = await readGithubRepo(runCommand, repoDir);
+const events = new EventDispatcher(conn, blobs, listeners);
 const session: EngineSession = new EngineSession({
   // The server is our own parent process: production checks only each message's type; dev and tests check it in full.
   checkInFull: process.env['NODE_ENV'] !== 'production',
@@ -258,6 +261,7 @@ const session: EngineSession = new EngineSession({
   pipeline,
   handovers,
   wakes: scheduler,
+  events,
   triggers,
   reminders,
   architecture,
@@ -268,6 +272,7 @@ const session: EngineSession = new EngineSession({
   // the server has pushed initial host snapshots (config, workflows, quota): a triggered run needs its workflow
   // and a woken chat needs its runner subscriptions.
   onQuota: () => {
+    events.start();
     triggers.start();
     reminders.start(conn);
     architecture.start();
