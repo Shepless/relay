@@ -225,8 +225,8 @@ function checkOccurrences(next: Source, before: Input['changes'][number]['before
  * every declared path and ancestor. Pure roots carry their literal I/O imports
  * and calls (e.g. fetch(, Date.now(), new Date(), Math.random()) as approved data.
  */
-export function evaluateGuardrails(input: Input, owners: readonly SubsystemOwner[],
-  modes: ReadonlyMap<string, string>, now: number): Finding[] {
+export function createGuardrailEvaluator(owners: readonly SubsystemOwner[],
+  modes: ReadonlyMap<string, string>, now: number) {
   if (!Number.isFinite(now)) throw new Error('Invalid guardrail clock');
   const findings: Finding[] = [];
   function report(finding: Finding) {
@@ -238,11 +238,11 @@ export function evaluateGuardrails(input: Input, owners: readonly SubsystemOwner
       if (!present(path, modes)) report({ rule: 'owner', path, job: owner.job });
     }
   }
-  for (const { path, before, after } of input.changes) {
+  function checkChange({ path, before, after }: Input['changes'][number]) {
     // --no-renames exposes a rename away as a deletion, including binary entries.
     if (before && migration(path)) report({ rule: 'migration', path });
     const source = text(after);
-    if (!source) continue;
+    if (!source) return;
     const rules = rulesFor(path, owners);
     const next = matchSource(path, source, [...rules.outside.keys(), ...rules.pure.keys()]);
     for (const shim of next.shims) {
@@ -250,5 +250,12 @@ export function evaluateGuardrails(input: Input, owners: readonly SubsystemOwner
     }
     checkOccurrences(next, before, rules, report);
   }
+  return { checkChange, findings };
+}
+
+export function evaluateGuardrails(input: Input, owners: readonly SubsystemOwner[],
+  modes: ReadonlyMap<string, string>, now: number): Finding[] {
+  const { checkChange, findings } = createGuardrailEvaluator(owners, modes, now);
+  input.changes.forEach(checkChange);
   return findings;
 }

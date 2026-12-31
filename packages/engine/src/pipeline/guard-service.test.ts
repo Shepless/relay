@@ -1,6 +1,7 @@
 import { OwnersStore } from '@relay-v3/storage';
 import { renameSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { scheduler } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import { commit, sh, tempRepo } from '../git/fixture';
 import { testProject } from './fixture';
@@ -42,7 +43,19 @@ test('guard-service-entry refuses incomplete evidence and deadlines but propagat
   const deadline = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(AbortSignal.abort());
   onTestFinished(() => deadline.mockRestore());
   expect(await checkGuardrails(conn, repo, candidate)).toMatchObject({ ...incomplete, summary: expect.stringContaining('Timed out') });
-  const pending = checkGuardrails(conn, repo, candidate);
-  controller.abort(new Error('Stopped'));
-  await expect(pending).rejects.toBe(controller.signal.reason);
+  const changed = { ...candidate, to: commit(repo, { one: 'first', two: 'second' }) };
+  const betweenFiles = vi.spyOn(scheduler, 'yield');
+  onTestFinished(() => betweenFiles.mockRestore());
+  const elapsed = new AbortController();
+  deadline.mockReturnValueOnce(elapsed.signal);
+  betweenFiles.mockImplementationOnce(async () => elapsed.abort());
+  expect(await checkGuardrails(conn, repo, changed)).toMatchObject({ ...incomplete, summary: expect.stringContaining('Timed out') });
+
+  betweenFiles.mockImplementationOnce(async () => controller.abort(new Error('Stopped during comparison')));
+  await expect(checkGuardrails(conn, repo, changed)).rejects.toThrow('Stopped during comparison');
+
+  const setup = new AbortController();
+  const pending = checkGuardrails(conn, repo, { ...candidate, signal: setup.signal });
+  setup.abort(new Error('Stopped'));
+  await expect(pending).rejects.toBe(setup.signal.reason);
 });

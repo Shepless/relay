@@ -2,9 +2,10 @@ import { DIFF_LIMITS, type SubsystemOwner } from '@relay-v3/contract';
 import { OwnersStore, type SqlConnection } from '@relay-v3/storage';
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { scheduler } from 'node:timers/promises';
 import { runGitBytes } from '../git/git';
 import { readGuardInput } from '../git/guard-input';
-import { evaluateGuardrails } from '../guardrails/evaluate';
+import { createGuardrailEvaluator } from '../guardrails/evaluate';
 
 interface Candidate {
   readonly from: string;
@@ -15,7 +16,7 @@ interface Candidate {
   readonly now?: () => number;
 }
 
-type Finding = ReturnType<typeof evaluateGuardrails>[number];
+type Finding = ReturnType<typeof createGuardrailEvaluator>['findings'][number];
 
 function describe(finding: Finding): string {
   const path = JSON.stringify(finding.path).slice(1, -1);
@@ -86,11 +87,19 @@ export async function checkGuardrails(conn: SqlConnection, repoDir: string, cand
     const input = await readGuardInput(repoDir, from, to, stop);
     if (!input.complete) throw new Error(input.reason);
     const modes = await ownerModes(repoDir, candidate, rows, stop);
+    function checkDeadline() {
+      stop.throwIfAborted();
+      if (performance.now() >= end) throw new Error('Guardrail inspection timed out');
+    }
     stop.throwIfAborted();
-    const findings = evaluateGuardrails(input, rows, modes, at);
-    stop.throwIfAborted();
-    // Synchronous comparisons can finish before the deadline callback gets a turn.
-    if (performance.now() >= end) throw new Error('Guardrail inspection timed out');
+    const { checkChange, findings } = createGuardrailEvaluator(rows, modes, at);
+    checkDeadline();
+    // Keep each file's token context intact and service queued stops even after the last file.
+    for (const change of input.changes) {
+      checkChange(change);
+      await scheduler.yield();
+      checkDeadline();
+    }
     const first = findings[0];
     if (!first) return { passed: true, basis } as const;
     return {
