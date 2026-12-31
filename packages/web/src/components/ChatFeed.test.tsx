@@ -150,14 +150,21 @@ test('a jump centers the requested card or message inside a long exchange', ({ o
     { ...base(40), ordinal: 4, turnId: null, kind: 'notice', noticeKind: 'reminder', state: 'due', text: 'Review the plan' },
   ];
   const root = render(items, undefined, undefined, { jump: { replyAt: 3 } });
+  const card = document.querySelector('[data-item-id="3"]')!;
+  const parent = card.parentElement!;
+  card.remove();
   act(() => vi.advanceTimersToNextFrame());
-  expect(centered.at(-1)?.textContent).toContain('Proceed?');
+  expect(centered).toHaveLength(0);
+  parent.append(card);
+  act(() => vi.advanceTimersToNextFrame());
+  expect(centered.at(-1)).toBe(card);
   render(items, undefined, root, { jump: { replyAt: 2 } });
   act(() => vi.advanceTimersToNextFrame());
   expect(centered.at(-1)?.textContent).toContain('Details');
   render(items, undefined, root, { jump: { replyAt: 4 } });
   act(() => vi.advanceTimersToNextFrame());
   expect(centered.at(-1)?.textContent).toBe('Review the plan');
+  expect(centered.at(-1)?.hasAttribute('data-highlighted')).toBe(true);
   act(() => root.unmount());
 });
 
@@ -472,7 +479,7 @@ test('questions asked together are one wizard stepped by number keys, Back and S
   await click(byText('Dim'));
   await click(byText('Answer'));
   expect(actions.answer).toHaveBeenCalledWith({ 'Which theme?': 'Dim' }, [3]);
-  expect(document.body.textContent).toContain('Answered· 2 questions');
+  expect(document.body.textContent).toContain('Answered· Dim');
   const frame = document.querySelector('iframe');
   expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
   expect(frame?.getAttribute('srcdoc')).toMatch(/^<html data-tint="original" data-theme="original"><style data-relay-theme>:root\[data-tint\]\{color-scheme:dark;.*<\/style>/);
@@ -550,12 +557,26 @@ test('when one approval of a stepped card is answered and another skipped, the s
   await click(byText('Approve'));
   await click(byText('Skip'));
   expect(actions.answer).toHaveBeenCalledWith({ 'Release M6?': 'Approve' }, [2]);
+  expect(byText('Remove slice')).toBeDefined();
   const [prompt, first, second] = asked as [ChatItem, Extract<ChatItem, { kind: 'question' }>, ChatItem];
   render([prompt, { ...first, state: 'answered', answer: 'Approve' }, second], actions, root);
   expect(document.body.textContent).not.toContain('1 of 2');
   await click(byText('Cancel'));
   expect(actions.answer).toHaveBeenLastCalledWith({ 'Remove Board?': 'Cancel' }, [3]);
-  expect(byText('Cancel', 'summary').textContent).toContain('Answered· Cancel');
+  expect(byText('Cancel', 'dd').previousElementSibling?.textContent).toBe('Remove Board?');
+  act(() => root.unmount());
+});
+test('Stop can reopen the same approval and a later skip replaces the optimistic answer', async () => {
+  const actions = fakeActions();
+  const card = question(2, 'Release?', ['Approve', 'Cancel'], 'approval');
+  const root = render([card], actions);
+  await click(byText('Approve'));
+  expect(document.body.textContent).toContain('Approved· Approve');
+  render([{ ...card, at: 1 }], actions, root);
+  await click(byText('Cancel'));
+  expect(actions.answer).toHaveBeenLastCalledWith({ 'Release?': 'Cancel' }, [2]);
+  render([{ ...card, at: 2, state: 'skipped' }], actions, root);
+  expect(document.querySelector('summary')?.textContent).toContain('Skipped');
   act(() => root.unmount());
 });
 test('an approval the engine settled because its target changed elsewhere reads as muted history (Settled, its outcome), never as an answer or a live ask', () => {

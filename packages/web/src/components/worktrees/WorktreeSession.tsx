@@ -1,5 +1,6 @@
 import type { SessionId } from '@relay-v3/contract';
 import { useEffect, useState, type ReactNode } from 'react';
+import { useLocation } from '../../layouts/nav';
 import { messageOf } from '../../transport/error';
 import { useTransport, useLastReady, useView } from '../../transport/react';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
@@ -152,6 +153,9 @@ interface PanesProps {
 function Panes({ projectId, locked, files, changes, chat }: PanesProps) {
   const phone = useMediaQuery(BELOW_MD);
   const [pane, setPane] = useState<Pane>('chat');
+  const { params, settings } = useLocation();
+  // On phones PairChat can only consume a position link while its pane is mounted.
+  if (phone && pane !== 'chat' && !settings && params.has('at')) setPane('chat');
   const [stage, setStage] = useState<'diff' | 'preview'>('diff');
   const items = [{ value: 'chat', label: 'Chat' }, { value: 'diff', label: 'Diff', count: files ?? '' }, { value: 'preview', label: 'Preview' }];
   const view = phone ? pane : stage;

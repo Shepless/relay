@@ -239,7 +239,16 @@ export function ChatFeed(props: ChatFeedProps) {
   const { draftStore, attachStore, chatKey, projectId, resolved, onResolve } = useFeedDrafts(props.draftScope);
   const { sendTargets, sendTargetsReader } = useSendTargets(projectId, readOnly);
   const grouped = useRef<readonly Exchange[]>([]);
-  const exchanges = useMemo(() => (grouped.current = groupExchanges(items, grouped.current)), [items]);
+  const exchanges = useMemo(() => {
+    // Let the usual grouping split submitted questions from any still waiting.
+    const shown = items.map((item): ChatItem => {
+      if (item.kind !== 'question' || item.state !== 'open' || item.answer !== null) return item;
+      const hint = resolved[`q:${item.id}`];
+      const prefix = `${item.at}:`;
+      return hint?.startsWith(prefix) ? { ...item, state: 'answered', answer: hint.slice(prefix.length) } : item;
+    });
+    return (grouped.current = groupExchanges(shown, grouped.current));
+  }, [items, resolved]);
   const { brief, rows } = useFeedRows(props, exchanges);
   // the exchange holding Lead's newest answer: the only one whose release and handoff cards are offered
   const newestExchange = useMemo(() => (atLive ? exchanges.findLast((exchange) => exchange.entries.some(isAnswer)) : undefined), [exchanges, atLive]);
@@ -409,11 +418,28 @@ function useJumpScroll(
   useLayoutEffect(() => {
     if (jump === null || index === -1 || (scrolledTo.current?.jump === jump && scrolledTo.current.itemId === itemId)) return;
     list.current?.scrollToIndex(index + leading, 'center');
-    // The virtual row is an entire exchange and can be taller than the viewport.
-    const frame = requestAnimationFrame(() => {
-      scrolledTo.current = { jump, itemId };
-      feed.current?.querySelector(`[data-item-id="${itemId}"]`)?.scrollIntoView?.({ block: 'center' });
-    });
+    // A row holds a whole exchange. Its measurement can move the card after mount.
+    let remaining = 20;
+    let previous: Element | null = null;
+    let center: number | undefined;
+    const align = () => {
+      const target = feed.current?.querySelector(`[data-item-id="${itemId}"]`) ?? null;
+      if (target === null) {
+        list.current?.scrollToIndex(index + leading, 'center');
+      } else {
+        const { top, height } = target.getBoundingClientRect();
+        const next = top + height / 2;
+        if (previous === target && center === next) {
+          scrolledTo.current = { jump, itemId };
+          return;
+        }
+        target.scrollIntoView?.({ block: 'center' });
+        center = next;
+      }
+      previous = target;
+      if (--remaining > 0) frame = requestAnimationFrame(align);
+    };
+    let frame = requestAnimationFrame(align);
     return () => cancelAnimationFrame(frame);
   }, [jump, itemId, index, leading, list, feed]);
   // Keep the selection with the feed so remounting a virtual row cannot undo a manual step change.
@@ -905,7 +931,7 @@ function Entry({ entry, live, highlight: target, inLiveCards, boundReleases, new
     case 'switch':
       return <ModelSwitchDivider item={entry.item} loadItemBlob={context.actions.loadItemBlob} openRecord={context.openRecord} />;
     case 'activity':
-      return <div data-item-id={entry.item.id}><ActivityDivider item={entry.item} /></div>;
+      return <CardFrame itemId={entry.item.id} highlight={highlight}><ActivityDivider item={entry.item} /></CardFrame>;
     case 'artifacts':
       return (
         <CardFrame>
@@ -1001,14 +1027,12 @@ function Questions({ items, stepJump, context, resolveKey }: {
 }) {
   const questions = useMemo(() => items.map(wizardQuestion), [items]);
   const open = !context.readOnly && items.some((item) => item.answer === null && item.state === 'open');
-  // Undefined until the chat records an answer: the card then knows only the optimistic `resolved` hint.
+  const submitted = useRef<readonly { id: number; hint: string }[]>([]);
   const answers = useMemo(() => {
     const entries = items.flatMap((item, index) => (item.answer === null || questions[index] === undefined ? [] : [[questions[index].key, item.answer] as const]));
     return entries.length === 0 ? undefined : Object.fromEntries(entries);
   }, [items, questions]);
   const answered = items.flatMap((item, index) => (item.answer === null || questions[index] === undefined ? [] : [shownAnswer(questions[index], item.answer)])).join(' · ');
-  // Once the server settles the card (and updates it with an approval's execution outcome), prefer the authoritative answer over the optimistic local click hint.
-  const resolved = !open && answered !== '' ? answered : (context.resolved[resolveKey] ?? (open ? undefined : answered));
   // the engine settled every question because its target changed elsewhere: the card says how, as history
   const settledExternally = items.every((item) => item.state === 'settled');
   const draftScope = useMemo(
@@ -1021,10 +1045,16 @@ function Questions({ items, stepJump, context, resolveKey }: {
       stepJump={stepJump}
       open={open}
       settledExternally={settledExternally}
-      resolved={resolved}
+      skipped={items.every((item) => item.state === 'skipped')}
+      resolved={open ? undefined : answered}
       answers={answers}
-      onResolved={(summary) => context.onResolve(resolveKey, summary)}
-      answer={(all) => context.actions.answer(all, answeredCards(items, questions, all))}
+      onResolved={() => {
+        for (const { id, hint } of submitted.current) context.onResolve(`q:${id}`, hint);
+      }}
+      answer={(all) => {
+        submitted.current = answeredCards(items, questions, all);
+        return context.actions.answer(all, submitted.current.map(({ id }) => id));
+      }}
       upload={context.actions.upload}
       draftScope={draftScope}
     />
@@ -1032,10 +1062,10 @@ function Questions({ items, stepJump, context, resolveKey }: {
 }
 
 /** The item behind each question `answers` names; a card holds each title once (`groupExchanges`), so a key names one item. */
-const answeredCards = (items: readonly QuestionItem[], questions: readonly WizardQuestion[], answers: Readonly<Record<string, string>>): number[] =>
+const answeredCards = (items: readonly QuestionItem[], questions: readonly WizardQuestion[], answers: Readonly<Record<string, string>>) =>
   items.flatMap((item, index) => {
     const key = questions[index]?.key;
-    return key === undefined || (answers[key] === undefined && answers[`${key}.files`] === undefined) ? [] : [item.id];
+    return key === undefined || (answers[key] === undefined && answers[`${key}.files`] === undefined) ? [] : [{ id: item.id, hint: `${item.at}:${answers[key] ?? ''}` }];
   });
 
 /** A release approval Lead's tool posted: it follows that release live, and can be dismissed if none is open. */

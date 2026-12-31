@@ -463,6 +463,55 @@ test('a session-less Inbox playbook opens from Work and reopens from Lead after 
   }
 });
 
+test('a stale chat drops its position without losing the linked playbook run', async () => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  act(() => navigate(projectHref('p-a', 'lead', { chat: 'missing', at: '77', run: PLAYBOOK_RUN })));
+  expect(window.location.hash).toBe('#/p/p-a/lead');
+  expect(screen.callOf('chat.transcript')).toBeUndefined();
+  feedPlaybook(screen);
+  expect(playbookSheet()).toBeDefined();
+  act(() => screen.root.unmount());
+});
+
+test('a deleted chat drops its position and the fallback chat accepts a new jump', async () => {
+  window.history.replaceState(null, '', projectHref('p-a', 'lead', { chat: FRESH, at: '77' }));
+  const screen = renderLeadChat();
+  screen.chats('idle', 1);
+  const lookup = screen.callOf('chat.item');
+  expect(lookup?.call?.input).toEqual({ sessionId: FRESH });
+  await act(async () => void screen.say({ type: 'rpc.error', callId: lookup?.callId,
+    error: { code: 'failed', reason: 'chat_gone', message: 'This chat no longer exists' } }));
+  expect(window.location.hash).toBe('#/p/p-a/lead');
+  expect(screen.callOf('chat.item')?.call?.input).toEqual({ sessionId: CHAT });
+  await screen.answer('chat.item', { chat: summary('idle'), options: {} });
+  const subId = screen.sent.findLast((message) => message.type === 'stream.sub')?.subId;
+  screen.say({ type: 'stream.delta', subId, seq: 1,
+    stream: { name: 'chat', chunk: { items: [item(2, 'assistant_message', 'Current reply')], more: false } } });
+  screen.flush();
+  expect(feedText()).toContain('Current reply');
+  expect(screen.callOf('chat.transcript')).toBeUndefined();
+  expect(document.querySelector('[data-highlighted]')).toBeNull();
+  await act(async () => navigate(projectHref('p-a', 'lead', { chat: CHAT, at: '2' })));
+  expect(window.location.hash).toBe('#/p/p-a/lead');
+  expect(document.querySelector('[data-highlighted]')?.textContent).toContain('Current reply');
+  act(() => screen.root.unmount());
+});
+
+test('a link to an archived chat waits for the list and highlights its own reply', async () => {
+  window.history.replaceState(null, '', projectHref('p-a', 'lead', { chat: FRESH, at: '7' }));
+  const screen = renderLeadChat();
+  screen.chats('idle', 1);
+  expect(screen.callOf('chat.item')?.call?.input).toEqual({ sessionId: FRESH });
+  expect(window.location.hash).toBe('#/p/p-a/lead');
+  await screen.answer('chat.item', { chat: { ...summary('closed'), sessionId: FRESH, archivedAt: 5 }, options: {} });
+  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 1,
+    stream: { name: 'chat', chunk: { items: [item(7, 'assistant_message', 'Archived reply')], more: false } } });
+  screen.flush();
+  expect(document.querySelector('[data-highlighted]')?.textContent).toContain('Archived reply');
+  act(() => screen.root.unmount());
+});
+
 test('on a phone a playbook run in the Agents sheet closes it and opens the playbook slide-over', async () => {
   screenWidth(false, true);
   const screen = renderLeadChat();

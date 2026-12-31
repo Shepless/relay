@@ -167,7 +167,7 @@ interface WorkProps {
 function ProjectWork({ projectId, location }: WorkProps) {
   const { worktrees, ticket } = location;
   if (worktrees.picked || worktrees.opened !== null) {
-    return <WorktreesPage projectId={projectId} opened={worktrees.opened} onOpen={worktrees.open} onList={worktrees.list} onLeave={worktrees.leave} />;
+    return <WorktreesPage key={worktrees.opened} projectId={projectId} opened={worktrees.opened} onOpen={worktrees.open} onList={worktrees.list} onLeave={worktrees.leave} />;
   }
   // a GitHub issue is read from GitHub, over the work it was started into
   if (ticket?.source === 'github') {

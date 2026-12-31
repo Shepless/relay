@@ -1,4 +1,4 @@
-import { effectiveUsagePercent, isValidRunnerId, quotaWindowsFor, type RpcOutput, type SessionId, type StreamDelta, type Subscription } from '@relay-v3/contract';
+import { isId, effectiveUsagePercent, isValidRunnerId, quotaWindowsFor, type RpcOutput, type SessionId, type StreamDelta, type Subscription } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { mayChange, opensExchange } from '../transport/chat-resume';
@@ -541,17 +541,20 @@ export function useLeadThread(projectId: string) {
   const [selection, setSelection] = useState<Selection>(() => startingSelection(savedSelections.get(projectId), projectId));
   const location = useLocation();
   const requested = location.params.get('chat');
-  const target = requested && leadChats.find(chat => chat.sessionId === requested);
+  // Archived chats are absent from the list. Open them as unlisted until chat.item arrives.
+  const ready = chats !== null;
+  const target = ready && requested !== null && isId('session', requested) ? requested : null;
   // Consume the shortcut so picking another chat locally doesn't leave a stale link.
   useEffect(() => {
-    if (!target || location.settings) return;
+    if (!ready || requested === null || location.settings) return;
     const params = new URLSearchParams(location.params);
     params.delete('chat');
+    if (target === null) params.delete('at');
     navigate(projectHref(projectId, 'lead', Object.fromEntries(params)), { replace: true });
-  }, [target, location, projectId]);
+  }, [ready, requested, target, location, projectId]);
   const settled = chats === null ? selection : reconciled(selection, leadChats);
-  if (target && (selection.kind !== 'chosen' || selection.sessionId !== target.sessionId)) {
-    setSelection({ kind: 'chosen', sessionId: target.sessionId, listed: true });
+  if (target && (settled.kind !== 'chosen' || settled.sessionId !== target)) {
+    setSelection({ kind: 'chosen', sessionId: target, listed: false });
   } else if (settled !== selection) setSelection(settled);
   useEffect(() => {
     if (selection.kind !== 'latest') savedSelections.set(projectId, selection);
@@ -567,7 +570,22 @@ export function useLeadThread(projectId: string) {
     if (current === undefined) setSelection({ kind: 'new' });
     else select(current.sessionId);
   };
-  return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', listed, summary, select, backToLead };
+  const missing = useCallback(() => setSelection({ kind: 'latest' }), []);
+  return { leadChats, runningAgents, opened, missing, known: selection.kind !== 'latest', listed, summary, select, backToLead };
+}
+
+/** Consume a message link only once its chat has been selected. */
+export function useMessagePosition(projectId: string, screen: 'lead' | 'work', ready: boolean, jump: (ordinal: number) => void) {
+  const { params, settings } = useLocation();
+  useEffect(() => {
+    if (!ready || settings || !params.has('at')) return;
+    if (screen === 'lead' && (params.has('chat') || params.has('run'))) return;
+    const ordinal = Number(params.get('at'));
+    if (Number.isSafeInteger(ordinal) && ordinal > 0) jump(ordinal);
+    const rest = new URLSearchParams(params);
+    rest.delete('at');
+    navigate(projectHref(projectId, screen, Object.fromEntries(rest)), { replace: true });
+  }, [params, settings, projectId, screen, ready, jump]);
 }
 
 /**

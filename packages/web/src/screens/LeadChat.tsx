@@ -17,7 +17,7 @@ import { withReferences, type Mention } from '../components/composer-trigger';
 import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext, type ThreadUsage } from '../components/ContextMeter';
 import { mergeThreadUsage } from '../components/thread-usage';
-import { attachmentKey, attachmentStore, cardDraftStore, DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, handoverReference, useLeadThread, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
+import { attachmentKey, attachmentStore, cardDraftStore, DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, handoverReference, useLeadThread, useMessagePosition, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadActivity, LeadRail, LeadShortcuts, useLeadPanel } from '../components/LeadRail';
 import type { ArchitectureReviewActions } from '../components/ArchitectureReviewCard';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
@@ -43,6 +43,7 @@ import { uploadFile } from '../transport/uploads';
 import type { RelaySocket } from '../transport/ws';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { useReturnedText, type RewoundMessage } from '../components/returned-text';
+import { RpcFailure } from '../transport/rpc';
 import { messageOf } from '../transport/error';
 
 /** The Lead chat of `projectId`; remounted per project so no thread state crosses over. */
@@ -63,7 +64,12 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   // A chat counts as started unless it is known to be empty: until its catch-up arrives (or after its stream ended
   // before it did) a pick waits for Switch, never applied by itself to a chat that may have history.
   const started = opened !== null && (!stream.caughtUp || stream.items.length > 0);
-  const picked = useLeadRoute(socket, projectId, opened, started, providers, fail);
+  const { missing } = thread;
+  const routeFailed = useCallback((failure: unknown) => {
+    if (failure instanceof RpcFailure && failure.problem?.reason === 'chat_gone') missing();
+    fail(failure);
+  }, [missing, fail]);
+  const picked = useLeadRoute(socket, projectId, opened, started, providers, routeFailed);
   const { sessionFor, openedBySend } = useNewChat(socket, projectId, thread, picked);
   // the chat is locked while its handover is written, so a refused draft save then is expected: the text stays in the box
   const locked = isHandingOver(thread.summary);
@@ -71,17 +77,9 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const editing = useEditing(opened, stream.turns);
   const search = useChatSearch(socket, projectId, opened, stream.jumpToItem, fail);
   const messageJump = useMessageJump(opened, stream.caughtUp, thread.select, stream.jumpToItem, search, fail);
-  const { params, settings } = useLocation();
-  const { openMessage } = messageJump;
-  useEffect(() => {
-    // useLeadThread consumes chat once the requested session is selected.
-    if (settings || params.has('chat') || !params.has('at') || opened === null) return;
-    const ordinal = Number(params.get('at'));
-    if (Number.isSafeInteger(ordinal) && ordinal > 0) openMessage(opened, ordinal);
-    const rest = new URLSearchParams(params);
-    rest.delete('at');
-    navigate(projectHref(projectId, 'lead', Object.fromEntries(rest)), { replace: true });
-  }, [params, settings, opened, openMessage, projectId]);
+  useMessagePosition(projectId, 'lead', thread.known, (ordinal) => {
+    if (opened !== null) messageJump.openMessage(opened, ordinal);
+  });
   useWatchPresence(socket, projectId, thread, stream, fail);
 
   // while Lead replies a message is queued, and taken once it is done; a steer interrupts the reply; an edit replaces the last message
@@ -838,16 +836,16 @@ function useSliceOpener(projectId: string) {
 /** The playbook opened from the rail or a one-time Inbox link. */
 function useShownRun(projectId: string) {
   const [shown, setShown] = useState<RunId | null>(null);
+  const close = useCallback(() => setShown(null), []);
   const { params, settings } = useLocation();
   useEffect(() => {
-    const rawRun = params.get('run');
-    if (settings || !rawRun || !isId('run', rawRun)) return;
-    setShown(rawRun);
+    const run = params.get('run');
+    if (settings || params.has('chat') || run === null) return;
+    if (isId('run', run)) setShown(run);
     const rest = new URLSearchParams(params);
     rest.delete('run');
     navigate(projectHref(projectId, 'lead', Object.fromEntries(rest)), { replace: true });
   }, [params, settings, projectId]);
-  const close = useCallback(() => setShown(null), []);
   return { shown, open: setShown, close };
 }
 

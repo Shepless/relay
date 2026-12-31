@@ -3,8 +3,8 @@ import { useCallback, useMemo, useState, type FormEvent, type KeyboardEvent } fr
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { uploadFile } from '../../transport/uploads';
-import { ChatFeed, type ChatActions } from '../ChatFeed';
-import { feedReads, useChatItems } from '../lead-chat-state';
+import { ChatFeed, type ChatActions, type FeedJump } from '../ChatFeed';
+import { feedReads, useChatItems, useMessagePosition } from '../lead-chat-state';
 import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
@@ -31,6 +31,13 @@ export function PairChat({ projectId, sessionId, locked, reply, stream }: PairCh
     release: () => Promise.reject(new Error('Releases are made from Releases')),
     move: () => Promise.reject(new Error('The tool is fixed for a worktree')),
   }), [socket, projectId, sessionId, reads]);
+  const [jump, setJump] = useState<FeedJump | null>(null);
+  const [jumpError, setJumpError] = useState<string | null>(null);
+  useMessagePosition(projectId, 'work', stream.caughtUp, (ordinal) => {
+    setJumpError(null);
+    setJump({ replyAt: ordinal });
+    stream.jumpToItem(ordinal).catch((failure: unknown) => setJumpError(messageOf(failure)));
+  });
   const empty = stream.caughtUp && stream.items.length === 0;
   return (
     <section aria-label="Chat with the agent" className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -38,11 +45,12 @@ export function PairChat({ projectId, sessionId, locked, reply, stream }: PairCh
         {!stream.caughtUp && stream.items.length === 0 ? <FeedSkeleton /> : empty ? (
           <EmptyState size="panel" icon="git-branch" title="What are we changing?" description="Describe it below. The agent works on its own copy, so main stays as it is until you hand off." />
         ) : locked ? (
-          <ChatFeed readOnly key={sessionId} items={stream.items} turns={stream.turns} running={false} author="Agent" actions={reads} history={stream} />
+          <ChatFeed readOnly key={sessionId} items={stream.items} turns={stream.turns} running={false} author="Agent" actions={reads} history={stream} jump={jump} />
         ) : (
-          <ChatFeed key={sessionId} items={stream.items} turns={stream.turns} running={reply !== 'idle'} author="Agent" actions={actions} history={stream} />
+          <ChatFeed key={sessionId} items={stream.items} turns={stream.turns} running={reply !== 'idle'} author="Agent" actions={actions} history={stream} jump={jump} />
         )}
       </div>
+      {jumpError && <p role="alert" className="small text-destructive">{jumpError}</p>}
       {!locked && <PairComposer projectId={projectId} sessionId={sessionId} reply={reply} />}
     </section>
   );
