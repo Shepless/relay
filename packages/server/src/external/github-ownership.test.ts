@@ -29,7 +29,7 @@ test('observing claims only the signed-in user\'s pull requests (forks too) for 
 });
 
 test('owning records adoption for the calling project, looks at once, and is refused with alerts off or when another project watches it', async () => {
-  const { ownership, tick } = setup();
+  const { ownership, tick, store } = setup();
   expect(await ownership.handle('p3', { op: 'own', repo: 'o/r', pull: pull(2) })).toEqual({ op: 'refused', block: 'alerts_off' });
   expect(tick).not.toHaveBeenCalled();
 
@@ -40,4 +40,17 @@ test('owning records adoption for the calling project, looks at once, and is ref
   expect(await ownership.handle('p2', { op: 'observe', repo: 'o/r', pulls: [{ ...pull(2), mine: false }] })).toMatchObject({
     owners: [{ projectId: 'p1', prNumber: 2, adopted: true }],
   });
+
+  store.githubPulls.recordObservation('p1', 2, {
+    headSha: 'abc', ci: 'red', review: null, conflict: 'merge', nextAt: 3000,
+    summary: { detail: { failedChecks: [{ name: 'lint' }] } },
+  });
+  store.githubPulls.dismissAlert('p1', 2, 'conflict', 'merge');
+  expect(await ownership.handle('p1', { op: 'alerts' })).toEqual({
+    op: 'alerts', alerts: [{
+      kind: 'github_ci', prNumber: 2, fingerprint: 'red', title: 'Checks failed on pull request #2',
+      subtitle: 'lint · PR 2', url: pull(2).url, occurredAt: 2000,
+    }],
+  });
+  expect(await ownership.handle('p2', { op: 'alerts' })).toEqual({ op: 'alerts', alerts: [] });
 });

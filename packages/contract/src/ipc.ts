@@ -1,5 +1,5 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
-import { INBOX_ALERT_KEYS } from './inbox-policy';
+import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS } from './inbox-policy';
 import { PROBLEM_REASONS } from './owner-problems';
 import { inboxHead } from './rpc/inbox';
 import { count, modelAvailability, name, none, pressureLevel, runner, runId, sessionId, timestamp, workflowSchema } from './rpc/common';
@@ -256,6 +256,7 @@ const githubPullsInput = discriminated(
     repo: name,
     pulls: refine(array(object({ ...githubPullRef, mine: boolean() })), (p) => (p.length <= GITHUB_PULLS_OBSERVE_MAX ? null : `expected at most ${GITHUB_PULLS_OBSERVE_MAX} pull requests`)),
   }),
+  object({ op: literal('alerts') }),
   object({ op: literal('own'), repo: name, pull: object(githubPullRef) }),
 );
 const githubPullsOutput = discriminated(
@@ -264,6 +265,13 @@ const githubPullsOutput = discriminated(
     op: literal('observed'),
     watching: boolean(),
     owners: array(object({ projectId: name, prNumber: number({ integer: true, min: 1 }), linked: boolean(), adopted: boolean() })),
+  }),
+  object({
+    op: literal('alerts'),
+    alerts: array(object({
+      kind: oneOf(GITHUB_ALERT_KINDS), prNumber: githubPullRef.prNumber, fingerprint: name,
+      title: string(), subtitle: string(), url: githubPullRef.url, occurredAt: timestamp,
+    })),
   }),
   object({ op: literal('owned') }),
   object({ op: literal('refused'), block: oneOf(['alerts_off', 'owned_elsewhere'] as const) }),

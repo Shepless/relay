@@ -768,6 +768,7 @@ export async function settleQuestions(
 
 /** Where every Lead tool reaches what it works on: the places of each of the six tool modules. */
 interface LeadAssemblyPlaces extends LeadToolPlaces {
+  readonly githubAlerts?: NonNullable<PipelineToolPlaces['githubAlerts']>['read'];
   readonly bridge: HostBridge;
   /** The project this engine serves. */
   readonly projectId: string;
@@ -806,7 +807,12 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
       workspaceTools(procedures),
       workTools(procedures),
       externalTools(procedures),
-      pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.handovers ? { handovers: places.handovers } : {}), ...(places.leases ? { leases: places.leases } : {}), ...(places.remoteJobs ? { remoteJobs: places.remoteJobs } : {}), worktrees, now }),
+      pipelineTools({
+        conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs,
+        ...(places.githubAlerts ? { githubAlerts: { projectId, read: places.githubAlerts } } : {}),
+        ...(places.handovers ? { handovers: places.handovers } : {}), ...(places.leases ? { leases: places.leases } : {}),
+        ...(places.remoteJobs ? { remoteJobs: places.remoteJobs } : {}), worktrees, now,
+      }),
       opsTools({ conn, blobs, repoDir, worktrees, host, procedures, now }),
       { worker_read: workerReadTool({ conn, blobs, pipeline: procedures }), task_done: taskDoneTool(conn, now) },
       hostTools({ conn, bridge, projectId, repoDir, recordsDir: places.recordsDir, snapshots, pipeline: procedures, triggers: procedures, now }),

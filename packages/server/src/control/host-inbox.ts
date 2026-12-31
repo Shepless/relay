@@ -106,6 +106,20 @@ function latestComment({ items }: PullDetail): string | null {
   return typeof who === 'string' && said !== '' ? `${who}: “${said}”` : null;
 }
 
+type PullAlert = ReturnType<GlobalStore['githubPulls']['listActiveAlerts']>[number];
+
+export function describePullAlert({ prNumber, kind, fingerprint, title, url, summaryJson, lastCheckedAt }: PullAlert) {
+  const headline = {
+    ci: `Checks failed on pull request #${prNumber}`,
+    review: `New review comment on pull request #${prNumber}`,
+    conflict: `Pull request #${prNumber} has a merge conflict`,
+  }[kind];
+  return {
+    kind: GITHUB_KIND_OF[kind], prNumber, fingerprint, title: headline,
+    subtitle: pullSubtitle(kind, title, summaryJson), url, occurredAt: lastCheckedAt ?? 0,
+  };
+}
+
 const action = (verb: Action['verb'], label: string): Action => ({ verb, label });
 
 /** Remembers a project item that left its head unread, so that restoring a dismissed one does not send it again. */
@@ -265,18 +279,14 @@ export class HostInbox {
 
   /** Each open alert of a project's GitHub pull requests; read from the server's own table, so no engine wakes for it. */
   private pullAlerts(): Entry[] {
-    return this.options.store.githubPulls.listActiveAlerts().map(({ projectId, prNumber, kind, fingerprint, title, summaryJson, lastCheckedAt }) => {
-      const pull = `pull request #${prNumber}`;
-      const [headline, fix] = ({
-        ci: [`Checks failed on ${pull}`, 'Fix'],
-        review: [`New review comment on ${pull}`, 'Open'],
-        conflict: [`${pull[0]!.toUpperCase()}${pull.slice(1)} has a merge conflict`, 'Fix'],
-      } as const)[kind];
+    return this.options.store.githubPulls.listActiveAlerts().map((alert) => {
+      const { projectId } = alert;
+      const { kind, prNumber, fingerprint, title, subtitle, occurredAt } = describePullAlert(alert);
       return {
         projectId,
         item: itemOf({
-          kind: GITHUB_KIND_OF[kind], entityId: pullEntity(projectId, prNumber), occurrence: fingerprint, title: headline,
-          subtitle: pullSubtitle(kind, title, summaryJson), occurredAt: lastCheckedAt ?? 0, actions: [action('open', fix)],
+          kind, entityId: pullEntity(projectId, prNumber), occurrence: fingerprint, title, subtitle, occurredAt,
+          actions: [action('open', kind === 'github_review' ? 'Open' : 'Fix')],
         }),
       };
     });

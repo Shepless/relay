@@ -2,7 +2,7 @@
 // retrying slices (through the coordinator's own procedures, as the Work screen does), the project check run on a
 // slice's copy or the repository, house rules, set-up items, and chats and what they wait on (through
 // the chat procedures). Each answers through the procedure or table that already owns its data.
-import { formatCheckLabel, isId, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
+import { compareInboxItems, formatCheckLabel, INBOX_TYPES, isId, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
 import { readProjectChecks, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import type { RoadmapChange } from '../acp/stream';
 import { loadLivingDocs } from '../files/docs';
@@ -14,10 +14,11 @@ import { checkRepository, insertCheckRun, parallelOf, standaloneToolsEnv, type C
 import type { Leased } from '../pipeline/containment';
 import { RELEASED } from '../pipeline/revert';
 import { askingTurn, type HandoverStart } from '../views/handover-cutover';
-import { priorityInbox } from '../views/inbox';
+import { inboxSource } from '../views/inbox';
 import { leasedBy, placementOf, type LeaseClient } from '../views/session';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { ToolParts } from './actions';
+import type { HostOutput } from './preview';
 import type { ToolHandler } from './server';
 import { clipOutput, TESTS_OUTPUT_CHARS, TestsJobs, type TestsReport } from './tests-jobs';
 
@@ -45,6 +46,10 @@ export interface PipelineToolPlaces {
   readonly recordsDir: string;
   readonly pipeline: PipelineProcedures;
   readonly chats: ChatProcedures;
+  readonly githubAlerts?: {
+    readonly projectId: string;
+    read(): Promise<HostOutput<'host.github.pulls'>>;
+  };
   /** Takes the handover Lead asks of its own chat, to start once its reply ends; an engine that runs no chats has none. */
   readonly handovers?: { start(request: HandoverStart): unknown };
   readonly host: HostCall;
@@ -149,6 +154,29 @@ const SAVE_CONSENT = `INSERT INTO standing_consents (key, label, value, created_
 const FORGET_CONSENT = 'DELETE FROM standing_consents WHERE key = ?';
 const SETUP_ITEMS = { check: 'The project check', release: 'How the project is released', rules: 'House rules', docs: 'Living Docs' } as const;
 type SetupId = keyof typeof SETUP_ITEMS;
+
+async function leadInbox({ conn, githubAlerts }: PipelineToolPlaces, now: () => number) {
+  const local = inboxSource(conn, now).load();
+  if (!githubAlerts) return local;
+  let reply;
+  try {
+    reply = await githubAlerts.read();
+  } catch {
+    console.warn('relay-engine: GitHub alerts unavailable, returning the local Inbox');
+    return local;
+  }
+  if (reply.op !== 'alerts' || !reply.alerts.length) return local;
+  // The local totals include items beyond the first page.
+  const counts = { ...local.counts };
+  const items = reply.alerts.map(({ fingerprint, ...alert }) => {
+    const { priority, badge } = INBOX_TYPES[alert.kind];
+    counts[priority]++;
+    return {
+      ...alert, entityId: `${githubAlerts.projectId}#${alert.prNumber}`, occurrence: fingerprint, priority, badge, readAt: null,
+    };
+  });
+  return { ...local, counts, items: [...local.items, ...items].sort(compareInboxItems) };
+}
 
 export function pipelineTools(places: PipelineToolPlaces): ToolParts {
   const { conn, repoDir, blobs, pipeline, chats, host, post = () => false } = places;
@@ -331,7 +359,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
       ...handoverActs(conn, chats, places.handovers),
       snooze_checks: () => chats['chat.inbox']({ op: 'snoozeChecks' }),
       /** The same read as the owner's Inbox view: nothing is marked read or put away. */
-      inbox: () => Promise.resolve(priorityInbox(conn, now).inbox),
+      inbox: () => leadInbox(places, now),
       dismiss_need: async (args) => {
         const question = optionalText(args, 'question') ?? '';
         const dismissed = [...new Set(chatIdsOf(args))].filter((id) => conn.prepare(WAITING_CHAT).get(id, question) !== undefined);

@@ -109,6 +109,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDrive
   });
   const pipeline = pipelineCalls(conn);
   const assembled = assembleLeadTools({
+    githubAlerts: () => bridge.host('host.github.pulls', { op: 'alerts' }),
     reminders: new ReminderEngine({ conn, blobs, onMail: () => undefined, now: () => 42 }),
     architecture: { checkDeep: () => Promise.resolve(null), startAnalyzeAsync: () => { throw new Error('unused'); } },
     conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update), ...(visualQaDriver ? { visualQaDriver } : {}), ...(remoteJobs ? { remoteJobs } : {}),
@@ -780,15 +781,6 @@ test('an approval card runs once, on the owner\'s click, never settled by anothe
   expect(slices()).toEqual([{ id: OTHER }]);
   expect(engine.prompts[1]).toBe('The owner approved, and Relay ran:\n- slice remove: removed');
   expect(cards()[1]).toEqual({ title: other, state: 'open', settledAt: null });
-  // A plain message, sent while that card is open, neither answers nor approves it: it stays open, runs nothing, and the owner's click still runs it.
-  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'What next?' });
-  expect(engine.prompts[2]).toBe('What next?');
-  expect(cards()[1]).toEqual({ title: other, state: 'open', settledAt: null });
-  expect(slices()).toEqual([{ id: OTHER }]);
-  await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [other]: 'Remove slice' } });
-  expect(slices()).toEqual([]);
-  expect(cards()[1]).toEqual({ title: other, state: 'answered', settledAt: expect.any(Number) });
-  expect(engine.prompts[3]).toBe('The owner approved, and Relay ran:\n- slice remove: removed');
 
   // A host-backed tool sends its call at once and waits for the server's reply, which the session hands to the bridge by callId.
   const reply = async (type: 'host.call' | 'preview.command', call: () => Promise<unknown>, answer: (callId: number) => unknown): Promise<unknown> => {
@@ -799,6 +791,30 @@ test('an approval card runs once, on the owner\'s click, never settled by anothe
     return outcome;
   };
   const failed = { code: 'failed', message: 'no' };
+  const inbox = () => asLead(engine, 'chat', { action: 'inbox' });
+  const alert = {
+    kind: 'github_review', prNumber: 7, title: 'New review comment on pull request #7',
+    subtitle: 'Add login', url: 'https://github.com/o/r/pull/7', occurredAt: 99,
+  };
+  expect(await reply('host.call', inbox, (callId) => ({
+    type: 'host.answer', callId, answer: { name: 'host.github.pulls', output: { op: 'alerts', alerts: [{ ...alert, fingerprint: 'review-1' }] } },
+  }))).toMatchObject({
+    items: [{ ...alert, occurrence: 'review-1', badge: 'GitHub review', priority: 'high' }, { sessionId: engine.lead }],
+    counts: { high: 2, normal: 0, low: 0 },
+  });
+  expect(await reply('host.call', inbox, (callId) => ({ type: 'host.error', callId, error: failed })))
+    .toMatchObject({ items: [{ sessionId: engine.lead }], counts: { high: 1, normal: 0, low: 0 } });
+
+  // A plain message, sent while that card is open, neither answers nor approves it: it stays open, runs nothing, and the owner's click still runs it.
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'What next?' });
+  expect(engine.prompts[2]).toBe('What next?');
+  expect(cards()[1]).toEqual({ title: other, state: 'open', settledAt: null });
+  expect(slices()).toEqual([{ id: OTHER }]);
+  await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [other]: 'Remove slice' } });
+  expect(slices()).toEqual([]);
+  expect(cards()[1]).toEqual({ title: other, state: 'answered', settledAt: expect.any(Number) });
+  expect(engine.prompts[3]).toBe('The owner approved, and Relay ran:\n- slice remove: removed');
+
   const status = {
   state: 'running', surface: 'web', capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities, config: null, url: null, pinned: false, services: [],
   adapter: 'web-process', target: null, targets: [],
