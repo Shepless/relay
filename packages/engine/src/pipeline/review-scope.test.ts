@@ -42,20 +42,22 @@ test('the next review is round N+1 of the judged ones, shown the latest one, the
     { id: 'p2', type: 'repair', commit: 'ccc333' },
     { id: 'v3', type: 'review' },
   ]);
+  conn.prepare("UPDATE step_dispatches SET config_json = ? WHERE id = 'v2'").run(JSON.stringify({ defectKeys: ['class:stale-read', 'class:lost-write'] }));
   warn(conn, 'p1', ['old.ts']);
   warn(conn, 'p2', ['z.ts', 'y.ts']);
   warn(conn, 'p2', ['z.ts']);
 
   expect(loadReviewHistory(conn, 'r1')).toEqual({
     round: 3,
-    previous: { round: 2, verdict: 'changes_needed', summary: 'v2 said changes_needed', findings: ['[must] a.ts:9 Still'], reviewedCommit: 'bbb222' },
+    previous: { round: 2, verdict: 'changes_needed', summary: 'v2 said changes_needed', findings: ['[must] a.ts:9 Still'], defectKeys: ['class:stale-read', 'class:lost-write'], reviewedCommit: 'bbb222' },
     scopeWarnedFiles: ['y.ts', 'z.ts'],
   });
 });
 
 test('a re-review section names what to verify, what changed since and the rules; a missing diff or commit is said', () => {
-  const previous = { round: 1, verdict: 'changes_needed' as const, summary: 'Nearly', findings: ['[must] a.ts:1 Bug'], reviewedCommit: 'abcdef0123456789' };
+  const previous = { round: 1, verdict: 'changes_needed' as const, summary: 'Nearly', findings: ['[must] a.ts:1 Bug'], defectKeys: [], reviewedCommit: 'abcdef0123456789' };
   const section = rereviewSection({ round: 2, previous, repairFiles: ['a.ts'], scopeWarnedFiles: ['other.ts'] });
+  expect(section).not.toContain('Prior blocking keys');
   expect(section).toContain('Re-review (round 2):');
   expect(section).toContain('Files changed since the last review (abcdef012345..HEAD):\n- a.ts');
   expect(section).toContain('Out-of-scope files a repair touched (audit these carefully for test-weakening or scope drift):\n- other.ts');
@@ -71,9 +73,12 @@ test('interrupted reviews with a verdict are ignored, and per-route history dist
     { id: 'v1', type: 'review', outcome: 'interrupted', runner: 'claude', model: 'opus', effort: 'high', verdict: 'changes_needed', findings: ['[must] interrupted'] },
     { id: 'v2', type: 'review', runner: 'claude', model: 'opus', effort: 'high', verdict: 'changes_needed', findings: ['[must] high only'] },
   ]);
+  conn.prepare("UPDATE step_dispatches SET config_json = ? WHERE id = 'v2'").run(JSON.stringify({
+    defectKeys: ['check:fresh', 'check:peer'], own: { summary: 'High', findings: ['[must] high only'], defectKeys: ['check:fresh'] },
+  }));
   expect(loadReviewHistory(conn, 'r1', { runner: 'claude', model: 'opus', effort: 'high' })).toEqual({
     round: 2,
-    previous: { round: 1, verdict: 'changes_needed', summary: 'v2 said changes_needed', findings: ['[must] high only'], reviewedCommit: 'aaa111' },
+    previous: { round: 1, verdict: 'changes_needed', summary: 'High', findings: ['[must] high only'], defectKeys: ['check:fresh'], reviewedCommit: 'aaa111' },
     scopeWarnedFiles: [],
   });
   // Same runner/model with different effort or speed does not collide with the high-effort slot.

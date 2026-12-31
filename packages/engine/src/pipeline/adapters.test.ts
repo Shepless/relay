@@ -1113,7 +1113,15 @@ test('a review is told what Relay already verified, the latest passing check wit
   expect(askFor(conn, 'review', false, [], reviewed)).toContain('Latest project check: passed (12 passed, 0 failed) with `pytest -q`');
 
   record('passed', 0, 0, 0, 'make test');
-  expect(askFor(conn, 'review', false, [], reviewed)).toContain('Latest project check: passed with `make test`');
+  const previous = {
+    round: 1, verdict: 'changes_needed' as const, summary: null, findings: ['[must] src/a.py:1 Stale read'],
+    defectKeys: ['class:stale-read', 'class:lost-write'], reviewedCommit: 'def456',
+  };
+  const again = askFor(conn, 'review', false, [], { ...reviewed, rereview: { round: 2, previous, repairFiles: ['src/a.py'], scopeWarnedFiles: [] } });
+  expect(again).toContain('Latest project check: passed with `make test`');
+  expect(again).toContain('Prior blocking keys: class:stale-read, class:lost-write');
+  expect(again).toContain('reuse a prior defectClass only for the same failure');
+  expect(again).toContain('each distinct "must" failure its own slug, even in the same file');
 });
 
 test.each([

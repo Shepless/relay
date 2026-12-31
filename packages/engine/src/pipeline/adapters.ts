@@ -1241,7 +1241,9 @@ function reviewTask(conn: SqlConnection, context: StepContext, quick: boolean, r
   const talk = paired ? pairingMessages(conn, paired.sessionId) : '';
   return `Review the change in this folder against ${against}${briefOf(context.step)}${talk ? `\n\n${talk}` : ''}\n\n${reviewContext(conn, context, reviewed)}\n\n`
     + 'Then give exactly one verdict with the relay `verdict` tool: approve, approve_with_fixes, changes_needed or needs_decision, '
-    + `with your \`summary\`, each of your \`findings\` (text, file, line, severity)${rulings}. Optionally add up to 5 \`lookClosely\` hunks (file, line, note) the owner should read closely.`;
+    + `with your \`summary\`, each of your \`findings\` (text, file, line, severity, defectClass)${rulings}. `
+    + 'When no checks are unmet, reuse a prior defectClass only for the same failure and give each distinct "must" failure its own slug, even in the same file. '
+    + 'Optionally add up to 5 \`lookClosely\` hunks (file, line, note) the owner should read closely.';
 }
 
 /** What a model step is asked to do, with its playbook brief, ending with how it says it is done: a `verdict`, or what its output names. `onto` is what a rebase repair's build was replayed onto. */

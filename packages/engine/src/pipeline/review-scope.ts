@@ -10,6 +10,7 @@ export interface PriorReview {
   readonly verdict: ReviewVerdict;
   readonly summary: string | null;
   readonly findings: readonly string[];
+  readonly defectKeys: readonly string[];
   readonly reviewedCommit: string | null;
 }
 
@@ -33,7 +34,9 @@ export interface ReviewScope {
 /** The run's judged reviews, oldest first (`step_dispatches_run_created` seeks the run and serves the order); a reviewer's own (`?2`) reads its own findings, not a dual round's merged ruling. */
 export const PRIOR_REVIEWS = `SELECT rowid, verdict,
     CASE WHEN ?2 IS NULL OR json_type(config_json, '$.own') IS NULL THEN summary ELSE json_extract(config_json, '$.own.summary') END AS summary,
-    CASE WHEN ?2 IS NULL OR json_type(config_json, '$.own') IS NULL THEN findings_json ELSE json_extract(config_json, '$.own.findings') END AS findings
+    CASE WHEN ?2 IS NULL OR json_type(config_json, '$.own') IS NULL THEN findings_json ELSE json_extract(config_json, '$.own.findings') END AS findings,
+    CASE WHEN ?2 IS NOT NULL AND json_type(config_json, '$.own.defectKeys') IS NOT NULL
+      THEN json_extract(config_json, '$.own.defectKeys') ELSE json_extract(config_json, '$.defectKeys') END AS defectKeys
   FROM step_dispatches
   WHERE run_id = ?1 AND step_type = 'review' AND verdict IS NOT NULL AND outcome IS NOT 'interrupted'
     AND (?2 IS NULL OR (runner_kind = ?2 AND model_id = ?3 AND effort IS ?4 AND speed IS ?5))
@@ -45,7 +48,7 @@ export const REVIEWED_COMMIT_BEFORE = `SELECT head_commit AS commitId FROM step_
 export const SCOPE_WARNINGS_SINCE = `SELECT e.data_json AS data FROM pipeline_events AS e JOIN step_dispatches AS d ON d.id = e.dispatch_id
   WHERE e.run_id = ?1 AND e.kind = 'repair_scope_warning' AND d.rowid > ?2 ORDER BY e.id`;
 
-interface PriorRow { rowid: number; verdict: ReviewVerdict; summary: string | null; findings: string | null }
+interface PriorRow { rowid: number; verdict: ReviewVerdict; summary: string | null; findings: string | null; defectKeys: string | null }
 
 /** `PRIOR_REVIEWS`' route binds (`?2`..`?5`): all null for a single review, which counts every reviewer's rounds. */
 const routeBinds = (route: StepSlotConfig | undefined): (string | null)[] =>
@@ -67,7 +70,11 @@ export function loadReviewHistory(conn: SqlConnection, runId: string, route?: St
   const reviewed = conn.prepare(REVIEWED_COMMIT_BEFORE).get(runId, last.rowid) as { commitId: string } | undefined;
   return {
     round: prior.length + 1,
-    previous: { round: prior.length, verdict: last.verdict, summary: last.summary, findings: JSON.parse(last.findings ?? '[]') as string[], reviewedCommit: reviewed?.commitId ?? null },
+    previous: {
+      round: prior.length, verdict: last.verdict, summary: last.summary,
+      findings: JSON.parse(last.findings ?? '[]') as string[], defectKeys: JSON.parse(last.defectKeys ?? '[]') as string[],
+      reviewedCommit: reviewed?.commitId ?? null,
+    },
     scopeWarnedFiles,
   };
 }
@@ -89,6 +96,10 @@ export function rereviewSection({ round, previous, repairFiles, scopeWarnedFiles
   lines.push(`Prior review (round ${previous.round}, verdict: ${previous.verdict}) findings to verify:`);
   if (previous.summary) lines.push(previous.summary);
   lines.push(previous.findings.length === 0 ? 'None recorded.' : list(previous.findings));
+  if (previous.defectKeys.length) lines.push(
+    `Prior blocking keys: ${previous.defectKeys.join(', ')}`,
+    'Use the part after "check:" as the check ID or after "class:" as the defectClass.',
+  );
   lines.push(
     'Focus strictly on three things: every prior "must" finding is resolved, every acceptance check is met, and the repair diff introduces no genuine regression (in it or its direct callers). '
     + 'On code the repair did not touch, add no new findings: no speculative edge cases, alternate interpretations, polish, style or refactors. The only exception is a new "must" for an indisputable crash, security hole or data-loss bug. '
