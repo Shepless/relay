@@ -10,6 +10,7 @@ export { findListedPath } from './listed-path';
 export { createMacMemorySampler, type MemorySampler } from './host-memory';
 export type { HostAccess, HostAccessPatch } from './global/host-access';
 export { openProjectDatabase } from './project/database';
+export { DomainEventsStore } from './project/domain-events';
 export { readProjectChecks, writeProjectChecks } from './project/checks';
 export { readLegacyRelay } from './project/legacy-relay';
 export { createLocalItem, editLocalItem, listOpenLocalItems, readLocalItem, type LocalItem } from './project/local-items';
