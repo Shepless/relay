@@ -6,7 +6,7 @@ import { BlobStore, openProjectDatabase, registerWorktreeSession } from '@relay-
 import { afterEach, expect, test } from 'vitest';
 import type { RunCommand } from '../git/github';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
-import { workflow } from '../pipeline/fixture';
+import { idleMergeQueue, workflow } from '../pipeline/fixture';
 import { WorkStarter } from '../sources/start';
 import { ChatQueue } from '../views/chat-queue';
 import { ChatWrites } from '../views/chat-writes';
@@ -56,7 +56,7 @@ function subject(opts: { online?: boolean; association?: string; origin?: string
     return Promise.resolve({ ok: true, stdout: JSON.stringify(reply) });
   };
   const pipeline = new PipelineCoordinator({
-    conn, mergeQueue: { on: () => undefined, resume: () => undefined }, worktrees: { removeForRun: async () => undefined }, settled: async () => undefined,
+    conn, mergeQueue: idleMergeQueue(), worktrees: { removeForRun: async () => undefined }, settled: async () => undefined,
     snapshots: () => ({ workflows: { workflows: [workflow('quick')], catalog: [] } }) as unknown as Snapshots,
   } as unknown as CoordinatorOptions);
   const blobs = new BlobStore(join(dir, 'blobs'));

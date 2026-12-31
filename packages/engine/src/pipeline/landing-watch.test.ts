@@ -2,7 +2,7 @@ import { seedPrimaryLead } from '../views/fixture';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { landMilestoneBranch } from '../git/milestone-branch';
 import { PipelineCoordinator } from './coordinator';
-import { testProject } from './fixture';
+import { idleMergeQueue, testProject } from './fixture';
 import { keepMail } from './mail';
 
 vi.mock('../git/milestone-branch', () => ({
@@ -32,7 +32,7 @@ function engine(conn: ReturnType<typeof testProject>) {
   const pipeline = new PipelineCoordinator({
     conn, steps: {} as never, settled: () => Promise.resolve(), release: {} as never, milestoneLanding: {} as never,
     snapshots: () => ({ workflows: { workflows: [], catalog: [] }, quota: { subscriptions: [] }, config: null }) as never,
-    mergeQueue: { on: () => undefined as never, resume: () => undefined, awaitsSharedCheck: () => Promise.resolve(false) },
+    mergeQueue: idleMergeQueue(),
     worktrees: { recover: () => Promise.resolve(), stopMilestoneSetups: () => undefined } as never,
     onMail: (id) => woken.push(id),
   });

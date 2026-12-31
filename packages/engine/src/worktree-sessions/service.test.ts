@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { addOrigin, colleaguePush, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
-import { testProject, workflow } from '../pipeline/fixture';
+import { idleMergeQueue, testProject, workflow } from '../pipeline/fixture';
 import type { Snapshots } from '../views/session';
 import { ExternalLinksStore, insertWorkLink, RoadmapStore, writeSetup } from '@relay-v3/storage';
 import { externalLinkId } from '../external/link-id';
@@ -26,7 +26,7 @@ async function setup(localFiles?: string[], stopped: string[] = []) {
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   // Quota with no subscription: a pump holds what it starts (no model can run), which shows the pump ran.
   const pipeline = new PipelineCoordinator({
-    conn, worktrees, now: () => 5, mergeQueue: { on: () => undefined, resume: () => undefined },
+    conn, worktrees, now: () => 5, mergeQueue: idleMergeQueue(),
     snapshots: () => ({ workflows: { workflows: [workflow('quick')], catalog: [] }, quota: { subscriptions: [] } }) as unknown as Snapshots,
   } as unknown as CoordinatorOptions);
   const service = new WorktreeSessionService(conn, worktrees, pipeline, async (folder) => void stopped.push(folder));

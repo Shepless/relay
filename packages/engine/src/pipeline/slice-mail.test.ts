@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { subscription } from '../routing/fixture';
 import type { Snapshots } from '../views/session';
 import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
-import { addSlice, scriptedAdapters, sliceRow, testClock, testProject, workflow } from './fixture';
+import { idleMergeQueue, addSlice, scriptedAdapters, sliceRow, testClock, testProject, workflow } from './fixture';
 import type { StepResult } from './runner';
 
 const docs = workflow('docs', { usesWorktree: false });
@@ -37,7 +37,7 @@ function harness(script: Parameters<typeof scriptedAdapters>[0] = {}, slug = 'do
   const woken: string[] = [];
   const pipeline = new PipelineCoordinator({
     conn, steps: adapters ?? scriptedAdapters(script).adapters, snapshots: () => snapshots, now: clock.now, settled: () => Promise.resolve(),
-    mergeQueue: { on: () => undefined as never, resume: () => undefined, awaitsSharedCheck: () => Promise.resolve(false) },
+    mergeQueue: idleMergeQueue(),
     worktrees: { project: { repoDir: '/nowhere' }, removeForRun: () => Promise.resolve(), stopMilestoneSetups: () => undefined } as never,
     release: {} as never,
     onMail: (id) => woken.push(id),

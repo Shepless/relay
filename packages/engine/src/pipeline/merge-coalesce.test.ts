@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { subscription } from '../routing/fixture';
 import type { Snapshots } from '../views/session';
 import { PipelineCoordinator } from './coordinator';
-import { addSlice, MINUTE, scriptedAdapters, sliceRow, testClock, testProject, workflow } from './fixture';
+import { idleMergeQueue, addSlice, MINUTE, scriptedAdapters, sliceRow, testClock, testProject, workflow } from './fixture';
 import { COALESCE_WAIT_MS, MergeCoalesce, RUNNING_NEIGHBOURS, STEP_DURATIONS } from './merge-coalesce';
 import { WorkflowRunner, type StepAdapter, type StepAdapters, type StepResult } from './runner';
 
@@ -139,7 +139,7 @@ test('the coordinator merges a waiting slice as soon as its neighbour queues beh
   const asked = vi.fn(() => Promise.resolve(true));
   const pipeline = new PipelineCoordinator({
     conn, steps: steps.adapters, snapshots: () => snapshots, now: clock.now, settled: () => Promise.resolve(),
-    mergeQueue: { on: () => undefined as never, resume: () => undefined, awaitsSharedCheck: asked },
+    mergeQueue: { ...idleMergeQueue(), awaitsSharedCheck: asked },
     worktrees: { project: { repoDir: '/nowhere' }, removeForRun: () => Promise.resolve(), stopMilestoneSetups: () => undefined } as never,
     release: {} as never,
   });

@@ -436,15 +436,6 @@ export class RoadmapStore {
     });
   }
 
-  /** Keeps where a slice landed on main (a landing a restart found already done moved nothing, and keeps the first). */
-  recordLanded(landed: LandedRange): void {
-    if (landed.from === landed.to) return;
-    this.conn.transaction(() => {
-      writeLanded(this.conn, this.now(), landed);
-      this.conn.changed('slices', landed.sliceId);
-    });
-  }
-
   /** Returns the slice's new revision. Moving a slice re-announces both milestones it left and joined. */
   updateSlice(id: string, revision: number, patch: SlicePatch): number {
     return this.conn.transaction(() => {

@@ -3,7 +3,7 @@ import { openProjectDatabase } from '@relay-v3/storage';
 import { expect, test } from 'vitest';
 import type { Snapshots } from '../views/session';
 import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
-import { workflow } from './fixture';
+import { idleMergeQueue, workflow } from './fixture';
 import { buildSliceTask } from './slice-prompt';
 
 type Quick = Omit<Extract<RpcInput<'pipeline.build'>, { target: 'quick' }>, 'target'>;
@@ -12,7 +12,7 @@ type Quick = Omit<Extract<RpcInput<'pipeline.build'>, { target: 'quick' }>, 'tar
 function engine(quick: Workflow = workflow('quick')) {
   const conn = openProjectDatabase(':memory:', () => 1);
   const pipeline = new PipelineCoordinator({
-    conn, mergeQueue: { on: () => undefined, resume: () => undefined },
+    conn, mergeQueue: idleMergeQueue(),
     snapshots: () => ({ workflows: { workflows: [quick], catalog: [] } }) as unknown as Snapshots,
   } as unknown as CoordinatorOptions);
   const start = (input: Quick) => pipeline.handlers['pipeline.build']({ target: 'quick', ...input });

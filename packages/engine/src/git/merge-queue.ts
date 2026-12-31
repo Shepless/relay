@@ -1,10 +1,9 @@
 // The merge step's adapter: lands slices on `main` one at a time, in `pipeline_runtime.merge_queue_seq` order. The
 // runner hands out queue positions and dispatches only the head; this lands it, with the slices waiting behind it in one
-// check where it can (`merge-batch`), then frees the position and wakes the next head by event. A position is in
+// check where it can (`merge-batch`), then frees the position and wakes the next head directly. A position is in
 // `project.db`, so a crash keeps the order; nothing polls.
 import type { MergePhase } from '@relay-v3/contract';
 import { readProjectChecks, writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
-import { EventEmitter } from 'node:events';
 import { checksSignOffHold, hasOpenCheck, unruledChecks } from '../pipeline/acceptance-gate';
 import { readSliceDelivery, type DeliveryTarget, type PrFixTarget, type SliceDelivery } from '../pipeline/delivery-target';
 import type { FailureKind } from '../pipeline/policy';
@@ -15,19 +14,12 @@ import { backToBranch, changedPaths, currentBranch, gitTest, isAncestor, refOf, 
 import { enableAutoMerge, pushBranch, pushLeaseFor, readPullRequest, runCommand, upsertPullRequest, type RunCommand } from './github';
 import { publishBatch, recoverCarried, stackBatch } from './merge-batch';
 import { formatSliceBranch, pickAvailableBranch, resolveBranchContext } from './branch-name';
-import { ensureMilestoneBranch, fastForwardBranch, followPushedTip, pushIfConfigured, syncTargetBranch } from './milestone-branch';
+import { ensureMilestoneBranch, fastForwardBranch, followPushedTip, mergedRange, pushIfConfigured, syncTargetBranch } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
 
-/** A slice that reached `main`: the commits main moved between and the paths that changed, for the dirty-path watchers. */
+/** The branch and range are saved together, including on milestone branches. */
 export interface Landed extends LandedRange {
-  /** False when the tested tree landed as it was (main had not moved); true when it was rebased and tested again. */
-  readonly retested: boolean;
-}
-
-interface MergeQueueEvents {
-  /** The slice now at the head of the queue: advance it. */
-  wake: [sliceId: string];
-  landed: [landed: Landed];
+  readonly branch: string;
 }
 
 /** How a re-test ended: when it did not pass, how (only `tests_failed` is the code's fault) and its output's tail. */
@@ -92,7 +84,7 @@ const SET_PUSHED = 'UPDATE slices SET pr_pushed_sha = ? WHERE id = ?';
 const SET_PUSHED_BRANCH = 'UPDATE slices SET pr_pushed_sha = ?, delivery_branch = ? WHERE id = ?';
 const SET_MILESTONE_PUSHED = 'UPDATE milestones SET pr_pushed_sha = ? WHERE id = ?';
 const SET_LANDED = 'UPDATE slices SET landed_branch = ? WHERE id = ?';
-const SET_LANDED_TIP = 'UPDATE slices SET landed_to = ? WHERE id = ?';
+const SET_LANDED_TIP = 'UPDATE slices SET landed_to = coalesce(landed_to, ?) WHERE id = ?';
 const SET_DELIVERY = 'UPDATE slices SET delivery_branch = ?, pr_number = ?, pr_url = ?, pr_state = ?, landed_branch = ? WHERE id = ?';
 
 /**
@@ -158,12 +150,10 @@ const NO_QUICK_PR = 'This project merges through milestone branches, so a quick 
 const failed = (summary: string, failureKind?: FailureKind, files?: readonly string[]): StepResult =>
   ({ outcome: 'failed', summary, ...(failureKind ? { failureKind } : {}), ...(files ? { files } : {}) });
 const refused = (lane: Lane, why: string): { ok: false; reason: string } => ({ ok: false, reason: lane.standsInForBranch ? `${NO_QUICK_PR} ${why}` : why });
-interface AutoMerged {
-  readonly state: 'open' | 'merged';
-  readonly summary: string;
-  /** The local target's move onto the merged commits. */
-  readonly moved?: { readonly from: string; readonly to: string } | null;
-}
+type AutoMerged = { readonly summary: string; readonly moved?: boolean } & (
+  | { readonly state: 'open' }
+  | { readonly state: 'merged'; readonly range: Omit<LandedRange, 'sliceId'> }
+);
 /** Stops a merge whose dispatch was aborted or already ended, before it reaches phase or write `next`. */
 function endedBefore(signal: AbortSignal, next: string): never {
   signal.throwIfAborted();
@@ -174,7 +164,7 @@ function endedBefore(signal: AbortSignal, next: string): never {
  * Asks GitHub to merge pull request `number`, and says how the step reads. One merged at once counts as merged only when
  * the local target could be brought up to it; else it stays open, for the pull request sync to settle.
  */
-async function autoMergeOutcome(repo: string, run: RunCommand, number: number, target: string): Promise<AutoMerged> {
+async function autoMergeOutcome(repo: string, run: RunCommand, number: number, target: string, tip: string): Promise<AutoMerged> {
   const auto = await enableAutoMerge(repo, run, number);
   const opened = `Opened pull request #${number}`;
   if (!auto.ok) return { state: 'open', summary: `${opened} (auto-merge not enabled: ${auto.reason})` };
@@ -182,7 +172,13 @@ async function autoMergeOutcome(repo: string, run: RunCommand, number: number, t
   if (auto.value.kind !== 'merged') return { state: 'open', summary: `${opened}, merging when its checks pass` };
   const summary = `Merged pull request #${number}`;
   const { moved, stuck } = await syncTargetBranch(repo, run, target);
-  return stuck === null ? { state: 'merged', summary, moved } : { state: 'open', summary: `${summary}, but local ${target} does not hold it yet. ${stuck}` };
+  if (stuck) return { state: 'open', summary: `${summary}, but local ${target} does not hold it yet. ${stuck}` };
+  const pull = await readPullRequest(repo, run, number);
+  const range = pull.ok && pull.value.state === 'merged' && pull.value.base === target && pull.value.headCommit === tip
+    ? await mergedRange(repo, target, pull.value.mergeCommit) : undefined;
+  return range
+    ? { state: 'merged', summary, moved: !!moved, range }
+    : { state: 'open', summary: `${summary}, awaiting verification on ${target}`, moved: !!moved };
 }
 
 const landedSummary = (retested: boolean, unchecked: boolean): string =>
@@ -199,7 +195,7 @@ const pullRequestSummary = ({ state, number, summary }: { state: AutoMerged['sta
 const rebuildNeeded = (why: string): StepResult => failed(`Nothing committed to merge: rebuild needed (${why})`, 'empty_build');
 const ALREADY_MERGED: StepResult = { outcome: 'succeeded', summary: 'Already merged before a restart' };
 
-export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAdapter {
+export class MergeQueue implements StepAdapter {
   /**
    * The runs of a batch that failed its check, each with the whole batch: they are checked one at a time until the one at
    * fault fails. Lost on a restart, which only costs one more batch check; the head's own mark is on its dispatch.
@@ -208,8 +204,12 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   /** What a slice landed by another's batch says when its own turn comes. */
   private readonly batched = new Map<string, string>();
 
-  constructor(private readonly options: MergeQueueOptions) {
-    super();
+  private schedule?: (sliceId: string) => void;
+
+  constructor(private readonly options: MergeQueueOptions) {}
+
+  setScheduler(schedule: (sliceId: string) => void): void {
+    this.schedule = schedule;
   }
 
   /**
@@ -302,7 +302,6 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const landed = await recoverCarried(this.options, { ...lane, branch }, { sliceId, runId });
     if (!landed) return false;
     await this.options.worktrees.remove(build, 'merged');
-    if (lane.mode === 'direct') this.emit('landed', { ...landed, retested: true });
     return true;
   }
 
@@ -399,7 +398,6 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
       this.batched.set(member.runId, `Merged in batch with ${title} (${member.from.slice(0, 12)}..${member.to.slice(0, 12)})`);
     }
     await this.options.worktrees.remove(build, 'merged');
-    if (lane.mode === 'direct') for (const range of published.landed) this.emit('landed', { ...range, retested: true });
     // Once for the whole batch: the branch moved once.
     const warning = await this.autoPush(lane, context);
     for (const member of members.slice(1)) this.batched.set(member.runId, `${this.batched.get(member.runId) ?? ''}${warning}`);
@@ -569,8 +567,8 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   }
 
   /**
-   * Lands the build's `tip` where its lane says, marks the build merged, removes it and, for `direct` (or a pull request merged
-   * at once), announces what changed on the target branch. A dispatch already aborted (and settled as failed by the runner) stops here, before anything moves.
+   * Lands the build's `tip` where its lane says, records the landing and removes the merged build.
+   * A dispatch already aborted (and settled as failed by the runner) stops here, before anything moves.
    */
   private finish(context: StepContext, build: Worktree, lane: Lane, tip: string, retested: boolean, unchecked = false): Promise<StepResult> {
     return lane.prFix ? this.finishPrFix(context, build, lane, lane.prFix, tip) : this.finishLanded(context, build, lane, tip, retested, unchecked);
@@ -581,28 +579,26 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const { worktrees } = this.options;
     const from = lane.base;
     let summary = landedSummary(retested, unchecked);
-    let landed: LandedRange | null = null;
     // Commits the lane already holds need no pull request: the slice is landed on the target as it stands.
     if (lane.mode === 'pull_request' && tip !== from) {
       const delivered = await this.deliverPullRequest(context, build, lane, tip);
       if (!delivered.ok) return failed(delivered.reason);
       summary = pullRequestSummary(delivered, unchecked);
-      landed = delivered.landed && { sliceId: context.sliceId, ...delivered.landed };
     } else {
-      if (lane.branch && tip !== from) {
+      const paths = tip === from ? [] : await changedPaths(worktrees.project.repoDir, from, tip);
+      const moving = tip === from ? null : lane.branch;
+      if (moving) {
+        context.signal.throwIfAborted();
         this.record(context, 'landing');
-        const refused = await fastForwardBranch(worktrees.project.repoDir, lane.branch, from, tip, lane.worktreeDir);
+        const refused = await fastForwardBranch(worktrees.project.repoDir, moving, from, tip, lane.worktreeDir);
         if (refused) return failed(refused);
-        worktrees.events.emit({ type: 'branch.moved', branch: lane.branch });
       }
-      const range = { sliceId: context.sliceId, from, to: tip, paths: tip === from ? [] : await changedPaths(worktrees.project.repoDir, from, tip) };
-      this.recordLanding(lane, range);
-      if (lane.mode === 'direct') landed = range;
+      this.recordLanding({ branch: lane.branch ?? lane.target, sliceId: context.sliceId, from, to: tip, paths });
+      if (moving) worktrees.events.emit({ type: 'branch.moved', branch: moving });
       summary += await this.autoPush(lane, context);
     }
     worktrees.setState(build, 'merged');
     await worktrees.remove(build, 'merged');
-    if (landed) this.emit('landed', { ...landed, retested });
     return { outcome: 'succeeded', summary };
   }
 
@@ -678,19 +674,13 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     return warning;
   }
 
-  /**
-   * Records the branch a slice landed on. On a milestone's branch its commits are written with it, not announced (the target
-   * has not moved): settling the milestone's pull request reads them to tell which slices that pull request held.
-   */
-  private recordLanding(lane: Lane, range: LandedRange): void {
+  private recordLanding(range: Landed): void {
     const { conn } = this.options;
     conn.transaction(() => {
-      conn.prepare(SET_LANDED).run(lane.branch ?? lane.target, range.sliceId);
-      if (lane.mode === 'milestone_branch') {
-        // Found already on the branch after a restart: where its commits began is no longer known, only that the tip holds them.
-        if (range.from === range.to) conn.prepare(SET_LANDED_TIP).run(range.to, range.sliceId);
-        else writeLanded(conn, Date.now(), range);
-      }
+      conn.prepare(SET_LANDED).run(range.branch, range.sliceId);
+      // A restart may find the commit already present. Keep the original range if it was recorded.
+      if (range.from === range.to) conn.prepare(SET_LANDED_TIP).run(range.to, range.sliceId);
+      else writeLanded(conn, Date.now(), range);
       conn.changed('slices', range.sliceId);
     });
   }
@@ -704,7 +694,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
    */
   private async deliverPullRequest(
     context: StepContext, build: Worktree, lane: Lane, tip: string,
-  ): Promise<{ ok: true; state: AutoMerged['state']; number: number; summary: string; landed: Omit<LandedRange, 'sliceId'> | null } | { ok: false; reason: string }> {
+  ): Promise<{ ok: true; state: AutoMerged['state']; number: number; summary: string } | { ok: false; reason: string }> {
     const { conn, worktrees } = this.options;
     // A GitHub response can arrive after timeout and trigger another write within the same helper.
     const run: RunCommand = (...command) => {
@@ -730,20 +720,17 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const pr = await upsertPullRequest(repo, run, { head: branch, base: lane.target, title: title.trim() || `Relay: ${context.sliceId}`, body });
     this.assertOpen(context, 'auto-merge');
     if (!pr.ok) return refused(lane, `Could not open the pull request: ${pr.reason}`);
-    const { state, summary, moved }: AutoMerged = lane.autoMerge
-      ? await autoMergeOutcome(repo, run, pr.value.number, lane.target)
+    const outcome: AutoMerged = lane.autoMerge
+      ? await autoMergeOutcome(repo, run, pr.value.number, lane.target, tip)
       : { state: 'open', summary: `Opened pull request #${pr.value.number}` };
+    const { state, summary, moved } = outcome;
     conn.transaction(() => {
       conn.prepare(SET_DELIVERY).run(branch, pr.value.number, pr.value.url, state, state === 'merged' ? lane.target : null, context.sliceId);
+      if (state === 'merged') writeLanded(conn, Date.now(), { sliceId: context.sliceId, ...outcome.range });
       conn.changed('slices', context.sliceId);
     });
-    const delivered = { ok: true as const, state, number: pr.value.number, summary };
-    if (!moved) return { ...delivered, landed: null };
-    this.options.worktrees.events.emit({ type: 'branch.moved', branch: lane.target });
-    // A local target lagging behind the base this lane pushed onto (an earlier pull request not yet synced) would
-    // otherwise credit that earlier work to this slice: the range starts at the base when the move passed it.
-    const from = lane.base !== moved.to && (await isAncestor(repo, lane.base, moved.to)) && (await isAncestor(repo, moved.from, lane.base)) ? lane.base : moved.from;
-    return { ...delivered, landed: { from, to: moved.to, paths: await changedPaths(repo, from, moved.to) } };
+    if (moved) worktrees.events.emit({ type: 'branch.moved', branch: lane.target });
+    return { ok: true, state, number: pr.value.number, summary };
   }
 
   private release(sliceId: string): void {
@@ -757,6 +744,6 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
 
   private wakeHead(): void {
     const head = this.options.conn.prepare(HEAD_SLICE).get() as { sliceId: string } | undefined;
-    if (head) this.emit('wake', head.sliceId);
+    if (head) this.schedule?.(head.sliceId);
   }
 }

@@ -8,7 +8,7 @@ import ts from 'typescript';
 import { expect, test } from 'vitest';
 import { DEPLOYMENT_HANDLERS, ProjectIntegrationsStore } from '../integrations/registry';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
-import { workflow } from '../pipeline/fixture';
+import { idleMergeQueue, workflow } from '../pipeline/fixture';
 import type { ToolCaller } from '../tools/server';
 import { workTools } from '../tools/work-tools';
 import { planSource, quickTasksSource } from '../views/plan';
@@ -103,7 +103,7 @@ test('a fourth source works end to end through the unchanged procedures, Lead to
   const conn = openProjectDatabase(':memory:', () => 1);
   onTestFinished(() => conn.db.close());
   const pipeline = new PipelineCoordinator({
-    conn, mergeQueue: { on: () => undefined, resume: () => undefined }, worktrees: { removeForRun: async () => undefined }, settled: async () => undefined,
+    conn, mergeQueue: idleMergeQueue(), worktrees: { removeForRun: async () => undefined }, settled: async () => undefined,
     snapshots: () => ({ workflows: { workflows: [workflow('quick')], catalog: [] } }) as unknown as Snapshots,
   } as unknown as CoordinatorOptions);
   const fourth = new FixtureSource();

@@ -32,7 +32,7 @@ import { reapActiveProcesses, sweepStaleDispatches } from './watchdog';
 export interface CoordinatorOptions {
   readonly conn: SqlConnection;
   readonly steps: StepAdapters;
-  readonly mergeQueue: Pick<MergeQueue, 'on' | 'resume' | 'awaitsSharedCheck'>;
+  readonly mergeQueue: Pick<MergeQueue, 'setScheduler' | 'resume' | 'awaitsSharedCheck'>;
   readonly worktrees: Pick<Worktrees, 'project' | 'recover' | 'removeForRun' | 'buildFor' | 'mergedBuildOf' | 'stopMilestoneSetups'>;
   readonly release: ReleaseAdapters;
   /** Where remote jobs stage their files; with it, starting clears what a killed engine's jobs left behind. */
@@ -262,8 +262,7 @@ export class PipelineCoordinator {
     });
     this.runtime = new RuntimeStore(conn);
     this.sideRuns = [options.playbooks, options.abTests].filter((side) => side !== undefined);
-    options.mergeQueue.on('wake', (sliceId) => this.drive(sliceId));
-    options.mergeQueue.on('landed', (landed) => new RoadmapStore(conn, this.now).recordLanded(landed));
+    options.mergeQueue.setScheduler((sliceId) => this.drive(sliceId));
     this.handlers = {
       // Async, so a refused request rejects rather than throws.
       'pipeline.build': async (input) => {
@@ -1012,25 +1011,20 @@ export class PipelineCoordinator {
     return hold !== null;
   }
 
-  /** A slice is done: its worktree goes, and when it was its milestone's last, the milestone's release is prepared. */
   private async completed(sliceId: string): Promise<void> {
-    const releaseId = this.releases.sliceDone(sliceId);
     const runId = this.runtime.load(sliceId)?.runId;
     if (runId) await this.options.worktrees.removeForRun(runId);
     this.milestonesDone([this.milestoneOf(sliceId)]);
-    if (releaseId) this.prepareRelease(releaseId);
     this.options.onMerged?.();
   }
 
-  /**
-   * Inside the transaction that holds or completes `sliceId`: mails Lead what of it is news (`outcome-mail.ts`).
-   * What it answers, run once that committed, wakes that session (`onMail`).
-   */
+  // The queue records Git provenance while the slice is active. Only completion can make it releasable.
   private readonly report: Report = (sliceId, outcome) => {
+    const releaseId = outcome === 'completed' ? this.releases.sliceDone(sliceId) : null;
     const row = this.conn.prepare(SLICE_OUTCOME).get(sliceId) as OutcomeRow | undefined;
-    if (!row) return () => {};
-    const to = mailOutcome(this.conn, sliceId, row, outcome, this.now(), this.options.blobs);
+    const to = row ? mailOutcome(this.conn, sliceId, row, outcome, this.now(), this.options.blobs) : null;
     return () => {
+      if (releaseId) this.prepareRelease(releaseId);
       if (to !== null) this.options.onMail?.(to);
     };
   };

@@ -289,7 +289,7 @@ function retargetSlices(
  * What a merged pull request changed on the target: its merge commit against that commit's first parent (null for a commit
  * with none). Undefined while the local target does not hold the merge commit, so nothing may count it as landed.
  */
-async function mergedRange(repo: string, target: string, mergeCommit: string | null): Promise<LandingRange | null | undefined> {
+export async function mergedRange(repo: string, target: string, mergeCommit: string | null): Promise<LandingRange | null | undefined> {
   if (!mergeCommit) return undefined;
   // Not yet fetched (the sync's fetch is best effort) or not on the local target: exit 1 or 128, never a failure here.
   if ((await gitStatus(repo, ['merge-base', '--is-ancestor', mergeCommit, `refs/heads/${target}`])).code !== 0) return undefined;

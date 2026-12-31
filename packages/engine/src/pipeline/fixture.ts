@@ -2,11 +2,16 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, isModelStepType, type HoldCode, type ReviewVerdict, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
 import type { DatabaseSync } from 'node:sqlite';
+import type { CoordinatorOptions } from './coordinator';
 import type { HoldDetail } from './fsm';
 import { WorkflowRunner, type Advance, type StepAdapters, type StepContext, type StepResult } from '../index';
 import type { StepAdapter } from './runner';
 
 type BuiltInWorkflowSlug = keyof typeof DEFAULT_WORKFLOW_TEMPLATES;
+
+export function idleMergeQueue(): CoordinatorOptions['mergeQueue'] {
+  return { setScheduler: () => undefined, resume: () => undefined, awaitsSharedCheck: () => Promise.resolve(false) };
+}
 
 export const MINUTE = 60_000;
 

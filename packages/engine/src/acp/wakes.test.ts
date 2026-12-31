@@ -9,7 +9,7 @@ import { EventDispatcher } from '../events/dispatcher';
 import { listeners } from '../events/listeners';
 import { keepMail } from '../pipeline/mail';
 import { PipelineCoordinator } from '../pipeline/coordinator';
-import { scriptedAdapters, sliceRow, testProject, workflow } from '../pipeline/fixture';
+import { idleMergeQueue, scriptedAdapters, sliceRow, testProject, workflow } from '../pipeline/fixture';
 import { subscription } from '../routing/fixture';
 import { promptAssembler } from '../files/prompt';
 import { ChatQueue } from '../views/chat-queue';
@@ -546,7 +546,7 @@ test('a committed completion wakes the primary once and leaves legacy reports as
     },
   }, { read: () => '' });
   const pipeline = new PipelineCoordinator({
-    conn, blobs, steps: scriptedAdapters().adapters, mergeQueue: { on: () => undefined, resume: () => undefined } as never,
+    conn, blobs, steps: scriptedAdapters().adapters, mergeQueue: idleMergeQueue(),
     worktrees: { recover: async () => undefined, removeForRun: async () => undefined, buildFor: () => null, mergedBuildOf: () => null, stopMilestoneSetups: () => undefined } as never,
     release: { notes: () => Promise.resolve({ notes: '', version: '1.0.0' }), check: () => Promise.resolve(), publish: { publish: () => Promise.resolve({ version: '1.0.0', commitId: null }) } },
     settled: () => Promise.resolve(),

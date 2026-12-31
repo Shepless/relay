@@ -2,7 +2,7 @@ import { openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { expect, test } from 'vitest';
 import type { Snapshots } from '../views/session';
 import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
-import { workflow } from './fixture';
+import { idleMergeQueue, workflow } from './fixture';
 import { writeMove } from './fsm';
 import { RuntimeStore } from './runtime';
 
@@ -11,7 +11,7 @@ async function queuedTask() {
   const conn = openProjectDatabase(':memory:', () => 1);
   const removed: string[] = [];
   const pipeline = new PipelineCoordinator({
-    conn, mergeQueue: { on: () => undefined, resume: () => undefined },
+    conn, mergeQueue: idleMergeQueue(),
     worktrees: { removeForRun: async (runId: string) => void removed.push(runId) },
     settled: async () => undefined,
     snapshots: () => ({ workflows: { workflows: [workflow('quick')], catalog: [] } }) as unknown as Snapshots,

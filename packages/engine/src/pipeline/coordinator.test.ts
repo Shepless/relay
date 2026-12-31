@@ -17,7 +17,8 @@ import { rpc, seedPrimaryLead } from '../views/fixture';
 import { workRailSource } from '../views/work-rail';
 import { liveAdapters } from './adapters';
 import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
-import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
+import { firstSliceCommit } from './assembled.fixture';
+import { addSlice, drive, idleMergeQueue, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
 import { RemoteJobError } from './remote-jobs';
 import type { StepAdapter, StepAdapters } from './runner';
 
@@ -269,9 +270,11 @@ describe('Work mutations run live through relay-engine', () => {
       await e.session.receive({ type: 'view.sub', subId: view.name, view: { ...view, projectId: 'p1' } });
     }
 
+    const completion = firstSliceCommit(e.conn, () => e.conn.prepare(`SELECT r.state FROM slices s
+      LEFT JOIN releases r ON r.id = s.release_id WHERE s.id = ? AND s.state = 'completed'`).get(ids.s1));
     expect(await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never })).toEqual({ queued: [ids.s1] });
-    // The slice's completion runs real git (`removeForRun`) before its release is prepared: waited on by the poll phase too.
     await until(() => releaseState(e) === 'awaiting_gate', true);
+    expect(completion()).toEqual({ state: 'pending' });
 
     expect(e.calls).toEqual(['build', 'merge']);
     await until(() => (e.view('releases') as { releases: { state: string }[] } | undefined)?.releases[0]?.state === 'awaiting_gate');
@@ -1707,7 +1710,7 @@ describe('a merge with nothing to land', () => {
 
 describe('pipeline.resolve of a playbook gate', () => {
   const options = (playbooks?: CoordinatorOptions['playbooks']): CoordinatorOptions => ({
-    conn: testProject(), steps: scriptedAdapters().adapters, mergeQueue: { on: () => undefined, resume: () => undefined } as never, worktrees: {} as never, release: {} as never,
+    conn: testProject(), steps: scriptedAdapters().adapters, mergeQueue: idleMergeQueue(), worktrees: {} as never, release: {} as never,
     settled: () => Promise.resolve(), snapshots: () => ({}) as never, now: () => 1_000, ...(playbooks ? { playbooks } : {}),
   });
   const input = { of: 'playbookGate', runId: '00000000-0000-4000-8000-0000000000b1' as RunId, approve: true, note: 'Use option B' } as const;

@@ -52,6 +52,17 @@ interface AssembledEngine {
   crashClose(): void;
 }
 
+// Capture what a reader sees at the first qualifying commit, before a later write can hide a partial result.
+export function firstSliceCommit<T>(conn: ReturnType<typeof openProjectDatabase>, read: () => T | undefined): () => T | undefined {
+  let snapshot: T | undefined;
+  const stop = conn.onChange(({ table }) => {
+    if (table !== 'slices') return;
+    snapshot = read();
+    if (snapshot !== undefined) stop();
+  });
+  return () => snapshot;
+}
+
 export async function waitUntil(ready: () => boolean, timeoutMs = 12_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!ready()) {

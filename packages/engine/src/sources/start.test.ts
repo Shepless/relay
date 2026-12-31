@@ -2,7 +2,7 @@ import { RPC_CATALOG, type SessionId, type SliceId, type WorkSourceAdapter } fro
 import { createLocalItem, linkForRequest, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { expect, test } from 'vitest';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
-import { workflow } from '../pipeline/fixture';
+import { idleMergeQueue, workflow } from '../pipeline/fixture';
 import { planSource, quickTasksSource } from '../views/plan';
 import type { Snapshots } from '../views/session';
 import { workHandlers } from './handlers';
@@ -18,7 +18,7 @@ function subject() {
   const conn = openProjectDatabase(':memory:', () => 1);
   conn.transaction(() => createLocalItem(conn, { id: 'item-1', title: 'Item', body: '' }, 1));
   const pipeline = new PipelineCoordinator({
-    conn, mergeQueue: { on: () => undefined, resume: () => undefined }, worktrees: { removeForRun: async () => undefined }, settled: async () => undefined,
+    conn, mergeQueue: idleMergeQueue(), worktrees: { removeForRun: async () => undefined }, settled: async () => undefined,
     snapshots: () => ({ workflows: { workflows: [workflow('quick')], catalog: [] } }) as unknown as Snapshots,
   } as unknown as CoordinatorOptions);
   const starter = new WorkStarter(conn, pipeline, () => null, () => 5);

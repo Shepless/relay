@@ -14,7 +14,7 @@ import { verdictTool } from '../tools/verdict';
 import type { LeaseClient } from '../views/session';
 import { waitUntil } from './assembled.fixture';
 import { PipelineCoordinator } from './coordinator';
-import { scriptedAdapters, testProject, workflow } from './fixture';
+import { idleMergeQueue, scriptedAdapters, testProject, workflow } from './fixture';
 import { PlaybookRunner } from './playbook-runner';
 import { reconcileAfterRestart } from './runtime';
 
@@ -358,7 +358,7 @@ test('pipeline.stop of a playbook run ends its step interrupted, removes its cop
   const playbooks = h.start();
   const { adapters } = scriptedAdapters();
   const coordinator = new PipelineCoordinator({
-    conn: h.conn, steps: adapters, mergeQueue: { on: () => undefined, resume: () => undefined } as never, worktrees: {} as never, release: {} as never,
+    conn: h.conn, steps: adapters, mergeQueue: idleMergeQueue(), worktrees: {} as never, release: {} as never,
     settled: () => Promise.resolve(), snapshots: h.snapshots as never, playbooks, now: () => 1_000,
   });
   const { runId } = await coordinator.handlers['pipeline.runWorkflow']({ slug: 'pb', objective: 'Think', sessionId: LEAD as never, initiatedBy: 'lead' });
