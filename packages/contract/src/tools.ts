@@ -271,7 +271,7 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
     'Diagnose freely with read-only shell commands (git log, ls, ps, grep, sqlite3 SELECTs, curl of a health check). Have the owner run any other '
       + 'command with `command_run`. `relay_health` reads and repairs Relay\'s own health; `worker_read` inspects the steps of slices, playbooks, A/B tests and releases.',
     ...CHAT_DETAIL,
-    'Stop, revert or settle a slice with `slice_run`; reach other chats with `chat`. Settings, set-up and house rules: `project`; how the product runs: `recipe`; the host\'s AI set-up: '
+    'Stop, revert or settle a slice with `slice_run`; reach other chats with `chat`. Settings, set-up and engineering standards: `project`; how the product runs: `recipe`; the host\'s AI set-up: '
       + '`workflow` and `subscription`; the host\'s integrations and how the project releases: `integration`; remote worker machines: `remote_workers`. Removals and other owner cards only take effect on the owner\'s click.',
   ].join('\n\n'),
   chat: [

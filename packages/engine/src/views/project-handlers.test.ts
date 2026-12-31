@@ -1,5 +1,5 @@
 import { recordDispatchHandoff } from '../pipeline/runtime';
-import { RPC_CATALOG, viewPatch } from '@relay-v3/contract';
+import { renderEngineeringStandards, RPC_CATALOG, viewPatch } from '@relay-v3/contract';
 import type { EngineToServer, RpcInput, RpcOutput, DispatchId, SliceId } from '@relay-v3/contract';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -286,7 +286,7 @@ test('migration 005 adds the settings columns and the release and run indexes, w
   expect((conn.db.prepare("SELECT name FROM pragma_index_list('runs')").all() as { name: string }[]).map((row) => row.name)).not.toContain('runs_lead_session');
 });
 
-test('settings procedures keep house rules, the check and release settings on project_settings, and suggest no registry release without a local registry', async () => {
+test('settings procedures save project standards, checks and release settings, and suggest no registry release without a local registry', async () => {
   // The repository has a Dockerfile: with no local registry configured, nothing suggests a registry release.
   vi.stubEnv('RELAY_REGISTRY', '');
   made.push({ remove: () => { vi.unstubAllEnvs(); } });
@@ -295,12 +295,14 @@ test('settings procedures keep house rules, the check and release settings on pr
   writeFileSync(join(engine.dir, '.relay', 'rules.md'), 'Repository rules.');
   writeFileSync(join(engine.dir, 'Dockerfile'), 'FROM node');
 
-  // The repository's own .relay/ rules are read only once the owner keeps legacy files.
-  expect(await rpc(engine, 'roadmap.rules', { op: 'get' })).toEqual({ content: '' });
   await rpc(engine, 'project.onboarding', { op: 'setLegacyMode', mode: 'keep' });
-  expect(await rpc(engine, 'roadmap.rules', { op: 'get' })).toEqual({ content: 'Repository rules.' });
-  expect(await rpc(engine, 'roadmap.rules', { op: 'set', content: 'Be brief.' })).toEqual({ content: 'Be brief.' });
-  expect(await rpc(engine, 'roadmap.rules', { op: 'set', content: '' })).toEqual({ content: '' });
+  expect(await rpc(engine, 'roadmap.rules', { op: 'standards' })).toEqual({ rev: 0, rows: [], tokens: 0 });
+  const rows = [{ do: 'Reuse', dont: 'Duplicate' }];
+  const saved = await rpc(engine, 'roadmap.rules', { op: 'saveStandards', expectedRev: 0, rows });
+  expect(saved).toEqual({ rev: 1, rows, tokens: renderEngineeringStandards([], rows).tokens });
+  await expect(rpc(engine, 'roadmap.rules', { op: 'saveStandards', expectedRev: 0, rows: [] })).rejects.toThrow('Reload before saving');
+  expect(await rpc(engine, 'roadmap.rules', { op: 'standards' })).toEqual(saved);
+  expect(await rpc(engine, 'roadmap.rules', { op: 'saveStandards', expectedRev: 1, rows: [] })).toEqual({ rev: 2, rows: [], tokens: 0 });
 
   engine.conn.db.exec("INSERT INTO baselines (commit_id, outcome, created_at) VALUES ('c1', 'failed', 7)");
   expect(await rpc(engine, 'pipeline.tests', { op: 'set', command: 'npm test' })).toEqual({ checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 } });

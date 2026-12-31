@@ -1008,7 +1008,7 @@ test('a toast names an Inbox alert, a browser says which chat it watches, and co
   expect(LEAD_PARITY_EXCEPTIONS.map((exception) => exception.rpc)).toEqual(expect.arrayContaining(['chat.compact', 'chat.retry', 'chat.edit']));
 });
 
-test('releases are listed and viewed live, deployment targets bind through integrations, house rules and project snapshots round-trip, and Lead reaches them', () => {
+test('releases are listed and viewed live, deployment targets bind through integrations, engineering standards and project snapshots round-trip, and Lead reaches them', () => {
   const MILESTONE = '44444444-5555-4666-8777-888888888888';
   const release = {
     releaseId: 'rel-1', milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Screens', version: null, state: 'awaiting_gate', notes: '',
@@ -1054,8 +1054,17 @@ test('releases are listed and viewed live, deployment targets bind through integ
   }
   expect(list.safeParse({ releases: [{ ...release, publishPhase: 'tag' }] })).toMatchObject({ ok: false, issues: [{ path: '$.releases[0].publishPhase' }] });
 
-  expect(RPC_CATALOG['roadmap.rules'].input.parse({ op: 'set', content: '' })).toEqual({ op: 'set', content: '' });
-  expect(RPC_CATALOG['roadmap.rules'].input.safeParse({ op: 'set' })).toMatchObject({ ok: false, issues: [{ path: '$.content' }] });
+  const save = { op: 'saveStandards', expectedRev: 0, rows: [{ do: 'Reuse', dont: 'Duplicate' }] };
+  for (const name of ['global.rules', 'roadmap.rules'] as const) {
+    const { input, output } = RPC_CATALOG[name];
+    expect(input.parse(save)).toEqual(save);
+    for (const old of [{ op: 'get' }, { op: 'set', content: '' }, { ...save, content: 'Old' }, { ...save, tokens: 1 }]) {
+      expect(input.safeParse(old).ok).toBe(false);
+    }
+    expect(output.safeParse({ content: 'Old' }).ok).toBe(false);
+  }
+  expect(validateToolArgs('project', { action: 'house_rules', scope: 'project' })).not.toBeNull();
+  expect(validateToolArgs('project', { action: 'setup', setup: 'fix', setupItemId: 'rules', value: 'Old' })).not.toBeNull();
   expect(RPC_CATALOG['global.projects.backups'].input.parse({ op: 'create', projectId: 'p1' })).toEqual({ op: 'create', projectId: 'p1' });
 
   expect(TOOL_REGISTRY.roadmap?.rpc).toContain('release.list');

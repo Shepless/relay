@@ -1,11 +1,6 @@
-// The project's settings procedures (house rules, the project check and whether its folders run side by side, the deployment binding, the delivery and release settings, pull
-// requests, probed through `git/github`, and the files' auto-clean window) and the `baseline` view, each answered from the one `project_settings` row or the newest `baselines` row:
-// every read is one indexed lookup, whatever the project's size. `pipeline.tests` `run` runs the check through `pipeline/project-check`.
 import { latestBaseline } from './baseline';
-import { normalizeProjectChecks, type CompanionImage, type DeploymentTarget, type DetectedCompanion, type ProjectCheck, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
-import { readProjectChecks, readsLegacyRelay, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { normalizeProjectChecks, renderEngineeringStandards, type CompanionImage, type DeploymentTarget, type DetectedCompanion, type ProjectCheck, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { EngineeringStandardsStore, readProjectChecks, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
 import { probeGitHub, refused, repoOf, runCommand, type RunCommand } from '../git/github';
 import { syncOpenPrStates, type MergedPullRequests, type PrSync } from '../git/milestone-branch';
 import { checkoutMismatch, validateTargetBranch } from '../git/target-branch';
@@ -26,13 +21,7 @@ type ReleaseChanges = Extract<RpcInput<'release.settings'>, { op: 'set' }>['chan
 type DeliveryStatus = NonNullable<RpcOutput<'release.settings'>['status']>;
 type PullRequests = RpcOutput<'release.pullRequests'>;
 
-/** The house rules a repository carries itself, read (never written) while the owner has set none and keeps legacy `.relay/` files. */
-const RULES_FILE = join('.relay', 'rules.md');
-
 const SETTING = {
-  /** The rules and when they were last imported from v2 (`import:v2`), in one statement. */
-  rules: `SELECT house_rules AS value, (SELECT CAST(value AS INTEGER) FROM standing_consents WHERE key = 'import:v2') AS importedAt
-    FROM project_settings WHERE id = 1`,
   release: `SELECT target_branch AS targetBranch, delivery_mode AS deliveryMode, pr_merge_mode AS prMergeMode,
     milestone_merge_mode AS milestoneMergeMode, release_policy AS releasePolicy, auto_push AS autoPush FROM project_settings WHERE id = 1`,
   /** A slice in the merge queue is landing on the branch the target names now. */
@@ -52,7 +41,7 @@ type SettingsProcedures = Pick<RpcHandlerMap,
   'roadmap.rules' | 'pipeline.tests' | 'integrations.bindings' | 'release.settings' | 'release.pullRequests' | 'files.settings'>;
 
 /**
- * The settings procedures. `repoDir`: the project's repository, where its own rules file, a release's Dockerfile and
+ * The settings procedures. `repoDir`: the project's repository, where a release's Dockerfile and
  * its GitHub remote are; without it, none of those can be found. `check`: where a run of the project check keeps its
  * output, what stops it (the session's drain), the clock its outcome is kept by, and the `test` lease it runs under
  * (contained by the lease's budget); without it, the check cannot run. `worktrees`: with them, reading the pull requests
@@ -62,9 +51,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number; readonly lease?: Leased; readonly placement?: CheckPlacement },
   env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees,
   pipeline?: { syncPullRequests(alwaysFastForward: boolean): Promise<PrSync> } | ((merged: MergedPullRequests) => void)): SettingsProcedures {
-  const writeRules = (value: string | null): void => {
-    conn.prepare('UPDATE project_settings SET house_rules = ? WHERE id = 1').run(value);
-  };
+  const standards = new EngineeringStandardsStore(conn, 'project');
   const pullRequests = async (): Promise<PullRequests> => {
     if (repoDir === undefined) return refused('This engine was not told where the repository is');
     const standing = await probeGitHub(repoDir, run);
@@ -116,11 +103,9 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     return standing;
   };
   return {
-    'roadmap.rules': (input) => {
-      if (input.op === 'set') writeRules(input.content);
-      const rules = conn.prepare(SETTING.rules).get() as { value: string | null; importedAt: number | null };
-      const imported = rules.importedAt === null ? {} : { importedFromV2At: rules.importedAt };
-      return Promise.resolve({ content: rules.value ?? (readsLegacyRelay(conn) ? repositoryRules(repoDir) : ''), ...imported });
+    'roadmap.rules': async (input) => {
+      const result = input.op === 'standards' ? standards.read() : standards.save(input.expectedRev, input.rows);
+      return { ...result, tokens: renderEngineeringStandards([], result.rows).tokens };
     },
     'pipeline.tests': async (input) => {
       if (input.op === 'set') {
@@ -209,13 +194,6 @@ function readBaseline(conn: Pick<SqlConnection, 'prepare'>): Baseline {
 /** A baseline's recorded outcome as the standing the owner sees. */
 const STANDING = { passed: 'passing', failed: 'failing', unknown: 'unknown' } as const;
 const standingOf = (outcome: string): Baseline['standing'] => STANDING[resultOf(outcome)];
-
-/** The repository's own `.relay/rules.md`, or nothing when it has none. */
-function repositoryRules(repoDir: string | undefined): string {
-  if (repoDir === undefined) return '';
-  const file = join(repoDir, RULES_FILE);
-  return existsSync(file) ? readFileSync(file, 'utf8') : '';
-}
 
 /** The legacy single-command view of `checks`: the command when they are one at the repository root, else null. */
 function rootCommandOf(checks: readonly ProjectCheck[]): string | null {

@@ -1,3 +1,4 @@
+import { GLOBAL_PROCEDURES } from './global';
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
 import { attachmentNote, count, done, lifecycleState, limit, milestoneId, name, procedure, recordAttachment, recordPath, signOffDetail, sliceHold, sliceId, sliceOrMilestone, timestamp, toMilestone, toSlice, workKey } from './common';
 
@@ -131,10 +132,6 @@ export const ROADMAP_PROCEDURES = {
    * active one is stopped first with `stopIfActive`), or brings it back. Its history stays; its dependencies are dropped.
    */
   'roadmap.archiveSlice': procedure(object({ sliceId, archived: boolean(), stopIfActive: optional(boolean()) }), done),
-  /** The project's house rules; `set` with `""` clears them. `importedFromV2At`: when they were last imported from v2, if ever. */
-  'roadmap.rules': procedure(
-    discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), content: string() })),
-    object({ content: string(), importedFromV2At: optional(nullable(timestamp)) }),
-  ),
+  'roadmap.rules': GLOBAL_PROCEDURES['global.rules'],
   'roadmap.tick': procedure(object({ sliceId, task: count, done: boolean() }), done),
 } as const;

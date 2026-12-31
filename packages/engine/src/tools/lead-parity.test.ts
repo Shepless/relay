@@ -544,10 +544,10 @@ const PLAN: readonly Plan[] = [
   { tool: 'tests_run', calls: one(), proves: ([run]) => expect((run as { results: { passed: boolean }[] }).results.map((r) => r.passed)).toEqual([true]) },
   {
     tool: 'project',
-    calls: () => acts('setup', { setup: 'list' }, { setup: 'fix', setupItemId: 'rules', value: '- Be plain' }, { setup: 'hide', setupItemId: 'release' }),
+    calls: () => acts('setup', { setup: 'list' }, { setup: 'hide', setupItemId: 'release' }),
     proves: (answers) => {
       const items = (answers.at(-1) as { items: { id: string; done: boolean; state: string | null }[] }).items;
-      expect(['check', 'rules', 'release'].map((id) => items.find((item) => item.id === id))).toMatchObject([{ done: true }, { done: true }, { state: 'hidden' }]);
+      expect(['check', 'release'].map((id) => items.find((item) => item.id === id))).toMatchObject([{ done: true }, { state: 'hidden' }]);
     },
   },
   {
@@ -562,18 +562,16 @@ const PLAN: readonly Plan[] = [
   },
   {
     tool: 'project',
-    calls: () => acts('house_rules', { scope: 'project' }, { scope: 'project', note: 'Keep it small' }),
-    proves: (answers, p) => expect([answers, count(p, "SELECT count(*) AS n FROM project_settings WHERE house_rules = ?", '- Be plain\n- Keep it small\n')])
-      .toEqual([[{ scope: 'project', content: '- Be plain' }, { scope: 'project', content: '- Be plain\n- Keep it small\n' }], 1]),
-  },
-  {
-    tool: 'project',
     calls: () => [
+      { action: 'save_project_standards', expectedRev: 0, rows: [{ do: 'Keep it small', dont: 'Repeat' }] },
+      { action: 'project_standards' },
       { action: 'host_standards' },
       { action: 'save_host_standards', expectedRev: 3, rows: [{ do: 'Reuse', dont: 'Duplicate' }] },
     ],
     proves: (answers) => {
-      expect(answers[0]).toEqual(HOST_OUTPUT['global.rules']);
+      expect(answers[0]).toMatchObject({ rev: 1, rows: [{ do: 'Keep it small', dont: 'Repeat' }] });
+      expect(answers[1]).toEqual(answers[0]);
+      expect(answers[2]).toEqual(HOST_OUTPUT['global.rules']);
       expect(reached).toContainEqual({ name: 'global.rules', input: { op: 'saveStandards', expectedRev: 3, rows: [{ do: 'Reuse', dont: 'Duplicate' }] } });
     },
   },

@@ -113,14 +113,12 @@ test('the pipeline tools work the real pipeline, roadmap, settings, chats and ch
   expect(await call(tools, 'tests_run', { sliceId: S3 })).toMatchObject({ results: [{ sliceId: S3, passed: true }] });
   expect(conn.prepare('SELECT slice_id AS sliceId, outcome FROM check_runs ORDER BY id').all()).toEqual([{ sliceId: null, outcome: 'passed' }, { sliceId: S3, outcome: 'passed' }]);
 
-  // Project prose stays local. Invalid host edits must fail before crossing the bridge.
-  await call(tools, 'project', { action: 'house_rules', scope: 'project', content: '- Keep it small' });
-  expect(await call(tools, 'project', { action: 'house_rules', scope: 'project', note: 'No new tables' })).toEqual({ scope: 'project', content: '- Keep it small\n- No new tables\n' });
-  await expect(call(tools, 'project', { action: 'house_rules', scope: 'app', note: 'Be kind' })).rejects.toThrow('project only');
+  await expect(call(tools, 'project', { action: 'house_rules', scope: 'project', content: 'Old' })).rejects.toThrow('no action');
+  await expect(call(tools, 'project', { action: 'setup', setup: 'fix', setupItemId: 'rules', value: 'Old' })).rejects.toThrow('setupItemId');
   await expect(call(tools, 'project', { action: 'save_host_standards', expectedRev: 0, rows: [{ do: ' ', dont: 'Repeat' }] })).rejects.toThrow();
   expect(calls).toEqual([]);
 
-  // The set-up items: the release item fixed through the deployment binding, the check, the rules and the Living Docs.
+  // The set-up items: the release item fixed through the deployment binding, the check and the Living Docs.
   await call(tools, 'project', { action: 'setup', setup: 'fix', setupItemId: 'release', value: 'npm publish' });
   expect(row(conn, "SELECT integration_key AS key, config_json AS config FROM project_integrations WHERE area = 'deployment'"))
     .toEqual({ key: 'relay', config: '{"mode":"command","command":"npm publish"}' });
@@ -131,7 +129,6 @@ test('the pipeline tools work the real pipeline, roadmap, settings, chats and ch
     { id: 'check', title: 'The project check', done: true, state: null, note: null, checks: [{ cwd: '.', command: 'true' }] },
     { id: 'release', title: 'How the project is released', done: true, state: null, note: null, source: 'saved', problem: null,
       delivery: { deliveryMode: 'direct', prMergeMode: 'manual', milestoneMergeMode: 'direct', releasePolicy: 'manual', autoPush: true, byItself: false, pullRequests: false } },
-    { id: 'rules', title: 'House rules', done: true, state: null, note: null },
     { id: 'docs', title: 'Living Docs', done: false, state: 'not_now', note: 'After M2' },
   ]);
   await call(tools, 'project', { action: 'setup', setup: 'forget', setupItemId: 'docs' });

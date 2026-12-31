@@ -1,6 +1,6 @@
 // Lead's tools over the pipeline and the project's set-up: building, stopping, reverting, putting back, moving and
 // retrying slices (through the coordinator's own procedures, as the Work screen does), the project check run on a
-// slice's copy or the repository, house rules, set-up items, and chats and what they wait on (through
+// slice's copy or the repository, engineering standards, set-up items, and chats and what they wait on (through
 // the chat procedures). Each answers through the procedure or table that already owns its data.
 import { compareInboxItems, formatCheckLabel, GITHUB_ALERT_KINDS, isId, RPC_CATALOG, type InboxCursor, type ProjectInbox, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
 import { readProjectChecks, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
@@ -146,11 +146,11 @@ const TARGET = `SELECT ${SHIPPED} AS shipped FROM milestones AS m WHERE m.id = ?
 /** A slice as a roadmap card names it, by primary key. */
 const CARD_SLICE = 'SELECT milestone_id AS milestoneId, title, coalesce(workflow_slug, slice_kind) AS workflowSlug FROM slices WHERE id = ?';
 
-const SETUP_CONSENTS = "SELECT key, value FROM standing_consents WHERE key >= 'setup:' AND key < 'setup;'";
+const SETUP_CONSENTS = "SELECT key, value FROM standing_consents WHERE key IN (SELECT 'setup:' || value FROM json_each(?))";
 const SAVE_CONSENT = `INSERT INTO standing_consents (key, label, value, created_at) VALUES (?, ?, ?, ?)
   ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
 const FORGET_CONSENT = 'DELETE FROM standing_consents WHERE key = ?';
-const SETUP_ITEMS = { check: 'The project check', release: 'How the project is released', rules: 'House rules', docs: 'Living Docs' } as const;
+const SETUP_ITEMS = { check: 'The project check', release: 'How the project is released', docs: 'Living Docs' } as const;
 type SetupId = keyof typeof SETUP_ITEMS;
 
 type HostCursor =
@@ -297,28 +297,15 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     return { sliceId, milestoneId: to, position };
   };
 
-  const houseRules: ToolHandler = async (args) => {
-    const scope = text(args, 'scope');
-    if (scope !== 'project') throw new Error('House rules apply to this project only.');
-    const read = async () => (await settings['roadmap.rules']({ op: 'get' })).content;
-    const write = async (content: string) => (await settings['roadmap.rules']({ op: 'set', content })).content;
-    const replaced = optionalText(args, 'content');
-    const note = optionalText(args, 'note');
-    if (replaced === undefined && note === undefined) return { scope, content: await read() };
-    const base = replaced ?? (await read());
-    return { scope, content: await write(note === undefined ? base : `${base.trimEnd()}${base.trim() === '' ? '' : '\n'}- ${note.trim()}\n`) };
-  };
-
   /** Each set-up item, whether it is done, and what the owner said of it (`setup:<id>` in `standing_consents`). */
   const setupItems = async () => {
-    const said = new Map((conn.prepare(SETUP_CONSENTS).all() as { key: string; value: string }[]).map((row) => [row.key.slice('setup:'.length), JSON.parse(row.value) as { state?: string; note?: string }]));
+    const said = new Map((conn.prepare(SETUP_CONSENTS).all(JSON.stringify(Object.keys(SETUP_ITEMS))) as { key: string; value: string }[]).map((row) => [row.key.slice('setup:'.length), JSON.parse(row.value) as { state?: string; note?: string }]));
     const tests = await settings['pipeline.tests']({ op: 'get' });
     const { deployment } = await settings['integrations.bindings']({ op: 'get' });
     const delivery = await settings['release.settings']({ op: 'get' });
     const done: Record<SetupId, boolean> = {
       check: tests.checks.length > 0,
       release: !('mode' in deployment.target && deployment.target.mode === 'none'),
-      rules: (await settings['roadmap.rules']({ op: 'get' })).content.trim() !== '',
       docs: (await loadLivingDocs(places.recordsDir)).length > 0,
     };
     /** Where the deployment target came from and what is wrong with it: advice, never acted on. */
@@ -330,7 +317,6 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
   };
   const fixes: Record<SetupId, (value: string) => Promise<unknown>> = {
     check: (command) => settings['pipeline.tests']({ op: 'set', command }),
-    rules: (content) => settings['roadmap.rules']({ op: 'set', content }),
     release: (command) => settings['integrations.bindings']({
       op: 'save', binding: { area: 'deployment', integrationKey: 'relay', ...(command === 'tag' ? { mode: 'tag' } : { mode: 'command', command }) },
     }),
@@ -403,7 +389,8 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     project: {
       host_standards: () => host({ name: 'global.rules', input: { op: 'standards' } }),
       save_host_standards: (args) => host({ name: 'global.rules', input: RPC_CATALOG['global.rules'].input.parse({ ...args, op: 'saveStandards' }) }),
-      house_rules: houseRules,
+      project_standards: () => settings['roadmap.rules']({ op: 'standards' }),
+      save_project_standards: (args) => settings['roadmap.rules'](RPC_CATALOG['roadmap.rules'].input.parse({ ...args, op: 'saveStandards' })),
       setup: projectSetup,
     },
     chat: {
