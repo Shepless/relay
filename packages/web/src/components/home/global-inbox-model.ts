@@ -1,4 +1,4 @@
-import { projectDisplayName, type GlobalInbox, type InboxItem } from '@relay-v3/contract';
+import { projectDisplayName, type GlobalInbox, type InboxItem, type ProjectInbox } from '@relay-v3/contract';
 import type { ViewValue } from '../../transport/ws';
 import type { Attention } from '../relay/Badge';
 
@@ -44,65 +44,86 @@ export interface HomeInbox {
 }
 
 const inScope = (scope: HomeScope, projectId: string | null): boolean =>
-  scope === 'all' || (scope === 'host' ? projectId === null : projectId === scope.projectId);
+  projectId === null || scope === 'all' || (scope !== 'host' && projectId === scope.projectId);
+
+function hostRows<T extends { readonly projectId?: string }>(scope: HomeScope, entries: readonly T[] = []) {
+  return entries.filter((entry) => inScope(scope, entry.projectId ?? null))
+    .map(({ projectId, ...entry }) => ({ ...entry, projectId: projectId ?? null, host: true }));
+}
 
 const isHigh = (item: InboxItem): boolean => item.priority === 'high';
 
-/** A project's High total, and how many High items are only in its own Inbox; `hosted` of them are listed from the host. */
-function totalsOf({ counts, items }: Head, hosted: number): { readonly high: number; readonly beyond: number } {
-  const listed = items.filter(isHigh).length + hosted;
-  const high = Math.max(counts.high, listed);
-  return { high, beyond: high - listed };
+function hostedCounts(inbox: GlobalInbox) {
+  const counts = new Map<string, number>();
+  for (const { projectId, item } of inbox.host?.items ?? []) {
+    if (projectId !== undefined && isHigh(item)) counts.set(projectId, (counts.get(projectId) ?? 0) + 1);
+  }
+  return counts;
 }
 
-/**
- * Home's Inbox, narrowed to `scope`. A host alert naming a project (a crashed preview) is that project's; one naming
- * none is the Host's. Each is carried once, beside the projects' own heads.
- */
+function totals(head: Head | undefined, hosted = 0) {
+  const carried = (head?.items.filter(isHigh).length ?? 0) + hosted;
+  const high = Math.max(head?.counts.high ?? 0, carried);
+  return { high, beyond: high - carried };
+}
+
+/** Home heads already count project-owned host alerts. Only the unlisted balance belongs in "more". */
 export function homeInbox(inbox: GlobalInbox, projects: readonly Named[], scope: HomeScope = 'all'): HomeInbox {
   const heads = headsByProject(inbox);
   const refs = new Map(projects.map((project): [string, Omit<HomeRow, 'item'>] => [
     project.projectId,
     { projectId: project.projectId, project: titleOf(project), iconUrl: project.iconUrl ?? null, stale: heads.get(project.projectId)?.stale ?? false },
   ]));
-  const hostRows = <T extends { readonly projectId?: string; readonly item: InboxItem }>(entries: readonly T[] = []) => entries.flatMap((entry) => {
-    const ref = entry.projectId === undefined ? { projectId: null, project: 'Host', iconUrl: null, stale: false } : refs.get(entry.projectId);
-    return ref !== undefined && inScope(scope, ref.projectId) ? [{ ...entry, ...ref, host: true }] : [];
+  const named = <T extends { readonly projectId: string | null }>(entries: readonly T[]) => entries.flatMap((entry) => {
+    const ref = entry.projectId === null ? { project: 'Host', iconUrl: null, stale: false } : refs.get(entry.projectId);
+    return ref === undefined ? [] : [{ ...entry, ...ref }];
   });
-  const hosted = hostRows(inbox.host?.items);
-  const hostedHigh = (projectId: string | null) => hosted.filter((row) => row.projectId === projectId && isHigh(row.item)).length;
-  const listed = [...refs.values()].flatMap((ref) => {
-    const head = heads.get(ref.projectId!);
-    return head !== undefined && inScope(scope, ref.projectId) ? [{ ref, head, totals: totalsOf(head, hostedHigh(ref.projectId)) }] : [];
+  const hosted = named(hostRows(scope, inbox.host?.items));
+  const counts = hostedCounts(inbox);
+  const listed = [...refs].flatMap(([projectId, ref]) => {
+    const head = heads.get(projectId);
+    if (!head || !inScope(scope, projectId)) return [];
+    return [{ ref, head, ...totals(head, counts.get(projectId)) }];
   });
+  const rows = [...listed.flatMap(({ ref, head }) => head.items.map((item): HomeRow => ({ ...ref, item }))), ...hosted];
   return {
-    rows: [...listed.flatMap(({ ref, head }) => head.items.map((item): HomeRow => ({ ...ref, item }))), ...hosted],
-    snoozed: hostRows(inbox.host?.snoozed),
-    high: listed.reduce((total, { totals }) => total + totals.high, hostedHigh(null)),
-    more: listed.flatMap(({ ref, totals }) => (
-      totals.beyond > 0 ? [{ projectId: ref.projectId!, project: ref.project, count: totals.beyond }] : [])),
+    rows,
+    snoozed: named(hostRows(scope, inbox.host?.snoozed)),
+    high: listed.reduce((total, { beyond }) => total + beyond, rows.filter(({ item }) => isHigh(item)).length),
+    more: listed.flatMap(({ ref, head, beyond }) => (
+      beyond > 0 ? [{ projectId: head.projectId, project: ref.project, count: beyond }] : [])),
     stale: listed.filter(({ ref }) => ref.stale).map(({ ref }) => ref.project),
     unreported: projects.filter((project) => inScope(scope, project.projectId) && heads.get(project.projectId)?.syncedAt == null).length,
   };
 }
 
-/** The project panel also shows host-wide decisions, without assigning them to this project. */
-export function projectFromHost(inbox: GlobalInbox, projectId: string) {
-  const hosted = <T extends { readonly projectId?: string }>(entries: readonly T[] = []) =>
-    entries.filter((entry) => entry.projectId === undefined || entry.projectId === projectId)
-      .map(({ projectId: owner, ...entry }) => ({ ...entry, projectId: owner ?? null, host: true }));
-  return { rows: hosted(inbox.host?.items), snoozed: hosted(inbox.host?.snoozed) };
+/** The live first page counts older local items too. The global head never supplies local rows or counts here. */
+export function projectPanel(projectId: string, inbox: ProjectInbox | null, global: GlobalInbox | null) {
+  const scope = { projectId };
+  const hosted = hostRows(scope, global?.host?.items);
+  const items = inbox?.items ?? [];
+  const { high, normal, low } = inbox?.counts ?? { high: 0, normal: 0, low: 0 };
+  return {
+    rows: [...items.map((item) => ({ projectId, item })), ...hosted],
+    snoozed: [...(inbox?.snoozed ?? []).map((entry) => ({ projectId, ...entry })), ...hostRows(scope, global?.host?.snoozed)],
+    high: high + hosted.filter(({ item }) => isHigh(item)).length,
+    uncarried: Math.max(0, high + normal + low - items.length),
+  };
 }
 
-/** The one number every attention badge shows. */
-export const highBadge = (inbox: GlobalInbox, projects: readonly Project[], scope?: HomeScope): number =>
-  homeInbox(inbox, projects, scope).high;
+/** Project badges count only the project's share of Home, even though its Inbox also shows global decisions. */
+export function highBadge(inbox: GlobalInbox, projects: readonly Project[], scope: HomeScope = 'all'): number {
+  if (typeof scope === 'string') return homeInbox(inbox, projects, scope).high;
+  const head = inbox.projects.find(({ projectId }) => projectId === scope.projectId);
+  return totals(head, hostedCounts(inbox).get(scope.projectId)).high;
+}
 
 /** {@link highBadge} for each project, with how far it can be trusted; `outdated`: the view itself is no longer kept up to date. */
 export function attentionByProject(inbox: GlobalInbox, projects: readonly Project[], outdated: boolean): ReadonlyMap<string, Attention> {
   const heads = headsByProject(inbox);
+  const counts = hostedCounts(inbox);
   return new Map(projects.map(({ projectId }): [string, Attention] => {
     const head = heads.get(projectId);
-    return [projectId, { high: highBadge(inbox, projects, { projectId }), stale: outdated || head?.stale === true, unknown: head?.syncedAt == null }];
+    return [projectId, { high: totals(head, counts.get(projectId)).high, stale: outdated || head?.stale === true, unknown: head?.syncedAt == null }];
   }));
 }

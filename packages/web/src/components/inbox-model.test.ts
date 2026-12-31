@@ -1,5 +1,7 @@
 import type { InboxItem } from '@relay-v3/contract';
+import { PARITY_HOST, PARITY_LIVE } from '@relay-v3/contract/testing';
 import { expect, test } from 'vitest';
+import { projectPanel } from './home/global-inbox-model';
 import { byGroup, inboxHref, tomorrow9am } from './inbox-model';
 
 const NOW = new Date(2026, 11, 31, 23, 30).getTime();
@@ -33,4 +35,9 @@ test('rows group by type in the fixed order, the most urgent and newest first wi
   ], (each) => each);
   expect(groups.map(({ group, rows }) => [group, rows.map((each) => each.entityId)]))
     .toEqual([['decisions', ['ask', 'older']], ['blocked', ['held']], ['reminders', ['remind']]]);
+
+  const panel = projectPanel('p-b', PARITY_LIVE, { projects: [], host: PARITY_HOST });
+  expect(byGroup(panel.rows, ({ item }) => item).map(({ group, rows }) => [group, rows.map(({ item }) => item.kind)]))
+    .toEqual([['decisions', ['github_review', 'question', 'worker_join']], ['blocked', ['github_ci', 'github_conflict']], ['system', ['preview_down']]]);
+  expect(panel.snoozed.map(({ item }) => item.kind)).toEqual(['slice', 'sign_in']);
 });

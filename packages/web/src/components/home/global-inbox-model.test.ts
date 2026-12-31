@@ -1,7 +1,7 @@
 import { inboxDestination, type GlobalInbox, type InboxItem } from '@relay-v3/contract';
-import { PARITY_DECISIONS, PARITY_HOST } from '@relay-v3/contract/testing';
+import { PARITY_DECISIONS, PARITY_HOST, PARITY_LIVE } from '@relay-v3/contract/testing';
 import { expect, test } from 'vitest';
-import { highBadge, homeInbox, projectFromHost, type HomeScope } from './global-inbox-model';
+import { highBadge, homeInbox, projectPanel, type HomeScope } from './global-inbox-model';
 
 const item = (entityId: string, occurredAt: number, over: Partial<InboxItem> = {}): InboxItem => ({
   kind: 'completion', entityId, occurrence: '1', title: entityId, subtitle: 'Inbox', occurredAt, readAt: null,
@@ -44,25 +44,35 @@ test('each pill narrows rows and counts alike, and a host alert counts once, und
   };
   const projects = [project('a'), project('b')];
   const shown = (scope?: HomeScope) => {
-    const { rows } = homeInbox(inbox, projects, scope);
-    return [rows.map((row) => `${row.project}:${row.item.entityId}${row.host ? '*' : ''}`).sort(), highBadge(inbox, projects, scope)];
+    const { rows, high } = homeInbox(inbox, projects, scope);
+    return [rows.map((row) => `${row.project}:${row.item.entityId}${row.host ? '*' : ''}`).sort(), high];
   };
   expect(shown()).toEqual([['A:ask', 'A:preview*', 'A:reply', 'B:b#7*', 'B:held', 'B:shipped', 'Host:sign-in*'], 8]);
-  expect(shown({ projectId: 'a' })).toEqual([['A:ask', 'A:preview*', 'A:reply'], 5]);
+  expect(shown({ projectId: 'a' })).toEqual([['A:ask', 'A:preview*', 'A:reply', 'Host:sign-in*'], 6]);
   expect(shown('host')).toEqual([['Host:sign-in*'], 1]);
-  expect(shown({ projectId: 'b' })).toEqual([['B:b#7*', 'B:held', 'B:shipped'], 2]);
-  // the project's own Inbox takes only what its engine does not know of
-  const own = projectFromHost(inbox, 'b');
-  expect(own.rows.map((row) => row.item.entityId)).toEqual(['sign-in', 'b#7']);
+  expect(shown({ projectId: 'b' })).toEqual([['B:b#7*', 'B:held', 'B:shipped', 'Host:sign-in*'], 3]);
+  expect(projects.map(({ projectId }) => highBadge(inbox, projects, { projectId }))).toEqual([5, 2]);
   // the preview is listed, so it is not among what is left out
   expect(homeInbox(inbox, projects).more).toEqual([{ projectId: 'a', project: 'A', count: 3 }]);
 
-  const panel = projectFromHost({ ...inbox, host: PARITY_HOST }, 'p1');
-  const items = panel.rows.map(({ item, projectId, host, ...pull }) => {
+  const global = { projects: [head('p1', [high('stale')], { stale: true, counts: { high: 99 } })], host: PARITY_HOST };
+  const panel = projectPanel('p1', null, global);
+  expect(panel.high).toBe(4);
+  const items = panel.rows.map((row) => {
+    if (!('host' in row)) throw new Error('Unexpected cached project row');
+    const { item, projectId, host, ...pull } = row;
     expect(host).toBe(true);
     return { ...item, projectId: projectId ?? undefined, ...pull };
   });
   const snoozed = panel.snoozed.map(({ item, projectId, until }) => ({ item: { ...item, projectId: projectId ?? undefined }, until }));
+  const cleared = projectPanel('p1', { items: [], snoozed: [], more: [], counts: { high: 0, normal: 0, low: 0 } }, global);
+  expect(cleared).toEqual(panel);
+  const live = projectPanel('p1', PARITY_LIVE, global);
+  expect(live).toEqual({
+    high: 6, uncarried: 1,
+    rows: [{ projectId: 'p1', item: PARITY_LIVE.items[0] }, ...panel.rows],
+    snoozed: [{ projectId: 'p1', ...PARITY_LIVE.snoozed[0] }, ...panel.snoozed],
+  });
   const destinations = [...items, ...snoozed.map(({ item }) => item)].map(inboxDestination);
   expect(JSON.parse(JSON.stringify({ items, snoozed, destinations }))).toEqual(PARITY_DECISIONS);
 });

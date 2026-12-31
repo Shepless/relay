@@ -1,9 +1,9 @@
-import { type InboxCursor, type InboxItem, type ProjectInbox, type RpcOutput, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
+import { type InboxCursor, type InboxItem, type RpcOutput, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { lazy, Suspense, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
-import { useLastReady, useRetryView, useView } from '../transport/react';
+import { useRetryView, useView } from '../transport/react';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { ActiveWork, QueuedWork, useRailWork, type RailWork } from './LeadRailWork';
 import { useInboxActions, type InboxActions } from './inbox-actions';
@@ -11,7 +11,7 @@ import { OlderItems } from './InboxOlder';
 import { HighCount } from './relay/Badge';
 import { InboxPanel, type InboxView } from './InboxPanel';
 import type { InboxRowData } from './InboxRow';
-import { projectFromHost } from './home/global-inbox-model';
+import { projectPanel } from './home/global-inbox-model';
 import { messageTargetOf } from './inbox-model';
 import type { RunningAgent } from './lead-chat-state';
 import { EmptyState } from './relay/Panel';
@@ -244,11 +244,13 @@ const GLOBAL_INBOX_VIEW = { name: 'globalInbox' } as const;
 function useRailInbox(projectId: string) {
   const view = { name: 'inbox', projectId } as const;
   const entry = useView(view);
-  const inbox = useLastReady(entry);
-  const global = useLastReady(useView(GLOBAL_INBOX_VIEW));
-  const host = useMemo(() => (global === null ? null : projectFromHost(global, projectId)), [global, projectId]);
-  const high = (inbox?.counts.high ?? 0) + (host?.rows.filter(({ item }) => item.priority === 'high').length ?? 0);
-  return { inbox, host, high, error: entry.status === 'error' ? entry.message : null, retry: useRetryView(view) };
+  const host = useView(GLOBAL_INBOX_VIEW);
+  const inbox = entry.status === 'ready' ? entry.value : null;
+  const global = host.status === 'ready' ? host.value : null;
+  const panel = useMemo(() => projectPanel(projectId, inbox, global), [projectId, inbox, global]);
+  const failed = entry.status === 'error' ? entry : host.status === 'error' ? host : null;
+  const retry = useRetryView(failed === host ? GLOBAL_INBOX_VIEW : view);
+  return { inbox, panel, high: panel.high, error: failed?.message ?? null, retry };
 }
 
 function RunningCount({ count }: { readonly count: number }) {
@@ -329,29 +331,7 @@ interface InboxTabProps extends LeadRailProps {
   readonly actions: InboxActions;
 }
 
-const NO_INBOX: Pick<ProjectInbox, 'items' | 'snoozed'> = { items: [], snoozed: [] };
-const NO_HOST: Pick<NonNullable<RailInbox['host']>, 'rows' | 'snoozed'> = { rows: [], snoozed: [] };
-
-/** The project's own items, then its host decisions, as the panel lists them. */
-function listsOf(projectId: string, inbox: RailInbox['inbox'], host: RailInbox['host']) {
-  const { items, snoozed } = inbox ?? NO_INBOX;
-  const added = host ?? NO_HOST;
-  const own = <T extends object>(entry: T) => ({ projectId, ...entry });
-  return {
-    rows: [...items.map((item) => own({ item })), ...added.rows],
-    snoozed: [...snoozed.map(own), ...added.snoozed],
-  };
-}
-
-/** How many of the project's waiting items its exact counts name beyond those it lists. */
-function uncarriedOf(inbox: RailInbox['inbox']): number {
-  if (inbox === null) return 0;
-  const { high, normal, low } = inbox.counts;
-  return Math.max(0, high + normal + low - inbox.items.length);
-}
-
-function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { inbox, host, error, retry }, actions }: InboxTabProps) {
-  const lists = useMemo(() => listsOf(projectId, inbox, host), [projectId, inbox, host]);
+function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { inbox, panel, error, retry }, actions }: InboxTabProps) {
   const jumpOf = ({ item }: InboxRowData) => {
     const target = messageTargetOf(item);
     if (target === null || !leadChats.some((chat) => chat.sessionId === target.sessionId)) return undefined;
@@ -361,7 +341,7 @@ function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { i
   const older = (view: InboxView) => <OlderItems projectId={projectId} cursors={olderCursors(inbox?.more ?? [], view)} actions={shown} />;
   return (
     <div className="flex min-h-full flex-1 flex-col p-1">
-      <InboxPanel {...lists} uncarried={uncarriedOf(inbox)} actions={shown} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />
+      <InboxPanel rows={panel.rows} snoozed={panel.snoozed} uncarried={panel.uncarried} actions={shown} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />
     </div>
   );
 }

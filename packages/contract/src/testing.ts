@@ -2,7 +2,7 @@
 // The server proves these events make `PARITY_VIEW` and one alert per High item; the browser proves every surface reads
 // that view alike. So neither side can drift without one of them failing.
 import { INBOX_TYPES } from './inbox-policy';
-import type { GlobalInbox, InboxHead, InboxItem } from './rpc/inbox';
+import type { GlobalInbox, InboxHead, InboxItem, ProjectInbox } from './rpc/inbox';
 
 export const PARITY_NOW = 10_000;
 
@@ -65,6 +65,14 @@ export const PARITY_VIEW: GlobalInbox = {
   projects: (['p-a', 'p-b'] as const).map((projectId) => ({
     projectId, syncedAt: PARITY_NOW, stale: false, counts: { high: PARITY_HIGH[projectId] }, items: [...ITEMS[projectId]],
   })),
+};
+
+/** The live page has one older question beyond the rows it carries. */
+export const PARITY_LIVE: ProjectInbox = {
+  items: [ITEMS['p-a'][0]!],
+  counts: { high: 2, normal: 0, low: 0 },
+  more: [{ source: 'question', at: 500, id: ITEMS['p-a'][0]!.entityId }],
+  snoozed: [{ item: ITEMS['p-a'][1]!, until: PARITY_NOW + 300 }],
 };
 
 /** One project shares the host's worker and sign-in decisions, but never another project's pulls or preview. */
