@@ -1,6 +1,7 @@
 // The project's settings procedures (house rules, the project check and whether its folders run side by side, the deployment binding, the delivery and release settings, pull
 // requests, probed through `git/github`, and the files' auto-clean window) and the `baseline` view, each answered from the one `project_settings` row or the newest `baselines` row:
-// every read is one primary-key lookup, whatever the project's size. `pipeline.tests` `run` runs the check through `pipeline/project-check`.
+// every read is one indexed lookup, whatever the project's size. `pipeline.tests` `run` runs the check through `pipeline/project-check`.
+import { latestBaseline } from './baseline';
 import { normalizeProjectChecks, type CompanionImage, type DeploymentTarget, type DetectedCompanion, type ProjectCheck, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { readProjectChecks, readsLegacyRelay, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync } from 'node:fs';
@@ -46,8 +47,6 @@ const SET_RELEASE = `UPDATE project_settings SET target_branch = coalesce(?, tar
   release_policy = coalesce(?, release_policy), auto_push = coalesce(?, auto_push) WHERE id = 1`;
 const SYNC_LEGACY = `UPDATE project_settings SET release_by_itself = release_policy = 'auto_on_milestone',
   merge_pull_requests = delivery_mode = 'pull_request' WHERE id = 1`;
-/** The newest baseline, through the primary key read backwards. */
-const BASELINE = 'SELECT outcome, created_at AS checkedAt FROM baselines ORDER BY id DESC LIMIT 1';
 
 type SettingsProcedures = Pick<RpcHandlerMap,
   'roadmap.rules' | 'pipeline.tests' | 'integrations.bindings' | 'release.settings' | 'release.pullRequests' | 'files.settings'>;
@@ -202,9 +201,9 @@ export function baselineSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource
 }
 
 function readBaseline(conn: Pick<SqlConnection, 'prepare'>): Baseline {
-  const row = conn.prepare(BASELINE).get() as { outcome: string; checkedAt: number } | undefined;
+  const row = latestBaseline(conn);
   if (!row) return { standing: 'unknown', checkedAt: null };
-  return { standing: standingOf(row.outcome), checkedAt: row.checkedAt };
+  return { standing: standingOf(row.outcome), checkedAt: row.at };
 }
 
 /** A baseline's recorded outcome as the standing the owner sees. */

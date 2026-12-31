@@ -3,8 +3,11 @@
 // on the repository as the baseline of the commit it checked (what the `baseline` view shows). One run of the
 // repository at a time: a caller that asks while one is running waits for that run's answer.
 import { formatCheckLabel, type MachineNeed } from '@relay-v3/contract';
-import { readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { DomainEventsStore, readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { rollupOf, type CheckResult, type ParallelRun, type RanCheck } from '../execution/check-execution';
+import { triggerReceiver, type ProjectConnection } from '../events/listeners';
+import { checkoutMismatch } from '../git/target-branch';
+import type { TriggerEngine } from './triggers';
 import { revParse } from '../git/git';
 import type { Worktrees } from '../git/worktrees';
 import type { Leased } from './containment';
@@ -17,8 +20,7 @@ const RECORD_CHECK = `INSERT INTO check_runs (slice_id, dispatch_id, command, cw
     host_load_peak) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`;
 const UPSERT_BASELINE = `INSERT INTO baselines (commit_id, check_run_id, outcome, failures_json, created_at) VALUES (?, ?, ?, ?, ?)
   ON CONFLICT (commit_id) DO UPDATE SET check_run_id = excluded.check_run_id, outcome = excluded.outcome,
-    failures_json = excluded.failures_json, created_at = excluded.created_at
-  RETURNING id`;
+    failures_json = excluded.failures_json, created_at = excluded.created_at`;
 
 /** The project's check command, or null when none is set; each caller says in its own words what to do then. */
 export function checkCommand(conn: SqlConnection): string | null {
@@ -81,7 +83,7 @@ export function parallelOf(conn: SqlConnection, now: () => number = Date.now): (
 }
 
 /** Where a run's output is kept: as a blob, as the pipeline's `command` step keeps its own. */
-export type CheckBlobs = Pick<BlobStore, 'put'>;
+export type CheckBlobs = BlobStore;
 
 /** One check run as `check_runs` keeps it: whose it is (a slice's, a step's, or the project's), what ran and how it ended. */
 export interface CheckRun {
@@ -99,7 +101,7 @@ export interface CheckRun {
  * The one writer of a check run: keeps its output in `blobs` and inserts its row, returning its id. It opens no
  * transaction of its own: the caller's holds it.
  */
-export function insertCheckRun(conn: SqlConnection, blobs: CheckBlobs, run: CheckRun): number {
+export function insertCheckRun(conn: SqlConnection, blobs: Pick<BlobStore, 'put'>, run: CheckRun): number {
   const { result } = run;
   const { counts, telemetry: t } = result;
   const outputHash = result.output === '' ? null : blobs.put(result.output).hash;
@@ -116,7 +118,7 @@ const TELEMETRY = ['leaseWaitMs', 'cpuBudget', 'cpuMs', 'peakRssMb', 'peakProcs'
 /** A run's telemetry in `check_runs` column order (`lease_wait_ms` … `host_load_peak`), null where it was not measured. */
 const telemetryColumns = (telemetry: CheckResult['telemetry']): (number | null)[] => TELEMETRY.map((key) => telemetry?.[key] ?? null);
 
-/** A run of the checks on the repository: how they ended as a whole, the run its baseline points at, and each check's own. */
+/** A repository check with the overall result and each check's own result. */
 export interface RepositoryCheck extends CheckResult {
   /** The first failing run, else the last. */
   readonly checkRunId: number;
@@ -159,9 +161,8 @@ export function standaloneToolsEnv(worktrees: Pick<Worktrees, 'toolsEnv'> | unde
 const inFlight = new Map<string, Promise<RepositoryCheck>>();
 
 /**
- * Runs every one of the project's checks on the repository as it is, records each run and keeps them as the baseline of the
- * commit they checked. When `HEAD` moved while they ran (a merge landed), the runs are recorded but no baseline is kept, and
- * the call rejects.
+ * Only a stable checkout of the configured branch can change its baseline. A moved HEAD still
+ * leaves the runs in history, but the call rejects so the caller can retry.
  */
 export function checkRepository(conn: SqlConnection, repoDir: string, options: RepositoryCheckOptions): Promise<RepositoryCheck> {
   const running = inFlight.get(repoDir);
@@ -185,35 +186,53 @@ async function checkOnce(conn: SqlConnection, repoDir: string, options: Reposito
   const { signal, now = Date.now } = options;
   const checks = readProjectChecks(conn);
   if (checks.length === 0) throw new Error('The project has no check command: set one in Project settings');
-  const before = await revParse(repoDir, 'HEAD');
+  // First-wake setup owns branch selection. Standalone checks use the engine default until then.
+  const target = conn.prepare("SELECT coalesce(target_branch, 'main') AS branch FROM project_settings WHERE id = 1");
+  const current = () => (target.get() as { branch: string }).branch;
+  const branch = current();
+  const snapshot = () => Promise.all([revParse(repoDir, 'HEAD'), checkoutMismatch(repoDir, branch)]);
+  const [before, start] = await snapshot();
   const ran = await runPlaced(conn, repoDir, options, {
     checks, rootDir: repoDir, signal: signal ?? new AbortController().signal, env: options.env ?? (() => Promise.resolve({})), parallel: parallelOf(conn, now),
   });
+  const [after, end] = await snapshot();
   if (signal?.aborted === true) throw new Error('The check was stopped before it finished');
   const at = now();
   const runs = conn.transaction(() => ran.map((each) => ({
     ...each,
     checkRunId: insertCheckRun(conn, options.blobs, { sliceId: options.sliceId ?? null, command: each.check.command, cwd: each.check.cwd, result: each.result, at }),
   })));
-  if ((await revParse(repoDir, 'HEAD')) !== before) throw new Error('Main moved while the tests ran: run them again');
+  if (after !== before) throw new Error('Main moved while the tests ran: run them again');
   const failing = runs.filter(({ result }) => !result.passed);
   const representative = failing[0] ?? runs.at(-1)!;
-  // Checks that could not run, with nothing failing, say nothing about the commit: its baseline stays as it was.
-  if (failing.length === 0 || failing.some(({ result }) => result.classification !== 'did_not_run')) {
-    keepBaseline(conn, before, representative.checkRunId, failing, at);
+  // A missing command cannot speak for the branch, even if it ran before a genuine failure.
+  const accepted = failing.length ? failing.find(({ result }) => result.classification !== 'did_not_run') : representative;
+  if (accepted && start.checkoutMatchesTarget && end.checkoutMatchesTarget && current() === branch) {
+    keepBaseline(conn, options.blobs, before, accepted, failing, at, { expected: branch, current });
   }
   return { ...whole(runs), checkRunId: representative.checkRunId, checkedAt: at, runs };
 }
 
-/** Upserts the commit's baseline: its first failing run (else its last) and every failure, as `failures_json` tells them. */
-function keepBaseline(conn: SqlConnection, commit: string, checkRunId: number, failing: readonly (RanCheck & { readonly checkRunId: number })[], at: number): void {
-  const failures = failing.map(({ check, result, checkRunId: id }) => ({
-    cwd: check.cwd, command: check.command, checkRunId: id, exitCode: result.exitCode, classification: result.classification,
+type RecordedCheck = RepositoryCheck['runs'][number];
+
+function keepBaseline(conn: ProjectConnection, blobs: BlobStore, commit: string, accepted: RecordedCheck,
+  failing: readonly RecordedCheck[], at: number, source: { expected: string; current(): string }): void {
+  const failures = failing.map(({ check, result, checkRunId }) => ({
+    cwd: check.cwd, command: check.command, checkRunId, exitCode: result.exitCode, classification: result.classification,
   }));
-  conn.transaction(() => {
-    const { id } = conn.prepare(UPSERT_BASELINE).get(commit, checkRunId, failing.length === 0 ? 'passed' : 'failed', JSON.stringify(failures), at) as { id: number };
-    conn.changed('baselines', id);
-  });
+  const outcome = accepted.result.passed ? 'passed' : 'failed';
+  const fact = {
+    kind: `baseline.${outcome}` as const, subject: commit, occurrence: randomUUID(), occurredAt: at, schemaVersion: 1,
+    payload: { commit, command: formatCheckLabel(accepted.check), exitCode: accepted.result.exitCode },
+  };
+  const events = new DomainEventsStore(conn, blobs);
+  events.withPrepared(fact, source, record => conn.transaction(() => {
+    conn.prepare(UPSERT_BASELINE).run(commit, accepted.checkRunId, outcome, JSON.stringify(failures), at);
+    const triggers = conn[triggerReceiver]?.receiver as TriggerEngine | undefined;
+    record(outcome === 'failed' && triggers ? triggers.targets('baseline_failed') : []);
+    // Invalidate by the stable commit key. The legacy row-ID listener must not fire the same trigger again.
+    conn.changed('baselines', commit);
+  }));
 }
 
 /** The runs as one result: how they ended together, their durations summed, and (for more than one) each one's output under its label. */

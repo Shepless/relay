@@ -4,9 +4,12 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { commit, tempRepo } from '../git/fixture';
+import { commit, sh, tempRepo } from '../git/fixture';
 import type { Leased } from './containment';
-import { testProject } from './fixture';
+import { TargetBranchRef } from '../git/target-branch';
+import { latestBaseline } from '../views/baseline';
+import { TriggerEngine } from './triggers';
+import { testProject, workflow } from './fixture';
 import { resolveCheckCwd, runChecks } from '../execution/check-execution';
 import { checkRepository, parallelOf, readParallelChecks, setParallelChecks } from './project-check';
 import { runCommand } from './run-command';
@@ -167,13 +170,37 @@ test('the repository check runs every check, keeps one run each and one baseline
   expect(result.runs.map((each) => each.checkRunId)).toEqual([1, 2, 3]);
 });
 
-test('every check passing keeps a passed baseline on the last run with no failures, and a second call replaces it for the same commit', async () => {
+const facts = (conn: ReturnType<typeof testProject>) => conn.prepare(
+  `SELECT kind, payload_json AS payload, destination FROM domain_events LEFT JOIN event_deliveries USING(event_id)
+   WHERE kind IN ('baseline.failed', 'baseline.passed') ORDER BY sequence`,
+).all().map(row => ({ ...row, payload: JSON.parse(String(row.payload)) }));
+
+test('monotonic-baseline-selector: passing A after failures on A and B clears the latest failure even at the same time', async () => {
   folder('game');
-  const { conn, blobs } = projectWith([{ cwd: 'game', command: 'true' }, { cwd: '.', command: 'true' }]);
-  await checkRepository(conn, repo.repo, { blobs });
-  expect(baselines(conn)).toEqual([{ checkRunId: 2, outcome: 'passed', failures: '[]' }]);
-  await checkRepository(conn, repo.repo, { blobs });
-  expect(baselines(conn)).toEqual([{ checkRunId: 4, outcome: 'passed', failures: '[]' }]);
+  const { conn, blobs } = projectWith([{ cwd: 'game', command: 'exit 3' }]);
+  const triggers = new TriggerEngine({ conn, workflows: () => [workflow('research')], playbooks: {
+    runTriggered: () => { throw new Error('A check must only enqueue the trigger'); },
+  } });
+  const { triggerId } = triggers.save({ eventKind: 'baseline_failed', workflowSlug: 'research', objective: 'Investigate' });
+  const check = () => checkRepository(conn, repo.repo, { blobs, now: () => 42 });
+  sh(repo.repo, 'checkout', '-q', '-b', 'stable');
+  new TargetBranchRef(conn).set('stable');
+  const a = sh(repo.repo, 'rev-parse', 'HEAD');
+  await check();
+  const b = commit(repo.repo, { 'b.txt': 'b' });
+  await check();
+  expect(latestBaseline(conn)).toEqual({ commitId: b, outcome: 'failed', at: 42 });
+
+  sh(repo.repo, 'reset', '--keep', a);
+  conn.transaction(() => writeProjectChecks(conn, [{ cwd: 'game', command: 'true' }, { cwd: '.', command: 'true' }]));
+  await check();
+  expect(latestBaseline(conn)).toEqual({ commitId: a, outcome: 'passed', at: 42 });
+  expect(baselines(conn)).toHaveLength(2);
+  expect(baselines(conn)).toContainEqual({ checkRunId: 4, outcome: 'passed', failures: '[]' });
+  expect(facts(conn)).toEqual([
+    ...[a, b].map(commit => ({ kind: 'baseline.failed', payload: { commit, command: 'game: exit 3', exitCode: 3 }, destination: triggerId })),
+    { kind: 'baseline.passed', payload: { commit: a, command: 'true', exitCode: 0 }, destination: null },
+  ]);
 });
 
 test('a check that could not run, with none failing, leaves the baseline as it was; a failing one beside it is still told', async () => {
@@ -181,9 +208,12 @@ test('a check that could not run, with none failing, leaves the baseline as it w
   expect(await checkRepository(conn, repo.repo, { blobs })).toMatchObject({ passed: false, classification: 'did_not_run' });
   expect(baselines(conn)).toEqual([]);
   expect(runs(conn)).toHaveLength(2);
+  expect(facts(conn)).toEqual([]);
 
-  conn.transaction(() => writeProjectChecks(conn, [{ cwd: 'nowhere', command: 'true' }, { cwd: '.', command: 'exit 1' }]));
+  folder('game');
+  conn.transaction(() => writeProjectChecks(conn, [{ cwd: 'nowhere', command: 'true' }, { cwd: 'game', command: 'exit 1' }]));
   await checkRepository(conn, repo.repo, { blobs });
+  expect(facts(conn)).toMatchObject([{ kind: 'baseline.failed', payload: { command: 'game: exit 1', exitCode: 1 } }]);
   expect(baselines(conn)).toEqual([expect.objectContaining({ outcome: 'failed' })]);
 });
 
@@ -198,11 +228,21 @@ test('the repository check prepares the project tools once its lease is granted,
   expect(order).toEqual(['lease', 'env']);
 });
 
-test('when main moves while the checks run, the runs are kept but no baseline is, and the call rejects', async () => {
-  const { conn, blobs } = projectWith([{ cwd: '.', command: 'true' }]);
+test('moving HEAD rejects and changing the target or checking another branch keeps only run history', async () => {
+  const { conn, blobs } = projectWith([{ cwd: '.', command: 'exit 1' }]);
   const moved = checkRepository(conn, repo.repo, { blobs, lease: async (work) => { const done = await work({ leaseId: null, budget: undefined, waitMs: 0 }); commit(repo.repo, { 'b.txt': 'b' }); return done; } });
   await expect(moved).rejects.toThrow('Main moved while the tests ran');
-  expect(runs(conn)).toHaveLength(1);
+  const target = new TargetBranchRef(conn);
+  sh(repo.repo, 'branch', 'release');
+  await checkRepository(conn, repo.repo, { blobs, lease: async work => {
+    const done = await work({ leaseId: null, budget: undefined, waitMs: 0 });
+    target.set('release');
+    return done;
+  } });
+  // Same commit, wrong checkout for the whole run.
+  await checkRepository(conn, repo.repo, { blobs });
+  expect(runs(conn)).toHaveLength(3);
+  expect(facts(conn)).toEqual([]);
   expect(baselines(conn)).toEqual([]);
 });
 
@@ -211,7 +251,12 @@ test('a stopped repository check records nothing, and one with no checks refuses
   const stop = new AbortController();
   stop.abort();
   await expect(checkRepository(conn, repo.repo, { blobs, signal: stop.signal })).rejects.toThrow('The check was stopped before it finished');
+  const late = new AbortController();
+  conn.transaction(() => writeProjectChecks(conn, [{ cwd: '.', command: 'exit 1' }]));
+  await expect(watching(() => late.abort(), () => checkRepository(conn, repo.repo, { blobs, signal: late.signal })))
+    .rejects.toThrow('The check was stopped before it finished');
   expect(runs(conn)).toEqual([]);
+  expect(facts(conn)).toEqual([]);
   conn.transaction(() => writeProjectChecks(conn, []));
   await expect(checkRepository(conn, repo.repo, { blobs })).rejects.toThrow('no check command');
 });

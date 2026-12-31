@@ -1,6 +1,7 @@
 // Lead's tools over git and Relay's own health: what git holds and tidying it
 // (only copies Relay made, only stashes by name, a first commit only where there is none), what the steps cost with
 // suggestions for spending less from the efficiency rollups, and what Relay noticed going wrong.
+import { latestBaseline } from '../views/baseline';
 import { RPC_CATALOG, type RpcHandlerMap, type RpcInput } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { existsSync } from 'node:fs';
@@ -39,7 +40,6 @@ const SLICE_COPY = `SELECT w.id, w.run_id AS runId, w.kind, w.path, w.branch, w.
 const RUN_BUSY = 'SELECT 1 FROM step_dispatches WHERE run_id = ? AND ended_at IS NULL LIMIT 1';
 const HELD = `SELECT id, title, hold_code AS holdCode, hold_message AS holdMessage, hold_since AS holdSince FROM slices
   WHERE hold_code IS NOT NULL ORDER BY hold_code, updated_at LIMIT 50`;
-const BASELINE = 'SELECT commit_id AS commitId, outcome, created_at AS at FROM baselines ORDER BY id DESC LIMIT 1';
 const DISMISSED = "SELECT value FROM standing_consents WHERE key = 'health:dismissedAt'";
 const DISMISS = `INSERT INTO standing_consents (key, label, value, created_at) VALUES ('health:dismissedAt', 'Relay health dismissed', ?1, ?2)
   ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
@@ -177,7 +177,7 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
       unscheduledActiveSlices: conn.prepare(UNSCHEDULED_ACTIVE_SLICES).all(),
       leakedWorktrees: findLeakedWorktrees(conn),
       openRuns: findOpenRuns(conn, at),
-      baseline: conn.prepare(BASELINE).get() ?? null,
+      baseline: latestBaseline(conn) ?? null,
       heldSlices: conn.prepare(HELD).all(),
       mediaTools,
       server,
