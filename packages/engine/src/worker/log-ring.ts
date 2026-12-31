@@ -5,19 +5,27 @@ import { stripVTControlCharacters } from 'node:util';
 
 const REDACTED = '[REDACTED]';
 
-/** What looks like a secret, and what stays of it. */
-const SECRETS: readonly (readonly [RegExp, string])[] = [
+/** Names whose assigned value is a credential, shared with the source check. */
+export const CREDENTIAL_NAMES = 'credential|token|secret|password|passwd|api[_-]?key|authorization|pairing[ _-]?code|user_code|device_code';
+
+/** Values recognizable as credentials without a name, and what stays of each. */
+const FORMATS: readonly (readonly [RegExp, string])[] = [
   [/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi, `$1 ${REDACTED}`],
   [/([a-z][a-z0-9+.-]{0,20}:\/\/)[^/\s"'@]{1,512}@/gi, `$1${REDACTED}@`],
-  [/((?:credential|token|secret|password|passwd|api[_-]?key|authorization|pairing[ _-]?code|user_code|device_code|[?&]code)["']?\s*[:=]\s*["']?)(?!\[REDACTED\]|Bearer |Basic )[^\s"',;&}]+/gi, `$1${REDACTED}`],
   [/\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AIza[\w-]{30,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/g, REDACTED],
 ];
+const ASSIGNMENT = new RegExp(`((?:${CREDENTIAL_NAMES}|[?&]code)["']?\\s*[:=]\\s*["']?)(?!\\[REDACTED\\]|Bearer |Basic )[^\\s"',;&}]+`, 'gi');
+
+/** `text` without known secrets or credential formats. Named assignments are left alone. */
+export function scrubFormats(text: string, known: readonly string[]): string {
+  let clean = stripVTControlCharacters(text);
+  for (const secret of known) clean = clean.replaceAll(secret, REDACTED);
+  return FORMATS.reduce((out, [pattern, kept]) => out.replace(pattern, kept), clean);
+}
 
 /** `text` with every secret removed: those known by value, then whatever looks like one. */
 export function scrub(text: string, known: readonly string[]): string {
-  let clean = stripVTControlCharacters(text);
-  for (const secret of known) clean = clean.replaceAll(secret, REDACTED);
-  return SECRETS.reduce((out, [pattern, kept]) => out.replace(pattern, kept), clean);
+  return scrubFormats(text, known).replace(ASSIGNMENT, `$1${REDACTED}`);
 }
 
 export interface LogRing {
