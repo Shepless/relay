@@ -23,7 +23,7 @@ const OPEN_QUESTION = `SELECT 1 FROM items INDEXED BY items_open_questions WHERE
   AND (payload_json IS NULL OR NOT json_valid(payload_json) OR json_extract(payload_json, '$.state') IS NULL OR json_extract(payload_json, '$.state') = 'open') LIMIT 1`;
 const PAIRABLE = `SELECT agent_name AS agent FROM sessions WHERE id = ? AND is_primary_lead = 0 AND dispatch_id IS NULL`;
 // The work link follows the work: from the chat (which may be deleted) onto the slice it handed off.
-const MOVE_LINK = 'UPDATE work_links SET session_id = NULL, slice_id = ? WHERE session_id = ? RETURNING id, request_id AS requestId';
+const MOVE_LINK = 'UPDATE work_links SET session_id = NULL, slice_id = ? WHERE session_id = ? AND ended_at IS NULL RETURNING id, request_id AS requestId';
 const LINK_SLICE = 'UPDATE worktree_sessions SET slice_id = ? WHERE session_id = ?';
 /** Git's marks of a merge, pick, revert or rebase left unfinished in a checkout. */
 const UNFINISHED = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD'] as const;
@@ -167,10 +167,10 @@ export class WorktreeSessionService {
   /** The GitHub link started with the same request follows onto the slice, with its saved evidence attached for the builder. */
   private moveExternalLink(requestId: string, sliceId: string): void {
     const now = Date.now;
-    const link = new ExternalLinksStore(this.conn, now).moveToSliceInTx(externalLinkId(requestId), sliceId);
-    if (!link?.recordPath) return;
+    const recordPath = new ExternalLinksStore(this.conn, now).moveToSliceInTx(externalLinkId(requestId), sliceId);
+    if (!recordPath) return;
     const { revision } = this.conn.prepare('SELECT revision FROM slices WHERE id = ?').get(sliceId) as { revision: number };
-    new RoadmapStore(this.conn, now).attachRecordInTx('slices', sliceId, revision, link.recordPath, 'Saved from GitHub');
+    new RoadmapStore(this.conn, now).attachRecordInTx('slices', sliceId, revision, recordPath, 'Saved from GitHub');
   }
 
   /** The answer for a workspace already handed off; its slice may since have been deleted, but the lock stays. */

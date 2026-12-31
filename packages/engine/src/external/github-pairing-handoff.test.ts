@@ -2,7 +2,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ciFingerprint, parsePrDetailResponse, type RpcOutput } from '@relay-v3/contract';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { ExternalLinksStore, linkForRequest } from '@relay-v3/storage';
+import { expect, onTestFinished, test } from 'vitest';
+import { resolveBranchContext } from '../git/branch-name';
 import { addOrigin, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { runCommand, type RunCommand } from '../git/github';
 import { fetchRemoteBranch, MergeQueue } from '../git/merge-queue';
@@ -31,25 +33,18 @@ const PR_REPLY = (() => {
 const searchNode = (fixture('issue-search') as { data: { search: { nodes: Record<string, unknown>[] } } }).data.search.nodes[2]!;
 const ISSUE_REPLY = { data: { node: { ...searchNode, authorAssociation: 'MEMBER', body: 'Shows the wrong branch.', comments: { totalCount: 0, nodes: [] } } } };
 
-let repo: ReturnType<typeof tempRepo>;
-let records = '';
-let pipeline: PipelineCoordinator | null = null;
-beforeEach(() => {
-  repo = tempRepo();
-  records = mkdtempSync(join(tmpdir(), 'github-pairing-'));
-});
-afterEach(async () => {
-  // Drained before the repository goes, so no hand-off is still driving the slice while its folders are removed.
-  await pipeline?.close();
-  pipeline = null;
-  repo.cleanup();
-  rmSync(records, { recursive: true, force: true });
-});
-
 const PR_VIEW = { number: 15247, url: 'https://github.com/cli/cli/pull/15247', state: 'OPEN', headRefName: 'fix-branch', baseRefName: 'main', mergeCommit: null, headRefOid: 'abc' };
 
 async function subject() {
-  const conn = testProject();
+  const repo = tempRepo();
+  const records = mkdtempSync(join(tmpdir(), 'github-pairing-'));
+  onTestFinished(() => {
+    repo.cleanup();
+    rmSync(records, { recursive: true, force: true });
+  });
+  const conn = testProject(join(records, 'project.db'));
+  onTestFinished(() => conn.db.close());
+  const network = { online: true };
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   // The pull request's head: a commit one step past main, on origin's `fix-branch`.
   const origin = addOrigin(repo.root, repo.repo);
@@ -62,19 +57,21 @@ async function subject() {
     calls.push(`${command} ${line}`);
     if (command === 'git') return line === 'remote get-url origin' ? Promise.resolve({ ok: true, stdout: 'git@github.com:cli/cli.git\n' }) : runCommand(command, args, cwd, input);
     if (line.startsWith('pr view 15247')) return Promise.resolve({ ok: true, stdout: JSON.stringify(PR_VIEW) });
+    if (!network.online) return Promise.resolve({ ok: false, reason: 'dial tcp: network is unreachable' });
     if (args[0] !== 'api') return Promise.resolve({ ok: false, reason: `unexpected gh ${line}` });
     const query = args.find((a) => a.startsWith('query=')) ?? '';
     return Promise.resolve({ ok: true, stdout: JSON.stringify(query.includes('pullRequest(number') ? PR_REPLY : ISSUE_REPLY) });
   };
   const fetchBranch = (branch: string) => fetchRemoteBranch(worktrees, run, branch);
   const queue = new MergeQueue({ conn, worktrees, run, retest: () => Promise.resolve({ passed: true, summary: 'passed' }) });
-  pipeline = new PipelineCoordinator({
+  const pipeline = new PipelineCoordinator({
     conn, worktrees, now: () => 5, mergeQueue: queue, steps: { ...scriptedAdapters().adapters, merge: queue }, settled: async () => undefined,
     // A signed-in model for the repair step the hand-off keeps, so the handed-off slice starts and runs to its merge.
     snapshots: () => ({
       workflows: { workflows: [workflow('quick')], catalog: [{ runner: 'claude', model: 'opus', available: true }] }, quota: { subscriptions: [subscription('claude', 0)] },
     }) as unknown as Snapshots,
   } as unknown as CoordinatorOptions);
+  onTestFinished(() => pipeline.close());
   const service = new WorktreeSessionService(conn, worktrees, pipeline, async () => undefined);
   const github = new GithubActions({
     conn, recordsDir: join(records, 'records'), repoDir: repo.repo, now: () => 5, run, starter: new WorkStarter(conn, pipeline, () => null, () => 5, service),
@@ -82,11 +79,21 @@ async function subject() {
     projectId: 'p1', mainBranch: () => 'main',
     pulls: () => Promise.resolve({ op: 'observed', watching: true, owners: [{ projectId: 'p1', prNumber: 15247, linked: false, adopted: true }] }),
   });
-  return { conn, service, github, prHead, origin, calls };
+  return { conn, service, github, prHead, origin, calls, network, records };
 }
 
-const completed = (conn: Awaited<ReturnType<typeof subject>>['conn'], sliceId: string) =>
-  vi.waitFor(() => expect(sliceRow(conn, sliceId)).toMatchObject({ state: 'completed' }), { interval: 5, timeout: 3_000 });
+async function completed(conn: ReturnType<typeof testProject>, sliceId: string): Promise<void> {
+  const done = () => sliceRow(conn, sliceId).state === 'completed';
+  if (done()) return;
+  await new Promise<void>((resolve) => {
+    const stop = conn.onChange(({ table, entityId }) => {
+      if (table === 'slices' && entityId === sliceId && done()) {
+        stop();
+        resolve();
+      }
+    });
+  });
+}
 
 // The agent's first reply, queued with the brief, has been given by the time the owner hands off.
 const finishReplies = (conn: Awaited<ReturnType<typeof subject>>['conn']): void => void conn.db.exec("UPDATE turns SET state = 'done'");
@@ -103,6 +110,8 @@ test('a pull-request alert paired on the pull request\'s head hands off as a fix
   finishReplies(conn);
 
   const { sliceId } = await service.handOff(pair.sessionId as string);
+  expect(github.unlink(pair.linkId)).toMatchObject({ op: 'fault', fault: { code: 'unsupported' } });
+  expect(linkForRequest(conn, 'pr1')).toMatchObject({ sessionId: null, sliceId });
   // The delivery rule merge-queue reads: push onto the pull request's own branch, never a new pull request of its own.
   expect(readSliceDelivery(conn, sliceId)?.prFix).toMatchObject({ number: 15247, branch: 'fix-branch' });
   expect(conn.prepare('SELECT path FROM record_attachments WHERE slice_id = ?').all(sliceId)).toEqual([{ path: expect.stringMatching(/^reports\/external_.*\.md$/) }]);
@@ -118,16 +127,25 @@ test('a pull-request alert paired on the pull request\'s head hands off as a fix
 });
 
 test('an issue paired in a workspace attaches its saved snapshot and keeps its link on the handed-off slice', async () => {
-  const { conn, service, github } = await subject();
+  const { conn, service, github, network, records } = await subject();
   const pair = started(await github.importIssue({ op: 'import', requestId: 'is1', remoteId: searchNode.id as string, destination: 'worktree', includeOutsiderCommentIds: [] }));
+  expect(resolveBranchContext(conn, { sessionId: pair.sessionId as string }).ticketKey).toBe('gh-10881');
+  const links = new ExternalLinksStore(conn, () => 5);
+  const issue = links.get(pair.linkId)!;
+  // Another reference to this issue has no execution owner and must stay put.
+  links.insert({ ...issue, id: 'context', recordPath: null, metaJson: '{}' });
   writeFileSync(join(service.liveWorkspace(pair.sessionId as string).path, 'fix.txt'), 'fixed');
   finishReplies(conn);
 
   const { sliceId } = await service.handOff(pair.sessionId as string);
-  const link = conn.prepare('SELECT kind, slice_id AS sliceId, record_path AS path FROM external_links').get() as { kind: string; sliceId: string; path: string };
-  expect(link).toMatchObject({ kind: 'issue', sliceId });
-  expect(conn.prepare('SELECT path FROM record_attachments WHERE slice_id = ?').all(sliceId)).toEqual([{ path: link.path }]);
+  expect(links.bySlice(sliceId)).toMatchObject([{ id: pair.linkId, recordPath: issue.recordPath }]);
+  expect(conn.prepare('SELECT path FROM record_attachments WHERE slice_id = ?').all(sliceId)).toEqual([{ path: issue.recordPath }]);
   expect(readSliceDelivery(conn, sliceId)?.prFix).toBeNull();
   await completed(conn, sliceId);
-  expect(conn.prepare('SELECT slice_id AS sliceId FROM external_links').get()).toEqual({ sliceId });
+  network.online = false;
+  expect(await github.inspect(issue.remoteId)).toMatchObject({
+    op: 'inspect', body: readFileSync(join(records, 'records', issue.recordPath!), 'utf8'), link: { linkId: pair.linkId, sliceId },
+  });
+  expect(github.unlink(pair.linkId)).toEqual({ op: 'unlinked', ok: true });
+  expect(linkForRequest(conn, 'is1')).toMatchObject({ sessionId: null, sliceId });
 });

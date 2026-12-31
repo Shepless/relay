@@ -64,8 +64,9 @@ export class ExternalLinksStore {
     return this.conn.prepare(`SELECT ${COLUMNS} FROM external_links WHERE milestone_id = ? ORDER BY updated_at, id`).all(milestoneId) as unknown as ExternalLink[];
   }
 
+  /** Offline inspection reads the first match. Prefer a saved snapshot over a context-only link. */
   byRemote(provider: ExternalLink['provider'], scopeId: string, kind: ExternalLink['kind'], remoteId: string): ExternalLink[] {
-    return this.conn.prepare(`SELECT ${COLUMNS} FROM external_links WHERE provider = ? AND scope_id = ? AND kind = ? AND remote_id = ? ORDER BY updated_at, id`)
+    return this.conn.prepare(`SELECT ${COLUMNS} FROM external_links WHERE provider = ? AND scope_id = ? AND kind = ? AND remote_id = ? ORDER BY record_path IS NULL, updated_at DESC, id`)
       .all(provider, scopeId, kind, remoteId) as unknown as ExternalLink[];
   }
 
@@ -101,17 +102,16 @@ export class ExternalLinksStore {
   /**
    * Inside a pairing hand-off's transaction: the link a pairing chat carried follows its work onto the slice, and a pull-request
    * fix on a milestone's own pull request names that milestone too, so delivery pushes onto that pull request's branch.
-   * Returns the moved link, or undefined when there is none.
+   * Returns the snapshot to attach, if any.
    */
-  moveToSliceInTx(id: string, sliceId: string): ExternalLink | undefined {
+  moveToSliceInTx(id: string, sliceId: string): string | null {
     const moved = this.conn.prepare(
       `UPDATE external_links SET slice_id = ?, updated_at = ?,
          milestone_id = CASE WHEN kind = 'pr_fix' THEN (SELECT m.id FROM milestones AS m WHERE m.pr_number = external_links.pr_number) ELSE milestone_id END
-       WHERE id = ? RETURNING id`,
-    ).get(sliceId, this.now(), id) as { id: string } | undefined;
-    if (!moved) return undefined;
-    this.conn.changed('external_links', id);
-    return this.get(id);
+       WHERE id = ? RETURNING record_path AS recordPath`,
+    ).get(sliceId, this.now(), id) as { recordPath: string | null } | undefined;
+    if (moved) this.conn.changed('external_links', id);
+    return moved?.recordPath ?? null;
   }
 
   remove(id: string): boolean {

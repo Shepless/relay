@@ -59,10 +59,10 @@ export function linksForItem(conn: Pick<SqlConnection, 'prepare'>, key: WorkItem
   return conn.prepare(`SELECT ${COLUMNS} FROM work_links WHERE source = ? AND namespace = ? AND remote_id = ? ORDER BY created_at DESC, id`).all(key.source, key.namespace, key.remoteId) as unknown as WorkLink[];
 }
 
-/** The link for the plan, quick task, pairing chat or milestone, if any. */
+/** The live link for the plan, quick task, pairing chat or milestone, if any. */
 export function linkForOwner(conn: Pick<SqlConnection, 'prepare'>, owner: WorkLinkOwner): WorkLink | undefined {
   const [column, value] = 'sliceId' in owner ? ['slice_id', owner.sliceId] : 'sessionId' in owner ? ['session_id', owner.sessionId] : ['milestone_id', owner.milestoneId];
-  return conn.prepare(`SELECT ${COLUMNS} FROM work_links WHERE ${column} = ?`).get(value) as WorkLink | undefined;
+  return conn.prepare(`SELECT ${COLUMNS} FROM work_links WHERE ${column} = ? AND ended_at IS NULL`).get(value) as WorkLink | undefined;
 }
 
 /** The link a start request made, if that request was served before. */
@@ -72,6 +72,6 @@ export function linkForRequest(conn: Pick<SqlConnection, 'prepare'>, requestId: 
 
 /** A quick task promoted into a plan: its link now belongs to the plan's milestone, keeping its item key and request. */
 export function moveLinkToPlan(conn: Pick<SqlConnection, 'prepare' | 'changed'>, sliceId: string, milestoneId: string): void {
-  const moved = conn.prepare("UPDATE work_links SET slice_id = NULL, milestone_id = ?, kind = 'plan' WHERE slice_id = ? RETURNING id").get(milestoneId, sliceId) as { id: string } | undefined;
-  if (moved) conn.changed('work_links', moved.id);
+  const moved = conn.prepare("UPDATE work_links SET slice_id = NULL, milestone_id = ?, kind = 'plan' WHERE slice_id = ? AND ended_at IS NULL RETURNING id").all(milestoneId, sliceId) as { id: string }[];
+  for (const { id } of moved) conn.changed('work_links', id);
 }
