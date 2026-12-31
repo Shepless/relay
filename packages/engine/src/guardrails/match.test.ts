@@ -26,6 +26,7 @@ test('pure patterns use exact name segments and distinguish empty calls from quo
   const extra = matchSource('pure/script', [
     '`Date.now() \\${fetch()} ${{ stamp: Date.now(), text: "}" }.stamp} ${`${Math.random()}`}`',
     'class Clock { #stamp = Date.now(); async read(key: Key): Promise<Result<T>> { this.#stamp = Date.now(); } }',
+    'class Store<T extends { id: string }, F = () => void> { #stamp = Date.now(); }',
     'const client = { open(signal, options = {}) { return fetch<Response>(url); } }; client.open();',
     'if fetch(url): pass',
     'db.query<Row<Item>>(sql); new DatabaseSync<T>(path); io::read::<T>(file);',
@@ -37,7 +38,7 @@ test('pure patterns use exact name segments and distinguish empty calls from quo
     'class Store:\n    #cache = open(path)\n    config = { #key = fetch(url)\n }',
   ].join('\n'), [...patterns, 'open(', 'read(', 'db.query(', 'new DatabaseSync(']);
   expect(extra.occurrences.map(hit => hit.pattern)).toEqual([
-    'Date.now()', 'Math.random()', 'Date.now()', 'Date.now()', 'fetch(', 'open(', 'fetch(', 'db.query(', 'new DatabaseSync(',
+    'Date.now()', 'Math.random()', 'Date.now()', 'Date.now()', 'Date.now()', 'fetch(', 'open(', 'fetch(', 'db.query(', 'new DatabaseSync(',
     'read(', 'io::read(', 'read(', 'io::read(', 'read(', 'io::read(',
   ]);
   const fetch = result.occurrences[0]!;

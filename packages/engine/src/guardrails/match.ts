@@ -40,6 +40,8 @@ function tokenize(source: string) {
   // Brace depths that open a class body, the only place a bare `#name` declares a private field.
   const classBodies: number[] = [];
   let pendingClass = false;
+  // Open `<` count in a pending class header; its braces, colons and semicolons belong to type arguments.
+  let classGenerics = 0;
   function templateToken(value: string) {
     if (value === '`' || (value === '}' && substitutions.at(-1) === depth)) {
       if (value === '}') substitutions.pop();
@@ -52,13 +54,26 @@ function tokenize(source: string) {
       }
     } else if (value === '{') {
       depth++;
-      if (pendingClass) classBodies.push(depth);
-      pendingClass = false;
+      if (pendingClass && !classGenerics) {
+        classBodies.push(depth);
+        pendingClass = false;
+      }
     } else if (value === '}') {
       if (classBodies.at(-1) === depth) classBodies.pop();
       depth--;
     }
     return value;
+  }
+
+  function classHeader(value: string) {
+    // A Python `class Name:` header never opens a brace body.
+    if (value === 'class') {
+      pendingClass = true;
+      classGenerics = 0;
+    } else if (pendingClass && value === '<') classGenerics++;
+    // `=>` inside a type argument is an arrow, not a closing angle.
+    else if (classGenerics && value === '>' && tokens.at(-1) !== '=') classGenerics--;
+    else if (!classGenerics && (value === ';' || value === ':')) pendingClass = false;
   }
 
   function readToken(value: string) {
@@ -72,9 +87,7 @@ function tokenize(source: string) {
         return ' ';
       }
     }
-    // A Python `class Name:` header never opens a brace body.
-    if (value === 'class') pendingClass = true;
-    else if (value === ';' || value === ':') pendingClass = false;
+    classHeader(value);
     return templateToken(value);
   }
 
