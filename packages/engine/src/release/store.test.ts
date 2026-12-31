@@ -16,19 +16,25 @@ test('a retry after the publish step succeeded keeps the published commit and re
   const publish = release.steps.find((step) => step.adapter === PUBLISH_ADAPTER)!;
   const id = conn.transaction(() => {
     const releaseId = store.sync('s1', 'git-tag', 1)!;
+    store.setVersion(releaseId, 'v1.2.3', 1);
     const runId = store.openRun(store.load(releaseId)!, release, 1);
     store.pin(releaseId, { commitId: 'abc123' }, 1);
     store.finishDispatch(releaseId, store.openDispatch(releaseId, runId, publish, 1, 1), 'succeeded', null, 1);
     store.setState(releaseId, 'held', 1);
     return releaseId;
   });
-  const pinned = () => conn.prepare('SELECT commit_id AS commitId, target FROM releases WHERE id = ?').get(id);
+  const pinned = () => conn.prepare('SELECT commit_id AS commitId, target, version FROM releases WHERE id = ?').get(id);
   const before = pinned();
 
-  conn.transaction(() => store.unpinForRetry(id, 2));
+  addSlice(conn, 'late', 'completed');
+  conn.transaction(() => {
+    expect(store.sync({ milestoneId: 'm1' }, 'another-target', 2)).toBeNull();
+    store.unpinForRetry(id, 2);
+  });
+  expect(conn.prepare("SELECT release_id FROM slices WHERE id = 'late'").get()).toEqual({ release_id: null });
 
   expect(pinned()).toEqual(before);
-  expect(before).toMatchObject({ commitId: 'abc123' });
+  expect(before).toMatchObject({ commitId: 'abc123', version: 'v1.2.3' });
 });
 
 test('a slice completed after a release pinned its slices stays out of its notes, its version and the release itself', async () => {

@@ -77,19 +77,22 @@ export const RELEASE_NOT_YET = `coalesce(CASE WHEN json_valid(data_json) THEN js
 /** Single Active Train invariant: no release is open (`updated_at >= 0` steers SQLite to SEARCH `releases_open`). */
 const NO_OPEN_RELEASE = `NOT EXISTS (SELECT 1 FROM releases WHERE ${OPEN_RELEASE} AND updated_at >= 0)`;
 
-/**
- * Under `auto_on_milestone` only: the pending release of a just-completed slice's milestone, created when that slice
- * was the last one left to finish, is unpinned and ready, and no release is already open (single active train). Its
- * key is the milestone and its release number, so a repeated sync makes nothing new. Every lookup through an index.
- */
-const SYNC = `INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
+/** A slice id for individual completions and PRs, or the milestone for a combined landing. */
+export type ReleaseSource = string | { readonly milestoneId: string };
+
+/** Check the whole milestone once, even when a combined landing moved many slices. */
+const syncSql = (candidate: string) => `INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
   SELECT ?1, m.id, m.id || ':' || ((SELECT count(*) FROM releases AS n WHERE n.milestone_id = m.id) + 1), m.title, ?3, 'pending', ?4, ?4
   FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id
-  WHERE s.id = ?2 AND s.state = 'completed' AND s.release_id IS NULL AND ${readySlice('s')}
+  WHERE s.id = ${candidate} AND s.state = 'completed' AND s.release_id IS NULL AND ${readySlice('s')}
     AND (SELECT release_policy FROM project_settings WHERE id = 1) = 'auto_on_milestone'
     AND NOT EXISTS (SELECT 1 FROM slices AS o WHERE o.milestone_id = m.id AND (o.state NOT IN ('completed', 'released') OR (o.state = 'completed' AND NOT (${readySlice('o')}))))
     AND ${NO_OPEN_RELEASE}
   RETURNING id, milestone_id AS milestoneId`;
+
+const SYNC_SLICE = syncSql('?2');
+const SYNC_MILESTONE = syncSql(`(SELECT id FROM slices
+  WHERE milestone_id = ?2 AND state = 'completed' AND release_id IS NULL LIMIT 1)`);
 
 /** A manual train: a pending release with no milestone, made only while no release is open and some ready slice is unpinned. */
 const CUT_TRAIN = `INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
@@ -295,12 +298,11 @@ function publishedStatusMap(raw: string | null): Map<string, string> | null {
 export class ReleaseStore {
   constructor(private readonly conn: SqlConnection) {}
 
-  /**
-   * After a slice merges: under `auto_on_milestone`, the id of the release its milestone is now ready for (its completed
-   * slices pinned to it), else null. Inside a transaction.
-   */
-  sync(sliceId: string, target: string, at: number): string | null {
-    const row = this.conn.prepare(SYNC).get(randomUUID(), sliceId, target, at) as { id: string; milestoneId: string } | undefined;
+  /** A slice completion or a whole milestone landing can qualify one train in the caller's transaction. */
+  sync(source: ReleaseSource, target: string, at: number): string | null {
+    const bySlice = typeof source === 'string';
+    const statement = this.conn.prepare(bySlice ? SYNC_SLICE : SYNC_MILESTONE);
+    const row = statement.get(randomUUID(), bySlice ? source : source.milestoneId, target, at) as { id: string; milestoneId: string } | undefined;
     if (!row) return null;
     this.pinReady(row.id, row.milestoneId, at);
     this.conn.changed('releases', row.id);

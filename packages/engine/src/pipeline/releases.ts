@@ -3,7 +3,7 @@
 // owner has not said "Not yet"). What drives them, one at a time each, is the coordinator's.
 import type { Workflow } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
-import { ProjectIntegrationsStore, UnreadableTargetError } from '../integrations/registry';
+import { savedReleaseTarget, syncTargetReady } from '../events/milestones';
 import { ReleaseRunner, type ReleaseAdapters, type ReleaseRunnerOptions } from '../release/runner';
 import { hasOverwriteWarnings, hasProbeErrors, type ImageOverrides } from '../release/publish-plan';
 import { ReleaseStore } from '../release/store';
@@ -12,8 +12,6 @@ import { mailReleaseHold } from './release-mail';
 
 const OPEN_RELEASES = 'SELECT id, state FROM releases WHERE released_at IS NULL';
 const BY_ITSELF = "SELECT release_policy = 'auto_on_milestone' AS byItself FROM project_settings WHERE id = 1";
-/** What a release carries until its publish pins the project's deployment afresh (anything but a JSON object). */
-const UNPINNED_TARGET = 'none';
 const NOT_YET = `SELECT json_extract(CASE WHEN json_valid(data_json) THEN data_json ELSE '{}' END, '$.notYet') AS notYet
   FROM releases WHERE id = ?`;
 
@@ -54,13 +52,14 @@ export class Releases {
 
   /** A slice is done: under `auto_on_milestone`, the id of its milestone's release when it was the last slice, else null. */
   sliceDone(sliceId: string): string | null {
-    return this.conn.transaction(() => this.store.sync(sliceId, this.target(), this.options.now()));
+    const sync = () => syncTargetReady(this.conn, sliceId, this.options.now());
+    return this.conn.db.isTransaction ? sync() : this.conn.transaction(sync);
   }
 
   /** The owner cuts a train of the slices ready now, at `version` when they chose one (`freeVersion`); its id, or null when none is ready. */
   cutTrain(title: string, version?: string): string | null {
     return this.conn.transaction(() => {
-      const releaseId = this.store.cutTrain(this.target(), title, this.options.now());
+      const releaseId = this.store.cutTrain(savedReleaseTarget(this.conn), title, this.options.now());
       if (releaseId !== null && version !== undefined) this.store.setVersion(releaseId, version, this.options.now());
       return releaseId;
     });
@@ -144,17 +143,6 @@ export class Releases {
   /** Ends the release step in flight as interrupted (the engine is stopping). */
   interrupt(dispatchId: string, reason: string): void {
     this.runner.interrupt(dispatchId, reason);
-  }
-
-  /** The saved target a new release pins. An unreadable one stays unpinned, so the release's first step fails on it and holds. */
-  private target(): string {
-    try {
-      const saved = new ProjectIntegrationsStore(this.conn).saved();
-      return saved === null ? UNPINNED_TARGET : JSON.stringify(saved);
-    } catch (error) {
-      if (!(error instanceof UnreadableTargetError)) throw error;
-      return UNPINNED_TARGET;
-    }
   }
 
   private byItself(releaseId: string): boolean {
