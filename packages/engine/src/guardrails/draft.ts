@@ -1,7 +1,6 @@
 import { DIFF_LIMITS, subsystemOwners, type SubsystemOwner } from '@relay-v3/contract';
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { isBuiltin } from 'node:module';
 import { setImmediate } from 'node:timers/promises';
 import { DEFAULT_MAX_FILES, spreadAcrossFolders } from '../architecture/scanner';
 import { gitRecords, gitTest, runGitBytes } from '../git/git';
@@ -78,31 +77,28 @@ async function readSamples(repo: string, selected: { path: string; oid: string; 
   return files;
 }
 
-const commonImport = /^(?:node:|(?:vitest|@vitest|jest|@jest|pytest|unittest|mocha|chai|bun:test)(?:[/.]|$))/;
-const commonCall = /^(?:if|for|while|switch|catch|return|require|import|Boolean|Number|String|Object|Array|(?:set|clear)(?:Timeout|Interval)|expect|describe|test|it|beforeEach|afterEach|beforeAll|afterAll)$/;
-const commonConstructor = /^new (?:Set|Map|WeakMap|WeakSet|Date|Error|RegExp|Promise|URL|Array|Object)$/;
-const commonMember = /^(?:JSON|Object|Array|Math|Number|String|Boolean|Date|Promise|console|vi|jest|expect|describe|test|it)\./;
+const commonImport = /^(?:\.{1,2}\/|(?:vitest|@vitest|jest|@jest|pytest|unittest|mocha|chai|node:test|bun:test)(?:[/.]|$))/;
+const commonConstructors = new Set([
+  'Object', 'Array', 'Boolean', 'Number', 'String', 'Function', 'RegExp', 'Date', 'Promise', 'Proxy',
+  'Set', 'Map', 'WeakMap', 'WeakSet', 'WeakRef', 'FinalizationRegistry',
+  'Error', 'AggregateError', 'EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError',
+  'ArrayBuffer', 'SharedArrayBuffer', 'DataView', 'Buffer', 'Uint8ClampedArray', 'Uint8Array', 'Uint16Array',
+  'Uint32Array', 'Int8Array', 'Int16Array', 'Int32Array', 'Float16Array', 'Float32Array', 'Float64Array',
+  'BigInt64Array', 'BigUint64Array', 'URL', 'URLSearchParams', 'AbortController', 'TextEncoder', 'TextDecoder',
+  'Request', 'Response', 'Headers', 'FormData', 'Blob', 'File', 'Event', 'EventTarget', 'CustomEvent',
+]);
 
 // These are hints only. The guard matcher rejects declarations, comments and quoted examples.
 function witnessed(path: string, text: string) {
   const hints = new Set<string>();
-  const jsOrTs = /\.[cm]?[jt]sx?$/i.test(path);
-  // Consume chained suffixes like expect(value).not.toEqual(...) without proposing them as standalone calls.
-  const candidates = /\b(?:import|from|require)\s*\(?\s*['"]?([@\w./:-]+)|(\)\s*\.\s*)?\b((?:new )?[\w$]+(?:(?:\.|::)[\w$]+){0,8})\s*\(/g;
-  for (const hit of text.matchAll(candidates)) {
-    const [, moduleName, chained, call] = hit;
-    if (chained) continue;
-    if (moduleName && !commonImport.test(moduleName) && !(jsOrTs && isBuiltin(moduleName))) {
-      hints.add('import ' + moduleName);
-    }
-    if (call && !commonCall.test(call) && !commonConstructor.test(call) && !commonMember.test(call)) {
-      hints.add(call + '(');
-    }
+  const candidates = /\b(?:import|from|require)\b\s*\(?\s*['"]?([@\w./:-]+)|\bnew\s+([\w$]+(?:(?:\.|::)[\w$]+){0,8})\s*\(/g;
+  for (const [, moduleName, constructor] of text.matchAll(candidates)) {
+    if (moduleName && !commonImport.test(moduleName)) hints.add('import ' + moduleName);
+    if (constructor && !constructor.startsWith('Intl.') && !commonConstructors.has(constructor)) hints.add('new ' + constructor + '(');
     if (hints.size >= 64) break;
   }
   const { occurrences } = matchSource(path, text, [...hints].filter(hint => hint.length <= 160));
-  // Prefer specific operations to a shared dependency or an unqualified helper.
-  const rank = (pattern: string) => pattern.startsWith('import ') ? 1 : /[.: ]/.test(pattern) ? 0 : 2;
+  const rank = (pattern: string) => pattern.startsWith('import ') ? 0 : 1;
   return [...new Set(occurrences.map(hit => hit.pattern))].sort((a, b) => rank(a) - rank(b));
 }
 

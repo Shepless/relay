@@ -5,10 +5,11 @@
 import { computeSliceWaves, findingAreaOf, isId, LIFECYCLE_STATES, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RecordKind, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, readOnboarding, RoadmapStore, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { RoadmapChange } from '../acp/stream';
 import { canReadProjectOwners, ownerReadTool } from './owner-read';
 import { draftOwners } from '../guardrails/draft';
+import { onboardingHandlers } from '../views/onboarding-handlers';
 import { settingsHandlers } from '../views/settings-handlers';
 import { readGuide } from '../guardrails/guides';
 import type { Worktrees } from '../git/worktrees';
@@ -755,19 +756,34 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
  * Cache only a verified empty commit, so the first commit with code becomes eligible. */
 export function ownerInvitation(conn: SqlConnection, blobs: BlobStore, repo: string, now: () => number) {
   let emptyBase: string | undefined;
-  return async (sessionId: string, turnId: number) => {
-    const { state } = readOnboarding(conn);
-    if (state.completedAt === null || 'ownersInvitedItemId' in state) return;
-    const turn = conn.prepare(OWNER_TURN).get(turnId);
-    if (!turn || Number(turn['queuedAt']) < state.completedAt ||
-        !conn.prepare(`SELECT 1 FROM project_settings WHERE id = 1 AND owners_configured = 0
-          AND NOT EXISTS (SELECT 1 FROM items i WHERE i.session_id = ? AND i.hidden = 0 AND ${OPEN_QUESTION})`).get(sessionId)) return;
-
+  const repositoryReady = async (checkOnboarding: boolean): Promise<boolean> => {
+    if (checkOnboarding) {
+      const database = conn.db.location();
+      const records = database ? join(dirname(database), 'records') : undefined;
+      const readiness = await onboardingHandlers(conn, repo, records, now)['project.onboarding']({ op: 'get' });
+      return !readiness.pending && readiness.hasCode === true;
+    }
     const target = await settingsHandlers(conn, repo)['roadmap.rules']({ op: 'owners' });
-    if (!('configured' in target) || target.configured || !target.base || target.base === emptyBase) return;
+    if (!('configured' in target) || target.configured || !target.base || target.base === emptyBase) return false;
     const { hasCode } = await draftOwners(repo, target.base);
     if (hasCode === false) emptyBase = target.base;
-    if (hasCode) offerOwners({ conn, blobs, now }, sessionId, turnId);
+    return hasCode === true;
+  };
+
+  return async (sessionId: string, turnId: number) => {
+    const { recorded, state } = readOnboarding(conn);
+    if ('ownersInvitedItemId' in state) return;
+    const turn = conn.prepare(OWNER_TURN).get(turnId);
+    if (!turn || !conn.prepare(`SELECT 1 FROM project_settings WHERE id = 1 AND owners_configured = 0
+      AND NOT EXISTS (SELECT 1 FROM items i WHERE i.session_id = ? AND i.hidden = 0 AND ${OPEN_QUESTION})`).get(sessionId)) return;
+
+    // Projects added before onboarding was tracked have no setup to wait for.
+    const checkOnboarding = recorded && state.completedAt === null && state.dismissedAt === null;
+    if (!await repositoryReady(checkOnboarding)) return;
+    // Completion may have been recorded while reading repository readiness.
+    const { completedAt } = readOnboarding(conn).state;
+    if (completedAt !== null && Number(turn['queuedAt']) < completedAt) return;
+    offerOwners({ conn, blobs, now }, sessionId, turnId);
   };
 }
 

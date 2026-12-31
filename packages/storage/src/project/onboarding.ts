@@ -17,9 +17,9 @@ const NO_ONBOARDING: OnboardingState = { legacyChoice: null, startOnboarding: fa
 
 const READ = 'SELECT legacy_relay_mode AS mode, onboarding_state_json AS state FROM project_settings WHERE id = 1';
 
-export function readOnboarding(conn: Pick<SqlConnection, 'prepare'>): { readonly mode: LegacyRelayMode; readonly state: OnboardingState } {
+export function readOnboarding(conn: Pick<SqlConnection, 'prepare'>): { readonly recorded: boolean; readonly mode: LegacyRelayMode; readonly state: OnboardingState } {
   const row = conn.prepare(READ).get() as { mode: LegacyRelayMode; state: string | null };
-  return { mode: row.mode, state: row.state === null ? NO_ONBOARDING : { ...NO_ONBOARDING, ...(JSON.parse(row.state) as Partial<OnboardingState>) } };
+  return { recorded: row.state !== null, mode: row.mode, state: row.state === null ? NO_ONBOARDING : { ...NO_ONBOARDING, ...(JSON.parse(row.state) as Partial<OnboardingState>) } };
 }
 
 /** Whether Relay may read the repository's legacy `.relay/release.json`. */

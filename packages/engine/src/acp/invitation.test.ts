@@ -1,19 +1,65 @@
-import { ItemPayloads, openProjectDatabase, QUESTION_CARDS, readOnboarding } from '@relay-v3/storage';
+import { ItemPayloads, openProjectDatabase, QUESTION_CARDS, readOnboarding, writeOnboarding } from '@relay-v3/storage';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
+import { tempRepo } from '../git/fixture';
 import { testClock } from '../pipeline/fixture';
-import { seedPrimaryLead, testEngine } from '../views/fixture';
+import { ownerInvitation } from '../tools/lead-tools';
+import { rpc, seedPrimaryLead, testEngine } from '../views/fixture';
 import { SessionRecords } from './records';
 import { TurnStream } from './stream';
+
+const lead = {
+  sessionId: 'lead', agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null,
+} as const;
+
+for (const status of ['untracked', 'dismissed', 'complete', 'ready']) {
+  test(`Lead offers setup once when onboarding is ${status}`, async ({ onTestFinished }) => {
+    const engine = testEngine();
+    const { conn, blobs } = engine;
+    const { repo, cleanup } = tempRepo();
+    onTestFinished(cleanup);
+    onTestFinished(engine.remove);
+    seedPrimaryLead(conn, 'lead');
+    const { now, set } = testClock(41);
+    const records = new SessionRecords(conn, blobs, lead, now);
+    const invite = ownerInvitation(conn, blobs, repo, now);
+    let turn = records.startTurn('owner');
+    const questions = conn.prepare("SELECT id FROM items WHERE session_id = 'lead' AND kind = 'question'");
+    if (status !== 'untracked') {
+      conn.transaction(() => writeOnboarding(conn, { state: { ...readOnboarding(conn).state, startOnboarding: true } }));
+      await invite('lead', turn);
+      expect(questions.all()).toEqual([]);
+      turn = records.startTurn('owner');
+      await invite('lead', turn);
+      expect(questions.all()).toEqual([]);
+      if (status === 'ready') {
+        await rpc(engine, 'pipeline.tests', { op: 'set', command: 'true' });
+        await rpc(engine, 'files.saveDoc', { title: 'Guide', summary: 'Setup', alwaysInclude: true, body: 'Run checks' });
+      } else {
+        await rpc(engine, 'project.onboarding', { op: status === 'complete' ? 'complete' : 'dismiss' });
+      }
+    }
+    await invite('lead', turn);
+    if (status === 'complete') {
+      expect(questions.all()).toEqual([]);
+      set(43);
+      await invite('lead', records.startTurn('owner'));
+    }
+    const id = questions.get()?.['id'];
+    expect(id).toBeTypeOf('number');
+    expect(readOnboarding(conn).state).toMatchObject({ ownersInvitedItemId: id });
+    new ItemPayloads(conn, blobs, now).write(Number(id), JSON.stringify({ state: 'skipped' }));
+    await invite('lead', records.startTurn('owner'));
+    expect(questions.all()).toEqual([{ id }]);
+  });
+}
 
 test('a failed receipt rolls back the question and event, then a retry delivers once after a skip and restart', async ({ onTestFinished }) => {
   const { conn, blobs, remove, dir, session } = testEngine();
   onTestFinished(remove);
   seedPrimaryLead(conn, 'lead');
   const { now } = testClock();
-  const resume = (db: typeof conn) => new SessionRecords(db, blobs, {
-    sessionId: 'lead', agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null,
-  }, now);
+  const resume = (db: typeof conn) => new SessionRecords(db, blobs, lead, now);
   const records = resume(conn);
   const turn = records.startTurn('owner');
   const stream = new TurnStream(records, turn, now);

@@ -964,7 +964,7 @@ test('the chat list and a run\'s dispatches read their index in order, with no s
 test('036 starts legacy .relay/ files paused, constrains both columns, and writes a new project\'s reviewed setup in one transaction', () => {
   const db = migratedProjectDb();
   const conn = plainConnection(db);
-  expect(readOnboarding(conn)).toEqual({ mode: 'paused', state: { legacyChoice: null, startOnboarding: false, dismissedAt: null, completedAt: null } });
+  expect(readOnboarding(conn)).toEqual({ recorded: false, mode: 'paused', state: { legacyChoice: null, startOnboarding: false, dismissedAt: null, completedAt: null } });
   expect(() => db.exec("UPDATE project_settings SET legacy_relay_mode = 'auto'")).toThrow(/CHECK/);
   expect(() => db.exec("UPDATE project_settings SET onboarding_state_json = 'no'")).toThrow(/CHECK/);
 
@@ -980,7 +980,7 @@ test('036 starts legacy .relay/ files paused, constrains both columns, and write
   expect(settings.get()).toEqual({ branch: 'dev', arch: 1 });
   expect(readProjectChecks(conn)).toEqual(setup.checks);
   expect(db.prepare('SELECT local_files_json AS files, legacy_setup AS legacy FROM project_settings').get()).toEqual({ files: '[".env"]', legacy: 'imported' });
-  expect(readOnboarding(conn)).toEqual({ mode: 'keep', state });
+  expect(readOnboarding(conn)).toEqual({ recorded: true, mode: 'keep', state });
   db.close();
 });
 

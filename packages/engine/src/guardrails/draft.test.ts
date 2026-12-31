@@ -18,7 +18,7 @@ test('owner-draft-scanner distinguishes deferral, unrecognized code and scan fai
   writeFileSync(join(repo, 'image'), Buffer.from([255, 216, 255]));
   symlinkSync('README.md', join(repo, 'link'));
   commit(repo, {
-    'src/pay.test.ts': 'bank.debit()', 'fixtures/sample.py': 'client.send()',
+    'src/pay.test.ts': 'new Bank()', 'fixtures/sample.py': 'client.send()',
     'vite.config.ts': 'defineConfig()', 'deploy/Dockerfile.dev': 'build()', 'docker-compose.yml': 'run()',
     ...Object.fromEntries(['html', 'css', 'scss', 'svg', 'json', 'yaml', 'toml', 'xml'].map(ext => ['app.' + ext, 'render()'])),
     'shared.txt': '', 'README.md': 'example()', '.gitignore': 'ignored()', binary: 'x\0image()',
@@ -30,11 +30,11 @@ test('owner-draft-scanner distinguishes deferral, unrecognized code and scan fai
   commit(repo, { local: '', 'logic.unknown': 'value := 42' });
   expect(await draftOwners(repo)).toEqual({ hasCode: true, rows: [] });
   commit(repo, {
-    'src/license.ts': 'licensing.verify(key)', '.github/actions/build/run.js': 'builder.run()',
-    '.gitlab/scripts/readme.unknown': 'deploy.publish()', 'src/changelog.xyz': 'changes.record()',
+    'src/license.ts': 'new License(key)', '.github/actions/build/run.js': 'new Builder()',
+    '.gitlab/scripts/readme.unknown': 'new Deployment()', 'src/changelog.xyz': 'new Changes()',
   });
   expect((await draftOwners(repo)).rows.flatMap(row => row.protectedPatterns).sort()).toEqual([
-    'builder.run(', 'changes.record(', 'deploy.publish(', 'licensing.verify(',
+    'new Builder(', 'new Changes(', 'new Deployment(', 'new License(',
   ]);
   expect(await draftOwners(repo, '0'.repeat(40))).toMatchObject({ hasCode: null, rows: [], error: expect.any(String) });
   await expect(draftOwners(repo, 'HEAD', AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
@@ -46,19 +46,27 @@ test('ordinary calls and test imports count as code without crowding out subsyst
   const noise = [
     'import "vitest"; import "jest"; import "node:test"; import pytest',
     'new Set(); new Map(); new WeakMap(); new WeakSet(); new Date(); new Error(); new RegExp(); new Promise(); new URL();',
+    "new Intl.NumberFormat('en'); new Intl.DateTimeFormat('en');",
     'JSON.parse(); Object.keys(); Array.from(); Math.min(); Number.isFinite(); String.raw(); Boolean(); console.log();',
     'setTimeout(); clearTimeout(); setInterval(); clearInterval(); vi.fn(); jest.mock(); expect(); describe(); test(); it();',
     'beforeEach(); afterEach(); beforeAll(); afterAll();',
     'expect(value).toEqual(expected); expect(value).not.toBeNull(); vi.fn().mockReturnValue(42);',
-    "const fs = require('fs'); import { join } from 'path';",
+    "import './local'; import '../shared'; import 'bun:test'; import 'node:test/reporters';",
+    "value.trim(); name.startsWith('a'); SECTIONS.map(render); items.map(fn); helper(); new TypeError();",
   ].join('\n');
   commit(repo, { 'shared.txt': '', 'src/run.ts': noise });
   expect(await draftOwners(repo)).toEqual({ hasCode: true, rows: [] });
-  commit(repo, { 'src/run.ts': noise + "\nimport { charge } from 'payments';" });
-  expect((await draftOwners(repo)).rows).toMatchObject([{ protectedPatterns: ['import payments'] }]);
-  const calls = Array.from({ length: 64 }, (_, i) => 'vi.helper' + i + '()');
-  commit(repo, { 'src/run.ts': [...calls, 'billing.charge()'].join('; '), 'src/run.spec.ts': 'mock.load()' });
-  expect((await draftOwners(repo)).rows).toMatchObject([{ paths: ['src/'], protectedPatterns: ['billing.charge('] }]);
+  const modules = ['node:sqlite', 'node:crypto', 'node:fs', 'node:child_process', 'path', 'payments'];
+  commit(repo, {
+    ...Object.fromEntries(modules.map((name, i) => [
+      'src/' + i + '.ts', `new Client${i}(); import { run } from '${name}';`,
+    ])),
+    'src/run.ts': noise + '\nnew BillingClient()',
+    'src/run.spec.ts': 'import "mock-client"',
+  });
+  expect((await draftOwners(repo)).rows.flatMap(row => row.protectedPatterns).sort()).toEqual(
+    [...modules.map(name => 'import ' + name), 'new BillingClient('].sort(),
+  );
 });
 
 test('owner-draft-scanner spreads bounded, witnessed proposals across a pinned tree', async ({ onTestFinished }) => {
@@ -66,26 +74,26 @@ test('owner-draft-scanner spreads bounded, witnessed proposals across a pinned t
   onTestFinished(cleanup);
   const small = commit(repo, {
     'shared.txt': '',
-    'billing/charge.xyz': '// pretend()\n"example()"\nfunction charge() { bank.debit(amount) }',
+    'billing/charge.xyz': '// new Pretend()\n"new Example()"\nfunction charge() { new Bank(amount) }',
     'sync': 'import "network"',
   });
   const files: Record<string, string> = {};
-  for (let i = 0; i < 100; i++) files['src/module' + i + '.ts'] = 'module' + i + '.run()';
+  for (let i = 0; i < 100; i++) files['src/module' + i + '.ts'] = 'import "module' + i + '"';
   const flat = commit(repo, files);
-  for (let i = 0; i < 300; i++) files['archive/' + i] = 'archive.store(item)';
-  for (let i = 0; i < 20; i++) files['service' + i + '/run'] = 'service' + i + '.start()';
+  for (let i = 0; i < 300; i++) files['archive/' + i] = 'new Archive(item)';
+  for (let i = 0; i < 20; i++) files['service' + i + '/run'] = 'new Service' + i + '()';
   const tip = commit(repo, files);
   writeFileSync(join(repo, 'sync'), 'dirty()');
   const draft = await draftOwners(repo, small);
   expect(draft.rows.map(row => [row.paths, row.protectedPatterns])).toEqual([
-    [['sync'], ['import network']], [['billing/'], ['bank.debit(']],
+    [['sync'], ['import network']], [['billing/'], ['new Bank(']],
   ]);
   const modules = (await draftOwners(repo, flat)).rows.filter(row => row.paths[0]?.startsWith('src/'));
   expect(modules.length).toBeGreaterThanOrEqual(8);
   expect(modules.length).toBeLessThanOrEqual(15);
   expect(new Set(modules.map(row => row.id)).size).toBe(modules.length);
   for (const row of modules) {
-    expect(row.paths).toEqual(['src/' + row.protectedPatterns[0]!.split('.')[0] + '.ts']);
+    expect(row.paths).toEqual(['src/' + row.protectedPatterns[0]!.slice('import '.length) + '.ts']);
   }
   const full = await draftOwners(repo);
   expect(full.rows).toHaveLength(15);
