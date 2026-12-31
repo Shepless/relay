@@ -13,6 +13,10 @@ interface Props extends OwnerActions {
   onDraft: (signal: AbortSignal) => Promise<{ hasCode: boolean | null; rows: SubsystemOwner[] }>;
 }
 
+function waitingForCode({ base, configured }: OwnerActions['saved'], emptyBase?: string) {
+  return !base || (!configured && emptyBase === base);
+}
+
 export function OwnerList({ onDraft, ...actions }: Props) {
   const { saved, disabled } = actions;
   const [draft, setDraft] = useState<Draft>();
@@ -23,7 +27,7 @@ export function OwnerList({ onDraft, ...actions }: Props) {
   useEffect(() => () => request.current?.abort(), []);
   const scanning = scan === 'scanning';
   const [emptyBase, setEmptyBase] = useState<string>();
-  const deferred = !saved.base || emptyBase === saved.base;
+  const deferred = waitingForCode(saved, emptyBase);
   const locked = disabled || scanning || deferred;
   const rows = draft?.rows ?? saved.rows;
 
@@ -35,7 +39,7 @@ export function OwnerList({ onDraft, ...actions }: Props) {
     try {
       const result = await onDraft(controller.signal);
       if (controller.signal.aborted) return;
-      if (result.hasCode === false) setEmptyBase(saved.base);
+      setEmptyBase(result.hasCode === false ? saved.base : undefined);
       if (result.hasCode && result.rows.length) setDraft({ rev: saved.rev, base: saved.base, rows: result.rows.map(editable) });
       setScan(result.hasCode === null ? 'error' : result.rows.length ? 'idle' : 'empty');
     } catch {
@@ -55,7 +59,7 @@ export function OwnerList({ onDraft, ...actions }: Props) {
             setScan('cancelled');
           }}>Cancel</Button></>
           : draft ? <>Draft only. Review before replacing the Owner List.
-            <Button variant="primary" disabled={!rows.length} onClick={e => setEditor({ row: null, trigger: e.currentTarget })}>Review draft</Button></>
+            <Button variant="primary" disabled={!saved.configured && !rows.length} onClick={e => setEditor({ row: null, trigger: e.currentTarget })}>Review draft</Button></>
           : scan === 'error' ? 'Couldn’t read the repository. Check access and try again.'
           : scan === 'cancelled' ? 'Scan cancelled. Nothing was saved.'
           : scan === 'empty' ? 'No owners suggested. Add an owner manually.'
@@ -103,7 +107,7 @@ export function OwnerList({ onDraft, ...actions }: Props) {
         </FlatList>
       </FlatGroup>}
       {editor && <OwnerEditSheet {...actions} initial={editor.row} draft={draft}
-        onStage={rows => draft && setDraft({ ...draft, rows })}
+        onStage={({ expectedRev, base, rows }) => setDraft({ rev: expectedRev, base, rows })}
         onClose={saved => {
           if (saved) setDraft(undefined);
           setEditor(undefined);

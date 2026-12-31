@@ -94,21 +94,48 @@ test('pages outside uses and preserves edits across a conflict without overwriti
   await click('Save changes');
   expect(button('Review changes').disabled).toBe(true);
   const other = { ...owner, id: 'other', job: 'Remote' };
-  render({ ...saved, rev: 3, base: 'new-tip', rows: [counted(other), counted(owner)] });
+  render({ ...saved, rev: 3, base: 'new-tip', rows: [counted(other), counted({ ...owner, job: 'Renamed' })] });
   expect(input('Job title').value).toBe('Local');
   await click('Use latest list with my edits');
+  await click('Remove');
+  const dialog = document.querySelector('[role=alertdialog]')!;
+  expect(dialog.getAttribute('aria-label')).toBe('Remove Renamed?');
+  await act(async () => [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Cancel')!.click());
   await click('Review changes');
   await click('Save changes');
   expect(onSave).toHaveBeenLastCalledWith({ expectedRev: 3, base: 'new-tip', rows: [other, { ...owner, job: 'Local' }] });
 });
 
-test('a missing path blocks saving but the last owner can be removed after confirmation', async () => {
-  const { onSave } = setup({ saved: { ...saved, missing: [{ job: owner.job, path: 'src/' }] } });
+test('repairs missing owners together and allows confirmed last removal after a no-code scan', async () => {
+  const { onSave, onPreview, render } = setup({ onDraft: async () => ({ hasCode: false, rows: [] }) });
+  const other = { ...owner, id: 'net', job: 'Network', paths: ['net/'], protectedPatterns: ['fetch('] };
+  const missing = [{ job: owner.job, path: 'src/' }, { job: other.job, path: 'net/' }];
+  render({ ...saved, rows: [counted(owner), counted(other)], missing });
+  for (const row of [owner, other]) {
+    await click(row.job);
+    await click('Remove ' + row.paths[0]);
+    edit('Add to Canonical paths', 'lib/' + row.paths[0]);
+    await click('Update draft');
+  }
+  await click('Review draft');
+  await click('Check impacted uses');
+  const proposal = { expectedRev: saved.rev, base: saved.base, rows: [
+    { ...owner, paths: ['lib/src/'] }, { ...other, paths: ['lib/net/'] },
+  ] };
+  expect(onPreview).toHaveBeenCalledWith(proposal);
+  expect(onSave).not.toHaveBeenCalled();
+  await click('Approve Owner List');
+  expect(onSave).toHaveBeenCalledExactlyOnceWith(proposal);
+
+  onSave.mockClear();
+  render({ ...saved, rev: 4, missing: missing.slice(0, 1) });
+  await click('Draft from repo');
+  expect(button('Draft from repo').disabled).toBe(false);
   await click('Storage');
   expect(button('Review changes').disabled).toBe(true);
   await click('Remove');
   expect(document.querySelector('[role=alertdialog]')).not.toBeNull();
   expect(onSave).not.toHaveBeenCalled();
   await click('Remove owner');
-  expect(onSave).toHaveBeenCalledWith({ expectedRev: 2, base: saved.base, rows: [] });
+  expect(onSave).toHaveBeenCalledWith({ expectedRev: 4, base: saved.base, rows: [] });
 });

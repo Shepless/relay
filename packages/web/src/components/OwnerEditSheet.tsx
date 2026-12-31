@@ -29,7 +29,7 @@ export interface OwnerActions {
 interface Props extends OwnerActions {
   initial: SubsystemOwner | null;
   draft: { rev: number; base: string; rows: SubsystemOwner[] } | undefined;
-  onStage: (rows: SubsystemOwner[]) => void;
+  onStage: (proposal: Proposal) => void;
   onClose: (saved?: boolean) => void;
   returnFocus: () => void;
 }
@@ -159,7 +159,8 @@ export function OwnerEditSheet({ initial, draft, saved, disabled, onStage, onPre
   const stale = changed || conflict;
   const locked = busy || disabled || stale || !basis.base;
   const { index, existing, current, proposal, missing, invalid, title } = prepare(row, basis, saved, preview, !!draft);
-  const staging = !!draft && !!row;
+  // Approval validates the whole list, so keep edits together until every owner is valid.
+  const staging = !!row && (!!draft || saved.missing.some(item => item.job !== current?.job));
 
   async function submit(remove = false) {
     setConfirm(false);
@@ -168,7 +169,7 @@ export function OwnerEditSheet({ initial, draft, saved, disabled, onStage, onPre
     setError('');
     try {
       if (remove) proposal.rows.splice(index, 1);
-      if (staging) onStage(proposal.rows);
+      if (staging) onStage(proposal);
       else if (!preview && !remove) {
         setPreview(await onPreview(proposal));
         return;
@@ -261,8 +262,8 @@ export function OwnerEditSheet({ initial, draft, saved, disabled, onStage, onPre
       {body()}
       {errors()}
     </div>
-    <ConfirmModal open={confirm} title={`Remove ${initial?.job}?`} action="Remove owner"
-      message={draft ? 'This removes the job from the draft only.' : 'Relay will stop checking this job’s paths and patterns. The files will stay in the repository.'}
+    <ConfirmModal open={confirm} title={`Remove ${basis.rows[index]?.job}?`} action="Remove owner"
+      message={staging ? 'This removes the job from the draft only.' : 'Relay will stop checking this job’s paths and patterns. The files will stay in the repository.'}
       onCancel={() => setConfirm(false)} onConfirm={() => submit(true)} />
   </Sheet>;
 }
