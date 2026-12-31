@@ -13,7 +13,7 @@ import { ExternalLinksStore, insertWorkLink, linkForRequest, RoadmapStore, type 
 import type { RunCommand } from '../git/github';
 import { derivedUuid } from '../pipeline/quick-task';
 import { GithubWorkSource } from '../sources/github-work';
-import { attachedProgress } from '../sources/local-work';
+import { attachedProgress } from '../sources/handlers';
 import type { WorkStarter } from '../sources/start';
 import type { ChatWrites } from '../views/chat-writes';
 import type { HostInput, HostOutput } from '../tools/preview';

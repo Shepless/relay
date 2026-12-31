@@ -1,6 +1,7 @@
 // The `work.get` and `work.act` procedures: the one way the web app and Lead browse, edit and start work from the project's
 // backlog. Every answer comes from `WorkService` (so no source is named here) and a source's failure is an answer, not a throw.
 import type { Detail, RpcHandlerMap, RpcInput, RpcOutput, WorkResult } from '@relay-v3/contract';
+import type { SqlConnection } from '@relay-v3/storage';
 import type { WorkService } from './work';
 import type { Started, WorkStarter } from './start';
 
@@ -66,4 +67,34 @@ export function workHandlers(service: WorkService, starter: WorkStarter): Handle
       return startedOf(await startWork(starter, input));
     },
   };
+}
+
+const DONE_STATES = new Set(['completed', 'released']);
+type Progress = Detail['row']['progress'];
+
+/**
+ * The state of every slice behind each attached link, one query for a whole page. A link to a quick task or plan names its
+ * slice, a pairing chat reaches its slice once handed off, a milestone link covers all of the milestone's slices.
+ */
+export function attachedProgress(conn: SqlConnection, source: string, namespace: string, ids: readonly string[]): (id: string) => Progress {
+  if (!ids.length) return () => 'not_started';
+  const rows = conn
+    .prepare(
+      `SELECT l.remote_id AS itemId, COALESCE(s.state, ps.state, ms.state) AS state
+       FROM work_links l
+       LEFT JOIN slices s ON s.id = l.slice_id
+       LEFT JOIN worktree_sessions ws ON ws.session_id = l.session_id
+       LEFT JOIN slices ps ON ps.id = ws.slice_id
+       LEFT JOIN slices ms ON ms.milestone_id = l.milestone_id
+       WHERE l.source = ? AND l.namespace = ? AND l.ended_at IS NULL AND l.remote_id IN (${ids.map(() => '?').join(',')})`,
+    )
+    .all(source, namespace, ...ids) as { itemId: string; state: string | null }[];
+  const byItem = new Map<string, Progress>();
+  for (const { itemId, state } of rows) {
+    // All attached work must finish, including links that have no slice yet.
+    if (byItem.get(itemId) !== 'in_progress') {
+      byItem.set(itemId, state !== null && DONE_STATES.has(state) ? 'done' : 'in_progress');
+    }
+  }
+  return (id) => byItem.get(id) ?? 'not_started';
 }
