@@ -1446,6 +1446,21 @@ test('usage reads persist account metadata (even when windows are unsupported) a
   expect(store.subscriptions.get('codex')?.auth.account).toBeNull();
 });
 
+test('a probe clears an update failure only when it reports a different installed version', () => {
+  const { store, subscriptions } = plane([]);
+  subscriptions.add({ op: 'add', providerKey: 'claude', label: 'Claude' });
+  const tool = store.subscriptions.get('claude')!;
+  const failure = { bad: true, text: 'Update failed', undo: null };
+  store.subscriptions.recordVersion(tool.id, { ...tool.version, current: '1.0.0', note: failure });
+  const probe = (versionCurrent: string | null) => {
+    store.subscriptions.recordProbe(tool.id, { ...probeRecordOf(tool), versionCurrent });
+    return store.subscriptions.get(tool.id)!.version;
+  };
+  expect(probe(null)).toMatchObject({ current: '1.0.0', note: failure });
+  expect(probe('1.0.0').note).toEqual(failure);
+  expect(probe('1.1.0')).toMatchObject({ current: '1.1.0', note: null });
+});
+
 test('refreshIdleUsage throttles registry checks hourly and silently auto-updates only when idle, never retrying failed or undone versions, even after a restart', async () => {
   const clock = { now: 1_000 };
   let idle = false;

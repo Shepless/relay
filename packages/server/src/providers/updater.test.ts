@@ -52,15 +52,21 @@ test('updates check the ACP Registry first, then npm or PyPI, and a CLI its own 
   const { store, service } = updating(tools);
   service.add({ op: 'add', id: 'gem', providerKey: 'acp', label: 'Gemini', launch: { command: 'npx', args: ['-y', '@google/gemini-cli@0.8.0', '--experimental-acp'], env: {} } });
 
+  const version = (id: string) => store.subscriptions.get(id)!.version;
+  const failure = { bad: true, text: 'Update failed', undo: null };
+  store.subscriptions.recordVersion('agy', { ...version('agy'), note: failure });
   await service.checkUpdates();
 
-  const version = (id: string) => store.subscriptions.get(id)!.version;
   expect(version('oc')).toMatchObject({ current: '1.0.0', available: '1.4.0', packageName: 'opencode-ai', updateKind: 'npm' });
   expect(version('py')).toMatchObject({ current: null, available: '0.3.0', packageName: 'fast-agent-acp', updateKind: 'uvx' });
-  expect(version('agy')).toMatchObject({ current: '1.9.0', available: '2.0.0', updateKind: 'cli' });
+  expect(version('agy')).toMatchObject({ current: '1.9.0', available: '2.0.0', updateKind: 'cli', note: failure });
   expect(version('own')).toMatchObject({ available: null, updateKind: 'own' });
   expect(version('gem')).toMatchObject({ current: '0.8.0', available: '0.9.0', packageName: '@google/gemini-cli', updateKind: 'npm' });
   expect(fetched.sort()).toEqual(['https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json', 'https://pypi.org/pypi/fast-agent-acp/json', 'https://registry.npmjs.org/@google%2Fgemini-cli/latest']);
+
+  tools.run.mockResolvedValue({ code: 0, stdout: 'agy 2.0.0\n' });
+  await service.checkUpdates('agy');
+  expect(version('agy')).toMatchObject({ current: '2.0.0', available: null, note: null });
 });
 
 test('a probe checks for updates at once, an installed built-in adapter against its npm package', async () => {

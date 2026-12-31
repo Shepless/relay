@@ -57,7 +57,8 @@ export class ConnectorUpdater {
     if (!latest || changedSince(subscription, latest)) return;
     const available = checked.available !== null && isLaterVersion(checked.available, checked.current) ? checked.available : null;
     const { current, packageName, updateKind } = checked;
-    this.store.recordVersion(subscription.id, { ...latest.version, current, available, packageName, updateKind });
+    const note = latest.version.note?.bad === true && available === null && current !== null ? null : latest.version.note;
+    this.store.recordVersion(subscription.id, { ...latest.version, current, available, packageName, updateKind, note });
   }
 
   /**

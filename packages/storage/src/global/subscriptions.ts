@@ -319,6 +319,8 @@ export class SubscriptionsStore {
       `UPDATE subscriptions SET auth_lost_at = CASE WHEN ? = 1 THEN NULL WHEN signed_in = 1 THEN ? ELSE auth_lost_at END,
         status = ?, last_error = ?, last_probed_at = ?, signed_in = ?, account_json = ?,
         sign_in_command = ?, auth_methods_json = ?, capabilities_json = ?, options_json = ?,
+        version_note_json = CASE WHEN COALESCE(?, version_current) IS NOT version_current
+          AND json_type(version_note_json, '$.bad') = 'true' THEN NULL ELSE version_note_json END,
         version_current = COALESCE(?, version_current), updated_at = ? WHERE id = ?`,
       flag(probe.auth.signedIn),
       now,
@@ -331,6 +333,7 @@ export class SubscriptionsStore {
       JSON.stringify(probe.auth.authMethods),
       JSON.stringify(probe.capabilities),
       JSON.stringify(probe.options),
+      probe.versionCurrent,
       probe.versionCurrent,
       now,
       id,
