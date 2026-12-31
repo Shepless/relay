@@ -168,7 +168,7 @@ test('a clean repository is reviewed with its defaults, and the chosen setup is 
   expect(document.activeElement?.textContent).toBe('Review shop');
   expect(toggle('Copy gitignored .env files').getAttribute('aria-checked')).toBe('true');
   expect(toggle('Architecture map').getAttribute('aria-checked')).toBe('false');
-  expect(toggle('Import CLAUDE.md').getAttribute('aria-checked')).toBe('true');
+  expect(dialog()?.textContent).not.toContain('Import CLAUDE.md');
   expect(toggle('Start onboarding with Lead').getAttribute('aria-checked')).toBe('true');
   expect(button('Add & start onboarding').disabled).toBe(false);
   act(() => toggle('Architecture map').click());
@@ -176,7 +176,7 @@ test('a clean repository is reviewed with its defaults, and the chosen setup is 
   expect(wire.calls('global.projects.add')).toEqual([{
     op: 'folder',
     path: '/home/me/dev/shop',
-    setup: { targetBranch: 'main', copyEnvFiles: true, importAiDoc: 'CLAUDE.md', enableArchitecture: true, startOnboarding: true },
+    setup: { targetBranch: 'main', copyEnvFiles: true, enableArchitecture: true, startOnboarding: true },
   }]);
   const revealed: unknown[] = [];
   Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { revealed.push(this.textContent); };
@@ -188,7 +188,7 @@ test('a clean repository is reviewed with its defaults, and the chosen setup is 
   expect(window.location.hash).toBe('#/p/p2/lead?onboard=1');
 });
 
-test('a legacy .relay repository defaults to modernizing with onboarding; keeping it drops the onboarding and the rules import', async () => {
+test('a legacy .relay repository defaults to modernizing with onboarding; keeping it skips onboarding', async () => {
   const wire = await open();
   await review(wire, { envFiles: [], legacyRelay: { rulesFile: true, releaseFile: true, knowledgeCount: 6, files: [] } });
   expect(dialog()?.textContent).toContain('It holds rules.md, 6 knowledge docs, release.json.');
@@ -197,7 +197,7 @@ test('a legacy .relay repository defaults to modernizing with onboarding; keepin
   choose('Ignore .relay/ for now');
   expect(button('Add project').disabled).toBe(false);
   choose('Keep legacy rules');
-  expect((toggle('Import CLAUDE.md') as HTMLButtonElement).disabled).toBe(true);
+  expect(dialog()?.querySelector('[role="checkbox"]')).toBeNull();
   click('Add project');
   expect(wire.calls('global.projects.add')).toEqual([{
     op: 'folder',

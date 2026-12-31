@@ -15,7 +15,6 @@ export interface ReviewChoices {
   readonly targetBranch: string | null;
   readonly copyEnvFiles: boolean;
   readonly architecture: boolean;
-  readonly importAiDoc: boolean;
   readonly onboarding: boolean;
   readonly legacyMode: LegacyMode;
 }
@@ -25,25 +24,19 @@ export function defaultChoices(found: RepositoryInspection): ReviewChoices {
     targetBranch: found.branch ?? found.branches[0] ?? null,
     copyEnvFiles: found.envFiles.length > 0,
     architecture: false,
-    importAiDoc: found.aiDocFiles.length > 0,
     onboarding: true,
     legacyMode: 'modernize',
   };
 }
-
-/** Keeping `.relay/rules.md` and importing another file would be two sources of House rules, which the host refuses. */
-const keepsRules = (found: RepositoryInspection, choices: ReviewChoices): boolean => choices.legacyMode === 'keep' && found.legacyRelay?.rulesFile === true;
 
 /** A legacy repository starts onboarding by modernizing; any other when the owner ticks it. */
 export const startsOnboarding = (found: RepositoryInspection, choices: ReviewChoices): boolean => (found.legacyRelay === null ? choices.onboarding : choices.legacyMode === 'modernize');
 
 /** The reviewed choices as `global.projects.add` writes them into the new project. */
 export function setupOf(found: RepositoryInspection, choices: ReviewChoices): ProjectSetupInput {
-  const [aiDoc] = found.aiDocFiles;
   return {
     ...(choices.targetBranch === null ? {} : { targetBranch: choices.targetBranch }),
     copyEnvFiles: choices.copyEnvFiles,
-    ...(aiDoc !== undefined && choices.importAiDoc && !keepsRules(found, choices) ? { importAiDoc: aiDoc } : {}),
     ...(found.legacyRelay === null ? {} : { legacyRelayMode: choices.legacyMode }),
     enableArchitecture: choices.architecture,
     startOnboarding: startsOnboarding(found, choices),
@@ -162,30 +155,17 @@ function Settings({ found, choices, disabled, onChange }: ChoiceProps) {
   );
 }
 
-/** The one-time actions; a legacy repository's onboarding is decided by its `.relay/` choice instead. */
 function OneTime({ found, choices, disabled, onChange }: ChoiceProps) {
-  const [aiDoc] = found.aiDocFiles;
-  const kept = keepsRules(found, choices);
-  if (aiDoc === undefined && found.legacyRelay !== null) return null;
+  if (found.legacyRelay !== null) return null;
   return (
     <div className="flex flex-col gap-1">
       <span className="relay-overline text-muted-foreground">When you add it</span>
-      {aiDoc === undefined ? null : (
-        <Checkbox checked={choices.importAiDoc && !kept} disabled={disabled || kept} onCheckedChange={(importAiDoc) => onChange({ importAiDoc })}>
-          <span className="flex min-w-0 flex-col py-1">
-            <span className="label">Import {aiDoc} into House rules</span>
-            <span className="small text-muted-foreground">{kept ? 'House rules come from .relay/rules.md.' : 'So every agent follows it.'}</span>
-          </span>
-        </Checkbox>
-      )}
-      {found.legacyRelay !== null ? null : (
-        <Checkbox checked={choices.onboarding} disabled={disabled} onCheckedChange={(onboarding) => onChange({ onboarding })}>
-          <span className="flex min-w-0 flex-col py-1">
-            <span className="label">Start onboarding with Lead</span>
-            <span className="small text-muted-foreground">Lead reads the code, drafts Living Docs and helps you set up checks.</span>
-          </span>
-        </Checkbox>
-      )}
+      <Checkbox checked={choices.onboarding} disabled={disabled} onCheckedChange={(onboarding) => onChange({ onboarding })}>
+        <span className="flex min-w-0 flex-col py-1">
+          <span className="label">Start onboarding with Lead</span>
+          <span className="small text-muted-foreground">Lead reads the code, drafts Living Docs and helps you set up checks.</span>
+        </span>
+      </Checkbox>
     </div>
   );
 }

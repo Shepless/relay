@@ -67,7 +67,8 @@ test('walks the three steps: scan with auto-add, debounced folder inspection, th
   expect(app.calls('global.projects.browse')).toHaveLength(0);
   await act(async () => void vi.advanceTimersByTime(300));
   expect(inputOf(app.calls('global.projects.browse')[0])).toEqual({ op: 'inspect', path: '~/dev/my-app' });
-  await app.answer('global.projects.browse', { path: '/home/me/dev/my-app', entries: [], inspection: { path: '/home/me/dev/my-app', name: 'my-app', branch: 'main', branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null } });
+  await app.answer('global.projects.browse', { path: '/home/me/dev/my-app', entries: [], inspection: { path: '/home/me/dev/my-app', name: 'my-app', branch: 'main', branches: ['main'], envFiles: [], aiDocFiles: ['AGENTS.md'], legacyRelay: null } });
+  expect(text()).not.toContain('Import AGENTS.md');
   click('Add & continue');
   expect(inputOf(app.calls('global.projects.add')[0])).toEqual({ op: 'folder', path: '/home/me/dev/my-app' });
   await app.answer('global.projects.add', { projectId: 'p1', said: null });
