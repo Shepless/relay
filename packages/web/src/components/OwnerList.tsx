@@ -80,7 +80,7 @@ export function OwnerList({ onDraft, ...actions }: Props) {
           <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold">Subsystem Owner List</h2>
           <p className="text-[13px] text-muted-foreground">New uses outside these paths fail the check.</p>
         </div>
-        <div className="flex flex-wrap gap-2 max-md:[&>button]:min-h-11">
+        <div className="flex flex-wrap gap-2">
           {draft ? <Button variant="ghost" onClick={() => setDraft(undefined)}>Discard draft</Button>
             : <Button icon="scan" disabled={locked} onClick={start}>{scan === 'error' ? 'Try again' : 'Draft from repo'}</Button>}
           <Button icon="plus" disabled={locked || rows.length >= ENGINEERING_LIMITS.owners}
