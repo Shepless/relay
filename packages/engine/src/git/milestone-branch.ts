@@ -237,7 +237,7 @@ interface MilestoneLandingDeps {
 
 const AUTO_PUSH = 'SELECT auto_push AS autoPush FROM project_settings WHERE id = 1';
 
-const refuse = (reason: string): MilestoneLanding => ({ ok: false, reason });
+const refuse = (reason: string) => ({ ok: false as const, reason });
 
 /** Lands milestone `milestoneId`'s branch on the target branch (`direct`) or opens one combined pull request for it (`pull_request`). */
 export async function landMilestoneBranch(deps: MilestoneLandingDeps, milestoneId: string, mode: 'direct' | 'pull_request', signal: AbortSignal): Promise<MilestoneLanding> {
@@ -254,8 +254,7 @@ async function landBranch(deps: MilestoneLandingDeps, milestoneId: string, mode:
   return mode === 'direct' ? landDirect(deps, milestone, milestone.branchName, signal) : landAsPullRequest(deps, milestone, milestone.branchName);
 }
 
-/** Rebases the milestone branch onto the target when it moved, tests it again, fast-forwards the target and tidies the branch away. */
-async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, branch: string, signal: AbortSignal): Promise<MilestoneLanding> {
+async function prepareDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, branch: string, signal: AbortSignal) {
   const { conn, worktrees } = deps;
   const repo = worktrees.project.repoDir;
   const target = worktrees.project.mainBranch;
@@ -285,6 +284,16 @@ async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, b
     conn.transaction(() => retargetSlices(conn, milestone.id, branch, branch, landing, deps.now()));
     snapshot = members();
   }
+  return { ok: true as const, main, tip, target, expected, current };
+}
+
+/** Rebases the milestone branch onto the target when it moved, tests it again, fast-forwards the target and tidies the branch away. */
+async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, branch: string, signal: AbortSignal): Promise<MilestoneLanding> {
+  const prepared = await prepareDirect(deps, milestone, branch, signal);
+  if (!prepared.ok) return prepared;
+  const { main, tip, target, expected, current } = prepared;
+  const { conn, worktrees } = deps;
+  const repo = worktrees.project.repoDir;
   signal.throwIfAborted();
   if (!current()) return refuse(STALE);
   const stuck = await fastForwardBranch(repo, target, main, tip);
@@ -300,11 +309,19 @@ async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, b
     return { sliceIds: [], milestoneIds: [milestone.id] };
   });
   await removeLandedBranch(worktrees, milestone.id, branch, tip);
+  const warning = await pushDirect(deps, milestone, branch, target);
+  return { ok: true, mode: 'direct', from: main, to: tip, paths, warning };
+}
+
+async function pushDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, branch: string, target: string): Promise<string> {
+  const { conn, worktrees } = deps;
+  const repo = worktrees.project.repoDir;
   const autoPush = (conn.prepare(AUTO_PUSH).get() as { autoPush: number }).autoPush === 1;
-  const { pushed, warning } = autoPush ? await pushIfConfigured(repo, target, deps.run) : { pushed: null, warning: '' };
+  if (!autoPush) return '';
+  const { pushed, warning } = await pushIfConfigured(repo, target, deps.run);
   // Only once origin's target holds the work; an open pull request still needs its branch until the sync settles it.
   if (pushed !== null && milestone.pushedSha !== null && milestone.prState !== 'open') await dropPushedBranch(deps, milestone.id, branch, milestone.pushedSha);
-  return { ok: true, mode: 'direct', from: main, to: tip, paths, warning };
+  return warning;
 }
 
 /**
@@ -469,50 +486,64 @@ async function settleOpenPrs(deps: PrSyncDeps, alwaysFastForward: boolean): Prom
     : { ok: true as const, value: { pulls: [], unresolved: [] } };
   if (!listed.ok) return listed;
   const pulls = new Map(listed.value.pulls.map(pull => [pull.number, pull]));
-  const waiting: WaitingPullRequest[] = [];
-  const changes: Settlement[] = [];
   const needsTarget = tracked.some(row => pulls.get(row.number)?.state === 'merged');
   const sync = alwaysFastForward || needsTarget ? await syncTargetBranch(repo, run, target) : null;
-  for (const [number, owners] of groups) {
-    const pull = pulls.get(number);
-    if (!pull || pull.state === 'open') continue;
-    const branches: Settlement['branches'] = new Map();
-    if (pull.state === 'closed') {
-      changes.push({ number, owners, state: pull.state, landing: null, branches, commit: null });
-      continue;
-    }
-    const defer = (why: string) => {
-      for (const row of owners) waiting.push(stillWaiting(row, why));
-    };
-    if (pull.base !== target || owners.some(row => row.branch !== null && pull.head !== row.branch)) {
-      defer('its base or head branch changed');
-      continue;
-    }
-    const landing = await mergedRange(repo, target, pull.mergeCommit);
-    if (landing === undefined) {
-      defer(`local ${target} does not hold its merge commit yet${sync?.stuck ? `. ${sync.stuck}` : ''}`);
-      continue;
-    }
-    const head = pull.headCommit;
-    if (!head || !isOid(head) || !(await holdsPullHead(repo, run, number, head))) {
-      defer('the commits it merged could not be fetched');
-      continue;
-    }
-    // A milestone may have moved on since this PR merged. A slice must be included in full.
-    let complete = true;
-    for (const row of owners) {
-      if (row.owner === 'slice' && row.pushedSha !== null && !(await containsCommit(repo, row.pushedSha, head))) {
-        defer('its head does not contain the pushed slice');
-        complete = false;
-        break;
-      }
-      if (row.owner === 'milestone' && row.branch) branches.set(row.id, await mergedBranch(conn, repo, row.id, row.branch, head));
-    }
-    if (complete) changes.push({ number, owners, state: pull.state, landing, branches, commit: pull.mergeCommit });
-  }
+  const { changes, waiting } = await verifyPulls(deps, target, groups, pulls, sync);
   waiting.push(...unresolvedOf(tracked, listed.value.unresolved));
   if (!changes.length && !waiting.length && sync?.stuck) return { ok: false, reason: sync.stuck };
   return settleVerified(deps, target, changes, waiting);
+}
+
+type SyncPull = Extract<Awaited<ReturnType<typeof listPullRequestsForSync>>, { ok: true }>['value']['pulls'][number];
+
+async function verifyPulls(
+  deps: PrSyncDeps, target: string, groups: Map<number, Tracked[]>, pulls: Map<number, SyncPull>, sync: TargetSync | null,
+) {
+  const waiting: WaitingPullRequest[] = [];
+  const changes: Settlement[] = [];
+  for (const [number, owners] of groups) {
+    const pull = pulls.get(number);
+    if (!pull || pull.state === 'open') continue;
+    if (pull.state === 'closed') {
+      changes.push({ number, owners, state: pull.state, landing: null, branches: new Map(), commit: null });
+      continue;
+    }
+    const proof = await verifyMerge(deps, target, pull, owners, sync);
+    if (typeof proof === 'string') {
+      for (const row of owners) waiting.push(stillWaiting(row, proof));
+    } else changes.push(proof);
+  }
+  return { changes, waiting };
+}
+
+async function verifyMerge(
+  deps: PrSyncDeps, target: string, pull: SyncPull, owners: Tracked[], sync: TargetSync | null,
+): Promise<Settlement | string> {
+  const repo = deps.worktrees.project.repoDir;
+  if (pull.base !== target || owners.some(row => row.branch !== null && pull.head !== row.branch)) {
+    return 'its base or head branch changed';
+  }
+  const landing = await mergedRange(repo, target, pull.mergeCommit);
+  if (landing === undefined) {
+    return `local ${target} does not hold its merge commit yet${sync?.stuck ? `. ${sync.stuck}` : ''}`;
+  }
+  const head = pull.headCommit;
+  if (!head || !isOid(head) || !(await holdsPullHead(repo, deps.run, pull.number, head))) {
+    return 'the commits it merged could not be fetched';
+  }
+  const branches = await verifyOwners(deps.conn, repo, owners, head);
+  if (!branches) return 'its head does not contain the pushed slice';
+  return { number: pull.number, owners, state: 'merged', landing, branches, commit: pull.mergeCommit };
+}
+
+// A milestone may have moved on since this PR merged. A slice must be included in full.
+async function verifyOwners(conn: SqlConnection, repo: string, owners: Tracked[], head: string): Promise<Settlement['branches'] | null> {
+  const branches: Settlement['branches'] = new Map();
+  for (const row of owners) {
+    if (row.owner === 'slice' && row.pushedSha !== null && !(await containsCommit(repo, row.pushedSha, head))) return null;
+    if (row.owner === 'milestone' && row.branch) branches.set(row.id, await mergedBranch(conn, repo, row.id, row.branch, head));
+  }
+  return branches;
 }
 
 function groupOwners(rows: Tracked[]): Map<number, Tracked[]> {
@@ -525,6 +556,30 @@ function groupOwners(rows: Tracked[]): Map<number, Tracked[]> {
   return groups;
 }
 
+interface BranchCleanup {
+  id: string;
+  name: string;
+  tip: string;
+}
+
+function settleOwner(conn: SqlConnection, target: string, at: number, row: Tracked, change: Settlement): BranchCleanup | undefined {
+  const { state, landing, branches } = change;
+  if (row.owner === 'slice') {
+    const updated = conn.prepare(SET_SLICE_PR_STATE).run(target, row.id, row.branch, row.number, row.pushedSha, row.milestoneId, state, row.landed);
+    if (!updated.changes) throw new Error(STALE);
+    if (landing) writeLanded(conn, at, { sliceId: row.id, ...landing });
+    conn.changed('slices', row.id);
+    return;
+  }
+  const branch = branches.get(row.id);
+  const updated = conn.prepare(SET_MILESTONE_PR_STATE).run(target, row.id, row.branch, row.number, 'open', row.pushedSha, state,
+    branch?.only === null ? null : row.branch);
+  if (!updated.changes) throw new Error(STALE);
+  if (branch) retargetSlices(conn, row.id, branch.name, target, landing, at, branch.only);
+  conn.changed('milestones', row.id);
+  if (branch && !branch.only && branch.tip) return { id: row.id, name: branch.name, tip: branch.tip };
+}
+
 async function settleVerified(
   deps: PrSyncDeps, target: string, changes: Settlement[], waiting: WaitingPullRequest[],
 ): Promise<PrSync> {
@@ -533,37 +588,26 @@ async function settleVerified(
   if (!changes.length) return { ok: true, settled: 0, merged, waiting };
   const candidates = new Set(changes.flatMap(({ owners, state }) => state === 'merged'
     ? owners.flatMap(row => row.milestoneId ? [row.milestoneId] : []) : []));
-  const cleanup: { id: string; name: string; tip: string }[] = [];
+  const cleanup: BranchCleanup[] = [];
   let settled = 0;
   commitLandings(deps, candidates, (events, at) => {
     // A fix and its original owner share one transition. Recheck the whole group under the write lock.
     const live = groupOwners(conn.prepare(OPEN_PRS).all() as unknown as Tracked[]);
     const sameTarget = conn.prepare(`SELECT 1 WHERE ${TARGET_MATCH}`).get(target);
-    for (const { number, owners, state, landing, branches, commit } of changes) {
+    for (const change of changes) {
+      const { number, owners, state, branches, commit } = change;
       if (!sameTarget || !isDeepStrictEqual(owners, live.get(number)) || [...branches.values()].some(branch => !branch.current())) {
         for (const row of owners) waiting.push({ id: row.id, reason: `Pull request #${number} or its target changed during refresh` });
         continue;
       }
       for (const row of owners) {
-        const branch = branches.get(row.id);
-        const updated = row.owner === 'slice'
-          ? conn.prepare(SET_SLICE_PR_STATE).run(target, row.id, row.branch, row.number, row.pushedSha, row.milestoneId, state, row.landed)
-          : conn.prepare(SET_MILESTONE_PR_STATE).run(target, row.id, row.branch, row.number, 'open', row.pushedSha, state,
-            branch?.only === null ? null : row.branch);
-        if (!updated.changes) throw new Error(STALE);
-        settled++;
-        if (row.owner === 'slice') {
-          if (state === 'merged') merged.sliceIds.push(row.id);
-          if (landing) writeLanded(conn, at, { sliceId: row.id, ...landing });
-          conn.changed('slices', row.id);
-        } else {
-          if (state === 'merged') merged.milestoneIds.push(row.id);
-          if (branch) {
-            retargetSlices(conn, row.id, branch.name, target, landing, at, branch.only);
-            if (!branch.only && branch.tip) cleanup.push({ id: row.id, name: branch.name, tip: branch.tip });
-          }
-          conn.changed('milestones', row.id);
+        const landed = settleOwner(conn, target, at, row, change);
+        if (landed) cleanup.push(landed);
+        if (state === 'merged') {
+          const ids = row.owner === 'slice' ? merged.sliceIds : merged.milestoneIds;
+          ids.push(row.id);
         }
+        settled++;
       }
       events.record({ kind: state === 'merged' ? 'pr.merged' : 'pr.closed', subject: String(number), occurrence: randomUUID(),
         occurredAt: at, schemaVersion: 1, payload: { target, commit } }, []);
