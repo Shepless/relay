@@ -1,9 +1,11 @@
-import { memo, useEffect, useRef, useState, type PointerEvent } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
+import { ExitPresence } from '../ui/presence';
 import { BlockFrame } from './CodeBlock';
 import { readThemeTokens, seriesColors } from './InlineHtmlPreview';
-import { Button, IconButton } from './relay/Button';
+import { Button } from './relay/Button';
+import { useZoomPan, ZoomPanControls, ZoomPanSurface } from './relay/ZoomPanSurface';
 
 type Mermaid = (typeof import('mermaid'))['default'];
 
@@ -156,72 +158,23 @@ export const MermaidBlock = memo(function MermaidBlock({ text }: { readonly text
           <code>{text}</code>
         </pre>
       )}
-      {svg !== null && <DiagramModal svg={svg} open={expanded} onOpenChange={setExpanded} />}
+      <ExitPresence value={expanded ? svg : null}>{(drawing) => <DiagramModal svg={drawing} onOpenChange={setExpanded} />}</ExitPresence>
     </BlockFrame>
   );
 });
 
-const ZOOM_STEP = 1.25;
-const ZOOM_MIN = 0.25;
-const ZOOM_MAX = 8;
-const clampZoom = (zoom: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
-
-/** A drawn diagram full screen: zoom in, out or back to fit from the header, and drag to pan. */
-function DiagramModal({ svg, open, onOpenChange }: { readonly svg: string; readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const drag = useRef<{ readonly x: number; readonly y: number } | null>(null);
-  const reset = () => {
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
-  };
-  // Closing forgets the view and any drag, so the diagram always reopens fitted and still.
-  const close = (next: boolean) => {
-    if (!next) {
-      reset();
-      drag.current = null;
-    }
-    onOpenChange(next);
-  };
-  const grab = (event: PointerEvent) => {
-    if (event.button !== 0) return;
-    drag.current = { x: event.clientX, y: event.clientY };
-  };
-  const release = () => {
-    drag.current = null;
-  };
-  const move = (event: PointerEvent) => {
-    if (drag.current === null) return;
-    const from = drag.current;
-    drag.current = { x: event.clientX, y: event.clientY };
-    setPan((at) => ({ x: at.x + event.clientX - from.x, y: at.y + event.clientY - from.y }));
-  };
-  const actions = (
-    <>
-      <IconButton icon="minus" label="Zoom out" size="sm" onClick={() => setZoom((at) => clampZoom(at / ZOOM_STEP))} />
-      <span className="caption w-12 text-center text-muted-foreground">{Math.round(zoom * 100)}%</span>
-      <IconButton icon="plus" label="Zoom in" size="sm" onClick={() => setZoom((at) => clampZoom(at * ZOOM_STEP))} />
-      <IconButton icon="rotate-ccw" label="Reset zoom" size="sm" onClick={reset} />
-    </>
-  );
+function DiagramModal({ svg, onOpenChange }: { readonly svg: string; readonly onOpenChange: (open: boolean) => void }) {
+  const controller = useZoomPan();
   return (
-    <Modal open={open} onOpenChange={close} title="Diagram" description="A diagram from this chat; drag to pan" actions={actions}>
-      <div
-        className="flex min-h-0 flex-1 cursor-grab touch-none items-center justify-center overflow-hidden select-none active:cursor-grabbing"
-        onPointerDown={grab}
-        onPointerMove={move}
-        onPointerUp={release}
-        onPointerCancel={release}
-        onPointerLeave={release}
-      >
+    <Modal open onOpenChange={onOpenChange} title="Diagram" description="Pinch or scroll to zoom and drag to pan" actions={<ZoomPanControls controller={controller} />}>
+      <ZoomPanSurface controller={controller}>
         <div
           role="img"
           aria-label="Expanded diagram"
-          className="w-full shrink-0 origin-center p-4 [&_svg]:mx-auto [&_svg]:max-h-[calc(100vh-5rem)]"
-          style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
+          className="flex size-full items-center justify-center p-4 [&_svg]:max-h-full [&_svg]:max-w-full"
           dangerouslySetInnerHTML={{ __html: svg }}
         />
-      </div>
+      </ZoomPanSurface>
     </Modal>
   );
 }

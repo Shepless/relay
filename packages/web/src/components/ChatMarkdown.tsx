@@ -4,6 +4,7 @@ import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import remarkGfm from 'remark-gfm';
 import { Modal } from '../ui/modal';
+import { ExitPresence } from '../ui/presence';
 import { ChartBlock } from './ChartBlock';
 import { ChatCompare } from './ChatCompare';
 import { ChatTable } from './ChatTable';
@@ -15,6 +16,7 @@ import { MermaidBlock } from './MermaidBlock';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Spinner } from './relay/Icon';
+import { useZoomPan, ZoomPanControls, ZoomPanSurface } from './relay/ZoomPanSurface';
 
 interface ChatMarkdownProps {
   readonly text: string;
@@ -249,12 +251,21 @@ function ZoomImage({ src, alt }: { readonly src: string; readonly alt: string })
       <button type="button" aria-label={`Open ${alt || 'image'}`} onClick={() => setOpen(true)} className="block max-w-full cursor-zoom-in rounded-lg focus-visible:outline-2 focus-visible:outline-primary">
         <img src={src} alt={alt} className="max-h-80 max-w-full rounded-lg border object-contain" />
       </button>
-      <Modal open={open} onOpenChange={setOpen} title={alt || 'Image'} description="An image from this chat">
-        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-3">
+      <ExitPresence value={open ? src : null}>{(url) => <ImageModal src={url} alt={alt} onOpenChange={setOpen} />}</ExitPresence>
+    </>
+  );
+}
+
+function ImageModal({ src, alt, onOpenChange }: { readonly src: string; readonly alt: string; readonly onOpenChange: (open: boolean) => void }) {
+  const controller = useZoomPan();
+  return (
+    <Modal open onOpenChange={onOpenChange} title={alt || 'Image'} description="An image from this chat" actions={<ZoomPanControls controller={controller} />}>
+      <ZoomPanSurface controller={controller}>
+        <div className="flex size-full items-center justify-center p-3">
           <img src={src} alt={alt} className="max-h-full max-w-full object-contain" />
         </div>
-      </Modal>
-    </>
+      </ZoomPanSurface>
+    </Modal>
   );
 }
 

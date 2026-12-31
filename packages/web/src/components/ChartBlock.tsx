@@ -2,11 +2,13 @@ import { parseChartSpec, type ChartSpec } from '@relay-v3/contract';
 import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
+import { ExitPresence } from '../ui/presence';
 import { BlockFrame } from './CodeBlock';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { SegmentedControl } from './relay/SegmentedControl';
+import { useZoomPan, ZoomPanControls, ZoomPanSurface } from './relay/ZoomPanSurface';
 
 /** The chart-only palette is five colours; a sixth series wraps back to the first. */
 const SERIES_COUNT = 5;
@@ -54,7 +56,7 @@ export const ChartBlock = memo(function ChartBlock({ text }: { readonly text: st
 function useChart(spec: ChartSpec, height: number, onSelect: ((index: number) => void) | undefined) {
   const [view, setView] = useState<View>('chart');
   const [expanded, setExpanded] = useState(false);
-  const body = (tall: number) => (view === 'chart' ? <ChartView spec={spec} height={tall} onSelect={onSelect} /> : <ChartTable spec={spec} />);
+  const body = (shown: View, tall: number) => (shown === 'chart' ? <ChartView spec={spec} height={tall} onSelect={onSelect} /> : <ChartTable spec={spec} />);
   const unit = spec.unit !== undefined && spec.unit !== '' && <span className="shrink-0">({spec.unit})</span>;
   const title = <span className="flex min-w-0 items-center gap-1.5 pr-2"><span className="truncate font-medium text-foreground">{spec.title}</span>{unit}</span>;
   const controls = (
@@ -63,8 +65,37 @@ function useChart(spec: ChartSpec, height: number, onSelect: ((index: number) =>
       <Button variant="ghost" size="sm" onClick={() => setExpanded(true)} className="text-muted-foreground"><Icon name="maximize-2" size={14} /> Expand</Button>
     </span>
   );
-  const modal = <Modal open={expanded} onOpenChange={setExpanded} title={spec.title} description="A chart from this chat"><div className="min-h-0 flex-1 overflow-y-auto p-4">{body(420)}</div></Modal>;
-  return { drawn: body(height), title, controls, modal };
+  const modal = (
+    <ExitPresence value={expanded ? view : null}>
+      {(shown) => (
+        <ChartModal title={spec.title} view={shown} onOpenChange={setExpanded}>
+          {body(shown, 420)}
+        </ChartModal>
+      )}
+    </ExitPresence>
+  );
+  return { drawn: body(view, height), title, controls, modal };
+}
+
+function ChartModal({ title, view, onOpenChange, children }: {
+  readonly title: string;
+  readonly view: View;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly children: ReactNode;
+}) {
+  const controller = useZoomPan();
+  const chart = view === 'chart';
+  return (
+    <Modal open onOpenChange={onOpenChange} title={title} description="A chart from this chat" actions={chart && <ZoomPanControls controller={controller} />}>
+      {chart ? (
+        <ZoomPanSurface controller={controller}>
+          <div className="min-w-min p-4">{children}</div>
+        </ZoomPanSurface>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
+      )}
+    </Modal>
+  );
 }
 
 /**
