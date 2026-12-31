@@ -53,7 +53,23 @@ test('five-rule-eval keeps only surviving outside spans, including repeated call
     .toThrow('Guardrail findings exceed');
 });
 
+test('test and fixture paths exempt only outside uses', () => {
+  const code = 'import "db"; connect()';
+  for (const path of ['run.test.tsx', 'src/run.spec.js', 'src/run_test.go', 'test_run.py', 'run.fixture.ts',
+    'run.mock.ts', 'run.snap', '__tests__/a', 'src/test/a', 'tests/a', 'spec/a', 'specs/a', 'fixture/a',
+    'fixtures/a', '__fixtures__/a', '__snapshots__/a', 'testdata/a']) {
+    expect(check('', code, path), path).toEqual([]);
+  }
+  for (const path of ['contest/latest.ts', 'src/test_utils/run.ts', 'specimen/fixture.ts', 'build.config.js']) {
+    expect(check('', code, path), path).toMatchObject([{ rule: 'outside' }, { rule: 'outside' }]);
+  }
+  expect(check('', 'connect(); // compat: remove 2028-02-29', 'fixtures/migrations/001.ts'))
+    .toMatchObject([{ rule: 'migration' }, { rule: 'shim' }]);
+});
+
 test('each owner needs its exact committed type and real parents even without changes', () => {
+  expect(evaluateGuardrails({ complete: true, changes: [] }, [{ ...owner, paths: ['missing.test.ts'] }], tree, midnight))
+    .toEqual([{ rule: 'owner', job: owner.job, path: 'missing.test.ts' }]);
   for (const [path, mode] of [['setup', null], ['setup', '040000'], ['src/db', '100644'],
     ['src/db', '120000'], ['src', '120000'], ['src', '160000']] as const) {
     const modes = new Map(tree);
@@ -67,7 +83,7 @@ test('each owner needs its exact committed type and real parents even without ch
 
 test('pure roots check all resulting literal imports and calls even in owned tests and scripts', () => {
   const code = 'require("node:fs"); import "node:fs/promises"; global.fetch(url); Date.now(); new Date(); Math.random();';
-  for (const path of ['src/db/test.odd', 'src/db/run']) {
+  for (const path of ['src/db/run.test.odd', 'src/db/run']) {
     expect(check(code, code + '\nconnect(a); new Date(0); "fetch()"; // Date.now()', path))
       .toMatchObject(owner.pureRoots[0]!.forbiddenPatterns.map(pattern => ({ rule: 'pure', pattern })));
   }

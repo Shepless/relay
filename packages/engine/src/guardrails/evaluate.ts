@@ -1,6 +1,7 @@
 import type { SubsystemOwner } from '@relay-v3/contract';
 import type { readGuardInput } from '../git/guard-input';
 import { matchSource } from './match';
+import { isTestOrFixturePath } from './paths';
 
 type Input = Extract<Awaited<ReturnType<typeof readGuardInput>>, { complete: true }>;
 type Source = ReturnType<typeof matchSource>;
@@ -192,8 +193,9 @@ function addRule(rules: Rules, pattern: string, owner: SubsystemOwner) {
 function rulesFor(path: string, owners: readonly SubsystemOwner[]) {
   const outside = new Map<string, SubsystemOwner[]>();
   const pure = new Map<string, SubsystemOwner[]>();
+  const checkOutside = !isTestOrFixturePath(path);
   for (const owner of owners) {
-    if (!owner.paths.some(p => p.endsWith('/') ? path.startsWith(p) : path === p)) {
+    if (checkOutside && !owner.paths.some(p => p.endsWith('/') ? path.startsWith(p) : path === p)) {
       for (const pattern of owner.protectedPatterns) addRule(outside, pattern, owner);
     }
     const forbidden = owner.pureRoots.filter(root => path.startsWith(root.path)).flatMap(root => root.forbiddenPatterns);

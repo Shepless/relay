@@ -18,6 +18,9 @@ test('owner-draft-scanner distinguishes deferral, unrecognized code and scan fai
   writeFileSync(join(repo, 'image'), Buffer.from([255, 216, 255]));
   symlinkSync('README.md', join(repo, 'link'));
   commit(repo, {
+    'src/pay.test.ts': 'bank.debit()', 'fixtures/sample.py': 'client.send()',
+    'vite.config.ts': 'defineConfig()', 'deploy/Dockerfile.dev': 'build()', 'docker-compose.yml': 'run()',
+    ...Object.fromEntries(['html', 'css', 'scss', 'svg', 'json', 'yaml', 'toml', 'xml'].map(ext => ['app.' + ext, 'render()'])),
     'shared.txt': '', 'README.md': 'example()', '.gitignore': 'ignored()', binary: 'x\0image()',
     'relay.environment.json': '{}', '.relay/release.json': '{}', 'relay-settings.json': '{}',
     '.github/CODEOWNERS': '* @team', '.gitlab/issue_templates/bug.md': 'report()',
@@ -35,6 +38,23 @@ test('owner-draft-scanner distinguishes deferral, unrecognized code and scan fai
   ]);
   expect(await draftOwners(repo, '0'.repeat(40))).toMatchObject({ hasCode: null, rows: [], error: expect.any(String) });
   await expect(draftOwners(repo, 'HEAD', AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+test('ordinary calls and test imports count as code without crowding out subsystem hints', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  onTestFinished(cleanup);
+  const noise = [
+    'import "vitest"; import "jest"; import "node:test"; import pytest',
+    'new Set(); new Map(); new WeakMap(); new WeakSet(); new Date(); new Error(); new RegExp(); new Promise(); new URL();',
+    'JSON.parse(); Object.keys(); Array.from(); Math.min(); Number.isFinite(); String.raw(); Boolean(); console.log();',
+    'setTimeout(); clearTimeout(); setInterval(); clearInterval(); vi.fn(); jest.mock(); expect(); describe(); test(); it();',
+    'beforeEach(); afterEach(); beforeAll(); afterAll();',
+  ].join('\n');
+  commit(repo, { 'shared.txt': '', 'src/run.ts': noise });
+  expect(await draftOwners(repo)).toEqual({ hasCode: true, rows: [] });
+  const calls = Array.from({ length: 64 }, (_, i) => 'vi.helper' + i + '()');
+  commit(repo, { 'src/run.ts': [...calls, 'billing.charge()'].join('; '), 'src/run.spec.ts': 'mock.load()' });
+  expect((await draftOwners(repo)).rows).toMatchObject([{ paths: ['src/'], protectedPatterns: ['billing.charge('] }]);
 });
 
 test('owner-draft-scanner spreads bounded, witnessed proposals across a pinned tree', async ({ onTestFinished }) => {

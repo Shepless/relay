@@ -11,6 +11,7 @@ test('owners-lookup-service pages one live job, binds cursors to content and ref
   const list = { rev: 1, rows: [io, { ...io, id: 'other', job: 'Other', paths: ['other/', 'io/asset.bin'], protectedPatterns: ['send('] }] };
   const base = commit(repo, {
     'io/asset.bin': '\0'.repeat(3 * 1024 * 1024),
+    'io2/client.test.ts': 'open()', 'fixtures/client.ts': 'open()',
     'io/run': 'open()', 'io2/client.ts': 'send()', removed: 'open()', '.gitignore': 'ignored\n',
   });
   unlinkSync(join(repo, 'removed'));
