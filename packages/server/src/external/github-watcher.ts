@@ -255,7 +255,7 @@ export class GithubWatcher {
     const queued = store.githubPulls.recordObservation(due.projectId, due.prNumber, {
       headSha: status.headOid, ci, review, conflict, summary: { conflicting, state: status.state, detail, finalAt },
       nextAt,
-    }, { repo, baselineReview: isHistory(due, status) });
+    }, { identity: due.identity, baselineReview: isHistory(due, status) });
     return queued ? 'queued' : 'continue';
   }
 
@@ -305,7 +305,7 @@ export class GithubWatcher {
     const { store, now } = this.options;
     store.githubPulls.recordObservation(due.projectId, due.prNumber, {
       headSha: null, ci: null, review: null, conflict: null, summary: { conflicting: null, state: 'GONE', detail: null }, nextAt: now() + GONE_POLL_MS,
-    }, { repo: due.repo });
+    }, { identity: due.identity });
   }
 
   /** Counts a failure for each of `pulls`; a rate limit also holds back every other request until its reset. */
@@ -314,7 +314,7 @@ export class GithubWatcher {
     const limited = failure.code === 'rate_limited';
     for (const due of pulls) {
       const wait = Math.min(BACKOFF_MAX_MS, Math.max(backoffMs(due.failures), limited && resetAt !== null ? resetAt - now() : 0));
-      store.githubPulls.recordFailure(due.projectId, due.prNumber, now() + wait);
+      store.githubPulls.recordFailure(due, now() + wait);
       if (limited) this.pausedUntil = Math.max(this.pausedUntil, now() + wait);
     }
     console.error(`relay-server: GitHub watcher: ${failure.message}`);

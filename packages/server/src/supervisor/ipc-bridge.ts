@@ -139,9 +139,8 @@ export class EngineLink {
       }
       this.pendingPulls = undefined;
     } else if (githubRepo !== undefined) {
-      if (this.pendingPulls) store.githubPulls.discardPullPages(this.projectId);
-      this.pendingPulls = undefined;
       store.githubPulls.setProjectRepo(this.projectId, githubRepo);
+      this.pendingPulls = undefined;
     }
     writeSummary(store, this.projectId, summary);
   }

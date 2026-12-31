@@ -1,16 +1,34 @@
 import { withinBudget } from '@relay-v3/storage/testing';
-import { expect, test } from 'vitest';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, expect, onTestFinished, test } from 'vitest';
+import { GlobalStore, openConnection } from '../index';
 import { migratedGlobalDb, storeAt } from './fixture';
 
 const DAY = 86_400_000;
 const pull = (prNumber: number, title = `PR ${prNumber}`) => ({ repo: 'o/r', prNumber, prKind: 'slice', localId: `s${prNumber}`, title, url: `https://github.com/o/r/pull/${prNumber}`, branch: `relay/s${prNumber}` }) as const;
 const seen = (over: Partial<{ ci: string | null; review: string | null; conflict: string | null; nextAt: number }> = {}) => ({ headSha: 'abc', ci: null, review: null, conflict: null, summary: { checks: 1 }, nextAt: 100, ...over });
 
-function setup() {
+const dir = mkdtempSync(join(tmpdir(), 'github-pulls-'));
+const template = join(dir, 'template.db');
+beforeAll(() => {
   const db = migratedGlobalDb();
+  db.prepare('VACUUM INTO ?').run(template);
+  db.close();
+});
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+function setup() {
+  const path = join(mkdtempSync(join(dir, 'case-')), 'global.db');
+  copyFileSync(template, path);
+  const conn = openConnection(path);
+  const { db } = conn;
+  onTestFinished(() => db.close());
   const clock = { now: 1000 };
   const announced: (readonly [string, string | number])[] = [];
-  const store = storeAt(db, clock, announced);
+  conn.onChange(({ table, entityId }) => announced.push([table, entityId]));
+  const store = new GlobalStore(conn, () => clock.now);
   for (const id of ['p1', 'p2']) store.projects.add({ id, name: id, path: `/w/${id}`, position: 1 });
   announced.length = 0;
   /** What was announced as `github_pulls` since the last look, then forgets it. */
@@ -56,16 +74,20 @@ test('sync links each project\'s reported set, unlinks what is no longer reporte
 });
 
 test('due checks respect failure backoff and commit terminal observations with their pending sync generation', async () => {
-  const { clock, pulls, db } = setup();
+  const { clock, pulls, db, told } = setup();
   pulls.syncProjectPulls('p1', [pull(1), pull(2), pull(3)]);
   pulls.recordObservation('p1', 1, seen({ nextAt: 500 }));
-  pulls.recordFailure('p1', 2, 300);
-  pulls.recordFailure('p1', 2, 400);
+  const second = pulls.listDue(0, 1)[0]!;
+  told();
+  pulls.recordFailure(second, 300);
+  pulls.recordFailure(second, 400);
+  expect(told()).toEqual(['p1#2']);
   expect(pulls.listDue(1000, 10).map((d) => [d.prNumber, d.failures])).toEqual([[3, 0], [2, 2], [1, 0]]);
   expect(pulls.listDue(1000, 1)).toHaveLength(1);
   expect(pulls.listDue(450, 10).map((d) => d.prNumber)).toEqual([3, 2]);
 
-  pulls.recordObservation('p1', 2, seen({ nextAt: 9000 }));
+  pulls.recordObservation('p1', 2, seen({ nextAt: 9000 }), second);
+  expect(told()).toEqual(['p1#2']);
   expect(db.prepare('SELECT failures, last_checked_at AS at, head_sha AS sha, summary_json AS s FROM github_pulls WHERE pr_number = 2').get()).toEqual({ failures: 0, at: 1000, sha: 'abc', s: '{"checks":1}' });
 
   const terminal = { ...seen(), summary: { state: 'CLOSED' } };
@@ -79,12 +101,18 @@ test('due checks respect failure backoff and commit terminal observations with t
   pulls.syncProjectPulls('p1', [pull(1)]);
   expect(pulls.listDue(10_000, 10).map((d) => d.prNumber)).toEqual([2, 3, 1]); // 2 and 3 were unlinked, so due now
 
+  pulls.recordObservation('p1', 2, terminal, second);
+  pulls.recordFailure(second, 9999);
+  expect(pulls.listDue(0, 1)[0]).toMatchObject({ prNumber: 2, failures: 0 });
   pulls.recordObservation('p1', 2, terminal); // no longer linked
   pulls.recordObservation('p1', 1, terminal, { repo: 'old/repo' });
   expect(storeAt(db, clock).pendingHandoffs.claimPulls()).toEqual([]);
   pulls.recordObservation('p1', 1, terminal);
   pulls.recordObservation('p1', 1, terminal);
-  const recovered = storeAt(db, clock).pendingHandoffs;
+  // A new connection must recover the committed sync even if the watcher never delivered its callback.
+  const restart = openConnection(db.location()!);
+  onTestFinished(() => restart.db.close());
+  const recovered = new GlobalStore(restart, () => clock.now).pendingHandoffs;
   const identity = { projectId: 'p1', repo: 'o/r', prNumber: 1 };
   expect(recovered.claimPulls()).toEqual([{ ...identity, generation: 1 }]);
   pulls.recordObservation('p1', 1, { ...seen(), summary: { state: 'OPEN' } });
@@ -167,9 +195,16 @@ test('an engine\'s own pull request takes over a claim made in another project a
   pulls.setProjectRepo('p1', 'o/r');
   pulls.claimAuthored([claim(5)]);
   told();
-  pulls.syncProjectPulls('p2', [{ ...pull(5), repo: 'O/R' }]);
+  db.exec(`CREATE TEMP TRIGGER reject_transfer BEFORE INSERT ON github_pulls
+    BEGIN SELECT RAISE(ABORT, 'transfer failed'); END`);
+  expect(() => pulls.syncProjectPulls('p2', [pull(5)], undefined, 'o/r')).toThrow('transfer failed');
+  expect(pulls.watchedRepos().map(row => row.projectId)).toEqual(['p1']);
+  expect(held(db)).toMatchObject([{ p: 'p1' }]);
+  expect(told()).toEqual([]);
+  db.exec('DROP TRIGGER reject_transfer');
+  pulls.syncProjectPulls('p2', [{ ...pull(5), repo: 'O/R' }], undefined, 'o/r');
   expect(held(db)).toEqual([{ p: 'p2', n: 5, kind: 'slice', adopted: null, r: null }]);
-  expect(told()).toEqual(['p2']);
+  expect(told()).toEqual(['p1', 'p2']);
   pulls.syncProjectPulls('p2', [{ ...pull(5), repo: 'o/R' }]);
   expect(told()).toEqual([]);
 });
@@ -196,25 +231,55 @@ test('owning revives a resolved row with its dismissals, refuses one watched els
   expect(held(db)).toHaveLength(2);
 });
 
-test('switching alerts off resolves every row of the project and watching again starts fresh', () => {
-  const { clock, pulls, db } = setup();
+test('explicit disconnect clears even reported links and announces removal once', () => {
+  const { pulls, db, told } = setup();
   pulls.setProjectRepo('p1', 'o/r');
   pulls.syncProjectPulls('p1', [pull(1)]);
   pulls.adopt('p1', claim(2));
   pulls.setProjectRepo('p1', 'o/r');
   expect(held(db).map((r) => r.r)).toEqual([null, null]);
-  clock.now = 2000;
-  pulls.setProjectRepo('p1', null);
-  expect(held(db).map((r) => r.r)).toEqual([2000, 2000]);
+  told();
+  pulls.syncProjectPulls('p1', [pull(1)], undefined, null);
+  expect(told()).toEqual(['p1']);
+  expect(held(db)).toEqual([]);
   expect(pulls.watchedRepos()).toEqual([]);
-  expect(pulls.listDue(10_000, 10)).toEqual([]);
-  // rows reported before the project's repository was ever recorded: alerts-off clears them, watching that repository keeps them
+  // A project can report links before the remote is readable.
   pulls.syncProjectPulls('p2', [pull(3)]);
   pulls.setProjectRepo('p2', null);
-  expect(held(db).map((r) => r.r)).toEqual([2000, 2000, 2000]);
+  expect(held(db)).toEqual([]);
   pulls.syncProjectPulls('p2', [pull(3)]);
+  const beforeWatch = pulls.listDue(0, 1)[0]!;
   pulls.setProjectRepo('p2', 'O/R');
-  expect(held(db).map((r) => r.r)).toEqual([2000, 2000, null]);
+  pulls.recordObservation('p2', 3, seen(), beforeWatch);
+  expect(pulls.listDue(0, 1)).toMatchObject([{ projectId: 'p2', prNumber: 3, firstCheck: true }]);
+});
+
+test('same-number replacement drops old ownership, dismissals and pending work and rejects late results', () => {
+  const { pulls, store, told } = setup();
+  pulls.setProjectRepo('p1', 'o/r');
+  pulls.adopt('p1', claim(1));
+  pulls.syncProjectPulls('p1', [pull(1)]);
+  const old = pulls.listDue(0, 1)[0]!;
+  pulls.recordObservation('p1', 1, { ...seen({ ci: 'red' }), summary: { state: 'MERGED' } }, old);
+  pulls.dismissAlert('p1', 1, 'ci', 'red');
+  pulls.recordFailure(old, 9999);
+  told();
+
+  const repo = 'other/repo';
+  const replacement = { ...pull(1), ...claim(1, repo) };
+  pulls.syncProjectPulls('p1', [replacement, pull(2), { ...pull(3), repo }], undefined, repo);
+  expect(told()).toEqual(['p1']);
+  for (const state of ['OPEN', 'GONE', 'CLOSED']) {
+    pulls.recordObservation('p1', 1, { ...seen({ review: 'late' }), summary: { state } }, { identity: old.identity });
+  }
+  pulls.recordFailure(old, 9999);
+  expect(told()).toEqual([]);
+  expect(store.pendingHandoffs.claimPulls()).toEqual([]);
+  expect(pulls.listDue(0, 10)).toMatchObject([{
+    repo, prNumber: 1, linked: true, adopted: false, failures: 0, firstCheck: true, ci: null, summaryJson: '{}',
+  }]);
+  pulls.recordObservation('p1', 1, seen({ ci: 'red' }));
+  expect(pulls.listActiveAlerts()).toMatchObject([{ url: replacement.url, fingerprint: 'red' }]);
 });
 
 test('a pull request the engine stops reporting is looked at now with its first-look and takeover facts, and a baseline review is dismissed in the same write', () => {
@@ -260,8 +325,8 @@ test('a nudge makes matching open pull requests due now by number, head commit o
   const { pulls, db, told } = setup();
   pulls.syncProjectPulls('p1', [pull(1), pull(2), pull(3), pull(4)]);
   for (const n of [1, 2, 3, 4]) pulls.recordObservation('p1', n, { ...seen({ nextAt: 5000 }), headSha: n === 3 ? 'sha3' : `h${n}` });
-  pulls.recordFailure('p1', 4, 6000);
-  pulls.syncProjectPulls('p2', [{ ...pull(1), repo: 'x/y' }]);
+  pulls.recordFailure(pulls.listDue(5000, 4)[3]!, 6000);
+  pulls.syncProjectPulls('p2', [{ ...pull(1), ...claim(1, 'x/y') }]);
   pulls.recordObservation('p2', 1, seen({ nextAt: 5000 }));
   told();
   const dueAt = () => db.prepare('SELECT pr_number AS n, next_at AS at FROM github_pulls WHERE project_id = ? ORDER BY pr_number').all('p1').map((r) => `${r.n}:${r.at}`);
