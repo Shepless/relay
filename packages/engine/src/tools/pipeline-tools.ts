@@ -153,9 +153,19 @@ const FORGET_CONSENT = 'DELETE FROM standing_consents WHERE key = ?';
 const SETUP_ITEMS = { check: 'The project check', release: 'How the project is released', rules: 'House rules', docs: 'Living Docs' } as const;
 type SetupId = keyof typeof SETUP_ITEMS;
 
-type LeadCursor = InboxCursor
+type HostCursor =
   | { source: 'host'; position: NonNullable<HostInput<'host.inbox'>['after']> }
   | { source: 'hostSnoozed'; position: NonNullable<HostInput<'host.inbox'>['snoozedAfter']> };
+type LeadCursor = InboxCursor | HostCursor;
+
+async function readHostInbox(hostInbox: PipelineToolPlaces['hostInbox'], after?: HostCursor) {
+  const input = !after ? {} : after.source === 'host' ? { after: after.position } : { snoozedAfter: after.position };
+  try {
+    return await hostInbox?.(input);
+  } catch {
+    return null;
+  }
+}
 
 async function leadInbox({ conn, hostInbox, projectId }: PipelineToolPlaces, now: () => number, after?: LeadCursor) {
   const hostPage = after && 'position' in after;
@@ -169,18 +179,18 @@ async function leadInbox({ conn, hostInbox, projectId }: PipelineToolPlaces, now
   const page = { items, snoozed, more, counts };
   if (after && !hostPage) return { ...page, incomplete: false };
 
-  const input = !after ? {} : after.source === 'host' ? { after: after.position } : { snoozedAfter: after.position };
-  const remote = await hostInbox?.(input).catch(() => null);
+  const remote = await readHostInbox(hostInbox, after);
   if (!remote) return { ...page, incomplete: true };
   // The host returns both lists on every read. Only advance the requested one on subsequent pages.
-  if (after?.source !== 'hostSnoozed') {
+  const source = after?.source;
+  if (source !== 'hostSnoozed') {
     items.push(...remote.items.map(({ item, projectId, ...pull }) => ({ ...item, projectId, ...pull })));
     items.sort(compareInboxItems);
     // All host decisions are High. Like the project view, count the full list only on the first page.
     counts.high += after ? remote.items.length : remote.counts.open;
     if (remote.next) more.push({ source: 'host', position: remote.next });
   }
-  if (after?.source !== 'host') {
+  if (source !== 'host') {
     snoozed.push(...remote.snoozed.map(({ item, projectId, until }) => ({ item: { ...item, projectId }, until })));
     snoozed.sort((a, b) => a.until - b.until || compareInboxItems(a.item, b.item));
     if (remote.snoozedNext) more.push({ source: 'hostSnoozed', position: remote.snoozedNext });
