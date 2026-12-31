@@ -80,16 +80,18 @@ interface Candidate {
   readonly hash: string | null;
 }
 
+function hasUnclaimedApproval({ state, approval }: ReturnType<typeof payloadOf>): boolean {
+  return (state === 'answered' || state === 'skipped') && typeof approval === 'object' && approval !== null
+    && (!('settledAt' in approval) || approval.settledAt == null);
+}
+
 function cardStatus(readBlob: ReadBlob, { payload, hash, hidden }: Candidate): 'transfer' | 'blocked' | 'settled' {
   try {
     const card = payloadOf(hash === null ? payload : readBlob(hash));
     if ((card.state ?? 'open') === 'open') {
       return !hidden && typeof card.title === 'string' && card.title.trim() ? 'transfer' : 'blocked';
     }
-    const { approval } = card;
-    if ((card.state === 'answered' || card.state === 'skipped') && typeof approval === 'object' && approval !== null
-      && (!('settledAt' in approval) || approval.settledAt == null)) return 'blocked';
-    return 'settled';
+    return hasUnclaimedApproval(card) ? 'blocked' : 'settled';
   } catch {
     // An unreadable card must keep the original owner wait in place.
     return 'blocked';
