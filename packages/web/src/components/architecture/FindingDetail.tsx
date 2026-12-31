@@ -53,7 +53,7 @@ function Decision({ issue, head, pending, onWrite, op }: Pick<Props, 'issue' | '
 export function FindingDetail(props: Props) {
   const { issue, head, onAskLead, onProtect, onOpenFile, changedPaths, onWrite, onEvidence, pending } = props;
   const { details, status, where } = issue;
-  return <article key={issue.id + status} className="min-w-0 space-y-4 p-4 text-sm leading-5 wrap-anywhere max-md:[&_button]:min-h-11 max-md:[&_input]:min-h-11">
+  return <article key={issue.id + status} className="min-w-0 space-y-4 p-4 text-sm leading-5 wrap-anywhere">
     <header>
       <h2 className="text-lg font-semibold">{issue.title}</h2>
       <p className="text-muted-foreground">{issue.kind}{issue.needsRecheck && ' · Needs recheck'}</p>

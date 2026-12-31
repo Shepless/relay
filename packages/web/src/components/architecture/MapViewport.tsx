@@ -80,6 +80,6 @@ function MapPage({ layout, onNext, ...actions }: MapProps) {
   return <section aria-label="System map" className="flex min-h-0 min-w-0 flex-1 flex-col">
     {mobile ? <MobileSystemMap {...props} /> :
       <ReactFlowProvider><Desktop {...props} /></ReactFlowProvider>}
-    {layout.nextCursor && <Button className="max-md:min-h-11" onClick={() => onNext(layout.nextCursor!)}>Next map page</Button>}
+    {layout.nextCursor && <Button onClick={() => onNext(layout.nextCursor!)}>Next map page</Button>}
   </section>;
 }

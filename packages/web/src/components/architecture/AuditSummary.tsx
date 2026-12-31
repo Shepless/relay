@@ -62,7 +62,7 @@ function Heading({ head, pending, onWrite }: Props) {
 
 export function AuditSummary(props: Props) {
   const { head, selected, onSelect, onDismiss } = props;
-  return <section className="space-y-2 px-4 py-3 text-xs wrap-anywhere md:text-sm max-md:[&_button]:min-h-11">
+  return <section className="space-y-2 px-4 py-3 text-xs wrap-anywhere md:text-sm">
     {head.upgradeNotice && <div className="flex items-center justify-between gap-2 rounded-md bg-secondary p-2">
       {head.upgradeNotice}<Button variant="ghost" onClick={onDismiss}>Dismiss</Button>
     </div>}

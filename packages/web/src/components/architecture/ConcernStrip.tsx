@@ -31,7 +31,7 @@ export function ConcernStrip({ concerns, selectedId, onSelect, onMore }: {
           {!!breaks && <span className="block text-xs text-destructive">Bypassed ({breaks} {breaks === 1 ? 'break' : 'breaks'})</span>}
         </button>;
       })}
-      {onMore && <Button className="max-md:min-h-11" onClick={onMore}>More concerns</Button>}
+      {onMore && <Button onClick={onMore}>More concerns</Button>}
     </div>
     {selected && <p className="basis-full text-xs wrap-anywhere text-muted-foreground">
       {selected.responsibility} · {selected.explanation} Checked {selected.checkedModules} of {selected.totalModules} modules.
