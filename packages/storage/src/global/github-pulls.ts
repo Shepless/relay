@@ -1,4 +1,5 @@
 import type { EngineToServer, InboxItem } from '@relay-v3/contract';
+import { hash } from 'node:crypto';
 import type { SqlConnection } from '../migrations/runner';
 import { PendingHandoffs } from './pending-handoffs';
 import { writeOne } from './write';
@@ -9,6 +10,7 @@ const pullKey = (projectId: string, prNumber: number) => `${projectId}#${prNumbe
 /** How long a resolved pull request is kept (so a reopened one keeps its dismissals) before it is pruned. */
 const RESOLVED_RETENTION_MS = 14 * DAY_MS;
 
+const LINKED_LIMIT = 100; // One sync.summary page.
 const OWNERS_LIMIT = 100;
 /**
  * GitHub treats repository names as case-insensitive, so every write and lookup goes through this one function: a report
@@ -133,6 +135,30 @@ function dismissalSql(kind: PullAlertKind, undo: boolean): string {
 // Older summaries have only the last poll time. Preserve that value on their first unchanged refresh.
 const alertTime = (kind: PullAlertKind) => `coalesce(summary_json->>'$.alertTimes.${kind}', last_checked_at, 0)`;
 const alertTimes = ALERT_KINDS.map(kind => `${alertTime(kind)} AS ${kind}At`).join(', ');
+const evidenceJson = (source: 'summary_json' | '?') => `json_remove(${source}, '$.alertTimes', '$.finalAt')`;
+const currentPull = `ON g.project_id = w.project_id AND g.repo = w.repo
+  WHERE w.project_id = ? AND g.resolved_at IS NULL`;
+const pullEvidence = `g.repo, g.pr_number AS prNumber, g.head_sha AS headSha,
+  g.ci_fingerprint AS ci, g.review_fingerprint AS review, g.conflict_fingerprint AS conflict,
+  g.failures > 0 AS stale, ${evidenceJson('summary_json')} AS summaryJson`;
+
+type EvidenceRow = Pick<DuePull, 'repo' | 'prNumber' | 'ci' | 'review' | 'conflict' | 'summaryJson'> & {
+  headSha: string | null;
+  stale: number;
+};
+
+function compactEvidence({ summaryJson, ci, review, conflict, stale, ...link }: EvidenceRow & Pick<OpenPull, 'prKind' | 'localId'>) {
+  const summary = JSON.parse(summaryJson) as { state?: unknown; conflicting?: unknown } | null;
+  const state = summary?.state;
+  return {
+    ...link, stale: Boolean(stale),
+    state: state === 'OPEN' || state === 'CLOSED' || state === 'MERGED' || state === 'GONE' ? state : null,
+    conflicting: typeof summary?.conflicting === 'boolean' ? summary.conflicting : null,
+    ciFailed: ci !== null, reviewActivity: review !== null,
+    evidenceRevision: hash('sha256', JSON.stringify([link.repo, link.headSha, ci, review, conflict, stale, summaryJson])),
+  };
+}
+
 const alertSummary = "json_remove(summary_json, '$.alertTimes') AS summaryJson";
 
 const active = (kind: PullAlertKind) => `${kind}_fingerprint IS NOT NULL AND ${kind}_fingerprint IS NOT ${kind}_dismissed`;
@@ -315,6 +341,24 @@ export class GithubPullsStore {
     });
   }
 
+  /** Keep the limit on linked rows even when other projects share the repository. */
+  linkedSummary(projectId: string) {
+    const rows = this.conn.prepare(`SELECT ${pullEvidence}, g.pr_kind AS prKind, g.local_id AS localId
+      FROM github_project_repos w JOIN github_pulls g INDEXED BY github_pulls_linked ${currentPull}
+      AND g.pr_kind IS NOT NULL ORDER BY g.pr_number LIMIT ?`)
+      .all(projectId, LINKED_LIMIT + 1) as unknown as (EvidenceRow & Pick<OpenPull, 'prKind' | 'localId'>)[];
+    return { pulls: rows.slice(0, LINKED_LIMIT).map(compactEvidence), partial: rows.length > LINKED_LIMIT };
+  }
+
+  /** Selected evidence can be outside the linked window, including a hand-owned pull request. */
+  pullStatus(projectId: string, repo: string, prNumber: number) {
+    if (!Number.isSafeInteger(prNumber) || prNumber < 1) return undefined;
+    const row = this.conn.prepare(`SELECT ${pullEvidence}, g.title, g.url, g.branch
+      FROM github_project_repos w JOIN github_pulls g ${currentPull}
+      AND w.repo = ? AND g.pr_number = ?`).get(projectId, repoKey(repo), prNumber) as (EvidenceRow & ClaimedPull) | undefined;
+    return row && { ...row, stale: Boolean(row.stale) };
+  }
+
   /** Who holds each of up to 100 pull requests of `repo`, in one indexed query. */
   ownersOf(repo: string, prNumbers: readonly number[]): PullOwner[] {
     if (prNumbers.length > OWNERS_LIMIT) throw new RangeError(`ownersOf takes at most ${OWNERS_LIMIT} pull requests`);
@@ -357,7 +401,7 @@ export class GithubPullsStore {
       const prior = this.conn
         .prepare(`SELECT ${watchIdentity} AS identity, g.repo, pr_kind, sync_generation, failures, summary_json->>'state' AS state, ${alertTimes},
           head_sha, review_dismissed,
-          json_remove(summary_json, '$.alertTimes', '$.finalAt') <> json_remove(?, '$.alertTimes', '$.finalAt') AS evidenceChanged,
+          ${evidenceJson('summary_json')} <> ${evidenceJson('?')} AS evidenceChanged,
           ci_fingerprint AS ci, review_fingerprint AS review, conflict_fingerprint AS conflict
           ${openWatchedPulls} AND g.project_id = ? AND g.pr_number = ?`)
         .get(evidence, projectId, prNumber);

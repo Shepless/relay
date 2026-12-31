@@ -36,6 +36,18 @@ function setup() {
   return { db, clock, pulls: store.githubPulls, store, told, announced };
 }
 
+function measurePlans(db: ReturnType<typeof setup>['db'], clock: { now: number }) {
+  const plans: string[] = [];
+  const measured = new GlobalStore({
+    ...plainConnection(db),
+    prepare(sql) {
+      plans.push(db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail).join('\n'));
+      return db.prepare(sql);
+    },
+  }, () => clock.now).githubPulls;
+  return { plans, measured };
+}
+
 test('sync links each project\'s reported set, unlinks what is no longer reported, reopens returned ones and prunes resolved rows after fourteen days, announcing only a change', () => {
   const { clock, pulls, db, told } = setup();
   pulls.syncProjectPulls('p1', [pull(1), pull(2)]);
@@ -136,14 +148,7 @@ test('a dismissed alert stays hidden until its fingerprint changes, can be resto
     INSERT INTO github_pulls (project_id, repo, pr_number, title, url, branch, resolved_at, ci_fingerprint, ci_dismissed)
     SELECT 'p1', 'o/r', n, '', '', '', CASE WHEN n%3 = 0 THEN 1 END,
       CASE WHEN n%3 <> 1 THEN 'red' END, CASE WHEN n%3 = 2 THEN 'red' END FROM numbers`);
-  const plans: string[] = [];
-  const measured = new GlobalStore({
-    ...plainConnection(db),
-    prepare(sql) {
-      plans.push(db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail).join('\n'));
-      return db.prepare(sql);
-    },
-  }, () => clock.now).githubPulls;
+  const { plans, measured } = measurePlans(db, clock);
   expect(measured.listActiveAlerts()).toHaveLength(4);
   expect(measured.listActiveAlerts('p1').map(a => a.kind)).toEqual(['ci', 'conflict', 'review']);
   expect(measured.dismissAlert('p1', 1, 'ci', 'stale')).toBe(false);
@@ -306,6 +311,9 @@ test('same-number replacement drops old ownership, dismissals and pending work a
   pulls.syncProjectPulls('p2', [pull(2)], undefined, 'o/r');
   pulls.recordObservation('p2', 2, seen({ ci: 'old' }));
   db.prepare("UPDATE github_project_repos SET repo = ? WHERE project_id = 'p2'").run(repo);
+  expect(pulls.pullStatus('p2', 'o/r', 2)).toBeUndefined();
+  expect(pulls.pullStatus('p2', repo, 2)).toBeUndefined();
+  expect(pulls.linkedSummary('p2').pulls).toEqual([]);
   clock.now++;
   told();
   expect(pulls.listDue(clock.now, 10).map(row => row.projectId)).toEqual(['p1']);
@@ -355,6 +363,46 @@ test('owners of a page of pull requests are read in one query without a scan, an
     .map((row) => String(row.detail));
   expect(plan.join('\n')).toContain('USING INDEX github_pulls_repo');
   expect(plan.join('\n')).not.toMatch(/SCAN github_pulls/);
+});
+
+test('linked-pr-summary-query and point-pr-lookup keep the linked window compact and overflow detail reachable', () => {
+  const { pulls, db, clock } = setup();
+  pulls.syncProjectPulls('p1', Array.from({ length: 101 }, (_, i) => pull(3001 + i)), undefined, 'o/r');
+  pulls.syncProjectPulls('p2', [pull(3101, 'Other project')], undefined, 'o/r');
+  db.exec(`WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n < 3000)
+    INSERT INTO github_pulls (project_id, repo, pr_number, title, url, branch, pr_kind, local_id, resolved_at)
+    SELECT 'p1', 'o/r', n, '', '', '', 'slice', 'old', 1 FROM numbers
+    UNION ALL SELECT 'p2', 'o/r', n, '', '', '', 'slice', 's' || n, NULL FROM numbers WHERE n > 1
+    UNION ALL SELECT 'p1', 'o/r', 4000 + n, '', '', '', NULL, NULL, NULL FROM numbers`);
+  pulls.adopt('p1', claim(1));
+  const observe = (body: string) => pulls.recordObservation('p1', 3001, {
+    ...seen({ review: 'same' }), summary: { state: 'OPEN', detail: { items: [{ body }] }, finalAt: clock.now },
+  });
+  observe('first');
+  const { plans, measured } = measurePlans(db, clock);
+  const page = measured.linkedSummary('p1');
+  expect(page.partial).toBe(true);
+  expect(page.pulls.map(row => row.prNumber)).toEqual(Array.from({ length: 100 }, (_, i) => 3001 + i));
+  expect(page.pulls[0]).toEqual({
+    repo: 'o/r', prNumber: 3001, prKind: 'slice', localId: 's3001', state: 'OPEN', headSha: 'abc',
+    stale: false, conflicting: null, ciFailed: false, reviewActivity: true, evidenceRevision: expect.any(String),
+  });
+  expect(measured.pullStatus('p1', 'O/R', 3101)).toMatchObject({ title: 'PR 3101', prNumber: 3101 });
+  expect(plans).toEqual([
+    expect.stringContaining('SEARCH g USING INDEX github_pulls_linked (project_id=? AND repo=?)'),
+    expect.stringMatching(/SEARCH g .*project_id=\? AND pr_number=\?/),
+  ]);
+  expect(plans.join('\n')).not.toMatch(/SCAN|TEMP B-TREE/);
+  expect(pulls.pullStatus('p1', 'other/repo', 3101)).toBeUndefined();
+  expect(pulls.pullStatus('p1', 'o/r', 2)).toBeUndefined();
+  clock.now++;
+  observe('first');
+  expect(pulls.linkedSummary('p1')).toEqual(page);
+  observe('edited');
+  expect(pulls.linkedSummary('p1').pulls[0]?.evidenceRevision).not.toBe(page.pulls[0]?.evidenceRevision);
+  expect(pulls.pullStatus('p1', 'o/r', 3001)?.summaryJson).toContain('edited');
+  pulls.resolve('p1', 3101);
+  expect(pulls.linkedSummary('p1').partial).toBe(false);
 });
 
 test('a nudge makes matching open pull requests due now by number, head commit or whole repository, skips rows in backoff, announces nothing and uses the repository index', () => {
