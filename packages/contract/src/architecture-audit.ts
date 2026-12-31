@@ -1,3 +1,4 @@
+import { subsystemOwnerId } from './engineering';
 import { limited } from './environment';
 import { AUDIT_REASONS } from './owner-problems';
 import { anyOf, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from './schema';
@@ -36,6 +37,13 @@ const page = <T>(item: Schema<T>) => refine(object({ items: limited(item, maxPag
   return null;
 });
 const ids = refine(page(id), (p) => new Set(p.items).size === p.items.length ? null : 'duplicate ID');
+// Standalone reads can be on the last page even when total exceeds the page size.
+const firstPage = <T extends { items: readonly unknown[]; total: number; nextCursor: string | null }>(schema: Schema<T>) =>
+  refine(schema, (p) => p.items.length < p.total && (!p.items.length || p.nextCursor === null)
+    ? 'expected a preview and a continuation' : null);
+const firstIds = firstPage(ids);
+const ownerIds = page(subsystemOwnerId);
+const paths = page(description);
 const state = oneOf(['queued', 'scanning', 'planning', 'reviewing', 'pausing', 'paused', 'complete', 'failed', 'superseded']);
 const bytes = { inputBytes: count, outputBytes: count };
 const progress = refine(object({
@@ -76,20 +84,24 @@ export type AuditHead = Infer<typeof head>;
 
 const layerIds = ['interface', 'core', 'data', 'external', 'unknown'] as const;
 const layerId = oneOf(layerIds);
+const layerLabels = {
+  interface: 'UI / Interface', core: 'Logic / Core', data: 'Storage / Data',
+  external: 'Infrastructure / External', unknown: 'Unclassified',
+} as const;
 const layer = object({ id: layerId, label: text(160), order: count, moduleCount: count });
 export type AuditLayer = Infer<typeof layer>;
 const layers = refine(limited(layer, layerIds.length), (rows) =>
-  rows.every((row, i) => i === 0 || (row.order > rows[i - 1]!.order &&
-    layerIds.indexOf(row.id) > layerIds.indexOf(rows[i - 1]!.id))) ? null : 'expected ordered layers');
+  rows.length === layerIds.length && rows.every((row, i) => row.id === layerIds[i] &&
+    row.label === layerLabels[row.id] && (i === 0 || row.order > rows[i - 1]!.order)) ? null : 'expected all five layers in order');
 
 const violations = { boundaryBreakCount: nullable(count), pureViolationCount: nullable(count) };
-const overlay = refine(object({ issueCount: count, issueIds: ids, ...violations }), (o) =>
+const overlay = refine(object({ issueCount: count, issueIds: firstIds, ...violations }), (o) =>
   o.issueCount === o.issueIds.total ? null : 'issue count differs from the linked total');
 const named = { id, label: text(160), overlay };
 const auditModule = object({
   ...named, parentId: nullable(id), kind: oneOf(['owner', 'package', 'folder', 'root', 'external']),
   role: description, roleSource: oneOf(['job', 'path', 'document', 'review']), layerId, order: count,
-  ownerIds: page(text(64)), paths: page(description), fileCount: count, childCount: count,
+  ownerIds: firstPage(ownerIds), paths: firstPage(paths), fileCount: count, childCount: count,
   coverage: object({ knownSyntax: count, generic: count, unread: count, unresolved: count }),
   uncovered: boolean(), overlap: boolean(), missingPath: boolean(),
 });
@@ -101,7 +113,7 @@ const edge = object({
 export type AuditEdge = Infer<typeof edge>;
 const concern = refine(object({
   ...named, responsibility: description, state: oneOf(['single', 'split', 'unowned', 'unknown']), explanation: description,
-  ownerModuleIds: ids, moduleIds: ids, edgeIds: ids, checkedModules: count, totalModules: count,
+  ownerModuleIds: firstIds, moduleIds: firstIds, edgeIds: firstIds, checkedModules: count, totalModules: count,
 }), (c) => c.checkedModules <= c.totalModules ? null : 'too many checked modules');
 export type AuditConcern = Infer<typeof concern>;
 
@@ -152,7 +164,7 @@ const fact = object({
   id, group, label: text(160), reason: nullable(description), ruleId: nullable(id), fromId: nullable(id), toId: nullable(id),
   resolution: nullable(oneOf(['resolved', 'unresolved', 'dynamic', 'ambiguous', 'unsupported', 'external'])),
   syntax: nullable(description), operation: nullable(description), ownerModuleId: nullable(id), actualTargetId: nullable(id),
-  where: page(citation),
+  where: firstPage(page(citation)),
 });
 export type AuditFact = Infer<typeof fact>;
 const kind = oneOf(['Duplicate logic', 'Wrong layer', 'No owner', 'Doing too much', 'Outdated doc']);
@@ -160,15 +172,19 @@ export type AuditIssueKind = Infer<typeof kind>;
 const status = oneOf(['open', 'ignored', 'resolved']);
 const row = object({ id, title: text(160), kind, status, needsRecheck: boolean(), rev: count, commitSha: sha, expiresAt: nullable(time) });
 export type AuditIssueRow = Infer<typeof row>;
+function effectiveStatus(issue: AuditIssueRow, asOf: number) {
+  return (issue.status === 'ignored') === (issue.expiresAt !== null && issue.expiresAt > asOf);
+}
+const expiryProblem = 'expected ignored status only while the expiry is in the future';
 const reason = refine(text(240), (s) => s === s.trim() ? null : 'remove surrounding whitespace');
 const detail = refine(object({
-  ...row.shape, problem: description, where: page(citation), howToFix: description, verify: description,
-  moduleIds: ids, edgeIds: ids, concernIds: ids,
+  ...row.shape, problem: description, where: firstPage(page(citation)), howToFix: description, verify: description,
+  moduleIds: firstIds, edgeIds: firstIds, concernIds: firstIds,
   details: object({
     responsibility: description, anchor: id, canonicalHome: description, preserve: description, counterEvidence: description,
     commitSha: sha, reason: nullable(reason), fixRef: nullable(sha),
   }),
-  proposal: nullable(object({ job: description, path: description, pattern: nullable(description), base: sha, ownersRev: count })),
+  proposal: nullable(object({ ownerId: nullable(subsystemOwnerId), job: description, path: description, pattern: nullable(description), base: sha, ownersRev: count })),
 }), (issue) => {
   if (!issue.where.items.some((c) => c.source === 'git' && c.commitSha === issue.commitSha)) return 'expected Git evidence at the issue commit';
   return issue.moduleIds.total || issue.edgeIds.total || issue.concernIds.total ? null : 'expected an affected item';
@@ -183,6 +199,8 @@ const type = oneOf(['module', 'edge', 'concern']);
 const ref = object({ type, id });
 const relation = oneOf(['paths', 'ownerIds', 'ownerModuleIds', 'moduleIds', 'edgeIds', 'participants']);
 const participant = object({ moduleId: id, role: oneOf(['owner', 'implementation', 'caller', 'candidate']), siteCount: count });
+const participants = page(participant);
+const linkPages = { paths, ownerIds, ownerModuleIds: ids, moduleIds: ids, edgeIds: ids, participants };
 const paged = { snapshot: id, ...paging };
 export const architectureAuditReadInput = refine(discriminated('op',
   object({ op: literal('summary') }),
@@ -219,11 +237,25 @@ const entity = anyOf(entityOf('module', auditModule), entityOf('edge', edge), en
 const read = <K extends ArchitectureAuditReadInput['op'], T>(op: K, data: Schema<T>) => object({ op: literal(op), head, data });
 export const architectureAuditReadOutput = refine(discriminated('op',
   read('summary', summary), read('map', layout), read('modules', page(auditModule)), read('edges', page(edge)),
-  read('concerns', page(concern)), read('entity', entity), read('links', anyOf(page(description), page(participant))),
+  read('concerns', page(concern)), read('entity', entity), read('links', anyOf(paths, participants)),
   read('issueIds', ids), read('facts', page(fact)), read('issues', page(row)), read('detail', detail),
   read('affected', ids), read('evidence', page(citation)), read('areas', page(area)),
-), (reply) => byteProblem(JSON.stringify(reply), (reply.op === 'summary' ? 16 : 64) * 1024));
+), (reply) => {
+  if (reply.op === 'issues' && !reply.data.items.every((item) => effectiveStatus(item, reply.head.asOf))) return expiryProblem;
+  if (reply.op === 'detail' && !effectiveStatus(reply.data, reply.head.asOf)) return expiryProblem;
+  return byteProblem(JSON.stringify(reply), (reply.op === 'summary' ? 16 : 64) * 1024);
+});
 export type ArchitectureAuditReadOutput = Infer<typeof architectureAuditReadOutput>;
+
+// The wire envelope echoes the operation but only the request identifies the link relation.
+export function architectureAuditReadOutputFor(request: ArchitectureAuditReadInput) {
+  return refine(architectureAuditReadOutput, (reply) => {
+    if (reply.op !== request.op) return 'unexpected read operation';
+    if (request.op !== 'links' || reply.op !== 'links') return null;
+    const result = linkPages[request.relation].safeParse(reply.data);
+    return result.ok ? null : result.issues[0]!.message;
+  });
+}
 
 // Calendar validity is independent of the clock. Execution checks midnight UTC against its injected time.
 const date = refine(string(), (s) => {
@@ -252,9 +284,9 @@ const runResult = object({ runId, state, joined: boolean() });
 const decision = <S extends AuditIssueRow['status']>(outcome: S) =>
   object({ issue: object({ ...row.shape, status: literal(outcome), expiresAt: outcome === 'ignored' ? time : nullable(time) }) });
 const write = <K extends ArchitectureAuditWriteInput['op'], T>(op: K, result: Schema<T>) => object({ op: literal(op), head, result });
-export const architectureAuditWriteOutput = discriminated('op',
+export const architectureAuditWriteOutput = refine(discriminated('op',
   write('configure', object({ configRev: count })),
   write('run', runResult), write('pause', runResult), write('resume', runResult), write('cancel', runResult),
   write('ignore', decision('ignored')), write('resolve', decision('resolved')), write('reopen', decision('open')),
-);
+), ({ head, result }) => 'issue' in result && !effectiveStatus(result.issue, head.asOf) ? expiryProblem : null);
 export type ArchitectureAuditWriteOutput = Infer<typeof architectureAuditWriteOutput>;

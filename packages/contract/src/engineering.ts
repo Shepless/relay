@@ -67,8 +67,9 @@ const pureRoot = object({
   forbiddenPatterns: patterns,
 });
 
+export const subsystemOwnerId = line(64);
 const owner = refine(object({
-  id: line(64),
+  id: subsystemOwnerId,
   job: line(120),
   paths: refine(limited(ownerPath, ENGINEERING_LIMITS.paths), requiredUnique),
   protectedPatterns: patterns,

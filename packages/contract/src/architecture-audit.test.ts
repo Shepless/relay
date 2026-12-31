@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import {
-  AUDIT_PAGE_LIMITS, architectureAuditReadInput, architectureAuditReadOutput, architectureAuditWriteInput, architectureAuditWriteOutput,
+  AUDIT_PAGE_LIMITS, architectureAuditReadInput, architectureAuditReadOutput, architectureAuditReadOutputFor, architectureAuditWriteInput, architectureAuditWriteOutput,
   type ArchitectureAuditReadInput, type ArchitectureAuditReadOutput, type ArchitectureAuditWriteInput, type ArchitectureAuditWriteOutput,
   type AuditArea, type AuditCitation, type AuditConcern, type AuditEdge, type AuditFact, type AuditHead, type AuditIssueDetail,
   type AuditIssueKind, type AuditIssueRow, type AuditLayer, type AuditLayout, type AuditModule, type AuditProgress,
@@ -69,7 +69,7 @@ const detail: AuditIssueDetail = {
   moduleIds: page(id, other), edgeIds: page(edge.id), concernIds: page(concern.id),
   details: { responsibility: 'Calculate totals', anchor: id, canonicalHome: 'Orders', preserve: 'Keep fractions.',
     counterEvidence: 'Exports already use Orders.', commitSha, reason: null, fixRef: null },
-  proposal: { job: 'Calculate totals', path: 'orders/', pattern: null, base: commitSha, ownersRev: 1 },
+  proposal: { ownerId: null, job: 'Calculate totals', path: 'orders/', pattern: null, base: commitSha, ownersRev: 1 },
 };
 const area: AuditArea = { id, label: 'Totals', state: 'blocked', done: 1, total: 3, reason: 'interrupted' };
 const ref = { type: 'module', id } as const;
@@ -96,11 +96,70 @@ const reads: Reads = {
 test.each(Object.entries(reads))('strict %s read and response', (op, [args, data]) => {
   const request = { op, ...args };
   const reply = { op, head, data };
-  expect(architectureAuditReadInput.parse(request)).toEqual(request);
-  expect(architectureAuditReadOutput.parse(reply)).toEqual(reply);
+  const parsed = architectureAuditReadInput.parse(request);
+  expect(parsed).toEqual(request);
+  expect(architectureAuditReadOutputFor(parsed).parse(reply)).toEqual(reply);
   expect(architectureAuditReadInput.safeParse({ ...request, path: '/' }).ok).toBe(false);
   expect(architectureAuditReadOutput.safeParse({ ...reply, result: {} }).ok).toBe(false);
   if (op !== 'summary') expect(architectureAuditReadInput.safeParse({ ...request, snapshot: undefined }).ok).toBe(false);
+});
+
+test('link pages match the requested relation without adding a relation to the reply', () => {
+  const participants = reads.links[1];
+  for (const [relation, valid, invalid] of [
+    ['paths', page('orders/'), participants],
+    ['ownerIds', page('orders'), page(' padded')],
+    ['ownerModuleIds', page(id), page('orders/')],
+    ['moduleIds', page(id), page('orders/')],
+    ['edgeIds', page(edge.id), page(id, id)],
+    ['participants', participants, page(id)],
+  ] as const) {
+    const source = relation === 'paths' || relation === 'ownerIds' ? ref : reads.links[0].ref;
+    const schema = architectureAuditReadOutputFor({ op: 'links', snapshot, ref: source, relation });
+    expect(schema.safeParse({ op: 'links', head, data: valid }).ok, relation).toBe(true);
+    expect(schema.safeParse({ op: 'links', head, data: invalid }).ok, relation).toBe(false);
+  }
+});
+
+test('embedded pages preview positive totals and continue until exhausted', () => {
+  const final = { items: [id], total: 2, nextCursor: null };
+  const empty = { items: [], total: 1, nextCursor: null };
+  for (const issueIds of [final, empty]) {
+    const data = page({ ...edge, overlay: { ...overlay, issueCount: issueIds.total, issueIds } });
+    expect(architectureAuditReadOutput.safeParse({ op: 'edges', head, data }).ok).toBe(false);
+    expect(architectureAuditReadOutput.safeParse({ op: 'issueIds', head, data: issueIds }).ok).toBe(true);
+  }
+  const data = { ...detail, moduleIds: empty, edgeIds: page(), concernIds: page() };
+  expect(architectureAuditReadOutput.safeParse({ op: 'detail', head, data }).ok).toBe(false);
+});
+
+test('summary and map require all five labels paired with their ordered layers', () => {
+  const swapped = layers.map((l) => ({ ...l, label: l.id === 'core' ? 'Storage / Data' : l.id === 'data' ? 'Logic / Core' : l.label }));
+  for (const invalid of [[], layers.slice(1, 2), swapped, [...layers].reverse(), layers.map((l) => ({ ...l, order: 0 }))]) {
+    for (const [op, data] of [['summary', summary], ['map', layout]] as const) {
+      expect(architectureAuditReadOutput.safeParse({ op, head, data: { ...data, layers: invalid } }).ok).toBe(false);
+    }
+  }
+});
+
+test('owner drafts identify a saved owner or explicitly request a new one', () => {
+  const valid = (ownerId: unknown) => architectureAuditReadOutput.safeParse({
+    op: 'detail', head, data: { ...detail, proposal: { ...detail.proposal, ownerId } },
+  }).ok;
+  for (const ownerId of [null, 'orders', 'a'.repeat(64)]) expect(valid(ownerId)).toBe(true);
+  for (const ownerId of [undefined, '', ' orders', 'a\nb', 'a'.repeat(65)]) expect(valid(ownerId)).toBe(false);
+});
+
+test('ignore expires at the response time across lists, details and decisions', () => {
+  for (const [op, status] of [['ignore', 'ignored'], ['reopen', 'open'], ['resolve', 'resolved']] as const) {
+    for (const expiresAt of [null, head.asOf - 1, head.asOf, head.asOf + 1]) {
+      const row = { ...issue, status, expiresAt };
+      const valid = expiresAt === head.asOf + 1 ? status === 'ignored' : status !== 'ignored';
+      expect(architectureAuditReadOutput.safeParse({ op: 'issues', head, data: page(issue, row) }).ok).toBe(valid);
+      expect(architectureAuditReadOutput.safeParse({ op: 'detail', head, data: { ...detail, ...row } }).ok).toBe(valid);
+      expect(architectureAuditWriteOutput.safeParse({ op, head, result: { issue: row } }).ok).toBe(valid);
+    }
+  }
 });
 
 const expected = { rev: 3, status: 'open', snapshot } as const;
@@ -173,6 +232,7 @@ test('maximum escaped summary, issue preview and connected pair fit with full he
   const full = escaped(512);
   const title = escaped(160);
   const key = escaped(64);
+  const ownerKey = '\ud800'.repeat(64); // JSON escapes each unpaired surrogate as six bytes.
   const max = Number.MAX_SAFE_INTEGER;
   const time = 8_640_000_000_000_000;
   const more = <T>(item: T) => ({ items: [item], total: max, nextCursor: full });
@@ -191,14 +251,14 @@ test('maximum escaped summary, issue preview and connected pair fit with full he
       route: { runner: key, model: compact }, message: compact, reason: 'isolation_unavailable',
     },
   };
-  const allLayers = layers.map((l) => ({ ...l, label: title, moduleCount: max, order: max - 5 + l.order }));
+  const allLayers = layers.map((l) => ({ ...l, moduleCount: max, order: max - 5 + l.order }));
   const counts = { boundaryBreakCount: max, pureViolationCount: max };
   const badges = { ...counts, issueCount: max, issueIds: more(id) };
   const pair = {
     ...layout, scopeId: id, layers: allLayers, nodeTotal: max, edgeTotal: max, nextCursor: full,
     nodes: layout.nodes.map((n) => ({
       ...n, parentId: snapshot, label: title, role: full, order: max, fileCount: max, childCount: max,
-      ownerIds: more(key), paths: more(full), overlay: badges, coverage: { knownSyntax: max, generic: max, unread: max, unresolved: max },
+      ownerIds: more(ownerKey), paths: more(full), overlay: badges, coverage: { knownSyntax: max, generic: max, unread: max, unresolved: max },
     })),
     edges: [{ ...edge, label: title, siteCount: max, memberCount: max, actualTargetId: id, overlay: badges }],
     ports: layout.nodes.flatMap((n) => ['in', 'out'].map((direction) => ({
@@ -206,12 +266,12 @@ test('maximum escaped summary, issue preview and connected pair fit with full he
     }))),
   };
   const singleton = {
-    ...detail, title, rev: max, commitSha: id, expiresAt: time, problem: full, howToFix: full, verify: full,
+    ...detail, status: 'ignored', title, rev: max, commitSha: id, expiresAt: time, problem: full, howToFix: full, verify: full,
     where: more({ ...git, path: full, commitSha: id, startLine: max - 1, endLine: max, startColumn: max, endColumn: max, snippet: compact }),
     moduleIds: more(id), edgeIds: more(id), concernIds: more(id),
     details: { responsibility: full, anchor: id, canonicalHome: full, preserve: full, counterEvidence: full, commitSha: id,
       reason: escaped(240), fixRef: id },
-    proposal: { job: full, path: full, pattern: full, base: id, ownersRev: max },
+    proposal: { ownerId: ownerKey, job: full, path: full, pattern: full, base: id, ownersRev: max },
   };
   for (const [op, data, kib] of [
     ['summary', { layers: allLayers, rootId: id, moduleCount: max, edgeCount: max, concernCount: max }, 16],
