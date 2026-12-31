@@ -60,6 +60,7 @@ import externalLinks from './058_external_links';
 import projectSetup from './059_project_setup';
 import dropSetupPending from './060_drop_setup_pending';
 import domainEvents from './061_domain_events';
+import primaryLead from './062_primary_lead';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -124,4 +125,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 59, name: 'project_setup', sql: projectSetup },
   { version: 60, name: 'drop_setup_pending', sql: dropSetupPending },
   { version: 61, name: 'domain_events', sql: domainEvents },
+  { version: 62, name: 'primary_lead', sql: primaryLead },
 ];
