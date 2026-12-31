@@ -7,12 +7,23 @@ import { GLOBAL_MIGRATIONS, migrate, openGlobalStore } from '../index';
 import { migratedGlobalDb, plainConnection, storeAt } from './fixture';
 
 const readStandards = 'SELECT position, do_text, dont_text FROM engineering_standards WHERE position >= 0 ORDER BY position';
-const defaults = [
+const originalDefaults = [
   [0, 'Keep one source for each fact.', 'Store the same fact twice.'],
   [1, 'Use public interfaces.', 'Reach into module internals.'],
   [2, 'Reuse existing helpers.', 'Copy logic between features.'],
   [3, 'Remove unused files and exports.', 'Leave dead code behind.'],
   [4, 'Page results at the source.', 'Load all rows to count them.'],
+].map(([position, do_text, dont_text]) => ({ position, do_text, dont_text }));
+
+const defaults = [
+  [0, 'Keep one canonical owner for state, data, events, and implementations; fix root causes at the owner.', 'Bolt parallel copies, duplicate filters, or sticky plasters beside an existing owner.'],
+  [1, 'Build features and integrations behind narrow plug-and-play interfaces with pure cores and I/O at the edges.', 'Reach into module internals or leak I/O, provider logic, or wall clocks into core code.'],
+  [2, 'Search existing symbols first and reuse or extend shared helpers, queries, and components.', 'Copy-paste logic between features or reinvent existing primitives.'],
+  [3, 'Place code in tidy, well-owned folders and delete dead files, exports, flags, and expired shims cleanly.', 'Dump cross-cutting code into misc folders or leave dead code and undated workarounds behind.'],
+  [4, 'Index hot queries, push filtering and paging to storage, and bound every loop, queue, cache, and timeout.', 'Query in loops, load full tables to count, add arbitrary caps, or block the hot path.'],
+  [5, 'Prefer one clean, uniform rule over special cases, extra modes, or speculative abstractions.', 'Add conditional workarounds, extra flags, or clever overrides for unrequested edge cases.'],
+  [6, 'Commit related writes atomically, handle errors explicitly, and clean up timers, handles, and child processes.', 'Swallow errors silently, keep crash-critical state only in memory, or leak background resources.'],
+  [7, 'Inject clocks, OS, and I/O in tests and base external parsers on real captured outputs.', 'Use real sleeps, invent fake API payloads, or write brittle tests asserting mocks or styling.'],
 ].map(([position, do_text, dont_text]) => ({ position, do_text, dont_text }));
 
 let dir = '';
@@ -36,10 +47,10 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   expect(() => db.exec('UPDATE settings SET standards_rev = -1')).toThrow(/CHECK/);
   const insert = db.prepare('INSERT INTO engineering_standards VALUES (?, ?, ?)');
   expect(() => insert.run(-1, 'a', 'b')).toThrow(/CHECK/);
-  expect(() => insert.run(5, ' ', 'b')).toThrow(/CHECK/);
-  expect(() => insert.run(5, 'a', '')).toThrow(/CHECK/);
-  expect(() => insert.run(5, 'a\nb', 'b')).toThrow(/CHECK/);
-  expect(() => insert.run(5, 'a', 'é'.repeat(513))).toThrow(/CHECK/);
+  expect(() => insert.run(8, ' ', 'b')).toThrow(/CHECK/);
+  expect(() => insert.run(8, 'a', '')).toThrow(/CHECK/);
+  expect(() => insert.run(8, 'a\nb', 'b')).toThrow(/CHECK/);
+  expect(() => insert.run(8, 'a', 'é'.repeat(513))).toThrow(/CHECK/);
 
   expect(db.prepare('SELECT version, name FROM schema_migrations').all()).toEqual([
     { version: 1, name: 'initial' },
@@ -100,6 +111,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 56, name: 'github_pulls_active' },
     { version: 57, name: 'github_pulls_linked' },
     { version: 58, name: 'engineering_standards' },
+    { version: 59, name: 'default_engineering_standards' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -680,10 +692,24 @@ test('migration 038 keeps a host\'s settings and adds a Deep Code Reader model t
   const conn = plainConnection(db);
   migrate(conn, GLOBAL_MIGRATIONS.slice(0, 57));
   expect(migrate(conn, GLOBAL_MIGRATIONS.slice(0, 58))).toBe(1);
-  expect(db.prepare(readStandards).all()).toEqual(defaults);
-  db.exec('DELETE FROM engineering_standards');
+  expect(db.prepare(readStandards).all()).toEqual(originalDefaults);
+
+  // Try each owner change against the same 058 snapshot before upgrading the untouched host.
+  for (const change of [
+    'UPDATE settings SET standards_rev = 1',
+    "UPDATE engineering_standards SET dont_text = dont_text || ' ' WHERE position = 2",
+    "INSERT INTO engineering_standards VALUES (5, 'Extra', 'Custom')",
+    'DELETE FROM engineering_standards',
+  ]) {
+    db.exec('SAVEPOINT customized');
+    db.exec(change);
+    const customized = db.prepare(readStandards).all();
+    db.exec(GLOBAL_MIGRATIONS[58]!.sql);
+    expect(db.prepare(readStandards).all()).toEqual(customized);
+    db.exec('ROLLBACK TO customized; RELEASE customized');
+  }
   migrate(conn, GLOBAL_MIGRATIONS);
-  expect(db.prepare(readStandards).all()).toEqual([]);
+  expect(db.prepare(readStandards).all()).toEqual(defaults);
   expect(db.prepare('SELECT * FROM settings').get()).toEqual({
     ...before,
     architecture_reader_model_runner: null, architecture_reader_model_model: null,
