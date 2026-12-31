@@ -100,14 +100,9 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     if (opened !== null) socket.call('chat.end', { how: 'stop', sessionId: opened }, projectId).catch(fail);
   };
 
-  const newChat = () => {
-    picked.reset();
-    thread.startNew();
-  };
-
   const ready = stream.caughtUp || stream.ended !== null;
   const actions = useChatActions(socket, projectId, opened, picked.update);
-  const { archived, boxReady, handover, back } = useHandedOver(socket, projectId, thread, picked.item, hydrated, openedBySend, newChat);
+  const { archived, boxReady, handover, back } = useHandedOver(socket, projectId, thread, picked.item, hydrated, openedBySend);
   const attachmentScope = useMemo(
     () => ({ store: attachmentStore(socket), key: thread.known ? attachmentKey(projectId, opened) : null }),
     [socket, projectId, thread.known, opened],
@@ -146,6 +141,11 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const cards = useComposerCards(socket, projectId, fail);
   const workflows = useProjectWorkflows(projectId);
   const abTestPicker = useAbTestPicker(socket, projectId, sessionFor, cards.closeAbTest);
+  const [typing, setTyping] = useState(false);
+  const [away, setAway] = useState(false);
+  const fresh = useLeadHandover({
+    socket, projectId, thread, stream, compacting: activeCompact, hydrated, searching: search.shown, away, typing, flushDrafts: draft.flushDrafts, fail, clearError,
+  });
   const slash = useSlashSource(socket, projectId, opened, cards, workflows, {
     // a command clears the box like a send, so a draft of it still waiting to be saved is dropped first
     before: () => {
@@ -153,14 +153,9 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
       draft.drop();
     },
     sessionFor,
-    newChat,
+    askHandover: fresh.ask,
     compact: startCompact,
     fail,
-  });
-  const [typing, setTyping] = useState(false);
-  const [away, setAway] = useState(false);
-  const fresh = useLeadHandover({
-    socket, projectId, thread, stream, compacting: activeCompact, hydrated, searching: search.shown, away, typing, flushDrafts: draft.flushDrafts, fail, clearError,
   });
   const rail = {
     projectId,
@@ -273,16 +268,13 @@ function useHandedOver(
   item: ReturnType<typeof useLeadRoute>['item'],
   hydrated: boolean,
   openedBySend: SessionId | null,
-  startNew: () => void,
 ) {
   const { opened, listed } = thread;
   const incoming = item?.incoming;
   const handover = useMemo(() => handoverReference(socket, projectId, opened, incoming), [socket, projectId, opened, incoming]);
-  const current = thread.leadChats.find((chat) => chat.isPrimaryLead === true) ?? thread.leadChats[0];
-  const back = () => (current === undefined ? startNew() : thread.select(current.sessionId));
   const archived = item?.archived ?? (opened !== null && !listed && opened !== openedBySend);
   // an archived chat has no box, so text for one waits
-  return { archived, boxReady: hydrated && !archived, handover, back };
+  return { archived, boxReady: hydrated && !archived, handover, back: thread.backToLead };
 }
 
 /** An archived chat has the way back where the composer would be. */
@@ -544,16 +536,13 @@ function useMessageJump(
 }
 
 /**
- * The chat a message goes to: the open one (its filled-in route saved first, if it has none), or, in a new chat, a Lead chat opened once on the chosen route (a second
- * message sent while it opens waits for the same one). The project's first Lead chat is its primary one; once one
- * exists, a new chat is a fresh Lead session (`{ kind: 'lead' }` would return the primary chat, under way). Nothing is
- * opened before the chat list is read, so a message never starts a new chat just because the list had not arrived. The
- * new chat is opened in the screen even if saving its route fails, and is `openedBySend` until it is left.
+ * Wait for the chat list before opening the primary Lead. Concurrent sends share one request.
+ * Select the returned chat even if saving its route fails.
  */
 function useNewChat(socket: RelaySocket, projectId: string, thread: ReturnType<typeof useLeadThread>, picked: ReturnType<typeof useLeadRoute>) {
   const opening = useRef<Promise<SessionId> | null>(null);
   const [openedBySend, setOpenedBySend] = useState<SessionId | null>(null);
-  const { opened, known, select, leadChats } = thread;
+  const { opened, known, select } = thread;
   const { route } = picked;
   if (openedBySend !== null && openedBySend !== opened) setOpenedBySend(null);
   const sessionFor = async (): Promise<SessionId> => {
@@ -564,8 +553,7 @@ function useNewChat(socket: RelaySocket, projectId: string, thread: ReturnType<t
     if (!known) throw new Error('The chat list has not loaded yet: send again in a moment');
     const open = async () => {
       setOpenedBySend(null);
-      const fresh = leadChats.length === 0 ? ({ kind: 'lead' } as const) : ({ kind: 'agent', agent: 'Lead' } as const);
-      const { sessionId } = await socket.call('chat.open', fresh, projectId);
+      const { sessionId } = await socket.call('chat.open', { kind: 'lead' }, projectId);
       try {
         await saveRoute(socket, projectId, sessionId, DEFAULT_ROUTE, route);
       } finally {
@@ -748,7 +736,7 @@ function useAbTestPicker(socket: RelaySocket, projectId: string, sessionFor: () 
 interface SlashRuns {
   readonly before: () => void;
   readonly sessionFor: () => Promise<SessionId>;
-  readonly newChat: () => void;
+  readonly askHandover: () => void;
   /** Compacts chat `sessionId`, showing its divider at once. */
   readonly compact: (sessionId: SessionId) => Promise<void>;
   readonly fail: (failure: unknown) => void;
@@ -802,7 +790,7 @@ function useSlashSource(
           navigate(projectHref(projectId, 'preview'));
           return;
         case 'new':
-          runs.newChat();
+          runs.askHandover();
       }
     } catch (failure) {
       runs.fail(failure);

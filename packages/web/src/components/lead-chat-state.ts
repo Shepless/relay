@@ -562,8 +562,12 @@ export function useLeadThread(projectId: string) {
   const summary = leadChats.find((chat) => chat.sessionId === opened);
   useFollowHandover(socket, projectId, selection, setSelection, chats === null ? null : leadChats);
   const select = useCallback((sessionId: SessionId) => setSelection({ kind: 'chosen', sessionId, listed: false }), []);
-  const startNew = useCallback(() => setSelection({ kind: 'new' }), []);
-  return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', listed, summary, select, startNew };
+  const backToLead = () => {
+    const current = leadChats.find((chat) => chat.isPrimaryLead) ?? leadChats[0];
+    if (current === undefined) setSelection({ kind: 'new' });
+    else select(current.sessionId);
+  };
+  return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', listed, summary, select, backToLead };
 }
 
 /**
@@ -585,7 +589,7 @@ export function useLeadRoute(
 ) {
   const [kept, keep] = useState<{ readonly chat: SessionId | null; readonly route: LeadRoute }>({ chat: null, route: DEFAULT_ROUTE });
   const known = opened === null || kept.chat === opened;
-  const saved = known ? kept.route : DEFAULT_ROUTE;
+  const saved = kept.chat === opened ? kept.route : DEFAULT_ROUTE;
   const fallback = useFallbackRoute(socket, providers);
   const route = known && !started && saved.model === '' && fallback !== null ? { ...saved, ...fallback } : saved;
   // the open chat's kept draft and context use, as `chat.item` read them on this visit to it: forgotten the moment the
@@ -647,11 +651,6 @@ export function useLeadRoute(
     },
     /** Takes a chat just opened on `chosen` as already read, so its route shows while it is read back. */
     adopt: (sessionId: SessionId, chosen: LeadRoute) => keep({ chat: sessionId, route: chosen }),
-    /** Forgets the open chat's route, so a new chat starts on the fallback route. */
-    reset: () => {
-      ++latest.current;
-      keep({ chat: null, route: DEFAULT_ROUTE });
-    },
   };
 }
 

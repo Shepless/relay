@@ -305,9 +305,15 @@ export function useLeadHandover(input: HandoverInput) {
   const handover = summary?.handover;
   const health = handover?.health;
   const why = health === undefined ? null : refusal(input, health, online);
-  const blocked = health === undefined || why !== null || calls.starting;
+  const unavailable = opened === null || health === undefined;
+  const blocked = unavailable || why !== null || calls.starting;
   const question = useQuestion(opened, blocked);
-  if (opened === null || handover === undefined || health === undefined) return { card: null, dialog: null, meter: undefined };
+  const ask = () => {
+    if (unavailable) throw new Error('Open the current Lead chat to start fresh.');
+    if (blocked) throw new Error(why ?? 'A handover is starting.');
+    question.ask();
+  };
+  if (unavailable || handover === undefined) return { card: null, dialog: null, meter: undefined, ask };
   const confirm = () => {
     question.close();
     void calls.start();
@@ -326,5 +332,5 @@ export function useLeadHandover(input: HandoverInput) {
     />
   );
   const meter: MeterHandover = { onStart: question.ask, why, disabled: blocked, compactDisabled: isHandingOver(summary) };
-  return { card, dialog, meter };
+  return { card, dialog, meter, ask };
 }
