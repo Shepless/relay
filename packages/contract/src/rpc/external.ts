@@ -1,3 +1,4 @@
+import { workFault as fault } from '../work';
 import { PULL_OWNERSHIPS } from '../github-external';
 import { webhookStatus } from '../github-webhooks';
 import { GITHUB_ALERT_KINDS } from '../inbox-policy';
@@ -58,7 +59,6 @@ const pullRow = object({
   blocked: nullable(oneOf(PULL_BLOCK_CODES)),
   blockedReason: nullable(string()),
 });
-const fault = object({ code: oneOf(['offline', 'signed_out', 'not_found', 'rate_limited', 'unsupported']), message: string() });
 
 /** The rules over a whole input that its parts cannot state alone: a setting to change, and at most one thing to look links up for (none lists every link, as the Work screen does). */
 const inputProblem = (input: { readonly op: string; readonly [key: string]: unknown }): string | null => {

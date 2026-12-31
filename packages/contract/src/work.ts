@@ -1,19 +1,15 @@
-// The one contract every backlog speaks: Relay Local today, an external tracker later. A source lists and reads items and,
-// only if it declares the `edit` capability, edits them. Browsing never writes anything. Nothing here imports Node or the DOM.
-import { object, oneOf, optional, string } from './schema';
+// Every backlog lists and reads items. Writes require both permission and an implementation.
+import { workKey } from './rpc/common';
+import { object, oneOf, optional, string, type Infer } from './schema';
 
-/** Only the failures a screen shows differently: no network, signed out, gone, changed by someone else, not offered by this source. */
-export interface Fault {
-  readonly code: 'offline' | 'signed_out' | 'not_found' | 'conflict' | 'unsupported';
-  readonly message: string;
-}
+export const workFault = object({
+  code: oneOf(['offline', 'signed_out', 'not_found', 'conflict', 'rate_limited', 'unsupported']),
+  message: string(),
+});
+export type Fault = Infer<typeof workFault>;
 
-/** An item's address in whichever backlog it lives in; `namespace` is the board or repository ('' when the source has one). */
-export interface Key {
-  readonly source: string;
-  readonly namespace: string;
-  readonly remoteId: string;
-}
+/** The namespace is the board or repository, or '' for a single unnamed backlog. */
+export type Key = Infer<typeof workKey>;
 
 /** Longer ids (a random id) are cut to this many characters on a badge; a tracker's own short key is shown whole. */
 const TICKET_SHOWN = 8;
@@ -46,7 +42,7 @@ export interface Brief {
   readonly rev: string;
 }
 
-/** What a source can do beyond listing and reading. */
+/** Both create and edit require this permission and the corresponding adapter method. */
 export interface WorkCapabilities {
   readonly edit: boolean;
 }
@@ -59,9 +55,11 @@ export interface WorkPage {
   readonly next: string | null;
 }
 
-/** One backlog. `edit` and `create` exist exactly when `capabilities.edit` is true. */
+/** A read must return the canonical key of the item, even when looking it up by ID. */
 export interface WorkSourceAdapter {
   readonly capabilities: WorkCapabilities;
+  /** A fixed repository or board lets the service reject foreign keys before contacting the source. */
+  readonly namespace?: string;
   list(input: { readonly cursor: string | null; readonly limit: number }): Promise<WorkResult<WorkPage>>;
   read(key: Key): Promise<WorkResult<Detail>>;
   edit?(key: Key, brief: Brief): Promise<WorkResult<Detail>>;
@@ -70,7 +68,7 @@ export interface WorkSourceAdapter {
 
 /** The three ways to start work from an item, and the request id that makes a repeated press start it once. */
 export const startSchema = object({
-  key: object({ source: string(1), namespace: string(), remoteId: string(1) }),
+  key: workKey,
   how: oneOf(['quick', 'pairing', 'plan']),
   requestId: string(1),
   note: optional(string()),

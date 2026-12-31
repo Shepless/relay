@@ -1,3 +1,4 @@
+import { workFault as fault } from '../work';
 import { anyOf, array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, string } from '../schema';
 import { name, procedure, sessionId, workKey as key } from './common';
 
@@ -5,8 +6,6 @@ const row = object({
   key, title: string(), open: boolean(), progress: oneOf(['not_started', 'in_progress', 'done']), updatedAt: nullable(string()),
 });
 const detail = object({ row, body: string(), rev: string() });
-/** Why a source could not answer: only the failures a screen shows differently. */
-const fault = object({ code: oneOf(['offline', 'signed_out', 'not_found', 'conflict', 'unsupported']), message: string() });
 /** What a start made: the link from the backlog item to the work, and whether this request had already been served. */
 const started = object({ linkId: string(), kind: string(), sliceId: nullable(string()), sessionId: nullable(string()), milestoneId: nullable(string()), repeated: boolean() });
 const request = { key, requestId: name, previewDigest: optional(string()) };
