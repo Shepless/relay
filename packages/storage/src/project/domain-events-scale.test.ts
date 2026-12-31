@@ -49,9 +49,10 @@ test('capture, claim, settlement and cleanup seek bounded pages across 10,000 ol
     return store.claim(due[0]!, now, 1);
   });
   await budget(1, store => store.settle(claim!, now, 'delivered'));
-  const cursor = await budget(2, store => store.prune(now));
+  const { cursor, candidates } = await budget(2, store => store.prune(now));
+  expect(candidates).toEqual([]);
   expect(cursor?.sequence).toBe(100);
-  expect((await budget(2, store => store.prune(now, cursor)))?.sequence).toBe(200);
+  expect((await budget(2, store => store.prune(now, cursor))).cursor?.sequence).toBe(200);
   expect(count(db, 'domain_events')).toBe(9901);
   expect(count(db, 'event_deliveries')).toBe(10100);
   const plan = [...plans].join('\n');

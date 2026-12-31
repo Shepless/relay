@@ -26,35 +26,55 @@ test('capture follows the committing write, freezes membership and keeps overflo
   const payload = { x: 'é'.repeat(1021) };
   const event = { ...fact, payload };
   expect(() => store.record(event, [target])).toThrow(/transaction/);
-  expect(() => write(() => {
-    store.record(event, [target]);
-    store.record({ ...fact, occurrence: 'invalid' }, [target, target]);
+  expect(() => write(() => store.record(event, []))).toThrow(/Prepare overflow/);
+  db.exec('CREATE TEMP TABLE source(revision INTEGER) STRICT; INSERT INTO source VALUES (1)');
+  const source = { expected: 1, current: () => Number(db.prepare('SELECT revision FROM source').get()!.revision) };
+  expect(() => write(() => store.withPrepared(event, source, () => {}))).toThrow(/before opening/);
+  let hash = '';
+  expect(() => store.withPrepared(event, source, (record, staged) => {
+    hash = staged!;
+    expect(sweepOrphanBlobs(conn, blobs, [hash])).toBe(0);
+    expect(() => write(() => {
+      db.exec('UPDATE source SET revision = 2');
+      record([target]);
+    })).toThrow(/Stale event source/);
+    return write(() => {
+      record([target]);
+      expect(blobs.remove(hash)).toBe(false);
+      store.record({ ...fact, occurrence: 'invalid' }, [target, target]);
+    });
   })).toThrow(/UNIQUE/);
   expect(count(db, 'domain_events') + count(db, 'event_deliveries')).toBe(0);
-  expect(sweepOrphanBlobs(conn, blobs)).toBe(1);
+  expect(sweepOrphanBlobs(conn, blobs, [hash])).toBe(1);
 
   const scoped = { ...fact, kind: 'slice.completed', scope: 'milestone', payload: { scope: 'work' } } as const;
   expect(() => write(() => store.record(scoped, [{ ...target, listener: 'lead' }]))).toThrow(/subscriber/);
   expect(store.read(write(() => store.record(scoped, [])))).toEqual(scoped);
-  const id = write(() => store.record(event, [target]));
-  expect(write(() => store.record(event, [{ ...target, destination: 'new' }]))).toBe(id);
-  expect(store.due(target.listener, 0).map(d => d.destination)).toEqual(['t']);
+  const shared = store.withPrepared({ ...event, occurrence: 'shared' }, source, record => write(() => record([])));
   const original = { ...payload };
-  payload.x = payload.x.slice(1);
+  const id = store.withPrepared(event, source, record => {
+    payload.x = payload.x.slice(1);
+    const captured = write(() => record([target]));
+    expect(write(() => record([{ ...target, destination: 'new' }]))).toBe(captured);
+    return captured;
+  });
+  expect(store.due(target.listener, 0).map(d => d.destination)).toEqual(['t']);
   expect(() => write(() => store.record(event, []))).toThrow(/Conflicting/);
   const inline = write(() => store.record({ ...event, occurrence: 'another' }, []));
-  expect(blobs.list()).toHaveLength(1);
   expect(store.read(inline)?.payload).toEqual(payload);
-  write(() => store.prune(31 * DAY));
+  const prune = (now: number, expected: string[]) => {
+    const page = write(() => store.prune(now));
+    expect(page).toEqual({ cursor: null, candidates: expected });
+    return sweepOrphanBlobs(conn, blobs, page.candidates);
+  };
+  expect(prune(31 * DAY, [hash])).toBe(0);
+  expect(store.read(shared)).toBeNull();
   expect(store.read(inline)).toBeNull();
-  expect(sweepOrphanBlobs(conn, blobs)).toBe(0);
   expect(store.read(id)?.payload).toEqual(original);
   const claim = write(() => store.claim(store.due(target.listener, 31 * DAY)[0]!, 31 * DAY, 1))!;
   write(() => store.settle(claim, 31 * DAY, 'delivered'));
-  write(() => store.prune(38 * DAY - 1));
-  expect(sweepOrphanBlobs(conn, blobs)).toBe(0);
-  write(() => store.prune(38 * DAY));
-  expect(sweepOrphanBlobs(conn, blobs)).toBe(1);
+  expect(prune(38 * DAY - 1, [])).toBe(0);
+  expect(prune(38 * DAY, [hash])).toBe(1);
 });
 
 test('one changed destination skips, expired attempts back off and stale acceptance rolls back', ctx => {

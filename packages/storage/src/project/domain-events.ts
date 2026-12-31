@@ -24,8 +24,10 @@ type Fact = DomainEvent & {
   schemaVersion: number;
   payload: Readonly<Record<string, unknown>>;
 };
+type SourceRevision = { expected: string | number; current(): string | number | null };
 type Cursor = { occurredAt: number; sequence: number };
 type Outcome = 'delivered' | 'skipped' | 'retry' | 'dead';
+const INLINE_BYTES = 2048;
 const MAX_PAYLOAD_BYTES = 1024 * 1024;
 const DAY = 86_400_000;
 const PAGE = 100;
@@ -50,43 +52,73 @@ export class DomainEventsStore {
     if (!this.conn.db.isTransaction) throw new Error('Domain event writes require a transaction');
   }
 
-  /** Destinations are the enabled subscriptions at capture time. Replay never re-subscribes. */
-  record(fact: Fact, destinations: readonly Destination[]): string {
-    this.requireTransaction();
-    const { kind, subject, occurrence, occurredAt, schemaVersion, payload } = fact;
-    const { subscribers } = eventPolicy(fact);
-    if (destinations.some(d => !subscribers.includes(d.listener))) throw new Error('Invalid event subscriber');
-    const eventId = createHash('sha256').update(JSON.stringify([kind, subject, occurrence])).digest('hex');
+  private encode(fact: Fact) {
+    const { payload } = fact;
     checkPayload(payload);
     // Wrap application data only when scope needs disambiguating from an ordinary payload field.
     const scoped = 'scope' in fact || Object.hasOwn(payload, 'scope');
     const json = JSON.stringify(scoped ? { scope: 'scope' in fact ? fact.scope : null, payload } : payload);
     const bytes = Buffer.byteLength(json);
     if (bytes > MAX_PAYLOAD_BYTES) throw new RangeError('Event payload exceeds 1 MiB');
-    const staged = bytes > 2048 ? this.blobs.stage(json) : null;
-    const inline = staged ? '{}' : json;
+    return { json, bytes };
+  }
+
+  /** Keep the checked file pinned around the caller's entire synchronous transaction. */
+  withPrepared<T>(
+    fact: Fact,
+    source: SourceRevision,
+    work: (record: (destinations: readonly Destination[]) => string, hash: string | null) => T,
+  ): T {
+    if (this.conn.db.isTransaction) throw new Error('Prepare events before opening a transaction');
+    const snapshot = { ...fact };
+    const { json, bytes } = this.encode(snapshot);
+    const { expected } = source;
+    const staged = bytes > INLINE_BYTES ? this.blobs.stage(json) : null;
     const hash = staged?.hash ?? null;
+    let active = true;
     try {
-      const result = this.conn.prepare(`INSERT INTO domain_events
-        (event_id, kind, subject, occurrence, occurred_at, schema_version, payload_json, blob_hash)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(kind, subject, occurrence) DO NOTHING`)
-        .run(eventId, kind, subject, occurrence, occurredAt, schemaVersion, inline, hash);
-      if (!result.changes) {
-        const same = this.conn.prepare(`SELECT 1 FROM domain_events WHERE event_id = ? AND occurred_at = ?
-          AND schema_version = ? AND payload_json = ? AND blob_hash IS ?`).get(eventId, occurredAt, schemaVersion, inline, hash);
-        if (!same) throw new Error('Conflicting event occurrence');
-        return eventId;
-      }
-      if (destinations.length) {
-        this.conn.prepare(`INSERT INTO event_deliveries (event_id, listener, destination, config_revision, due_at)
-          SELECT ?, value ->> 'listener', value ->> 'destination', value ->> 'configRevision', ? FROM json_each(?)`)
-          .run(eventId, occurredAt, JSON.stringify(destinations));
-      }
-      this.conn.changed('domain_events', eventId);
-      return eventId;
+      return work(destinations => {
+        this.requireTransaction();
+        if (!active) throw new Error('Expired event preparation');
+        if (source.current() !== expected) throw new Error('Stale event source revision');
+        return this.insert(snapshot, destinations, staged ? '{}' : json, hash);
+      }, hash);
     } finally {
+      active = false;
       staged?.release();
     }
+  }
+
+  record(fact: Fact, destinations: readonly Destination[]): string {
+    this.requireTransaction();
+    const { json, bytes } = this.encode(fact);
+    if (bytes > INLINE_BYTES) throw new Error('Prepare overflow events before opening a transaction');
+    return this.insert(fact, destinations, json, null);
+  }
+
+  /** Destinations are the enabled subscriptions at capture time. Replay never re-subscribes. */
+  private insert(fact: Fact, destinations: readonly Destination[], inline: string, hash: string | null): string {
+    const { kind, subject, occurrence, occurredAt, schemaVersion } = fact;
+    const { subscribers } = eventPolicy(fact);
+    if (destinations.some(d => !subscribers.includes(d.listener))) throw new Error('Invalid event subscriber');
+    const eventId = createHash('sha256').update(JSON.stringify([kind, subject, occurrence])).digest('hex');
+    const result = this.conn.prepare(`INSERT INTO domain_events
+      (event_id, kind, subject, occurrence, occurred_at, schema_version, payload_json, blob_hash)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(kind, subject, occurrence) DO NOTHING`)
+      .run(eventId, kind, subject, occurrence, occurredAt, schemaVersion, inline, hash);
+    if (!result.changes) {
+      const same = this.conn.prepare(`SELECT 1 FROM domain_events WHERE event_id = ? AND occurred_at = ?
+        AND schema_version = ? AND payload_json = ? AND blob_hash IS ?`).get(eventId, occurredAt, schemaVersion, inline, hash);
+      if (!same) throw new Error('Conflicting event occurrence');
+      return eventId;
+    }
+    if (destinations.length) {
+      this.conn.prepare(`INSERT INTO event_deliveries (event_id, listener, destination, config_revision, due_at)
+        SELECT ?, value ->> 'listener', value ->> 'destination', value ->> 'configRevision', ? FROM json_each(?)`)
+        .run(eventId, occurredAt, JSON.stringify(destinations));
+    }
+    this.conn.changed('domain_events', eventId);
+    return eventId;
   }
 
   read(eventId: string): Fact | null {
@@ -154,7 +186,7 @@ export class DomainEventsStore {
   }
 
   /** Advance past retained rows too, so old blocked receipts cannot starve the next page. */
-  prune(now: number, after: Cursor | null = null): Cursor | null {
+  prune(now: number, after: Cursor | null = null): { cursor: Cursor | null; candidates: string[] } {
     this.requireTransaction();
     const cutoff = now - 7 * DAY;
     const time = after?.occurredAt ?? 0;
@@ -164,12 +196,14 @@ export class DomainEventsStore {
       UNION ALL SELECT occurred_at, sequence FROM domain_events WHERE occurred_at > ? AND occurred_at <= ?
       ORDER BY occurredAt, sequence LIMIT ${PAGE}`).all(time, after?.sequence ?? 0, cutoff, time, cutoff) as Cursor[];
     const end = page.at(-1);
-    if (!end) return null;
-    this.conn.prepare(`DELETE FROM domain_events WHERE sequence IN
+    if (!end) return { cursor: null, candidates: [] };
+    const deleted = this.conn.prepare(`DELETE FROM domain_events WHERE sequence IN
       (SELECT value FROM json_each(?)) AND NOT EXISTS (
         SELECT 1 FROM event_deliveries d WHERE d.event_id = domain_events.event_id
           AND (terminal_at IS NULL OR terminal_at > ? OR (state = 'dead' AND terminal_at > ?))
-      )`).run(JSON.stringify(page.map(row => row.sequence)), cutoff, now - 30 * DAY);
-    return page.length === PAGE ? end : null;
+      ) RETURNING blob_hash`).all(JSON.stringify(page.map(row => row.sequence)), cutoff, now - 30 * DAY);
+    // Pass these to sweepOrphanBlobs only after commit, even on the last page.
+    const candidates = deleted.flatMap(row => typeof row.blob_hash === 'string' ? [row.blob_hash] : []);
+    return { cursor: page.length === PAGE ? end : null, candidates };
   }
 }
