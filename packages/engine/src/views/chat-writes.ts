@@ -2,9 +2,11 @@
 // it wrote so the `chats` view and the `chat` stream follow. A message the owner sends is kept in the chat's
 // queue (`ChatQueue`): the agent runtime takes it from there, and until then it can be edited, removed or taken back.
 import { cleanPlainText, RUNNERS, type RpcInput, type SessionId } from '@relay-v3/contract';
-import { pairedSessionSql, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, DomainEventsStore, pairedSessionSql, type SqlConnection } from '@relay-v3/storage';
+import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { addModelSwitch, messageOf, payloadOf, SHOWN_KINDS, type ReadBlob } from './chat-items';
+import { restoreReminderNotices } from '../pipeline/mail';
 import { settleWakeClaims } from '../acp/wakes';
 import { formatAnswers, type ChatQueue, type Stored } from './chat-queue';
 import { assertChatOpenToChange, assertHandoverDeletable, cancelPendingHandover, dropHandoverAttempts } from './handover-cutover';
@@ -133,7 +135,7 @@ function snoozeEnd(until: number, now: number): number {
  * which a reader could never say they had reached). It is urgent when it asks that question, the turn carried a
  * reminder or a finished report (`mail_turn`), or it is a pairing conversation (the owner is working elsewhere, so every reply is listed). Read through the turn's items by `items_turn`.
  */
-const REPLIED = `SELECT i.kind = 'question' AS question, i.payload_json AS payload,
+const REPLIED = `SELECT s.is_primary_lead = 0 AS paired, i.updated_at AS at, i.kind = 'question' AS question, i.payload_json AS payload,
     b.hash AS hash, (SELECT max(ordinal) FROM items WHERE turn_id = t.id AND hidden = 0 AND kind IN ${SHOWN_KINDS}) AS upTo,
     coalesce(t.stop_reason, '') = 'cancelled' AS cancelled,
     (i.kind = 'question' OR EXISTS (SELECT 1 FROM agent_mail WHERE wake_turn_id = t.id AND kind IN ('reminder', 'report')) OR ${pairedSessionSql('s.id')}) AS urgent
@@ -176,6 +178,8 @@ const FENCED = /(`{3,}|~{3,})[\s\S]*?(?:\1[`~]*|$)/g;
 
 /** What a Lead turn said, as `findReply` found it. */
 export interface Reply {
+  readonly paired: boolean;
+  readonly at: number;
   readonly sessionId: string;
   readonly question: boolean;
   readonly urgent: boolean;
@@ -188,8 +192,8 @@ export interface Reply {
 /** What turn `turnId` of chat `sessionId` said, when it was a Lead reply or question; null otherwise. */
 export function findReply(conn: Pick<SqlConnection, 'prepare'>, sessionId: string, turnId: number): Reply | null {
   const row = conn.prepare(REPLIED).get(sessionId, turnId) as
-    { question: number; urgent: number; cancelled: number; payload: string | null; hash: string | null; upTo: number } | undefined;
-  return row ? { ...row, sessionId, question: row.question === 1, urgent: row.urgent === 1, cancelled: row.cancelled === 1 } : null;
+    { paired: number; at: number; question: number; urgent: number; cancelled: number; payload: string | null; hash: string | null; upTo: number } | undefined;
+  return row ? { ...row, sessionId, paired: row.paired === 1, question: row.question === 1, urgent: row.urgent === 1, cancelled: row.cancelled === 1 } : null;
 }
 
 /** The words of `reply`, reading its blob when it is held in `blobs/`: called outside any transaction. */
@@ -209,9 +213,16 @@ export function replyPreview(said: string): string | null {
  * notify cursor to its last shown item (so the chat reads unread), keeps its one-line `preview` and, when urgent, its
  * position. Answers whether it did.
  */
-export function recordReply(conn: Pick<SqlConnection, 'prepare' | 'changed'>, reply: Reply, preview: string | null): boolean {
+export function recordReply(conn: SqlConnection, reply: Reply, preview: string | null): boolean {
   const urgentAt = reply.urgent && !reply.cancelled ? reply.upTo : 0;
   if (Number(conn.prepare(NOTIFIED).run(reply.sessionId, reply.upTo, reply.cancelled ? 1 : 0, preview, urgentAt).changes) === 0) return false;
+  if (reply.paired && !reply.cancelled && !reply.question) {
+    // Only inline metadata is recorded. The card writer owns questions, including pairing approvals.
+    new DomainEventsStore(conn, new BlobStore(tmpdir(), 0)).record({
+      kind: 'pair.replied', subject: reply.sessionId, occurrence: String(reply.upTo), occurredAt: reply.at,
+      schemaVersion: 1, payload: { upToOrdinal: reply.upTo },
+    }, []);
+  }
   conn.changed('sessions', reply.sessionId);
   return true;
 }
@@ -261,10 +272,12 @@ export function wakeDelivery(conn: Conn, queue: ChatQueue, runner: { sent(sessio
 
 export class ChatWrites {
   constructor(
-    private readonly conn: Conn,
+    private readonly conn: SqlConnection,
     private readonly queue: ChatQueue,
     private readonly now: () => number,
-  ) {}
+  ) {
+    restoreReminderNotices(conn);
+  }
 
   /** The chat `input` opens: the primary Lead chat (made once), a new chat, or one resumed. */
   open(input: Open): { sessionId: SessionId } {
@@ -554,7 +567,7 @@ export class ChatWrites {
       const standing = inboxStanding(this.conn, kind, entityId, now);
       if (standing?.occurrence !== occurrence) throw new Error('That item has changed since you saw it');
       if (op === 'archive' && standing.blocker) throw new Error('This still waits on you, so it cannot be marked done. Snooze it instead');
-      // A chat's occurrence is the position of its newest reply.
+      // Read through the reminder notice or reply the owner saw, even if another report arrived.
       if (kind === 'chat' && op === 'markRead' && input.read !== false) return this.read(entityId, input.upToOrdinal ?? Number(occurrence));
       this.conn.prepare(DROP_STALE_STATE).run(kind, entityId, occurrence);
       this.conn.prepare(INBOX_WRITES[write]).run(kind, entityId, occurrence, at);

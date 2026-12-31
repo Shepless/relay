@@ -1,3 +1,4 @@
+import { DomainEventsStore } from '../project/domain-events';
 import type { SqlConnection } from '../migrations/runner';
 import { upsertItemSearch, type SearchableItem } from './search';
 import type { BlobStore } from './store';
@@ -6,7 +7,7 @@ import { sweepOrphanBlobs } from './sweep';
 const INLINE_LIMIT = 'SELECT inline_payload_max_bytes AS limitBytes FROM project_settings WHERE id = 1';
 /** Every write of a card advances its revision, so two of its versions written in one millisecond are still told apart. */
 const SET_INLINE = `UPDATE items SET payload_json = ?, updated_at = ?, revision = revision + (kind = 'question') WHERE id = ?
-  RETURNING id, session_id AS sessionId, kind, hidden`;
+  RETURNING id, session_id AS sessionId, kind, hidden, item_key AS itemKey, revision`;
 const DROP_REFERENCE = 'DELETE FROM item_blobs WHERE item_id = ?';
 const SET_REFERENCE = `INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, ?)
   ON CONFLICT (item_id) DO UPDATE SET hash = excluded.hash, size_bytes = excluded.size_bytes`;
@@ -69,7 +70,9 @@ export class ItemPayloads {
 
   private store(itemId: number, payloadJson: string, blob: ReturnType<BlobStore['put']> | null, indexSearch: boolean): string | null {
     const before = (this.conn.prepare(REFERENCED).get(itemId) as { hash: string } | undefined)?.hash ?? null;
-    const item = this.conn.prepare(SET_INLINE).get(blob ? null : payloadJson, this.now(), itemId) as SearchableItem | undefined;
+    const at = this.now();
+    const item = this.conn.prepare(SET_INLINE).get(blob ? null : payloadJson, at, itemId) as
+      (SearchableItem & { itemKey: string; revision: number }) | undefined;
     if (!item) throw new Error(`No such item: ${itemId}`);
     if (blob) {
       this.conn.prepare(SET_REFERENCE).run(itemId, blob.hash, blob.sizeBytes);
@@ -77,6 +80,16 @@ export class ItemPayloads {
       if (summarise) this.conn.prepare(SET_SUMMARY).run(summarise(payloadJson), itemId);
     } else if (before !== null) this.conn.prepare(DROP_REFERENCE).run(itemId);
     if (indexSearch) upsertItemSearch(this.conn, item, payloadJson);
+    if (item.kind === 'question' && !item.hidden) {
+      const card = parseObject(payloadJson);
+      if ((card['state'] ?? 'open') === 'open') {
+        new DomainEventsStore(this.conn, this.blobs).record({
+          kind: card['questionKind'] === 'approval' ? 'lead.approval_open' : 'lead.question_open',
+          subject: item.sessionId, occurrence: `${item.itemKey}:${item.revision}`, occurredAt: at,
+          schemaVersion: 1, payload: { itemId, revision: item.revision },
+        }, []);
+      }
+    }
     this.forgetCardState(itemId, item.kind);
     this.announce(itemId, item.kind);
     return before !== null && before !== blob?.hash ? before : null;

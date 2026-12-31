@@ -1090,4 +1090,11 @@ test('an outdated occurrence or an unbounded snooze is refused, and a settled or
   engine.conn.db.exec("INSERT INTO inbox_state (kind, entity_id, occurrence, read_at, archived_at) VALUES ('question', '1', '9:1', 1, 2)");
   await snooze(1000, '10:3');
   expect(stored()).toEqual([{ occurrence: '10:3', readAt: null, until: 1000, done: null }]);
+  payloads.write(1, '{"title":"Ship today?"}');
+  payloads.write(1, '{"title":"Confirm release","questionKind":"approval","state":"open"}');
+  expect(engine.conn.prepare('SELECT kind, occurrence FROM domain_events WHERE subject = ? ORDER BY sequence').all(lead)).toEqual([
+    { kind: 'lead.question_open', occurrence: 'q1:3' },
+    { kind: 'lead.question_open', occurrence: 'q1:4' },
+    { kind: 'lead.approval_open', occurrence: 'q1:5' },
+  ]);
 });

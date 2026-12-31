@@ -1,10 +1,12 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, inboxDestination, isBlockingAlert, type EngineToServer, type InboxCursor, type ProjectInbox, type RpcHandlerMap, type ViewPatch } from '@relay-v3/contract';
-import { backfillQuestionSummaries, BlobStore, ItemPayloads, migrate, openConnection, PROJECT_MIGRATIONS, type SqlConnection } from '@relay-v3/storage';
+import { backfillQuestionSummaries, BlobStore, ItemPayloads, migrate, openConnection, openProjectDatabase, PROJECT_MIGRATIONS, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SQLInputValue } from 'node:sqlite';
 import { afterEach, expect, test, vi } from 'vitest';
+import { captureMail } from '../pipeline/mail';
+import { findReply, recordReply } from './chat-writes';
 import { EngineSession } from '../index';
 import { rpc, testEngine } from './fixture';
 import { inboxHeadSource, inboxSource, inboxStanding } from './inbox';
@@ -74,6 +76,7 @@ function seed(conn: SqlConnection) {
 }
 
 type Engine = ReturnType<typeof testEngine>;
+const later = 31 * 24 * 60 * 60 * 1000;
 const load = (engine: Engine, now = 1000, after?: InboxCursor): ProjectInbox => inboxSource(engine.conn, () => now, after).load();
 const listed = (inbox: ProjectInbox): string[] => inbox.items.map((item) => `${item.priority} ${item.kind} ${item.title}`);
 
@@ -129,8 +132,16 @@ test('a failed run says why it stopped, from its card, else its failed step, els
   expect(failed()).toMatchObject({ subtitle: 'Failed: Step think failed: no working copy', sessionId: LEAD });
 });
 
-test('only a reminder that came due is listed of all a chat says, and a later report never buries it', () => {
-  const engine = seeded();
+test('only a reminder that came due is listed of all a chat says, and a later report never buries it', async () => {
+  const engine = testEngine({}, undefined, undefined, undefined, path => {
+    const conn = openProjectDatabase(path);
+    seed(conn);
+    remind(conn);
+    conn.db.exec(`UPDATE sessions SET stopped_by_owner = 1, last_notify_ordinal = 0 WHERE id = '${LEAD}';
+      INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES ('${LEAD}', 'reminder', 'Legacy reminder', 6)`);
+    return conn;
+  });
+  engines.push(engine);
   const { db } = engine.conn;
   const chats = () => load(engine).items.filter((item) => item.kind === 'chat').map((item) => item.entityId);
   /** Lead's turn `n`, a reply to mail of `kind` when given one, urgent then. */
@@ -140,30 +151,80 @@ test('only a reminder that came due is listed of all a chat says, and a later re
       UPDATE sessions SET last_urgent_ordinal = ${kind ? n : 'last_urgent_ordinal'}, last_notify_ordinal = ${n} WHERE id = '${LEAD}'`);
     if (kind) db.prepare('INSERT INTO agent_mail (recipient_session_id, kind, body, created_at, wake_turn_id) VALUES (?, ?, ?, 80, ?)').run(LEAD, kind, 'b', n);
   };
+  const current = () => load(engine, later).items.filter(item => item.sessionId === LEAD);
+  const legacy = [{ kind: 'chat', occurrence: '1', subtitle: 'Legacy reminder' }];
+  expect(current()).toMatchObject(legacy);
+  db.exec(`UPDATE sessions SET stopped_by_owner = 0 WHERE id = '${LEAD}'`);
+  reply(10);
+  db.exec(`UPDATE agent_mail SET wake_turn_id = 10, read_at = 90 WHERE recipient_session_id = '${LEAD}';
+    UPDATE sessions SET last_urgent_ordinal = 10 WHERE id = '${LEAD}'`);
+  expect(current()).toMatchObject(legacy);
+  await rpc(engine, 'chat.inbox', { op: 'markRead', kind: 'chat', entityId: LEAD, occurrence: '1' });
+  expect(current()).toEqual([]);
   reply(11);
   reply(12, 'report');
   expect(chats()).toEqual([REMINDED]);
   reply(13, 'reminder');
+  const standing = () => inboxStanding(engine.conn, 'chat', LEAD, later);
+  expect(standing()?.occurrence).toBe('13');
   reply(14, 'report');
+  expect(standing()?.occurrence).toBe('13');
   expect(chats()).toEqual([LEAD, REMINDED]);
-  db.exec(`UPDATE sessions SET last_read_ordinal = last_notify_ordinal WHERE id = '${LEAD}'`);
+  await rpc(engine, 'chat.inbox', { op: 'archive', kind: 'chat', entityId: LEAD, occurrence: '13' });
+  reply(15, 'report');
   expect(chats()).toEqual([REMINDED]);
+
+  db.exec(`UPDATE sessions SET stopped_by_owner = 1 WHERE id = '${LEAD}'`);
+  const mail = engine.conn.transaction(() => captureMail(engine.conn, { kind: 'reminder.due', scope: 'lead' }, 'check', {
+    eventKey: 'check:100', to: LEAD, body: 'Check the deploy', at: 100,
+  }, engine.blobs));
+  expect(current()).toMatchObject([{ kind: 'chat', occurrence: '16', subtitle: 'Check the deploy' }]);
+  db.exec(`UPDATE sessions SET stopped_by_owner = 0, wake_failures = 10 WHERE id = '${LEAD}'`);
+  reply(17, 'report');
+  expect(standing()?.occurrence).toBe('16');
+  db.prepare('UPDATE agent_mail SET wake_turn_id = 17 WHERE id = ?').run(mail);
+  db.exec(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES ('${LEAD}', 17, 'decision', 18, 'question', '{"state":"open","title":"Deploy?"}', 101, 101)`);
+  reply(19, 'report');
+  expect(current()).toMatchObject([{ kind: 'question', title: 'Deploy?' }]);
+  db.exec(`UPDATE sessions SET last_read_ordinal = 16 WHERE id = '${LEAD}'`);
+  expect(standing()).toBeNull();
 });
 
-test('a pairing reply or question is one entry that opens its workspace and clears once read, answered or discarded', () => {
+test('a pairing reply or question is one entry that opens its workspace and clears once read, answered or discarded', async () => {
   const engine = seeded();
   const { db } = engine.conn;
-  const PAIRED = 'pairing-chat';
-  db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at, last_notify_ordinal, last_urgent_ordinal, last_reply_preview)
-      VALUES ('${PAIRED}', 'Pair', 'claude', 'Fix the sidebar', 'idle', 1, 50, 3, 3, 'Which colour should the badge be?');
-    INSERT INTO worktree_sessions (session_id, created_at) VALUES ('${PAIRED}', 1)`);
-  const entries = () => load(engine).items.filter((item) => item.entityId === PAIRED);
+  const PAIRED = id(71);
+  db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at)
+      VALUES ('${PAIRED}', 'Pair', 'claude', 'Fix the sidebar', 'idle', 1, 50);
+    INSERT INTO worktree_sessions (session_id, created_at) VALUES ('${PAIRED}', 1);
+    INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (70, '${PAIRED}', 1, 'system', 'done', 1)`);
+  const entries = () => load(engine, later).items.filter((item) => item.entityId === PAIRED);
+  const mail = engine.conn.transaction(() => captureMail(engine.conn, { kind: 'reminder.due', scope: 'conversation' }, 'sidebar', {
+    eventKey: 'sidebar:1', to: PAIRED, body: 'Check the sidebar', at: 1,
+  }, engine.blobs));
+  expect(entries()).toMatchObject([{ occurrence: '1', subtitle: 'Check the sidebar' }]);
+  await rpc(engine, 'chat.inbox', { op: 'archive', kind: 'chat', entityId: PAIRED, occurrence: '1' });
+  db.prepare('UPDATE agent_mail SET wake_turn_id = 70, read_at = 2 WHERE id = ?').run(mail);
+  db.exec(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+      VALUES ('${PAIRED}', 70, 'wake', 2, 'assistant_message', '{"text":"Due"}', 2, 2)`);
+  engine.conn.transaction(() => recordReply(engine.conn, findReply(engine.conn, PAIRED, 70)!, 'Due'));
+  expect(entries()).toEqual([]);
+  db.exec(`INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (71, '${PAIRED}', 2, 'owner', 'done', 1);
+    INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+      VALUES ('${PAIRED}', 71, 'reply', 3, 'assistant_message', '{"text":"Which colour should the badge be?"}', 1, 50)`);
+  const reply = findReply(engine.conn, PAIRED, 71)!;
+  const notify = () => engine.conn.transaction(() => recordReply(engine.conn, reply, 'Which colour should the badge be?'));
+  expect([notify(), notify()]).toEqual([true, false]);
+  expect(db.prepare("SELECT subject, occurrence FROM domain_events WHERE kind = 'pair.replied' ORDER BY occurrence").all())
+    .toEqual([{ subject: PAIRED, occurrence: '2' }, { subject: PAIRED, occurrence: '3' }]);
   expect(entries()).toHaveLength(1);
-  expect(entries()[0]).toMatchObject({ kind: 'chat', sessionId: PAIRED, paired: true, badge: 'Pairing reply', subtitle: 'Which colour should the badge be?' });
+  expect(entries()[0]).toMatchObject({ kind: 'chat', occurrence: '3', sessionId: PAIRED, paired: true, badge: 'Pairing reply', subtitle: 'Which colour should the badge be?' });
   expect(inboxDestination(entries()[0]!)).toEqual({ to: 'worktree', sessionId: PAIRED });
-  db.exec(`INSERT INTO items (id, session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
-    VALUES (77, '${PAIRED}', 'q77', 9, 'question', '{"title":"Blue or green?","state":"open"}', 1, 120)`);
+  db.exec(`INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (77, '${PAIRED}', 71, 'q77', 9, 'question', '{"title":"Blue or green?","state":"open"}', 1, 120)`);
   const asked = () => load(engine).items.filter((item) => item.sessionId === PAIRED && item.kind === 'question');
+  expect(entries()).toEqual([]);
   expect(inboxDestination(asked()[0]!)).toEqual({ to: 'worktree', sessionId: PAIRED });
   new ItemPayloads(engine.conn, engine.blobs, () => 130).write(77, '{"title":"Blue or green?","state":"answered","answer":"Blue"}');
   expect(asked()).toHaveLength(0);
@@ -175,12 +236,15 @@ test('a pairing reply or question is one entry that opens its workspace and clea
   expect(entries()).toHaveLength(0);
 });
 
-test('a failed run leaves after 30 days, but unread reminders and blockers stay', () => {
+test('unresolved failures, unread reminders and blockers stay beyond 30 days', () => {
   const engine = seeded();
-  const month = 30 * 24 * 60 * 60 * 1000;
-  expect(load(engine, month + 60).items.map((item) => item.kind).sort())
-    .toEqual(['approval', 'baseline', 'chat', 'playbook', 'question', 'release', 'release', 'release', 'slice']);
-  expect(inboxStanding(engine.conn, 'playbook', id(21), month + 60)).toBeNull();
+  expect(load(engine, later).items.map((item) => item.kind).sort())
+    .toEqual(['approval', 'baseline', 'chat', 'playbook', 'playbook', 'question', 'release', 'release', 'release', 'slice']);
+  const failure = () => inboxStanding(engine.conn, 'playbook', id(21), later);
+  engine.conn.prepare('UPDATE runs SET updated_at = ? WHERE id = ?').run(later, id(21));
+  expect(failure()?.occurrence).toBe('Failed:40');
+  engine.conn.prepare("UPDATE runs SET state = 'completed' WHERE id = ?").run(id(21));
+  expect(failure()).toBeNull();
 });
 
 test('a release names its version once', () => {

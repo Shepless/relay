@@ -1,9 +1,7 @@
 // What every Inbox source is made of. A source is one statement that seeks an index newest first, joins the owner's sparse
 // `inbox_state` by primary key and reads only inline columns (never `blobs/`). Rows not to be listed (snoozed, done, or
 // ineligible in a way no index can tell) are passed over a page at a time, up to a bound; a source that stops there or
-// fills its share says where, so the next read carries on from that place. Failed work leaves the Inbox
-// after its window of days; what still stops work never does. For the exact totals, SQL alone counts what a source holds
-// past what it lists.
+// fills its share says where, so the next read carries on from that place. For exact totals, SQL counts all eligible rows.
 import {
   cleanPlainText, INBOX_TYPES, isRecordPath, type InboxCursor, type InboxItem, type ProjectInbox,
 } from '@relay-v3/contract';
@@ -25,11 +23,6 @@ export const LISTED = 50;
 const PAGE = 100;
 const PAGES = 5;
 const TITLE_CHARS = 200;
-/** How many days failed work and pairing replies stay listed. */
-const WINDOW_DAYS = 30;
-const DAY_MS = 24 * 60 * 60 * 1000;
-/** Whether time `at` (an SQL expression) is within the window. */
-export const withinWindow = (at: string): string => `${at} >= $now - ${WINDOW_DAYS * DAY_MS}`;
 /** Before every row: a first page starts here. */
 const NEWEST = { at: Number.MAX_SAFE_INTEGER, id: '' };
 
@@ -89,8 +82,6 @@ interface Read {
   readonly occurrence: string;
   /** What the index cannot tell: a row for which this is not true is visited, counted against the page and passed over. */
   readonly eligible?: string;
-  /** Whether it is failed or said, which leaves after the window; what still stops work never does. */
-  readonly window?: true;
 }
 
 export interface Statements {
@@ -101,8 +92,7 @@ export interface Statements {
 }
 
 export function statementsOf(read: Read): Statements {
-  const { columns, table, index, joins = '', at, id, kind, entityId, occurrence, eligible = '1' } = read;
-  const where = read.window ? `${read.where} AND ${withinWindow(at)}` : read.where;
+  const { columns, table, index, joins = '', where, at, id, kind, entityId, occurrence, eligible = '1' } = read;
   const select = `SELECT ${columns}, ${at} AS at, ${id} AS cursorId, ${occurrence} AS occurrence, coalesce(${eligible}, 0) AS eligible`;
   const from = `FROM ${table}${index ? ` INDEXED BY ${index}` : ''} ${joins} LEFT JOIN inbox_state AS x ON x.kind = ${kind} AND x.entity_id = ${entityId}`;
   const same = `x.occurrence = ${occurrence}`;

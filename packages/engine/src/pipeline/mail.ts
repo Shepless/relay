@@ -93,15 +93,40 @@ export function captureMail(conn: SqlConnection, event: DomainEvent, subject: st
 }
 
 /** Give the owner a real read position before a wake can run. The mail id survives receipt settlement. */
-function announceReminder(conn: SqlConnection, mail: Mail, id: number): void {
+function announceReminder(conn: SqlConnection, mail: Omit<Mail, 'eventKey'>, id: number): void {
   const key = REMINDER_NOTICE_PREFIX + id;
   const text = mail.body.length > LEAD_IN ? `${mail.body.slice(0, LEAD_IN)}…` : mail.body;
   saveNoticeCard(conn, mail.to, key, { noticeKind: 'reminder', state: 'due', text }, mail.at);
   conn.prepare(`UPDATE sessions SET last_notify_ordinal = i.ordinal, last_urgent_ordinal = i.ordinal,
-      last_reply_preview = ?, updated_at = ?
+      last_reply_preview = ?, updated_at = max(sessions.updated_at, ?)
     FROM items AS i WHERE sessions.id = ? AND i.session_id = sessions.id AND i.item_key = ?`)
     .run(text, mail.at, mail.to, key);
   conn.changed('sessions', mail.to);
+}
+
+/** Older pending mail, including mail moved to the primary, predates notice capture.
+ * Restore its read position without claiming it or waking the recipient. */
+export function restoreReminderNotices(conn: SqlConnection): void {
+  const page = conn.prepare(`SELECT m.id, m.recipient_session_id AS recipient, m.body, m.created_at AS at
+    FROM agent_mail AS m INDEXED BY agent_mail_unread
+    WHERE (m.recipient_session_id, m.id) > (?, ?) AND m.read_at IS NULL AND m.wake_turn_id IS NULL
+      AND m.kind = 'reminder' AND NOT EXISTS (SELECT 1 FROM items AS i
+        WHERE i.session_id = m.recipient_session_id AND i.item_key = ? || m.id)
+    ORDER BY m.recipient_session_id, m.id LIMIT 100`);
+  let recipient = '';
+  let id = 0;
+  for (;;) {
+    const rows = page.all(recipient, id, REMINDER_NOTICE_PREFIX) as { id: number; recipient: string; body: string; at: number }[];
+    if (!rows.length) return;
+    conn.transaction(() => {
+      for (const row of rows) {
+        announceReminder(conn, { to: row.recipient, body: row.body, at: row.at }, row.id);
+        recipient = row.recipient;
+        id = row.id;
+      }
+    });
+    if (rows.length < 100) return;
+  }
 }
 
 export function conversationListener(conn: SqlConnection): Subscription {
