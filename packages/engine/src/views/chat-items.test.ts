@@ -71,11 +71,16 @@ test('a question shows its valid binding, never its approval metadata, and drops
   seedMigratedChat(engine.conn, engine.blobs, 'Planned.');
   const approval = { tool: 'milestone', action: 'release', args: { milestoneId: 'm1' }, approveLabel: 'Release', bindings: [{ kind: 'release', id: 'm1' }], releaseId: null };
   const base = { questionKind: 'approval', title: 'Release?', state: 'open', options: [{ id: '1', label: 'Release' }] };
+  const detail = [
+    { kind: 'note', text: 'Review the changes.' },
+    { kind: 'code', location: 'Run in web', text: 'npm ci\nnpm test' },
+    { kind: 'list', items: [{ label: 'Build', tag: 'updated', lines: ['Paths: web/'] }] },
+  ];
   const payloads = [
-    { ...base, binding: { kind: 'release', id: 'm1' }, approval },
+    { ...base, binding: { kind: 'release', id: 'm1' }, approval, detail },
     { ...base, binding: { kind: 'project', id: 'm1' } },
     { ...base, binding: { kind: 'slice', id: '' } },
-    { ...base, binding: 'slice' },
+    { ...base, binding: 'slice', detail: [null, { kind: 'code', text: 4 }] },
     base,
   ];
   const insert = engine.conn.prepare(`INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
@@ -85,8 +90,11 @@ test('a question shows its valid binding, never its approval metadata, and drops
   const questions = items?.filter((item) => item.kind === 'question') ?? [];
 
   expect(questions).toHaveLength(5);
-  expect(questions[0]).toEqual({ kind: 'question', id: 4, ordinal: 4, ...ended, at: 13, ...base, answer: null, binding: { kind: 'release', id: 'm1' } });
-  for (const unbound of questions.slice(1)) expect(unbound).not.toHaveProperty('binding');
+  expect(questions[0]).toEqual({ kind: 'question', id: 4, ordinal: 4, ...ended, at: 13, ...base, detail, answer: null, binding: { kind: 'release', id: 'm1' } });
+  for (const unbound of questions.slice(1)) {
+    expect(unbound).not.toHaveProperty('binding');
+    expect(unbound).not.toHaveProperty('detail');
+  }
 });
 
 test('a tool call past 4 KB pages from its inline summary without reading its blob (one with none, from its blob cut to a preview), one within 4 KB whole, and itemBlob reads only shown items', async () => {

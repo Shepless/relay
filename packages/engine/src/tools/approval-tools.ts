@@ -2,7 +2,7 @@
 // chat (`questionKind: 'approval'`: the approve label and Cancel, nothing else); the chat waits on them once the turn ends.
 // The action runs later, at most once, and only when the owner's answer is exactly the approve label: the card is
 // claimed in `project.db` before it runs, so neither a second settle nor an engine restart runs it again.
-import { isId, RPC_CATALOG, type CardBinding, type MilestoneId, type RpcHandlerMap, type RunId, type SessionId, type SliceId, type SubsystemOwner } from '@relay-v3/contract';
+import { isId, RPC_CATALOG, type CardBinding, type MilestoneId, type QuestionDetailBlock, type RpcHandlerMap, type RunId, type SessionId, type SliceId, type SubsystemOwner } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
@@ -89,6 +89,7 @@ interface CardSpec extends Pick<PendingApproval, 'expectedHold' | 'bindings' | '
   /** Keep the validated snapshot shown by an asynchronous card even if the caller changes its input. */
   readonly args?: Args;
   readonly title: string;
+  readonly detail?: readonly QuestionDetailBlock[];
   readonly approveLabel: string;
 }
 
@@ -133,10 +134,14 @@ function firstLine(value: string): string {
   return line.length > 160 ? line.slice(0, 159) + '…' : line;
 }
 
-function heldTitle(slice: ApprovalSlice): string {
+function note(text: string): readonly QuestionDetailBlock[] {
+  return [{ kind: 'note', text }];
+}
+
+function holdReason(slice: ApprovalSlice): string {
   const reason = firstLine(slice.reason);
   const summary = typeof slice.summary === 'string' ? firstLine(slice.summary) : '';
-  return `"${slice.title}" — ${reason}${summary && !reason.includes(summary) ? ' · ' + summary : ''}`;
+  return `${reason}${summary && !reason.includes(summary) ? ' · ' + summary : ''}`;
 }
 /** A slice the owner may be asked to remove: `removable` only while planned and never run (runs.slice_id is ON DELETE RESTRICT). */
 const REMOVABLE = "SELECT title, state, state = 'planned' AND NOT EXISTS (SELECT 1 FROM runs WHERE slice_id = s.id) AS removable FROM slices AS s WHERE id = ?";
@@ -297,7 +302,8 @@ function approvalCard(
   caller: ToolCaller,
   card: CardSpec & { readonly key: ApprovalKey; readonly args: Args },
 ): { awaitingOwner: true; card: string; next: string } {
-  const { title, approveLabel, key, args, bindings, ...target } = card;
+  const { title: heading, detail, approveLabel, key, args, bindings, ...target } = card;
+  const title = heading.trim().replace(/[\r\n]+/g, ' ');
   const approval: PendingApproval = { ...key, args, approveLabel, ...(bindings === undefined ? {} : { bindings }), ...target };
   // The chat shows one target as the card's `binding`; several are kept on `approval` alone, as no one id stands for them.
   const binding = bindings?.length === 1 ? bindings[0] : undefined;
@@ -315,7 +321,7 @@ function approvalCard(
   const update = {
     sessionUpdate: 'question', title, questionKind: 'approval', state: 'open', answer: null,
     options: [{ id: '1', label: approveLabel }, { id: '2', label: CANCEL }],
-    ...(binding ? { binding } : {}), approval,
+    ...(detail ? { detail } : {}), ...(binding ? { binding } : {}), approval,
   };
   if (proposing) {
     const turn = places.conn.prepare(TAKING).get(caller.sessionId);
@@ -376,7 +382,11 @@ function milestoneRetryCard(conn: SqlConnection, args: Args, action: SettleActio
   if (args.note !== undefined) throw new Error('a note settles one slice: give its sliceId');
   const milestone = conn.prepare(MILESTONE).get(milestoneId) as { title: string } | undefined;
   if (!milestone) throw new Error(`No milestone ${milestoneId}`);
-  return { retries: milestoneRetries(conn, milestoneId), title: `Retry held steps and any held release in "${milestone.title}"? Slices waiting at approval gates stay paused.`, approveLabel: 'Retry milestone', bindings: [{ kind: 'milestone', id: milestoneId }] };
+  return {
+    retries: milestoneRetries(conn, milestoneId), title: `Retry paused work in "${milestone.title}"?`,
+    detail: note('Relay retries held steps and any held release. Slices waiting at approval gates stay paused.'),
+    approveLabel: 'Retry milestone', bindings: [{ kind: 'milestone', id: milestoneId }],
+  };
 }
 
 async function retryMilestone({ conn, pipeline }: ApprovalPlaces, milestoneId: MilestoneId, retries: MilestoneRetries | undefined): Promise<string> {
@@ -413,8 +423,12 @@ function checkedCardToken(conn: SqlConnection, sliceId: SliceId, allow: boolean,
 function gateCard(sliceId: SliceId, slice: ApprovalSlice, action: SettleAction): CardSpec {
   const bindings = [{ kind: 'slice', id: sliceId }] as const;
   return action === 'approve'
-    ? { title: `${heldTitle(slice)}\nApprove this gate and continue the workflow?`, approveLabel: 'Approve & continue', bindings }
-    : { title: `${heldTitle(slice)}\nSend the work back for revision with your feedback?`, approveLabel: 'Request changes', bindings };
+    ? { title: `Approve the gate for "${slice.title}" and continue?`,
+        detail: note(holdReason(slice)),
+        approveLabel: 'Approve & continue', bindings }
+    : { title: `Send "${slice.title}" back for revision?`,
+        detail: note(`${holdReason(slice)}\nRelay will send your feedback with the revision request.`),
+        approveLabel: 'Request changes', bindings };
 }
 
 /** A `workflow` `settle_gate` card answering the gate playbook run `runId` is parked at. */
@@ -467,9 +481,17 @@ function failureCard(conn: SqlConnection, args: Args): CardSpec | PendingSignOff
     if (acceptancePlan(new RuntimeStore(conn), sliceId).signOff) {
       return { awaitingOwner: true, sliceId, decision: 'checks_sign_off', expectedHold, next: 'Open the slice to review and approve the pending checks.' };
     }
-    return { title: `${heldTitle(slice)}\nSkip this step and continue without fixing the issue?`, approveLabel: 'Allow & continue', bindings, gate: hold };
+    return {
+      title: `Skip the failed step in "${slice.title}"?`,
+      detail: note(`${holdReason(slice)}\nWork will continue without fixing the issue.`),
+      approveLabel: 'Allow & continue', bindings, gate: hold,
+    };
   }
-  return { title: `${heldTitle(slice)}\nRetry with the saved workflow models? Relay may repair the work or rebuild if no committed work is available.`, approveLabel: 'Retry step', bindings, gate: hold, expectedHold };
+  return {
+    title: `Retry the failed step in "${slice.title}"?`,
+    detail: note(`${holdReason(slice)}\nRelay will use the saved workflow models to repair the work or rebuild if there is no committed work.`),
+    approveLabel: 'Retry step', bindings, gate: hold, expectedHold,
+  };
 }
 
 /**
@@ -607,22 +629,35 @@ function ownerProposal(args: Args) {
   return input;
 }
 
-function ownerChanges(rev: number, base: string, previous: readonly SubsystemOwner[], rows: readonly SubsystemOwner[]) {
-  // Protect literal paths and patterns from Markdown cleanup in the card heading.
-  const show = (row: SubsystemOwner) => '`' + JSON.stringify(row).replaceAll('`', '\\u0060') + '`';
+function ownerChanges(rev: number, base: string, previous: readonly SubsystemOwner[], rows: readonly SubsystemOwner[]): readonly QuestionDetailBlock[] {
   const remaining = new Map(previous.map((row, i) => [row.id, { row, position: i + 1 }]));
-  const lines = [`Replace the Subsystem Owner List at revision ${rev} for commit ${base}?`];
-  if (!rows.length) lines.push('Remove all owners.');
-  rows.forEach((row, i) => {
+  const items: Extract<QuestionDetailBlock, { kind: 'list' }>['items'][number][] = [];
+  const fields = [
+    ['paths', 'Paths'], ['protectedPatterns', 'Protected patterns'], ['pureRoots', 'Pure folders'],
+  ] as const;
+  const values = (entries: SubsystemOwner['paths'] | SubsystemOwner['pureRoots']) =>
+    entries.map((entry) => typeof entry === 'string' ? entry : `${entry.path} — forbids ${entry.forbiddenPatterns.join(', ')}`).join(', ') || 'None';
+  function add(row: SubsystemOwner, position?: number) {
     const old = remaining.get(row.id);
     remaining.delete(row.id);
-    lines.push(`${i + 1}. ${old ? '' : 'New '}${show(row)}`);
-    if (old && (old.position !== i + 1 || !isDeepStrictEqual(row, old.row))) {
-      lines.push(`Previously at ${old.position} · ${show(old.row)}`);
+    const lines: string[] = [];
+    if (old && old.position !== position) lines.push(`Previously at position ${old.position}`);
+    if (old && old.row.job !== row.job) lines.push(`Previously called ${old.row.job}`);
+    let changed = lines.length > 0;
+    for (const [key, label] of fields) {
+      lines.push(`${label}: ${values(row[key])}`);
+      if (old && !isDeepStrictEqual(row[key], old.row[key])) {
+        lines.push(`Previous ${label.toLowerCase()}: ${values(old.row[key])}`);
+        changed = true;
+      }
     }
-  });
-  for (const { row } of remaining.values()) lines.push(`Remove ${show(row)}`);
-  return lines.join('\n');
+    const tag = !old ? 'added' : position === undefined ? 'removed'
+      : changed ? 'updated' : 'unchanged';
+    items.push({ label: row.job, tag, lines });
+  }
+  rows.forEach((row, i) => add(row, i + 1));
+  for (const { row } of remaining.values()) add(row);
+  return [{ kind: 'note', text: `Revision ${rev} · Base commit ${base}` }, { kind: 'list', items }];
 }
 
 /** Every approval and what it runs, keyed `tool.action` (or `tool` alone), over the places that own each target. */
@@ -727,8 +762,10 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
           throw new Error('Owners or target changed. Reload before saving.');
         }
         if (!current.configured && !rows.length) throw new Error('Approve at least one initial owner');
-        const title = ownerChanges(expectedRev, base, current.rows.map(({ counts: _counts, ...row }) => row), rows);
-        return { title, approveLabel: 'Approve Owner List', args: { expectedRev, base, rows } };
+        const title = !current.configured ? `Approve Subsystem Owner List (${rows.length} owner${rows.length === 1 ? '' : 's'})?`
+          : rows.length ? 'Update Subsystem Owner List?' : 'Remove all subsystem owners?';
+        const detail = ownerChanges(expectedRev, base, current.rows.map(({ counts: _counts, ...row }) => row), rows);
+        return { title, detail, approveLabel: 'Approve Owner List', args: { expectedRev, base, rows } };
       },
       async run(args) {
         const saved = await settingsHandlers(conn, places.repoDir)['roadmap.rules'](ownerProposal(args));
@@ -743,7 +780,8 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         const deleting = data === 'delete';
         const files = deleting ? 'permanently delete its files on disk' : 'keep its files on disk';
         return {
-          title: `Remove this project from Relay? Relay's records and backups of it are deleted; this will ${files}.`,
+          title: 'Remove this project from Relay?',
+          detail: note(`Relay will delete its records and backups and ${files}.`),
           approveLabel: deleting ? 'Remove and delete files' : 'Remove project',
         };
       },
@@ -760,7 +798,11 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     command_run: {
       card: (args) => {
         const where = insideRepo(places.repoDir, args.cwd as string | undefined);
-        return { title: `${text(args, 'summary')}\n\nRun \`${text(args, 'command')}\` in ${relative(realpathSync(places.repoDir), where) || 'the repository'}?`, approveLabel: 'Run command' };
+        const folder = relative(realpathSync(places.repoDir), where) || 'the repository';
+        return {
+          title: firstLine(text(args, 'summary')), approveLabel: 'Run command',
+          detail: [{ kind: 'code', location: `Run in ${folder}`, text: text(args, 'command') }],
+        };
       },
       run: async (args) => {
         const command = text(args, 'command');
@@ -812,7 +854,8 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       card: (args) => {
         const { name } = pairingInput(args);
         return {
-          title: `Issue a one-use pairing code so a new machine${name === undefined ? '' : ` ("${name}")`} can join Relay as a worker? A project's work reaches it only once you or Lead allow that.`,
+          title: `Issue a one-use pairing code${name === undefined ? '' : ` for "${name}"`}?`,
+          detail: note('The new machine can join Relay as a worker. It receives project work only after you or Lead allow it.'),
           approveLabel: 'Issue pairing code',
         };
       },
@@ -826,7 +869,8 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       card: (args) => {
         const { host, serverUrl } = sshSetupInput(args);
         return {
-          title: `Set up ${host} as a Relay worker over SSH? Relay installs it there, pairs it with ${serverUrl} and starts it.`,
+          title: `Set up ${host} as a Relay worker over SSH?`,
+          detail: note(`Relay will install the worker, pair it with ${serverUrl} and start it.`),
           approveLabel: 'Set up worker',
         };
       },
@@ -839,7 +883,8 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         const request = requests.find((each) => each.requestId === requestId);
         if (!request) throw new Error('No machine is waiting with that request');
         return {
-          title: `Let "${request.name}" join Relay as a worker? Only approve if it shows the check code ${request.checkCode}.`,
+          title: `Let "${request.name}" join Relay as a worker?`,
+          detail: note(`Approve only if the machine shows the check code ${request.checkCode}.`),
           approveLabel: 'Approve machine',
         };
       },
@@ -853,7 +898,8 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         const busy = handOffBlocker(conn, idOf(args, 'sessionId', 'session'));
         if (busy) throw new Error(busy);
         return {
-          title: `Hand the workspace "${title}" to review and merge? Its changes are committed and queued as a slice, and its conversation becomes read-only.`,
+          title: `Hand off "${title}" for review and merge?`,
+          detail: note('Relay will commit the changes and queue them as a slice. The conversation will become read-only.'),
           approveLabel: 'Hand off', bindings: [{ kind: 'chat', id: text(args, 'sessionId') }],
         };
       },
@@ -870,7 +916,8 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       card: async (args) => {
         const title = await workingWorkspaceTitle(pipeline, args);
         return {
-          title: `Discard the workspace "${title}"? Everything changed in it that was not handed off is lost.`,
+          title: `Discard the workspace "${title}"?`,
+          detail: note('You will lose any changes you haven’t handed off.'),
           approveLabel: 'Discard workspace', bindings: [{ kind: 'chat', id: text(args, 'sessionId') }],
         };
       },
@@ -909,9 +956,13 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         });
         if (missing.length > 0) throw new Error(`No file at ${missing.join(', ')}`);
         const attached = (conn.prepare(ATTACHMENTS).get(JSON.stringify(paths)) as { n: number }).n;
-        const what = paths.length === 1 ? `"${paths[0]}"` : `${paths.length} files (${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ', …' : ''})`;
-        const detaching = attached === 0 ? '' : ` ${attached} milestone or slice attachment${attached === 1 ? '' : 's'} will be detached.`;
-        return { title: `Permanently delete ${what}?${detaching}`, approveLabel: paths.length === 1 ? 'Delete file' : 'Delete files', bindings: paths.map((id) => ({ kind: 'file', id })) };
+        const what = paths.length === 1 ? 'this file' : `${paths.length} files`;
+        const detaching = attached === 0 ? '' : `\n${attached} milestone or slice attachment${attached === 1 ? '' : 's'} will be detached.`;
+        return {
+          title: `Permanently delete ${what}?`,
+          detail: note(paths.join('\n') + detaching),
+          approveLabel: paths.length === 1 ? 'Delete file' : 'Delete files', bindings: paths.map((id) => ({ kind: 'file', id })),
+        };
       },
       run: async (args) => {
         const { deleted, detached } = await pipeline['files.delete']({ paths: checkedPaths(names(args, 'paths')) });
@@ -927,7 +978,8 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         const bytes = buckets.reduce((sum, bucket) => sum + held[bucket].bytes, 0);
         if (files === 0) throw new Error(`Nothing is in ${buckets.join(', ')} now, so there is nothing to clean up`);
         return {
-          title: `Permanently delete ${files} file${files === 1 ? '' : 's'} (${megabytes(bytes)}) from ${buckets.map((bucket) => BUCKET_NAMES[bucket]).join(', ')}? Their milestone and slice attachments are detached.`,
+          title: `Permanently delete ${files} file${files === 1 ? '' : 's'} (${megabytes(bytes)})?`,
+          detail: note(`Includes ${buckets.map((bucket) => BUCKET_NAMES[bucket]).join(', ')}. Relay will detach any milestone and slice attachments.`),
           approveLabel: files === 1 ? 'Delete file' : 'Delete files',
         };
       },
@@ -953,7 +1005,11 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         const { servers } = await bridge.host('integrations.mcp', { op: 'list' });
         const found = servers.find((each) => each.id === id);
         if (!found) throw new Error(`No MCP server ${id}`);
-        return { title: `Remove the MCP server "${found.name}" and its stored credentials? ${found.usedByProjects === 1 ? '1 project uses it' : `${found.usedByProjects} projects use it`}.`, approveLabel: 'Remove MCP server' };
+        return {
+          title: `Remove the MCP server "${found.name}"?`,
+          detail: note(`Relay will delete its stored credentials. ${found.usedByProjects === 1 ? '1 project uses it' : `${found.usedByProjects} projects use it`}.`),
+          approveLabel: 'Remove MCP server',
+        };
       },
       run: async (args) => (await bridge.host('integrations.mcp', { op: 'remove', id: text(args, 'serverId') }), 'removed'),
     },

@@ -293,7 +293,11 @@ test.each(['first message', 'approval answer', 'accepted invitation'])(
   const all = cards.all();
   expect(all).toHaveLength(proposalTurn);
   const proposal = all.at(-1)!;
-  expect(proposal.title).toContain(base);
+  expect(proposal.title).toBe('Approve Subsystem Owner List (1 owner)?');
+  const transcript = await rpc(engine, 'chat.transcript', { sessionId });
+  expect(transcript.items?.find((item) => item.id === proposal.id)).toMatchObject({
+    detail: [{ kind: 'note', text: expect.stringContaining(base) }, { kind: 'list', items: [{ label: 'File access', tag: 'added' }] }],
+  });
   if (source === 'accepted invitation') expect(proposal.blob).toBe(1);
   else await rpc(engine, 'project.onboarding', { op: 'complete' });
   expect(readOnboarding(engine.conn).state).toMatchObject({ ownersInvitedItemId: source === 'accepted invitation' ? first.id : proposal.id });

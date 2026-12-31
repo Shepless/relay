@@ -2,7 +2,7 @@
 // too large to keep inline, except a tool call's past 4 KB: it shows its inline summary, and its long output stays in
 // `blobs/` until it is opened (`chat.itemBlob`).
 // What each kind shows is picked from its payload field by field, so a payload with more (or less) never breaks a read.
-import { CARD_BINDING_KINDS, isId, RELEASE_OUTCOMES, type CardBinding, type Id, type ReleaseOutcome, type RpcOutput, type SessionId } from '@relay-v3/contract';
+import { CARD_BINDING_KINDS, isId, RELEASE_OUTCOMES, type CardBinding, type Id, type QuestionDetailBlock, type ReleaseOutcome, type RpcOutput, type SessionId } from '@relay-v3/contract';
 import { toolCallOutput, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 
@@ -72,6 +72,30 @@ function bindingField(value: unknown): { binding?: CardBinding } {
   const { kind, id } = (typeof value === 'object' && value !== null ? value : {}) as Payload;
   const known = CARD_BINDING_KINDS.find((each) => each === kind);
   return known !== undefined && typeof id === 'string' && id !== '' ? { binding: { kind: known, id } } : {};
+}
+
+function detailField(value: unknown): { detail?: readonly QuestionDetailBlock[] } {
+  if (!Array.isArray(value)) return {};
+  const detail: QuestionDetailBlock[] = [];
+  for (const block of records(value)) {
+    if (block.kind === 'note' && typeof block.text === 'string') {
+      detail.push({ kind: 'note', text: block.text });
+    } else if (block.kind === 'code' && typeof block.text === 'string') {
+      const { location } = block;
+      detail.push({ kind: 'code', text: block.text, ...(typeof location === 'string' ? { location } : {}) });
+    } else if (block.kind === 'list' && Array.isArray(block.items)) {
+      const items = records(block.items).flatMap(({ label, tag, lines }) => {
+        if (typeof label !== 'string') return [];
+        const status = (['added', 'updated', 'removed', 'unchanged'] as const).find((each) => each === tag);
+        return [{
+          label, ...(status ? { tag: status } : {}),
+          ...(Array.isArray(lines) ? { lines: lines.filter((line): line is string => typeof line === 'string') } : {}),
+        }];
+      });
+      detail.push({ kind: 'list', items });
+    }
+  }
+  return detail.length ? { detail } : {};
 }
 
 function releaseOutcomeField(value: unknown): { releaseOutcome?: ReleaseOutcome } {
@@ -332,6 +356,7 @@ const SHOWN_AS: Readonly<Record<string, (p: Payload) => Fields | null>> = {
     kind: 'question', title: text(p.title), questionKind: text(p.questionKind) || 'choice', state: text(p.state) || 'open',
     options: records(p.options).flatMap((option) => (typeof option.id === 'string' ? [{ id: option.id, label: text(option.label) }] : [])),
     answer: textOrNull(p.answer),
+    ...detailField(p.detail),
     ...bindingField(p.binding),
     ...releaseOutcomeField(p.releaseOutcome),
   }),

@@ -384,6 +384,14 @@ interface Plan {
 
 const one = (args: Readonly<Record<string, unknown>> = {}) => () => [args];
 const count = (parity: Parity, sql: string, ...params: string[]): number => (parity.conn.prepare(sql).get(...params) as { n: number }).n;
+
+function expectApprovalNote({ conn }: Parity, tool: string, action: string, title: string, text: string) {
+  const row = conn.prepare(`SELECT payload_json FROM items WHERE session_id = ? AND kind = 'question'
+    AND json_extract(payload_json, '$.approval.tool') = ? AND json_extract(payload_json, '$.approval.action') = ?`)
+    .get(LEAD, tool, action) as { payload_json: string } | undefined;
+  expect(row && JSON.parse(row.payload_json), `${tool}.${action}`).toMatchObject({ title, detail: [{ kind: 'note', text }] });
+}
+
 /** Each call of `args` as `action`'s. */
 const acts = (action: string, ...args: readonly Readonly<Record<string, unknown>>[]) => args.map((given) => ({ action, ...given }));
 
@@ -544,7 +552,13 @@ const PLAN: readonly Plan[] = [
       ...acts('diff', { sessionId: CHAT }, { sessionId: CHAT, path: 'a.ts', fullFile: true }),
       ...acts('hand_off', { sessionId: CHAT, title: 'Pair work', intent: 'Finish the pairing' }), ...acts('discard', { sessionId: CHAT }),
     ],
-    proves: () => expect(reached.filter(({ name }) => name === 'git.workspace').map(({ input }) => (input as { op: string }).op).filter((op) => op === 'handOff' || op === 'discard')).toEqual(['handOff', 'discard']),
+    proves: (_, parity) => {
+      expectApprovalNote(parity, 'workspace', 'hand_off', 'Hand off "Pairing" for review and merge?',
+        'Relay will commit the changes and queue them as a slice. The conversation will become read-only.');
+      expectApprovalNote(parity, 'workspace', 'discard', 'Discard the workspace "Pairing"?',
+        'You will lose any changes you haven’t handed off.');
+      expect(reached.filter(({ name }) => name === 'git.workspace').map(({ input }) => (input as { op: string }).op).filter((op) => op === 'handOff' || op === 'discard')).toEqual(['handOff', 'discard']);
+    },
   },
   { tool: 'tests_run', calls: one(), proves: ([run]) => expect((run as { results: { passed: boolean }[] }).results.map((r) => r.passed)).toEqual([true]) },
   {
@@ -602,7 +616,7 @@ const PLAN: readonly Plan[] = [
       expect(output.parse(await p.call('project', { ...preview, cursor: first.impacted.nextCursor })))
         .toMatchObject({ impacted: { sites: [{ line: 2 }], nextCursor: null } });
       const pending = await p.call('project', { action: 'save_owners', expectedRev: 0, base, rows: proposal.rows });
-      expect(pending).toMatchObject({ awaitingOwner: true, card: expect.stringContaining(JSON.stringify(proposal.rows[0])) });
+      expect(pending).toMatchObject({ awaitingOwner: true, card: 'Approve Subsystem Owner List (1 owner)?' });
       expect(await p.call('project', { action: 'owners' })).toEqual(before);
       expect((await p.executeApproval()).note).toContain('Saved the Subsystem Owner List');
       const saved = output.parse(await p.call('project', { action: 'owners' }));
@@ -624,7 +638,7 @@ const PLAN: readonly Plan[] = [
       await expect(p.call('project', { action: 'save_owners', expectedRev: 1, base, rows: [] })).rejects.toThrow(/target changed/);
       const replacement = { ...proposal.rows[0]!, job: 'Own storage writes' };
       const fresh = await p.call('project', { action: 'save_owners', expectedRev: 1, base: next, rows: [replacement] });
-      expect(fresh).toMatchObject({ awaitingOwner: true, card: expect.stringContaining(next) });
+      expect(fresh).toMatchObject({ awaitingOwner: true, card: 'Update Subsystem Owner List?' });
       expect((await p.executeApproval()).note).toContain('Saved the Subsystem Owner List at revision 2');
       const updated = output.parse(await p.call('project', { action: 'owners' }));
       expect(updated).toEqual({ configured: true, rev: 2, base: next, rows: [
@@ -927,7 +941,13 @@ const PLAN: readonly Plan[] = [
       { action: 'set_ignored_tools', workerId: WORKER_MACHINE, ignoredTools: ['claude'] }, { action: 'set_ignored_tools', ignoredTools: [] },
       { action: 'pair', name: 'box', serverUrl: 'https://relay.example.com' },
     ],
-    proves: (results) => {
+    proves: (results, parity) => {
+      expectApprovalNote(parity, 'remote_workers', 'approve_join', 'Let "box" join Relay as a worker?',
+        'Approve only if the machine shows the check code ABC234.');
+      expectApprovalNote(parity, 'remote_workers', 'setup_over_ssh', 'Set up dev@box as a Relay worker over SSH?',
+        'Relay will install the worker, pair it with https://relay.example.com and start it.');
+      expectApprovalNote(parity, 'remote_workers', 'pair', 'Issue a one-use pairing code for "box"?',
+        'The new machine can join Relay as a worker. It receives project work only after you or Lead allow it.');
       const sent = reached.filter(({ name }) => name === 'global.workers').map(({ input }) => input);
       // a separate admin grant that outlives Relay's removed rule reaches Lead as the screen shows it
       expect(results[16]).toEqual({ workerId: WORKER_MACHINE, ok: true, error: null, admin: 'other' });

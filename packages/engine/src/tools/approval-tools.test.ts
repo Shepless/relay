@@ -1,4 +1,4 @@
-import { RPC_CATALOG, type CardBinding, type EngineToServer } from '@relay-v3/contract';
+import { RPC_CATALOG, type CardBinding, type EngineToServer, type QuestionDetailBlock } from '@relay-v3/contract';
 import { BlobStore, ItemPayloads, openProjectDatabase, OwnersStore, RoadmapStore } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -80,7 +80,7 @@ function project(existingDir?: string, repoDir?: string) {
   };
   const cards = () => (conn.prepare("SELECT payload_json AS p FROM items WHERE kind = 'question' ORDER BY ordinal").all() as { p: string }[])
     .map(({ p }) => JSON.parse(p) as {
-      title: string; questionKind: string; state: string; answer: string | null; options: { label: string }[]; binding?: CardBinding;
+      title: string; detail?: QuestionDetailBlock[]; questionKind: string; state: string; answer: string | null; options: { label: string }[]; binding?: CardBinding;
       approval: { bindings?: CardBinding[]; releaseId?: string | null; targetWorkflowId?: string };
     });
   /** What the newest card binds to: the one target it shows, and every target its approval keeps. */
@@ -122,7 +122,8 @@ test('Allow requires a running workflow and accepts a held build only on approva
   const binding = { kind: 'slice', id: SLICE };
   expect(cards).toMatchObject([{
     questionKind: 'approval', binding, approval: { bindings: [binding] },
-    title: expect.stringContaining('failed after 3 attempts\nSkip this step and continue'),
+    title: 'Skip the failed step in "Board"?',
+    detail: [{ kind: 'note', text: expect.stringContaining('failed after 3 attempts') }],
     options: [{ label: 'Allow & continue' }, { label: 'Cancel' }],
   }]);
   expect(p.pipelineCalls).toEqual([]);
@@ -144,7 +145,10 @@ test('an empty merge offers a rebuild on retry and only allows signing off outst
   await expect(settle('allow')).rejects.toThrow('cannot be accepted without landing: retry it or put the slice back');
   expect(p.cards()).toEqual([]);
   await settle('switch');
-  expect(p.cards()[0]?.title).toContain(`${summary}\nRetry with the saved workflow models? Relay may repair the work or rebuild if no committed work is available.`);
+  expect(p.cards()[0]).toMatchObject({
+    title: 'Retry the failed step in "Board"?',
+    detail: [{ kind: 'note', text: expect.stringContaining(`${summary}\nRelay will use the saved workflow models`) }],
+  });
 
   p.conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof) VALUES (?, 'manual', 1, 'Owner verified', 'manual')").run(SLICE);
   p.conn.transaction(() => writeMove(p.conn, { sliceId: SLICE, event: 'hold', at: now(),
@@ -177,7 +181,7 @@ test('each approval action refuses a missing target, else asks on an approval ca
     { tool: 'milestone', action: 'release', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Release', bound: [{ kind: 'release', id: 'rel1' }] },
     { tool: 'subscription', action: 'remove', missing: { subscriptionId: 'gone' }, args: { subscriptionId: 'work' }, approve: 'Remove subscription', bound: [] },
     { tool: 'project', action: 'remove', missing: null, args: { work: 'later', data: 'keep' }, approve: 'Remove project', bound: [] },
-    { tool: 'command_run', action: undefined, missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check', cwd: 'web' }, approve: 'Run command', bound: [] },
+    { tool: 'command_run', action: undefined, missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check\nExtra context', cwd: 'web' }, approve: 'Run command', bound: [] },
     // the Lead chat, replying now, is never deleted: assertDeletableChats refuses it before the card
     { tool: 'chat', action: 'delete', missing: { chatIds: [CHAT, LEAD_CHAT] }, args: { chatIds: [CHAT] }, approve: 'Delete chat', bound: [{ kind: 'chat', id: CHAT }] },
     { tool: 'files', action: 'delete', missing: { paths: ['qa/gone.png'] }, args: { paths: ['qa/shot.png'] }, approve: 'Delete file', bound: [{ kind: 'file', id: 'qa/shot.png' }] },
@@ -209,8 +213,34 @@ test('each approval action refuses a missing target, else asks on an approval ca
     { name: 'global.subscriptions.change', input: { op: 'remove', id: 'work' } },
     { name: 'global.projects.remove', input: { projectId: 'p1', deleteFiles: false } },
   ]);
-  expect(p.cards().find((card) => card.title.includes('Run `true`'))?.answer).toBe('Run command — `true` exited 0');
+  expect(p.cards().find((card) => card.title === 'Check')).toMatchObject({
+    detail: [{ kind: 'code', location: 'Run in web', text: 'true' }], answer: 'Run command — `true` exited 0',
+  });
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
+});
+
+test('owner updates show jobs, changes and literal rules in proposal order', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  onTestFinished(cleanup);
+  const base = commit(repo, { 'src/io.ts': 'open(file)' });
+  const p = project(undefined, repo);
+  onTestFinished(() => p.conn.db.close());
+  const io = { id: 'io', job: 'File access', paths: ['src/'], protectedPatterns: ['open('], pureRoots: [] };
+  const core = { ...io, id: 'core', job: 'Core', protectedPatterns: ['compute('], pureRoots: [{ path: 'src/', forbiddenPatterns: ['Date.now('] }] };
+  const saved = new OwnersStore(p.conn).saveApproved(0, base, [io, core], new Map([[io.id, new Map([['open(', 0]])], [core.id, new Map([['compute(', 0]])]]));
+  await p.tools.project?.({ action: 'save_owners', expectedRev: saved.rev, base, rows: [
+    io, { ...io, id: 'writes', job: 'File writes', protectedPatterns: ['write('] }, { ...core, job: 'Pure logic', paths: ['logic/'] },
+  ] }, LEAD);
+  expect(p.cards()[0]).toMatchObject({
+    title: 'Update Subsystem Owner List?',
+    detail: [{ kind: 'note' }, { kind: 'list', items: [
+      { label: 'File access', tag: 'unchanged' },
+      { label: 'File writes', tag: 'added', lines: ['Paths: src/', 'Protected patterns: write(', 'Pure folders: None'] },
+      { label: 'Pure logic', tag: 'updated', lines: [
+        'Previously at position 2', 'Previously called Core', 'Paths: logic/', 'Previous paths: src/', 'Protected patterns: compute(', 'Pure folders: src/ — forbids Date.now(',
+      ] },
+    ] }],
+  });
 });
 
 test('owner-approval-save preserves the previous list across a claimed interruption and accepts only a fresh, current approval', async ({ onTestFinished }) => {
@@ -226,8 +256,13 @@ test('owner-approval-save preserves the previous list across a claimed interrupt
     return p.cards().at(-1)!.title;
   };
   const title = await ask(first);
-  expect(title).toContain(base);
-  expect(title).toContain(JSON.stringify(row));
+  expect(title).toBe('Remove all subsystem owners?');
+  expect(first.cards().at(-1)?.detail).toEqual([
+    { kind: 'note', text: `Revision ${saved.rev} · Base commit ${base}` },
+    { kind: 'list', items: [{ label: 'File access', tag: 'removed', lines: [
+      'Previously at position 1', 'Paths: src/', 'Protected patterns: open(', 'Pure folders: None',
+    ] }] },
+  ]);
   first.answer({ [title]: 'Cancel' });
   expect((await executeApproval(first.places, LEAD_CHAT)).ran).toEqual([]);
 
@@ -267,7 +302,10 @@ test('project remove with data delete stays owner-card gated: nothing is removed
   seed(p.conn, p.dir);
   await p.tools.project?.({ action: 'remove', work: 'discard', data: 'delete' }, LEAD);
   const card = p.cards().at(-1);
-  expect(card?.questionKind).toBe('approval');
+  expect(card).toMatchObject({
+    questionKind: 'approval', title: 'Remove this project from Relay?',
+    detail: [{ kind: 'note', text: expect.stringContaining('permanently delete its files on disk') }],
+  });
   expect(card?.options.map((option) => option.label)).toEqual(['Remove and delete files', 'Cancel']);
   expect(p.hostCalls).toEqual([]); // putting the card up removes nothing
 
@@ -314,7 +352,10 @@ test('a files delete card names every file and the attachments it will detach, a
   await expect(p.tools.files?.({ action: 'delete', paths: ['reports/folder.md'] }, LEAD)).rejects.toThrow('No file at reports/folder.md');
   await p.tools.files?.({ action: 'delete', paths: ['qa/shot.png', 'uploads/a.txt', 'qa/shot.png'] }, LEAD);
   const [card] = p.cards();
-  expect(card?.title).toBe('Permanently delete 2 files (qa/shot.png, uploads/a.txt)? 1 milestone or slice attachment will be detached.');
+  expect(card).toMatchObject({
+    title: 'Permanently delete 2 files?',
+    detail: [{ kind: 'note', text: 'qa/shot.png\nuploads/a.txt\n1 milestone or slice attachment will be detached.' }],
+  });
   expect(card?.approval.bindings).toEqual([{ kind: 'file', id: 'qa/shot.png' }, { kind: 'file', id: 'uploads/a.txt' }]);
   expect(card).not.toHaveProperty('binding');
   p.answer({ [card?.title ?? '']: 'Delete files' });
@@ -328,7 +369,10 @@ test('a files cleanup card counts what the chosen buckets hold now, refuses empt
   await expect(p.tools.files?.({ action: 'cleanup', buckets: ['everything'] }, LEAD)).rejects.toThrow('everything is not a bucket');
   await p.tools.files?.({ action: 'cleanup', buckets: ['unlinkedScreenshots', 'unlinkedReportsDesigns', 'unlinkedUploads14d'] }, LEAD);
   const [card] = p.cards();
-  expect(card?.title).toBe('Permanently delete 4 files (4.0 MB) from unlinked screenshots, unlinked reports and designs, unlinked uploads over 14 days old? Their milestone and slice attachments are detached.');
+  expect(card).toMatchObject({
+    title: 'Permanently delete 4 files (4.0 MB)?',
+    detail: [{ kind: 'note', text: expect.stringContaining('unlinked screenshots, unlinked reports and designs, unlinked uploads over 14 days old') }],
+  });
   p.answer({ [card?.title ?? '']: 'Delete files' });
   expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('The owner approved, and Relay ran:\n- files cleanup: deleted 4 files, freed 4.0 MB');
   expect(p.pipelineCalls.at(-1)).toEqual({ name: 'files.cleanup', input: { op: 'run', buckets: ['unlinkedScreenshots', 'unlinkedReportsDesigns', 'unlinkedUploads14d'] } });
@@ -352,8 +396,11 @@ test('a card bound to several targets keeps them all on its approval and shows n
   expect(chats).not.toHaveProperty('binding');
   expect(chats?.approval.bindings).toEqual([{ kind: 'chat', id: CHAT }, { kind: 'chat', id: other }]);
   expect(retry?.binding).toEqual({ kind: 'milestone', id: MILESTONE });
-  expect(retry?.title).toContain('Slices waiting at approval gates stay paused');
-  expect(gate?.title).toContain('Approve this gate and continue');
+  expect(retry).toMatchObject({
+    title: 'Retry paused work in "Views"?',
+    detail: [{ kind: 'note', text: expect.stringContaining('Slices waiting at approval gates stay paused') }],
+  });
+  expect(gate).toMatchObject({ title: 'Approve the gate for "Board" and continue?', detail: [{ kind: 'note', text: 'Waiting' }] });
   expect(gate?.binding).toEqual({ kind: 'slice', id: SLICE });
 
   const approveRetry = async () => {
@@ -454,7 +501,8 @@ test('integration mcp_remove checks the server exists, puts up a card, and remov
   const host = vi.spyOn(p.places.bridge, 'host').mockResolvedValue({ servers: [{ id: 'm1', name: 'Docs', usedByProjects: 2 }] } as never);
   await expect(p.tools.integration?.({ action: 'mcp_remove', serverId: 'nope' }, LEAD)).rejects.toThrow('No MCP server nope');
   expect(await p.tools.integration?.({ action: 'mcp_remove', serverId: 'm1' }, LEAD))
-    .toMatchObject({ awaitingOwner: true, card: 'Remove the MCP server "Docs" and its stored credentials? 2 projects use it.' });
+    .toMatchObject({ awaitingOwner: true, card: 'Remove the MCP server "Docs"?' });
+  expect(p.cards()[0]?.detail).toEqual([{ kind: 'note', text: 'Relay will delete its stored credentials. 2 projects use it.' }]);
   const removes = () => host.mock.calls.filter(([, input]) => (input as { op: string }).op === 'remove');
   expect(removes()).toEqual([]);
   p.answer({ [p.cards()[0]!.title]: 'Remove MCP server' });
@@ -558,7 +606,7 @@ test('milestone release puts a release off or dismisses it at once, with no card
     code: 'escalation_exhausted', stepName: 'build', attempts: 3, lastError: 'Missing build script\nFull log',
   }), SLICE);
   const { card: retryCard } = (await p.tools.slice_run?.({ action: 'settle', decision: 'switch', sliceId: SLICE, note: 'Use option B' }, LEAD)) as { card: string };
-  expect(retryCard).toContain('The build step failed after 3 attempts · Missing build script\nRetry with the saved workflow models');
+  expect(p.cards().at(-1)?.detail).toEqual([{ kind: 'note', text: expect.stringContaining('The build step failed after 3 attempts · Missing build script\nRelay') }]);
   p.answer({ [retryCard]: 'Retry step' });
   expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('slice_run settle: trying again');
   p.conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Waiting for approval at gate' WHERE id = '${SLICE}'`);
