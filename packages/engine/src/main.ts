@@ -14,6 +14,7 @@ import { BtwRunner } from './acp/btw-runner';
 import type { AcpSessionOptions } from './acp/session';
 import { migrateKnowledgePacksToDocs } from './files/migrate';
 import { promptAssembler } from './files/prompt';
+import { drainStandardsBackups } from './files/standards-backup';
 import { ArchitectureService } from './architecture/service';
 import { resolveTargetBranch } from './git/target-branch';
 import { importLegacySetup } from './setup/legacy-import';
@@ -64,6 +65,7 @@ const blobs = new BlobStore(join(projectDir, 'blobs'));
 const recordsDir = join(projectDir, 'records');
 // Before anything can write a blob or start a handover: what the last engine was preparing is ended, its chat as it was.
 recoverHandovers(conn, blobs);
+drainStandardsBackups(conn, blobs);
 conn.transaction(() => primaryLead(conn, Date.now));
 // Once the server has gone, `process.send` throws: what it would have been told is dropped, and the drain still closes.
 const send = (message: EngineToServer): void => {
