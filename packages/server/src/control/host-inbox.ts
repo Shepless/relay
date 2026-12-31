@@ -1,7 +1,7 @@
 // The Inbox items no project engine owns: lapsed AI sign-ins, crashed previews and machines asking to join as workers. Each
 // is read from whatever already records it; `host_inbox_state` keeps only what the owner did with one and whether it was
 // sent. It also wakes the alerts of project items whose snooze ran out while nothing reported.
-import { canDismiss, compareInboxItems, INBOX_HEAD_CAP, INBOX_TYPES, type GlobalInbox, type InboxItem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { canDismiss, compareInboxItems, INBOX_HEAD_CAP, INBOX_TYPES, viewPatch, type GlobalInbox, type InboxItem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { CodedError } from '../ws/project-served';
 import { inboxKey, shownItem, storeInboxHead } from './inbox-head';
@@ -28,13 +28,7 @@ function position({ priority, occurredAt, kind, entityId, occurrence }: InboxIte
   return { priority, occurredAt, kind, entityId, occurrence };
 }
 
-interface Entry {
-  readonly url?: string;
-  readonly prNumber?: number;
-  readonly fingerprint?: string;
-  readonly projectId?: string;
-  readonly item: InboxItem;
-}
+type Entry = HostSection['items'][number];
 
 /** The `global.db` tables whose every write can change a host item, or what was done with one; removing a project does too. */
 export const HOST_INBOX_TABLES: ReadonlySet<string> = new Set([
@@ -74,19 +68,48 @@ const pullEntity = (projectId: string, prNumber: number) => `${projectId}#${prNu
 const GITHUB_KIND_OF = { ci: 'github_ci', review: 'github_review', conflict: 'github_conflict' } as const;
 const PULL_KIND_OF: Readonly<Record<string, 'ci' | 'review' | 'conflict'>> = { github_ci: 'ci', github_review: 'review', github_conflict: 'conflict' };
 
-/** What the watcher kept of a pull request's detail for the alert text; anything else stored there is ignored. */
-interface PullDetail {
-  readonly failedChecks?: readonly { readonly name?: unknown }[];
-  readonly items?: readonly { readonly author?: { readonly login?: unknown }; readonly body?: unknown }[];
-}
+type PullSummary = {
+  v?: unknown;
+  prUrl?: unknown;
+  conflictCertain?: unknown;
+  checksPartial?: unknown;
+  activityPartial?: unknown;
+  detail?: Record<string, unknown> | null;
+};
 
-function detailOf(summaryJson: string): PullDetail {
+function summaryOf(json: string): PullSummary {
+  if (Buffer.byteLength(json) > 4096) return {};
   try {
-    const detail = (JSON.parse(summaryJson) as { detail?: unknown }).detail;
-    return typeof detail === 'object' && detail !== null ? detail : {};
+    const value = JSON.parse(json) as PullSummary | null;
+    return value && (value.v === undefined || value.v === 1) ? value : {};
   } catch {
     return {};
   }
+}
+
+function savedEvidence(kind: string, summary: PullSummary): unknown {
+  if (summary.v !== 1) return undefined;
+  if (kind === 'github_conflict') return { kind, conflictCertain: summary.conflictCertain };
+  const detail = summary.detail;
+  if (!detail) return undefined;
+  const { groups, items, focusId, totalItems, totalGroups, failedChecks, totalFailedChecks, partial } = detail;
+  return kind === 'github_ci'
+    ? { kind, failedChecks, totalFailedChecks, partial, checksPartial: summary.checksPartial ?? detail.checksPartial }
+    : { kind, groups, items, focusId, totalItems, totalGroups, partial, activityPartial: summary.activityPartial ?? detail.activityPartial };
+}
+
+/** A damaged observation must not break the Inbox. Validate it against the outgoing contract before attaching it. */
+function withEvidence(entry: Entry, summary: PullSummary): Entry {
+  const { url, ...plain } = entry;
+  if (summary.prUrl !== undefined && summary.prUrl !== url?.toLowerCase()) return plain;
+  const parse = (evidence?: unknown) => {
+    const result = viewPatch.shape.view.safeParse({
+      name: 'globalInbox', value: { projects: [], host: { items: [{ ...entry, evidence }], snoozed: [] } },
+    });
+    return result.ok && result.value.name === 'globalInbox' ? result.value.value.host?.items[0] : undefined;
+  };
+  const evidence = savedEvidence(entry.item.kind, summary);
+  return parse(evidence) ?? (evidence ? parse() : undefined) ?? plain;
 }
 
 const EXCERPT = 80;
@@ -99,26 +122,24 @@ const excerpt = (text: string) => {
  * The failed check names, or who last commented and what they said, then the pull request's title; just the title
  * when the detail is missing. A conflict names no files, since GitHub never says which.
  */
-function pullSubtitle(kind: 'ci' | 'review' | 'conflict', title: string, summaryJson: string): string {
-  const said = kind === 'ci' ? failedChecks(detailOf(summaryJson)) : kind === 'review' ? latestComment(detailOf(summaryJson)) : null;
-  return said === null ? title : `${said} · ${title}`;
-}
-
-function failedChecks({ failedChecks: checks }: PullDetail): string | null {
-  const names = (Array.isArray(checks) ? checks : []).map((c) => c.name).filter((n): n is string => typeof n === 'string' && n !== '');
-  return names.length > 0 ? names.join(', ') : null;
-}
-
-function latestComment({ items }: PullDetail): string | null {
-  const latest = Array.isArray(items) ? items.at(-1) : undefined;
-  const who = latest?.author?.login;
-  const said = typeof latest?.body === 'string' ? excerpt(latest.body) : '';
-  return typeof who === 'string' && said !== '' ? `${who}: “${said}”` : null;
+function pullSubtitle(kind: PullAlert['kind'], title: string, detail: PullSummary['detail']): string {
+  if (kind === 'ci' && Array.isArray(detail?.failedChecks)) {
+    const names = detail.failedChecks.map((c: { name?: unknown } | null) => c?.name).filter((n): n is string => typeof n === 'string' && n !== '');
+    if (names.length) return names.join(', ') + ' · ' + title;
+  }
+  if (kind === 'review' && Array.isArray(detail?.items)) {
+    const latest = detail.items.at(-1) as { author?: { login?: unknown }; body?: unknown } | undefined;
+    const who = latest?.author?.login;
+    const said = typeof latest?.body === 'string' ? excerpt(latest.body) : '';
+    if (typeof who === 'string' && said) return `${who}: “${said}” · ${title}`;
+  }
+  return title;
 }
 
 type PullAlert = ReturnType<GlobalStore['githubPulls']['listActiveAlerts']>[number];
 
 function describePullAlert({ prNumber, kind, fingerprint, title, url, summaryJson, occurredAt }: PullAlert) {
+  const summary = summaryOf(summaryJson);
   const headline = {
     ci: `Checks failed on pull request #${prNumber}`,
     review: `New review comment on pull request #${prNumber}`,
@@ -126,7 +147,7 @@ function describePullAlert({ prNumber, kind, fingerprint, title, url, summaryJso
   }[kind];
   return {
     kind: GITHUB_KIND_OF[kind], prNumber, fingerprint, title: headline,
-    subtitle: pullSubtitle(kind, title, summaryJson), url, occurredAt,
+    subtitle: pullSubtitle(kind, title, summary.detail), url, occurredAt, summary,
   };
 }
 
@@ -322,14 +343,14 @@ export class HostInbox {
   private pullAlerts(alerts: PullAlert[]) {
     return alerts.map((alert) => {
       const { projectId } = alert;
-      const { kind, prNumber, fingerprint, title, subtitle, url, occurredAt } = describePullAlert(alert);
-      return {
+      const { kind, prNumber, fingerprint, title, subtitle, url, occurredAt, summary } = describePullAlert(alert);
+      return withEvidence({
         projectId, url, prNumber, fingerprint,
         item: itemOf({
           kind, entityId: pullEntity(projectId, prNumber), occurrence: fingerprint, title, subtitle, occurredAt,
           actions: [action('open', kind === 'github_review' ? 'Open' : 'Fix')],
         }),
-      };
+      }, summary);
     });
   }
 

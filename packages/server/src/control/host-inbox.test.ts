@@ -1,4 +1,4 @@
-import type { InboxHead, RpcInput } from '@relay-v3/contract';
+import { viewPatch, type InboxHead, type RpcInput } from '@relay-v3/contract';
 import { openGlobalStore, type GlobalStore } from '@relay-v3/storage';
 import { expect, test } from 'vitest';
 import { systemViews } from '../ws/system-views';
@@ -201,18 +201,33 @@ test('GitHub pull-request alerts reach the Inbox live as they change, name the f
     return sent(swept);
   };
   const pull = { repo: 'o/r', prNumber: 7, prKind: 'slice', localId: 's', title: 'Add login', url: 'https://github.com/o/r/pull/7', branch: 'relay/s' } as const;
-  const detail = {
-    failedChecks: [{ name: 'lint', url: null, annotations: [] }],
-    items: [{ id: 'c1', kind: 'comment', path: null, at: '1', author: { login: 'old' }, body: 'Earlier' }, { id: 'c2', kind: 'review', path: null, at: '2', author: { login: 'ana' }, body: 'Please  rename\nthis' }],
-  };
-  const seen = (ci: string | null, review: string | null, conflict: string | null) => ({ headSha: 'h', ci, review, conflict, summary: { conflicting: conflict !== null, state: 'OPEN', detail }, nextAt: 1 });
+  const failedChecks = [{ name: 'lint', url: 'https://github.com/o/r/actions/runs/42/job/9',
+    annotations: [{ path: 'login.ts', line: 12, level: 'FAILURE', message: 'Unexpected identifier' }] }];
+  const groups = [{ kind: 'thread', threadId: 't', path: 'login.ts', startLine: 10, line: 12, outdated: true }];
+  const messages = [
+    { id: 'c1', g: 0, at: '1', author: { login: 'old', role: 'team' }, body: 'Earlier' },
+    { id: 'c2', g: 0, at: '2', author: { login: 'ana', role: 'outsider' }, body: 'Please  rename\nthis' },
+  ];
+  const detail = { failedChecks, groups, items: messages, focusId: 'c2', title: pull.title };
+  const seen = (ci: string | null, review: string | null, conflict: string | null) => ({
+    headSha: 'h', ci, review, conflict, nextAt: 1,
+    summary: { v: 1, prUrl: pull.url, conflictCertain: false, conflicting: conflict !== null, state: 'OPEN', detail },
+  });
   store.githubPulls.syncProjectPulls('p-a', [pull]);
   clock.now = NOW + 5;
   store.githubPulls.recordObservation('p-a', 7, seen('h1|lint#1', 'c2@', 'h1'));
 
   expect(live().sort()).toEqual(['p-a:github_ci:highGithubCi', 'p-a:github_conflict:highGithubConflict', 'p-a:github_review:highGithubReview'].sort());
   clock.now = NOW + 60_000;
-  const items = inbox.view().items.map(({ item }) => item);
+  const host = inbox.view();
+  const patch = { type: 'view.patch', subId: 'home', rev: 1, view: { name: 'globalInbox', value: { projects: [], host } } };
+  expect(viewPatch.parse(JSON.parse(JSON.stringify(patch)))).toEqual(patch);
+  expect(Object.fromEntries(host.items.map(({ item, evidence }) => [item.kind, evidence]))).toEqual({
+    github_ci: { kind: 'github_ci', failedChecks },
+    github_review: { kind: 'github_review', groups, items: messages, focusId: 'c2' },
+    github_conflict: { kind: 'github_conflict', conflictCertain: false },
+  });
+  const items = host.items.map(({ item }) => item);
   // Each alert keeps the time its fingerprint first appeared.
   expect(items.map(({ kind, subtitle, occurredAt, canDismiss, canSnooze, actions }) => ({ kind, subtitle, occurredAt, canDismiss, canSnooze, actions })).sort((a, b) => a.kind.localeCompare(b.kind))).toEqual([
     { kind: 'github_ci', subtitle: 'lint · Add login', occurredAt: NOW + 5, canDismiss: true, canSnooze: false, actions: [{ verb: 'open', label: 'Fix' }] },
@@ -267,6 +282,13 @@ test('GitHub pull-request alerts reach the Inbox live as they change, name the f
   inbox.triage({ op: 'dismiss', ...current, kind: 'github_ci' });
   expect(() => inbox.triage({ op: 'undismiss', ...ci, kind: 'github_ci' })).toThrow('no longer there');
   expect(listed(inbox)).toEqual(['github_conflict', 'github_review']);
+
+  const damaged = seen('h3', 'c2@', null);
+  const unsafe = { ...failedChecks[0], url: 'https://github.com/other/r/actions/runs/42' };
+  store.githubPulls.recordObservation('p-a', 7, { ...damaged, summary: { ...damaged.summary, detail: { ...detail, failedChecks: [unsafe] } } });
+  const fallback = inbox.view().items.find(({ item }) => item.kind === 'github_ci');
+  expect(fallback?.url).toBe(pull.url);
+  expect(fallback?.evidence).toBeUndefined();
 
   // checks pass and the conflict is resolved: those clear
   store.githubPulls.recordObservation('p-a', 7, seen(null, 'c2@', null));

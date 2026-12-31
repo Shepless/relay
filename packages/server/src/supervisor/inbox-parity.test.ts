@@ -159,7 +159,9 @@ test('the serialized host pages for Lead match Home’s open and snoozed decisio
           more.push({ source: 'hostSnoozed', position: { ...position(item), until } });
         }
         expect(result).toEqual({
-          items: open === null ? [] : items.slice(open, open + 1).map(({ item, ...details }) => ({ ...item, ...details })),
+          items: open === null ? [] : items.slice(open, open + 1).map(({ item, ...details }) => ({
+            ...item, ...details, subtitle: details.prNumber ? '' : item.subtitle,
+          })),
           snoozed: asleep === null ? [] : sleeping.slice(asleep, asleep + 1).map(({ item, until, ...details }) => ({ item: { ...item, ...details }, until })),
           counts: { high: after ? Number(open !== null) : items.length, normal: 0, low: 0 },
           hostCounts: { open: items.length, snoozed: sleeping.length }, more, incomplete: false,
@@ -178,10 +180,11 @@ test('the serialized host pages for Lead match Home’s open and snoozed decisio
   inbox.triage({ op: 'dismiss', ...old });
   expect(page({}).counts.open).toBe(first.counts.open - 1);
   await verifyPages();
+  const failedChecks = [{ name: 'lint', url: 'https://github.com/o/r/actions/runs/42', annotations: [{ level: 'FAILURE', message: 'Missing value' }] }];
   store.githubPulls.recordObservation('p1', 7, {
-    headSha: 'new', ci: 'red-again', review: 'comment', conflict: 'merge', summary: {}, nextAt: 2,
+    headSha: 'new', ci: 'red-again', review: 'comment', conflict: 'merge', summary: { v: 1, detail: { failedChecks } }, nextAt: 2,
   });
   expect(() => inbox.triage({ op: 'undismiss', ...old })).toThrow(expect.objectContaining({ code: 'conflict' }));
-  expect(page({}).items[0]?.item.occurrence).toBe('red-again');
+  expect(page({}).items[0]).toMatchObject({ item: { occurrence: 'red-again' }, evidence: { kind: 'github_ci', failedChecks } });
   await verifyPages();
 });

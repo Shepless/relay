@@ -844,7 +844,26 @@ test('an approval card runs once, on the owner\'s click, never settled by anothe
     items.push(...page.items);
   }
   const destinations = [...items, ...snoozed.map(({ item }) => item)].map(inboxDestination);
-  expect({ items, snoozed, destinations }).toEqual(PARITY_DECISIONS);
+  expect({ items, snoozed, destinations }).toEqual({
+    ...PARITY_DECISIONS, items: PARITY_DECISIONS.items.map(item => item.prNumber ? { ...item, subtitle: '' } : item),
+  });
+
+  const review = parityPage(2);
+  const entry = review.items[0]!;
+  const trusted = { id: 'team', at: '1', g: 1, author: { login: 'ana', role: 'team' }, body: 'Please rename' };
+  const evidence = {
+    kind: 'github_review', focusId: 'outside', groups: [{ kind: 'thread', path: 'private-path' }, { kind: 'comment' }],
+    items: [
+      trusted, { id: 'unknown', at: '2', g: 1, author: { login: 'unknown' }, body: 'unverified' },
+      { id: 'outside', at: '3', g: 0, author: { login: 'guest', role: 'outsider' }, body: 'outside text' },
+    ],
+  };
+  const redacted = await readPage(cursor('host'), { after: hostPage.next }, {
+    ...review, items: [{ ...entry, item: { ...entry.item, subtitle: 'guest: “outside text” · outside title' }, evidence }],
+  });
+  expect(redacted.items).toEqual([{
+    ...items[2], evidence: { kind: 'github_review', partial: true, groups: [{ kind: 'comment' }], items: [{ ...trusted, g: 0 }] },
+  }]);
 
   // A plain message, sent while that card is open, neither answers nor approves it: it stays open, runs nothing, and the owner's click still runs it.
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'What next?' });

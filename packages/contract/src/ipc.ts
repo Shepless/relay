@@ -1,7 +1,7 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 import { INBOX_ALERT_KEYS, INBOX_PRIORITIES } from './inbox-policy';
 import { PROBLEM_REASONS } from './owner-problems';
-import { INBOX_HEAD_CAP, hostInboxLists, inboxHead } from './rpc/inbox';
+import { INBOX_HEAD_CAP, hostInboxSection, inboxHead } from './rpc/inbox';
 import { count, modelAvailability, name, none, pressureLevel, runner, runId, sessionId, timestamp, workflowSchema } from './rpc/common';
 import { USAGE_ROLES } from './rpc/global';
 import { webhookStatus } from './github-webhooks';
@@ -295,7 +295,7 @@ const hostInboxInput = object({
 
 const hostInboxOutput = object({
   counts: object({ open: count, snoozed: count }),
-  ...hostInboxLists,
+  ...hostInboxSection.shape,
   next: nullable(openPosition), snoozedNext: nullable(snoozedPosition),
 });
 

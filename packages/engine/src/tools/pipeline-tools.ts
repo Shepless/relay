@@ -2,7 +2,7 @@
 // retrying slices (through the coordinator's own procedures, as the Work screen does), the project check run on a
 // slice's copy or the repository, house rules, set-up items, and chats and what they wait on (through
 // the chat procedures). Each answers through the procedure or table that already owns its data.
-import { compareInboxItems, formatCheckLabel, isId, type InboxCursor, type ProjectInbox, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
+import { compareInboxItems, formatCheckLabel, GITHUB_ALERT_KINDS, isId, type InboxCursor, type ProjectInbox, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
 import { readProjectChecks, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import type { RoadmapChange } from '../acp/stream';
 import { loadLivingDocs } from '../files/docs';
@@ -167,12 +167,40 @@ async function readHostInbox(hostInbox: PipelineToolPlaces['hostInbox'], after?:
   }
 }
 
+type HostEntry = HostOutput<'host.inbox'>['items'][number];
+type LeadItem = HostEntry['item'] & Pick<HostEntry, 'url' | 'prNumber' | 'fingerprint' | 'evidence'> & { projectId: string | undefined };
+
+function leadEvidence(evidence: HostEntry['evidence']): HostEntry['evidence'] {
+  if (evidence?.kind !== 'github_review') return evidence;
+  const kept = evidence.items.filter(({ author }) => author.role === 'team' || author.role === 'bot');
+  if (kept.length === evidence.items.length) return evidence;
+  if (!kept.length) return undefined;
+  const indices = [...new Set(kept.map(message => message.g))];
+  return {
+    kind: evidence.kind, partial: true,
+    groups: indices.map(index => evidence.groups[index]!),
+    items: kept.map(message => ({ ...message, g: indices.indexOf(message.g) })),
+    ...(kept.some(message => message.id === evidence.focusId) ? { focusId: evidence.focusId! } : {}),
+  };
+}
+
+function leadHostItem({ item, projectId, url, prNumber, fingerprint, evidence }: HostEntry): LeadItem {
+  if (!GITHUB_ALERT_KINDS.some(kind => kind === item.kind)) return { ...item, projectId };
+  // The plain notification can quote an outsider, and saved PR titles carry no author role, even on legacy rows.
+  const safe = leadEvidence(evidence);
+  return {
+    ...item, projectId, subtitle: '',
+    ...(url ? { url } : {}), ...(prNumber ? { prNumber } : {}), ...(fingerprint ? { fingerprint } : {}),
+    ...(safe ? { evidence: safe } : {}),
+  };
+}
+
 async function leadInbox({ conn, hostInbox, projectId }: PipelineToolPlaces, now: () => number, after?: LeadCursor) {
   const hostPage = after && 'position' in after;
   const local: ProjectInbox = hostPage
     ? { items: [], snoozed: [], more: [], counts: { high: 0, normal: 0, low: 0 } }
     : inboxSource(conn, now, after).load();
-  const items = local.items.map((item) => ({ ...item, projectId }));
+  const items: LeadItem[] = local.items.map((item) => ({ ...item, projectId }));
   const snoozed = local.snoozed.map(({ item, until }) => ({ item: { ...item, projectId }, until }));
   const more: LeadCursor[] = [...local.more];
   const counts = { ...local.counts };
@@ -184,14 +212,14 @@ async function leadInbox({ conn, hostInbox, projectId }: PipelineToolPlaces, now
   // The host returns both lists on every read. Only advance the requested one on subsequent pages.
   const source = after?.source;
   if (source !== 'hostSnoozed') {
-    items.push(...remote.items.map(({ item, projectId, ...pull }) => ({ ...item, projectId, ...pull })));
+    items.push(...remote.items.map(leadHostItem));
     items.sort(compareInboxItems);
     // All host decisions are High. Like the project view, count the full list only on the first page.
     counts.high += after ? remote.items.length : remote.counts.open;
     if (remote.next) more.push({ source: 'host', position: remote.next });
   }
   if (source !== 'host') {
-    snoozed.push(...remote.snoozed.map(({ item, projectId, until }) => ({ item: { ...item, projectId }, until })));
+    snoozed.push(...remote.snoozed.map(entry => ({ item: leadHostItem(entry), until: entry.until })));
     snoozed.sort((a, b) => a.until - b.until || compareInboxItems(a.item, b.item));
     if (remote.snoozedNext) more.push({ source: 'hostSnoozed', position: remote.snoozedNext });
   }

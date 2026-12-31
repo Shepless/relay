@@ -1,3 +1,4 @@
+import { sanitizeGithubText } from '../github-external';
 import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS, INBOX_PRIORITIES, INBOX_WIRE_RULES, type InboxAlertKey } from '../inbox-policy';
 import { isRecordPath } from '../records';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer } from '../schema';
@@ -100,13 +101,60 @@ export const inboxHead = object({
   counts: inboxCounts,
 });
 
+const positive = number({ integer: true, min: 1 });
+const flag = optional(literal(true));
+const text = refine(string(), value => sanitizeGithubText(value) === value.trimEnd() ? null : 'unsafe GitHub text');
+const location = { path: optional(text), line: optional(positive) };
+const reviewGroup = object({
+  kind: oneOf(['thread', 'review', 'comment']), threadId: optional(text), ...location, startLine: optional(positive),
+  outdated: flag, totalMessages: optional(count), partial: flag,
+});
+const reviewMessage = object({
+  id: text, g: count, at: text, editedAt: optional(text), body: text, verdict: optional(text), excerpted: flag,
+  author: object({ login: text, role: optional(oneOf(['team', 'bot', 'outsider'])) }),
+});
+const failedCheck = object({
+  name: text, checkId: optional(positive), url: optional(name), totalAnnotations: optional(count), truncated: flag,
+  annotations: array(object({ ...location, level: text, message: text, excerpted: flag })),
+});
+const pullEvidence = discriminated(
+  'kind',
+  object({
+    kind: literal('github_review'), groups: array(reviewGroup), items: array(reviewMessage), focusId: optional(text),
+    partial: flag, activityPartial: flag, totalGroups: optional(count), totalItems: optional(count),
+  }),
+  object({ kind: literal('github_ci'), failedChecks: array(failedCheck), partial: flag, checksPartial: flag, totalFailedChecks: optional(count) }),
+  object({ kind: literal('github_conflict'), conflictCertain: boolean() }),
+);
+
 const hostEntry = { projectId: optional(name), item: inboxItem };
-export const hostInboxLists = {
-  items: array(object({
-    ...hostEntry, url: optional(string()), prNumber: optional(number({ integer: true, min: 1 })), fingerprint: optional(name),
-  })),
+const openEntry = refine(object({
+  ...hostEntry, url: optional(string()), prNumber: optional(positive), fingerprint: optional(name), evidence: optional(pullEvidence),
+}), ({ item, evidence, url, prNumber }) => {
+  if (!url && !evidence) return null;
+  const repo = /^https:\/\/github\.com\/([a-z0-9_.-]+\/[a-z0-9_.-]+)\/pull\/([1-9]\d*)$/i.exec(url ?? '');
+  if (!repo || Number(repo[2]) !== prNumber || repo[1]!.split('/').some(part => part === '.' || part === '..')) return 'invalid pull request link';
+  if (!evidence) return null;
+  if (item.kind !== evidence.kind) return 'unexpected evidence for this alert';
+  if (evidence.kind === 'github_review') {
+    if (evidence.groups.length > 3 || evidence.items.length > 5 || evidence.items.some(m => m.g >= evidence.groups.length)
+      || (evidence.focusId !== undefined && !evidence.items.some(m => m.id === evidence.focusId))) return 'invalid review groups';
+  }
+  if (evidence.kind === 'github_ci') {
+    const prefix = 'https://github.com/' + repo[1]!.toLowerCase() + '/actions/runs/';
+    if (evidence.failedChecks.length > 3) return 'too many failed checks';
+    for (const check of evidence.failedChecks) {
+      if (check.annotations.length > 2) return 'too many annotations';
+      if (check.url && (!check.url.startsWith(prefix) || !/^[1-9]\d*(?:\/job\/[1-9]\d*)?$/.test(check.url.slice(prefix.length)))) return 'invalid Actions link';
+    }
+  }
+  return null;
+});
+
+export const hostInboxSection = object({
+  items: array(openEntry),
   snoozed: array(object({ ...hostEntry, until: timestamp })),
-};
+});
 
 /**
  * Every project's last reported Inbox, without what is still snoozed. `syncedAt` is null until a first report; `stale`
@@ -117,7 +165,7 @@ export const globalInbox = object({
    * What belongs to no project's engine: host-wide alerts, and a crashed preview (naming its project). Absent until the
    * server reports them.
    */
-  host: optional(object(hostInboxLists)),
+  host: optional(hostInboxSection),
   projects: array(object({ projectId: name, syncedAt: nullable(timestamp), stale: boolean(), counts: inboxCounts, items: array(inboxItem) })),
 });
 
