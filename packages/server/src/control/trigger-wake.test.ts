@@ -14,15 +14,26 @@ function engines(states: Record<string, EngineState>, wakeFails = false) {
     if (wakeFails) throw new Error('cannot start');
     states[projectId] = 'active';
   });
-  return { sent, wake, state: (projectId: string) => states[projectId] ?? 'cold', send: (projectId: string, message: ServerToEngine) => void sent.push([projectId, message]) };
+  const state = (id: string) => states[id] ?? 'cold';
+  return {
+    sent, wake, state,
+    wakeDue: async ({ projectId }: { projectId: string }) => {
+      if (state(projectId) !== 'cold') return false;
+      await wake(projectId);
+      return true;
+    },
+    send: (projectId: string, message: ServerToEngine) => sent.push([projectId, message]) > 0,
+  };
 }
 
-const wakeOf = (fake: ReturnType<typeof engines>, known = ['p-a', 'p-b']) =>
-  new TriggerWake({ engines: fake, exists: (projectId) => known.includes(projectId), now: () => NOW });
+const wakeOf = (fake: ReturnType<typeof engines>, store = controlStore({ now: NOW })) =>
+  new TriggerWake({ engines: fake, exists: (id) => store.projects.get(id) !== undefined, now: () => NOW, persistence: store.triggerHints });
 
 test('a cold project whose schedule is due is woken once per hint, and one not yet due or already running is not', async () => {
   const fake = engines({ 'p-run': 'active' });
-  const wakeUp = wakeOf(fake, ['p-a', 'p-b', 'p-run']);
+  const store = controlStore({ now: NOW });
+  store.projects.add({ id: 'p-run', name: 'Running', path: '/projects/run', position: 2 });
+  const wakeUp = wakeOf(fake, store);
   wakeUp.hint('p-a', { nextScheduleAt: NOW, hasPreviewTrigger: false });
   wakeUp.hint('p-b', { nextScheduleAt: NOW + 1, hasPreviewTrigger: false });
   wakeUp.hint('p-run', { nextScheduleAt: NOW - 5, hasPreviewTrigger: false });
@@ -32,11 +43,11 @@ test('a cold project whose schedule is due is woken once per hint, and one not y
   expect(fake.wake.mock.calls).toEqual([['p-a']]);
 });
 
-test('a project that cannot start keeps its schedule, in memory and global.db, until a wake succeeds; a removed project is forgotten', async () => {
+test('a project that cannot start keeps its schedule for retry; a removed project is forgotten', async () => {
   const store = controlStore({ now: 1 });
   const states: Record<string, EngineState> = {};
   const fake = engines(states, true);
-  const wakeUp = new TriggerWake({ engines: fake, exists: (projectId) => projectId === 'p-a', now: () => NOW, persistence: store.triggerHints });
+  const wakeUp = wakeOf(fake, store);
   const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   wakeUp.hint('p-a', { nextScheduleAt: NOW - 1, hasPreviewTrigger: false });
   wakeUp.hint('p-gone', { nextScheduleAt: NOW - 1, hasPreviewTrigger: true });
@@ -48,7 +59,7 @@ test('a project that cannot start keeps its schedule, in memory and global.db, u
   error.mockRestore();
   expect(store.triggerHints.list().get('p-a')).toEqual({ nextScheduleAt: NOW - 1, hasPreviewTrigger: false });
 
-  // `p-gone` was dropped by the sweep: a failed preview of it wakes nothing
+  // `p-gone` was never registered: a failed preview of it wakes nothing
   wakeUp.unhealthy('p-gone', 'web failed');
   expect(fake.wake).toHaveBeenCalledTimes(2);
 });
@@ -57,7 +68,7 @@ test('a hint the engine sends while its wake is under way is kept, not cleared b
   const store = controlStore({ now: 1 });
   const states: Record<string, EngineState> = {};
   const fake = engines(states);
-  const wakeUp = new TriggerWake({ engines: fake, exists: () => true, now: () => NOW, persistence: store.triggerHints });
+  const wakeUp = wakeOf(fake, store);
   fake.wake.mockImplementationOnce(async (projectId: string) => {
     states[projectId] = 'active';
     wakeUp.hint(projectId, { nextScheduleAt: NOW + 60_000, hasPreviewTrigger: true });
@@ -80,35 +91,36 @@ test('a failed preview goes straight to a running engine, wakes a cold one only 
 
   wakeUp.hint('p-b', { nextScheduleAt: null, hasPreviewTrigger: true });
   wakeUp.unhealthy('p-b', 'web failed');
-  await vi.waitFor(() => expect(fake.sent).toHaveLength(2));
+  await fake.wake.mock.results[0]!.value;
+  expect(fake.sent).toHaveLength(2);
   expect(fake.wake.mock.calls).toEqual([['p-b']]);
   expect(fake.sent[1]).toEqual(['p-b', { type: 'event.internal', event: 'preview_unhealthy', detail: 'web failed', at: NOW }]);
 });
 
-test('hints held in global.db survive a server restart: a new TriggerWake wakes the due cold project and clears its hint', async () => {
-  const store = controlStore({ now: 1 });
-  store.projects.add({ id: 'p-c', name: 'C', path: '/projects/c', position: 2 });
-  const known = ['p-a', 'p-b', 'p-c'];
-  const create = (fake: ReturnType<typeof engines>) =>
-    new TriggerWake({ engines: fake, exists: (projectId) => known.includes(projectId), now: () => NOW, persistence: store.triggerHints });
-
-  const before = create(engines({}));
-  before.hint('p-a', { nextScheduleAt: NOW - 1, hasPreviewTrigger: false });
+test('restart pages tied schedules and old crashes past running engines without clearing either on wake', async () => {
+  const store = controlStore({ now: NOW });
+  const before = wakeOf(engines({}), store);
   before.hint('p-b', { nextScheduleAt: NOW + 10, hasPreviewTrigger: true });
-  before.hint('p-c', { nextScheduleAt: null, hasPreviewTrigger: false });
-
+  const ids = Array.from({ length: 70 }, (_, i) => `due-${i}`);
+  for (const [i, id] of ids.entries()) {
+    store.projects.add({ id, name: id, path: `/projects/${id}`, position: i + 2 });
+    if (i % 2) store.triggerHints.starting(id, NOW - 1);
+    else before.hint(id, { nextScheduleAt: NOW - 1, hasPreviewTrigger: false });
+  }
   const fake = engines({});
-  const after = create(fake);
-  expect(await after.sweep()).toEqual(['p-a']);
-  expect(store.triggerHints.list()).toEqual(new Map([['p-b', { nextScheduleAt: NOW + 10, hasPreviewTrigger: true }]]));
+  const after = wakeOf(fake, store);
+  const first = after.sweep();
+  expect(after.sweep()).toBe(first);
+  expect(await first).toEqual(ids.slice(0, 32));
+  expect(await after.sweep()).toEqual(ids.slice(32, 64));
+  expect(await after.sweep()).toEqual(ids.slice(64));
+  expect(await after.sweep()).toEqual([]);
+  expect(store.triggerHints.get('due-0')?.nextScheduleAt).toBe(NOW - 1);
+  expect(store.triggerHints.get('due-1')?.generation).toEqual(expect.any(Number));
 
-  // a restart after the sweep does not wake it again, and the failed-preview trigger of the other still wakes it
-  const again = engines({});
-  const third = create(again);
-  expect(await third.sweep()).toEqual([]);
-  third.unhealthy('p-b', 'web failed');
-  await vi.waitFor(() => expect(again.sent).toHaveLength(1));
-  expect(again.wake.mock.calls).toEqual([['p-b']]);
+  after.unhealthy('p-b', 'web failed');
+  await fake.wake.mock.results.at(-1)!.value;
+  expect(fake.sent).toEqual([['p-b', { type: 'event.internal', event: 'preview_unhealthy', detail: 'web failed', at: NOW }]]);
 });
 
 let host: Awaited<ReturnType<typeof previewHost>> | undefined;

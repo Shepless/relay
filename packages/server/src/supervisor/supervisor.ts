@@ -1,4 +1,4 @@
-import type { ServerToEngine, Subscription } from '@relay-v3/contract';
+import { engineToServer, type EngineToServer, type ServerToEngine, type Subscription } from '@relay-v3/contract';
 import type { ActiveEngines, Catalog, SecretsSnapshot } from '../control/engines';
 import { EngineLink, pushSnapshots, type BridgeOptions, type EngineChild } from './ipc-bridge';
 import { EngineLifecycles, type EngineState } from './lifecycle';
@@ -26,6 +26,8 @@ interface SupervisorOptions extends BridgeOptions {
   readonly secrets?: () => SecretsSnapshot;
   readonly idleMs?: number;
 }
+
+type DueHint = Parameters<BridgeOptions['store']['triggerHints']['claim']>[0];
 
 interface Running {
   readonly child: EngineChild;
@@ -77,6 +79,24 @@ export class EngineSupervisor implements ActiveEngines {
     if (this.stopping) return Promise.reject(new Error('The server is shutting down'));
     this.clearRestart(projectId);
     return this.lifecycle.wake(projectId, () => this.start(projectId));
+  }
+
+  /** Allow one recovery without a work summary. Never bypass an active project's backoff or retry cap. */
+  async wakeDue(hint: DueHint): Promise<boolean> {
+    if (this.crashes.has(hint.projectId)) return false;
+    return this.startDue(hint);
+  }
+
+  private async startDue(hint: DueHint): Promise<boolean> {
+    const { projectId } = hint;
+    if (this.stopping || this.barriers.has(projectId) || this.state(projectId) !== 'cold') return false;
+    const generation = this.options.store.triggerHints.claim(hint, Date.now());
+    if (generation === undefined) {
+      this.crashes.delete(projectId);
+      return false;
+    }
+    await this.lifecycle.wake(projectId, () => this.start(projectId, { hint, generation }));
+    return true;
   }
 
   /** Wakes the project's engine and tells it to settle its pull requests; nudges arriving while it wakes are sent once. */
@@ -153,18 +173,34 @@ export class EngineSupervisor implements ActiveEngines {
     await Promise.all([...this.running.keys()].map((projectId) => this.drain(projectId, { type: 'lifecycle.shutdown' })));
   }
 
-  private start(projectId: string): Promise<void> {
+  private start(projectId: string, claimed?: { hint: DueHint; generation: number }): Promise<void> {
     const barrier = this.barriers.get(projectId);
-    if (barrier) return barrier.then(() => this.start(projectId));
+    if (barrier) return barrier.then(() => this.start(projectId, claimed));
     // a wake that waited out a drain or a barrier can reach here after `shutdown` began
     if (this.stopping) return Promise.reject(new Error('The server is shutting down'));
     const project = this.options.store.projects.get(projectId);
     if (!project) return Promise.reject(new Error(`No project ${projectId}`));
-    const child = this.options.spawn(project);
+    const hints = this.options.store.triggerHints;
+    const generation = claimed?.generation ?? hints.starting(projectId, Date.now());
+    const retryStart = () => this.scheduleRestart(projectId, claimed && { ...claimed.hint, generation });
+    let child: EngineChild;
+    try {
+      child = this.options.spawn(project);
+    } catch (error) {
+      retryStart();
+      throw error;
+    }
     return new Promise((resolve, reject) => {
       let markExited = (): void => undefined;
       const exited = new Promise<void>((done) => (markExited = done));
-      const link = new EngineLink(projectId, child, this.options, {
+      let finalHint: Extract<EngineToServer, { type: 'sync.triggers' }> | undefined;
+      const link = new EngineLink(projectId, child, {
+        ...this.options,
+        route: (id, message) => {
+          if (message.type === 'sync.triggers' && this.state(id) === 'draining') finalHint = message;
+          this.options.route(id, message);
+        },
+      }, {
         ready: () => {
           if (this.running.get(projectId) !== run || this.state(projectId) !== 'starting') return;
           // pushed and made active in one step, so no mutation between them goes unsent
@@ -173,11 +209,14 @@ export class EngineSupervisor implements ActiveEngines {
           } catch (error) {
             this.stopped(projectId, run);
             child.kill();
+            if (!run.intentionalStop) retryStart();
             reject(error instanceof Error ? error : new Error(String(error)));
             return;
           }
           this.lifecycle.move(projectId, 'active');
-          if (this.crashes.has(projectId)) {
+          // A recovered idle engine gets one ready run, even if its drain acknowledgement is lost.
+          if (claimed && claimed.hint.generation !== null && !this.crashes.has(projectId)) this.crashes.set(projectId, 0);
+          if (this.crashes.has(projectId) && this.hasActiveWork(projectId)) {
             run.stableTimer = setTimeout(() => { this.crashes.delete(projectId); }, STABLE_MS);
             run.stableTimer.unref();
           }
@@ -188,24 +227,40 @@ export class EngineSupervisor implements ActiveEngines {
       });
       const run: Running = { child, link, exited, markExited };
       this.running.set(projectId, run);
+      // The bridge consumes drained. Only pair it with a validated schedule from this child's drain.
+      child.on('message', (raw) => {
+        if (!finalHint || this.running.get(projectId) !== run || this.state(projectId) !== 'draining') return;
+        if (typeof raw !== 'object' || raw === null || !('type' in raw) || raw.type !== 'lifecycle.drained') return;
+        try {
+          engineToServer.parse(raw);
+          hints.drained(projectId, generation, finalHint);
+          finalHint = undefined;
+          this.crashes.delete(projectId);
+        } catch (error) {
+          console.error(`relay-server: could not record the final schedule of ${projectId}:`, error);
+        }
+      });
       child.on('exit', () => {
         if (this.running.get(projectId) !== run) return;
         if (this.state(projectId) === 'draining' && child.channel) {
           this.awaitLastReports(projectId, run);
           return;
         }
+        const starting = this.state(projectId) === 'starting';
         const unexpected = !this.stopping && !this.barriers.has(projectId) && !run.intentionalStop && this.state(projectId) !== 'draining';
         this.stopped(projectId, run);
         reject(new Error(`The engine of ${project.name} exited before it was ready`));
         if (!unexpected) return;
         this.markInboxStale(projectId);
-        this.scheduleRestart(projectId);
+        if (starting) retryStart();
+        else this.scheduleRestart(projectId);
       });
       child.on('error', (error) => {
         console.error(`relay-server: the engine of ${project.name} failed:`, error);
-        if (this.state(projectId) !== 'starting') return;
+        if (this.running.get(projectId) !== run || this.state(projectId) !== 'starting') return;
         this.stopped(projectId, run);
         child.kill();
+        if (!run.intentionalStop) retryStart();
         reject(error);
       });
     });
@@ -227,9 +282,11 @@ export class EngineSupervisor implements ActiveEngines {
   /** Asks an active engine to finish and exit (killing it past the grace), or stops one still starting; resolves at exit. */
   private drain(projectId: string, message: ServerToEngine): Promise<void> {
     this.clearRestart(projectId);
-    this.crashes.delete(projectId);
     const run = this.running.get(projectId);
-    if (!run) return Promise.resolve();
+    if (!run) {
+      this.crashes.delete(projectId);
+      return Promise.resolve();
+    }
     run.intentionalStop = true;
     const state = this.state(projectId);
     if (state === 'starting') run.child.kill();
@@ -288,9 +345,9 @@ export class EngineSupervisor implements ActiveEngines {
     this.restartTimers.delete(projectId);
   }
 
-  /** Restarts an unexpectedly exited engine with bounded exponential backoff while the project has active work. */
-  private scheduleRestart(projectId: string): void {
-    if (!this.hasActiveWork(projectId)) return;
+  /** A failed due start still has work to do even when the last summary was idle. */
+  private scheduleRestart(projectId: string, due?: DueHint): void {
+    if (this.stopping || this.barriers.has(projectId) || (!due && !this.hasActiveWork(projectId))) return;
     const attempts = (this.crashes.get(projectId) ?? 0) + 1;
     if (attempts > MAX_CRASH_RESTARTS) return;
     this.crashes.set(projectId, attempts);
@@ -298,8 +355,10 @@ export class EngineSupervisor implements ActiveEngines {
     this.clearRestart(projectId);
     const timer = setTimeout(() => {
       this.restartTimers.delete(projectId);
-      if (this.stopping || this.barriers.has(projectId) || this.state(projectId) !== 'cold' || !this.hasActiveWork(projectId)) return;
-      void this.wake(projectId).catch(() => undefined);
+      if (this.stopping || this.barriers.has(projectId) || this.state(projectId) !== 'cold') return;
+      if (!due && !this.hasActiveWork(projectId)) return;
+      const restart = due ? this.startDue(due) : this.wake(projectId);
+      void restart.catch((error) => console.error(`relay-server: could not restart ${projectId}:`, error));
     }, delay);
     timer.unref();
     this.restartTimers.set(projectId, timer);

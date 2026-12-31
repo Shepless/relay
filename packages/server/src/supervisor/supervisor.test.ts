@@ -1,6 +1,7 @@
 import { serverToEngine, type EngineToServer, type RunId, type ServerToEngine } from '@relay-v3/contract';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { TriggerWake } from '../control/trigger-wake';
 import { addWorker, controlStore, fakeTools, testGovernor } from '../control/fixture';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
 
@@ -13,7 +14,8 @@ function fakeChild() {
   const sent: ServerToEngine[] = [];
   const exit = (): void => void emitter.emit('exit', 1, null);
   const child = Object.assign(emitter, { connected: true, send: (message: ServerToEngine) => sent.push(message) > 0, kill: () => (exit(), true) });
-  return { child: child as unknown as EngineChild, sent, exit, say: (message: EngineToServer) => void emitter.emit('message', message) };
+  const fail = () => emitter.emit('error', new Error('engine failed to start'));
+  return { child: child as unknown as EngineChild, sent, exit, fail, say: (message: EngineToServer) => void emitter.emit('message', message) };
 }
 
 function host(checkInFull = true, secrets?: () => Record<string, Record<string, string>>) {
@@ -31,8 +33,11 @@ function host(checkInFull = true, secrets?: () => Record<string, Record<string, 
     send: (projectId, answer) => supervisor.send(projectId, answer),
     now: () => clock.now,
   });
-  const route = vi.fn();
+  const route = vi.fn((projectId: string, message: EngineToServer) => {
+    if (message.type === 'sync.triggers') wake.hint(projectId, message);
+  });
   const supervisor = new EngineSupervisor({ store, leases, spawn, route, catalog: () => [], subscriptions: () => [], ...(secrets ? { secrets } : {}), idleMs: IDLE_MS, checkInFull, maxParallelSlices: () => leases.maxParallelSlices() });
+  const wake = new TriggerWake({ engines: supervisor, exists: (id) => store.projects.get(id) !== undefined, now: Date.now, persistence: store.triggerHints });
   /** The latest engine spawned for `projectId`. */
   const engine = (projectId: string) => children.get(projectId)!.at(-1)!;
   /** Holds `projectId` and lets its newest engine say it is ready. */
@@ -41,7 +46,7 @@ function host(checkInFull = true, secrets?: () => Record<string, Record<string, 
     engine(projectId).say({ type: 'lifecycle.ready', version: '3.0.0' });
     return held;
   };
-  return { store, leases, spawn, supervisor, engine, holdReady, route };
+  return { store, leases, spawn, supervisor, engine, holdReady, route, wake };
 }
 
 beforeEach(() => void vi.useFakeTimers());
@@ -219,8 +224,19 @@ test('concurrent wakes spawn one engine, which gets every snapshot on wake and a
 });
 
 test('an engine drains once idle, held off by its leases; one that crashes gives its leases to the next waiter', async () => {
-  const { store, supervisor, engine, holdReady } = host();
+  const { store, supervisor, engine, holdReady, spawn, wake } = host();
+  const hints = store.triggerHints;
+  hints.set('p-a', { nextScheduleAt: null, hasPreviewTrigger: true });
+  const start = spawn.getMockImplementation()!;
+  spawn.mockImplementationOnce((project) => {
+    expect(hints.get(project.id)).toMatchObject({ generation: expect.any(Number), hasPreviewTrigger: true });
+    return start(project);
+  });
   const release = await holdReady('p-a');
+  const first = hints.get('p-a')!.generation!;
+  const idle = { type: 'sync.triggers', nextScheduleAt: null, hasPreviewTrigger: false } as const;
+  engine('p-a').say(idle);
+  expect(hints.get('p-a')?.generation).toBe(first);
   engine('p-a').say({ type: 'lease.request', requestId: 'r1', kind: 'agent', runId: RUN });
   release();
   await vi.advanceTimersByTimeAsync(IDLE_MS);
@@ -234,13 +250,24 @@ test('an engine drains once idle, held off by its leases; one that crashes gives
   expect(supervisor.state('p-a')).toBe('draining');
   expect(engine('p-a').sent.at(-1)).toEqual({ type: 'lifecycle.drain', reason: 'idle' });
   engine('p-a').say({ type: 'sync.summary', summary });
+  const next = { nextScheduleAt: Date.now() + IDLE_MS, hasPreviewTrigger: true };
+  engine('p-a').say({ type: 'sync.triggers', ...next });
+  expect(hints.get('p-a')?.generation).toBe(first);
   engine('p-a').say({ type: 'lifecycle.drained' });
+  expect(hints.get('p-a')).toEqual({ ...next, generation: null });
   engine('p-a').exit();
   expect(supervisor.state('p-a')).toBe('cold');
   expect(store.projects.get('p-a')?.summary).toEqual({ ...summary, title: 'A' });
 
   // p-a wakes again and takes the one agent slot; p-b waits for it; p-a crashes
-  await holdReady('p-a');
+  await vi.advanceTimersByTimeAsync(IDLE_MS);
+  const due = hints.page(Date.now()).rows[0]!;
+  const scheduled = wake.sweep();
+  engine('p-a').say({ type: 'lifecycle.ready', version: '3.0.0' });
+  expect(await scheduled).toEqual(['p-a']);
+  expect(hints.claim(due, Date.now())).toBeUndefined();
+  hints.drained('p-a', first, idle);
+  expect(hints.get('p-a')).toMatchObject({ generation: expect.any(Number), hasPreviewTrigger: true });
   engine('p-a').say({ type: 'lease.request', requestId: 'r2', kind: 'agent', runId: RUN });
   await holdReady('p-b');
   engine('p-b').say({ type: 'lease.request', requestId: 'r3', kind: 'agent', runId: RUN });
@@ -293,8 +320,8 @@ test('work that needs the engine stopped runs one caller at a time, and a wake w
   await woken;
 });
 
-test('unexpectedly crashed engines restart with bounded backoff while active work exists, and stop after the cap', async () => {
-  const { store, spawn, supervisor, engine, holdReady } = host();
+test('active crashes and failed idle recoveries share bounded backoff and stop after the cap', async () => {
+  const { store, spawn, supervisor, engine, holdReady, wake } = host();
   store.projects.setSummary('p-a', { ...summary, title: 'A' });
   const releaseA = await holdReady('p-a');
   releaseA();
@@ -313,13 +340,75 @@ test('unexpectedly crashed engines restart with bounded backoff while active wor
   await vi.advanceTimersByTimeAsync(120_000);
   expect(spawn).toHaveBeenCalledTimes(6); // 1 initial + 5 bounded restarts, never more
 
-  // A project with no active work does not auto-restart on unexpected crash.
+  expect(await wake.sweep()).toEqual([]); // a sweep cannot bypass the cap
+
+  // Without active work only the recovery sweep may restart it, once.
   const releaseB = await holdReady('p-b');
   releaseB();
   const spawnsBeforeB = spawn.mock.calls.length;
   engine('p-b').exit();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(spawn).toHaveBeenCalledTimes(spawnsBeforeB);
+  const recovery = wake.sweep();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(supervisor.state('p-b')).toBe('starting');
+  engine('p-b').say({ type: 'lifecycle.ready', version: '3.0.0' });
+  expect(await recovery).toEqual(['p-b']);
+  await vi.advanceTimersByTimeAsync(IDLE_MS);
+  const empty = { type: 'sync.triggers', nextScheduleAt: null, hasPreviewTrigger: false } as const;
+  engine('p-b').say(empty);
+  engine('p-b').exit(); // final acknowledgement lost
+  expect(store.triggerHints.get('p-b')?.generation).toEqual(expect.any(Number));
+  expect(await wake.sweep()).toEqual([]);
+
+  const release = await holdReady('p-b');
+  release();
+  await vi.advanceTimersByTimeAsync(IDLE_MS);
+  engine('p-b').say(empty);
+  engine('p-b').say({ type: 'lifecycle.drained' });
+  engine('p-b').exit();
+  expect(store.triggerHints.get('p-b')).toBeUndefined();
+  expect(await wake.sweep()).toEqual([]);
+
+  // A marker left by a previous server must survive a failed start even with no active work.
+  store.triggerHints.starting('p-b', Date.now() - IDLE_MS);
+  const failed = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  spawn.mockImplementationOnce(() => { throw new Error('cannot spawn'); });
+  expect(await wake.sweep()).toEqual([]);
+  failed.mockRestore();
+  const failedGeneration = store.triggerHints.get('p-b')!.generation;
+  await vi.advanceTimersByTimeAsync(999);
+  expect(await wake.sweep()).toEqual([]);
+  expect(supervisor.state('p-b')).toBe('cold');
+  await vi.advanceTimersByTimeAsync(1);
+  expect(supervisor.state('p-b')).toBe('starting');
+  expect(store.triggerHints.get('p-b')!.generation).not.toBe(failedGeneration);
+  engine('p-b').say({ type: 'lifecycle.ready', version: '3.0.0' });
+  await vi.advanceTimersByTimeAsync(IDLE_MS);
+  expect(supervisor.state('p-b')).toBe('draining');
+  engine('p-b').say(empty);
+  engine('p-b').say({ type: 'lifecycle.drained' });
+  engine('p-b').exit();
+  expect(store.triggerHints.get('p-b')).toBeUndefined();
+  expect(await wake.sweep()).toEqual([]);
+
+  // A child error followed by pre-ready exits spends the same bounded retry budget.
+  store.triggerHints.starting('p-b', Date.now());
+  const beforeFailures = spawn.mock.calls.length;
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const attempt = wake.sweep();
+  await vi.advanceTimersByTimeAsync(0);
+  engine('p-b').fail();
+  expect(await attempt).toEqual([]);
+  for (const delay of delays) {
+    await vi.advanceTimersByTimeAsync(delay);
+    expect(supervisor.state('p-b')).toBe('starting');
+    engine('p-b').exit();
+  }
+  await vi.advanceTimersByTimeAsync(120_000);
+  errors.mockRestore();
+  expect(spawn).toHaveBeenCalledTimes(beforeFailures + 1 + delays.length);
+  expect(await wake.sweep()).toEqual([]);
 
   // Stopping a starting engine intentionally does not trigger auto-restart even when active work exists.
   const spawnsBeforeStop = spawn.mock.calls.length;
