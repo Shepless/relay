@@ -122,15 +122,11 @@ function bareLiteral(text: string, path: string) {
   return false;
 }
 
-/** Source may name, compare and pass credentials. It may not contain their values. */
-export function safeSource(text: string, secrets: readonly string[], path: string) {
-  if (secrets.some(secret => secret && text.includes(secret))) return false;
-  const named = text.replace(schemeProse, '$1 ');
-  if (scrubFormats(named, []) !== named || keyMaterial.test(text) || numericValue.test(text)) return false;
+function quotedLiteral(text: string, path: string) {
   const opening = (at: number) => text.slice(Math.max(0, at - 1), at + 1);
   const literals = [...text.matchAll(stringLiteral)];
   for (const literal of literals) {
-    if (embeddedValue.test(expand(literal[2]!, path, opening(literal.index)))) return false;
+    if (embeddedValue.test(expand(literal[2]!, path, opening(literal.index)))) return true;
   }
   let next = 0;
   for (const match of text.matchAll(quotedValue)) {
@@ -139,8 +135,17 @@ export function safeSource(text: string, secrets: readonly string[], path: strin
     while (next < literals.length && literals[next]!.index + literals[next]![0].length <= start) next++;
     // A quote inside a longer string does not decide expansion. The outer one does.
     const outer = literals[next];
-    if (literalValue(value, path, opening(outer && outer.index < start ? outer.index : start - 1))) return false;
+    if (literalValue(value, path, opening(outer && outer.index < start ? outer.index : start - 1))) return true;
   }
+  return false;
+}
+
+/** Source may name, compare and pass credentials. It may not contain their values. */
+export function safeSource(text: string, secrets: readonly string[], path: string) {
+  if (secrets.some(secret => secret && text.includes(secret))) return false;
+  const named = text.replace(schemeProse, '$1 ');
+  if (scrubFormats(named, []) !== named || keyMaterial.test(text) || numericValue.test(text)) return false;
+  if (quotedLiteral(text, path)) return false;
   return isCode(path) || !bareLiteral(text, path);
 }
 
