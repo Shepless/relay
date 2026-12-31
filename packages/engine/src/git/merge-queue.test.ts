@@ -519,11 +519,12 @@ test('pull_request mode pushes the slice, opens, edits and auto-merges its pull 
   sh(repo.root, 'clone', '--quiet', origin, github);
   sh(github, 'config', 'user.name', 'GitHub');
   sh(github, 'config', 'user.email', 'github@relay.invalid');
-  let number = 9;
+  const fileByPull = { 9: 'c', 10: 'e', 11: 'f' };
+  let number: keyof typeof fileByPull = 9;
   const { run: githubRun, calls } = fakeGitHub((args) => {
     if (args === `pr merge ${number} --squash --delete-branch`) {
       if (number === 9) commit(github, { 'teammate.txt': 'other work' }, 'Intervening change');
-      const file = number === 9 ? 'c' : number === 10 ? 'e' : 'f';
+      const file = fileByPull[number];
       commit(github, { [`${file}.txt`]: file }, `${file} (#${number})`);
       sh(github, 'push', '--quiet', 'origin', 'main');
       if (number === 10) sh(repo.repo, 'pull', '--quiet', '--ff-only', 'origin', 'main');
