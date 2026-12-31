@@ -285,8 +285,76 @@ export function gitRecords(cwd: string, args: readonly string[], signal: AbortSi
   return readRecords(cwd, args, signal, limit, countAll);
 }
 
+// Async iteration keeps Git backpressured while a consumer commits a page.
+async function* offlineStream(cwd: string, args: string[], signal: AbortSignal, input = '') {
+  const { argv, env } = await gitCommand(cwd, args, true);
+  const timeout = new AbortController();
+  const stop = AbortSignal.any([signal, timeout.signal, AbortSignal.timeout(600_000)]);
+  stop.throwIfAborted();
+  const child = spawn('git', argv, { cwd, env, signal: stop, killSignal: 'SIGKILL' });
+  const idle = setTimeout(() => timeout.abort(new Error('Git stopped producing data')), 30_000);
+  let stderr = '';
+  let error: Error | undefined;
+  const fail = (cause: Error) => { error ??= cause; child.kill('SIGKILL'); };
+  const closed = new Promise<number>(resolve => child.once('close', code => resolve(code ?? -1)));
+  child.on('error', fail);
+  child.stderr.on('error', fail).setEncoding('utf8').on('data', (chunk: string) => {
+    if (stderr.length < 8192) stderr += chunk.slice(0, 8192 - stderr.length);
+  });
+  child.stdin.on('error', fail).end(input);
+  try {
+    for await (const chunk of child.stdout) {
+      stop.throwIfAborted();
+      idle.refresh();
+      yield chunk as Buffer;
+    }
+    const code = await closed;
+    stop.throwIfAborted();
+    if (error) throw error;
+    if (code !== 0) throw failure(args, { code, stderr });
+  } finally {
+    clearTimeout(idle);
+    if (child.exitCode === null) child.kill('SIGKILL');
+    await closed;
+  }
+}
+
+async function* recordPages(stream: AsyncIterable<Buffer>) {
+  let tail: Buffer = Buffer.alloc(0);
+  let rows: string[] = [];
+  let bytes = 0;
+  for await (const chunk of stream) {
+    const data = tail.length ? Buffer.concat([tail, chunk]) : chunk;
+    let start = 0;
+    for (let end = data.indexOf(0); end >= 0; end = data.indexOf(0, start)) {
+      rows.push(data.toString('utf8', start, end));
+      bytes += end + 1 - start;
+      start = end + 1;
+      if (rows.length >= 1024 || bytes >= 512 * 1024) {
+        yield rows;
+        rows = [];
+        bytes = 0;
+      }
+    }
+    tail = data.subarray(start);
+    if (tail.length > 512 * 1024) throw new Error('Git record exceeds the page size');
+  }
+  if (tail.length) throw new Error('Truncated Git listing');
+  if (rows.length) yield rows;
+}
+
 /** Only raw object and name reads. No filters, text conversion or checkout. */
 export const offlineGit = {
+  tree(cwd: string, pin: string, signal: AbortSignal) {
+    return recordPages(offlineStream(cwd, ['ls-tree', '-rlz', '--full-tree', pin + '^{commit}'], signal));
+  },
+  blob(cwd: string, oid: string, signal: AbortSignal) {
+    return offlineStream(cwd, ['cat-file', 'blob', oid], signal);
+  },
+  changes(cwd: string, input: string, signal: AbortSignal) {
+    return recordPages(offlineStream(cwd, ['diff-tree', '--stdin', '--root', '--raw', '--no-renames',
+      '--no-textconv', '--ignore-submodules=none', '-r', '-z'], signal, input));
+  },
   async head(cwd: string, signal: AbortSignal) {
     const args = ['rev-parse', '--verify', '--quiet', 'HEAD'];
     const result = await execBytes(cwd, args, signal, undefined, MAX_OUTPUT_BYTES, true);

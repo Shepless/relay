@@ -42,6 +42,33 @@ function parseEntry(record: string, modesOnly: boolean): TreeEntry {
   return { path, mode, oid, size: blobSize(length) };
 }
 
+/** Persist the cursor with the accepted entries. A retry skips only acknowledged records at this pin. */
+export async function* treePages(repo: string, pin: string, signal: AbortSignal, resume?: { pin: string; count: number }) {
+  if (!objectId.test(pin) || (resume && (resume.pin !== pin || !Number.isSafeInteger(resume.count) || resume.count < 0))) {
+    throw new Error('Invalid pinned tree cursor');
+  }
+  const skip = resume?.count ?? 0;
+  let count = 0;
+  for await (const records of offlineGit.tree(repo, pin, signal)) {
+    const start = Math.max(0, skip - count);
+    count += records.length;
+    if (start >= records.length) continue;
+    yield { entries: records.slice(start).map(row => parseEntry(row, false)), cursor: { pin, count } };
+  }
+  if (count < skip) throw new Error('Incomplete pinned tree before checkpoint');
+}
+
+export async function* blobChunks(repo: string, file: BlobEntry, signal: AbortSignal) {
+  if (!objectId.test(file.oid)) throw new Error('Expected a pinned blob');
+  let size = 0;
+  for await (const bytes of offlineGit.blob(repo, file.oid, signal)) {
+    size += bytes.length;
+    if (size > file.size) throw new Error('Unexpected Git blob size');
+    yield bytes;
+  }
+  if (size !== file.size) throw new Error('Truncated Git blob');
+}
+
 /** A prefix with one extra entry lets the caller distinguish sampling from a complete scan. */
 export async function listTree(repo: string, base: string, signal: AbortSignal, limit: number,
   options: { includeTrees?: boolean; modePaths?: string[] } = {}) {

@@ -1,8 +1,12 @@
-import { posix } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { openSync, readSync, writeSync, closeSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { deserialize, serialize } from 'node:v8';
+import { join, posix } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { setImmediate } from 'node:timers/promises';
 import type { SubsystemOwner } from '@relay-v3/contract';
-import { checkPath, BATCH_BYTES, FRAME_BYTES, listTree, readBlobs, type BlobEntry } from '../git/blobs';
+import { checkPath, BATCH_BYTES, FRAME_BYTES, treePages, blobChunks, readBlobs, type BlobEntry } from '../git/blobs';
 import { offlineGit } from '../git/git';
 import { isReservedPath } from '../guardrails/paths';
 import { readLivingDocsSnapshot } from '../files/docs';
@@ -11,15 +15,68 @@ import type { ScanRequest, ScanRow } from './scan-worker';
 type Row<K> = Extract<ScanRow, { kind: K }>;
 type File = {
   path: string; mode: string; blob: string | null;
-  syntax: Row<'file'>['syntax'] | 'link' | 'submodule' | 'reserved' | 'oversized' | 'missing';
+  syntax: Row<'file'>['syntax'] | 'link' | 'submodule' | 'reserved' | 'missing';
   lines: number; declaration: boolean; exported: boolean;
-  sites: Row<'site'>['site'][]; operations: Row<'operation'>[];
+  sites: Postings<Row<'site'>['site']>; operations: Postings<Row<'operation'>>;
 };
+
+type Block = { offset: number; size: number };
+
+// Private, unlinked scratch file. Only page offsets survive acknowledgements.
+// The inventory owns the handle until its caller finishes consuming evidence.
+function staging() {
+  const path = join(tmpdir(), 'relay-scan-' + randomUUID());
+  const fd = openSync(path, 'wx+', 0o600);
+  try { unlinkSync(path); } catch (error) { closeSync(fd); throw error; }
+  let end = 0;
+  let closed = false;
+  function put(bytes: Buffer) {
+    const offset = end;
+    while (end - offset < bytes.length) {
+      const written = writeSync(fd, bytes, end - offset, bytes.length - (end - offset), end);
+      if (!written) throw new Error('Cannot stage scan data');
+      end += written;
+    }
+    return { offset, size: bytes.length };
+  }
+  function read({ offset, size }: Block, buffer: Buffer = Buffer.allocUnsafe(size)) {
+    if (closed) throw new Error('Scan evidence is closed');
+    for (let at = 0; at < size;) {
+      const n = readSync(fd, buffer, at, size - at, offset + at);
+      if (!n) throw new Error('Incomplete staged scan data');
+      at += n;
+    }
+    return buffer;
+  }
+  return { put, read, close() { if (!closed) closeSync(fd); closed = true; } };
+}
+type Stage = ReturnType<typeof staging>;
+
+class Postings<T> {
+  private blocks: Block[] = [];
+  length = 0;
+  constructor(private stage: Stage) {}
+  append(items: T[]) {
+    if (!items.length) return;
+    this.blocks.push(this.stage.put(serialize(items)));
+    this.length += items.length;
+  }
+  *pages() {
+    for (const block of this.blocks) yield deserialize(this.stage.read(block)) as T[];
+  }
+  *[Symbol.iterator]() {
+    for (const items of this.pages()) yield* items;
+  }
+  some(test: (value: T) => boolean) {
+    for (const value of this) if (test(value)) return true;
+    return false;
+  }
+}
 
 const deadline = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
 
 // A request remains outstanding until every result page has been consumed.
-function exchange(worker: Worker, request: ScanRequest, signal: AbortSignal, visit: (row: ScanRow) => void) {
+function exchange(worker: Worker, request: ScanRequest, signal: AbortSignal, visit: (rows: ScanRow[]) => void, config: (path: string) => void) {
   signal.throwIfAborted();
   return new Promise<void>((resolve, reject) => {
     function finish(error?: unknown) {
@@ -30,10 +87,11 @@ function exchange(worker: Worker, request: ScanRequest, signal: AbortSignal, vis
     }
     const abort = () => finish(signal.reason);
     const exited = () => finish(new Error('Scan worker stopped before completing the batch'));
-    function receive(rows: ScanRow[] | null) {
+    function receive(rows: ScanRow[] | string | null) {
       if (!rows) return finish();
       try {
-        rows.forEach(visit);
+        if (typeof rows === 'string') return config(rows);
+        visit(rows);
         worker.postMessage(null);
       } catch (error) { finish(error); }
     }
@@ -43,10 +101,18 @@ function exchange(worker: Worker, request: ScanRequest, signal: AbortSignal, vis
   });
 }
 
-function* batches(files: BlobEntry[]) {
+const sourceWindow = 128 * 1024;
+function* batches(files: BlobEntry[], singleAbove = BATCH_BYTES - 1024) {
   let batch: BlobEntry[] = [];
   let size = 0;
   for (const file of files) {
+    if (file.size > singleAbove) {
+      if (batch.length) yield batch;
+      yield [file];
+      batch = [];
+      size = 0;
+      continue;
+    }
     const bytes = file.size + FRAME_BYTES + 128 + file.path.length * 2;
     if (batch.length && (size + bytes > BATCH_BYTES - 1024 || batch.length >= 2048)) {
       yield batch;
@@ -59,57 +125,146 @@ function* batches(files: BlobEntry[]) {
   if (batch.length) yield batch;
 }
 
+type TreePage = ReturnType<typeof treePages> extends AsyncGenerator<infer Page> ? Page : never;
 type Input = {
   repo: string; pin: string; owners: readonly SubsystemOwner[] | null; recordsDir?: string;
   signal: AbortSignal; workerUrl?: URL;
+  // The caller can retain acknowledged pages with its run across interruptions.
+  progress?: {
+    read(pin: string): AsyncIterable<TreePage>;
+    append(page: TreePage): Promise<void>;
+  };
 };
 
-async function listFiles(repo: string, pin: string, signal: AbortSignal) {
-  // listTree rejects missing sizes and partial output. Never substitute the
-  // checkout, or publish an empty inventory when an object is unavailable.
-  const entries = await listTree(repo, pin, deadline(signal), Number.MAX_SAFE_INTEGER - 1).catch((cause: unknown) => {
-    signal.throwIfAborted();
-    throw new Error('Cannot read the complete pinned Git tree. Check that all objects are available locally.', { cause });
-  });
+async function* listingPages({ repo, pin, signal, progress }: Input) {
+  let resume = { pin, count: 0 };
+  if (progress) {
+    for await (const page of progress.read(pin)) {
+      signal.throwIfAborted();
+      if (page.cursor.pin !== pin || page.cursor.count !== resume.count + page.entries.length || !page.entries.length) {
+        throw new Error('Invalid pinned tree checkpoint');
+      }
+      resume = page.cursor;
+      yield page;
+    }
+  }
+  for await (const page of treePages(repo, pin, signal, resume)) {
+    await progress?.append(page);
+    yield page;
+  }
+}
+
+async function listFiles(input: Input, stage: Stage) {
+  const { signal } = input;
   const files = new Map<string, File>();
   const parts = new Map<string, Row<'part'>>();
   const regular: BlobEntry[] = [];
-  for (const entry of entries) {
-    const { path, mode } = entry;
-    const syntax = isReservedPath(path) ? 'reserved' : mode === '120000' ? 'link' : mode === '160000' ? 'submodule'
-      : 'size' in entry && entry.size > 2 * 1024 * 1024 ? 'oversized' : 'missing';
-    files.set(path, { path, mode, blob: 'oid' in entry ? entry.oid : null, syntax,
-      lines: 0, declaration: false, exported: false, sites: [], operations: [] });
-    if ('oid' in entry && syntax === 'missing') regular.push(entry);
-    if (files.size % 1024 === 0) await setImmediate(undefined, { signal });
+  try {
+    for await (const { entries } of listingPages(input)) {
+      for (const entry of entries) {
+        const { path, mode } = entry;
+        const syntax = isReservedPath(path) ? 'reserved' : mode === '120000' ? 'link' : mode === '160000' ? 'submodule' : 'missing';
+        files.set(path, { path, mode, blob: 'oid' in entry ? entry.oid : null, syntax,
+          lines: 0, declaration: false, exported: false, sites: new Postings(stage), operations: new Postings(stage) });
+        if ('oid' in entry && syntax === 'missing') regular.push(entry);
+      }
+      await setImmediate(undefined, { signal });
+    }
+  } catch (cause) {
+    signal.throwIfAborted();
+    throw new Error('Cannot read the complete pinned Git tree. Check that all objects are available locally.', { cause });
   }
   return { files, regular, parts };
 }
 
-export async function scanInventory({ repo, pin, signal, recordsDir, owners, workerUrl }: Input) {
-  const { files, regular, parts } = await listFiles(repo, pin, signal);
-  const worker = new Worker(workerUrl ?? new URL('./relay-audit-scan.mjs', import.meta.url), {
-    resourceLimits: { maxOldGenerationSizeMb: 256 },
-  });
+type Listing = Awaited<ReturnType<typeof listFiles>>;
+function writer({ files, parts }: Listing, stage: Stage) {
   const configs = new Set<string>();
-  const send = (request: ScanRequest) => exchange(worker, request, deadline(signal), row => {
-    switch (row.kind) {
-      case 'config': configs.add(row.path); break;
-      case 'part': parts.set(row.path, row); break;
-      case 'file': Object.assign(files.get(row.path)!, row); break;
-      case 'site': files.get(row.site.path)!.sites.push(row.site); break;
-      case 'operation': files.get(row.path)!.operations.push(row); break;
+  const deferred = new Postings<Row<'site'>['site']>(stage);
+  function visit(rows: ScanRow[]) {
+    const sites = new Map<string, Row<'site'>['site'][]>();
+    const operations = new Map<string, Row<'operation'>[]>();
+    const pending: Row<'site'>['site'][] = [];
+    for (const row of rows) {
+      switch (row.kind) {
+        case 'config': configs.add(row.path); break;
+        case 'part': parts.set(row.path, row); break;
+        case 'file': Object.assign(files.get(row.path)!, row); break;
+        case 'pending': pending.push(row.site); break;
+        case 'site': {
+          const group = sites.get(row.site.path) ?? [];
+          group.push(row.site);
+          sites.set(row.site.path, group);
+          break;
+        }
+        case 'operation': {
+          const group = operations.get(row.path) ?? [];
+          group.push(row);
+          operations.set(row.path, group);
+          break;
+        }
+      }
     }
-  });
-  async function read(kind: 'source' | 'config', selected: BlobEntry[]) {
-    for (const group of batches(selected)) {
-      const input: Extract<ScanRequest, { files: unknown }> = { kind, files: [] };
+    deferred.append(pending);
+    for (const [path, items] of sites) files.get(path)!.sites.append(items);
+    for (const [path, items] of operations) files.get(path)!.operations.append(items);
+  }
+  return { configs, deferred, visit };
+}
+
+async function sources(input: Input, listing: Listing, send: (request: ScanRequest) => Promise<void>, stage: Stage) {
+  const { repo, signal } = input;
+  for (const group of batches(listing.regular, sourceWindow)) {
+    const file = group[0]!;
+    if (file.size > sourceWindow) {
+      const { path, oid } = file;
+      for await (const bytes of blobChunks(repo, file, signal)) await send({ kind: 'chunk', path, oid, bytes, last: false });
+      await send({ kind: 'chunk', path, oid, bytes: new Uint8Array(), last: true });
+      const result = listing.files.get(path)!;
+      if (result.syntax === 'binary' || result.syntax === 'undecodable') {
+        result.operations = new Postings(stage);
+        result.sites = new Postings(stage);
+      }
+    } else {
+      const request: Extract<ScanRequest, { files: unknown }> = { kind: 'source', files: [] };
       await readBlobs(repo, group, deadline(signal), (path, bytes) => {
-        input.files.push({ path, oid: files.get(path)!.blob!, bytes });
+        request.files.push({ path, oid: listing.files.get(path)!.blob!, bytes });
       });
-      await send(input);
+      await send(request);
     }
   }
+}
+
+// The resolver requires one complete text value per manifest. A manifest
+// beyond that window must not block scanning the file as ordinary source.
+async function stageConfigs(input: Input, group: BlobEntry[], stage: Stage, manifests: Map<string, Block | null>) {
+  const file = group[0]!;
+  if (file.size + FRAME_BYTES > BATCH_BYTES) {
+    manifests.set(file.path, null);
+    return;
+  }
+  await readBlobs(input.repo, group, deadline(input.signal), (path, bytes) => manifests.set(path, stage.put(bytes)));
+}
+
+async function scan(input: Input, listing: Listing, stage: Stage) {
+  const { signal, owners, workerUrl } = input;
+  const { regular } = listing;
+  const { configs, deferred, visit } = writer(listing, stage);
+  // Discovery has a synchronous readText interface. Serve one requested
+  // manifest at a time from staging through a reusable shared buffer.
+  const manifests = new Map<string, Block | null>();
+  const buffer = new SharedArrayBuffer(BATCH_BYTES + 4);
+  const status = new Int32Array(buffer, 0, 1);
+  function config(path: string) {
+    const block = manifests.get(path);
+    if (block) stage.read(block, Buffer.from(buffer, 4, block.size));
+    Atomics.store(status, 0, block ? block.size + 1 : -1);
+    Atomics.notify(status, 0);
+  }
+  const worker = new Worker(workerUrl ?? new URL('./relay-audit-scan.mjs', import.meta.url), {
+    resourceLimits: { maxOldGenerationSizeMb: 256 }, workerData: buffer,
+  });
+  const send = (request: ScanRequest) => exchange(worker, request, deadline(signal), visit, config);
   try {
     for (const group of batches(regular)) await send({ kind: 'paths', paths: group.map(f => f.path) });
     const remaining = new Map(regular.map(file => [file.path, file]));
@@ -123,31 +278,54 @@ export async function scanInventory({ repo, pin, signal, recordsDir, owners, wor
         return file;
       });
       configs.clear();
-      await read('config', requested);
+      for (const group of batches(requested)) {
+        await stageConfigs(input, group, stage, manifests);
+        await send({ kind: 'config', paths: group.map(f => f.path) });
+      }
     }
     remaining.clear();
-    await read('source', regular);
-    await send({ kind: 'finish' });
+    const unsupported = [...manifests].filter(([, block]) => !block);
+    manifests.clear();
+    await sources(input, listing, send, stage);
+    for (const [path] of unsupported) listing.files.get(path)!.syntax = 'unsupported';
+    for (const page of deferred.pages()) {
+      const sites = page.filter(site => listing.files.get(site.path)!.syntax === 'known');
+      if (sites.length) await send({ kind: 'resolve', sites });
+    }
   } finally {
     await worker.terminate();
   }
-  const docs = recordsDir ? await checkDocs(recordsDir, files, signal) : null;
-  const history = await readHistory(repo, pin, signal);
-  signal.throwIfAborted();
-  const gaps = [...files.values()].filter(f => ['oversized', 'undecodable', 'missing'].includes(f.syntax));
-  return { pin, files, parts, owners, docs, history, gaps };
 }
 
-function docTarget(raw: string, docPath: string, files: Map<string, File>) {
+export async function scanInventory(input: Input) {
+  const { repo, pin, signal, recordsDir, owners } = input;
+  const stage = staging();
+  try {
+    const listing = await listFiles(input, stage);
+    const { files, parts } = listing;
+    await scan(input, listing, stage);
+    const docs = recordsDir ? await checkDocs(recordsDir, files, signal) : null;
+    const history = await readHistory(repo, pin, signal);
+    signal.throwIfAborted();
+    const gaps = [...files.values()].filter(f => ['unsupported', 'undecodable', 'missing'].includes(f.syntax));
+    return { pin, files, parts, owners, docs, history, gaps, close: stage.close };
+  } catch (error) {
+    stage.close();
+    throw error;
+  }
+}
+
+function docTarget(raw: string, docPath: string) {
   const [, name, start, end] = /^(.*?)(?:(?:#L|:)(\d+)(?:-L?(\d+))?)?$/.exec(raw)!;
   let target = name!.split(/[?#]/)[0]!;
   if (!target) return null;
   try { target = decodeURIComponent(target); } catch { target = raw; }
   const external = /^(?:[a-z][\w+.-]*:|\/\/)/i.test(target);
   if (external) return { target: raw, external, start, end };
+  const relative = /^\.\.?\//.test(target);
   target = posix.normalize(target.replace(/^\//, '')).replace(/\/$/, '');
-  if (!files.has(target) && /^\.\.?\//.test(raw)) target = posix.join(posix.dirname(docPath), target);
-  return { target, external, start, end };
+  if (relative) target = posix.join(posix.dirname(docPath), target);
+  return { target, external, start, end, relative };
 }
 
 function rangeStatus(file: File, start?: string, end?: string) {
@@ -166,7 +344,7 @@ function* docReferences(line: string, files: Map<string, File>) {
 }
 
 async function checkDocs(recordsDir: string, files: Map<string, File>, signal: AbortSignal) {
-  const links: { doc: string; hash: string; line: number; raw: string; target: string; status: string }[] = [];
+  const links: { doc: string; hash: string; line: number; raw: string; target: string; responsibility: string | null; status: string }[] = [];
   const suffixes = new Map<string, string | null>();
   const directories = new Set<string>();
   for (const path of files.keys()) {
@@ -176,22 +354,23 @@ async function checkDocs(recordsDir: string, files: Map<string, File>, signal: A
       suffixes.set(suffix, suffixes.has(suffix) ? null : path);
     }
   }
-  function statusOf({ target, start, end, external }: NonNullable<ReturnType<typeof docTarget>>) {
+  function statusOf({ target, start, end, external, relative }: NonNullable<ReturnType<typeof docTarget>>) {
     if (external) return 'external';
     if (target === '..' || target.startsWith('../')) return 'unsafe';
     const file = files.get(target);
     if (file) return rangeStatus(file, start, end);
     if (directories.has(target)) return 'current';
-    if (!suffixes.has(target)) return 'missing';
+    if (relative || !suffixes.has(target)) return 'missing';
     return suffixes.get(target) ? 'candidate' : 'ambiguous';
   }
   const snapshot = await readLivingDocsSnapshot(recordsDir, batch => {
     for (const doc of batch) {
       signal.throwIfAborted();
       for (const [index, line] of doc.body.split('\n').entries()) {
+        const responsibility = /^\s*(?:[-*]\s*)?([^:[\x60]+?):\s*(?=\[|\x60)/.exec(line)?.[1]?.trim() ?? null;
         for (const raw of docReferences(line, files)) {
-          const ref = docTarget(raw, doc.path, files);
-          if (ref) links.push({ doc: doc.path, hash: doc.hash, line: index + 1, raw, target: ref.target, status: statusOf(ref) });
+          const ref = docTarget(raw, doc.path);
+          if (ref) links.push({ doc: doc.path, hash: doc.hash, line: index + 1, raw, responsibility, target: ref.target, status: statusOf(ref) });
         }
       }
     }
@@ -199,8 +378,7 @@ async function checkDocs(recordsDir: string, files: Map<string, File>, signal: A
   return { ...snapshot, links };
 }
 
-// Read raw first-parent objects through the offline Git boundary. Only differing
-// subtrees need decoding. Git tree records are mode SP path NUL binary-object-id.
+// Read first-parent commit headers without running a revision walk over the checkout.
 async function objects(repo: string, names: string[], signal: AbortSignal) {
   const bytes = await offlineGit.batch(repo, deadline(signal), names.join('\n') + '\n', BATCH_BYTES);
   let offset = 0;
@@ -217,60 +395,26 @@ async function objects(repo: string, names: string[], signal: AbortSignal) {
   });
 }
 
-type Tree = Map<string, Entry>;
-function treeEntries(data: Buffer, width: number) {
-  const entries: Tree = new Map();
-  for (let offset = 0; offset < data.length;) {
-    const space = data.indexOf(32, offset);
-    const end = data.indexOf(0, space + 1);
-    if (space < 0 || end < 0 || end + 1 + width > data.length) throw new Error('Invalid history tree');
-    const name = data.toString('utf8', space + 1, end);
-    checkPath(name);
-    entries.set(name, { mode: data.toString('ascii', offset, space), oid: data.toString('hex', end + 1, end + 1 + width) });
-    offset = end + 1 + width;
-  }
-  return entries;
-}
-
-type Delta = { prefix: string; before: string | undefined; after: string | undefined; commit: number };
-type Visit = (commit: number, path: string) => void;
-function compareTrees({ prefix, before, after, commit }: Delta, trees: Map<string, Tree>, queue: Delta[], visit: Visit) {
-  const left = trees.get(before ?? '') ?? new Map<string, Entry>();
-  const right = trees.get(after ?? '') ?? new Map<string, Entry>();
-  for (const name of new Set([...left.keys(), ...right.keys()])) {
-    const a = left.get(name);
-    const b = right.get(name);
-    if (a && b && a.mode === b.mode && a.oid === b.oid) continue;
-    const path = prefix + name;
-    if (!isReservedPath(path)) change(path, commit, a, b, queue, visit);
-  }
-}
-
-type Entry = { mode: string; oid: string };
-function change(path: string, commit: number, a: Entry | undefined, b: Entry | undefined, queue: Delta[], visit: Visit) {
-  const oldDir = a?.mode === '40000';
-  const newDir = b?.mode === '40000';
-  if (oldDir || newDir) queue.push({ prefix: path + '/', commit,
-    before: oldDir ? a.oid : undefined, after: newDir ? b.oid : undefined });
-  if ((a && !oldDir) || (b && !newDir)) visit(commit, path);
-}
-
-async function touches(repo: string, queue: Delta[], signal: AbortSignal, visit: (commit: number, path: string) => void) {
-  while (queue.length) {
-    const group = queue.splice(-64);
-    const ids = new Set<string>();
-    for (const { before, after } of group) {
-      if (before) ids.add(before);
-      if (after) ids.add(after);
+// Explicit first parents make merges comparable. Raw metadata frames distinguish
+// commit IDs from filenames, even when the filename itself looks like a hash.
+type Change = { oid: string; parent: string | undefined; commit: number };
+async function touches(repo: string, queue: Change[], signal: AbortSignal, visit: (commit: number, path: string) => void) {
+  if (!queue.length) return;
+  const input = queue.map(c => c.oid + (c.parent ? ' ' + c.parent : '') + '\n').join('');
+  let index = -1;
+  let path = false;
+  for await (const rows of offlineGit.changes(repo, input, signal)) {
+    for (const row of rows) {
+      if (path) {
+        checkPath(row);
+        if (!isReservedPath(row)) visit(queue[index]!.commit, row);
+        path = false;
+      } else if (index >= 0 && row.startsWith(':')) path = true;
+      else if (queue[++index]?.oid !== row) throw new Error('Unexpected history commit');
     }
-    const trees = new Map<string, Tree>();
-    for (const obj of await objects(repo, [...ids], signal)) {
-      if (obj?.kind !== 'tree') throw new Error('Missing history tree');
-      trees.set(obj.oid, treeEntries(obj.data, obj.oid.length / 2));
-    }
-    for (const delta of group) compareTrees(delta, trees, queue, visit);
     await setImmediate(undefined, { signal });
   }
+  if (path || index + 1 !== queue.length) throw new Error('Incomplete history changes');
 }
 
 function historyPage(page: Awaited<ReturnType<typeof objects>>, next: string | undefined) {
@@ -282,7 +426,7 @@ function historyPage(page: Awaited<ReturnType<typeof objects>>, next: string | u
     return { tree, parent: /\nparent ([a-f0-9]+)\n/.exec(header)?.[1] };
   });
   let complete = true;
-  const queue: Delta[] = [];
+  const queue: Change[] = [];
   const small: string[][] = [];
   for (let i = 0; i < page.length - 1 && next; i++) {
     const root = roots[i];
@@ -290,15 +434,16 @@ function historyPage(page: Awaited<ReturnType<typeof objects>>, next: string | u
     next = root.parent;
     if (next && !roots[i + 1]) { complete = false; next = undefined; break; }
     const before = roots[i + 1]?.tree;
-    if (root.tree !== before) queue.push({ prefix: '', before, after: root.tree, commit: i });
+    if (root.tree !== before) queue.push({ oid: page[i]!.oid, parent: root.parent, commit: i });
     small.push([]);
   }
-  return { next, complete, small, queue };
+  return { next, complete, small, queue, reason: complete ? null : 'Missing first-parent commit' };
 }
 
 async function readHistory(repo: string, pin: string, signal: AbortSignal) {
   const edits = new Map<string, number>();
   const pairs = new Map<string, number>();
+  let reason: string | null = null;
   let commits = 0;
   let next: string | undefined = pin;
   let complete = true;
@@ -310,6 +455,7 @@ async function readHistory(repo: string, pin: string, signal: AbortSignal) {
       const { small, queue } = batch;
       next = batch.next;
       complete = batch.complete;
+      reason = batch.reason;
       const pageEdits = new Map<string, number>();
       await touches(repo, queue, signal, (commit, path) => {
         pageEdits.set(path, (pageEdits.get(path) ?? 0) + 1);
@@ -329,9 +475,10 @@ async function readHistory(repo: string, pin: string, signal: AbortSignal) {
       }
       commits += small.length;
     }
-  } catch {
+  } catch (error) {
     signal.throwIfAborted();
+    reason = error instanceof Error ? error.message : String(error);
     complete = false;
   }
-  return { complete, commits, edits, pairs };
+  return { complete, reason, commits, edits, pairs };
 }

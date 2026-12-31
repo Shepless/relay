@@ -3,9 +3,11 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { Worker } from 'node:worker_threads';
+import { build } from 'esbuild';
 import { once } from 'node:events';
 import { packRelease, releaseVersion, REQUIRED_RELEASE_FILES } from './pack-release.mjs';
 
@@ -102,5 +104,39 @@ test('packs a checksummed tarball that runs from a clean directory without node_
     assert.equal(await send(null), null);
   } finally {
     await worker.terminate();
+  }
+
+  // Run the scanner against the extracted worker. Abort on the first source
+  // page, while the worker still needs an acknowledgement to finish.
+  const scanner = join(work, 'inventory.mjs');
+  await build({ entryPoints: ['packages/engine/src/architecture/inventory.ts'], outfile: scanner,
+    platform: 'node', format: 'esm', bundle: true });
+  const { scanInventory } = await import(scanner);
+  const repo = mkdtempSync(join(work, 'abort-'));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  writeFileSync(join(repo, 'main.ts'), 'read();\n'.repeat(1024));
+  git('add', 'main.ts');
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'test');
+  const controller = new AbortController();
+  let active;
+  let exited = false;
+  function observe(thread) {
+    active = thread;
+    thread.once('exit', () => { exited = true; });
+    thread.on('message', rows => {
+      if (rows?.some(row => row.kind === 'operation')) controller.abort();
+    });
+  }
+  process.once('worker', observe);
+  try {
+    await assert.rejects(scanInventory({ repo, pin: git('rev-parse', 'HEAD'), owners: [],
+      workerUrl: pathToFileURL(join(clean, 'dist', 'relay-audit-scan.mjs')),
+      signal: controller.signal }), { name: 'AbortError' });
+    assert.equal(exited, true);
+    assert.equal(active.threadId, -1);
+  } finally {
+    process.off('worker', observe);
+    await active?.terminate();
   }
 });

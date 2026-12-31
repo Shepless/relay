@@ -306,7 +306,7 @@ function resolvePhp(name: string, ctx: Context): Target {
   return null;
 }
 
-type AddSite = (offset: number, length: number, target: Target, typeOnly?: boolean, deferred?: boolean, binding?: [number, number]) => void;
+type AddSite = (offset: number, length: number, target: Target, typeOnly?: boolean, deferred?: boolean, binding?: [number, number], fromModule?: string) => void;
 
 function pythonResolver(path: string, ctx: Context) {
   const part = ctx.byFile.get(path)?.path;
@@ -339,7 +339,7 @@ function pythonImports(path: string, mask: string, ctx: Context, addSite: AddSit
     const from = m[3] ?? '';
     for (const item of m[4].matchAll(/([\w.]+|\*)(?:\s+as\s+\w+)?/g)) {
       const name = item[1]!;
-      addSite(m.indices![4]![0] + item.index, name.length, resolve(from, name), guards.at(-1)?.type, guards.length > 0);
+      addSite(m.indices![4]![0] + item.index, name.length, resolve(from, name), guards.at(-1)?.type, guards.length > 0, undefined, from);
     }
   }
 }
@@ -399,11 +399,20 @@ function rustImports(path: string, mask: string, ctx: Context, addSite: AddSite)
   }
 }
 
+function jsBinding(m: RegExpExecArray): [number, number] | undefined {
+  const clause = m[2]?.trim();
+  const alias = clause && /^(?:\*\s+as\s+)?([\w$]+)$/.exec(clause)?.[1];
+  if (!alias || !clause || !m[0].startsWith('import')) return;
+  const at = m.indices![2]![0] + clause.lastIndexOf(alias);
+  return [at, at + alias.length];
+}
+
 function jsImports(mask: string, source: string, resolve: (spec: string) => Target, addSite: AddSite) {
   const declarations = /\b(?:import|export)\s*(?:(type\s+)?((?:[\w$]+(?:\s*,\s*)?)?(?:\{[^}]*\}|\*\s*(?:as\s+[\w$]+)?)?)\s*from\s*)?['"]([^'"\r\n]+)['"]/dg;
   for (const m of mask.matchAll(declarations)) {
     const span = m.indices![3]!;
-    addSite(span[0], m[3]!.length, resolve(source.slice(...span)), isTypeOnlyClause(m[1], m[2] ?? ''));
+    addSite(span[0], m[3]!.length, resolve(source.slice(...span)), isTypeOnlyClause(m[1], m[2] ?? ''),
+      false, jsBinding(m));
   }
   for (const m of mask.matchAll(/\b(import|require)\s*\(\s*(?:['"]([^'"\r\n]+)['"]\s*\)|([^)]*)\))/dg)) {
     const span = m.indices![2] ?? m.indices![3]!;
@@ -448,6 +457,7 @@ interface Site {
   start: Position;
   end: Position;
   literal: string;
+  fromModule?: string;
   binding?: string;
   bindingStart?: Position;
   bindingEnd?: Position;
@@ -530,18 +540,29 @@ function genericImports(path: string, ctx: Context, match: Match) {
   });
 }
 
+function isScript(ext: string) {
+  return SFC_EXTENSIONS.has(ext) || JS_EXTENSIONS.some(e => e === ext);
+}
+
 /** Sites are in source order. Only the graph consumer collapses repeated destinations. */
-export function extractImports(path: string, source: string, ctx: Context, blob: string | null = null) {
+export function extractImports(path: string, source: string, ctx: Context, blob: string | null = null,
+  base?: { offset: number; line: number; column: number }) {
+  const origin = base ?? { offset: 0, line: 1, column: 1 };
   const ext = extname(path);
   const sfc = SFC_EXTENSIONS.has(ext);
   const syntax = SOURCE_EXTENSIONS.has(ext) ? 'known' : 'generic';
   const mask = sfc ? referenceMask(extractScriptContent(source, ext), '.ts') : referenceMask(source, ext);
-  const position = lineLookup(source);
+  const locate = lineLookup(source);
+  function position(offset: number) {
+    const { line, column } = locate(offset);
+    return { line: line + origin.line - 1, column: column + (line === 1 ? origin.column - 1 : 0) };
+  }
   const sites: Site[] = [];
-  const addSite: AddSite = (offset, length, target, typeOnly = false, deferred = false, binding) => {
-    const siteId = createHash('sha256').update(JSON.stringify([path, blob, offset, length])).digest('hex');
+  const addSite: AddSite = (offset, length, target, typeOnly = false, deferred = false, binding, fromModule) => {
+    const siteId = createHash('sha256').update(JSON.stringify([path, blob, origin.offset + offset, length])).digest('hex');
     sites.push({
       siteId, blob,
+      ...(fromModule && { fromModule }),
       ...(binding && {
         binding: source.slice(...binding), bindingStart: position(binding[0]), bindingEnd: position(binding[1]),
       }),
@@ -558,7 +579,7 @@ export function extractImports(path: string, source: string, ctx: Context, blob:
   let declarations: string[] | null = null;
   if (syntax === 'generic') {
     genericImports(path, ctx, match);
-  } else if (sfc || JS_EXTENSIONS.some(e => e === ext)) {
+  } else if (isScript(ext)) {
     jsImports(mask, source, spec => resolveJs(path, spec, ctx), addSite);
   } else if (ext === '.py') pythonImports(path, mask, ctx, addSite);
   else if (ext === '.rs') rustImports(path, mask, ctx, addSite);

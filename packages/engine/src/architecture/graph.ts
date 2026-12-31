@@ -8,7 +8,8 @@ import type { scanInventory } from './inventory';
 
 type Inventory = Awaited<ReturnType<typeof scanInventory>>;
 type File = Inventory['files'] extends Map<string, infer T> ? T : never;
-type Operation = File['operations'][number];
+type Item<T> = T extends Iterable<infer U> ? U : never;
+type Operation = Item<File['operations']>;
 type Direction = 'in' | 'out';
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const byId = (a: { id: string }, b: { id: string }) => compare(a.id, b.id);
@@ -27,7 +28,7 @@ function page<T>(items: readonly T[], cursor: string | null = null, limit: numbe
     nextCursor: start + limit < items.length ? String(start + limit) : null };
 }
 
-function overlay(boundaryBreakCount = 0, pureViolationCount = 0) {
+function overlay(boundaryBreakCount: number | null = 0, pureViolationCount: number | null = 0) {
   return { issueCount: 0, issueIds: page<string>([]), boundaryBreakCount, pureViolationCount };
 }
 
@@ -49,16 +50,16 @@ function active(file: File) {
   return file.declaration || file.sites.length > 0 || file.operations.length > 0;
 }
 
-const interfacePath = /(?:^|\/)(?:ui|views?|screens?|pages?|routes?|app|entrypoints?|components?)(?:\/|$)|(?:^|\/)(?:app|main|entry|index|bootstrap)\.[^/]+$/i;
+const interfacePath = /(?:^|\/)(?:ui|views?|screens?|pages?|routes?|app|entrypoints?|components?)(?:\/|$)|(?:^|\/)(?:app|main|entry|bootstrap)\.[^/]+$/i;
 function directIO(op: Operation) {
-  return op.verified && (op.hits.some(h => h.pure.length || (op.operation === 'call' && h.outside.length))
+  return op.verified && (op.hits.some(h => h.pure.length || h.outside.length)
     || /^(?:fetch|XMLHttpRequest|new XMLHttpRequest|(?:axios|https?|requests|httpx)\.(?:get|post|request|put|delete))$/i.test(op.name));
 }
 
-function sharedExports(files: Map<string, File>) {
+function sharedExports(input: Inventory) {
   const shared = new Set<string>();
-  for (const file of files.values()) {
-    if (!active(file) || interfacePath.test(file.path)) continue;
+  for (const file of input.files.values()) {
+    if (!active(file)) continue;
     for (const site of file.sites) {
       if (site.targetPath && posix.dirname(site.targetPath) !== posix.dirname(file.path)) shared.add(site.targetPath);
     }
@@ -66,16 +67,31 @@ function sharedExports(files: Map<string, File>) {
   return shared;
 }
 
-function consumers(files: Map<string, File>) {
-  const shared = sharedExports(files);
+function entrypoint(file: File, shared: boolean) {
+  return /(?:^|\/)index\.[^/]+$/i.test(file.path) && !file.exported && !shared;
+}
+
+function consumerRole(file: File, shared: boolean) {
+  const ui = interfacePath.test(file.path);
+  const component = /\.(?:tsx|jsx|vue|svelte)$/i.test(file.path);
+  if (file.operations.some(directIO)) return 'blocked';
+  if (file.exported && shared && !(ui && component)) return 'blocked';
+  if (file.exported && !ui && !component) return 'blocked';
+  const entry = entrypoint(file, shared);
+  if ((ui || entry) && file.sites.some(s => s.resolution === 'resolved' || (ui && s.resolution === 'external'))) return 'consumer';
+  return 'other';
+}
+
+function consumers(input: Inventory) {
+  const shared = sharedExports(input);
   const clean = new Set<string>();
   const blocked = new Set<string>();
-  for (const file of files.values()) {
-    if (!active(file)) continue;
+  for (const file of input.files.values()) {
+    if (!active(file) || input.owners?.some(owner => ownsPath(owner, file.path))) continue;
     const dir = posix.dirname(file.path);
-    if (file.operations.some(directIO) || (file.exported && shared.has(file.path))) blocked.add(dir);
-    else if (interfacePath.test(file.path) && file.sites.some(s => s.resolution === 'resolved' || s.resolution === 'external')) clean.add(dir);
-    else if (!interfacePath.test(file.path) && file.exported) blocked.add(dir);
+    const role = consumerRole(file, shared.has(file.path));
+    if (role === 'blocked') blocked.add(dir);
+    if (role === 'consumer') clean.add(dir);
   }
   for (const dir of blocked) clean.delete(dir);
   return clean;
@@ -100,7 +116,7 @@ function directoryKind(input: Inventory, dir: string) {
 function structure(input: Inventory) {
   const nodes = new Map<string, Node>();
   const dirs = new Map<string, Node>();
-  const clean = consumers(input.files);
+  const clean = consumers(input);
   const names = new Set<string>();
   for (const path of input.files.keys()) {
     for (const dir of ancestors(posix.dirname(path))) if (dir) names.add(dir);
@@ -184,18 +200,32 @@ function assign(input: Inventory) {
 
 type Assignment = ReturnType<typeof assign>;
 const labels = { import: 'Imports', use: 'Uses', include: 'Includes', package: 'References package', type: 'Imports type' };
-function relation(path: string, site: File['sites'][number]): keyof typeof labels {
+function relation(path: string, site: Item<File['sites']>): keyof typeof labels {
   if (site.typeOnly) return 'type';
   if (site.targetRoot) return 'package';
   if (/\.(?:c|h|cc|cpp|cxx|hpp|hh|hxx)$/.test(path)) return 'include';
   return /\.(?:rs|cs|php)$/.test(path) ? 'use' : 'import';
 }
 
-function edgeTable() {
+function countViolation(nodes: Map<string, Node>, from: Node, to: Node, bypass: number, pure: number) {
+  const seen = new Set<Node>();
+  for (const endpoint of [from, to]) {
+    let node: Node | undefined = endpoint;
+    while (node && !seen.has(node)) {
+      seen.add(node);
+      node.overlay.boundaryBreakCount! += bypass;
+      node.overlay.pureViolationCount! += pure;
+      node = node.parentId ? nodes.get(node.parentId) : undefined;
+    }
+  }
+}
+
+function edgeTable(nodes: Map<string, Node>) {
   const edges = new Map<string, AuditEdge>();
   const sites = new Map<string, Set<string>>();
   function add(from: Node, to: Node, kind: AuditEdge['kind'], label: string, site: string,
     ruleId: string | null = null, actualTargetId: string | null = null) {
+    if (from === to && !violation(kind)) return null;
     const key = id('edge', from.id, to.id, kind, ruleId ?? '', actualTargetId ?? '');
     const evidence = sites.get(key) ?? new Set<string>();
     if (evidence.has(site)) return key;
@@ -205,22 +235,19 @@ function edgeTable() {
     const pure = Number(kind === 'pure');
     edges.set(key, { id: key, fromId: from.id, toId: to.id, kind, label, siteCount: evidence.size,
       memberCount: 0, ruleId, actualTargetId, overlay: overlay(bypass * evidence.size, pure * evidence.size) });
-    for (const node of new Set([from, to])) {
-      node.overlay.boundaryBreakCount += bypass;
-      node.overlay.pureViolationCount += pure;
-    }
+    if (bypass || pure) countViolation(nodes, from, to, bypass, pure);
     return key;
   }
   return { add, edges, sites };
 }
 
-type Group = { label: string; owners: Set<string>; modules: Set<string>; edges: Set<string> };
-function concernsIndex(input: Inventory) {
+type Group = { label: string; callers: Set<string>; witnesses: Map<string, Set<string>>; owners: Set<string>; modules: Set<string>; edges: Set<string> };
+function concernsIndex(input: Inventory, assignment: Assignment) {
   const groups = new Map<string, Group>();
   function group(key: string, label: string): Group {
     const existing = groups.get(key);
     if (existing) return existing;
-    const value: Group = { label, owners: new Set(), modules: new Set(), edges: new Set() };
+    const value: Group = { label, callers: new Set(), witnesses: new Map(), owners: new Set(), modules: new Set(), edges: new Set() };
     groups.set(key, value);
     return value;
   }
@@ -229,6 +256,14 @@ function concernsIndex(input: Inventory) {
     const job = group(key, owner.job);
     job.owners.add(key);
     job.modules.add(key);
+  }
+  for (const link of input.docs?.links ?? []) {
+    if (!link.responsibility || link.status !== 'current') continue;
+    const home = assignment.homes.get(link.target);
+    if (!home) continue;
+    const doc = group(id('document', link.responsibility), link.responsibility);
+    witness(doc, home, id(link.hash, String(link.line), link.target));
+    if (home.kind === 'owner') doc.owners.add(home.id);
   }
   return { group, groups };
 }
@@ -242,57 +277,97 @@ function forbidden(nodes: Map<string, Node>, name: string) {
   return node;
 }
 
+function witness(group: Group, from: Node, span: string) {
+  group.callers.add(from.id);
+  group.modules.add(from.id);
+  const sites = group.witnesses.get(from.id) ?? new Set<string>();
+  sites.add(span);
+  group.witnesses.set(from.id, sites);
+}
+
+function operationId(op: Operation) {
+  return id('span', op.path, String(op.start), String(op.end));
+}
+
 function sharedOperation(op: Operation, file: File) {
   return op.verified && op.operation === 'call' && /\.|::/.test(op.name) && !op.hits.length && !isTestOrFixturePath(file.path);
 }
 
 function dependencies(input: Inventory, assignment: Assignment) {
   const { homes, nodes, dirs } = assignment;
-  const { edges, sites, add } = edgeTable();
-  const { group, groups } = concernsIndex(input);
+  const { edges, sites, add } = edgeTable(nodes);
+  const { group, groups } = concernsIndex(input, assignment);
+  function surfaceOf(site: Item<File['sites']>, from: Node, to: Node, key: string) {
+    const target = site.targetPath ?? site.targetRoot!;
+    const surface = group(to.kind === 'owner' ? to.id : id('surface', target), to.kind === 'owner' ? to.label : target);
+    witness(surface, from, site.siteId);
+    surface.modules.add(to.id);
+    surface.edges.add(key);
+    for (const owner of assignment.membership.get(target) ?? assignment.links.get(to.id) ?? []) {
+      surface.owners.add(ownerId(owner));
+      surface.modules.add(ownerId(owner));
+    }
+  }
   function references(file: File, from: Node, imports: Map<string, Node>) {
     for (const site of file.sites) {
       const to = site.targetRoot ? dirs.get(site.targetRoot) : homes.get(site.targetPath ?? '');
       if (!to || site.resolution !== 'resolved') continue;
-      imports.set(site.literal, to);
+      imports.set(site.siteId, to);
       const kind = relation(file.path, site);
       const key = add(from, to, kind, labels[kind], site.siteId);
-      if (isTestOrFixturePath(file.path)) continue;
-      const surface = group(to.kind === 'owner' ? to.id : id('surface', to.id), to.label);
-      surface.modules.add(from.id);
-      surface.edges.add(key);
-      if (to.kind === 'owner') surface.owners.add(to.id);
+      if (!key || isTestOrFixturePath(file.path)) continue;
+      surfaceOf(site, from, to, key);
     }
   }
   function rules(op: Operation, span: string, from: Node, actual?: Node) {
+    if (!input.owners) return;
     for (const hit of op.hits) {
       for (const key of hit.outside) {
         const owner = nodes.get(ownerId(key))!;
         const job = groups.get(owner.id)!;
-        job.modules.add(from.id);
-        if (op.verified && op.operation === 'call') {
-          job.edges.add(add(from, owner, 'bypass', 'Skips ' + owner.label, span, owner.id, actual?.id ?? null));
+        witness(job, from, span);
+        if (op.verified) {
+          job.edges.add(add(from, owner, 'bypass', 'Skips ' + owner.label, span, owner.id, actual?.id ?? null)!);
         }
       }
       for (const key of hit.pure) {
         const job = groups.get(ownerId(key))!;
-        job.modules.add(from.id);
+        witness(job, from, span);
         if (op.verified) job.edges.add(add(from, actual ?? forbidden(nodes, op.name), 'pure', 'Wrong layer',
-          span, ownerId(key), actual?.id ?? null));
+          span, ownerId(key), actual?.id ?? null)!);
       }
     }
+  }
+  type Peer = { name: string; span: string };
+  function peer(op: Operation, span: string, from: Node, actual: Node | undefined, call: string | null, previous?: Peer) {
+    const suffix = op.name.slice(op.name.search(/\.|::/));
+    const name = op.binding ? op.binding + suffix : op.name;
+    if (op.binding) {
+      const bound = group(id('binding', op.binding, suffix), name);
+      witness(bound, from, span);
+      if (call) bound.edges.add(call);
+      if (actual) bound.modules.add(actual.id);
+      if (actual?.kind === 'owner') bound.owners.add(actual.id);
+    }
+    if (previous && op.sequence && previous.name !== name) {
+      const sequence = group(id('sequence', previous.name, name, op.sequence), previous.name + ' then ' + name);
+      witness(sequence, from, previous.span);
+      witness(sequence, from, span);
+    }
+    return { name, span };
   }
   for (const file of input.files.values()) {
     const from = homes.get(file.path)!;
     const imports = new Map<string, Node>();
     references(file, from, imports);
+    let previous: Peer | undefined;
     for (const op of file.operations) {
-      const span = id('span', file.path, String(op.start), String(op.end));
-      const actual = op.verified && op.targetLiteral ? imports.get(op.targetLiteral) : undefined;
-      if (actual && op.operation === 'call') add(from, actual, 'call', 'Calls', span);
+      const span = operationId(op);
+      const actual = op.verified && op.targetSite ? imports.get(op.targetSite) : undefined;
+      const call = actual && op.operation === 'call' ? add(from, actual, 'call', 'Calls', span) : null;
       if (sharedOperation(op, file)) {
-        group(id('operation', op.name), op.name).modules.add(from.id);
-      }
+        previous = peer(op, span, from, actual, call, previous);
+      } else previous = undefined;
       rules(op, span, from, actual);
     }
   }
@@ -320,13 +395,13 @@ const explanations = {
 function concernRows(groups: Map<string, Group>, configured: boolean, proofs: ReadonlyMap<string, Proof>, edges: Map<string, AuditEdge>) {
   const rows: AuditConcern[] = [];
   for (const [key, group] of groups) {
-    if (!group.owners.size && group.modules.size < 2) continue;
+    if (!group.owners.has(key) && group.callers.size < 2) continue;
     const proof = proofs.get(key);
     const state = concernState(group, configured, proof);
     const counts = overlay();
     for (const edge of group.edges) {
-      counts.boundaryBreakCount += edges.get(edge)!.overlay.boundaryBreakCount ?? 0;
-      counts.pureViolationCount += edges.get(edge)!.overlay.pureViolationCount ?? 0;
+      counts.boundaryBreakCount! += edges.get(edge)!.overlay.boundaryBreakCount ?? 0;
+      counts.pureViolationCount! += edges.get(edge)!.overlay.pureViolationCount ?? 0;
     }
     const label = [...group.label].slice(0, 160).join('');
     rows.push({ id: key, label, responsibility: label, state, explanation: explanations[state],
@@ -357,6 +432,15 @@ function bundleKey(fromId: string, toId: string, edge: AuditEdge) {
   return id('bundle', fromId, toId, edge.kind, edge.ruleId ?? '', edge.actualTargetId ?? '');
 }
 
+function violation(kind: AuditEdge['kind']) {
+  return kind === 'pure' || kind === 'bypass';
+}
+
+function bundleOverlay(edge: AuditEdge, sites: number) {
+  return edge.overlay.boundaryBreakCount === null ? overlay(null, null)
+    : overlay(edge.kind === 'bypass' ? sites : 0, edge.kind === 'pure' ? sites : 0);
+}
+
 function bundleEdges(edges: AuditEdge[], projected: Map<string, string>) {
   const bundles = new Map<string, AuditEdge>();
   const members = new Map<string, string[]>();
@@ -366,6 +450,7 @@ function bundleEdges(edges: AuditEdge[], projected: Map<string, string>) {
     if (!from && !to) continue;
     const fromId = from ?? edge.fromId;
     const toId = to ?? edge.toId;
+    if (fromId === toId && !violation(edge.kind)) continue;
     const key = bundleKey(fromId, toId, edge);
     const existing = bundles.get(key);
     const ids = members.get(key) ?? [];
@@ -373,7 +458,7 @@ function bundleEdges(edges: AuditEdge[], projected: Map<string, string>) {
     members.set(key, ids);
     const sites = (existing?.siteCount ?? 0) + edge.siteCount;
     bundles.set(key, { ...edge, id: key, fromId, toId, siteCount: sites, kind: 'bundle', memberCount: ids.length,
-      overlay: overlay(edge.kind === 'bypass' ? sites : 0, edge.kind === 'pure' ? sites : 0) });
+      overlay: bundleOverlay(edge, sites) });
   }
   const priority = (e: AuditEdge) => e.overlay.boundaryBreakCount ? 0 : e.overlay.pureViolationCount ? 1 : 2;
   return { members, bundles: [...bundles.values()].sort((a, b) => priority(a) - priority(b) || byId(a, b)) };
@@ -404,7 +489,8 @@ function portsOf(nodes: Node[], incident: Map<string, Incident>, drawn: AuditEdg
       const drawnCount = visible.get(key)?.edges.length ?? 0;
       if (!all || drawnCount === all.edges.length) continue;
       ports.push({ atId, direction, edgeCount: all.edges.length, drawnCount,
-        boundaryBreakCount: all.boundaryBreakCount, pureViolationCount: all.pureViolationCount });
+        boundaryBreakCount: all.edges[0]!.overlay.boundaryBreakCount === null ? null : all.boundaryBreakCount,
+        pureViolationCount: all.edges[0]!.overlay.pureViolationCount === null ? null : all.pureViolationCount });
     }
   }
   return ports;
@@ -449,6 +535,10 @@ function drawingUnits(edges: AuditEdge[], children: Node[]) {
   };
 }
 
+function preview(value: AuditModule['paths']) {
+  return { items: value.items.slice(0, 1), total: value.total, nextCursor: value.total > 1 ? '1' : null };
+}
+
 function drawing(assignment: Assignment, edges: AuditEdge[], scopeId: string | null) {
   const { nodes, links } = assignment;
   const projected = projection(nodes, scopeId);
@@ -484,7 +574,12 @@ function drawing(assignment: Assignment, edges: AuditEdge[], scopeId: string | n
     let size = limit ?? AUDIT_PAGE_LIMITS.default;
     let layout = slice(focusId, cursor, size);
     while (layout.nodes.length && Buffer.byteLength(JSON.stringify(layout)) > budget) {
-      if (size === 1) throw new RangeError('Map connection exceeds the page size');
+      if (size === 1) {
+        layout = { ...layout, nodes: layout.nodes.map(n => ({ ...n,
+          paths: preview(n.paths), ownerIds: preview(n.ownerIds) })) };
+        if (Buffer.byteLength(JSON.stringify(layout)) > budget) throw new RangeError('Map connection exceeds the page size');
+        break;
+      }
       size = Math.ceil(size / 2);
       layout = slice(focusId, cursor, size);
     }
@@ -503,7 +598,8 @@ export function buildGraph(input: Inventory, proofs: ReadonlyMap<string, Proof> 
     node.order = order;
     if (node.parentId) nodes.get(node.parentId)!.childCount++;
   }
-  const concerns = concernRows(groups, input.owners !== null, proofs, edges);
+  const assessed = input.owners !== null && !input.gaps.length;
+  const concerns = concernRows(groups, assessed, proofs, edges);
   let current: ReturnType<typeof drawing> | undefined;
   let scope: string | null;
   function view(scopeId: string | null) {
@@ -513,11 +609,23 @@ export function buildGraph(input: Inventory, proofs: ReadonlyMap<string, Proof> 
     }
     return current;
   }
-  const assessed = input.owners !== null && !input.gaps.length;
+  if (!assessed) {
+    for (const row of [...modules, ...direct, ...concerns]) {
+      Object.assign(row.overlay, { boundaryBreakCount: null, pureViolationCount: null });
+    }
+  }
   const countKind = (kind: AuditEdge['kind']) => assessed
     ? direct.reduce((sum, e) => sum + (e.kind === kind ? e.siteCount : 0), 0) : null;
   return {
-    modules, edges: direct, concerns, sites, groups, ...assignment,
+    ownerIds: (key: string, cursor?: string | null, limit?: number) =>
+      page(assignment.links.has(key) ? [...assignment.links.get(key)!].sort() : nodes.get(key)!.ownerIds.items, cursor, limit),
+    paths: (key: string, cursor?: string | null, limit?: number) => {
+      const node = nodes.get(key)!;
+      const owner = input.owners?.find(o => ownerId(o.id) === key);
+      const dir = node.parentId && nodes.get(node.parentId)?.paths.items[0];
+      return page(owner?.paths ?? (node.uncovered && dir ? residuals.get(dir) : undefined) ?? node.paths.items, cursor, limit);
+    },
+    modules, edges: direct, concerns, sites, groups, operationId, ...assignment,
     uncoveredFolders: assessed ? residuals.size : null,
     boundaryBreaks: countKind('bypass'), pureViolationCount: countKind('pure'),
     map: (scopeId: string | null, focusId: string | null, cursor?: string | null, limit?: number) =>
