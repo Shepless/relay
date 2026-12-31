@@ -321,13 +321,16 @@ test('project.onboarding reads live readiness, waits on a paused legacy folder, 
   expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({ checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, migrationPending: false, mode: 'paused', pending: true, dismissedAt: null });
 
   mkdirSync(join(engine.dir, '.relay', 'knowledge', 'ui'), { recursive: true });
+  writeFileSync(join(engine.dir, '.relay', 'rules.md'), 'Retired rules');
+  expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({ legacyRelay: null, migrationPending: false });
+
   writeFileSync(join(engine.dir, '.relay', 'knowledge', 'ui', 'topic.md'), 'x');
   writeFileSync(join(engine.dir, '.relay', 'release.json'), '{}');
   engine.conn.transaction(() => writeSetup(engine.conn, { localFiles: ['apps/web/.env.local'] }));
   await rpc(engine, 'pipeline.tests', { op: 'set', command: 'true' });
   expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({
     checksCount: 1, worktreeEnv: true, migrationPending: true, pending: true,
-    legacyRelay: { rulesFile: false, releaseFile: true, knowledgeCount: 1, files: ['knowledge/ui/topic.md', 'release.json'] },
+    legacyRelay: { releaseFile: true, knowledgeCount: 1, files: ['knowledge/ui/topic.md', 'release.json'] },
   });
 
   // A folder the owner chose to ignore is still listed, but asks for no migration; the missing Living Docs still do.

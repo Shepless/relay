@@ -4,13 +4,13 @@ import { array, boolean, discriminated, literal, nullable, object, oneOf, option
 import { machineSetup, setupConfig } from '../setup';
 import { count, name, procedure, timestamp } from './common';
 
-/** `keep`: Relay reads `.relay/rules.md` and `.relay/release.json`. `paused` and `migrated`: it reads neither. */
+/** `keep`: Relay reads `.relay/release.json`. `paused` and `migrated` skip it. */
 export const LEGACY_RELAY_MODES = ['paused', 'keep', 'migrated'] as const;
 export type LegacyRelayMode = (typeof LEGACY_RELAY_MODES)[number];
 
 /** What a repository's legacy `.relay/` folder holds; `files` are paths within it (bounded). */
-export const legacyRelaySchema = object({ rulesFile: boolean(), releaseFile: boolean(), knowledgeCount: count, files: array(string()) });
-export type LegacyRelay = { readonly rulesFile: boolean; readonly releaseFile: boolean; readonly knowledgeCount: number; readonly files: readonly string[] };
+export const legacyRelaySchema = object({ releaseFile: boolean(), knowledgeCount: count, files: array(string()) });
+export type LegacyRelay = { readonly releaseFile: boolean; readonly knowledgeCount: number; readonly files: readonly string[] };
 
 export const PROJECT_PROCEDURES = {
   /** Reads first-run readiness, dismisses or completes the onboarding card, or changes whether legacy `.relay/` files are read. */

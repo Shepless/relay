@@ -18,21 +18,21 @@ async function filesUnder(dir: string): Promise<string[]> {
     for (const entry of entries.slice(0, MAX_ENTRIES - seen)) {
       seen += 1;
       const path = at.path === '' ? entry.name : `${at.path}/${entry.name}`;
-      if (entry.isFile()) files.push(path);
+      if (entry.isFile() && path !== 'rules.md') files.push(path);
       else if (entry.isDirectory() && at.depth + 1 < MAX_DEPTH) queue.push({ path, depth: at.depth + 1 });
     }
   }
   return files.sort();
 }
 
-/** What `repoDir`'s `.relay/` holds, or null when it has no such folder (a link to one does not count). */
+/** Returns null when no legacy files remain after excluding retired rules. */
 export async function readLegacyRelay(repoDir: string): Promise<LegacyRelay | null> {
   const dir = join(repoDir, '.relay');
   const found = await lstat(dir).catch(() => null);
   if (found?.isDirectory() !== true) return null;
   const files = await filesUnder(dir);
+  if (files.length === 0) return null;
   return {
-    rulesFile: files.includes('rules.md'),
     releaseFile: files.includes('release.json'),
     knowledgeCount: files.filter((file) => file.startsWith('knowledge/') && file.endsWith('.md')).length,
     files: files.slice(0, MAX_LISTED),

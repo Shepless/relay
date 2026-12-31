@@ -68,7 +68,7 @@ test('inspect reports branches, gitignored .env files and legacy .relay/ without
   commit(root, 'branch', 'dev');
   expect((await handlers['global.projects.browse']({ op: 'inspect', path: root })).inspection).toStrictEqual({
     path: root, name: 'shop', branch: 'main', branches: ['dev', 'main'], envFiles: ['.env', 'apps/web/.env.local'],
-    legacyRelay: { rulesFile: true, releaseFile: false, knowledgeCount: 1, files: ['knowledge/a.md', 'rules.md'] },
+    legacyRelay: { releaseFile: false, knowledgeCount: 1, files: ['knowledge/a.md'] },
   });
   await handlers['global.projects.add']({ op: 'folder', path: root });
   const listed = await handlers['global.projects.browse']({ op: 'list', path: dir });
@@ -94,7 +94,7 @@ test('add expands ~ and writes the reviewed setup into the new project before an
   const saved = process.env['HOME'];
   restored.push(() => { process.env['HOME'] = saved; });
   process.env['HOME'] = dir;
-  const root = repo('shop', { '.gitignore': '.env\n', '.env': 'A=1', '.env.local': 'NOT=ignored', 'AGENTS.md': 'Be plain.', 'web/x': '', '.relay/rules.md': 'old' });
+  const root = repo('shop', { '.gitignore': '.env\n', '.env': 'A=1', '.env.local': 'NOT=ignored', 'AGENTS.md': 'Be plain.', 'web/x': '', '.relay/release.json': '{}' });
   writeFileSync(join(dir, 'secret'), 's');
   symlinkSync(join(dir, 'secret'), join(root, 'CLAUDE.md'));
   const { projectId } = await handlers['global.projects.add']({
