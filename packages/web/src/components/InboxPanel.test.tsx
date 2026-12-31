@@ -66,8 +66,9 @@ test('what is snoozed, dismissed or answered moves at once with live counts, and
   expect(tabs()).toEqual(['Needs you1', 'Snoozed1']);
 
   await press('Answer');
-  const card = { kind: 'question', id: 7, ordinal: 1, turnId: 1, at: 1, streaming: false, title: 'Any day?', questionKind: 'approval', state: 'open', options: [{ id: 'y', label: 'Yes' }], answer: null };
+  const card = { kind: 'question', id: 7, ordinal: 1, turnId: 1, at: 1, streaming: false, title: 'Any day?', detail: [{ kind: 'note', text: 'Weekends included.' }], questionKind: 'approval', state: 'open', options: [{ id: 'y', label: 'Yes' }], answer: null };
   await wire.answer('chat.transcript', { items: [card], turnMeta: [], queued: [], more: false, hasMoreBefore: false, hasMoreAfter: false, oldestOrdinal: 1, newestOrdinal: 1 });
+  expect(document.body.textContent).toContain('Weekends included.');
   await press('Yes');
   await wire.answer('chat.send', { ok: true });
   expect(tabs()).toEqual(['Needs you', 'Snoozed1']);

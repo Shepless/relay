@@ -216,3 +216,51 @@ test('the last file removed from a revisited step stays removed, even when the s
     vi.unstubAllGlobals();
   }
 });
+
+test('approval details stay with their question when the answer is expanded alone or in a group', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const command = 'git status\n  git diff';
+  const question = {
+    key: 'review', title: 'Review changes?', questionKind: 'approval', options: [{ label: 'Approve', description: '' }],
+    detail: [
+      { kind: 'note', text: 'Check the proposed owners.' },
+      { kind: 'code', location: '/workspace', text: command },
+      { kind: 'list', items: [
+        { label: 'Web', tag: 'added', lines: ['src/web', 'src/ui'] },
+        { label: 'Storage', tag: 'updated' },
+        { label: 'Legacy', tag: 'removed' },
+        { label: 'Engine', tag: 'unchanged' },
+      ] },
+    ],
+  } as const;
+  const checkDetails = (scope: Element) => {
+    expect(scope.textContent).toContain('Check the proposed owners.');
+    expect(scope.querySelector('figcaption')?.textContent).toBe('/workspace');
+    expect(scope.querySelector('pre code')?.textContent).toBe(command);
+    const rows = scope.querySelectorAll('li');
+    expect(rows).toHaveLength(4);
+    expect(rows[0]?.textContent).toMatch(/Web.*Added/);
+    expect(Array.from(rows[0]!.querySelectorAll('p'), (line) => line.textContent)).toEqual(['src/web', 'src/ui']);
+    expect(rows[1]?.textContent).toMatch(/Storage.*Updated/);
+    expect(rows[2]?.textContent).toMatch(/Legacy.*Removed/);
+    expect(rows[3]?.textContent).toBe('Engine');
+  };
+  try {
+    const props = { onResolved: vi.fn(), answer: vi.fn(), upload: vi.fn() };
+    act(() => root.render(<ApprovalCard {...props} questions={[question]} open resolved={undefined} />));
+    checkDetails(host);
+    for (const questions of [[question], [question, { key: 'other', title: 'When?', options: [] }]]) {
+      act(() => root.render(<ApprovalCard key={questions.length} {...props} questions={questions} open={false} resolved="Approve" answers={{ review: 'Approve' }} />));
+      const outcome = host.querySelector('details')!;
+      expect(outcome.querySelector('summary')?.textContent).not.toContain(command);
+      outcome.querySelector('summary')!.click();
+      expect(outcome.open).toBe(true);
+      checkDetails(questions.length === 1 ? outcome : outcome.querySelector('dt')!.parentElement!);
+    }
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

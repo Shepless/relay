@@ -31,7 +31,7 @@ const card = (value: object) => fence('card', JSON.stringify(value));
 const base = (id: number, streaming = false) => ({ id, ordinal: id, turnId: 1, at: 0, streaming });
 const owner = (id: number, text: string): ChatItem => ({ kind: 'user_message', ...base(id), text, source: 'owner', attachments: [] });
 const answer = (id: number, text: string, streaming = false): ChatItem => ({ kind: 'assistant_message', ...base(id, streaming), text });
-const question = (id: number, title: string, labels: readonly string[], questionKind = 'choice'): ChatItem => ({
+const question = (id: number, title: string, labels: readonly string[], questionKind = 'choice'): Extract<ChatItem, { kind: 'question' }> => ({
   kind: 'question', ...base(id), title, questionKind, state: 'open', answer: null,
   options: labels.map((label, index) => ({ id: `o${index}`, label })),
 });
@@ -416,14 +416,16 @@ test('approval questions of one turn are one stepped card, even with tool calls 
   const tool = (id: number): ChatItem => ({ kind: 'tool_call', ...base(id), callId: `c${id}`, title: 'slice', toolKind: null, state: 'completed' });
   const approval = (id: number, title: string, approve: string) => question(id, title, [approve, 'Cancel'], 'approval');
   const command = 'Approve `git diff main..`';
-  const root = render([owner(1, 'Ship it'), tool(2), approval(3, command, 'Approve'), tool(4), approval(5, 'Remove Board?', 'Remove slice')], actions);
+  const root = render([owner(1, 'Ship it'), tool(2), { ...approval(3, command, 'Approve'), detail: [{ kind: 'code', text: 'git diff main..' }] }, tool(4), approval(5, 'Remove Board?', 'Remove slice')], actions);
   expect(document.querySelectorAll('[data-slot="card"]')).toHaveLength(1);
+  expect(document.querySelector('pre code')?.textContent).toBe('git diff main..');
   expect(document.body.textContent).toContain('Approve git diff main..');
   expect(document.querySelector('[role="group"][aria-label="Approve git diff main.."]')).not.toBeNull();
   expect(document.body.textContent).toContain('1 of 2');
   expect(document.body.textContent).not.toContain('Other');
   await click(byText('Approve'));
   expect(document.body.textContent).toContain('Remove Board?');
+  expect(document.querySelector('pre')).toBeNull();
   await click(byText('Remove slice'));
   expect(actions.answer).toHaveBeenCalledWith({ [command]: 'Approve', 'Remove Board?': 'Remove slice' }, [3, 5]);
   act(() => root.unmount());
@@ -460,7 +462,7 @@ test('when one approval of a stepped card is answered and another skipped, the s
   act(() => root.unmount());
 });
 test('an approval the engine settled because its target changed elsewhere reads as muted history (Settled, its outcome), never as an answer or a live ask', () => {
-  const settled = (id: number, title: string, outcome: string): ChatItem => ({ ...(question(id, title, ['Remove slice', 'Cancel'], 'approval') as Extract<ChatItem, { kind: 'question' }>), state: 'settled', answer: outcome });
+  const settled = (id: number, title: string, outcome: string): ChatItem => ({ ...question(id, title, ['Remove slice', 'Cancel'], 'approval'), state: 'settled', answer: outcome });
   const root = render([owner(1, 'Tidy up'), settled(2, 'Remove Board?', 'Already removed')]);
   const frame = byText('Remove Board?', '[data-slot="card"]');
   expect(frame.querySelector('summary')?.textContent).toContain('Settled· Already removed');
@@ -569,7 +571,7 @@ test('an open release question follows its train release with controls; with no 
   const { sent, events, socket } = openWire<{ type: string; subId?: string; view?: { name: string } }>();
   const actions = fakeActions();
   const decide = vi.fn(() => Promise.resolve());
-  const asked: ChatItem = { ...(question(1, 'Release "Train"?', ['Release', 'Cancel'], 'approval') as Extract<ChatItem, { kind: 'question' }>), binding: { kind: 'release', id: 'rel-1' } };
+  const asked: ChatItem = { ...question(1, 'Release "Train"?', ['Release', 'Cancel'], 'approval'), binding: { kind: 'release', id: 'rel-1' } };
   const root = render([asked], actions, undefined, { releases: { projectId: 'p1', decide, setVersion: decide, openReleases: vi.fn() } }, socket);
   const sub = sent.find((message) => message.view?.name === 'releases');
   const show = (rev: number, listed: readonly object[]) =>

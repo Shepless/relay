@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { WorkTarget } from '../layouts/nav';
 import { cn } from '../ui/cn';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
-import { ApprovalCard, asQuestionKind, shownAnswer, type WizardQuestion } from './ApprovalCard';
+import { ApprovalCard, shownAnswer, wizardQuestion, type WizardQuestion } from './ApprovalCard';
 import { AnnotationCard } from './AnnotationCard';
 import { parseAnnotation, type AnnotationView } from './annotation-card-parse';
 import { attachmentUrl, AttachmentStore, kindOfName, SentAttachments, type Upload } from './attachments';
@@ -935,16 +935,7 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
  * question's title, since the engine hands Lead every answer as `<key>\n<answer>`.
  */
 function Questions({ items, context, resolveKey }: { readonly items: readonly QuestionItem[]; readonly context: FeedContext; readonly resolveKey: string }) {
-  const questions = useMemo<WizardQuestion[]>(
-    () =>
-      items.map((item) => ({
-        key: item.title || String(item.id),
-        title: item.title,
-        options: item.options.map((option) => ({ label: option.label, description: '' })),
-        questionKind: asQuestionKind(item.questionKind),
-      })),
-    [items],
-  );
+  const questions = useMemo(() => items.map(wizardQuestion), [items]);
   const open = !context.readOnly && items.some((item) => item.answer === null && item.state === 'open');
   // Undefined until the chat records an answer: the card then knows only the optimistic `resolved` hint.
   const answers = useMemo(() => {

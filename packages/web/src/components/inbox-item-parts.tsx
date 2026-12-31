@@ -1,9 +1,10 @@
 import { messageOf } from '../transport/error';
-import type { InboxItem, RpcOutput } from '@relay-v3/contract';
+import type { InboxItem } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
 import { useTransport } from '../transport/react';
 import { uploadFile } from '../transport/uploads';
-import { ApprovalCard, asQuestionKind } from './ApprovalCard';
+import { ApprovalCard, wizardQuestion } from './ApprovalCard';
+import type { QuestionItem } from './chat-exchanges';
 import type { InboxButton } from './inbox-actions';
 import { Skeleton } from './relay/Extras';
 
@@ -12,8 +13,6 @@ import { Skeleton } from './relay/Extras';
 /** True for a button that answers its question card where it is listed. */
 export const answersInline = (item: InboxItem, { verb, cardId }: InboxButton): boolean =>
   (verb === 'answer' || verb === 'approve' || verb === 'request_changes') && cardId !== undefined && item.sessionId !== undefined;
-
-type Question = Extract<NonNullable<RpcOutput<'chat.transcript'>['items']>[number], { kind: 'question' }>;
 
 interface InlineAnswerProps {
   readonly projectId: string;
@@ -27,13 +26,13 @@ interface InlineAnswerProps {
 export function InlineAnswer({ projectId, item, cardId, onAnswered }: InlineAnswerProps) {
   const socket = useTransport();
   const sessionId = item.sessionId!;
-  const [card, setCard] = useState<{ readonly question: Question | null } | { readonly failure: string } | null>(null);
+  const [card, setCard] = useState<{ readonly question: QuestionItem | null } | { readonly failure: string } | null>(null);
   const [sent, setSent] = useState<string | undefined>(undefined);
   useEffect(() => {
     let current = true;
     socket.call('chat.transcript', { sessionId }, projectId).then(
       ({ items = [] }) => {
-        const found = items.find((each): each is Question => each.kind === 'question' && each.id === cardId);
+        const found = items.find((each): each is QuestionItem => each.kind === 'question' && each.id === cardId);
         if (current) setCard({ question: found ?? null });
       },
       (failure: unknown) => current && setCard({ failure: messageOf(failure) }),
@@ -48,11 +47,10 @@ export function InlineAnswer({ projectId, item, cardId, onAnswered }: InlineAnsw
   const question = card.question;
   // A release is decided on its own live card, and a card further back than the latest page is answered in its chat.
   if (question === null || question.binding?.kind === 'release') return <p className="caption text-muted-foreground">Open the chat to answer this one.</p>;
-  const key = question.title || String(question.id);
   return (
     <div className="min-w-0">
       <ApprovalCard
-        questions={[{ key, title: question.title, options: question.options.map((option) => ({ label: option.label, description: '' })), questionKind: asQuestionKind(question.questionKind) }]}
+        questions={[wizardQuestion(question)]}
         open={question.state === 'open' && question.answer === null}
         resolved={sent ?? question.answer ?? undefined}
         onResolved={(answer) => {

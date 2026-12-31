@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type KeyboardEvent } from 'react';
+import type { QuestionDetailBlock } from '@relay-v3/contract';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { AttachmentChips, AttachmentStore, useAttachments, useFileDrop, useFilePicker, type Attachments, type Upload } from './attachments';
 import { CardDraftStore, type ApprovalDraft, type StepDraft } from './card-draft-store';
+import type { QuestionItem } from './chat-exchanges';
 import type { DecisionOption } from './chat-text';
 import { CardActions, CardError, cardHead, InlineCard, useCardAction } from './InlineCard';
+import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { plainTitle } from './display-subject';
 import { Icon } from './relay/Icon';
@@ -18,15 +21,26 @@ type QuestionKind = 'choice' | 'multi' | 'text' | 'approval';
 const KINDS: readonly string[] = ['choice', 'multi', 'text', 'approval'] satisfies QuestionKind[];
 
 /** `value` as a question kind; anything else is none, so the question's options decide. */
-export const asQuestionKind = (value: string): QuestionKind | undefined => (KINDS.includes(value) ? (value as QuestionKind) : undefined);
+const asQuestionKind = (value: string): QuestionKind | undefined => (KINDS.includes(value) ? (value as QuestionKind) : undefined);
 
 /** One question of a wizard: the key its answer is sent under, what it asks, its options, and how it is answered. */
 export interface WizardQuestion {
   readonly key: string;
   readonly title: string;
   readonly options: readonly DecisionOption[];
+  readonly detail?: readonly QuestionDetailBlock[] | undefined;
   /** Without one: `choice`. With no options, only `approval` stays itself: anything else is answered in writing. */
   readonly questionKind?: QuestionKind | undefined;
+}
+
+export function wizardQuestion(item: QuestionItem): WizardQuestion {
+  return {
+    key: item.title || String(item.id),
+    title: item.title,
+    detail: item.detail,
+    options: item.options.map(({ label }) => ({ label, description: '' })),
+    questionKind: asQuestionKind(item.questionKind),
+  };
 }
 
 /** Ties a wizard's draft and per-step attachments to socket-scoped stores across unmounts and chat switches. */
@@ -202,7 +216,12 @@ function Outcome({ questions, resolved, answers, external }: Pick<ApprovalCardPr
         <PairedAnswers questions={questions} answers={answers} />
       ) : (
         <>
-          {questions.map((item) => <p key={item.key}>{plainTitle(item.title)}</p>)}
+          {questions.map((item) => (
+            <Fragment key={item.key}>
+              <p>{plainTitle(item.title)}</p>
+              <QuestionDetails detail={item.detail} />
+            </Fragment>
+          ))}
           {resolved && <p className="whitespace-pre-wrap text-foreground">{resolved}</p>}
         </>
       )}
@@ -219,6 +238,7 @@ function PairedAnswers({ questions, answers }: { readonly questions: readonly Wi
         return (
           <div key={item.key} className="flex min-w-0 flex-col gap-0.5 py-1.5 first:pt-0 last:pb-0">
             <dt>{plainTitle(item.title)}</dt>
+            {!!item.detail?.length && <dd><QuestionDetails detail={item.detail} /></dd>}
             <dd className="text-foreground">{given === undefined ? <span className="text-muted-foreground">Skipped</span> : <AnswerText question={item} answer={given} />}</dd>
           </div>
         );
@@ -375,11 +395,49 @@ function liveAnswer(kind: QuestionKind, draft: StepDraft, writing: boolean): str
   return writing ? typed : draft.choice;
 }
 
+const changeLabels = { added: 'Added', updated: 'Updated', removed: 'Removed' };
+
+function QuestionDetails({ detail }: Pick<WizardQuestion, 'detail'>) {
+  if (!detail?.length) return null;
+  return (
+    <div className="flex min-w-0 flex-col gap-2 wrap-anywhere text-muted-foreground">
+      {detail.map((block, index) => {
+        switch (block.kind) {
+          case 'note':
+            return <p key={index} className="whitespace-pre-wrap">{block.text}</p>;
+          case 'code':
+            return (
+              <figure key={index} className="min-w-0">
+                {block.location && <figcaption className="caption mb-1">{block.location}</figcaption>}
+                <pre className="overflow-x-auto rounded-md border border-hairline bg-secondary p-2 font-mono whitespace-pre text-foreground"><code>{block.text}</code></pre>
+              </figure>
+            );
+          case 'list':
+            return (
+              <ul key={index} className="divide-y divide-hairline">
+                {block.items.map(({ label, tag, lines }, row) => (
+                  <li key={row} className="space-y-0.5 py-2 first:pt-0 last:pb-0">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-medium text-foreground">{label}</span>
+                      {tag && tag !== 'unchanged' && <Badge className="rounded-full">{changeLabels[tag]}</Badge>}
+                    </div>
+                    {lines?.map((line, i) => <p key={i} className="whitespace-pre-wrap">{line}</p>)}
+                  </li>
+                ))}
+              </ul>
+            );
+        }
+      })}
+    </div>
+  );
+}
+
 function OpenStep({ wizard, question, questions, lone }: { readonly wizard: Wizard; readonly question: WizardQuestion; readonly questions: readonly WizardQuestion[]; readonly lone: boolean }) {
   const { kind, draft, writing } = wizard;
   return (
     <div className="flex flex-col gap-2" onKeyDown={wizard.onKeyDown}>
       {(!lone || kind !== 'approval') && <p aria-current={lone ? undefined : 'step'}>{plainTitle(question.title)}</p>}
+      <QuestionDetails detail={question.detail} />
       {!lone && kind === 'multi' && <p className="caption text-muted-foreground">Select all that apply</p>}
       <Choices question={question} wizard={wizard} />
       {writing && <AnswerBox lone={lone} attachments={wizard.attachments} text={draft.text} onText={(text) => wizard.edit({ text })} />}
