@@ -214,12 +214,7 @@ export class EngineSupervisor implements ActiveEngines {
             return;
           }
           this.lifecycle.move(projectId, 'active');
-          // A recovered idle engine gets one ready run, even if its drain acknowledgement is lost.
-          if (claimed && claimed.hint.generation !== null && !this.crashes.has(projectId)) this.crashes.set(projectId, 0);
-          if (this.crashes.has(projectId) && this.hasActiveWork(projectId)) {
-            run.stableTimer = setTimeout(() => { this.crashes.delete(projectId); }, STABLE_MS);
-            run.stableTimer.unref();
-          }
+          this.trackRecovery(projectId, run, claimed?.hint);
           this.checkIdle(projectId);
           resolve();
         },
@@ -264,6 +259,15 @@ export class EngineSupervisor implements ActiveEngines {
         reject(error);
       });
     });
+  }
+
+  private trackRecovery(projectId: string, run: Running, hint?: DueHint): void {
+    // A recovered idle engine gets one ready run, even if its drain acknowledgement is lost.
+    if (hint && hint.generation !== null && !this.crashes.has(projectId)) this.crashes.set(projectId, 0);
+    if (this.crashes.has(projectId) && this.hasActiveWork(projectId)) {
+      run.stableTimer = setTimeout(() => { this.crashes.delete(projectId); }, STABLE_MS);
+      run.stableTimer.unref();
+    }
   }
 
   /** Starts the idle window when nothing holds an active engine, and stops it the moment something does. */
