@@ -1,4 +1,3 @@
-import { legacyLeadProject, seedPrimaryLead } from './fixture';
 import { BlobStore, ItemPayloads, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -241,16 +240,11 @@ test('a pairing conversation never reaches Lead, keeps its unread reply over a r
   const dir = mkdtempSync(join(tmpdir(), 'relay-pair-'));
   dirs.push(dir);
   const P = id('d');
-  // Older pairing chats could carry the reserved name and be newer than the real Lead.
-  const conn = legacyLeadProject(join(dir, 'legacy.db'), (db) => {
-    seedPrimaryLead(db, A);
-    db.prepare("INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Engine', 1, 1, 1)").run();
-    addSlice(db, 'live', 'planned');
-    db.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 'running', 5, 50)").run(P);
-    db.prepare("INSERT INTO worktree_sessions (session_id, slice_id, created_at) VALUES (?, 'live', 1)").run(P);
-  });
-  onTestFinished(() => conn.db.close());
-  const p = { conn, blobs: new BlobStore(dir) };
+  const p = project();
+  onTestFinished(() => p.conn.db.close());
+  p.conn.prepare("UPDATE slices SET state = 'planned' WHERE id = 'live'").run();
+  p.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES (?, 'Pair', 'claude', 'running', 5, 50)").run(P);
+  p.conn.prepare("INSERT INTO worktree_sessions (session_id, slice_id, created_at) VALUES (?, 'live', 1)").run(P);
   const writes = new ChatWrites(p.conn, new ChatQueue(p.conn, p.blobs, () => 1), () => 1);
   writes.send({ kind: 'message', sessionId: P as never, text: 'edit' });
   const reads = new ChatReads(p.conn, (hash) => p.blobs.read(hash));
@@ -258,13 +252,12 @@ test('a pairing conversation never reaches Lead, keeps its unread reply over a r
   expect([listed.chats.map((chat) => chat.sessionId), listed.running]).toEqual([[A], undefined]);
   expect(reads.sent({}).messages).not.toContain('edit');
   expect(reads.sent({ sessionId: P as never }).messages).toEqual(['edit']);
-  // Coordinator, release and playbook mail, and the primary-Lead promotion, land on A, never on the pairing chat.
+  // Coordinator, release and playbook mail, and opening Lead, land on A, never on the pairing chat.
   expect(p.conn.prepare(LEAD_CHAT).get()).toEqual({ id: A });
-  p.conn.db.exec(`UPDATE sessions SET is_primary_lead = 0 WHERE id = '${A}'`);
   expect(writes.open({ kind: 'lead' })).toEqual({ sessionId: A });
 
-  // Whatever its agent is named, its finished reply marks it unread, and that survives reopening the database.
-  p.conn.db.exec(`UPDATE sessions SET agent_name = 'Pair', state = 'idle' WHERE id = '${P}'`);
+  // A finished reply marks it unread, and that survives reopening the database.
+  p.conn.db.exec(`UPDATE sessions SET state = 'idle' WHERE id = '${P}'`);
   const turn = (p.conn.prepare(`INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES (?, 9, 'owner', 'done', 1) RETURNING id`).get(P) as { id: number }).id;
   p.conn.prepare(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
     VALUES (?, ?, 'r1', 90, 'assistant_message', '{"text":"Done."}', 2, 2)`).run(P, turn);

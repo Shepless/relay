@@ -1,5 +1,5 @@
 import { OWNER_HOLD_CODES, RPC_CATALOG, SYSTEM_HOLD_CODES, type EngineToServer, type Id, type MilestoneId, type RpcOutput, type SessionId, type SliceId, type StreamDelta } from '@relay-v3/contract';
-import { ItemPayloads, openProjectDatabase } from '@relay-v3/storage';
+import { ItemPayloads, migrate, openConnection, openProjectDatabase, PROJECT_MIGRATIONS } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test, vi } from 'vitest';
 import { CAPTURED, mockRunner } from '../acp/fixture';
@@ -16,7 +16,7 @@ import { ChatReads } from './chat-reads';
 import { inboxSource } from './inbox';
 import { ChatStreams } from './chat-stream';
 import { wakeDelivery } from './chat-writes';
-import { LEAD_CHAT, legacyLeadProject, rpc, seedMigratedChat, seedPrimaryLead, testEngine } from './fixture';
+import { LEAD_CHAT, rpc, seedMigratedChat, seedPrimaryLead, testEngine } from './fixture';
 
 const made: { remove: () => void | Promise<void> }[] = [];
 afterEach(async () => {
@@ -691,38 +691,65 @@ test('a steer the owner sent can be retried or edited like any message they aske
 
 test('chat.open for the Lead never lands on a closed or archived primary Lead chat: it is demoted and the newest open Lead chat (else a new one) is promoted', async () => {
   const newest = '00000000-0000-4000-8000-000000000002' as SessionId;
-  const engine = testEngine({}, undefined, undefined, undefined, (path) => legacyLeadProject(path, (db) => {
-    seedPrimaryLead(db, lead);
-    db.prepare('UPDATE sessions SET ended_at = 20 WHERE id = ?').run(lead);
-    const insert = db.prepare(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, ended_at, archived_at)
-      VALUES (?, 'Lead', 'claude', 'idle', 1, ?, ?, ?)`);
-    insert.run('older-open', 30, null, null);
-    insert.run('newest-still', 35, null, null);
-    insert.run(newest, 40, null, null);
-    insert.run('newer-closed', 50, 50, null);
-    insert.run('newer-archived', 60, null, 60);
-  }));
-  made.push(engine);
-  const { conn } = engine;
-  const primary = () => conn.prepare('SELECT id FROM sessions WHERE is_primary_lead = 1').all().map((row) => (row as { id: string }).id);
+  const template = openConnection(':memory:');
+  made.push({ remove: () => template.db.close() });
+  migrate(template, PROJECT_MIGRATIONS.slice(0, 60), () => 1);
+  seedPrimaryLead(template, lead);
+  template.prepare('UPDATE sessions SET ended_at = 20 WHERE id = ?').run(lead);
+  const insert = template.prepare(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, ended_at, archived_at)
+    VALUES (?, 'Lead', 'claude', 'idle', 1, ?, ?, ?)`);
+  insert.run('older-open', 30, null, null);
+  insert.run('newest-still', 35, null, null);
+  insert.run(newest, 40, null, null);
+  insert.run('newer-closed', 50, 50, null);
+  insert.run('newer-archived', 60, null, 60);
+
+  const upgrade = (prepare?: (db: ReturnType<typeof openConnection>) => void) => {
+    const engine = testEngine({}, undefined, undefined, undefined, (path) => {
+      template.prepare('VACUUM INTO ?').run(path);
+      const db = openConnection(path);
+      try {
+        prepare?.(db);
+        migrate(db, PROJECT_MIGRATIONS, () => 1);
+        return db;
+      } catch (error) {
+        db.db.close();
+        throw error;
+      }
+    });
+    made.push(engine);
+    return engine;
+  };
+  const primary = ({ conn }: ReturnType<typeof testEngine>) =>
+    conn.prepare('SELECT id FROM sessions WHERE is_primary_lead = 1').all().map((row) => (row as { id: string }).id);
+  const engine = upgrade();
   expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: newest });
-  expect(primary()).toEqual([newest]);
+  expect(primary(engine)).toEqual([newest]);
   await expect(rpc(engine, 'chat.open', { kind: 'resume', sessionId: lead, mode: 'resume' })).rejects.toThrow('primary Lead');
   await expect(rpc(engine, 'chat.update', { set: 'done', sessionId: lead, done: false })).rejects.toThrow('primary Lead');
-  // a live primary Lead chat keeps the identity, even when a newer open Lead chat exists
-  conn.db.exec("UPDATE sessions SET updated_at = 70 WHERE id = 'newest-still'");
-  expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: newest });
 
-  conn.prepare('UPDATE sessions SET archived_at = 80 WHERE id = ?').run(newest);
-  expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: 'newest-still' });
-  expect(primary()).toEqual(['newest-still']);
-  await expect(rpc(engine, 'chat.update', { set: 'archived', sessionId: newest, archived: false })).rejects.toThrow('primary Lead');
+  const promoteNewest = (db: ReturnType<typeof openConnection>) => {
+    db.prepare('UPDATE sessions SET is_primary_lead = 0 WHERE id = ?').run(lead);
+    db.prepare('UPDATE sessions SET is_primary_lead = 1 WHERE id = ?').run(newest);
+    db.prepare("UPDATE sessions SET updated_at = 70 WHERE id = 'newest-still'").run();
+  };
+  const live = upgrade(promoteNewest);
+  expect(await rpc(live, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: newest });
 
-  // with no open Lead chat left, a fresh one is created and made primary
-  conn.prepare("UPDATE sessions SET ended_at = 90 WHERE agent_name = 'Lead' AND ended_at IS NULL AND archived_at IS NULL").run();
-  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  const archived = upgrade((db) => {
+    promoteNewest(db);
+    db.prepare('UPDATE sessions SET archived_at = 80 WHERE id = ?').run(newest);
+  });
+  expect(await rpc(archived, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: 'newest-still' });
+  expect(primary(archived)).toEqual(['newest-still']);
+  await expect(rpc(archived, 'chat.update', { set: 'archived', sessionId: newest, archived: false })).rejects.toThrow('primary Lead');
+
+  const closed = upgrade((db) => {
+    db.prepare("UPDATE sessions SET ended_at = 90 WHERE agent_name = 'Lead' AND ended_at IS NULL AND archived_at IS NULL").run();
+  });
+  const { sessionId } = await rpc(closed, 'chat.open', { kind: 'lead' });
   expect(['older-open', newest, 'newest-still', lead]).not.toContain(sessionId);
-  expect(primary()).toEqual([sessionId]);
+  expect(primary(closed)).toEqual([sessionId]);
 });
 
 test('Ask Lead creates the primary chat on first use and appends later questions to it in order', async () => {

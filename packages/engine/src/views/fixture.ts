@@ -1,6 +1,6 @@
 // Test-only: never imported by a program.
 import type { EngineToServer, RpcHandlerMap, RpcInput, RpcName, RpcOutput } from '@relay-v3/contract';
-import { BlobStore, migrate, openConnection, openProjectDatabase, PROJECT_MIGRATIONS, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,20 +15,6 @@ export function seedPrimaryLead(conn: SqlConnection, id: string, { state = 'idle
 } = {}): void {
   conn.prepare(`INSERT INTO sessions (id, agent_name, is_primary_lead, runner_kind, model_id, title, state, created_at, updated_at)
     VALUES (?, 'Lead', 1, 'claude', ?, ?, ?, 1, 1)`).run(id, model, title, state);
-}
-
-/** Keep name-only Lead recovery on the last schema that allowed those rows. */
-export function legacyLeadProject(path: string, seed?: (conn: ReturnType<typeof openConnection>) => void) {
-  const conn = openConnection(path);
-  try {
-    migrate(conn, PROJECT_MIGRATIONS.slice(0, 60), () => 1);
-    seed?.(conn);
-    migrate(conn, PROJECT_MIGRATIONS.slice(0, 61), () => 1);
-    return conn;
-  } catch (error) {
-    conn.db.close();
-    throw error;
-  }
 }
 
 interface TestEngine {

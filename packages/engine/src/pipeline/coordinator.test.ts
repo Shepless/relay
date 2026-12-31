@@ -1115,7 +1115,7 @@ describe('liveAdapters', () => {
   });
 
   /** A milestone branch with one commit and a moved main, checked by `check`. */
-  async function milestoneToLand(check: string, github?: RunCommand, slices: Parameters<typeof project>[0] = { s1: 'docs' }) {
+  async function milestoneToLand(check: string, github?: RunCommand, withLead = true, slices: Parameters<typeof project>[0] = { s1: 'docs' }) {
     const dir = project(slices);
     const e = await engine(dir, {}, NO_DEPLOYMENT, undefined, {}, github);
     e.conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run(check);
@@ -1125,7 +1125,7 @@ describe('liveAdapters', () => {
     commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
     commit(e.repo, { 'other.txt': 'o' }, 'main moved');
     e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ? WHERE id = ?").run(branch, ids.s1);
-    seedPrimaryLead(e.conn, 'lead', { model: 'opus', state: 'open' });
+    if (withLead) seedPrimaryLead(e.conn, 'lead', { model: 'opus', state: 'open' });
     return { e, branch };
   }
 
@@ -1147,8 +1147,7 @@ describe('liveAdapters', () => {
   });
 
   test('an async direct landing with no Lead chat to mail answers its outcome itself', async () => {
-    const { e } = await milestoneToLand('false');
-    e.conn.prepare('DELETE FROM sessions').run();
+    const { e } = await milestoneToLand('false', undefined, false);
 
     await expect(rpc(e, 'release.landMilestone', { milestoneId: M1 as never, async: true })).rejects.toThrow('Tests failed after rebasing');
   });
@@ -1209,7 +1208,7 @@ describe('liveAdapters', () => {
   test('cutting a train first settles the pull requests GitHub has merged', async () => {
     // A second slice still to build keeps the sync from completing the milestone, which would prepare its release itself.
     const at: { repo?: string } = {};
-    const { e } = await milestoneToLand('false', merged5(at).run, { s1: 'docs', s2: 'docs' });
+    const { e } = await milestoneToLand('false', merged5(at).run, true, { s1: 'docs', s2: 'docs' });
     at.repo = e.repo;
     e.conn.prepare("UPDATE slices SET pr_number = 5, pr_state = 'open' WHERE id = ?").run(ids.s1);
 

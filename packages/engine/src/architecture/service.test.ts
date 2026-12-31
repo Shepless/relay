@@ -1,4 +1,4 @@
-import { legacyLeadProject, seedPrimaryLead } from '../views/fixture';
+import { seedPrimaryLead } from '../views/fixture';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';;
@@ -113,7 +113,7 @@ function deepDeps({ root, repoDir, conn }: { root: string; repoDir: string; conn
   return { blobs: new BlobStore(join(root, 'blobs')), worktrees: testWorktrees(conn, root, repoDir), snapshots: architectSnapshots };
 }
 
-function makeFixture(open: (path: string) => ReturnType<typeof testProject> = testProject) {
+function makeFixture() {
   const root = mkdtempSync(join(tmpdir(), 'relay-arch-service-'));
   const repoDir = join(root, 'repo');
   const recordsDir = join(root, 'records');
@@ -121,7 +121,7 @@ function makeFixture(open: (path: string) => ReturnType<typeof testProject> = te
   mkdirSync(recordsDir, { recursive: true });
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
 
-  const conn = open(join(root, 'project.db'));
+  const conn = testProject(join(root, 'project.db'));
   conn.db.exec('UPDATE project_settings SET architecture_enabled = 1 WHERE id = 1');
   cleanups.push(() => { if (conn.db.isOpen) conn.db.close(); });
 
@@ -2110,7 +2110,7 @@ test('startAnalyzeAsync returns at once, keeps one live card in the calling chat
 });
 
 test('a background review that fails or is cancelled says so in the card and the report; a UI-started one reports to the Lead chat', async () => {
-  const { repoDir, recordsDir, conn } = makeFixture(legacyLeadProject);
+  const { repoDir, recordsDir, conn } = makeFixture();
   const chat = leadChat(conn);
   let fail = true;
   let entry = runnerEntry();
@@ -2153,8 +2153,8 @@ test('a background review that fails or is cancelled says so in the card and the
   expect(chat.cards()).toHaveLength(3);
   expect(chat.reports().at(-1)!.body).toBe('Architecture Fast review was cancelled.');
 
-  // A pre-upgrade chat with only the name cannot receive the next review.
-  conn.prepare('UPDATE sessions SET is_primary_lead = 0 WHERE id = ?').run(chat.id);
+  // A retired Lead chat cannot receive the next review.
+  conn.prepare("UPDATE sessions SET agent_name = 'Lead history', is_primary_lead = 0, ended_at = 2, archived_at = 2 WHERE id = ?").run(chat.id);
   entry = runnerEntry();
   const unwatched = service.analyze();
   await entry.started;
