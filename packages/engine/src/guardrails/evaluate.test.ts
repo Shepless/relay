@@ -1,0 +1,86 @@
+import type { SubsystemOwner } from '@relay-v3/contract';
+import { chmodSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, test } from 'vitest';
+import { commit, tempRepo } from '../git/fixture';
+import { readGuardInput } from '../git/guard-input';
+import { evaluateGuardrails } from './evaluate';
+
+const midnight = Date.UTC(2028, 1, 29);
+const owner: SubsystemOwner = {
+  id: 'db', job: 'Database', paths: ['src/db/', 'setup'], protectedPatterns: ['connect(', 'import db'],
+  pureRoots: [{ path: 'src/db/', forbiddenPatterns: [
+    'import node:fs', 'import node:fs/promises', 'fetch(', 'Date.now()', 'new Date()', 'Math.random()',
+  ] }],
+};
+const tree = new Map([['src', '040000'], ['src/db', '040000'], ['setup', '100755']]);
+
+function check(before: string, after: string, path = 'src/db2/run', now = midnight) {
+  const file = (text: string) => ({ mode: '100644', oid: '', bytes: Buffer.from(text) });
+  return evaluateGuardrails({ complete: true, changes: [
+    { path, before: file(before), after: file(after), status: 'M' },
+  ] }, [owner], tree, now);
+}
+
+test('five-rule-eval keeps only surviving outside spans, including repeated calls and changed imports', () => {
+  const old = 'connect(a); connect(b);';
+  expect(check(old, '\n// shift\nconnect(b);')).toEqual([]);
+  expect(check(old, 'connect(b); connect(c);')).toMatchObject([{ rule: 'outside', column: 13 }]);
+  expect(check('connect(a);', 'connect(a); connect(a);')).toEqual([{
+    rule: 'outside', job: owner.job, paths: owner.paths, path: 'src/db2/run', pattern: 'connect(', line: 1, column: 13,
+  }]);
+  expect(check('connect(connect(a));', 'connect(connect(b));')).toMatchObject([
+    { rule: 'outside', column: 1 }, { rule: 'outside', column: 9 },
+  ]);
+  expect(check('connect(a); run();', 'run(); connect(a);')).toMatchObject([{ rule: 'outside' }]);
+  expect(check('import { one } from "db"', 'import { two } from "db"')).toMatchObject([{ rule: 'outside' }]);
+  expect(check('', old, 'setup')).toEqual([]);
+});
+
+test('each owner needs its exact committed type and real parents even without changes', () => {
+  for (const [path, mode] of [['setup', null], ['setup', '040000'], ['src/db', '100644'],
+    ['src/db', '120000'], ['src', '120000'], ['src', '160000']] as const) {
+    const modes = new Map(tree);
+    if (mode) modes.set(path, mode);
+    else modes.delete(path);
+    modes.set('Setup', '100644');
+    expect(evaluateGuardrails({ complete: true, changes: [] }, [owner], modes, midnight))
+      .toEqual([{ rule: 'owner', job: owner.job, path: path === 'setup' ? path : 'src/db/' }]);
+  }
+});
+
+test('pure roots check all resulting literal imports and calls even in owned tests and scripts', () => {
+  const code = 'require("node:fs"); import "node:fs/promises"; global.fetch(url); Date.now(); new Date(); Math.random();';
+  for (const path of ['src/db/test.odd', 'src/db/run']) {
+    expect(check(code, code + '\nconnect(a); new Date(0); "fetch()"; // Date.now()', path))
+      .toMatchObject(owner.pureRoots[0]!.forbiddenPatterns.map(pattern => ({ rule: 'pure', pattern })));
+  }
+  expect(check('', code)).toEqual([]);
+});
+
+test('shim comments expire at the first millisecond of their single real UTC day', () => {
+  const leap = '// compat: remove 2028-02-29';
+  expect(check('', leap, 'run', midnight - 1)).toEqual([]);
+  expect(check('', [leap, '// legacy-shim: 2028-03-01', '"// compat:"', '// legacy-shim: 2027-02-29',
+    '// compat:', '// compat: 2029-1-01', '// legacy-shim: 2029-01-01 2030-01-01'].join('\n')))
+    .toMatchObject([1, 4, 5, 6, 7].map(line => ({ rule: 'shim', line, expiresAt: line === 1 ? midnight : null })));
+});
+
+test('destination migrations are immutable before text filtering, even without owners', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  onTestFinished(cleanup);
+  const paths = ['db/migrations/global/001_edit', 'other/Migrations/V2.1__mode.sql', 'migrations/003_folder/up',
+    'nested/migration/04-delete', 'migrations/005_binary', 'migrations/006_type'];
+  const destination = commit(repo, Object.fromEntries([...paths, 'docs/001_example', 'migrations/index']
+    .map(path => [path, 'original'])));
+  chmodSync(join(repo, paths[1]!), 0o755);
+  renameSync(join(repo, paths[2]!), join(repo, 'moved'));
+  unlinkSync(join(repo, paths[3]!));
+  writeFileSync(join(repo, paths[4]!), Buffer.from([0, 255]));
+  unlinkSync(join(repo, paths[5]!));
+  symlinkSync('../shared.txt', join(repo, paths[5]!));
+  const candidate = commit(repo, { [paths[0]!]: 'edited', 'docs/001_example': '', 'migrations/index': '', 'migrations/007_new': 'new' });
+  const input = await readGuardInput(repo, destination, candidate, new AbortController().signal);
+  if (!input.complete) throw new Error(input.reason);
+  expect(evaluateGuardrails(input, [], new Map(), midnight)).toEqual(paths.sort().map(path => ({ rule: 'migration', path })));
+});
