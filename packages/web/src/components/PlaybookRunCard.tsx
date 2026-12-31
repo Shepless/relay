@@ -138,7 +138,7 @@ function SingleStepRun({ run, step, actions, recordUrl, openRecord, now }: Playb
 /** `model · effort · elapsed`, whichever the step has. */
 function StepRoute({ step: { runner, model, effort }, elapsed }: { readonly step: PlaybookStep; readonly elapsed: string | null }) {
   return <>
-    {model ? <ModelBadge model={model} runner={runner} effort={effort} size={12} className="inline-flex min-w-0 items-center gap-1 text-xs" /> : effort && <span>{formatEffortName(effort)}</span>}
+    {model ? <ModelBadge model={model} runner={runner} effort={effort} size={14} className="inline-flex min-w-0 items-center gap-1 text-xs" /> : effort && <span>{formatEffortName(effort)}</span>}
     {elapsed && <>{(model || effort) && ' · '}<span className="tabular-nums">{elapsed}</span></>}
   </>;
 }
@@ -279,7 +279,7 @@ export function LaneList({ name, lanes, onOpen }: { readonly name: string; reado
     <ul aria-label={`${name} models`} className="flex min-w-0 flex-col gap-0.5 pl-4">
       {lanes.map((lane) => (
         <li key={lane.lane} className="flex min-h-7 min-w-0 items-center gap-2">
-          {lane.model === undefined ? <span className="small">Model {lane.lane + 1}</span> : <ModelBadge model={lane.model} runner={lane.runner} size={12} className="inline-flex min-w-0 items-center gap-1 text-xs" />}
+          {lane.model === undefined ? <span className="small">Model {lane.lane + 1}</span> : <ModelBadge model={lane.model} runner={lane.runner} size={14} className="inline-flex min-w-0 items-center gap-1 text-xs" />}
           <span className="caption text-muted-foreground">{LANE_WORD[lane.state]}</span>
           {onOpen !== null && lane.sessionId !== null && (
             <Button size="sm" variant="ghost" className="ml-auto shrink-0 px-1 text-xs text-primary" iconRight="arrow-right" aria-label={`Open ${lane.model ?? `model ${lane.lane + 1}`} transcript for ${name}`} onClick={() => onOpen(lane)}>Transcript</Button>

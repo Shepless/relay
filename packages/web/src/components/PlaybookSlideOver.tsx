@@ -228,7 +228,7 @@ function RunFacts({ run, details, now }: RunPanelProps & { readonly now: number 
               model={latest.model}
               runner={latest.runner ?? undefined}
               effort={effort ?? undefined}
-              size={12}
+              size={14}
               className="inline-flex min-w-0 items-center gap-1 text-xs"
             />
           </dd>
