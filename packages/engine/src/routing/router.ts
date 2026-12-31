@@ -253,14 +253,11 @@ function savedPickStands(route: StepSlotConfig, { workflows, quota }: Architectu
   return standing.usable || standing.blocker === 'over_quota';
 }
 
-/**
- * The route a review of `depth` runs on: a `deep` one on the Deep model, else the Architecture model; a `fast` one on
- * the Architecture model; either way the default Lead route when none of those is set or still stands.
- */
+/** Resolve the owner's choice independently of launch eligibility. Only known unset picks inherit. */
 export function architectureRoute(sources: ArchitectureSources, depth: 'fast' | 'deep'): StepSlotConfig | null {
-  const { config } = sources;
-  const picks = [depth === 'deep' ? config?.settings.architectureDeepModel : null, config?.settings.architectureModel];
-  return picks.find((route): route is StepSlotConfig => route != null && savedPickStands(route, sources)) ?? defaultLeadRoute(sources);
+  if (!sources.config) return null;
+  const { architectureModel, architectureDeepModel } = sources.config.settings;
+  return (depth === 'deep' ? architectureDeepModel : null) ?? architectureModel ?? defaultLeadRoute(sources);
 }
 
 /** The models one Deep audit is pinned to, or why it cannot start. */

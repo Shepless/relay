@@ -18,7 +18,7 @@ import type { Worktrees } from '../git/worktrees';
 import type { Leased, ResourceBudget } from '../pipeline/containment';
 import { DeliveryDeferred } from '../events/dispatcher';
 import type { Subscription } from '../events/subscription';
-import { architectureRoute } from '../routing/router';
+import { architectureRoute, overrideProblem } from '../routing/router';
 import { messageOf, payloadOf } from '../views/chat-items';
 import { BACKGROUND_OWNER } from '../views/chat-reads';
 import { baselineReview, type AuditHeader, type SlotAnswer } from './audit-checkpoint';
@@ -1701,6 +1701,10 @@ export class ArchitectureService {
     const snap = snapshots();
     const route = pinned ?? architectureRoute(snap, depth);
     if (!route) throw new Error('No signed-in AI model is available to review architecture changes.');
+    if (snap.workflows && snap.quota) {
+      const problem = overrideProblem(route, { catalog: snap.workflows.catalog, subscriptions: snap.quota.subscriptions, now: this.now() });
+      if (problem) throw new Error(problem);
+    }
     const launch = runnerLaunch(route.runner, snap.quota?.subscriptions ?? null, secretEnvFor(snap.secrets, route.runner));
     if (typeof launch === 'string') throw new Error(launch);
     return { route, launch, conn, blobs };

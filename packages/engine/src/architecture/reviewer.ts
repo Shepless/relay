@@ -7,7 +7,7 @@ import { AcpSession, whileSession, type AcpSessionOptions } from '../acp/session
 import { runnerLaunch, secretEnvFor, spawnRunner } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { LeaseError, type Leased } from '../pipeline/containment';
-import { architectureRoute, overrideProblem } from '../routing/router';
+import { architectureRoute, overrideProblem, providerOf } from '../routing/router';
 
 /** The newest window the route's runner itself reported; only recent turns are looked through, so this never scans history. */
 const CONTEXT_WINDOW = `SELECT context_size AS size FROM (SELECT runner_kind, model_id, context_size FROM turns ORDER BY id DESC LIMIT 2000)
@@ -82,18 +82,19 @@ class Guard extends Error {
   constructor(readonly reason: Reason) { super(reason); }
 }
 
-function selectedModel<T>(review: Review<T>, now: number) {
+function selectedModel<T>(review: Review<T>) {
   const sources = review.snapshots();
-  const { workflows, quota } = sources;
-  const route = sources.config?.settings.architectureModel ?? architectureRoute(sources, 'fast');
-  if (!route || !workflows || !quota || overrideProblem(route, { catalog: workflows.catalog, subscriptions: quota.subscriptions, now })) {
-    throw new Guard('model_unavailable');
-  }
-  return { route, sources, quota };
+  const { quota } = sources;
+  const route = architectureRoute(sources, 'fast');
+  if (!route || !quota) throw new Guard('model_unavailable');
+  return { route, sources, quota, provider: providerOf(route.runner, quota.subscriptions) };
 }
 
-function routeFor<T>(review: Review<T>, now: number) {
-  const { route, sources, quota } = selectedModel(review, now);
+function routeFor<T>(review: Review<T>, selected: ReturnType<typeof selectedModel>, now: number) {
+  const { route, sources, quota } = selected;
+  if (!sources.workflows || overrideProblem(route, { catalog: sources.workflows.catalog, subscriptions: quota.subscriptions, now })) {
+    throw new Guard('model_unavailable');
+  }
   const launch = runnerLaunch(route.runner, quota.subscriptions, secretEnvFor(sources.secrets, route.runner));
   if (typeof launch === 'string') throw new Guard('model_unavailable');
   const dialect = dialectFor(launch.providerKey);
@@ -241,10 +242,10 @@ async function reviewRange<T>(review: Review<T>, interval: Interval, remaining: 
   const range = journal.next();
   if (!range) throw new Guard('storage_error');
   if (range.prompt.length > 256 * KIB) throw new Guard('context_too_small');
-  const launch = routeFor(review, now());
-  const { runner, model, effort, speed } = launch.route;
+  const selected = selectedModel(review);
+  const { runner, model, effort, speed } = selected.route;
   const digest = createHash('sha256').update(JSON.stringify([
-    1, runner, model, effort, speed, launch.dialect.providerKey, range.evidenceDigest, range.prompt,
+    1, runner, model, effort, speed, selected.provider, range.evidenceDigest, range.prompt,
   ])).digest('hex');
   checkSpend(review, digest);
   let result = journal.verified(range, digest);
@@ -252,6 +253,7 @@ async function reviewRange<T>(review: Review<T>, interval: Interval, remaining: 
   let next = interval;
   if (now() - started >= 60_000) throw new Guard('timeout');
   if (result === null) {
+    const launch = routeFor(review, selected, now());
     const reserved = admission(conn, launch.route, range.prompt, interval);
     check();
     const turn = await dispatch(review, launch, range, digest, reserved, now);

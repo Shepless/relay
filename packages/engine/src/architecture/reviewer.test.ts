@@ -8,7 +8,7 @@ import { sessionRuntimeRoot } from '../acp/runtime-dir';
 import * as dialects from '../dialects/registry';
 import { knownWindow } from '../pipeline/assembled.fixture';
 import { testProject } from '../pipeline/fixture';
-import { host, OPUS } from '../routing/fixture';
+import { host, OPUS, subscription } from '../routing/fixture';
 import { reviewChunks, windowOf } from './reviewer';
 
 type Options = Parameters<typeof reviewChunks<string>>[0];
@@ -74,6 +74,7 @@ function setup(count = 1, split = false) {
   const pause = new AbortController();
   const directories = new Set<string>();
   const attempts: Checkpoint['attempt'][] = [];
+  let launches = 0;
   let leases = 0;
   let time = 10;
   const traffic = { reply: (text: string) => text, kind: 'success', onPrompt: () => {}, heartbeat: () => {} };
@@ -87,6 +88,7 @@ function setup(count = 1, split = false) {
       finally { leases--; }
     },
     spawn: (_command, _args, cwd, _env, _budget, _containment, isolation) => {
+      launches++;
       directories.add(cwd);
       const runner = mockRunner(12345, {
         notification: () => undefined,
@@ -126,6 +128,7 @@ function setup(count = 1, split = false) {
     expect(db.prepare('SELECT * FROM active_processes').all()).toEqual([]);
   };
   return { options, initial, read, save, approve, stop, pause, snapshots, ranges, traffic, attempts, directories, drained, restart,
+    launches: () => launches,
     advance: (ms: number) => { time += ms; } };
 }
 
@@ -155,14 +158,45 @@ test('pause settles area 19, Resume drains the rest in fresh sessions and verifi
   expect((await reviewChunks(h.options)).canResume).toBe(false);
   expect(new Set(h.attempts.map(a => a!.sessionId)).size).toBe(37);
   expect(h.directories.size).toBe(37);
+  expect(h.launches()).toBe(37);
   expect(h.read().interval?.outputRemaining).toBe(262144 - h.ranges.slice(19).reduce((n, r) => n + r.prompt.length, 0));
   h.save(h.initial);
   expect((await reviewChunks(h.options)).canResume).toBe(false);
-  expect(h.attempts).toHaveLength(37);
+  expect(h.launches()).toBe(37);
   h.save(h.initial);
   h.ranges[2]!.evidenceDigest = 'rules-v2';
   expect((await reviewChunks(h.options)).canResume).toBe(false);
-  expect(h.attempts).toHaveLength(38);
+  expect(h.launches()).toBe(38);
+  h.drained();
+});
+
+test('verified ranges survive exhausted quota and the first changed range pauses before launch', async () => {
+  const h = setup(2);
+  h.approve();
+  expect((await reviewChunks(h.options)).canResume).toBe(false);
+  expect(h.launches()).toBe(2);
+  h.snapshots.quota.subscriptions[0]!.quotaWindows = subscription('claude', 100).quotaWindows;
+  h.save(h.initial);
+  expect((await reviewChunks(h.options)).canResume).toBe(false);
+  expect(h.launches()).toBe(2);
+  h.save(h.initial);
+  h.ranges[1]!.evidenceDigest = 'rules-v2';
+  expect(await reviewChunks(h.options)).toMatchObject({ reason: 'model_unavailable', canResume: true, mayHaveSpent: false });
+  expect(h.read()).toMatchObject({ checkedAreas: 1, remainingChunks: 1, attempt: null });
+  expect(h.launches()).toBe(2);
+  h.drained();
+});
+
+test('missing settings pause before launch and a known unset pick uses Lead on Resume', async () => {
+  const h = setup();
+  h.approve();
+  h.options.snapshots = () => ({ ...h.snapshots, config: null });
+  expect(await reviewChunks(h.options)).toMatchObject({ reason: 'model_unavailable', canResume: true, mayHaveSpent: false });
+  expect(h.launches()).toBe(0);
+  h.save({ paused: null });
+  h.options.snapshots = () => ({ ...h.snapshots, config: { settings: { architectureModel: null, leadDefault: OPUS } } });
+  expect((await reviewChunks(h.options)).canResume).toBe(false);
+  expect(h.launches()).toBe(1);
   h.drained();
 });
 

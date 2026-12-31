@@ -135,19 +135,20 @@ test('a review route that failed to run is skipped outright, even by a later slo
   expect(review([OPUS, SONNET, GPT], [GPT, SONNET, OPUS], [GPT, SONNET, OPUS])).toMatchObject({ kind: 'hold', hold: { code: 'escalation_exhausted', detail: { attempts: 3 } } });
 });
 
-test('an Architecture review runs on its own pick, else the Lead default, passing over a pick that is retired or signed out', () => {
-  const { catalog, subscriptions } = host([OPUS, SONNET, GPT], { codex: 100 }, [GEMINI]);
+test('Architecture waits for settings and inherits Lead only when the pick is unset', () => {
+  const { catalog, subscriptions } = host([SONNET, OPUS, GPT], { codex: 100 }, [GEMINI]);
   const route = (settings: { architectureModel?: StepSlotConfig | null; architectureDeepModel?: StepSlotConfig | null }, depth: 'fast' | 'deep') =>
     architectureRoute({ config: { settings: { leadDefault: OPUS, ...settings } }, workflows: { catalog }, quota: { subscriptions } }, depth);
 
+  expect(architectureRoute({ config: null, workflows: { catalog }, quota: { subscriptions } }, 'fast')).toBeNull();
   expect(route({ architectureModel: null }, 'fast')).toEqual(OPUS);
   expect(route({}, 'deep')).toEqual(OPUS);
   expect(route({ architectureModel: SONNET, architectureDeepModel: GPT }, 'fast')).toEqual(SONNET);
   // over quota is still the owner's pick: never silently swapped
   expect(route({ architectureModel: SONNET, architectureDeepModel: GPT }, 'deep')).toEqual(GPT);
   expect(route({ architectureModel: SONNET }, 'deep')).toEqual(SONNET);
-  expect(route({ architectureModel: SONNET, architectureDeepModel: GEMINI }, 'deep')).toEqual(SONNET);
-  expect(route({ architectureModel: GEMINI }, 'fast')).toEqual(OPUS);
+  expect(route({ architectureModel: SONNET, architectureDeepModel: GEMINI }, 'deep')).toEqual(GEMINI);
+  expect(route({ architectureModel: GEMINI }, 'fast')).toEqual(GEMINI);
 });
 
 /** A Deep audit's pair over a host where Codex is over quota, one Claude model is retired and no `gone` subscription exists. */
@@ -166,11 +167,12 @@ test('a Deep audit Code Reader is its own saved pick, else the whole resolved Ar
   expect(deepPair({ architectureModel: SONNET, architectureDeepModel: effortful })).toEqual(pinned(effortful, effortful));
   expect(deepPair({ architectureDeepModel: OPUS }, { architectModel: effortful })).toEqual(pinned(effortful, effortful));
   expect(deepPair({ architectureReaderModel: SONNET })).toEqual(pinned(OPUS, SONNET));
-  // a saved pick over quota is kept; a retired or signed-out one inherits
+  // only the legacy Reader inherits when its saved model is retired
   expect(deepPair({ architectureDeepModel: GPT })).toEqual(pinned(GPT, GPT));
   expect(deepPair({ architectureReaderModel: GPT })).toEqual(pinned(OPUS, GPT));
   expect(deepPair({ architectureReaderModel: RETIRED })).toEqual(pinned(OPUS, OPUS));
-  expect(deepPair({ architectureDeepModel: { runner: 'gone', model: 'haiku' }, architectureReaderModel: { runner: 'gone', model: 'haiku' } })).toEqual(pinned(OPUS, OPUS));
+  const missing = { runner: 'gone', model: 'haiku' };
+  expect(deepPair({ architectureDeepModel: missing, architectureReaderModel: missing })).toEqual(pinned(missing, missing));
   expect(deepPair({ architectureReaderModel: GPT }, { readerModel: SONNET })).toEqual(pinned(OPUS, SONNET));
 
   const saved = { ...SONNET };
