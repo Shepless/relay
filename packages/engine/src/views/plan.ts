@@ -36,8 +36,22 @@ export const RUNTIME_JOIN = 'LEFT JOIN pipeline_runtime AS pr ON pr.slice_id = s
 export const holdOf = (row: HoldColumns): SliceHold | null =>
   row.unifiedCode === null ? null : { code: row.unifiedCode, reason: row.holdMessage ?? '', since: row.holdSince ?? 0 };
 
+export interface PullColumns {
+  readonly prNumber: number | null;
+  readonly prUrl: string | null;
+  readonly prState: PrState | null;
+}
+
+export const SLICE_PULL_COLUMNS = `s.pr_number AS prNumber, s.pr_url AS prUrl, s.pr_state AS prState,
+    (SELECT pr_number FROM external_links INDEXED BY external_links_slice
+      WHERE slice_id = s.id AND kind = 'pr_fix' AND pr_number IS NOT NULL
+      ORDER BY updated_at DESC, id LIMIT 1) AS relatedPrNumber`;
+
+export const CHANGED_FIXES = `SELECT slice_id FROM external_links WHERE id IN (SELECT value FROM json_each(?1))
+    AND kind = 'pr_fix' AND slice_id IS NOT NULL`;
+
 /** A slice as stored: its view's columns, with its dependencies still as the JSON array SQLite built. */
-interface SliceRow extends HoldColumns {
+interface SliceRow extends HoldColumns, PullColumns {
   readonly sliceId: string;
   /** Null for a standalone quick task, which no milestone's plan shows. */
   readonly milestoneId: string | null;
@@ -55,9 +69,7 @@ interface SliceRow extends HoldColumns {
   readonly tasksDone: number;
   readonly tasksTotal: number;
   readonly deliveryBranch: string | null;
-  readonly prNumber: number | null;
-  readonly prUrl: string | null;
-  readonly prState: PrState | null;
+  readonly relatedPrNumber: number | null;
   readonly landedBranch: string | null;
   readonly sliceArchivedAt: number | null;
 }
@@ -95,7 +107,7 @@ const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, ${HOLD_COLUMNS}, s.cur
     (SELECT count(*) FROM acceptance_checks WHERE slice_id = s.id) AS checksTotal,
     (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id AND done = 1) AS tasksDone,
     (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id) AS tasksTotal,
-    s.delivery_branch AS deliveryBranch, s.pr_number AS prNumber, s.pr_url AS prUrl, s.pr_state AS prState, s.landed_branch AS landedBranch,
+    s.delivery_branch AS deliveryBranch, ${SLICE_PULL_COLUMNS}, s.landed_branch AS landedBranch,
     s.archived_at AS sliceArchivedAt`;
 const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.code, m.title AS milestoneTitle, m.goal AS purpose, m.position, m.archived_at AS archivedAt,
     (SELECT json_group_array(json_object('path', path, 'note', note) ORDER BY path) FROM record_attachments WHERE milestone_id = m.id) AS attachmentsJson,
@@ -134,6 +146,10 @@ function present<T extends Record<string, string | number | null>>(values: T): {
   return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== null)) as { [K in keyof T]?: Exclude<T[K], null> };
 }
 
+export function pullFields({ prNumber, prUrl, prState, relatedPrNumber = null }: PullColumns & { readonly relatedPrNumber?: number | null }) {
+  return present({ prNumber, prUrl, prState, relatedPrNumber });
+}
+
 /** A slice's checks and tasks as stored; a slice with none stored counts its plan's, none of them yet met or done. */
 function sliceView(row: SliceRow): SliceView {
   const plan = readPlan(row.plan);
@@ -153,7 +169,8 @@ function sliceView(row: SliceRow): SliceView {
     updatedAt: row.updatedAt,
     ...(row.sliceArchivedAt === null ? {} : { archivedAt: row.sliceArchivedAt }),
     queuedSeq: row.queuedSeq,
-    ...present({ deliveryBranch: row.deliveryBranch, prNumber: row.prNumber, prUrl: row.prUrl, prState: row.prState, landedBranch: row.landedBranch }),
+    ...pullFields(row),
+    ...present({ deliveryBranch: row.deliveryBranch, landedBranch: row.landedBranch }),
   };
 }
 
@@ -167,7 +184,8 @@ const sameCounts = (a: Counts, b: Counts): boolean =>
 
 const sameSummary = (a: SliceView, b: SliceView): boolean =>
   a.outcome === b.outcome && a.updatedAt === b.updatedAt && a.queuedSeq === b.queuedSeq && a.releaseId === b.releaseId
-  && a.deliveryBranch === b.deliveryBranch && a.prNumber === b.prNumber && a.prUrl === b.prUrl && a.prState === b.prState && a.landedBranch === b.landedBranch && sameCounts(a.checks, b.checks) && sameCounts(a.tasks, b.tasks);
+  && a.deliveryBranch === b.deliveryBranch && a.prNumber === b.prNumber && a.prUrl === b.prUrl && a.prState === b.prState && a.relatedPrNumber === b.relatedPrNumber
+  && a.landedBranch === b.landedBranch && sameCounts(a.checks, b.checks) && sameCounts(a.tasks, b.tasks);
 
 const sameHold = (a: SliceView['hold'], b: SliceView['hold']): boolean =>
   a === b || (a !== null && b !== null && a.code === b.code && a.reason === b.reason && a.since === b.since);
@@ -244,8 +262,17 @@ export function planSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource<Pla
   return new PlanSource(conn);
 }
 
+function changedSlices(conn: Pick<SqlConnection, 'prepare'>, changes: Changes): string[] {
+  const ids = new Set([...(changes.get('slices') ?? [])].map(String));
+  const links = changes.get('external_links');
+  if (links?.size) {
+    for (const row of conn.prepare(CHANGED_FIXES).all(JSON.stringify([...links]))) ids.add(String(row.slice_id));
+  }
+  return [...ids];
+}
+
 class PlanSource implements ViewSource<Plan> {
-  readonly tables: ReadonlySet<string> = new Set(['milestones', 'slices', 'work_links']);
+  readonly tables: ReadonlySet<string> = new Set(['milestones', 'slices', 'work_links', 'external_links']);
   /** Each slice's milestone, so a changed slice is replaced where it is. */
   private readonly home = new Map<string, string>();
   /** Each milestone's position, so a re-read milestone is put back in order. */
@@ -281,7 +308,7 @@ class PlanSource implements ViewSource<Plan> {
   update(current: Plan, changes: Changes): Plan {
     const byId = new Map(current.milestones.map((milestone) => [milestone.milestoneId as string, milestone]));
     const reread = new Set([...(changes.get('milestones') ?? []), ...this.linkedMilestones(changes)].map(String));
-    const replaced = this.updateSlices(byId, [...(changes.get('slices') ?? [])].map(String), reread);
+    const replaced = this.updateSlices(byId, changedSlices(this.conn, changes), reread);
     if (reread.size > 0) {
       for (const id of reread) for (const slice of byId.get(id)?.slices ?? []) this.home.delete(slice.sliceId);
       const rows = this.conn.prepare(MILESTONES).all(JSON.stringify([...reread])) as unknown as PlanRow[];
@@ -381,14 +408,14 @@ class PlanSource implements ViewSource<Plan> {
 
 type QuickTask = Extract<ViewPatch['view'], { name: 'quickTasks' }>['value']['tasks'][number];
 type QuickTasks = { readonly tasks: readonly QuickTask[] };
-type QuickTaskRow = Omit<QuickTask, 'hold' | 'ticket'> & HoldColumns & { readonly ticketJson: string | null };
+type QuickTaskRow = Omit<QuickTask, 'hold' | 'ticket' | 'relatedPrNumber'> & HoldColumns & { readonly relatedPrNumber: number | null; readonly ticketJson: string | null };
 
 const QUICK_FINISHED_SHOWN = 50;
 const INTENT_SHOWN = 200;
 const QUICK_COLUMNS = `s.id AS sliceId, s.title, substr(s.spec_markdown, 1, ${INTENT_SHOWN}) AS intent, s.state, ${HOLD_COLUMNS},
     s.current_step AS currentStep, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.queued_seq AS queuedSeq,
-    s.updated_at AS updatedAt, s.revision, s.delivery_branch AS deliveryBranch, s.pr_number AS prNumber, s.pr_url AS prUrl,
-    s.pr_state AS prState, s.landed_branch AS landedBranch, s.release_id AS releaseId, ${linkedKeyColumn('slice_id', 's.id')} AS ticketJson`;
+    s.updated_at AS updatedAt, s.revision, s.delivery_branch AS deliveryBranch, ${SLICE_PULL_COLUMNS},
+    s.landed_branch AS landedBranch, s.release_id AS releaseId, ${linkedKeyColumn('slice_id', 's.id')} AS ticketJson`;
 /**
  * Unfinished tasks seek `slices_active` by state, so their cost grows with live work only: walking `slices_standalone`
  * for them would step over every finished task. The finished walk `slices_standalone` newest first and stop at the LIMIT.
@@ -400,9 +427,9 @@ const QUICK_TASKS = `SELECT * FROM (SELECT ${QUICK_COLUMNS} FROM slices AS s IND
 /** Whether any changed slice is a standalone task: primary-key lookups (`+` keeps off the standalone index). */
 const QUICK_PROBE = 'SELECT 1 FROM slices WHERE id IN (SELECT value FROM json_each(?)) AND +milestone_id IS NULL LIMIT 1';
 
-function quickTask({ unifiedCode, holdMessage, holdSince, ticketJson, ...row }: QuickTaskRow): QuickTask {
+function quickTask({ unifiedCode, holdMessage, holdSince, ticketJson, relatedPrNumber, ...row }: QuickTaskRow): QuickTask {
   const ticket = linkedKeyOf(ticketJson);
-  return { ...row, hold: holdOf({ unifiedCode, holdMessage, holdSince, nextRetryAt: row.nextRetryAt }), ...(ticket === undefined ? {} : { ticket }) };
+  return { ...row, ...present({ relatedPrNumber }), hold: holdOf({ unifiedCode, holdMessage, holdSince, nextRetryAt: row.nextRetryAt }), ...(ticket === undefined ? {} : { ticket }) };
 }
 
 /** Standalone quick tasks, most recently updated first; re-read only when a shown or standalone slice changed. */
@@ -412,10 +439,10 @@ export function quickTasksSource(conn: Pick<SqlConnection, 'prepare'>): ViewSour
       .sort((a, b) => b.updatedAt - a.updatedAt || (a.sliceId < b.sliceId ? 1 : -1)),
   });
   return {
-    tables: new Set(['slices', 'work_links']),
+    tables: new Set(['slices', 'work_links', 'external_links']),
     load,
     update(current, changes) {
-      const ids = [...(changes.get('slices') ?? [])].map(String);
+      const ids = changedSlices(conn, changes);
       // a link changes only when work is started or promoted, so any change re-reads the bounded list
       const touched = changes.has('work_links') || current.tasks.some((task) => ids.includes(task.sliceId)) // promoted or removed
         || conn.prepare(QUICK_PROBE).get(JSON.stringify(ids)) !== undefined;

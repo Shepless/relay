@@ -7,7 +7,7 @@ import {
 } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
-import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
+import { CHANGED_FIXES, HOLD_COLUMNS, holdOf, pullFields, RUNTIME_JOIN, SLICE_PULL_COLUMNS, type HoldColumns, type PullColumns } from './plan';
 
 type Scope = Extract<ViewPatch['view'], { name: 'roadmapScope' }>['value'];
 type ScopeSlice = Scope['slices'][number];
@@ -19,7 +19,7 @@ type KnownWorkflows = () => readonly { readonly slug: string; readonly steps: re
 
 /** Each named slice with its check counts (a check met by its latest run, else by its stored mark) and its latest run. */
 const SLICES = `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, s.position, s.title, s.state, ${HOLD_COLUMNS}, s.current_step AS currentStep,
-    coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.created_at AS createdAt, s.spec_markdown AS plan,
+    coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.created_at AS createdAt, s.spec_markdown AS plan, ${SLICE_PULL_COLUMNS},
     (SELECT count(*) FROM acceptance_checks WHERE slice_id = s.id) AS checkTotal,
     (SELECT count(*) FROM acceptance_checks AS a
       LEFT JOIN check_runs AS c ON c.id = (SELECT max(id) FROM check_runs WHERE acceptance_check_id = a.id)
@@ -32,6 +32,7 @@ const SLICES = `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, s.positio
  * standing, never with the slices.
  */
 const MILESTONES = `SELECT m.id AS milestoneId, m.code, m.title, m.position,
+    m.pr_number AS prNumber, m.pr_url AS prUrl, m.pr_state AS prState,
     s.state, s.hold_code AS unifiedCode, pr.next_retry_at IS NOT NULL AS retrying, count(s.id) AS n
   FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id ${RUNTIME_JOIN}
   WHERE m.id IN (SELECT value FROM json_each(?)) GROUP BY m.id, s.state, s.hold_code, retrying ORDER BY m.position, m.id`;
@@ -47,6 +48,7 @@ const ATTEMPTS = `SELECT run_id AS runId, step_name AS name, step_type AS type,
 
 /** Whether a change to a table the card does not hold ids of touches it: each one indexed probe of the changed ids. */
 const PROBES: Readonly<Record<string, string>> = {
+  external_links: `${CHANGED_FIXES} AND slice_id IN (SELECT value FROM json_each(?2)) LIMIT 1`,
   slices: `SELECT 1 FROM slices WHERE id IN (SELECT value FROM json_each(?1))
     AND milestone_id IN (SELECT value FROM json_each(?2)) LIMIT 1`,
   runs: `SELECT 1 FROM runs WHERE id IN (SELECT value FROM json_each(?1))
@@ -59,7 +61,8 @@ const PROBES: Readonly<Record<string, string>> = {
 /** The pseudo-table `ViewHub.notify` names when the host's workflows arrive. */
 const WORKFLOWS = 'workflows';
 
-interface SliceRow extends HoldColumns {
+interface SliceRow extends HoldColumns, PullColumns {
+  readonly relatedPrNumber: number | null;
   readonly sliceId: SliceId;
   /** Null for a standalone quick task. */
   readonly milestoneId: MilestoneId | null;
@@ -75,7 +78,7 @@ interface SliceRow extends HoldColumns {
   readonly runId: string | null;
 }
 /** One group of a milestone's slices: those sharing a state, a hold code and whether a retry is due. */
-type MilestoneRow = Omit<ScopeMilestone, 'status' | 'stateCounts'> & {
+type MilestoneRow = Omit<ScopeMilestone, 'status' | 'stateCounts' | keyof PullColumns> & PullColumns & {
   readonly state: LifecycleState | null;
   readonly unifiedCode: HoldColumns['unifiedCode'];
   readonly retrying: number;
@@ -167,6 +170,7 @@ function sliceView(row: SliceRow, run: RunRow | undefined, attempts: ReadonlyMap
   const hold = holdOf(row);
   const status = sliceStatusOf({ state: row.state, hold, nextRetryAt: row.nextRetryAt });
   return {
+    ...pullFields(row),
     sliceId: row.sliceId,
     milestoneId: row.milestoneId,
     position: row.position,
@@ -213,11 +217,12 @@ function milestoneViews(rows: readonly MilestoneRow[]): ScopeMilestone[] {
     entry.counts[key] += row.n;
     entry.counts.total += row.n;
   }
-  return [...byId.values()].map(({ row: { milestoneId, code, title, position }, counts: stateCounts }) => {
+  return [...byId.values()].map(({ row, counts: stateCounts }) => {
+    const { milestoneId, code, title, position } = row;
     // None started is `scoped`, every one released is `shipped`, anything between is `active`.
     const status = stateCounts.total > 0 && stateCounts.released === stateCounts.total ? 'shipped'
       : stateCounts.planned === stateCounts.total ? 'scoped' : 'active';
-    return { milestoneId, code, title, position, stateCounts, status };
+    return { milestoneId, code, title, position, stateCounts, status, ...pullFields(row) };
   });
 }
 
@@ -267,7 +272,7 @@ export function roadmapScopeSource(
   };
 
   return {
-    tables: new Set(['milestones', 'slices', 'runs', 'step_dispatches', 'check_runs', WORKFLOWS]),
+    tables: new Set(['milestones', 'slices', 'runs', 'step_dispatches', 'check_runs', 'external_links', WORKFLOWS]),
     load,
     update: (current, changes) => {
       if (!touched(changes)) return current;

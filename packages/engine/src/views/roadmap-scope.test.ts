@@ -4,7 +4,7 @@ import { afterEach, expect, test } from 'vitest';
 import { legacyCheckedTemplate } from '../pipeline/fixture';
 import { testEngine } from './fixture';
 import type { Changes } from './hub';
-import { planSource } from './plan';
+import { planSource, quickTasksSource } from './plan';
 import { roadmapScopeSource } from './roadmap-scope';
 
 const made: ReturnType<typeof testEngine>[] = [];
@@ -62,20 +62,32 @@ test('a card of 1, 20 or 50 slices loads in at most 4 indexed statements, and co
   const engine = engineOf();
   seedSlices(engine, M1, 1, 50);
   for (let n = 1; n <= 50; n += 2) seedRun(engine, n);
-  seedSlices(engine, M3, 100, 1);
+  seedSlices(engine, M3, 100, 2);
   seedRun(engine, 100);
   engine.conn.db.exec(`UPDATE project_settings SET github_pr_alerts = 0;
-    UPDATE milestones SET pr_number = 41 WHERE id = '${M1}';
-    UPDATE slices SET pr_number = 42, pr_state = 'closed' WHERE id = '${slice(1)}';
-    INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, slice_id, pr_number, pr_branch, updated_at)
-      VALUES ('fix', 'github', 'o/r', 'pr_fix', '43', '#43', 'https://github.com/o/r/pull/43', 'Fix', '${slice(2)}', 43, 'topic', 1);`);
+    UPDATE slices SET milestone_id = NULL WHERE id = '${slice(101)}';
+    UPDATE milestones SET pr_number = 41, pr_url = 'https://github.com/o/r/pull/41', pr_state = 'open' WHERE id = '${M1}';
+    UPDATE slices SET pr_number = 42, pr_url = 'https://github.com/o/r/pull/42', pr_state = 'closed' WHERE id = '${slice(1)}';`);
+  const addFix = engine.conn.prepare(`INSERT INTO external_links
+    (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, slice_id, pr_number, pr_branch, updated_at)
+    VALUES (?1, 'github', 'o/r', 'pr_fix', ?2, '#' || ?2, 'https://github.com/o/r/pull/' || ?2, 'Fix', ?3, ?2, 'topic', ?4)`);
+  addFix.run('fix', 43, slice(2), 1);
+  const milestonePr = { milestoneId: M1, prNumber: 41, prUrl: 'https://github.com/o/r/pull/41', prState: 'open' };
+  const checkLinks = (slices: readonly { sliceId: SliceId }[]) => {
+    expect(slices[0]).toMatchObject({ sliceId: slice(1), prNumber: 42, prUrl: 'https://github.com/o/r/pull/42', prState: 'closed' });
+    if (slices.length === 1) return;
+    expect(slices[1]).toMatchObject({ sliceId: slice(2), relatedPrNumber: 43 });
+    expect(slices[1]).not.toHaveProperty('prNumber');
+    expect(slices[1]).not.toHaveProperty('prState');
+    expect(slices[2]).toMatchObject({ sliceId: slice(3) });
+    expect(slices[2]).not.toHaveProperty('prNumber');
+    expect(slices[2]).not.toHaveProperty('relatedPrNumber');
+  };
   const plan = await withinBudget(engine.conn.db, { maxQueries: 1, allowScans: { m: 'all live milestones in plan order' } },
     (db) => planSource({ prepare: (sql) => db.prepare(sql) }).load());
   const parent = plan.milestones[0];
-  expect(parent).toMatchObject({ milestoneId: M1, prNumber: 41 });
-  expect(parent?.slices[0]).toMatchObject({ sliceId: slice(1), prNumber: 42, prState: 'closed' });
-  expect(parent?.slices[1]).not.toHaveProperty('prState');
-  expect(parent?.slices[2]).not.toHaveProperty('prNumber');
+  expect(parent).toMatchObject(milestonePr);
+  checkLinks(parent?.slices ?? []);
   const sourceOn = (db: typeof engine.conn.db, n: number) => roadmapScopeSource(
     { prepare: (sql) => db.prepare(sql) }, { sliceIds: Array.from({ length: n }, (_, i) => slice(i + 1)), milestoneIds: [M2] }, () => null,
   );
@@ -83,15 +95,30 @@ test('a card of 1, 20 or 50 slices loads in at most 4 indexed statements, and co
   for (const n of [1, 20, 50]) {
     const scope = await withinBudget(engine.conn.db, { maxQueries: 4, allowScans }, (db) => sourceOn(db, n).load());
     expect(scope.slices).toHaveLength(n);
+    checkLinks(scope.slices);
+    expect(scope.slices.every((child) => child.milestoneId === M1)).toBe(true);
+    expect(scope.milestones[0]).toMatchObject(milestonePr);
     expect(scope.milestones.map((milestone) => milestone.milestoneId)).toEqual([M1, M2]);
   }
 
-  // Changes to another milestone's slice, run, dispatch and check run: one probe each, never a reload.
+  const plans = planSource(engine.conn);
+  const cards = sourceOn(engine.conn.db, 20);
+  const quick = quickTasksSource(engine.conn);
+  const before = { plan: plans.load(), card: cards.load(), quick: quick.load() };
+  addFix.run('newer', 44, slice(2), 2);
+  addFix.run('standalone', 45, slice(101), 3);
+  const links: Changes = new Map([['external_links', new Set(['newer', 'standalone'])]]);
+  for (const source of [plans, cards, quick]) expect(source.tables.has('external_links')).toBe(true);
+  expect(plans.update(before.plan, links).milestones[0]?.slices[1]?.relatedPrNumber).toBe(44);
+  expect(cards.update(before.card, links).slices[1]?.relatedPrNumber).toBe(44);
+  expect(quick.update(before.quick, links).tasks[0]).toMatchObject({ sliceId: slice(101), relatedPrNumber: 45, prState: null });
+
+  // Changes outside the card: one probe per indirect table, never a reload.
   const unrelated: Changes = new Map<string, ReadonlySet<string | number>>([
     ['milestones', new Set([M3])], ['slices', new Set([slice(100)])], ['runs', new Set([run(100)])],
-    ['step_dispatches', new Set(['b100'])], ['check_runs', new Set([7])],
+    ['step_dispatches', new Set(['b100'])], ['check_runs', new Set([7])], ['external_links', new Set(['standalone'])],
   ]);
-  await withinBudget(engine.conn.db, { maxQueries: 4 + 4, allowScans }, (db) => {
+  await withinBudget(engine.conn.db, { maxQueries: 4 + 5, allowScans }, (db) => {
     const source = sourceOn(db, 50);
     const current = source.load();
     expect(source.update(current, unrelated)).toBe(current);

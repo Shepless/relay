@@ -2,7 +2,7 @@ import { RPC_CATALOG } from './rpc/catalog';
 import { globalInbox, inboxCursor, projectInbox } from './rpc/inbox';
 import { hostFacts } from './rpc/global';
 import { integrationsListing } from './rpc/integrations';
-import { prState } from './rpc/roadmap';
+import { prState, savedPullRequest, slicePullRequest } from './rpc/roadmap';
 import { pairingWorkspaces } from './rpc/workspace';
 import { ABTEST_STEPS } from './abtest';
 import { MERGE_PHASES, STEP_OUTPUT_KINDS } from './pipeline';
@@ -68,6 +68,7 @@ const stateCounts = object({
   released: count,
 });
 const scopeMilestone = object({
+  ...savedPullRequest,
   milestoneId, code: nullable(name), title: string(), position: count, status: oneOf(['scoped', 'active', 'shipped']), stateCounts,
 });
 const activeDispatch = {
@@ -76,6 +77,7 @@ const activeDispatch = {
   activeWorkerId: optional(string()),
 };
 const scopeSlice = object({
+  ...slicePullRequest,
   ...activeDispatch,
   sliceId, milestoneId: nullable(milestoneId), position: count, title: string(), state: lifecycleState, hold: nullable(sliceHold), nextRetryAt: nullable(timestamp),
   workflowSlug: name, currentStep: nullable(name),
@@ -180,6 +182,7 @@ const quickTask = object({
   /** What `roadmap.promote` names, so a task changed since it was shown is not promoted blind. */
   revision: count,
   deliveryBranch: nullable(name), prNumber: nullable(count), prUrl: nullable(string()), prState: nullable(prState),
+  relatedPrNumber: slicePullRequest.relatedPrNumber,
   landedBranch: nullable(name), releaseId: nullable(name),
   /** The backlog item the task was started from; absent when it was asked for directly. */
   ticket: optional(workKey),

@@ -15,6 +15,17 @@ export const mentionCandidate = discriminated(
 /** Where a pull request Relay raised stands. */
 export const prState = oneOf(['open', 'merged', 'closed']);
 
+export const savedPullRequest = {
+  prNumber: optional(nullable(count)),
+  prUrl: optional(nullable(name)),
+  prState: optional(nullable(prState)),
+};
+export const slicePullRequest = {
+  ...savedPullRequest,
+  /** The target of a fix, even before the slice pushes to it. */
+  relatedPrNumber: optional(count),
+};
+
 /** A slice as the plan shows it. */
 const planSlice = object({
   sliceId,
@@ -38,9 +49,7 @@ const planSlice = object({
   queuedSeq: optional(nullable(count)),
   /** The branch and pull request it was delivered by, and the branch it landed on, once it has. */
   deliveryBranch: optional(nullable(name)),
-  prNumber: optional(nullable(count)),
-  prUrl: optional(nullable(name)),
-  prState: optional(nullable(prState)),
+  ...slicePullRequest,
   landedBranch: optional(nullable(name)),
 });
 
@@ -68,9 +77,7 @@ export const ROADMAP_PROCEDURES = {
           attachments: optional(array(recordAttachment)),
           /** The milestone's own branch and the combined pull request that lands it, in a milestone-branch delivery. */
           branchName: optional(nullable(name)),
-          prNumber: optional(nullable(count)),
-          prUrl: optional(nullable(name)),
-          prState: optional(nullable(prState)),
+          ...savedPullRequest,
           landingResult: optional(object({
             status: oneOf(['succeeded', 'failed', 'interrupted']),
             message: string(1),
