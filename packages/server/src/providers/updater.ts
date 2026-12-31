@@ -133,8 +133,7 @@ export class ConnectorUpdater {
     // `npm --version` is npm's own, never the connector's
     const before = subscription.version.current;
     const current = probe.agentVersion ?? (managed ? null : await readCliVersion(this.tools, command.command)) ?? before;
-    // Keep prerelease and build suffixes for reinstall, but require a complete major.minor.patch.
-    const undo = managed && before !== null && before !== current && isValidVersion(before) && parseSemver(before.replace(/[-+].*$/, '')) ? before : null;
+    const undo = managed ? managedUndoVersion(before, current) : null;
     const note = { text: `${subscription.label} updated${current === null ? '' : ` to ${current}`}.`, bad: false, undo };
     this.store.recordVersion(subscription.id, { ...subscription.version, current, available: null, updateKind: 'cli', trying: null, note });
     this.store.recordProbe(subscription.id, probeRecord(subscription, plugin, probe));
@@ -150,6 +149,12 @@ export class ConnectorUpdater {
     this.store.recordVersion(subscription.id, { ...subscription.version, trying: null, note: { text, bad: true, undo: null } });
     this.store.setStatus(subscription.id, subscription.status, subscription.lastError);
   }
+}
+
+/** Keep prerelease and build suffixes for reinstall, but require a complete major.minor.patch. */
+function managedUndoVersion(before: string | null, current: string | null): string | null {
+  if (before === null || before === current || !isValidVersion(before)) return null;
+  return parseSemver(before.replace(/[-+].*$/, '')) ? before : null;
 }
 
 /** Whether two paths name one folder, however each is spelled (a linked home folder). */
