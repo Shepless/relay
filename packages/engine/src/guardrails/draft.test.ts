@@ -17,11 +17,22 @@ test('owner-draft-scanner distinguishes deferral, unrecognized code and scan fai
   expect(await draftOwners(empty)).toEqual(deferred);
   writeFileSync(join(repo, 'image'), Buffer.from([255, 216, 255]));
   symlinkSync('README.md', join(repo, 'link'));
-  commit(repo, { 'shared.txt': '', 'README.md': 'example()', '.gitignore': 'ignored()', binary: 'x\0image()' });
+  commit(repo, {
+    'shared.txt': '', 'README.md': 'example()', '.gitignore': 'ignored()', binary: 'x\0image()',
+    'relay.environment.json': '{}', '.relay/release.json': '{}', 'relay-settings.json': '{}',
+    '.github/CODEOWNERS': '* @team', '.gitlab/issue_templates/bug.md': 'report()',
+  });
   writeFileSync(join(repo, 'local'), 'untracked()');
   expect(await draftOwners(repo)).toEqual(deferred);
   commit(repo, { local: '', 'logic.unknown': 'value := 42' });
   expect(await draftOwners(repo)).toEqual({ hasCode: true, rows: [] });
+  commit(repo, {
+    'src/license.ts': 'licensing.verify(key)', '.github/actions/build/run.js': 'builder.run()',
+    '.gitlab/scripts/readme.unknown': 'deploy.publish()', 'src/changelog.xyz': 'changes.record()',
+  });
+  expect((await draftOwners(repo)).rows.flatMap(row => row.protectedPatterns).sort()).toEqual([
+    'builder.run(', 'changes.record(', 'deploy.publish(', 'licensing.verify(',
+  ]);
   expect(await draftOwners(repo, '0'.repeat(40))).toMatchObject({ hasCode: null, rows: [], error: expect.any(String) });
   await expect(draftOwners(repo, 'HEAD', AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
 });
@@ -35,6 +46,8 @@ test('owner-draft-scanner spreads bounded, witnessed proposals across a pinned t
     'sync': 'import "network"',
   });
   const files: Record<string, string> = {};
+  for (let i = 0; i < 100; i++) files['src/module' + i + '.ts'] = 'module' + i + '.run()';
+  const flat = commit(repo, files);
   for (let i = 0; i < 300; i++) files['archive/' + i] = 'archive.store(item)';
   for (let i = 0; i < 20; i++) files['service' + i + '/run'] = 'service' + i + '.start()';
   const tip = commit(repo, files);
@@ -43,8 +56,16 @@ test('owner-draft-scanner spreads bounded, witnessed proposals across a pinned t
   expect(draft.rows.map(row => [row.paths, row.protectedPatterns])).toEqual([
     [['sync'], ['import network']], [['billing/'], ['bank.debit(']],
   ]);
+  const modules = (await draftOwners(repo, flat)).rows.filter(row => row.paths[0]?.startsWith('src/'));
+  expect(modules.length).toBeGreaterThanOrEqual(8);
+  expect(modules.length).toBeLessThanOrEqual(15);
+  expect(new Set(modules.map(row => row.id)).size).toBe(modules.length);
+  for (const row of modules) {
+    expect(row.paths).toEqual(['src/' + row.protectedPatterns[0]!.split('.')[0] + '.ts']);
+  }
   const full = await draftOwners(repo);
   expect(full.rows).toHaveLength(15);
+  expect(new Set(full.rows.map(row => row.paths[0]!.split('/')[0])).size).toBe(15);
   expect(subsystemOwners.parse(full.rows)).toEqual(full.rows);
   expect(full.rows).toEqual(expect.arrayContaining(draft.rows));
   vi.mocked(spawn).mockClear();

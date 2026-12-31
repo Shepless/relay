@@ -11,9 +11,15 @@ const git = '--no-replace-objects';
 const MAX_ROWS = 15;
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_SAMPLES = 256;
-const metadata = /(?:^|\/)(?:\.git(?:hub|lab)(?:\/.*)?|\.git(?:ignore|attributes|modules|keep)?|\.editorconfig|readme(?:\..*)?|licen[cs]e(?:\..*)?|changelog(?:\..*)?|[^/]*\.(?:md|rst|lock))$/i;
+const reserved = /(?:^|\/)(?:\.relay(?:\/|$)|relay[.-])/i;
+const metadata = /(?:^|\/)(?:\.git(?:ignore|attributes|modules|keep)?|\.editorconfig|(?:readme|licen[cs]e|changelog)(?:\.txt)?|[^/]*\.(?:md|rst|lock))$/i;
+const hostingMetadata = /^(?:\.(?:github|gitlab)\/CODEOWNERS|\.github\/(?:workflows\/[^/]+|ISSUE_TEMPLATE\/[^/]+|dependabot|FUNDING)\.ya?ml|\.gitlab-ci\.ya?ml)$/i;
 
 type Draft = { hasCode: boolean; rows: SubsystemOwner[] } | { hasCode: null; rows: []; error: string };
+
+function isMetadata(path: string) {
+  return reserved.test(path) || metadata.test(path) || hostingMetadata.test(path);
+}
 
 function treeEntries(records: string[]) {
   const entries = new Map<string, { oid: string; size: number }>();
@@ -21,7 +27,7 @@ function treeEntries(records: string[]) {
     const field = record.indexOf('\t');
     const path = record.slice(field + 1);
     const [mode, , oid, bytes] = record.slice(0, field).split(/ +/);
-    if (mode === '120000' || mode === '160000' || metadata.test(path)) continue;
+    if (mode === '120000' || mode === '160000' || isMetadata(path)) continue;
     const size = Number(bytes);
     if (!oid || !objectId.test(oid) || !Number.isSafeInteger(size) ||
         field < 0 || path.includes('\uFFFD') || path.split('/').length > 128) throw new Error('Invalid tree entry');
@@ -85,30 +91,54 @@ function witnessed(path: string, text: string) {
   return [...new Set(occurrences.map(hit => hit.pattern))].sort((a, b) => rank(a) - rank(b));
 }
 
+function ownerFor(path: string, root: string, text: string, used: ReadonlySet<string>) {
+  const area = root.replace(/\/$/, '').replaceAll('/', ' / ');
+  const id = createHash('sha256').update(root).digest('hex');
+  for (const pattern of witnessed(path, text)) {
+    if (used.has(pattern)) continue;
+    const job = area + ' · ' + pattern.replace(/\($/, '');
+    const row = { id, job, paths: [root], protectedPatterns: [pattern], pureRoots: [] };
+    if (subsystemOwners.safeParse([row]).ok) return { row, pattern };
+  }
+}
+
+function folderOf(path: string) {
+  return path.slice(0, path.lastIndexOf('/') + 1) || path;
+}
+
 async function propose(files: { path: string; bytes: Buffer }[], signal: AbortSignal) {
   const rows: SubsystemOwner[] = [];
   const used = new Set<string>();
+  const counts = new Map<string, number>();
+  for (const { path } of files) {
+    const folder = folderOf(path);
+    counts.set(folder, (counts.get(folder) ?? 0) + 1);
+  }
+  const covered = new Set<string>();
+  const remaining: typeof files = [];
   let hasCode = false;
-  for (const { path, bytes } of files) {
-    await setImmediate();
-    signal.throwIfAborted();
-    const text = bytes.toString('utf8', 0, 16 * 1024);
-    if (!text.trim() && !bytes.toString('utf8').trim()) continue;
-    hasCode = true;
-    const root = path.slice(0, path.lastIndexOf('/') + 1) || path;
-    const area = root.replace(/\/$/, '').replaceAll('/', ' / ');
-    if (rows.some(row => row.paths[0] === root)) continue;
-    const id = createHash('sha256').update(root).digest('hex');
-    for (const pattern of witnessed(path, text)) {
-      if (used.has(pattern)) continue;
-      const job = area + ' · ' + pattern.replace(/\($/, '');
-      const row = { id, job, paths: [root], protectedPatterns: [pattern], pureRoots: [] };
-      if (!subsystemOwners.safeParse([row]).ok) continue;
-      rows.push(row);
-      used.add(pattern);
-      break;
+  // Give each folder a chance before filling spare slots with sibling modules.
+  for (const pass of [files, remaining]) {
+    for (const file of pass) {
+      const { path, bytes } = file;
+      const folder = folderOf(path);
+      if (pass === files && covered.has(folder)) {
+        remaining.push(file);
+        continue;
+      }
+      await setImmediate();
+      signal.throwIfAborted();
+      const text = bytes.toString('utf8', 0, 16 * 1024);
+      if (!text.trim() && !bytes.toString('utf8').trim()) continue;
+      hasCode = true;
+      const root = counts.get(folder) === 1 ? folder : path;
+      const owner = ownerFor(path, root, text, used);
+      if (!owner) continue;
+      rows.push(owner.row);
+      covered.add(folder);
+      used.add(owner.pattern);
+      if (rows.length === MAX_ROWS) return { hasCode, rows };
     }
-    if (rows.length === MAX_ROWS) break;
   }
   return { hasCode, rows };
 }
