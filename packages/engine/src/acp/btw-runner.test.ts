@@ -1,4 +1,5 @@
 import { OWNER_VOICE_RULE, type SessionId } from '@relay-v3/contract';
+import { OwnersStore } from '@relay-v3/storage';
 import { afterEach, expect, test, vi } from 'vitest';
 import { chatHandlers } from '../views/chat-handlers';
 import { ChatQueue } from '../views/chat-queue';
@@ -69,7 +70,8 @@ function project() {
   conn.db.exec(`UPDATE sessions SET model_id = 'opus', external_thread_id = 'main-thread', state = 'running' WHERE id = '${LEAD_CHAT}';
     INSERT INTO turns (session_id, ordinal, source, state, created_at, started_at) VALUES ('${LEAD_CHAT}', 2, 'owner', 'running', 50, 50);`);
   const live = runners();
-  const btw = new BtwRunner({ conn, blobs, spawn: live.spawn, cwd: '/project', subscriptions: () => null, now: () => 60 });
+  const readHost = async () => ({ rev: 1, rows: [{ do: 'Reuse', dont: 'Duplicate' }] });
+  const btw = new BtwRunner({ conn, blobs, readHost, spawn: live.spawn, cwd: '/project', subscriptions: () => null, now: () => 60 });
   const reads = new ChatReads(conn, (hash) => blobs.read(hash));
   const queue = new ChatQueue(conn, blobs, () => 60);
   const handlers = chatHandlers(reads, new ChatWrites(conn, queue, () => 60), queue, undefined, btw);
@@ -81,13 +83,17 @@ function project() {
 
 const LEAD_ROW = 'SELECT external_thread_id AS thread, state, updated_at AS updatedAt, (SELECT count(*) FROM turns WHERE session_id = ?1) AS turns FROM sessions WHERE id = ?1';
 
-test('a /btw side question answers beside a running Lead turn in a hidden child session with no relay-mcp, leaving the Lead chat untouched', async () => {
-  const { live, handlers, reads, closed, row } = project();
+test('btw-compact-prompt: a /btw side question answers beside a running Lead turn in a hidden child session with no relay-mcp, leaving the Lead chat untouched', async () => {
+  const { conn, live, handlers, reads, closed, row } = project();
+  new OwnersStore(conn).saveApproved(0, 'main', [{
+    id: 'io', job: 'Read files', paths: ['src/io/'], protectedPatterns: ['read('], pureRoots: [],
+  }], new Map([['io', new Map([['read(', 0]])]]));
   const before = row(LEAD_ROW, lead);
   const { btwSessionId } = await handlers['chat.btw']({ sessionId: lead, question: ' What does the plan say? ' });
   await until(() => live.prompts.length === 1);
-  // No relay-mcp: the runner can call no Relay tool. Told the chat's latest messages, then the question.
   expect(live.mcpServers).toEqual([[]]);
+  expect(live.prompts[0]).toContain('| Reuse | Duplicate |');
+  expect(live.prompts[0]).toContain('# Subsystem Owner List\n\n- `Read files` — `src/io/`');
   expect(live.prompts[0]).toMatch(/Here is the plan: build the needs view\.[\s\S]*\/btw[\s\S]*What does the plan say\?$/u);
   expect(live.prompts[0]?.split(OWNER_VOICE_RULE)).toHaveLength(2);
   // Hidden while it runs: no chat in the list, no agent in the Agents rail.

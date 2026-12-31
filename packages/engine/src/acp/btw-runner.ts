@@ -1,12 +1,10 @@
-// Answers the owner's `/btw` side questions to Lead without touching Lead's own conversation: each runs as a hidden
-// one-shot child session (`parent_session_id` the Lead chat, so `chat.list`, the Agents rail and `reconcileAfterRestart`
-// treat it as a consult) on the chat's own route, read-only (it runs in the live repository) and given no relay-mcp, and
-// told only the chat's latest messages (`handoffSummary`) and what a turn Lead is running has called (`activeTurnSummary`), both bounded. It streams through the `chat` stream of its own id
-// under a `chat` lease, beside any turn the Lead chat is running, and is ended by the owner's stop, a timeout or the drain.
+// Each /btw runs as a hidden, read-only child of Lead on the same route, with no relay-mcp.
+// Its prompt adds compact guidance and bounded summaries without sharing Lead's runner thread.
 import { randomUUID } from 'node:crypto';
 import { describeProblem, OWNER_VOICE_RULE, problem, type SessionId, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
+import { readCompactContext } from '../files/context';
 import { activeTurnSummary, handoffSummary } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED, type Ending } from '../views/chat-queue';
 import { withLease, type LeaseClient } from '../views/session';
@@ -17,6 +15,7 @@ import { runnerLaunch, secretEnvFor } from './spawn';
 interface BtwRunnerOptions {
   readonly conn: SqlConnection;
   readonly blobs: BlobStore;
+  readonly readHost?: Parameters<typeof readCompactContext>[1];
   readonly spawn: AcpSessionOptions['spawn'];
   /** The host's subscriptions (`snapshot.quota`): a side question starts on its chat's runner's launch. */
   readonly subscriptions: () => readonly Subscription[] | null;
@@ -119,9 +118,11 @@ export class BtwRunner {
     try {
       await withLease(this.options.leases, 'chat', id, async () => {
         signal.throwIfAborted();
+        const { conn, blobs, spawn, cwd, readHost } = this.options;
+        const context = readHost ? await readCompactContext(conn, readHost) : null;
+        signal.throwIfAborted();
         const runner = runnerLaunch(route.runner, this.options.subscriptions(), secretEnvFor(this.options.secrets?.(), route.runner));
         if (typeof runner === 'string') throw new Error(runner);
-        const { conn, blobs, spawn, cwd } = this.options;
         const acp = await AcpSession.start({
           conn, blobs, spawn, cwd, route, now: this.now, resume: null, deferThreadSave: true, env: runner.launch.env, permissions: 'read-only',
           dialect: dialectFor(runner.providerKey), agentName: HELPER, command: [runner.launch.command, ...runner.launch.args],
@@ -136,7 +137,7 @@ export class BtwRunner {
         };
         signal.addEventListener('abort', end, { once: true });
         try {
-          const answered = await acp.prompt(prompt, 'owner', turnId);
+          const answered = await acp.prompt(context ? `${context.text}\n\n${prompt}` : prompt, 'owner', turnId);
           if (answered.state === 'failed') throw new Error(answered.stopReason ?? 'the turn failed');
         } finally {
           signal.removeEventListener('abort', end);

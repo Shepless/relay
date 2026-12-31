@@ -237,7 +237,7 @@ const session: EngineSession = new EngineSession({
   runner,
   ...(githubRepo === undefined ? {} : { githubRepo }),
   // The owner's `/btw` side questions to Lead: hidden one-shot sessions on the Lead chat's route, with no Relay tools.
-  btw: new BtwRunner({ conn, blobs, spawn: spawnRunner, cwd: repoDir, subscriptions: () => session.snapshots.quota?.subscriptions ?? null, secrets: () => session.snapshots.secrets ?? {}, leases, onAuthFailed, onTurnUsage }),
+  btw: new BtwRunner({ conn, blobs, readHost: promptSources.readHost, spawn: spawnRunner, cwd: repoDir, subscriptions: () => session.snapshots.quota?.subscriptions ?? null, secrets: () => session.snapshots.secrets ?? {}, leases, onAuthFailed, onTurnUsage }),
   pipeline,
   handovers,
   wakes: scheduler,
