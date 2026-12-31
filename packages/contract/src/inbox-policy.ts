@@ -122,16 +122,25 @@ interface Linked {
 export type InboxSenderKind = 'lead' | 'worktree' | 'build' | 'playbook' | 'release' | 'github' | 'worker' | 'host';
 
 /** A question or approval inherits its sender from the work that asked it. */
-export function inboxSenderOf({ kind, paired, releaseId, runId, sliceId, prNumber }: Linked & { readonly prNumber?: number | undefined }): {
+function senderSource({ kind, paired, releaseId, runId, sliceId }: Linked): string {
+  if (kind !== 'question' && kind !== 'approval') return kind;
+  if (paired) return 'chat';
+  if (releaseId !== undefined) return 'release';
+  if (runId !== undefined) return 'playbook';
+  if (sliceId !== undefined) return 'slice';
+  return 'chat';
+}
+
+export function inboxSenderOf(item: Linked & { readonly prNumber?: number | undefined }): {
   kind: InboxSenderKind; label: string;
 } {
+  const kind = senderSource(item);
+  const { paired, prNumber } = item;
   if (kind.startsWith('github_')) return { kind: 'github', label: prNumber === undefined ? 'GitHub' : `GitHub · PR #${prNumber}` };
-  const card = kind === 'question' || kind === 'approval';
-  if ((card || kind === 'chat') && paired) return { kind: 'worktree', label: 'Worktree' };
-  if (kind === 'release' || (card && releaseId !== undefined)) return { kind: 'release', label: 'Release' };
-  if (kind === 'playbook' || (card && runId !== undefined)) return { kind: 'playbook', label: 'Playbook' };
-  if (kind === 'slice' || (card && sliceId !== undefined)) return { kind: 'build', label: 'Build' };
-  if (card || kind === 'chat') return { kind: 'lead', label: 'Lead' };
+  if (kind === 'chat') return paired ? { kind: 'worktree', label: 'Worktree' } : { kind: 'lead', label: 'Lead' };
+  if (kind === 'release') return { kind: 'release', label: 'Release' };
+  if (kind === 'playbook') return { kind: 'playbook', label: 'Playbook' };
+  if (kind === 'slice') return { kind: 'build', label: 'Build' };
   if (kind === 'worker_join') return { kind: 'worker', label: 'Worker' };
   return { kind: 'host', label: 'Host' };
 }
