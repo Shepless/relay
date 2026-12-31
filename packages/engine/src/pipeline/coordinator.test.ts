@@ -1125,7 +1125,7 @@ describe('liveAdapters', () => {
     commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
     commit(e.repo, { 'other.txt': 'o' }, 'main moved');
     e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ? WHERE id = ?").run(branch, ids.s1);
-    e.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 'opus', 'open', 1, 1)").run();
+    e.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 'opus', 1, 'open', 1, 1)").run();
     return { e, branch };
   }
 

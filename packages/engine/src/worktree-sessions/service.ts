@@ -5,6 +5,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ExternalLinksStore, readSetup, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
+import { assertOtherAgent } from '../views/primary-lead';
 import { externalLinkId } from '../external/link-id';
 import { currentBranch, gitTest, runGit } from '../git/git';
 import { formatPairBranch, pickAvailableBranch, resolveBranchContext } from '../git/branch-name';
@@ -20,9 +21,7 @@ const REPLYING = "SELECT 1 FROM turns WHERE session_id = ? AND state IN ('queued
 // Spelled exactly as the partial index `items_open_questions` is, so the planner seeks it.
 const OPEN_QUESTION = `SELECT 1 FROM items INDEXED BY items_open_questions WHERE kind = 'question' AND session_id = ?
   AND (payload_json IS NULL OR NOT json_valid(payload_json) OR json_extract(payload_json, '$.state') IS NULL OR json_extract(payload_json, '$.state') = 'open') LIMIT 1`;
-// Lead chats (the primary one and any other) and chats a run dispatched are never pairing conversations: registering one
-// would change its tool scope for good.
-const NOT_PAIRABLE = `SELECT 1 FROM sessions WHERE id = ? AND (is_primary_lead = 1 OR lower(agent_name) = 'lead' OR dispatch_id IS NOT NULL)`;
+const PAIRABLE = `SELECT agent_name AS agent FROM sessions WHERE id = ? AND is_primary_lead = 0 AND dispatch_id IS NULL`;
 // The work link follows the work: from the chat (which may be deleted) onto the slice it handed off.
 const MOVE_LINK = 'UPDATE work_links SET session_id = NULL, slice_id = ? WHERE session_id = ? RETURNING id, request_id AS requestId';
 const LINK_SLICE = 'UPDATE worktree_sessions SET slice_id = ? WHERE session_id = ?';
@@ -67,7 +66,12 @@ export class WorktreeSessionService {
    * and so is a new reservation on a workspace already open (it would be skipped and leave the item unlinked).
    */
   async start(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, inTx?: () => void, baseCommit?: string): Promise<Worktree> {
-    if (this.conn.prepare(NOT_PAIRABLE).get(sessionId)) throw new Error('A Lead chat or a chat a run started cannot pair in a workspace: start one from its own conversation');
+    const assertPairable = (): void => {
+      const chat = this.conn.prepare(PAIRABLE).get(sessionId) as { agent: string } | undefined;
+      if (!chat) throw new Error('A Lead chat or a chat a run started cannot pair in a workspace: start one from its own conversation');
+      assertOtherAgent(chat.agent);
+    };
+    assertPairable();
     const existing = this.conn.prepare(SESSION).get(sessionId) as SessionRow | undefined;
     if (existing?.handedOffAt != null) throw new Error('This workspace was already handed off, so it cannot be started again');
     const live = existing?.discardedAt === null ? this.findLive(sessionId) : undefined;
@@ -76,7 +80,11 @@ export class WorktreeSessionService {
     // Named after registration and `inTx`, so a ticket link written there gives the ticket key.
     const branch = async (): Promise<string> =>
       pickAvailableBranch(this.worktrees.project.repoDir, formatPairBranch({ ...resolveBranchContext(this.conn, { ...link, sessionId }), sessionId }));
-    return this.worktrees.createPair(sessionId, link, baseCommit ?? await freshTargetBase(this.worktrees, runCommand), inTx, branch);
+    return this.worktrees.createPair(sessionId, link, baseCommit ?? await freshTargetBase(this.worktrees, runCommand), () => {
+      // The target fetch may have yielded since the preflight. Roll back registration if identity changed.
+      assertPairable();
+      inTx?.();
+    }, branch);
   }
 
   /**

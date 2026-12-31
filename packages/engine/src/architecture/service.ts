@@ -3,11 +3,12 @@
 // for a whole Fast review, one per pass of a Deep audit, whose passes run side by side and save each answer),
 // live multi-stage checking progress, cancel support, and compact RPC views.
 import { deepOptionsProblem, findingAreaOf, type ArchitectureAuditSchedule, type ArchitectureFindingArea, type ArchitectureWindowDays, type RpcHandlerMap, type RpcOutput, type StepSlotConfig, type ViewPatch } from '@relay-v3/contract';
-import { ItemPayloads, pairedSessionSql, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { ItemPayloads, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { liveLeadChatSql } from '../acp/usage-sync';
 import { AcpSession, type AcpSessionOptions } from '../acp/session';
 import { AccountError } from '../execution/agent-launch';
 import { runnerLaunch, secretEnvFor, spawnRunner } from '../acp/spawn';
@@ -238,15 +239,9 @@ type Settings = Pick<ArchitectureView, 'enabled' | 'autoRefresh' | 'lastAutoRefr
 /** How often a time-based Deep audit schedule is checked for being due. */
 const SCHEDULE_TICK_MS = 60_000;
 
-const PRIMARY_LEAD = 'SELECT id FROM sessions WHERE is_primary_lead = 1 AND ended_at IS NULL AND archived_at IS NULL';
-const NEWEST_LEAD = `SELECT id FROM sessions INDEXED BY sessions_top_active
-  WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL AND lower(agent_name) = 'lead'
-    AND NOT ${pairedSessionSql('sessions.id')}
-  ORDER BY updated_at DESC LIMIT 1`;
-
 /** The open Lead chat to tell about a review the owner started; never creates one. */
 function liveLeadSession(conn: SqlConnection): string | undefined {
-  const found = (conn.prepare(PRIMARY_LEAD).get() ?? conn.prepare(NEWEST_LEAD).get()) as { id: string } | undefined;
+  const found = conn.prepare(liveLeadChatSql).get() as { id: string } | undefined;
   return found?.id;
 }
 

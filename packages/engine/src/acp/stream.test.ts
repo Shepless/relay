@@ -16,7 +16,7 @@ test('a long reply streamed in many revisions is kept inline as it streams and w
   dirs.push(dir);
   const blobs = new BlobStore(join(dir, 'blobs'));
   const clock = testClock();
-  const records = new SessionRecords(conn, blobs, { sessionId: 'chat', agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null }, clock.now);
+  const records = new SessionRecords(conn, blobs, { sessionId: 'chat', agentName: 'Helper', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null }, clock.now);
   const turnId = records.startTurn('owner');
   const stream = new TurnStream(records, turnId, clock.now);
   const words = Array.from({ length: 1400 }, (_, n) => `word${n} `);
@@ -42,7 +42,7 @@ function setupStream() {
   dirs.push(dir);
   const blobs = new BlobStore(join(dir, 'blobs'));
   const clock = testClock();
-  const records = new SessionRecords(conn, blobs, { sessionId: 'chat', agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null }, clock.now);
+  const records = new SessionRecords(conn, blobs, { sessionId: 'chat', agentName: 'Helper', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null }, clock.now);
   const turnId = records.startTurn('owner');
   const timers: { callback: () => void; ms: number; cancelled: boolean }[] = [];
   const schedule = (callback: () => void, ms: number): (() => void) => {
@@ -137,7 +137,7 @@ test('default scheduler uses an unrefd 150ms timeout and cancels cleanly on flus
     dirs.push(dir);
     const blobs = new BlobStore(join(dir, 'blobs'));
     const clock = testClock();
-    const records = new SessionRecords(conn, blobs, { sessionId: 'chat', agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null }, clock.now);
+    const records = new SessionRecords(conn, blobs, { sessionId: 'chat', agentName: 'Helper', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null }, clock.now);
     const turnId = records.startTurn('owner');
     const writes: { text: string; streaming: boolean }[] = [];
     vi.spyOn(records, 'textRun').mockImplementation((_t, _k, _kind, text, streaming) => void writes.push({ text, streaming }));

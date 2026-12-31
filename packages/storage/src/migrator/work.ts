@@ -16,11 +16,12 @@ const VERDICT = `CASE CASE WHEN json_valid(t.result_json) THEN json_extract(t.re
   WHEN 'approved' THEN 'approve' WHEN 'approved_with_fixes' THEN 'approve_with_fixes'
   WHEN 'changes_needed' THEN 'changes_needed' WHEN 'needs_decision' THEN 'needs_decision' END`;
 
-const SESSIONS = `INSERT INTO sessions (id, agent_name, runner_kind, external_thread_id, title, is_primary_lead, parent_session_id, state,
+/** Imported conversations are history. Engine bootstrap owns creation of the live primary. */
+const SESSIONS = `INSERT INTO sessions (id, agent_name, runner_kind, external_thread_id, title, parent_session_id, state,
     created_at, updated_at, ended_at)
-  SELECT s.id, s.agent_name, ${runnerSql('s.runner_kind')}, s.runner_session_id, coalesce(s.first_line, ''),
-    CASE WHEN s.id = (SELECT c.session_id FROM v2.project_chats AS c ORDER BY c.created_at LIMIT 1) THEN 1 ELSE 0 END,
-    CASE WHEN p.agent_name <> '' THEN p.id END, s.state, s.created_at, s.updated_at, s.done_at
+  SELECT s.id, history_agent(s.agent_name), ${runnerSql('s.runner_kind')}, s.runner_session_id, coalesce(s.first_line, ''),
+    CASE WHEN p.agent_name <> '' THEN p.id END, CASE WHEN s.done_at IS NULL THEN 'closed' ELSE s.state END,
+    s.created_at, s.updated_at, coalesce(s.done_at, s.updated_at)
   FROM v2.sessions AS s LEFT JOIN v2.sessions AS p ON p.id = s.parent_session_id
   WHERE s.agent_name <> '' ORDER BY s.created_at, s.id`;
 
@@ -71,8 +72,9 @@ const TURNS = `INSERT INTO turns (id, session_id, dispatch_id, ordinal, source, 
   SELECT m.id, t.session_id,
     (SELECT w.id FROM temp.dispatch_window AS w WHERE w.session_id = t.session_id AND w.created_at <= t.created_at
       AND (w.ended_at IS NULL OR t.created_at <= w.ended_at) ORDER BY w.created_at DESC LIMIT 1),
-    t.ordinal, t.source, t.state, t.stop_reason, coalesce(t.input_tokens, 0), coalesce(t.output_tokens, 0),
-    coalesce(t.cache_read_tokens, 0), coalesce(t.cache_write_tokens, 0), t.created_at, t.started_at, t.ended_at
+    t.ordinal, t.source, CASE WHEN t.state IN ('queued', 'running') THEN 'stopped' ELSE t.state END, t.stop_reason,
+    coalesce(t.input_tokens, 0), coalesce(t.output_tokens, 0), coalesce(t.cache_read_tokens, 0), coalesce(t.cache_write_tokens, 0),
+    t.created_at, t.started_at, t.ended_at
   FROM temp.turn_map AS m JOIN v2.turns AS t ON t.id = m.v2_id ORDER BY m.id`;
 
 /** Items keep their payload inline up to the project's limit; a larger one is left NULL here and moved to blobs/ after. */
@@ -83,10 +85,10 @@ const ITEMS = `INSERT INTO items (session_id, turn_id, item_key, ordinal, revisi
   FROM v2.items AS i JOIN main.sessions AS s ON s.id = i.session_id LEFT JOIN temp.turn_map AS tm ON tm.v2_id = i.turn_id
   ORDER BY i.session_id, i.ordinal`;
 
-/** Mail to a known session; a sender that is no session (Relay's own `'relay'` notes) is carried as NULL. */
+/** Keep the original recipients, but settle even unread v2 mail so recovery cannot deliver it as a new turn. */
 const MAIL = `INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at, read_at)
   SELECT r.id, snd.id, rc.id, m.type, CASE WHEN m.subject <> '' THEN m.subject || char(10) || char(10) || m.body ELSE m.body END,
-    m.created_at, CASE WHEN m.read THEN coalesce(m.delivered_at, m.created_at) END
+    m.created_at, coalesce(m.delivered_at, m.created_at)
   FROM v2.messages AS m JOIN main.sessions AS rc ON rc.id = m.recipient LEFT JOIN main.runs AS r ON r.id = m.run_id
     LEFT JOIN main.sessions AS snd ON snd.id = m.sender
   ORDER BY m.sequence`;
@@ -119,11 +121,12 @@ const RECORDS = `
     ORDER BY k.session_id, k.pack_name, k.pack_hash;`;
 
 /** v2 tables this module reads; with the roadmap's, the tables a project's migration carries. */
-export const WORK_TABLES = ['sessions', 'project_chats', 'runs', 'tasks', 'dispatches', 'turns', 'items', 'messages', 'slice_events',
+export const WORK_TABLES = ['sessions', 'runs', 'tasks', 'dispatches', 'turns', 'items', 'messages', 'slice_events',
   'investigations', 'decisions', 'proposals', 'standing_answers', 'knowledge_deliveries'];
 
 /** Writes the project's execution history, leaving `temp.dispatch_window` for the turn report. */
 export function migrateWork(db: DatabaseSync): void {
+  db.function('history_agent', { deterministic: true }, (agent) => String(agent).trim().toLowerCase() === 'lead' ? 'Lead history' : agent);
   db.function('canonical_decision_id', { deterministic: true }, (id) => canonicalId('decision', String(id)));
   for (const sql of [SESSIONS, RUNS, DISPATCHES, SESSION_DISPATCH, DISPATCH_WINDOWS, TURN_MAP, TURNS, ITEMS, MAIL, EVENTS, RECORDS]) db.exec(sql);
 }

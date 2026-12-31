@@ -356,7 +356,7 @@ test('a `none` session is given no MCP server or tool token, whatever it is hand
   const tools = new ToolServer({});
   const grant = vi.spyOn(tools, 'grant');
   const session = await AcpSession.start({
-    conn: engine.conn, blobs: engine.blobs, spawn: live.spawn, dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' }, agentName: 'Lead',
+    conn: engine.conn, blobs: engine.blobs, spawn: live.spawn, dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' }, agentName: 'Handover brief',
     caller: { role: 'chat', sessionId: 's', dispatchId: null }, cwd: '/project', command: ['claude-acp'], permissions: 'none',
     tools: { server: tools, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] }, toolBridge: 'cli',
     externalMcp: [{ id: 'docs', slug: 'docs', transport: 'stdio', command: 'docs', args: [], env: [] }],

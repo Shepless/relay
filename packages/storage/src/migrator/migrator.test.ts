@@ -45,6 +45,10 @@ describe('v2 → v3 migrator core', () => {
   it('migrates a v2 home read-only into whole v3 stores with nine workflows and every known anomaly healed', async () => {
     const root = tempRoot();
     const v2 = writeV2Home(root);
+    const legacy = new DatabaseSync(join(v2, 'projects', 'p1', 'relay.db'));
+    legacy.exec(`INSERT INTO sessions VALUES ('extra', ' LeAd ', 'claude', NULL, NULL, NULL, 'idle', 1, 6000, NULL, 'Extra');
+      INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES ('pending', 'extra', 1, 'system', 'queued', 6000)`);
+    legacy.close();
     const before = snapshot(v2);
 
     const report = await migrateV2ToV3(v2, join(root, 'v3'), NOW);
@@ -142,11 +146,17 @@ describe('v2 → v3 migrator core', () => {
       { id: 'd-review', step_name: 'review', attempt: 2, runner_kind: 'agy', workflow_slug: 'bugfix', verdict: 'approve_with_fixes',
         required_repair: 1, last_heartbeat_at: 3000 },
     ]);
+    expect(rows(project, "SELECT id, agent_name, external_thread_id FROM sessions WHERE agent_name = 'Lead history' ORDER BY id"))
+      .toEqual([{ id: 'extra', agent_name: 'Lead history', external_thread_id: null }, { id: 'lead', agent_name: 'Lead history', external_thread_id: 'th-1' }]);
+    expect(rows(project, 'SELECT id FROM sessions WHERE is_primary_lead = 1 OR ended_at IS NULL')).toEqual([]);
+    expect(rows(project, "SELECT id FROM turns WHERE state IN ('queued', 'running')")).toEqual([]);
+    expect(rows(project, 'SELECT id FROM agent_mail WHERE read_at IS NULL')).toEqual([]);
     expect(rows(project, 'SELECT t.session_id, t.ordinal, t.dispatch_id FROM turns AS t ORDER BY t.id')).toEqual([
       { session_id: 'lead', ordinal: 1, dispatch_id: null },
       { session_id: 'coder', ordinal: 1, dispatch_id: 'd-build' },
       { session_id: 'rev', ordinal: 1, dispatch_id: 'd-review' },
       { session_id: 'coder', ordinal: 2, dispatch_id: null },
+      { session_id: 'extra', ordinal: 1, dispatch_id: null },
     ]);
 
     // Known live anomalies healed and reported: 'relay' mail, mail to no session, the dangling spec_path, the unclosed
@@ -172,7 +182,7 @@ describe('v2 → v3 migrator core', () => {
       { item_key: 'i-1', external: 0, size_bytes: null, updated_at: 1500 }, { item_key: 'i-2', external: 1, size_bytes: 6010, updated_at: 1600 },
     ]);
     expect(report.retiredTables).toHaveLength(12);
-    expect(report.projects).toEqual([expect.objectContaining({ id: 'p1', v2SchemaVersion: 78, notCarried: ['git_actions'] })]);
+    expect(report.projects).toEqual([expect.objectContaining({ id: 'p1', v2SchemaVersion: 78, notCarried: ['git_actions', 'project_chats'] })]);
     global.close();
     project.close();
   });

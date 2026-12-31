@@ -305,23 +305,22 @@ test('deferThreadSave withholds external_thread_id persistence until saveThread(
   const conn = dispatchProject('chat');
   const dir = mkdtempSync(join(tmpdir(), 'relay-acp-defer-'));
   try {
-    conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, external_thread_id, state, created_at, updated_at)
-      VALUES ('s-defer', 'lead', 'claude', 'opus', 'old-thread', 'idle', 1, 1)`);
+    conn.db.exec("UPDATE sessions SET model_id = 'opus', external_thread_id = 'old-thread', state = 'idle' WHERE id = 'lead'");
     const acp = await AcpSession.start({
       conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' },
       agentName: 'lead', cwd: dir, command: ['claude'], resume: null, deferThreadSave: true,
-      caller: { role: 'lead', sessionId: 's-defer', dispatchId: null },
+      caller: { role: 'lead', sessionId: 'lead', dispatchId: null },
       tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
       spawn: () => mockRunner(9, {
         notification: () => undefined,
         request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 'new-thread', configOptions: [{ id: 'model', category: 'model' }] } : {}),
       }).child,
     });
-    expect(conn.prepare("SELECT external_thread_id AS thread FROM sessions WHERE id = 's-defer'").get()).toEqual({ thread: 'old-thread' });
+    expect(conn.prepare("SELECT external_thread_id AS thread FROM sessions WHERE id = 'lead'").get()).toEqual({ thread: 'old-thread' });
     expect(acp.fresh).toBe(true);
     acp.saveThread();
     expect(acp.fresh).toBe(false);
-    expect(conn.prepare("SELECT external_thread_id AS thread FROM sessions WHERE id = 's-defer'").get()).toEqual({ thread: 'new-thread' });
+    expect(conn.prepare("SELECT external_thread_id AS thread FROM sessions WHERE id = 'lead'").get()).toEqual({ thread: 'new-thread' });
     acp.kill();
     await acp.exited;
 
@@ -329,7 +328,7 @@ test('deferThreadSave withholds external_thread_id persistence until saveThread(
     const resumed = (loads: boolean) => AcpSession.start({
       conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' },
       agentName: 'lead', cwd: dir, command: ['claude'], resume: 'new-thread', deferThreadSave: true,
-      caller: { role: 'lead', sessionId: 's-defer', dispatchId: null },
+      caller: { role: 'lead', sessionId: 'lead', dispatchId: null },
       tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
       spawn: () => mockRunner(9, {
         notification: () => undefined,
@@ -488,7 +487,7 @@ test('external MCP servers follow relay-mcp on session/new and session/load, gat
     const session = await AcpSession.start({
       conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' },
       agentName: 'lead', cwd: dir, command: ['claude'], deferThreadSave: true, resume: options.resume ?? null,
-      caller: { role: 'lead', sessionId: 's-ext', dispatchId: null },
+      caller: { role: 'lead', sessionId: 'lead', dispatchId: null },
       ...(options.tools === false ? {} : { tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] } }),
       ...(options.external === false ? {} : { externalMcp }),
       spawn: () => mockRunner(11, {
@@ -575,7 +574,7 @@ test('a Copilot session starts from an owner-only MCP config file, sends session
   const launch: { args: readonly string[]; file: string; mode: number; dirMode: number; token: string; mcpServers: unknown } = { args: [], file: '', mode: 0, dirMode: 0, token: '', mcpServers: null };
   const start = (spawn: AcpSessionOptions['spawn']): Promise<AcpSession> => AcpSession.start({
     conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('copilot'), route: { runner: 'copilot', model: 'gpt' }, agentName: 'lead', cwd: dir,
-    command: ['copilot', '--acp'], caller: { role: 'lead', sessionId: 's-cop', dispatchId: null },
+    command: ['copilot', '--acp'], caller: { role: 'lead', sessionId: 'lead', dispatchId: null },
     tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     externalMcp: [{ transport: 'http', id: '1', slug: 'docs', url: 'https://x/mcp', headers: [] }], spawn,
   });
@@ -629,7 +628,7 @@ test('a session\'s credential directories live under the private runtime root, a
   const exitListeners = process.listenerCount('exit');
   const start = (): Promise<AcpSession> => AcpSession.start({
     conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('copilot'), route: { runner: 'copilot', model: 'gpt' }, agentName: 'lead', cwd: dir,
-    command: ['copilot', '--acp'], caller: { role: 'lead', sessionId: 's-run', dispatchId: null },
+    command: ['copilot', '--acp'], caller: { role: 'lead', sessionId: 'lead', dispatchId: null },
     tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'], runtimeRoot: root },
     spawn: () => mockRunner(14, {
       notification: () => undefined,
@@ -670,7 +669,7 @@ test('a cli tool bridge registers no relay-mcp, puts a relay-tool shim on the ru
   const files: { dirMode: number; sessionMode: number; shimMode: number; session: unknown; shim: string } = { dirMode: 0, sessionMode: 0, shimMode: 0, session: null, shim: '' };
   const start = (spawn: AcpSessionOptions['spawn']): Promise<AcpSession> => AcpSession.start({
     conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('copilot'), route: { runner: 'copilot', model: 'gpt' }, agentName: 'lead', cwd: dir,
-    command: ['copilot', '--acp'], caller: { role: 'lead', sessionId: 's-cli', dispatchId: null }, toolBridge: 'cli', env: { KEEP: '1', PATH: '/usr/bin' },
+    command: ['copilot', '--acp'], caller: { role: 'lead', sessionId: 'lead', dispatchId: null }, toolBridge: 'cli', env: { KEEP: '1', PATH: '/usr/bin' },
     tools: { server, url: 'http://127.0.0.1:7', mcpCommand: ['/node', '/it\'s/relay-mcp.mjs'] }, spawn,
   });
   try {
@@ -734,6 +733,10 @@ test('a runner on a worker is refused what would not reach it or must not leave 
     route: { runner: 'claude', model: 'opus' }, agentName: 'Coder', caller: { role: 'worker', sessionId: 'w1', dispatchId: DISPATCH },
     cwd: '/wt/1', command: ['claude-acp'], tools: { server: tools, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
   };
+  await expect(AcpSession.start({ ...base, agentName: '  LeAd  ' })).rejects.toThrow(/primary Lead/);
+  expect(base.conn.prepare("SELECT id FROM sessions WHERE id = 'w1'").get()).toBeUndefined();
+  await expect(AcpSession.start({ ...base, caller: { ...base.caller, sessionId: 'lead' } })).rejects.toThrow(/different agent or dispatch/);
+  expect(base.conn.prepare("SELECT dispatch_id FROM sessions WHERE id = 'lead'").get()).toEqual({ dispatch_id: null });
   for (const refused of [
     { permissions: 'none' as const },
     { toolBridge: 'cli' as const },

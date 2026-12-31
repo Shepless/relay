@@ -145,7 +145,7 @@ test('every turn is priced once from its own tokens, and unpriced models stay un
   const blobs = new BlobStore(join(dir, 'blobs'));
   const usage = { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: null, cacheWriteTokens: null, quality: 'partial' } as const;
   const finish = (sessionId: string, model: string, inputTokens = 1_000_000): unknown => {
-    const records = new SessionRecords(conn, blobs, { sessionId, agentName: 'Lead', runner: 'acp', model, effort: null, speed: null, dispatchId: null }, () => 5);
+    const records = new SessionRecords(conn, blobs, { sessionId, agentName: 'Helper', runner: 'acp', model, effort: null, speed: null, dispatchId: null }, () => 5);
     const turn = records.startTurn('owner');
     records.finishTurn(turn, { state: 'done', stopReason: 'end_turn', usage: { ...usage, inputTokens } }, { promptStartedAt: 1, context: { used: 1, size: 2 } });
     return conn.prepare('SELECT dispatch_id AS dispatchId, cost_usd AS costUsd, cost_source AS costSource FROM turns WHERE id = ?').get(turn);

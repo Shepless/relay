@@ -183,7 +183,9 @@ test('the one workspace procedure and its view list, diff live, start, hand off 
   await refresh({ op: 'start', sessionId: OTHER as SessionId }, OTHER, 'working');
   // Lead's own chat is never made a pairing conversation (it would change its tool scope for good).
   const LEAD = 'a0000000-0000-4000-8000-000000000003';
-  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${LEAD}', 'Lead', 'claude', 'Plan', 'open', 1, 1)`);
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${LEAD}', '  lEaD  ', 'claude', 'Plan', 'open', 1, 1)`);
+  await expect(act({ op: 'start', sessionId: LEAD as SessionId })).rejects.toThrow(/Lead chat/);
+  conn.prepare("UPDATE sessions SET agent_name = 'Lead', is_primary_lead = 1 WHERE id = ?").run(LEAD);
   await expect(act({ op: 'start', sessionId: LEAD as SessionId })).rejects.toThrow(/Lead chat/);
   expect(conn.prepare('SELECT count(*) AS n FROM worktree_sessions WHERE session_id = ?').get(LEAD)).toEqual({ n: 0 });
   // a loose, untracked file is in the live diff before anything is committed

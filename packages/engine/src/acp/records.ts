@@ -6,13 +6,14 @@
 import { estimateCost, type DispatchId, type RunnerDialect, type StoredTurnCostSource } from '@relay-v3/contract';
 import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { SQLInputValue } from 'node:sqlite';
+import { assertOtherAgent } from '../views/primary-lead';
 import { USAGE_ROLE_JOINS, usageRoleSql, type UsageBucket } from './usage-sync';
 import { settleWakeClaims } from './wakes';
 
 const OPEN_SESSION = `INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, speed, dispatch_id, state, created_at, updated_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
-  ON CONFLICT (id) DO UPDATE SET runner_kind = excluded.runner_kind, model_id = excluded.model_id, effort = excluded.effort,
-    speed = excluded.speed, dispatch_id = excluded.dispatch_id, updated_at = excluded.updated_at`;
+  VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?) ON CONFLICT (id) DO NOTHING`;
+const RESUME_SESSION = `UPDATE sessions SET runner_kind = ?, model_id = ?, effort = ?, speed = ?, updated_at = ?
+  WHERE id = ? AND dispatch_id IS ? AND agent_name = ? COLLATE NOCASE`;
 const SET_THREAD = 'UPDATE sessions SET external_thread_id = ?, updated_at = ? WHERE id = ?';
 const ROLE_OF = `SELECT ${usageRoleSql} AS role FROM sessions AS s ${USAGE_ROLE_JOINS} WHERE s.id = ?`;
 const SLICE_OF = 'SELECT r.slice_id AS sliceId FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ?';
@@ -141,14 +142,24 @@ export class SessionRecords {
   constructor(private readonly conn: SqlConnection, blobs: BlobStore, private readonly who: SessionIdentity, private readonly now: () => number) {
     this.payloads = new ItemPayloads(conn, blobs, now);
     const at = now();
-    this.writeSession(OPEN_SESSION, who.sessionId, who.agentName, who.runner, who.model, who.effort, who.speed, who.dispatchId, at, at);
+    // A runner can refresh a saved route, but cannot create a Lead or take over a chat for a dispatch.
+    this.role = conn.transaction(() => {
+      const { sessionId, agentName, runner, model, effort, speed, dispatchId } = who;
+      const resumed = conn.prepare(RESUME_SESSION).run(runner, model, effort, speed, at, sessionId, dispatchId, agentName);
+      if (dispatchId !== null || !resumed.changes) assertOtherAgent(agentName);
+      if (!resumed.changes) {
+        const opened = conn.prepare(OPEN_SESSION).run(sessionId, agentName, runner, model, effort, speed, dispatchId, at, at);
+        if (!opened.changes) throw new Error('The saved session belongs to a different agent or dispatch');
+      }
+      conn.changed('sessions', sessionId);
+      return (conn.prepare(ROLE_OF).get(sessionId) as { role: UsageBucket['role'] }).role;
+    });
     this.sliceId = who.dispatchId === null ? null
       : ((conn.prepare(SLICE_OF).get(who.dispatchId) as { sliceId: string | null } | undefined)?.sliceId ?? null);
-    this.role = (conn.prepare(ROLE_OF).get(who.sessionId) as { role: UsageBucket['role'] }).role;
   }
 
   threadStarted(externalThreadId: string): void {
-    this.writeSession(SET_THREAD, externalThreadId, this.now(), this.who.sessionId);
+    this.write('sessions', this.who.sessionId, SET_THREAD, externalThreadId, this.now(), this.who.sessionId);
   }
 
   processStarted(pid: number, command: string): void {
@@ -245,10 +256,6 @@ export class SessionRecords {
     const at = this.now();
     return this.conn.transaction(() =>
       this.conn.prepare(UPSERT_ITEM).get(this.who.sessionId, turnId, key, this.who.sessionId, kind, at, at) as { id: number; revision: number });
-  }
-
-  private writeSession(sql: string, ...params: SQLInputValue[]): void {
-    this.write('sessions', this.who.sessionId, sql, ...params);
   }
 
   /** One statement in its own transaction, announcing `table`'s `entityId` when it changed a row. */

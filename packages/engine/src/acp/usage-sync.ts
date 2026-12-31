@@ -2,7 +2,7 @@
 // ledger's watermark may never pass it), the role a session's turns count under, and the backfill of terminal turns the ledger missed
 // (a crash, an upgrade). Live turns and the backfill classify with the one SQL expression below.
 import type { EngineToServer } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { pairedSessionSql, type SqlConnection } from '@relay-v3/storage';
 
 /** One day's counters for a (subscription, runner, model, role), as `usage.turn` and `usage.backfill` carry them. */
 export type UsageBucket = Extract<EngineToServer, { type: 'usage.turn' }>['bucket'];
@@ -11,12 +11,13 @@ const DAY_MS = 86_400_000;
 const BACKFILL_DAYS = 90;
 const CHUNK = 500;
 
-/**
- * A session's role, over its row `s` and the run `r` of its dispatch: a chat is Lead's when it is the primary Lead chat
- * or its agent is named Lead; a dispatch is delivery when its run builds a slice, a playbook when it is a thinking run.
- */
+/** Match the live chat route, including on databases that predate primary identity guards. */
+const livePrimarySql = `s.is_primary_lead = 1 AND s.parent_session_id IS NULL AND s.dispatch_id IS NULL
+  AND s.ended_at IS NULL AND s.archived_at IS NULL AND s.state <> 'closed' AND NOT ${pairedSessionSql('s.id')}`;
+export const liveLeadChatSql = `SELECT s.id FROM sessions AS s WHERE ${livePrimarySql}`;
+
 export const usageRoleSql = `CASE
-  WHEN s.dispatch_id IS NULL THEN CASE WHEN s.is_primary_lead = 1 OR lower(s.agent_name) = 'lead' THEN 'lead' ELSE 'other' END
+  WHEN ${livePrimarySql} THEN 'lead'
   WHEN r.workflow_kind = 'delivery' OR r.slice_id IS NOT NULL THEN 'delivery'
   WHEN r.workflow_kind = 'thinking' THEN 'playbook'
   ELSE 'other' END`;

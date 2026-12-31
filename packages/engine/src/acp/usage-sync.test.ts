@@ -46,12 +46,12 @@ test('a backfill buckets recent uncounted turns by day, subscription, model and 
   expect(rest).toEqual([]);
   expect(chunk).toMatchObject({ type: 'usage.backfill', upToTurnId: 8, final: true });
   const by = Object.fromEntries(chunk!.buckets.map((b) => [`${b.subscriptionId}/${b.role}`, b]));
-  expect(Object.keys(by).sort()).toEqual(['claude/delivery', 'claude/lead', 'claude/other', 'claude/playbook', 'codex/lead']);
+  expect(Object.keys(by).sort()).toEqual(['claude/delivery', 'claude/lead', 'claude/other', 'claude/playbook', 'codex/other']);
   // The helper chat and the release step both count as other.
   expect(by['claude/other']).toMatchObject({ turns: 2, inputTokens: 200, outputTokens: 40, cacheReadTokens: 20, cacheWriteTokens: 10, cacheDenomTokens: 230, costUsd: 1, partialTurns: 0 });
   expect(by['claude/lead']).toMatchObject({ turns: 1, runner: 'claude-provider', model: 'opus', dayUtc: '2026-12-13' });
   // A partial turn that read no cache stays out of the cache denominator.
-  expect(by['codex/lead']).toMatchObject({ turns: 1, cacheDenomTokens: 0, partialTurns: 1 });
+  expect(by['codex/other']).toMatchObject({ turns: 1, cacheDenomTokens: 0, partialTurns: 1 });
 });
 
 test('a backfill past the watermark only, moves it even with nothing recent, and ends with an empty final chunk when no turn is new', () => {

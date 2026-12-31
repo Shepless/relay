@@ -11,7 +11,8 @@
 // also send the step before the gate back (`revise`): that step's succeeded dispatch becomes `outcome = 'revised'`, the gate
 // keeps their note as a `revised` dispatch of its own, and the redo is handed both, so a restart in the redo resumes the same way.
 import { enabledSteps, isId, withoutRepeatedSlots, type DispatchHandoffKind, isModelStepType, playbookCardKey, stepOutputOf, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import { pairedSessionSql, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { liveLeadChatSql } from '../acp/usage-sync';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
 import { externalFor, type ExternalMcp } from '../acp/external-mcp';
@@ -142,9 +143,7 @@ const DRAINED = 'The engine stopped while this step ran';
 const CODE_DONE = 'Leave your work in this folder, then end your reply saying what you did.';
 
 const OPEN_CHAT = 'SELECT 1 AS yes FROM sessions WHERE id = ? AND ended_at IS NULL';
-/** The most recently updated open, unarchived top-level Lead chat: the one the owner is in, not the onboarding chat still flagged primary. */
-export const LEAD_CHAT = `SELECT id FROM sessions WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL
-  AND (is_primary_lead = 1 OR lower(agent_name) = 'lead') AND NOT ${pairedSessionSql('sessions.id')} ORDER BY updated_at DESC, is_primary_lead DESC LIMIT 1`;
+export const LEAD_CHAT = liveLeadChatSql;
 const ADD_RUN = `INSERT INTO runs (id, lead_session_id, trigger_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, 'active', ?, ?, 'thinking', ?, ?)`;
 const RUN = `SELECT id AS runId, objective, pipeline_json AS playbook, state, ended_at AS endedAt FROM runs

@@ -335,7 +335,7 @@ test.each([
   expect(h.conn.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 });
 });
 
-test('a triggered run is stamped with its trigger as it is added, and posts its card in the most recently updated open Lead chat, not the older chat still flagged primary', async () => {
+test('a triggered run is stamped with its trigger as it is added, and posts its card in the primary chat even when another Lead is newer', async () => {
   const NEWER = '00000000-0000-4000-8000-0000000000bb';
   const TRIGGER = '00000000-0000-4000-8000-0000000000cc' as TriggerId;
   const h = harness([playbook([step('first', 'agent', { output: 'none' })])], { first: [{ say: 'One.' }] });
@@ -350,7 +350,7 @@ test('a triggered run is stamped with its trigger as it is added, and posts its 
   await waitUntil(ended(h.conn, runId));
 
   expect(stampedInside).toEqual([{ triggerId: TRIGGER }]);
-  expect(h.conn.prepare('SELECT lead_session_id AS id, trigger_id AS triggerId FROM runs WHERE id = ?').get(runId)).toEqual({ id: NEWER, triggerId: TRIGGER });
+  expect(h.conn.prepare('SELECT lead_session_id AS id, trigger_id AS triggerId FROM runs WHERE id = ?').get(runId)).toEqual({ id: LEAD, triggerId: TRIGGER });
 });
 
 test('pipeline.stop of a playbook run ends its step interrupted, removes its copy, settles its card as stopped and tells Lead it was stopped', async () => {

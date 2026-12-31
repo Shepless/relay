@@ -39,6 +39,8 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
   if (!dirs.includes(dir)) dirs.push(dir);
   const conn = openProjectDatabase(join(dir, 'project.db'), now);
   const blobs = new BlobStore(join(dir, 'blobs'));
+  conn.prepare(`INSERT INTO sessions (id, agent_name, is_primary_lead, runner_kind, state, created_at, updated_at)
+    VALUES (?, 'Lead', 1, 'claude', 'open', 1, 1) ON CONFLICT (id) DO NOTHING`).run(LEAD_CHAT);
   const records = new SessionRecords(conn, blobs, {
     sessionId: LEAD_CHAT, agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null,
   }, now);

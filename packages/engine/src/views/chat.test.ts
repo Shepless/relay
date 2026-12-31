@@ -253,7 +253,7 @@ test('a long reply streams as text appends, >30x fewer bytes than resending it w
   const chat = '00000000-0000-4000-8000-000000000002' as SessionId;
   let clock = 0;
   const now = () => (clock += 60); // every chunk is a revision
-  const records = new SessionRecords(engine.conn, engine.blobs, { sessionId: chat, agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null }, now);
+  const records = new SessionRecords(engine.conn, engine.blobs, { sessionId: chat, agentName: 'Helper', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null }, now);
   const turnId = records.startTurn('owner');
   const stream = new TurnStream(records, turnId, now);
   await engine.session.receive({ type: 'stream.sub', subId: 'live', stream: { name: 'chat', projectId: 'p1', sessionId: chat } });
@@ -300,7 +300,7 @@ test('each turn\'s route, timing, tokens and context reach the transcript and ev
   const chat = '00000000-0000-4000-8000-000000000003' as SessionId;
   let clock = 1000;
   const now = () => clock;
-  const records = new SessionRecords(engine.conn, engine.blobs, { sessionId: chat, agentName: 'Lead', runner: 'claude', model: 'opus', effort: 'high', speed: null, dispatchId: null }, now);
+  const records = new SessionRecords(engine.conn, engine.blobs, { sessionId: chat, agentName: 'Helper', runner: 'claude', model: 'opus', effort: 'high', speed: null, dispatchId: null }, now);
   await engine.session.receive({ type: 'stream.sub', subId: 'live', stream: { name: 'chat', projectId: 'p1', sessionId: chat } });
   expect((await rpc(engine, 'chat.item', { sessionId: chat })).context).toBeNull();
 

@@ -1985,7 +1985,7 @@ test('lost saved answers make the retry ask every Reader and check again', async
 /** A Lead chat that asks for background reviews, and the card and reports it is given. */
 function leadChat(conn: ReturnType<typeof testProject>, create = true) {
   const id = '11111111-2222-4333-8444-555555555555';
-  if (create) conn.db.prepare("INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 'opus', 'open', 1, 1)").run(id);
+  if (create) conn.db.prepare("INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 'opus', 1, 'open', 1, 1)").run(id);
   let woken = (): void => undefined;
   return {
     id,
@@ -2150,15 +2150,23 @@ test('a background review that fails or is cancelled says so in the card and the
   await service.cancel();
   await Promise.all([fromUi, woken]);
   expect(chat.cards()).toHaveLength(3);
-  expect(chat.reports()).toHaveLength(3);
   expect(chat.reports().at(-1)!.body).toBe('Architecture Fast review was cancelled.');
+
+  // A pre-upgrade chat with only the name cannot receive the next review.
+  conn.prepare('UPDATE sessions SET is_primary_lead = 0 WHERE id = ?').run(chat.id);
+  entry = runnerEntry();
+  const unwatched = service.analyze();
+  await entry.started;
+  await service.cancel();
+  await unwatched;
+  expect(chat.cards()).toHaveLength(3);
+  expect(chat.reports()).toHaveLength(3);
 });
 
 test('a Deep audit started from the UI gives the primary Lead chat one card and report, also when Lead joins it', async () => {
   const fixture = makeFixture();
   const { repoDir, recordsDir, conn } = fixture;
   const chat = leadChat(conn);
-  conn.db.prepare('UPDATE sessions SET is_primary_lead = 1 WHERE id = ?').run(chat.id);
   let release = (): void => undefined;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const { entered, started } = runnerEntry();
