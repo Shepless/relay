@@ -258,6 +258,12 @@ function calleeIndex(tokens: string[], open: number) {
   return callee;
 }
 
+function qualifiedNameStart(tokens: string[], callee: number) {
+  let first = callee;
+  while (qualifier(tokens[first - 1]) && identifier(tokens[first - 2])) first -= 2;
+  return first;
+}
+
 function isDeclaration(tokens: string[], first: number, callee: number, close: number | undefined) {
   if (declarations.has(tokens[first - 1]!)) return true;
   if (first !== callee || close === undefined) return false;
@@ -269,8 +275,7 @@ function callsAt(tokens: string[], open: number, close: number | undefined, limi
   visit?: (operation: NamedOperation) => void) {
   const callee = calleeIndex(tokens, open);
   if (callee === undefined) return;
-  let first = callee;
-  while (qualifier(tokens[first - 1]) && identifier(tokens[first - 2])) first -= 2;
+  const first = qualifiedNameStart(tokens, callee);
   if (isDeclaration(tokens, first, callee, close)) return;
   // Even a suffix rule must retain the receiver so a changed qualifier is a replacement.
   const constructor = tokens[first - 1] === 'new';
