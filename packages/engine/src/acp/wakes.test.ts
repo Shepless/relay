@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { ChatRunner, ToolServer, WakeScheduler } from '../index';
+import { keepMail } from '../pipeline/mail';
 import { PipelineCoordinator } from '../pipeline/coordinator';
 import { scriptedAdapters, sliceRow, testProject, workflow } from '../pipeline/fixture';
 import { subscription } from '../routing/fixture';
@@ -21,9 +22,16 @@ afterEach(async () => {
   for (const engine of made.splice(0)) await engine.remove();
 });
 
+function reportMail(conn: SqlConnection, to: string, body: string, n: number, blobs?: BlobStore): number {
+  return conn.transaction(() => keepMail(conn, {
+    route: 'quick', eventKey: n.toString(16).padStart(64, '0'), to, body, at: 1,
+  }, blobs))!;
+}
+
 /** A scheduler on the `lead` session whose deferred wakes run only when `settle` is awaited. */
 function harness(fail = false, gate?: Promise<void>): { conn: SqlConnection; scheduler: WakeScheduler; prompts: string[]; state: { busy: boolean; ack: boolean }; mail(body: string, bodyHash?: string): void; settle(): Promise<void> } {
   const conn = dispatchProject();
+  let sequence = 0;
   const blobs = { read: (hash: string) => `whole body of ${hash.slice(0, 4)}` };
   const queue: (() => void)[] = [];
   const prompts: string[] = [];
@@ -45,9 +53,8 @@ function harness(fail = false, gate?: Promise<void>): { conn: SqlConnection; sch
   return {
     conn, scheduler, prompts, state,
     mail(body, bodyHash) {
-      conn.prepare(`INSERT INTO agent_mail (run_id, recipient_session_id, kind, body, body_hash, created_at, only_if_idle) VALUES ('r1', 'lead', 'report', ?, ?, 1, 1)`)
-        .run(body, bodyHash ?? null);
-      scheduler.notify('lead');
+      const id = reportMail(conn, 'lead', body, ++sequence);
+      if (bodyHash) conn.prepare('UPDATE agent_mail SET body_hash = ? WHERE id = ?').run(bodyHash, id);
     },
     async settle() {
       while (queue.length > 0) {
@@ -165,19 +172,10 @@ test('a database closed under an in-flight delivery, with the scheduler never cl
   expect(await unhandledDuring(async () => held.release())).toEqual([]);
 });
 
-/**
- * Lets the in-memory pipes, deferred wakes, and async Living Docs reads settle: runs `rounds` immediate turns when no
- * predicate is given, or polls (immediates first, then short poll-phase ticks up to 5 s) until `ready` holds.
- */
 async function settle(ready?: () => boolean, rounds = 200): Promise<void> {
-  if (!ready) {
-    for (let round = 0; round < rounds; round += 1) await new Promise(setImmediate);
-    return;
-  }
-  for (let round = 0; round < rounds && !ready(); round += 1) await new Promise(setImmediate);
-  const deadline = Date.now() + 5_000;
-  while (!ready() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
-  if (!ready()) throw new Error('Timed out waiting to settle');
+  const limit = ready ? 10_000 : rounds;
+  for (let round = 0; round < limit && !ready?.(); round += 1) await new Promise(setImmediate);
+  if (ready && !ready()) throw new Error('Runner did not settle');
 }
 
 /** A runner in memory whose every prompt is recorded; while `held`, a turn ends only once `release` is called. */
@@ -236,10 +234,9 @@ async function wiredLead(spawn: AcpSessionOptions['spawn'], model: string | null
   writeFileSync(join(dir, 'records', 'docs', 'house.md'), '---\ntitle: House\nsummary: House guide.\nalwaysInclude: true\n---\n\nHouse notes.\n');
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   if (model) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
-  /** A worker's report kept for Lead, its wake queued, as `coord-tools` keeps mail and calls `onMail`. */
+  let sequence = 0;
   const report = (body: string): void => {
-    engine.conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES (?, 'report', ?, 1)").run(sessionId, body);
-    scheduler?.notify(sessionId);
+    reportMail(engine.conn, sessionId, body, ++sequence, blobStore);
   };
   const unread = (): unknown => engine.conn.prepare('SELECT count(*) AS n FROM agent_mail WHERE read_at IS NULL').get();
   return { engine, blobs: blobStore, lead: sessionId, queue: chatQueue, runner: chatRunner, report, unread, notify: () => scheduler?.notify(sessionId) };
@@ -488,13 +485,9 @@ test('an owner steer never folds into a starting or streaming system wake turn, 
 
 test('a large blob-backed mail body is resolved from BlobStore and delivered in full on wake', async () => {
   const live = heldRunner();
-  const { engine, blobs, lead, notify, unread } = await wiredLead(live.spawn);
+  const { report, unread } = await wiredLead(live.spawn);
   const largeBody = `Report start\n${'x'.repeat(4000)}\nReport end`;
-  const { hash } = blobs.put(largeBody);
-  engine.conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, body_hash, created_at) VALUES (?, 'report', ?, ?, 1)")
-    .run(lead, `${largeBody.slice(0, 200)}…`, hash);
-
-  notify();
+  report(largeBody);
   await settle(() => live.prompts.length === 1);
   await settle();
 
@@ -505,6 +498,7 @@ test('a large blob-backed mail body is resolved from BlobStore and delivered in 
 
 test('WakeScheduler drops report mail from already-ended runs without waking Lead, while keeping live reports and non-reports', async () => {
   const { conn, scheduler, prompts, settle: drain } = harness();
+  const classify = conn.prepare("UPDATE agent_mail SET event_key = 'lead:' || printf('%064x', id) WHERE kind = 'report' AND event_key IS NULL");
   conn.prepare("INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES ('r-closed', 'lead', 'Done run', '{}', 'completed', 1, 2, 2)").run();
   conn.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, created_at, updated_at, ended_at) VALUES ('d-closed', 'r-closed', 't1', 'agent', 'build', 1, 'ended', 1, 2, 2)").run();
   conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, dispatch_id, parent_session_id, title, state, created_at, updated_at, ended_at) VALUES ('w-closed', 'Coder', 'claude', 'd-closed', 'lead', 'Task', 'closed', 1, 2, 2)").run();
@@ -512,6 +506,7 @@ test('WakeScheduler drops report mail from already-ended runs without waking Lea
   // Stale reports (resolved via agent_mail.run_id or sender's dispatch -> run) are marked read with no wake.
   conn.prepare("INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at) VALUES ('r-closed', 'w-closed', 'lead', 'report', 'Late report by run_id', 3)").run();
   conn.prepare("INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at) VALUES (NULL, 'w-closed', 'lead', 'report', 'Late report by dispatch', 4)").run();
+  classify.run();
   scheduler.notify('lead');
   await drain();
   expect(prompts).toEqual([]);
@@ -520,7 +515,8 @@ test('WakeScheduler drops report mail from already-ended runs without waking Lea
   // Mix of a stale closed-run report, a live open-run report, and a non-report message: only the latter two wake Lead.
   conn.prepare("INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at) VALUES ('r-closed', 'w-closed', 'lead', 'report', 'Stale report', 5)").run();
   conn.prepare("INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at) VALUES ('r1', NULL, 'lead', 'report', 'Live report', 6)").run();
-  conn.prepare("INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at) VALUES ('r-closed', 'w-closed', 'lead', 'message', 'Follow-up note', 7)").run();
+  conn.prepare("INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at) VALUES ('r-closed', 'w-closed', 'lead', 'reminder', 'Follow-up note', 7)").run();
+  classify.run();
   scheduler.notify('lead');
   await drain();
   expect(prompts).toHaveLength(1);
@@ -530,7 +526,7 @@ test('WakeScheduler drops report mail from already-ended runs without waking Lea
   expect(unread(conn)).toEqual({ n: 0 });
 });
 
-test('a slice the pipeline completes wakes the Lead that queued it, though its run is closed by then', async () => {
+test('a closed pipeline run keeps its old slice report as history without authorizing a wake', async () => {
   const conn = testProject();
   seedPrimaryLead(conn, 'lead', { state: 'open' });
   conn.db.exec(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, created_at, updated_at) VALUES ('s1', 'm1', 'Parser', 1, 'docs', 'in-place', 1, 1);`);
@@ -557,23 +553,28 @@ test('a slice the pipeline completes wakes the Lead that queued it, though its r
   made.push({ remove: () => pipeline.close() });
 
   await pipeline.handlers['pipeline.build']({ target: 'slice', sliceId: 's1' as SliceId, leadSessionId: 'lead' as SessionId });
-  await settle(() => woken.length === 1);
+  await settle(() => sliceRow(conn, 's1').state === 'completed');
+  await settle();
 
   expect(sliceRow(conn, 's1').state).toBe('completed');
   expect(conn.prepare("SELECT ended_at IS NOT NULL AS closed FROM runs WHERE slice_id = 's1'").get()).toEqual({ closed: 1 });
-  expect(woken).toEqual([expect.stringMatching(/\[report from Relay\] Slice "Parser" completed/)]);
-  expect(unread(conn)).toEqual({ n: 0 });
+  expect(woken).toEqual([]);
+  expect(conn.prepare('SELECT body FROM agent_mail WHERE read_at IS NULL').get()?.body).toContain('Slice "Parser" completed');
+
+  reportMail(conn, 'lead', 'Batch finished', 1);
+  await settle(() => woken.length === 1);
+  expect(woken).toEqual(['You have 1 new message:\n\n[report from Relay] Batch finished']);
+  expect(unread(conn)).toEqual({ n: 1 });
 });
 
 const claims = (conn: SqlConnection): unknown => conn.prepare('SELECT DISTINCT wake_turn_id AS turn, read_at IS NULL AS unread FROM agent_mail').all();
 
 test('a wake claims its exact mail for its turn: read only as that turn finishes, 50 at a time', async () => {
   const live = heldRunner();
-  const { engine, lead, unread, notify } = await wiredLead(live.spawn);
-  for (let n = 1; n <= 51; n += 1) engine.conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES (?, 'report', ?, 1)").run(lead, `Note ${n}.`);
+  const { engine, lead, unread } = await wiredLead(live.spawn);
+  for (let n = 1; n <= 51; n += 1) reportMail(engine.conn, lead, `Note ${n}.`, n);
 
   live.state.held = true;
-  notify();
   await settle(() => live.prompts.length === 1);
   const turn = (engine.conn.prepare("SELECT id FROM turns WHERE source = 'system' AND state = 'running'").get() as { id: number }).id;
   expect(engine.conn.prepare('SELECT count(*) AS n FROM agent_mail WHERE wake_turn_id = ?').get(turn)).toEqual({ n: 50 });
@@ -589,9 +590,9 @@ test('a wake claims its exact mail for its turn: read only as that turn finishes
 test('wake claims survive two queued wakes folding into one turn, and a stopped wake releases them unread', async () => {
   const live = heldRunner();
   const { engine, lead, queue, runner, unread } = await wiredLead(live.spawn);
-  const add = (body: string): number => (engine.conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES (?, 'report', ?, 1) RETURNING id").get(lead, body) as { id: number }).id;
+  let sequence = 0;
   const wake = (body: string): number => {
-    const mail = [add(body)];
+    const mail = [reportMail(engine.conn, lead, body, ++sequence)];
     return engine.conn.transaction(() => queue.append(lead, queue.store({ text: body }, false, 'system'), false, 'system', mail)).turnId;
   };
 
@@ -612,24 +613,34 @@ test('wake claims survive two queued wakes folding into one turn, and a stopped 
 test('a wake its runner cancels stays unread and counts no failure', async () => {
   const live = heldRunner();
   const { engine, lead, queue, runner } = await wiredLead(live.spawn);
-  engine.conn.prepare("INSERT INTO agent_mail (id, recipient_session_id, kind, body, created_at) VALUES (7, ?, 'report', 'Done.', 1)").run(lead);
+  const id = reportMail(engine.conn, lead, 'Done.', 1);
   live.state.stopReason = 'cancelled';
-  await expect(wakeDelivery(engine.conn, queue, runner)(lead, 'Done.', [7])).resolves.toBe('interrupted');
+  await expect(wakeDelivery(engine.conn, queue, runner)(lead, 'Done.', [id])).resolves.toBe('interrupted');
   expect(claims(engine.conn)).toEqual([{ turn: null, unread: 1 }]);
 });
 
-test('after a restart every open chat with unread mail is woken once, its interrupted claim released; an archived one is left', async () => {
+test('restart releases an interrupted claim and skips legacy reports, archived chats and reports addressed to another chat', async () => {
   const { conn, scheduler, prompts, settle: run } = harness();
-  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, archived_at, created_at, updated_at) VALUES ('old', 'Lead history', 'claude', 'open', 1, 1, 1)").run();
-  conn.prepare("INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (90, 'lead', 90, 'system', 'queued', 1)").run();
-  conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at, wake_turn_id) VALUES ('lead', 'report', 'Kept', 1, 90), ('old', 'report', 'Left', 1, NULL)").run();
-  conn.prepare('DELETE FROM turns WHERE id = 90').run(); // the untaken wake turn startup drops
-
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, archived_at, created_at, updated_at) VALUES
+    ('old', 'Lead history', 'claude', 'open', 1, 1, 1), ('other', 'Helper', 'claude', 'idle', NULL, 1, 1);
+    INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (90, 'lead', 90, 'system', 'queued', 1);
+    INSERT INTO agent_mail (recipient_session_id, kind, body, created_at, event_key) VALUES
+      ('lead', 'report', 'Old', 1, NULL), ('lead', 'report', 'Held', 1, 'slice-held:s1:1'),
+      ('old', 'reminder', 'Left', 1, NULL), ('lead', 'reminder', 'Due', 1, NULL),
+      ('other', 'reminder', 'Scoped', 1, NULL);`);
+  conn.db.exec(`INSERT INTO agent_mail (recipient_session_id, kind, body, created_at, event_key, wake_turn_id) VALUES
+    ('other', 'report', 'Wrong chat', 1, 'lead:' || printf('%064x', 1), NULL),
+    ('lead', 'report', 'Kept', 1, 'lead:' || printf('%064x', 2), 90)`);
   scheduler.recover();
   scheduler.recover();
   await run();
-  expect(prompts).toEqual([expect.stringContaining('Kept')]);
-  expect(unread(conn)).toEqual({ n: 1 });
+  expect(prompts.toSorted()).toEqual(['Due', 'Scoped'].map(note => `You have 1 new message:\n\n[reminder from Relay] ${note}`));
+  conn.prepare('DELETE FROM turns WHERE id = 90').run();
+  scheduler.notify('lead');
+  await run();
+  expect(prompts.at(-1)).toContain('Kept');
+  expect(conn.prepare('SELECT body FROM agent_mail WHERE read_at IS NULL ORDER BY id').all().map(row => row.body))
+    .toEqual(['Old', 'Held', 'Left', 'Wrong chat']);
 });
 
 test('a sharp context fall between turns counts one automatic compaction, unless a switch explains it', () => {

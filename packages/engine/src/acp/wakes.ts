@@ -1,5 +1,5 @@
 // Lead wakes, coalesced and only when idle: mail to a session never interrupts a turn; once the session is idle, all
-// its unread `agent_mail` is delivered in one turn, however many notes arrived. A chat the owner stopped is never woken
+// its eligible unread `agent_mail` is delivered in one turn, however many notes arrived. A chat the owner stopped is never woken
 // by itself (`ChatWrites` keeps both flags: a stop sets it, the owner's next message clears it and unparks the chat), and one whose wakes keep failing is parked after WAKE_FAILURE_LIMIT in a row. A failed wake is counted and
 // not retried at once: the next mail or turn end tries again. A wake the owner interrupted is not counted. Every wake waits for idle, so `agent_mail.only_if_idle`
 // decides nothing here: it is the sender's record only. The mail and both flags live in `project.db`; only which wakes
@@ -8,7 +8,8 @@
 // A delivery claims its exact mail rows for the turn that carries them (`agent_mail.wake_turn_id`), in the transaction
 // that queues that turn. Only that turn finishing cleanly marks them read, in the transaction that finishes it; a turn
 // that ends any other way releases them, so they stay unread. The claim's writes all live here.
-import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { LEAD_MAIL_PREFIX } from '../pipeline/mail';
+import type { BlobStore, openProjectDatabase, SqlConnection } from '@relay-v3/storage';
 
 /** How the scheduler reaches a session: whether a turn is running, and running one turn with the mail as its prompt. */
 interface WakeTarget {
@@ -27,35 +28,50 @@ const MAIL_PER_WAKE = 50;
 /** The most chats startup recovery reads at once. */
 const RECOVERY_PAGE = 100;
 
-/** Whether a chat may be woken now: not stopped, parked, ended, archived or being handed over. */
-const WAKEABLE = `SELECT 1 AS yes FROM sessions AS s WHERE s.id = ? AND s.stopped_by_owner = 0 AND s.wake_failures < ${WAKE_FAILURE_LIMIT}
+// Migration 062 enforces the primary flag's identity, including pairing and ancestry.
+// Only a scoped reminder may wake another chat. Old report keys never confer authority.
+const WAKEABLE = `s.stopped_by_owner = 0 AND s.wake_failures < ${WAKE_FAILURE_LIMIT}
+  AND s.parent_session_id IS NULL AND s.dispatch_id IS NULL AND s.state <> 'closed'
   AND s.ended_at IS NULL AND s.archived_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM lead_handover AS h WHERE h.source = s.id AND h.phase = 'preparing')`;
-/** The next page of open chats after `?` with unread mail, found through `agent_mail_unread`. */
+const ELIGIBLE = `m.read_at IS NULL AND m.wake_turn_id IS NULL AND
+  CASE WHEN m.event_key GLOB '${LEAD_MAIL_PREFIX}*' THEN
+    length(m.event_key) = ${LEAD_MAIL_PREFIX.length + 64}
+    AND substr(m.event_key, ${LEAD_MAIL_PREFIX.length + 1}) NOT GLOB '*[^0-9a-f]*'
+    AND s.is_primary_lead = 1 AND m.kind IN ('report', 'reminder')
+  ELSE m.kind = 'reminder' END`;
 const UNREAD_CHATS = `SELECT m.recipient_session_id AS id FROM agent_mail AS m INDEXED BY agent_mail_unread
   JOIN sessions AS s ON s.id = m.recipient_session_id
-  WHERE m.read_at IS NULL AND m.recipient_session_id > ? AND s.parent_session_id IS NULL AND s.dispatch_id IS NULL AND s.ended_at IS NULL
+  WHERE m.recipient_session_id > ? AND ${ELIGIBLE} AND ${WAKEABLE}
   GROUP BY m.recipient_session_id ORDER BY m.recipient_session_id LIMIT ${RECOVERY_PAGE}`;
-const UNREAD = `SELECT m.id, m.kind, m.body, m.body_hash AS bodyHash, m.sender_session_id AS senderSessionId, s.agent_name AS sender,
+const UNREAD = `SELECT m.id, m.kind, m.body, m.body_hash AS bodyHash, m.sender_session_id AS senderSessionId, sender.agent_name AS sender,
     r.ended_at AS runEndedAt
-  FROM agent_mail AS m
-  LEFT JOIN sessions AS s ON s.id = m.sender_session_id
-  LEFT JOIN step_dispatches AS d ON d.id = s.dispatch_id
+  FROM agent_mail AS m JOIN sessions AS s ON s.id = m.recipient_session_id
+  LEFT JOIN sessions AS sender ON sender.id = m.sender_session_id
+  LEFT JOIN step_dispatches AS d ON d.id = sender.dispatch_id
   LEFT JOIN runs AS r ON r.id = coalesce(m.run_id, d.run_id)
-  WHERE m.recipient_session_id = ? AND m.read_at IS NULL ORDER BY m.id LIMIT ${MAIL_PER_WAKE}`;
+  WHERE m.recipient_session_id = ? AND ${ELIGIBLE} AND ${WAKEABLE} ORDER BY m.id LIMIT ${MAIL_PER_WAKE}`;
 const MARK_READ = 'UPDATE agent_mail SET read_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL';
-const CLAIM = 'UPDATE agent_mail SET wake_turn_id = ? WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL';
+const CLAIM = `UPDATE agent_mail AS m SET wake_turn_id = ?1
+  FROM turns AS t JOIN sessions AS s ON s.id = t.session_id
+  WHERE t.id = ?1 AND t.source = 'system' AND t.state = 'queued' AND m.recipient_session_id = s.id
+    AND m.id IN (SELECT value FROM json_each(?2)) AND ${ELIGIBLE} AND ${WAKEABLE}`;
 const MOVE_CLAIMS = 'UPDATE agent_mail SET wake_turn_id = ? WHERE wake_turn_id IN (SELECT value FROM json_each(?))';
 const ACKNOWLEDGE = 'UPDATE agent_mail SET read_at = ? WHERE wake_turn_id = ? AND read_at IS NULL';
 const RELEASE = 'UPDATE agent_mail SET wake_turn_id = NULL WHERE wake_turn_id = ? AND read_at IS NULL';
 const WOKE = 'UPDATE sessions SET wake_failures = 0 WHERE id = ?';
 const WAKE_FAILED = 'UPDATE sessions SET wake_failures = wake_failures + 1 WHERE id = ?';
 
+class WakeRefused extends Error {}
+
 type Writes = Pick<SqlConnection, 'prepare'>;
 
 /** Claims unread mail `mailIds` for wake turn `turnId`, inside the transaction that queues it. */
 export function claimWakeMail(conn: Writes, turnId: number, mailIds: readonly number[]): void {
-  if (mailIds.length > 0) conn.prepare(CLAIM).run(turnId, JSON.stringify(mailIds));
+  if (!mailIds.length) return;
+  if (mailIds.length > MAIL_PER_WAKE || Number(conn.prepare(CLAIM).run(turnId, JSON.stringify(mailIds)).changes) !== mailIds.length) {
+    throw new WakeRefused('Wake mail or recipient changed');
+  }
 }
 
 /** Turns `from` are being folded into turn `into`: their claims go with them, before those turns are deleted. */
@@ -100,16 +116,21 @@ export class WakeScheduler {
   private readonly delivering = new Set<string>();
   private closed = false;
   private recovered = false;
+  private readonly unsubscribe: (() => void) | undefined;
 
   constructor(
-    private readonly conn: SqlConnection,
+    private readonly conn: SqlConnection & Partial<Pick<ReturnType<typeof openProjectDatabase>, 'onChange'>>,
     private readonly target: WakeTarget,
     /** Where a large mail body is kept. */
     private readonly blobs: Pick<BlobStore, 'read'>,
     /** Runs a queued wake later, after the current work: one wake then serves every note that arrived meanwhile. */
     private readonly defer: (run: () => void) => void = (run) => setImmediate(run),
     private readonly now: () => number = Date.now,
-  ) {}
+  ) {
+    this.unsubscribe = conn.onChange?.(({ table, entityId }) => {
+      if (table === 'agent_mail' && typeof entityId === 'string') this.notify(entityId);
+    });
+  }
 
   /**
    * Ends all wakes: none queued runs, and one in flight touches the database no more. Call it before closing SQLite.
@@ -117,6 +138,7 @@ export class WakeScheduler {
    */
   close(): void {
     this.closed = true;
+    this.unsubscribe?.();
     this.queued.clear();
   }
 
@@ -165,7 +187,7 @@ export class WakeScheduler {
     this.queued.delete(sessionId);
     if (!this.isOpen()) return;
     // A running turn (or delivery) notifies again when it ends, so this wake is simply dropped.
-    if (this.delivering.has(sessionId) || this.target.busy(sessionId) || !this.wakeable(sessionId)) return;
+    if (this.delivering.has(sessionId) || this.target.busy(sessionId)) return;
     const all = this.conn.prepare(UNREAD).all(sessionId) as unknown as Note[];
     if (all.length === 0) return;
     const stale: Note[] = [];
@@ -194,16 +216,12 @@ export class WakeScheduler {
       this.conn.prepare(WOKE).run(sessionId);
       return true;
     } catch (error) {
-      if (!this.isOpen() || isClosedDbError(error)) return false;
+      if (error instanceof WakeRefused || !this.isOpen() || isClosedDbError(error)) return false;
       // Counted, not retried now: the next mail or turn end tries again, until the limit parks the session.
       this.conn.prepare(WAKE_FAILED).run(sessionId);
       return false;
     } finally {
       this.delivering.delete(sessionId);
     }
-  }
-
-  private wakeable(sessionId: string): boolean {
-    return this.conn.prepare(WAKEABLE).get(sessionId) !== undefined;
   }
 }
