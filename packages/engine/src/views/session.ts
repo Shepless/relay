@@ -40,6 +40,7 @@ import { baselineFailure, scheduledWork, triggerHandlers, triggersSource, type T
 import { workRailSource } from './work-rail';
 
 type ProjectConnection = ReturnType<typeof openProjectDatabase>;
+type PullOutcome = Extract<EngineToServer, { type: 'handoff.pullAck' }>['outcome'];
 type Snapshot<T extends ServerToEngine['type']> = Omit<Extract<ServerToEngine, { type: T }>, 'type'>;
 type RpcCall = Extract<ServerToEngine, { type: 'rpc.call' }>;
 type RpcAnswer = Extract<EngineToServer, { type: 'rpc.answer' }>['answer'];
@@ -292,7 +293,12 @@ export interface EngineSessionOptions {
    * The live pipeline: told to carry on whenever the host's workflows or quota arrive, and closed by the drain (after
    * the chats' runners, before the database). Settings reads and GitHub nudges share its pull request reconciliation.
    */
-  readonly pipeline?: { resume(): void; close(): Promise<void>; syncPullRequests(alwaysFastForward?: boolean): Promise<PrSync> };
+  readonly pipeline?: {
+    resume(): void;
+    close(): Promise<void>;
+    syncPullRequests(alwaysFastForward?: boolean): Promise<PrSync>;
+    reconcilePull(isLinked: () => boolean): Promise<PullOutcome>;
+  };
   /**
    * The agents' one hop to the host (`HostBridge`): given every preview and host reply, and closed first by the drain,
    * so a tool call still waiting on the host is refused rather than left hanging.
@@ -311,7 +317,7 @@ export interface EngineSessionOptions {
   /** Return only after committing the page and its accepted prefix. A failed import stays unacknowledged. */
   readonly importPreviews?: (failures: Snapshot<'handoff.previews'>['failures']) => void | Promise<void>;
   readonly reconcilePull?: (pull: Snapshot<'handoff.pull'>, signal: AbortSignal) =>
-    Promise<Extract<EngineToServer, { type: 'handoff.pullAck' }>['outcome']>;
+    Promise<PullOutcome>;
   readonly events?: { drain(): Promise<void> };
   /**
    * Durable chat reminders: listed and cancelled with the triggers, and their earliest due time is merged into
@@ -492,9 +498,9 @@ export class EngineSession {
     },
     'handoff.pull': ({ repo, prNumber, generation }) => {
       const { reconcilePull, send } = this.options;
-      if (!reconcilePull) return;
       const pull = { repo, prNumber, generation };
-      return this.track(reconcilePull(pull, this.stopCalls.signal).then(outcome => {
+      const result = reconcilePull ? reconcilePull(pull, this.stopCalls.signal) : this.reconcilePull(pull);
+      return this.track(result.then(outcome => {
         send({ type: 'handoff.pullAck', ...pull, outcome });
       }));
     },
@@ -561,6 +567,19 @@ export class EngineSession {
       // backfill failed to count; `project.db` keeps them, and the next wake backfills from the unchanged watermark.
       console.error('relay-engine: backfilling token usage failed', error);
     }
+  }
+
+  private async reconcilePull({ repo, prNumber }: Snapshot<'handoff.pull'>): Promise<PullOutcome> {
+    const { pipeline, conn, githubRepo } = this.options;
+    if (!pipeline) return 'pending';
+    const linked = conn.prepare(`SELECT 1 FROM slices WHERE pr_state = 'open' AND pr_number = ?1
+        AND github_pull_repo(pr_url) = ?2 COLLATE NOCASE
+      UNION ALL SELECT 1 FROM milestones WHERE pr_state = 'open' AND pr_number = ?1
+        AND github_pull_repo(pr_url) = ?2 COLLATE NOCASE LIMIT 1`);
+    const isLinked = () => Boolean(linked.get(prNumber, repo));
+    // A changed origin cannot prove that a saved link was removed or that its merge landed.
+    if (githubRepo !== undefined && githubRepo !== repo.toLowerCase()) return isLinked() ? 'pending' : 'unlinked';
+    return pipeline.reconcilePull(isLinked);
   }
 
   /** Handles one message from the server, always checking durable handoffs in full even on the trusted fast path. */

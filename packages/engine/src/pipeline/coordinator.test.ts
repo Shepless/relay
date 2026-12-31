@@ -1229,9 +1229,13 @@ describe('liveAdapters', () => {
     ['MERGED', 'auto_on_milestone', 'merged', true],
     ['MERGED', 'manual', 'merged', false],
     ['CLOSED', 'auto_on_milestone', 'closed', false],
-  ] as const)('the host nudging a sync settles a slice pull request GitHub reports %s under %s releases', async (gh, policy, settled, releases) => {
+  ] as const)('a verified host handoff settles a slice pull request GitHub reports %s under %s releases', async (gh, policy, settled, releases) => {
+    let offline = releases;
     const pulls: unknown[] = [];
-    const github = fakeGitHub((args) => (args.startsWith('pr list --state all') ? { ok: true, stdout: JSON.stringify(pulls) } : undefined));
+    const github = fakeGitHub((args) => {
+      if (!args.startsWith('pr list --state all')) return;
+      return offline ? { ok: false, reason: 'offline' } : { ok: true, stdout: JSON.stringify(pulls) };
+    });
     const { e } = await milestoneToLand('false', github.run);
     addOrigin(join(e.repo, '..'), e.repo);
     const before = sh(e.repo, 'rev-parse', 'main');
@@ -1242,9 +1246,22 @@ describe('liveAdapters', () => {
     pulls.push({ number: 5, url: 'u5', state: gh, headRefName: 'h', baseRefName: 'main', ...(gh === 'MERGED' ? { headRefOid: sh(e.repo, 'rev-parse', 'M1/engine'), mergeCommit: { oid: squash } } : {}) });
     e.conn.prepare('DROP TRIGGER gate_waits').run();
     e.conn.prepare('UPDATE project_settings SET release_policy = ? WHERE id = 1').run(policy);
-    e.conn.prepare("UPDATE slices SET pr_number = 5, pr_state = 'open' WHERE id = ?").run(ids.s1);
-
-    await e.session.receive({ type: 'github.syncPullRequests' });
+    e.conn.prepare("UPDATE slices SET pr_number = 5, pr_url = 'https://github.com/O/R/pull/5', pr_state = 'open' WHERE id = ?").run(ids.s1);
+    const pull = { type: 'handoff.pull', repo: 'o/r', prNumber: 5, generation: 3 } as const;
+    const deliver = async (outcome: string) => {
+      const start = e.sent.length;
+      await e.session.receive(pull);
+      expect(e.sent.slice(start).filter(message => message.type === 'handoff.pullAck')).toEqual([{ ...pull, type: 'handoff.pullAck', outcome }]);
+    };
+    if (releases) {
+      await deliver('pending');
+      offline = false;
+      writeFileSync(join(e.repo, 'm.txt'), 'local edit');
+      await deliver('pending');
+      rmSync(join(e.repo, 'm.txt'));
+    }
+    await deliver('reconciled');
+    await deliver('unlinked');
 
     expect(e.conn.prepare('SELECT pr_state AS state FROM slices WHERE id = ?').get(ids.s1)).toEqual({ state: settled });
     expect(sh(e.repo, 'rev-parse', 'main')).toBe(settled === 'merged' ? squash : before);

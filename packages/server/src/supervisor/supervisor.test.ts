@@ -1,6 +1,7 @@
 import { serverToEngine, type EngineToServer, type RunId, type ServerToEngine } from '@relay-v3/contract';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { Handoffs } from './handoffs';
 import { TriggerWake } from '../control/trigger-wake';
 import { addWorker, controlStore, fakeTools, testGovernor } from '../control/fixture';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
@@ -36,7 +37,8 @@ function host(checkInFull = true, secrets?: () => Record<string, Record<string, 
   const route = vi.fn((projectId: string, message: EngineToServer) => {
     if (message.type === 'sync.triggers') wake.hint(projectId, message);
   });
-  const supervisor = new EngineSupervisor({ store, leases, spawn, route, catalog: () => [], subscriptions: () => [], ...(secrets ? { secrets } : {}), idleMs: IDLE_MS, checkInFull, maxParallelSlices: () => leases.maxParallelSlices() });
+  const supervisor = new EngineSupervisor({ store, leases, spawn, route, receiveHandoff: (id, ack) => handoffs.receiveHandoff(id, ack), catalog: () => [], subscriptions: () => [], ...(secrets ? { secrets } : {}), idleMs: IDLE_MS, checkInFull, maxParallelSlices: () => leases.maxParallelSlices() });
+  const handoffs = new Handoffs({ pending: store.pendingHandoffs, engines: supervisor, diagnose: vi.fn() });
   const wake = new TriggerWake({ engines: supervisor, exists: (id) => store.projects.get(id) !== undefined, now: Date.now, persistence: store.triggerHints });
   /** The latest engine spawned for `projectId`. */
   const engine = (projectId: string) => children.get(projectId)!.at(-1)!;
@@ -46,7 +48,7 @@ function host(checkInFull = true, secrets?: () => Record<string, Record<string, 
     engine(projectId).say({ type: 'lifecycle.ready', version: '3.0.0' });
     return held;
   };
-  return { store, leases, spawn, supervisor, engine, holdReady, route, wake };
+  return { store, leases, spawn, supervisor, engine, holdReady, route, wake, handoffs, clock };
 }
 
 beforeEach(() => void vi.useFakeTimers());
@@ -211,16 +213,41 @@ test('a refused backfill chunk stops the rest, and live turns stay held (bounded
   refused.mockRestore();
 });
 
-test('a pull request sync nudge wakes a cold engine once however many arrive, then reaches a live one', async () => {
-  const { spawn, supervisor, engine } = host();
-  const nudges = [supervisor.nudgePullRequestSync('p-a'), supervisor.nudgePullRequestSync('p-a')];
+test('a cold project retries pending pulls and a late acknowledgement cannot clear a newer merge', async () => {
+  const { spawn, supervisor, engine, store, clock, handoffs } = host(false);
+  const repo = 'o/r';
+  store.githubPulls.syncProjectPulls('p-a', [1, 2].map(prNumber => ({
+    repo, prNumber, prKind: 'slice', localId: String(prNumber), title: 'linked', url: 'u', branch: 'b',
+  })));
+  const observe = (prNumber: number, state: string) => store.githubPulls.recordObservation('p-a', prNumber, {
+    headSha: null, ci: null, review: null, conflict: null, summary: { state }, nextAt: 0,
+  });
+  observe(1, 'CLOSED');
+  observe(2, 'MERGED');
+  const first = handoffs.sweep();
   expect(supervisor.state('p-a')).toBe('starting');
-  engine('p-a').say({ type: 'lifecycle.ready', version: '3.0.0' });
-  await Promise.all(nudges);
+  const child = engine('p-a');
+  child.say({ type: 'lifecycle.ready', version: '3.0.0' });
+  await first;
+  const pulls = () => child.sent.splice(0).filter(message => message.type === 'handoff.pull');
+  const pull = { type: 'handoff.pull', repo, prNumber: 1, generation: 1 } as const;
+  expect(pulls()).toEqual(expect.arrayContaining([pull, { ...pull, prNumber: 2 }]));
+  const ack = { ...pull, type: 'handoff.pullAck', outcome: 'reconciled' } as const;
+  observe(1, 'OPEN');
+  observe(1, 'MERGED');
+  child.say(ack);
+  child.say({ ...ack, prNumber: 2, outcome: 'pending' });
+  await handoffs.sweep();
+  expect(pulls()).toEqual([{ ...pull, generation: 2 }]);
+  child.say({ ...ack, generation: 2 });
+  clock.now += 120_000;
+  await handoffs.sweep();
+  expect(pulls()).toEqual([{ ...pull, prNumber: 2 }]);
+  child.say({ ...ack, prNumber: 2 });
+  clock.now += 120_000;
+  await handoffs.sweep();
+  expect(pulls()).toEqual([]);
   expect(spawn).toHaveBeenCalledTimes(1);
-  expect(engine('p-a').sent.filter((message) => message.type === 'github.syncPullRequests')).toHaveLength(1);
-  await supervisor.nudgePullRequestSync('p-a');
-  expect(engine('p-a').sent.filter((message) => message.type === 'github.syncPullRequests')).toHaveLength(2);
 });
 
 test('concurrent wakes spawn one engine, which gets every snapshot on wake and again on a mutation', async () => {

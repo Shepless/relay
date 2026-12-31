@@ -19,7 +19,11 @@ export class Handoffs {
     const { pending, diagnose } = this.options;
     if (ack.type === 'handoff.previewsAck') {
       pending.acknowledgePreviews(projectId, ack.through);
-    } else if (pending.acknowledgePull(projectId, ack) && ack.outcome === 'pending') {
+      return;
+    }
+    // A newer terminal observation may have replaced this reservation during the engine read.
+    if (!pending.acknowledgePull(projectId, ack)) return;
+    if (ack.outcome === 'pending') {
       diagnose(`Project ${projectId} still needs pull #${ack.prNumber} generation ${ack.generation}`);
     }
   };

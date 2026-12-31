@@ -1,7 +1,7 @@
 // The live pipeline: Work mutations (`pipeline.*`, `release.decide`) run here over one `WorkflowRunner`, `MergeQueue`, `Worktrees` and `Releases`.
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { isId, plainLabel, problem, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SliceId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { isId, plainLabel, problem, type EngineToServer, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SliceId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, readProjectChecks, moveLinkToPlan, RevisionConflict, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { clearJobRefs } from '../git/bundle';
 import type { MergeQueue } from '../git/merge-queue';
@@ -227,6 +227,7 @@ export class PipelineCoordinator {
   private prSync: NodeJS.Timeout | null = null;
   /** Pull request syncs in flight, awaited by `close` so none writes to a closed database. */
   private readonly syncs = new Set<Promise<PrSync>>();
+  private handoffSync: Promise<PrSync> | undefined;
   private syncFailure: string | null = null;
   /** Merged pull requests the last sync that reached GitHub had to leave open; kept through a failed one, as they are still merged. */
   private waitingPrs: readonly WaitingPullRequest[] = [];
@@ -388,6 +389,14 @@ export class PipelineCoordinator {
 
   private wake(sessionIds: readonly string[]): void {
     for (const sessionId of sessionIds) this.options.onMail?.(sessionId);
+  }
+
+  /** Share the project read, but acknowledge only links that actually left the open set. */
+  async reconcilePull(isLinked: () => boolean): Promise<Extract<EngineToServer, { type: 'handoff.pullAck' }>['outcome']> {
+    if (!isLinked()) return 'unlinked';
+    this.handoffSync ??= this.syncPullRequests().finally(() => { this.handoffSync = undefined; });
+    const result = await this.handoffSync;
+    return result.ok && !isLinked() ? 'reconciled' : 'pending';
   }
 
   /** The caller can distinguish settled, waiting for local proof, and failed reads. */
