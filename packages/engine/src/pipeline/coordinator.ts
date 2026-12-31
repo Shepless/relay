@@ -24,7 +24,7 @@ import { busyWorkspaceHold, missingWorkspaceHold, pairedWorkflow, pairedWorkOf }
 import { nextStep, WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { LandingWatch, type LandingEnd } from './landing-watch';
-import { batchFor, mailIfBatchEnds, mailOutcome, type OutcomeRow } from './outcome-mail';
+import { joinBatches, recordOutcome } from './outcomes';
 import { addRevertSlice } from './revert';
 import { reconcileAfterRestart, RuntimeStore, type SliceRuntime } from './runtime';
 import { reapActiveProcesses, sweepStaleDispatches } from './watchdog';
@@ -128,7 +128,7 @@ const NO_CHECK_NOTICE = 'This project has no check set up, so nothing will verif
 const PLANNED_IN = `${PLANNED} AND s.milestone_id = ? ORDER BY s.position`;
 const NEXT_PLACE = "SELECT coalesce(max(queued_seq), 0) + 1 AS n FROM slices WHERE state = 'queued'";
 /** Its queue place, and the Lead session that queued it (NULL when the owner did, or the session is gone). */
-const QUEUE_PLACE = 'UPDATE slices SET queued_seq = ?1, queued_by_session_id = (SELECT id FROM sessions WHERE id = ?2) WHERE id = ?3';
+const QUEUE_PLACE = 'UPDATE slices SET queued_seq = ?1, batch_id = NULL, queued_by_session_id = (SELECT id FROM sessions WHERE id = ?2) WHERE id = ?3';
 const BUILDING = "SELECT count(*) AS n FROM slices WHERE state = 'active' AND hold_code IS NULL";
 const STARTABLE = `SELECT s.id, coalesce(s.workflow_slug, s.slice_kind) AS slug FROM slices AS s
   WHERE s.state = 'queued' AND s.hold_code IS NULL AND ${DEPENDENCIES_MET} ORDER BY s.queued_seq, s.updated_at LIMIT ?`;
@@ -148,11 +148,6 @@ const LAST_STEP_DISPATCH = `SELECT rowid, outcome, verdict FROM step_dispatches
   ORDER BY ended_at DESC, coalesce(json_extract(config_json, '$.merged'), 0) DESC, rowid DESC LIMIT 1`;
 const LAST_PASSING_REPAIR = `SELECT max(rowid) AS rowid FROM step_dispatches WHERE run_id = ? AND step_name = ? AND outcome = 'succeeded'`;
 const STOP_RUN = "UPDATE runs SET state = 'stopped', updated_at = ?1, ended_at = ?1 WHERE id = ?2 AND ended_at IS NULL";
-const SLICE_OUTCOME = `SELECT s.title, s.hold_code AS code, s.hold_message AS message, s.landed_to AS landedTo,
-    s.hold_since AS holdSince, s.milestone_id AS milestoneId, r.id AS runId, coalesce(r.lead_session_id, s.queued_by_session_id) AS leadSessionId,
-    s.queued_by_session_id AS queuedBy, r.created_at AS runCreatedAt
-  FROM slices AS s LEFT JOIN pipeline_runtime AS p ON p.slice_id = s.id LEFT JOIN runs AS r ON r.id = p.run_id
-  WHERE s.id = ?`;
 const FORGET_RUNTIME = 'DELETE FROM pipeline_runtime WHERE slice_id = ?';
 /** A build or repair of the run left a commit in worktree `?2` past its base `?3`. */
 const BUILD_COMMITTED = `SELECT 1 FROM step_dispatches WHERE run_id = ?1 AND worktree_id = ?2 AND head_commit IS NOT NULL AND head_commit <> ?3 LIMIT 1`;
@@ -473,7 +468,11 @@ export class PipelineCoordinator {
   private lift(freeable: (held: OnUsage) => boolean, held = ON_USAGE): OnUsage[] {
     const freed = (this.conn.prepare(held).all() as OnUsage[]).filter(freeable);
     if (freed.length === 0) return [];
-    return this.conn.transaction(() => freed.filter(({ id }) => writeMove(this.conn, { sliceId: id, event: 'carry_on', at: this.now(), hold: null }) !== 'queued'));
+    return this.conn.transaction(() => {
+      const active = freed.filter(({ id }) => writeMove(this.conn, { sliceId: id, event: 'carry_on', at: this.now(), hold: null }) !== 'queued');
+      joinBatches(this.conn, freed.map(({ id }) => id));
+      return active;
+    });
   }
 
   /** Stops driving: watchdog and retry timers are cancelled and dispatches in flight end as interrupted, then settling is awaited. */
@@ -642,61 +641,51 @@ export class PipelineCoordinator {
 
   private enqueue(sliceIds: readonly string[], leadSessionId?: string, notice?: string): void {
     let place = (this.conn.prepare(NEXT_PLACE).get() as { n: number }).n;
-    // Read once, before any of them is queued: the slices queued together are one batch.
-    const batch = leadSessionId === undefined ? undefined : { batch: batchFor(this.conn, leadSessionId) };
-    const data = notice === undefined ? batch : { ...batch, notice };
+    const data = notice === undefined ? undefined : { notice };
     for (const sliceId of sliceIds) {
       writeMove(this.conn, { sliceId, event: 'queued', from: 'planned', to: 'queued', at: this.now(), data });
       this.conn.prepare(QUEUE_PLACE).run(place++, leadSessionId ?? null, sliceId);
     }
+    joinBatches(this.conn, sliceIds);
   }
 
   private unqueue(sliceId: string): void {
     const at = this.now();
-    const to = this.conn.transaction(() => mailIfBatchEnds(this.conn, sliceId, 'put back', at, this.options.blobs,
-      () => writeMove(this.conn, { sliceId, event: 'unqueued', from: 'queued', to: 'planned', at })));
-    if (to !== null) this.options.onMail?.(to);
+    this.conn.transaction(() => {
+      writeMove(this.conn, { sliceId, event: 'unqueued', from: 'queued', to: 'planned', at });
+      recordOutcome(this.conn, sliceId, 'put back', at, this.options.blobs);
+    });
   }
 
   /** Aborts the slice's dispatch, closes its run, and holds it as stopped once settled; only a slice being built stops. */
   private async stop(sliceId: string, actor: StopActor = 'owner'): Promise<void> {
     this.building(sliceId);
     const reason = STOP_REASON[actor];
-    // Lead is not told of its own stop, only of the batch it ends.
-    const byLead = actor === 'lead';
-    const to = await this.halt(sliceId, () => commitMoves(this.conn, this.report, byLead ? [] : ['held'], (write) => {
+    await this.halt(sliceId, () => commitMoves(this.conn, this.report, ['held'], (write) => {
       const rt = this.building(sliceId);
       const at = this.now();
-      const settle = (): void => {
-        // Its merge place goes too, so the slices behind it in the merge queue land.
-        this.runtime.saveCounters(sliceId, { ...rt, nextRetryAt: null, mergeQueueSeq: null }, at);
-        if (Number(this.conn.prepare(STOP_RUN).run(at, rt.runId).changes) > 0) this.conn.changed('runs', rt.runId);
-        write({ sliceId, event: 'stopped', at, runId: rt.runId, hold: { code: 'stopped', reason } });
-      };
-      if (byLead) return mailIfBatchEnds(this.conn, sliceId, 'stopped', at, this.options.blobs, settle);
-      settle();
-      return null;
+      this.runtime.saveCounters(sliceId, { ...rt, nextRetryAt: null, mergeQueueSeq: null }, at);
+      if (Number(this.conn.prepare(STOP_RUN).run(at, rt.runId).changes) > 0) this.conn.changed('runs', rt.runId);
+      write({ sliceId, event: 'stopped', at, runId: rt.runId, hold: { code: 'stopped', reason } });
     }), reason);
-    if (to !== null) this.options.onMail?.(to);
     this.options.mergeQueue.resume();
     this.pump();
   }
 
   /** Aborts the slice's dispatch, ends its run and puts it back to planned, freeing its queue and merge places and its worktree. */
   private async putBack(sliceId: string, reason: string): Promise<void> {
-    const { runId, to } = await this.halt(sliceId, () => this.conn.transaction(() => {
+    const runId = await this.halt(sliceId, () => this.conn.transaction(() => {
       const at = this.now();
       const run = this.runtime.load(sliceId)?.runId ?? null;
-      const mailed = mailIfBatchEnds(this.conn, sliceId, 'put back', at, this.options.blobs, () => {
-        writeMove(this.conn, { sliceId, event: 'put_back', to: 'planned', step: null, hold: null, runId: run, at, data: { reason } });
-        if (run === null) return;
+      writeMove(this.conn, { sliceId, event: 'put_back', to: 'planned', step: null, hold: null, runId: run, at, data: { reason } });
+      recordOutcome(this.conn, sliceId, 'put back', at, this.options.blobs);
+      if (run !== null) {
         this.conn.prepare(STOP_RUN).run(at, run);
         this.conn.prepare(FORGET_RUNTIME).run(sliceId);
         this.conn.changed('runs', run);
-      });
-      return { runId: run, to: mailed };
+      }
+      return run;
     }));
-    if (to !== null) this.options.onMail?.(to);
     if (runId !== null) await this.options.worktrees.removeForRun(runId);
     this.options.mergeQueue.resume();
     this.pump();
@@ -720,7 +709,11 @@ export class PipelineCoordinator {
   private retry(sliceId: string, note?: string): void {
     const state = this.conn.transaction(() => {
       const at = this.now();
-      if (!this.runtime.load(sliceId)) return writeMove(this.conn, { sliceId, event: 'retry', from: 'queued', at, hold: null });
+      if (!this.runtime.load(sliceId)) {
+        const queued = writeMove(this.conn, { sliceId, event: 'retry', from: 'queued', at, hold: null });
+        joinBatches(this.conn, [sliceId]);
+        return queued;
+      }
       const building = this.building(sliceId);
       assertHeldAtStep(sliceId, building);
       const rt = this.refreshModels(building);
@@ -743,6 +736,7 @@ export class PipelineCoordinator {
       this.runtime.saveCounters(sliceId, counters, at);
       this.runtime.reopenRun(rt.runId, at);
       writeMove(this.conn, { sliceId, at, runId: rt.runId, hold: null, ...restartMove(rt.currentStep, plan) });
+      joinBatches(this.conn, [sliceId]);
       return leavesQueue ? 'requeued' : 'active';
     });
     if (state === 'queued') return this.pump();
@@ -1021,11 +1015,9 @@ export class PipelineCoordinator {
   // The queue records Git provenance while the slice is active. Only completion can make it releasable.
   private readonly report: Report = (sliceId, outcome) => {
     const releaseId = outcome === 'completed' ? this.releases.sliceDone(sliceId) : null;
-    const row = this.conn.prepare(SLICE_OUTCOME).get(sliceId) as OutcomeRow | undefined;
-    const to = row ? mailOutcome(this.conn, sliceId, row, outcome, this.now(), this.options.blobs) : null;
+    recordOutcome(this.conn, sliceId, outcome, this.now(), this.options.blobs);
     return () => {
       if (releaseId) this.prepareRelease(releaseId);
-      if (to !== null) this.options.onMail?.(to);
     };
   };
 

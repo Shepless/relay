@@ -981,7 +981,9 @@ describe('Work mutations run live through relay-engine', () => {
     expect(after.calls).toEqual(['build', 'merge']);
     expect(after.conn.prepare("SELECT state, ended_at IS NOT NULL AS ended FROM runs WHERE id = 'r-c'").get()).toEqual({ state: 'stopped', ended: 1 });
     expect(after.conn.prepare("SELECT outcome FROM step_dispatches WHERE id = 'd-c'").get()).toEqual({ outcome: 'interrupted' });
-    expect(after.conn.prepare('SELECT count(*) AS n FROM agent_mail').get()).toEqual({ n: 0 });
+    expect(after.conn.prepare('SELECT run_id, body FROM agent_mail').all()).toEqual([
+      { run_id: null, body: expect.stringContaining('Milestone "Engine" is complete') },
+    ]);
   });
 
   test('remote-startup-cleanup: a starting engine sweeps the job folders and private job refs a killed one left', async () => {
@@ -1400,7 +1402,7 @@ describe('liveAdapters', () => {
     ]);
   });
 
-  test('pipeline.build keeps the queuing Lead across a restart and mails + wakes it once on slice completion and hold', async () => {
+  test('pipeline.build keeps the queuing Lead across a restart and records only the milestone completion', async () => {
     const leadId = '00000000-0000-4000-8000-00000000000f';
     const dir = project({ s1: 'docs' });
     const tools = (on: Engine) => composeTools(pipelineTools({
@@ -1422,9 +1424,9 @@ describe('liveAdapters', () => {
     await until(() => state(e, 's1') === 'completed');
 
     expect(e.conn.prepare('SELECT lead_session_id AS lead FROM runs WHERE slice_id = ?').get(ids.s1)).toEqual({ lead: leadId });
-    // s2 joins the milestone only now, so s1 was its last slice. Its title is longer than a mail keeps inline, so its report goes to blobs/.
+    // s2 joins the milestone only now, so s1 was its last slice.
     e.conn.prepare(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, created_at, updated_at)
-      VALUES (?, ?, ?, 2, 'docs', 'capped-no-retries', 1, 1)`).run(ids.s2, M1, `Slice s2 ${'x'.repeat(4000)}`);
+      VALUES (?, ?, ?, 2, 'docs', 'capped-no-retries', 1, 1)`).run(ids.s2, M1, 'Slice s2');
     await pTools.slice_run!({ action: 'build', sliceId: ids.s2 }, caller);
     await until(() => sliceRow(e.conn, ids.s2).hold?.code === 'escalation_exhausted');
 
@@ -1434,23 +1436,17 @@ describe('liveAdapters', () => {
     drive(ids.s2);
     for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 
-    const mail = e.conn.prepare('SELECT recipient_session_id AS toSession, kind, body, body_hash AS hash FROM agent_mail ORDER BY id').all() as { toSession: string; kind: string; body: string; hash: string | null }[];
-    expect(mail).toHaveLength(2);
+    const mail = e.conn.prepare('SELECT recipient_session_id AS toSession, kind, body FROM agent_mail ORDER BY id').all() as { toSession: string; kind: string; body: string }[];
+    expect(mail).toHaveLength(1);
     expect(mail[0]).toMatchObject({ toSession: leadId, kind: 'report' });
     expect(mail[0]!.body).toContain('Slice s1');
     expect(mail[0]!.body).toContain('completed');
     expect(mail[0]!.body).toContain('deadbeef1234');
-    expect(mail[1]).toMatchObject({ toSession: leadId, kind: 'report' });
-    expect(mail[0]!.hash).toBeNull();
-    expect(mail[1]!.body.length).toBeLessThan(300);
-    const held = e.blobs.read(mail[1]!.hash!);
-    expect(held).toContain('Slice s2');
-    expect(held).toContain('failed (held)');
-    expect(e.mailed).toEqual([leadId, leadId]);
+    expect(e.mailed).toEqual([]);
   });
 });
 
-describe('Lead hears of holds, finished quick tasks and finished milestones or batches, not of each milestone slice', () => {
+describe('Closing summaries for Quick tasks, milestones and batches', () => {
   const ALL = { s1: 'docs', s2: 'docs', s3: 'docs' } as const;
   const BLOCKED = { outcome: 'failed' as const, summary: 'blocked', hold: { code: 'needs_decision' as const, reason: 'Which way?' } };
 
@@ -1470,11 +1466,7 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
     return { e, mail, build, finished };
   }
 
-  /** Standalone tasks have no milestone, which this schema still requires: lift that for this database only. */
   function standalone(e: Engine, ...names: Name[]): void {
-    e.conn.db.exec(`PRAGMA writable_schema = ON;
-      UPDATE sqlite_schema SET sql = replace(sql, 'milestone_id TEXT NOT NULL', 'milestone_id TEXT') WHERE type = 'table' AND name = 'slices';
-      PRAGMA writable_schema = RESET;`);
     for (const name of names) e.conn.prepare('UPDATE slices SET milestone_id = NULL WHERE id = ?').run(ids[name]);
   }
 
@@ -1497,7 +1489,7 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
 
     const first = expect.stringMatching(/^Slice "Slice s1" completed in \w+\.$/) as string;
     expect(mail()).toEqual([first]);
-    expect(e.mailed).toEqual(['lead']);
+    expect(e.mailed).toEqual([]);
 
     // s2 leaves its milestone with nothing to do, which is news of its own; the batch then ends on the task.
     await build(['s2', 's3']);
@@ -1505,7 +1497,7 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
     expect(mail()).toEqual([
       first,
       expect.stringMatching(/^Slice "Slice s2" completed in .*\nMilestone "Engine" is complete: 1 slice\(s\) done\.$/) as string,
-      expect.stringMatching(/^Slice "Slice s3" completed in \w+\.\nYour queued batch has finished: 2 done, 0 held, 0 put back\.$/) as string,
+      expect.stringMatching(/^Slice "Slice s3" completed in \w+\.\nYour queued batch has finished in \w+: 2 done, 0 held, 0 put back\.$/) as string,
     ]);
   });
 
@@ -1530,8 +1522,8 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
   });
 
   test.each([
-    ['a whole milestone', ['s1', 's2', 's3'], /Milestone "Engine" is complete: 3 slice\(s\) done\.\nYour queued batch has finished: 3 done, 0 held, 0 put back\.$/],
-    ['part of a milestone', ['s1', 's2'], /^Slice "Slice s\d" completed in \w+\.\nYour queued batch has finished: 2 done, 0 held, 0 put back\.$/],
+    ['a whole milestone', ['s1', 's2', 's3'], /Milestone "Engine" is complete: 3 slice\(s\) done\.\nYour queued batch has finished in \w+: 3 done, 0 held, 0 put back\.$/],
+    ['part of a milestone', ['s1', 's2'], /^Slice "Slice s\d" completed in \w+\.\nYour queued batch has finished in \w+: 2 done, 0 held, 0 put back\.$/],
   ] as const)('a batch of %s sends one closing note', async (_case, names, note) => {
     const { e, mail, build, finished } = await leadEngine();
     await build(names);
@@ -1539,38 +1531,43 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
     await finished(...names);
 
     expect(mail()).toEqual([expect.stringMatching(note) as string]);
-    expect(e.mailed).toEqual(['lead']);
+    expect(e.mailed).toEqual([]);
   });
 
-  test("the owner's own builds mail no Lead", async () => {
+  test('owner and Lead queues close independently', async () => {
     const { e, mail, build, finished } = await leadEngine();
     standalone(e, 's1');
-    await build(['s1', 's2', 's3'], '');
+    await build(['s1'], '');
+    await build(['s2', 's3']);
     await e.connect();
     await finished('s1', 's2', 's3');
 
-    expect(mail()).toEqual([]);
+    expect(mail()).toHaveLength(2);
+    expect(mail()).toContainEqual(expect.stringMatching(/^Slice "Slice s1" completed in \w+\.$/));
+    expect(mail()).toContainEqual(expect.stringContaining('2 done, 0 held, 0 put back'));
+    expect(e.conn.prepare("SELECT kind FROM domain_events WHERE kind IN ('slice.completed','milestone.completed','batch.completed') ORDER BY kind").all())
+      .toEqual([{ kind: 'milestone.completed' }, { kind: 'slice.completed' }]);
   });
 
-  test('a hold wakes Lead at once, and the batch closes when the rest finishes', async () => {
+  test('a hold is included only when the rest finishes', async () => {
     const { e, mail, build, finished } = await leadEngine({ s1: 'docs', s2: 'docs' }, { build: [BLOCKED] });
     await build(['s1', 's2']);
     await e.connect();
     await finished('s2');
 
-    expect(mail()).toEqual([
-      expect.stringMatching(/held after .*Which way\?$/) as string,
-      expect.stringMatching(/completed in .*\nYour queued batch has finished: 1 done, 1 held, 0 put back\.$/) as string,
-    ]);
+    expect(mail()).toEqual([expect.stringContaining(`1 done, 1 held, 0 put back.\nHeld: Slice s1 (${ids.s1}): Which way?`)]);
   });
 
-  test('work queued behind a held slice, however indirectly, is stopped: the hold note closes the batch', async () => {
+  test('work queued behind a held slice, however indirectly, is stopped: one summary names every blocker', async () => {
     const { e, mail, build } = await leadEngine(ALL, { build: [BLOCKED] }, [['s2', 's1'], ['s3', 's2']]);
     await build(['s1', 's2', 's3']);
     await e.connect();
     await until(() => mail().length > 0);
 
-    expect(mail()).toEqual([expect.stringMatching(/Which way\?\nYour queued batch has finished: 0 done, 3 held, 0 put back\.$/) as string]);
+    expect(mail()).toHaveLength(1);
+    expect(mail()[0]).toContain('0 done, 3 held, 0 put back.');
+    expect(mail()[0]).toContain(`Slice s1 (${ids.s1}): Which way?`);
+    for (const name of ['s2', 's3'] as const) expect(mail()[0]).toContain(`Slice ${name} (${ids[name]}): Waiting on Slice s1 (${ids.s1}): Which way?`);
   });
 
   test.each(['put back', 'unqueued'] as const)('the last moving slice being %s closes the batch, unless a quota hold is still to be retried', async (how) => {
@@ -1585,19 +1582,18 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
       e.conn.prepare(`UPDATE slices SET ${other} WHERE id = ?`).run(ids.s2);
       await remove(e, 's3');
 
-      expect(mail()).toEqual(notes ? [expect.stringMatching(/was put back\.\nYour queued batch has finished: 2 done, 0 held, 1 put back\.$/) as string] : []);
-      expect(e.mailed).toHaveLength(notes);
+      expect(mail()).toEqual(notes ? [expect.stringMatching(/Your queued batch has finished in \w+: 2 done, 0 held, 1 put back\.$/) as string] : []);
+      expect(e.mailed).toEqual([]);
     }
   });
 
-  /** Never connected, so nothing starts: a slice's progress is written as the engine would have left it. */
-  const set = (e: Engine, name: Name, to: string): void => void e.conn.prepare(`UPDATE slices SET ${to} WHERE id = ?`).run(ids[name]);
   const putBack = (e: Engine, name: Name) => e.pipeline.handlers['pipeline.putBack']({ sliceId: ids[name] as never, reason: 'Not now' });
 
-  test('a held slice retried beside a newer batch closes both when it ends last', async () => {
+  test('a retried slice joins the newer batch and closes it when it ends last', async () => {
     const { e, mail, build } = await leadEngine();
     await build(['s1']);
-    set(e, 's1', "hold_code = 'needs_decision', hold_message = 'Which way?', hold_since = 1");
+    // The first wave closed on a single queued hold before the engine restarted.
+    e.conn.prepare("UPDATE slices SET batch_id = NULL, hold_code = 'needs_decision', hold_message = 'Which way?', hold_since = 1 WHERE id = ?").run(ids.s1);
     await build(['s2', 's3']);
     await e.pipeline.handlers['pipeline.retry']({ target: 'slice', sliceId: ids.s1 as never });
     await putBack(e, 's2');
@@ -1605,7 +1601,7 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
     expect(mail()).toEqual([]);
     await putBack(e, 's1');
 
-    expect(mail()).toEqual([expect.stringMatching(/finished: 0 done, 0 held, 3 put back\.$/) as string]);
+    expect(mail()).toEqual([expect.stringMatching(/finished in \w+: 0 done, 0 held, 3 put back\.$/) as string]);
   });
 
   test('a slice queued behind one queued later is closed with it', async () => {
@@ -1614,7 +1610,7 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
     await e.connect();
     await finished('s1', 's2');
 
-    expect(mail()).toEqual([expect.stringMatching(/^Slice "Slice s2" completed in \w+\.\nYour queued batch has finished: 2 done, 0 held, 0 put back\.$/) as string]);
+    expect(mail()).toEqual([expect.stringMatching(/^Slice "Slice s2" completed in \w+\.\nYour queued batch has finished in \w+: 2 done, 0 held, 0 put back\.$/) as string]);
   });
 
   test("Lead's own stop of the last moving slice closes the batch, with no hold note", async () => {
@@ -1626,8 +1622,8 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
     expect(mail()).toEqual([]);
     await e.pipeline.handlers['pipeline.stop']({ target: 'slice', sliceId: ids.s3 as never, actor: 'lead' });
 
-    expect(mail()).toEqual(['Slice "Slice s3" was stopped.\nYour queued batch has finished: 2 done, 1 held, 0 put back.']);
-    expect(e.mailed).toEqual(['lead']);
+    expect(mail()).toEqual([expect.stringContaining(`2 done, 1 held, 0 put back.\nHeld: Slice s3 (${ids.s3}): Stopped by Lead`)]);
+    expect(e.mailed).toEqual([]);
   });
 });
 

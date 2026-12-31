@@ -46,39 +46,51 @@ function harness(script: Parameters<typeof scriptedAdapters>[0] = {}, slug = 'do
   const mail = () => (conn.prepare('SELECT body FROM agent_mail ORDER BY id').all() as { body: string }[]).map(({ body }) => body);
   const build = () => pipeline.handlers['pipeline.build']({ target: 'slice', sliceId: 's1' as never, leadSessionId: 'lead' as never });
   const stop = (actor?: 'lead') => pipeline.handlers['pipeline.stop']({ target: 'slice', sliceId: 's1' as never, ...(actor ? { actor } : {}) });
-  const reaches = (done: () => boolean) => vi.waitFor(() => expect(done()).toBe(true), { interval: 1 });
+  const reaches = async (done: () => boolean) => {
+    for (let turn = 0; turn < 100 && !done(); turn++) await new Promise(resolve => setImmediate(resolve));
+    expect(done()).toBe(true);
+  };
   const held = () => reaches(() => sliceRow(conn, 's1').hold !== null);
   return { conn, pipeline, clock, snapshots, woken, mail, build, stop, reaches, held };
 }
 
-describe('a slice outcome is mailed by the transaction that makes it', () => {
+describe('only closing results reach the Lead outbox', () => {
   test.each([
-    ['completion', {}, 'docs', /completed in/],
-    ['a step that needs a decision', { build: [BLOCKED] }, 'docs', /held after .*Which way\?/],
-    ['an owner gate', {}, 'gate-last', /Waiting for your approval at/],
-    ['a queued slice that cannot start', {}, 'empty', /has no step turned on/],
-  ])('%s: once, woken, and never again on another drive', async (_case, script, slug, body) => {
-    const h = harness(script as Parameters<typeof scriptedAdapters>[0], slug);
+    ['completion', {}, 'docs', true],
+    ['a step that needs a decision', { build: [BLOCKED] }, 'docs', false],
+    ['an owner gate', {}, 'gate-last', false],
+    ['a queued slice that cannot start', {}, 'empty', false],
+  ])('%s stays settled across another drive', async (_case, script, slug, completed) => {
+    const h = harness(script, slug);
     await h.build();
-    await h.reaches(() => h.mail().length > 0);
+    if (completed) await h.reaches(() => sliceRow(h.conn, 's1').state === 'completed');
+    else await h.held();
     h.pipeline.carryOn();
     (h.pipeline as unknown as { drive(id: string): void }).drive('s1');
 
     await h.pipeline.close();
-    expect(h.mail()).toEqual([expect.stringMatching(body) as string]);
-    expect(h.woken).toEqual(['lead']);
+    expect(h.mail()).toEqual(completed ? [expect.stringContaining('completed in')] : []);
+    expect(h.woken).toEqual([]);
   });
 
-  test('a slice whose next step has no quota left is held and mailed', async () => {
+  test('a slice whose next step has no quota left stays in its batch until recovery', async () => {
     const steps = scriptedAdapters().adapters;
     const h = harness({}, 'bugfix', {
       ...steps,
-      agent: { run: (context) => (h.snapshots.quota = { subscriptions: [subscription('claude', 100)] } as never, steps.agent.run(context)) },
+      agent: { run: (context) => {
+        if (context.step.step_name === 'build') h.snapshots.quota = { subscriptions: [subscription('claude', 100)] } as never;
+        return steps.agent.run(context);
+      } },
     });
     await h.build();
     await h.held();
 
     expect(sliceRow(h.conn, 's1').hold?.code).toBe('quota');
+    expect(h.mail()).toHaveLength(0);
+    expect(h.conn.prepare('SELECT batch_id FROM slices').get()?.batch_id).toBeTruthy();
+    h.snapshots.quota = { subscriptions: [subscription('claude', 0)] } as never;
+    h.pipeline.resume();
+    await h.reaches(() => sliceRow(h.conn, 's1').state === 'completed');
     expect(h.mail()).toHaveLength(1);
   });
 
@@ -91,29 +103,32 @@ describe('a slice outcome is mailed by the transaction that makes it', () => {
 
     expect(sliceRow(h.conn, 's1').state).toBe('active');
     expect(h.conn.prepare("SELECT count(*) AS n FROM pipeline_events WHERE to_state = 'completed'").get()).toEqual({ n: 0 });
+    expect(h.conn.prepare('SELECT kind FROM domain_events').all()).toEqual([]);
+    expect(h.conn.prepare('SELECT batch_id FROM slices').get()?.batch_id).toBeTruthy();
     expect([h.mail(), h.woken]).toEqual([[], []]);
   });
 
-  test('a retried slice that is held again is a new report; accepting it through to completion reports that too', async () => {
+  test('repeated holds stay quiet and acceptance reports completion once', async () => {
     const h = harness({ build: [BLOCKED, BLOCKED] });
     await h.build();
     await h.held();
     h.clock.add(1);
     await h.pipeline.handlers['pipeline.retry']({ target: 'slice', sliceId: 's1' as never });
-    await h.reaches(() => h.mail().length === 2);
+    await h.held();
+    expect(h.mail()).toEqual([]);
 
     await h.pipeline.handlers['pipeline.resolve']({ of: 'held', settle: 'accept', sliceId: 's1' as never } as never);
     await h.reaches(() => sliceRow(h.conn, 's1').state === 'completed');
-    expect(h.mail()).toEqual([expect.stringContaining('held'), expect.stringContaining('held'), expect.stringContaining('completed')]);
+    expect(h.mail()).toEqual([expect.stringContaining('completed')]);
   });
 
-  test.each([[undefined, 1], ['lead' as const, 0]])('a stop by %s mails %i report', async (actor, reports) => {
+  test.each([undefined, 'lead'] as const)('a single stop by %s stays quiet', async (actor) => {
     const h = harness({ build: ['hang'] });
     await h.build();
     await h.reaches(() => sliceRow(h.conn, 's1').state === 'active');
     await h.stop(actor);
 
-    expect(h.mail()).toHaveLength(reports);
+    expect(h.mail()).toHaveLength(0);
   });
 
   test.each([true, false])("the owner's own gate answer (approve %s) is not reported back", async (approve) => {
@@ -123,6 +138,6 @@ describe('a slice outcome is mailed by the transaction that makes it', () => {
     await h.pipeline.handlers['pipeline.resolve']({ of: 'gate', sliceId: 's1' as never, approve });
     await h.pipeline.close();
 
-    expect(h.mail()).toHaveLength(1);
+    expect(h.mail()).toHaveLength(0);
   });
 });
