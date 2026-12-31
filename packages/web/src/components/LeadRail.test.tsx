@@ -78,7 +78,7 @@ test('a card about a Lead message goes to it, with no button to open the chat', 
     <LeadRail {...props} leadChats={[PLAN]}
       onOpenMessage={(id, ordinal) => void opened.push([id, ordinal])} />,
   );
-  const question = report('31', { kind: 'question', occurrence: '10:1', ordinal: 12, title: 'Which view first?', actions: [{ verb: 'answer', label: 'Answer', cardId: 31 }, { verb: 'open', label: 'Open chat' }] });
+  const question = report('31', { kind: 'question', alertKey: 'highQuestion', canDismiss: false, occurrence: '10:1', ordinal: 12, title: 'Which view first?', actions: [{ verb: 'answer', label: 'Answer', cardId: 31 }, { verb: 'open', label: 'Open chat' }] });
   await wire.show('inbox', { ...inbox, items: [...inbox.items, question] });
   const openButtons = () => Array.from(document.querySelectorAll('button')).filter((each) => each.textContent === 'Open chat');
   expect(openButtons()).toHaveLength(1); // only the chat that is not one of Lead's keeps its button
@@ -91,8 +91,8 @@ test('a card about a Lead message goes to it, with no button to open the chat', 
 test('Open on a waiting or failed playbook opens it over Lead, its chat open or none, closing the phone sheet first', async () => {
   const runs = ['88888888-8888-4777-8666-555555555555', '99999999-8888-4777-8666-555555555555'] as RunId[];
   const items = [
-    report(runs[0]!, { kind: 'playbook', runId: runs[0], occurrence: 'Waiting:1', actions: [{ verb: 'open', label: 'Open' }] }),
-    report(runs[1]!, { kind: 'playbook', runId: runs[1], occurrence: 'Failed:1', sessionId: undefined, actions: [{ verb: 'retry', label: 'Open' }] }),
+    report(runs[0]!, { kind: 'playbook', alertKey: 'highApproval', canDismiss: false, runId: runs[0], occurrence: 'Waiting:1', actions: [{ verb: 'open', label: 'Open' }] }),
+    report(runs[1]!, { kind: 'playbook', alertKey: 'highFailedRun', runId: runs[1], occurrence: 'Failed:1', sessionId: undefined, actions: [{ verb: 'retry', label: 'Open' }] }),
   ];
   const told: string[] = [];
   const pressAll = () => Array.from(document.querySelectorAll('button')).filter((each) => each.textContent === 'Open').forEach((each) => act(() => each.click()));

@@ -143,7 +143,7 @@ test('the Inbox filters by project or Host, groups what waits by type, and triag
   await wire.show('globalInbox', {
     host: { items: [{ item: card('Sign in again', 'high', { kind: 'sign_in', alertKey: 'highSignIn' }) }], snoozed: [] },
     projects: [
-      { projectId: 'p1', syncedAt: 1, stale: false, counts: { high: 3 }, items: [card('Pick a day', 'high', { kind: 'slice', alertKey: 'highHeldBuild' }), card('Quiet one', 'low', { readAt: 1, alertKey: 'highSignIn' })] },
+      { projectId: 'p1', syncedAt: 1, stale: false, counts: { high: 3 }, items: [card('Pick a day', 'high', { kind: 'slice', alertKey: 'highHeldBuild' }), card('Quiet one', 'low', { kind: 'sign_in', readAt: 1, alertKey: 'highSignIn' })] },
       { projectId: 'p2', syncedAt: 1, stale: true, counts: { high: 1 }, items: [card('Ship it', 'high', { kind: 'release', alertKey: 'highRelease' })] },
     ],
   });

@@ -1315,7 +1315,7 @@ test('clicking a reply or reminder card in the Inbox jumps to and highlights its
   screen.flush();
   const card = (entityId: string, sessionId: string, title: string, occurrence: string) => ({
     kind: 'chat', entityId, occurrence, title, subtitle: 'New reply', occurredAt: 1, readAt: null, sessionId,
-    priority: 'normal', badge: 'Reply', canDismiss: true, canSnooze: true, alertKey: 'highFailedRun', actions: [{ verb: 'open', label: 'Open chat' }],
+    priority: 'normal', badge: 'Reply', canDismiss: true, canSnooze: true, alertKey: 'highReminder', actions: [{ verb: 'open', label: 'Open chat' }],
   });
   screen.say({ type: 'view.patch', subId: screen.subOf('inbox'), rev: 1, view: { name: 'inbox', value: {
     items: [card('stored', CHAT, 'Newest reply', '92'), card(CHAT, CHAT, 'Colour reply', '13'), card(FRESH, FRESH, 'Release reply', '24')], counts: { high: 0, normal: 0, low: 0 }, more: [], snoozed: [],
