@@ -10,7 +10,7 @@ import { count, migratedProjectDb, seedProject } from './fixture';
 
 const TABLES = [
   ...['milestones', 'slices', 'slice_dependencies', 'slice_checklist', 'acceptance_checks'],
-  ...['runs', 'step_dispatches', 'pipeline_runtime', 'pipeline_events'],
+  ...['runs', 'step_dispatches', 'pipeline_runtime', 'pipeline_events', 'domain_events', 'event_deliveries'],
   ...['sessions', 'turns', 'items', 'item_blobs', 'agent_mail'],
   ...['worktrees', 'check_runs', 'file_changes', 'releases'],
   ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations', 'project_checks', 'chat_reminders', 'architecture_snapshots', 'architecture_suppressions', 'architecture_audit_slots'],
@@ -20,7 +20,7 @@ const TABLES = [
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-test('project.db migrates once, idempotently, into 43 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
+test('project.db migrates once, idempotently, into strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
   dir = mkdtempSync(join(tmpdir(), 'relay-project-'));
   const path = join(dir, 'project.db');
 
@@ -91,6 +91,7 @@ test('project.db migrates once, idempotently, into 43 strict tables and one FTS5
     { version: 58, name: 'external_links' },
     { version: 59, name: 'project_setup' },
     { version: 60, name: 'drop_setup_pending' },
+    { version: 61, name: 'domain_events' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);

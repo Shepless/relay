@@ -59,6 +59,7 @@ import checkAtMergeInFlight from './057_check_at_merge_in_flight';
 import externalLinks from './058_external_links';
 import projectSetup from './059_project_setup';
 import dropSetupPending from './060_drop_setup_pending';
+import domainEvents from './061_domain_events';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -122,4 +123,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 58, name: 'external_links', sql: externalLinks },
   { version: 59, name: 'project_setup', sql: projectSetup },
   { version: 60, name: 'drop_setup_pending', sql: dropSetupPending },
+  { version: 61, name: 'domain_events', sql: domainEvents },
 ];
