@@ -1,6 +1,6 @@
 import {
   ciFingerprint, conflictFingerprint, GITHUB_PR_DETAIL_QUERY, GITHUB_VIEWER_PULLS_QUERY, parsePrDetailResponse, parsePrStatusResponse, parseViewerPullsResponse,
-  prStatusQuery, reviewFingerprint,
+  prStatusQuery, reviewFingerprint, sanitizeGithubText,
   settleConflict, type GithubPrDetail, type GithubWebhookTarget, type GithubPrStatus,
 } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
@@ -55,8 +55,29 @@ const DISCOVER_PAGES = 3;
 const DISCOVER_PAGE_SIZE = 100;
 /** Below this many GitHub points left, discovery waits for the reset so the status checks of owned pull requests keep their budget. */
 const DISCOVER_MIN_BUDGET = 500;
-const DETAIL_ITEMS = 5;
-const DETAIL_BODY = 240;
+const SUMMARY_VERSION = 1;
+const SUMMARY_MAX_BYTES = 4_096;
+/** Room reserved for GithubPullsStore's `alertTimes` (3 MAX_SAFE_INTEGER timestamps = 93 bytes). */
+const ALERT_TIMES_RESERVE_BYTES = 96;
+const SUMMARY_BUDGET_BYTES = SUMMARY_MAX_BYTES - ALERT_TIMES_RESERVE_BYTES;
+const MAX_GROUPS = 3;
+const MAX_ITEMS = 5;
+const MAX_FAILED_CHECKS = 3;
+const MAX_ANNOTATIONS = 2;
+const MAX_TITLE_CHARS = 140;
+const MAX_PATH_CHARS = 160;
+const MAX_NAME_CHARS = 80;
+const MAX_BODY_CHARS = 240;
+const MAX_ANNOTATION_CHARS = 200;
+const MAX_ID_CHARS = 96;
+const MAX_LOGIN_CHARS = 64;
+const MAX_TIME_CHARS = 40;
+const MAX_LEVEL_CHARS = 24;
+const MAX_VERDICT_CHARS = 32;
+const MAX_REVIEW_DECISION_CHARS = 32;
+const MAX_URL_CHARS = 512;
+const REPO_PART_RE = /^[A-Za-z0-9_.-]+$/;
+const ACTIONS_PATH_RE = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/actions\/runs\/([1-9]\d*)(?:\/job\/([1-9]\d*))?$/;
 
 type Due = ReturnType<GlobalStore['githubPulls']['listDue']>[number];
 
@@ -248,20 +269,23 @@ export class GithubWatcher {
     // a closed or merged pull request nobody's slice owns has nothing left to watch; a linked one waits for its project's report
     const { ci, review, conflict } = fingerprints(status, conflicting);
     const changed = ci !== due.ci || review !== due.review || conflict !== due.conflict;
-    const fetched = await this.detailFor(repo, due, prior.detail, changed && (ci ?? review ?? conflict) !== null, changed);
+    const fetched = await this.detailFor(repo, due, prior, changed && (ci ?? review ?? conflict) !== null, changed);
     if ('stop' in fetched) return fetched.stop ? 'stop' : 'continue';
-    const { detail } = fetched;
+    const { detail, legacy } = fetched;
     const { nextAt, finalAt } = this.nextCheck(due, open, prior.finalAt);
+    const summary = encodeSummary(repo, due.prNumber, status, conflicting, detail, finalAt, legacy);
     const queued = store.githubPulls.recordObservation(due.projectId, due.prNumber, {
-      headSha: status.headOid, ci, review, conflict, summary: { conflicting, state: status.state, detail, finalAt },
+      headSha: status.headOid, ci, review, conflict, summary,
       nextAt,
     }, { identity: due.identity, baselineReview: isHistory(due, status) });
     return queued ? 'queued' : 'continue';
   }
 
   /** The alert detail to keep: fetched when a fingerprint moved to something alertable, else kept or cleared. `stop` says whether the failure was a rate limit that holds back the rest of the batch. */
-  private async detailFor(repo: string, due: Due, prior: unknown, alertable: boolean, changed: boolean): Promise<{ detail: unknown } | { stop: boolean }> {
-    if (!alertable) return { detail: changed ? null : prior };
+  private async detailFor(
+    repo: string, due: Due, prior: ParsedSummary, alertable: boolean, changed: boolean,
+  ): Promise<{ detail: SummaryDetail | Record<string, unknown> | null; legacy: boolean } | { stop: boolean }> {
+    if (!alertable) return changed ? { detail: null, legacy: false } : { detail: prior.detail, legacy: prior.legacy };
     const reply = await this.ask(repo, GITHUB_PR_DETAIL_QUERY, due.prNumber);
     const parsed = reply.ok ? parsePrDetailResponse(reply.value) : reply;
     if (!parsed.ok) {
@@ -269,7 +293,7 @@ export class GithubWatcher {
       this.fail([due], parsed, reply.resetAt);
       return { stop: parsed.code === 'rate_limited' };
     }
-    return { detail: summarize(parsed.value) };
+    return { detail: summarize(repo, parsed.value), legacy: false };
   }
 
   private nextCheck(due: Due, open: boolean, pending: number): { nextAt: number; finalAt?: number } {
@@ -303,8 +327,11 @@ export class GithubWatcher {
   /** GitHub does not show this pull request: nothing to alert about; its project's next report drops or revives it. */
   private gone(due: Due): void {
     const { store, now } = this.options;
+    const prUrl = derivePullUrl(due.repo, due.prNumber);
     store.githubPulls.recordObservation(due.projectId, due.prNumber, {
-      headSha: null, ci: null, review: null, conflict: null, summary: { conflicting: null, state: 'GONE', detail: null }, nextAt: now() + GONE_POLL_MS,
+      headSha: null, ci: null, review: null, conflict: null,
+      summary: { v: SUMMARY_VERSION, conflicting: null, state: 'GONE', ...(prUrl ? { prUrl } : {}), detail: null },
+      nextAt: now() + GONE_POLL_MS,
     }, { identity: due.identity });
   }
 
@@ -358,25 +385,547 @@ function fingerprints(status: GithubPrStatus, conflicting: boolean | null): { ci
   return { ci: ciFingerprint(status), review: reviewFingerprint(status), conflict: conflictFingerprint({ headOid: status.headOid, conflicting }) };
 }
 
-function parseSummary(json: string): { conflicting: boolean | null; detail: unknown; finalAt: number } {
+interface SummaryAnnotation {
+  path?: string;
+  line?: number;
+  level: string;
+  message: string;
+  excerpted?: true;
+}
+
+interface SummaryFailedCheck {
+  name: string;
+  checkId?: number;
+  url?: string;
+  annotations: SummaryAnnotation[];
+  totalAnnotations?: number;
+  truncated?: true;
+}
+
+interface SummaryGroup {
+  kind: 'review' | 'thread' | 'comment';
+  threadId?: string;
+  path?: string;
+  line?: number;
+  startLine?: number;
+  outdated?: true;
+  totalMessages?: number;
+  partial?: true;
+}
+
+interface SummaryItem {
+  id: string;
+  g: number;
+  at: string;
+  editedAt?: string;
+  author: { login: string; role?: 'team' | 'bot' | 'outsider' };
+  verdict?: string;
+  body: string;
+  excerpted?: true;
+}
+
+interface SummaryDetail {
+  title: string;
+  focusId?: string;
+  checksPartial?: true;
+  activityPartial?: true;
+  partial?: true;
+  totalFailedChecks?: number;
+  totalGroups?: number;
+  totalItems?: number;
+  failedChecks: SummaryFailedCheck[];
+  groups: SummaryGroup[];
+  items: SummaryItem[];
+}
+
+interface SummaryEnvelope {
+  v?: number;
+  state: GithubPrStatus['state'] | 'GONE';
+  conflicting: boolean | null;
+  finalAt?: number;
+  prUrl?: string;
+  draft?: boolean;
+  checks?: Exclude<GithubPrStatus['checks'], 'UNKNOWN'>;
+  review?: string;
+  conflictCertain?: boolean;
+  latest?: { id: string; at: string; editedAt?: string };
+  checksPartial?: true;
+  activityPartial?: true;
+  detail: SummaryDetail | Record<string, unknown> | null;
+}
+
+interface ParsedSummary {
+  conflicting: boolean | null;
+  detail: SummaryDetail | Record<string, unknown> | null;
+  legacy: boolean;
+  finalAt: number;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isV1Detail = (v: unknown): v is SummaryDetail => isRecord(v) && Array.isArray(v.failedChecks) && Array.isArray(v.groups) && Array.isArray(v.items);
+const positiveInt = (v: unknown): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined);
+const utf8Bytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), 'utf8');
+
+function clipCodePoints(text: string, maxChars: number): { value: string; truncated: boolean } {
+  if (maxChars <= 0) return { value: '', truncated: text.length > 0 };
+  const chars = [...text];
+  if (chars.length <= maxChars) return { value: text, truncated: false };
+  return { value: chars.slice(0, maxChars).join(''), truncated: true };
+}
+
+function sanitizeText(raw: unknown, maxChars: number): { value: string; truncated: boolean } {
+  if (typeof raw !== 'string') return { value: '', truncated: false };
+  return clipCodePoints(sanitizeGithubText(raw), maxChars);
+}
+
+function sanitizePath(raw: unknown, maxChars = MAX_PATH_CHARS): { value: string; truncated: boolean } {
+  if (typeof raw !== 'string') return { value: '', truncated: false };
+  const clean = sanitizeGithubText(raw).replace(/[\t\n]+/g, ' ').replace(/\\/g, '/').trim();
+  return clipCodePoints(clean, maxChars);
+}
+
+function validRepoParts(repo: string): readonly [string, string] | null {
+  const parts = repo.split('/');
+  if (parts.length !== 2) return null;
+  const [owner, name] = parts;
+  if (!owner || !name || owner === '.' || owner === '..' || name === '.' || name === '..') return null;
+  if (!REPO_PART_RE.test(owner) || !REPO_PART_RE.test(name)) return null;
+  return [owner.toLowerCase(), name.toLowerCase()];
+}
+
+function derivePullUrl(repo: string, prNumber: number): string | null {
+  const parts = validRepoParts(repo);
+  if (!parts || !Number.isSafeInteger(prNumber) || prNumber <= 0) return null;
+  return `https://github.com/${parts[0]}/${parts[1]}/pull/${prNumber}`;
+}
+
+function parseSafeGithubUrl(raw: unknown): URL | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed === '' || trimmed.length > MAX_URL_CHARS) return null;
   try {
-    const value = JSON.parse(json) as { conflicting?: unknown; detail?: unknown; finalAt?: unknown };
-    return {
-      finalAt: typeof value.finalAt === 'number' ? value.finalAt : 0,
-      conflicting: typeof value.conflicting === 'boolean' ? value.conflicting : null, detail: value.detail ?? null,
-    };
+    const parsed = new URL(trimmed);
+    const ok = parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'github.com'
+      && parsed.port === '' && parsed.username === '' && parsed.password === '' && parsed.search === '' && parsed.hash === '';
+    return ok ? parsed : null;
   } catch {
-    return { conflicting: null, detail: null, finalAt: 0 };
+    return null;
   }
 }
 
-/** The part of a pull request's detail kept for the alert text: failed checks and the newest conversation items, kept short. */
-function summarize(detail: GithubPrDetail): unknown {
+/** Accepts only HTTPS GitHub Actions run/job links for the trusted repository; never fabricates URLs from check IDs. */
+function validateActionsUrl(raw: unknown, repo: string): string | null {
+  const parts = validRepoParts(repo);
+  const parsed = parts ? parseSafeGithubUrl(raw) : null;
+  const match = parsed ? ACTIONS_PATH_RE.exec(parsed.pathname) : null;
+  if (!parts || !match) return null;
+  const [, owner, name, runId, jobId] = match;
+  if (owner!.toLowerCase() !== parts[0] || name!.toLowerCase() !== parts[1]) return null;
+  const base = `https://github.com/${parts[0]}/${parts[1]}/actions/runs/${runId}`;
+  return jobId === undefined ? base : `${base}/job/${jobId}`;
+}
+
+function parseSummary(json: string): ParsedSummary {
+  try {
+    const value: unknown = JSON.parse(json);
+    if (!isRecord(value)) return { conflicting: null, detail: null, legacy: false, finalAt: 0 };
+    const finalAt = typeof value.finalAt === 'number' && Number.isFinite(value.finalAt) && value.finalAt > 0 ? value.finalAt : 0;
+    const conflicting = typeof value.conflicting === 'boolean' ? value.conflicting : null;
+    if (value.v === SUMMARY_VERSION) {
+      return { conflicting, detail: isV1Detail(value.detail) ? value.detail : null, legacy: false, finalAt };
+    }
+    // Unsupported future versions or malformed detail objects fall back safely without triggering extra reads.
+    if (value.v !== undefined) return { conflicting, detail: null, legacy: false, finalAt };
+    return { conflicting, detail: isRecord(value.detail) ? value.detail : null, legacy: isRecord(value.detail), finalAt };
+  } catch {
+    return { conflicting: null, detail: null, legacy: false, finalAt: 0 };
+  }
+}
+
+const activityOf = (item: { at: string; editedAt: string | null }): string => (item.editedAt && item.editedAt > item.at ? item.editedAt : item.at);
+
+function compareByActivity(a: { id: string; at: string; editedAt: string | null }, b: { id: string; at: string; editedAt: string | null }): number {
+  const aa = activityOf(a);
+  const ab = activityOf(b);
+  return aa === ab ? a.id.localeCompare(b.id) : aa.localeCompare(ab);
+}
+
+const annotationRank = (level: string): number => (level === 'FAILURE' ? 0 : level === 'WARNING' ? 1 : 2);
+type RawDetailItem = GithubPrDetail['items'][number];
+interface GroupBucket { key: string; sample: RawDetailItem; messages: RawDetailItem[]; latest: RawDetailItem }
+const groupKeyOf = (item: RawDetailItem): string => (item.kind === 'thread' ? `thread:${item.thread?.id || item.path || item.id}` : `${item.kind}:${item.id}`);
+const optional = <K extends string, V>(key: K, value: V | null | undefined | '' | false): Partial<Record<K, Exclude<V, null | undefined | '' | false>>> =>
+  (value === null || value === undefined || value === '' || value === false ? {} : { [key]: value }) as Partial<Record<K, Exclude<V, null | undefined | '' | false>>>;
+
+function summarizeAnnotations(raw: GithubPrDetail['failedChecks'][number]['annotations']): { annotations: SummaryAnnotation[]; truncated: boolean } {
+  const ranked = raw
+    .map((a, index) => ({ a, index, level: sanitizeText(a.level, MAX_LEVEL_CHARS).value || 'FAILURE' }))
+    .sort((x, y) => annotationRank(x.level) - annotationRank(y.level) || x.index - y.index);
+  let truncated = ranked.length > MAX_ANNOTATIONS;
+  const annotations = ranked.slice(0, MAX_ANNOTATIONS).map((entry) => {
+    const path = sanitizePath(entry.a.path);
+    const message = sanitizeText(entry.a.message, MAX_ANNOTATION_CHARS);
+    truncated ||= path.truncated || message.truncated;
+    return {
+      ...optional('path', path.value),
+      ...optional('line', positiveInt(entry.a.line)),
+      level: entry.level,
+      message: message.value,
+      ...optional('excerpted', message.truncated ? (true as const) : false),
+    };
+  });
+  return { annotations, truncated };
+}
+
+function summarizeCheck(repo: string, check: GithubPrDetail['failedChecks'][number]): { check: SummaryFailedCheck; truncated: boolean } {
+  const name = sanitizeText(check.name, MAX_NAME_CHARS);
+  const { annotations, truncated: annTruncated } = summarizeAnnotations(check.annotations);
+  const truncated = name.truncated || annTruncated;
   return {
-    title: detail.title,
-    failedChecks: detail.failedChecks.map((c) => ({ name: c.name, url: c.url, annotations: c.annotations.slice(0, 3) })),
-    items: detail.items.slice(-DETAIL_ITEMS).map((i) => ({ id: i.id, kind: i.kind, path: i.path, at: i.at, author: i.author, body: i.body.slice(0, DETAIL_BODY) })),
+    truncated,
+    check: {
+      name: name.value,
+      ...optional('checkId', positiveInt(check.runId)),
+      ...optional('url', validateActionsUrl(check.url, repo)),
+      annotations,
+      ...optional('totalAnnotations', check.annotations.length > MAX_ANNOTATIONS ? check.annotations.length : undefined),
+      ...optional('truncated', truncated ? (true as const) : false),
+    },
   };
+}
+
+function groupDetailItems(items: readonly RawDetailItem[], focusKey: string | null): GroupBucket[] {
+  const byKey = new Map<string, GroupBucket>();
+  for (const item of items) {
+    const key = groupKeyOf(item);
+    const bucket = byKey.get(key);
+    if (!bucket) byKey.set(key, { key, sample: item, messages: [item], latest: item });
+    else {
+      bucket.messages.push(item);
+      if (compareByActivity(item, bucket.latest) > 0) bucket.latest = item;
+    }
+  }
+  return [...byKey.values()].sort((a, b) => {
+    const focusDiff = Number(b.key === focusKey) - Number(a.key === focusKey);
+    return focusDiff !== 0 ? focusDiff : compareByActivity(b.latest, a.latest);
+  });
+}
+
+function pickDetailItems(keptBuckets: readonly GroupBucket[], focus: RawDetailItem | undefined, focusKey: string | null): Map<string, RawDetailItem[]> {
+  const chosen = new Map<string, RawDetailItem[]>();
+  const usedIds = new Set<string>();
+  const add = (bucket: GroupBucket, item: RawDetailItem): void => {
+    if (usedIds.has(item.id) || usedIds.size >= MAX_ITEMS) return;
+    usedIds.add(item.id);
+    const list = chosen.get(bucket.key) ?? [];
+    list.push(item);
+    chosen.set(bucket.key, list);
+  };
+  // Reserve the triggering message first, then one anchor per other kept group, then replies in the triggering group.
+  const focusBucket = focus && focusKey ? keptBuckets.find((b) => b.key === focusKey) : undefined;
+  if (focus && focusBucket) add(focusBucket, focus);
+  for (const bucket of keptBuckets) if (bucket.key !== focusKey) add(bucket, bucket.latest);
+  for (const bucket of keptBuckets) for (const msg of [...bucket.messages].reverse()) add(bucket, msg);
+  return chosen;
+}
+
+function threadGroupMeta(sample: RawDetailItem): { fields: Partial<SummaryGroup>; truncated: boolean } {
+  if (sample.kind !== 'thread' || !sample.thread) return { fields: {}, truncated: false };
+  const threadId = sample.thread.id ? sanitizeText(sample.thread.id, MAX_ID_CHARS) : null;
+  const line = positiveInt(sample.thread.line);
+  const startLine = positiveInt(sample.thread.startLine);
+  return {
+    truncated: threadId?.truncated === true,
+    fields: {
+      ...optional('threadId', threadId?.value),
+      ...optional('line', line),
+      ...optional('startLine', startLine !== line ? startLine : undefined),
+      ...optional('outdated', sample.thread.outdated ? (true as const) : false),
+    },
+  };
+}
+
+function buildSummaryGroup(bucket: GroupBucket, partialGroup: boolean): { group: SummaryGroup; truncated: boolean } {
+  const path = sanitizePath(bucket.sample.path);
+  const thread = threadGroupMeta(bucket.sample);
+  return {
+    truncated: path.truncated || thread.truncated || partialGroup,
+    group: {
+      kind: bucket.sample.kind,
+      ...thread.fields,
+      ...optional('path', path.value),
+      ...optional('totalMessages', partialGroup ? bucket.messages.length : undefined),
+      ...optional('partial', partialGroup ? (true as const) : false),
+    },
+  };
+}
+
+function buildSummaryItem(msg: RawDetailItem, groupIndex: number): { item: SummaryItem; truncated: boolean } {
+  const id = sanitizeText(msg.id, MAX_ID_CHARS);
+  const at = sanitizeText(msg.at, MAX_TIME_CHARS);
+  const editedAt = msg.editedAt ? sanitizeText(msg.editedAt, MAX_TIME_CHARS).value : '';
+  const login = sanitizeText(msg.author.login, MAX_LOGIN_CHARS);
+  const verdict = msg.verdict ? sanitizeText(msg.verdict, MAX_VERDICT_CHARS).value : '';
+  const body = sanitizeText(msg.body, MAX_BODY_CHARS);
+  return {
+    truncated: id.truncated || body.truncated || login.truncated,
+    item: {
+      id: id.value,
+      g: groupIndex,
+      at: at.value,
+      ...optional('editedAt', editedAt),
+      author: { login: login.value || 'ghost', role: msg.author.kind },
+      ...optional('verdict', verdict),
+      body: body.value,
+      ...optional('excerpted', body.truncated ? (true as const) : false),
+    },
+  };
+}
+
+function sortItemsFocusLast(items: SummaryItem[], focusId: string | undefined): void {
+  // Keep chronological order with the triggering message last so subtitle readers using `.at(-1)` show the right comment.
+  items.sort((a, b) => {
+    const focusDiff = Number(focusId !== undefined && a.id === focusId) - Number(focusId !== undefined && b.id === focusId);
+    return focusDiff !== 0 ? focusDiff : a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
+  });
+}
+
+function summarizeConversation(detail: GithubPrDetail): {
+  groups: SummaryGroup[]; items: SummaryItem[]; focusId: string | undefined;
+  totalGroups: number; totalItems: number; partial: boolean;
+} {
+  const focus = (detail.latestReview ? detail.items.find((i) => i.id === detail.latestReview!.id) : undefined)
+    ?? [...detail.items].sort(compareByActivity).at(-1);
+  const focusKey = focus ? groupKeyOf(focus) : null;
+  const sortedBuckets = groupDetailItems(detail.items, focusKey);
+  const keptBuckets = sortedBuckets.slice(0, MAX_GROUPS);
+  const chosen = pickDetailItems(keptBuckets, focus, focusKey);
+  const groups: SummaryGroup[] = [];
+  const items: SummaryItem[] = [];
+  let partial = sortedBuckets.length > MAX_GROUPS;
+  for (const bucket of keptBuckets) {
+    const msgs = chosen.get(bucket.key);
+    if (!msgs?.length) continue;
+    const builtGroup = buildSummaryGroup(bucket, msgs.length < bucket.messages.length);
+    partial ||= builtGroup.truncated;
+    const groupIndex = groups.push(builtGroup.group) - 1;
+    for (const msg of msgs) {
+      const builtItem = buildSummaryItem(msg, groupIndex);
+      partial ||= builtItem.truncated;
+      items.push(builtItem.item);
+    }
+  }
+  const focusId = focus ? sanitizeText(focus.id, MAX_ID_CHARS).value : undefined;
+  sortItemsFocusLast(items, focusId);
+  partial ||= items.length < detail.items.length;
+  return { groups, items, focusId, totalGroups: sortedBuckets.length, totalItems: detail.items.length, partial };
+}
+
+/** Compact, prioritized summary of a pull request's failing checks and review conversation. */
+function summarize(repo: string, detail: GithubPrDetail): SummaryDetail {
+  const title = sanitizeText(detail.title, MAX_TITLE_CHARS);
+  const checkResults = detail.failedChecks.slice(0, MAX_FAILED_CHECKS).map((c) => summarizeCheck(repo, c));
+  const conv = summarizeConversation(detail);
+  const partial = title.truncated || detail.checksPartial || detail.activityPartial || detail.failedChecks.length > MAX_FAILED_CHECKS
+    || checkResults.some((r) => r.truncated) || conv.partial;
+  return {
+    title: title.value,
+    ...optional('focusId', conv.focusId),
+    ...optional('checksPartial', detail.checksPartial ? (true as const) : false),
+    ...optional('activityPartial', detail.activityPartial ? (true as const) : false),
+    ...optional('partial', partial ? (true as const) : false),
+    ...optional('totalFailedChecks', detail.failedChecks.length > MAX_FAILED_CHECKS ? detail.failedChecks.length : undefined),
+    ...optional('totalGroups', conv.totalGroups > MAX_GROUPS ? conv.totalGroups : undefined),
+    ...optional('totalItems', conv.items.length < conv.totalItems ? conv.totalItems : undefined),
+    failedChecks: checkResults.map((r) => r.check),
+    groups: conv.groups,
+    items: conv.items,
+  };
+}
+
+function latestSummaryMark(mark: GithubPrStatus['latestReview']): SummaryEnvelope['latest'] | undefined {
+  if (!mark) return undefined;
+  const id = sanitizeText(mark.id, MAX_ID_CHARS).value;
+  const at = sanitizeText(mark.at, MAX_TIME_CHARS).value;
+  const editedAt = mark.editedAt ? sanitizeText(mark.editedAt, MAX_TIME_CHARS).value : '';
+  return id && at ? { id, at, ...optional('editedAt', editedAt) } : undefined;
+}
+
+function encodeSummary(
+  repo: string, prNumber: number, status: GithubPrStatus, conflicting: boolean | null,
+  detail: SummaryDetail | Record<string, unknown> | null, finalAt: number | undefined, legacy: boolean,
+): Record<string, unknown> {
+  const review = status.reviewDecision ? sanitizeText(status.reviewDecision, MAX_REVIEW_DECISION_CHARS).value : '';
+  const envelope: SummaryEnvelope = {
+    ...optional('v', legacy ? undefined : SUMMARY_VERSION),
+    state: status.state,
+    conflicting,
+    ...optional('finalAt', finalAt !== undefined && finalAt > 0 ? finalAt : undefined),
+    ...optional('prUrl', derivePullUrl(repo, prNumber)),
+    ...optional('draft', status.draft ?? undefined),
+    ...optional('checks', status.checks !== 'UNKNOWN' ? status.checks : undefined),
+    ...optional('review', review),
+    conflictCertain: status.conflicting !== null,
+    ...optional('latest', latestSummaryMark(status.latestReview)),
+    ...optional('checksPartial', status.checksPartial ? (true as const) : false),
+    ...optional('activityPartial', status.activityPartial ? (true as const) : false),
+    detail,
+  };
+  return fitSummary(envelope, legacy) as unknown as Record<string, unknown>;
+}
+
+const fits = (envelope: SummaryEnvelope): boolean => utf8Bytes(envelope) <= SUMMARY_BUDGET_BYTES;
+
+function pruneEmptyGroups(detail: SummaryDetail): void {
+  const used = new Set(detail.items.map((item) => item.g));
+  if (used.size === detail.groups.length) return;
+  const remap = new Map<number, number>();
+  const kept: SummaryGroup[] = [];
+  detail.groups.forEach((group, oldIdx) => {
+    if (!used.has(oldIdx)) return;
+    remap.set(oldIdx, kept.length);
+    kept.push(group);
+  });
+  detail.groups = kept;
+  for (const item of detail.items) item.g = remap.get(item.g) ?? 0;
+}
+
+function shrinkField(text: string): string {
+  const chars = [...text];
+  return chars.length === 0 ? '' : chars.slice(0, Math.floor(chars.length / 2)).join('');
+}
+
+function dropNonFocusItems(envelope: SummaryEnvelope, detail: SummaryDetail, totalItems: number, totalGroups: number): void {
+  // Drop non-focus messages (non-focus groups first, oldest first within a group), keeping the triggering message.
+  while (!fits(envelope) && detail.items.length > 1) {
+    const focusGroup = detail.focusId ? detail.items.find((i) => i.id === detail.focusId)?.g : undefined;
+    let dropIdx = detail.items.findIndex((i) => i.id !== detail.focusId && i.g !== focusGroup);
+    if (dropIdx === -1) dropIdx = detail.items.findIndex((i) => i.id !== detail.focusId);
+    if (dropIdx === -1) break;
+    const dropped = detail.items[dropIdx]!;
+    const group = detail.groups[dropped.g];
+    if (group) {
+      group.totalMessages ??= detail.items.filter((i) => i.g === dropped.g).length;
+      group.partial = true;
+    }
+    detail.items.splice(dropIdx, 1);
+    detail.totalItems = totalItems;
+    detail.partial = true;
+    pruneEmptyGroups(detail);
+    if (detail.groups.length < totalGroups) detail.totalGroups = totalGroups;
+  }
+}
+
+function dropSecondaryChecks(envelope: SummaryEnvelope, detail: SummaryDetail, totalChecks: number): void {
+  while (!fits(envelope) && detail.failedChecks.length > 1) {
+    detail.failedChecks.pop();
+    detail.totalFailedChecks = totalChecks;
+    detail.partial = true;
+  }
+  for (let c = detail.failedChecks.length - 1; c >= 0 && !fits(envelope); c--) {
+    const check = detail.failedChecks[c]!;
+    const startCount = check.totalAnnotations ?? check.annotations.length;
+    const floor = c === 0 ? 1 : 0;
+    while (!fits(envelope) && check.annotations.length > floor) {
+      check.annotations.pop();
+      check.totalAnnotations = startCount;
+      check.truncated = true;
+      detail.partial = true;
+    }
+  }
+}
+
+function shrinkPrimaryTexts(envelope: SummaryEnvelope, detail: SummaryDetail): void {
+  // Shrink by code points so surrogate pairs are never split, balancing the focus message and first annotation.
+  const item = detail.items[0];
+  const ann = detail.failedChecks[0]?.annotations[0];
+  while (!fits(envelope)) {
+    const itemLen = item ? [...item.body].length : 0;
+    const annLen = ann ? [...ann.message].length : 0;
+    if (itemLen === 0 && annLen === 0) break;
+    if (item && itemLen >= annLen) {
+      item.body = shrinkField(item.body);
+      item.excerpted = true;
+    } else if (ann) {
+      ann.message = shrinkField(ann.message);
+      ann.excerpted = true;
+      detail.failedChecks[0]!.truncated = true;
+    }
+    detail.partial = true;
+  }
+  while (!fits(envelope) && detail.title.length > 0) {
+    detail.title = shrinkField(detail.title);
+    detail.partial = true;
+  }
+}
+
+function stripPrimaryCheck(envelope: SummaryEnvelope, detail: SummaryDetail): void {
+  const check = detail.failedChecks[0];
+  if (!check || fits(envelope)) return;
+  const ann = check.annotations[0];
+  if (ann?.path) { delete ann.path; check.truncated = true; detail.partial = true; }
+  if (!fits(envelope) && check.annotations.length > 0) {
+    check.totalAnnotations ??= check.annotations.length;
+    check.annotations.length = 0;
+    check.truncated = true;
+    detail.partial = true;
+  }
+  if (!fits(envelope) && check.url) { delete check.url; detail.partial = true; }
+  while (!fits(envelope) && check.name.length > 0) {
+    check.name = shrinkField(check.name);
+    check.truncated = true;
+    detail.partial = true;
+  }
+}
+
+function stripPrimaryItem(envelope: SummaryEnvelope, detail: SummaryDetail): void {
+  const drops: [Record<string, unknown> | undefined, string][] = [
+    [detail.items[0] as unknown as Record<string, unknown> | undefined, 'verdict'],
+    [detail.items[0] as unknown as Record<string, unknown> | undefined, 'editedAt'],
+    [detail.groups[0] as unknown as Record<string, unknown> | undefined, 'path'],
+    [detail.groups[0] as unknown as Record<string, unknown> | undefined, 'threadId'],
+  ];
+  for (const [obj, key] of drops) {
+    if (fits(envelope)) return;
+    if (obj && key in obj) { delete obj[key]; detail.partial = true; }
+  }
+  const item = detail.items[0];
+  if (!item) return;
+  while (!fits(envelope) && item.author.login.length > 1) item.author.login = shrinkField(item.author.login) || 'g';
+  while (!fits(envelope) && item.id.length > 0) item.id = shrinkField(item.id);
+}
+
+/** Enforces the strict UTF-8 byte cap while preserving the triggering message and first failure until last. */
+function fitSummary(envelope: SummaryEnvelope, legacy: boolean): SummaryEnvelope {
+  if (fits(envelope)) return envelope;
+  if (legacy || !isV1Detail(envelope.detail)) {
+    envelope.detail = null;
+    envelope.v = SUMMARY_VERSION;
+    return fits(envelope) ? envelope : trimEnvelope(envelope);
+  }
+  const detail = structuredClone(envelope.detail);
+  envelope.detail = detail;
+  const totalItems = detail.totalItems ?? detail.items.length;
+  const totalChecks = detail.totalFailedChecks ?? detail.failedChecks.length;
+  const totalGroups = detail.totalGroups ?? detail.groups.length;
+  dropNonFocusItems(envelope, detail, totalItems, totalGroups);
+  dropSecondaryChecks(envelope, detail, totalChecks);
+  shrinkPrimaryTexts(envelope, detail);
+  stripPrimaryCheck(envelope, detail);
+  if (!fits(envelope)) stripPrimaryItem(envelope, detail);
+  if (!fits(envelope)) {
+    envelope.detail = null;
+    return fits(envelope) ? envelope : trimEnvelope(envelope);
+  }
+  return envelope;
+}
+
+/** Final guard when even metadata without `detail` exceeds the budget. */
+function trimEnvelope(envelope: SummaryEnvelope): SummaryEnvelope {
+  if (!fits(envelope) && envelope.latest) delete envelope.latest;
+  if (!fits(envelope) && envelope.review) delete envelope.review;
+  if (!fits(envelope) && envelope.prUrl) delete envelope.prUrl;
+  return envelope;
 }
 
 /** The host's own `gh`, signed in by the owner; secrets of the sidecar are stripped from its environment. `env` is laid over it so callers sending secrets can switch `gh`'s debug trace off. */

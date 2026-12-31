@@ -126,10 +126,11 @@ function discovery(startAt = 1_000_000, extra: Partial<GithubWatcherOptions> = {
   const run: RunGh = async (_args, query) => {
     const kind = query === GITHUB_PR_DETAIL_QUERY ? 'detail' : query === GITHUB_VIEWER_PULLS_QUERY ? 'discover' : 'status';
     calls.push(kind);
-    return reply(kind === 'discover' ? viewer : kind === 'detail' ? DETAIL : status);
+    return reply(kind === 'discover' ? viewer : kind === 'detail' ? detail : status);
   };
+  let detail: unknown = DETAIL;
   const watcher = new GithubWatcher({ store, run, now: () => clock.now, ...extra });
-  return { clock, store, viewer, calls, watcher, setStatus: (next: unknown) => { status = next; } };
+  return { clock, store, viewer, calls, watcher, setStatus: (next: unknown) => { status = next; }, setDetail: (next: unknown) => { detail = next; } };
 }
 
 test('only the signed-in user\'s pull requests in watched repositories are discovered, a fork\'s included, and raise alerts', async () => {
@@ -376,4 +377,213 @@ test('a linked pull request turning merged or closed wakes its sleeping engine t
   expect(deliveries).toHaveLength(1);
   expect(t.store.pendingHandoffs.claimPulls().map(p => p.generation)).toEqual([1, 1]); // no acknowledgement
   await supervisor.shutdown();
+});
+
+test('captured pull-request detail stores a versioned bounded summary with locations, replies, failure annotations, and trusted URLs', async () => {
+  const t = discovery();
+  await t.watcher.tick();
+  expect(t.calls).toEqual(['discover', 'status', 'detail']);
+
+  const [row] = t.store.githubPulls.listDue(Number.MAX_SAFE_INTEGER, 1);
+  expect(Buffer.byteLength(row!.summaryJson, 'utf8')).toBeLessThanOrEqual(4_096);
+  const summary = JSON.parse(row!.summaryJson) as Record<string, unknown>;
+  expect(summary).toMatchObject({
+    v: 1,
+    state: 'OPEN',
+    conflicting: false,
+    conflictCertain: true,
+    prUrl: 'https://github.com/cli/cli/pull/15247',
+  });
+  const detail = summary.detail as {
+    focusId: string;
+    failedChecks: { name: string; checkId?: number; url?: string; annotations: { path?: string; line?: number; level: string; message: string }[] }[];
+    groups: { kind: string; threadId?: string; path?: string }[];
+    items: { id: string; g: number; author: { login: string; role?: string }; body: string }[];
+  };
+  expect(detail.failedChecks).toEqual([{
+    name: 'govulncheck',
+    checkId: 150194853719,
+    url: 'https://github.com/cli/cli/actions/runs/48845001529/job/150194853719',
+    annotations: [
+      { path: '.github', line: 25, level: 'FAILURE', message: 'Process completed with exit code 1.' },
+      { path: '.github', line: 353, level: 'FAILURE', message: 'api.telemetryDisablerTransport.RoundTrip calls http.Transport.RoundTrip, which eventually calls idna.Profile.ToASCII' },
+    ],
+  }]);
+  expect(detail.groups.length).toBeGreaterThan(0);
+  expect(detail.groups.length).toBeLessThanOrEqual(3);
+  expect(detail.items.length).toBeGreaterThan(0);
+  expect(detail.items.length).toBeLessThanOrEqual(5);
+  expect(detail.items.at(-1)?.id).toBe(detail.focusId);
+  expect(detail.items.every((item) => item.g >= 0 && item.g < detail.groups.length)).toBe(true);
+});
+
+test('escaped Unicode summaries stay within 4,096 bytes, retain the triggering item and first failure, sanitize text, and reject unsafe URLs', async () => {
+  const t = discovery();
+  const heavyBody = `${'quote " slash \\ nl \n 🔥'.repeat(60)}<!-- hidden -->`;
+  const statusCopy = structuredClone(BATCH) as unknown as {
+    data: { repository: { pr15247: {
+      commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: Record<string, unknown>[] } } } }[] };
+      reviews: { nodes: Record<string, unknown>[] };
+      comments: { nodes: Record<string, unknown>[] };
+      reviewThreads: { nodes: Record<string, unknown>[] };
+    } } };
+  };
+  const detailCopy = structuredClone(DETAIL) as unknown as {
+    data: { repository: { pullRequest: {
+      title: string; url: string;
+      commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: Record<string, unknown>[] } } } }[] };
+      reviews: { nodes: Record<string, unknown>[] };
+      comments: { nodes: Record<string, unknown>[] };
+      reviewThreads: { nodes: Record<string, unknown>[] };
+    } } };
+  };
+  const pr = detailCopy.data.repository.pullRequest;
+  pr.url = 'https://evil.example/cli/cli/pull/15247';
+  pr.title = `Title <!-- secret --> ${'🔥"\\'.repeat(40)}`;
+
+  // Build 4 failed checks with unsafe URLs and NOTICE ahead of FAILURE annotations.
+  const makeCheck = (name: string, databaseId: number, detailsUrl: string | null) => ({
+    __typename: 'CheckRun', name, databaseId, status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl,
+    annotations: { nodes: [
+      { path: 'a\\b\nc.ts', message: `notice ${heavyBody}`, annotationLevel: 'NOTICE', location: { start: { line: 1 } } },
+      { path: 'src\\err.ts', message: `first failure ${heavyBody}`, annotationLevel: 'FAILURE', location: { start: { line: 42 } } },
+      { path: 'src\\err2.ts', message: `second failure ${heavyBody}`, annotationLevel: 'FAILURE', location: { start: { line: 99 } } },
+    ] },
+  });
+  const checks = [
+    makeCheck('alpha-fail', 101, 'http://github.com/cli/cli/actions/runs/100/job/101'),
+    makeCheck('beta-fail', 102, 'https://github.com/other/repo/actions/runs/100/job/102'),
+    makeCheck('gamma-fail', 103, 'https://github.com/cli/cli/runs/103'),
+    makeCheck('delta-fail', 104, 'https://user:pass@github.com/cli/cli/actions/runs/100?redirect=evil'),
+  ];
+  pr.commits.nodes[0]!.commit.statusCheckRollup.contexts.nodes = checks;
+  statusCopy.data.repository.pr15247.commits.nodes[0]!.commit.statusCheckRollup.contexts.nodes = checks;
+
+  // Older thread message edited last becomes the triggering item across 4 groups.
+  const threads = [
+    {
+      id: 'PRRT_focus', isResolved: false, isOutdated: true, path: 'pkg\\a.ts', line: null, originalLine: 14, originalStartLine: 10,
+      comments: { totalCount: 3, nodes: [
+        { id: 'focus-edited', author: { login: 'ana', __typename: 'User' }, authorAssociation: 'MEMBER', body: `trigger ${heavyBody}`, createdAt: '2026-12-01T00:00:00Z', lastEditedAt: '2026-12-30T00:00:00Z', diffHunk: '@@ -1 +1 @@' },
+        { id: 'reply-2', author: { login: 'bob', __typename: 'User' }, authorAssociation: 'NONE', body: heavyBody, createdAt: '2026-12-02T00:00:00Z', lastEditedAt: null, diffHunk: '@@ -1 +1 @@' },
+        { id: 'reply-3', author: { login: 'carol', __typename: 'User' }, authorAssociation: 'MEMBER', body: heavyBody, createdAt: '2026-12-03T00:00:00Z', lastEditedAt: null, diffHunk: '@@ -1 +1 @@' },
+      ] },
+    },
+    {
+      id: 'PRRT_other', isResolved: false, isOutdated: false, path: 'pkg/b.ts', line: 5, startLine: 5,
+      comments: { totalCount: 1, nodes: [
+        { id: 'other-1', author: { login: 'dan', __typename: 'User' }, authorAssociation: 'MEMBER', body: heavyBody, createdAt: '2026-12-20T00:00:00Z', lastEditedAt: null, diffHunk: '@@ -1 +1 @@' },
+      ] },
+    },
+  ];
+  const comments = [
+    { id: 'c-new', author: { login: 'eve', __typename: 'User' }, authorAssociation: 'MEMBER', body: heavyBody, createdAt: '2026-12-25T00:00:00Z', lastEditedAt: null },
+    { id: 'c-old', author: { login: 'frank', __typename: 'User' }, authorAssociation: 'MEMBER', body: heavyBody, createdAt: '2026-12-10T00:00:00Z', lastEditedAt: null },
+  ];
+  const reviews: Record<string, unknown>[] = [];
+  for (const target of [pr, statusCopy.data.repository.pr15247]) {
+    target.reviews.nodes = reviews;
+    target.comments.nodes = comments;
+    target.reviewThreads.nodes = threads;
+  }
+
+  t.setStatus(statusCopy);
+  t.setDetail(detailCopy);
+  await t.watcher.tick();
+  expect(t.calls).toEqual(['discover', 'status', 'detail']);
+
+  const [row] = t.store.githubPulls.listDue(Number.MAX_SAFE_INTEGER, 1);
+  expect(Buffer.byteLength(row!.summaryJson, 'utf8')).toBeLessThanOrEqual(4_096);
+  // Ensure JSON round-trips cleanly with zero lone UTF-16 surrogates introduced by truncation.
+  expect(row!.summaryJson).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+
+  const summary = JSON.parse(row!.summaryJson) as {
+    v: number;
+    prUrl: string;
+    latest: { id: string; editedAt?: string };
+    detail: {
+      title: string;
+      focusId: string;
+      partial?: boolean;
+      totalFailedChecks?: number;
+      totalGroups?: number;
+      totalItems?: number;
+      failedChecks: { name: string; checkId?: number; url?: string; truncated?: boolean; annotations: { path?: string; line?: number; level: string; message: string; excerpted?: boolean }[] }[];
+      groups: { kind: string; threadId?: string; path?: string; line?: number; startLine?: number; outdated?: boolean }[];
+      items: { id: string; body: string; excerpted?: boolean }[];
+    };
+  };
+  expect(summary.v).toBe(1);
+  expect(summary.prUrl).toBe('https://github.com/cli/cli/pull/15247');
+  expect(summary.latest).toMatchObject({ id: 'focus-edited', editedAt: '2026-12-30T00:00:00Z' });
+  expect(summary.detail.partial).toBe(true);
+  expect(summary.detail.title).not.toContain('secret');
+  expect(summary.detail.focusId).toBe('focus-edited');
+  expect(summary.detail.items.at(-1)?.id).toBe('focus-edited');
+  expect(summary.detail.items.at(-1)?.body).not.toContain('hidden');
+  expect(summary.detail.groups.length).toBeLessThanOrEqual(3);
+  expect(summary.detail.items.length).toBeLessThanOrEqual(5);
+  expect(summary.detail.failedChecks.length).toBeGreaterThanOrEqual(1);
+  expect(summary.detail.failedChecks.length).toBeLessThanOrEqual(3);
+  expect(summary.detail.failedChecks[0]?.name).toBe('alpha-fail');
+  expect(summary.detail.failedChecks[0]?.checkId).toBe(101);
+  expect(summary.detail.failedChecks.every((c) => c.url === undefined)).toBe(true);
+  if (summary.detail.failedChecks[0]?.annotations[0]) {
+    expect(summary.detail.failedChecks[0].annotations[0].level).toBe('FAILURE');
+    if (summary.detail.failedChecks[0].annotations[0].path) {
+      expect(summary.detail.failedChecks[0].annotations[0].path).not.toContain('\\');
+    }
+  }
+});
+
+test('legacy and damaged summaries fall back safely without extra GitHub requests', async () => {
+  const t = discovery();
+  const cases: { name: string; input: string; expectDetail: 'legacy' | 'null' }[] = [
+    { name: 'legacy', input: JSON.stringify({ state: 'OPEN', conflicting: true, detail: { failedChecks: [{ name: 'govulncheck' }], items: [] } }), expectDetail: 'legacy' },
+    { name: 'oversized-legacy', input: JSON.stringify({ state: 'OPEN', conflicting: false, detail: { blob: 'x'.repeat(5_000) } }), expectDetail: 'null' },
+    { name: 'future-version', input: JSON.stringify({ v: 99, state: 'OPEN', conflicting: false, detail: { bad: true } }), expectDetail: 'null' },
+    { name: 'corrupt-v1', input: JSON.stringify({ v: 1, state: 'OPEN', conflicting: false, detail: { failedChecks: 'nope' } }), expectDetail: 'null' },
+    { name: 'invalid-json', input: '{not valid', expectDetail: 'null' },
+  ];
+  let injected: string | null = null;
+  const wrappedPulls = new Proxy(t.store.githubPulls, {
+    get(target, prop, receiver) {
+      if (prop === 'listDue') {
+        return (now: number, limit: number) => target.listDue(now, limit).map((row) =>
+          injected === null ? row : { ...row, summaryJson: injected },
+        );
+      }
+      return Reflect.get(target, prop, receiver) as unknown;
+    },
+  });
+  const watcher = new GithubWatcher({
+    store: { githubPulls: wrappedPulls },
+    run: async (_args, query) => {
+      const kind = query === GITHUB_PR_DETAIL_QUERY ? 'detail' : query === GITHUB_VIEWER_PULLS_QUERY ? 'discover' : 'status';
+      t.calls.push(kind);
+      return reply(kind === 'discover' ? t.viewer : kind === 'detail' ? DETAIL : BATCH);
+    },
+    now: () => t.clock.now,
+  });
+  await watcher.tick();
+
+  // Wait past the 20s follow-up but inside the 5-min discovery window: each tick asks for status only.
+  for (const item of cases) {
+    injected = item.input;
+    t.calls.length = 0;
+    t.clock.now += 3 * MIN;
+    await watcher.tick();
+    expect(t.calls.filter((c) => c !== 'discover'), item.name).toEqual(['status']);
+    injected = null;
+    const [after] = t.store.githubPulls.listDue(Number.MAX_SAFE_INTEGER, 1);
+    expect(Buffer.byteLength(after!.summaryJson, 'utf8'), item.name).toBeLessThanOrEqual(4_096);
+    const parsed = JSON.parse(after!.summaryJson) as { v?: number; detail: unknown };
+    if (item.expectDetail === 'legacy') {
+      expect(parsed.v, item.name).toBeUndefined();
+      expect(parsed.detail, item.name).toEqual({ failedChecks: [{ name: 'govulncheck' }], items: [] });
+    } else {
+      expect(parsed.v, item.name).toBe(1);
+      expect(parsed.detail, item.name).toBeNull();
+    }
+  }
 });
