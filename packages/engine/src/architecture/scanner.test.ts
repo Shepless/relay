@@ -107,7 +107,7 @@ test('discovers monorepo parts, resolves cross-part imports, and ignores keyword
   expect(snap.scannerVersion).toBe(8);
   expect(snap.parts.map((p) => p.id)).toEqual(['packages/contract', 'packages/engine', 'packages/web', 'scripts']);
   expect(snap.parts[0]).toMatchObject({ fileCount: 1, totalLines: 1, summary: '1 file' });
-  expect(snap.files.find((f) => f.path === 'scripts/x.mjs')).toMatchObject({ partId: 'scripts', folder: '.' });
+  expect(snap.files.find((f) => f.path === 'scripts/x.mjs')).toMatchObject({ partId: 'scripts', folder: '.', imports: [] });
   expect(snap.fileCount).toBe(4);
   expect(snap.links).toEqual([
     { from: 'packages/engine', to: 'packages/contract', count: 1, busy: false },
@@ -590,6 +590,10 @@ test('supports 18+ languages, SFC scripts, expanded workspace roots, and languag
   ];
   expect([...importsOf('cmd/server/main.go')].sort()).toEqual(['internal/auth/auth.go', 'pkg/util/util.go']);
   for (const [file, deps] of expectedImports) expect(importsOf(file), file).toEqual(deps);
+  write(repo, 'Sources/Kit/Extra.swift', 'public struct Extra {}');
+  const multi = await scanProjectArchitecture({ repoDir: repo });
+  expect(multi.files.find(f => f.path === 'Sources/App/Main.swift')?.imports).toEqual([]);
+  expect(multi.links).toContainEqual({ from: 'Sources/App', to: 'Sources/Kit', count: 1, busy: false });
   for (const file of ['modules/web/src/Card.vue', 'libs/rb/app.rb', 'libs/lua/main.lua', 'libs/sh/run.sh']) {
     expect(complexityOf(file), file).toBe(2);
   }
@@ -698,6 +702,25 @@ test('links Go modules across a go.work workspace, including root-package and ne
     { from: 'svc', to: 'shared', count: 2, busy: false },
     { from: 'svc', to: 'shared/deep', count: 1, busy: false },
   ]);
+  write(repo, 'shared/log/format.go', 'package log');
+  write(repo, 'shared/extra/a.go', 'package extra');
+  write(repo, 'shared/extra/b.go', 'package extra');
+  const nested = await scanProjectArchitecture({ repoDir: repo });
+  expect(nested.files.find(f => f.path === 'svc/main.go')?.imports).toEqual(['shared/shared.go', 'shared/deep/deep.go']);
+  expect(nested.links).toEqual(snap.links);
+  write(repo, 'svc/main.go', 'package main\nimport (\n "example.com/shared/log"\n "example.com/shared/extra"\n)');
+  const packages = await scanProjectArchitecture({ repoDir: repo });
+  expect(packages.links).toEqual([{ from: 'svc', to: 'shared', count: 2, busy: false }]);
+});
+
+test('keeps a workspace dependency when its build output is absent', async () => {
+  const repo = makeTemp('relay-arch-unbuilt-');
+  write(repo, 'packages/lib/package.json', '{"name":"@app/lib","main":"./dist/index.js"}');
+  write(repo, 'packages/lib/src/index.ts', 'export const x = 1;');
+  write(repo, 'packages/web/main.ts', 'import "@app/lib"; import "@app/lib";');
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  expect(snap.files.find(f => f.path === 'packages/web/main.ts')?.imports).toEqual([]);
+  expect(snap.links).toEqual([{ from: 'packages/web', to: 'packages/lib', count: 1, busy: false }]);
 });
 
 test('never mistakes regex literals, docstrings, template text, or inline type imports for runtime imports', async () => {

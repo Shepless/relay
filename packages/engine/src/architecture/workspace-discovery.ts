@@ -1,8 +1,18 @@
 // Manifest-first, collision-free workspace part discovery for the zero-token architecture scanner.
 // Parses package.json, pnpm-workspace.yaml, Cargo.toml, go.work (+ nested go.mod), and settings.gradle(.kts)
 // alongside uncovered top-level product folders so `root` is strictly reserved for root-level files.
-import { existsSync, readFileSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { posix } from 'node:path';
+
+/** Repository-relative POSIX paths. Missing manifests return null, read errors propagate. */
+export interface TreeReader {
+  readonly paths: ReadonlySet<string>;
+  readText(path: string): string | null;
+}
+
+export function* ancestors(path: string) {
+  for (let end = path.length; end > 0; end = path.lastIndexOf('/', end - 1)) yield path.slice(0, end);
+  yield '';
+}
 
 export interface DiscoveredPart {
   readonly id: string;
@@ -24,25 +34,21 @@ const cleanRel = (raw: string): string => {
   return norm === '.' ? '' : norm;
 };
 
-function readText(filePath: string): string | null {
-  try { return existsSync(filePath) ? readFileSync(filePath, 'utf8') : null; } catch { return null; }
-}
-
-function readPkgOrCargoName(dir: string): string | null {
-  const pkgText = readText(join(dir, 'package.json'));
+function readPkgOrCargoName(tree: TreeReader, dir: string): string | null {
+  const pkgText = tree.readText(posix.join(dir, 'package.json'));
   if (pkgText) {
     try {
       const name = (JSON.parse(pkgText) as { name?: unknown }).name;
       if (typeof name === 'string' && name.trim()) return name.trim();
     } catch { /* ignore invalid package.json */ }
   }
-  const cargoText = readText(join(dir, 'Cargo.toml'));
+  const cargoText = tree.readText(posix.join(dir, 'Cargo.toml'));
   if (!cargoText) return null;
   return /\[package\][\s\S]*?^\s*name\s*=\s*"([^"]+)"/m.exec(cargoText)?.[1]?.trim() || null;
 }
 
-function parsePackageJsonWorkspaces(repoDir: string): string[] {
-  const text = readText(join(repoDir, 'package.json'));
+function parsePackageJsonWorkspaces(tree: TreeReader): string[] {
+  const text = tree.readText('package.json');
   if (!text) return [];
   try {
     const parsed = JSON.parse(text) as { workspaces?: unknown };
@@ -57,8 +63,8 @@ function parsePackageJsonWorkspaces(repoDir: string): string[] {
   }
 }
 
-function parsePnpmWorkspaces(repoDir: string): string[] {
-  const text = readText(join(repoDir, 'pnpm-workspace.yaml'));
+function parsePnpmWorkspaces(tree: TreeReader): string[] {
+  const text = tree.readText('pnpm-workspace.yaml');
   if (!text) return [];
   const patterns: string[] = [];
   let inPackages = false;
@@ -75,8 +81,8 @@ function parsePnpmWorkspaces(repoDir: string): string[] {
   return patterns;
 }
 
-function parseCargoWorkspaces(repoDir: string): string[] {
-  const text = readText(join(repoDir, 'Cargo.toml'));
+function parseCargoWorkspaces(tree: TreeReader): string[] {
+  const text = tree.readText('Cargo.toml');
   if (!text) return [];
   const match = /^\[workspace\][ \t]*\r?$([\s\S]*)/m.exec(text);
   if (!match?.[1]) return [];
@@ -87,8 +93,8 @@ function parseCargoWorkspaces(repoDir: string): string[] {
   return [...arrayBody.matchAll(/["']([^"']+)["']/g)].map((m) => m[1] ?? '').filter(Boolean);
 }
 
-function parseGoWork(repoDir: string): string[] {
-  const text = readText(join(repoDir, 'go.work'));
+function parseGoWork(tree: TreeReader): string[] {
+  const text = tree.readText('go.work');
   if (!text) return [];
   const stripped = text.replace(/\/\/.*$/gm, '');
   const patterns: string[] = [];
@@ -128,8 +134,8 @@ function collectGradleIncludes(stripped: string, overrides: ReadonlyMap<string, 
   return patterns;
 }
 
-function parseGradleSettings(repoDir: string): string[] {
-  const text = readText(join(repoDir, 'settings.gradle.kts')) ?? readText(join(repoDir, 'settings.gradle'));
+function parseGradleSettings(tree: TreeReader): string[] {
+  const text = tree.readText('settings.gradle.kts') ?? tree.readText('settings.gradle');
   if (!text) return [];
   const stripped = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
   return collectGradleIncludes(stripped, collectGradleOverrides(stripped));
@@ -147,8 +153,8 @@ function collectFileDirs(files: readonly string[]): Set<string> {
   return dirs;
 }
 
-function hasMemberManifest(repoDir: string, dir: string): boolean {
-  return MEMBER_MANIFESTS.some((name) => existsSync(join(repoDir, dir, name)));
+function hasMemberManifest(tree: TreeReader, dir: string): boolean {
+  return MEMBER_MANIFESTS.some((name) => tree.paths.has(posix.join(dir, name)));
 }
 
 function globToRegex(pattern: string): RegExp {
@@ -160,37 +166,46 @@ function globToRegex(pattern: string): RegExp {
   return new RegExp(`^${escaped}$`);
 }
 
-function resolveWorkspacePatterns(repoDir: string, patterns: readonly string[], fileDirs: ReadonlySet<string>): Set<string> {
+function memberPattern(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('!')) return null;
+  const cleaned = cleanRel(trimmed);
+  return cleaned.startsWith('..') ? null : cleaned;
+}
+
+function resolveWorkspacePatterns(tree: TreeReader, patterns: readonly string[], fileDirs: ReadonlySet<string>): Set<string> {
   const negations = patterns.filter((p) => p.trim().startsWith('!')).map((p) => globToRegex(p.trim().slice(1)));
   const isExcluded = (dir: string): boolean => negations.some((re) => re.test(dir));
   const matched = new Set<string>();
   for (const raw of patterns) {
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith('!')) continue;
-    const cleaned = cleanRel(trimmed);
-    if (!cleaned || cleaned.startsWith('..')) continue;
+    const cleaned = memberPattern(raw);
+    if (!cleaned) continue;
+    if (!cleaned.includes('*')) {
+      if (fileDirs.has(cleaned) && !isExcluded(cleaned)) matched.add(cleaned);
+      continue;
+    }
     const deep = cleaned.includes('**');
     const re = globToRegex(cleaned);
     for (const dir of fileDirs) {
       if (!re.test(dir) || isExcluded(dir)) continue;
-      if (deep && !hasMemberManifest(repoDir, dir)) continue;
+      if (deep && !hasMemberManifest(tree, dir)) continue;
       matched.add(dir);
     }
   }
   return matched;
 }
 
-function collectManifestMembers(repoDir: string, fileDirs: ReadonlySet<string>): Set<string> {
+function collectManifestMembers(tree: TreeReader, fileDirs: ReadonlySet<string>): Set<string> {
   const patterns = [
-    ...parsePackageJsonWorkspaces(repoDir),
-    ...parsePnpmWorkspaces(repoDir),
-    ...parseCargoWorkspaces(repoDir),
-    ...parseGoWork(repoDir),
-    ...parseGradleSettings(repoDir),
+    ...parsePackageJsonWorkspaces(tree),
+    ...parsePnpmWorkspaces(tree),
+    ...parseCargoWorkspaces(tree),
+    ...parseGoWork(tree),
+    ...parseGradleSettings(tree),
   ];
-  const members = resolveWorkspacePatterns(repoDir, patterns, fileDirs);
+  const members = resolveWorkspacePatterns(tree, patterns, fileDirs);
   for (const dir of fileDirs) {
-    if (existsSync(join(repoDir, dir, 'go.mod'))) members.add(dir);
+    if (tree.paths.has(posix.join(dir, 'go.mod'))) members.add(dir);
   }
   return members;
 }
@@ -206,39 +221,21 @@ const partIdOf = (partPath: string): string => (partPath === '.' ? 'root' : part
 
 function buildDisplayNames(paths: readonly string[]): Map<string, string> {
   const baseByPath = new Map(paths.map((p) => [p, p === '.' ? 'Root' : humanizeSegment(posix.basename(p))]));
-  const byBase = new Map<string, string[]>();
-  for (const [p, base] of baseByPath) {
+  const counts = new Map<string, number>();
+  for (const base of baseByPath.values()) {
     const key = base.toLowerCase();
-    const list = byBase.get(key) ?? [];
-    list.push(p);
-    byBase.set(key, list);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  const names = new Map<string, string>();
-  for (const [p, base] of baseByPath) {
-    const siblings = byBase.get(base.toLowerCase()) ?? [];
-    if (siblings.length <= 1 || p === '.') { names.set(p, base); continue; }
-    const qual = qualifierFor(p, siblings) || (siblings.includes('.') ? `${p}/` : '');
-    names.set(p, qual ? `${base} (${qual})` : base);
+  for (const [path, base] of baseByPath) {
+    if (path === '.' || counts.get(base.toLowerCase()) === 1) continue;
+    const parent = posix.dirname(path);
+    baseByPath.set(path, `${base} (${parent === '.' ? path + '/' : parent})`);
   }
-  return names;
+  return baseByPath;
 }
 
-function qualifierFor(targetPath: string, siblings: readonly string[]): string {
-  const targetSegs = targetPath.split('/').slice(0, -1);
-  for (let depth = 1; depth <= targetSegs.length; depth += 1) {
-    const suffix = targetSegs.slice(-depth).join('/');
-    const unique = siblings.every((other) => {
-      if (other === targetPath) return true;
-      const otherSegs = other.split('/').slice(0, -1);
-      return otherSegs.slice(-depth).join('/') !== suffix;
-    });
-    if (unique) return suffix;
-  }
-  return targetSegs.join('/');
-}
-
-function collectFallbackWorkspaceDirs(repoDir: string, files: readonly string[]): Set<string> {
-  const hasGoMod = existsSync(join(repoDir, 'go.mod'));
+function collectFallbackWorkspaceDirs(tree: TreeReader, files: readonly string[]): Set<string> {
+  const hasGoMod = tree.paths.has('go.mod');
   const dirs = new Set<string>();
   for (const file of files) {
     const segs = file.split('/');
@@ -268,10 +265,10 @@ function collectSinglePackageDirs(files: readonly string[]): Set<string> {
   return dirs;
 }
 
-function assignPartPaths(repoDir: string, files: readonly string[]): Set<string> {
+function assignPartPaths(tree: TreeReader, files: readonly string[]): Set<string> {
   const fileDirs = collectFileDirs(files);
-  const memberDirs = collectManifestMembers(repoDir, fileDirs);
-  for (const d of collectFallbackWorkspaceDirs(repoDir, files)) memberDirs.add(d);
+  const memberDirs = collectManifestMembers(tree, fileDirs);
+  for (const d of collectFallbackWorkspaceDirs(tree, files)) memberDirs.add(d);
   if (memberDirs.size === 0) return collectSinglePackageDirs(files);
 
   // Add uncovered top-level product/sibling dirs so `root` stays strictly for root-level files.
@@ -295,8 +292,8 @@ function isCoveredBy(file: string, dirSet: ReadonlySet<string>): boolean {
 }
 
 /** Discovers collision-free path-based parts from workspace manifests plus uncovered top-level directories. */
-export function discoverParts(repoDir: string, files: readonly string[]) {
-  const candidateDirs = assignPartPaths(repoDir, files);
+export function discoverParts(tree: TreeReader, files: readonly string[]) {
+  const candidateDirs = assignPartPaths(tree, files);
   const hasRootFiles = files.some((f) => posix.dirname(f) === '.');
   const partPaths = [...candidateDirs, ...(hasRootFiles ? ['.'] : [])].sort((a, b) => (a === '.' ? -1 : b === '.' ? 1 : a.localeCompare(b)));
   const names = buildDisplayNames(partPaths);
@@ -304,18 +301,23 @@ export function discoverParts(repoDir: string, files: readonly string[]) {
     id: partIdOf(partPath),
     path: partPath,
     name: names.get(partPath) ?? (partPath === '.' ? 'Root' : humanizeSegment(posix.basename(partPath))),
-    packageName: partPath === '.' ? null : readPkgOrCargoName(join(repoDir, partPath)),
+    packageName: partPath === '.' ? null : readPkgOrCargoName(tree, partPath),
   }));
   const byDir = new Map(parts.map((part) => [part.path, part]));
   const byFile = new Map<string, DiscoveredPart>();
   const usedPaths = new Set<string>();
+  function partForDirectory(directory: string) {
+    for (const dir of ancestors(directory)) {
+      const part = byDir.get(dir || '.');
+      if (part) return part;
+    }
+    return undefined;
+  }
   for (const file of files) {
-    let dir = posix.dirname(file);
-    while (dir !== '.' && dir !== '/' && !byDir.has(dir)) dir = posix.dirname(dir);
-    const part = byDir.get(dir) ?? byDir.get('.');
+    const part = partForDirectory(posix.dirname(file));
     if (!part) continue;
     byFile.set(file, part);
     usedPaths.add(part.path);
   }
-  return { parts: parts.filter((p) => usedPaths.has(p.path)), byFile };
+  return { parts: parts.filter((p) => usedPaths.has(p.path)), byFile, partForDirectory };
 }

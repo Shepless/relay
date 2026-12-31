@@ -6,6 +6,7 @@
 import { ARCHITECTURE_SEVERITY_LABELS, architectureKindLabel, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { basename, extname, join, relative } from 'node:path';
 import { DEFAULT_MAX_FILES, spreadAcrossFolders } from '../guardrails/sampling';
@@ -14,7 +15,7 @@ import { analysableCode, countDecisions } from './complexity';
 import { detectOutdatedDocs, type ArchitectureOutdatedDoc } from './doc-drift';
 import { readGitHistory } from './git-history';
 import {
-  buildResolverContext, collectDeferredRefs, discoverParts, extractImports,
+  buildResolverContext, collectDeclarations, discoverParts, extractImports,
   IGNORED_DIRS, isProductSource, isSourceExtension, isSupportedSource, resolveDeferredRefs, testMatcher, type DiscoveredPart,
 } from './polyglot';
 import { digestStructure, nominateStructure, type StructureDigest } from './structure-candidates';
@@ -92,7 +93,8 @@ const topFolder = (path: string): string => (path.includes('/') ? path.slice(0, 
 const isSkippedDir = (name: string, atRoot: boolean): boolean => IGNORED_DIRS.has(name) || (atRoot && name === 'deps');
 
 /** `found` is what gets scanned; `all` adds the test files beside it, which are only ever matched by name. */
-async function listSourceFiles(repoDir: string, signal?: AbortSignal): Promise<{ found: string[]; all: string[] }> {
+async function listSourceFiles(repoDir: string, signal?: AbortSignal): Promise<{ found: string[]; all: string[]; paths: Set<string> }> {
+  const paths = new Set<string>();
   const all: string[] = [];
   const stack: string[] = [repoDir];
   while (stack.length > 0) {
@@ -102,13 +104,15 @@ async function listSourceFiles(repoDir: string, signal?: AbortSignal): Promise<{
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       if (entry.isDirectory()) {
         if (!isSkippedDir(entry.name, dir === repoDir)) stack.push(join(dir, entry.name));
-      } else if (entry.isFile() && isSourceExtension(entry.name)) {
-        all.push(toPosix(relative(repoDir, join(dir, entry.name))));
+      } else if (entry.isFile()) {
+        const path = toPosix(relative(repoDir, join(dir, entry.name)));
+        paths.add(path);
+        if (isSourceExtension(entry.name)) all.push(path);
       }
     }
   }
   all.sort();
-  return { found: all.filter((path) => isSupportedSource(basename(path))), all };
+  return { found: all.filter((path) => isSupportedSource(basename(path))), all, paths };
 }
 
 /** Picks the files to read in full. Every listed file is still counted and placed in a part. */
@@ -275,11 +279,12 @@ function fileSubtitle(metric: { lines: number; edits: number; failedBuilds: numb
   return parts.join(' · ');
 }
 
-function buildLinks(files: readonly ArchitectureFileMetric[], byFile: ReadonlyMap<string, DiscoveredPart>): ArchitectureLink[] {
+function buildLinks(files: readonly ArchitectureFileMetric[], byFile: ReadonlyMap<string, DiscoveredPart>,
+  packageImports: ReadonlyMap<string, string[]>): ArchitectureLink[] {
   const counts = new Map<string, number>();
   for (const file of files) {
-    for (const target of file.imports) {
-      const toPart = byFile.get(target)?.id;
+    const targets = file.imports.map(target => byFile.get(target)?.id);
+    for (const toPart of [...targets, ...(packageImports.get(file.path) ?? [])]) {
       if (!toPart || toPart === file.partId) continue;
       const key = `${file.partId}\0${toPart}`;
       counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -402,23 +407,53 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
   const maxCommits = options.maxCommits ?? DEFAULT_MAX_COMMITS;
   const nowMs = options.nowMs ?? Date.now();
   const sinceMs = nowMs - windowDays * MS_PER_DAY;
-  const { found, all } = await listSourceFiles(options.repoDir, options.signal);
+  const { found, all, paths } = await listSourceFiles(options.repoDir, options.signal);
   const { filePaths, skippedFolders } = pickDeepParse(found, maxFiles);
-  const { parts: discoveredParts, byFile } = discoverParts(options.repoDir, found);
-  const resolver = buildResolverContext(options.repoDir, found, discoveredParts, byFile);
+  const tree = {
+    paths,
+    readText: (path: string) => paths.has(path) ? readFileSync(join(options.repoDir, path), 'utf8') : null,
+  };
+  const { parts: discoveredParts, byFile, partForDirectory } = discoverParts(tree, found);
+  // The live scanner treats a part's include directory as a quoted-header search root.
+  const resolver = buildResolverContext(tree, found, discoveredParts, byFile, (path, angle) => {
+    if (angle) return [];
+    const root = byFile.get(path)?.path;
+    return root ? [root === '.' ? 'include' : root + '/include'] : [];
+  });
   const lineCounts = new Map<string, number>();
   const complexities = new Map<string, number>();
   const importGraph = new Map<string, string[]>();
+  const packageImports = new Map<string, string[]>();
   const runtimeGraph = new Map<string, string[]>();
   const importedByCounts = new Map<string, number>();
   const digests = new Map<string, SourceDigest>();
   const structures = new Map<string, StructureDigest>();
 
-  const deferredRefs: { filePath: string; refs: string[] }[] = [];
-  const recordImports = (filePath: string, imports: string[], runtimeImports: string[]): void => {
-    importGraph.set(filePath, imports);
+  type Sites = ReturnType<typeof extractImports>['sites'];
+  const declarationIndex = new Map<string, string | null>();
+  const deferredRefs: { filePath: string; sites: Sites }[] = [];
+  const packageOwners = (roots: ReadonlySet<string>): string[] => {
+    const owners: string[] = [];
+    for (const root of roots) {
+      const part = partForDirectory(root);
+      if (part) owners.push(part.id);
+    }
+    return owners;
+  };
+  const recordImports = (filePath: string, sites: Sites): void => {
+    const imports = new Set<string>();
+    const runtimeImports = new Set<string>();
+    const roots = new Set<string>();
+    for (const { targetPath, targetRoot, typeOnly, deferred } of sites) {
+      if (!targetPath && targetRoot) roots.add(targetRoot);
+      if (!targetPath || targetPath === filePath) continue;
+      imports.add(targetPath);
+      if (!typeOnly && !deferred) runtimeImports.add(targetPath);
+    }
+    if (roots.size) packageImports.set(filePath, packageOwners(roots));
+    importGraph.set(filePath, [...imports]);
     // Test and data files keep their links but can never be part of a reported loop.
-    if (digests.has(filePath)) runtimeGraph.set(filePath, runtimeImports);
+    if (digests.has(filePath)) runtimeGraph.set(filePath, [...runtimeImports]);
     for (const target of imports) importedByCounts.set(target, (importedByCounts.get(target) ?? 0) + 1);
   };
 
@@ -433,13 +468,14 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
       digests.set(filePath, digestSource(filePath, content, cleaned));
       structures.set(filePath, digestStructure(filePath, content, cleaned));
     }
-    const deferred = collectDeferredRefs(filePath, content, resolver);
-    if (deferred) deferredRefs.push({ filePath, refs: deferred });
-    else recordImports(filePath, extractImports(filePath, content, resolver), extractImports(filePath, content, resolver, { runtimeOnly: true }));
+    const { sites, declarations } = extractImports(filePath, content, resolver);
+    if (declarations) {
+      collectDeclarations(filePath, declarations, declarationIndex);
+      deferredRefs.push({ filePath, sites });
+    } else recordImports(filePath, sites);
   }
-  for (const { filePath, refs } of deferredRefs) {
-    const resolved = resolveDeferredRefs(filePath, refs, resolver);
-    recordImports(filePath, resolved, resolved);
+  for (const { filePath, sites } of deferredRefs) {
+    recordImports(filePath, resolveDeferredRefs(sites, declarationIndex));
   }
 
   const readFileSet = new Set(lineCounts.keys());
@@ -476,7 +512,7 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
     truncated: skippedFolders.length > 0, skippedFolders, windowDays, scannedAt: nowMs, fileCount: counted.length,
     ...computeHealthPcts(files.length, watchCount), troubleCount: 0, watchCount,
     cycleCount: cycles.length, cycles, outdatedDocCount: outdatedDocs.length, outdatedDocs,
-    parts: buildParts(discoveredParts, files, folders), links: buildLinks(files, byFile), files, folders, sourceMetrics: tally.metrics(),
+    parts: buildParts(discoveredParts, files, folders), links: buildLinks(files, byFile, packageImports), files, folders, sourceMetrics: tally.metrics(),
     coChangeGroups: git.coChangeGroups,
     candidates: [
       ...nominateCandidates(product, digests, { truncated: skippedFolders.length > 0 }),

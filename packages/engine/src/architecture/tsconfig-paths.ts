@@ -1,7 +1,7 @@
 // Loads TypeScript/JavaScript path alias configs (`tsconfig.json`, `jsconfig.json` with `extends`, `baseUrl`, `paths`,
 // JSONC comments/trailing commas) and `package.json` subpath `imports` (`#*`) so the scanner resolves aliased imports.
-import { existsSync, readFileSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { posix } from 'node:path';
+import { ancestors, type TreeReader } from './workspace-discovery';
 
 interface PathAliasRule {
   readonly pattern: string;
@@ -10,11 +10,11 @@ interface PathAliasRule {
 }
 
 export interface AliasConfig {
-  /** POSIX directory relative to repoDir (`''` for repo root). */
-  readonly dir: string;
   readonly baseUrl: string | null;
-  readonly rules: readonly PathAliasRule[];
-  readonly packageImports: readonly PathAliasRule[];
+  readonly rules: RuleIndex;
+  readonly ruleBase: string | null;
+  readonly vite: RuleIndex;
+  readonly packageImports: RuleIndex;
 }
 
 const MAX_EXTENDS_DEPTH = 8;
@@ -64,10 +64,11 @@ function stripJsonComments(src: string): string {
   return out.replace(/,(\s*[}\]])/g, '$1');
 }
 
-function readJsonc(filePath: string): Record<string, unknown> | null {
-  if (!existsSync(filePath)) return null;
+export function readJsonc(tree: TreeReader, filePath: string): Record<string, unknown> | null {
+  const text = tree.readText(filePath);
+  if (!text) return null;
   try {
-    const parsed: unknown = JSON.parse(stripJsonComments(readFileSync(filePath, 'utf8')));
+    const parsed: unknown = JSON.parse(stripJsonComments(text));
     return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
       ? parsed as Record<string, unknown>
       : null;
@@ -111,7 +112,7 @@ function extractPackageImports(rawImports: unknown, pkgDir: string): PathAliasRu
   return rules;
 }
 
-function collectImportTargets(value: unknown): string[] {
+export function collectImportTargets(value: unknown): string[] {
   if (typeof value === 'string') return value.startsWith('./') ? [value] : [];
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return [];
   const out: string[] = [];
@@ -124,8 +125,9 @@ function collectImportTargets(value: unknown): string[] {
 
 interface MergedCompiler {
   baseUrl: string | null;
-  rules: PathAliasRule[];
-  hasPaths: boolean;
+  rules: RuleIndex | null;
+  ruleBase: string | null;
+  height: number;
 }
 
 function extendsListOf(raw: unknown): string[] {
@@ -143,39 +145,47 @@ function readDeclaredBase(opts: Record<string, unknown>, configDir: string): str
     : null;
 }
 
-function mergeParents(repoDir: string, relConfig: string, specs: readonly string[], visited: Set<string>, depth: number): MergedCompiler {
-  let baseUrl: string | null = null;
-  let rules: PathAliasRule[] = [];
-  let hasPaths = false;
-  for (const spec of specs) {
-    const parentRel = resolveExtendPath(relConfig, spec);
-    if (!parentRel) continue;
-    const parent = loadTsconfigChain(repoDir, parentRel, visited, depth + 1);
-    baseUrl = parent.baseUrl ?? baseUrl;
-    if (parent.hasPaths) {
-      rules = parent.rules;
-      hasPaths = true;
-    }
-  }
-  return { baseUrl, rules, hasPaths };
+function emptyCompiler(): MergedCompiler {
+  return { baseUrl: null, rules: null, ruleBase: null, height: 0 };
 }
 
-function loadTsconfigChain(repoDir: string, relConfig: string, visited: Set<string>, depth: number): MergedCompiler {
-  if (depth > MAX_EXTENDS_DEPTH || visited.has(relConfig)) return { baseUrl: null, rules: [], hasPaths: false };
-  visited.add(relConfig);
-  const json = readJsonc(join(repoDir, relConfig));
-  if (!json) return { baseUrl: null, rules: [], hasPaths: false };
+function applyCompilerOptions(result: MergedCompiler, dir: string, opts: Record<string, unknown>): void {
+  const declared = readDeclaredBase(opts, dir);
+  result.baseUrl = declared ?? result.baseUrl;
+  if (typeof opts.paths === 'object' && opts.paths !== null && !Array.isArray(opts.paths)) {
+    result.rules = indexRules(extractRules(opts.paths, result.baseUrl ?? dir));
+    result.ruleBase = null;
+  } else result.ruleBase = declared ?? result.ruleBase;
+}
 
-  const parent = mergeParents(repoDir, relConfig, extendsListOf(json.extends), visited, depth);
-  const configDir = cleanPosix(posix.dirname(relConfig));
-  const opts = compilerOptionsOf(json.compilerOptions);
-  const declaredBase = readDeclaredBase(opts, configDir);
-  const effectiveBase = declaredBase ?? parent.baseUrl;
-  const hasOwnPaths = typeof opts.paths === 'object' && opts.paths !== null && !Array.isArray(opts.paths);
-  const rules = hasOwnPaths
-    ? extractRules(opts.paths, effectiveBase ?? configDir)
-    : (declaredBase !== null ? parent.rules.map((r) => ({ ...r, baseDir: declaredBase })) : parent.rules);
-  return { baseUrl: effectiveBase, rules, hasPaths: hasOwnPaths || parent.hasPaths };
+function compilerLoader(tree: TreeReader) {
+  const cache = new Map<string, MergedCompiler>();
+  const visiting = new Set<string>();
+  function load(path: string, depth = 0): MergedCompiler {
+    const cached = cache.get(path);
+    if (cached && depth + cached.height <= MAX_EXTENDS_DEPTH) return cached;
+    const result = emptyCompiler();
+    // A cycle or depth cutoff makes this branch dependent on the current ancestry.
+    if (depth > MAX_EXTENDS_DEPTH || visiting.has(path)) return { ...result, height: Infinity };
+    visiting.add(path);
+    const json = readJsonc(tree, path) ?? {};
+    for (const spec of extendsListOf(json.extends)) {
+      const parentPath = resolveExtendPath(path, spec);
+      if (!parentPath) continue;
+      const parent = load(parentPath, depth + 1);
+      result.height = Math.max(result.height, parent.height + 1);
+      result.baseUrl = parent.baseUrl ?? result.baseUrl;
+      if (parent.rules) {
+        result.rules = parent.rules;
+        result.ruleBase = parent.ruleBase;
+      }
+    }
+    visiting.delete(path);
+    applyCompilerOptions(result, cleanPosix(posix.dirname(path)), compilerOptionsOf(json.compilerOptions));
+    if (Number.isFinite(result.height)) cache.set(path, result);
+    return result;
+  }
+  return load;
 }
 
 function normalizeViteTarget(rawExpr: string): string | null {
@@ -292,67 +302,94 @@ function parseViteConfigAliases(raw: string, cleanDir: string): PathAliasRule[] 
   return open === '{' ? extractViteObjectAliases(body, cleanDir) : extractViteArrayAliases(body, cleanDir);
 }
 
-function loadViteAliases(repoDir: string, cleanDir: string): PathAliasRule[] {
+function loadViteAliases(tree: TreeReader, cleanDir: string): PathAliasRule[] {
   for (const filename of VITE_CONFIG_FILENAMES) {
-    const full = join(repoDir, cleanDir ? `${cleanDir}/${filename}` : filename);
-    if (!existsSync(full)) continue;
-    try { return parseViteConfigAliases(readFileSync(full, 'utf8'), cleanDir); } catch { continue; }
+    const text = tree.readText(posix.join(cleanDir, filename));
+    if (text !== null) return parseViteConfigAliases(text, cleanDir);
   }
   return [];
 }
 
-function loadDirConfig(repoDir: string, dir: string): AliasConfig | null {
-  const cleanDir = cleanPosix(dir);
-  let baseUrl: string | null = null;
-  const rules: PathAliasRule[] = [];
+function directoryCompiler(tree: TreeReader, dir: string, load: ReturnType<typeof compilerLoader>): MergedCompiler {
   for (const filename of CONFIG_FILENAMES) {
-    const rel = cleanDir ? `${cleanDir}/${filename}` : filename;
-    if (!existsSync(join(repoDir, rel))) continue;
-    const merged = loadTsconfigChain(repoDir, rel, new Set(), 0);
-    if (baseUrl === null && merged.baseUrl !== null) baseUrl = merged.baseUrl;
-    rules.push(...merged.rules);
-    break;
+    const rel = posix.join(dir, filename);
+    if (tree.paths.has(rel)) return load(rel);
   }
-  rules.push(...loadViteAliases(repoDir, cleanDir));
-  const pkgRel = cleanDir ? `${cleanDir}/package.json` : 'package.json';
-  const pkgJson = readJsonc(join(repoDir, pkgRel));
-  const packageImports = pkgJson ? extractPackageImports(pkgJson.imports, cleanDir) : [];
-  if (baseUrl === null && rules.length === 0 && packageImports.length === 0) return null;
-  return { dir: cleanDir, baseUrl, rules, packageImports };
+  return emptyCompiler();
 }
 
-/** Loads alias configs from the repo root and each discovered workspace part directory (longest-prefix first). */
-export function loadAliasConfigs(repoDir: string, partDirs: readonly string[]): AliasConfig[] {
-  const dirs = new Set<string>(['', ...partDirs.filter((d) => d && d !== '.')]);
-  const configs: AliasConfig[] = [];
-  for (const dir of dirs) {
-    const cfg = loadDirConfig(repoDir, dir);
-    if (cfg) configs.push(cfg);
+function loadDirConfig(tree: TreeReader, dir: string, load: ReturnType<typeof compilerLoader>): AliasConfig | null {
+  const cleanDir = cleanPosix(dir);
+  const compiler = directoryCompiler(tree, cleanDir, load);
+  const vite = loadViteAliases(tree, cleanDir);
+  const pkgJson = readJsonc(tree, posix.join(cleanDir, 'package.json'));
+  const packageImports = extractPackageImports(pkgJson?.imports, cleanDir);
+  const { baseUrl, rules, ruleBase } = compiler;
+  if (baseUrl === null && !rules && !vite.length && !packageImports.length) return null;
+  return {
+    baseUrl, rules: rules ?? emptyIndex, ruleBase,
+    vite: vite.length ? indexRules(vite) : emptyIndex, packageImports: packageImports.length ? indexRules(packageImports) : emptyIndex,
+  };
+}
+
+export function loadAliasConfigs(tree: TreeReader): ReadonlyMap<string, AliasConfig> {
+  const filenames = new Set<string>([...CONFIG_FILENAMES, ...VITE_CONFIG_FILENAMES, 'package.json']);
+  const dirs = new Set<string>();
+  for (const path of tree.paths) {
+    if (filenames.has(posix.basename(path))) dirs.add(cleanPosix(posix.dirname(path)));
   }
-  return configs.sort((a, b) => b.dir.length - a.dir.length);
+  const configs = new Map<string, AliasConfig>();
+  const load = compilerLoader(tree);
+  for (const dir of dirs) {
+    const cfg = loadDirConfig(tree, dir, load);
+    if (cfg) configs.set(dir, cfg);
+  }
+  return configs;
 }
 
 interface PatternMatch {
   readonly rule: PathAliasRule;
   readonly captured: string;
-  readonly score: number;
 }
 
-function matchPattern(pattern: string, spec: string): { captured: string; score: number } | null {
-  const star = pattern.indexOf('*');
-  if (star === -1) return spec === pattern ? { captured: '', score: pattern.length + 1000 } : null;
-  const prefix = pattern.slice(0, star);
-  const suffix = pattern.slice(star + 1);
-  if (spec.length < prefix.length + suffix.length) return null;
-  if (!spec.startsWith(prefix) || !spec.endsWith(suffix)) return null;
-  return { captured: spec.slice(prefix.length, spec.length - suffix.length), score: prefix.length + suffix.length };
-}
+type RuleIndex = ReturnType<typeof indexRules>;
 
-function matchRules(rules: readonly PathAliasRule[], spec: string): PatternMatch | null {
-  let best: PatternMatch | null = null;
+function indexRules(rules: readonly PathAliasRule[]) {
+  const exact = new Map<string, PathAliasRule>();
+  let maxPrefix = 0;
+  const wildcards = new Map<string, Map<string, PathAliasRule>>();
   for (const rule of rules) {
-    const hit = matchPattern(rule.pattern, spec);
-    if (hit && (!best || hit.score > best.score)) best = { rule, ...hit };
+    const star = rule.pattern.indexOf('*');
+    if (star < 0) {
+      if (!exact.has(rule.pattern)) exact.set(rule.pattern, rule);
+      continue;
+    }
+    maxPrefix = Math.max(maxPrefix, star);
+    const prefix = rule.pattern.slice(0, star);
+    const suffix = rule.pattern.slice(star + 1);
+    const bucket = wildcards.get(prefix) ?? new Map<string, PathAliasRule>();
+    if (!bucket.has(suffix)) bucket.set(suffix, rule);
+    wildcards.set(prefix, bucket);
+  }
+  return { exact, wildcards, maxPrefix };
+}
+
+const emptyIndex = indexRules([]);
+
+function matchRules(index: RuleIndex, spec: string): PatternMatch | null {
+  const exact = index.exact.get(spec);
+  if (exact) return { rule: exact, captured: '' };
+  let best: PatternMatch | null = null;
+  if (!index.wildcards.size) return null;
+  for (let end = Math.min(spec.length, index.maxPrefix); end >= 0; end--) {
+    const bucket = index.wildcards.get(spec.slice(0, end));
+    if (!bucket) continue;
+    for (const [suffix, rule] of bucket) {
+      if (spec.length < end + suffix.length || !spec.endsWith(suffix)) continue;
+      if (!best || rule.pattern.length > best.rule.pattern.length) {
+        best = { rule, captured: spec.slice(end, spec.length - suffix.length) };
+      }
+    }
   }
   return best;
 }
@@ -360,31 +397,41 @@ function matchRules(rules: readonly PathAliasRule[], spec: string): PatternMatch
 function tryRuleMatch(
   match: PatternMatch | null,
   resolveCandidate: (base: string) => string | null,
+  baseOverride: string | null = null,
 ): string | null {
   if (!match) return null;
   for (const target of match.rule.targets) {
     const substituted = target.includes('*') ? target.replace('*', match.captured) : target;
-    const hit = resolveCandidate(posix.join(match.rule.baseDir || '.', substituted));
+    const hit = resolveCandidate(posix.join((baseOverride ?? match.rule.baseDir) || '.', substituted));
     if (hit) return hit;
   }
   return null;
+}
+
+function resolveConfiguredAlias(cfg: AliasConfig, spec: string, resolveCandidate: (base: string) => string | null): string | null {
+  const ts = matchRules(cfg.rules, spec);
+  const vite = matchRules(cfg.vite, spec);
+  const useVite = vite && (!ts || (ts.rule.pattern.includes('*')
+    && (!vite.rule.pattern.includes('*') || vite.rule.pattern.length > ts.rule.pattern.length)));
+  return useVite ? tryRuleMatch(vite, resolveCandidate) : tryRuleMatch(ts, resolveCandidate, cfg.ruleBase);
 }
 
 /** Resolves `spec` against the nearest enclosing `tsconfig`/`jsconfig` or `package.json` `imports` map. */
 export function resolvePathAlias(
   fromFilePath: string,
   spec: string,
-  configs: readonly AliasConfig[],
+  configs: ReadonlyMap<string, AliasConfig>,
   resolveCandidate: (base: string) => string | null,
 ): string | null {
   const fromDir = cleanPosix(posix.dirname(fromFilePath));
-  const applicable = configs.filter((cfg) => cfg.dir === '' || fromDir === cfg.dir || fromDir.startsWith(`${cfg.dir}/`));
-  for (const cfg of applicable) {
+  for (const dir of ancestors(fromDir)) {
+    const cfg = configs.get(dir);
+    if (!cfg) continue;
     if (spec.startsWith('#')) {
       const pkgHit = tryRuleMatch(matchRules(cfg.packageImports, spec), resolveCandidate);
       if (pkgHit) return pkgHit;
     }
-    const tsHit = tryRuleMatch(matchRules(cfg.rules, spec), resolveCandidate);
+    const tsHit = resolveConfiguredAlias(cfg, spec, resolveCandidate);
     if (tsHit) return tsHit;
     if (cfg.baseUrl !== null) {
       const baseHit = resolveCandidate(posix.join(cfg.baseUrl || '.', spec));

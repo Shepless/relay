@@ -165,13 +165,53 @@ export const stripCommentsOnly = (code: string, ext: string): string => stripNoi
 
 /** Extracts `<script>` blocks (and Astro `--- ... ---` frontmatter) from SFC files. */
 export function extractScriptContent(code: string, ext: string): string {
-  const blocks: string[] = [];
+  let out = '';
+  let cursor = 0;
+  const keep = (match: RegExpExecArray) => {
+    const span = match.indices?.[1];
+    if (!span || span[0] < cursor) return;
+    out += blank(code.slice(cursor, span[0])) + code.slice(...span);
+    cursor = span[1];
+  };
   if (ext === '.astro') {
-    const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(code);
-    if (fm?.[1]) blocks.push(fm[1]);
+    const fm = /^---\r?\n([\s\S]*?)\r?\n---/d.exec(code);
+    if (fm) keep(fm);
   }
-  for (const match of code.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
-    if (match[1]) blocks.push(match[1]);
+  for (const match of code.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/dgi)) {
+    keep(match);
   }
-  return blocks.join('\n');
+  return out + blank(code.slice(cursor));
+}
+
+const blank = (text: string) => text.replace(/[^\r\n]/g, ' ');
+
+/** Keep delimiters for literal imports. Match on this mask and slice values from the original source. */
+export function referenceMask(source: string, ext: string): string {
+  let out = '';
+  let last = -1;
+  for (let i = 0; i < source.length;) {
+    const comment = skipComment(source, i, ext);
+    const hidden = comment ?? skipRegexLiteral(source, i, last, ext);
+    if (hidden !== null) {
+      out += blank(source.slice(i, hidden));
+      if (comment === null) last = hidden - 1;
+      i = hidden;
+      continue;
+    }
+    const end = skipString(source, i, ext);
+    const ch = source[i]!;
+    if (end !== null) {
+      const token = source.slice(i, end);
+      out += (isTextBlock(source, i, ext) && !JS_EXTS.has(ext)) || token.length < 2 || !token.endsWith(ch)
+        ? blank(token)
+        : ch + token.slice(1, -1).replace(/[^\r\n]/g, ':') + ch;
+      last = end - 1;
+      i = end;
+      continue;
+    }
+    if (ch.trim()) last = i;
+    out += ch;
+    i++;
+  }
+  return out;
 }

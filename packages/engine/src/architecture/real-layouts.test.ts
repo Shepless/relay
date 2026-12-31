@@ -4,9 +4,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
+import { listTree, readBlobs } from '../git/blobs';
+import { commit, tempRepo } from '../git/fixture';
+import { buildResolverContext, discoverParts, extractImports } from './polyglot';
 import { testProject } from '../pipeline/fixture';
 import { scanProjectArchitecture, type ArchitectureScanSnapshot } from './scanner';
 import { ArchitectureService } from './service';
+import { loadAliasConfigs, resolvePathAlias } from './tsconfig-paths';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).reverse().forEach((fn) => fn()));
@@ -208,4 +212,99 @@ test('three rounds of AI updates replace renamed items, reject an empty reply an
   expect(kept.roles?.map((r) => r.id)).toEqual(['logic-one']);
   // A huge branchy file is no verdict of its own, so the AI's severity stands.
   expect(kept.findings.filter((f) => f.path === 'src/core/big.ts')).toMatchObject([{ severity: 'watch', why: 'Repeats one check.' }]);
+});
+
+test('pinned imports keep every original span when the checkout and its configuration change', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  onTestFinished(cleanup);
+  const base = commit(repo, {
+    'package.json': '{"workspaces":["units/*"]}',
+    'units/lib/package.json': '{"name":"@app/lib","exports":{".":{"import":"./src/public.ts"},"./api":"./src/public.ts","./private":null}}',
+    'units/lib/src/public.ts': 'export type T = number;',
+    'units/web/deep/tsconfig.json': '{"extends":"../../../base.json"}',
+    'base.json': '{"compilerOptions":{"paths":{"@/*":["units/lib/src/*"]}}}',
+    'units/web/deep/main.ts': [
+      '/* masking', '😀 */ import "@/public"; import "@/public";',
+      'import type { T } from "@app/lib/api";', 'const example = "require(\'@/public\')";', 'import(variable);',
+    ].join('\r\n'),
+    'entry.js': 'export * from "@app/lib/api"; import "@app/lib"; import "@app/lib/private";',
+    'views.ts': 'import(`./views/${name}.js`); import(`./views/${name}.js`);',
+    'src/lib.rs': 'use crate::{a,b, net::{read,write as send}};',
+    'src/a.rs': '', 'src/b.rs': '', 'src/net/read.rs': '', 'src/net/write.rs': '',
+    'py/main.py': 'from . import a, a as second', 'py/a.py': '',
+    'go.mod': 'module local', 'main.go': 'import (\n a "local/foo"\n)', 'foo/a.go': '', 'foo/b.go': '',
+    'native/a.cpp': '#include <stdio.h>\n#include "local.h"', 'native/local.h': '', 'lib/stdio.h': '',
+    'native/main.cpp': '#include "config.h"', 'vendor/other/config.h': '',
+    'script.other': 'import "./entry.js"\n"import \'./entry.js\'"\nimport "entry.js"',
+    'start': 'require("./entry.js")',
+  });
+  write(repo, { 'package.json': '{}', 'base.json': '{}', 'units/web/deep/main.ts': '', 'go.mod': 'module changed' });
+  const signal = AbortSignal.timeout(5000);
+  const files = (await listTree(repo, base, signal, 100)).filter(entry => 'oid' in entry).reverse();
+  const content = new Map<string, string>();
+  await readBlobs(repo, files, signal, (path, bytes) => content.set(path, bytes.toString()));
+  const tree = { paths: new Set(content.keys()), readText: (path: string) => content.get(path) ?? null };
+  const paths = [...tree.paths];
+  const { parts, byFile } = discoverParts(tree, paths);
+  const ctx = buildResolverContext(tree, paths, parts, byFile);
+  const blobs = new Map(files.map(file => [file.path, file.oid]));
+  const refs = (path: string) => extractImports(path, content.get(path)!, ctx, blobs.get(path)!);
+  const ts = refs('units/web/deep/main.ts').sites;
+  expect(ts.map(s => [s.start.line, s.start.column, s.end.line, s.end.column, s.typeOnly, s.targetPath])).toEqual([
+    [2, 15, 2, 23, false, 'units/lib/src/public.ts'],
+    [2, 34, 2, 42, false, 'units/lib/src/public.ts'],
+    [3, 25, 3, 37, true, 'units/lib/src/public.ts'],
+    [5, 8, 5, 16, false, undefined],
+  ]);
+  expect(ts[3]?.resolution).toBe('dynamic');
+  expect(new Set(ts.map(s => s.siteId)).size).toBe(4);
+  expect(refs('entry.js').sites).toMatchObject([
+    { targetPath: 'units/lib/src/public.ts' }, { targetPath: 'units/lib/src/public.ts' }, { resolution: 'unsupported' },
+  ]);
+  expect(refs('views.ts').sites.map(s => [s.literal, s.resolution, s.start, s.end])).toEqual([
+    ['`./views/${name}.js`', 'dynamic', { line: 1, column: 8 }, { line: 1, column: 28 }],
+    ['`./views/${name}.js`', 'dynamic', { line: 1, column: 38 }, { line: 1, column: 58 }],
+  ]);
+  expect(refs('src/lib.rs').sites.map(s => [s.literal, s.start.column, s.end.column, s.targetPath])).toEqual([
+    ['a', 13, 14, 'src/a.rs'], ['b', 15, 16, 'src/b.rs'],
+    ['read', 24, 28, 'src/net/read.rs'], ['write', 29, 34, 'src/net/write.rs'],
+  ]);
+  expect(refs('py/main.py').sites.map(s => [s.start.column, s.targetPath])).toEqual([[15, 'py/a.py'], [18, 'py/a.py']]);
+  const go = refs('main.go').sites[0];
+  expect(go).toMatchObject({
+    binding: 'a', bindingStart: { line: 2, column: 2 }, bindingEnd: { line: 2, column: 3 },
+    literal: 'local/foo', start: { line: 2, column: 5 }, end: { line: 2, column: 14 }, targetRoot: 'foo',
+  });
+  expect(go?.targetPath).toBeUndefined();
+  expect(refs('native/a.cpp').sites.map(s => s.resolution)).toEqual(['external', 'resolved']);
+  expect(refs('native/main.cpp').sites[0]?.resolution).toBe('unresolved');
+  const configured = buildResolverContext(tree, paths, parts, byFile, ['lib', 'vendor/other']);
+  expect(extractImports('native/main.cpp', content.get('native/main.cpp')!, configured).sites[0]?.targetPath).toBe('vendor/other/config.h');
+  expect(extractImports('native/a.cpp', content.get('native/a.cpp')!, configured).sites[0]?.targetPath).toBe('lib/stdio.h');
+  expect(refs('script.other')).toMatchObject({ syntax: 'generic', sites: [{ targetPath: 'entry.js' }, { resolution: 'unsupported' }] });
+  expect(refs('start').sites[0]).toMatchObject({ syntax: 'generic', targetPath: 'entry.js' });
+});
+
+test('children share a single inherited alias index even with local base directories', () => {
+  const names = Array.from({ length: 128 }, (_, i) => 'pkg' + i);
+  const paths = Object.fromEntries(names.map(name => [name + '/*', ['src/' + name + '/*']]));
+  const files = new Map([['base.json', JSON.stringify({ compilerOptions: { paths } })]]);
+  for (const name of names) files.set(name + '/tsconfig.json', '{"extends":"../base","compilerOptions":{"baseUrl":"."}}');
+  files.set('pkg0/vite.config.ts', "export default {resolve:{alias:{local:'./lib'}}}");
+  let reads = 0;
+  const configs = loadAliasConfigs({
+    paths: new Set(files.keys()),
+    readText(path) {
+      if (path === 'base.json') reads++;
+      return files.get(path) ?? null;
+    },
+  });
+  expect(reads).toBe(1);
+  expect(configs.size).toBe(names.length);
+  expect(new Set([...configs.values()].map(config => config.rules)).size).toBe(1);
+  for (const name of names) {
+    expect(resolvePathAlias(name + '/main.ts', 'pkg1/x', configs, path => path)).toBe(name + '/src/pkg1/x');
+  }
+  expect(resolvePathAlias('pkg0/main.ts', 'local/x', configs, path => path)).toBe('pkg0/lib/x');
+  expect(resolvePathAlias('pkg1/main.ts', 'local/x', configs, path => path)).toBe('pkg1/local/x');
 });
