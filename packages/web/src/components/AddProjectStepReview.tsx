@@ -180,15 +180,15 @@ function holdingsOf({ knowledgeCount, releaseFile }: LegacyRelay): string {
 }
 
 const LEGACY_MODES = [
-  { value: 'modernize', label: 'Modernize & migrate with Lead', badge: <Badge>Recommended</Badge>, description: 'Lead turns useful rules and knowledge into House rules and Living Docs, then proposes a slice that removes .relay/.' },
+  { value: 'modernize', label: 'Modernize & migrate with Lead', badge: <Badge>Recommended</Badge>, description: 'Lead moves current knowledge into Living Docs and release steps into release settings, then proposes removing .relay/.' },
   { value: 'ignore', label: 'Ignore .relay/ for now', description: "The folder stays untouched and agents don't read it." },
-  { value: 'keep', label: 'Keep legacy rules & release file', description: 'Relay uses .relay/rules.md and .relay/release.json directly.' },
+  { value: 'keep', label: 'Keep using the release file', description: 'Relay uses .relay/release.json for releases if the file exists.' },
 ] as const;
 
 function LegacyChoice({ legacy, mode, disabled, onMode }: { readonly legacy: LegacyRelay; readonly mode: LegacyMode; readonly disabled: boolean; readonly onMode: (mode: LegacyMode) => void }) {
   return (
     <div className="flex flex-col">
-      <Callout tone="attention" icon="triangle-alert" title="Legacy .relay/ folder found" description={`${holdingsOf(legacy)}Legacy auto-loading is paused so old rules don't conflict with v3.`} />
+      <Callout tone="attention" icon="triangle-alert" title="Legacy .relay/ folder found" description={`${holdingsOf(legacy)}Choose how to handle this folder. You can set Engineering Standards separately in project settings.`} />
       <div className="-mx-4">
         <ChoiceCards label="What to do with the legacy .relay folder" value={mode} options={LEGACY_MODES} onChoose={onMode} disabled={disabled} />
       </div>

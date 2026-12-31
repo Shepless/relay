@@ -191,12 +191,16 @@ test('a clean repository is reviewed with its defaults, and the chosen setup is 
 test('a legacy .relay repository defaults to modernizing with onboarding; keeping it skips onboarding', async () => {
   const wire = await open();
   await review(wire, { envFiles: [], legacyRelay: { releaseFile: true, knowledgeCount: 6, files: [] } });
-  expect(dialog()?.textContent).toContain('It holds 6 knowledge docs, release.json.');
+  const copy = dialog()?.textContent;
+  expect(copy).toContain('It holds 6 knowledge docs, release.json.');
+  expect(copy).toContain('Engineering Standards');
+  expect(copy).toContain('Living Docs');
+  expect(copy).not.toMatch(/house rules|legacy rules|rules\.md/i);
   expect(checked('Modernize & migrate with Lead')).toBe(true);
   expect(button('Add & start onboarding').disabled).toBe(false);
   choose('Ignore .relay/ for now');
   expect(button('Add project').disabled).toBe(false);
-  choose('Keep legacy rules');
+  choose('Keep using the release file');
   expect(dialog()?.querySelector('[role="checkbox"]')).toBeNull();
   click('Add project');
   expect(wire.calls('global.projects.add')).toEqual([{

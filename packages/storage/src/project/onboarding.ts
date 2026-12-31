@@ -22,7 +22,7 @@ export function readOnboarding(conn: Pick<SqlConnection, 'prepare'>): { readonly
   return { mode: row.mode, state: row.state === null ? NO_ONBOARDING : { ...NO_ONBOARDING, ...(JSON.parse(row.state) as Partial<OnboardingState>) } };
 }
 
-/** Whether Relay may read the repository's legacy `.relay/rules.md` and `.relay/release.json`. */
+/** Whether Relay may read the repository's legacy `.relay/release.json`. */
 export const readsLegacyRelay = (conn: Pick<SqlConnection, 'prepare'>): boolean => readOnboarding(conn).mode === 'keep';
 
 /** Inside the caller's transaction. */
