@@ -13,7 +13,7 @@ import { EmptyState } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { MobileTabBar, Tabs } from '../components/relay/Tabs';
 import { Page } from '../components/relay/Templates';
-import { Skeleton, TextLink } from '../components/relay/Extras';
+import { Skeleton } from '../components/relay/Extras';
 import { Text } from '../components/relay/Layout';
 import { useDraft, useRemote } from '../components/SettingsPanel';
 import { ErrorNote } from '../components/relay/ErrorNote';
@@ -129,9 +129,6 @@ function WorkGroup({ projectId, report }: { readonly projectId: string; readonly
           : <span className="tabular-nums">{overrides} changed here · {inherited} shared</span>}
       >
         <Button size="sm" onClick={manage}>Manage</Button>
-      </SettingRow>
-      <SettingRow label="House rules" hint="Every agent follows them">
-        <TextLink arrow onClick={() => navigate(projectHref(projectId, 'documents', { tab: 'rules' }))}>Edit in Documents</TextLink>
       </SettingRow>
     </SettingGroup>
   );

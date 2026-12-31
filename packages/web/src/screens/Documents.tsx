@@ -10,23 +10,21 @@ import {
   type FileGroup, type GroupedFile, type GroupMode, type KindFilter, type ProjectFile,
 } from '../components/files-grouping';
 import { OpenedRecord } from '../components/records';
-import { Badge } from '../components/relay/Badge';
 import { Button, IconButton } from '../components/relay/Button';
 import { Chip, Skeleton } from '../components/relay/Extras';
-import { Checkbox, Input, Select, Switch, Textarea } from '../components/relay/Form';
+import { Checkbox, Input, Select, Switch } from '../components/relay/Form';
 import { Icon } from '../components/relay/Icon';
 import { Text } from '../components/relay/Layout';
 import { ActionMenu } from '../components/relay/Menu';
 import { PickRow } from '../components/relay/Mobile';
-import { EmptyState, FlatGroup, FlatList, FlatListRow, IconTile, pressable } from '../components/relay/Panel';
+import { EmptyState, FlatGroup, FlatList, FlatListRow, pressable } from '../components/relay/Panel';
 import { SegmentedControl } from '../components/relay/SegmentedControl';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot, MILESTONE_STATUS_TONE } from '../components/relay/Status';
-import { MobileTabBar, Tabs } from '../components/relay/Tabs';
 import { Page, Sheet } from '../components/relay/Templates';
-import { useDraft, useRemote, type Remote } from '../components/SettingsPanel';
+import { useRemote } from '../components/SettingsPanel';
 import { ago } from '../components/work-index';
-import { navigate, projectHref, useLocation } from '../layouts/nav';
+import { navigate, projectHref } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { uploadFile } from '../transport/uploads';
@@ -34,54 +32,8 @@ import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { ExitPresence } from '../ui/presence';
 
-const TABS = [
-  { value: 'files', label: 'Files', short: 'Files' },
-  { value: 'rules', label: 'House rules', short: 'House rules' },
-] as const;
-type Tab = (typeof TABS)[number]['value'];
-
-const isTab = (value: string | null): value is Tab => TABS.some((tab) => tab.value === value);
-
-/**
- * Documents (`#/p/<id>/documents?tab=files|rules`): every file the project keeps (Living Docs, reports, designs,
- * screenshots and uploads), grouped by the work they belong to, and the house rules every agent follows. The tab lives in
- * the URL, so Back, Forward and bookmarks restore it (a retired `?tab=packs` link opens Files). A design only ever runs
- * inside the file viewer's sandboxed frame.
- */
 export function Documents({ projectId }: { readonly projectId: string }) {
-  const requested = useLocation().params.get('tab');
-  const tab = isTab(requested) ? requested : 'files';
-  if (tab === 'rules') return <HouseRules key={projectId} projectId={projectId} />;
   return <Files key={projectId} projectId={projectId} />;
-}
-
-interface DocumentsHeaderProps {
-  readonly projectId: string;
-  readonly tab: Tab;
-  /** The page's own actions: New doc and Upload on Files. */
-  readonly actions?: ReactNode;
-}
-
-/** The title and the two tabs: in the top bar on a desktop, the tabs sharing a row under it on a phone. */
-function DocumentsHeader({ projectId, tab, actions }: DocumentsHeaderProps) {
-  const phone = useMediaQuery(BELOW_MD);
-  const tabs = (
-    <Tabs
-      variant={phone ? 'touch' : 'bar'}
-      items={TABS.map((each) => ({ value: each.value, label: phone ? each.short : each.label }))}
-      value={tab}
-      onValueChange={(next) => navigate(projectHref(projectId, 'documents', { tab: next }))}
-    />
-  );
-  if (phone) {
-    return (
-      <>
-        <PageHeader title="Documents" actions={actions} />
-        <MobileTabBar>{tabs}</MobileTabBar>
-      </>
-    );
-  }
-  return <PageHeader title="Documents" tabs={tabs} actions={actions} />;
 }
 
 /** A line of what is happening or what went wrong. */
@@ -179,7 +131,7 @@ function Files({ projectId }: { readonly projectId: string }) {
 
   return (
     <>
-      <DocumentsHeader projectId={projectId} tab="files" actions={<HeaderActions phone={phone} canClean={all.length > 0} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} onCleanUp={() => setCleaning(true)} />} />
+      <PageHeader title="Documents" actions={<HeaderActions phone={phone} canClean={all.length > 0} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} onCleanUp={() => setCleaning(true)} />} />
       {chooser.element}
       <Page>
         <div {...drop.handlers} className={cn('flex flex-1 flex-col gap-3 rounded-lg border border-transparent md:gap-4', drop.highlight)}>
@@ -685,131 +637,3 @@ function FilterSheet({ open, onOpenChange, view }: { readonly open: boolean; rea
     </Sheet>
   );
 }
-
-interface RuleSet {
-  readonly id: 'global' | 'project';
-  readonly title: string;
-  readonly scope: string;
-  readonly description: string;
-  /** What the server last answered; null while it is read. */
-  readonly value: { readonly content: string; readonly importedFromV2At?: number | null | undefined } | null;
-  readonly busy: boolean;
-  readonly error: string | null;
-  /** Writes the rules; resolves to null on success, or an error message on failure. */
-  readonly write: (content: string) => Promise<string | null>;
-}
-
-async function writeRules<T>(remote: Remote<T>, commit: () => Promise<T>): Promise<string | null> {
-  let failure: string | null = null;
-  const ok = await remote.run(async () => {
-    try {
-      return await commit();
-    } catch (error) {
-      failure = `Not saved: ${messageOf(error)}`;
-      throw error;
-    }
-  });
-  return ok ? null : (failure ?? 'Not saved');
-}
-
-/** The two rule sets every prompt carries: the host's, then the project's; each opens in its own sheet to edit. */
-function HouseRules({ projectId }: { readonly projectId: string }) {
-  const socket = useTransport();
-  const global = useRemote(() => socket.call('global.rules', { op: 'get' }));
-  const project = useRemote(() => socket.call('roadmap.rules', { op: 'get' }, projectId));
-  const [editing, setEditing] = useState<RuleSet['id'] | null>(null);
-  const sets: readonly RuleSet[] = [
-    { id: 'global', title: 'Global engineering standards', scope: 'Every project', description: "Followed by every project's agents, on top of each project's own rules.", value: global.value, busy: global.busy, error: global.error, write: (content) => writeRules(global, () => socket.call('global.rules', { op: 'set', content })) },
-    { id: 'project', title: 'Project house rules', scope: 'This project', description: "This project's own rules for its agents.", value: project.value, busy: project.busy, error: project.error, write: (content) => writeRules(project, () => socket.call('roadmap.rules', { op: 'set', content }, projectId)) },
-  ];
-  const editor = sets.find((each) => each.id === editing);
-  return (
-    <>
-      <DocumentsHeader projectId={projectId} tab="rules" />
-      <Page width="narrow">
-        <FlatGroup
-          label="House rules"
-          count={sets.length}
-          actions={<span className="caption hidden shrink-0 font-normal text-muted-foreground md:inline">Always included in every prompt</span>}
-          className="max-md:-mx-4"
-        >
-          <FlatList aria-label="House rules">
-            {sets.map((set) => <RulesRow key={set.id} set={set} onEdit={() => setEditing(set.id)} />)}
-          </FlatList>
-        </FlatGroup>
-      </Page>
-      <ExitPresence value={editor ?? null}>{(set) => <RulesSheet key={set.id} set={set} onClose={() => setEditing(null)} />}</ExitPresence>
-    </>
-  );
-}
-
-const sizeOfText = (content: string): string => formatBytes(new TextEncoder().encode(content).length);
-
-function RulesRow({ set, onEdit }: { readonly set: RuleSet; readonly onEdit: () => void }) {
-  return (
-    <FlatListRow className="before:left-14 md:before:left-13">
-      <div className="flex min-h-14 min-w-0 items-center gap-3 px-4 py-2 md:min-h-12 md:px-3 md:py-1.5">
-        <IconTile icon="scroll-text" />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-center gap-2">
-            <Text className="label" truncate>{set.title}</Text>
-            <span className="shrink-0 text-xs font-normal whitespace-nowrap text-muted-foreground max-sm:hidden">{set.scope}</span>
-          </span>
-          {set.error !== null && set.value === null ? <Said alert>{set.error}</Said> : <span className="small truncate text-muted-foreground">{set.description}</span>}
-        </div>
-        {set.busy && !set.value ? <Skeleton className="h-3 w-10" /> : <span className="caption shrink-0 tabular-nums text-muted-foreground">{set.value && sizeOfText(set.value.content)}</span>}
-        <Button size="sm" disabled={set.value === null} onClick={onEdit} aria-label={`Edit ${set.title}`}>Edit</Button>
-      </div>
-    </FlatListRow>
-  );
-}
-
-/** One rule set's text in a sheet: Save writes it and closes the sheet, a refusal says why and keeps the text. */
-function RulesSheet({ set, onClose }: { readonly set: RuleSet; readonly onClose: () => void }) {
-  const phone = useMediaQuery(BELOW_MD);
-  const [content, setContent] = useDraft(set.value?.content ?? '');
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const live = useRef(true);
-  useEffect(() => {
-    live.current = true;
-    return () => { live.current = false; };
-  }, []);
-  const save = async () => {
-    setSaveError(null);
-    const error = await set.write(content);
-    if (!live.current) return;
-    if (error === null) onClose();
-    else setSaveError(error);
-  };
-  return (
-    <Sheet open onOpenChange={(open) => !open && onClose()} kind="form" title={set.title} badges={<Badge variant="outline">{set.scope}</Badge>}
-      footer={<RulesFooter set={set} unchanged={set.value === null || content === set.value.content} onCancel={onClose} onSave={() => void save()} />}>
-      <div className="flex flex-col gap-2 p-4 md:px-6">
-        {set.value !== null
-          ? <Textarea code aria-label={set.title} rows={phone ? 16 : 18} className="field-sizing-fixed resize-y" value={content} onChange={(event) => setContent(event.currentTarget.value)} />
-          : set.error === null && <Skeleton className="h-40 w-full" />}
-        <ImportedNote at={set.value?.importedFromV2At ?? null} />
-        {saveError !== null && <Said alert>{saveError}</Said>}
-      </div>
-    </Sheet>
-  );
-}
-
-interface RulesFooterProps {
-  readonly set: RuleSet;
-  readonly unchanged: boolean;
-  readonly onCancel: () => void;
-  readonly onSave: () => void;
-}
-
-function RulesFooter({ set, unchanged, onCancel, onSave }: RulesFooterProps) {
-  return (
-    <>
-      <Button size="md" onClick={onCancel}>Cancel</Button>
-      <Button variant="primary" size="md" disabled={unchanged} loading={set.busy} onClick={onSave}>{set.busy ? 'Saving…' : 'Save'}</Button>
-    </>
-  );
-}
-
-const ImportedNote = ({ at }: { readonly at: number | null }) =>
-  at === null ? null : <Text variant="small" muted>Imported from v2 on {new Date(at).toLocaleDateString()}</Text>;

@@ -54,12 +54,10 @@ const type = (label: string, text: string, at = 0) =>
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 afterEach(() => { unmountPages(); vi.unstubAllGlobals(); window.location.hash = ''; });
-test('General links house rules to Documents, and the tabs swap their panels and live in the URL with old links still opening', async () => {
+test('General omits the retired editor link and switching tabs updates the panel and URL', () => {
   const screen = renderSettings();
   expect(tabs()).toEqual(['General*', 'Setup', 'Delivery', 'Agent tools', 'Advanced']);
-  expect(field('House rules')).toBeNull(); // edited once, in Documents
-  click('Edit in Documents', region('Work') as HTMLElement);
-  expect(window.location.hash).toBe('#/p/p1/documents?tab=rules');
+  expect(region('Work')!.textContent).not.toContain('Edit in Documents');
   openTab('Setup');
   expect(window.location.hash).toBe(`${SETTINGS}?tab=setup`);
   expect(region('Project')).toBeNull();

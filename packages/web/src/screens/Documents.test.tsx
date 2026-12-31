@@ -83,7 +83,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   delete (window as Partial<Window>).matchMedia;
 });
-const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 const buttonIn = (scope: ParentNode, text: string) => {
   const found = Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim().startsWith(text) || each.getAttribute('aria-label') === text);
   if (found === undefined) throw new Error(`no button ${text}`);
@@ -116,9 +115,6 @@ const layout = () => {
   const flat = document.querySelector('[role="list"]');
   return flat === null ? [] : [[null, ...Array.from(flat.querySelectorAll('[role="listitem"]')).map(nameOf)]];
 };
-const tabs = () => Array.from(document.querySelectorAll('[role="tab"]')).map((each) => `${each.textContent}${each.getAttribute('aria-selected') === 'true' ? '*' : ''}`);
-/** Radix activates a tab on mouse down, never on a bare click. */
-const openTab = (label: string) => act(() => void (Array.from(document.querySelectorAll('[role="tab"]')).find((each) => each.textContent === label) as HTMLElement).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
 const type = (selector: string, text: string) =>
   act(() => {
     const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector);
@@ -132,19 +128,6 @@ async function filesScreen(hash?: string) {
   await screen.answer('files.list', LISTING);
   return screen;
 }
-test('the tab lives in the URL: Files by default (and for an unknown tab), a click pushes the tab, a link opens it', async () => {
-  renderDocuments();
-  await settle();
-  expect(tabs()).toEqual(['Files*', 'House rules']);
-  openTab('House rules');
-  expect(window.location.hash).toBe('#/p/p-a/documents?tab=rules');
-  expect(tabs()).toEqual(['Files', 'House rules*']);
-  act(() => roots.splice(0).forEach((root) => root.unmount()));
-  document.body.innerHTML = '';
-  renderDocuments('#/p/p-a/documents?tab=packs'); // a retired tab (and any unknown one) opens Files
-  await settle();
-  expect(tabs()).toEqual(['Files*', 'House rules']);
-});
 test('Work groups files by the work they belong to: docs, active milestones (once, with +N), triggers, archived (folded), unlinked', async () => {
   const screen = renderDocuments();
   expect(document.querySelector('[aria-label="Reading the files"] [role="list"] [role="listitem"]')).not.toBeNull();
@@ -192,8 +175,7 @@ test('Type and Recent lay the same files out flat; Kind narrows with live counts
 });
 test('phone header overflows Upload and Clean up, and FilterSheet switches layout, narrows kind with PickRow, and toggles Select', async () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined }));
-  await filesScreen();
-  expect(document.querySelector('[data-slot="mobile-tab-bar"] [role="tablist"]')).not.toBeNull();
+  await filesScreen('#/p/p-a/documents?tab=packs');
   expect(button('New doc')).toBeTruthy();
   expect(button('More document actions')).toBeTruthy();
   expect(document.querySelector('button[aria-label="Upload"]')).toBeNull();
@@ -218,14 +200,10 @@ test('phone header overflows Upload and Clean up, and FilterSheet switches layou
 
 test('a file opens in the viewer, a design only inside the sandboxed frame', async () => {
   await filesScreen();
-  act(() => row('Design spec').click());
-  await settle();
-  await settle();
+  await act(async () => row('Design spec').click());
   clickIn('Close');
-  await settle();
   click('M60 · Milestone 60');
-  act(() => row('Old design').click());
-  await settle();
+  await act(async () => row('Old design').click());
   const frame = dialog().querySelector('iframe');
   expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
   expect(dialog().textContent).not.toContain('Open raw'); // never launched outside the sandbox
@@ -283,13 +261,11 @@ test('Upload queues overlapping batches sequentially, reloads only when at least
     input?.dispatchEvent(new Event('change', { bubbles: true }));
   });
   await pick([new File(['hello'], 'new.txt')]);
-  await settle();
   expect(uploads).toEqual(['POST /api/uploads/init', 'PUT /api/uploads/u1/chunk', 'POST /api/uploads/u1/complete']);
   expect(screen.calls('files.list')).toHaveLength(2);
   // All-failed batch reports the failure without triggering a wasted files.list reload.
   vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: false, status: 413, statusText: 'Too Large', text: () => Promise.resolve('too big') })));
   await pick([new File(['x'], 'big.bin')]);
-  await settle();
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("1 of 1 couldn't be uploaded. big.bin: This page is out of date. Relay couldn’t understand what this page sent.");
   expect(screen.calls('files.list')).toHaveLength(2);
   // Overlapping batches serialize rather than running concurrently or clearing status mid-upload.
@@ -309,24 +285,23 @@ test('Upload queues overlapping batches sequentially, reloads only when at least
   await pick([new File(['b'], 'second.txt')]);
   expect(started).toEqual(['first.txt']);
   await act(async () => gates.shift()?.());
-  await settle();
   expect(started).toEqual(['first.txt', 'second.txt']);
   expect(screen.calls('files.list')).toHaveLength(2);
   await act(async () => gates.shift()?.());
-  await settle();
   expect(document.querySelector('[role="status"]')).toBeNull();
   expect(screen.calls('files.list')).toHaveLength(3);
 });
-test('Select picks files for bulk Attach to… (one note, every file) and Delete, which warns how many attachments it detaches', async () => {
-  const screen = await filesScreen();
+test('A retired house rules link opens Files with selection for bulk attach and delete', async () => {
+  const screen = await filesScreen('#/p/p-a/documents?tab=rules');
+  expect(screen.calls('global.rules')).toEqual([]);
+  expect(screen.calls('roadmap.rules')).toEqual([]);
   click('Select');
   expect(document.querySelector('[aria-label="Bulk actions"]')?.textContent).toContain('0 selected');
   expect(buttonIn(document, 'Delete selected').disabled).toBe(true);
   act(() => row('Design spec').click());
   act(() => row('notes.pdf').click());
   expect(document.querySelector('[aria-label="Bulk actions"]')?.textContent).toContain('2 selected · 4.0 KB');
-  click('Attach to…');
-  await settle();
+  await act(async () => button('Attach to…').click());
   await screen.answer('roadmap.search', { candidates: [{ kind: 'milestone', milestoneId: M72, code: 'M72', title: 'Design system' }] });
   expect(screen.calls('roadmap.search')).toEqual([{ query: '', limit: 20 }]);
   clickIn('M72');
@@ -338,7 +313,6 @@ test('Select picks files for bulk Attach to… (one note, every file) and Delete
   ]);
   await screen.answer('roadmap.attach', { ok: true }, 0);
   await screen.answer('roadmap.attach', { ok: true }, 1);
-  await settle();
   expect(screen.calls('files.list')).toHaveLength(2);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   click('Delete selected');
@@ -357,32 +331,4 @@ test('a single file attaches and deletes from its row, and an unattached file is
   expect(dialog().textContent).toContain('Delete failed: Relay couldn’t do that. Something went wrong on Relay’s side.'); // the dialog stays open on a failure
   clickIn('Cancel');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-});
-test('House rules are two rows, the host’s and the project’s, each edited in a sheet that saves and closes', async () => {
-  const importedFromV2At = 1_796_637_600_000;
-  const screen = renderDocuments('#/p/p-a/documents?tab=rules');
-  await screen.answer('global.rules', { content: 'Be kind' });
-  await screen.answer('roadmap.rules', { content: 'Be kinder.', importedFromV2At });
-  const rule = (title: string) => buttonIn(document, `Edit ${title}`).parentElement as HTMLElement;
-  expect(document.querySelectorAll('section[aria-label="House rules"] [role="list"] [role="listitem"]')).toHaveLength(2);
-  expect(rule('Global engineering standards').querySelector('[data-slot="badge"]')).toBeNull();
-  expect(rule('Global engineering standards').textContent).toContain('7 B');
-  click('Edit Global engineering standards');
-  expect(buttonIn(dialog(), 'Save').disabled).toBe(true);
-  type('textarea[aria-label="Global engineering standards"]', 'Be kind always');
-  clickIn('Save');
-  expect(screen.calls('global.rules').at(-1)).toEqual({ op: 'set', content: 'Be kind always' });
-  await screen.answer('global.rules', { content: 'Be kind always' });
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(rule('Global engineering standards').textContent).toContain('14 B');
-  click('Edit Project house rules');
-  expect(dialog().textContent).toContain(`Imported from v2 on ${new Date(importedFromV2At).toLocaleDateString()}`);
-  type('textarea[aria-label="Project house rules"]', 'Rules');
-  clickIn('Save');
-  expect(screen.calls('roadmap.rules').at(-1)).toEqual({ op: 'set', content: 'Rules' });
-  await screen.fail('roadmap.rules', 'disk full');
-  expect(document.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Rules');
-  // Cancelling and reopening clears the stale save error.
-  clickIn('Cancel');
-  click('Edit Project house rules');
 });
