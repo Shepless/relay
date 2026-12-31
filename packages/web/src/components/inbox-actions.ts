@@ -1,7 +1,8 @@
-import { GITHUB_ALERT_KINDS, type InboxItem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { GITHUB_ALERT_KINDS, type GlobalInbox, type InboxItem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
-import { useTransport } from '../transport/react';
+import { useTransport, useView } from '../transport/react';
+import { useStore } from '../transport/store';
 import { messageOf } from '../transport/error';
 import { RpcFailure } from '../transport/rpc';
 import { backAt, inboxHref, inboxRefOf, tomorrow9am } from './inbox-model';
@@ -54,12 +55,50 @@ export function pullOfAlert(item: InboxItem): { readonly prNumber: number; reado
 export const moveKey = ({ projectId }: InboxTarget, { kind, entityId, occurrence }: InboxItem): string =>
   `${projectId ?? ''}/${kind}:${entityId}@${occurrence}`;
 
+export const refreshMessages = {
+  reading: 'Reading the Inbox…', waiting: 'Waiting for the next GitHub check.',
+  updated: 'This alert has been updated.', gone: 'This alert is no longer in the Inbox.', failed: 'Couldn’t refresh the Inbox. Try again.',
+};
+
+interface StaleAlert extends ReportedRow {
+  readonly message: string;
+  readonly state: 'stale' | 'reading' | 'waiting' | 'failed';
+}
+
+export function refreshedAlert(inbox: GlobalInbox, { projectId, item }: ReportedRow) {
+  if (!inbox.host) return 'failed';
+  const next = inbox.host.items.find(entry => entry.projectId === projectId &&
+    entry.item.kind === item.kind && entry.item.entityId === item.entityId);
+  if (!next) return 'gone';
+  return next.item.occurrence === item.occurrence ? 'waiting' : 'updated';
+}
+
 /**
  * Each thing the owner can do with an Inbox item, in whichever project it belongs to. The item leaves the waiting list at once; a
  * refusal (it changed meanwhile) puts it back and is shown, and nothing is offered to undo.
  */
 export function useInboxActions() {
   const socket = useTransport();
+  const [alerts, setAlerts] = useState<ReadonlyMap<string, StaleAlert>>(new Map());
+  const inbox = useView({ name: 'globalInbox' });
+  const connected = useStore(socket.connection, status => status === 'open');
+  // A resubscription can return the same revision. Only a new entry answers Refresh.
+  const readingFrom = useRef<typeof inbox | null>(null);
+  useEffect(() => {
+    if (!alerts.size || (connected && (inbox.status === 'loading' || inbox === readingFrom.current))) return;
+    readingFrom.current = null;
+    let next: Map<string, StaleAlert> | undefined;
+    for (const [key, alert] of alerts) {
+      const result = connected && inbox.status === 'ready' ? refreshedAlert(inbox.value, alert) : 'failed';
+      if (result === 'updated' || result === 'gone') {
+        (next ??= new Map(alerts)).delete(key);
+        socket.pushToast({ tone: 'info', title: alert.item.title, body: refreshMessages[result] });
+      } else if (alert.state !== 'stale' && alert.state !== 'failed' && alert.state !== result) {
+        (next ??= new Map(alerts)).set(key, { ...alert, state: result });
+      }
+    }
+    if (next) setAlerts(next);
+  }, [alerts, inbox, connected, socket]);
   const [error, setError] = useState<string | null>(null);
   /** The reaction being sent, as `<item>:<action>`, so its button shows busy and a second press waits. */
   const [reacting, setReacting] = useState<string | null>(null);
@@ -145,7 +184,10 @@ export function useInboxActions() {
     setReacting(key);
     socket.call('external.react', { ...pull, requestId: key, fingerprint: item.occurrence, action, includeOutsiderCommentIds: [] }, projectId).then(
       (answer) => {
-        if (answer.op === 'fault') return setError(answer.fault.message);
+        if (answer.op === 'fault') {
+          if (answer.fault.code !== 'conflict') return setError(answer.fault.message);
+          return setAlerts(now => new Map(now).set(moveKey(target, item), { projectId, item, state: 'stale', message: answer.fault.message }));
+        }
         move(moveKey(target, item), GONE);
         dismissing(target, item, 'archive').catch((failure: unknown) => {
           // a conflict means the alert was already cleared (a newer occurrence, or dismissed elsewhere): nothing is lost
@@ -160,6 +202,16 @@ export function useInboxActions() {
   return {
     error,
     reacting,
+    recovery(target: InboxTarget, item: InboxItem) {
+      const key = moveKey(target, item);
+      const alert = alerts.get(key);
+      if (!alert) return null;
+      return { ...alert, refresh() {
+        readingFrom.current = inbox;
+        setAlerts(now => new Map(now).set(key, { ...alert, state: 'reading' }));
+        socket.refreshView({ name: 'globalInbox' });
+      } };
+    },
     react,
     moves,
     report,

@@ -2,7 +2,7 @@ import type { InboxItem } from '@relay-v3/contract';
 import { PARITY_HOST, PARITY_LIVE } from '@relay-v3/contract/testing';
 import { expect, test } from 'vitest';
 import { projectPanel } from './home/global-inbox-model';
-import { byGroup, inboxHref, tomorrow9am } from './inbox-model';
+import { inboxHref, inboxType, tomorrow9am } from './inbox-model';
 
 const NOW = new Date(2026, 11, 31, 23, 30).getTime();
 const item = (entityId: string, over: Partial<InboxItem> = {}): InboxItem => ({
@@ -26,18 +26,18 @@ test('each item opens where it is dealt with', () => {
   expect(href({ kind: 'playbook', runId: 'run1' as never })).toBe('#/p/p1/lead');
 });
 
-test('rows group by type in the fixed order, the most urgent and newest first within one, with no empty group', () => {
-  const groups = byGroup([
-    item('remind', { alertKey: 'highReminder', priority: 'high' }),
-    item('older', { alertKey: 'highQuestion', priority: 'high', occurredAt: NOW - 5000 }),
-    item('held', { alertKey: 'highHeldBuild', priority: 'high' }),
-    item('ask', { alertKey: 'highApproval', priority: 'high' }),
-  ], (each) => each);
-  expect(groups.map(({ group, rows }) => [group, rows.map((each) => each.entityId)]))
-    .toEqual([['decisions', ['ask', 'older']], ['blocked', ['held']], ['reminders', ['remind']]]);
+test('each item falls under one type filter, pull-request alerts under PRs whatever their alert group', () => {
+  const types = [
+    item('remind', { alertKey: 'highReminder' }),
+    item('ask', { alertKey: 'highApproval' }),
+    item('held', { alertKey: 'highHeldBuild' }),
+    item('ship', { alertKey: 'highRelease' }),
+  ].map(inboxType);
+  expect(types).toEqual(['System', 'Approvals', 'Blocked', 'Releases']);
 
   const panel = projectPanel('p-b', PARITY_LIVE, { projects: [], host: PARITY_HOST });
-  expect(byGroup(panel.rows, ({ item }) => item).map(({ group, rows }) => [group, rows.map(({ item }) => item.kind)]))
-    .toEqual([['decisions', ['github_review', 'question', 'worker_join']], ['blocked', ['github_ci', 'github_conflict']], ['system', ['preview_down']]]);
+  expect(panel.rows.map(({ item }) => [item.kind, inboxType(item)]).sort()).toEqual([
+    ['github_ci', 'PRs'], ['github_conflict', 'PRs'], ['github_review', 'PRs'], ['preview_down', 'System'], ['question', 'Approvals'], ['worker_join', 'Approvals'],
+  ]);
   expect(panel.snoozed.map(({ item }) => item.kind)).toEqual(['slice', 'sign_in']);
 });

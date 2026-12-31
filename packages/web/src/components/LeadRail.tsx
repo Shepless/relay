@@ -3,7 +3,7 @@ import { lazy, Suspense, useMemo, useRef, useState, useSyncExternalStore, type P
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
-import { useRetryView, useView } from '../transport/react';
+import { useLastReady, useRetryView, useView } from '../transport/react';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { ActiveWork, QueuedWork, useRailWork, type RailWork } from './LeadRailWork';
 import { useInboxActions, type InboxActions } from './inbox-actions';
@@ -246,7 +246,7 @@ function useRailInbox(projectId: string) {
   const entry = useView(view);
   const host = useView(GLOBAL_INBOX_VIEW);
   const inbox = entry.status === 'ready' ? entry.value : null;
-  const global = host.status === 'ready' ? host.value : null;
+  const global = useLastReady(host);
   const panel = useMemo(() => projectPanel(projectId, inbox, global), [projectId, inbox, global]);
   const failed = entry.status === 'error' ? entry : host.status === 'error' ? host : null;
   const retry = useRetryView(failed === host ? GLOBAL_INBOX_VIEW : view);

@@ -137,7 +137,7 @@ const card = (entityId: string, priority: 'high' | 'low', extra: object = {}) =>
   priority, badge: 'Alert', canDismiss: false, canSnooze: true, alertKey: 'highFailedRun', actions: [{ verb: 'open', label: 'Open' }], ...extra,
 });
 
-test('the Inbox filters by project or Host, groups what waits by type, and triages each item where it lives', async () => {
+test('the Inbox filters by project or Host and by type, and triages each item where it lives', async () => {
   const wire = renderOnWire(<Home />);
   await wire.show('projects', { projects: [RELAY, ATLAS] });
   await wire.show('globalInbox', {
@@ -149,11 +149,15 @@ test('the Inbox filters by project or Host, groups what waits by type, and triag
   });
   const inbox = () => document.querySelector<HTMLElement>('section[aria-label="Inbox"]')!;
   const titles = () => Array.from(inbox().querySelectorAll('h4'), (heading) => heading.textContent).sort();
-  const headings = () => Array.from(inbox().querySelectorAll('[data-slot="flat-group-bar"] [aria-expanded]'), (bar) => bar.textContent);
+  const type = (label: string) => act(() => Array.from(inbox().querySelectorAll<HTMLButtonElement>('[aria-label="Inbox type"] button')).find((each) => each.textContent === label)!.click());
+  const snoozeIn = (id: string) => act(() => inbox().querySelector<HTMLButtonElement>(`[data-item="${id}"] [aria-label="Snooze until tomorrow 9:00 AM"]`)!.click());
   const badges = () => Array.from(document.querySelectorAll('ul[aria-label="Projects"] > li'), (row) => row.querySelector('[data-high]')?.firstChild?.textContent);
   const pill = (label: string) => act(() => Array.from(inbox().querySelectorAll<HTMLButtonElement>('[aria-label="Project"] button')).find((each) => each.textContent === label)!.click());
   const tabs = () => Array.from(inbox().querySelectorAll('[aria-label="Show"] button'), (each) => each.textContent);
-  expect([tabs(), headings()]).toEqual([['Needs you6', 'Snoozed'], ['Releases1', 'Blocked work1', 'System & access2']]);
+  expect([tabs(), titles()]).toEqual([['Needs you6', 'Snoozed'], ['Pick a day', 'Quiet one', 'Ship it', 'Sign in again']]);
+  type('System');
+  expect(titles()).toEqual(['Quiet one', 'Sign in again']);
+  type('All');
   expect(badges()).toEqual(['3', '1']);
   expect(Array.from(inbox().querySelectorAll('[data-project]'), (each) => each.textContent).sort()).toEqual(['AAtlas', 'Host', 'RRelay', 'RRelay']);
   expect(inbox().querySelectorAll('[aria-label="Unread"]')).toHaveLength(3);
@@ -161,9 +165,9 @@ test('the Inbox filters by project or Host, groups what waits by type, and triag
   expect(button('2 more in Relay')).toBeDefined();
 
   pill('Relay');
-  expect([tabs(), headings(), titles()]).toEqual([['Needs you5', 'Snoozed'], ['Blocked work1', 'System & access2'], ['Pick a day', 'Quiet one', 'Sign in again']]);
-  click('Snooze until tomorrow 9:00 AM');
-  expect([tabs(), headings()]).toEqual([['Needs you4', 'Snoozed1'], ['System & access2']]);
+  expect([tabs(), titles()]).toEqual([['Needs you5', 'Snoozed'], ['Pick a day', 'Quiet one', 'Sign in again']]);
+  snoozeIn('p1/slice:Pick a day');
+  expect([tabs(), titles()]).toEqual([['Needs you4', 'Snoozed1'], ['Quiet one', 'Sign in again']]);
   const [snooze] = wire.calls('chat.inbox') as { op: string; until: number }[];
   expect(snooze).toMatchObject({ op: 'snooze', kind: 'slice', entityId: 'Pick a day', occurrence: '1' });
   expect(new Date(snooze!.until).getHours()).toBe(9);
@@ -172,8 +176,8 @@ test('the Inbox filters by project or Host, groups what waits by type, and triag
   expect(wire.calls('chat.inbox').at(-1)).toMatchObject({ op: 'unsnooze', entityId: 'Pick a day' });
 
   pill('Host');
-  expect([headings(), titles()]).toEqual([['System & access1'], ['Sign in again']]);
-  click('Snooze until tomorrow 9:00 AM');
+  expect(titles()).toEqual(['Sign in again']);
+  snoozeIn('sign_in:Sign in again');
   expect(wire.calls('global.inbox.triage')).toMatchObject([{ op: 'snooze', kind: 'sign_in', entityId: 'Sign in again', occurrence: '1' }]);
   expect(tabs()).toEqual(['Needs you', 'Snoozed1']);
   expect(wire.views()).not.toContain('inbox');

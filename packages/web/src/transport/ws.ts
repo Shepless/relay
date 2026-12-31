@@ -225,6 +225,14 @@ export class RelaySocket {
     return added.subId;
   }
 
+  /** Request a new snapshot on the shared subscription, keeping the last value visible to all readers. */
+  refreshView(view: ViewRef): void {
+    const shared = this.viewsByRef.get(JSON.stringify(view));
+    if (!shared || !this.wire) return;
+    const entry = this.views.get()[shared.subId];
+    if (entry?.status === 'error' || !shared.awaitingFresh) this.resubscribeView(shared);
+  }
+
   /** Subscribes again to a view the server ended (`sub.error`); its next patch starts it afresh. */
   retryView(subId: string): void {
     const shared = this.viewsById.get(subId);
@@ -505,7 +513,7 @@ export class RelaySocket {
   /** Starts a view's subscription again: its old revisions mean nothing to the new one, so it waits for a first patch. */
   private resubscribeView(shared: SharedView): void {
     shared.awaitingFresh = true;
-    this.setView(shared.subId, { status: 'loading' });
+    if (this.views.get()[shared.subId]?.status !== 'ready') this.setView(shared.subId, { status: 'loading' });
     this.send({ type: 'view.sub', subId: shared.subId, view: shared.view });
   }
 

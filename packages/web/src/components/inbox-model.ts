@@ -1,5 +1,5 @@
 import {
-  compareInboxItems, INBOX_GROUPS, inboxDestination, inboxGroupOf, type InboxCursor, type InboxGroup, type InboxItem,
+  GITHUB_ALERT_KINDS, inboxDestination, inboxGroupOf, type InboxCursor, type InboxItem,
 } from '@relay-v3/contract';
 import { homeHref, parseHash, projectHref, settingsOverlayHref, type SettingsSection } from '../layouts/nav';
 
@@ -21,13 +21,12 @@ export function messageTargetOf({ kind, sessionId, occurrence, ordinal: asked }:
   return sessionId !== undefined && Number.isInteger(ordinal) ? { sessionId, ordinal: ordinal! } : null;
 }
 
-/** `rows` under the Inbox's type groups, in the order they are shown, each in the Inbox's one order; empty groups are left out. */
-export function byGroup<T>(rows: readonly T[], itemOf: (row: T) => InboxItem): readonly { readonly group: InboxGroup; readonly rows: readonly T[] }[] {
-  const ordered = [...rows].sort((a, b) => compareInboxItems(itemOf(a), itemOf(b)));
-  return INBOX_GROUPS.flatMap((group) => {
-    const listed = ordered.filter((row) => inboxGroupOf(itemOf(row).alertKey) === group);
-    return listed.length === 0 ? [] : [{ group, rows: listed }];
-  });
+export const INBOX_FILTERS = ['All', 'PRs', 'Approvals', 'Blocked', 'Releases', 'System'] as const;
+
+const filters = { decisions: 'Approvals', releases: 'Releases', blocked: 'Blocked', system: 'System', reminders: 'System' } as const;
+
+export function inboxType(item: InboxItem) {
+  return GITHUB_ALERT_KINDS.some(kind => kind === item.kind) ? 'PRs' : filters[inboxGroupOf(item.alertKey)];
 }
 
 /** Where opening an item leads. A host item (no project) opens over the page the owner is on, or Home. */

@@ -4,6 +4,8 @@ import { act } from 'react';
 import { afterEach, expect, test } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { useInboxActions } from './inbox-actions';
+import { useView } from '../transport/react';
+import { GlobalInboxTile } from './home/GlobalInboxTile';
 import { InboxRow, type InboxRowData } from './InboxRow';
 
 const SLICE = '11111111-1111-4111-8111-111111111111';
@@ -11,10 +13,14 @@ const item = (over: Partial<InboxItem>): InboxItem => ({
   kind: 'slice', entityId: 'a', occurrence: '1', title: 'Build one', subtitle: 'On hold', occurredAt: 1, readAt: null,
   priority: 'high', badge: 'Held build', canDismiss: false, canSnooze: true, alertKey: 'highHeldBuild', actions: [{ verb: 'open', label: 'Open build' }], ...over,
 });
+const url = 'https://github.com/team/app/pull/7';
+const run = 'https://github.com/team/app/actions/runs/73';
 const ROWS: readonly InboxRowData[] = [
-  { projectId: 'p1', item: item({ sliceId: SLICE as NonNullable<InboxItem['sliceId']>, actions: [{ verb: 'retry', label: 'Try again' }, { verb: 'open', label: 'Open build' }] }) },
-  { projectId: 'p1', item: item({ kind: 'playbook', entityId: 'c', title: 'Audit', badge: 'Failed run', canDismiss: true, alertKey: 'highFailedRun', actions: [{ verb: 'retry', label: 'Run again' }] }) },
-  { projectId: 'p1', host: true, item: item({ kind: 'github_ci', entityId: 'p1#7', occurrence: 'h1|lint#1', title: 'Checks failed on pull request #7', badge: 'GitHub checks failed', canDismiss: true, canSnooze: false, alertKey: 'highGithubCi', actions: [{ verb: 'open', label: 'Fix' }] }) },
+  { projectId: 'p1', item: item({ occurredAt: 4, sliceId: SLICE as NonNullable<InboxItem['sliceId']>, actions: [{ verb: 'retry', label: 'Try again' }, { verb: 'open', label: 'Open build' }] }) },
+  { projectId: 'p1', item: item({ occurredAt: 3, kind: 'playbook', entityId: 'c', title: 'Audit', badge: 'Failed run', canDismiss: true, alertKey: 'highFailedRun', actions: [{ verb: 'retry', label: 'Run again' }] }) },
+  { projectId: 'p1', host: true, url, prNumber: 7,
+    evidence: { kind: 'github_ci', failedChecks: [{ name: 'lint', url: run, annotations: [{ path: 'main.ts', line: 8, level: 'failure', message: 'Missing type' }] }] },
+    item: item({ kind: 'github_ci', entityId: 'p1#7', occurrence: 'h1|lint#1', title: 'Checks failed on pull request #7', badge: 'GitHub checks failed', canDismiss: true, canSnooze: false, alertKey: 'highGithubCi', actions: [{ verb: 'open', label: 'Fix' }] }) },
   { projectId: null, project: 'Host', item: item({ kind: 'sign_in', entityId: 'claude', title: 'Expired', badge: 'Sign-in expired', alertKey: 'highSignIn', actions: [{ verb: 'sign_in', label: 'Sign in' }] }) },
 ];
 
@@ -35,15 +41,64 @@ afterEach(() => {
   window.location.hash = '';
 });
 
-test('every waiting item is a card with its reason and its buttons, and a live blocker is never offered Dismiss', () => {
-  renderOnWire(<List />);
-  expect(buttons('Build one')).toEqual(['Try again', 'Open build', SNOOZE]);
-  expect(buttons('Audit')).toEqual(['Run again', SNOOZE, 'Dismiss']);
-  // a GitHub alert may be dismissed, never snoozed, and its reactions stand in for the host's bare `open`
-  expect(buttons('Checks failed on pull request #7')).toEqual(['Fix in Quick task', 'Open in Worktree', 'Ask Lead', 'Dismiss']);
-  expect(card('Build one')!.textContent).toContain('Held build');
-  expect(card('Build one')!.querySelector('p')!.textContent).toBe('On hold');
-  expect(document.querySelectorAll('[aria-label="Unread"]')).toHaveLength(4);
+function HomeInbox() {
+  const projects = useView({ name: 'projects' });
+  return projects.status === 'ready' ? <GlobalInboxTile projects={projects.value.projects} /> : null;
+}
+
+const hosted = ({ projectId, item, url, prNumber, evidence }: InboxRowData) => ({ projectId, item, url, prNumber, evidence });
+
+async function home() {
+  const wire = renderOnWire(<HomeInbox />);
+  await wire.show('projects', { projects: [{ projectId: 'p1', path: '/app', engine: 'active', summary: { title: 'App', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } }] });
+  return wire;
+}
+
+test('email-style-inbox opens the newest items across types, keeps filters on back and reads the saved GitHub evidence', async () => {
+  const review = { ...ROWS[2]!, item: item({ kind: 'github_review', entityId: 'p1#7', title: 'Review', occurredAt: 5,
+    priority: 'normal', canSnooze: false, canDismiss: true, alertKey: 'highGithubReview' }),
+    evidence: { kind: 'github_review', focusId: 'a', groups: [
+      { kind: 'thread', path: 'view.ts', startLine: 4, line: 6, outdated: true },
+      { kind: 'thread', partial: true },
+    ], items: [
+      { id: 'b', g: 0, at: '2026-06-12T02:00:00Z', body: 'Follow-up', author: { login: 'sam' } },
+      { id: 'c', g: 1, at: '2026-06-12T01:00:00Z', body: 'Earlier', author: { login: 'sam' } },
+      { id: 'd', g: 1, at: '2026-06-12T02:00:00Z', body: 'Later', author: { login: 'sam' } },
+      { id: 'a', g: 0, at: '2026-06-12T01:00:00Z', editedAt: '2026-06-12T03:00:00Z', body: 'Original', author: { login: 'sam' } },
+    ] },
+  } satisfies InboxRowData;
+  const wire = await home();
+  await wire.show('globalInbox', {
+    projects: [{ projectId: 'p1', syncedAt: 1, stale: false, counts: { high: 3 }, items: ROWS.slice(0, 2).map(row => row.item) }],
+    host: { items: [hosted(ROWS[2]!), hosted(review), { item: ROWS[3]!.item }], snoozed: [] },
+  });
+  const titles = () => Array.from(document.querySelectorAll('h4'), heading => heading.textContent);
+  const filter = (label: string) => act(() => Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Inbox type"] button')).find(button => button.textContent === label)!.click());
+  const scope = (label: string) => act(() => Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Project"] button')).find(button => button.textContent === label)!.click());
+  scope('Host');
+  expect(titles()).toEqual(['Expired']);
+  scope('All');
+  expect(titles()).toEqual(['Review', 'Build one', 'Audit', ROWS[2]!.item.title, 'Expired']);
+  expect(buttons('Build one')).not.toContain('Dismiss');
+  expect(document.querySelectorAll('[aria-label="Unread"]')).toHaveLength(5);
+  filter('Blocked');
+  expect(titles()).toEqual(['Build one', 'Audit']);
+  filter('PRs');
+  const checks = ROWS[2]!.item.title;
+  expect(titles()).toEqual(['Review', checks]);
+  await press('Review', 'Open: Review');
+  expect(titles()).toEqual(['Review']);
+  const threads = card('Review')!.querySelectorAll('article');
+  expect(threads[0]!.textContent).toMatch(/view.ts:4–6.*Outdated.*Edited.*Original.*Reply.*Follow-up/);
+  expect(threads[1]!.textContent).not.toContain('Reply');
+  expect(card('Review')!.querySelector('a')!.href).toBe(url);
+  await press('Review', 'Inbox');
+  expect(titles()).toEqual(['Review', checks]);
+  await press(checks, 'Open: ' + checks);
+  expect(card(checks)!.textContent).toMatch(/main.ts:8.*Missing type/);
+  expect(Array.from(card(checks)!.querySelectorAll('a'), link => link.href)).toEqual([url, run]);
+  await press(checks, 'Dismiss');
+  expect(titles()).toEqual(['Review']);
 });
 
 test('a snoozed row says when it is back, opens on press and can be brought back now', () => {
@@ -91,6 +146,7 @@ test('each button does what it declares, a host item is triaged by the server (a
 test('a GitHub alert hands its pull request to a Quick task, a Worktree or Lead, one press at a time, with no outside comments, then is dismissed on the host and its work opened', async () => {
   const wire = renderOnWire(<List />);
   const title = 'Checks failed on pull request #7';
+  await press(title, 'Open: ' + title);
   await press(title, 'Ask Lead');
   const sent = { requestId: 'p1/github_ci:p1#7@h1|lint#1:lead', prNumber: 7, alertKind: 'github_ci', fingerprint: 'h1|lint#1', action: 'lead', includeOutsiderCommentIds: [] };
   expect(wire.calls('external.react')).toEqual([sent]);
@@ -98,6 +154,7 @@ test('a GitHub alert hands its pull request to a Quick task, a Worktree or Lead,
   expect(card(title)!.querySelectorAll('button[disabled]').length).toBeGreaterThan(0);
   // GitHub says the alert changed: the card stays, ready for another press (the panel says why)
   await wire.answer('external.react', { op: 'fault', fault: { code: 'not_found', message: 'This alert has changed.' } });
+  expect(buttons(title)).not.toContain('Refresh');
   expect(card(title)!.querySelectorAll('button[disabled]')).toHaveLength(0);
   await press(title, 'Fix in Quick task');
   expect(wire.calls('external.react').at(-1)).toMatchObject({ requestId: 'p1/github_ci:p1#7@h1|lint#1:quick', action: 'quick' });
@@ -106,4 +163,50 @@ test('a GitHub alert hands its pull request to a Quick task, a Worktree or Lead,
   // dismissed on the host too, so a reload does not bring it back
   expect(wire.calls('global.inbox.triage')).toEqual([{ op: 'dismiss', kind: 'github_ci', entityId: 'p1#7', occurrence: 'h1|lint#1' }]);
   expect(window.location.hash).toContain(`slice=${SLICE}`);
+});
+
+test('stale-alert-refresh retries only the saved read and never repeats the reaction', async () => {
+  const wire = await home();
+  const first = ROWS[2]!;
+  const title = first.item.title;
+  const second = { ...first, prNumber: 8, url: 'https://github.com/team/app/pull/8',
+    item: { ...first.item, entityId: 'p1#8', title: 'Second PR' } };
+  const show = (...items: InboxRowData[]) => wire.show('globalInbox', { projects: [], host: { items: items.map(hosted), snoozed: [] } });
+  const conflict = async (name: string) => {
+    await press(name, 'Open: ' + name);
+    await press(name, 'Open in Worktree');
+    await wire.answer('external.react', { op: 'fault', fault: { code: 'conflict', message: 'This alert has changed.' } });
+    expect(card(name)!.querySelector('a')!.textContent).toBe('Open on GitHub');
+    expect(buttons(name)).not.toContain('Ask Lead');
+    await press(name, 'Refresh');
+    expect(card(name)!.textContent).toContain('Reading the Inbox');
+  };
+  await show(first, second);
+  await conflict(title);
+  expect(wire.views()).toEqual(['projects', 'globalInbox', 'globalInbox']);
+  await wire.failView('globalInbox', 'Unavailable');
+  expect(card(title)!.querySelector('[role="alert"]')).toBeTruthy();
+  await press(title, 'Refresh');
+  await show(first, second);
+  expect(card(title)!.textContent).toContain('Waiting for the next GitHub check');
+  await press(title, 'Inbox');
+  await conflict('Second PR');
+  await show(first, second);
+  await press('Second PR', 'Inbox');
+  await press(title, 'Open: ' + title);
+  expect(card(title)!.textContent).toContain('Waiting for the next GitHub check');
+  await press(title, 'Refresh');
+  expect(wire.views().filter(name => name === 'globalInbox')).toHaveLength(5);
+  await show({ ...first, item: { ...first.item, occurrence: 'new', title: 'New checks' } }, second);
+  expect(wire.socket.toasts.get().at(-1)).toMatchObject({ title, body: expect.stringContaining('updated') });
+  expect(buttons('New checks')).toContain('Ask Lead');
+  await press('New checks', 'Inbox');
+  await press('Second PR', 'Open: Second PR');
+  expect(card('Second PR')!.textContent).toContain('Waiting for the next GitHub check');
+  expect(buttons('Second PR')).not.toContain('Ask Lead');
+  await show();
+  expect(wire.socket.toasts.get().at(-1)).toMatchObject({ title: 'Second PR', body: expect.stringContaining('no longer') });
+  expect(wire.calls('external.react')).toHaveLength(2);
+  expect(wire.calls('global.inbox.triage')).toHaveLength(0);
+  expect(wire.calls('external.items')).toHaveLength(0);
 });

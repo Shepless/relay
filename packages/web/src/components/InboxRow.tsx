@@ -1,18 +1,22 @@
-import { canDismiss, type InboxItem } from '@relay-v3/contract';
-import { useState } from 'react';
+import { canDismiss, compareInboxItems, type GlobalInbox, type InboxItem } from '@relay-v3/contract';
+import { useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { InboxAttachmentSheet } from './InboxAttachmentSheet';
-import { GITHUB_REACTIONS, moveKey, pullOfAlert, type InboxActions, type InboxButton, type InboxTarget } from './inbox-actions';
+import { GITHUB_REACTIONS, moveKey, pullOfAlert, refreshMessages, type InboxActions, type InboxButton, type InboxTarget } from './inbox-actions';
 import { answersInline, InlineAnswer } from './inbox-item-parts';
-import { backAt, inboxKey } from './inbox-model';
+import { backAt, inboxKey, INBOX_FILTERS, inboxType } from './inbox-model';
 import { Monogram } from './relay/Badge';
 import { Button, IconButton } from './relay/Button';
 import { Icon } from './relay/Icon';
-import { FlatListRow } from './relay/Panel';
+import { Select } from './relay/Form';
+import { EmptyState, FlatList, FlatListRow } from './relay/Panel';
 import { ago } from './work-index';
 
+type PullEntry = NonNullable<GlobalInbox['host']>['items'][number];
+type Evidence = NonNullable<PullEntry['evidence']>;
+
 /** One Inbox item and where it is from. */
-export interface InboxRowData extends InboxTarget {
+export interface InboxRowData extends InboxTarget, Pick<PullEntry, 'url' | 'prNumber' | 'evidence'> {
   readonly item: InboxItem;
   /** Named on the card where several projects share a list. */
   readonly project?: string | undefined;
@@ -46,18 +50,17 @@ function UnreadDot({ row: { item }, state }: PartProps) {
   return <span aria-label="Unread" role="img" className="size-1.5 shrink-0 rounded-full bg-primary" />;
 }
 
-/** Where the item is from, what it is and, while it waits, how old it is: a snoozed one says when it is back. */
-function Tags({ row: { item, project, iconUrl, projectId }, state, message }: PartProps) {
+/** Project and alert type stay visible even when the subject is clipped. */
+function Tags({ row: { item, project, iconUrl, projectId }, message }: PartProps) {
   return (
     <>
       {project !== undefined && (
-        <span data-project className="inline-flex h-[22px] max-w-32 min-w-0 items-center gap-1 rounded-sm bg-secondary pr-1.5 pl-1 font-semibold">
+        <span data-project className="inline-flex max-w-32 min-w-0 items-center gap-1 font-medium">
           {message && projectId === null ? <Icon name="server" size={14} /> : <Monogram name={project} iconUrl={iconUrl ?? null} />}
           <span className="truncate">{project}</span>
         </span>
       )}
-      <span className="inline-flex h-[22px] max-w-full min-w-0 items-center rounded-full border border-edge bg-secondary px-1.5 font-medium"><span className="truncate">{item.badge}</span></span>
-      {state.view === 'todo' && <span className="shrink-0 text-xs tabular-nums whitespace-nowrap text-muted-foreground">{ago(item.occurredAt)}</span>}
+      <span className="inline-flex max-w-full min-w-0 items-center"><span className="truncate">{item.badge}</span></span>
     </>
   );
 }
@@ -73,33 +76,85 @@ function Title({ row, state, message, clip }: PartProps & { readonly clip: boole
 
 const Stale = () => <span className="text-warning">May be out of date</span>;
 
+const rowId = ({ projectId, item }: InboxRowData) => [projectId, inboxKey(item)].filter(part => part !== null).join('/');
+
+interface InboxListProps {
+  readonly rows: readonly InboxRowData[];
+  readonly actions: InboxActions;
+  readonly message: boolean;
+  readonly showScope: boolean;
+  readonly jumpOf: ((row: InboxRowData) => (() => void) | undefined) | undefined;
+  readonly older: ReactNode;
+}
+
+/** The drawer supplies all scopes at once. Keep the selection by identity so live changes replace the reading copy. */
+export function InboxList({ rows, actions, message, showScope, jumpOf, older }: InboxListProps) {
+  const [scope, setScope] = useState('all');
+  const [type, setType] = useState<typeof INBOX_FILTERS[number]>('All');
+  const [selected, select] = useState<string | null>(null);
+  const projects = new Map<string, string>();
+  for (const row of rows) {
+    if (showScope && row.projectId !== null) projects.set(row.projectId, row.project ?? row.projectId);
+  }
+  const current = scope === 'global' || projects.has(scope) ? scope : 'all';
+  const visible = rows.filter(row =>
+    (current === 'all' || current === (row.projectId ?? 'global')) && (type === 'All' || type === inboxType(row.item)));
+  const reading = selected ? visible.find(row => rowId(row) === selected) : undefined;
+  if (selected && !reading) select(null);
+  return (
+    <>
+      {reading ? (
+        <FlatList aria-label="Reading" className="md:mx-0">
+          <InboxRow key={moveKey(reading, reading.item)} row={reading} actions={actions} message={message} onBack={() => select(null)} />
+        </FlatList>
+      ) : (
+        <div className="flex min-w-0 flex-col gap-2">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            {showScope && <Select aria-label="Inbox scope" size="sm" value={current} onValueChange={setScope} className="min-w-0 truncate"
+              options={[{ value: 'all', label: 'All' }, ...Array.from(projects, ([value, label]) => ({ value, label })), { value: 'global', label: 'Global' }]} />}
+            <span className="caption shrink-0">Newest first</span>
+          </div>
+          <div role="group" aria-label="Inbox type" className="flex flex-wrap gap-1 border-b border-hairline pb-2">
+            {INBOX_FILTERS.map(label => <Button key={label} size="sm" variant="ghost" aria-pressed={type === label}
+              className={cn('px-2', type === label && 'bg-selected')} onClick={() => setType(label)}>{label}</Button>)}
+          </div>
+          {visible.length === 0 ? <EmptyState size="panel" icon="inbox" title="No matching items" description="Choose another scope or type." /> : (
+            <FlatList aria-label="Inbox" className="md:mx-0">
+              {visible.sort((a, b) => b.item.occurredAt - a.item.occurredAt || compareInboxItems(a.item, b.item)).map(row =>
+                <InboxRow key={moveKey(row, row.item)} row={row} actions={actions} message={message} onJump={jumpOf?.(row)} onRead={() => select(rowId(row))} />)}
+            </FlatList>
+          )}
+        </div>
+      )}
+      <div hidden={!!reading || type !== 'All' || current !== 'all'} className="flex flex-col gap-2">{older}</div>
+    </>
+  );
+}
+
 interface InboxRowProps {
   readonly row: InboxRowData;
   readonly actions: InboxActions;
   readonly state?: InboxRowState;
-  /** Home's message-inbox rows. */
   readonly message?: boolean;
-  /** The card is about a message beside this list: pressing it goes there, so no button to open it is drawn. */
   readonly onJump?: (() => void) | undefined;
+  readonly onRead?: () => void;
+  readonly onBack?: () => void;
 }
 
-/**
- * The one Inbox row, the same wherever it is listed: it draws what the item declares (badge, reason, buttons, what it
- * can open, whether it can be put away), never what kind of item it is. What waits is a raised card with its buttons
- * spelled out, and leaves as soon as it is dealt with; a snoozed one is two lines that open when pressed.
- */
-export function InboxRow({ row, actions, state = TODO, message = false, onJump }: InboxRowProps) {
+export function InboxRow({ row, actions, state = TODO, message = false, onJump, onRead, onBack }: InboxRowProps) {
   const [answering, setAnswering] = useState<number | null>(null);
-  const { item, projectId } = row;
+  const [expanded, expand] = useState(false);
+  const { item } = row;
   if (state.view === 'todo' && actions.moves.has(moveKey(row, item))) return null;
-  const { Body, row: frame, body } = SHAPE[state.view];
-  // a card's own button opens it, unless there is a message to go to; a snoozed row is opened by pressing it
-  const opensByPress = onJump !== undefined || state.view === 'snoozed';
+  const snoozed = state.view === 'snoozed';
+  const back = onBack ?? (expanded ? () => expand(false) : undefined);
+  const press = onJump ?? onRead ?? (snoozed ? () => actions.open(row, item) : () => expand(true));
+  const props = { row, actions, state, message, answering, onAnswering: setAnswering, opensByPress: !!onJump };
   return (
-    <FlatListRow data-item={[projectId, inboxKey(item)].filter((part) => part !== null).join('/')} className={frame}>
-      <div className={cn('@container relative flex min-w-0 flex-col gap-1.5 px-3', body)}>
-        {opensByPress && <RowPress title={item.title} jumps={onJump !== undefined} onPress={onJump ?? (() => actions.open(row, item))} />}
-        <Body row={row} actions={actions} state={state} message={message} answering={answering} onAnswering={setAnswering} opensByPress={opensByPress} />
+    <FlatListRow data-item={rowId(row)}>
+      <div className="relative flex min-w-0 flex-col gap-1 px-3 py-2 text-[13px]">
+        {!back && <RowPress title={item.title} jumps={!!onJump} onPress={press} />}
+        {snoozed ? <SnoozedBody {...props} /> : <Mail {...props} back={back} compact={message || !!pullOfAlert(item)} />}
         <Answering row={row} actions={actions} cardId={answering} />
       </div>
     </FlatListRow>
@@ -133,21 +188,33 @@ interface BodyProps extends PartProps {
 /** Lets a press on anything but a button reach the row underneath. */
 const THROUGH = 'pointer-events-none relative [&_button]:pointer-events-auto';
 
-function CardBody(props: BodyProps) {
-  const { row, state, message, opensByPress } = props;
-  const detail = detailOf(row.item, state);
+function Mail(props: BodyProps & { back: (() => void) | undefined; compact: boolean }) {
+  const { row, actions, back, compact } = props;
+  const { item, evidence, url } = row;
+  const detail = detailOf(item, props.state);
+  const recovery = actions.recovery(row, item);
+  const preview = evidence?.kind === 'github_ci' ? evidence.failedChecks[0]?.annotations[0]?.message : undefined;
   return (
     <>
-      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]"><Tags row={row} state={state} message={message} /></div>
-      <Title row={row} state={state} message={message} clip={false} />
-      {(detail !== '' || row.stale) && (
-        <p className="m-0 text-xs leading-[18px] text-muted-foreground tabular-nums wrap-anywhere">{detail}{detail !== '' && row.stale && ' · '}{row.stale && <Stale />}</p>
-      )}
-      <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5', opensByPress && THROUGH)}>
-        <Buttons {...props} />
-        <Attachment row={row} />
-        <PutAway row={row} actions={props.actions} />
+      <div className="flex min-w-0 items-center gap-1.5">
+        {back ? <Button size="sm" variant="ghost" icon="arrow-left" onClick={back}>Inbox</Button> : <Title {...props} clip />}
+        <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">{ago(item.occurredAt)}</span>
+        <PutAway row={row} actions={actions} />
       </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+        <Tags {...props} />
+        {row.stale && <Stale />}
+        {back && url && <GithubLink url={url}>{recovery ? 'Open on GitHub' : '#' + row.prNumber + ' on GitHub'}</GithubLink>}
+      </div>
+      {back && <Title {...props} clip={false} />}
+      {detail && <p className={cn('m-0 text-xs text-muted-foreground', back ? 'whitespace-pre-wrap' : 'truncate')}>{detail}{!back && preview && ' — ' + preview}</p>}
+      {back && evidence && <div className="flex min-w-0 flex-col gap-4 py-3"><PullDetails evidence={evidence} /></div>}
+      {(back || !compact) && (
+        <div className="relative flex min-w-0 flex-wrap items-center gap-1.5">
+          <Buttons {...props} />
+          <Attachment row={row} />
+        </div>
+      )}
     </>
   );
 }
@@ -165,12 +232,6 @@ function SnoozedBody({ row, actions, state, message }: BodyProps) {
     </div>
   );
 }
-
-/** How a row is framed in each list: a raised card, or a plain line. */
-const SHAPE = {
-  todo: { Body: CardBody, row: 'rounded-xl bg-card ring-1 ring-edge ring-inset before:hidden md:rounded-xl', body: 'py-2.5' },
-  snoozed: { Body: SnoozedBody, row: undefined, body: 'min-h-14 justify-center py-2' },
-} as const;
 
 /** What the item can open, with its drawer. The host has no files of its own to open. */
 function Attachment({ row: { projectId, item } }: { readonly row: InboxRowData }) {
@@ -204,6 +265,16 @@ function Buttons({ row, actions, answering, onAnswering, opensByPress }: BodyPro
 
 /** What a GitHub pull-request alert can be handed to, the first as its main button; one at a time, the one sending shows busy. */
 function Reactions({ row, actions }: { readonly row: InboxRowData; readonly actions: InboxActions }) {
+  const recovery = actions.recovery(row, row.item);
+  if (recovery) {
+    const { state, message, refresh } = recovery;
+    return (
+      <>
+        <p role={state === 'failed' ? 'alert' : 'status'} className="basis-full">{state === 'stale' ? message : refreshMessages[state]}</p>
+        <Button size="sm" icon="rotate-cw" loading={state === 'reading'} onClick={refresh}>Refresh</Button>
+      </>
+    );
+  }
   return GITHUB_REACTIONS.map(({ action, label }, at) => (
     <Button key={action} variant={at === 0 ? 'outline' : 'ghost'} size="sm" className="max-w-full min-w-0" disabled={actions.reacting !== null}
       loading={actions.reacting === `${moveKey(row, row.item)}:${action}`} onClick={() => actions.react(row, row.item, action)}>
@@ -215,9 +286,80 @@ function Reactions({ row, actions }: { readonly row: InboxRowData; readonly acti
 function PutAway({ row, actions }: { readonly row: InboxRowData; readonly actions: InboxActions }) {
   const { item } = row;
   return (
-    <span className="ml-auto flex items-center gap-1">
+    <span className="relative flex shrink-0 items-center gap-1">
       {item.canSnooze && <IconButton icon="clock" size="sm" label="Snooze until tomorrow 9:00 AM" onClick={() => actions.snooze(row, item)} />}
-      {canDismiss(item) && <IconButton icon="check" size="sm" label="Dismiss" onClick={() => actions.done(row, item)} />}
+      {canDismiss(item) && <IconButton icon="x" size="sm" label="Dismiss" onClick={() => actions.done(row, item)} />}
     </span>
+  );
+}
+
+function GithubLink({ url, children }: { readonly url: string; readonly children: string }) {
+  return <a className="inline-flex items-center gap-1 text-xs font-medium tabular-nums hover:underline" href={url} target="_blank" rel="noopener noreferrer">{children}<Icon name="external-link" size={12} /></a>;
+}
+
+function locationOf({ path, line, startLine }: { path?: string; line?: number; startLine?: number }) {
+  if (!path || !line) return path;
+  return path + ':' + (startLine && startLine !== line ? startLine + '–' : '') + line;
+}
+
+function Review({ evidence }: { readonly evidence: Extract<Evidence, { kind: 'github_review' }> }) {
+  const { groups, items, focusId } = evidence;
+  const focus = items.find(item => item.id === focusId);
+  const ordered = groups.map((group, index) => ({ group, index })).sort((a, b) => Number(b.index === focus?.g) - Number(a.index === focus?.g));
+  return (
+    <>
+      {ordered.map(({ group, index }) => {
+        const comments = items.filter(item => item.g === index);
+        const partial = group.partial || (group.totalMessages ?? 0) > comments.length;
+        const first = group.kind === 'thread' && !partial
+          ? comments.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0] : undefined;
+        return (
+          <article key={index} className="flex min-w-0 flex-col gap-2">
+            <div className="caption flex flex-wrap gap-2 tabular-nums">
+              <code>{locationOf(group)}</code>
+              {group.outdated && <span>Outdated</span>}
+              {partial && <span>Partial thread</span>}
+            </div>
+            {comments.sort((a, b) => Number(b === focus) - Number(a === focus)).map(comment => (
+              <div key={comment.id} className={cn(first && comment !== first && 'border-l border-hairline pl-3')}>
+                <div className="caption flex flex-wrap items-center gap-x-2 tabular-nums">
+                  <strong className="text-foreground">{comment.author.login}</strong>
+                  {comment.author.role} {comment.verdict} {first && comment !== first && 'Reply'}
+                  {Number.isFinite(Date.parse(comment.at)) && <time dateTime={comment.at}>{ago(Date.parse(comment.at))}</time>}
+                  {comment.editedAt && 'Edited'} {comment.excerpted && 'Excerpt'}
+                </div>
+                <p className="m-0 whitespace-pre-wrap">{comment.body}</p>
+              </div>
+            ))}
+          </article>
+        );
+      })}
+      {(evidence.partial || evidence.activityPartial || (evidence.totalGroups ?? 0) > groups.length || (evidence.totalItems ?? 0) > items.length) &&
+        <p className="caption">Only part of the discussion is shown.</p>}
+    </>
+  );
+}
+
+function PullDetails({ evidence }: { readonly evidence: Evidence }) {
+  if (evidence.kind === 'github_review') return <Review evidence={evidence} />;
+  if (evidence.kind === 'github_conflict') return evidence.conflictCertain ? null : <p>GitHub is rechecking this conflict.</p>;
+  return (
+    <>
+      {evidence.failedChecks.map((check, index) => (
+        <article key={index} className="flex min-w-0 flex-col gap-2">
+          <strong>{check.name}</strong>
+          {check.annotations.map((annotation, at) => (
+            <div key={at}>
+              <div className="caption tabular-nums">{locationOf(annotation)} {annotation.level} {annotation.excerpted && 'Excerpt'}</div>
+              <pre className="m-0 rounded-md bg-secondary p-2 text-xs whitespace-pre-wrap wrap-anywhere">{annotation.message}</pre>
+            </div>
+          ))}
+          {(check.truncated || (check.totalAnnotations ?? 0) > check.annotations.length) && <span className="caption">Some annotations are omitted.</span>}
+          {check.url && <GithubLink url={check.url}>View run in GitHub Actions</GithubLink>}
+        </article>
+      ))}
+      {(evidence.partial || evidence.checksPartial || (evidence.totalFailedChecks ?? 0) > evidence.failedChecks.length) &&
+        <p className="caption">Only some failed checks are shown.</p>}
+    </>
   );
 }

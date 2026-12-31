@@ -28,27 +28,27 @@ const all = () => Array.from(document.querySelectorAll('button'));
 const press = (label: string) => act(async () => all().find((each) => (each.getAttribute('aria-label') ?? each.textContent) === label)!.click());
 const tabs = () => Array.from(document.querySelectorAll('[aria-label="Show"] button'), (each) => each.textContent);
 const titles = () => Array.from(document.querySelectorAll('h4'), (each) => each.textContent);
-const bar = (label: string) => Array.from(document.querySelectorAll('section')).find((each) => each.getAttribute('aria-label') === label)!.querySelector<HTMLButtonElement>('[aria-expanded]')!;
-const toggle = (label: string) => act(async () => bar(label).click());
-const sections = () => Array.from(document.querySelectorAll('section'), (each) => [each.getAttribute('aria-label'), bar(each.getAttribute('aria-label')!).getAttribute('aria-expanded')]);
+const pressed = () => Array.from(document.querySelectorAll('[aria-label="Inbox type"] [aria-pressed="true"]'), (each) => each.textContent);
 
 afterEach(unmountPages);
 
-test('what waits is grouped by type under Needs you and Snoozed, with no Done, Clear all or empty group', async () => {
-  const held = item('Held', { badge: 'Held build', alertKey: 'highHeldBuild' });
-  function Grouped() {
+test('what waits is one flat list newest first, narrowed by type, under Needs you and Snoozed, with no Done or Clear all', async () => {
+  const held = item('Held', { badge: 'Held build', alertKey: 'highHeldBuild', occurredAt: 3 });
+  function Listed() {
     return <InboxPanel rows={[...ROWS, { projectId: 'p1', item: held }]} snoozed={[]} uncarried={60} actions={useInboxActions()} />;
   }
-  renderOnWire(<Grouped />);
+  renderOnWire(<Listed />);
   expect(tabs()).toEqual(['Needs you63', 'Snoozed']);
-  expect(sections()).toEqual([['Decisions & approvals', 'true'], ['Blocked work', 'true'], ['Reminders', 'true']]);
-  for (const [label, icon] of [['Decisions & approvals', 'message-circle-question'], ['Blocked work', 'triangle-alert'], ['Reminders', 'pin']] as const) {
-    expect(bar(label).querySelector(`svg.lucide-${icon}`), label).not.toBeNull();
-  }
-  expect(titles()).toEqual(['Any day?', 'Held', 'Weekly']);
+  expect(document.querySelector('section')).toBeNull();
+  expect(pressed()).toEqual(['All']);
+  expect(titles()).toEqual(['Held', 'Any day?', 'Weekly']);
   expect(document.body.textContent).not.toContain('Clear all');
-  await toggle('Blocked work');
-  expect(titles()).toEqual(['Any day?', 'Weekly']);
+  await press('Blocked');
+  expect([pressed(), titles()]).toEqual([['Blocked'], ['Held']]);
+  await press('Releases');
+  expect([titles(), document.body.textContent]).toEqual([[], expect.stringContaining('No matching items')]);
+  await press('All');
+  expect(titles()).toEqual(['Held', 'Any day?', 'Weekly']);
 });
 
 test('what is snoozed, dismissed or answered moves at once with live counts, and Undo brings it back', async () => {

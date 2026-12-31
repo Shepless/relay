@@ -1,12 +1,9 @@
-import { INBOX_GROUP_LABELS, type InboxGroup } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
 import { moveKey, useReportedRows, type InboxActions, type InboxMove } from './inbox-actions';
-import { byGroup } from './inbox-model';
-import { InboxRow, type InboxRowData, type InboxRowState } from './InboxRow';
+import { InboxList, InboxRow, type InboxRowData, type InboxRowState } from './InboxRow';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
-import type { IconName } from './relay/Icon';
-import { EmptyState, FlatGroup, FlatList } from './relay/Panel';
+import { EmptyState, FlatList } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 
 export type InboxView = InboxRowState['view'];
@@ -55,15 +52,6 @@ function settled({ rows, snoozed }: InboxLists, moves: ReadonlyMap<string, Inbox
   return { rows: todo, snoozed: [...snoozed, ...nowSnoozed] };
 }
 
-/** Each type group's mark on its bar. */
-const MARK: Readonly<Record<InboxGroup, IconName>> = {
-  decisions: 'message-circle-question',
-  releases: 'rocket',
-  blocked: 'triangle-alert',
-  system: 'key-round',
-  reminders: 'pin',
-};
-
 const EMPTY: Readonly<Record<InboxView, { readonly title: string; readonly description: string }>> = {
   todo: { title: 'All caught up', description: 'Questions, approvals and releases waiting on you will show up here.' },
   snoozed: { title: 'Nothing snoozed', description: 'Items you snooze wait here until they come back.' },
@@ -72,16 +60,26 @@ const EMPTY: Readonly<Record<InboxView, { readonly title: string; readonly descr
 /** The one Inbox list: what needs the owner, by type, and what is snoozed. Lead and Home feed it alike. */
 export function InboxPanel({ actions, loading = false, error = null, onRetry, older, message = false, beside, uncarried = 0, jumpOf, ...lists }: InboxPanelProps) {
   const [view, setView] = useState<InboxView>('todo');
-  // held here so that a group stays as it was left while another tab is up
-  const [shut, setShut] = useState<ReadonlySet<InboxGroup>>(new Set());
-  const toggle = (group: InboxGroup) => setShut((now) => {
-    const next = new Set(now);
-    if (!next.delete(group)) next.add(group);
-    return next;
-  });
   useReportedRows(actions, loading ? null : lists.rows);
   const now = settled(lists, actions.moves);
   const count = { todo: now.rows.length + uncarried, snoozed: now.snoozed.length };
+  function content() {
+    if (loading) return error === null && <Loading />;
+    if (view === 'todo' && now.rows.length > 0) {
+      return <InboxList rows={now.rows} actions={actions} message={message} showScope={!beside} jumpOf={jumpOf} older={older?.(view)} />;
+    }
+    return (
+      <>
+        {count[view] === 0 && <EmptyState size="panel" icon="inbox" {...EMPTY[view]} />}
+        {view === 'snoozed' && now.snoozed.length > 0 && (
+          <FlatList aria-label="Snoozed" className="md:mx-0">
+            {now.snoozed.map(row => <InboxRow key={keyOf(row)} row={row} actions={actions} message={message} state={{ view, until: row.until }} onJump={jumpOf?.(row)} />)}
+          </FlatList>
+        )}
+        {older?.(view)}
+      </>
+    );
+  }
   return (
     <div className="flex min-h-full min-w-0 flex-1 flex-col gap-3">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-hairline">
@@ -90,12 +88,7 @@ export function InboxPanel({ actions, loading = false, error = null, onRetry, ol
       </div>
       {actions.error !== null && <p role="alert" className="caption text-destructive wrap-anywhere">{actions.error}</p>}
       {error !== null && <Failed error={error} loading={loading} onRetry={onRetry} />}
-      {loading ? error === null && <Loading /> : (
-        <>
-          {count[view] === 0 ? <EmptyState size="panel" icon="inbox" {...EMPTY[view]} /> : <Rows view={view} lists={now} actions={actions} message={message} shut={shut} onToggle={toggle} jumpOf={jumpOf} />}
-          {older?.(view)}
-        </>
-      )}
+      {content()}
     </div>
   );
 }
@@ -133,42 +126,6 @@ function Loading() {
   return (
     <div role="status" aria-busy="true" aria-label="Loading inbox" className="flex flex-col gap-3">
       {['w-1/2', 'w-1/3', 'w-3/5'].map((width) => <Skeleton key={width} className={`h-12 ${width}`} />)}
-    </div>
-  );
-}
-
-const rowKey = (row: InboxRowData): string => `${row.projectId ?? ''}/${row.item.kind}:${row.item.entityId}`;
-
-interface RowsProps {
-  readonly view: InboxView;
-  readonly lists: InboxLists;
-  readonly actions: InboxActions;
-  readonly message: boolean;
-  /** Which type groups are closed. */
-  readonly shut: ReadonlySet<InboxGroup>;
-  readonly onToggle: (group: InboxGroup) => void;
-  readonly jumpOf: JumpOf | undefined;
-}
-
-function Rows({ view, lists, actions, message, shut, onToggle, jumpOf }: RowsProps) {
-  if (view === 'snoozed') {
-    return <FlatList aria-label="Snoozed" className="md:mx-0">{lists.snoozed.map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} message={message} state={{ view, until: row.until }} onJump={jumpOf?.(row)} />)}</FlatList>;
-  }
-  return (
-    <div className="flex min-w-0 flex-col">
-      {byGroup(lists.rows, (row) => row.item).map(({ group, rows }) => {
-        const label = INBOX_GROUP_LABELS[group];
-        const expanded = !shut.has(group);
-        return (
-          <FlatGroup key={group} variant="bar" label={label} count={rows.length} icon={MARK[group]} expanded={expanded} onToggle={() => onToggle(group)}>
-            {expanded && (
-              <FlatList aria-label={label} className="gap-1.5 md:mx-0">
-                {rows.map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} message={message} onJump={jumpOf?.(row)} />)}
-              </FlatList>
-            )}
-          </FlatGroup>
-        );
-      })}
     </div>
   );
 }
