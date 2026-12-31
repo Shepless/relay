@@ -341,7 +341,7 @@ test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drill
     expect(document.querySelector('[aria-label="Milestones shown"]')).toBeNull();
     expect(byLabel('Filter')).not.toBeNull();
     expect(document.querySelector('[role="progressbar"]')).not.toBeNull();
-    expect(document.body.textContent).toMatch(/\d+\/\d+ merged/);
+    expect(document.body.textContent).toMatch(/\d+\/\d+ complete/);
     expect(document.body.textContent).toMatch(/Build ready · \d+/);
     await click(byLabel('Search milestones'));
     await type(byLabel<HTMLInputElement>('Search milestones'), 'zzz-none');
@@ -586,7 +586,7 @@ test.each([['desktop', false], ['phone', true]])('zero-slice milestones show cal
       ? Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find((each) => each.textContent?.includes('Side Requests'))!
       : railItem('Side Requests');
     expect(row.textContent).toContain('No slices planned');
-    expect(row.textContent).not.toContain('0/0 merged');
+    expect(row.textContent).not.toContain('0/0 complete');
     expect(row.textContent).not.toContain('side-requests');
     expect(row.querySelector('[role="progressbar"]')).toBeNull();
     expect(document.body.textContent).toContain('M6');
