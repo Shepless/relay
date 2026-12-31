@@ -394,11 +394,12 @@ test('Global setup names the delivery route and connections, and each row opens 
   expect(tile('Global setup').textContent).toContain('Claude Sonnet 5.6 · Med → Claude Opus 5.6 · Med');
   expect(tile('Global setup').textContent).toContain('1 registry · 0 agent tools');
   const rows = Array.from(tile('Global setup').querySelectorAll('button'));
-  expect(rows).toHaveLength(2);
+  expect(rows).toHaveLength(3);
   const open = (title: string) => {
     act(() => rows.find((each) => each.textContent?.startsWith(title))?.click());
     return window.location.hash;
   };
   expect(open('Default delivery')).toContain('settings=workflows');
+  expect(open('Engineering standards')).toBe('#/home?settings=general.rules');
   expect(open('Connections')).toContain('settings=subscriptions.registries');
 });
