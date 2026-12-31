@@ -1,9 +1,10 @@
-import { GITHUB_PR_DETAIL_QUERY, GITHUB_VIEWER_PULLS_QUERY, type ServerToEngine } from '@relay-v3/contract';
+import { GITHUB_PR_DETAIL_QUERY, GITHUB_VIEWER_PULLS_QUERY, githubWebhookTarget, type ServerToEngine } from '@relay-v3/contract';
 import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { expect, test, vi } from 'vitest';
 import { controlStore, testGovernor } from '../control/fixture';
 import { EngineSupervisor, LeaseArbiter, type EngineChild } from '../index';
+import { Handoffs } from '../supervisor/handoffs';
 import { GithubWatcher, type GithubWatcherOptions, type RunGh } from './github-watcher';
 
 const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(`../../../contract/src/fixtures/github/${name}.json`, import.meta.url), 'utf8'));
@@ -215,12 +216,11 @@ function manualTimers(clock: { now: number }) {
 
 const TARGET = { repo: 'cli/cli', hookId: 1, ping: false, prNumbers: [15247], headSha: null, wholeRepo: false, discover: false };
 
-function nudging(instant: string[] = [], announce?: (projectId: string) => void) {
-  const settled: string[] = [];
+function nudging(instant: string[] = [], onPendingPulls: () => void = () => undefined) {
   const late: { timers?: ReturnType<typeof manualTimers> } = {}; // the timers run on the clock `discovery` makes
-  const t = discovery(1_000_000, { schedule: (fn, ms) => late.timers!.schedule(fn, ms), instantRepos: () => new Set(instant), onLinkedPrSettled: (p) => { settled.push(p); announce?.(p); } });
+  const t = discovery(1_000_000, { schedule: (fn, ms) => late.timers!.schedule(fn, ms), instantRepos: () => new Set(instant), onPendingPulls });
   const timers = (late.timers = manualTimers(t.clock));
-  return { ...t, timers, settled, statuses: () => t.calls.filter((c) => c === 'status').length };
+  return { ...t, timers, statuses: () => t.calls.filter((c) => c === 'status').length };
 }
 
 test('a burst of webhooks is read once after a quiet second or at most five seconds, then catches delayed CI at five seconds and checks once more at twenty', async () => {
@@ -324,9 +324,8 @@ test('only an announced new pull request triggers discovery, and at most once pe
 });
 
 test('a linked pull request turning merged or closed wakes its sleeping engine to settle it once, while check, review and conflict alerts leave engines cold', async () => {
-  const late: { supervisor?: EngineSupervisor } = {};
-  // wired as main.ts wires it
-  const t = nudging([], (projectId) => void late.supervisor!.nudgePullRequestSync(projectId));
+  const deliveries: Promise<void>[] = [];
+  const t = nudging([], () => deliveries.push(handoffs.sweep()));
   const engines = new Map<string, { sent: ServerToEngine[]; child: EventEmitter }>();
   const spawn = vi.fn((project: { id: string }) => {
     const child = new EventEmitter();
@@ -336,7 +335,8 @@ test('a linked pull request turning merged or closed wakes its sleeping engine t
     return Object.assign(child, { connected: true, kill, send: (message: ServerToEngine) => (message.type === 'lifecycle.shutdown' ? kill() : sent.push(message) > 0) }) as unknown as EngineChild;
   });
   const leases = new LeaseArbiter(t.store, { governor: testGovernor().governor, ttlMs: 60_000, send: () => undefined, now: () => t.clock.now });
-  const supervisor = (late.supervisor = new EngineSupervisor({ store: t.store, leases, spawn, route: vi.fn(), catalog: () => [], subscriptions: () => [], maxParallelSlices: () => 1 }));
+  const supervisor = new EngineSupervisor({ store: t.store, leases, spawn, route: vi.fn(), catalog: () => [], subscriptions: () => [], maxParallelSlices: () => 1 });
+  const handoffs = new Handoffs({ pending: t.store.pendingHandoffs, engines: supervisor, diagnose: vi.fn() });
   t.store.projects.add({ id: 'w1', name: 'w1', path: '/w/w1', position: 3 });
   const link = (projectId: string, prNumbers: number[]) => t.store.githubPulls.syncProjectPulls(projectId, prNumbers.map((prNumber) =>
     ({ repo: 'cli/cli', prNumber, prKind: 'slice' as const, localId: `s${prNumber}`, title: 'T', url: `https://github.com/cli/cli/pull/${prNumber}`, branch: `relay/s${prNumber}` })));
@@ -345,7 +345,13 @@ test('a linked pull request turning merged or closed wakes its sleeping engine t
 
   await t.watcher.tick();
   expect(t.store.githubPulls.listActiveAlerts().map((a) => [a.prNumber, a.kind])).toEqual(expect.arrayContaining([[15247, 'ci'], [15247, 'review'], [15422, 'conflict']]));
-  expect(t.settled).toEqual([]);
+  const { closed } = fixture('webhook-pull-request') as { closed: unknown };
+  const target = githubWebhookTarget('pull_request', closed)!;
+  t.watcher.nudge({ ...target, repo: TARGET.repo, prNumbers: [15422] });
+  expect(t.store.pendingHandoffs.claimPulls()).toEqual([]);
+  await t.watcher.tick(); // GitHub still reports OPEN despite the closed event
+  expect(t.store.pendingHandoffs.claimPulls()).toEqual([]);
+  expect(deliveries).toHaveLength(0);
   expect(spawn).not.toHaveBeenCalled();
   expect(['w0', 'w1'].map((id) => supervisor.state(id))).toEqual(['cold', 'cold']);
 
@@ -355,14 +361,19 @@ test('a linked pull request turning merged or closed wakes its sleeping engine t
   t.setStatus(done);
   t.clock.now += 3 * MIN;
   await t.watcher.tick();
-  expect(t.settled.toSorted()).toEqual(['w0', 'w1']);
+  expect(deliveries).toHaveLength(1);
   expect(spawn.mock.calls.map(([project]) => project.id).toSorted()).toEqual(['w0', 'w1']);
   for (const { child } of engines.values()) child.emit('message', { type: 'lifecycle.ready', version: '3.0.0' });
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  for (const id of ['w0', 'w1']) expect(engines.get(id)!.sent.filter((m) => m.type === 'github.syncPullRequests')).toHaveLength(1);
+  await Promise.all(deliveries);
+  for (const [id, prNumber] of [['w0', 15422], ['w1', 15453]] as const) {
+    expect(engines.get(id)!.sent.filter((m) => m.type === 'handoff.pull')).toEqual([
+      { type: 'handoff.pull', repo: 'cli/cli', prNumber, generation: 1 },
+    ]);
+  }
 
   t.clock.now += 61 * MIN;
   await t.watcher.tick();
-  expect(t.settled).toHaveLength(2); // reported once
+  expect(deliveries).toHaveLength(1);
+  expect(t.store.pendingHandoffs.claimPulls().map(p => p.generation)).toEqual([1, 1]); // no acknowledgement
   await supervisor.shutdown();
 });

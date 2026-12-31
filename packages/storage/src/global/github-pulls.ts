@@ -1,5 +1,6 @@
 import type { EngineToServer } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
+import { PendingHandoffs } from './pending-handoffs';
 import { writeOne } from './write';
 
 const DAY_MS = 86_400_000;
@@ -58,7 +59,7 @@ interface PullObservation {
   readonly ci: string | null;
   readonly review: string | null;
   readonly conflict: string | null;
-  readonly summary: unknown;
+  readonly summary: Record<string, unknown>;
   readonly nextAt: number;
 }
 
@@ -209,7 +210,9 @@ export class GithubPullsStore {
       changed += Number(this.conn.prepare(`INSERT INTO github_pulls (project_id, repo, pr_number, pr_kind, local_id, title, url, branch)
         SELECT project_id, repo, pr_number, pr_kind, local_id, title, url, branch FROM incoming_pulls WHERE project_id = ? AND generation = ?
         ON CONFLICT (project_id, pr_number) DO UPDATE SET repo = excluded.repo, pr_kind = excluded.pr_kind, local_id = excluded.local_id,
-          title = excluded.title, url = excluded.url, branch = excluded.branch, resolved_at = NULL
+          title = excluded.title, url = excluded.url, branch = excluded.branch, resolved_at = NULL,
+          sync_due_at = CASE WHEN repo = excluded.repo THEN sync_due_at END,
+          summary_json = CASE WHEN repo = excluded.repo THEN summary_json ELSE '{}' END
         WHERE resolved_at IS NOT NULL OR repo IS NOT excluded.repo OR pr_kind IS NOT excluded.pr_kind OR local_id IS NOT excluded.local_id
           OR title IS NOT excluded.title OR url IS NOT excluded.url OR branch IS NOT excluded.branch`).run(projectId, generation).changes);
       // A missing link may still be the owner's own PR, so check it again instead of resolving it.
@@ -218,7 +221,7 @@ export class GithubPullsStore {
           (SELECT pr_number FROM incoming_pulls WHERE project_id = ? AND generation = ?)`).run(projectId, projectId, generation).changes);
       this.discardPullPages(projectId);
       if (changed > 0) this.conn.changed('github_pulls', projectId);
-      this.conn.prepare('DELETE FROM github_pulls WHERE resolved_at IS NOT NULL AND resolved_at < ?').run(now - RESOLVED_RETENTION_MS);
+      this.conn.prepare('DELETE FROM github_pulls WHERE resolved_at IS NOT NULL AND sync_due_at IS NULL AND resolved_at < ?').run(now - RESOLVED_RETENTION_MS);
     });
   }
 
@@ -286,7 +289,13 @@ export class GithubPullsStore {
 
   /** Stops watching one pull request (GitHub says it closed, merged or is gone). */
   resolve(projectId: string, prNumber: number): void {
-    writeOne(this.conn, 'github_pulls', projectId, 'UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND pr_number = ? AND resolved_at IS NULL', this.now(), projectId, prNumber);
+    this.conn.transaction(() => this.resolvePull(projectId, prNumber));
+  }
+
+  private resolvePull(projectId: string, prNumber: number): void {
+    const result = this.conn.prepare('UPDATE github_pulls SET resolved_at = ? WHERE project_id = ? AND pr_number = ? AND resolved_at IS NULL')
+      .run(this.now(), projectId, prNumber);
+    if (result.changes) this.conn.changed('github_pulls', projectId);
   }
 
   /** Open pull requests whose next check is due at `now`, soonest first, at most `limit`. */
@@ -302,20 +311,34 @@ export class GithubPullsStore {
 
   /**
    * Stores what a check found, clears the failure streak and schedules the next check. `baselineReview` also marks the
-   * review found as already seen, so activity from before Relay watched the project stays quiet.
+   * review found as already seen, so activity from before Relay watched the project stays quiet. Returns true after a new sync commits.
    */
-  recordObservation(projectId: string, prNumber: number, o: PullObservation, opts: { baselineReview?: boolean } = {}): void {
-    this.conn.transaction(() => {
+  recordObservation(projectId: string, prNumber: number, o: PullObservation, opts: { baselineReview?: boolean; repo?: string } = {}): boolean {
+    return this.conn.transaction(() => {
       const prior = this.conn
-        .prepare('SELECT ci_fingerprint AS ci, review_fingerprint AS review, conflict_fingerprint AS conflict FROM github_pulls WHERE project_id = ? AND pr_number = ?')
-        .get(projectId, prNumber) as { ci: string | null; review: string | null; conflict: string | null } | undefined;
-      if (prior === undefined) return;
+        .prepare(`SELECT repo, pr_kind, sync_generation, summary_json->>'state' AS state,
+          ci_fingerprint AS ci, review_fingerprint AS review, conflict_fingerprint AS conflict
+          FROM github_pulls WHERE project_id = ? AND pr_number = ? AND resolved_at IS NULL`)
+        .get(projectId, prNumber);
+      // The engine can change the repository or unlink a pull while GitHub is answering.
+      if (!prior || (opts.repo !== undefined && prior.repo !== opts.repo)) return false;
+      const state = o.summary['state'];
+      const terminal = state === 'MERGED' || state === 'CLOSED';
+      if (prior.pr_kind === null && (terminal || state === 'GONE')) {
+        this.resolvePull(projectId, prNumber);
+        return false;
+      }
       this.conn
         .prepare(`UPDATE github_pulls SET head_sha = ?, ci_fingerprint = ?, review_fingerprint = ?, conflict_fingerprint = ?,
           review_dismissed = CASE WHEN ? = 1 AND ? IS NOT NULL THEN ? ELSE review_dismissed END,
           summary_json = ?, last_checked_at = ?, next_at = ?, failures = 0 WHERE project_id = ? AND pr_number = ?`)
         .run(o.headSha, o.ci, o.review, o.conflict, opts.baselineReview === true ? 1 : 0, o.review, o.review, JSON.stringify(o.summary), this.now(), o.nextAt, projectId, prNumber);
       if (prior.ci !== o.ci || prior.review !== o.review || prior.conflict !== o.conflict) this.conn.changed('github_pulls', pullKey(projectId, prNumber));
+      if (!terminal) return false;
+      // A terminal observation from before the migration has no generation yet.
+      if (prior.state === state && prior.sync_generation !== 0) return false;
+      new PendingHandoffs(this.conn, this.now).enqueuePull(projectId, prior.repo as string, prNumber);
+      return true;
     });
   }
 

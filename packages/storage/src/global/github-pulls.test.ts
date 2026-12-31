@@ -55,7 +55,7 @@ test('sync links each project\'s reported set, unlinks what is no longer reporte
   expect(rows().map((r) => `${r.p}#${r.n}`)).toEqual(['p1#2', 'p2#1']);
 });
 
-test('due checks come soonest first, skip resolved rows, and a failure defers and counts until an observation resets it', async () => {
+test('due checks respect failure backoff and commit terminal observations with their pending sync generation', async () => {
   const { clock, pulls, db } = setup();
   pulls.syncProjectPulls('p1', [pull(1), pull(2), pull(3)]);
   pulls.recordObservation('p1', 1, seen({ nextAt: 500 }));
@@ -68,9 +68,28 @@ test('due checks come soonest first, skip resolved rows, and a failure defers an
   pulls.recordObservation('p1', 2, seen({ nextAt: 9000 }));
   expect(db.prepare('SELECT failures, last_checked_at AS at, head_sha AS sha, summary_json AS s FROM github_pulls WHERE pr_number = 2').get()).toEqual({ failures: 0, at: 1000, sha: 'abc', s: '{"checks":1}' });
 
+  const terminal = { ...seen(), summary: { state: 'CLOSED' } };
+  db.exec(`CREATE TEMP TRIGGER reject_sync BEFORE UPDATE OF sync_generation ON github_pulls
+    BEGIN SELECT RAISE(ABORT, 'sync failed'); END`);
+  expect(() => pulls.recordObservation('p1', 2, terminal)).toThrow('sync failed');
+  expect(pulls.listDue(9000, 3).at(-1)).toMatchObject({ prNumber: 2, summaryJson: '{"checks":1}' });
+  db.exec('DROP TRIGGER reject_sync');
+
   clock.now = 2000;
   pulls.syncProjectPulls('p1', [pull(1)]);
   expect(pulls.listDue(10_000, 10).map((d) => d.prNumber)).toEqual([2, 3, 1]); // 2 and 3 were unlinked, so due now
+
+  pulls.recordObservation('p1', 2, terminal); // no longer linked
+  pulls.recordObservation('p1', 1, terminal, { repo: 'old/repo' });
+  expect(storeAt(db, clock).pendingHandoffs.claimPulls()).toEqual([]);
+  pulls.recordObservation('p1', 1, terminal);
+  pulls.recordObservation('p1', 1, terminal);
+  const recovered = storeAt(db, clock).pendingHandoffs;
+  const identity = { projectId: 'p1', repo: 'o/r', prNumber: 1 };
+  expect(recovered.claimPulls()).toEqual([{ ...identity, generation: 1 }]);
+  pulls.recordObservation('p1', 1, { ...seen(), summary: { state: 'OPEN' } });
+  pulls.recordObservation('p1', 1, terminal);
+  expect(recovered.claimPulls()).toEqual([{ ...identity, generation: 2 }]);
 
   await withinBudget(db, { maxQueries: 1 }, (counted) => {
     storeAt(counted, clock).githubPulls.listDue(10_000, 10);

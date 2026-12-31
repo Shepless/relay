@@ -23,7 +23,7 @@ export interface GithubWatcherOptions {
   /** Starts a one-shot timer and returns its cancel; injected so tests never wait on real time. */
   readonly schedule?: (fn: () => void, ms: number) => () => void;
   /** Called when a linked Relay pull request is seen merged or closed, so its project can be told without waiting. */
-  readonly onLinkedPrSettled?: (projectId: string) => void;
+  readonly onPendingPulls?: () => void;
 }
 
 const TICK_MS = 30_000;
@@ -225,17 +225,22 @@ export class GithubWatcher {
     const parsed = reply.ok ? parsePrStatusResponse(reply.value) : reply;
     if (!parsed.ok) return this.fail(batch, parsed, reply.resetAt);
     const byNumber = new Map(parsed.value.map((p) => [p.number, p]));
+    let pending = false;
     for (const due of batch) {
-      if (this.stopped) return;
+      if (this.stopped) break;
       const status = byNumber.get(due.prNumber);
       if (!status) this.gone(due);
-      else if (status.state !== 'OPEN' && !due.linked) this.resolveUnlinked(due);
-      else if (!(await this.record(repo, due, status))) return;
+      else {
+        const result = await this.record(repo, due, status);
+        if (result === 'stop') break;
+        if (result === 'queued') pending = true;
+      }
     }
+    if (pending) this.options.onPendingPulls?.();
   }
 
-  /** Stores one pull request's check; false when the limit was hit and the rest of the batch should wait. */
-  private async record(repo: string, due: Due, status: GithubPrStatus): Promise<boolean> {
+  /** Stores one pull request's check; stop when the limit was hit and the rest of the batch should wait. */
+  private async record(repo: string, due: Due, status: GithubPrStatus): Promise<'stop' | 'queued' | 'continue'> {
     const { store } = this.options;
     const prior = parseSummary(due.summaryJson);
     const conflicting = settleConflict(prior.conflicting, status.conflicting);
@@ -244,15 +249,14 @@ export class GithubWatcher {
     const { ci, review, conflict } = fingerprints(status, conflicting);
     const changed = ci !== due.ci || review !== due.review || conflict !== due.conflict;
     const fetched = await this.detailFor(repo, due, prior.detail, changed && (ci ?? review ?? conflict) !== null, changed);
-    if ('stop' in fetched) return !fetched.stop;
+    if ('stop' in fetched) return fetched.stop ? 'stop' : 'continue';
     const { detail } = fetched;
     const { nextAt, finalAt } = this.nextCheck(due, open, prior.finalAt);
-    store.githubPulls.recordObservation(due.projectId, due.prNumber, {
+    const queued = store.githubPulls.recordObservation(due.projectId, due.prNumber, {
       headSha: status.headOid, ci, review, conflict, summary: { conflicting, state: status.state, detail, finalAt },
       nextAt,
-    }, { baselineReview: isHistory(due, status) });
-    if (!open && due.linked && prior.state !== 'MERGED' && prior.state !== 'CLOSED') this.options.onLinkedPrSettled?.(due.projectId);
-    return true;
+    }, { repo, baselineReview: isHistory(due, status) });
+    return queued ? 'queued' : 'continue';
   }
 
   /** The alert detail to keep: fetched when a fingerprint moved to something alertable, else kept or cleared. `stop` says whether the failure was a rate limit that holds back the rest of the batch. */
@@ -296,18 +300,12 @@ export class GithubWatcher {
     this.followUps.set(at, cancel);
   }
 
-  /** An unlinked pull request that closed or merged has nothing left to watch; */
-  private resolveUnlinked(due: Due): void {
-    this.options.store.githubPulls.resolve(due.projectId, due.prNumber);
-  }
-
   /** GitHub does not show this pull request: nothing to alert about; its project's next report drops or revives it. */
   private gone(due: Due): void {
     const { store, now } = this.options;
-    if (!due.linked) return this.resolveUnlinked(due);
     store.githubPulls.recordObservation(due.projectId, due.prNumber, {
       headSha: null, ci: null, review: null, conflict: null, summary: { conflicting: null, state: 'GONE', detail: null }, nextAt: now() + GONE_POLL_MS,
-    });
+    }, { repo: due.repo });
   }
 
   /** Counts a failure for each of `pulls`; a rate limit also holds back every other request until its reset. */
@@ -360,15 +358,15 @@ function fingerprints(status: GithubPrStatus, conflicting: boolean | null): { ci
   return { ci: ciFingerprint(status), review: reviewFingerprint(status), conflict: conflictFingerprint({ headOid: status.headOid, conflicting }) };
 }
 
-function parseSummary(json: string): { conflicting: boolean | null; detail: unknown; state: string | null; finalAt: number } {
+function parseSummary(json: string): { conflicting: boolean | null; detail: unknown; finalAt: number } {
   try {
-    const value = JSON.parse(json) as { conflicting?: unknown; detail?: unknown; state?: unknown; finalAt?: unknown };
+    const value = JSON.parse(json) as { conflicting?: unknown; detail?: unknown; finalAt?: unknown };
     return {
       finalAt: typeof value.finalAt === 'number' ? value.finalAt : 0,
-      conflicting: typeof value.conflicting === 'boolean' ? value.conflicting : null, detail: value.detail ?? null, state: typeof value.state === 'string' ? value.state : null,
+      conflicting: typeof value.conflicting === 'boolean' ? value.conflicting : null, detail: value.detail ?? null,
     };
   } catch {
-    return { conflicting: null, detail: null, state: null, finalAt: 0 };
+    return { conflicting: null, detail: null, finalAt: 0 };
   }
 }
 

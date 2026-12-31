@@ -62,6 +62,7 @@ import { previewServices } from './previews/served';
 import { gitWorktrees, headCommit } from './previews/targets';
 import { WebComposeAdapter } from './previews/web-compose';
 import { WebProcessAdapter } from './previews/web-process';
+import { Handoffs } from './supervisor/handoffs';
 import { EngineSupervisor } from './supervisor/supervisor';
 import { Multiplexer } from './ws/multiplexer';
 import { acceptWebSocket } from './ws/socket';
@@ -331,7 +332,7 @@ const mcpOAuth = new McpOAuth(store, mcpBox);
 const mcpServers = new McpServersService(store, mcpBox, { version: env.version, bearerFor: (serverId) => mcpOAuth.ensureFresh(serverId, 60_000) });
 
 /** Unseals a project's MCP servers for its engine's host call, with OAuth tokens refreshed to the session's headroom. */
-const githubWatcher = new GithubWatcher({ store, run: runGh, now: Date.now, onLinkedPrSettled: (projectId) => void supervisor.nudgePullRequestSync(projectId) });
+const githubWatcher = new GithubWatcher({ store, run: runGh, now: Date.now, onPendingPulls: () => void runHandoffs() });
 const githubPulls = new GithubOwnership({ store, watcher: githubWatcher });
 const githubWebhooks = new GithubWebhooks({ store, box: new SecretBox(hostKey, 1, 'github_webhook'), run: runGh, now: Date.now });
 const mcpResolver = { resolve: (projectId: string, serverIds: readonly string[]) => resolveForProject({ store, box: mcpBox, ensureFresh: (id, minTtlMs) => mcpOAuth.ensureFresh(id, minTtlMs) }, projectId, serverIds) };
@@ -373,6 +374,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   subscriptions: () => subscriptions.forEngines(),
   secrets: () => subscriptions.resolveAllSecrets(),
   maxParallelSlices: () => leases.maxParallelSlices(),
+  receiveHandoff: (projectId, ack) => handoffs.receiveHandoff(projectId, ack),
   receiveHead: (projectId, head) => sendAlerts(hostInbox.receiveHead(projectId, head)),
   spawn: (project) => {
     const dataDir = projectDataDir(home, project.id);
@@ -390,6 +392,8 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },
 });
+const handoffs = new Handoffs({ pending: store.pendingHandoffs, engines: supervisor, diagnose: (message) => console.warn(message) });
+const runHandoffs = createSweepRunner([() => handoffs.sweep()]);
 /** Wakes hibernated engines for due schedules and (only those that watch for it) failed previews, from the hints they last sent. */
 const triggerWake = new TriggerWake({ engines: supervisor, exists: (projectId) => store.projects.get(projectId) !== undefined, now: Date.now, persistence: store.triggerHints });
 /**
@@ -459,6 +463,7 @@ const previews = new PreviewManager({
 const runPreviewSweep = createSweepRunner([() => previews.checkActive(), () => previews.stopIdle(), () => triggerWake.sweep(), async () => void store.tokenUsage.prune()]);
 const previewSweep = setInterval(() => {
   // in order, so a crash is reported before the idle sweep stops that preview; one step's failure never skips the rest
+  void runHandoffs();
   void runPreviewSweep();
 }, PREVIEW_SWEEP_MS);
 previewSweep.unref();
@@ -763,6 +768,7 @@ try {
 }
 process.stdout.write(`relay-server listening on ${server.address()?.host}:${server.address()?.port}\n`);
 bootRecover(store, supervisor);
+void runHandoffs();
 
 const stop = async (exitCode = 0): Promise<void> => {
   if (stopping) return;
