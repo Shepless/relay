@@ -17,18 +17,25 @@ test('owners-lookup-service seeds pinned per-rule counts and previews newly expo
   const empty = commit(repo, { 'shared.txt': '', '.gitignore': 'ignored' });
   await expect(service.saveApproved({ base: empty, expectedRev: 0, rows: [row] })).rejects.toThrow(/committed code/);
   symlinkSync('io', join(repo, 'link'));
-  const base = commit(repo, { 'io/run': 'open(); open()', 'io2/run': 'open(); open() // close()', binary: 'close()\0' });
-  writeFileSync(join(repo, 'io2/run'), 'close()');
-  const second = { ...row, id: 'other', job: 'Other', paths: ['io2/run'], protectedPatterns: ['open('] };
-  const bad = { base, expectedRev: 0, rows: [{ ...row, paths: ['io/', 'IO/', 'link/', 'io2/run/'] }] };
-  expect((await service.preview(bad)).missing).toMatchObject([{ path: 'IO/' }, { path: 'link/' }, { path: 'io2/run/' }]);
+  const asset = 'io/asset.bin';
+  const base = commit(repo, {
+    'io/run': 'open(); open()', [asset]: '\0'.repeat(3 * 1024 * 1024),
+    'io2/relay-client.ts': 'open(); open() // close()', binary: 'close()\0',
+  });
+  writeFileSync(join(repo, 'io2/relay-client.ts'), 'close()');
+  const second = { ...row, id: 'other', job: 'Other', paths: ['io2/relay-client.ts', asset], protectedPatterns: ['open('] };
+  const bad = { base, expectedRev: 0, rows: [{ ...row, paths: ['io/', 'IO/', 'link/', 'io2/relay-client.ts/'] }] };
+  expect((await service.preview(bad)).missing).toMatchObject([{ path: 'IO/' }, { path: 'link/' }, { path: 'io2/relay-client.ts/' }]);
   await expect(service.saveApproved(bad)).rejects.toThrow(/path/);
   const saved = await service.saveApproved({ base, expectedRev: 0, rows: [row, second] });
   expect(saved.rows.map(item => item.counts)).toEqual([
     [{ pattern: 'open(', current: 2, ceiling: 2 }, { pattern: 'close(', current: 0, ceiling: 0 }],
     [{ pattern: 'open(', current: 2, ceiling: 2 }],
   ]);
-  const swap = { base, expectedRev: 1, rows: [{ ...row, paths: ['io2/'] }] };
+  await expect(service.preview({ base, expectedRev: 1, rows: [] })).resolves.toMatchObject({ rows: [] });
+  await expect(service.preview({ base, expectedRev: 1, rows: [row, { ...second, paths: ['io2/'] }] }))
+    .rejects.toThrow(/oversized/);
+  const swap = { base, expectedRev: 1, rows: [{ ...row, paths: ['io2/', asset] }] };
   const preview = await service.preview(swap, { limit: 1 });
   expect(preview.impacted).toMatchObject({ total: 2, sites: [{ id: 'io', path: 'io/run', column: 1 }] });
   expect((await service.preview(swap, { cursor: preview.impacted.nextCursor! })).impacted.sites)

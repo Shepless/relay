@@ -12,6 +12,7 @@ const maxBlob = 2 * 1024 * 1024;
 const batchBytes = 8 * 1024 * 1024;
 const maxEntries = 250_000;
 type Site = { path: string; pattern: string; line: number; column: number };
+type NeedsContent = (path: string) => boolean;
 type Visit = (path: string, bytes: Buffer) => void;
 
 async function listing(repo: string, args: string[], signal: AbortSignal) {
@@ -20,12 +21,11 @@ async function listing(repo: string, args: string[], signal: AbortSignal) {
   return records;
 }
 
-function inspectable(path: string) {
-  if (path.includes('\uFFFD') || path.includes('\\') || /^[a-z]:/i.test(path) ||
+function checkPath(path: string) {
+  if (path.includes('\0') || path.includes('\uFFFD') || path.includes('\\') || /^[a-z]:/i.test(path) ||
       path.split('/').some(part => !part || part === '.' || part === '..' || /^\.git$/i.test(part))) {
     throw new Error('Unsafe owner scan path');
   }
-  return !/(?:^|\/)(?:\.relay(?:\/|$)|relay[.-])/i.test(path);
 }
 
 function checkedSize(size: number) {
@@ -33,7 +33,7 @@ function checkedSize(size: number) {
   return size;
 }
 
-async function pinned(repo: string, base: string, signal: AbortSignal, visit: Visit) {
+async function pinned(repo: string, base: string, signal: AbortSignal, needsContent: NeedsContent, visit: Visit) {
   if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base)) throw new Error('Expected a pinned commit');
   const records = await listing(repo, ['ls-tree', '-rltz', '--full-tree', base + '^{commit}'], signal);
   const modes = new Map<string, string>();
@@ -67,9 +67,9 @@ async function pinned(repo: string, base: string, signal: AbortSignal, visit: Vi
     const path = record.slice(tab + 1);
     const [mode, , oid, length] = record.slice(0, tab).split(/ +/);
     if (!mode || tab < 0) throw new Error('Invalid tree entry');
-    if (!inspectable(path)) continue;
+    checkPath(path);
     modes.set(path, mode);
-    if (mode !== '100644' && mode !== '100755') continue;
+    if ((mode !== '100644' && mode !== '100755') || !needsContent(path)) continue;
     if (!oid) throw new Error('Missing Git object ID');
     const size = checkedSize(Number(length));
     if (size + 100 > budget) await flush();
@@ -108,10 +108,13 @@ async function liveFile(root: string, path: string) {
   }
 }
 
-async function workspace(repo: string, signal: AbortSignal, visit: Visit) {
+async function workspace(repo: string, signal: AbortSignal, needsContent: NeedsContent, visit: Visit) {
   const root = await realpath(repo);
   const records = await listing(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], signal);
-  const paths = [...new Set(records)].filter(inspectable).sort();
+  const paths = [...new Set(records)].filter(path => {
+    checkPath(path);
+    return needsContent(path);
+  }).sort();
   for (let i = 0; i < paths.length; i += 8) {
     signal.throwIfAborted();
     const group = paths.slice(i, i + 8);
@@ -142,18 +145,19 @@ export async function scanOutside(repo: string, base: string | null, rows: reado
     }
   }
   const patterns = [...rules.keys()];
+  const needsContent = (path: string) => rows.some(row => row.protectedPatterns.length > 0 && !ownsPath(row, path));
   function visit(path: string, bytes: Buffer) {
     stop.throwIfAborted();
     hash.update(JSON.stringify([path, bytes.length])).update(bytes);
-    if (bytes.includes(0) || !patterns.length) return;
+    if (bytes.includes(0)) return;
     for (const { pattern, line, column } of matchSource(path, bytes.toString('utf8'), patterns).occurrences) {
       for (const row of rules.get(pattern)!) {
         if (!ownsPath(row, path)) report(row, { path, pattern, line, column });
       }
     }
   }
-  const modes = base === null ? new Map<string, string>() : await pinned(repo, base, stop, visit);
-  if (base === null) await workspace(repo, stop, visit);
+  const modes = base === null ? new Map<string, string>() : await pinned(repo, base, stop, needsContent, visit);
+  if (base === null) await workspace(repo, stop, needsContent, visit);
   stop.throwIfAborted();
   return { modes, snapshot: hash.digest('hex') };
 }
