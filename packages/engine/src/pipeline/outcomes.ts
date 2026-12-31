@@ -110,6 +110,10 @@ function closeBatch(conn: SqlConnection, batch: string, at: number): string | nu
     .all(batch) as unknown as Member[];
   conn.prepare('UPDATE slices SET batch_id = NULL WHERE batch_id = ?').run(batch);
   if (members.length < 2) return null;
+  return batchSummary(members, at - start);
+}
+
+function batchSummary(members: readonly Member[], elapsed: number): string {
   let done = 0;
   let putBack = 0;
   const details: string[] = [];
@@ -121,7 +125,7 @@ function closeBatch(conn: SqlConnection, batch: string, at: number): string | nu
     } else if (member.state === 'planned' && !member.reason) putBack++;
     else details.push(`Held: ${member.title} (${member.id}): ${member.reason ?? 'Waiting on a blocked dependency'}`);
   }
-  return [`Your queued batch has finished in ${formatElapsed(at - start)}: ${done} done, ${members.length - done - putBack} held, ${putBack} put back.`, ...details].join('\n');
+  return [`Your queued batch has finished in ${formatElapsed(elapsed)}: ${done} done, ${members.length - done - putBack} held, ${putBack} put back.`, ...details].join('\n');
 }
 
 interface Completion {
@@ -132,6 +136,13 @@ interface Completion {
   started: number;
   landedTo: string | null;
   pr: string | null;
+}
+
+function standaloneQuickNote(conn: SqlConnection, sliceId: string, row: Completion, completed: string): string | null {
+  // Closing a single-member batch clears its ID, so check membership after closeBatch.
+  if (row.milestoneId || conn.prepare('SELECT 1 FROM slices WHERE id = ? AND batch_id IS NOT NULL').get(sliceId)) return null;
+  const pending = pendingDelivery(row.pr);
+  return pending ? `${completed} ${pending}.` : completed;
 }
 
 /** Freeze the result with the move. Only outbox settlement can wake the current primary Lead. */
@@ -162,9 +173,8 @@ export function recordOutcome(
     captureMail(conn, { kind: 'milestone.completed' }, row.milestoneId, mail(body, row.runId), blobs);
   } else if (summary && row.batch) {
     captureMail(conn, { kind: 'batch.completed' }, row.batch, mail(`${completed}\n${summary}`, row.batch), blobs);
-  } else if (!row.milestoneId && !conn.prepare('SELECT 1 FROM slices WHERE id = ? AND batch_id IS NOT NULL').get(sliceId)) {
-    const pending = pendingDelivery(row.pr);
-    const body = pending ? `${completed} ${pending}.` : completed;
-    captureMail(conn, { kind: 'slice.completed', scope: 'standalone_quick' }, sliceId, mail(body, row.runId), blobs);
+  } else {
+    const body = standaloneQuickNote(conn, sliceId, row, completed);
+    if (body) captureMail(conn, { kind: 'slice.completed', scope: 'standalone_quick' }, sliceId, mail(body, row.runId), blobs);
   }
 }
