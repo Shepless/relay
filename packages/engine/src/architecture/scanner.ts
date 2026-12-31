@@ -86,7 +86,7 @@ const toPosix = (p: string): string => p.replaceAll('\\', '/');
 const toneRank = (tone: ArchitectureTone): number => (tone === 'trouble' ? 2 : tone === 'watch' ? 1 : 0);
 
 /** Orders paths so that any prefix shares the places evenly between folders, at every depth. */
-function spreadAcrossFolders(paths: readonly string[], depth = 0): string[] {
+export function spreadAcrossFolders(paths: readonly string[], depth = 0): string[] {
   const folders = new Map<string, string[]>();
   const own: string[] = [];
   for (const path of paths) {
