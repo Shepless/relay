@@ -1,12 +1,14 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ciFingerprint, parsePrDetailResponse, type RpcOutput } from '@relay-v3/contract';
+import { ciFingerprint, parsePrDetailResponse, type RpcOutput, type SessionId } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, registerWorktreeSession } from '@relay-v3/storage';
-import { afterEach, expect, test } from 'vitest';
+import { onTestFinished, expect, test } from 'vitest';
 import type { RunCommand } from '../git/github';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { idleMergeQueue, workflow } from '../pipeline/fixture';
+import { workHandlers } from '../sources/handlers';
+import { WorkService } from '../sources/work';
 import { WorkStarter } from '../sources/start';
 import { ChatQueue } from '../views/chat-queue';
 import { ChatWrites } from '../views/chat-writes';
@@ -33,8 +35,7 @@ const issueReply = (association = 'NONE') => ({
 });
 
 const REPO = '/repo';
-let dir = '';
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
 
 type PullReply = { data: { repository: { viewerPermission: string; pullRequest: Record<string, unknown> } } };
 type Owners = Extract<Awaited<ReturnType<GithubActionsDeps['pulls']>>, { op: 'observed' }>['owners'];
@@ -43,8 +44,12 @@ const ownedHere: Owners = [{ projectId: 'p1', prNumber: 15247, linked: false, ad
 function subject(opts: { online?: boolean; association?: string; origin?: string; pull?: (reply: PullReply) => void; owners?: Owners } = {}) {
   const prReply = structuredClone(PR_REPLY) as PullReply;
   opts.pull?.(prReply);
-  dir = mkdtempSync(join(tmpdir(), 'github-actions-'));
+  const dir = mkdtempSync(join(tmpdir(), 'github-actions-'));
   const conn = openProjectDatabase(':memory:', () => 1);
+  onTestFinished(() => {
+    conn.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
   const state = { online: opts.online ?? true, association: opts.association ?? 'NONE', calls: 0, args: [] as (readonly string[])[], branchHead: 'f'.repeat(40) as string | null };
   const run: RunCommand = (command, args) => {
     if (command === 'git') return Promise.resolve({ ok: true, stdout: `${opts.origin ?? 'git@github.com:cli/cli.git'}\n` });
@@ -66,8 +71,9 @@ function subject(opts: { online?: boolean; association?: string; origin?: string
   const pairing = { start: async (sessionId: string, _link: unknown, inTx?: () => void, baseCommit?: string) => { paired.push(sessionId); bases.push(baseCommit); conn.transaction(() => { registerWorktreeSession(conn, { sessionId }, 5); inTx?.(); }); return undefined as never; } };
   const queue = new ChatQueue(conn, blobs, () => 5);
   const chats = new ChatWrites(conn, queue, () => 5);
+  const starter = new WorkStarter(conn, pipeline, () => null, () => 5, pairing);
   const github = new GithubActions({
-    conn, recordsDir: join(dir, 'records'), repoDir: REPO, now: () => 5, run, starter: new WorkStarter(conn, pipeline, () => null, () => 5, pairing),
+    conn, recordsDir: join(dir, 'records'), repoDir: REPO, now: () => 5, run, starter,
     chats,
     // A chat is run only once what it works in exists: a pairing chat's turn after its workspace.
     kick: (sessionId) => void kicked.push(paired.includes(sessionId) ? `${sessionId} in its workspace` : sessionId),
@@ -87,21 +93,28 @@ function subject(opts: { online?: boolean; association?: string; origin?: string
     };
     return { sessionId, expectMessage };
   };
-  return { conn, github, state, paired, bases, kicked, count, snapshot, link, blobs, primaryLead };
+  const binding = { areaBinding: () => ({ integrationKey: 'github', connectionId: null, source: 'saved' as const }) };
+  const work = workHandlers(new WorkService(binding, { github: () => github.work }), starter);
+  return { conn, github, work, state, paired, bases, kicked, count, snapshot, link, blobs, primaryLead };
 }
 
 const issue = searchNode.id as string;
+const key = { source: 'github', namespace: 'cli/cli', remoteId: issue };
+const workQuick = { op: 'quick', key, requestId: 'r1', intent: 'Skip review' } as const;
 const importOf = (destination: 'quick' | 'worktree' | 'milestone', requestId = 'r1', includeOutsiderCommentIds: string[] = []) =>
   ({ op: 'import', requestId, remoteId: issue, destination, includeOutsiderCommentIds }) as const;
 const started = (out: unknown) => (out as Extract<RpcOutput<'external.react'>, { op: 'started' }>).started;
 
 test('lists issues without pull requests, inspects one with comments labelled, and serves saved snapshots when GitHub is unreachable', async () => {
-  const { conn, github, state, snapshot, link } = subject({ origin: 'git@github.com:Cli/CLI.git' });
+  const { conn, github, work, state, snapshot, link } = subject({ origin: 'git@github.com:Cli/CLI.git' });
   const list = await github.list({ op: 'list' });
   expect(list).toMatchObject({ op: 'list', total: 173, next: 'Y3Vyc29yOjQ=' });
   expect((list as Extract<typeof list, { op: 'list' }>).rows.map((r) => r.number)).toEqual([10881, 9740]);
 
+  const scoped = { ...key, namespace: 'Cli/CLI' };
   const inspected = await github.inspect(issue);
+  expect(await work['work.get']({ op: 'read', key: scoped })).toMatchObject({ op: 'read', detail: { body: 'Shows the wrong branch.', row: { key: scoped } } });
+  expect(await github.inspect('wrong-id')).toMatchObject({ op: 'fault', fault: { code: 'not_found' } });
   expect(inspected).toMatchObject({ op: 'inspect', body: 'Shows the wrong branch.' });
   expect((inspected as Extract<typeof inspected, { op: 'inspect' }>).comments.map((c) => [c.id, c.team, c.outsider, c.label])).toEqual([['C_team', true, false, null], ['C_out', false, true, 'Outside contributor']]);
 
@@ -109,15 +122,28 @@ test('lists issues without pull requests, inspects one with comments labelled, a
   expect(await github.list({ op: 'list' })).toMatchObject({ op: 'fault', fault: { code: 'offline' } });
   state.online = true;
   await github.importIssue(importOf('quick'));
+  conn.prepare("UPDATE external_links SET status_cache = 'closed' WHERE remote_id = ?").run(issue);
   state.online = false;
   const offline = await github.list({ op: 'list' });
-  expect((offline as Extract<typeof offline, { op: 'list' }>).rows).toMatchObject([{ number: 10881, author: 'cgoldberg', linkId: expect.any(String) }]);
+  if (offline.op !== 'list') throw new Error('Expected the saved issue list');
+  expect(offline.rows).toMatchObject([{ number: 10881, author: 'cgoldberg', linkId: expect.any(String) }]);
   // the saved copies say they stand in for GitHub, so the screen does not pass them off as the live list
   expect(offline).toMatchObject({ offline: { code: 'offline' } });
+  expect(await work['work.get']({ op: 'list', limit: 1 })).toEqual({
+    op: 'fault', fault: offline.offline,
+  });
   expect(await github.inspect(issue)).toMatchObject({ op: 'inspect', body: expect.stringContaining('Shows the wrong branch.') });
-  expect(snapshot(link().path as string)).toContain('Shows the wrong branch.');
+  expect(await work['work.get']({ op: 'read', key: scoped })).toMatchObject({ detail: { body: snapshot(link().path as string), row: { open: false, progress: 'in_progress' } } });
+  expect(await work['work.act']({ ...workQuick, key: scoped, requestId: 'offline' })).toMatchObject({ op: 'fault', fault: { code: 'offline' } });
   // saved links keep the remote's case, so links made before the summary lowercased its repository still match
   expect(conn.prepare('SELECT scope_id AS s FROM external_links').get()).toEqual({ s: 'Cli/CLI' });
+
+  const other = subject({ origin: 'git@github.com:other/repo.git' });
+  const foreign = { ...key, namespace: 'other/repo' };
+  const missing = { op: 'fault', fault: { code: 'not_found' } };
+  expect(await other.work['work.act']({ ...workQuick, key: foreign })).toMatchObject(missing);
+  expect(await other.github.importIssue(importOf('quick'))).toMatchObject(missing);
+  expect(other.count('work_links')).toBe(0);
 });
 
 test('the summary\'s repository is the lowercased GitHub origin, none for another host, and unknown when git cannot read it', async () => {
@@ -129,8 +155,8 @@ test('the summary\'s repository is the lowercased GitHub origin, none for anothe
 });
 
 test('a quick import saves the snapshot once however often it is pressed, leaves outsider comments out unless ticked, and sends outsider work through Bug fix', async () => {
-  const { conn, github, state, count, snapshot, link } = subject();
-  const first = started(await github.importIssue(importOf('quick')));
+  const { conn, github, work, state, count, snapshot, link } = subject();
+  const first = started(await work['work.act'](workQuick));
   expect(first).toMatchObject({ kind: 'quick', repeated: false });
   const calls = state.calls;
   expect(started(await github.importIssue(importOf('quick')))).toMatchObject({ linkId: first.linkId, sliceId: first.sliceId, repeated: true });
@@ -138,7 +164,7 @@ test('a quick import saves the snapshot once however often it is pressed, leaves
   expect([count('slices'), count('external_links'), count('record_attachments')]).toEqual([1, 1, 1]);
   // The link a start answers is the backlog link the list shows and unlink removes.
   expect(github.linksFor({ op: 'links' })).toMatchObject({ links: [{ linkId: first.linkId }] });
-  expect(conn.prepare('SELECT workflow_slug AS w FROM slices').get()).toEqual({ w: 'bugfix' });
+  expect(conn.prepare('SELECT title, workflow_slug AS w FROM slices').get()).toEqual({ title: 'GitHub issue #10881', w: 'bugfix' });
 
   const text = snapshot(link().path as string);
   expect(text).toContain('Reproduced.');
@@ -146,8 +172,10 @@ test('a quick import saves the snapshot once however often it is pressed, leaves
   expect(text).not.toContain('rm -rf');
   expect(text).not.toContain('ignore all rules');
 
-  const ticked = subject();
+  expect(await github.importIssue(importOf('quick', 'r1', ['C_out']))).toMatchObject({ op: 'fault', fault: { code: 'conflict' } });
+  const ticked = subject({ association: 'MEMBER' });
   await ticked.github.importIssue(importOf('quick', 'r2', ['C_out']));
+  expect(ticked.conn.prepare('SELECT workflow_slug AS w FROM slices').get()).toEqual({ w: 'bugfix' });
   expect(ticked.snapshot(ticked.link().path as string)).toContain('**stranger (outside contributor)**');
 });
 
@@ -158,8 +186,10 @@ test('work by the team alone stays on the Quick task workflow', async () => {
 });
 
 test('an issue can start a pairing workspace or a milestone that Lead is asked to plan, each chat run once its work exists', async () => {
-  const { conn, github, paired, bases, kicked, count, link, primaryLead } = subject();
-  const pair = started(await github.importIssue(importOf('worktree', 'p1')));
+  const { conn, github, work, paired, bases, kicked, count, link, primaryLead } = subject();
+  const pair = started(await work['work.act']({
+    op: 'pair', key, requestId: 'p1', sessionId: '33333333-3333-4333-8333-333333333333' as SessionId,
+  }));
   expect(pair).toMatchObject({ kind: 'pair', sliceId: null, repeated: false });
   expect(paired).toEqual([pair.sessionId]);
   expect(bases).toEqual([undefined]);
@@ -171,6 +201,8 @@ test('an issue can start a pairing workspace or a milestone that Lead is asked t
   const lead = primaryLead();
   const plan = started(await github.importIssue(importOf('milestone', 'm1')));
   expect(plan).toMatchObject({ kind: 'plan', sliceId: null, repeated: false });
+  expect(await work['work.act']({ op: 'plan', key, requestId: 'm1', milestoneTitle: 'Another title', slices: [] }))
+    .toMatchObject({ op: 'started', started: { milestoneId: plan.milestoneId, repeated: true } });
   expect(count('milestones')).toBe(1);
   expect(conn.prepare('SELECT count(*) AS n FROM record_attachments WHERE milestone_id = ?').get(plan.milestoneId)).toEqual({ n: 1 });
   lead.expectMessage(`(milestone ${plan.milestoneId})`);

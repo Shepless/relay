@@ -1,6 +1,6 @@
 // The `work.get` and `work.act` procedures: the one way the web app and Lead browse, edit and start work from the project's
 // backlog. Every answer comes from `WorkService` (so no source is named here) and a source's failure is an answer, not a throw.
-import type { RpcHandlerMap, RpcInput, RpcOutput, WorkResult } from '@relay-v3/contract';
+import type { Detail, RpcHandlerMap, RpcInput, RpcOutput, WorkResult } from '@relay-v3/contract';
 import type { WorkService } from './work';
 import type { Started, WorkStarter } from './start';
 
@@ -18,6 +18,12 @@ const startedOf = ({ link, repeated }: Started): Extract<RpcOutput<'work.act'>, 
 
 type Act = RpcInput<'work.act'>;
 type Start = Exclude<Act, { op: 'create' | 'edit' }>;
+
+/** A source can bind the only safe start to the exact item it read. Only the data crosses RPC. */
+export class ProtectedDetail implements Detail {
+  constructor(readonly row: Detail['row'], readonly body: string, readonly rev: string,
+    readonly start: (input: Start) => Promise<RpcOutput<'work.act'>>) {}
+}
 
 /** Starts the work an item's `start` request names, once the item is known to exist. */
 async function startWork(starter: WorkStarter, input: Start): Promise<Started> {
@@ -37,7 +43,9 @@ export function workHandlers(service: WorkService, starter: WorkStarter): Handle
     'work.get': async (input) => {
       if (input.op === 'read') {
         const found = await service.read(input.key);
-        return found.ok ? { op: 'read', detail: found.value } : faultOf(found);
+        if (!found.ok) return faultOf(found);
+        const { row, body, rev } = found.value;
+        return { op: 'read', detail: { row, body, rev } };
       }
       const capabilities = service.capabilities();
       if (!capabilities.ok) return faultOf(capabilities);
@@ -53,7 +61,9 @@ export function workHandlers(service: WorkService, starter: WorkStarter): Handle
       }
       // Work is only started from an item the backlog still has.
       const item = await service.read(input.key);
-      return item.ok ? startedOf(await startWork(starter, input)) : faultOf(item);
+      if (!item.ok) return faultOf(item);
+      if (item.value instanceof ProtectedDetail) return item.value.start(input);
+      return startedOf(await startWork(starter, input));
     },
   };
 }

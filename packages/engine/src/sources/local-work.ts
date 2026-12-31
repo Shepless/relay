@@ -16,31 +16,27 @@ type Progress = Row['progress'];
  * The state of every slice behind each attached link, one query for a whole page. A link to a quick task or plan names its
  * slice, a pairing chat reaches its slice once handed off, a milestone link covers all of the milestone's slices.
  */
-function slicesByItem(conn: SqlConnection, ids: readonly string[]): Map<string, Map<string, (string | null)[]>> {
+export function attachedProgress(conn: SqlConnection, source: string, namespace: string, ids: readonly string[]): (id: string) => Progress {
+  if (!ids.length) return () => 'not_started';
   const rows = conn
     .prepare(
-      `SELECT l.remote_id AS itemId, l.id AS linkId, COALESCE(s.state, ps.state, ms.state) AS state
+      `SELECT l.remote_id AS itemId, COALESCE(s.state, ps.state, ms.state) AS state
        FROM work_links l
        LEFT JOIN slices s ON s.id = l.slice_id
        LEFT JOIN worktree_sessions ws ON ws.session_id = l.session_id
        LEFT JOIN slices ps ON ps.id = ws.slice_id
        LEFT JOIN slices ms ON ms.milestone_id = l.milestone_id
-       WHERE l.source = ? AND l.namespace = '' AND l.ended_at IS NULL AND l.remote_id IN (${ids.map(() => '?').join(',')})`,
+       WHERE l.source = ? AND l.namespace = ? AND l.ended_at IS NULL AND l.remote_id IN (${ids.map(() => '?').join(',')})`,
     )
-    .all(LOCAL_SOURCE, ...ids) as { itemId: string; linkId: string; state: string | null }[];
-  const byItem = new Map<string, Map<string, (string | null)[]>>();
-  for (const { itemId, linkId, state } of rows) {
-    const links = byItem.get(itemId) ?? new Map<string, (string | null)[]>();
-    links.set(linkId, [...(links.get(linkId) ?? []), state]);
-    byItem.set(itemId, links);
+    .all(source, namespace, ...ids) as { itemId: string; state: string | null }[];
+  const byItem = new Map<string, Progress>();
+  for (const { itemId, state } of rows) {
+    // All attached work must finish, including links that have no slice yet.
+    if (byItem.get(itemId) !== 'in_progress') {
+      byItem.set(itemId, state !== null && DONE_STATES.has(state) ? 'done' : 'in_progress');
+    }
   }
-  return byItem;
-}
-
-function progressOf(links: Map<string, (string | null)[]> | undefined): Progress {
-  if (!links || links.size === 0) return 'not_started';
-  const finished = [...links.values()].every((states) => states.every((state) => state !== null && DONE_STATES.has(state)));
-  return finished ? 'done' : 'in_progress';
+  return (id) => byItem.get(id) ?? 'not_started';
 }
 
 const keyOf = (item: LocalItem): Key => ({ source: LOCAL_SOURCE, namespace: '', remoteId: item.id });
@@ -68,9 +64,9 @@ export class LocalWorkSource implements WorkSourceAdapter {
     if (cursor !== null && afterOf(cursor) === undefined) return fail('not_found', 'That page of the backlog is no longer there.');
     const found = listOpenLocalItems(this.conn, limit + 1, afterOf(cursor));
     const items = found.slice(0, limit);
-    const progress = items.length > 0 ? slicesByItem(this.conn, items.map((item) => item.id)) : new Map();
+    const progress = attachedProgress(this.conn, LOCAL_SOURCE, '', items.map((item) => item.id));
     const last = items.at(-1);
-    return ok({ rows: items.map((item) => rowOf(item, progressOf(progress.get(item.id)))), next: found.length > limit && last ? cursorOf(last) : null });
+    return ok({ rows: items.map((item) => rowOf(item, progress(item.id))), next: found.length > limit && last ? cursorOf(last) : null });
   }
 
   async read(key: Key): Promise<WorkResult<Detail>> {
@@ -99,6 +95,6 @@ export class LocalWorkSource implements WorkSourceAdapter {
   }
 
   private detail(item: LocalItem): Detail {
-    return { row: rowOf(item, progressOf(slicesByItem(this.conn, [item.id]).get(item.id))), body: item.body, rev: String(item.rev) };
+    return { row: rowOf(item, attachedProgress(this.conn, LOCAL_SOURCE, '', [item.id])(item.id)), body: item.body, rev: String(item.rev) };
   }
 }

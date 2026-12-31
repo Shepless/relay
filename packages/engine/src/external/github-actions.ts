@@ -12,6 +12,8 @@ import {
 import { ExternalLinksStore, insertWorkLink, linkForRequest, RoadmapStore, type ExternalLink, type SqlConnection, type WorkItemKey, type WorkLink, type WorkLinkOwner } from '@relay-v3/storage';
 import type { RunCommand } from '../git/github';
 import { derivedUuid } from '../pipeline/quick-task';
+import { GithubWorkSource } from '../sources/github-work';
+import { attachedProgress } from '../sources/local-work';
 import type { WorkStarter } from '../sources/start';
 import type { ChatWrites } from '../views/chat-writes';
 import type { HostInput, HostOutput } from '../tools/preview';
@@ -23,7 +25,10 @@ import { issueSnapshot, prSnapshot, type PrAlertKind, type Snapshot } from './gi
 type Items = RpcInput<'external.items'>;
 type Started = Extract<RpcOutput<'external.react'>, { op: 'started' }>;
 type ItemsOut = RpcOutput<'external.items'>;
-type Row = Extract<ItemsOut, { op: 'list' }>['rows'][number];
+type IssueList = Extract<ItemsOut, { op: 'list' }>;
+type Inspection = Extract<ItemsOut, { op: 'inspect' }>;
+type Import = Extract<Items, { op: 'import' }>;
+type Row = IssueList['rows'][number];
 type LinkOut = Extract<ItemsOut, { op: 'links' }>['links'][number];
 type Settings = Extract<ItemsOut, { op: 'settings' }>['settings'];
 type Destination = Extract<Items, { op: 'import' }>['destination'];
@@ -51,7 +56,7 @@ const LIST_LIMIT = 30;
 const TITLE_CHARS = 200;
 const clip = (text: string): string => (text.length > TITLE_CHARS ? `${text.slice(0, TITLE_CHARS)}…` : text);
 /** Pulls the author, labels and counts a saved link keeps so a list can still be shown with no network. */
-interface Meta { author?: string; labels?: string[]; commentCount?: number; updatedAt?: number; sessionId?: string; alertKind?: string }
+interface Meta { importDigest?: string; author?: string; labels?: string[]; commentCount?: number; updatedAt?: number; sessionId?: string; alertKind?: string }
 const metaOf = (link: ExternalLink): Meta => JSON.parse(link.metaJson) as Meta;
 const ACTIVE_PAIRING = 'SELECT 1 FROM worktree_sessions WHERE session_id = ? AND discarded_at IS NULL AND handed_off_at IS NULL';
 const numberOf = (link: ExternalLink): number => link.prNumber ?? (Number(link.externalKey.replace(/\D/g, '')) || 0);
@@ -60,7 +65,7 @@ export class GithubActions {
   private readonly links: ExternalLinksStore;
   private readonly roadmap: RoadmapStore;
   /** Starts in progress by request: a press repeated before the first finishes waits for it rather than racing it. */
-  private readonly inFlight = new Map<string, Promise<Started | Fault>>();
+  private readonly inFlight = new Map<string, { digest: string | undefined; result: Promise<Started | Fault> }>();
 
   constructor(private readonly deps: GithubActionsDeps) {
     this.links = new ExternalLinksStore(deps.conn, deps.now);
@@ -107,11 +112,23 @@ export class GithubActions {
     return { linkId: link.id, remoteId: link.remoteId, number: numberOf(link), title: link.titleCache, url: link.url, sliceId: link.sliceId as LinkOut['sliceId'], sessionId: (metaOf(link).sessionId ?? null) as LinkOut['sessionId'], milestoneId: link.milestoneId as LinkOut['milestoneId'] };
   }
 
+  readonly work = new GithubWorkSource({
+    repo: () => this.repo(),
+    progress: (repo, ids) => attachedProgress(this.deps.conn, 'github', repo, ids),
+    list: (repo, page) => this.listIssues(repo, { op: 'list', ...page }),
+    inspect: (repo, id) => this.inspectIssue(repo, id),
+    import: (repo, input, live) => this.importFromRepo(repo, input, live),
+  });
+
   // ---------- reading issues ----------
 
   async list(input: Extract<Items, { op: 'list' }>): Promise<ItemsOut> {
     const repo = await this.repo();
     if (isFault(repo)) return repo;
+    return this.listIssues(repo, input);
+  }
+
+  private async listIssues(repo: string, input: Extract<Items, { op: 'list' }>): Promise<IssueList | Fault> {
     const saved = this.savedRows(repo);
     if (input.filter === 'started') return { op: 'list', rows: saved, next: null, total: saved.length };
     const stored = this.settings().githubIssueFilter;
@@ -130,21 +147,41 @@ export class GithubActions {
   async inspect(remoteId: string): Promise<ItemsOut> {
     const repo = await this.repo();
     if (isFault(repo)) return repo;
-    const linked = this.links.byRemote('github', repo, 'issue', remoteId)[0];
+    const result = await this.inspectIssue(repo, remoteId);
+    return isFault(result) ? result : result.detail;
+  }
+
+  private async liveIssue(repo: string, remoteId: string): Promise<GithubIssueDetail | Fault> {
     const reply = await this.graphql(GITHUB_ISSUE_DETAIL_QUERY, [['id', remoteId]]);
-    const parsed = 'raw' in reply ? parseIssueDetailResponse(reply.raw) : undefined;
-    if (parsed?.ok) {
-      const { issue, body, comments } = parsed.value;
-      return {
+    if (isFault(reply)) return reply;
+    const parsed = parseIssueDetailResponse(reply.raw);
+    if (!parsed.ok) return parseFailure(parsed);
+    // GraphQL node IDs are global, even when the search that supplied them was scoped to origin.
+    const { issue } = parsed.value;
+    if (issue.id !== remoteId || issue.url.toLowerCase() !== `https://github.com/${repo.toLowerCase()}/issues/${issue.number}`) {
+      return fault('not_found', 'That issue does not belong to this repository.');
+    }
+    return parsed.value;
+  }
+
+  private async inspectIssue(repo: string, remoteId: string): Promise<{ detail: Inspection; live: GithubIssueDetail | Fault } | Fault> {
+    const linked = this.links.byRemote('github', repo, 'issue', remoteId)[0];
+    const live = await this.liveIssue(repo, remoteId);
+    if (!isFault(live)) {
+      const { issue, body, comments } = live;
+      return { live, detail: {
         op: 'inspect', row: rowOf(issue, linked?.id ?? null), body,
         comments: comments.map((c) => ({ id: c.id, author: c.author.login, team: c.author.kind === 'team', outsider: c.author.outsider, label: c.author.label, body: c.body, createdAt: Date.parse(c.createdAt) || 0 })),
         link: linked ? this.linkOut(linked) : null,
-      };
+      } };
     }
-    if (!linked) return parsed ? parseFailure(parsed) : (reply as Fault);
-    // GitHub cannot be reached: the saved snapshot is what was sent to the agent, so it is what is shown.
-    const body = linked.recordPath ? await readFile(join(this.deps.recordsDir, linked.recordPath), 'utf8').catch(() => '') : '';
-    return { op: 'inspect', row: this.savedRow(linked), body, comments: [], link: this.linkOut(linked) };
+    if (!linked?.recordPath || live.fault.code === 'not_found') return live;
+    try {
+      const body = await readFile(join(this.deps.recordsDir, linked.recordPath), 'utf8');
+      return { live, detail: { op: 'inspect', row: this.savedRow(linked), body, comments: [], link: this.linkOut(linked) } };
+    } catch {
+      return fault('offline', 'The saved GitHub issue could not be read.');
+    }
   }
 
   private savedRows(repo: string): Row[] {
@@ -161,23 +198,28 @@ export class GithubActions {
 
   // ---------- starting work from an issue ----------
 
-  importIssue(input: Extract<Items, { op: 'import' }>): Promise<Started | Fault> {
+  async importIssue(input: Import): Promise<Started | Fault> {
+    const repo = await this.repo();
+    return isFault(repo) ? repo : this.importFromRepo(repo, input);
+  }
+
+  private importFromRepo(repo: string, input: Import, inspected?: GithubIssueDetail | Fault): Promise<Started | Fault> {
+    const included = new Set(input.includeOutsiderCommentIds);
+    const digest = createHash('sha256').update(JSON.stringify([repo, input.remoteId, input.destination, [...included].sort()])).digest('hex');
     return this.once(input.requestId, async () => {
-      const repo = await this.repo();
-      if (isFault(repo)) return repo;
-      const reply = await this.graphql(GITHUB_ISSUE_DETAIL_QUERY, [['id', input.remoteId]]);
-      const parsed = 'raw' in reply ? parseIssueDetailResponse(reply.raw) : undefined;
-      if (!parsed?.ok) return parsed ? parseFailure(parsed) : (reply as Fault);
-      const { issue } = parsed.value;
-      const snapshot = issueSnapshot(parsed.value, new Set(input.includeOutsiderCommentIds));
-      const subject = `GitHub issue #${issue.number}: ${clip(issue.title)}`;
+      const live = inspected ?? await this.liveIssue(repo, input.remoteId);
+      if (isFault(live)) return live;
+      const { issue } = live;
+      const snapshot = issueSnapshot(live, included);
+      const title = issue.author.outsider ? '' : `: ${clip(issue.title)}`;
+      const subject = `GitHub issue #${issue.number}${title}`;
       const link: NewLink = {
         kind: 'issue', remoteId: input.remoteId, key: `#${issue.number}`, url: issue.url, title: clip(issue.title), status: issue.state === 'CLOSED' ? 'closed' : 'open',
-        meta: { author: issue.author.login, labels: issue.labels, commentCount: issue.commentCount, updatedAt: Date.parse(issue.updatedAt) || 0 },
+        meta: { importDigest: digest, author: issue.author.login, labels: issue.labels, commentCount: issue.commentCount, updatedAt: Date.parse(issue.updatedAt) || 0 },
       };
       return this.start({ repo, requestId: input.requestId, key: { source: 'github', namespace: repo, remoteId: input.remoteId }, destination: input.destination, subject, snapshot, link,
         intent: `Resolve ${subject}.` });
-    });
+    }, digest);
   }
 
   // ---------- pull-request alerts ----------
@@ -232,20 +274,26 @@ export class GithubActions {
     return parsed.value;
   }
 
-    // ---------- one start ----------
+  // ---------- one start ----------
 
   /** A repeat of a request in flight shares its answer; a repeat of one served answers the work already made. */
-  private once(requestId: string, work: () => Promise<Started | Fault>): Promise<Started | Fault> {
-    const served = linkForRequest(this.deps.conn, requestId);
-    if (served) return Promise.resolve(startedOf(served, true));
-    // A Lead chat has no work link; its backlink is the record that the request was served.
-    const id = externalLinkId(requestId);
-    if (this.links.get(id)) return Promise.resolve(this.startedFromLink(id, true));
+  private async once(requestId: string, work: () => Promise<Started | Fault>, digest?: string): Promise<Started | Fault> {
+    const conflict = fault('conflict', 'This start request was already used for different work.');
     const running = this.inFlight.get(requestId);
-    if (running) return running;
-    const started = work().finally(() => this.inFlight.delete(requestId));
-    this.inFlight.set(requestId, started);
-    return started;
+    if (running) return running.digest === digest ? running.result : conflict;
+    const served = linkForRequest(this.deps.conn, requestId);
+    const id = externalLinkId(requestId);
+    const evidence = this.links.get(id);
+    // A Work request must never replay a different issue, destination, or consent to share comments.
+    if (served || evidence) {
+      if (digest !== (evidence && metaOf(evidence).importDigest)) return conflict;
+      if (served) return startedOf(served, true);
+      // Only Ask Lead has evidence without an execution link.
+      return digest === undefined ? this.startedFromLink(id, true) : conflict;
+    }
+    const result = work().finally(() => this.inFlight.delete(requestId));
+    this.inFlight.set(requestId, { digest, result });
+    return result;
   }
 
   private async start(job: Job): Promise<Started | Fault> {
