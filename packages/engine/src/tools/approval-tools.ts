@@ -319,9 +319,7 @@ function milestoneRetryCard(conn: SqlConnection, args: Args, action: SettleActio
   if (args.note !== undefined) throw new Error('a note settles one slice: give its sliceId');
   const milestone = conn.prepare(MILESTONE).get(milestoneId) as { title: string } | undefined;
   if (!milestone) throw new Error(`No milestone ${milestoneId}`);
-  const retries = milestoneRetries(conn, milestoneId);
-  if (!retries) throw new Error('No milestone failures to retry');
-  return { retries, title: `Retry held steps and any held release in "${milestone.title}"? Slices waiting at approval gates stay paused.`, approveLabel: 'Retry milestone', bindings: [{ kind: 'milestone', id: milestoneId }] };
+  return { retries: milestoneRetries(conn, milestoneId), title: `Retry held steps and any held release in "${milestone.title}"? Slices waiting at approval gates stay paused.`, approveLabel: 'Retry milestone', bindings: [{ kind: 'milestone', id: milestoneId }] };
 }
 
 async function retryMilestone({ conn, pipeline }: ApprovalPlaces, milestoneId: MilestoneId, retries: MilestoneRetries | undefined): Promise<string> {

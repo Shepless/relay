@@ -118,10 +118,10 @@ export function retryableSlices(conn: SqlConnection, id: string): RetryTarget[] 
   return (conn.prepare(HELD_SLICES).all(id) as RetryTarget[]).map(({ id, generation }) => ({ id, generation }));
 }
 
-export function milestoneRetries(conn: SqlConnection, id: string): MilestoneRetries | undefined {
-  const slices = retryableSlices(conn, id);
+/** The exact failures a milestone retry answers; none held yet is a snapshot too, so a later failure still makes its card stale. */
+export function milestoneRetries(conn: SqlConnection, id: string): MilestoneRetries {
   const release = conn.prepare(HELD_RELEASE).get(id) as RetryTarget | undefined;
-  return release || slices.length ? { slices, release: release ? { ...release } : null } : undefined;
+  return { slices: retryableSlices(conn, id), release: release ? { ...release } : null };
 }
 
 const CHATS = 'SELECT count(*) AS n FROM sessions WHERE id IN (SELECT value FROM json_each(?))';
@@ -205,8 +205,8 @@ function milestone(card: OpenCard, { conn }: Places): string | null {
   if (!conn.prepare(MILESTONE).get(id)) return removing ? 'Already removed' : 'Milestone removed';
   if (!removing) {
     const live = milestoneRetries(conn, id);
-    if (!live) return 'Failures already settled';
-    return isDeepStrictEqual(card.approval.retries, live) ? null : 'Milestone failures changed';
+    if (isDeepStrictEqual(card.approval.retries, live)) return null;
+    return live.slices.length === 0 && live.release === null ? 'Failures already settled' : 'Milestone failures changed';
   }
   try {
     new RoadmapStore(conn).removableSlices(id); // the one rule a removal is held to
