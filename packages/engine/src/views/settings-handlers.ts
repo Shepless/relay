@@ -85,6 +85,27 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     if (result.code === 1 && (!branch || await currentBranch(repoDir, stop) === ref)) return null;
     throw new Error('Could not resolve the owner target commit.');
   };
+  const readOwners = async () => {
+    const saved = owners.read();
+    const base = await ownerTarget(saved.base);
+    if (!saved.configured) return { ...saved, base };
+    if (!base || base === saved.base) return saved;
+    const project = await ownerProject();
+    const signal = check?.signal;
+    await serializePublication(conn, () => reconcileTarget(conn, project, signal), signal);
+    signal?.throwIfAborted();
+    const refreshed = owners.read();
+    if (refreshed.base !== base) throw new Error('Owner target changed. Reload before saving.');
+    return refreshed;
+  };
+  const draftTargetOwners = async () => {
+    const base = await ownerTarget().catch(() => {
+      check?.signal?.throwIfAborted();
+      return undefined;
+    });
+    if (!repoDir || base === undefined) return { hasCode: null, rows: [], error: 'Could not inspect the repository target.' };
+    return base ? draftOwners(repoDir, base, check?.signal) : { hasCode: false, rows: [] };
+  };
   const pullRequests = async (): Promise<PullRequests> => {
     if (repoDir === undefined) return refused('This engine was not told where the repository is');
     const standing = await probeGitHub(repoDir, run);
@@ -143,27 +164,8 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         return lookupOwner(repoDir, owners.read(), id, { ...page, ...lookupSignal });
       }
       if (input.op === 'saveOwners') return new OwnerService(await ownerProject(), owners).saveApproved(input, check?.signal);
-      if (input.op === 'owners') {
-        const saved = owners.read();
-        const base = await ownerTarget(saved.base);
-        if (!saved.configured) return { ...saved, base };
-        if (!base || base === saved.base) return saved;
-        const project = await ownerProject();
-        const signal = check?.signal;
-        await serializePublication(conn, () => reconcileTarget(conn, project, signal), signal);
-        signal?.throwIfAborted();
-        const refreshed = owners.read();
-        if (refreshed.base !== base) throw new Error('Owner target changed. Reload before saving.');
-        return refreshed;
-      }
-      if (input.op === 'draftOwners') {
-        const base = await ownerTarget().catch(() => {
-          check?.signal?.throwIfAborted();
-          return undefined;
-        });
-        if (!repoDir || base === undefined) return { hasCode: null, rows: [], error: 'Could not inspect the repository target.' };
-        return base ? draftOwners(repoDir, base, check?.signal) : { hasCode: false, rows: [] };
-      }
+      if (input.op === 'owners') return readOwners();
+      if (input.op === 'draftOwners') return draftTargetOwners();
       const result = input.op === 'standards' ? standards.read() : standards.save(input.expectedRev, input.rows);
       return { ...result, tokens: renderEngineeringStandards([], result.rows).tokens };
     },
