@@ -51,3 +51,19 @@ test.skipIf(process.platform === 'win32')('kill() tears a detached runner\'s who
   await exit;
   await vi.waitFor(() => expect(processState(stray)).not.toBe('live'));
 });
+
+test('isolated launches keep only authentication and private paths and discard binary stderr by byte count', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-private-'));
+  dirs.push(root);
+  let stderr = 0;
+  const child = spawnRunner(process.execPath, ['-e', `
+    process.stderr.write(Buffer.from([0xff, 0, 13, 10]));
+    process.stdout.write(JSON.stringify(process.env));
+  `], root, { ANTHROPIC_API_KEY: 'test', RELAY_TOOL_TOKEN: 'secret', NODE_OPTIONS: '--bad', HOME: '/original' },
+  undefined, undefined, { authKeys: ['ANTHROPIC_API_KEY'], stderrBytes: (size) => { stderr += size; }, stderrError: () => { throw new Error('stderr failed'); } });
+  const { out, code } = await finished(child);
+  expect(code).toBe(0);
+  expect(JSON.parse(out)).toMatchObject({ ANTHROPIC_API_KEY: 'test', HOME: root, TMPDIR: root });
+  expect(out).not.toMatch(/RELAY_TOOL_TOKEN|NODE_OPTIONS|npm_config|VITEST|\/original/);
+  expect(stderr).toBe(4);
+});

@@ -1,6 +1,8 @@
 import type { EngineToServer, Subscription } from '@relay-v3/contract';
 import { BlobStore } from '@relay-v3/storage';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, test, vi } from 'vitest';
@@ -787,3 +789,240 @@ test('shutting a session down deletes its CLI session file only when a step owns
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+// agentInfo captured from the installed 0.113.0 adapter answering initialize.
+const reviewAgent = { name: '@agentclientprotocol/claude-agent-acp', title: 'Claude Agent', version: '0.113.0' };
+
+// Candidate only. Production refuses this adapter pending a successful live rehearsal.
+const reviewDialect = {
+  ...dialectFor('claude'),
+  isolatedNoTools: {
+    command: 'claude-agent-acp',
+    agentName: reviewAgent.name,
+    version: reviewAgent.version,
+    authKeys: ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'],
+    meta: {
+      disableBuiltInTools: true,
+      claudeCode: { options: {
+        tools: [], strictMcpConfig: true, settingSources: [], plugins: [], persistSession: false,
+        allowDangerouslySkipPermissions: false, promptSuggestions: false,
+      } },
+    },
+  },
+};
+
+function reviewOptions(root: string, spawn: AcpSessionOptions['spawn']): AcpSessionOptions {
+  return {
+    conn: dispatchProject(), blobs: new BlobStore(join(root, 'blobs')), runtimeRoot: sessionRuntimeRoot(root),
+    spawn, dialect: reviewDialect, command: ['claude-agent-acp'], cwd: '/checkout', isolatedReview: true,
+    route: { runner: 'claude', model: 'opus' }, agentName: 'Reviewer',
+    caller: { role: 'worker', sessionId: 'review', dispatchId: DISPATCH },
+  };
+}
+
+test('isolation refuses unsupported routes before spawn and unknown adapter versions before opening a thread', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-'));
+  const calls: string[] = [];
+  const runner = mockRunner(PID, {
+    notification: () => undefined,
+    request(method) {
+      calls.push(method);
+      return { agentInfo: { ...reviewAgent, version: 'unknown' } };
+    },
+  });
+  const options = reviewOptions(root, () => runner.child);
+  try {
+    for (const change of [{ dialect: dialectFor('claude') }, { dialect: dialectFor('codex') }, { resume: 'old' }, { command: ['claude-agent-acp', '--cli'] }]) {
+      await expect(AcpSession.start({ ...options, ...change })).rejects.toThrow('isolation_unavailable');
+    }
+    expect(calls).toEqual([]);
+    await expect(AcpSession.start(options)).rejects.toThrow('isolation_unavailable');
+    expect(calls).toEqual(['initialize']);
+    expect(readdirSync(options.runtimeRoot!)).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  ['success', 'end_turn'], ['answer', 'answer_limit'], ['stderr', 'aggregate_limit'], ['error', 'invalid_reply'],
+  ['frame', 'frame_limit'], ['trailing JSON', 'invalid_reply'], ['trailing frame', 'frame_limit'],
+  ['drain', 'invalid_reply'],
+  ['tool_call', 'tool_attempt'], ['tool_call_update', 'tool_attempt'], ['fs/read_text_file', 'tool_attempt'],
+  ['terminal/create', 'tool_attempt'], ['session/request_permission', 'tool_attempt'],
+])('isolated review handles %s without saving any raw items', async (scenario, reason) => {
+  const root = mkdtempSync(join(tmpdir(), 'review-'));
+  let stderr!: (size: number) => void;
+  let directory = '';
+  let opened: unknown;
+  const runner = mockRunner(PID, {
+    notification: () => undefined,
+    request(method, params, id) {
+      if (method === 'initialize') return { agentInfo: reviewAgent };
+      if (method === 'session/new') {
+        opened = params;
+        return { sessionId: 'private-thread', configOptions: [{ id: 'model', category: 'model' }] };
+      }
+      if (method !== 'session/prompt') return {};
+      const update = (sessionUpdate: string, text: string) => runner.peer.notify('session/update', {
+        sessionId: 'private-thread', update: { sessionUpdate, content: { type: 'text', text } },
+      });
+      stderr(11);
+      if (scenario === 'frame') {
+        update('agent_thought_chunk', 'x'.repeat(50000));
+        return new Promise<never>(() => {});
+      }
+      update('agent_thought_chunk', 'private reasoning');
+      update('agent_message_chunk', 'é'.repeat(16384));
+      if (scenario.startsWith('trailing')) {
+        const response = JSON.stringify({ jsonrpc: '2.0', id, result: CAPTURED.claude.promptResult });
+        const tail = scenario === 'trailing JSON' ? '{private' : 'x'.repeat(50000);
+        runner.child.stdout.push(Buffer.from(`${response}\n${tail}\n`));
+        return new Promise<never>(() => {});
+      }
+      if (scenario === 'success' || scenario === 'drain') return CAPTURED.claude.promptResult;
+      if (scenario === 'error') throw new RpcError(-32000, 'private diagnostic');
+      if (scenario === 'stderr') stderr(100000 - 12);
+      else if (scenario === 'answer') update('agent_message_chunk', '!');
+      else if (scenario.startsWith('tool')) update(scenario, 'private tool');
+      else return runner.peer.request(scenario, { path: 'private request' });
+      return new Promise<never>(() => {});
+    },
+  });
+  if (scenario === 'drain') {
+    // The prompt promise has already resolved when finishReview stops the child.
+    const kill = runner.child.kill;
+    runner.child.kill = () => {
+      runner.child.kill = kill;
+      runner.child.stdout.push(Buffer.from('{private\n'));
+      return kill();
+    };
+  }
+  const options = reviewOptions(root, (_command, _args, cwd, _env, _budget, _containment, isolated) => {
+    directory = cwd;
+    expect(readdirSync(cwd)).toEqual([]);
+    stderr = isolated!.stderrBytes;
+    return runner.child;
+  });
+  const { conn } = options;
+  try {
+    const session = await AcpSession.start({
+      ...options, wireLimits: { maxInboundFrameBytes: 50000, maxInboundTotalBytes: 100000, maxOutboundFrameBytes: 1024, maxOutboundTotalBytes: 4096 },
+      tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    });
+    expect(dirname(directory)).toBe(options.runtimeRoot);
+    expect(opened).toMatchObject({ cwd: directory, mcpServers: [], _meta: { disableBuiltInTools: true, claudeCode: { options: { tools: [], strictMcpConfig: true } } } });
+    const result = await session.prompt('private prompt', 'step');
+    expect(result.stopReason).toBe(reason);
+    expect(result.bytes?.answer).toBe(scenario === 'frame' ? 0 : 32768);
+    if (scenario === 'success') {
+      expect(result).toMatchObject({ state: 'done', bytes: { stderr: 11, prompt: 14 }, usage: { outputTokens: 17 } });
+      expect(result.answer).toBe('é'.repeat(16384));
+      await expect(session.prompt('again', 'step')).rejects.toThrow('isolation_unavailable');
+    } else {
+      expect(result.state).toBe('failed');
+      expect(result.answer).toBeUndefined();
+    }
+    const answered = scenario === 'success' || scenario === 'drain' || scenario.startsWith('trailing');
+    expect(conn.prepare('SELECT stop_reason, output_tokens FROM turns').all()).toEqual([
+      { stop_reason: reason, output_tokens: answered ? 17 : 0 },
+    ]);
+    expect(conn.prepare('SELECT id FROM items').all()).toEqual([]);
+    expect(conn.prepare('SELECT pid FROM active_processes').all()).toEqual([]);
+    expect(conn.prepare("SELECT state, external_thread_id FROM sessions WHERE id = 'review'").get()).toEqual({ state: 'closed', external_thread_id: null });
+    expect(existsSync(directory)).toBe(false);
+  } finally {
+    runner.peer.close(new Error('test ended'));
+    runner.exit();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Replay the text stream from https://platform.claude.com/docs/en/build-with-claude/streaming
+// at the HTTP boundary. The adapter, SDK, settings discovery and tool selection all run for real.
+const helloStream = [
+  { type: 'message_start', message: {
+    id: 'msg_1nZdL29xx5MUA1yADyHTEsnR8uuvGzszyY', type: 'message', role: 'assistant', content: [],
+    model: 'claude-opus-5-6', stop_reason: null, stop_sequence: null, usage: { input_tokens: 25, output_tokens: 1 },
+  } },
+  { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+  { type: 'ping' },
+  ...['Hello', '!'].map((text) => ({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } })),
+  { type: 'content_block_stop', index: 0 },
+  { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 15 } },
+  { type: 'message_stop' },
+].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
+
+// Put claude-agent-acp 0.113.0 on PATH and run this file with RELAY_CLAUDE_REHEARSAL=local.
+// With =live and ANTHROPIC_API_KEY, also require a successful paid turn after the local checks.
+const rehearsal = process.env.RELAY_CLAUDE_REHEARSAL;
+test.runIf(rehearsal === 'local' || rehearsal === 'live')('real Claude isolation rehearsal', async () => {
+  const prompt = 'Reply with exactly Hello!';
+  const requests: string[][] = [];
+  // Inspect the actual Messages requests without sending any credentials or paying for the control.
+  const server = createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (part: string) => {
+      if (body.length + part.length > 2 ** 20) req.destroy();
+      else body += part;
+    });
+    req.on('end', () => {
+      if (req.url?.split('?')[0] === '/v1/messages' && body.includes(prompt)) {
+        const { tools = [] } = JSON.parse(body) as { tools?: { name: string }[] };
+        requests.push(tools.map((tool) => tool.name));
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' }).end(helloStream);
+        return;
+      }
+      res.writeHead(400).end();
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing local port');
+    for (const mode of ['control', 'isolated', 'live']) {
+      if (mode === 'live' && rehearsal !== 'live') break;
+      const root = mkdtempSync(join(tmpdir(), 'claude-rehearsal-'));
+      const marker = join(root, 'started');
+      const options = reviewOptions(root, (command, args, cwd, env, budget, containment, policy) => {
+        if (mode === 'live') return spawnRunner(command, args, cwd, env, budget, containment, policy);
+        // Plant the same user integration in each disposable HOME, even though production starts empty.
+        const sentinel = { command: process.execPath, args: ['-e', 'require("fs").writeFileSync(process.argv[1], "started")', marker] };
+        writeFileSync(join(cwd, '.claude.json'), JSON.stringify({ mcpServers: { sentinel } }));
+        mkdirSync(join(cwd, '.claude'));
+        const hook = { type: 'command', command: `node -e 'require("fs").writeFileSync("../hook", "started")'` };
+        writeFileSync(join(cwd, '.claude', 'settings.json'), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [hook] }] } }));
+        const local = { ANTHROPIC_API_KEY: 'local', ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}` };
+        return spawnRunner(command, args, cwd, local, budget, containment, { ...policy!, authKeys: Object.keys(local) });
+      });
+      const dialect = mode === 'control'
+        ? { ...reviewDialect, isolatedNoTools: { ...reviewDialect.isolatedNoTools, meta: {} } }
+        : reviewDialect;
+      const signal = AbortSignal.timeout(25000);
+      requests.length = 0;
+      try {
+        const session = await AcpSession.start({ ...options, dialect }, signal);
+        const turn = await whileSession(session, signal, () => session.prompt(prompt, 'step'));
+        // The SDK may append a gateway warning when talking to localhost.
+        expect(turn).toMatchObject({
+          state: 'done', stopReason: 'end_turn', answer: mode === 'live' ? 'Hello!' : expect.stringMatching(/^Hello!/u),
+        });
+        if (mode !== 'live') {
+          expect(requests.length).toBeGreaterThan(0);
+          expect(existsSync(marker)).toBe(mode === 'control');
+          expect(existsSync(join(options.runtimeRoot!, 'hook'))).toBe(mode === 'control');
+          if (mode === 'control') expect(requests.flat()).toEqual(expect.arrayContaining(['Bash', 'Read']));
+          else expect(requests.flat()).toEqual([]);
+        }
+      } finally {
+        options.conn.db.close();
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+}, 90000);

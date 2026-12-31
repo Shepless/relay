@@ -4,21 +4,22 @@ import { acpMcpEntries, parseAcpCapabilities, parseAcpMcpCapabilities, parseAcpO
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isAccountError, isAcpAuthError, refusesAccount, type RunnerProcess } from '../execution/agent-launch';
+import { acpUsage } from '../dialects/usage';
+import { isAccountError, isAcpAuthError, refusesAccount, type IsolatedLaunch, type RunnerProcess } from '../execution/agent-launch';
 import type { ResourceBudget } from '../pipeline/containment';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { ToolCaller, ToolServer } from '../tools/server';
 import { cliToolGuide, writeCliBridge } from './cli-bridge';
 import { cleanupSessionFiles } from './session-cleanup';
 import { makeSessionDir } from './runtime-dir';
-import { JsonRpcPeer, methodNotFound, RpcError } from './rpc';
+import { JsonRpcPeer, methodNotFound, RpcError, WireError, type WireLimits } from './rpc';
 import { SessionRecords, type TurnContext, type TurnEnd, type TurnUsage } from './records';
-import { TurnStream } from './stream';
+import { IsolatedAnswer, TurnStream } from './stream';
 import { holdTurnActive, minActiveTurnId } from './usage-sync';
 
 /** Starts a runner, with `env` over the engine's environment and contained by `budget` (`spawnRunner`). */
 export interface SpawnRunner {
-  (command: string, args: readonly string[], cwd: string, env?: Readonly<Record<string, string>>, budget?: ResourceBudget): RunnerProcess;
+  (command: string, args: readonly string[], cwd: string, env?: Readonly<Record<string, string>>, budget?: ResourceBudget, containment?: undefined, isolated?: IsolatedLaunch): RunnerProcess;
   /** The runner starts on a remote worker (`remoteSpawn`), out of reach of this computer's files and secrets. */
   readonly remote?: true;
 }
@@ -46,6 +47,10 @@ export interface AcpSessionOptions {
    * refused. Other sessions retain automatic approval.
    */
   readonly permissions?: 'read-only' | 'none';
+  /** One local review with a fresh private home and no transcript or tool access. */
+  readonly isolatedReview?: boolean;
+  /** Optional transport bounds. An isolated review can only tighten its defaults. */
+  readonly wireLimits?: WireLimits;
   /** Told when a `none` session asks for permission, or calls a tool in a turn anyway, so its caller can end the attempt. */
   readonly onToolAttempt?: () => void;
   /**
@@ -93,6 +98,30 @@ export interface AcpSessionOptions {
   /** Told of each finished turn once it is recorded, for the host's token ledger; it must not block or throw. */
   readonly onTurnUsage?: (event: TurnUsage & { readonly minActiveTurnId: number | null }) => void;
   readonly now?: () => number;
+}
+
+function reviewPolicy({ isolatedReview, dialect, command, spawn, fork, resume, runtimeRoot }: AcpSessionOptions): RunnerDialect['isolatedNoTools'] {
+  if (!isolatedReview) return false;
+  const policy = dialect.isolatedNoTools;
+  if (!policy || spawn.remote || fork || resume != null || command.length !== 1 || command[0] !== policy.command || !runtimeRoot) {
+    throw new Error('isolation_unavailable');
+  }
+  return policy;
+}
+
+const REVIEW_LIMITS: WireLimits = {
+  maxInboundFrameBytes: 256 * 1024, maxInboundTotalBytes: 2 * 1024 * 1024,
+  maxOutboundFrameBytes: 512 * 1024, maxOutboundTotalBytes: 1024 * 1024,
+};
+
+function sessionLimits({ wireLimits, isolatedReview }: AcpSessionOptions): WireLimits | undefined {
+  if (!wireLimits) return isolatedReview ? REVIEW_LIMITS : undefined;
+  const limits = { ...wireLimits };
+  for (const key of Object.keys(REVIEW_LIMITS) as (keyof WireLimits)[]) {
+    if (!Number.isSafeInteger(limits[key]) || limits[key] < 0) throw new RangeError('Invalid JSON-RPC byte limit');
+    if (isolatedReview) limits[key] = Math.min(limits[key], REVIEW_LIMITS[key]);
+  }
+  return limits;
 }
 
 /** At most one heartbeat write per dispatch in this time, however fast the runner streams. */
@@ -205,7 +234,12 @@ export class AcpSession {
   /** Whether the thread was opened new and not kept yet: its conversation is the runner's alone until `saveThread`. */
   private unsaved = false;
   private steerable = false;
-  private stream: TurnStream | null = null;
+  private stream: TurnStream | IsolatedAnswer | null = null;
+  private readonly isolation: RunnerDialect['isolatedNoTools'];
+  private reviewed = false;
+  private stdoutBytes = 0;
+  private stderrBytes = 0;
+  private rejection: string | null = null;
   /** The latest context window the turn in flight was said to fill (`usage_update`); null until it says. */
   private context: TurnContext | null = null;
   /** The slash commands the runner advertises now (`available_commands_update`), by name. */
@@ -217,27 +251,33 @@ export class AcpSession {
 
   private constructor(private readonly options: AcpSessionOptions) {
     const { conn, blobs, caller, route, command } = options;
+    const limits = sessionLimits(options);
+    this.isolation = reviewPolicy(options);
+    const { isolation } = this;
     this.now = options.now ?? Date.now;
     this.lastRenew = this.now();
     this.runtime = new RuntimeStore(conn);
     this.records = new SessionRecords(conn, blobs, {
-      sessionId: caller.sessionId, agentName: options.agentName, runner: route.runner, providerKey: options.dialect.providerKey, model: route.model,
+      isolatedReview: !!isolation, sessionId: caller.sessionId, agentName: options.agentName, runner: route.runner, providerKey: options.dialect.providerKey, model: route.model,
       effort: route.effort ?? null, speed: route.speed ?? null, dispatchId: caller.dispatchId,
     }, this.now);
     refuseRemote(options);
-    const [program = '', ...args] = command;
     // Minted before the spawn: a runner that reads its MCP config at launch needs the token in the file it starts from.
     this.token = options.permissions === 'none' ? null : options.tools?.server.grant(caller) ?? null;
     let child: RunnerProcess;
     let done = false;
+    const meter = (channel: 'stdoutBytes' | 'stderrBytes', size: number): void => {
+      this[channel] += size;
+      if (this.stdoutBytes + this.stderrBytes > limits!.maxInboundTotalBytes) this.rejectReview('aggregate_limit');
+    };
     try {
-      child = options.spawn(program, [...args, ...this.writeMcpConfig(), ...this.writeNoToolsSettings()], options.cwd, this.writeCliBridge() ?? this.launchEnv(), options.budget);
+      child = this.launch((size) => meter('stderrBytes', size));
     } catch (error) {
       this.releaseLaunch();
-      throw error;
+      throw isolation ? new Error('isolation_unavailable') : error;
     }
     this.kill = () => {
-      if (!done) child.kill('SIGTERM');
+      if (!done) child.kill(isolation ? 'SIGKILL' : 'SIGTERM');
     };
     this.forceKill = () => {
       if (!done) child.kill('SIGKILL');
@@ -250,14 +290,18 @@ export class AcpSession {
       this.releaseLaunch();
       throw error;
     }
+    const count = (chunk: Buffer): void => meter('stdoutBytes', chunk.length);
+    if (isolation) child.stdout.on('data', count);
     this.peer = new JsonRpcPeer(child.stdout, child.stdin, {
       request: (method, params) => this.answer(method, params),
       notification: (method, params) => this.notified(method, params),
-    });
+      wireError: (error) => { if (isolation) this.rejectReview(error.code); },
+    }, limits);
     this.exited = new Promise((resolve) => {
       const end = (reason: Error): void => {
         if (done) return;
         done = true;
+        if (isolation) child.stdout.off('data', count);
         this.peer.close(reason);
         this.releaseLaunch();
         if (pid !== undefined) this.records.processExited(pid);
@@ -266,8 +310,22 @@ export class AcpSession {
       child.once('exit', () => end(new Error('the runner exited')));
       child.once('error', (error) => end(error));
       // A write to a runner that has died fails on its stdin (EPIPE): it ends the session, never the engine.
-      child.stdin.on('error', (error) => end(error));
+      child.stdin.on('error', (error) => isolation ? this.rejectReview('invalid_reply') : end(error));
     });
+  }
+
+  private launch(stderrBytes: IsolatedLaunch['stderrBytes']): RunnerProcess {
+    const { command, runtimeRoot, spawn, env, budget, cwd } = this.options;
+    if (this.isolation) {
+      this.configDir = makeSessionDir(runtimeRoot, 'relay-review-');
+      this.removeOnExit();
+      return spawn(this.isolation.command, [], this.configDir, env, budget, undefined, {
+        authKeys: this.isolation.authKeys, stderrBytes, stderrError: () => this.rejectReview('invalid_reply'),
+      });
+    }
+    const [program = '', ...args] = command;
+    const launchArgs = [...args, ...this.writeMcpConfig(), ...this.writeNoToolsSettings()];
+    return spawn(program, launchArgs, cwd, this.writeCliBridge() ?? this.launchEnv(), budget);
   }
 
   /**
@@ -277,6 +335,7 @@ export class AcpSession {
    */
   static async start(options: AcpSessionOptions, signal?: AbortSignal): Promise<AcpSession> {
     signal?.throwIfAborted();
+    if (options.isolatedReview) options = { ...options, permissions: 'none' };
     const session = new AcpSession(options);
     const abort = (): void => {
       if (options.permissions === 'none') void session.shutdown();
@@ -286,18 +345,25 @@ export class AcpSession {
     try {
       await session.open();
       signal?.throwIfAborted();
-      // Engine logs show every runner was given relay-mcp and which tools it may call (by name: never its token).
-      const { caller, route } = options;
-      const names = session.token === null ? null : options.tools?.server.list(session.token)?.map((tool) => tool.name).join(', ') || 'none';
-      const via = options.toolBridge === 'cli' ? 'relay-tool' : 'relay-mcp';
-      console.info(`relay-engine: ${caller.role} session ${caller.sessionId} started on ${route.runner} ${names === null ? `without ${via}` : `with ${via} tools: ${names}`}`);
+      if (session.rejection) throw new Error(session.rejection);
+      if (!session.isolation) session.logStart();
     } catch (error) {
       await session.abandon();
+      if (session.isolation) throw new Error(session.rejection ?? (error instanceof WireError ? error.code : 'isolation_unavailable'));
       throw error;
     } finally {
       signal?.removeEventListener('abort', abort);
     }
     return session;
+  }
+
+  private logStart(): void {
+    const { options } = this;
+    // Engine logs show every runner was given relay-mcp and which tools it may call (by name: never its token).
+    const { caller, route } = options;
+    const names = this.token === null ? null : options.tools?.server.list(this.token)?.map((tool) => tool.name).join(', ') || 'none';
+    const via = options.toolBridge === 'cli' ? 'relay-tool' : 'relay-mcp';
+    console.info(`relay-engine: ${caller.role} session ${caller.sessionId} started on ${route.runner} ${names === null ? `without ${via}` : `with ${via} tools: ${names}`}`);
   }
 
   get busy(): boolean {
@@ -315,11 +381,12 @@ export class AcpSession {
    */
   async prompt(text: string, source: string, opened?: number): Promise<TurnEnd> {
     if (this.stream) throw new Error('a turn is already running in this session');
+    this.checkReviewTurn(opened);
     const given = this.guide === null ? text : `${this.guide}\n\n${text}`;
     this.guide = null;
     const turnId = opened ?? this.records.startTurn(source);
     if (opened !== undefined) this.records.runTurn(opened);
-    const stream = new TurnStream(this.records, turnId, this.now);
+    const stream = this.isolation ? new IsolatedAnswer() : new TurnStream(this.records, turnId, this.now);
     // an owner's stop marks the turn terminal at once, but its usage is only known once the runner answers
     const release = holdTurnActive(this.options.conn, turnId);
     this.stream = stream;
@@ -328,16 +395,13 @@ export class AcpSession {
     const promptStartedAt = this.now();
     try {
       const result = await this.peer.request('session/prompt', { sessionId: this.threadId, prompt: [{ type: 'text', text: given }] });
-      end = this.answered(result, stream.providerFailure);
+      end = this.answered(result, stream instanceof TurnStream ? stream.providerFailure : null);
     } catch (error) {
-      this.notifyAuthFailed(error);
-      end = {
-        state: 'failed', stopReason: error instanceof Error ? error.message : String(error), usage: null,
-        ...(isAccountError(error) ? { accountRefused: true } : {}),
-      };
+      end = this.failedTurn(error);
     } finally {
       try {
-        stream.flush();
+        if (stream instanceof IsolatedAnswer) end = await this.finishReview(stream, text, end);
+        else stream.flush();
         const usage = this.records.finishTurn(turnId, end, { promptStartedAt, context: this.context });
         release();
         this.reportUsage(usage);
@@ -350,16 +414,54 @@ export class AcpSession {
     return end;
   }
 
+  private checkReviewTurn(opened: number | undefined): void {
+    if (this.isolation) {
+      if (this.rejection) throw new Error(this.rejection);
+      if (this.reviewed || opened !== undefined) throw new Error('isolation_unavailable');
+      this.reviewed = true;
+    }
+  }
+
+  private failedTurn(error: unknown): TurnEnd {
+    this.notifyAuthFailed(error);
+    return this.isolation ? {
+      state: 'failed', stopReason: error instanceof WireError ? error.code : 'invalid_reply', usage: null,
+    } : {
+      state: 'failed', stopReason: error instanceof Error ? error.message : String(error), usage: null,
+      ...(isAccountError(error) ? { accountRefused: true } : {}),
+    };
+  }
+
+  private async finishReview(stream: IsolatedAnswer, text: string, end: TurnEnd): Promise<TurnEnd> {
+    this.kill();
+    await this.exited;
+    if (this.rejection) end = { state: 'failed', stopReason: this.rejection, usage: end.usage };
+    return {
+      ...end, ...(end.state === 'done' ? { answer: stream.answer } : {}),
+      bytes: { prompt: Buffer.byteLength(text), answer: stream.bytes, stdout: this.stdoutBytes, stderr: this.stderrBytes },
+    };
+  }
+
   /**
    * How a turn whose prompt was answered with `result` ended. A runner that gave up on a provider error (`failure`) still
    * answers `end_turn`, which is a failed turn; a cancelled one was stopped, not failed.
    */
   private answered(result: unknown, failure: string | null): TurnEnd {
     const { stopReason, usage: raw } = (result ?? {}) as { stopReason?: unknown; usage?: unknown };
+    if (this.isolation) return this.reviewResult(stopReason, raw);
     const reason = String(stopReason ?? 'end_turn');
     const usage = raw === undefined ? null : this.options.dialect.normalizeUsage(raw);
     if (failure === null || reason === 'cancelled') return { state: 'done', stopReason: reason, usage };
     return { state: 'failed', stopReason: failure, usage, ...(refusesAccount(failure) ? { accountRefused: true } : {}) };
+  }
+
+  private reviewResult(stopReason: unknown, raw: unknown): TurnEnd {
+    const counts = acpUsage(raw);
+    const usage = counts.inputTokens === null || counts.outputTokens === null ||
+      Object.values(counts).some((value) => value !== null && !Number.isSafeInteger(value))
+      ? null : this.options.dialect.normalizeUsage(raw);
+    if (stopReason === 'end_turn') return { state: 'done', stopReason, usage };
+    return { state: 'failed', stopReason: stopReason === 'cancelled' ? 'cancelled' : 'invalid_reply', usage };
   }
 
   /**
@@ -369,7 +471,7 @@ export class AcpSession {
    * `AcpAdapter.steer` cuts its timeline, so the answer to the steer is a new item, read after the steer.
    */
   async steer(text: string): Promise<boolean> {
-    if (!this.steerable || !this.stream || this.threadId === null) return false;
+    if (!this.steerable || !(this.stream instanceof TurnStream) || this.threadId === null) return false;
     this.stream.flush();
     const params = { sessionId: this.threadId, prompt: [{ type: 'text', text }], _meta: { steering: { idleBehavior: 'promptRequired' } } };
     const answer = await this.peer.request(STEER_METHOD, params).catch(() => null);
@@ -378,7 +480,7 @@ export class AcpSession {
 
   /** Writes `update` (a question, a notice) into the turn in flight as one of its items; false when no turn is running. */
   post(update: Readonly<Record<string, unknown>>): boolean {
-    if (!this.stream) return false;
+    if (!(this.stream instanceof TurnStream)) return false;
     this.stream.update(update);
     return true;
   }
@@ -398,6 +500,10 @@ export class AcpSession {
   }
 
   private async closeAndStop(): Promise<void> {
+    if (this.isolation) {
+      this.kill();
+      return this.exited;
+    }
     const force = setTimeout(this.forceKill, CLOSE_GRACE_MS);
     try {
       if (this.busy) this.cancel();
@@ -415,7 +521,7 @@ export class AcpSession {
   /** A step's session is single-use (`dispatchId` set): its CLI files are deleted. Lead and pairing chats have none; a remote runner's files are on the worker's computer. */
   private removeSessionFiles(): void {
     const { caller, route, cwd, spawn, homeDir } = this.options;
-    if (caller.dispatchId === null || spawn.remote === true || this.threadId === null) return;
+    if (this.isolation || caller.dispatchId === null || spawn.remote === true || this.threadId === null) return;
     cleanupSessionFiles({ runner: route.runner, externalThreadId: this.threadId, cwd }, homeDir);
   }
 
@@ -433,7 +539,7 @@ export class AcpSession {
 
   /** Persists the opened runner thread id (`sessions.external_thread_id`) once the turn that ran on it succeeded; nothing when it is kept already. */
   saveThread(): void {
-    if (!this.unsaved || this.threadId === null) return;
+    if (this.isolation || !this.unsaved || this.threadId === null) return;
     this.records.threadStarted(this.threadId);
     this.unsaved = false;
   }
@@ -445,6 +551,11 @@ export class AcpSession {
         protocolVersion: ACP_PROTOCOL_VERSION,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, ...(permissions === 'none' ? NO_TOOLS_CAPABILITIES : {}) },
       })) as { agentCapabilities?: { loadSession?: unknown } } | null;
+      const { isolation } = this;
+      if (isolation) {
+        const info = (init as { agentInfo?: { name?: unknown; version?: unknown } } | null)?.agentInfo;
+        if (info?.name !== isolation.agentName || info.version !== isolation.version) throw new Error('isolation_unavailable');
+      }
       const capabilities = parseAcpCapabilities(init);
       this.steerable = capabilities.steer;
       this.closable = capabilities.closeSession;
@@ -452,7 +563,7 @@ export class AcpSession {
       const { fork } = this.options;
       const opened = fork
         ? await this.forkThread(fork.from, offersFork(init), mcpServers)
-        : await this.openThread(resume && init?.agentCapabilities?.loadSession === true ? resume : null, cwd, mcpServers);
+        : await this.openThread(resume && init?.agentCapabilities?.loadSession === true ? resume : null, isolation ? this.configDir! : cwd, mcpServers);
       await this.configure(parseAcpOptions(opened));
     } catch (error) {
       this.notifyAuthFailed(error);
@@ -487,7 +598,8 @@ export class AcpSession {
     return answer;
   }
 
-  private noToolsMeta(): Partial<typeof NO_TOOLS_META> {
+  private noToolsMeta(): Record<string, unknown> {
+    if (this.isolation) return { _meta: this.isolation.meta };
     return this.options.permissions === 'none' ? NO_TOOLS_META : {};
   }
 
@@ -512,7 +624,7 @@ export class AcpSession {
   }
 
   private notifyAuthFailed(error: unknown): void {
-    if (this.authFailedReported || !isAcpAuthError(error)) return;
+    if (this.isolation || this.authFailedReported || !isAcpAuthError(error)) return;
     this.authFailedReported = true;
     this.options.onAuthFailed?.(this.options.route.runner, error instanceof Error ? error.message : String(error));
   }
@@ -631,6 +743,7 @@ export class AcpSession {
     this.removeRuntimeDirs();
     if (this.exitHook !== null) process.off('exit', this.exitHook);
     this.exitHook = null;
+    this.records.closeReview();
   }
 
   /**
@@ -653,9 +766,11 @@ export class AcpSession {
    * other update is the turn in flight's.
    */
   private notified(method: string, params: unknown): void {
+    if (this.isolation && /^(fs\/|terminal\/|session\/request_permission|tool)/u.test(method)) return this.rejectReview('tool_attempt');
     if (method !== 'session/update') return;
     this.alive();
     const update = (params as { update?: Record<string, unknown> } | null)?.update;
+    if (this.isolation) return this.reviewUpdate(update);
     if (!update) return;
     if (update.sessionUpdate === 'available_commands_update') {
       const advertised = Array.isArray(update.availableCommands) ? (update.availableCommands as unknown[]) : [];
@@ -670,9 +785,20 @@ export class AcpSession {
     }
   }
 
+  private reviewUpdate(update: Record<string, unknown> | undefined): void {
+    const kind = update?.sessionUpdate;
+    if (!update || typeof kind !== 'string') return this.rejectReview('invalid_reply');
+    if (/^(tool|terminal|fs[_/]|request_permission)/u.test(kind)) return this.rejectReview('tool_attempt');
+    if (this.stream instanceof IsolatedAnswer) {
+      if (kind === 'usage_update') this.context = contextOf(update, this.context);
+      const failure = this.stream.update(update);
+      if (failure) this.rejectReview(failure);
+    }
+  }
+
   private turnUpdate(update: Readonly<Record<string, unknown>>): void {
     // Only in a turn: a runner may replay an earlier conversation's calls while it opens.
-    if (!this.stream) return;
+    if (!(this.stream instanceof TurnStream)) return;
     if (String(update.sessionUpdate).startsWith('tool_call')) this.toolAttempted();
     this.stream.update(update);
   }
@@ -681,7 +807,16 @@ export class AcpSession {
     if (this.options.permissions === 'none') this.options.onToolAttempt?.();
   }
 
+  private rejectReview(code: string): void {
+    if (this.rejection) return;
+    this.rejection = code;
+    this.peer.close(new Error(code));
+    this.forceKill();
+    if (code === 'tool_attempt') this.toolAttempted();
+  }
+
   private answer(method: string, params: unknown): unknown {
+    if (this.isolation) return this.rejectReview('tool_attempt');
     this.alive();
     if (method !== 'session/request_permission') throw methodNotFound(method);
     const { options = [], toolCall } = (params ?? {}) as {

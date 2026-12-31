@@ -7,6 +7,7 @@ import { acpUsage } from './usage';
 export function genericAcpDialect(providerKey: RunnerKind): RunnerDialect {
   return {
     providerKey,
+    isolatedNoTools: false,
     telemetryQuality: 'partial',
     preservesCache: false,
     normalizeUsage: (raw) => {

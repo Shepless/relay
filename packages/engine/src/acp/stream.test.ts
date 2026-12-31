@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { testClock, testProject } from '../pipeline/fixture';
 import { SessionRecords } from './records';
-import { TurnStream } from './stream';
+import { IsolatedAnswer, TurnStream } from './stream';
 
 const dirs: string[] = [];
 afterEach(() => void dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -217,4 +217,13 @@ test('a provider warning is the turn\'s failure until reply text or a new tool c
   warn();
   chunk('Done.');
   expect(stream.providerFailure).toBeNull();
+});
+
+test('replacing decoded text spends the same answer budget and an overrun never enters the buffer', () => {
+  const stream = new IsolatedAnswer();
+  stream.update({ sessionUpdate: 'agent_message_chunk', content: { text: '😀'.repeat(8191) } });
+  stream.update({ sessionUpdate: 'assistant_message', content: { text: 'éé' } });
+  expect(stream.bytes).toBe(32768);
+  expect(stream.update({ sessionUpdate: 'agent_message_chunk', content: { text: '!' } })).toBe('answer_limit');
+  expect(stream.answer).toBe('éé');
 });

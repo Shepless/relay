@@ -27,6 +27,8 @@ export interface RpcHandlers {
   /** `id` is the caller's own id for the request, which a later notification (MCP's `notifications/cancelled`) may name. */
   request(method: string, params: unknown, id: MessageId): Promise<unknown> | unknown;
   notification(method: string, params: unknown): void;
+  /** A bounded peer can fail between requests, even after delivering its final response. */
+  wireError?(error: WireError): void;
 }
 
 const METHOD_NOT_FOUND = -32601;
@@ -233,6 +235,7 @@ export class JsonRpcPeer {
     delete this.stopReading;
     for (const call of this.pending.values()) call.reject(reason);
     this.pending.clear();
+    if (reason instanceof WireError) this.handlers.wireError?.(reason);
   }
 
   private receive(line: string): void {

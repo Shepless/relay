@@ -237,3 +237,25 @@ export class TurnStream {
     }
   }
 }
+
+/** One disposable answer. No transcript writer, retry notes, timers or tool payloads. */
+export class IsolatedAnswer {
+  private text = '';
+  private admitted = 0;
+
+  get bytes(): number { return this.admitted; }
+  get answer(): string { return this.text; }
+
+  update(update: Update): 'answer_limit' | 'invalid_reply' | undefined {
+    const kind = update.sessionUpdate;
+    if (kind !== 'agent_message_chunk' && kind !== 'assistant_message' && kind !== 'agent_message') return;
+    const content = update.content as { text?: unknown } | undefined;
+    const text = content?.text ?? update.text;
+    if (typeof text !== 'string') return 'invalid_reply';
+    const size = Buffer.byteLength(text);
+    if (this.admitted + size > 32 * 1024) return 'answer_limit';
+    this.admitted += size;
+    // A replacement discards earlier text but never refunds its bytes.
+    this.text = kind === 'agent_message_chunk' ? this.text + text : text;
+  }
+}

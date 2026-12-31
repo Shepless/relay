@@ -79,6 +79,14 @@ export interface RunnerDialect {
     /** Settings it is started on in place of the owner's: the file to write in a folder of the session's own, and the arguments that point the runner at that folder. */
     readonly settings?: { readonly file: string; readonly content: string; readonly args: (dir: string) => readonly string[] };
   };
+  /** Only a verified, argument-free adapter may run an isolated review. Missing or false denies the launch. */
+  readonly isolatedNoTools?: false | {
+    readonly command: string;
+    readonly agentName: string;
+    readonly version: string;
+    readonly authKeys: readonly string[];
+    readonly meta: Readonly<Record<string, unknown>>;
+  };
   /** The runner's raw ACP usage payload, in Relay's one shape. */
   normalizeUsage(raw: unknown): NormalizedUsage;
 }

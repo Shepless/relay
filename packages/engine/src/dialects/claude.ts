@@ -8,6 +8,7 @@ export const claude: RunnerDialect = {
   providerKey: 'claude',
   telemetryQuality: 'full',
   preservesCache: true,
+  isolatedNoTools: false,
   extraConfig: ({ speed }) => option('fast_mode', speed === undefined ? undefined : speed === 'fast' ? 'on' : 'off'),
   normalizeUsage: (raw) => {
     const usage = acpUsage(raw);

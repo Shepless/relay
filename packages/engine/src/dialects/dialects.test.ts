@@ -59,3 +59,9 @@ test('Copilot gets relay-mcp and the owner\'s MCP servers as its own mcpServers 
   expect(JSON.parse(dialectFor('copilot').mcpConfigFile?.(null, [])?.content ?? '')).toEqual({ mcpServers: {} });
   expect(['claude', 'agy', 'codex', 'opencode'].map((provider) => dialectFor(provider).mcpConfigFile)).toEqual([undefined, undefined, undefined, undefined]);
 });
+
+test('unverified adapters refuse isolated reviews', () => {
+  for (const provider of ['claude', 'codex', 'agy', 'copilot', 'acp', 'custom']) {
+    expect(dialectFor(provider).isolatedNoTools).toBe(false);
+  }
+});

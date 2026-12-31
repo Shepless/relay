@@ -78,6 +78,7 @@ type NormalizedUsage = ReturnType<RunnerDialect['normalizeUsage']>;
 /** Who a session is, as its row records it. */
 export interface SessionIdentity {
   readonly sessionId: string;
+  readonly isolatedReview?: boolean;
   readonly agentName: string;
   /** The subscription the session runs on (`sessions.runner_kind`). */
   readonly runner: string;
@@ -96,6 +97,9 @@ export interface TurnEnd {
   readonly usage: NormalizedUsage | null;
   /** Set on a failed turn when the provider refused the account itself: signed out, out of quota or throttled. */
   readonly accountRefused?: true;
+  /** Isolated results are returned for validation only. Neither the answer nor the counters are transcript items. */
+  readonly answer?: string;
+  readonly bytes?: { readonly prompt: number; readonly answer: number; readonly stdout: number; readonly stderr: number };
 }
 
 /** How full the runner's context window was after a turn (its latest ACP `usage_update`). */
@@ -147,9 +151,9 @@ export class SessionRecords {
     // A runner can refresh a saved route, but cannot create a Lead or take over a chat for a dispatch.
     this.role = conn.transaction(() => {
       const { sessionId, agentName, runner, model, effort, speed, dispatchId } = who;
-      const resumed = conn.prepare(RESUME_SESSION).run(runner, model, effort, speed, at, sessionId, dispatchId, agentName);
-      if (dispatchId !== null || !resumed.changes) assertOtherAgent(agentName);
-      if (!resumed.changes) {
+      const resumed = !who.isolatedReview && conn.prepare(RESUME_SESSION).run(runner, model, effort, speed, at, sessionId, dispatchId, agentName).changes;
+      if (dispatchId !== null || !resumed) assertOtherAgent(agentName);
+      if (!resumed) {
         const opened = conn.prepare(OPEN_SESSION).run(sessionId, agentName, runner, model, effort, speed, dispatchId, at, at);
         if (!opened.changes) throw new Error('The saved session belongs to a different agent or dispatch');
       }
@@ -158,6 +162,12 @@ export class SessionRecords {
     });
     this.sliceId = who.dispatchId === null ? null
       : ((conn.prepare(SLICE_OF).get(who.dispatchId) as { sliceId: string | null } | undefined)?.sliceId ?? null);
+  }
+
+  closeReview(): void {
+    if (!this.who.isolatedReview) return;
+    this.write('sessions', this.who.sessionId,
+      "UPDATE sessions SET state = 'closed', updated_at = ?1, ended_at = ?1 WHERE id = ?2", this.now(), this.who.sessionId);
   }
 
   threadStarted(externalThreadId: string): void {

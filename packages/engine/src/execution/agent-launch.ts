@@ -11,6 +11,22 @@ import type { Readable, Writable } from 'node:stream';
 import { RpcError } from '../acp/rpc';
 import { contain, type ContainmentEnvironment, type ResourceBudget } from '../pipeline/containment';
 
+export interface IsolatedLaunch {
+  readonly authKeys: readonly string[];
+  /** Discard diagnostics at the pipe. Only their size reaches the session. */
+  readonly stderrBytes: (bytes: number) => void;
+  readonly stderrError: () => void;
+}
+
+function isolatedEnv(cwd: string, env: Readonly<Record<string, string>>, policy: IsolatedLaunch): Record<string, string> {
+  const clean: Record<string, string> = { HOME: cwd, USERPROFILE: cwd, PATH: dirname(process.execPath), TMPDIR: cwd };
+  for (const key of policy.authKeys) {
+    const value = env[key] ?? process.env[key];
+    if (value) clean[key] = value;
+  }
+  return clean;
+}
+
 /** The runner child process, as much of it as a session uses (a `ChildProcess` is one). */
 export interface RunnerProcess {
   readonly pid?: number | undefined;
@@ -100,6 +116,21 @@ function onMachine(command: string, args: readonly string[], machinePath: string
   return interpreter === null ? { file, args } : { file: interpreter, args: [...flags, file, ...args] };
 }
 
+function prepareLaunch(
+  command: string, args: readonly string[], cwd: string, env: Readonly<Record<string, string>>, budget?: ResourceBudget,
+  containment?: ContainmentEnvironment, isolated?: IsolatedLaunch,
+) {
+  const launchEnv = isolated ? isolatedEnv(cwd, env, isolated) : env;
+  const problems = launchConfigProblems({ command, args, env: launchEnv });
+  if (problems.length > 0) throw new Error(`"${command}" cannot be started safely: ${problems.join('; ')}`);
+  const merged = isolated ? launchEnv : { ...process.env, ...launchEnv };
+  const machinePath = process.env.PATH ?? '';
+  const start = !isolated && (env.PATH === undefined || env.PATH === machinePath) ? { file: command, args } : onMachine(command, args, machinePath);
+  return budget === undefined
+    ? { file: start.file, args: start.args, env: merged, cgroup: null }
+    : contain(start.file, start.args, merged, budget, containment);
+}
+
 /** How long a runner process group gets after SIGTERM before SIGKILL escalation. */
 const KILL_GRACE_MS = 2_000;
 
@@ -110,17 +141,14 @@ const KILL_GRACE_MS = 2_000;
  */
 export function spawnRunner(
   command: string, args: readonly string[], cwd: string, env: Readonly<Record<string, string>> = {}, budget?: ResourceBudget,
-  containment?: ContainmentEnvironment,
+  containment?: ContainmentEnvironment, isolated?: IsolatedLaunch,
 ): RunnerProcess {
-  const problems = launchConfigProblems({ command, args, env });
-  if (problems.length > 0) throw new Error(`"${command}" cannot be started safely: ${problems.join('; ')}`);
-  const merged: NodeJS.ProcessEnv = { ...process.env, ...env };
-  const machinePath = process.env.PATH ?? '';
-  const start = env.PATH === undefined || env.PATH === machinePath ? { file: command, args } : onMachine(command, args, machinePath);
-  const run = budget === undefined
-    ? { file: start.file, args: start.args, env: merged, cgroup: null }
-    : contain(start.file, start.args, merged, budget, containment);
-  const child = spawn(run.file, run.args, { cwd, env: run.env, detached: true, shell: false, stdio: ['pipe', 'pipe', 'inherit'] });
+  const run = prepareLaunch(command, args, cwd, env, budget, containment, isolated);
+  const child = spawn(run.file, run.args, { cwd, env: run.env, detached: true, shell: false, stdio: ['pipe', 'pipe', isolated ? 'pipe' : 'inherit'] });
+  if (isolated) {
+    child.stderr!.on('data', (chunk: Buffer) => isolated.stderrBytes(chunk.length));
+    child.stderr!.once('error', isolated.stderrError);
+  }
   run.cgroup?.attach(child.pid);
   let escalation: NodeJS.Timeout | undefined;
   let exited = false;
@@ -137,7 +165,9 @@ export function spawnRunner(
     get pid() { return child.pid; },
     stdin: child.stdin!,
     stdout: child.stdout!,
-    once: child.once.bind(child) as RunnerProcess['once'],
+    // In a review, wait for the pipes to drain before reporting final byte counts.
+    once: ((event: 'exit' | 'error', listener: () => void) =>
+      child.once(isolated && event === 'exit' ? 'close' : event, listener)) as RunnerProcess['once'],
     kill(signal?: NodeJS.Signals) {
       if (exited) return false;
       if (child.pid === undefined) return child.kill(signal);
