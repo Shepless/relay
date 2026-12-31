@@ -121,15 +121,43 @@ test('guardrail-perf-proof reaps Git before a cancelled automatic check settles'
   const controller = new AbortController();
   const real = await vi.importActual<typeof import('node:child_process')>('node:child_process');
   let closed = 0;
+  let batchSignal: NodeJS.Signals | null = null;
+  let cleanup: (() => Promise<void>) | undefined;
   const children = vi.mocked(spawn).mockClear().mockImplementation((...args) => {
     const child = real.spawn(...args);
-    if (child.spawnargs.includes('cat-file')) child.once('spawn', () => controller.abort(new Error('Cancelled')));
+    if (child.spawnargs.includes('cat-file') && child.spawnargs.includes('--batch')) {
+      const stdin = child.stdin!;
+      const finished = new Promise<void>(resolve => {
+        child.once('close', (_, signal) => {
+          batchSignal = signal;
+          resolve();
+        });
+      });
+      // Wait for a real blob, keeping Git blocked on further requests until cancellation.
+      const end = vi.spyOn(stdin, 'end').mockImplementationOnce(input => {
+        stdin.write(input);
+        return stdin;
+      });
+      child.stdout!.once('data', () => {
+        controller.abort(new Error('Cancelled'));
+        // Release a missed abort so it fails the signal assertion instead of hanging.
+        stdin.end();
+      });
+      cleanup = async () => {
+        end.mockRestore();
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await finished;
+      };
+    }
     child.once('close', () => { closed++; });
     return child;
   });
-  onTestFinished(() => { children.mockReset(); });
+  onTestFinished(async () => {
+    children.mockReset();
+    await cleanup?.();
+  });
   const pending = checkGuardrails(conn, repo, { from, to, materialized: true, signal: controller.signal });
   await expect(pending).rejects.toThrow('Cancelled');
   expect(closed).toBe(children.mock.calls.length);
-  expect(closed).toBeGreaterThan(0);
+  expect(batchSignal).toBe('SIGTERM');
 });
