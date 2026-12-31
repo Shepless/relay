@@ -302,11 +302,11 @@ function approvalCard(
   caller: ToolCaller,
   card: CardSpec & { readonly key: ApprovalKey; readonly args: Args },
 ): { awaitingOwner: true; card: string; next: string } {
-  const { title: heading, detail, approveLabel, key, args, bindings, ...target } = card;
+  const { title: heading, detail, approveLabel, key, args, ...target } = card;
   const title = heading.trim().replace(/[\r\n]+/g, ' ');
-  const approval: PendingApproval = { ...key, args, approveLabel, ...(bindings === undefined ? {} : { bindings }), ...target };
+  const approval: PendingApproval = { ...key, args, approveLabel, ...target };
   // The chat shows one target as the card's `binding`; several are kept on `approval` alone, as no one id stands for them.
-  const binding = bindings?.length === 1 ? bindings[0] : undefined;
+  const binding = approval.bindings?.length === 1 ? approval.bindings[0] : undefined;
   const waiting = (question: string) => ({ awaitingOwner: true as const, card: question, next: 'End your turn now: the action runs only if the owner clicks to approve it.' });
   const existing = binding && existingWaitTitle(places, binding, approval);
   if (existing !== undefined) return waiting(existing);
