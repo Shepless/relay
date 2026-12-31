@@ -1,9 +1,11 @@
 // The one way a slice's lifecycle row changes: the contract's transition allowlist, checked inside the caller's
 // `BEGIN IMMEDIATE`, with its audit event written in the same transaction.
-import { assertTransition, describeProblem, ownerLabel, problem, type HoldCode, type LifecycleState, type RpcOutput } from '@relay-v3/contract';
+import { assertTransition, describeProblem, ownerLabel, problem, type HoldCode, type LifecycleState, type RpcOutput, type Workflow } from '@relay-v3/contract';
 import { BlobStore, DomainEventsStore, type SqlConnection } from '@relay-v3/storage';
 import { auditTargets } from '../events/listeners';
 import { tmpdir } from 'node:os';
+import { checksSignOffHold, isChecksSignOff } from './acceptance-gate';
+import { readSliceDelivery } from './delivery-target';
 import { joinBatches, recordOutcome } from './outcomes';
 
 /** A hold's structured detail, keyed by its unified code, for a screen to act on. */
@@ -71,6 +73,8 @@ export const told = (...args: Parameters<typeof describeProblem>): string => {
 function sentenceOf(detail: HoldDetail): string {
   const step = stepLabel(stepNameOf(detail));
   switch (detail.code) {
+    case 'owner_requested':
+      return checksSignOffHold(detail.checks.map(({ text }) => text).join('; ')).reason;
     case 'no_model':
       return detail.missingSlots.length === 0
         ? told('step_needs_model', { step })
@@ -95,6 +99,41 @@ function sentenceOf(detail: HoldDetail): string {
 /** The hold `detail` describes, told in its one sentence. */
 export const holdOf = (detail: HoldDetail): UnifiedHold => ({ code: detail.code, reason: sentenceOf(detail), detail });
 
+type SignOff = Extract<HoldDetail, { code: 'owner_requested' }>;
+
+const OUTSTANDING_CHECKS = `SELECT check_key AS checkId, text, proof, ruled_reason AS reason, ruled_by AS ruledBy, ruled_at AS ruledAt,
+    CASE WHEN ruled_by IS NULL AND ruled_at IS NULL AND ruled_reason IS NULL THEN 'unruled' ELSE 'failed' END AS status
+  FROM acceptance_checks WHERE slice_id = ? AND met = 0 ORDER BY position, id`;
+
+const SIGN_OFF_PLAN = `SELECT r.pipeline_json AS workflow, settings.target_branch AS branch
+  FROM pipeline_runtime AS p JOIN runs AS r ON r.id = p.run_id JOIN project_settings AS settings ON settings.id = 1
+  WHERE p.slice_id = ?`;
+
+function signOffDestination(conn: SqlConnection, sliceId: string): SignOff['destination'] {
+  const plan = conn.prepare(SIGN_OFF_PLAN).get(sliceId) as { workflow: string; branch: string | null } | undefined;
+  if (!plan) throw new Error('Cannot capture check sign-off without a running workflow');
+  const workflow = JSON.parse(plan.workflow) as Workflow;
+  if (!workflow.steps.some((step) => step.enabled && step.step_type === 'merge')) return { mode: 'no_merge' };
+  const delivery = readSliceDelivery(conn, sliceId);
+  if (!delivery) throw new Error('Missing delivery settings for check sign-off');
+  const { prFix, target, autoMerge } = delivery;
+  if (prFix) return { mode: 'pr_fix', number: prFix.number, branch: prFix.branch };
+  if (target.mode === 'milestone_branch') {
+    const { id, code, branchName } = target.milestone;
+    return { mode: target.mode, milestoneId: id, code, branch: branchName };
+  }
+  const { branch } = plan;
+  return target.mode === 'direct' ? { mode: target.mode, branch } : { mode: target.mode, branch, autoMerge };
+}
+
+/** Both gates arrive with a compatibility message. Snapshot the rows inside the move, never by parsing that message. */
+function snapshotHold(conn: SqlConnection, sliceId: string, hold: Hold | null): Hold | null {
+  if (hold?.code !== 'owner_requested' || hold.detail || !isChecksSignOff(hold.reason)) return hold;
+  const checks = conn.prepare(OUTSTANDING_CHECKS).all(sliceId) as SignOff['checks'][number][];
+  if (!checks.length) return hold;
+  return holdOf({ code: hold.code, kind: 'checks_sign_off', checks, destination: signOffDestination(conn, sliceId) });
+}
+
 /** The hold columns `given` is written to; all null when the slice waits on nothing. */
 function holdColumns(given: Hold | null, at: number): [string | null, string | null, number | null, string | null] {
   if (!given) return [null, null, null, null];
@@ -116,7 +155,8 @@ function applyMove(conn: SqlConnection, move: Move) {
   const to = move.to ?? row.state;
   if (to !== row.state) assertTransition(row.state, to);
   const step = move.step === undefined ? row.step : move.step;
-  conn.prepare(UPDATE_SLICE).run(to, step, ...holdColumns(move.hold ?? null, move.at), move.at, move.sliceId);
+  const hold = snapshotHold(conn, move.sliceId, move.hold ?? null);
+  conn.prepare(UPDATE_SLICE).run(to, step, ...holdColumns(hold, move.at), move.at, move.sliceId);
   const data = move.data === undefined ? null : JSON.stringify(move.data);
   conn.prepare(INSERT_EVENT).run(
     move.sliceId, move.runId ?? null, move.dispatchId ?? null, move.event,

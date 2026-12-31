@@ -224,8 +224,10 @@ describe('workflow shapes', () => {
     addSlice(conn, 's1');
     conn.prepare(`INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof, met) VALUES
       ('s1', 'tests-ok', 1, 'Tests pass', 'tests', 1),
-      ('s1', 'docs-ok', 2, 'Docs updated', 'review', 0),
-      ('s1', 'manual-ok', 3, 'Owner verified', 'manual', 0)`).run();
+      ('s1', 'manual-ok', 3, 'Owner verified', 'manual', 0),
+      ('s1', 'docs-ok', 2, 'Docs updated; links work', 'review', 0)`).run();
+    conn.prepare("UPDATE acceptance_checks SET ruled_by = 'review', ruled_at = 7, ruled_reason = 'Broken; see guide' WHERE check_key = 'docs-ok'").run();
+    conn.prepare("UPDATE project_settings SET delivery_mode = 'pull_request', target_branch = 'develop'").run();
     runner.start('s1', workflow('feature'));
 
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
@@ -235,8 +237,17 @@ describe('workflow shapes', () => {
       step: 'merge',
       hold: {
         code: 'owner_requested',
-        reason: 'Confirm these checks before merging: Docs updated; Owner verified',
+        reason: 'Confirm these checks before merging: Docs updated; links work; Owner verified',
       },
+    });
+
+    conn.prepare("UPDATE project_settings SET delivery_mode = 'direct', target_branch = 'main'").run();
+    expect(new RuntimeStore(conn).load('s1')?.holdDetail).toEqual({
+      code: 'owner_requested', kind: 'checks_sign_off', destination: { mode: 'pull_request', branch: 'develop', autoMerge: false },
+      checks: [
+        { checkId: 'docs-ok', text: 'Docs updated; links work', proof: 'review', status: 'failed', reason: 'Broken; see guide', ruledBy: 'review', ruledAt: 7 },
+        { checkId: 'manual-ok', text: 'Owner verified', proof: 'manual', status: 'unruled', reason: null, ruledBy: null, ruledAt: null },
+      ],
     });
 
     // Once the unruled checks are met and the hold is lifted, the slice merges and completes.
@@ -261,10 +272,16 @@ describe('the owner signs off unruled checks', () => {
     const runner = testRunner(conn, { ...scripted.adapters, merge: signingMerge(conn, scripted.adapters.merge) }, clock);
     addSlice(conn, 's1');
     addManualCheck(conn);
+    conn.prepare("UPDATE project_settings SET delivery_mode = 'milestone_branch'").run();
+    conn.prepare("UPDATE milestones SET branch_name = 'milestone/engine' WHERE id = 'm1'").run();
     runner.start('s1', workflow('feature'));
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
-    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'owner_requested' } });
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'owner_requested', detail: {
+      destination: { mode: 'milestone_branch', milestoneId: 'm1', branch: 'milestone/engine' },
+    } } });
 
+    // Before structured holds, only the original prefix identified this decision.
+    conn.prepare("UPDATE slices SET hold_message = 'Checks not ruled: Owner verified', hold_detail_json = NULL WHERE id = 's1'").run();
     expect(runner.accept('s1')).toBe('active');
     expect(checks(conn)).toEqual([{ met: 1, by: 'owner', at: expect.any(Number), reason: null }]);
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
@@ -316,7 +333,10 @@ describe('the owner signs off unruled checks', () => {
     addManualCheck(conn);
     runner.start('s1', workflow('feature', {}, { merge: { enabled: false } }));
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
-    expect(sliceRow(conn, 's1')).toMatchObject({ hold: { code: 'owner_requested', reason: 'Confirm these checks before merging: Owner verified' } });
+    expect(sliceRow(conn, 's1')).toMatchObject({ hold: {
+      code: 'owner_requested', reason: 'Confirm these checks before merging: Owner verified',
+      detail: { destination: { mode: 'no_merge' }, checks: [{ checkId: 'manual-ok', status: 'unruled' }] },
+    } });
 
     expect(runner.accept('s1')).toBe('completed');
     expect(calls).not.toContain('merge');
@@ -331,6 +351,8 @@ describe('the owner signs off unruled checks', () => {
     const runner = testRunner(conn, { ...scripted.adapters, merge: signingMerge(conn, scripted.adapters.merge) }, clock);
     addSlice(conn, 's1');
     addManualCheck(conn);
+    conn.prepare(`INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, slice_id, pr_number, pr_branch, updated_at)
+      VALUES ('l1', 'github', 'o/r', 'pr_fix', '7', 'o/r#7', 'u7', 'PR 7', 's1', 7, 'fix/guide', 1)`).run();
     runner.start('s1', workflow('feature', {}, { human_gate: { enabled: true } }));
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
     expect(sliceRow(conn, 's1')).toMatchObject({ step: 'human_gate', hold: { code: 'waiting_owner' } });
@@ -338,7 +360,9 @@ describe('the owner signs off unruled checks', () => {
     runner.resolveGate('s1', true);
 
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
-    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'owner_requested' } });
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'owner_requested', detail: {
+      destination: { mode: 'pr_fix', number: 7, branch: 'fix/guide' },
+    } } });
     expect(checks(conn)).toEqual([{ met: 0, by: null, at: null, reason: null }]);
   });
 

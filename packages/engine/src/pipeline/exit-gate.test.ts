@@ -10,6 +10,7 @@ import { afterEach, expect, test } from 'vitest';
 import { commit, read, sh, tempRepo } from '../git/fixture';
 import { addPlannedSlice, assembleEngine, OPUS, seedProject, twoFamilyFlow, waitUntil, writeIn } from './assembled.fixture';
 import { sliceRow, workflow } from './fixture';
+import { RuntimeStore } from './runtime';
 import { isPidAlive } from './watchdog';
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -68,7 +69,7 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
   cleanups.push(cleanup);
   const prompts: string[] = [];
   const flow = twoFamilyFlow('docs', { build: { step_name: 'implement', output: 'code' } });
-  const engine = assembleEngine({
+  const start = () => assembleEngine({
     root, repo, workflows: [flow],
     onTurn({ cwd, prompt, say }) {
       prompts.push(prompt);
@@ -76,8 +77,10 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
       say('Wrote docs/guide.md.');
     },
   });
+  let engine = start();
   cleanups.push(() => engine.close());
   seedProject(engine.conn, 'true');
+  engine.conn.prepare("UPDATE project_settings SET target_branch = 'main'").run();
   engine.conn.prepare("INSERT INTO check_runs (command, outcome, duration_ms, created_at) VALUES ('true', 'passed', 95000, 1)").run();
   addPlannedSlice(engine.conn, 's-check', 'docs', 'Write docs/guide.md');
   engine.conn.prepare(`INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES
@@ -114,6 +117,13 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
       reason: 'Confirm these checks before merging: The guide reads well; docs/guide.md is accurate; '
         + 'docs/guide.md is accurate; docs/guide.md links work',
     },
+  });
+  await engine.close();
+  engine = start();
+  await engine.coordinator.recover();
+  expect(new RuntimeStore(engine.conn).load('s-mixed')?.holdDetail).toMatchObject({
+    code: 'owner_requested', kind: 'checks_sign_off', destination: { mode: 'direct', branch: 'main' },
+    checks: [{ checkId: 'reads-well' }, { checkId: 'accurate' }, { checkId: 'human-review' }, { checkId: 'verify-links' }],
   });
   expect(sh(repo, 'rev-parse', 'HEAD')).toBe(landed);
   // The hold sits at the merge, after its check passed: approving lands the tested build without running the check again.

@@ -151,6 +151,15 @@ const escalationFields = { stepName: name, attempts: count, lastError: string(),
 const quotaFields = { runners: array(runner), earliestResetAt: nullable(timestamp) };
 const baselineFields = { commitId: name, summary: string() };
 
+const signOffDestination = discriminated(
+  'mode',
+  object({ mode: literal('no_merge') }),
+  object({ mode: literal('direct'), branch: nullable(name) }),
+  object({ mode: literal('pull_request'), branch: nullable(name), autoMerge: boolean() }),
+  object({ mode: literal('milestone_branch'), milestoneId: name, code: nullable(name), branch: nullable(name) }),
+  object({ mode: literal('pr_fix'), number: count, branch: name }),
+);
+
 /** Why a slice is held: one of the contract's `HOLD_CODES`. */
 export const holdCode = oneOf(HOLD_CODES);
 /** A slice's one active hold: its code, plain words for the owner, and when it began. */
@@ -160,6 +169,15 @@ const detailCode = <C extends HoldCode>(code: C) => literal(code);
 /** A hold's structured detail, keyed by its unified code, for a screen to act on; a hold without one has words only. */
 export const holdDetail = discriminated(
   'code',
+  object({
+    code: detailCode('owner_requested'),
+    kind: literal('checks_sign_off'),
+    destination: signOffDestination,
+    checks: array(object({
+      checkId: name, text: name, proof: string(), status: oneOf(['failed', 'unruled']),
+      reason: nullable(string()), ruledBy: nullable(string()), ruledAt: nullable(timestamp),
+    })),
+  }),
   object({ code: detailCode('no_model'), ...noModelFields }),
   object({ code: detailCode('no_reviewer'), ...noReviewerFields }),
   object({ code: detailCode('needs_decision'), ...needsDecisionFields }),

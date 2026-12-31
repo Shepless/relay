@@ -6,6 +6,7 @@ import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/s
 import { randomUUID } from 'node:crypto';
 import { approves, type CheckRuling, type LookClosely } from './dual-review';
 import { MERGE_REPAIR_STEP_NAMES } from '@relay-v3/contract';
+import type { HoldDetail } from './fsm';
 import type { RepairLane } from './policy';
 
 /**
@@ -53,6 +54,7 @@ export interface SliceRuntime extends Counters {
   readonly currentStep: string | null;
   /** The slice's one active hold, or null while nothing holds it. */
   readonly hold: SliceHold | null;
+  readonly holdDetail: HoldDetail | null;
   readonly runId: string;
   readonly workflow: Workflow;
 }
@@ -131,7 +133,7 @@ export interface DispatchDeadlines {
 }
 
 const SELECT_RUNTIME = `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, s.state, s.current_step AS currentStep,
-    s.hold_code AS holdCode, s.hold_message AS holdMessage, s.hold_since AS holdSince,
+    s.hold_code AS holdCode, s.hold_message AS holdMessage, s.hold_since AS holdSince, s.hold_detail_json AS holdDetailJson,
     p.run_id AS runId, p.retry_count AS retryCount, p.failure_count AS failureCount,
     p.last_retry_at AS lastRetryAt, p.next_retry_at AS nextRetryAt, p.tried_routes_json AS triedRoutes,
     p.replan_dispatch_id AS replanDispatchId, p.merge_queue_seq AS mergeQueueSeq, p.conflict_resolutions AS conflictResolutions,
@@ -140,11 +142,12 @@ const SELECT_RUNTIME = `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, s
   FROM slices AS s JOIN pipeline_runtime AS p ON p.slice_id = s.id JOIN runs AS r ON r.id = p.run_id
   WHERE s.id = ?`;
 
-/** `SELECT_RUNTIME`'s row: the hold in its three columns, the JSON columns as text. */
-type RuntimeRow = Omit<SliceRuntime, 'hold' | 'triedRoutes' | 'workflow'> & {
+/** `SELECT_RUNTIME`'s row: the hold in its four columns, the JSON columns as text. */
+type RuntimeRow = Omit<SliceRuntime, 'hold' | 'holdDetail' | 'triedRoutes' | 'workflow'> & {
   holdCode: HoldCode | null;
   holdMessage: string | null;
   holdSince: number | null;
+  holdDetailJson: string | null;
   triedRoutes: string;
   workflow: string;
 };
@@ -413,10 +416,12 @@ export class RuntimeStore {
   load(sliceId: string): SliceRuntime | undefined {
     const row = this.conn.prepare(SELECT_RUNTIME).get(sliceId) as RuntimeRow | undefined;
     if (!row) return undefined;
-    const { holdCode, holdMessage, holdSince, ...rest } = row;
+    const { holdCode, holdMessage, holdSince, holdDetailJson, ...rest } = row;
     // The three are set together or not at all (migration 007's CHECK).
     const hold = holdCode === null ? null : { code: holdCode, reason: holdMessage as string, since: holdSince as number };
-    return { ...rest, hold, triedRoutes: JSON.parse(row.triedRoutes) as TriedRoute[], workflow: JSON.parse(row.workflow) as Workflow };
+    const detail = holdDetailJson === null ? null : JSON.parse(holdDetailJson) as HoldDetail | null;
+    const holdDetail = detail?.code === holdCode ? detail : null;
+    return { ...rest, hold, holdDetail, triedRoutes: JSON.parse(row.triedRoutes) as TriedRoute[], workflow: JSON.parse(row.workflow) as Workflow };
   }
 
   /** Starts a run of `workflow` for the slice, snapshotting the workflow into `runs.pipeline_json`; returns its id. */
