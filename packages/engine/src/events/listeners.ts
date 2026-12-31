@@ -12,23 +12,28 @@ export type ProjectConnection = SqlConnection & {
 };
 
 // Only the original objective fields cross into a thinking workflow.
-function context({ kind, payload, occurredAt, subject }: Fact): EventFacts | null {
+function baselineContext({ payload }: Fact): EventFacts | null {
+  const { commit, command, exitCode } = payload;
+  if (typeof commit !== 'string' || (command != null && typeof command !== 'string') ||
+    (exitCode != null && typeof exitCode !== 'number')) return null;
+  return { commit, command: command ?? null, exitCode: exitCode ?? null };
+}
+
+function releaseContext({ payload, subject }: Fact): EventFacts | null {
+  const { milestoneIds, version } = payload;
+  if (version != null && typeof version !== 'string') return null;
+  const ids = Array.isArray(milestoneIds) && milestoneIds.every(id => typeof id === 'string') ? milestoneIds.join(',') : milestoneIds;
+  return typeof ids === 'string' ? { releaseId: subject, milestoneIds: ids, version: version ?? null } : null;
+}
+
+function context(fact: Fact): EventFacts | null {
+  const { kind, payload, occurredAt } = fact;
   switch (kind) {
-    case 'baseline.failed': {
-      const { commit, command, exitCode } = payload;
-      if (typeof commit !== 'string' || (command != null && typeof command !== 'string') ||
-        (exitCode != null && typeof exitCode !== 'number')) return null;
-      return { commit, command: command ?? null, exitCode: exitCode ?? null };
-    }
+    case 'baseline.failed': return baselineContext(fact);
     case 'preview.unhealthy':
       return typeof payload.detail === 'string' && occurredAt <= 8.64e15
         ? { detail: payload.detail, at: new Date(occurredAt).toISOString() } : null;
-    case 'release.shipped': {
-      const { milestoneIds, version } = payload;
-      if (version != null && typeof version !== 'string') return null;
-      const ids = Array.isArray(milestoneIds) && milestoneIds.every(id => typeof id === 'string') ? milestoneIds.join(',') : milestoneIds;
-      return typeof ids === 'string' ? { releaseId: subject, milestoneIds: ids, version: version ?? null } : null;
-    }
+    case 'release.shipped': return releaseContext(fact);
     default: return null;
   }
 }
