@@ -547,7 +547,7 @@ test('a committed completion wakes the primary once and leaves legacy reports as
   }, { read: () => '' });
   const pipeline = new PipelineCoordinator({
     conn, blobs, steps: scriptedAdapters().adapters, mergeQueue: idleMergeQueue(),
-    worktrees: { recover: async () => undefined, removeForRun: async () => undefined, buildFor: () => null, mergedBuildOf: () => null, stopMilestoneSetups: () => undefined } as never,
+    worktrees: { project: { mainBranch: 'main' }, recover: async () => undefined, removeForRun: async () => undefined, buildFor: () => null, mergedBuildOf: () => null, stopMilestoneSetups: () => undefined } as never,
     release: { notes: () => Promise.resolve({ notes: '', version: '1.0.0' }), check: () => Promise.resolve(), publish: { publish: () => Promise.resolve({ version: '1.0.0', commitId: null }) } },
     settled: () => Promise.resolve(),
     snapshots: () => ({
