@@ -188,6 +188,22 @@ const visibleReviews = (pr: Json): Json[] => nodes(pr.reviews).filter((n) =>
   n.state !== 'PENDING' && !(n.state === 'COMMENTED' && sanitizeGithubText(str(n.body) ?? '') === ''));
 const unresolvedThreads = (pr: Json): Json[] => nodes(pr.reviewThreads).filter((t) => t.isResolved !== true);
 
+function threadLocation(t: Json) {
+  return {
+    path: sanitizeGithubText(str(t.path) ?? '') || null,
+    thread: {
+      id: str(t.id) ?? '', line: num(t.line) ?? num(t.originalLine),
+      startLine: num(t.startLine) ?? num(t.originalStartLine), outdated: t.isOutdated === true,
+    },
+  };
+}
+
+function isLater(mark: GithubReviewMark, best: GithubReviewMark): boolean {
+  const at = activity(mark);
+  const prior = activity(best);
+  return at === prior ? mark.id > best.id : at > prior;
+}
+
 function latestActivity(pr: Json, items?: GithubTextItem[]): Pick<GithubPrStatus, 'latestReview' | 'activityPartial'> {
   let activityPartial = partial(pr.reviews) || partial(pr.comments) || partial(pr.reviewThreads);
   let best: GithubReviewMark | null = null;
@@ -196,7 +212,7 @@ function latestActivity(pr: Json, items?: GithubTextItem[]): Pick<GithubPrStatus
     const at = shownAt(n);
     if (!id || !at) return;
     const mark = { id, at, editedAt: str(n.lastEditedAt), kind, path, thread };
-    if (!best || activity(mark) > activity(best) || (activity(mark) === activity(best) && mark.id > best.id)) best = mark;
+    if (!best || isLater(mark, best)) best = mark;
     items?.push({
       ...mark, author: githubAuthor(n as AuthoredNode), body: sanitizeGithubText(str(n.body) ?? ''),
       verdict: kind === 'review' ? str(n.state) : null, thread: thread && { ...thread, diffHunk },
@@ -207,11 +223,7 @@ function latestActivity(pr: Json, items?: GithubTextItem[]): Pick<GithubPrStatus
   for (const t of unresolvedThreads(pr)) {
     activityPartial ||= partial(t.comments);
     const comments = nodes(t.comments);
-    const thread = {
-      id: str(t.id) ?? '', line: num(t.line) ?? num(t.originalLine),
-      startLine: num(t.startLine) ?? num(t.originalStartLine), outdated: t.isOutdated === true,
-    };
-    const path = sanitizeGithubText(str(t.path) ?? '') || null;
+    const { path, thread } = threadLocation(t);
     const diffHunk = sanitizeGithubText(str(comments[0]?.diffHunk) ?? '');
     for (const n of comments) consider(n, 'thread', path, thread, diffHunk);
   }
@@ -241,26 +253,34 @@ function prStatus<T extends GithubFailedCheck>(pr: Json | null, readCheck: (c: J
 
 const incompletePull = (): GithubFailure => ({ ok: false, code: 'github_error', message: 'GitHub returned incomplete pull request data.' });
 
+// Only a NOT_FOUND at the exact null pull field proves absence. Nested errors can hide live activity.
+function confirmsMissingPull(error: Json, repo: Json): boolean {
+  const path = error.path;
+  return error.type === 'NOT_FOUND' && Array.isArray(path) && path.length === 2 &&
+    path[0] === 'repository' && typeof path[1] === 'string' && repo[path[1]] === null;
+}
+
+function pullNumberFromAlias(alias: string, batchSize: number): number | null {
+  const match = /^pr([1-9]\d*)(?:of(\d+))?$/.exec(alias);
+  if (!match || (match[2] && Number(match[2]) !== batchSize)) return null;
+  return Number(match[1]);
+}
+
 export function parsePrStatusResponse(raw: unknown): GithubResult<GithubPrStatus[]> {
   const failure = bodyFailure(raw);
   if (failure) return failure;
   const repo = obj(obj(obj(raw)!.data)!.repository);
   if (!repo) return { ok: false, code: 'github_error', message: 'GitHub could not find that repository.' };
-  // Only a NOT_FOUND at the exact null pull field proves absence. Nested errors can hide live activity.
-  for (const error of arr(obj(raw)?.errors)) {
-    const path = error.path;
-    if (error.type !== 'NOT_FOUND' || !Array.isArray(path) || path.length !== 2 ||
-      path[0] !== 'repository' || typeof path[1] !== 'string' || repo[path[1]] !== null) return incompletePull();
-  }
+  if (!arr(obj(raw)?.errors).every((error) => confirmsMissingPull(error, repo))) return incompletePull();
   const entries = Object.entries(repo);
   if (!entries.length || entries.length > GITHUB_PR_BATCH_MAX) return incompletePull();
   const value: GithubPrStatus[] = [];
   for (const [alias, node] of entries) {
-    const match = /^pr([1-9]\d*)(?:of(\d+))?$/.exec(alias);
-    if (!match || (match[2] && Number(match[2]) !== entries.length)) return incompletePull();
+    const number = pullNumberFromAlias(alias, entries.length);
+    if (number === null) return incompletePull();
     if (node === null) continue;
     const status = prStatus(obj(node), failedContext);
-    if (!status || status.number !== Number(match[1])) return incompletePull();
+    if (!status || status.number !== number) return incompletePull();
     value.push(status);
   }
   return { ok: true, value: value.sort((a, b) => a.number - b.number) };
