@@ -1,7 +1,12 @@
-import { serverToEngine, viewPatch, type EngineToServer, type ServerToast } from '@relay-v3/contract';
+import { engineToServer, serverToEngine, viewPatch, type EngineToServer, type ServerToast } from '@relay-v3/contract';
 import { PARITY_HEADS, PARITY_HIGH, PARITY_HOST, parityPage, PARITY_NOW, PARITY_VIEW } from '@relay-v3/contract/testing';
 import { expect, test } from 'vitest';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { fork } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { build } from 'esbuild';
 import { controlStore, testGovernor } from '../control/fixture';
 import { HostInbox, type InboxAlert } from '../control/host-inbox';
 import { NotificationService } from '../http/notifications';
@@ -70,7 +75,7 @@ function webInbox(read: ReturnType<typeof systemViews>) {
   return view.value;
 }
 
-test('the serialized host pages for Lead match Home’s open and snoozed decisions for the calling project', () => {
+test('the serialized host pages for Lead match Home’s open and snoozed decisions for each calling project', async ctx => {
   const now = () => PARITY_NOW;
   const store = controlStore({ now: PARITY_NOW });
   const inbox = new HostInbox({
@@ -110,34 +115,73 @@ test('the serialized host pages for Lead match Home’s open and snoozed decisio
     next = result.next;
   }
 
-  const verifyPages = () => {
+  const root = mkdtempSync(join(tmpdir(), 'inbox-'));
+  ctx.onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const program = join(root, 'lead.mjs');
+  await build({ platform: 'node', format: 'esm', bundle: true, outfile: program, stdin: {
+    resolveDir: import.meta.dirname,
+    contents: "import { runRoutingChild } from '../../../engine/src/pipeline/assembled.fixture'; await runRoutingChild(process.argv[2], Number(process.argv[3]), 'inbox');",
+  } });
+  const child = fork(program, [root, String(now())], { execArgv: [], timeout: 5000 });
+  const exited = once(child, 'exit');
+  ctx.onTestFinished(async () => {
+    if (child.connected) child.disconnect();
+    await exited;
+  });
+  const receive = async () => {
+    const [frame] = await once(child, 'message', { signal: AbortSignal.timeout(3000) });
+    return frame;
+  };
+  const readLead = async (projectId: string, after?: unknown) => {
+    child.send({ type: 'inbox', projectId, after });
+    const frame = engineToServer.parse(await receive());
+    if (frame.type !== 'host.call' || frame.call.name !== 'host.inbox') throw new Error('Expected host Inbox request');
+    const output = page(frame.call.input, projectId);
+    child.send({ type: 'host.answer', callId: frame.callId, answer: { name: 'host.inbox', output } });
+    const result = await receive() as { type: string; page: { more: { source: string }[] } };
+    expect(result.type).toBe('result');
+    return result.page;
+  };
+  const verifyPages = async () => {
     const view = webInbox(systemViews(store, () => 'cold', undefined, undefined, now, inbox)).host!;
     for (const id of ['p1', 'p-b']) {
       const visible = (entry: { projectId?: string }) => !entry.projectId || entry.projectId === id;
       const items = view.items.filter(visible);
       const sleeping = view.snoozed.filter(visible);
-      let result = page({}, id);
-      expect(result.counts).toEqual({ open: items.length, snoozed: sleeping.length });
-      for (const [i, item] of items.entries()) {
-        expect(result.items).toEqual([item]);
-        expect(Boolean(result.next)).toBe(i + 1 < items.length);
-        if (result.next) result = page({ after: result.next }, id);
-      }
-      for (const [i, entry] of sleeping.entries()) {
-        expect(result.snoozed).toEqual([entry]);
-        expect(Boolean(result.snoozedNext)).toBe(i + 1 < sleeping.length);
-        if (result.snoozedNext) result = page({ snoozedAfter: result.snoozedNext }, id);
-      }
+      const position = ({ priority, kind, entityId, occurredAt, occurrence }: typeof items[number]['item']) =>
+        ({ priority, kind, entityId, occurredAt, occurrence });
+      const check = async (open: number | null, asleep: number | null, after?: unknown) => {
+        const result = await readLead(id, after);
+        const more = [];
+        if (open !== null && open + 1 < items.length) more.push({ source: 'host', position: position(items[open]!.item) });
+        if (asleep !== null && asleep + 1 < sleeping.length) {
+          const { item, until } = sleeping[asleep]!;
+          more.push({ source: 'hostSnoozed', position: { ...position(item), until } });
+        }
+        expect(result).toEqual({
+          items: open === null ? [] : items.slice(open, open + 1).map(({ item, ...details }) => ({ ...item, ...details })),
+          snoozed: asleep === null ? [] : sleeping.slice(asleep, asleep + 1).map(({ item, until, ...details }) => ({ item: { ...item, ...details }, until })),
+          counts: { high: after ? Number(open !== null) : items.length, normal: 0, low: 0 },
+          hostCounts: { open: items.length, snoozed: sleeping.length }, more, incomplete: false,
+        });
+        return result.more;
+      };
+      const firstPage = await check(0, 0);
+      let cursor = firstPage.find(row => row.source === 'host');
+      for (let i = 1; i < items.length; i++) [cursor] = await check(i, null, cursor);
+      cursor = firstPage.find(row => row.source === 'hostSnoozed');
+      for (let i = 1; i < sleeping.length; i++) [cursor] = await check(null, i, cursor);
     }
   };
+  await verifyPages();
   const old = { kind: 'github_ci', entityId: 'p1#7', occurrence: 'red' } as const;
   inbox.triage({ op: 'dismiss', ...old });
   expect(page({}).counts.open).toBe(first.counts.open - 1);
-  verifyPages();
+  await verifyPages();
   store.githubPulls.recordObservation('p1', 7, {
     headSha: 'new', ci: 'red-again', review: 'comment', conflict: 'merge', summary: {}, nextAt: 2,
   });
   expect(() => inbox.triage({ op: 'undismiss', ...old })).toThrow(expect.objectContaining({ code: 'conflict' }));
   expect(page({}).items[0]?.item.occurrence).toBe('red-again');
-  verifyPages();
+  await verifyPages();
 });

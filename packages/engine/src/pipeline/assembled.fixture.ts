@@ -5,32 +5,35 @@
 import { vi, type TestContext } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { ArchitectureService } from '../architecture/service';
-import { setArchitectureEnabled, setAuditSchedule } from '../architecture/store';
+import { activeReviews, setArchitectureEnabled, setAuditSchedule } from '../architecture/store';
 import { EventDispatcher } from '../events/dispatcher';
-import { listeners, previewImporter } from '../events/listeners';
+import { listeners } from '../events/listeners';
 import type { Listeners } from '../events/subscription';
-import { tempRepo, testWorktrees } from '../git/fixture';
+import { fakeGitHub, tempRepo, testWorktrees } from '../git/fixture';
 import { LEAD_CHAT, seedPrimaryLead } from '../views/fixture';
-import { isModelStepType, type RunId, type TriggerId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { isModelStepType, serverToEngine, type RunId, type TriggerId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, DomainEventsStore, openGlobalStore, openProjectDatabase, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
-import { mkdirSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
 import type { AcpSessionOptions, RelayMcp } from '../acp/session';
 import { ChatRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from '../index';
 import { subscription } from '../routing/fixture';
 import type { ToolCaller, ToolOutcome } from '../tools/server';
+import { composeTools } from '../tools/actions';
+import { pipelineTools, type PipelineToolPlaces } from '../tools/pipeline-tools';
+import { HostBridge } from '../tools/preview';
 import { taskDoneTool } from '../tools/task-done';
 import { workerReadTool } from '../tools/worker-read';
 import { ChatQueue } from '../views/chat-queue';
 import { projectHandlers } from '../views/project-handlers';
 import { wakeDelivery } from '../views/chat-writes';
-import type { LeaseClient, Snapshots } from '../views/session';
+import { EngineSession, type LeaseClient, type Snapshots, type EngineSessionOptions } from '../views/session';
 import { liveAdapters } from './adapters';
 import { PipelineCoordinator } from './coordinator';
 import { reserveHandover } from '../views/handover-cutover';
 import { TriggerEngine } from './triggers';
-import { testClock, testProject, workflow } from './fixture';
+import { idleMergeQueue, scriptedAdapters, testClock, testProject, workflow } from './fixture';
 
 
 export const OPUS = { runner: 'claude', model: 'opus' } as const;
@@ -141,10 +144,16 @@ export function scheduledAudit(conn: ReturnType<typeof openProjectDatabase>, roo
   return auditEngine(conn, root, repoDir, blobs);
 }
 
-function auditEngine(conn: ReturnType<typeof openProjectDatabase>, root: string, repoDir: string, blobs: BlobStore) {
+export function auditEngine(conn: ReturnType<typeof openProjectDatabase>, root: string, repoDir: string, blobs: BlobStore, record = false) {
   const architecture = new ArchitectureService({
     conn, repoDir, blobs, worktrees: testWorktrees(conn, root, repoDir), snapshots: architectSnapshots,
-    analyzeRunner: async request => ({ model: null, text: cleanReply(request) }),
+    analyzeRunner: async request => {
+      if (record) {
+        const reviews = activeReviews(conn);
+        appendFileSync(join(root, 'analysis.log'), JSON.stringify([reviews.map(row => row.runId), request.pass]) + '\n');
+      }
+      return { model: null, text: cleanReply(request) };
+    },
   });
   const routes = listeners(conn, blobs, architecture);
   return { architecture, routes };
@@ -316,6 +325,7 @@ export function routingStores({ onTestFinished }: TestContext) {
   return {
     root, repo, blobs, clock,
     get conn() { return conn; },
+    get hostConn() { return host.conn; },
     get host() { return host.store; },
     restartHost() {
       host.conn.db.close();
@@ -329,10 +339,68 @@ export function routingStores({ onTestFinished }: TestContext) {
   };
 }
 
+export function leadInbox(places: Pick<PipelineToolPlaces, 'conn' | 'repoDir' | 'recordsDir' | 'blobs' | 'now' | 'projectId' | 'hostInbox'>) {
+  const tools = composeTools(pipelineTools({
+    ...places, pipeline: {} as never, chats: {} as never, host: async () => { throw new Error('Unexpected host operation'); },
+  }));
+  return async (after?: unknown) => tools.chat!({ action: 'inbox', after }, { ...LEAD_CALLER, sessionId: LEAD_CHAT });
+}
+
+/** The server test drives the actual tool across IPC, keeping both package boundaries intact. */
+function serveLeadInbox(root: string, at: number) {
+  const projects = new Map<string, ReturnType<typeof testProject>>();
+  const bridge = new HostBridge(frame => process.send!(frame));
+  process.on('message', async (request: { type: string; projectId: string; after?: unknown }) => {
+    if (request.type === 'host.answer') {
+      const reply = serverToEngine.parse(request);
+      if (reply.type === 'host.answer') bridge.receive(reply);
+      return;
+    }
+    const { projectId, after } = request;
+    if (projectId !== 'p1' && projectId !== 'p-b') throw new Error('Unknown Inbox project');
+    let conn = projects.get(projectId);
+    if (!conn) {
+      conn = testProject();
+      seedPrimaryLead(conn, LEAD_CHAT);
+      projects.set(projectId, conn);
+    }
+    const read = leadInbox({ conn, blobs: new BlobStore(join(root, projectId)), repoDir: root, recordsDir: root,
+      projectId, now: () => at, hostInbox: input => bridge.host('host.inbox', input) });
+    process.send!({ type: 'result', page: await read(after) });
+  });
+  process.once('disconnect', () => {
+    bridge.close(new Error('Host disconnected'));
+    for (const conn of projects.values()) conn.db.close();
+  });
+}
+
+export function pullSession(root: string, now: () => number, send: EngineSessionOptions['send'], beforeDrive?: () => void) {
+  const conn = openProjectDatabase(join(root, 'project.db'), now);
+  const blobs = new BlobStore(join(root, 'blobs'));
+  const worktrees = testWorktrees(conn, root, join(root, 'repo'));
+  class StopAtCommit extends PipelineCoordinator {
+    override readonly pullRequestsMerged = () => beforeDrive!();
+  }
+  const Coordinator = beforeDrive ? StopAtCommit : PipelineCoordinator;
+  const pipeline = new Coordinator({
+    conn, blobs, worktrees, now, steps: scriptedAdapters().adapters, mergeQueue: idleMergeQueue(),
+    snapshots: () => ({ workflows: null, quota: null, config: null }), settled: async () => undefined,
+    milestoneLanding: { conn, worktrees, now, run: fakeGitHub(() => undefined).run,
+      retest: async () => { throw new Error('Unexpected retest'); } },
+    release: {
+      notes: async () => { throw new Error('Unexpected notes'); },
+      check: async () => { throw new Error('Unexpected check'); },
+      publish: { publish: async () => { throw new Error('Unexpected publish'); } },
+    },
+  });
+  return new EngineSession({ conn, blobs, now, send, pipeline, githubRepo: 'o/r', version: '3.0.0', onClosed: () => undefined });
+}
+
 type Boundary = 'before hint' | 'host commit' | 'before ACK' | 'after ACK' | 'before drive' | 'before acceptance' | 'published' | 'handover';
 
 /** Runs only in the disposable child. A synchronous marker distinguishes the intended kill from a timeout. */
-export async function runToBoundary(root: string, at: number, boundary: Boundary) {
+export async function runRoutingChild(root: string, at: number, boundary: Boundary | 'inbox') {
+  if (boundary === 'inbox') return serveLeadInbox(root, at);
   const now = () => at;
   const stop = () => {
     writeSync(1, boundary);
@@ -341,41 +409,53 @@ export async function runToBoundary(root: string, at: number, boundary: Boundary
   if (boundary === 'host commit') {
     const { store } = openGlobalStore(join(root, 'global.db'), now);
     const preview = { projectId: 'p1', url: null, pinned: false, config: null, lastActiveAt: 1 };
-    store.previews.save({ ...preview, state: 'running' });
-    store.previews.save({ ...preview, state: 'failed' }, { occurredAt: at, detail: 'web exited' });
+    // The first failure predates trigger activation. Both belong to the ACK, only the second starts a run.
+    for (const occurredAt of [at - 1, at]) {
+      store.previews.save({ ...preview, state: 'running' });
+      store.previews.save({ ...preview, state: 'failed' }, { occurredAt, detail: 'web exited' });
+    }
     return stop();
   }
 
+  if (boundary === 'before drive') {
+    const { store } = openGlobalStore(join(root, 'global.db'), now);
+    const { repo, prNumber, generation } = store.pendingHandoffs.claimPulls()[0]!;
+    const session = pullSession(root, now, message => {
+      if (message.type === 'handoff.pullAck') throw new Error('ACK before landing');
+    }, stop);
+    return session.receive({ type: 'handoff.pull', repo, prNumber, generation });
+  }
   const conn = openProjectDatabase(join(root, 'project.db'), now);
   const blobs = new BlobStore(join(root, 'blobs'));
   switch (boundary) {
     case 'before hint':
-      conn.db.exec(`INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, created_at, updated_at)
-        VALUES ('t', 'research', 'Investigate', 'preview_unhealthy', 1, 1)`);
+      conn.prepare(`INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, created_at, updated_at)
+        VALUES ('t', 'research', 'Investigate', 'preview_unhealthy', ?, ?)`).run(at, at);
       return stop();
     case 'before ACK':
     case 'after ACK': {
       const { store } = openGlobalStore(join(root, 'global.db'), now);
       const page = store.pendingHandoffs.claimPreviews()!;
       new TriggerEngine({ conn, workflows: () => [workflow('research')], playbooks: openRuns(conn, at), now });
-      previewImporter(conn, blobs)(page.failures);
-      if (boundary === 'after ACK' && (page.attempt !== 2 || !store.pendingHandoffs.acknowledgePreviews(page.projectId, page.failures[0]!.sequence))) {
-        throw new Error('Expected replay and ACK');
-      }
-      return stop();
+      const session = new EngineSession({ conn, blobs, now, version: '3.0.0', onClosed: () => undefined, send(message) {
+        if (message.type !== 'handoff.previewsAck') return;
+        if (message.through !== page.failures.at(-1)!.sequence || page.attempt !== (boundary === 'before ACK' ? 1 : 2)) {
+          throw new Error('Unexpected preview prefix or attempt');
+        }
+        if (boundary === 'after ACK' && !store.pendingHandoffs.acknowledgePreviews(page.projectId, message.through)) {
+          throw new Error('Rejected preview ACK');
+        }
+        stop();
+      } });
+      return session.receive({ type: 'handoff.previews', failures: page.failures });
     }
-    case 'before drive':
-      // The owner changed policy after automatic train creation, before its first drive.
-      conn.db.exec("UPDATE project_settings SET release_policy = 'manual'");
-      if (!conn.prepare("SELECT id FROM releases WHERE state = 'pending'").get()) throw new Error('No train to drive');
-      return stop();
     case 'handover':
       reserveHandover(conn, { sessionId: LEAD_CHAT, requestId: 'transfer', previousRequestId: null, draftRevision: 0,
         busy: () => false, readBlob: hash => blobs.read(hash), now: at });
       return stop();
     case 'before acceptance':
     case 'published': {
-      const { routes } = auditEngine(conn, root, join(root, 'repo'), blobs);
+      const { routes } = auditEngine(conn, root, join(root, 'repo'), blobs, true);
       const events = new DomainEventsStore(conn, blobs);
       const [due] = events.due('audit:release_shipped', at);
       const route = routes.get('audit:release_shipped')!;
