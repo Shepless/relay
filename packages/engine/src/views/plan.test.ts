@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vitest';
 import { writeMove } from '../pipeline/fsm';
 import { plainConnection } from '../pipeline/fixture';
+import { LandingWatch } from '../pipeline/landing-watch';
 import { ViewHub } from './hub';
 import { planSource, quickTasksSource, roadmapMilestone, roadmapPlan } from './plan';
 
@@ -194,6 +195,17 @@ test('the hub pushes a view only when a commit touched what it shows, at the nex
   expect(sent.map(({ subId, rev }) => ({ subId, rev }))).toEqual([{ subId: 'sub-1', rev: 1 }, { subId: 'sub-1', rev: 2 }]);
   const plan = hub.value({ name: 'plan' });
   expect(plan.milestones[0]?.slices.slice(0, 3).map((slice) => slice.state)).toEqual(['queued', 'queued', 'planned']);
+  const watch = new LandingWatch(conn, () => 17);
+  expect(plan.milestones[0]?.landingResult).toBeUndefined();
+  watch.finish(watch.open('m01'), { error: 'Conflict' });
+  hub.flush();
+  expect(hub.value({ name: 'plan' }).milestones[0]?.landingResult).toEqual({ status: 'failed', message: 'Landing failed: Conflict', finishedAt: 17 });
+  watch.open('m01');
+  watch.interrupted();
+  hub.flush();
+  const result = hub.value({ name: 'plan' }).milestones[0]?.landingResult;
+  expect(result).toMatchObject({ status: 'interrupted', message: expect.stringContaining('unverified'), finishedAt: 17 });
+  expect(result).toEqual(roadmapMilestone(conn, 'm01')?.landingResult);
   hub.close();
 });
 

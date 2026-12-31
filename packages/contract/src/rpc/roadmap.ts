@@ -71,6 +71,11 @@ export const ROADMAP_PROCEDURES = {
           prNumber: optional(nullable(count)),
           prUrl: optional(nullable(name)),
           prState: optional(nullable(prState)),
+          landingResult: optional(object({
+            status: oneOf(['succeeded', 'failed', 'interrupted']),
+            message: string(1),
+            finishedAt: timestamp,
+          })),
           /** The backlog item this Build Plan was started from; absent when it was planned directly. */
           ticket: optional(workKey),
           slices: array(planSlice),

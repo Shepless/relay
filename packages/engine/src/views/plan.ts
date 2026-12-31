@@ -11,6 +11,7 @@ import type { Changes, ViewSource } from './hub';
 
 type Plan = RpcOutput<'roadmap.get'>;
 type MilestoneView = Plan['milestones'][number];
+type LandingResult = NonNullable<MilestoneView['landingResult']>;
 type SliceView = MilestoneView['slices'][number];
 type ArchivedSliceView = NonNullable<Plan['archivedSlices']>[number];
 type Attachment = NonNullable<MilestoneView['attachments']>[number];
@@ -71,6 +72,9 @@ type PlanRow = { readonly [K in Exclude<keyof SliceRow, 'milestoneId'>]: SliceRo
   readonly archivedAt: number | null;
   /** The milestone's attached records as the JSON array SQLite built, in path order. */
   readonly attachmentsJson: string;
+  readonly landingStatus: LandingResult['status'] | null;
+  readonly landingMessage: string | null;
+  readonly landingFinishedAt: number | null;
   readonly branchName: string | null;
   readonly milestonePrNumber: number | null;
   readonly milestonePrUrl: string | null;
@@ -95,6 +99,7 @@ const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, ${HOLD_COLUMNS}, s.cur
     s.archived_at AS sliceArchivedAt`;
 const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.code, m.title AS milestoneTitle, m.goal AS purpose, m.position, m.archived_at AS archivedAt,
     (SELECT json_group_array(json_object('path', path, 'note', note) ORDER BY path) FROM record_attachments WHERE milestone_id = m.id) AS attachmentsJson,
+    m.landing_status AS landingStatus, m.landing_message AS landingMessage, m.landing_finished_at AS landingFinishedAt,
     m.branch_name AS branchName, m.pr_number AS milestonePrNumber, m.pr_url AS milestonePrUrl, m.pr_state AS milestonePrState,
     ${linkedKeyColumn('milestone_id', 'm.id')} AS ticketJson,
     ${SLICE_COLUMNS}
@@ -194,6 +199,8 @@ const sameAttachments = (a: readonly Attachment[] = [], b: readonly Attachment[]
   a.length === b.length && a.every((item, i) => item.path === b[i]?.path && item.note === b[i].note);
 
 const sameMilestoneDelivery = (a: MilestoneView, b: MilestoneView): boolean =>
+  a.landingResult?.status === b.landingResult?.status && a.landingResult?.message === b.landingResult?.message &&
+  a.landingResult?.finishedAt === b.landingResult?.finishedAt &&
   a.branchName === b.branchName && a.prNumber === b.prNumber && a.prUrl === b.prUrl && a.prState === b.prState;
 
 const sameTicket = (a: MilestoneView['ticket'], b: MilestoneView['ticket']): boolean =>
@@ -345,6 +352,8 @@ class PlanSource implements ViewSource<Plan> {
       const next: MilestoneView = {
         milestoneId: id as MilestoneId, code: row.code, title: row.milestoneTitle, purpose: row.purpose, status: milestoneStatus(slices), ...attachments,
         ...(ticket === undefined ? {} : { ticket }),
+        ...(row.landingStatus !== null && row.landingMessage !== null && row.landingFinishedAt !== null
+          ? { landingResult: { status: row.landingStatus, message: row.landingMessage, finishedAt: row.landingFinishedAt } } : {}),
         ...present({ branchName: row.branchName, prNumber: row.milestonePrNumber, prUrl: row.milestonePrUrl, prState: row.milestonePrState }), slices,
         ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }), // a live milestone's view carries no archive time
       };

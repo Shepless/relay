@@ -15,6 +15,7 @@ import type { SessionRecords } from '../acp/records';
 import type { RunnerProcess } from '../execution/agent-launch';
 import { TurnStream, type RoadmapChange } from '../acp/stream';
 import { ChatRunner, EngineSession, serveLoopback, ToolServer } from '../index';
+import { LandingWatch } from '../pipeline/landing-watch';
 import { ReminderEngine } from '../pipeline/reminders';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { addRevertSlice } from '../pipeline/revert';
@@ -368,6 +369,13 @@ test('the roadmap tools number new milestones M<n>, keep deps existing and acycl
   const board = await asLead(engine, 'milestone', { action: 'save', title: 'Board' });
   expect([views.code, board.code]).toEqual(['M8', 'M9']);
   const edit = (args: Record<string, unknown>) => asLead(engine, 'milestone', { action: 'save', milestoneId: views.milestoneId, title: 'Views', ...args });
+  const watch = new LandingWatch(engine.conn, () => 42);
+  watch.finish(watch.open(OLD), { range: 'abc..def', warning: 'Push rejected.' });
+  const work = RPC_CATALOG['roadmap.get'].output.parse(await rpc(engine, 'roadmap.get', {}));
+  const result = work.milestones.find((m) => m.milestoneId === OLD)?.landingResult;
+  expect(result).toEqual({ status: 'succeeded', message: 'Landed on the target branch (commits abc..def). Push rejected.', finishedAt: 42 });
+  expect((await asLead(engine, 'roadmap', { action: 'milestone', milestoneId: OLD })).landingResult).toEqual(result);
+
   const read = await asLead(engine, 'roadmap', { action: 'milestone', milestoneId: views.milestoneId });
   await expect(edit({ purpose: 'Blind' })).rejects.toThrow('needs its revision');
   expect(await edit({ purpose: 'Show all of it', revision: read.revision })).toEqual({ milestoneId: views.milestoneId });

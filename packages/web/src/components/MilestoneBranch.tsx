@@ -12,18 +12,17 @@ interface Landing { readonly target: string; readonly mode: 'direct' | 'pull_req
 type LandingRead = { readonly landing: Landing | null; readonly failure: string | null };
 
 /** Where a milestone branch lands and how, read once from the release settings, and only for a milestone with a branch. */
-function useLanding(projectId: string, enabled: boolean): LandingRead {
+function useLanding(projectId: string): LandingRead {
   const socket = useTransport();
   const [read, setRead] = useState<LandingRead>({ landing: null, failure: null });
   useEffect(() => {
-    if (!enabled) return undefined;
     let live = true;
     socket.call('release.settings', { op: 'get' }, projectId).then(
       ({ settings }) => live && setRead({ landing: { target: settings.targetBranch ?? 'main', mode: settings.milestoneMergeMode ?? 'direct' }, failure: null }),
       (failure: unknown) => live && setRead({ landing: null, failure: messageOf(failure) }),
     );
     return () => void (live = false);
-  }, [socket, projectId, enabled]);
+  }, [socket, projectId]);
   return read;
 }
 
@@ -32,19 +31,33 @@ function landable(milestone: Milestone): boolean {
   return milestone.status !== 'shipped' && !(milestone.prUrl && milestone.prState === 'open');
 }
 
-/**
- * A milestone-branch delivery's own branch: its name, a link to the Preview, and either the combined pull request once
- * one exists and the action that lands the branch (merging it, or opening that request) unless that request is open.
- * Nothing for a milestone with no branch. A refused landing or an unreadable setting shows its reason inline; a landing
- * that could not be pushed is a toast, as landing clears the branch and takes this row away.
- */
-export function MilestoneBranch({ projectId, milestone, touch = false }: { readonly projectId: string; readonly milestone: Milestone; readonly touch?: boolean }) {
+interface BranchProps {
+  readonly projectId: string;
+  readonly milestone: Milestone;
+  readonly touch?: boolean;
+}
+
+/** A successful landing can remove the branch before its result arrives. */
+export function MilestoneBranch(props: BranchProps) {
+  const { branchName, landingResult } = props.milestone;
+  return (
+    <>
+      {branchName && <BranchActions {...props} />}
+      {landingResult && (
+        <p className="small max-h-[22dvh] min-w-0 basis-full overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
+          <span className="tabular-nums text-muted-foreground">{new Date(landingResult.finishedAt).toLocaleString()} · </span>
+          {landingResult.message}
+        </p>
+      )}
+    </>
+  );
+}
+
+function BranchActions({ projectId, milestone, touch = false }: BranchProps) {
   const socket = useTransport();
-  const hasBranch = milestone.branchName !== null && milestone.branchName !== undefined;
-  const { landing, failure } = useLanding(projectId, hasBranch);
+  const { landing, failure } = useLanding(projectId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (!hasBranch) return null;
   const land = async () => {
     setBusy(true);
     setError(null);
