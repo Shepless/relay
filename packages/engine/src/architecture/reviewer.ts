@@ -1,0 +1,300 @@
+import { describeProblem, type AuditProgress, type StepSlotConfig } from '@relay-v3/contract';
+import type { SqlConnection } from '@relay-v3/storage';
+import { createHash, randomUUID } from 'node:crypto';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
+import { sessionRuntimeRoot } from '../acp/runtime-dir';
+import { AcpSession, whileSession, type AcpSessionOptions } from '../acp/session';
+import { runnerLaunch, secretEnvFor, spawnRunner } from '../acp/spawn';
+import { dialectFor } from '../dialects/registry';
+import { LeaseError, type Leased } from '../pipeline/containment';
+import { architectureRoute, overrideProblem } from '../routing/router';
+
+/** The newest window the route's runner itself reported; only recent turns are looked through, so this never scans history. */
+const CONTEXT_WINDOW = `SELECT context_size AS size FROM (SELECT runner_kind, model_id, context_size FROM turns ORDER BY id DESC LIMIT 2000)
+  WHERE runner_kind = ? AND model_id = ? AND context_size IS NOT NULL LIMIT 1`;
+
+export const windowOf = (conn: SqlConnection, { runner, model }: StepSlotConfig): number | null =>
+  (conn.prepare(CONTEXT_WINDOW).get(runner, model) as { size: number } | undefined)?.size ?? null;
+
+const KIB = 1024;
+const ANSWER = 32 * KIB;
+type Reason = NonNullable<AuditProgress['reason']>;
+type Interval = { deadline: number; inputRemaining: number; outputRemaining: number };
+type Range = Readonly<{
+  areaId: string;
+  rangeId: string;
+  /** Complete rendered prompt, with stable comparison IDs and all required evidence. */
+  prompt: string;
+  /** Planner and verifier versions, rules, witnesses, document hashes and obligations. */
+  evidenceDigest: string;
+}>;
+type Attempt = Pick<Range, 'areaId' | 'rangeId'> & {
+  digest: string;
+  sessionId: string;
+  nonce: string;
+  mayHaveSpent: true;
+};
+type Checkpoint = {
+  interval: Interval | null;
+  attempt: Attempt | null;
+  paused: Status | null;
+  checkedAreas: number;
+  totalAreas: number;
+  remainingChunks: number;
+};
+type Status = Pick<AuditProgress, 'reason' | 'message' | 'canResume' | 'mayHaveSpent'>;
+
+/**
+ * Project writer bound to one run and control revision. Reject stale writes. Only an
+ * authorized start or Resume opens a new interval and clears paused. Keep unresolved
+ * attempts indexed by digest across runs, independently of disposable results.
+ */
+interface Journal<T> {
+  read(): Checkpoint;
+  begin(interval: Interval): void;
+  next(): Range | null;
+  blocked(digest: string): Attempt | null;
+  /** Only complete results, with citations revalidated against the current snapshot. */
+  verified(range: Range, digest: string): T | null;
+  reserve(attempt: Attempt, interval: Interval): void;
+  /** Recheck decisions, save proof and coverage, settle the parent if last and clear the matching fence. */
+  accept(range: Range, digest: string, result: T, interval: Interval, attempt: Attempt | null): void;
+  pause(status: Status): void;
+}
+
+interface Review<T> extends Pick<AcpSessionOptions, 'conn' | 'blobs' | 'onTurnUsage' | 'onAuthFailed' | 'now'> {
+  projectDir: string;
+  snapshots(): Parameters<typeof architectureRoute>[0] & {
+    secrets?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  };
+  strictLease: Leased;
+  spawn?: AcpSessionOptions['spawn'];
+  journal: Journal<T>;
+  /** Return null unless every question has exactly one complete, verified disposition. */
+  verify(range: Range, answer: string): T | null;
+  stop: AbortSignal;
+  pause: AbortSignal;
+  /** Owner confirmation is specific to the interrupted attempt, never a blanket retry. */
+  confirmedAttempt?: string;
+}
+
+class Guard extends Error {
+  constructor(readonly reason: Reason) { super(reason); }
+}
+
+function selectedModel<T>(review: Review<T>, now: number) {
+  const sources = review.snapshots();
+  const { workflows, quota } = sources;
+  const route = sources.config?.settings.architectureModel ?? architectureRoute(sources, 'fast');
+  if (!route || !workflows || !quota || overrideProblem(route, { catalog: workflows.catalog, subscriptions: quota.subscriptions, now })) {
+    throw new Guard('model_unavailable');
+  }
+  return { route, sources, quota };
+}
+
+function routeFor<T>(review: Review<T>, now: number) {
+  const { route, sources, quota } = selectedModel(review, now);
+  const launch = runnerLaunch(route.runner, quota.subscriptions, secretEnvFor(sources.secrets, route.runner));
+  if (typeof launch === 'string') throw new Guard('model_unavailable');
+  const dialect = dialectFor(launch.providerKey);
+  const policy = dialect.isolatedNoTools;
+  if (!policy || review.spawn?.remote || launch.launch.command !== policy.command || launch.launch.args.length) {
+    throw new Guard('isolation_unavailable');
+  }
+  return { route, dialect, command: [policy.command], env: launch.launch.env };
+}
+
+function admission(conn: SqlConnection, route: StepSlotConfig, prompt: string, interval: Interval): Interval {
+  const window = windowOf(conn, route);
+  if (window === null || !Number.isSafeInteger(window) || window <= 0) throw new Guard('context_unknown');
+  // Charge the escaped text and prompt wrapper. ACP separately meters the whole RPC including its thread ID.
+  const bytes = Buffer.byteLength(JSON.stringify({ prompt: [{ type: 'text', text: prompt }] }));
+  if (bytes > Math.min(256 * KIB, Math.floor(window * 0.75) - 8192)) throw new Guard('context_too_small');
+  if (bytes > interval.inputRemaining || ANSWER > interval.outputRemaining) throw new Guard('budget');
+  return { ...interval, inputRemaining: interval.inputRemaining - bytes, outputRemaining: interval.outputRemaining - ANSWER };
+}
+
+function transportFailure(reason: unknown): Guard {
+  switch (reason) {
+    case 'tool_attempt': case 'frame_limit': case 'aggregate_limit': case 'answer_limit': case 'isolation_unavailable':
+      return new Guard(reason);
+    default: return new Guard('invalid_reply');
+  }
+}
+
+function checkSpend<T>({ journal, confirmedAttempt }: Review<T>, digest: string) {
+  const block = journal.blocked(digest);
+  if (block && block.nonce !== confirmedAttempt) throw new Guard('interrupted');
+}
+
+async function dispatch<T>(
+  review: Review<T>, launch: ReturnType<typeof routeFor>, range: Range, digest: string, reserved: Interval, now: () => number,
+) {
+  const { conn, journal, stop } = review;
+  const timeout = new AbortController();
+  // Pause interrupts the queue only. Once admitted, finish this turn before pausing.
+  const waiting = new AbortController();
+  const leaveQueue = () => waiting.abort();
+  review.pause.addEventListener('abort', leaveQueue, { once: true });
+  const signal = AbortSignal.any([stop, timeout.signal, waiting.signal]);
+  const expire = () => timeout.abort();
+  const phaseEnd = Math.min(reserved.deadline, now() + 60_000);
+  let timer = setTimeout(expire, phaseEnd - now());
+  let idle: NodeJS.Timeout | undefined;
+  try {
+    return await review.strictLease(async grant => {
+      review.pause.removeEventListener('abort', leaveQueue);
+      if (now() >= phaseEnd) throw new Guard('timeout');
+      if (review.pause.aborted) throw new Guard('stopped');
+      if (!grant.leaseId || !grant.lost || grant.workerId !== undefined) throw new Guard('lease_unavailable');
+      const active = AbortSignal.any([signal, grant.lost]);
+      const end = Math.min(reserved.deadline, now() + 180_000);
+      clearTimeout(timer);
+      timer = setTimeout(expire, end - now());
+      let idleEnd = end;
+      const onActivity = () => {
+        if (now() >= idleEnd) return expire();
+        clearTimeout(idle);
+        idleEnd = now() + 45_000;
+        idle = setTimeout(expire, 45_000);
+      };
+      const check = () => {
+        if (stop.aborted) throw new Guard('stopped');
+        if (timeout.signal.aborted || now() >= Math.min(end, idleEnd)) throw new Guard('timeout');
+        if (active.aborted) throw new Guard('lease_unavailable');
+      };
+      const attempt: Attempt = {
+        areaId: range.areaId, rangeId: range.rangeId, digest, sessionId: randomUUID(), nonce: randomUUID(), mayHaveSpent: true,
+      };
+      const runtimeRoot = sessionRuntimeRoot(review.projectDir);
+      check();
+      onActivity();
+      // Isolated sessions own the private cwd, stderr meter, wire and decoded answer limits, and session close.
+      const session = await AcpSession.start({
+        ...launch, conn, blobs: review.blobs, now, onActivity, budget: grant.budget, runtimeRoot, cwd: runtimeRoot,
+        spawn: review.spawn ?? spawnRunner, isolatedReview: true, permissions: 'none', agentName: 'Architecture',
+        caller: { role: 'chat', sessionId: attempt.sessionId, dispatchId: null },
+        ...(review.onTurnUsage && { onTurnUsage: review.onTurnUsage }),
+        ...(review.onAuthFailed && { onAuthFailed: review.onAuthFailed }),
+      }, active).catch(error => {
+        check();
+        throw transportFailure(error instanceof Error ? error.message : null);
+      });
+      return whileSession(session, active, async () => {
+        check();
+        conn.transaction(() => {
+          checkSpend(review, digest);
+          journal.reserve(attempt, reserved);
+        });
+        check();
+        const reply = await session.prompt(range.prompt, 'system');
+        check();
+        if (reply.state !== 'done' || reply.answer === undefined || !reply.bytes) throw transportFailure(reply.stopReason);
+        return { attempt, answer: reply.answer, bytes: reply.bytes.answer };
+      });
+    }, signal);
+  } catch (error) {
+    if (stop.aborted || waiting.signal.aborted) throw new Guard('stopped');
+    if (timeout.signal.aborted) throw new Guard('timeout');
+    if (error instanceof Guard) throw error;
+    throw new Guard(error instanceof LeaseError ? 'lease_unavailable' : 'storage_error');
+  } finally {
+    review.pause.removeEventListener('abort', leaveQueue);
+    clearTimeout(timer);
+    clearTimeout(idle);
+  }
+}
+
+function openInterval<T>({ conn, journal }: Review<T>, now: number) {
+  return conn.transaction(() => {
+    const state = journal.read();
+    const interval = state.interval ?? { deadline: now + 300_000, inputRemaining: 1024 * KIB, outputRemaining: 256 * KIB };
+    if (!state.interval && !state.paused) journal.begin(interval);
+    return { ...state, interval };
+  });
+}
+
+function pauseReview<T>({ conn, journal }: Review<T>, reason: Reason | null): Status {
+  return conn.transaction(() => {
+    const { checkedAreas, totalAreas, attempt } = journal.read();
+    const remedy = reason && describeProblem(reason).nextStep;
+    const status = {
+      reason, canResume: true, mayHaveSpent: reason === 'interrupted' || attempt !== null,
+      message: `Checked ${checkedAreas} of ${totalAreas} areas — Resume${remedy ? '. ' + remedy : ''}`,
+    };
+    journal.pause(status);
+    return status;
+  });
+}
+
+function verifyAnswer<T>(review: Review<T>, range: Range, answer: string): T {
+  let result: T | null;
+  try { result = review.verify(range, answer); }
+  catch { throw new Guard('invalid_reply'); } // Parser diagnostics may contain private runner output.
+  if (result === null) throw new Guard('invalid_reply');
+  return result;
+}
+
+async function reviewRange<T>(review: Review<T>, interval: Interval, remaining: number, now: () => number, check: () => void) {
+  const { journal, conn } = review;
+  const started = now();
+  const range = journal.next();
+  if (!range) throw new Guard('storage_error');
+  if (range.prompt.length > 256 * KIB) throw new Guard('context_too_small');
+  const launch = routeFor(review, now());
+  const { runner, model, effort, speed } = launch.route;
+  const digest = createHash('sha256').update(JSON.stringify([
+    1, runner, model, effort, speed, launch.dialect.providerKey, range.evidenceDigest, range.prompt,
+  ])).digest('hex');
+  checkSpend(review, digest);
+  let result = journal.verified(range, digest);
+  let attempt: Attempt | null = null;
+  let next = interval;
+  if (now() - started >= 60_000) throw new Guard('timeout');
+  if (result === null) {
+    const reserved = admission(conn, launch.route, range.prompt, interval);
+    check();
+    const turn = await dispatch(review, launch, range, digest, reserved, now);
+    attempt = turn.attempt;
+    next = { ...reserved, outputRemaining: reserved.outputRemaining + ANSWER - turn.bytes };
+    result = verifyAnswer(review, range, turn.answer);
+  }
+  check();
+  conn.transaction(() => {
+    journal.accept(range, digest, result, next, attempt);
+    // A non-advancing cursor must never cause a second paid attempt.
+    const saved = journal.read();
+    if (saved.remainingChunks !== remaining - 1 || saved.attempt) throw new Guard('storage_error');
+  });
+  return next;
+}
+
+function complete(saved: Checkpoint) {
+  return saved.remainingChunks === 0 && saved.checkedAreas === saved.totalAreas && saved.attempt === null;
+}
+
+/** One funded interval. The coordinator owns control revisions, explicit Resume and final publication. */
+export async function reviewChunks<T>(review: Review<T>): Promise<Status> {
+  const { journal, now = Date.now } = review;
+  const initial = openInterval(review, now());
+  if (initial.paused) return initial.paused;
+  if (initial.attempt && initial.attempt.nonce !== review.confirmedAttempt) return pauseReview(review, 'interrupted');
+  let interval = initial.interval;
+  const check = () => {
+    if (review.stop.aborted) throw new Guard('stopped');
+    if (now() >= interval.deadline) throw new Guard('timeout');
+  };
+  try {
+    for (let remaining = initial.remainingChunks; remaining > 0; remaining--) {
+      check();
+      if (review.pause.aborted) return pauseReview(review, null);
+      interval = await reviewRange(review, interval, remaining, now, check);
+      if (remaining % 16 === 0) await yieldTurn();
+    }
+    const saved = journal.read();
+    if (!complete(saved)) throw new Guard('storage_error');
+    return { reason: null, canResume: false, mayHaveSpent: false, message: null };
+  } catch (error) {
+    return pauseReview(review, error instanceof Guard ? error.reason : 'storage_error');
+  }
+}

@@ -12,6 +12,7 @@ import { BLUEPRINT_VERSION, mapSignature } from './blueprint';
 import { isReviewVersionStale } from './freshness';
 import { eligiblePaths } from './read-coverage';
 import type { ArchitectureReviewData } from './review';
+import { windowOf } from './reviewer';
 import { SCANNER_VERSION, type ArchitectureScanSnapshot } from './scanner';
 
 export type DeepPlan = NonNullable<RpcOutput<'architecture.get'>['deepPlan']>;
@@ -31,13 +32,6 @@ const VERIFIER_VERSION = 1;
 const MAX_REASON_CHARS = 240;
 /** Readers running at once, before the project's own limit. */
 const MAX_READERS_AT_ONCE = 3;
-
-/** The newest window the route's runner itself reported; only recent turns are looked through, so this never scans history. */
-const CONTEXT_WINDOW = `SELECT context_size AS size FROM (SELECT runner_kind, model_id, context_size FROM turns ORDER BY id DESC LIMIT 2000)
-  WHERE runner_kind = ? AND model_id = ? AND context_size IS NOT NULL LIMIT 1`;
-
-const windowOf = (conn: SqlConnection, { runner, model }: StepSlotConfig): number | null =>
-  (conn.prepare(CONTEXT_WINDOW).get(runner, model) as { size: number } | undefined)?.size ?? null;
 
 interface PreflightInput {
   readonly conn: SqlConnection;
