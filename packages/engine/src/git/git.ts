@@ -143,7 +143,9 @@ async function gitCommand(cwd: string, args: readonly string[]) {
  * it started (`index-pack`, a filter), which signalling git alone would leave running; it rejects with the signal's
  * reason only once they are gone, so the caller may use the folder again.
  */
-async function exec(cwd: string, args: readonly string[], signal?: AbortSignal, input?: string): Promise<GitExit> {
+async function execBytes(
+  cwd: string, args: readonly string[], signal?: AbortSignal, input?: string, limit = MAX_OUTPUT_BYTES,
+): Promise<{ code: number; stdout: Buffer; stderr: string }> {
   const { argv, env } = await gitCommand(cwd, args);
   signal?.throwIfAborted();
   return new Promise((done, reject) => {
@@ -151,37 +153,53 @@ async function exec(cwd: string, args: readonly string[], signal?: AbortSignal, 
     const group = new ProcessGroup(child.pid);
     let error: Error | undefined;
     const fail = (cause: Error): void => {
-      error ??= cause;
+      if (error) return;
+      error = cause;
       group.kill();
     };
-    const collect = (stream: typeof child.stdout): (() => string) => {
+    const collect = (stream: typeof child.stdout): (() => Buffer) => {
       const chunks: Buffer[] = [];
       let bytes = 0;
       stream.on('error', fail).on('data', (chunk: Buffer) => {
         bytes += chunk.length;
-        if (bytes > MAX_OUTPUT_BYTES) return fail(new Error(`git ${args.join(' ')} printed more than ${MAX_OUTPUT_BYTES} bytes`));
+        if (bytes > limit) return fail(new Error(`Git output exceeds ${limit} bytes`));
         chunks.push(chunk);
       });
-      return () => Buffer.concat(chunks).toString('utf8');
+      return () => Buffer.concat(chunks, bytes);
     };
     const stdout = collect(child.stdout);
     const stderr = collect(child.stderr);
-    const onAbort = (): void => fail(signal?.reason as Error);
+    const onAbort = (): void => fail(new Error('Git command interrupted'));
     signal?.addEventListener('abort', onAbort, { once: true });
     child.once('error', fail);
     child.once('close', (code, killedBy) => {
       signal?.removeEventListener('abort', onAbort);
-      if (error) return void group.ended().then(() => reject(error));
+      if (error) return void group.ended().then(() => reject(signal?.aborted ? signal.reason : error));
       if (code === null) return reject(new Error(`git ${args.join(' ')} was killed by ${killedBy}`));
-      done({ code, stdout: stdout(), stderr: stderr() });
+      done({ code, stdout: stdout(), stderr: stderr().toString('utf8') });
     });
     // A git that exits before reading it all closes the pipe: its exit status already says why.
     child.stdin.on('error', () => undefined).end(input);
   });
 }
 
-const failure = (args: readonly string[], result: GitExit): Error =>
+async function exec(cwd: string, args: readonly string[], signal?: AbortSignal, input?: string): Promise<GitExit> {
+  const result = await execBytes(cwd, args, signal, input);
+  return { ...result, stdout: result.stdout.toString('utf8') };
+}
+
+const failure = (args: readonly string[], result: Pick<GitExit, 'code' | 'stderr'>): Error =>
   new Error(`git ${args.join(' ')} failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+
+/** Keep byte offsets intact for length-framed objects and NUL-delimited paths. */
+export async function runGitBytes(
+  cwd: string, args: readonly string[], signal: AbortSignal, limit: number, input?: string,
+): Promise<Buffer> {
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > MAX_OUTPUT_BYTES) throw new Error('Invalid Git output limit');
+  const result = await execBytes(cwd, args, signal, input, limit);
+  if (result.code !== 0) throw failure(args, result);
+  return result.stdout;
+}
 
 /** Runs `git args` in `cwd` and returns its output; a non-zero exit throws with git's own message. */
 export async function runGit(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<string> {
@@ -236,7 +254,7 @@ export async function gitRecords(
       if (signal.aborted) return reject(signal.reason);
       if (error) return reject(error);
       if (code !== 0 && !(!countAll && count === limit && killedBy === 'SIGKILL')) {
-        return reject(failure(args, { code: code ?? -1, stdout: '', stderr }));
+        return reject(failure(args, { code: code ?? -1, stderr }));
       }
       resolve({ records: Buffer.concat(chunks, bytes).toString('utf8').split('\0', Math.min(count, limit)), count });
     });
