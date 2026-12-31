@@ -214,9 +214,16 @@ test('a lost final frame stops cleanup timers and leaves the pending wake recove
   try {
     const { session, conn, blobs, dir, sent } = engine(undefined, 'lifecycle.drained');
     const events = new DomainEventsStore(conn, blobs);
-    conn.transaction(() => events.record({
-      kind: 'preview.unhealthy', subject: 'web', occurrence: '4', occurredAt: 123, schemaVersion: 1, payload: {},
-    }, [{ listener: 'trigger:preview_unhealthy', destination: 't', configRevision: 1 }]));
+    conn.transaction(() => {
+      for (const [kind, listener, occurredAt] of [
+        ['preview.unhealthy', 'trigger:preview_unhealthy', 125],
+        ['baseline.failed', 'trigger:baseline_failed', 123],
+        ['release.shipped', 'trigger:release_shipped', 124],
+      ] as const) {
+        events.record({ kind, subject: 'source', occurrence: '4', occurredAt, schemaVersion: 1, payload: {} },
+          [{ listener, destination: 't', configRevision: 1 }]);
+      }
+    });
     const armed = vi.getTimerCount();
     await expect(session.receive({ type: 'lifecycle.shutdown' })).rejects.toThrow('Channel closed');
     expect([armed, vi.getTimerCount()]).toEqual([2, 0]);

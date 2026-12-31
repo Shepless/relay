@@ -276,12 +276,11 @@ export class TriggerEngine {
   }
 
   /** Bridge for the remaining callbacks until their producers capture facts in the source transaction. */
-  onEvent(kind: TriggerEventKind, facts: EventFacts): void {
+  onEvent(kind: Exclude<TriggerEventKind, 'baseline_failed'>, facts: EventFacts): void {
     if (this.closed) return;
     const store = this.conn[triggerReceiver]?.store;
     if (store) {
       const source = {
-        baseline_failed: { kind: 'baseline.failed', subject: String(facts.commit) },
         preview_unhealthy: { kind: 'preview.unhealthy', subject: 'preview' },
         release_shipped: { kind: 'release.shipped', subject: String(facts.releaseId) },
       } as const;

@@ -1,7 +1,5 @@
-// The project's triggers and schedules as the owner's window and Lead see them: the live `triggers` view, the `triggers.*`
-// procedures, and the facts a failed baseline commit carries into the runs it starts. Each goes through the engine's one
-// `TriggerEngine`; this file only shapes its items to the contract.
-import { formatCheckLabel, type RpcHandlerMap, type RpcOutput, type RunId, type SessionId, type TriggerEventKind, type TriggerId } from '@relay-v3/contract';
+// The live triggers view and procedures share the engine’s trigger and schedule data.
+import type { RpcHandlerMap, RpcOutput, RunId, SessionId, TriggerEventKind, TriggerId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { readAuditSchedule } from '../architecture/store';
 import type { ReminderEngine } from '../pipeline/reminders';
@@ -40,13 +38,9 @@ export interface Triggers {
   test(triggerId: TriggerId): { runId: RunId };
   markRead(triggerId: TriggerId): void;
   runs(triggerId: TriggerId, limit?: number): Promise<RpcOutput<'triggers.runs'>['runs']>;
-  onEvent(kind: TriggerEventKind, facts: EventFacts): void;
   scheduleSummary(): { nextScheduleAt: number | null; hasPreviewTrigger: boolean };
   close(): void;
 }
-
-const BASELINE = `SELECT b.outcome, b.commit_id AS commitId, c.command, c.cwd, c.exit_code AS exitCode
-  FROM baselines b LEFT JOIN check_runs c ON c.id = b.check_run_id WHERE b.id = ?`;
 
 const shown = (item: TriggerItem): Listed => ({
   triggerId: item.triggerId, name: item.name, workflowSlug: item.workflowSlug, objective: item.objective, eventKind: item.eventKind, cron: item.cronExpr,
@@ -131,11 +125,4 @@ export function triggerHandlers(triggers: Triggers, scheduled: Scheduled, remind
     'triggers.runs': async ({ triggerId, limit }) => ({ runs: await triggers.runs(triggerId, limit) }),
     'triggers.markRead': ({ triggerId }) => settled(() => (triggers.markRead(triggerId), { ok: true as const })),
   };
-}
-
-/** What baseline `baselineId` tells the `baseline_failed` triggers: its commit, command and exit code; null when it did not fail. */
-export function baselineFailure(conn: SqlConnection, baselineId: string | number): EventFacts | null {
-  const row = conn.prepare(BASELINE).get(baselineId) as { outcome: string; commitId: string; command: string | null; cwd: string | null; exitCode: number | null } | undefined;
-  if (row?.outcome !== 'failed') return null;
-  return { commit: row.commitId, command: row.command === null ? null : formatCheckLabel({ cwd: row.cwd ?? '.', command: row.command }), exitCode: row.exitCode };
 }

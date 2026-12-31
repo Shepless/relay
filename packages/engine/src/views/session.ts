@@ -37,7 +37,7 @@ import { onboardingHandlers } from './onboarding-handlers';
 import { setupHandlers } from './setup-handlers';
 import { baselineSource, settingsHandlers } from './settings-handlers';
 import type { ReminderEngine } from '../pipeline/reminders';
-import { baselineFailure, scheduledWork, triggerHandlers, triggersSource, type Triggers } from './triggers-view';
+import { scheduledWork, triggerHandlers, triggersSource, type Triggers } from './triggers-view';
 import { workRailSource } from './work-rail';
 
 type ProjectConnection = ReturnType<typeof openProjectDatabase>;
@@ -754,7 +754,6 @@ export class EngineSession {
   }
 
   private onDbChange(change: { readonly table: string; readonly entityId: string | number }): void {
-    const { triggers } = this.options;
     if (['slices', 'milestones', 'releases', 'runs', 'project_settings'].includes(change.table)) this.scheduleSync('sync.summary');
     if (this.movesWakeHint(change.table)) this.scheduleSync('sync.triggers');
     if (change.table === 'inbox_state') this.snoozes.arm();
@@ -763,8 +762,6 @@ export class EngineSession {
       this.headChanges.set(change.table, ids.add(change.entityId));
       this.scheduleSync('sync.inbox');
     }
-    // After the committer's own work: a trigger's run is its own transaction, and its failure is never the committer's.
-    if (triggers && change.table === 'baselines') queueMicrotask(() => this.fireOnBaseline(triggers, change.entityId));
   }
 
   /** Whether a write to `table` may move what `sync.triggers` tells the host: a trigger, a reminder, or the audit schedule. */
@@ -796,17 +793,6 @@ export class EngineSession {
       .filter((at): at is number => at !== null);
     const nextScheduleAt = times.length > 0 ? Math.min(...times) : null;
     return { nextScheduleAt, hasPreviewTrigger: summary.hasPreviewTrigger };
-  }
-
-  /** Fires the `baseline_failed` triggers when baseline `baselineId` was kept as failed. */
-  private fireOnBaseline(triggers: Triggers, baselineId: string | number): void {
-    if (this.draining) return;
-    try {
-      const facts = baselineFailure(this.options.conn, baselineId);
-      if (facts) triggers.onEvent('baseline_failed', facts);
-    } catch (error) {
-      console.error('relay-engine: the baseline_failed triggers did not fire:', error);
-    }
   }
 
   private readonly reportPulls: ReturnType<typeof openPulls>;

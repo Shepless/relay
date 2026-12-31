@@ -1,5 +1,5 @@
 import type { EngineToServer, RpcName, RunId, TriggerId } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
+import { BlobStore, DomainEventsStore, openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -54,9 +54,9 @@ const openRuns = (conn: ReturnType<typeof openProjectDatabase>) => ({
  * An engine session serving its project's triggers over a real `TriggerEngine`, whose playbook runs are plain `runs`
  * rows (open until ended by hand) and whose minute timer is held here: `ticking()` says whether it still runs.
  */
-function engine({ beforeStart }: { beforeStart?: (conn: ReturnType<typeof openProjectDatabase>) => void } = {}) {
+function engine({ beforeStart, open = openProjectDatabase }: { open?: typeof openProjectDatabase; beforeStart?: (conn: ReturnType<typeof openProjectDatabase>) => void } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-triggers-view-'));
-  const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  const conn = open(join(dir, 'project.db'), () => 1);
   vi.useFakeTimers({ now: T0 });
   cleanups.push(() => { vi.useRealTimers(); });
   const clock = testClock(T0);
@@ -156,27 +156,20 @@ test('a trigger run ending, and the trigger being read, each patch the live view
   expect(await e.rpc('triggers.runs', { triggerId })).toMatchObject({ runs: [{ runId, unread: false }] });
 });
 
-test('a failed baseline commit and the host’s preview_unhealthy fire their enabled triggers; the drain stops the schedule and sends the final summary', async () => {
+test('triggers-direct-path-deleted: baseline and preview runs wait for delivery, and drain stops the schedule', async () => {
   const e = engine();
-  const save = (eventKind: string, enabled = true) =>
-    e.rpc('triggers.save', { on: 'event', eventKind, workflowSlug: 'research', objective: `On ${eventKind}`, enabled });
+  const save = (eventKind: string) =>
+    e.rpc('triggers.save', { on: 'event', eventKind, workflowSlug: 'research', objective: `On ${eventKind}` });
   await save('baseline_failed');
   const watched = await save('preview_unhealthy') as { triggerId: TriggerId };
   const renewed = await save('preview_unhealthy') as { triggerId: TriggerId };
-  await save('release_shipped', false);
-  const baseline = (commit: string, outcome: string, cwd = '.'): void => e.conn.transaction(() => {
-    const { id: checkRunId } = e.conn.prepare("INSERT INTO check_runs (command, cwd, outcome, exit_code, created_at) VALUES ('npm test', ?, ?, 1, ?) RETURNING id").get(cwd, outcome, T0) as { id: number };
-    const { id } = e.conn.prepare('INSERT INTO baselines (commit_id, check_run_id, outcome, created_at) VALUES (?, ?, ?, ?) RETURNING id').get(commit, checkRunId, outcome, T0) as { id: number };
-    e.conn.changed('baselines', id);
+  // Even a numeric row notification from an older writer must not launch a run.
+  e.conn.transaction(() => {
+    const { id } = e.conn.prepare("INSERT INTO baselines (commit_id, outcome, created_at) VALUES ('badc0de', 'failed', ?) RETURNING id").get(T0)!;
+    e.conn.changed('baselines', Number(id));
   });
-
-  baseline('c0ffee1', 'passed');
   await settle();
   expect(e.objectives()).toEqual([]);
-  // A subfolder check is named with its folder, so two folders' `npm test` are told apart.
-  baseline('badc0de', 'failed', 'game');
-  await settle();
-  expect(e.objectives()).toEqual([expect.stringMatching(/^On baseline_failed[\s\S]*- commit: badc0de\n- command: game: npm test\n- exitCode: 1$/)]);
 
   e.clock.add(2);
   await e.rpc('triggers.toggle', { triggerId: renewed.triggerId, enabled: false });
@@ -198,10 +191,21 @@ test('a failed baseline commit and the host’s preview_unhealthy fire their ena
   expect(acks()).toEqual(Array(2).fill({ type: 'handoff.previewsAck', through: 5 }));
   expect(e.conn.prepare('SELECT occurrence FROM domain_events ORDER BY sequence').all()).toEqual([{ occurrence: '2' }, { occurrence: '5' }]);
   expect(e.conn.prepare('SELECT destination FROM event_deliveries').all()).toEqual([{ destination: watched.triggerId }]);
+  const events = new DomainEventsStore(e.conn, e.blobs);
+  e.conn.transaction(() => events.record({
+    kind: 'baseline.failed', subject: 'badc0de', occurrence: 'check-1', occurredAt: T0, schemaVersion: 1,
+    payload: { commit: 'badc0de', command: 'game: npm test', exitCode: 1 },
+  }, e.triggers.targets('baseline_failed')));
+  await settle();
+  expect(e.objectives()).toEqual([]);
   const dispatcher = new EventDispatcher(e.conn, e.blobs, listeners(e.conn, e.blobs));
   dispatcher.start();
   await settle();
-  expect(e.objectives().slice(1)).toEqual([expect.stringMatching(/^On preview_unhealthy[\s\S]*- detail: web exited with code 1\n- at: 2026-12-10T00:30:00.001Z$/)]);
+  expect(e.objectives().sort()).toEqual([
+    'On baseline_failed\n\n## Trigger Context\n\n- event: baseline_failed\n- commit: badc0de\n- command: game: npm test\n- exitCode: 1',
+    'On preview_unhealthy\n\n## Trigger Context\n\n- event: preview_unhealthy\n- detail: web exited with code 1\n- at: 2026-12-10T00:30:00.001Z',
+  ]);
+  expect(e.conn.prepare('SELECT state FROM event_deliveries').all()).toEqual([{ state: 'delivered' }, { state: 'delivered' }]);
   // A retry after retention can overlap a new crash. Only its suffix creates receipts.
   e.conn.db.exec('DELETE FROM domain_events');
   await e.session.receive({ ...page, failures: [...page.failures, { sequence: 8, occurredAt: T0 + 3, detail: 'x'.repeat(2048) }] });
@@ -219,13 +223,16 @@ test('a failed baseline commit and the host’s preview_unhealthy fire their ena
 });
 
 test('a milestone release completing fires an enabled release_shipped trigger with its release, milestone and version', async () => {
-  const conn = testProject();
+  const { conn, blobs, triggers } = engine({ open: testProject });
+  const events = new DomainEventsStore(conn, blobs);
   conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1").run();
   addSlice(conn, 's1', 'completed');
-  const triggers = new TriggerEngine({ conn, playbooks: openRuns(conn), workflows: () => [workflow('research')], now: () => T0 });
   const releases = new Releases({
     conn, now: () => T0, workflows: () => [workflow('release')],
-    onReleased: (release) => triggers.onEvent('release_shipped', { releaseId: release.id, milestoneId: release.milestoneId, version: release.version }),
+    onReleased: (release, milestoneIds) => conn.transaction(() => events.record({
+      kind: 'release.shipped', subject: release.id, occurrence: 'ship', occurredAt: T0, schemaVersion: 1,
+      payload: { milestoneIds, version: release.version },
+    }, triggers.targets('release_shipped'))),
     adapters: {
       notes: () => Promise.resolve({ notes: 'Engine release', version: 'v1.0.0' }),
       check: () => Promise.resolve(),
@@ -241,12 +248,17 @@ test('a milestone release completing fires an enabled release_shipped trigger wi
   conn.prepare("UPDATE project_settings SET release_policy = 'manual' WHERE id = 1").run();
   expect(releases.prepare(releaseId)).toBe(true);
   await releases.advance(releaseId, () => true);
-  expect(conn.prepare('SELECT objective FROM runs WHERE release_id IS NULL').all()).toEqual([]);
+  expect(conn.prepare('SELECT state FROM event_deliveries').all()).toEqual([]);
   releases.decide('m1', 'go');
   await releases.advance(releaseId, () => true);
-
-  const objectives = (conn.prepare('SELECT objective FROM runs WHERE release_id IS NULL').all() as { objective: string }[]).map((row) => row.objective);
-  expect(objectives).toEqual([expect.stringMatching(new RegExp(`^After release[\\s\\S]*- releaseId: ${releaseId}\\n- milestoneId: m1\\n- version: v1\\.0\\.0$`))]);
+  const objectives = () => conn.prepare('SELECT objective FROM runs WHERE release_id IS NULL').all();
+  expect(objectives()).toEqual([]);
+  const dispatcher = new EventDispatcher(conn, blobs, listeners(conn, blobs));
+  dispatcher.start();
+  await settle();
+  await dispatcher.drain();
+  expect(conn.prepare('SELECT state FROM event_deliveries').all()).toEqual([{ state: 'delivered' }]);
+  expect(objectives()).toEqual([{ objective: `After release\n\n## Trigger Context\n\n- event: release_shipped\n- releaseId: ${releaseId}\n- milestoneIds: m1\n- version: v1.0.0` }]);
 });
 
 test('a timed Deep audit schedule wakes the hibernated engine: sync.triggers carries its next run from start through the drain', async () => {
