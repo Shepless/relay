@@ -6,12 +6,11 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { App, CrashBoundary } from './App';
 import { GlobalInboxTile } from './components/home/GlobalInboxTile';
 import { ProjectsTile } from './components/home/ProjectsTile';
-import { LeadRail } from './components/LeadRail';
+import { LeadActivity, LeadShortcuts } from './components/LeadRail';
 import type { ThemePreference } from './components/theme-preference';
 import { navigate } from './layouts/nav';
 import { renderOnWire, unmountPages } from './transport/fake-wire';
 import { RelaySocket } from './transport/ws';
-import { XL_UP } from './ui/use-media-query';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // The pages are out of scope: each renders a marker, so only routing is under test.
@@ -469,19 +468,21 @@ test('Home and both switchers count host-wide items separately, and each Lead In
     .toEqual([String(PARITY_HIGH['p-a']), String(PARITY_HIGH['p-b'])]);
   unmountPages();
 
-  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === XL_UP, addEventListener: noop, removeEventListener: noop }));
   for (const projectId of ['p-a', 'p-b'] as const) {
     window.location.hash = `#/p/${projectId}/lead?panel=inbox`;
-    const lead = renderOnWire(<LeadRail projectId={projectId} runningAgents={[]} leadChats={[]} onOpenSlice={noop} onOpenAgent={noop} onOpenMessage={noop} onOpenPlaybook={noop} />);
+    const lead = renderOnWire(<>
+      <LeadShortcuts inbox={null} projectId={projectId} runningAgents={[]} onPick={noop} />
+      <LeadActivity open onOpenChange={noop} projectId={projectId} runningAgents={[]} leadChats={[]}
+        onOpenSlice={noop} onOpenAgent={noop} onOpenMessage={noop} onOpenPlaybook={noop} />
+    </>);
     // the project's own view holds only what its engine knows of
     const own = PARITY_VIEW.projects.find((head) => head.projectId === projectId)!.items;
     await lead.show('inbox', { items: own, counts: { high: own.filter((item) => item.priority === 'high').length, normal: 0, low: 0 }, more: [], snoozed: [] });
     await lead.show('globalInbox', PARITY_VIEW);
-    expect(document.querySelector('[aria-label="Inspector"] [data-state="on"]')!.textContent).toBe(`Inbox${PARITY_HIGH[projectId] + PARITY_HIGH.host} high priority`);
-    expect(titles(document.querySelector('aside[aria-label="Lead panel"]')!)).toEqual(waitingTitles(projectId));
+    expect(document.querySelector('button[title="Inbox"]')?.getAttribute('aria-label')).toBe(`Inbox, ${PARITY_HIGH[projectId] + PARITY_HIGH.host} high priority`);
+    expect(titles(document.querySelector('[role="dialog"]')!)).toEqual(waitingTitles(projectId));
     unmountPages();
   }
-  vi.unstubAllGlobals();
 });
 
 test('an untitled project is named by its folder, else "Untitled project", never by its ID', async () => {
