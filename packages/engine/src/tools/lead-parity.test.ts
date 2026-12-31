@@ -602,7 +602,7 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'project',
     calls: ({ repo }) => {
-      commit(repo, { 'src/store.ts': 'db.write(value)\ndb.write(other)\n' });
+      commit(repo, { 'src/store.ts': 'new Store(value)\nnew Store(other)\n' });
       return [{ action: 'owners' }, { action: 'draft_owners' }, { action: 'owners' }];
     },
     proves: async ([before, draft, after], p) => {
@@ -611,7 +611,7 @@ const PLAN: readonly Plan[] = [
       expect(output.parse(before)).toEqual({ configured: false, rev: 0, base, rows: [] });
       expect(after).toEqual(before);
       const proposal = output.parse(draft);
-      expect(proposal).toMatchObject({ hasCode: true, rows: [{ paths: ['src/'], protectedPatterns: ['db.write('] }] });
+      expect(proposal).toMatchObject({ hasCode: true, rows: [{ paths: ['src/'], protectedPatterns: ['new Store('] }] });
       if (!('hasCode' in proposal)) throw new Error('Missing owner proposal');
       const moved = { ...proposal.rows[0]!, paths: ['new/'] };
       const preview = { action: 'preview_owners', expectedRev: 0, base, rows: [moved], limit: 1 };
@@ -626,18 +626,18 @@ const PLAN: readonly Plan[] = [
       expect((await p.executeApproval()).note).toContain('Saved Modules');
       const saved = output.parse(await p.call('project', { action: 'owners' }));
       expect(saved).toEqual({ configured: true, rev: 1, base, rows: [
-        { ...proposal.rows[0], counts: [{ pattern: 'db.write(', current: 0, ceiling: 0 }] },
+        { ...proposal.rows[0], counts: [{ pattern: 'new Store(', current: 0, ceiling: 0 }] },
       ] });
       await p.call('project', { action: 'save_owners', expectedRev: 1, base, rows: [] });
       sh(p.repo, 'checkout', '-qb', 'next');
-      commit(p.repo, { 'src/store.ts': 'cache.put(value)\n' });
+      commit(p.repo, { 'src/store.ts': 'new Cache(value)\n' });
       sh(p.repo, 'checkout', '-q', 'main');
       p.conn.prepare("UPDATE project_settings SET target_branch = 'next'").run();
       const failure = 'failed: Module target changed. Reload before saving.';
       expect((await p.executeApproval()).note).toContain(failure);
       expect(latestApproval(p, 'project', 'save_owners')).toMatchObject({ answer: `Approve Modules — ${failure}` });
       expect(output.parse(await p.call('project', { action: 'draft_owners' }))).toMatchObject({
-        hasCode: true, rows: [{ paths: ['src/'], protectedPatterns: ['cache.put('] }],
+        hasCode: true, rows: [{ paths: ['src/'], protectedPatterns: ['new Cache('] }],
       });
       const next = sh(p.repo, 'rev-parse', 'next');
       const refreshed = output.parse(await p.call('project', { action: 'owners' }));
@@ -649,7 +649,7 @@ const PLAN: readonly Plan[] = [
       expect((await p.executeApproval()).note).toContain('Saved Modules at revision 2');
       const updated = output.parse(await p.call('project', { action: 'owners' }));
       expect(updated).toEqual({ configured: true, rev: 2, base: next, rows: [
-        { ...replacement, counts: [{ pattern: 'db.write(', current: 0, ceiling: 0 }] },
+        { ...replacement, counts: [{ pattern: 'new Store(', current: 0, ceiling: 0 }] },
       ] });
       p.conn.prepare("UPDATE project_settings SET target_branch = 'missing'").run();
       expect(output.parse(await p.call('project', { action: 'draft_owners' }))).toEqual({ hasCode: null, rows: [], error: expect.any(String) });
@@ -661,14 +661,14 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'files_read',
     calls: ({ conn, repo }) => {
-      writeFileSync(join(repo, 'client.ts'), 'db.write(a)\n  db.write(b)');
+      writeFileSync(join(repo, 'client.ts'), 'new Store(a)\n  new Store(b)');
       return [{ action: 'owner_sites', ownerId: new OwnersStore(conn).read().rows[0]!.id, limit: 1 }];
     },
     proves: async ([answer], { conn, repo, call, server }) => {
       const { input, output } = RPC_CATALOG['roadmap.rules'];
       const first = output.parse(answer);
       if (!('sites' in first) || !first.nextCursor) throw new Error('Missing first owner page');
-      const site = { path: 'client.ts', pattern: 'db.write(' };
+      const site = { path: 'client.ts', pattern: 'new Store(' };
       expect(first).toMatchObject({ paths: ['src/'], total: 2, sites: [{ ...site, line: 1, column: 1 }] });
       const id = new OwnersStore(conn).read().rows[0]!.id;
       const args = { action: 'owner_sites', ownerId: id, cursor: first.nextCursor };
@@ -684,12 +684,12 @@ const PLAN: readonly Plan[] = [
       expect(await server.call(chat, 'files_read', read)).toMatchObject({ ok: false, error: 'No authorized workspace for owner lookup' });
       const pair = tempRepo();
       cleanups.push(pair.cleanup);
-      writeFileSync(join(pair.repo, 'paired.ts'), 'db.write(c)');
+      writeFileSync(join(pair.repo, 'paired.ts'), 'new Store(c)');
       conn.prepare('INSERT INTO worktree_sessions (session_id, created_at) VALUES (?, 1)').run(CHAT);
       conn.prepare("INSERT INTO worktrees (id, kind, path, branch, base_commit, state, created_at) VALUES (?, 'build', ?, 'pair/test', ?, 'active', 1)")
         .run('pair-' + CHAT, pair.repo, sh(pair.repo, 'rev-parse', 'HEAD'));
       expect(await server.call(chat, 'files_read', read)).toMatchObject({ ok: true, value: { total: 1, sites: [{ path: 'paired.ts' }] } });
-      writeFileSync(join(repo, 'client.ts'), 'db.write(c)');
+      writeFileSync(join(repo, 'client.ts'), 'new Store(c)');
       await expect(call('files_read', args)).rejects.toThrow(/Stale owner cursor/);
     },
   },

@@ -1,5 +1,5 @@
 import { OWNER_HOLD_CODES, RPC_CATALOG, SYSTEM_HOLD_CODES, type EngineToServer, type Id, type MilestoneId, type RpcOutput, type SessionId, type SliceId, type StreamDelta } from '@relay-v3/contract';
-import { ItemPayloads, migrate, openConnection, openProjectDatabase, PROJECT_MIGRATIONS } from '@relay-v3/storage';
+import { ItemPayloads, migrate, openConnection, openProjectDatabase, PROJECT_MIGRATIONS, writeOnboarding } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test, vi } from 'vitest';
 import { CAPTURED, mockRunner } from '../acp/fixture';
@@ -596,6 +596,12 @@ test('chat search finds inline and blob-held messages newest first, the migrated
   expect(await rpc(engine, 'chat.search', { sessionId: lead, query: '"*' })).toEqual({ matches: [], total: 0 });
 });
 
+/** Lead already offered to draft this project's modules, so its turns neither scan the repository nor add that question. */
+function alreadyInvited(conn: ReturnType<typeof testEngine>['conn']): void {
+  const state = { legacyChoice: null, startOnboarding: false, dismissedAt: null, completedAt: null, ownersInvitedItemId: 0 };
+  conn.transaction(() => writeOnboarding(conn, { state }));
+}
+
 test('a Lead reply or question marks its chat unread and is told once, stamped urgent for a question, reminder or report; reading moves forward only', async () => {
   const replies: Record<string, unknown>[][] = [
     [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Here is the plan.' } }],
@@ -623,6 +629,7 @@ test('a Lead reply or question marks its chat unread and is told once, stamped u
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
   })));
   made.push(engine);
+  alreadyInvited(engine.conn);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
   const ended = () => (engine.conn.prepare("SELECT count(*) AS n FROM turns WHERE state = 'done'").get() as { n: number }).n;
@@ -913,6 +920,7 @@ test('the Inbox says where each open question sits in its chat, and dismiss perm
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
   }));
   made.push(engine);
+  alreadyInvited(engine.conn);
   const { conn, blobs } = engine;
   const payloads = new ItemPayloads(conn, blobs, () => 100);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });

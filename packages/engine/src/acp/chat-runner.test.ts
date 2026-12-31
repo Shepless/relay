@@ -1,5 +1,5 @@
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type EngineToServer, type SessionId, type Subscription } from '@relay-v3/contract';
-import { EngineeringStandardsStore, OwnersStore, readOnboarding, migrate, openConnection, PROJECT_MIGRATIONS } from '@relay-v3/storage';
+import { EngineeringStandardsStore, OwnersStore, readOnboarding, writeOnboarding, migrate, openConnection, PROJECT_MIGRATIONS } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -112,11 +112,19 @@ function approvals({ conn, blobs, session }: Engine, repoDir: string) {
   };
 }
 
+/** Replaces the project's onboarding state: `invited` when Lead already offered to draft its modules, else still under way. */
+function seedOnboarding(conn: Engine['conn'], invited: boolean): void {
+  const state = { legacyChoice: null, startOnboarding: true, dismissedAt: null, completedAt: null, ...(invited ? { ownersInvitedItemId: 0 } : {}) };
+  conn.transaction(() => writeOnboarding(conn, { state }));
+}
+
 /**
  * A chat runner on `spawn` over an engine's database, as `main.ts` starts one (running
- * approved cards' commands in `repoDir` when given); `engine` is read once it runs.
+ * approved cards' commands in `repoDir` when given); `engine` is read once it runs. Its project was already offered a
+ * module draft, so no turn scans the repository for one; a test of that offer seeds its own onboarding.
  */
 function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], repoDir?: string, leases?: LeaseClient, assemble?: Parameters<typeof promptAssembler>[1], externalMcp?: ExternalMcp, now: () => number = () => 42): ChatRunner {
+  seedOnboarding(conn, true);
   return new ChatRunner({
     ...(repoDir ? { executeApproval: (sessionId: string, only?: ReadonlySet<number>) => executeApproval(approvals(engine(), repoDir), sessionId, only) } : {}),
     ...(leases ? { leases } : {}),
@@ -216,6 +224,7 @@ test('existing-project-one-time-prompt waits for approvals and an approved comma
     return { stopReason: 'end_turn' };
   });
   const engine = await liveEngine(live.spawn, 'opus', repoDir);
+  seedOnboarding(engine.conn, false);
 
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text: 'Check the build' });
   await engine.runner.sent(engine.lead);
@@ -272,6 +281,7 @@ test.each(['first message', 'approval answer', 'accepted invitation'])(
     return { stopReason: 'end_turn' };
   });
   const engine = await liveEngine(live.spawn, 'opus', repo);
+  seedOnboarding(engine.conn, false);
   const sessionId = engine.lead;
   const tools = composeTools(approvalTools({ ...approvals(engine, repo), post: engine.runner.post.bind(engine.runner) }));
   const caller = { role: 'lead', sessionId, dispatchId: null } as const;
