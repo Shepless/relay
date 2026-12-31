@@ -32,7 +32,11 @@ export class EngineeringStandardsStore {
       this.conn.prepare('DELETE FROM engineering_standards').run();
       this.conn.prepare(`INSERT INTO engineering_standards (position, do_text, dont_text)
         SELECT key, value ->> '$.do', value ->> '$.dont' FROM json_each(?)`).run(JSON.stringify(rows));
-      this.conn.prepare(`UPDATE ${this.settings} SET standards_rev = standards_rev + 1 WHERE id = 1`).run();
+      if (this.settings === 'settings') {
+        this.conn.prepare('UPDATE settings SET standards_rev = standards_rev + 1 WHERE id = 1').run();
+      } else {
+        this.conn.prepare('UPDATE project_settings SET standards_rev = standards_rev + 1 WHERE id = 1').run();
+      }
       this.conn.changed('engineering_standards', 0);
       return { rev: current.rev + 1, rows };
     });
