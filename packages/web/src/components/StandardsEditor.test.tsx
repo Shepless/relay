@@ -41,9 +41,9 @@ test('reorders and saves only complete project rows even over the combined token
   expect(document.querySelector('[role="region"]')).toBeNull();
 });
 
-test('a stale host save keeps the draft through a refresh until Discard loads the latest revision', async () => {
+test('a stale host draft requires review of each new revision before saving or can be discarded', async () => {
   const root = pageRoot();
-  const onSave = vi.fn().mockRejectedValue(new RpcFailure('conflict', 'Revision changed'));
+  const onSave = vi.fn().mockRejectedValueOnce(new RpcFailure('conflict', 'Revision changed'));
   const render = (rev: number, row: EngineeringStandard) => act(() =>
     root.render(<StandardsEditor saved={{ rev, rows: [row] }} onSave={onSave} />));
   render(1, original);
@@ -51,9 +51,24 @@ test('a stale host save keeps the draft through a refresh until Discard loads th
   await act(async () => button('Save').click());
   expect(onSave).toHaveBeenCalledWith({ expectedRev: 1, rows: [{ ...original, do: 'Local change' }] });
   expect(document.querySelector('[aria-label="Changes not saved"]')).not.toBeNull();
+  expect(button('Save').disabled).toBe(true);
   render(2, { ...original, do: 'Remote change' });
   expect(input('Do 1').value).toBe('Local change');
+  edit('Don’t 1', 'Local addition');
   expect(button('Save').disabled).toBe(true);
+  act(() => button('Review changes').click());
+  expect(button('Save').disabled).toBe(false);
+  render(3, { ...original, do: 'Another change' });
+  expect(button('Save').disabled).toBe(true);
+  act(() => button('Review changes').click());
+  const rows = [{ do: 'Local change', dont: 'Local addition' }];
+  onSave.mockResolvedValueOnce({ rev: 4, rows });
+  await act(async () => button('Save').click());
+  expect(onSave).toHaveBeenLastCalledWith({ expectedRev: 3, rows });
+  expect(document.querySelector('[role="region"]')).toBeNull();
+
+  edit('Do 1', 'Discard this');
+  render(5, { ...original, do: 'Remote change' });
   act(() => button('Discard').click());
   expect(input('Do 1').value).toBe('Remote change');
 });

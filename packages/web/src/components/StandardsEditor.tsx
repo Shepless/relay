@@ -93,20 +93,26 @@ function useStandards({ saved, inherited, disabled = false, onSave }: StandardsE
   const latest = saved.rev >= confirmed.rev ? saved : confirmed;
   const [draft, setDraft] = useState<{ base: Snapshot; entries: Entry[] } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [rejectedRev, setRejectedRev] = useState<number>();
   const [error, setError] = useState<string>();
   const nextKey = useRef<number>(ENGINEERING_LIMITS.standards);
   const entries = draft?.entries ?? latest.rows.map((row, key) => ({ row, key }));
   const base = draft?.base ?? latest;
-  const stale = base.rev !== latest.rev;
+  const canReview = base.rev !== latest.rev;
+  const stale = canReview || base.rev === rejectedRev;
   const locked = disabled || saving;
   const section = inherited ? 'Project standards' : 'Host standards';
   const { rows, meter, invalid } = validate(entries, inherited);
 
-  function update(next: Entry[]) {
+  function update(next: Entry[], revision = base) {
     setError(undefined);
-    const unchanged = next.length === base.rows.length && next.every(({ row }, i) =>
-      row.do === base.rows[i]?.do && row.dont === base.rows[i]?.dont);
-    setDraft(unchanged ? null : { base, entries: next });
+    const unchanged = next.length === revision.rows.length && next.every(({ row }, i) =>
+      row.do === revision.rows[i]?.do && row.dont === revision.rows[i]?.dont);
+    setDraft(unchanged ? null : { base: revision, entries: next });
+  }
+
+  function review() {
+    update(entries, latest);
   }
 
   function move(from: number, to: number) {
@@ -132,15 +138,20 @@ function useStandards({ saved, inherited, disabled = false, onSave }: StandardsE
       setConfirmed(await onSave({ expectedRev: base.rev, rows }));
       setDraft(null);
     } catch (failure) {
-      setError(failure instanceof RpcFailure && failure.code === 'conflict'
-        ? 'Standards changed. Your edits are still here.'
-        : messageOf(failure));
+      if (failure instanceof RpcFailure && failure.code === 'conflict') setRejectedRev(base.rev);
+      else setError(messageOf(failure));
     } finally {
       setSaving(false);
     }
   }
 
-  return { section, entries, locked, update, move, add, latest, stale, draft, saving, invalid, error, discard, save, meter };
+  return { section, entries, locked, update, move, add, latest, canReview, review, stale, draft, saving, invalid, error, discard, save, meter };
+}
+
+function saveMessage({ canReview, stale, error, invalid }: ReturnType<typeof useStandards>) {
+  if (canReview) return 'Compare the saved rows with your edits. Choose Review changes to keep your edits or Discard to load the saved rows.';
+  if (stale) return 'Standards changed. Waiting for the latest version.';
+  return error ?? invalid;
 }
 
 function EditableRows({ section, entries, locked, update, move, add }: ReturnType<typeof useStandards>) {
@@ -173,11 +184,11 @@ function EditableRows({ section, entries, locked, update, move, add }: ReturnTyp
   );
 }
 
-/** Mount once per scope. A refresh may update the saved copy, never the revision a draft started from. */
+/** Mount once per scope. Only explicit review advances a draft’s base revision. */
 export function StandardsEditor(props: StandardsEditorProps) {
   const { inherited, disabled = false } = props;
   const editor = useStandards(props);
-  const { section, latest, stale, draft, saving, invalid, error, discard, save, meter } = editor;
+  const { section, latest, stale, draft, saving, invalid, discard, save, meter } = editor;
   return (
     <section aria-label="Engineering standards" className="flex min-w-0 flex-col gap-2">
       <EditorHeading project={!!inherited} meter={meter} />
@@ -189,11 +200,17 @@ export function StandardsEditor(props: StandardsEditorProps) {
         </FlatGroup>
       )}
       <EditableRows {...editor} />
-      {stale && <FlatGroup label="Latest saved standards"><ReadOnlyRows rows={latest.rows} /></FlatGroup>}
+      {editor.canReview && (
+        <FlatGroup label="Latest saved standards" actions={
+          <Button size="sm" disabled={editor.locked} onClick={editor.review}>Review changes</Button>
+        }>
+          <ReadOnlyRows rows={latest.rows} />
+        </FlatGroup>
+      )}
       {disabled && <p className="px-4 text-xs text-muted-foreground md:px-0">Read-only. Reconnect to edit standards.</p>}
       {!inherited && <GuideIndex />}
       <SaveBar sections={draft ? [section] : []} saving={saving} invalid={disabled || stale || !!invalid}
-        error={stale ? 'Standards changed. Your edits are still here. Discard to load the latest version.' : error ?? invalid}
+        error={saveMessage(editor)}
         onDiscard={discard} onSave={save} />
     </section>
   );
