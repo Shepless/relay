@@ -52,7 +52,7 @@ const ownerPath = refine(line(), (path) => {
 
 // An open parenthesis protects calls with any arguments. Closed parentheses mean zero arguments.
 const call = /^(?:new )?[\p{ID_Start}_$][\p{ID_Continue}$]*(?:(?:\.|::)[\p{ID_Start}_$][\p{ID_Continue}$]*)*\(\)?$/u;
-const moduleImport = /^import @?[\w-]+(?:[./:-][\w-]+)*$/;
+const moduleImport = /^import @?\w+(?:[./:-]\w+)*$/;
 const pattern = refine(line(160), (text) =>
   call.test(text) || moduleImport.test(text) ? null : 'expected a call such as fetch( or an import such as import node:fs');
 

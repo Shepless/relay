@@ -47,7 +47,9 @@ test('owner-validation accepts literal calls and imports and rejects unsafe or a
     expect(valid({ paths: ['src/', path] }), path).toBe(false);
     expect(valid({ pureRoots: [{ ...root, path }] }), path).toBe(false);
   }
-  for (const value of ['', '.*', '/foo/i', 'a..b(', 'fetch(x)', 'import ', 'import fs.*', 'new (']) {
+  const hyphenated = 'import ' + 'a-'.repeat(75) + 'b';
+  expect(valid({ protectedPatterns: [hyphenated] })).toBe(true);
+  for (const value of ['', '.*', '/foo/i', 'a..b(', 'fetch(x)', 'import ', 'import fs.*', 'import ---', hyphenated + ';', 'new (']) {
     expect(valid({ protectedPatterns: [value] }), value).toBe(false);
     expect(valid({ pureRoots: [{ ...root, forbiddenPatterns: [value] }] }), value).toBe(false);
   }
