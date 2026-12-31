@@ -5,7 +5,8 @@
 // again as a new attempt not charged to the step's retries, under the release's `idempotency_key`, so a publish is
 // never repeated.
 import type { Workflow, WorkflowStep } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import type { Listeners } from '../events/subscription';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { PublishAdapter } from './publish';
 import { applyImageOverrides, computePublishPlan, type GateFacts, type ImageOverrides, type PublishPlan } from './publish-plan';
@@ -43,8 +44,8 @@ export interface ReleaseRunnerOptions {
   readonly conn: SqlConnection;
   readonly adapters: ReleaseAdapters;
   readonly now?: () => number;
-  /** Told once, right after the transaction that releases a release commits, with the release as released and the milestones it finished. */
-  readonly onReleased?: (release: ReleaseRow, milestoneIds: readonly string[]) => void;
+  readonly blobs?: BlobStore;
+  readonly listeners?: Listeners;
 }
 
 /** Where a release stands after one `advance`. `waiting`: at its gate, for the owner's go. */
@@ -111,8 +112,10 @@ export class ReleaseRunner {
     const attempts = this.store.attempts(runId);
     const step = nextStep(workflow, attempts);
     if (!step) {
-      const finished = this.conn.transaction(() => this.store.release(release, runId, this.now()));
-      this.options.onReleased?.(this.load(releaseId), finished);
+      if (!workflow.steps.some(s => s.enabled && s.adapter === PUBLISH_ADAPTER && attempts.get(s.step_name)?.outcome === 'succeeded')) {
+        throw new Error('Cannot ship a release without a successful publish');
+      }
+      this.store.release(release, runId, this.now(), this.options.blobs, this.options.listeners);
       return { status: 'done' };
     }
     if (step.step_type === 'gate') return this.enterGate(release, runId, step, attempts.get(step.step_name));

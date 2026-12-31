@@ -207,10 +207,8 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
       publish: { publish: ({ version }: { version: string }) => (published.push(version), Promise.resolve({ version, commitId: null })) },
     },
   };
-  const mailed: string[] = [];
-  let milestonesCompleted = 0;
   const pipeline = new PipelineCoordinator({
-    conn, blobs, snapshots, onMail: (sessionId) => mailed.push(sessionId), onMilestoneCompleted: () => { milestonesCompleted += 1; }, ...wired,
+    conn, blobs, snapshots, ...wired,
     ...(existsSync(join(dir, 'worker-jobs')) ? { remoteJobsDir: join(dir, 'worker-jobs') } : {}),
     // Only GitHub is stood in for: the live landing adapters' git work is real.
     ...(github && 'milestoneLanding' in wired ? { milestoneLanding: { ...wired.milestoneLanding, run: github } } : {}),
@@ -241,7 +239,7 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
     sessions.splice(sessions.indexOf(session), 1);
     crashed.push(conn);
   };
-  return { conn, blobs, session, pipeline, sent, calls, published, mailed, milestonesCompleted: () => milestonesCompleted, connect, view, crash, repo: wired.repo, heard: wired.heard };
+  return { conn, blobs, session, pipeline, sent, calls, published, connect, view, crash, repo: wired.repo, heard: wired.heard };
 }
 
 /**
@@ -291,6 +289,7 @@ describe('Work mutations run live through relay-engine', () => {
     await until(() => releaseState(e) === 'released');
 
     expect(e.published).toEqual(['1.0.0']);
+    expect(pipelineFacts(e.conn).filter(row => row.kind === 'release.shipped')).toHaveLength(1);
     expect(state(e, 's1')).toBe('released');
     await until(() => (e.view('releases') as { releases: { state: string }[] }).releases[0]?.state === 'released');
     expect(e.view('plan')).toMatchObject({ milestones: [{ status: 'shipped', slices: [{ sliceId: ids.s1, state: 'released' }] }] });
@@ -335,7 +334,7 @@ describe('Work mutations run live through relay-engine', () => {
     await until(() => state(e, 's1') === 'completed', true);
     expect(releaseState(e)).toBeUndefined();
     // No release opens under the manual cadence, yet the milestone's last slice landing still finishes it.
-    await until(() => e.milestonesCompleted() === 1, true);
+    expect(pipelineFacts(e.conn)).toContainEqual({ kind: 'milestone.target_reached', subject: M1, scope: null });
 
     await expect(rpc(e, 'release.cut', { version: 'next' })).rejects.toThrow('not a semver version');
     expect(releaseState(e)).toBeUndefined();
@@ -478,7 +477,6 @@ describe('Work mutations run live through relay-engine', () => {
     e.conn.prepare("UPDATE slices SET state = 'completed', pr_state = 'merged', landed_branch = 'main' WHERE id = ?").run(ids.s1);
     // Its PR and its milestone's landing reported in one sync finish the milestone once.
     e.pipeline.pullRequestsMerged({ sliceIds: [ids.s1], milestoneIds: [M1] });
-    expect(e.milestonesCompleted()).toBe(1);
     await until(() => releaseState(e) === 'awaiting_gate', true);
     expect(e.conn.prepare('SELECT milestone_id AS milestoneId FROM releases').get()).toEqual({ milestoneId: M1 });
   });
@@ -1135,7 +1133,7 @@ describe('liveAdapters', () => {
     expect(await rpc(e, 'release.landMilestone', { milestoneId: M1 as never })).toEqual({ mode: 'direct', prUrl: null, prNumber: null });
     expect([read(e.repo, 'm.txt'), sh(e.repo, 'log', '-1', '--format=%s', 'main'), sh(e.repo, 'branch', '--list', branch)]).toEqual(['m', 'milestone work', '']);
     expect(e.conn.prepare('SELECT landed_branch AS landed FROM slices WHERE id = ?').get(ids.s1)).toEqual({ landed: 'main' });
-    expect(e.milestonesCompleted()).toBe(1);
+    expect(pipelineFacts(e.conn).filter(row => row.kind === 'milestone.target_reached')).toHaveLength(1);
     await until(() => releaseState(e) === 'awaiting_gate', true);
     expect(e.conn.prepare('SELECT milestone_id AS milestoneId FROM releases').get()).toEqual({ milestoneId: M1 });
   });
@@ -1184,14 +1182,12 @@ describe('liveAdapters', () => {
     const started = { mode: 'direct', started: true, prUrl: null, prNumber: null };
     expect(await rpc(e, 'release.landMilestone', { milestoneId: M1 as never, async: true })).toEqual(started);
     expect(await rpc(e, 'release.landMilestone', { milestoneId: M1 as never, async: true })).toEqual(started);
-    expect(e.mailed).toEqual([]);
     const joined = rpc(e, 'release.landMilestone', { milestoneId: M1 as never });
     if (status === 'failed') await expect(joined).rejects.toThrow('Tests failed after rebasing');
     else await joined;
 
     expect(e.conn.prepare('SELECT landing_status AS status, landing_message AS message FROM milestones WHERE id = ?').get(M1))
       .toEqual({ status, message: expect.stringMatching(outcome) as string });
-    expect(e.mailed).toEqual([]);
     expect(e.conn.prepare('SELECT 1 FROM agent_mail').all()).toEqual([]);
   });
 
@@ -1212,7 +1208,7 @@ describe('liveAdapters', () => {
     const land = (mode: 'direct' | 'pull_request') => rpc(e, 'release.landMilestone', { milestoneId: M1 as never, mode, async: true });
     const opened = { mode: 'pull_request', prUrl: 'https://github.com/o/r/pull/5', prNumber: 5 };
     expect(await Promise.all([land('pull_request'), land('direct')])).toEqual([opened, opened]);
-    expect(e.mailed).toEqual([]);
+    expect(e.conn.prepare('SELECT 1 FROM agent_mail').all()).toEqual([]);
   });
 
   /** GitHub reporting pull request 5 merged, as the `main` and the milestone branch in `at.repo` stand. */
@@ -1514,7 +1510,6 @@ describe('liveAdapters', () => {
     expect(mail[0]!.body).toContain('Slice s1');
     expect(mail[0]!.body).toContain('completed');
     expect(mail[0]!.body).toContain('deadbeef1234');
-    expect(e.mailed).toEqual([]);
   });
 });
 
@@ -1549,7 +1544,6 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
     await finished('s1');
 
     expect(mail()).toEqual([]);
-    expect(e.mailed).toEqual([]);
   });
 
   test('a quick task Lead queued mails Lead when it completes, with the summary of a batch it ends', async () => {
@@ -1561,7 +1555,6 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
 
     const first = expect.stringMatching(/^Slice "Slice s1" completed in \w+\.$/) as string;
     expect(mail()).toEqual([first]);
-    expect(e.mailed).toEqual([]);
 
     // s2 leaves its milestone with nothing to do, which is news of its own; the batch then ends on the task.
     await build(['s2', 's3']);
@@ -1611,7 +1604,6 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
       ...names.map(() => 'slice.completed'),
     ]);
     expect(e.conn.prepare("SELECT count(*) AS n FROM event_deliveries WHERE listener = 'lead'").get()).toEqual({ n: 1 });
-    expect(e.mailed).toEqual([]);
   });
 
   test('owner and Lead queues close independently', async () => {
@@ -1680,7 +1672,6 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
       await remove(e, 's3');
 
       expect(mail()).toEqual(notes ? [expect.stringMatching(/Your queued batch has finished in \w+: 2 done, 0 held, 1 put back\.$/) as string] : []);
-      expect(e.mailed).toEqual([]);
     }
   });
 
@@ -1726,7 +1717,6 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
     await e.pipeline.handlers['pipeline.stop']({ target: 'slice', sliceId: ids.s3 as never, actor: 'lead' });
 
     expect(mail()).toEqual([expect.stringContaining(`2 done, 1 held, 0 put back.\nHeld: Slice s3 (${ids.s3}): Stopped by Lead`)]);
-    expect(e.mailed).toEqual([]);
   });
 });
 

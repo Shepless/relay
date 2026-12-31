@@ -591,10 +591,12 @@ test('a committed completion wakes the primary once and leaves legacy reports as
   } });
   conn.db.exec("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES ('lead', 'report', 'Legacy', 1)");
   scheduler.recover();
-  dispatcher.start();
 
   await pipeline.handlers['pipeline.build']({ target: 'slice', sliceId: 's1' as SliceId, leadSessionId: 'lead' as SessionId });
   await settle(() => sliceRow(conn, 's1').state === 'completed');
+  expect(woken).toEqual([]);
+  expect(conn.prepare("SELECT state FROM event_deliveries WHERE listener = 'lead'").all()).toEqual([{ state: 'pending' }]);
+  dispatcher.start();
   await settle(() => woken.length === 1);
   expect(conn.prepare("SELECT ended_at IS NOT NULL AS closed FROM runs WHERE slice_id = 's1'").get()).toEqual({ closed: 1 });
   expect(woken).toEqual([expect.stringContaining('[report from Relay] Slice "Parser" completed')]);

@@ -2,13 +2,14 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { isId, plainLabel, problem, type EngineToServer, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SliceId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import { EfficiencyStore, readProjectChecks, moveLinkToPlan, RevisionConflict, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { EfficiencyStore, readProjectChecks, moveLinkToPlan, RevisionConflict, RoadmapStore, BlobStore, type SqlConnection } from '@relay-v3/storage';
+import type { Listeners } from '../events/subscription';
 import { clearJobRefs } from '../git/bundle';
 import type { MergeQueue } from '../git/merge-queue';
 import { landMilestoneBranch, prepareTargets, syncOpenPrStates, type PrSync, type MergedPullRequests, type WaitingPullRequest } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
 import type { ImageOverrides } from '../release/publish-plan';
-import type { ReleaseAdapters, ReleaseRunnerOptions } from '../release/runner';
+import type { ReleaseAdapters } from '../release/runner';
 import { preflight } from '../routing/router';
 import { parallelSlicesOf, type Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
@@ -34,6 +35,7 @@ export interface CoordinatorOptions {
   readonly mergeQueue: Pick<MergeQueue, 'setScheduler' | 'resume' | 'awaitsSharedCheck'>;
   readonly worktrees: Pick<Worktrees, 'project' | 'recover' | 'removeForRun' | 'buildFor' | 'mergedBuildOf' | 'stopMilestoneSetups'>;
   readonly release: ReleaseAdapters;
+  readonly listeners?: Listeners;
   /** Where remote jobs stage their files; with it, starting clears what a killed engine's jobs left behind. */
   readonly remoteJobsDir?: string;
   /** What landing a milestone's own branch needs (its worktrees, git and a retest); without it `release.landMilestone` is refused. */
@@ -42,17 +44,10 @@ export interface CoordinatorOptions {
   readonly snapshots: () => Snapshots;
   /** Where a large Lead mail body is kept (main.ts always gives it). */
   readonly blobs?: Pick<BlobStore, 'put'>;
-  readonly onMail?: (sessionId: string) => void;
   /** Playbook runs (thinking workflows run once outside any slice): started, stopped, resumed, reaped and drained with the pipeline. */
   readonly playbooks?: Pick<PlaybookRunner, 'run' | 'owns' | 'stop' | 'resolveGate' | 'resume' | 'abort' | 'close'>;
   /** Replay A/B tests (a challenger replayed on completed slices outside any slice's run): started, stopped, resumed, reaped and drained with the pipeline. */
   readonly abTests?: Pick<AbTestRunner, 'handle' | 'owns' | 'stop' | 'resume' | 'abort' | 'close'>;
-  /** Told once each milestone release is released, right after that commits (the `release_shipped` triggers fire on it). */
-  readonly onReleased?: ReleaseRunnerOptions['onReleased'];
-  /** Told whenever a slice or milestone lands/completes, so background zero-token architecture scans stay fresh. */
-  readonly onMerged?: () => void;
-  /** Told when a milestone's last slice lands, so a schedule that audits on milestone completion can start. */
-  readonly onMilestoneCompleted?: () => void;
   readonly now?: () => number;
   readonly watchdogIntervalMs?: number;
 }
@@ -249,7 +244,8 @@ export class PipelineCoordinator {
     });
     this.releases = new Releases({
       conn, adapters: options.release, repoDir: () => options.worktrees.project.repoDir, now: this.now, workflows: () => options.snapshots().workflows?.workflows,
-      ...(options.onReleased ? { onReleased: options.onReleased } : {}),
+      ...(options.listeners ? { listeners: options.listeners } : {}),
+      ...(options.blobs instanceof BlobStore ? { blobs: options.blobs } : {}),
     });
     this.runtime = new RuntimeStore(conn);
     this.sideRuns = [options.playbooks, options.abTests].filter((side) => side !== undefined);
@@ -993,22 +989,17 @@ export class PipelineCoordinator {
 
   private async completed(sliceId: string): Promise<void> {
     // Observe the committed edge. A later PR may change readiness while the worktree is being removed.
-    const result = this.conn.prepare(`SELECT p.run_id AS runId, r.id AS pending, e.event_id AS reached
+    const result = this.conn.prepare(`SELECT p.run_id AS runId, r.id AS pending
       FROM slices s JOIN pipeline_runtime p ON p.slice_id = s.id
       LEFT JOIN releases r ON r.id = s.release_id AND r.state = 'pending'
-      LEFT JOIN domain_events e ON e.kind = 'milestone.target_reached' AND e.subject = s.milestone_id AND e.occurrence = p.run_id
       WHERE s.id = ?`).get(sliceId);
     if (result?.pending) this.prepareRelease(String(result.pending));
     if (result?.runId) await this.options.worktrees.removeForRun(String(result.runId));
-    if (result?.reached) this.options.onMilestoneCompleted?.();
-    this.options.onMerged?.();
   }
 
   /** Only drive a release after its landing transaction has committed. */
   readonly pullRequestsMerged = (merged: MergedPullRequests, effects: ReturnType<typeof prepareTargets> = this.readyAfterMerge(merged)): void => {
     if (effects.releaseId) this.prepareRelease(effects.releaseId);
-    if (effects.reached.length) this.options.onMilestoneCompleted?.();
-    this.options.onMerged?.();
   };
 
   private readyAfterMerge({ sliceIds, milestoneIds }: MergedPullRequests) {

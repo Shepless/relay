@@ -2,8 +2,11 @@
 // release run linked by `runs.release_id` with the workflow snapshot it started on, and that run's step dispatches.
 // Every write runs inside the caller's `BEGIN IMMEDIATE`; nothing a resumed release needs lives only in memory.
 import { assertTransition, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import { OPEN_RELEASE, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, DomainEventsStore, OPEN_RELEASE } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import type { Listeners } from '../events/subscription';
+import { triggerReceiver, type ProjectConnection } from '../events/listeners';
 import { rollUpTurns } from '../pipeline/runtime';
 import { applyImageOverrides, validateImageOverrides, type ImageOverrides, type PublishedImage, type PublishPlan } from './publish-plan';
 
@@ -256,9 +259,10 @@ const READ_TARGET = 'SELECT target FROM releases WHERE id = ?';
 /** Moves the release's slices (`releaseMembers`) to `released`. */
 const RELEASE_SLICES = `UPDATE slices SET state = 'released', release_id = ?1, updated_at = ?2
   WHERE id IN (${releaseMembers('?1')}) RETURNING id`;
-/** Of the milestones the moved slices (`?1`, a JSON array) belong to, those now wholly released; a standalone quick task has none. */
-const FINISHED_MILESTONES = `SELECT DISTINCT s.milestone_id AS id FROM slices AS s WHERE s.id IN (SELECT value FROM json_each(?1))
-  AND s.milestone_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM slices AS o WHERE o.milestone_id = s.milestone_id AND o.state <> 'released')`;
+const FINISHED_MILESTONES = `WITH members(id) AS MATERIALIZED (${releaseMembers('?1')})
+  SELECT s.milestone_id AS id FROM slices AS s WHERE s.id IN members AND s.milestone_id IS NOT NULL
+  GROUP BY s.milestone_id HAVING NOT EXISTS (SELECT 1 FROM slices AS o WHERE o.milestone_id = s.milestone_id
+    AND o.state <> 'released' AND o.id NOT IN members) ORDER BY s.milestone_id`;
 
 const RELEASE_EVENTS = `INSERT INTO pipeline_events (slice_id, run_id, kind, from_state, to_state, at)
   SELECT value, ?2, 'released', 'completed', 'released', ?3 FROM json_each(?1)`;
@@ -296,7 +300,7 @@ function publishedStatusMap(raw: string | null): Map<string, string> | null {
 }
 
 export class ReleaseStore {
-  constructor(private readonly conn: SqlConnection) {}
+  constructor(private readonly conn: ProjectConnection) {}
 
   /** A slice completion or a whole milestone landing can qualify one train in the caller's transaction. */
   sync(source: ReleaseSource, target: string, at: number): string | null {
@@ -608,20 +612,43 @@ export class ReleaseStore {
     return ended;
   }
 
-  /**
-   * Ends the run and the release, and moves every slice it ships to `released`. Answers the milestones that left
-   * with it, those now wholly released.
-   */
-  release(release: ReleaseRow, runId: string, at: number): string[] {
+  /** Stage large trains before taking the write lock. Recheck their membership under the lock. */
+  release(release: ReleaseRow, runId: string, at: number, blobs?: BlobStore, listeners?: Listeners): string[] {
+    const { conn } = this;
+    if (!blobs && !conn.db.isTransaction) return conn.transaction(() => this.release(release, runId, at, blobs, listeners));
+    const finished = () => (conn.prepare(FINISHED_MILESTONES).all(release.id) as { id: string }[]).map(row => row.id);
+    const milestoneIds = finished();
+    const events = new DomainEventsStore(conn, blobs ?? new BlobStore(tmpdir(), 0));
+    const fact = {
+      kind: 'release.shipped', subject: release.id, occurrence: 'ship', occurredAt: at, schemaVersion: 1,
+      payload: { milestoneIds, version: release.version },
+    } as const;
+    const commit = (record: (targets: Parameters<DomainEventsStore['record']>[1]) => string) => {
+      const targets = [...(conn[triggerReceiver]?.receiver.targets('release_shipped') ?? [])];
+      const configRevision = listeners?.get('audit:release_shipped')?.revision('architecture') ?? null;
+      if (configRevision !== null) targets.push({ listener: 'audit:release_shipped', destination: 'architecture', configRevision });
+      record(targets);
+      this.finish(release, runId, at);
+      return milestoneIds;
+    };
+    if (conn.db.isTransaction) return commit(targets => events.record(fact, targets));
+    const source = { expected: JSON.stringify(milestoneIds), current: () => JSON.stringify(finished()) };
+    return events.withPrepared(fact, source, record => conn.transaction(() => commit(record)));
+  }
+
+  private finish(release: ReleaseRow, runId: string, at: number): void {
     assertTransition('completed', 'released');
     const moved = (this.conn.prepare(RELEASE_SLICES).all(release.id, at) as { id: string }[]).map(({ id }) => id);
     const movedJson = JSON.stringify(moved);
     this.conn.prepare(RELEASE_EVENTS).run(movedJson, runId, at);
     for (const id of moved) this.conn.changed('slices', id);
-    this.conn.prepare(`UPDATE releases SET state = 'released', released_at = ?1, updated_at = ?1,
-      data_json = json_remove(${DATA}, '$.publishPhase', '$.publishDetail') WHERE id = ?2`).run(at, release.id);
+    const result = this.conn.prepare(`UPDATE releases SET state = 'released', released_at = ?1, updated_at = ?1,
+      data_json = json_remove(${DATA}, '$.publishPhase', '$.publishDetail')
+      WHERE id = ?2 AND released_at IS NULL AND idempotency_key = ?3 AND version IS ?4`)
+      .run(at, release.id, release.idempotencyKey, release.version);
+    if (!result.changes) throw new Error('Release changed before shipment');
     this.conn.prepare("UPDATE runs SET state = 'completed', ended_at = ?1, updated_at = ?1 WHERE id = ?2").run(at, runId);
     this.conn.changed('releases', release.id);
-    return (this.conn.prepare(FINISHED_MILESTONES).all(movedJson) as { id: string }[]).map(({ id }) => id);
+    this.conn.changed('runs', runId);
   }
 }

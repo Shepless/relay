@@ -9,10 +9,8 @@ import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { CAPTURED, mockRunner } from '../acp/fixture';
 import { copyEmptyGitRepo, testWorktrees } from '../git/fixture';
-import { MergeQueue } from '../git/merge-queue';
 import { LeaseError } from '../pipeline/containment';
-import { PipelineCoordinator } from '../pipeline/coordinator';
-import { addSlice, scriptedAdapters, testProject } from '../pipeline/fixture';
+import { testProject } from '../pipeline/fixture';
 import { ChatReads } from '../views/chat-reads';
 import { assemblePrompt, promptAssembler } from '../files/prompt';
 import { ReminderEngine } from '../pipeline/reminders';
@@ -352,11 +350,9 @@ test('a Deep audit does not redraw an unchanged map that holds no journeys', asy
   expect(passes).not.toContain('map');
 });
 
-test('PipelineCoordinator schedules a scan on a merged slice without losing an in-flight review', async () => {
+test('a committed merge schedules a scan without losing an in-flight review', async () => {
   const { root, repoDir, conn, firstCommit } = makeFixture();
-  const worktrees = testWorktrees(conn, root, repoDir);
-  addSlice(conn, 'merged', 'completed');
-  addSlice(conn, 'pending', 'planned');
+  const events = new DomainEventsStore(conn, new BlobStore(join(root, 'blobs')));
   let tick = 1000;
   const service = new ArchitectureService({
     conn, repoDir, now: () => ++tick, debounceMs: 10,
@@ -366,20 +362,14 @@ test('PipelineCoordinator schedules a scan on a merged slice without losing an i
       git(repoDir, 'add', '.');
       git(repoDir, 'commit', '-m', 'merged slice');
       const saved = nextChange(conn, 'architecture_snapshots');
-      pipeline.pullRequestsMerged({ sliceIds: ['merged'], milestoneIds: [] });
+      conn.transaction(() => events.record({ kind: 'pr.merged', subject: '5', occurrence: 'merge',
+        occurredAt: tick, schemaVersion: 1, payload: { target: 'main' } }, []));
       vi.advanceTimersByTime(10);
       await saved;
       return { model: 'claude/sonnet', text: JSON.stringify({ systemSummary: 'Shows pages and checks logins.', roles: webRoles, parts: { 'packages/web': { summary: 'Pages' } } }) };
     },
   });
-  const unused = async (): Promise<never> => { throw new Error('No release expected'); };
-  const pipeline = new PipelineCoordinator({
-    conn, worktrees, steps: scriptedAdapters().adapters,
-    mergeQueue: new MergeQueue({ conn, worktrees, retest: unused }),
-    release: { notes: unused, check: unused, publish: { publish: unused } },
-    settled: async () => {}, snapshots: () => ({ workflows: null, quota: null, config: null }),
-    onMerged: () => service.scheduleScan(),
-  });
+  service.start();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
     const result = await service.analyze();
@@ -390,7 +380,6 @@ test('PipelineCoordinator schedules a scan on a merged slice without losing an i
     expect((await service.scan()).reviewCommitId).toBe(firstCommit);
   } finally {
     vi.useRealTimers();
-    await pipeline.close();
     await service.close();
   }
 });
@@ -446,7 +435,7 @@ async function reviewedProject(
       return create(...args);
     });
   };
-  return { service, conn, repoDir, prompts, clock, merge, statuses, whilePlanning, worktrees: deps.worktrees };
+  return { service, conn, repoDir, prompts, clock, merge, statuses, whilePlanning, ...deps };
 }
 
 test('merges start at most one deep AI refresh a day, only while the toggle is on, and a scan re-checks quotes for free', async () => {
@@ -520,7 +509,11 @@ test('between daily audits, a merge touching a flagged finding starts one scoped
 });
 
 test('a chosen schedule starts the Deep audit on its clock or event, never on a merge, and skips for free when no source changed', async () => {
-  const { service, prompts, clock, merge } = await reviewedProject(async () => NO_QUALITY, () => [], 'resolved');
+  let started: ReturnType<typeof runnerEntry> | undefined;
+  const { service, prompts, clock, merge, conn, blobs } = await reviewedProject(async () => {
+    started?.entered();
+    return NO_QUALITY;
+  }, () => [], 'resolved');
   const DAY = 86_400_000;
   const lastAt = async () => (await service.get()).lastAutoRefreshAt;
   /** A due run, retried while the last audit may still be closing out (which defers it to the next tick). */
@@ -529,16 +522,6 @@ test('a chosen schedule starts the Deep audit on its clock or event, never on a 
     // Each try settles once the run it started ends.
     await eventually(async () => { await service.runDueSchedule(); expect(await lastAt()).not.toBe(before); });
   };
-  /** `event` starts an audit that asks the AI again, once `other` started nothing. */
-  const audits = async (event: 'release_shipped' | 'milestone_completed', other: typeof event) => {
-    const ran = prompts.length;
-    await service.onEvent(other);
-    expect(prompts).toHaveLength(ran);
-    const before = await lastAt();
-    await eventually(async () => { await service.onEvent(event); expect(await lastAt()).not.toBe(before); });
-    expect(prompts.length).toBeGreaterThan(ran);
-  };
-
   await service.setSchedule({ mode: 'daily', hour: 3, minute: 0 });
   expect(await service.get()).toMatchObject({ schedule: { mode: 'daily', hour: 3, minute: 0 }, nextRunAt: expect.any(Number), autoRefresh: true });
   await merge({ [LOGIN]: 'export const login = 1;\n' });
@@ -563,13 +546,27 @@ test('a chosen schedule starts the Deep audit on its clock or event, never on a 
   await runDue();
   expect(prompts.length).toBeGreaterThan(ran);
 
-  await service.setSchedule({ mode: 'event', event: 'release_shipped' });
-  await merge({ [LOGIN]: 'export const login = 3;\n' });
-  await audits('release_shipped', 'milestone_completed');
-
+  const routes = listeners(conn, blobs, service);
+  const store = new DomainEventsStore(conn, blobs);
+  const destination = 'architecture';
   await service.setSchedule({ mode: 'event', event: 'milestone_completed' });
-  await merge({ [LOGIN]: 'export const login = 4;\n' });
-  await audits('milestone_completed', 'release_shipped');
+  await merge({ [LOGIN]: 'export const login = 3;\n' });
+  expect(routes.get('audit:release_shipped')!.revision(destination)).toBeNull();
+  const listener = 'audit:milestone_completed';
+  const configRevision = routes.get(listener)!.revision(destination)!;
+  started = runnerEntry();
+  const id = conn.transaction(() => store.record({
+    kind: 'milestone.target_reached', subject: 'm1', occurrence: 'run', occurredAt: clock.now, schemaVersion: 1, payload: { target: 'main' },
+  }, [{ listener, destination, configRevision }]));
+  const dispatcher = new EventDispatcher(conn, blobs, routes);
+  dispatcher.start();
+  try {
+    await started.started;
+    expect(conn.prepare('SELECT state FROM event_deliveries WHERE event_id = ?').get(id)).toEqual({ state: 'delivered' });
+    await service.analyze();
+  } finally {
+    await dispatcher.drain();
+  }
 
   await service.setSchedule({ mode: 'manual' });
   expect(await service.get()).toMatchObject({ autoRefresh: false, nextRunAt: null });
@@ -1482,7 +1479,7 @@ function architectureReader(
   seedPrimaryLead(conn, 'lead', { model: 'opus' });
   const handlers = architectureHandlers(service);
   const assembled = assembleLeadTools({
-    reminders: new ReminderEngine({ conn, blobs: new BlobStore(join(root, 'blobs')), onMail: () => undefined, now: () => 1 }),
+    reminders: new ReminderEngine({ conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 1 }),
     architecture: service,
     conn, blobs: new BlobStore(join(root, 'blobs')), repoDir, recordsDir, post: () => true,
     snapshots: () => ({ workflows: null, quota: null, config: null }), now: () => 1,

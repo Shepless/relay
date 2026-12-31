@@ -4,7 +4,7 @@
 import type { Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { savedReleaseTarget, syncTargetReady } from '../events/milestones';
-import { ReleaseRunner, type ReleaseAdapters, type ReleaseRunnerOptions } from '../release/runner';
+import { ReleaseRunner, type ReleaseRunnerOptions } from '../release/runner';
 import { hasOverwriteWarnings, hasProbeErrors, type ImageOverrides } from '../release/publish-plan';
 import { ReleaseStore } from '../release/store';
 import { ownerVersion } from '../release/version';
@@ -14,16 +14,12 @@ const BY_ITSELF = "SELECT release_policy = 'auto_on_milestone' AS byItself FROM 
 const NOT_YET = `SELECT json_extract(CASE WHEN json_valid(data_json) THEN data_json ELSE '{}' END, '$.notYet') AS notYet
   FROM releases WHERE id = ?`;
 
-interface ReleasesOptions {
-  readonly conn: SqlConnection;
-  readonly adapters: ReleaseAdapters;
+interface ReleasesOptions extends ReleaseRunnerOptions {
   /** The repository whose tags an owner's chosen version must not collide with; without it no version can be chosen. */
   readonly repoDir?: () => string;
   /** The host's workflows, as it last sent them: the release runs on the one of kind `release`. */
   readonly workflows: () => readonly Workflow[] | undefined;
   readonly now: () => number;
-  /** Told once each release is released, right after that commits, with the milestones it finished. */
-  readonly onReleased?: ReleaseRunnerOptions['onReleased'];
 }
 
 export class Releases {
@@ -33,8 +29,7 @@ export class Releases {
 
   constructor(private readonly options: ReleasesOptions) {
     this.conn = options.conn;
-    const { conn, adapters, now, onReleased } = options;
-    this.runner = new ReleaseRunner({ conn, adapters, now, ...(onReleased ? { onReleased } : {}) });
+    this.runner = new ReleaseRunner(options);
     this.store = new ReleaseStore(options.conn);
   }
 

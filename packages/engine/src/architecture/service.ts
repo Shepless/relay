@@ -488,6 +488,7 @@ export class ArchitectureService {
   private scheduleTimer: NodeJS.Timeout | undefined;
   private readonly versionChecked = new Set<ArchitectureWindowDays>();
   private checking: CheckingProgress = idleChecking();
+  private stopScanInvalidation: (() => void) | undefined;
   private started = false;
   private closed = false;
 
@@ -590,13 +591,6 @@ export class ArchitectureService {
         }
       },
     };
-  }
-
-  /** The existing producers call this until the engine switches to the outbox subscriptions in D22. */
-  onEvent(event: 'release_shipped' | 'milestone_completed'): Promise<void> {
-    const { schedule } = readAuditScheduleConfig(this.options.conn);
-    if (schedule.mode !== 'event' || schedule.event !== event) return Promise.resolve();
-    return this.runScheduledAudit(DEFAULT_WINDOW_DAYS);
   }
 
   /** Runs every audit a time-based schedule has made due; the periodic timer calls it, and `start` once to catch up.
@@ -769,6 +763,12 @@ export class ArchitectureService {
   start(): void {
     if (this.started || !this.isOpen()) return;
     this.started = true;
+    const { conn } = this.options;
+    // Invalidate the cached map only for committed changes to the target branch.
+    this.stopScanInvalidation = conn.onChange?.(({ table, entityId }) => {
+      if (table === 'domain_events' && conn.prepare(`SELECT 1 FROM domain_events WHERE event_id = ?
+        AND kind IN ('slice.completed', 'milestone.landed', 'pr.merged')`).get(entityId)) this.onPostMerge();
+    });
     this.syncScheduleTimer();
     void this.runDueSchedule();
   }
@@ -899,6 +899,7 @@ export class ArchitectureService {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.stopScanInvalidation?.();
     clearInterval(this.scheduleTimer);
     this.scheduleTimer = undefined;
     for (const timer of this.scanTimers.values()) clearTimeout(timer);

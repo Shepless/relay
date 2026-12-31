@@ -5,6 +5,11 @@ import { join } from 'node:path';
 import { commit, sh, tempRepo } from '../git/fixture';
 import { commandPublisher, gitTagPublisher, reconcileAfterRestart, registryPublisher, ReleaseRunner, ReleaseStore, type ReleaseAdapters } from '../index';
 import { addSlice, plainConnection, testClock, testProject, workflow } from '../pipeline/fixture';
+import { BlobStore } from '@relay-v3/storage';
+import { ArchitectureService } from '../architecture/service';
+import { listeners } from '../events/listeners';
+import { setArchitectureEnabled, setAuditSchedule } from '../architecture/store';
+import { TriggerEngine } from '../pipeline/triggers';
 import { Releases } from '../pipeline/releases';
 import type { HostInput } from '../tools/preview';
 import { settingsHandlers } from '../views/settings-handlers';
@@ -38,13 +43,26 @@ test('Releases.sync opens one release, in two indexed queries, only when the mer
   expect(conn.prepare('SELECT id, idempotency_key AS key, state FROM releases').all()).toEqual([{ id: releaseId, key: 'm1:1', state: 'pending' }]);
 });
 
-test('"Not yet" with a note is kept and announced; a later go forgets it, passes the gate, publishes and is told released once', async () => {
+function shipped(conn: ReturnType<typeof testProject>, id: string) {
+  return conn.prepare(`SELECT subject, payload_json ->> '$.version' AS version, payload_json ->> '$.milestoneIds' AS milestones
+    FROM domain_events WHERE kind = 'release.shipped' AND subject = ?`).all(id);
+}
+
+test('"Not yet" with a note is kept and announced; a later go forgets it, passes the gate, publishes once and ships atomically with both subscriptions', async () => {
   const conn = milestone('completed');
   const releaseId = conn.transaction(() => new ReleaseStore(conn).sync('s2', 'git-tag', 1));
   if (releaseId === null) throw new Error('the milestone should be ready to release');
   const published: string[] = [];
-  const released: unknown[] = [];
-  const runner = new ReleaseRunner({ conn, now: testClock().now, onReleased: ({ id, state, version }) => released.push({ id, state, version }), adapters: {
+  setArchitectureEnabled(conn, true);
+  setAuditSchedule(conn, { mode: 'event', event: 'release_shipped' }, 12);
+  const triggers = new TriggerEngine({ conn, workflows: () => [], playbooks: { runTriggered: () => { throw new Error('Unexpected inline run'); } } });
+  conn.db.exec(`INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, created_at, updated_at)
+    VALUES ('t', 'research', 'Review', 'release_shipped', 1, 1)`);
+  const { repo, cleanup } = tempRepo();
+  repos.push({ cleanup });
+  const blobs = new BlobStore(join(repo, 'blobs'));
+  const architecture = new ArchitectureService({ conn, repoDir: repo, blobs });
+  const runner = new ReleaseRunner({ conn, blobs, listeners: listeners(conn, blobs, architecture), now: testClock().now, adapters: {
     notes: () => Promise.resolve({ notes: 'Engine release', version: 'v1.0.0' }),
     check: () => Promise.resolve(),
     publish: { publish: ({ idempotencyKey, version }) => (published.push(idempotencyKey), Promise.resolve({ version, commitId: null })) },
@@ -60,11 +78,28 @@ test('"Not yet" with a note is kept and announced; a later go forgets it, passes
   expect(changes).toContainEqual({ table: 'releases', entityId: releaseId });
   expect(await runner.run(releaseId)).toEqual({ status: 'waiting' });
 
+  expect(shipped(conn, releaseId)).toEqual([]);
   runner.decide('m1', 'go');
+  conn.db.exec(`CREATE TEMP TRIGGER reject_close BEFORE UPDATE OF ended_at ON runs
+    WHEN NEW.state = 'completed' AND (SELECT count(*) FROM event_deliveries) = 2
+    BEGIN SELECT RAISE(ABORT, 'close failed'); END`);
+  await expect(runner.run(releaseId)).rejects.toThrow('close failed');
+  expect(shipped(conn, releaseId)).toEqual([]);
+  expect(conn.prepare('SELECT DISTINCT state, release_id FROM slices').all()).toEqual([{ state: 'completed', release_id: releaseId }]);
+  expect(conn.prepare('SELECT state FROM releases').get()).toEqual({ state: 'running' });
+  expect(conn.prepare('SELECT ended_at FROM runs WHERE release_id = ?').get(releaseId)).toEqual({ ended_at: null });
+  conn.db.exec('DROP TRIGGER reject_close');
   expect(await runner.run(releaseId)).toEqual({ status: 'done' });
   expect(notYet()).toEqual({ state: 'released', notYet: null, note: null });
   expect(await runner.run(releaseId)).toEqual({ status: 'done' });
-  expect([published, released]).toEqual([['m1:1'], [{ id: releaseId, state: 'released', version: 'v1.0.0' }]]);
+  expect(published).toEqual(['m1:1']);
+  expect(shipped(conn, releaseId)).toEqual([{ subject: releaseId, version: 'v1.0.0', milestones: '["m1"]' }]);
+  expect(conn.prepare('SELECT listener, destination, config_revision AS configRevision FROM event_deliveries ORDER BY listener').all())
+    .toEqual([{ listener: 'audit:release_shipped', destination: 'architecture', configRevision: 12 }, {
+      listener: 'trigger:release_shipped', destination: 't', configRevision: triggers.revision('t', 'release_shipped'),
+    }]);
+  triggers.close();
+  await architecture.close();
 });
 
 test('a retried held release gets its failed step\'s full retry budget again before it holds once more', async () => {
@@ -104,6 +139,7 @@ test('a retry that takes the main branch afresh runs verify again before it publ
   expect(await runner.run(releaseId)).toEqual({ status: 'waiting' });
   runner.decide(releaseId, 'go');
   expect(await runner.run(releaseId)).toEqual({ status: 'held' });
+  expect(shipped(conn, releaseId)).toEqual([]);
 
   await runner.retry(releaseId);
   expect(await runner.run(releaseId)).toEqual({ status: 'done' });
@@ -475,8 +511,8 @@ function trains(): ReturnType<typeof testProject> {
   return conn;
 }
 const pinned = (conn: ReturnType<typeof testProject>): unknown => conn.prepare('SELECT id, state, release_id AS releaseId FROM slices ORDER BY id').all();
-const trainRunner = (conn: ReturnType<typeof testProject>, onReleased: (milestones: readonly string[]) => void = () => undefined): ReleaseRunner => new ReleaseRunner({
-  conn, now: testClock().now, onReleased: (_release, milestones) => onReleased(milestones), adapters: {
+const trainRunner = (conn: ReturnType<typeof testProject>): ReleaseRunner => new ReleaseRunner({
+  conn, now: testClock().now, adapters: {
     notes: () => Promise.resolve({ notes: 'LLM notes', version: 'v1.0.0' }),
     check: () => Promise.resolve(),
     publish: { publish: ({ version }) => Promise.resolve({ version, commitId: null }) },
@@ -500,14 +536,13 @@ test('manual policy makes no release on its own; a cut train pins only the slice
   expect(conn.transaction(() => store.sync('b1', 'git-tag', 2))).toBeNull();
   conn.prepare("UPDATE project_settings SET release_policy = 'manual' WHERE id = 1").run();
 
-  const finished: (readonly string[])[] = [];
-  const runner = trainRunner(conn, (milestones) => finished.push(milestones));
+  const runner = trainRunner(conn);
   runner.start(releaseId, workflow('release'));
   expect(await runner.run(releaseId)).toEqual({ status: 'waiting' });
   runner.decide(releaseId, 'go');
   expect(await runner.run(releaseId)).toEqual({ status: 'done' });
   expect(pinned(conn)).toEqual([{ id: 'a1', state: 'released', releaseId }, { id: 'a2', state: 'completed', releaseId: null }, { id: 'b1', state: 'released', releaseId }]);
-  expect(finished).toEqual([['m2']]);
+  expect(shipped(conn, releaseId)).toMatchObject([{ milestones: '["m2"]' }]);
   const nextId = conn.transaction(() => store.cutTrain('git-tag', 'Next', 3));
   expect(nextId).not.toBeNull(); // a2 is still ready
   expect(conn.transaction(() => new ReleaseStore(conn).cutTrain('git-tag', 'Again', 3))).toBeNull();
@@ -758,13 +793,12 @@ test('standalone quick tasks ride a train: the preview lists exactly what the cu
   const releaseId = conn.transaction(() => store.cutTrain('git-tag', 'Train', 1))!;
   expect(conn.prepare('SELECT id FROM slices WHERE release_id = ? ORDER BY id').all(releaseId)).toEqual(preview.slices.map((slice) => ({ id: slice.sliceId })));
 
-  const finished: (readonly string[])[] = [];
-  const runner = trainRunner(conn, (milestones) => finished.push(milestones));
+  const runner = trainRunner(conn);
   runner.start(releaseId, workflow('release'));
   await runner.run(releaseId);
   runner.decide(releaseId, 'go');
   expect(await runner.run(releaseId)).toEqual({ status: 'done' });
-  expect(finished).toEqual([['m2']]);
+  expect(shipped(conn, releaseId)).toMatchObject([{ milestones: '["m2"]' }]);
   expect(view().releases[0]).toMatchObject({ quickTasks: [{ sliceId: 'q1', state: 'released' }], milestones: [{ milestoneId: 'm1' }, { milestoneId: 'm2' }] });
 
   // Only quick tasks left: the cut still works and is a patch, until one of them is a feature.
@@ -779,5 +813,5 @@ test('standalone quick tasks ride a train: the preview lists exactly what the cu
   await runner.run(next);
   runner.decide(next, 'go');
   expect(await runner.run(next)).toEqual({ status: 'done' });
-  expect(finished.at(-1)).toEqual([]);
+  expect(shipped(conn, next)).toMatchObject([{ milestones: '[]' }]);
 });
