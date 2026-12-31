@@ -9,16 +9,23 @@ const identity = `SELECT RAISE(ABORT, 'Invalid primary Lead identity')
   WHERE CASE WHEN NEW.is_primary_lead = 1 THEN NOT (${valid}) ELSE ${reserved('NEW.agent_name')} END;`;
 const liveSlices = "(state IN ('queued', 'active', 'completed') OR hold_code IS NOT NULL)";
 
+const liveLeads = 'SELECT id FROM lead_candidates WHERE unended AND visible';
+const ownsSharedTurn = (session: string) => `EXISTS (
+  SELECT 1 FROM turns t JOIN items i ON i.turn_id = t.id
+  WHERE t.session_id = ${session} AND i.session_id <> t.session_id)`;
+const replacesProtected = `EXISTS (SELECT 1 FROM sessions s WHERE (s.id = NEW.id OR s.rowid = NEW.rowid)
+  AND (s.is_primary_lead = 1 OR ${ownsSharedTurn('s.id')}))`;
+
 export default `
 -- Keep a valid incumbent ahead of newer conversations. Pairing and worker aliases never confer authority.
 CREATE TEMP TABLE lead_check (ok INTEGER NOT NULL CHECK (ok = 1)) STRICT;
 CREATE TEMP TABLE lead_candidates AS
-  SELECT id, is_primary_lead, updated_at, ended_at IS NULL AND archived_at IS NULL AND state <> 'closed' AS live
+  SELECT id, is_primary_lead, updated_at, ended_at IS NULL AND state <> 'closed' AS unended, archived_at IS NULL AS visible
   FROM sessions WHERE (is_primary_lead = 1 OR ${reserved('agent_name')})
     AND parent_session_id IS NULL AND dispatch_id IS NULL AND ${unpaired('sessions.id')};
 UPDATE sessions SET is_primary_lead = 0 WHERE is_primary_lead = 1;
 UPDATE sessions SET agent_name = 'Lead', is_primary_lead = 1 WHERE id = (
-  SELECT id FROM lead_candidates WHERE live ORDER BY is_primary_lead DESC, updated_at DESC, id LIMIT 1);
+  ${liveLeads} ORDER BY is_primary_lead DESC, updated_at DESC, id LIMIT 1);
 -- A pristine database gets its first conversation at bootstrap, in the same write as first use.
 INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at)
   SELECT lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2)
@@ -42,22 +49,37 @@ CREATE TEMP TABLE lead_runs AS
 CREATE TEMP TABLE lead_turns AS
   SELECT id, (SELECT coalesce(max(ordinal),0) FROM turns WHERE session_id = ${primary})
     + row_number() OVER (ORDER BY created_at, session_id, ordinal) AS position
-  FROM turns WHERE session_id IN (SELECT id FROM lead_candidates) AND state IN ('queued','running');
+  FROM turns WHERE (state IN ('queued','running') AND session_id IN (${liveLeads}))
+    -- Archiving can hide a stopped owner's queue. Preserve it with the stop flag, without replaying wakes.
+    OR (state = 'queued' AND source <> 'system' AND session_id IN (SELECT id FROM lead_candidates WHERE unended));
+-- Notices address one shared job by key. Keep the primary copy or the newest incoming one.
+-- Questions and messages have independent IDs, so only their conflicting keys change.
 CREATE TEMP TABLE lead_items AS
-  SELECT id, (SELECT coalesce(max(ordinal),0) FROM items WHERE session_id = ${primary})
-    + row_number() OVER (ORDER BY created_at, session_id, ordinal) AS position
+WITH ranked AS (
+  SELECT id, session_id, item_key, kind, created_at, ordinal,
+    row_number() OVER (PARTITION BY item_key ORDER BY kind = 'notice' DESC, updated_at DESC, id DESC) AS priority
   FROM items WHERE session_id IN (SELECT id FROM lead_candidates) AND (
     turn_id IN (SELECT id FROM lead_turns)
-    OR (kind = 'question' AND CASE WHEN json_valid(payload_json) THEN
-      coalesce(payload_json ->> 'state','open') = 'open'
-      OR payload_json ->> 'answeredBy' IN (SELECT id FROM items WHERE turn_id IN (SELECT id FROM lead_turns))
+    OR (kind = 'question' AND CASE WHEN json_valid(payload_json) THEN payload_json ->> 'answeredBy' IN (
+      SELECT id FROM items WHERE turn_id IN (SELECT id FROM lead_turns)) END)
+    OR (kind = 'question' AND session_id IN (${liveLeads})
+      AND CASE WHEN json_valid(payload_json) THEN coalesce(payload_json ->> 'state','open') = 'open'
       OR (json_type(payload_json,'$.approval') = 'object' AND payload_json ->> '$.approval.settledAt' IS NULL)
       ELSE 1 END)
     OR (kind = 'notice' AND (item_key IN (SELECT 'playbook:' || id FROM lead_runs)
       OR item_key IN (SELECT 'abtest:' || id FROM lead_runs)
-      OR item_key IN (SELECT 'architecture:' || work_key FROM lead_watch WHERE kind = 'review' AND session_id IN (SELECT id FROM lead_candidates)))));
+      OR item_key IN (SELECT 'architecture:' || work_key FROM lead_watch WHERE kind = 'review' AND session_id IN (SELECT id FROM lead_candidates)))))
+), keyed AS (
+  SELECT *, priority > 1 OR EXISTS (SELECT 1 FROM items dest
+    WHERE dest.session_id = ${primary} AND dest.item_key = ranked.item_key) AS collision
+  FROM ranked
+)
+SELECT id, CASE WHEN collision THEN item_key || ':migrated:' || id ELSE item_key END AS new_key,
+  (SELECT coalesce(max(ordinal),0) FROM items WHERE session_id = ${primary})
+    + row_number() OVER (ORDER BY created_at, session_id, ordinal) AS position
+FROM keyed WHERE kind <> 'notice' OR NOT collision;
 UPDATE turns SET session_id = ${primary}, ordinal = position FROM lead_turns WHERE turns.id = lead_turns.id;
-UPDATE items SET session_id = ${primary}, ordinal = position FROM lead_items WHERE items.id = lead_items.id;
+UPDATE items SET session_id = ${primary}, ordinal = position, item_key = new_key FROM lead_items WHERE items.id = lead_items.id;
 UPDATE items_fts SET session_id = ${primary} WHERE rowid IN (SELECT id FROM lead_items);
 
 UPDATE runs SET lead_session_id = ${primary} WHERE id IN (SELECT id FROM lead_runs);
@@ -70,12 +92,12 @@ DELETE FROM lead_watch AS old WHERE session_id IN (SELECT id FROM lead_candidate
     AND dest.kind = old.kind AND dest.work_key = old.work_key);
 UPDATE chat_reminders SET session_id = ${primary} WHERE session_id IN (SELECT id FROM lead_candidates) AND enabled = 1;
 UPDATE agent_mail SET recipient_session_id = ${primary}, wake_turn_id = NULL
-  WHERE recipient_session_id IN (SELECT id FROM lead_candidates) AND read_at IS NULL;
+  WHERE recipient_session_id IN (${liveLeads}) AND read_at IS NULL;
 
 CREATE TEMP TABLE incoming AS
   SELECT group_concat(nullif(draft_text,''), char(10,10) ORDER BY updated_at,id) AS draft,
     max(stopped_by_owner) AS stopped, max(wake_failures) AS failures
-  FROM sessions WHERE id IN (SELECT id FROM lead_candidates WHERE live);
+  FROM sessions WHERE id IN (SELECT id FROM lead_candidates WHERE unended);
 UPDATE sessions SET draft_text = concat_ws(char(10,10), nullif(draft_text,''), draft),
     draft_revision = draft_revision + (draft IS NOT NULL),
     stopped_by_owner = max(stopped_by_owner, stopped), wake_failures = max(wake_failures, failures)
@@ -86,7 +108,7 @@ UPDATE sessions SET state = 'needs_user' WHERE is_primary_lead = 1 AND state IN 
   SELECT 1 FROM items WHERE id IN (SELECT id FROM lead_items) AND kind = 'question' AND hidden = 0
     AND CASE WHEN json_valid(payload_json) THEN coalesce(payload_json ->> 'state','open') = 'open' ELSE 1 END);
 UPDATE sessions SET agent_name = 'Lead history', state = 'closed', ended_at = coalesce(ended_at,sessions.updated_at),
-    archived_at = coalesce(archived_at,sessions.updated_at), draft_text = CASE WHEN live THEN '' ELSE draft_text END
+    archived_at = coalesce(archived_at,sessions.updated_at), draft_text = CASE WHEN unended THEN '' ELSE draft_text END
   FROM lead_candidates c WHERE sessions.id = c.id;
 
 -- An ignored transfer must fail the same transaction as a constraint error.
@@ -98,7 +120,7 @@ INSERT INTO lead_check SELECT NOT EXISTS (
   UNION ALL SELECT 1 FROM slices WHERE queued_by_session_id IN (SELECT id FROM lead_candidates) AND ${liveSlices}
   UNION ALL SELECT 1 FROM lead_watch WHERE session_id IN (SELECT id FROM lead_candidates)
   UNION ALL SELECT 1 FROM chat_reminders WHERE session_id IN (SELECT id FROM lead_candidates) AND enabled = 1
-  UNION ALL SELECT 1 FROM agent_mail WHERE recipient_session_id IN (SELECT id FROM lead_candidates) AND read_at IS NULL
+  UNION ALL SELECT 1 FROM agent_mail WHERE recipient_session_id IN (${liveLeads}) AND read_at IS NULL
   UNION ALL SELECT 1 FROM sessions WHERE is_primary_lead = 0 AND ${reserved('agent_name')});
 DROP TABLE lead_check;
 DROP TABLE lead_items;
@@ -124,16 +146,15 @@ END;
 -- SQLite REPLACE can silently delete a conflicting row without firing its DELETE trigger.
 CREATE TRIGGER lead_insert BEFORE INSERT ON sessions BEGIN
   ${identity}
-  SELECT RAISE(ABORT, 'Cannot replace primary Lead') WHERE EXISTS (
-    SELECT 1 FROM sessions WHERE is_primary_lead = 1 AND (NEW.is_primary_lead = 1 OR id = NEW.id OR rowid = NEW.rowid));
+  SELECT RAISE(ABORT, 'Cannot replace primary Lead') WHERE
+    (NEW.is_primary_lead = 1 AND ${primary} IS NOT NULL) OR ${replacesProtected};
 END;
 CREATE TRIGGER lead_update BEFORE UPDATE ON sessions
   WHEN OLD.is_primary_lead = 1 OR NEW.is_primary_lead = 1 OR NEW.agent_name <> OLD.agent_name
     OR OLD.agent_name = 'Lead history' OR NEW.id <> OLD.id OR NEW.rowid <> OLD.rowid BEGIN
   ${identity}
   SELECT RAISE(ABORT, 'Cannot change primary Lead') WHERE
-    ((NEW.id <> OLD.id OR NEW.rowid <> OLD.rowid) AND (OLD.is_primary_lead = 1 OR EXISTS (
-      SELECT 1 FROM sessions WHERE is_primary_lead = 1 AND (id = NEW.id OR rowid = NEW.rowid))))
+    ((NEW.id <> OLD.id OR NEW.rowid <> OLD.rowid) AND (OLD.is_primary_lead = 1 OR ${replacesProtected}))
     OR NEW.is_primary_lead > OLD.is_primary_lead
     OR (OLD.is_primary_lead = 1 AND NEW.is_primary_lead = 0 AND NOT (
       NEW.agent_name = 'Lead history' AND NEW.state = 'closed' AND NEW.ended_at IS NOT NULL AND NEW.archived_at IS NOT NULL
@@ -142,9 +163,20 @@ CREATE TRIGGER lead_update BEFORE UPDATE ON sessions
       OR (OLD.archived_at IS NOT NULL AND NEW.archived_at IS NULL) OR NEW.state <> OLD.state
       OR (NEW.draft_text <> OLD.draft_text AND NEW.draft_text <> '')));
 END;
-CREATE TRIGGER lead_delete BEFORE DELETE ON sessions WHEN OLD.is_primary_lead = 1 BEGIN
+CREATE TRIGGER lead_delete BEFORE DELETE ON sessions WHEN OLD.is_primary_lead = 1 OR ${ownsSharedTurn('OLD.id')} BEGIN
   SELECT RAISE(ABORT, 'Cannot delete primary Lead');
 END;
+CREATE TRIGGER shared_turn_delete BEFORE DELETE ON turns
+  WHEN EXISTS (SELECT 1 FROM items WHERE turn_id = OLD.id AND session_id <> OLD.session_id) BEGIN
+  SELECT RAISE(ABORT, 'Cannot delete a turn supporting primary Lead cards');
+END;
+${['INSERT', 'UPDATE OF id, rowid, session_id, ordinal'].map((event, index) => `
+CREATE TRIGGER shared_turn_replace_${index} BEFORE ${event} ON turns WHEN EXISTS (
+  SELECT 1 FROM turns t JOIN items i ON i.turn_id = t.id
+  WHERE (t.id = NEW.id OR (t.session_id = NEW.session_id AND t.ordinal = NEW.ordinal))
+    AND i.session_id <> t.session_id) BEGIN
+  SELECT RAISE(ABORT, 'Cannot replace a turn supporting primary Lead cards');
+END;`).join('')}
 CREATE TRIGGER history_read_only BEFORE INSERT ON turns
   WHEN NEW.state IN ('queued','running') AND EXISTS (SELECT 1 FROM sessions WHERE id = NEW.session_id AND agent_name = 'Lead history' AND ended_at IS NOT NULL) BEGIN
   SELECT RAISE(ABORT, 'Cannot write to primary Lead history');

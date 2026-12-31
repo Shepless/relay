@@ -12,7 +12,7 @@ const noBlob = (): string => {
 function project() {
   const conn = testProject();
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES
-    ('lead', 'Lead', 'claude', 1, 'idle', 7, 7), ('other', 'Lead', 'claude', 0, 'idle', 7, 7)`);
+    ('lead', 'Lead', 'claude', 1, 'idle', 7, 7), ('other', 'Chat', 'claude', 0, 'idle', 7, 7)`);
   return conn;
 }
 

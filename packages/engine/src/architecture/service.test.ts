@@ -2154,7 +2154,11 @@ test('a background review that fails or is cancelled says so in the card and the
   expect(chat.reports().at(-1)!.body).toBe('Architecture Fast review was cancelled.');
 
   // A retired Lead chat cannot receive the next review.
-  conn.prepare("UPDATE sessions SET agent_name = 'Lead history', is_primary_lead = 0, ended_at = 2, archived_at = 2 WHERE id = ?").run(chat.id);
+  conn.transaction(() => {
+    conn.prepare("INSERT INTO lead_handover (source, request, phase, started_at) VALUES (?, 'r', 'preparing', 1)").run(chat.id);
+    conn.prepare("UPDATE sessions SET agent_name = 'Lead history', is_primary_lead = 0, state = 'closed', ended_at = 2, archived_at = 2 WHERE id = ?").run(chat.id);
+    seedPrimaryLead(conn, 'successor');
+  });
   entry = runnerEntry();
   const unwatched = service.analyze();
   await entry.started;

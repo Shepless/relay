@@ -49,7 +49,7 @@ function setup() {
   new ItemPayloads(conn, blobs).write(3, JSON.stringify({ text: `The zebra plan. ${'x'.repeat(5000)}` }));
   conn.db.exec(`UPDATE sessions SET model_id = 'opus';
     INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES
-      ('${OTHER}', 'Researcher', 'claude', 'idle', 1, 1), ('${OLDER}', 'Lead', 'claude', 'closed', 1, 1)`);
+      ('${OTHER}', 'Researcher', 'claude', 'idle', 1, 1), ('${OLDER}', 'Lead history', 'claude', 'closed', 1, 1)`);
   const lead = assembleLeadTools({
     conn, blobs, repoDir: dir, recordsDir: `${dir}/records`, post: () => true, snapshots: () => ({ workflows: null, quota: null, config: null }),
     bridge: new HostBridge(() => undefined), projectId: 'p1', worktrees: { remove: () => Promise.resolve(), toolsEnv: () => Promise.resolve({}) },

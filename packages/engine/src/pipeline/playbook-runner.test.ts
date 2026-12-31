@@ -46,10 +46,10 @@ interface Turn {
  * A playbook runner on a fresh project with Lead's chat, whose runners answer each step's prompt as `turns` says by step
  * (in order, one per dispatch), on `host`'s subscriptions and catalog (signed-in, unused Claude and Codex by default). Its `artifact` posts the record it keeps into the step's turn as Lead's tools do.
  */
-function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { subscriptions?: Subscription[]; catalog?: typeof catalog; externalMcp?: ExternalMcp; leases?: LeaseClient } = {}) {
+function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { subscriptions?: Subscription[]; catalog?: typeof catalog; externalMcp?: ExternalMcp; leases?: LeaseClient; noLead?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-playbook-'));
   const conn = testProject();
-  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 1, 'open', 1, 1)").run(LEAD);
+  if (!host.noLead) conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 1, 'open', 1, 1)").run(LEAD);
   const prompts: { step: string; text: string }[] = [];
   const mcpServers: { name: string }[][] = [];
   const [mailed, created, removed] = [[] as string[], [] as string[], [] as string[]];
@@ -335,11 +335,11 @@ test.each([
   expect(h.conn.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 });
 });
 
-test('a triggered run is stamped with its trigger as it is added, and posts its card in the primary chat even when another Lead is newer', async () => {
+test('a triggered run is stamped with its trigger as it is added, and posts its card in the primary chat even when another chat is newer', async () => {
   const NEWER = '00000000-0000-4000-8000-0000000000bb';
   const TRIGGER = '00000000-0000-4000-8000-0000000000cc' as TriggerId;
   const h = harness([playbook([step('first', 'agent', { output: 'none' })])], { first: [{ say: 'One.' }] });
-  h.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 0, 'open', 1, 5)").run(NEWER);
+  h.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Chat', 'claude', 0, 'open', 1, 5)").run(NEWER);
   h.conn.prepare("INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, created_at, updated_at) VALUES (?, 'pb', 'Fired', 'release_shipped', 1, 1)").run(TRIGGER);
 
   const stampedInside: unknown[] = [];
@@ -403,7 +403,7 @@ test('deleting a non-primary chat while a step is in flight still completes the 
   const h = harness([playbook([step('first', 'agent', { output: 'none' }), step('second', 'agent', { output: 'none' })])], {
     first: [{ wait: gate, say: 'One.' }], second: [{ say: 'Two.' }],
   });
-  h.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 0, 'open', 1, 1)").run(OTHER);
+  h.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Chat', 'claude', 0, 'open', 1, 1)").run(OTHER);
 
   const { runId } = h.start().run({ slug: 'pb', objective: 'Vanish', sessionId: OTHER as never, initiatedBy: 'lead' });
   await waitUntil(() => h.prompts.length === 1);
@@ -658,8 +658,7 @@ test('a gate approved the moment the run parks, before its driver has unwound, s
 });
 
 test('a triggered run with no open Lead chat still parks at its gate and fails, waking no chat', async () => {
-  const h = harness([playbook([gate('human_gate'), step('check', 'agent', { output: 'report' })])], { check: [{}] });
-  h.conn.prepare('UPDATE sessions SET archived_at = 1 WHERE id = ?').run(LEAD);
+  const h = harness([playbook([gate('human_gate'), step('check', 'agent', { output: 'report' })])], { check: [{}] }, { noLead: true });
   const TRIGGER = '00000000-0000-4000-8000-0000000000cc' as TriggerId;
   h.conn.prepare("INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, created_at, updated_at) VALUES (?, 'pb', 'Fired', 'release_shipped', 1, 1)").run(TRIGGER);
   const runner = h.start();

@@ -20,7 +20,7 @@ afterEach(() => {
 function cut(adapters: Partial<ReleaseAdapters>, queuedBy: string | null = null, dbPath?: string) {
   const conn = testProject(dbPath);
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES
-    ('${PRIMARY}', 'Lead', 'claude', 1, 'open', 1, 1), ('${ASSIGNED}', 'Lead', 'claude', 0, 'open', 1, 1)`);
+    ('${PRIMARY}', 'Lead', 'claude', 1, 'open', 1, 1), ('${ASSIGNED}', 'Chat', 'claude', 0, 'open', 1, 1)`);
   addSlice(conn, 's1', 'completed');
   if (queuedBy) conn.prepare('UPDATE slices SET queued_by_session_id = ? WHERE id = ?').run(queuedBy, 's1');
   const woken: string[] = [];
@@ -43,7 +43,7 @@ function cut(adapters: Partial<ReleaseAdapters>, queuedBy: string | null = null,
   return { conn, releases, releaseId, woken, mail, blobs };
 }
 
-test('a release held at verify mails the Lead that queued its slice and wakes it, once however often it is driven again, and again when a retry fails anew', async () => {
+test('a release held at verify mails the chat that queued its slice and wakes it, once however often it is driven again, and again when a retry fails anew', async () => {
   let attempt = 0;
   const { releases, releaseId, woken, mail } = cut({ check: () => Promise.reject(new Error(`verify broke #${(attempt += 1)}`)) }, ASSIGNED);
 

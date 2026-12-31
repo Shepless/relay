@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { WakeScheduler } from '../acp/wakes';
+import { seedPrimaryLead } from '../views/fixture';
 import { assembleLeadTools } from '../tools/lead-tools';
 import { HostBridge } from '../tools/preview';
 import { ToolServer } from '../tools/server';
@@ -56,7 +57,7 @@ function fakeTimers() {
 
 function setup(blobs?: Pick<BlobStore, 'put'>) {
   const conn = testProject();
-  addSession(conn, LEAD, 'Lead');
+  seedPrimaryLead(conn, LEAD, { state: 'open' });
   addSession(conn, CHAT, 'Chat');
   addSession(conn, ENDED, 'Ended', T0 - HOUR);
   const clock = testClock(T0);
@@ -247,7 +248,7 @@ test('reminder MCP tool enforces session scoping for non-Lead chats and allows L
   const dir = mkdtempSync(join(tmpdir(), 'relay-reminder-tool-'));
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
   const blobs = new BlobStore(join(dir, 'blobs'));
-  addSession(conn, LEAD, 'Lead');
+  seedPrimaryLead(conn, LEAD, { state: 'open' });
   addSession(conn, CHAT, 'Chat');
   const clock = testClock(T0);
   const reminders = new ReminderEngine({ conn, blobs, onMail: () => undefined, now: clock.now });
@@ -293,7 +294,7 @@ test('reminder MCP tool enforces session scoping for non-Lead chats and allows L
 test('EngineSession merges reminders.nextScheduleAt into sync.triggers on startup, chat_reminders changes, and drain', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'relay-reminder-session-'));
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
-  addSession(conn, LEAD, 'Lead');
+  seedPrimaryLead(conn, LEAD, { state: 'open' });
   const sent: EngineToServer[] = [];
   const clock = testClock(T0);
   const triggers = new TriggerEngine({

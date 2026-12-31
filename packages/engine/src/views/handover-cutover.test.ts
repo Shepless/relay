@@ -1,4 +1,4 @@
-import { BlobStore, ItemPayloads, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, ItemPayloads, migrate, openConnection, openProjectDatabase, PROJECT_MIGRATIONS, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -163,6 +163,9 @@ test('live facts that moved are reported stale, writing nothing', () => {
   expect(dump(p.conn)).toEqual(before);
 });
 
+const card = { title: 'Remove?', questionKind: 'approval', state: 'open', binding: { kind: 'slice', id: 'live' },
+  approval: { tool: 'slice', action: 'remove', args: { note: 'x'.repeat(9000) }, approveLabel: 'Remove' } };
+
 test('a chain A to B to C keeps linked history read-only and lets the owner answer each transferred card once', () => {
   const p = project();
   const reads = new ChatReads(p.conn, (hash) => p.blobs.read(hash));
@@ -173,8 +176,6 @@ test('a chain A to B to C keeps linked history read-only and lets the owner answ
   const question = (add.get(A, 'question:choice', 5) as { id: number }).id;
   const approval = (add.get(A, 'question:remove', 6) as { id: number }).id;
   payloads.write(question, JSON.stringify({ title: 'Which view?', state: 'open' }));
-  const card = { title: 'Remove?', questionKind: 'approval', state: 'open', binding: { kind: 'slice', id: 'live' },
-    approval: { tool: 'slice', action: 'remove', args: { note: 'x'.repeat(9000) }, approveLabel: 'Remove' } };
   const expectBlocked = () => {
     expect(reads.item(A).chat.handover?.health?.blockedBy).toBe('needs_owner');
     expect(() => reserveHandover(p.conn, { ...guards(p, A), requestId: 'blocked', previousRequestId: null }))
@@ -209,11 +210,37 @@ test('a chain A to B to C keeps linked history read-only and lets the owner answ
   expect(all(p.conn, `SELECT snoozed_until FROM inbox_state AS s JOIN items AS i ON s.entity_id = CAST(i.id AS TEXT)
     JOIN item_blobs AS b ON b.item_id = i.id WHERE s.occurrence = i.updated_at || ':' || i.revision`)).toEqual([{ snoozed_until: 500 }]);
   expect(JSON.parse(payloads.read(approval) ?? 'null')).toEqual(card);
+  answerOnce(p.conn, writes, payloads, question, approval);
+});
+
+function answerOnce(conn: SqlConnection, writes: ChatWrites, payloads: ItemPayloads, question: number, approval: number) {
   const answer = { kind: 'answer', sessionId: C as never, cardIds: [question, approval], answers: { 'Which view?': 'Work', 'Remove?': 'Remove' } } as const;
   writes.send(answer);
   expect(() => writes.send(answer)).toThrow('no longer open');
-  expect(all(p.conn, "SELECT state FROM turns WHERE source = 'answer'")).toEqual([{ state: 'queued' }]);
+  expect(all(conn, "SELECT session_id, state FROM turns WHERE source = 'answer'")).toEqual([{ session_id: C, state: 'queued' }]);
   expect(JSON.parse(payloads.read(approval) ?? 'null')).toMatchObject({ state: 'answered', answer: 'Remove' });
+  expect(all(conn, 'SELECT * FROM inbox_state')).toEqual([]);
+}
+
+test('migration-062-upgrade-safe lets the primary answer migrated cards exactly once', ({ onTestFinished }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'lead-upgrade-'));
+  dirs.push(dir);
+  const conn = openConnection(':memory:');
+  onTestFinished(() => conn.db.close());
+  migrate(conn, PROJECT_MIGRATIONS.slice(0, 61));
+  conn.db.exec(`INSERT INTO sessions (id,agent_name,is_primary_lead,runner_kind,state,created_at,updated_at) VALUES
+      ('${C}','Lead',1,'claude','idle',1,1), ('${A}','Lead',0,'claude','needs_user',2,2);
+    INSERT INTO turns (session_id,ordinal,source,state,created_at) VALUES ('${A}',1,'owner','done',1);
+    INSERT INTO items (id,session_id,turn_id,item_key,ordinal,kind,created_at,updated_at) VALUES
+      (1,'${A}',1,'question:choice',1,'question',1,1), (2,'${A}',1,'question:remove',2,'question',1,1);`);
+  const blobs = new BlobStore(dir);
+  const payloads = new ItemPayloads(conn, blobs, () => 10);
+  payloads.write(1, JSON.stringify({ title: 'Which view?', state: 'open' }));
+  payloads.write(2, JSON.stringify(card));
+  conn.db.exec("INSERT INTO inbox_state (kind,entity_id,occurrence,snoozed_until) VALUES ('approval','2','10:2',500)");
+  migrate(conn, PROJECT_MIGRATIONS.slice(0, 62));
+  const writes = new ChatWrites(conn, new ChatQueue(conn, blobs, () => 11), () => 11);
+  answerOnce(conn, writes, payloads, 1, 2);
 });
 
 test('a failed attempt never holds up deleting its chat', () => {

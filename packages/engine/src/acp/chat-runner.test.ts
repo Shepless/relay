@@ -1,4 +1,5 @@
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type EngineToServer, type SessionId, type Subscription } from '@relay-v3/contract';
+import { migrate, openConnection, PROJECT_MIGRATIONS } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -125,9 +126,9 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
 }
 
 /** An engine whose chats run on `spawn`, with its primary Lead chat open on `model` (none: the host's default), running approved commands in `repoDir`. */
-async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', repoDir?: string, leases?: LeaseClient, recordsDir?: string, externalMcp?: ExternalMcp, now?: () => number) {
+async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', repoDir?: string, leases?: LeaseClient, recordsDir?: string, externalMcp?: ExternalMcp, now?: () => number, project?: Parameters<typeof testEngine>[4]) {
   let runner: ChatRunner | null = null;
-  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, repoDir, leases, recordsDir, externalMcp, now)));
+  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, repoDir, leases, recordsDir, externalMcp, now)), undefined, project);
   made.push(engine);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   if (model !== null) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
@@ -259,7 +260,11 @@ test('only the primary Lead gets Lead instructions, tools and side questions, wh
     writeFileSync(join(recordsDir, 'docs', `${name}.md`), `---\ntitle: ${name}\nsummary: ${name} guide.\nalwaysInclude: ${always}\n---\n\n${body}\n`);
   }
   const live = runners(async () => ({ stopReason: 'end_turn' }));
-  const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, recordsDir);
+  const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, recordsDir, undefined, undefined, (path) => {
+    const conn = openConnection(path);
+    migrate(conn, PROJECT_MIGRATIONS.slice(0, 61));
+    return conn;
+  });
   const send = async (sessionId: SessionId, text: string): Promise<string> => {
     await rpc(engine, 'chat.send', { kind: 'message', sessionId, text });
     await engine.runner.sent(sessionId);
@@ -840,7 +845,7 @@ async function pairingEngine(onPrompt: (turn: PromptTurn) => Promise<unknown>, i
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] }, defaultRoute: () => defaultLeadRoute(engine.session.snapshots),
   })));
   made.push(engine);
-  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Pair' });
   await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
   engine.conn.prepare("INSERT INTO worktrees (id, kind, path, branch, base_commit, state, created_at) VALUES (?, 'build', '/pair/work', 'pair/x', 'abc', 'ready', 1)").run(`pair-${sessionId}`);
   engine.conn.prepare('INSERT INTO worktree_sessions (session_id, created_at) VALUES (?, 1)').run(sessionId);

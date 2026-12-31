@@ -152,13 +152,13 @@ test('a switchover that fails part way rolls back whole, leaving the old primary
   const before = state();
 
   expect(() => plainConnection(db).transaction(() => {
-    db.exec("UPDATE sessions SET agent_name = 'Lead history', is_primary_lead = 0, state = 'closed', ended_at = 2, draft_text = '' WHERE id = 'a'");
+    db.exec("UPDATE sessions SET agent_name = 'Lead history', is_primary_lead = 0, state = 'closed', ended_at = 2, archived_at = 2, draft_text = '' WHERE id = 'a'");
     seedPrimaryLead(db, 'b');
     db.exec(`INSERT INTO items (id, session_id, item_key, ordinal, kind, created_at, updated_at) VALUES (1, 'b', 'lead_handover', 1, 'lead_handover', 2, 2);
       UPDATE agent_mail SET recipient_session_id = 'b'; UPDATE lead_watch SET session_id = 'b';
       UPDATE lead_handover SET phase = 'committed', finished_at = 2, target = 'b', brief_id = 1`);
     seedPrimaryLead(db, 'c'); // a second primary
-  })).toThrow(/UNIQUE/);
+  })).toThrow(/primary Lead/);
   expect(state()).toEqual(before);
   healthy(db);
 });

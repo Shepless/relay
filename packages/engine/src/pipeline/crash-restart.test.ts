@@ -502,8 +502,8 @@ test('reconcileAfterRestart closes orphaned non-chat running turns and worker se
   };
   conn.db.exec(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
       VALUES ('rel-1', 'm1', 'm1:1', 'M1', 'none', 'running', 1, 1);
-    INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at)
-      VALUES ('lead-1', 'lead', 'claude', 'opus', 'idle', 1, 1);
+    INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at)
+      VALUES ('lead-1', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1);
     INSERT INTO runs (id, slice_id, release_id, lead_session_id, objective, pipeline_json, state, created_at, updated_at)
       VALUES ('r-coord', NULL, NULL, 'lead-1', 'Coord', '${JSON.stringify(plan)}', 'running', 1, 1),
              ('r-rel', NULL, 'rel-1', NULL, 'Release', '{"steps":[]}', 'active', 1, 1);

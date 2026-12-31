@@ -15,7 +15,7 @@ function project() {
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES
       ('d-slice', 'r-slice', 'build', 'agent', 'running', 1, 1), ('d-think', 'r-think', 'look', 'agent', 'running', 1, 1), ('d-rel', 'r-rel', 'notes', 'agent', 'running', 1, 1);
     INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, dispatch_id, state, created_at, updated_at) VALUES
-      ('lead', 'Lead', 'claude', 'opus', 1, NULL, 'open', 1, 1), ('named', 'lead', 'codex', 'gpt', 0, NULL, 'open', 1, 1), ('helper', 'Helper', 'claude', 'opus', 0, NULL, 'open', 1, 1),
+      ('lead', 'Lead', 'claude', 'opus', 1, NULL, 'open', 1, 1), ('named', 'Lead history', 'codex', 'gpt', 0, NULL, 'open', 1, 1), ('helper', 'Helper', 'claude', 'opus', 0, NULL, 'open', 1, 1),
       ('slice', 'Coder', 'claude', 'opus', 0, 'd-slice', 'open', 1, 1), ('think', 'Coder', 'claude', 'opus', 0, 'd-think', 'open', 1, 1), ('rel', 'Coder', 'claude', 'opus', 0, 'd-rel', 'open', 1, 1);`);
   let ordinal = 0;
   const turn = (session: string, endedAt: number | null, state = 'done', quality = 'full', cacheRead = 10): number => {

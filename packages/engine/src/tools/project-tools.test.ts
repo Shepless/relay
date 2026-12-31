@@ -284,7 +284,7 @@ test('relay_health uses watchdog deadlines and reports orphaned processes, stuck
       ('sess-ended', 'Coder', 'claude', 'closed', 'done-disp', 1, 5, 5),
       ('sess-orphan-turn', 'Coder', 'claude', 'open', NULL, 1, 1, NULL),
       ('sess-short-wall', 'Coder', 'claude', 'open', 'short-wall', 1, 1, NULL),
-      ('sess-done-chat', 'Lead', 'claude', 'open', NULL, 1, 5, 5);
+      ('sess-done-chat', 'Chat', 'claude', 'open', NULL, 1, 5, 5);
     -- Active processes: current PID on live session is healthy; dead PID and ended-dispatch PID are orphaned.
     INSERT INTO active_processes (pid, kind, dispatch_id, session_id, command, started_at) VALUES
       (${process.pid}, 'runner', 'patient', 'sess-live', 'claude', 1),
