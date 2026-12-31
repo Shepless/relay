@@ -433,8 +433,9 @@ function feedPlaybook(screen: ReturnType<typeof renderLeadChat>) {
 const playbookRow = (scope: ParentNode) => Array.from(scope.querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Plan the launch'))!;
 // the slide-over heads itself with the run's subject (its objective's first sentence), the workflow's title in a pill
 const playbookSheet = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.querySelector('h2')?.textContent === 'Find the best launch week');
-const sheet = () => document.querySelector('[role="dialog"] [aria-label="Inspector"]')?.closest('[role="dialog"]') ?? null;
-const lit = () => sheet()?.querySelector('[aria-label="Inspector"] [data-state="on"]')?.textContent;
+const sheet = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((dialog) =>
+  ['Agents', 'Inbox', 'Terminal'].includes(dialog.querySelector('h2')?.textContent ?? '')) ?? null;
+const sheetTitle = () => sheet()?.querySelector('h2')?.textContent;
 const shortcut = (name: string) => act(() => document.querySelector<HTMLButtonElement>(`button[title="${name}"]`)!.click());
 test('on a phone a playbook run in the Agents sheet closes it and opens the playbook slide-over', async () => {
   screenWidth(false, true);
@@ -462,7 +463,7 @@ test('the phone Lead header puts the global Inbox between the idle Agents count 
     expect(inbox.getAttribute('aria-expanded')).toBe('true');
   } finally { act(() => screen.root.unmount()); }
 });
-test('phone header shortcuts count what waits and runs, and each opens the one sheet on its tab, the address following', async () => {
+test('phone header shortcuts count what waits and runs, and open the named sheet and update the address', async () => {
   screenWidth(false, true);
   const screen = renderLeadChat();
   try {
@@ -473,7 +474,7 @@ test('phone header shortcuts count what waits and runs, and each opens the one s
     expect(button('Agents, 1 running').textContent).toContain('1');
     expect(sheet()).toBeNull();
     shortcut('Terminal');
-    expect(lit()).toBe('Terminal');
+    expect(sheetTitle()).toBe('Terminal');
     expect(window.location.hash).toContain('panel=terminal');
   } finally { act(() => screen.root.unmount()); }
 });
@@ -493,7 +494,7 @@ test('a tab picked beside the chat opens no sheet over it once the window narrow
     expect(sheet()).toBeNull();
     expect(window.location.hash).not.toContain('panel=');
     shortcut('Agents');
-    expect(lit()).toBe('Agents');
+    expect(sheetTitle()).toBe('Agents');
   } finally { act(() => screen.root.unmount()); }
 });
 test('while the phone Inbox sheet covers the chat it is neither watched nor read; the read then names what was received', async () => {
@@ -502,7 +503,7 @@ test('while the phone Inbox sheet covers the chat it is neither watched nor read
   try {
     await openChat(screen);
     shortcut('Inbox');
-    expect(lit()).toContain('Inbox');
+    expect(sheetTitle()).toBe('Inbox');
     expect(watched(screen.sent).at(-1)).toBeNull();
     screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev: 2, view: { name: 'chats', value: { chats: [{ ...summary('idle'), unread: true }], folders: [], more: false } } });
     expect(reads(screen.sent)).toEqual([]);

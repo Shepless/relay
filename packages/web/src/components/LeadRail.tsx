@@ -29,6 +29,7 @@ type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 
 const LEAD_TABS = ['agents', 'inbox', 'terminal'] as const;
 type LeadTab = (typeof LEAD_TABS)[number];
+const PANEL_TITLES = { agents: 'Agents', inbox: 'Inbox', terminal: 'Terminal' } as const;
 
 /**
  * The panel tab the address names (`?panel=`), null when it names none. Docked, that is Agents; below `xl` the sheet is
@@ -66,7 +67,7 @@ interface LeadRailProps {
 /**
  * Agents, Inbox and Terminal, docked beside the chat from `xl` up.
  * Narrower screens mount nothing, so no live `workRail` subscription or timer runs for a rail nobody sees;
- * they open the same tabs in `LeadActivity`.
+ * they open individual panels in `LeadActivity`.
  */
 export function LeadRail(props: LeadRailProps) {
   if (!useMediaQuery(XL_UP)) return null;
@@ -180,7 +181,7 @@ interface LeadActivityProps extends LeadRailProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
-/** Below `xl`: the rail's tabs in an inspector Sheet, opened by the header's shortcuts. Closed, it subscribes to nothing. */
+/** Below `xl`: each header shortcut opens its own panel. Closed, it subscribes to nothing. */
 export function LeadActivity({ open, ...props }: LeadActivityProps) {
   return <ExitPresence value={open || null}>{() => <OpenActivity {...props} />}</ExitPresence>;
 }
@@ -207,8 +208,7 @@ function OpenActivity({ onOpenChange, onOpenMessage, onOpenAgent, onOpenSlice, o
         }
       }}
       kind="inspector"
-      title="Lead panel"
-      header={view.header}
+      title={view.title}
       className="bg-background md:w-rail-lead max-md:h-[88%]"
     >
       <div className="flex h-full min-h-full flex-1 flex-col gap-0.5 p-2">{view.panel}</div>
@@ -274,16 +274,16 @@ interface LeadShortcutsProps {
   readonly onPick: (tab: LeadTab) => void;
 }
 
-/** Below `xl`, in the header: one button for each of the sheet's tabs. */
+/** Below `xl`, in the header: one button for each panel. */
 export function LeadShortcuts({ inbox, projectId, runningAgents, onPick }: LeadShortcutsProps) {
   const { activeCount } = useRailFacts(projectId, runningAgents);
   return (
     <>
-      <Button variant="toolbar" icon="bot" title="Agents" aria-label={`Agents, ${activeCount} running`} onClick={() => onPick('agents')}>
+      <Button variant="toolbar" icon="bot" title={PANEL_TITLES.agents} aria-label={`Agents, ${activeCount} running`} onClick={() => onPick('agents')}>
         <span className="rounded-full bg-info/15 px-1.5 text-xs text-info tabular-nums">{activeCount}</span>
       </Button>
       {inbox ?? <ProjectInboxShortcut projectId={projectId} onPick={onPick} />}
-      <IconButton variant="toolbar" icon="terminal" label="Terminal" onClick={() => onPick('terminal')} />
+      <IconButton variant="toolbar" icon="terminal" label={PANEL_TITLES.terminal} onClick={() => onPick('terminal')} />
     </>
   );
 }
@@ -291,13 +291,13 @@ export function LeadShortcuts({ inbox, projectId, runningAgents, onPick }: LeadS
 function ProjectInboxShortcut({ projectId, onPick }: Pick<LeadShortcutsProps, 'projectId' | 'onPick'>) {
   const { high } = useRailInbox(projectId);
   return (
-    <Button variant="toolbar" icon="inbox" title="Inbox" aria-label={high ? `Inbox, ${high} high priority` : 'Inbox'} onClick={() => onPick('inbox')}>
+    <Button variant="toolbar" icon="inbox" title={PANEL_TITLES.inbox} aria-label={high ? `Inbox, ${high} high priority` : 'Inbox'} onClick={() => onPick('inbox')}>
       <HighCount count={high} />
     </Button>
   );
 }
 
-/** The tabs and the open tab's panel, shared by the docked rail and the sheet. */
+/** The selected panel, its sheet title and the docked rail's tabs. */
 function useRailView(props: LeadRailProps) {
   const facts = useRailFacts(props.projectId, props.runningAgents);
   const inbox = useRailInbox(props.projectId);
@@ -305,10 +305,11 @@ function useRailView(props: LeadRailProps) {
   const panel = useLeadPanel(props.projectId);
   const tab = panel.tab ?? 'agents';
   return {
+    title: PANEL_TITLES[tab],
     header: <SegmentedControl block aria-label="Inspector" size="slim" value={tab} onValueChange={(next) => panel.show(next as LeadTab)} items={[
-      { value: 'agents', label: <><Icon name="bot" />Agents<RunningCount count={facts.activeCount} /></> },
-      { value: 'inbox', label: <><Icon name="inbox" />Inbox<HighCount count={inbox.high} /></> },
-      { value: 'terminal', label: <><Icon name="terminal" />Terminal</> },
+      { value: 'agents', label: <><Icon name="bot" />{PANEL_TITLES.agents}<RunningCount count={facts.activeCount} /></> },
+      { value: 'inbox', label: <><Icon name="inbox" />{PANEL_TITLES.inbox}<HighCount count={inbox.high} /></> },
+      { value: 'terminal', label: <><Icon name="terminal" />{PANEL_TITLES.terminal}</> },
     ]} />,
     panel: tab === 'terminal' ? (
       <Suspense fallback={<Skeleton className="flex-1" />}>

@@ -36,7 +36,7 @@ class Screen {
 }
 vi.mock('@xterm/xterm', () => ({ get Terminal() { return Screen; } }));
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { activate(screen: Screen) { terminal = screen; } fit() { terminal.cols += 2; terminal.resize(); } } }));
-afterEach(() => { unmountPages(); vi.restoreAllMocks(); vi.unstubAllGlobals(); document.documentElement.style.removeProperty('--background'); });
+afterEach(() => { unmountPages(); window.location.hash = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); document.documentElement.style.removeProperty('--background'); });
 function observeResize() {
   vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { fit = callback; } observe() {} disconnect = disconnect; });
 }
@@ -137,9 +137,9 @@ test('Escape reaches the shell from the terminal input and closes Activity from 
       onOpenSlice={noop} onOpenAgent={noop} onViewCode={() => {}} onOpenMessage={noop} onOpenPlaybook={noop} />;
   }
   const subscribe = vi.spyOn(RelaySocket.prototype, 'subscribeStream');
+  window.location.hash = '#/p/p/lead?panel=terminal';
   const wire = renderOnWire(<Activity />);
-  const tab = document.querySelector<HTMLButtonElement>('[aria-label="Inspector"] button:last-child')!;
-  await act(async () => tab.click());
+  await act(async () => { await vi.dynamicImportSettled(); });
   await wire.answer('terminal.open', { ok: true });
   act(() => subscribe.mock.calls[0]![1].onChunks([terminalChunk(1, true, '')]));
   act(() => terminal.finishSnapshot());

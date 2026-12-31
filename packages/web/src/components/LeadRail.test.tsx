@@ -129,16 +129,15 @@ test('further waiting items page in place, and a moved boundary drops the page i
   expect(listed()).toBe('');
 });
 
-test('the phone sheet subscribes only once opened, on the tab the address names', () => {
+test('the phone sheet subscribes only once opened and shows the named panel without tabs', () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   window.location.hash = '#/p/p/lead?panel=agents';
   const mount = (open: boolean) => renderOnWire(<LeadActivity {...props} open={open} onOpenChange={noop} />);
   expect(mount(false).views()).toEqual([]);
   const wire = mount(true);
   expect(wire.views()).toContain('workRail');
-  expect(document.querySelector('[data-slot="toggle-group-item"][data-state="on"]')?.textContent).toBe('Agents');
-  // the tabs share the close button's row, and the sheet is still named for screen readers
   const head = document.querySelector('[data-slot="sheet-head"]')!;
-  expect(head.querySelector('[aria-label="Inspector"]')!.parentElement!.parentElement!.querySelector('[aria-label="Close"]')).not.toBeNull();
-  expect(head.querySelector('[data-slot="sheet-title"]')!.classList).toContain('sr-only');
+  expect(head.querySelector('[data-slot="sheet-title"]')?.textContent).toBe('Agents');
+  expect(head.querySelector('[aria-label="Close"]')).not.toBeNull();
+  expect(tabs()).toHaveLength(0);
 });
