@@ -24,12 +24,9 @@ export function seedPrimaryLead(db: DatabaseSync, id = 'lead'): void {
 /** Use the shared schema template for live chats, leaving older migration fixtures in control of their own rows. */
 export function primaryLeadDb(id = 'lead'): DatabaseSync {
   const dir = mkdtempSync(join(tmpdir(), 'lead-'));
-  let db: DatabaseSync | undefined;
-  onTestFinished(() => {
-    db?.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-  db = openProjectDatabase(join(dir, 'project.db')).db;
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const { db } = openProjectDatabase(join(dir, 'project.db'));
+  onTestFinished(() => db.close());
   seedPrimaryLead(db, id);
   return db;
 }
