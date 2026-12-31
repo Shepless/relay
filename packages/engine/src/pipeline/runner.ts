@@ -231,6 +231,18 @@ function triedOf(step: WorkflowStep, result: StepResult, end: DispatchEnd): Trie
   return { step: step.step_name, route: end.route, ...(executionFailed ? { executionFailed: true as const } : {}) };
 }
 
+function settlementCounters(rt: SliceRuntime, step: WorkflowStep, dispatchId: DispatchId, result: StepResult,
+  end: DispatchEnd, recorded: boolean, failedMerge: DispatchState | undefined): Counters {
+  const tried = triedOf(step, result, end);
+  const triedRoutes = tried ? [...rt.triedRoutes, tried] : rt.triedRoutes;
+  const replanDispatchId = step.step_name === REPLAN ? dispatchId : rt.replanDispatchId;
+  const counters = { ...rt, triedRoutes, replanDispatchId };
+  const cleared = recorded ? passedLane(step, result, failedMerge?.checked === 1) : null;
+  if (!cleared) return counters;
+  const { settledIds } = settleDefectRound(cleared, [], { outcome: 'passed' });
+  return { ...counters, settled: { ...rt.settled, [cleared]: settledIds } };
+}
+
 interface Opened { readonly id: DispatchId; readonly attempt: number }
 /** One dual-review round in flight: `round` tags every lane's dispatches, a crashed lane's fallback included, so a restart interrupts the round whole. */
 interface DualLanes { readonly round: string; readonly kept: readonly StepSlotConfig[]; readonly current: DispatchId[]; readonly crashed: StepSlotConfig[]; running: number }
@@ -652,17 +664,9 @@ export class WorkflowRunner {
     const end = toEnd(result);
     const recorded = alreadyRecorded ?? this.store.finishDispatch(dispatchId, end, at);
     const failedMerge = step.step_type === 'merge' && result.outcome !== 'succeeded' ? this.store.dispatchEnd(dispatchId) : undefined;
-    const tried = triedOf(step, result, end);
-    const triedRoutes = tried ? [...rt.triedRoutes, tried] : rt.triedRoutes;
-    const replanDispatchId = step.step_name === REPLAN ? dispatchId : rt.replanDispatchId;
-    let counters: Counters = { ...rt, triedRoutes, replanDispatchId };
+    const counters = settlementCounters(rt, step, dispatchId, result, end, recorded, failedMerge);
     if (recorded) {
       this.audit(rt, step, dispatchId, result, at);
-      const cleared = passedLane(step, result, failedMerge?.checked === 1);
-      if (cleared) {
-        const { settledIds } = settleDefectRound(cleared, [], { outcome: 'passed' });
-        counters = { ...counters, settled: { ...rt.settled, [cleared]: settledIds } };
-      }
       if (passed(step, result)) { this.pass(rt, step, counters, at); return; }
       if (result.hold) { this.holdAfter(rt, step, counters, result.hold, dispatchId, at); return; }
     }

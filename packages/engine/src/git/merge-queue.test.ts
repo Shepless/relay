@@ -369,7 +369,9 @@ test.each(['docs', 'approved', 'PR fix'])('merge-queue-mandatory-guard blocks %s
   }
   expect(await runner.run('s')).toEqual({ status: 'held' });
   expect(lastError(conn, 's')).toEqual({ error: expect.stringContaining(migration) });
-  expect(mergeMarks(conn, 's').at(-1)?.mergeCheck).toEqual({ basis: fix ? 'rebased' : 'as_built' });
+  expect(mergeMarks(conn, 's').at(-1)?.mergeCheck).toEqual({
+    basis: fix ? 'rebased' : 'as_built', guardKeys: [expect.stringMatching(/^guard:migration:/)],
+  });
   expect(retested).toEqual([]);
   expect(conn.prepare('SELECT command FROM check_runs').all()).toEqual([]);
   expect(sh(build.path, 'rev-parse', 'HEAD')).toBe(tip);
@@ -466,7 +468,10 @@ test('a re-test is kept as the merge dispatch\'s check run; a failing one is rep
 
   // The code's fault: kept with its exit code, kind and output, repaired on the rebased build and re-tested twice (never rerun blind), then held with the real error.
   expect(await runner.run('s2')).toEqual({ status: 'held' });
-  expect(sliceRow(conn, 's2').hold).toMatchObject({ code: 'merge_failed', reason: expect.stringContaining('the project’s checks'), detail: { files: [], lastError: expect.stringContaining('merge retest broke') } });
+  expect(sliceRow(conn, 's2').hold).toMatchObject({
+    code: 'escalation_exhausted', reason: expect.stringContaining('same check failed three times'),
+    detail: { attempts: 3, repeatedClass: { lane: 'check' }, lastError: expect.stringContaining('merge retest broke') },
+  });
   // The check could not run (a missing tool): no retry can fix that, so the owner is asked at once.
   checkCommand('echo no such tool; exit 127');
   expect(await runner.run('s3')).toEqual({ status: 'held' });

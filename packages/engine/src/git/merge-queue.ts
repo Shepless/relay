@@ -559,8 +559,11 @@ export class MergeQueue implements StepAdapter {
     const to = detached ? await revParse(build.path, 'HEAD') : original;
     const guard = await checkGuardrails(conn, build.path, { from: lane.base, to, materialized: true, signal });
     if (!guard.passed) {
-      this.record(context, null, guard.failureKind === 'tests_failed' ? { basis, guardKeys: guardKeys(guard.findings) } : { basis });
-      if (guard.failureKind === 'did_not_run') return failed(guard.summary, guard.failureKind);
+      if (guard.failureKind === 'did_not_run') {
+        this.record(context, null, { basis });
+        return failed(guard.summary, guard.failureKind);
+      }
+      this.record(context, null, { basis, guardKeys: guardKeys(guard.findings) });
       return { ...failed(guard.summary, guard.failureKind), findings: [...new Set(guard.findings.map(finding => finding.rule))] };
     }
     const retested = !!detached && !unchecked;
