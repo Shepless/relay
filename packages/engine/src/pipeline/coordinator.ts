@@ -469,8 +469,9 @@ export class PipelineCoordinator {
     const freed = (this.conn.prepare(held).all() as OnUsage[]).filter(freeable);
     if (freed.length === 0) return [];
     return this.conn.transaction(() => {
-      const active = freed.filter(({ id }) => writeMove(this.conn, { sliceId: id, event: 'carry_on', at: this.now(), hold: null }) !== 'queued');
-      joinBatches(this.conn, freed.map(({ id }) => id));
+      const at = this.now();
+      const active = freed.filter(({ id }) => writeMove(this.conn, { sliceId: id, event: 'carry_on', at, hold: null }) !== 'queued');
+      joinBatches(this.conn, freed.map(({ id }) => id), at, 'resume');
       return active;
     });
   }
@@ -641,12 +642,13 @@ export class PipelineCoordinator {
 
   private enqueue(sliceIds: readonly string[], leadSessionId?: string, notice?: string): void {
     let place = (this.conn.prepare(NEXT_PLACE).get() as { n: number }).n;
+    const at = this.now();
     const data = notice === undefined ? undefined : { notice };
     for (const sliceId of sliceIds) {
-      writeMove(this.conn, { sliceId, event: 'queued', from: 'planned', to: 'queued', at: this.now(), data });
+      writeMove(this.conn, { sliceId, event: 'queued', from: 'planned', to: 'queued', at, data });
       this.conn.prepare(QUEUE_PLACE).run(place++, leadSessionId ?? null, sliceId);
     }
-    joinBatches(this.conn, sliceIds);
+    joinBatches(this.conn, sliceIds, at, 'queued');
   }
 
   private unqueue(sliceId: string): void {
@@ -711,7 +713,7 @@ export class PipelineCoordinator {
       const at = this.now();
       if (!this.runtime.load(sliceId)) {
         const queued = writeMove(this.conn, { sliceId, event: 'retry', from: 'queued', at, hold: null });
-        joinBatches(this.conn, [sliceId]);
+        joinBatches(this.conn, [sliceId], at, 'resume');
         return queued;
       }
       const building = this.building(sliceId);
@@ -736,7 +738,7 @@ export class PipelineCoordinator {
       this.runtime.saveCounters(sliceId, counters, at);
       this.runtime.reopenRun(rt.runId, at);
       writeMove(this.conn, { sliceId, at, runId: rt.runId, hold: null, ...restartMove(rt.currentStep, plan) });
-      joinBatches(this.conn, [sliceId]);
+      joinBatches(this.conn, [sliceId], at, 'resume');
       return leavesQueue ? 'requeued' : 'active';
     });
     if (state === 'queued') return this.pump();

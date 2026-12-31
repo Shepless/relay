@@ -1589,19 +1589,25 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
 
   const putBack = (e: Engine, name: Name) => e.pipeline.handlers['pipeline.putBack']({ sliceId: ids[name] as never, reason: 'Not now' });
 
-  test('a retried slice joins the newer batch and closes it when it ends last', async () => {
+  test('a retried slice joins the newer batch and closes it when it ends last', async ({ onTestFinished }) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    onTestFinished(() => clock.mockRestore());
     const { e, mail, build } = await leadEngine();
     await build(['s1']);
     // The first wave closed on a single queued hold before the engine restarted.
     e.conn.prepare("UPDATE slices SET batch_id = NULL, hold_code = 'needs_decision', hold_message = 'Which way?', hold_since = 1 WHERE id = ?").run(ids.s1);
+    const today = 86_401_000;
+    clock.mockReturnValue(today);
     await build(['s2', 's3']);
+    clock.mockReturnValue(today + 2_000);
     await e.pipeline.handlers['pipeline.retry']({ target: 'slice', sliceId: ids.s1 as never });
     await putBack(e, 's2');
     await putBack(e, 's3');
     expect(mail()).toEqual([]);
+    clock.mockReturnValue(today + 7_000);
     await putBack(e, 's1');
 
-    expect(mail()).toEqual([expect.stringMatching(/finished in \w+: 0 done, 0 held, 3 put back\.$/) as string]);
+    expect(mail()).toEqual(['Your queued batch has finished in 7s: 0 done, 0 held, 3 put back.']);
   });
 
   test('a slice queued behind one queued later is closed with it', async () => {

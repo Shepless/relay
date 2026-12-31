@@ -3,8 +3,8 @@ import { primaryLead } from '../views/primary-lead';
 import { captureMail } from './mail';
 
 // A prerequisite can pause or restart a different origin's queue without a move on its dependents.
-const AFFECTED = `WITH RECURSIVE affected(id) AS (
-  SELECT value FROM json_each(?)
+const AFFECTED = `WITH RECURSIVE roots(id) AS (SELECT value FROM json_each(?)), affected(id) AS (
+  SELECT id FROM roots
   UNION SELECT d.slice_id FROM affected a JOIN slice_dependencies d ON d.depends_on_id = a.id
     JOIN slices child ON child.id = d.slice_id WHERE child.state = 'queued'
 )`;
@@ -21,18 +21,19 @@ const MOVING = `s.state IN ('queued','active') AND coalesce(s.hold_code, 'quota'
 
 /** Join after queue attribution. A closed wave has no remaining IDs, even on held slices.
  * A queue waiting on a planned prerequisite can join when the prerequisite starts. */
-export function joinBatches(conn: SqlConnection, ids: readonly string[]): void {
+export function joinBatches(conn: SqlConnection, ids: readonly string[], at: number, event: 'queued' | 'resume'): void {
   conn.prepare(`${AFFECTED}, candidates AS MATERIALIZED (
     SELECT s.id, s.queued_by_session_id AS origin, ${MOVING} AS moving
     FROM affected a JOIN slices s ON s.id = a.id WHERE s.batch_id IS NULL AND s.state IN ('queued','active')
   ), waves AS MATERIALIZED (
     SELECT origin, coalesce((SELECT batch_id FROM slices INDEXED BY slices_batch_origin
       WHERE queued_by_session_id IS origin AND batch_id IS NOT NULL LIMIT 1),
-      CASE WHEN max(moving) THEN lower(hex(randomblob(16))) END) AS batch
+      CASE WHEN max(moving) THEN ? || ':' || lower(hex(randomblob(16))) END) AS batch
     FROM candidates GROUP BY origin
   )
   UPDATE slices SET batch_id = waves.batch FROM candidates c JOIN waves ON waves.origin IS c.origin
-    WHERE slices.id = c.id AND waves.batch IS NOT NULL`).run(JSON.stringify(ids));
+    WHERE slices.id = c.id AND waves.batch IS NOT NULL
+      AND (c.moving OR (? = 'queued' AND c.id IN (SELECT id FROM roots)))`).run(JSON.stringify(ids), String(at), event);
 }
 
 const UNFINISHED_SIBLING = "SELECT 1 FROM slices WHERE milestone_id = ? AND state IN ('planned', 'queued', 'active') LIMIT 1";
@@ -84,7 +85,6 @@ interface Member {
   title: string;
   state: string;
   reason: string | null;
-  started: number | null;
   pr: string | null;
   branch: string | null;
 }
@@ -97,20 +97,23 @@ function pendingDelivery(pr: string | null, branch: string | null = null): strin
 
 function closeBatch(conn: SqlConnection, batch: string, at: number): string | null {
   if (conn.prepare(`SELECT 1 FROM slices s WHERE s.batch_id = ? AND ${MOVING} LIMIT 1`).get(batch)) return null;
+  // The timestamp travels with the ID across joins and restarts. Restored pre-upgrade IDs lack it.
+  const timestamp = /^(\d+):/.exec(batch)?.[1];
+  const start = timestamp === undefined
+    ? Number(conn.prepare(`SELECT min((SELECT at FROM pipeline_events WHERE slice_id = s.id AND kind = 'queued'
+        ORDER BY id DESC LIMIT 1)) AS started FROM slices s WHERE batch_id = ?`).get(batch)?.started ?? at)
+    : Number(timestamp);
   const members = conn.prepare(`SELECT s.id, s.title, s.state, s.pr_state AS pr,
       coalesce(s.hold_message, CASE WHEN s.state = 'queued' THEN (${BLOCKER}) END) AS reason,
-      CASE WHEN s.landed_branch = m.branch_name THEN m.branch_name END AS branch,
-      (SELECT at FROM pipeline_events WHERE slice_id = s.id AND kind = 'queued' ORDER BY id DESC LIMIT 1) AS started
+      CASE WHEN s.landed_branch = m.branch_name THEN m.branch_name END AS branch
     FROM slices s LEFT JOIN milestones m ON m.id = s.milestone_id WHERE s.batch_id = ? ORDER BY s.queued_seq, s.id`)
     .all(batch) as unknown as Member[];
   conn.prepare('UPDATE slices SET batch_id = NULL WHERE batch_id = ?').run(batch);
   if (members.length < 2) return null;
   let done = 0;
   let putBack = 0;
-  let start = at;
   const details: string[] = [];
   for (const member of members) {
-    start = Math.min(start, member.started ?? at);
     if (member.state === 'completed' || member.state === 'released') {
       done++;
       const pending = pendingDelivery(member.pr, member.branch);
