@@ -7,7 +7,7 @@ import { ProjectOnboardingCard, useProjectOnboarding } from './ProjectOnboarding
 const readiness = (over: object = {}) => ({
   branch: 'main', checksCount: 2, worktreeEnv: true, livingDocsCount: 0, legacyRelay: null, migrationPending: false, pending: true, mode: 'paused', dismissedAt: null, ...over,
 });
-const LEGACY = { rulesFile: true, releaseFile: true, knowledgeCount: 6, files: [] };
+const LEGACY = { releaseFile: true, knowledgeCount: 6, files: [] };
 
 const ignore = () => undefined;
 

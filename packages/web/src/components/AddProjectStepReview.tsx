@@ -171,9 +171,8 @@ function OneTime({ found, choices, disabled, onChange }: ChoiceProps) {
 }
 
 /** What the legacy folder holds, in words. */
-function holdingsOf({ rulesFile, knowledgeCount, releaseFile }: LegacyRelay): string {
+function holdingsOf({ knowledgeCount, releaseFile }: LegacyRelay): string {
   const held = [
-    rulesFile ? 'rules.md' : null,
     knowledgeCount > 0 ? `${knowledgeCount} knowledge ${knowledgeCount === 1 ? 'doc' : 'docs'}` : null,
     releaseFile ? 'release.json' : null,
   ].filter((item) => item !== null);
