@@ -34,7 +34,7 @@ import { WorkspaceSplit } from '../components/relay/Templates';
 import { StatusCard } from '../components/StatusCard';
 import { UsageCard } from '../components/UsageCard';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
-import { navigate, openSettings, projectHref, workHref } from '../layouts/nav';
+import { navigate, openSettings, projectHref, useLocation, workHref } from '../layouts/nav';
 import { usePendingLeadDraft } from '../components/architecture/lead-draft-handoff';
 import { usePendingDiffComments } from '../components/diff/lead-handoff';
 import { useLastReady, useTransport, useView } from '../transport/react';
@@ -71,6 +71,17 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const editing = useEditing(opened, stream.turns);
   const search = useChatSearch(socket, projectId, opened, stream.jumpToItem, fail);
   const messageJump = useMessageJump(opened, stream.caughtUp, thread.select, stream.jumpToItem, search, fail);
+  const { params, settings } = useLocation();
+  const { openMessage } = messageJump;
+  useEffect(() => {
+    // useLeadThread consumes chat once the requested session is selected.
+    if (settings || params.has('chat') || !params.has('at') || opened === null) return;
+    const ordinal = Number(params.get('at'));
+    if (Number.isSafeInteger(ordinal) && ordinal > 0) openMessage(opened, ordinal);
+    const rest = new URLSearchParams(params);
+    rest.delete('at');
+    navigate(projectHref(projectId, 'lead', Object.fromEntries(rest)), { replace: true });
+  }, [params, settings, opened, openMessage, projectId]);
   useWatchPresence(socket, projectId, thread, stream, fail);
 
   // while Lead replies a message is queued, and taken once it is done; a steer interrupts the reply; an edit replaces the last message

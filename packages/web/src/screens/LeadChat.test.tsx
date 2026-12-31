@@ -1335,12 +1335,17 @@ test('clicking a reply or reminder card in the Inbox jumps to and highlights its
   } } });
   const needRow = (title: string) => rail()!.querySelector<HTMLButtonElement>(`[aria-label="Show in chat: ${title}"]`)!;
 
+  const followInbox = (at: string) => act(() => navigate(projectHref('p-a', 'lead', { chat: CHAT, at, panel: 'inbox' })));
+  followInbox('1.5');
+  expect(screen.sent.some(message => message.call?.name === 'chat.transcript' && 'around' in (message.call.input as object))).toBe(false);
+
   // A position kept from a turn that ended on an item no chat shows lies past the newest one: its reply is still found.
   act(() => needRow('Newest reply').click());
   expect(document.querySelector('[data-highlighted]')?.textContent).toContain('Done.');
 
   // Already-open chat: jumps immediately to the unloaded reply and highlights it.
-  act(() => needRow('Colour reply').click());
+  followInbox('13');
+  expect(window.location.hash).toBe('#/p/p-a/lead?panel=inbox');
   const openAround = screen.sent.find((message) => message.call?.name === 'chat.transcript' && (message.call.input as { around?: number }).around === 13);
   expect(openAround?.call?.input).toEqual({ sessionId: CHAT, around: 13, limit: 100 });
   await screen.answerCall(openAround, { items: [inTurn(2, item(11, 'user_message', 'Start')), inTurn(2, item(13, 'assistant_message', 'Pick a colour.'))], more: false, hasMoreBefore: true, hasMoreAfter: true });

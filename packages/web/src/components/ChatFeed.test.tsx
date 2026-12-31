@@ -133,6 +133,34 @@ const atBottom = () => scroller().scrollTop === scroller().scrollHeight;
 const scrollTop = (top: number) => act(() => void ((scroller().scrollTop = top), scroller().dispatchEvent(new Event('scroll'))));
 const chat = (length: number) => Array.from({ length }, (_, index) => (index % 2 === 0 ? owner(index + 1, `ask ${index}`) : answer(index + 1, `reply ${index}`)));
 afterEach(() => { document.body.innerHTML = ''; vi.unstubAllGlobals(); });
+
+test('a jump centers the requested card or message inside a long exchange', ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  const original = Element.prototype.scrollIntoView;
+  const centered: Element[] = [];
+  Element.prototype.scrollIntoView = function (options) {
+    if (typeof options === 'object' && options.block === 'center') centered.push(this);
+  };
+  onTestFinished(() => {
+    Element.prototype.scrollIntoView = original;
+    vi.useRealTimers();
+  });
+  const items: ChatItem[] = [
+    owner(1, 'Plan'), answer(2, 'Details\n'.repeat(100)), question(3, 'Proceed?', ['Yes'], 'approval'),
+    { ...base(40), ordinal: 4, turnId: null, kind: 'notice', noticeKind: 'reminder', state: 'due', text: 'Review the plan' },
+  ];
+  const root = render(items, undefined, undefined, { jump: { replyAt: 3 } });
+  act(() => vi.advanceTimersToNextFrame());
+  expect(centered.at(-1)?.textContent).toContain('Proceed?');
+  render(items, undefined, root, { jump: { replyAt: 2 } });
+  act(() => vi.advanceTimersToNextFrame());
+  expect(centered.at(-1)?.textContent).toContain('Details');
+  render(items, undefined, root, { jump: { replyAt: 4 } });
+  act(() => vi.advanceTimersToNextFrame());
+  expect(centered.at(-1)?.textContent).toBe('Review the plan');
+  act(() => root.unmount());
+});
+
 test('card answers pair each question with its answer and files above the reply without Edit or Retry', () => {
   const prompt: ChatItem = {
     kind: 'user_message', ...base(1), source: 'owner', text: 'Answer: raw payload', attachments: [],
@@ -408,6 +436,21 @@ test("a slice card's plan sheet reads outcome, acceptance checks, then implement
   for (const part of ['Risks', 'Scope: only a.ts.']) expect(text.slice(at[3])).toContain(part);
   act(() => root.unmount());
 });
+test('a jump selects the requested question once and keeps drafts when navigating back', async () => {
+  const items = [owner(1, 'Plan'), question(2, 'Notes?', []), question(3, 'Which theme?', ['Dark', 'Dim'])];
+  const root = render(items);
+  type(document.querySelector('[aria-label="Your answer"]'), 'Keep this draft');
+  const jump = { replyAt: 3 };
+  render(items, undefined, root, { jump });
+  expect(byText('Dark')).toBeTruthy();
+  await click(byText('Back'));
+  render(items, undefined, root, { jump });
+  expect(document.querySelector<HTMLTextAreaElement>('[aria-label="Your answer"]')?.value).toBe('Keep this draft');
+  render(items, undefined, root, { jump: { replyAt: 3 } });
+  expect(byText('Dim')).toBeTruthy();
+  act(() => root.unmount());
+});
+
 test('questions asked together are one wizard stepped by number keys, Back and Skip, sending every answer at once; an HTML block is a sandboxed live preview once its fence closes', async () => {
   const actions = fakeActions();
   const page = '<button onclick="this.textContent=1">0</button>';

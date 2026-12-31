@@ -179,10 +179,12 @@ export function useInboxActions(onNavigate?: () => void) {
       const { sliceId } = item;
       // Only a build can be tried again from here: a failed run is started again where it is shown.
       if (sliceId === undefined) return open(target, item);
-      run(() => socket.call('pipeline.retry', { target: 'slice', sliceId }, target.projectId), undefined, gone(target, item));
+      run(() => socket.call('pipeline.retry', { target: 'slice', sliceId }, target.projectId),
+        () => socket.pushToast({ tone: 'info', title: `Retrying "${item.title}"`, body: '' }), gone(target, item));
     },
     restart_preview(target, item) {
-      run(() => socket.call('preview.control', { action: 'restart' }, target.projectId), undefined, gone(target, item));
+      run(() => socket.call('preview.control', { action: 'restart' }, target.projectId),
+        () => socket.pushToast({ tone: 'info', title: 'Restarting preview…', body: '' }), gone(target, item));
     },
   };
   /**

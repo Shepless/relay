@@ -1,5 +1,5 @@
 import type { QuestionDetailBlock } from '@relay-v3/contract';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type KeyboardEvent } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
@@ -54,6 +54,7 @@ const kindOf = (question: WizardQuestion | undefined): QuestionKind =>
   question?.questionKind === 'approval' ? 'approval' : question?.options.length === 0 ? 'text' : (question?.questionKind ?? 'choice');
 
 interface ApprovalCardProps {
+  readonly stepJump?: { readonly step: number; readonly claim: () => boolean } | undefined;
   readonly questions: readonly WizardQuestion[];
   /** Whether the server still waits on these questions; null until that is known, when nothing can be sent. */
   readonly open: boolean | null;
@@ -77,10 +78,13 @@ const LOCAL_WIZARD_KEY = '__local__';
 const EMPTY_APPROVAL: ApprovalDraft = { step: 0, picks: {}, drafts: {}, skipped: [] };
 const stepAttachmentKey = (wizardKey: string, questionKey: string) => `${wizardKey}:step:${questionKey}`;
 
-export function ApprovalCard({ questions, open, resolved, answers, onResolved, answer, upload, draftScope, settledExternally = false }: ApprovalCardProps) {
+export function ApprovalCard({ questions, stepJump, open, resolved, answers, onResolved, answer, upload, draftScope, settledExternally = false }: ApprovalCardProps) {
   const settled = settledExternally || resolved !== undefined || open === false;
   const wizard = useWizard(questions, open, settled, answer, onResolved, upload, draftScope);
-  const { question, step, kind } = wizard;
+  const { question, step, kind, blocked, jumpTo } = wizard;
+  useLayoutEffect(() => {
+    if (!settled && !blocked && stepJump?.claim()) jumpTo(stepJump.step);
+  }, [settled, blocked, stepJump, jumpTo]);
   if (settled || !question) {
     return <Outcome questions={questions} resolved={resolved} answers={answers} external={settledExternally} />;
   }

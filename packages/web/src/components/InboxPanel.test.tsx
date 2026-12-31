@@ -13,7 +13,7 @@ const item = (entityId: string, over: Partial<InboxItem> = {}): InboxItem => ({
   kind: 'report', entityId, occurrence: '1', title: entityId, subtitle: 'Lead', occurredAt: 1, readAt: null,
   priority: 'normal', badge: 'Report ready', canDismiss: true, canSnooze: true, alertKey: 'highFailedRun', actions: [{ verb: 'open', label: 'Open' }], ...over,
 });
-const ASK = item('7', { kind: 'question', title: 'Any day?', priority: 'high', badge: 'Question', alertKey: 'highQuestion', canDismiss: false, sessionId: SESSION, actions: [{ verb: 'answer', label: 'Answer', cardId: 7 }] });
+const ASK = item('7', { kind: 'question', title: 'Any day?', priority: 'high', badge: 'Question', alertKey: 'highQuestion', canDismiss: false, sessionId: SESSION, ordinal: 1, actions: [{ verb: 'answer', label: 'Answer', cardId: 7 }] });
 const NOTE = item('Weekly', { badge: 'Reminder', alertKey: 'highReminder' });
 const ROWS = [NOTE, ASK].map((each) => ({ projectId: 'p1', item: each }));
 
@@ -111,6 +111,39 @@ test('what waits is one flat list newest first, narrowed by type, under Needs yo
   expect(titles()).toEqual(['Held', 'Any day?', 'Weekly']);
 });
 
+test('reading an older approval opens its card and offers a direct link to it', async () => {
+  const wire = renderOnWire(<Panel />);
+  const approval: InboxItem = { ...ASK, kind: 'approval', alertKey: 'highApproval', ordinal: 32,
+    actions: [{ verb: 'approve', label: 'Approve', cardId: 7 }, { verb: 'open', label: 'Review' }] };
+  await act(async () => report({ rows: [{ projectId: 'p1', item: approval }], snoozed: [] }));
+  await press('Open: Any day?');
+  expect(wire.calls('chat.transcript')).toEqual([{ sessionId: SESSION, around: 32 }]);
+  const card = { kind: 'question', id: 7, ordinal: 32, turnId: 1, at: 1, streaming: false, title: 'Any day?',
+    questionKind: 'approval', state: 'open', options: [{ id: 'y', label: 'Approve' }], answer: null };
+  await wire.answer('chat.transcript', { items: [card], turnMeta: [], queued: [], more: true, hasMoreBefore: true, hasMoreAfter: true, oldestOrdinal: 32, newestOrdinal: 32 });
+  await press('Approve');
+  expect(wire.calls('chat.send')).toMatchObject([{ kind: 'answer', sessionId: SESSION, cardIds: [7], answers: { 'Any day?': 'Approve' } }]);
+  await press('Show in chat');
+  expect(window.location.hash).toBe(`#/p/p1/lead?chat=${SESSION}&at=32`);
+});
+
+test('retry and preview restart confirm only once the server accepts the action', async () => {
+  const wire = renderOnWire(<Panel />);
+  const rows = [
+    item('Build', { kind: 'slice', sliceId: '00000000-0000-4000-8000-000000000002' as NonNullable<InboxItem['sliceId']>, actions: [{ verb: 'retry', label: 'Retry' }] }),
+    item('Preview', { kind: 'preview_down', actions: [{ verb: 'restart_preview', label: 'Restart' }] }),
+  ].map(item => ({ projectId: 'p1', item }));
+  await act(async () => report({ rows, snoozed: [] }));
+  await press('Retry');
+  await press('Restart');
+  expect(wire.socket.toasts.get()).toHaveLength(0);
+  await wire.answer('pipeline.retry', { ok: true });
+  await wire.answer('preview.control', { ok: true });
+  expect(wire.socket.toasts.get()).toMatchObject([
+    { tone: 'info', title: 'Retrying "Build"' }, { tone: 'info', title: 'Restarting preview…' },
+  ]);
+});
+
 test('what is snoozed, dismissed or answered moves at once with live counts, and Undo brings it back', async () => {
   const wire = renderOnWire(<Panel />);
   expect(tabs()).toEqual(['Needs you2', 'Snoozed']);
@@ -125,7 +158,8 @@ test('what is snoozed, dismissed or answered moves at once with live counts, and
   await act(async () => all().filter((each) => each.getAttribute('aria-label') === 'Snooze until tomorrow 9:00 AM')[1]!.click());
   expect(tabs()).toEqual(['Needs you1', 'Snoozed1']);
 
-  await press('Answer');
+  await press('Open: Any day?');
+  expect(all().some(button => button.textContent === 'Answer')).toBe(false);
   const card = { kind: 'question', id: 7, ordinal: 1, turnId: 1, at: 1, streaming: false, title: 'Any day?', detail: [{ kind: 'note', text: 'Weekends included.' }], questionKind: 'approval', state: 'open', options: [{ id: 'y', label: 'Yes' }], answer: null };
   await wire.answer('chat.transcript', { items: [card], turnMeta: [], queued: [], more: false, hasMoreBefore: false, hasMoreAfter: false, oldestOrdinal: 1, newestOrdinal: 1 });
   expect(document.body.textContent).toContain('Weekends included.');
@@ -135,7 +169,7 @@ test('what is snoozed, dismissed or answered moves at once with live counts, and
   const confirmation = wire.socket.toasts.get().at(-1)!;
   expect(confirmation).toMatchObject({ title: 'Sent to Lead', body: 'Yes', action: { label: 'Open chat' } });
   await act(async () => confirmation.action!.run());
-  expect(window.location.hash).toBe(`#/p/p1/lead?chat=${SESSION}`);
+  expect(window.location.hash).toBe(`#/p/p1/lead?chat=${SESSION}&at=1`);
   expect(tabs()).toEqual(['Needs you', 'Snoozed1']);
   expect(document.body.textContent).toContain('All caught up');
 });

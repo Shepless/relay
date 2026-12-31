@@ -8,7 +8,11 @@ import type { QuestionItem } from './chat-exchanges';
 import type { InboxButton } from './inbox-actions';
 import { Skeleton } from './relay/Extras';
 
-/** What every Inbox says alike of one item. */
+export function inlineCardIdOf(item: InboxItem): number | null {
+  if ((item.kind !== 'question' && item.kind !== 'approval') || item.sessionId === undefined || item.releaseId !== undefined) return null;
+  const id = Number(item.entityId);
+  return Number.isSafeInteger(id) ? id : null;
+}
 
 /** True for a button that answers its question card where it is listed. */
 export const answersInline = (item: InboxItem, { verb, cardId }: InboxButton): boolean =>
@@ -26,11 +30,12 @@ interface InlineAnswerProps {
 export function InlineAnswer({ projectId, item, cardId, onAnswered }: InlineAnswerProps) {
   const socket = useTransport();
   const sessionId = item.sessionId!;
+  const { ordinal } = item;
   const [card, setCard] = useState<{ readonly question: QuestionItem | null } | { readonly failure: string } | null>(null);
   const [sent, setSent] = useState<string | undefined>(undefined);
   useEffect(() => {
     let current = true;
-    socket.call('chat.transcript', { sessionId }, projectId).then(
+    socket.call('chat.transcript', ordinal === undefined ? { sessionId } : { sessionId, around: ordinal }, projectId).then(
       ({ items = [] }) => {
         const found = items.find((each): each is QuestionItem => each.kind === 'question' && each.id === cardId);
         if (current) setCard({ question: found ?? null });
@@ -40,12 +45,11 @@ export function InlineAnswer({ projectId, item, cardId, onAnswered }: InlineAnsw
     return () => {
       current = false;
     };
-  }, [socket, projectId, sessionId, cardId, item.occurrence]);
+  }, [socket, projectId, sessionId, cardId, ordinal, item.occurrence]);
   const upload = useCallback((file: File) => uploadFile(projectId, file), [projectId]);
   if (card === null) return <Skeleton className="h-16 w-full" />;
   if ('failure' in card) return <p role="alert" className="caption text-destructive wrap-anywhere">{card.failure}</p>;
   const question = card.question;
-  // A release is decided on its own live card, and a card further back than the latest page is answered in its chat.
   if (question === null || question.binding?.kind === 'release') return <p className="caption text-muted-foreground">Open the chat to answer this one.</p>;
   return (
     <div className="min-w-0">

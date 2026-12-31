@@ -1,5 +1,5 @@
 import type { MilestoneId, SessionId, SliceId } from '@relay-v3/contract';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import type { WorkTarget } from '../layouts/nav';
 import { cn } from '../ui/cn';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
@@ -263,10 +263,11 @@ export function ChatFeed(props: ChatFeedProps) {
     () => (turnActions === null || !atLive || actionableAt < 0 ? null : offersFor(exchanges.slice(actionableAt), turns, running, turnActions)),
     [exchanges, actionableAt, turns, running, turnActions, atLive],
   );
-  const jumped = useJumpScroll(jump, exchanges, rows.length - exchanges.length, atLive, list);
+  const feed = useRef<HTMLDivElement>(null);
+  const jumped = useJumpScroll(jump, exchanges, rows.length - exchanges.length, atLive, list, feed);
   return (
     // A pinned search bar already clears the header when it precedes the feed.
-    <div className={cn('relative flex min-h-0 flex-1 flex-col bg-background', !readOnly && 'first:[--feed-inset:calc(var(--header-height,0px)+--spacing(6))]')}>
+    <div ref={feed} className={cn('relative flex min-h-0 flex-1 flex-col bg-background', !readOnly && 'first:[--feed-inset:calc(var(--header-height,0px)+--spacing(6))]')}>
       {paging.outrun && <LoadingOlder />}
       {sendTargetsReader}
       <VirtualList
@@ -287,7 +288,7 @@ export function ChatFeed(props: ChatFeedProps) {
                 turns={turns}
                 live={exchange.streaming || (running && atLive && exchange === last)}
                 offers={exchange === actionable ? offers : null}
-                highlight={exchange === exchanges[jumped.index] ? jumped.itemId : null}
+                highlight={exchange === exchanges[jumped.index] ? jumped.target : null}
                 isNewest={exchange === newestExchange}
                 context={context}
               />
@@ -374,7 +375,7 @@ function OpenedFileViewer({ file, onClose }: { readonly file: OpenedFile; readon
 }
 
 /**
- * The item a jump goes to: the question at its position, else Lead's last message up to there; null until that position
+ * The item a jump goes to: the question or reminder at its position, else Lead's last message up to there; null until that position
  * is loaded. A position kept from a turn that ended on an update no chat shows may lie past every item, so at the chat's
  * newest end (`atLive`) the last message is the one meant.
  */
@@ -384,7 +385,8 @@ function jumpedItem(jump: FeedJump, exchanges: readonly Exchange[], atLive: bool
   for (const exchange of exchanges) {
     for (const item of exchange.items) {
       if (item.ordinal > jump.replyAt) return reply;
-      if (item.kind === 'assistant_message' || (item.kind === 'question' && item.ordinal === jump.replyAt)) reply = item.id;
+      if (item.ordinal === jump.replyAt && (item.kind === 'question' || (item.kind === 'notice' && item.noticeKind === 'reminder'))) return item.id;
+      if (item.kind === 'assistant_message') reply = item.id;
       if (item.ordinal === jump.replyAt) return reply;
     }
   }
@@ -397,16 +399,34 @@ function jumpedItem(jump: FeedJump, exchanges: readonly Exchange[], atLive: bool
  * it arrives), or again when its reply arrives after an earlier one stood in for it: the feed growing afterwards leaves
  * the reader where the jump put them. Before paint, so the feed never shows elsewhere first.
  */
-function useJumpScroll(jump: FeedJump | null, exchanges: readonly Exchange[], leading: number, atLive: boolean, list: RefObject<VirtualListHandle | null>) {
+function useJumpScroll(
+  jump: FeedJump | null, exchanges: readonly Exchange[], leading: number, atLive: boolean,
+  list: RefObject<VirtualListHandle | null>, feed: RefObject<HTMLDivElement | null>,
+) {
   const itemId = useMemo(() => (jump === null ? null : jumpedItem(jump, exchanges, atLive)), [jump, exchanges, atLive]);
   const index = useMemo(() => (itemId === null ? -1 : exchanges.findIndex((exchange) => exchange.items.some((item) => item.id === itemId))), [itemId, exchanges]);
   const scrolledTo = useRef<{ readonly jump: FeedJump; readonly itemId: number | null } | null>(null);
   useLayoutEffect(() => {
     if (jump === null || index === -1 || (scrolledTo.current?.jump === jump && scrolledTo.current.itemId === itemId)) return;
-    scrolledTo.current = { jump, itemId };
     list.current?.scrollToIndex(index + leading, 'center');
-  }, [jump, itemId, index, leading, list]);
-  return { index, itemId };
+    // The virtual row is an entire exchange and can be taller than the viewport.
+    const frame = requestAnimationFrame(() => {
+      scrolledTo.current = { jump, itemId };
+      feed.current?.querySelector(`[data-item-id="${itemId}"]`)?.scrollIntoView?.({ block: 'center' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [jump, itemId, index, leading, list, feed]);
+  // Keep the selection with the feed so remounting a virtual row cannot undo a manual step change.
+  const selected = useRef<FeedJump | null>(null);
+  const target = useMemo(() => jump === null || itemId === null ? null : {
+    itemId,
+    claimStep() {
+      if (selected.current === jump) return false;
+      selected.current = jump;
+      return true;
+    },
+  }, [jump, itemId]);
+  return { index, target };
 }
 
 /**
@@ -561,7 +581,7 @@ interface ExchangeViewProps {
   /** The newest exchange's Retry and Edit, when offered; null on every other. */
   readonly offers: Offers | null;
   /** The message a search went to, when it is in this exchange. */
-  readonly highlight: number | null;
+  readonly highlight: ReturnType<typeof useJumpScroll>['target'];
   /** Holds Lead's newest answer: a primitive, so a new answer redraws only this exchange and the one that held it. */
   readonly isNewest: boolean;
   readonly context: FeedContext;
@@ -606,7 +626,7 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
           onOpenAttachment={context.openAttachment}
           edited={edited}
           steered={prompt.steered === true}
-          highlighted={highlight === prompt.id}
+          highlighted={highlight?.itemId === prompt.id}
           onEdit={offers?.edit ?? null}
         />
       )}
@@ -751,7 +771,7 @@ function Prompt(props: PromptProps) {
   const annotation = useMemo(() => answers?.length ? null : parseAnnotation(text), [answers, text]);
   const { docked, rest } = splitAnnotationFiles(annotation, attachments);
   return (
-    <div className={cn('flex min-w-0 flex-col items-end gap-1.5', edited && 'opacity-75')}>
+    <div data-item-id={message.id} className={cn('flex min-w-0 flex-col items-end gap-1.5', edited && 'opacity-75')}>
       {annotation === null ? (
         <PromptBubble {...props} />
       ) : (
@@ -830,14 +850,15 @@ const HIGHLIGHT = 'ring-2 ring-primary/60';
 const WRAP = '[overflow-wrap:anywhere]';
 
 /** A card's frame in the feed: never wider than the column, its long words wrapped. */
-function CardFrame({ children, highlighted = false }: { readonly children: ReactNode; readonly highlighted?: boolean }) {
-  return <div {...(highlighted ? { 'data-highlighted': '' } : {})} className={cn('max-w-full min-w-0', WRAP, highlighted && cn('rounded-xl', HIGHLIGHT))}>{children}</div>;
+function CardFrame({ children, itemId, highlight }: { readonly children: ReactNode; readonly itemId?: number; readonly highlight?: number | null }) {
+  const highlighted = itemId !== undefined && itemId === highlight;
+  return <div data-item-id={itemId} {...(highlighted ? { 'data-highlighted': '' } : {})} className={cn('max-w-full min-w-0', WRAP, highlighted && cn('rounded-xl', HIGHLIGHT))}>{children}</div>;
 }
 
 interface EntryProps {
   readonly entry: ExchangeEntry;
   readonly live: boolean;
-  readonly highlight: number | null;
+  readonly highlight: ReturnType<typeof useJumpScroll>['target'];
   /** The slices the exchange's live roadmap cards name, by turn. */
   readonly inLiveCards: LiveSlices;
   /** What the exchange's tool-posted release cards name, by turn. */
@@ -869,7 +890,8 @@ function BackgroundEntry({ entry, context }: { readonly entry: Extract<ExchangeE
 }
 
 /** One entry of an exchange; `live` only for the last entry of a live exchange, as the turn has moved past the others. */
-function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswer, context }: EntryProps) {
+function Entry({ entry, live, highlight: target, inLiveCards, boundReleases, newestAnswer, context }: EntryProps) {
+  const highlight = target?.itemId ?? null;
   switch (entry.type) {
     case 'roadmap':
       return <RoadmapEntry readOnly={context.readOnly} items={entry.items} roadmap={context.roadmap} />;
@@ -878,7 +900,7 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
     case 'switch':
       return <ModelSwitchDivider item={entry.item} loadItemBlob={context.actions.loadItemBlob} openRecord={context.openRecord} />;
     case 'activity':
-      return <ActivityDivider item={entry.item} />;
+      return <div data-item-id={entry.item.id}><ActivityDivider item={entry.item} /></div>;
     case 'artifacts':
       return (
         <CardFrame>
@@ -907,20 +929,23 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
       );
     case 'release':
       return (
-        <CardFrame highlighted={entry.item.id === highlight}>
+        <CardFrame itemId={entry.item.id} highlight={highlight}>
           <ReleaseEntry item={entry.item} releaseRef={entry.releaseRef} context={context} />
         </CardFrame>
       );
-    case 'questions':
+    case 'questions': {
+      const step = target === null ? -1 : entry.items.findIndex(item => item.id === highlight);
+      const stepJump = target && step >= 0 ? { step, claim: target.claimStep } : undefined;
       return (
-        <CardFrame highlighted={entry.items.some((item) => item.id === highlight)}>
-          <Questions items={entry.items} context={context} resolveKey={`q:${entry.key}`} />
+        <CardFrame itemId={entry.items[step]?.id ?? entry.key} highlight={highlight}>
+          <Questions items={entry.items} stepJump={stepJump} context={context} resolveKey={`q:${entry.key}`} />
         </CardFrame>
       );
+    }
     case 'answer': {
       const shownLive = inLiveCards.get(entry.item.turnId);
       return (
-        <div {...(entry.item.id === highlight ? { 'data-highlighted': '' } : {})} className={cn('min-w-0 rounded-md break-words', entry.item.id === highlight && HIGHLIGHT)}>
+        <div data-item-id={entry.item.id} {...(entry.item.id === highlight ? { 'data-highlighted': '' } : {})} className={cn('min-w-0 rounded-md break-words', entry.item.id === highlight && HIGHLIGHT)}>
           <ChatMarkdown
             text={entry.item.text}
             streaming={live}
@@ -950,7 +975,12 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
  * Questions Lead asked through its tools: open until each is answered in the chat. Each answer is sent under its
  * question's title, since the engine hands Lead every answer as `<key>\n<answer>`.
  */
-function Questions({ items, context, resolveKey }: { readonly items: readonly QuestionItem[]; readonly context: FeedContext; readonly resolveKey: string }) {
+function Questions({ items, stepJump, context, resolveKey }: {
+  readonly items: readonly QuestionItem[];
+  readonly stepJump: ComponentProps<typeof ApprovalCard>['stepJump'];
+  readonly context: FeedContext;
+  readonly resolveKey: string;
+}) {
   const questions = useMemo(() => items.map(wizardQuestion), [items]);
   const open = !context.readOnly && items.some((item) => item.answer === null && item.state === 'open');
   // Undefined until the chat records an answer: the card then knows only the optimistic `resolved` hint.
@@ -970,6 +1000,7 @@ function Questions({ items, context, resolveKey }: { readonly items: readonly Qu
   return (
     <ApprovalCard
       questions={questions}
+      stepJump={stepJump}
       open={open}
       settledExternally={settledExternally}
       resolved={resolved}

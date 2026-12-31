@@ -14,8 +14,10 @@ export const inboxKey = (item: Pick<InboxItem, 'kind' | 'entityId'>): string => 
 /** What `chat.inbox` names an item by: it is refused once the item has moved on from this occurrence. */
 export const inboxRefOf = ({ kind, entityId, occurrence }: InboxItem) => ({ kind, entityId, occurrence });
 
+type InboxLink = Parameters<typeof inboxDestination>[0] & Partial<Pick<InboxItem, 'sessionId' | 'ordinal' | 'occurrence'>>;
+
 /** The chat message a reminder or question card is about (a reminder's occurrence is its message's place); null for any other item. */
-export function messageTargetOf({ kind, sessionId, occurrence, ordinal: asked }: InboxItem) {
+export function messageTargetOf({ kind, sessionId, occurrence, ordinal: asked }: InboxLink) {
   const asks = kind === 'question' || kind === 'approval';
   const ordinal = asks ? asked : kind === 'chat' ? Number(occurrence) : undefined;
   return sessionId !== undefined && Number.isInteger(ordinal) ? { sessionId, ordinal: ordinal! } : null;
@@ -30,7 +32,7 @@ export function inboxType(item: InboxItem) {
 }
 
 /** Where opening an item leads. A host item (no project) opens over the page the owner is on, or Home. */
-export function inboxHref(projectId: string | null, item: Parameters<typeof inboxDestination>[0]): string {
+export function inboxHref(projectId: string | null, item: InboxLink): string {
   const to = inboxDestination(item);
   if (to.to === 'settings') {
     const [section, tab] = to.section.split('.') as [SettingsSection, string?];
@@ -40,7 +42,10 @@ export function inboxHref(projectId: string | null, item: Parameters<typeof inbo
   switch (to.to) {
     case 'work': return projectHref(projectId, to.to, { panel: to.panel });
     case 'releases': return projectHref(projectId, 'releases', { release: to.releaseId });
-    case 'chat': return projectHref(projectId, 'lead', { chat: to.sessionId });
+    case 'chat': {
+      const target = messageTargetOf(item);
+      return projectHref(projectId, 'lead', { chat: to.sessionId, at: target ? String(target.ordinal) : undefined });
+    }
     case 'worktree': return projectHref(projectId, 'work', { view: 'worktrees', worktree: to.sessionId });
     case 'slice': return projectHref(projectId, 'work', { slice: to.sliceId });
     case 'run': return projectHref(projectId, 'lead');

@@ -3,7 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { InboxAttachmentSheet } from './InboxAttachmentSheet';
 import { GITHUB_REACTIONS, moveKey, pullOfAlert, refreshMessages, type InboxActions, type InboxButton, type InboxTarget } from './inbox-actions';
-import { answersInline, InlineAnswer } from './inbox-item-parts';
+import { answersInline, InlineAnswer, inlineCardIdOf } from './inbox-item-parts';
 import { backAt, inboxKey, INBOX_FILTERS, inboxType } from './inbox-model';
 import { Monogram } from './relay/Badge';
 import { Button, IconButton } from './relay/Button';
@@ -154,14 +154,15 @@ export function InboxRow({ row, actions, state = TODO, message = false, onJump, 
   if (state.view === 'todo' && actions.moves.has(moveKey(row, item))) return null;
   const snoozed = state.view === 'snoozed';
   const back = onBack ?? (expanded ? () => expand(false) : undefined);
+  const cardId = back && row.projectId !== null ? inlineCardIdOf(item) : null;
   const press = onJump ?? onRead ?? (snoozed ? () => actions.open(row, item) : () => expand(true));
-  const props = { row, actions, state, message, answering, onAnswering: setAnswering, opensByPress: !!onJump };
+  const props = { row, actions, state, message, cardId, answering, onAnswering: setAnswering, opensByPress: !!onJump };
   return (
     <FlatListRow data-item={rowId(row)}>
       <div className="relative flex min-w-0 flex-col gap-1 px-3 py-2 text-[13px]">
         {!back && <RowPress title={item.title} jumps={!!onJump} onPress={press} />}
         {snoozed ? <SnoozedBody {...props} /> : <Mail {...props} back={back} />}
-        <Answering row={row} actions={actions} cardId={answering} />
+        <Answering row={row} actions={actions} cardId={cardId ?? answering} />
       </div>
     </FlatListRow>
   );
@@ -185,6 +186,7 @@ function RowPress({ title, jumps, onPress }: { readonly title: string; readonly 
 
 interface BodyProps extends PartProps {
   readonly actions: InboxActions;
+  readonly cardId: number | null;
   readonly answering: number | null;
   readonly onAnswering: (cardId: number | null) => void;
   /** Pressing the row opens it, so no button does, and what lies over that press lets it through. */
@@ -262,8 +264,11 @@ function Attachment({ row: { projectId, item } }: { readonly row: InboxRowData }
   );
 }
 
-function Buttons({ row, actions, answering, onAnswering, opensByPress }: BodyProps) {
+function Buttons({ row, actions, cardId, answering, onAnswering, opensByPress }: BodyProps) {
   const { item } = row;
+  if (cardId !== null) {
+    return <Button variant="outline" size="sm" onClick={() => actions.open(row, item)}>Show in chat</Button>;
+  }
   // a pull-request alert's work is its reactions; the host's own `open` would only reach Lead with nothing to fix
   const reacts = row.projectId !== null && pullOfAlert(item) !== null;
   const declared = item.actions.filter((button) => !(opensByPress || reacts) || button.verb !== 'open').map((button: InboxButton, at) => {
