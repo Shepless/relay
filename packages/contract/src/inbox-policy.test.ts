@@ -2,7 +2,8 @@ import { expect, test } from 'vitest';
 import { INBOX_WIRE_RULES } from './inbox-policy';
 import {
   canDismiss, compareInboxItems, INBOX_ALERT_KEYS, INBOX_GROUP_LABELS, INBOX_GROUPS, INBOX_PRIORITIES, INBOX_TYPES,
-  inboxDestination, inboxGroupOf, isBlockingAlert, type InboxDestination, type InboxGroup, type InboxPriority,
+  inboxDestination, inboxGroupOf, inboxSenderOf, isBlockingAlert, type InboxDestination, type InboxGroup, type InboxPriority,
+  type InboxSenderKind,
 } from './index';
 
 const item = (priority: InboxPriority, occurredAt: number, entityId: string, kind = 'slice') => ({ priority, occurredAt, kind, entityId, occurrence: '1' });
@@ -40,6 +41,33 @@ test('the Inbox has each action type once, each in its group, shown in one fixed
     ['System & access', ['sign_in', 'preview_down', 'baseline_failed']],
     ['Reminders', ['reminder']],
   ]);
+});
+
+test('every Inbox kind identifies its sender, including the pull request when known', () => {
+  const labels = {
+    question: 'Lead', approval: 'Lead', chat: 'Lead', slice: 'Build', playbook: 'Playbook', release: 'Release',
+    github_ci: 'GitHub', github_review: 'GitHub', github_conflict: 'GitHub', worker_join: 'Worker',
+    sign_in: 'Host', preview_down: 'Host', baseline: 'Host',
+  };
+  expect(new Set(Object.keys(labels))).toEqual(new Set(INBOX_WIRE_RULES.keys()));
+  for (const [kind, label] of Object.entries(labels)) {
+    expect(inboxSenderOf({ kind }), kind).toEqual({ kind: label.toLowerCase(), label });
+  }
+  expect(inboxSenderOf({ kind: 'github_review', prNumber: 42 })).toEqual({ kind: 'github', label: 'GitHub · PR #42' });
+  expect(inboxSenderOf({ kind: 'chat', paired: true })).toEqual({ kind: 'worktree', label: 'Worktree' });
+});
+
+test.each(['question', 'approval'])('%s prefers paired work, then release, run and build', kind => {
+  const build = { kind, sliceId: 's' };
+  const run = { ...build, runId: 'r' };
+  const release = { ...run, releaseId: 'v' };
+  const cases: [Parameters<typeof inboxSenderOf>[0], InboxSenderKind, string][] = [
+    [build, 'build', 'Build'],
+    [run, 'playbook', 'Playbook'],
+    [release, 'release', 'Release'],
+    [{ ...release, paired: true }, 'worktree', 'Worktree'],
+  ];
+  for (const [from, sender, label] of cases) expect(inboxSenderOf(from), label).toEqual({ kind: sender, label });
 });
 
 test('each item opens somewhere real, an old run with no chat in the run inspector', () => {

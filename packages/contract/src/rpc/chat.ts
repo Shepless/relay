@@ -172,6 +172,7 @@ const chatItem = discriminated(
   /** `mentions`: the roadmap items the owner `@`-named, absent when none. */
   object({
     kind: literal('user_message'), ...itemBase, text, source: oneOf(['owner', 'system']), attachments: array(name),
+    answers: optional(array(object({ question: text, answer: text, files: optional(array(name)) }))),
     mentions: optional(array(mentionCandidate)), steered: optional(boolean()),
   }),
   object({ kind: literal('assistant_message'), ...itemBase, text }),

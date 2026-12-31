@@ -36,7 +36,8 @@ export { DIFF_LIMITS } from './rpc/git';
 export { INBOX_HEAD_CAP, INBOX_HEAD_HIGH_CAP } from './rpc/inbox';
 export {
   canDismiss, compareInboxItems, GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS, INBOX_GROUP_LABELS, INBOX_GROUPS, INBOX_PRIORITIES, INBOX_TYPES,
-  inboxDestination, inboxGroupOf, isBlockingAlert, type InboxAlertKey, type InboxDestination, type InboxGroup, type InboxPriority,
+  inboxDestination, inboxGroupOf, inboxSenderOf, isBlockingAlert, type InboxAlertKey, type InboxDestination, type InboxGroup, type InboxPriority,
+  type InboxSenderKind,
 } from './inbox-policy';
 export { DOMAIN_EVENT_KINDS, domainEventKindSchema, eventPolicy, type DomainEvent } from './event-policy';
 export type { GlobalInbox, InboxCursor, InboxHead, InboxItem, ProjectInbox } from './rpc/inbox';

@@ -1007,6 +1007,15 @@ test('a transcript preserves older questions and structured approval details', (
   expect(RPC_CATALOG['chat.transcript'].output.parse(page)).toStrictEqual(page);
 });
 
+test('transcripts preserve plain user messages and ordered answers with optional files', () => {
+  const { output } = RPC_CATALOG['chat.transcript'];
+  const answers = [{ question: 'Go?', answer: 'Yes' }, { question: 'Which image?', answer: 'This one', files: ['uploads/a.png'] }];
+  const page = { items: [CHAT_ITEMS[0], { ...CHAT_ITEMS[0], ...item(2), answers }], more: false };
+  expect(output.parse(page)).toStrictEqual(page);
+  const incomplete = { ...CHAT_ITEMS[0], answers: [{ question: 'Go?' }] };
+  expect(output.safeParse({ items: [incomplete], more: false })).toMatchObject({ ok: false, issues: [{ path: '$.items[0].answers[0].answer' }] });
+});
+
 test('invalid question details identify the malformed field', () => {
   const { output } = RPC_CATALOG['chat.transcript'];
   for (const [block, field] of [

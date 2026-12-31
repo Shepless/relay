@@ -119,6 +119,23 @@ interface Linked {
   readonly releaseId?: string | undefined;
 }
 
+export type InboxSenderKind = 'lead' | 'worktree' | 'build' | 'playbook' | 'release' | 'github' | 'worker' | 'host';
+
+/** A question or approval inherits its sender from the work that asked it. */
+export function inboxSenderOf({ kind, paired, releaseId, runId, sliceId, prNumber }: Linked & { readonly prNumber?: number | undefined }): {
+  kind: InboxSenderKind; label: string;
+} {
+  if (kind.startsWith('github_')) return { kind: 'github', label: prNumber === undefined ? 'GitHub' : `GitHub · PR #${prNumber}` };
+  const card = kind === 'question' || kind === 'approval';
+  if ((card || kind === 'chat') && paired) return { kind: 'worktree', label: 'Worktree' };
+  if (kind === 'release' || (card && releaseId !== undefined)) return { kind: 'release', label: 'Release' };
+  if (kind === 'playbook' || (card && runId !== undefined)) return { kind: 'playbook', label: 'Playbook' };
+  if (kind === 'slice' || (card && sliceId !== undefined)) return { kind: 'build', label: 'Build' };
+  if (card || kind === 'chat') return { kind: 'lead', label: 'Lead' };
+  if (kind === 'worker_join') return { kind: 'worker', label: 'Worker' };
+  return { kind: 'host', label: 'Host' };
+}
+
 /** Kinds whose destination is fixed, whatever else the item refers to. */
 const FIXED: Readonly<Record<string, InboxDestination>> = {
   baseline: { to: 'work', panel: 'checks' },
