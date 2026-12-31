@@ -1,8 +1,8 @@
 import {
-  ADAPTER_CAPABILITIES, DEFAULT_VERSION, EMPTY_CAPABILITIES, INBOX_TYPES, publishedSchema, RPC_CATALOG, TOOL_REGISTRY, validatePlan, validateToolArgs, viewPatch, viewSub, type EngineToServer, type JsonSchema, type RpcHandlerMap, type SessionId,
+  ADAPTER_CAPABILITIES, DEFAULT_VERSION, EMPTY_CAPABILITIES, inboxDestination, type InboxItem, publishedSchema, RPC_CATALOG, TOOL_REGISTRY, validatePlan, validateToolArgs, viewPatch, viewSub, type EngineToServer, type JsonSchema, type RpcHandlerMap, type SessionId,
   type Subscription, type Workflow,
 } from '@relay-v3/contract';
-import { PARITY_VIEW } from '@relay-v3/contract/testing';
+import { PARITY_DECISIONS, parityPage } from '@relay-v3/contract/testing';
 import { BlobStore, openProjectDatabase, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -810,45 +810,19 @@ test('an approval card runs once, on the owner\'s click, never settled by anothe
       SELECT 'r'||n, 'Run', '{}', 'failed', 'thinking', 1, n, n FROM rows;
     INSERT INTO inbox_state (kind, entity_id, occurrence, snoozed_until)
       SELECT 'playbook', id, 'Failed:'||ended_at, 1000+ended_at FROM runs WHERE ended_at>51`);
-  const signIn = PARITY_VIEW.host!.items[0]!.item;
-  const preview = { ...PARITY_VIEW.host!.items[1]!.item, entityId: 'p1', readAt: 901 };
-  const worker = {
-    kind: 'worker_join', entityId: 'join', occurrence: 'join', occurredAt: 800, readAt: null, priority: 'high',
-    title: 'Mac wants to join as a worker', subtitle: 'Verify 123', badge: 'Worker request', alertKey: 'highApproval',
-    canDismiss: false, canSnooze: true, actions: [{ verb: 'approve', label: 'Approve' }, { verb: 'deny', label: 'Deny' }],
-  };
-  const pulls = (['github_review', 'github_ci', 'github_conflict'] as const).map((kind, i) => {
-    const { priority, badge, alertKey } = INBOX_TYPES[kind];
-    const prNumber = 7 + i;
-    const fingerprint = 'version-' + i;
-    return {
-      projectId: 'p1', url: 'https://github.com/o/r/pull/' + prNumber, prNumber, fingerprint,
-      item: {
-        kind, priority, badge, alertKey, entityId: 'p1#' + prNumber, occurrence: fingerprint, occurredAt: 700 - i,
-        title: badge, subtitle: 'Add login', readAt: null, canDismiss: true, canSnooze: false,
-        actions: [{ verb: 'open', label: i ? 'Fix' : 'Open' }],
-      },
-    };
-  });
-  const next = { priority: 'high', occurredAt: 700, kind: 'github_review', entityId: 'p1#7', occurrence: 'version-0' };
-  const snoozedNext = { priority: 'high', occurredAt: 900, kind: 'preview_down', entityId: 'p1', occurrence: '900', until: 500 };
-  const hostPage = {
-    counts: { open: 5, snoozed: 2 }, items: [{ item: signIn }, { item: worker }, pulls[0]],
-    snoozed: [{ projectId: 'p1', item: preview, until: 500 }], next, snoozedNext,
-  };
+  const hostPage = parityPage();
   const readPage = async (after: unknown, input: unknown, output: unknown) => {
     const page = await reply('host.call', () => inbox(after), (callId) => ({
       type: 'host.answer', callId, answer: { name: 'host.inbox', output },
     }));
     expect(engine.sent.findLast((message) => message.type === 'host.call')?.call).toEqual({ name: 'host.inbox', input });
-    return page as { more: { source: string }[]; items: unknown[]; snoozed: unknown[] };
+    return JSON.parse(JSON.stringify(page)) as { more: { source: string }[]; items: InboxItem[]; snoozed: { item: InboxItem; until: number }[] };
   };
   const first = await readPage(undefined, {}, hostPage);
-  const flat = ({ item, ...details }: typeof pulls[number]) => ({ ...item, ...details });
-  expect(first).toMatchObject({ incomplete: false, counts: { high: 57 }, hostCounts: hostPage.counts });
-  expect(first.items.slice(0, 3)).toEqual([signIn, worker, flat(pulls[0]!)]);
+  expect(first).toMatchObject({ incomplete: false, counts: { high: 56 }, hostCounts: hostPage.counts });
+  expect(first.items).toHaveLength(52);
+  expect(first.snoozed).toHaveLength(51);
   expect(first.items).toContainEqual(expect.objectContaining({ projectId: 'p1', sessionId: engine.lead }));
-  expect(first.snoozed[0]).toEqual({ item: { ...preview, projectId: 'p1' }, until: 500 });
   const cursor = (source: string) => {
     const entry = first.more.find((entry) => entry.source === source);
     if (!entry) throw new Error('Missing Inbox cursor for ' + source);
@@ -856,11 +830,21 @@ test('an approval card runs once, on the owner\'s click, never settled by anothe
   };
   expect(await inbox(cursor('failedPlaybook'))).toMatchObject({ items: [{ entityId: 'r1' }], snoozed: [], more: [] });
   expect(await inbox(cursor('snoozed'))).toMatchObject({ items: [], snoozed: [{ item: { entityId: 'r102' }, until: 1102 }], more: [] });
-  expect(await readPage(cursor('host'), { after: next }, { ...hostPage, items: pulls.slice(1), next: null }))
-    .toMatchObject({ items: pulls.slice(1).map(flat), snoozed: [], more: [] });
-  const later = { item: { ...signIn, entityId: 'other' }, until: 600 };
-  expect(await readPage(cursor('hostSnoozed'), { snoozedAfter: snoozedNext }, { ...hostPage, snoozed: [later], snoozedNext: null }))
-    .toMatchObject({ items: [], snoozed: [later], more: [] });
+  const later = await readPage(cursor('hostSnoozed'), { snoozedAfter: hostPage.snoozedNext }, parityPage(0, 1));
+  expect(later).toMatchObject({ items: [], more: [] });
+  const snoozed = [first.snoozed.at(-1)!, ...later.snoozed];
+  const items = [first.items[0]!];
+  let page = first;
+  for (let index = 1; index < hostPage.counts.open; index++) {
+    const after = page.more.find((entry) => entry.source === 'host');
+    expect(after).toBeDefined();
+    page = await readPage(after, { after: parityPage(index - 1).next }, parityPage(index));
+    expect(page.snoozed).toEqual([]);
+    expect(page.more).toHaveLength(index + 1 < hostPage.counts.open ? 1 : 0);
+    items.push(...page.items);
+  }
+  const destinations = [...items, ...snoozed.map(({ item }) => item)].map(inboxDestination);
+  expect({ items, snoozed, destinations }).toEqual(PARITY_DECISIONS);
 
   // A plain message, sent while that card is open, neither answers nor approves it: it stays open, runs nothing, and the owner's click still runs it.
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'What next?' });

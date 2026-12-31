@@ -303,7 +303,17 @@ test('an engine cannot call Home triage, which is the owner\'s', () => {
 
 test('host calls validate integration bindings and channel-bound Inbox paging', () => {
   const call = (name: string, input: unknown) => ({ type: 'host.call', callId: 4, call: { name, input } });
-  roundTrips(engineToServer, [call('host.inbox', {}), call('integrations.mcp', { op: 'list' }), call('integrations.mcpBindings', { op: 'set', serverId: 's1', enabled: true })], [
+  const pull = { prNumber: 7, title: 'Login', url: 'https://github.com/o/r/pull/7', branch: 'login' };
+  const pulls = (output: unknown) => ({ type: 'host.answer', callId: 4, answer: { name: 'host.github.pulls', output } });
+  roundTrips(serverToEngine, [
+    pulls({ op: 'observed', watching: true, owners: [{ projectId: 'p-a', prNumber: 7, linked: false, adopted: true }] }),
+    pulls({ op: 'owned' }), pulls({ op: 'refused', block: 'owned_elsewhere' }),
+  ], [[pulls({ op: 'alerts', alerts: [] }), '$.answer.output.op']]);
+  roundTrips(engineToServer, [
+    call('host.github.pulls', { op: 'observe', repo: 'o/r', pulls: [{ ...pull, mine: false }] }),
+    call('host.github.pulls', { op: 'own', repo: 'o/r', pull }),
+    call('host.inbox', {}), call('integrations.mcp', { op: 'list' }), call('integrations.mcpBindings', { op: 'set', serverId: 's1', enabled: true })], [
+    [call('host.github.pulls', { op: 'alerts' }), '$.call.input.op'],
     [call('host.inbox', { projectId: 'p-b' }), '$.call.input.projectId'],
     [call('host.inbox', { limit: INBOX_HEAD_CAP + 1 }), '$.call.input.limit'],
     [call('host.inbox', { snoozedAfter: { priority: 'high', occurredAt: 1, kind: 'sign_in', entityId: 'a', occurrence: '1' } }), '$.call.input.snoozedAfter.until'],

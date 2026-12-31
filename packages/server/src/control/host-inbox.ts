@@ -124,7 +124,7 @@ function latestComment({ items }: PullDetail): string | null {
 
 type PullAlert = ReturnType<GlobalStore['githubPulls']['listActiveAlerts']>[number];
 
-export function describePullAlert({ prNumber, kind, fingerprint, title, url, summaryJson, occurredAt }: PullAlert) {
+function describePullAlert({ prNumber, kind, fingerprint, title, url, summaryJson, occurredAt }: PullAlert) {
   const headline = {
     ci: `Checks failed on pull request #${prNumber}`,
     review: `New review comment on pull request #${prNumber}`,
@@ -292,8 +292,7 @@ export class HostInbox {
   }
 
   private entries(): Entry[] {
-    // The public globalInbox schema admits only projectId and item.
-    const pulls = this.pullAlerts(this.options.store.githubPulls.listActiveAlerts()).map(({ projectId, item }) => ({ projectId, item }));
+    const pulls = this.pullAlerts(this.options.store.githubPulls.listActiveAlerts());
     return [...this.decisions(), ...pulls];
   }
 
@@ -326,9 +325,9 @@ export class HostInbox {
   private pullAlerts(alerts: PullAlert[]) {
     return alerts.map((alert) => {
       const { projectId } = alert;
-      const { kind, prNumber, fingerprint, title, subtitle, occurredAt } = describePullAlert(alert);
+      const { kind, prNumber, fingerprint, title, subtitle, url, occurredAt } = describePullAlert(alert);
       return {
-        projectId, url: alert.url, prNumber, fingerprint,
+        projectId, url, prNumber, fingerprint,
         item: itemOf({
           kind, entityId: pullEntity(projectId, prNumber), occurrence: fingerprint, title, subtitle, occurredAt,
           actions: [action('open', kind === 'github_review' ? 'Open' : 'Fix')],

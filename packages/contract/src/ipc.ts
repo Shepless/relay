@@ -1,7 +1,7 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
-import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS, INBOX_PRIORITIES } from './inbox-policy';
+import { INBOX_ALERT_KEYS, INBOX_PRIORITIES } from './inbox-policy';
 import { PROBLEM_REASONS } from './owner-problems';
-import { INBOX_HEAD_CAP, inboxHead, projectInbox, type InboxItem } from './rpc/inbox';
+import { INBOX_HEAD_CAP, hostInboxLists, inboxHead } from './rpc/inbox';
 import { count, modelAvailability, name, none, pressureLevel, runner, runId, sessionId, timestamp, workflowSchema } from './rpc/common';
 import { USAGE_ROLES } from './rpc/global';
 import { webhookStatus } from './github-webhooks';
@@ -256,7 +256,6 @@ const githubPullsInput = discriminated(
     repo: name,
     pulls: refine(array(object({ ...githubPullRef, mine: boolean() })), (p) => (p.length <= GITHUB_PULLS_OBSERVE_MAX ? null : `expected at most ${GITHUB_PULLS_OBSERVE_MAX} pull requests`)),
   }),
-  object({ op: literal('alerts') }),
   object({ op: literal('own'), repo: name, pull: object(githubPullRef) }),
 );
 const githubPullsOutput = discriminated(
@@ -265,13 +264,6 @@ const githubPullsOutput = discriminated(
     op: literal('observed'),
     watching: boolean(),
     owners: array(object({ projectId: name, prNumber: number({ integer: true, min: 1 }), linked: boolean(), adopted: boolean() })),
-  }),
-  object({
-    op: literal('alerts'),
-    alerts: array(object({
-      kind: oneOf(GITHUB_ALERT_KINDS), prNumber: githubPullRef.prNumber, fingerprint: name,
-      title: string(), subtitle: string(), url: githubPullRef.url, occurredAt: timestamp,
-    })),
   }),
   object({ op: literal('owned') }),
   object({ op: literal('refused'), block: oneOf(['alerts_off', 'owned_elsewhere'] as const) }),
@@ -301,22 +293,9 @@ const hostInboxInput = object({
   after: optional(openPosition), snoozedAfter: optional(snoozedPosition),
 });
 
-// The public Inbox exposes its item validator through the items array. Keep its action and capability checks.
-const inboxItems = projectInbox.shape.items;
-const hostItem: Schema<InboxItem> = {
-  optional: false,
-  check(input, path) {
-    const result = inboxItems.check([input], path);
-    return result.ok ? { ok: true, value: result.value[0]! } : result;
-  },
-  safeParse(input) { return this.check(input, '$'); },
-  parse(input) { return inboxItems.parse([input])[0]!; },
-};
-const hostEntry = { projectId: optional(name), item: hostItem };
 const hostInboxOutput = object({
   counts: object({ open: count, snoozed: count }),
-  items: array(object({ ...hostEntry, url: optional(githubPullRef.url), prNumber: optional(githubPullRef.prNumber), fingerprint: optional(name) })),
-  snoozed: array(object({ ...hostEntry, until: timestamp })),
+  ...hostInboxLists,
   next: nullable(openPosition), snoozedNext: nullable(snoozedPosition),
 });
 

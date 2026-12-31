@@ -1,4 +1,5 @@
-import type { GlobalInbox, InboxItem } from '@relay-v3/contract';
+import { inboxDestination, type GlobalInbox, type InboxItem } from '@relay-v3/contract';
+import { PARITY_DECISIONS, PARITY_HOST } from '@relay-v3/contract/testing';
 import { expect, test } from 'vitest';
 import { highBadge, homeInbox, projectFromHost, type HomeScope } from './global-inbox-model';
 
@@ -52,7 +53,16 @@ test('each pill narrows rows and counts alike, and a host alert counts once, und
   expect(shown({ projectId: 'b' })).toEqual([['B:b#7*', 'B:held', 'B:shipped'], 2]);
   // the project's own Inbox takes only what its engine does not know of
   const own = projectFromHost(inbox, 'b');
-  expect([own.rows.map((row) => row.item.entityId), own.high]).toEqual([['b#7'], 2]);
+  expect(own.rows.map((row) => row.item.entityId)).toEqual(['sign-in', 'b#7']);
   // the preview is listed, so it is not among what is left out
   expect(homeInbox(inbox, projects).more).toEqual([{ projectId: 'a', project: 'A', count: 3 }]);
+
+  const panel = projectFromHost({ ...inbox, host: PARITY_HOST }, 'p1');
+  const items = panel.rows.map(({ item, projectId, host, ...pull }) => {
+    expect(host).toBe(true);
+    return { ...item, projectId: projectId ?? undefined, ...pull };
+  });
+  const snoozed = panel.snoozed.map(({ item, projectId, until }) => ({ item: { ...item, projectId: projectId ?? undefined }, until }));
+  const destinations = [...items, ...snoozed.map(({ item }) => item)].map(inboxDestination);
+  expect(JSON.parse(JSON.stringify({ items, snoozed, destinations }))).toEqual(PARITY_DECISIONS);
 });

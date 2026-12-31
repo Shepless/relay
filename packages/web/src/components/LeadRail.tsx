@@ -247,8 +247,7 @@ function useRailInbox(projectId: string) {
   const inbox = useLastReady(entry);
   const global = useLastReady(useView(GLOBAL_INBOX_VIEW));
   const host = useMemo(() => (global === null ? null : projectFromHost(global, projectId)), [global, projectId]);
-  // until the project has reported to the host, only its own count and the host's items are known
-  const high = host?.high ?? (inbox?.counts.high ?? 0) + (host?.rows.filter(({ item }) => item.priority === 'high').length ?? 0);
+  const high = (inbox?.counts.high ?? 0) + (host?.rows.filter(({ item }) => item.priority === 'high').length ?? 0);
   return { inbox, host, high, error: entry.status === 'error' ? entry.message : null, retry: useRetryView(view) };
 }
 
@@ -333,15 +332,14 @@ interface InboxTabProps extends LeadRailProps {
 const NO_INBOX: Pick<ProjectInbox, 'items' | 'snoozed'> = { items: [], snoozed: [] };
 const NO_HOST: Pick<NonNullable<RailInbox['host']>, 'rows' | 'snoozed'> = { rows: [], snoozed: [] };
 
-/** The project's own items, then the host's that name it, as the panel lists them. */
+/** The project's own items, then its host decisions, as the panel lists them. */
 function listsOf(projectId: string, inbox: RailInbox['inbox'], host: RailInbox['host']) {
   const { items, snoozed } = inbox ?? NO_INBOX;
   const added = host ?? NO_HOST;
   const own = <T extends object>(entry: T) => ({ projectId, ...entry });
-  const hosted = <T extends object>(entry: T) => ({ ...entry, projectId, host: true });
   return {
-    rows: [...items.map((item) => own({ item })), ...added.rows.map(({ item }) => hosted({ item }))],
-    snoozed: [...snoozed.map(own), ...added.snoozed.map(({ item, until }) => hosted({ item, until }))],
+    rows: [...items.map((item) => own({ item })), ...added.rows],
+    snoozed: [...snoozed.map(own), ...added.snoozed],
   };
 }
 

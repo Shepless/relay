@@ -86,15 +86,12 @@ export function homeInbox(inbox: GlobalInbox, projects: readonly Named[], scope:
   };
 }
 
-/**
- * What one project's own Inbox takes from the host's view: the host items naming it, which its engine knows nothing of,
- * and its High total as every badge shows it, null until the project has reported.
- */
+/** The project panel also shows host-wide decisions, without assigning them to this project. */
 export function projectFromHost(inbox: GlobalInbox, projectId: string) {
-  const { rows, snoozed, high } = homeInbox(inbox, [{ projectId, summary: { title: projectId } }], { projectId });
-  const hosted = <T extends { readonly host?: boolean }>(entries: readonly T[]) => entries.filter((entry) => entry.host);
-  const reported = headsByProject(inbox).get(projectId)?.syncedAt != null;
-  return { rows: hosted(rows), snoozed: hosted(snoozed), high: reported ? high : null };
+  const hosted = <T extends { readonly projectId?: string }>(entries: readonly T[] = []) =>
+    entries.filter((entry) => entry.projectId === undefined || entry.projectId === projectId)
+      .map(({ projectId: owner, ...entry }) => ({ ...entry, projectId: owner ?? null, host: true }));
+  return { rows: hosted(inbox.host?.items), snoozed: hosted(inbox.host?.snoozed) };
 }
 
 /** The one number every attention badge shows. */

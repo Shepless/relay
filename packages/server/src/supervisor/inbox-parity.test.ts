@@ -1,5 +1,5 @@
-import type { EngineToServer, GlobalInbox, ServerToast } from '@relay-v3/contract';
-import { PARITY_HEADS, PARITY_HIGH, PARITY_NOW, PARITY_VIEW } from '@relay-v3/contract/testing';
+import { serverToEngine, viewPatch, type EngineToServer, type ServerToast } from '@relay-v3/contract';
+import { PARITY_HEADS, PARITY_HIGH, PARITY_HOST, parityPage, PARITY_NOW, PARITY_VIEW } from '@relay-v3/contract/testing';
 import { expect, test } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { controlStore, testGovernor } from '../control/fixture';
@@ -54,11 +54,59 @@ test('two projects\' reports and the host\'s own faults serve one view, and aler
   alert(hostInbox.sweep());
 
   const read = systemViews(store, () => 'cold', undefined, undefined, () => PARITY_NOW, hostInbox);
-  expect((read('globalInbox') as { value: GlobalInbox }).value).toEqual(PARITY_VIEW);
+  expect(webInbox(read)).toEqual(PARITY_VIEW);
 
   for (const { projectId, item } of alerts) await notifications.alert(projectId, item);
   const listed = [...PARITY_VIEW.host!.items, ...PARITY_VIEW.projects.flatMap(({ projectId, items }) => items.map((item) => ({ projectId, item })))];
   const high = listed.filter(({ item }) => item.priority === 'high').map(({ projectId, item }) => `${projectId ?? 'host'}:${item.kind}:${item.entityId}:${item.occurrence}`);
   expect(high).toHaveLength(Object.values(PARITY_HIGH).reduce((total, count) => total + count, 0));
   expect(toasts.map((toast) => toast.id).sort()).toEqual(high.sort());
+});
+
+function webInbox(read: ReturnType<typeof systemViews>) {
+  const patch = { type: 'view.patch', subId: 'home', rev: 1, view: read('globalInbox') };
+  const { view } = viewPatch.parse(JSON.parse(JSON.stringify(patch)));
+  if (view.name !== 'globalInbox') throw new Error('Missing Home Inbox');
+  return view.value;
+}
+
+test('the serialized host pages for Lead match Home’s open and snoozed decisions for the calling project', () => {
+  const now = () => PARITY_NOW;
+  const store = controlStore({ now: PARITY_NOW });
+  const inbox = new HostInbox({
+    store, now,
+    joinRequests: () => [{ requestId: 'join', name: 'box', checkCode: 'ABC234', requestedAt: 5, expiresAt: 600_000 }],
+  });
+  store.projects.add({ id: 'p1', name: 'One', path: '/projects/one', position: 2 });
+  const pull = { repo: 'o/r', prNumber: 7, prKind: 'slice', localId: 's', title: 'Login', url: 'https://github.com/o/r/pull/7', branch: 'login' } as const;
+  for (const projectId of ['p1', 'p-b']) {
+    store.previews.save({ projectId, state: 'failed', url: null, pinned: false, config: null, lastActiveAt: 900 });
+    store.githubPulls.syncProjectPulls(projectId, [pull]);
+    store.githubPulls.recordObservation(projectId, 7, {
+      headSha: 'h', ci: 'red', review: 'comment', conflict: 'merge', summary: {}, nextAt: 1,
+    });
+  }
+  store.subscriptions.save(store.subscriptions.builtIn('claude')!);
+  for (const signedIn of [true, false]) store.subscriptions.replaceQuotaWindows('claude', [], now(), signedIn);
+  inbox.triage({ op: 'snooze', kind: 'preview_down', entityId: 'p1', occurrence: '900', until: now() + 100 });
+  inbox.triage({ op: 'snooze', kind: 'sign_in', entityId: 'claude', occurrence: String(now()), until: now() + 200 });
+
+  const home = webInbox(systemViews(store, () => 'cold', undefined, undefined, now, inbox)).host!;
+  expect(home).toEqual(PARITY_HOST);
+
+  const page = (input: Parameters<HostInbox['page']>[1]) => {
+    const answer = { name: 'host.inbox', output: inbox.page('p1', { limit: 1, ...input }) };
+    const reply = serverToEngine.parse(JSON.parse(JSON.stringify({ type: 'host.answer', callId: 1, answer })));
+    if (reply.type !== 'host.answer' || reply.answer.name !== 'host.inbox') throw new Error('Missing host Inbox');
+    return reply.answer.output;
+  };
+  const first = page({});
+  expect(first).toEqual(parityPage());
+  expect(page({ snoozedAfter: first.snoozedNext! })).toEqual(parityPage(0, 1));
+  let next = first.next;
+  for (let index = 1; index < first.counts.open; index++) {
+    const result = page({ after: next! });
+    expect(result).toEqual(parityPage(index));
+    next = result.next;
+  }
 });

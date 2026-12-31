@@ -33,7 +33,6 @@ function subject(opts: { watching?: boolean; owners?: Owners; online?: boolean; 
     run, repoDir: '/repo', projectId: 'p1', mainBranch: () => opts.main ?? 'trunk', alertsOn: () => opts.watching ?? true,
     pulls: (input) => {
       sent.push(input);
-      if (input.op === 'alerts') return Promise.resolve({ op: 'alerts', alerts: [] });
       if (input.op === 'own') {
         const answer = opts.host ?? { op: 'owned' };
         if (answer.op === 'owned') owners.push({ projectId: 'p1', prNumber: input.pull.prNumber, linked: false, adopted: true });

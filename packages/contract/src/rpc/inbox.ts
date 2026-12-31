@@ -1,6 +1,6 @@
 import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS, INBOX_PRIORITIES, INBOX_WIRE_RULES, type InboxAlertKey } from '../inbox-policy';
 import { isRecordPath } from '../records';
-import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, refine, string, type Infer } from '../schema';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer } from '../schema';
 import { count, done, milestoneId, name, procedure, runId, sessionId, sliceId, timestamp } from './common';
 
 /**
@@ -100,6 +100,14 @@ export const inboxHead = object({
   counts: inboxCounts,
 });
 
+const hostEntry = { projectId: optional(name), item: inboxItem };
+export const hostInboxLists = {
+  items: array(object({
+    ...hostEntry, url: optional(string()), prNumber: optional(number({ integer: true, min: 1 })), fingerprint: optional(name),
+  })),
+  snoozed: array(object({ ...hostEntry, until: timestamp })),
+};
+
 /**
  * Every project's last reported Inbox, without what is still snoozed. `syncedAt` is null until a first report; `stale`
  * marks one that may be out of date. A project absent here has not reported yet, which is not an empty Inbox.
@@ -109,10 +117,7 @@ export const globalInbox = object({
    * What belongs to no project's engine: host-wide alerts, and a crashed preview (naming its project). Absent until the
    * server reports them.
    */
-  host: optional(object({
-    items: array(object({ projectId: optional(name), item: inboxItem })),
-    snoozed: array(object({ projectId: optional(name), item: inboxItem, until: timestamp })),
-  })),
+  host: optional(object(hostInboxLists)),
   projects: array(object({ projectId: name, syncedAt: nullable(timestamp), stale: boolean(), counts: inboxCounts, items: array(inboxItem) })),
 });
 

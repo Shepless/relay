@@ -66,3 +66,55 @@ export const PARITY_VIEW: GlobalInbox = {
     projectId, syncedAt: PARITY_NOW, stale: false, counts: { high: PARITY_HIGH[projectId] }, items: [...ITEMS[projectId]],
   })),
 };
+
+/** One project shares the host's worker and sign-in decisions, but never another project's pulls or preview. */
+function loginAlerts(projectId: string) {
+  return ([
+    ['github_ci', 'red', 'Checks failed on pull request #7', 'Fix'],
+    ['github_conflict', 'merge', 'Pull request #7 has a merge conflict', 'Fix'],
+    ['github_review', 'comment', 'New review comment on pull request #7', 'Open'],
+  ] as const).map(([kind, fingerprint, title, label]) => ({
+    projectId, url: 'https://github.com/o/r/pull/7', prNumber: 7, fingerprint,
+    item: {
+      ...reported(kind, kind, title, PARITY_NOW), entityId: projectId + '#7', occurrence: fingerprint,
+      subtitle: 'Login', canSnooze: false, actions: [{ verb: 'open' as const, label }],
+    },
+  }));
+}
+
+const worker: { item: InboxItem } = {
+  item: {
+    ...reported('approval', 'worker_join', 'box wants to join as a worker', 5), entityId: 'join', occurrence: 'join',
+    subtitle: 'Approve only if it shows the check code ABC234', badge: 'Worker request',
+    actions: [{ verb: 'approve', label: 'Approve' }, { verb: 'deny', label: 'Deny' }],
+  },
+};
+const preview = (projectId: string) => ({ projectId, item: { ...HOST.items[1]!.item, entityId: projectId } });
+const login = loginAlerts('p1');
+const other = loginAlerts('p-b');
+const sleeping = [
+  { ...preview('p1'), until: PARITY_NOW + 100 },
+  { item: HOST.items[0]!.item, until: PARITY_NOW + 200 },
+];
+export const PARITY_HOST: NonNullable<GlobalInbox['host']> = {
+  items: [...login.flatMap((entry, i) => [other[i]!, entry]), preview('p-b'), worker], snoozed: sleeping,
+};
+
+const open: typeof PARITY_HOST.items = [...login, worker];
+export const PARITY_DECISIONS = {
+  items: open.map(({ item, ...details }) => ({ ...item, ...details })),
+  snoozed: sleeping.map(({ item, until, ...details }) => ({ item: { ...item, ...details }, until })),
+  destinations: [{ to: 'lead' }, { to: 'lead' }, { to: 'lead' }, { to: 'settings', section: 'workers' },
+    { to: 'preview' }, { to: 'settings', section: 'subscriptions' }],
+};
+
+/** Single-row host replies force the tool to advance each stream independently. */
+export function parityPage(index = 0, snoozedIndex = 0) {
+  const position = ({ priority, kind, entityId, occurredAt, occurrence }: InboxItem) => ({ priority, kind, entityId, occurredAt, occurrence });
+  const asleep = sleeping[snoozedIndex]!;
+  return {
+    items: [open[index]!], snoozed: [asleep], counts: { open: open.length, snoozed: sleeping.length },
+    next: index + 1 < open.length ? position(open[index]!.item) : null,
+    snoozedNext: snoozedIndex + 1 < sleeping.length ? { ...position(asleep.item), until: asleep.until } : null,
+  };
+}

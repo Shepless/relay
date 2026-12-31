@@ -439,7 +439,7 @@ test('Lead alone carries the High count, the same one both switchers show, and a
   act(() => app.root.unmount());
 });
 
-test('one scenario gives the same High count and items on Home, the project rows, both switchers, the Lead badge and Lead\'s Inbox', async () => {
+test('Home and both switchers count host-wide items separately, and each Lead Inbox includes them once', async () => {
   const noop = () => undefined;
   const projects = ['p-a', 'p-b'].map((projectId) => ({ projectId, engine: 'cold' as const, summary: { title: projectId, active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } }));
 
@@ -460,7 +460,7 @@ test('one scenario gives the same High count and items on Home, the project rows
   const titles = (root: ParentNode) => Array.from(root.querySelectorAll('h4'), (each) => each.textContent!).sort();
   const waitingTitles = (scope: 'all' | 'p-a' | 'p-b') => [
     ...PARITY_VIEW.projects.filter(({ projectId }) => scope === 'all' || projectId === scope).flatMap(({ items }) => items),
-    ...PARITY_VIEW.host!.items.filter(({ projectId }) => scope === 'all' || projectId === scope).map(({ item }) => item),
+    ...PARITY_VIEW.host!.items.filter(({ projectId }) => scope === 'all' || projectId === undefined || projectId === scope).map(({ item }) => item),
   ].map((item) => item.title).sort();
   const home = renderOnWire(<><GlobalInboxTile projects={projects} /><ProjectsTile projects={projects} error={null} onRetry={noop} onRemove={noop} setup={null} /></>);
   await home.show('globalInbox', PARITY_VIEW);
@@ -477,7 +477,7 @@ test('one scenario gives the same High count and items on Home, the project rows
     const own = PARITY_VIEW.projects.find((head) => head.projectId === projectId)!.items;
     await lead.show('inbox', { items: own, counts: { high: own.filter((item) => item.priority === 'high').length, normal: 0, low: 0 }, more: [], snoozed: [] });
     await lead.show('globalInbox', PARITY_VIEW);
-    expect(document.querySelector('[aria-label="Inspector"] [data-state="on"]')!.textContent).toBe(`Inbox${PARITY_HIGH[projectId]} high priority`);
+    expect(document.querySelector('[aria-label="Inspector"] [data-state="on"]')!.textContent).toBe(`Inbox${PARITY_HIGH[projectId] + PARITY_HIGH.host} high priority`);
     expect(titles(document.querySelector('aside[aria-label="Lead panel"]')!)).toEqual(waitingTitles(projectId));
     unmountPages();
   }

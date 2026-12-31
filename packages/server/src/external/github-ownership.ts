@@ -1,6 +1,5 @@
 import type { EngineToServer, ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
-import { describePullAlert } from '../control/host-inbox';
 
 type PullsCall = Extract<Extract<EngineToServer, { type: 'host.call' }>['call'], { name: 'host.github.pulls' }>;
 type PullsAnswer = Extract<Extract<ServerToEngine, { type: 'host.answer' }>['answer'], { name: 'host.github.pulls' }>;
@@ -22,7 +21,6 @@ export class GithubOwnership {
 
   async handle(projectId: string, call: PullsCall['input']): Promise<PullsAnswer['output']> {
     const { githubPulls } = this.options.store;
-    if (call.op === 'alerts') return { op: 'alerts', alerts: githubPulls.listActiveAlerts(projectId).map(describePullAlert) };
     const watching = githubPulls.watchedRepos().some((w) => w.projectId === projectId && sameRepo(w.repo, call.repo));
     if (call.op === 'observe') {
       // The signed-in user's own pull requests (forks included) go to the earliest project watching the repository, but only when this project is that watcher.

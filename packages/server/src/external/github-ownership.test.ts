@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import { controlStore } from '../control/fixture';
+import { HostInbox } from '../control/host-inbox';
 import { GithubOwnership } from './github-ownership';
 
 const pull = (prNumber: number) => ({ prNumber, title: `PR ${prNumber}`, url: `https://github.com/O/R/pull/${prNumber}`, branch: `b${prNumber}` });
@@ -46,11 +47,10 @@ test('owning records adoption for the calling project, looks at once, and is ref
     summary: { detail: { failedChecks: [{ name: 'lint' }] } },
   });
   store.githubPulls.dismissAlert('p1', 2, 'conflict', 'merge');
-  expect(await ownership.handle('p1', { op: 'alerts' })).toEqual({
-    op: 'alerts', alerts: [{
-      kind: 'github_ci', prNumber: 2, fingerprint: 'red', title: 'Checks failed on pull request #2',
-      subtitle: 'lint · PR 2', url: pull(2).url, occurredAt: 2000,
-    }],
-  });
-  expect(await ownership.handle('p2', { op: 'alerts' })).toEqual({ op: 'alerts', alerts: [] });
+  const inbox = new HostInbox({ store, now: () => 2000 });
+  expect(inbox.page('p1').items).toMatchObject([{
+    projectId: 'p1', prNumber: 2, fingerprint: 'red', url: pull(2).url,
+    item: { kind: 'github_ci', title: 'Checks failed on pull request #2', subtitle: 'lint · PR 2', occurredAt: 2000 },
+  }]);
+  expect(inbox.page('p2').items).toEqual([]);
 });
