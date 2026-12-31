@@ -58,6 +58,10 @@ test('refuses escaping links and over-budget output without passing a partial re
     { path: 'escape', status: 'D' },
     { path: 'sub/link', status: 'A' },
   ] });
+  writeFileSync(join(repo, 'large'), Buffer.alloc(2 * 1024 * 1024 + 1));
+  const oversized = await read(commit(repo, {}));
+  expect(oversized).toMatchObject({ complete: false, reason: expect.stringContaining('2097152 bytes') });
+  if (!oversized.complete) expect(oversized.reason).not.toContain(sh(repo, 'rev-parse', 'HEAD:large'));
   writeFileSync(join(repo, 'large'), Buffer.alloc(8 * 1024 * 1024));
   expect(await read(commit(repo, {}))).toMatchObject({ complete: false, reason: expect.stringContaining('exceeds') });
 });

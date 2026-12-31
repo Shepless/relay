@@ -70,7 +70,7 @@ function parseBatch(batch: Buffer, ids: Set<string>): Map<string, Buffer> {
     const header = /^([a-f0-9]+) blob (\d+)$/.exec(batch.toString('latin1', offset, end));
     if (!header || header[1] !== oid) throw new Error('Unexpected or missing Git object');
     const size = Number(header[2]);
-    if (size > MAX_BLOB_BYTES) throw new Error(`Git object ${oid} exceeds ${MAX_BLOB_BYTES} bytes`);
+    if (size > MAX_BLOB_BYTES) throw new Error(`A changed file exceeds the check limit of ${MAX_BLOB_BYTES} bytes`);
     offset = end + 1 + size;
     if (batch[offset] !== 10) throw new Error('Truncated Git object');
     blobs.set(oid, batch.subarray(end + 1, offset));
