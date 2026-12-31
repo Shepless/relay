@@ -280,7 +280,11 @@ test('a card bound to several targets keeps them all on its approval and shows n
   const other = '00000000-0000-4000-8000-0000000000c2';
   p.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, title, state, created_at, updated_at) VALUES ('${other}', 'Researcher', 'claude', 'opus', 'More notes', 'idle', 1, 1)`);
   await p.tools.chat?.({ action: 'delete', chatIds: [CHAT, other] }, LEAD);
-  await p.tools.slice_run?.({ action: 'settle', decision: 'switch', milestoneId: MILESTONE }, LEAD);
+  openRelease(p.conn, 'held');
+  const askRetry = () => p.tools.slice_run?.({ action: 'settle', decision: 'switch', milestoneId: MILESTONE }, LEAD);
+  await askRetry();
+  await askRetry();
+  expect(p.cards()).toHaveLength(2);
   p.conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Waiting' WHERE id = '${SLICE}'`);
   await p.tools.slice_run?.({ action: 'settle', decision: 'approve', sliceId: SLICE }, LEAD);
 
@@ -291,6 +295,20 @@ test('a card bound to several targets keeps them all on its approval and shows n
   expect(retry?.title).toContain('Slices waiting at approval gates stay paused');
   expect(gate?.title).toContain('Approve this gate and continue');
   expect(gate?.binding).toEqual({ kind: 'slice', id: SLICE });
+
+  const approveRetry = async () => {
+    p.answer({ [retry!.title]: 'Retry milestone' });
+    return (await executeApproval(p.places, LEAD_CHAT)).note;
+  };
+  // The held release remains, but the slice is now at an owner gate.
+  expect(await approveRetry()).toContain('Milestone has moved on');
+  await askRetry();
+  p.conn.db.exec("UPDATE releases SET state = 'running'; UPDATE releases SET state = 'held'");
+  expect(await approveRetry()).toContain('Milestone has moved on');
+  expect(p.pipelineCalls).toEqual([]);
+  await askRetry();
+  expect(await approveRetry()).toContain('trying again');
+  expect(p.pipelineCalls).toEqual([{ name: 'pipeline.retry', input: { target: 'milestone', milestoneId: MILESTONE } }]);
 });
 
 test('workflow settle_gate asks the owner only about a playbook parked at its gate, and the approve click answers that gate through pipeline.resolve', async () => {
@@ -363,8 +381,9 @@ test('a release card binds to the open release itself, and a workflow removal ca
   await p.tools.release?.({ action: 'decide', milestoneId: MILESTONE, decision: 'go' }, LEAD);
   await p.tools.workflow?.({ action: 'remove', slug: 'custom' }, LEAD);
 
-  const [release, decided, workflow] = p.cards();
-  for (const card of [release, decided]) expect(card?.approval).toMatchObject({ bindings: [{ kind: 'release', id: 'rel1' }], releaseId: 'rel1' });
+  expect(p.cards()).toHaveLength(2);
+  const [release, workflow] = p.cards();
+  expect(release?.approval).toMatchObject({ bindings: [{ kind: 'release', id: 'rel1' }], releaseId: 'rel1' });
   expect(workflow?.binding).toEqual({ kind: 'workflow', id: 'custom' });
   expect(workflow?.approval).toMatchObject({ bindings: [{ kind: 'workflow', id: 'custom' }], targetWorkflowId: 'wf-1' });
 });

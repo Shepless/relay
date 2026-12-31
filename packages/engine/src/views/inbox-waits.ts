@@ -14,31 +14,29 @@ import {
 /** A card in a chat the owner can still answer in. */
 const ANSWERABLE = 'i.hidden = 0 AND c.ended_at IS NULL AND c.archived_at IS NULL';
 
-/**
- * Whether an open approval card is bound to target `id` alone and `matches` the very wait the target is in, so the card
- * stands for it. A card about several targets carries no single binding, so it never does. The unary `+` drops the id
- * column's text affinity: the index is on an expression, which has none, and is only sought by a value without one.
- */
-const askedBy = (kind: 'slice' | 'playbook' | 'release', id: string, matches: string): string => `EXISTS (
-    SELECT 1 FROM items AS i INDEXED BY items_open_bindings CROSS JOIN sessions AS c ON c.id = i.session_id
-    WHERE ${card('$.binding.id')} = +${id} AND ${OPEN_QUESTION} AND ${card('$.binding.kind')} = '${kind}' AND ${ANSWERABLE} AND ${matches})`;
+// Only single-target cards have a binding. Unary + drops the text affinity of
+// the outer id so SQLite seeks the expression index on binding.id.
+const revision = (field: string) => card(`$.approval.gate.revision.${field}`);
+const waitCards = (id: string, kind: string, generation: string) => `
+  FROM items AS i INDEXED BY items_open_bindings CROSS JOIN sessions AS c ON c.id = i.session_id
+  WHERE ${card('$.binding.id')} = +${id} AND ${OPEN_QUESTION} AND ${ANSWERABLE}
+    AND ${card('$.questionKind')} = 'approval' AND ${card('$.approval.settledAt')} IS NULL
+    AND ${card('$.binding.kind')} = ${kind} AND ${revision('generation')} IS ${generation}`;
 
-/** Whether an open card asks about the hold slice `s` is under now. */
-const HOLD_ASKED = askedBy('slice', 's.id',
-  `${card('$.approval.hold.code')} = s.hold_code AND ${card('$.approval.hold.since')} = s.hold_since`);
+export const OPEN_WAIT_CARDS = `SELECT i.payload_json AS payload, (SELECT hash FROM item_blobs WHERE item_id = i.id) AS hash
+  ${waitCards('?', '?', '?')}`;
 
-/**
- * Whether an open card asks about the gate run `r` is parked at: the card's gate has not passed since, and was sent back
- * as often as when the card went up. A card put up before cards kept their gate stands for any (as in `card-reconciler.ts`).
- */
-const GATE_STEP = `d.run_id = r.id AND d.step_name = ${card('$.approval.gate.gateStep')}`;
-const GATE_ASKED = askedBy('playbook', 'r.id', `(${card('$.approval.gate')} IS NULL OR (
-    ${card('$.approval.gate.revision')} = (SELECT count(*) FROM step_dispatches AS d WHERE ${GATE_STEP} AND d.outcome = 'revised')
-    AND NOT EXISTS (SELECT 1 FROM step_dispatches AS d WHERE ${GATE_STEP} AND d.outcome = 'succeeded')))`);
+const HOLD_ASKED = `EXISTS (SELECT 1 ${waitCards('s.id', "'slice'", 's.wait_generation')}
+  AND ${revision('hold.code')} = s.hold_code AND ${revision('hold.since')} = s.hold_since
+  AND ${revision('hold.runId')} IS (SELECT run_id FROM pipeline_runtime WHERE slice_id = s.id))`;
 
-/** Whether an open card asks to let release `r` go: bound by the release, or (an older card) by its milestone. */
-const RELEASE_ASKS = `${card('$.approval.releaseId')} = r.id`;
-const RELEASE_ASKED = `(${askedBy('release', 'r.id', RELEASE_ASKS)} OR ${askedBy('release', 'r.milestone_id', RELEASE_ASKS)})`;
+const GATE_STEP = `d.run_id = r.id AND d.step_name = ${revision('playbook.gateStep')}`;
+const GATE_ASKED = `EXISTS (SELECT 1 ${waitCards('r.id', "'playbook'", 'r.wait_generation')}
+  AND ${revision('playbook.revision')} = (SELECT count(*) FROM step_dispatches AS d WHERE ${GATE_STEP} AND d.outcome = 'revised')
+  AND NOT EXISTS (SELECT 1 FROM step_dispatches AS d WHERE ${GATE_STEP} AND d.outcome = 'succeeded'))`;
+
+const RELEASE_ASKED = `EXISTS (SELECT 1 ${waitCards('r.id', "'release'", 'r.wait_generation')}
+  AND ${card('$.approval.releaseId')} = r.id)`;
 
 const QUESTION_KIND = `CASE WHEN ${card('$.questionKind')} = 'approval' THEN 'approval' ELSE 'question' END`;
 const QUESTION_COLUMNS = `i.id, i.session_id AS sessionId, ${card('$.title')} AS title, ${QUESTION_KIND} AS kind, ${CHAT_TITLE} AS chat,

@@ -7,11 +7,13 @@ import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '
 import { spawn } from 'node:child_process';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { hasCheckAlert } from '../efficiency/check-health';
 import { checkedBuckets, type CleanupBucket } from '../files/cleanup';
 import { checkedPaths } from '../files/store';
 import { GATE_NOTE_MAX_CHARS } from '../pipeline/playbook-runner';
-import { parkedGate, type ParkedGate } from '../pipeline/parked-gate';
+import { holdGate, milestoneRetries, playbookGate, sameWait, type MilestoneRetries, type WaitGate } from '../views/card-reconciler';
+import { OPEN_WAIT_CARDS } from '../views/inbox-waits';
 import { ProcessGroup } from '../pipeline/run-command';
 import { acceptancePlan } from '../pipeline/runner';
 import { RuntimeStore } from '../pipeline/runtime';
@@ -66,30 +68,20 @@ interface PendingApproval {
   readonly settledAt?: number;
   /** Every domain target the card is about (one for most; several for deleting chats); absent on a card about none. */
   readonly bindings?: readonly CardBinding[];
-  /** `milestone` `release`: the milestone's open release when the card went up, `null` when it had none yet. */
+  /** The exact release, including when the caller supplied a milestone id. */
   readonly releaseId?: string | null;
   /** `milestone` `remove`: the milestone's revision when the card went up; an approval removes only that revision. */
   readonly revision?: number;
   /** `workflow` `remove`: the id of the exact workflow row (global or this project's override) the card was put up for. */
   readonly targetWorkflowId?: string;
-  /** `workflow` `settle_gate`: the gate and revision the run was parked at when the card went up; the answer only applies there. */
-  readonly gate?: ParkedGate;
-  /** `slice_run` `settle` of one slice: the run and hold it was at when the card went up; the answer only applies there. */
-  readonly hold?: HoldToken;
+  readonly gate?: WaitGate;
+  readonly retries?: MilestoneRetries;
 }
 
-/** Where a card's target stood when it went up. */
-type CardTarget = { readonly [K in 'gate' | 'hold' | 'revision']?: PendingApproval[K] | undefined };
-
-/** Which run and hold a slice is at: a later gate, failure or run differs. */
-interface HoldToken {
-  readonly runId: string | null;
-  readonly code: string | null;
-  readonly since: number | null;
-}
+type CardTarget = Pick<PendingApproval, 'gate' | 'retries' | 'releaseId' | 'revision'>;
 
 /** What an approval action words its card with, and the domain targets it binds the card to. */
-interface CardSpec extends Pick<PendingApproval, 'bindings' | 'releaseId' | 'revision' | 'targetWorkflowId' | 'gate' | 'hold'> {
+interface CardSpec extends Pick<PendingApproval, 'bindings' | 'releaseId' | 'revision' | 'targetWorkflowId' | 'gate' | 'retries'> {
   readonly title: string;
   readonly approveLabel: string;
 }
@@ -122,9 +114,6 @@ const SLICE = `SELECT title, hold_code AS code, hold_message AS reason,
   CASE WHEN json_extract(hold_detail_json, '$.code') = hold_code THEN
     coalesce(json_extract(hold_detail_json, '$.lastError'), json_extract(hold_detail_json, '$.summary'))
   END AS summary FROM slices WHERE id = ?`;
-const HOLD_TOKEN = `SELECT p.run_id AS runId, s.hold_code AS code, s.hold_since AS since
-  FROM slices AS s LEFT JOIN pipeline_runtime AS p ON p.slice_id = s.id WHERE s.id = ?`;
-
 function firstLine(value: string): string {
   const line = value.trim().split(/[\r\n]/, 1)[0] ?? '';
   return line.length > 160 ? line.slice(0, 159) + '…' : line;
@@ -138,10 +127,10 @@ function heldTitle(slice: ApprovalSlice): string {
 /** A slice the owner may be asked to remove: `removable` only while planned and never run (runs.slice_id is ON DELETE RESTRICT). */
 const REMOVABLE = "SELECT title, state, state = 'planned' AND NOT EXISTS (SELECT 1 FROM runs WHERE slice_id = s.id) AS removable FROM slices AS s WHERE id = ?";
 /** A playbook run still open and parked at its gate: its workflow's title. */
-const WAITING_PLAYBOOK = `SELECT json_extract(pipeline_json, '$.title') AS title FROM runs
+const WAITING_PLAYBOOK = `SELECT json_extract(pipeline_json, '$.title') AS title, wait_generation AS generation FROM runs
   WHERE id = ? AND ended_at IS NULL AND state = 'awaiting_gate' AND slice_id IS NULL AND workflow_kind = 'thinking'`;
 const MILESTONE = 'SELECT title FROM milestones WHERE id = ?';
-const OPEN_RELEASE = 'SELECT id, title, milestone_id AS milestoneId, state FROM releases WHERE id = ?';
+const OPEN_RELEASE = 'SELECT id, title, wait_generation AS generation, state FROM releases WHERE id = ?';
 const MILESTONE_CODE = 'SELECT code, title FROM milestones WHERE id = ?';
 const MILESTONE_REVISION = 'SELECT title, revision FROM milestones WHERE id = ?';
 /** Chats `?`'s titles as the chat list shows them, by primary key. */
@@ -225,32 +214,64 @@ function names(args: Args, key: string): string[] {
   return [...new Set(value as string[])];
 }
 
+/** Compare what the owner authorizes, independent of how Lead named the target. */
+function waitDecision(approval: PendingApproval) {
+  const { args, releaseId, gate, retries } = approval;
+  switch (keyOf(approval)) {
+    case 'milestone.release':
+    case 'release.decide':
+      return { gate, releaseId, decision: args.decision ?? 'go', imageOverrides: approval.tool === 'release' ? args.imageOverrides ?? {} : {} };
+    case 'slice_run.settle':
+      return { gate, retries, decision: args.decision, note: args.note };
+    case 'workflow.settle_gate':
+      return { gate, approve: args.approve, revise: args.revise === true, note: args.note };
+    default:
+      return undefined;
+  }
+}
+
+function existingWaitTitle({ conn, blobs }: Pick<ApprovalPlaces, 'conn' | 'blobs'>, binding: CardBinding, approval: PendingApproval): string | undefined {
+  if (!approval.gate && !approval.retries) return undefined;
+  const decision = waitDecision(approval);
+  if (!decision) return undefined;
+  const rows = conn.prepare(OPEN_WAIT_CARDS).iterate(binding.id, binding.kind, approval.gate?.revision.generation ?? null);
+  for (const row of rows) {
+    const raw = row.hash === null ? row.payload : blobs.read(String(row.hash));
+    const existing = JSON.parse(String(raw)) as { title: string; approval: PendingApproval };
+    if (isDeepStrictEqual(waitDecision(existing.approval), decision)) return existing.title;
+  }
+  return undefined;
+}
+
 /**
  * Puts `card` to the owner as an approval question in the caller's chat turn, as `ask_user` does: the chat waits on them once the
  * turn ends, not while Lead is still replying. What runs on approval is kept on the card (`approval`), which the chat never shows.
  */
 function approvalCard(
-  places: Pick<ApprovalPlaces, 'post'>,
+  places: Pick<ApprovalPlaces, 'post' | 'conn' | 'blobs'>,
   caller: ToolCaller,
   card: CardSpec & { readonly key: ApprovalKey; readonly args: Args },
 ): { awaitingOwner: true; card: string; next: string } {
   const { title, approveLabel, key, args, bindings, ...target } = card;
   const approval: PendingApproval = { ...key, args, approveLabel, ...(bindings === undefined ? {} : { bindings }), ...target };
   // The chat shows one target as the card's `binding`; several are kept on `approval` alone, as no one id stands for them.
-  const [only, ...more] = bindings ?? [];
+  const binding = bindings?.length === 1 ? bindings[0] : undefined;
+  const waiting = (question: string) => ({ awaitingOwner: true as const, card: question, next: 'End your turn now: the action runs only if the owner clicks to approve it.' });
+  const existing = binding && existingWaitTitle(places, binding, approval);
+  if (existing !== undefined) return waiting(existing);
   const posted = places.post(caller.sessionId, {
     sessionUpdate: 'question', title, questionKind: 'approval', state: 'open', answer: null,
     options: [{ id: '1', label: approveLabel }, { id: '2', label: CANCEL }],
-    ...(only !== undefined && more.length === 0 ? { binding: only } : {}), approval,
+    ...(binding ? { binding } : {}), approval,
   });
   if (!posted) throw new Error(`${labelOf(card.key)} is only for a chat turn under way`);
-  return { awaitingOwner: true, card: card.title, next: 'End your turn now: the action runs only if the owner clicks to approve it.' };
+  return waiting(title);
 }
 
 interface OpenRelease {
   readonly id: string;
   readonly title: string;
-  readonly milestoneId: string | null;
+  readonly generation: number;
   readonly state: string;
 }
 
@@ -258,16 +279,29 @@ interface OpenRelease {
  * The one rule of a release approval card, for a milestone's release or a train's: `ref` (the release's id, or its
  * milestone's) names an open release, a "go" is asked only of one waiting at its gate, and the card binds to that release.
  */
-function releaseApproval(
-  conn: SqlConnection, ref: string, decision: string, title: (open: OpenRelease) => string,
-): Pick<CardSpec, 'title' | 'approveLabel' | 'bindings' | 'releaseId'> {
+function waitingRelease(conn: SqlConnection, ref: string): OpenRelease {
   const id = new ReleaseStore(conn).openFor(ref);
   const open = id === null ? undefined : conn.prepare(OPEN_RELEASE).get(id) as OpenRelease | undefined;
   if (!open) throw new Error(`No open release ${ref}: cut a release first`);
-  if (decision === 'go' && open.state !== 'awaiting_gate') {
+  if (open.state !== 'awaiting_gate') {
     throw new Error(`Release "${open.title}" is not waiting at its approval gate (it is ${open.state})`);
   }
-  return { title: title(open), approveLabel: 'Release', bindings: [{ kind: 'release', id: open.id }], releaseId: open.id };
+  return open;
+}
+
+function releaseApproval(conn: SqlConnection, ref: string, title: (open: OpenRelease) => string): CardSpec {
+  const open = waitingRelease(conn, ref);
+  return {
+    title: title(open), approveLabel: 'Release', bindings: [{ kind: 'release', id: open.id }],
+    releaseId: open.id, gate: { revision: { generation: open.generation } },
+  };
+}
+
+function assertRelease(conn: SqlConnection, ref: string, at: CardTarget | undefined): void {
+  const live = waitingRelease(conn, ref);
+  if (at?.releaseId !== live.id || !sameWait(at.gate, { revision: { generation: live.generation } })) {
+    throw new Error('Release has moved on since this card was put up');
+  }
 }
 
 type SettleAction = 'switch' | 'allow' | 'approve' | 'request_changes';
@@ -279,19 +313,27 @@ function settlesMilestone(args: Args): boolean {
   return args.milestoneId !== undefined;
 }
 
-/** The run and hold slice `sliceId`, which the caller knows is there, is at. */
-const holdOf = (conn: SqlConnection, sliceId: string): HoldToken => conn.prepare(HOLD_TOKEN).get(sliceId) as unknown as HoldToken;
+function milestoneRetryCard(conn: SqlConnection, args: Args, action: SettleAction): CardSpec {
+  const milestoneId = milestoneIdOf(args);
+  if (action !== 'switch') throw new Error(`${action} settles one slice: give its sliceId`);
+  if (args.note !== undefined) throw new Error('a note settles one slice: give its sliceId');
+  const milestone = conn.prepare(MILESTONE).get(milestoneId) as { title: string } | undefined;
+  if (!milestone) throw new Error(`No milestone ${milestoneId}`);
+  const retries = milestoneRetries(conn, milestoneId);
+  if (!retries) throw new Error('No milestone failures to retry');
+  return { retries, title: `Retry held steps and any held release in "${milestone.title}"? Slices waiting at approval gates stay paused.`, approveLabel: 'Retry milestone', bindings: [{ kind: 'milestone', id: milestoneId }] };
+}
 
-/** Refuses a one-slice settle unless the slice is still at the run and hold its card was put up at. */
-function assertSameHold(conn: SqlConnection, sliceId: string, expected: HoldToken | undefined): void {
-  const now = conn.prepare(HOLD_TOKEN).get(sliceId) as unknown as HoldToken | undefined;
-  if (expected && now && now.runId === expected.runId && now.code === expected.code && now.since === expected.since) return;
-  throw new Error(`Slice ${sliceId} has moved on since this card was put up: ask again to settle where it is now`);
+async function retryMilestone({ conn, pipeline }: ApprovalPlaces, milestoneId: MilestoneId, retries: MilestoneRetries | undefined): Promise<string> {
+  if (!retries || !isDeepStrictEqual(retries, milestoneRetries(conn, milestoneId))) {
+    throw new Error('Milestone has moved on since this card was put up');
+  }
+  await pipeline['pipeline.retry']({ target: 'milestone', milestoneId });
+  return 'trying again';
 }
 
 /** A `slice_run` `settle` card answering the gate slice `sliceId` waits at. */
 function gateCard(sliceId: SliceId, slice: ApprovalSlice, action: SettleAction): CardSpec {
-  if (slice.code !== 'waiting_owner') throw new Error(`Slice ${sliceId} is not waiting at a gate`);
   const bindings = [{ kind: 'slice', id: sliceId }] as const;
   return action === 'approve'
     ? { title: `${heldTitle(slice)}\nApprove this gate and continue the workflow?`, approveLabel: 'Approve & continue', bindings }
@@ -304,10 +346,7 @@ function playbookGateCard(conn: SqlConnection, args: Args): CardSpec {
   if (!isId('run', runId)) throw new Error('runId must be a run id');
   if (typeof args.approve !== 'boolean') throw new Error('approve must be true or false');
   if (typeof args.note === 'string' && args.note.length > GATE_NOTE_MAX_CHARS) throw new Error(`note must be at most ${GATE_NOTE_MAX_CHARS} characters`);
-  const run = conn.prepare(WAITING_PLAYBOOK).get(runId) as { title: string } | undefined;
-  const parked = parkedGate(conn, runId);
-  if (!run || !parked) throw new Error(`Run ${runId} is not a playbook waiting at a gate`);
-  const gate = { gateStep: parked.gateStep, revision: parked.revision };
+  const { run, gate } = waitingPlaybook(conn, runId);
   const bindings = [{ kind: 'playbook', id: runId }] as const;
   if (args.revise === true) {
     if (args.approve) throw new Error('revise sends the step back: give approve false');
@@ -317,6 +356,13 @@ function playbookGateCard(conn: SqlConnection, args: Args): CardSpec {
   return args.approve
     ? { title: `Approve playbook "${run.title}" at its gate, and carry on?`, approveLabel: 'Approve & continue', bindings, gate }
     : { title: `Stop playbook "${run.title}" at its gate?`, approveLabel: 'Stop playbook', bindings, gate };
+}
+
+function waitingPlaybook(conn: SqlConnection, runId: string) {
+  const run = conn.prepare(WAITING_PLAYBOOK).get(runId) as { title: string; generation: number } | undefined;
+  const gate = run && playbookGate(conn, runId, run.generation);
+  if (!run || !gate) throw new Error(`Run ${runId} is not a playbook waiting at a gate`);
+  return { run, gate };
 }
 
 /** A settle's note goes with a gate's answer or a switch, and `request_changes` needs one saying what to change. */
@@ -330,29 +376,23 @@ function failureCard(conn: SqlConnection, args: Args): CardSpec {
   const action = args.decision as SettleAction;
   const gate = GATE_ANSWERS.has(action);
   assertSettleNote(action, args.note);
-  if (settlesMilestone(args)) {
-    const milestoneId = milestoneIdOf(args);
-    if (action !== 'switch') throw new Error(`${action} settles one slice: give its sliceId`);
-    if (args.note !== undefined) throw new Error('a note settles one slice: give its sliceId');
-    const milestone = conn.prepare(MILESTONE).get(milestoneId) as { title: string } | undefined;
-    if (!milestone) throw new Error(`No milestone ${milestoneId}`);
-    return { title: `Retry held steps and any held release in "${milestone.title}"? Slices waiting at approval gates stay paused.`, approveLabel: 'Retry milestone', bindings: [{ kind: 'milestone', id: milestoneId }] };
-  }
+  if (settlesMilestone(args)) return milestoneRetryCard(conn, args, action);
   const sliceId = sliceIdOf(args);
   const slice = conn.prepare(SLICE).get(sliceId) as ApprovalSlice | undefined;
   if (!slice) throw new Error(`No slice ${sliceId}`);
-  const hold = holdOf(conn, sliceId);
-  if (gate) return { ...gateCard(sliceId, slice, action), hold };
-  if (slice.code === null || slice.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held, so there is no failure to settle`);
+  const hold = holdGate(conn, sliceId);
+  if (gate && slice.code !== 'waiting_owner') throw new Error(`Slice ${sliceId} is not waiting at a gate`);
+  if (!hold || (!gate && slice.code === 'waiting_owner')) throw new Error(`Slice ${sliceId} is not held, so there is no failure to settle`);
+  if (gate) return { ...gateCard(sliceId, slice, action), gate: hold };
   const bindings = [{ kind: 'slice', id: sliceId }] as const;
   const title = heldTitle(slice);
   if (action === 'allow') {
     const { signOff } = acceptancePlan(new RuntimeStore(conn), sliceId);
     return signOff
-      ? { title: `${title}\nMark the outstanding checks as met and continue?`, approveLabel: 'Approve checks', bindings, hold }
-      : { title: `${title}\nSkip this step and continue without fixing the issue?`, approveLabel: 'Allow & continue', bindings, hold };
+      ? { title: `${title}\nMark the outstanding checks as met and continue?`, approveLabel: 'Approve checks', bindings, gate: hold }
+      : { title: `${title}\nSkip this step and continue without fixing the issue?`, approveLabel: 'Allow & continue', bindings, gate: hold };
   }
-  return { title: `${title}\nRetry with the saved workflow models? Relay may repair the work or rebuild if no committed work is available.`, approveLabel: 'Retry step', bindings, hold };
+  return { title: `${title}\nRetry with the saved workflow models? Relay may repair the work or rebuild if no committed work is available.`, approveLabel: 'Retry step', bindings, gate: hold };
 }
 
 /**
@@ -530,20 +570,21 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       card: (args) => failureCard(conn, args),
       run: async (args, _sessionId, at) => {
         const action = args.decision as SettleAction;
-        if (!settlesMilestone(args)) assertSameHold(conn, sliceIdOf(args), at?.hold);
+        if (settlesMilestone(args)) return retryMilestone(places, milestoneIdOf(args), at?.retries);
+        const sliceId = sliceIdOf(args);
+        if (!sameWait(at?.gate, holdGate(conn, sliceId))) {
+          throw new Error(`Slice ${sliceId} has moved on since this card was put up: ask again to settle where it is now`);
+        }
+        const allow = action === 'allow';
+        const note = typeof args.note === 'string' && !allow ? { note: args.note } : {};
         if (GATE_ANSWERS.has(action)) {
           const approve = action === 'approve';
           await pipeline['pipeline.resolve']({
-            of: 'gate', sliceId: sliceIdOf(args), approve, ...(approve ? {} : { revise: true }), ...(typeof args.note === 'string' ? { note: args.note } : {}),
+            of: 'gate', sliceId, approve, ...(approve ? {} : { revise: true }), ...note,
           });
           return approve ? 'approved' : 'changes requested';
         }
-        const allow = action === 'allow';
-        if (settlesMilestone(args)) await pipeline['pipeline.retry']({ target: 'milestone', milestoneId: milestoneIdOf(args) });
-        else {
-          const note = typeof args.note === 'string' && !allow ? { note: args.note } : {};
-          await pipeline['pipeline.resolve']({ of: 'failure', sliceId: sliceIdOf(args), settle: allow ? 'accept' : 'retry', ...note });
-        }
+        await pipeline['pipeline.resolve']({ of: 'failure', sliceId, settle: allow ? 'accept' : 'retry', ...note });
         return allow ? 'accepted' : 'trying again';
       },
     },
@@ -552,11 +593,12 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       card: (args) => {
         const id = milestoneIdOf(args);
         const title = titleOf(MILESTONE, 'milestone', id);
-        return releaseApproval(conn, id, releaseDecision(args), () => `Release milestone "${title}"?`);
+        return releaseApproval(conn, id, () => `Release milestone "${title}"?`);
       },
-      run: async (args) => {
+      run: async (args, _sessionId, at) => {
         const decision = releaseDecision(args);
         const note = args.note === undefined ? {} : { note: text(args, 'note') };
+        if (decision === 'go') assertRelease(conn, milestoneIdOf(args), at);
         await pipeline['release.decide']({ milestoneId: milestoneIdOf(args), decision, ...note });
         return RELEASE_OUTCOME[decision];
       },
@@ -567,13 +609,14 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       card: (args) => {
         const ref = args.releaseId === undefined ? milestoneIdOf(args) : text(args, 'releaseId');
         const overrides = imageOverridesOf(args, 'go');
-        return releaseApproval(conn, ref, releaseDecision(args), (open) => `Release "${open.title}"${overridesWords(overrides)}?`);
+        return releaseApproval(conn, ref, (open) => `Release "${open.title}"${overridesWords(overrides)}?`);
       },
-      run: async (args) => {
+      run: async (args, _sessionId, at) => {
         const decision = releaseDecision(args);
         const note = args.note === undefined ? {} : { note: text(args, 'note') };
         const target = args.releaseId === undefined ? { milestoneId: milestoneIdOf(args) } : { releaseId: text(args, 'releaseId') };
         const imageOverrides = imageOverridesOf(args, decision);
+        if (decision === 'go') assertRelease(conn, target.releaseId ?? target.milestoneId, at);
         await pipeline['release.decide']({ ...target, decision, ...note, ...(imageOverrides ? { imageOverrides } : {}) });
         return RELEASE_OUTCOME[decision];
       },
@@ -624,11 +667,15 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     'workflow.settle_gate': {
       card: (args) => playbookGateCard(conn, args),
       run: async (args, _sessionId, at) => {
+        const runId = text(args, 'runId') as RunId;
+        const live = waitingPlaybook(conn, runId);
+        const expectedGate = at?.gate?.revision?.playbook;
+        if (!expectedGate || !sameWait(at?.gate, live.gate)) throw new Error('Playbook has moved on since this card was put up');
         const approve = args.approve === true;
         const revise = args.revise === true;
         await pipeline['pipeline.resolve']({
-          of: 'playbookGate', runId: text(args, 'runId') as RunId, approve, ...(revise ? { revise } : {}), ...(typeof args.note === 'string' ? { note: args.note } : {}),
-          ...(at?.gate ? { expectedGate: at.gate } : {}),
+          of: 'playbookGate', runId, approve, ...(revise ? { revise } : {}), ...(typeof args.note === 'string' ? { note: args.note } : {}),
+          expectedGate,
         });
         return revise ? 'sent back to redo' : approve ? 'approved' : 'stopped';
       },
@@ -824,7 +871,8 @@ export function approvalTools(places: ApprovalPlaces): ToolParts {
     const key = splitKey(name);
     const handler: ToolHandler = async (args, caller) => {
       if (action.runsAtOnce?.(args) === true) return { done: await action.run(args, caller.sessionId) };
-      return approvalCard(places, caller, { ...(await action.card(args)), key, args });
+      const spec = action.card(args);
+      return approvalCard(places, caller, { ...(spec instanceof Promise ? await spec : spec), key, args });
     };
     if (key.action === undefined) parts[key.tool] = handler;
     else parts[key.tool] = { ...(parts[key.tool] as Record<string, ToolHandler> | undefined), [key.action]: handler };
@@ -882,9 +930,9 @@ function claim(payloads: ItemPayloads, id: number, at: number, only?: ReadonlySe
 }
 
 /** What running an approved action did, or why it failed. */
-async function runApproved(action: ApprovalAction, { args, gate, hold, revision }: PendingApproval, sessionId: string): Promise<string> {
+async function runApproved(action: ApprovalAction, approval: PendingApproval, sessionId: string): Promise<string> {
   try {
-    return await action.run(args, sessionId, { gate, hold, revision });
+    return await action.run(approval.args, sessionId, approval);
   } catch (error) {
     return `failed: ${error instanceof Error ? error.message : String(error)}`;
   }

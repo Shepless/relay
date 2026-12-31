@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SQLInputValue } from 'node:sqlite';
 import { afterEach, expect, test, vi } from 'vitest';
+import { composeTools } from '../tools/actions';
+import { approvalTools, executeApproval } from '../tools/approval-tools';
+import { HostBridge } from '../tools/preview';
 import { captureMail } from '../pipeline/mail';
 import { findReply, recordReply } from './chat-writes';
 import { EngineSession } from '../index';
@@ -359,12 +362,12 @@ test('a snoozed item returns to the live view when it comes due, with nothing wr
 
 /** Puts approval card `payload` up in the asking chat as `approval-tools` posts it, with `n` as its id and time. */
 function approvalCard(engine: Engine, n: number, payload: Record<string, unknown>): void {
-  engine.conn.db.prepare(`INSERT INTO items (id, session_id, item_key, ordinal, kind, created_at, updated_at) VALUES (?1, ?2, 'card' || ?1, ?1, 'question', ?1, ?1)`).run(n, ASKING);
+  engine.conn.db.prepare(`INSERT INTO items (id, session_id, item_key, ordinal, kind, created_at, updated_at) VALUES (?1, ?2, 'question:' || ?1, ?1, 'question', ?1, ?1)`).run(n, ASKING);
   new ItemPayloads(engine.conn, engine.blobs, () => n).write(n, JSON.stringify({ questionKind: 'approval', state: 'open', ...payload }));
 }
 const needing = (inbox: ProjectInbox): string[] => inbox.items.filter((item) => isBlockingAlert(item.alertKey)).map((item) => `${item.kind} ${item.title}`);
 
-test('upgrading old blob approvals folds current waits once, keeps a changed gate and preserves card times', async () => {
+test('upgrading old blob approvals preserves card times and leaves waits visible without a generation', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'relay-inbox-'));
   try {
     const conn = openConnection(join(dir, 'project.db'));
@@ -393,7 +396,7 @@ test('upgrading old blob approvals folds current waits once, keeps a changed gat
       backfillQuestionSummaries(engine.conn, engine.blobs);
       const inbox = load(engine);
       expect(reads).not.toHaveBeenCalled();
-      expect(needing(inbox)).toEqual(['approval Ship', 'approval Old gate', 'approval Hold', 'question Ship it?', 'approval Run it', 'release Train', 'playbook Audit', 'release Train', 'baseline Checks failed on abcdef123456']);
+      expect(needing(inbox)).toEqual(['approval Ship', 'approval Old gate', 'approval Hold', 'question Ship it?', 'approval Run it', 'slice Held build', 'release Train', 'playbook Audit', 'release Train', 'release Inbox', 'baseline Checks failed on abcdef123456']);
       expect(inbox.items.slice(0, 3).map((item) => item.occurrence)).toEqual(['212:1', '211:1', '210:1']);
     } finally {
       await engine.remove();
@@ -407,29 +410,79 @@ test('an approval card stands for the very hold, gate or release it asks about, 
   const engine = seeded();
   const count = () => needing(load(engine)).length;
   const before = count();
+  await Promise.resolve(); // Let startup reconciliation finish before seeding stale cards.
   const hold = { runId: null, code: 'needs_decision', since: 80 };
   const bindings = [{ kind: 'slice', id: id(10) }, { kind: 'slice', id: id(12) }];
-  approvalCard(engine, 200, { title: 'Earlier hold', binding: bindings[0], approval: { bindings: bindings.slice(0, 1), hold: { ...hold, since: 79 } } });
-  approvalCard(engine, 201, { title: 'Two builds', approval: { bindings, hold } });
-  approvalCard(engine, 202, { title: 'Earlier gate', binding: { kind: 'playbook', id: id(20) }, approval: { gate: { gateStep: 'sign-off', revision: 1 } } });
-  approvalCard(engine, 203, { title: 'Earlier release', binding: { kind: 'release', id: id(900) }, approval: { releaseId: 'gone' } });
+  approvalCard(engine, 200, { title: 'Earlier hold', binding: bindings[0], approval: { bindings: bindings.slice(0, 1), gate: { revision: { generation: 1, hold: { ...hold, since: 79 } } } } });
+  approvalCard(engine, 201, { title: 'Two builds', approval: { bindings, gate: { revision: { generation: 1, hold } } } });
+  approvalCard(engine, 202, { title: 'Earlier gate', binding: { kind: 'playbook', id: id(20) }, approval: { gate: { revision: { generation: 0, playbook: { gateStep: 'sign-off', revision: 1 } } } } });
+  approvalCard(engine, 203, { title: 'Earlier release', binding: { kind: 'release', id: 'gate' }, approval: { releaseId: 'gone', gate: { revision: { generation: 0 } } } });
   expect(needing(load(engine))).toEqual(expect.arrayContaining(['slice Held build', 'playbook Audit', 'release Inbox']));
   expect(count()).toBe(before + 4);
 
-  approvalCard(engine, 210, { title: 'Settle hold', binding: bindings[0], approval: { args: { note: 'x'.repeat(9000) }, bindings: bindings.slice(0, 1), hold } }); // kept in blobs/
-  approvalCard(engine, 211, { title: 'Settle gate', binding: { kind: 'playbook', id: id(20) }, approval: { gate: { gateStep: 'sign-off', revision: 0 } } });
-  approvalCard(engine, 212, { title: 'Release it', binding: { kind: 'release', id: id(900) }, approval: { releaseId: 'gate' } });
-  const folded = ['Release it', 'Settle gate', 'Settle hold', 'Earlier release', 'Earlier gate', 'Two builds', 'Earlier hold'].map((title) => `approval ${title}`);
+  const { conn, blobs, dir } = engine;
+  conn.db.prepare('UPDATE runs SET pipeline_json = ? WHERE id = ?').run(JSON.stringify({
+    title: 'Audit', steps: [{ step_name: 'sign-off', step_type: 'gate', enabled: true }],
+  }), id(20));
+  let next = 210;
+  const unexpected = vi.fn((): never => { throw new Error('Stale action reached the pipeline'); });
+  const places: Parameters<typeof approvalTools>[0] = {
+    conn, blobs, projectId: 'p', repoDir: dir, recordsDir: dir, bridge: new HostBridge(unexpected),
+    snapshots: () => ({ workflows: null, config: null, quota: null }),
+    pipeline: {
+      'pipeline.resolve': unexpected, 'pipeline.retry': unexpected, 'release.decide': unexpected, 'chat.end': unexpected,
+      'git.workspace': unexpected, 'chat.inbox': unexpected, 'files.delete': unexpected, 'files.cleanup': unexpected,
+    },
+    post: (_, update) => { approvalCard(engine, next++, update); return true; },
+  };
+  const tools = composeTools(approvalTools(places));
+  const caller = { role: 'lead', sessionId: ASKING, dispatchId: null } as const;
+  const ask = () => Promise.all([
+    tools.slice_run!({ action: 'settle', decision: 'switch', sliceId: id(10), note: 'x'.repeat(9000) }, caller),
+    tools.workflow!({ action: 'settle_gate', runId: id(20), approve: true }, caller),
+    tools.milestone!({ action: 'release', milestoneId: id(900) }, caller),
+  ]);
+  const requested = await ask();
+  expect(await ask()).toEqual(requested);
+  expect(await tools.milestone!({ action: 'release', milestoneId: id(900), decision: 'go' }, caller)).toEqual(requested[2]);
+  expect(await tools.release!({ action: 'decide', releaseId: 'gate', decision: 'go' }, caller)).toEqual(requested[2]);
+  expect(await tools.workflow!({ action: 'settle_gate', runId: id(20), approve: true, revise: false }, caller)).toEqual(requested[1]);
+  expect(next).toBe(213);
+  const earlier = ['approval Earlier release', 'approval Earlier gate', 'approval Two builds', 'approval Earlier hold'];
+  const approvals = () => load(engine).items.filter((item) => item.kind === 'approval').map((item) => item.entityId);
+  expect(approvals()).toEqual(['212', '211', '210', '203', '202', '201', '200', '2']);
   const others = ['question Ship it?', 'approval Run it', 'release Train', 'release Train', 'baseline Checks failed on abcdef123456'];
-  expect(needing(load(engine))).toEqual([...folded, ...others]);
-  expect(load(engine).items.find((item) => item.title === 'Settle hold')).toMatchObject({ sliceId: id(10) });
-  expect(count()).toBe(before + 4); // the three new cards take the place of the build, the gate and the release they ask about
+  expect(needing(load(engine)).slice(3)).toEqual([...earlier, ...others]);
+  expect(load(engine).items.find((item) => item.entityId === '210')).toMatchObject({ sliceId: id(10) });
 
   engine.conn.db.exec("INSERT INTO inbox_state (kind, entity_id, occurrence, snoozed_until) VALUES ('approval', '210', '210:2', 2000), ('approval', '211', '211:2', 2000)");
-  expect(needing(load(engine))).toEqual([...folded.filter((title) => !/Settle/.test(title)), ...others]);
-  approvalCard(engine, 213, { title: 'Ship later', binding: { kind: 'release', id: 'later' }, approval: { releaseId: 'later' } }); // bound by the release itself
+  expect(needing(load(engine)).slice(1)).toEqual([...earlier, ...others]);
+  approvalCard(engine, next++, { title: 'Ship later', binding: { kind: 'release', id: 'later' }, approval: { releaseId: 'later', gate: { revision: { generation: 0 } } } }); // bound by the release itself
   expect(needing(load(engine)).filter((title) => title === 'release Train')).toHaveLength(1);
   expect(load(engine).items.find((item) => item.title === 'Ship later')).toMatchObject({ releaseId: 'later', actions: [{ verb: 'approve', cardId: 213 }, { label: 'Open release' }] });
+  // Return to the same targets, step and timestamps before reconciliation can run.
+  conn.db.exec(`UPDATE slices SET hold_code = NULL, hold_since = NULL, hold_message = NULL WHERE id = '${id(10)}';
+    UPDATE slices SET hold_code = 'needs_decision', hold_since = 80, hold_message = 'Pick one' WHERE id = '${id(10)}';
+    UPDATE runs SET state = 'active' WHERE id = '${id(20)}';
+    UPDATE runs SET state = 'awaiting_gate' WHERE id = '${id(20)}';
+    UPDATE releases SET state = 'running' WHERE id = 'gate';
+    UPDATE releases SET state = 'awaiting_gate' WHERE id = 'gate'`);
+  expect(needing(load(engine))).toEqual(expect.arrayContaining(['slice Held build', 'playbook Audit', 'release Inbox']));
+  await tools.slice_run!({ action: 'settle', decision: 'switch', milestoneId: id(900) }, caller);
+  expect(needing(load(engine))).toContain('slice Held build');
+  await ask();
+  expect(next).toBe(218);
+  await tools.release!({ action: 'decide', releaseId: 'gate', decision: 'go', imageOverrides: { updater: false } }, caller);
+  await tools.slice_run!({ action: 'settle', decision: 'switch', sliceId: id(10), note: 'Other feedback' }, caller);
+  await tools.workflow!({ action: 'settle_gate', runId: id(20), approve: false }, caller);
+  expect(next).toBe(221);
+  const payloads = new ItemPayloads(conn, blobs, () => 300);
+  for (const n of [210, 211, 212]) {
+    const old = JSON.parse(payloads.read(n)!) as { approval: { approveLabel: string } };
+    payloads.write(n, JSON.stringify({ ...old, state: 'answered', answer: old.approval.approveLabel }));
+  }
+  expect((await executeApproval(places, ASKING)).note.match(/has moved on/g)).toHaveLength(3);
+  expect(unexpected).not.toHaveBeenCalled();
 });
 
 /** Adds open questions `from`..`to`, each `n` asked at time `n`, and hides those `hidden` says. */
@@ -593,7 +646,7 @@ test('the live view runs nothing for streamed chat text, and for any other commi
 
 test('a held build shows again once the chat asking about it is archived, though its card was snoozed', () => {
   const engine = seeded();
-  approvalCard(engine, 210, { title: 'Settle hold', binding: { kind: 'slice', id: id(10) }, approval: { hold: { code: 'needs_decision', since: 80 } } });
+  approvalCard(engine, 210, { title: 'Settle hold', binding: { kind: 'slice', id: id(10) }, approval: { gate: { revision: { generation: 1, hold: { code: 'needs_decision', since: 80, runId: null } } } } });
   engine.conn.db.exec("INSERT INTO inbox_state (kind, entity_id, occurrence, snoozed_until) VALUES ('approval', '210', '210:2', 2000)");
   const source = inboxSource(engine.conn, () => 1000);
   const current = source.load();

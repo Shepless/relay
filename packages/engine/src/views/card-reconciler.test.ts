@@ -74,12 +74,14 @@ test('each of the 7 bound approval actions settles live once its target is settl
   const gone = chat(conn, 'idle');
   targets.workflows = [{ id: 'w1', slug: 'fast' }];
   const cases = [
-    { approval: { tool: 'milestone', action: 'release', bindings: [{ kind: 'release', id: 'm1' }], releaseId: 'r1' }, answer: 'Releasing',
+    { approval: { tool: 'milestone', action: 'release', bindings: [{ kind: 'release', id: 'm1' }], releaseId: 'r1', gate: { revision: { generation: 0 } } }, answer: 'Releasing',
       act: () => change(conn, 'releases', 'r1', "UPDATE releases SET state = 'running' WHERE id = 'r1'") },
-    { approval: { tool: 'slice_run', action: 'settle', args: { sliceId: 'gate', decision: 'approve' }, bindings: [{ kind: 'slice', id: 'gate' }] }, answer: 'Gate already resolved',
-      act: () => change(conn, 'slices', 'gate', "UPDATE slices SET hold_code = NULL, hold_message = NULL, hold_since = NULL WHERE id = 'gate'") },
-    { approval: { tool: 'slice_run', action: 'settle', args: { milestoneId: 'm2', decision: 'switch' }, bindings: [{ kind: 'milestone', id: 'm2' }] }, answer: 'Failures already settled',
-      act: () => change(conn, 'slices', 'failed', "UPDATE slices SET hold_code = NULL, hold_message = NULL, hold_since = NULL WHERE id = 'failed'") },
+    { approval: { tool: 'slice_run', action: 'settle', args: { sliceId: 'gate', decision: 'approve' },
+      gate: { revision: { generation: 1, hold: { code: 'waiting_owner', since: 1, runId: null } } }, bindings: [{ kind: 'slice', id: 'gate' }] }, answer: 'Gate already resolved',
+      act: () => change(conn, 'slices', 'gate', "UPDATE slices SET hold_code = NULL, hold_message = NULL, hold_since = NULL WHERE id = 'gate'; UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'gate', hold_since = 1 WHERE id = 'gate'") },
+    { approval: { tool: 'slice_run', action: 'settle', args: { milestoneId: 'm2', decision: 'switch' }, bindings: [{ kind: 'milestone', id: 'm2' }],
+      retries: { slices: [{ id: 'failed', generation: 1 }], release: null } }, answer: 'Milestone failures changed',
+      act: () => change(conn, 'slices', 'failed', "UPDATE slices SET hold_code = NULL, hold_message = NULL, hold_since = NULL WHERE id = 'failed'; UPDATE slices SET hold_code = 'baseline_failing', hold_message = 'red', hold_since = 1 WHERE id = 'failed'") },
     { approval: { tool: 'slice', action: 'remove', bindings: [{ kind: 'slice', id: 'planned' }] }, answer: 'Slice is no longer removable',
       act: () => change(conn, 'slices', 'planned', "UPDATE slices SET state = 'queued' WHERE id = 'planned'") },
     { approval: { tool: 'milestone', action: 'remove', bindings: [{ kind: 'milestone', id: 'm3' }] }, answer: 'Already removed',
@@ -110,9 +112,10 @@ test('each of the 7 bound approval actions settles live once its target is settl
 test('a playbook gate card stays open while its run is parked at the gate, and settles as the run is answered, stopped or ended', async () => {
   const { conn, cards } = project();
   const run = (id: string): void => void conn.db.prepare(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
-    VALUES (?, 'Pick', '{}', 'awaiting_gate', 'wf', 'pb', 'thinking', 1, 1)`).run(id);
+    VALUES (?, 'Pick', '{"steps":[{"step_name":"review","step_type":"gate","enabled":true}]}', 'awaiting_gate', 'wf', 'pb', 'thinking', 1, 1)`).run(id);
   const cases = [
     { id: 'parked', sql: 'UPDATE runs SET updated_at = 2 WHERE id = \'parked\'', answer: null },
+    { id: 'again', sql: "UPDATE runs SET state = 'active' WHERE id = 'again'; UPDATE runs SET state = 'awaiting_gate' WHERE id = 'again'", answer: 'Gate already resolved' },
     { id: 'approved', sql: "UPDATE runs SET state = 'active' WHERE id = 'approved'", answer: 'Gate already resolved' },
     { id: 'stopped', sql: "UPDATE runs SET state = 'stopped', ended_at = 2 WHERE id = 'stopped'", answer: 'Playbook stopped' },
     { id: 'done', sql: "UPDATE runs SET state = 'completed', ended_at = 2 WHERE id = 'done'", answer: 'Playbook ended' },
@@ -120,7 +123,8 @@ test('a playbook gate card stays open while its run is parked at the gate, and s
   const posted = cases.map(({ id }) => {
     run(id);
     const sessionId = chat(conn);
-    return { sessionId, id: card(conn, sessionId, { tool: 'workflow', action: 'settle_gate', bindings: [{ kind: 'playbook', id }] }) };
+    return { sessionId, id: card(conn, sessionId, { tool: 'workflow', action: 'settle_gate',
+      gate: { revision: { generation: 0, playbook: { gateStep: 'review', revision: 0 } } }, bindings: [{ kind: 'playbook', id }] }) };
   });
   cards.reconcileAll();
   await tick();
@@ -142,7 +146,7 @@ test('a playbook gate card is bound to the gate and revision it was put up at: m
   const dispatch = (step: string, attempt: number, outcome: string): string =>
     `INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, created_at, updated_at) VALUES ('${step}-${attempt}', 'run', '${step}', 'gate', ${attempt}, 'ended', '${outcome}', 1, 1)`;
   const gateCard = (gateStep: string, revision: number): number => card(conn, chat(conn), {
-    tool: 'workflow', action: 'settle_gate', bindings: [{ kind: 'playbook', id: 'run' }], gate: { gateStep, revision },
+    tool: 'workflow', action: 'settle_gate', bindings: [{ kind: 'playbook', id: 'run' }], gate: { revision: { generation: 0, playbook: { gateStep, revision } } },
   });
   const states = (...ids: number[]) => ids.map((id) => payload(conn, id).answer ?? 'open');
 
@@ -208,7 +212,7 @@ test('a release card settles as the release goes: held back, dismissed, released
   const { conn, cards, roadmap } = project();
   roadmap.addMilestone({ id: 'm1', title: 'Ship', position: 1 });
   const sessionId = chat(conn);
-  const release = { tool: 'milestone', action: 'release', bindings: [{ kind: 'release', id: 'm1' }] };
+  const release = { tool: 'milestone', action: 'release', gate: { revision: { generation: 0 } }, bindings: [{ kind: 'release', id: 'm1' }] };
   const insert = (id: string, state: string, extra = ''): void => change(conn, 'releases', id,
     `INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at${extra ? ', version, released_at' : ''})
       VALUES ('${id}', 'm1', '${id}', 'Ship', 't', '${state}', 5, 5${extra})`);
@@ -242,13 +246,17 @@ test('a train release card, bound by the release\'s own id, settles once the tra
   const sessionId = chat(conn);
   const insert = (id: string): void => change(conn, 'releases', id, `INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
     VALUES ('${id}', NULL, '${id}', 'Train', 't', 'awaiting_gate', 5, 5)`);
-  const train = (id: string): number => card(conn, sessionId, { tool: 'release', action: 'decide', bindings: [{ kind: 'release', id }], releaseId: id });
+  const train = (id: string): number => card(conn, sessionId, { tool: 'release', action: 'decide', bindings: [{ kind: 'release', id }], releaseId: id, gate: { revision: { generation: 0 } } });
   insert('t1');
   insert('t2');
+  insert('t3');
+  const stale = train('t3');
+  change(conn, 'releases', 't3', "UPDATE releases SET state = 'running' WHERE id = 't3'; UPDATE releases SET state = 'awaiting_gate' WHERE id = 't3'");
   const aborted = train('t1');
   const shipped = train('t2');
   change(conn, 'releases', 't1', "DELETE FROM releases WHERE id = 't1'");
   await tick();
+  expect(payload(conn, stale).state).toBe('settled');
   expect([payload(conn, aborted).answer, payload(conn, shipped).state]).toEqual(['Dismissed', 'open']);
   change(conn, 'releases', 't2', "UPDATE releases SET state = 'released', version = 'v2.0.0', released_at = 20 WHERE id = 't2'");
   await tick();

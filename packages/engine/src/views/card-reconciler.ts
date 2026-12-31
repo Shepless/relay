@@ -5,7 +5,8 @@
 import { CARD_BINDING_KINDS, type CardBinding, type ReleaseOutcome } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { lstatSync } from 'node:fs';
-import { parkedGate } from '../pipeline/parked-gate';
+import { isDeepStrictEqual } from 'node:util';
+import { parkedGate, type ParkedGate } from '../pipeline/parked-gate';
 import { projectFileLocation } from '../tools/records';
 import { OPEN_QUESTION } from './chat-queue';
 
@@ -28,6 +29,37 @@ interface CardReconcilerOptions {
   readonly now: () => number;
 }
 
+// The inline summary of a blob-backed approval retains gate.revision. Keep the whole
+// wait identity there so Inbox can match even a card with a long feedback note.
+export interface WaitGate {
+  readonly revision: {
+    readonly generation: number;
+    readonly hold?: { runId: string | null; code: string; since: number };
+    readonly playbook?: ParkedGate;
+  };
+}
+
+const HOLD = `SELECT s.wait_generation AS generation, p.run_id AS runId, s.hold_code AS code, s.hold_since AS since
+  FROM slices AS s LEFT JOIN pipeline_runtime AS p ON p.slice_id = s.id WHERE s.id = ? AND s.hold_code IS NOT NULL`;
+
+export function holdGate(conn: SqlConnection, id: string): WaitGate | undefined {
+  const row = conn.prepare(HOLD).get(id) as { generation: number; runId: string | null; code: string; since: number } | undefined;
+  if (!row) return undefined;
+  const { generation, ...hold } = row;
+  return { revision: { generation, hold } };
+}
+
+export function playbookGate(conn: SqlConnection, id: string, generation: number): WaitGate | undefined {
+  const parked = parkedGate(conn, id);
+  if (!parked) return undefined;
+  const { gateStep, revision } = parked;
+  return { revision: { generation, playbook: { gateStep, revision } } };
+}
+
+export function sameWait(expected: WaitGate | undefined, live: WaitGate | undefined): boolean {
+  return live !== undefined && isDeepStrictEqual(expected, live);
+}
+
 /** What an approval card keeps beside its question (`PendingApproval` in `approval-tools.ts`), as far as reconciling reads it. */
 interface Approval {
   readonly tool?: unknown;
@@ -37,7 +69,8 @@ interface Approval {
   readonly bindings?: unknown;
   readonly releaseId?: unknown;
   readonly targetWorkflowId?: unknown;
-  readonly gate?: { readonly gateStep?: unknown; readonly revision?: unknown };
+  readonly gate?: WaitGate;
+  readonly retries?: MilestoneRetries;
 }
 
 /** An open approval card bound to targets of one kind, as its reconciler is given it. */
@@ -66,13 +99,31 @@ const OPEN = `SELECT i.id, i.session_id AS sessionId, i.created_at AS createdAt,
 const OPEN_IN = `${OPEN} AND i.session_id = ?`;
 const TO_IDLE = "UPDATE sessions SET state = 'idle', updated_at = ? WHERE id = ? AND state = 'needs_user'";
 const MILESTONE = 'SELECT 1 AS yes FROM milestones WHERE id = ?';
-const RELEASE_COLUMNS = 'SELECT id, state, version, released_at AS releasedAt, CASE WHEN json_valid(data_json) THEN data_json END AS data FROM releases';
+const RELEASE_COLUMNS = 'SELECT id, state, wait_generation AS generation, version, released_at AS releasedAt, CASE WHEN json_valid(data_json) THEN data_json END AS data FROM releases';
 const RELEASES = `${RELEASE_COLUMNS} WHERE milestone_id = ? ORDER BY created_at DESC`;
 const RELEASE = `${RELEASE_COLUMNS} WHERE id = ?`;
 const SLICE = 'SELECT state, hold_code AS code, EXISTS (SELECT 1 FROM runs WHERE slice_id = s.id) AS hasRun FROM slices AS s WHERE id = ?';
-/** Whether milestone `?` still has a failure to try again: a slice held on one (not at a gate), or a release that failed. */
-const FAILING = `SELECT EXISTS (SELECT 1 FROM slices WHERE milestone_id = ?1 AND hold_code IS NOT NULL AND hold_code <> 'waiting_owner')
-  OR EXISTS (SELECT 1 FROM releases WHERE milestone_id = ?1 AND released_at IS NULL AND state = 'held') AS failing`;
+const HELD_SLICES = `SELECT id, wait_generation AS generation FROM slices
+  WHERE milestone_id = ? AND hold_code IS NOT NULL AND hold_code <> 'waiting_owner' ORDER BY id`;
+const HELD_RELEASE = `SELECT id, wait_generation AS generation FROM releases
+  WHERE milestone_id = ? AND released_at IS NULL AND state = 'held'`;
+
+type RetryTarget = { id: string; generation: number };
+export interface MilestoneRetries {
+  readonly slices: readonly RetryTarget[];
+  readonly release: RetryTarget | null;
+}
+
+export function retryableSlices(conn: SqlConnection, id: string): RetryTarget[] {
+  return (conn.prepare(HELD_SLICES).all(id) as RetryTarget[]).map(({ id, generation }) => ({ id, generation }));
+}
+
+export function milestoneRetries(conn: SqlConnection, id: string): MilestoneRetries | undefined {
+  const slices = retryableSlices(conn, id);
+  const release = conn.prepare(HELD_RELEASE).get(id) as RetryTarget | undefined;
+  return release || slices.length ? { slices, release: release ? { ...release } : null } : undefined;
+}
+
 const CHATS = 'SELECT count(*) AS n FROM sessions WHERE id IN (SELECT value FROM json_each(?))';
 
 /** Which tables' changes can settle which cards; any other table (items, turns, dispatches…) is never looked at. */
@@ -93,6 +144,7 @@ const RETIRED_TOOLS: Readonly<Record<string, string>> = {
 const GATE_DECISIONS = new Set(['approve', 'request_changes']);
 
 interface ReleaseRow {
+  readonly generation: number;
   readonly id: string;
   readonly state: string;
   readonly version: string | null;
@@ -101,11 +153,13 @@ interface ReleaseRow {
 }
 
 /** What became of a card's milestone release still open: still to decide (null) unless it is publishing, failed or put off. */
-function openOutcome(open: ReleaseRow): Settlement | null {
+function openOutcome(open: ReleaseRow, approval: Approval): Settlement | null {
+  if (open.id !== approval.releaseId) return DISMISSED;
   const data = JSON.parse(open.data ?? '{}') as { notYet?: unknown; notYetNote?: unknown };
   if (open.state === 'running') return { answer: 'Releasing', releaseOutcome: 'releasing' };
   if (open.state === 'held') return { answer: 'Release failed', releaseOutcome: 'failed' };
-  if (open.state !== 'awaiting_gate' || data.notYet !== true) return null;
+  if (open.state !== 'awaiting_gate' || !sameWait(approval.gate, { revision: { generation: open.generation } })) return DISMISSED;
+  if (data.notYet !== true) return null;
   const answer = typeof data.notYetNote === 'string' && data.notYetNote !== '' ? `Held back: ${data.notYetNote}` : 'Held back';
   return { answer, releaseOutcome: 'held_back' };
 }
@@ -114,40 +168,46 @@ const shippedOutcome = (row: ReleaseRow): Settlement => ({ answer: row.version ?
 const DISMISSED: Settlement = { answer: 'Dismissed', releaseOutcome: 'dismissed' };
 
 /** A card bound to its release by the release's own id: gone once dismissed or aborted. */
-function boundRelease(releaseId: string, { conn }: Places): Settlement | null {
+function boundRelease(releaseId: string, approval: Approval, { conn }: Places): Settlement | null {
   const row = conn.prepare(RELEASE).get(releaseId) as unknown as ReleaseRow | undefined;
   if (!row) return DISMISSED;
-  return row.releasedAt === null ? openOutcome(row) : shippedOutcome(row);
+  return row.releasedAt === null ? openOutcome(row, approval) : shippedOutcome(row);
 }
 
 /** A release card binds to its release by that release's id; one put up earlier binds by its milestone's id. */
 function release(card: OpenCard, places: Places): Settlement | null {
   const [id = ''] = card.ids;
-  if (id === card.approval.releaseId) return boundRelease(id, places);
+  if (id === card.approval.releaseId) return boundRelease(id, card.approval, places);
   const { conn } = places;
   if (!conn.prepare(MILESTONE).get(id)) return { answer: 'Milestone removed', releaseOutcome: 'milestone_removed' };
   const rows = conn.prepare(RELEASES).all(id) as unknown as ReleaseRow[];
   const open = rows.find((row) => row.releasedAt === null);
-  if (open) return openOutcome(open);
+  if (open) return openOutcome(open, card.approval);
   const shipped = rows.find((row) => row.releasedAt !== null && (row.releasedAt >= card.createdAt || row.id === card.approval.releaseId));
   // With no release open and none shipped, nothing is left to approve: a card stranded without one is cleared too.
   return shipped ? shippedOutcome(shipped) : DISMISSED;
 }
 
 function slice(card: OpenCard, { conn }: Places): string | null {
-  const row = conn.prepare(SLICE).get(card.ids[0] ?? '') as { state: string; code: string | null; hasRun: number } | undefined;
+  const [id = ''] = card.ids;
+  const row = conn.prepare(SLICE).get(id) as { state: string; code: string | null; hasRun: number } | undefined;
   const removing = card.key === 'slice.remove';
   if (!row) return removing ? 'Already removed' : 'Slice removed';
   if (removing) return row.state !== 'planned' || row.hasRun === 1 ? 'Slice is no longer removable' : null;
-  if (GATE_DECISIONS.has(String(card.approval.args?.['decision']))) return row.code !== 'waiting_owner' ? 'Gate already resolved' : null;
-  return row.code === null || row.code === 'waiting_owner' ? 'Failure already settled' : null;
+  const gate = GATE_DECISIONS.has(String(card.approval.args?.['decision']));
+  if (gate === (row.code === 'waiting_owner') && sameWait(card.approval.gate, holdGate(conn, id))) return null;
+  return gate ? 'Gate already resolved' : 'Failure already settled';
 }
 
 function milestone(card: OpenCard, { conn }: Places): string | null {
   const id = card.ids[0] ?? '';
   const removing = card.key === 'milestone.remove';
   if (!conn.prepare(MILESTONE).get(id)) return removing ? 'Already removed' : 'Milestone removed';
-  if (!removing) return (conn.prepare(FAILING).get(id) as { failing: number }).failing === 1 ? null : 'Failures already settled';
+  if (!removing) {
+    const live = milestoneRetries(conn, id);
+    if (!live) return 'Failures already settled';
+    return isDeepStrictEqual(card.approval.retries, live) ? null : 'Milestone failures changed';
+  }
   try {
     new RoadmapStore(conn).removableSlices(id); // the one rule a removal is held to
     return null;
@@ -180,19 +240,16 @@ function file(card: OpenCard, { recordsDir }: Places): string | null {
   return there ? null : 'Already deleted';
 }
 
-const PLAYBOOK = 'SELECT state, ended_at AS endedAt FROM runs WHERE id = ?';
+const PLAYBOOK = 'SELECT state, wait_generation AS generation, ended_at AS endedAt FROM runs WHERE id = ?';
 
 /** A playbook gate card stands only while its run is still parked at the gate (and revision) it was put up for; any other change of the run settled it. */
 function playbook({ ids, approval }: OpenCard, { conn }: Places): string | null {
   const runId = ids[0] ?? '';
-  const run = conn.prepare(PLAYBOOK).get(runId) as { state: string; endedAt: number | null } | undefined;
+  const run = conn.prepare(PLAYBOOK).get(runId) as { state: string; generation: number; endedAt: number | null } | undefined;
   if (!run) return 'Playbook removed';
   if (run.endedAt === null) {
-    if (run.state !== 'awaiting_gate') return 'Gate already resolved';
-    const { gate } = approval;
-    if (!gate) return null; // a card put up before its gate was kept on it stands while the run is parked at any
-    const parked = parkedGate(conn, runId);
-    return parked !== null && parked.gateStep === gate.gateStep && parked.revision === gate.revision ? null : 'Gate already resolved';
+    if (run.state !== 'awaiting_gate' || !approval.gate?.revision?.playbook) return 'Gate already resolved';
+    return sameWait(approval.gate, playbookGate(conn, runId, run.generation)) ? null : 'Gate already resolved';
   }
   return run.state === 'stopped' ? 'Playbook stopped' : 'Playbook ended';
 }

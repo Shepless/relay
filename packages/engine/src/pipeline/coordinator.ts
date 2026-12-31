@@ -1,6 +1,7 @@
 // The live pipeline: Work mutations (`pipeline.*`, `release.decide`) run here over one `WorkflowRunner`, `MergeQueue`, `Worktrees` and `Releases`.
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { isId, plainLabel, problem, type EngineToServer, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SliceId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, readProjectChecks, moveLinkToPlan, RevisionConflict, RoadmapStore, BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { Listeners } from '../events/subscription';
@@ -11,6 +12,7 @@ import type { Worktrees } from '../git/worktrees';
 import type { ImageOverrides } from '../release/publish-plan';
 import type { ReleaseAdapters } from '../release/runner';
 import { preflight } from '../routing/router';
+import { retryableSlices } from '../views/card-reconciler';
 import { parallelSlicesOf, type Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
 import { approves } from './dual-review';
@@ -122,7 +124,6 @@ const STARTABLE = `SELECT s.id, coalesce(s.workflow_slug, s.slice_kind) AS slug 
 const RUNNING_OF_SLICE = `SELECT d.id FROM pipeline_runtime AS p JOIN step_dispatches AS d ON d.run_id = p.run_id
   WHERE p.slice_id = ? AND d.ended_at IS NULL`;
 const SLICE_OF_RUN = 'SELECT slice_id AS sliceId FROM runs WHERE id = ?';
-const HELD_IN = "SELECT id FROM slices WHERE milestone_id = ? AND hold_code IS NOT NULL AND hold_code <> 'waiting_owner'";
 const ON_USAGE = "SELECT id, hold_detail_json AS detail, coalesce(workflow_slug, slice_kind) AS slug FROM slices WHERE hold_code = 'quota'";
 /** Slices the host's workflows may free: held for lack of a model or reviewer, their slots can change under them. */
 const ON_MODEL = "SELECT id, hold_detail_json AS detail, coalesce(workflow_slug, slice_kind) AS slug FROM slices WHERE hold_code IN ('no_model', 'no_reviewer')";
@@ -829,9 +830,12 @@ export class PipelineCoordinator {
 
   /** Retries the milestone's held release, and every held slice in it. */
   private async retryMilestone(milestoneId: string): Promise<void> {
+    const slices = retryableSlices(this.conn, milestoneId);
     const releaseId = await this.releases.retryHeld(milestoneId);
     if (releaseId) this.driveRelease(releaseId);
-    for (const { id } of this.conn.prepare(HELD_IN).all(milestoneId) as { id: string }[]) this.retry(id);
+    // Release planning can yield while another slice enters a new hold.
+    if (!isDeepStrictEqual(slices, retryableSlices(this.conn, milestoneId))) throw new Error('Milestone failures changed during retry');
+    for (const { id } of slices) this.retry(id);
   }
 
   /** The owner accepts the held step as it is: the slice moves past it, completing when it was the last. */
