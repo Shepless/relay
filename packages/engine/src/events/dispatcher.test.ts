@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, vi, type TestContext } from 'vitest';
 import { EventDispatcher } from './dispatcher';
-import type { Subscription } from './listeners';
+import type { Subscription } from './subscription';
 
 const fact = { kind: 'release.shipped', subject: 'r', occurrence: 'ship', occurredAt: 0, schemaVersion: 1, payload: {} } as const;
 const trigger = { listener: 'trigger:release_shipped', destination: 't', configRevision: 1 } as const;

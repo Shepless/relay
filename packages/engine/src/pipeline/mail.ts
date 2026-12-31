@@ -32,6 +32,15 @@ function insert(conn: SqlConnection, mail: Mail, key: string, kind: 'report' | '
   return row ? Number(row.id) : null;
 }
 
+function promotePending(conn: SqlConnection, mail: Pending, key: string, kind: 'report' | 'reminder'): number {
+  const row = conn.prepare(`UPDATE agent_mail SET recipient_session_id = ?, event_key = ?
+    WHERE event_key = ? AND kind = ? AND read_at IS NULL AND wake_turn_id IS NULL RETURNING id`)
+    .get(mail.to, key, pendingKey(mail.eventKey, mail.pending), kind);
+  if (!row) throw new Error('Missing pending Lead mail');
+  conn.changed('agent_mail', mail.to);
+  return Number(row.id);
+}
+
 /** History has no wake authority. Only the Lead consumer can promote a pending occurrence. */
 export function keepMail(conn: SqlConnection, mail: Routed | Pending | History, blobs?: Blobs): number | null {
   if (!conn.db.isTransaction) throw new Error('Mail requires a transaction');
@@ -45,14 +54,7 @@ export function keepMail(conn: SqlConnection, mail: Routed | Pending | History, 
   if (!scoped && !/^[a-f0-9]{64}$/.test(mail.eventKey)) throw new Error('Invalid Lead event key');
   const kind = scoped || mail.route === 'reminder' ? 'reminder' : 'report';
   const key = (scoped ? 'conversation:' : LEAD_MAIL_PREFIX) + mail.eventKey;
-  if ('pending' in mail) {
-    const row = conn.prepare(`UPDATE agent_mail SET recipient_session_id = ?, event_key = ?
-      WHERE event_key = ? AND kind = ? AND read_at IS NULL AND wake_turn_id IS NULL RETURNING id`)
-      .get(mail.to, key, pendingKey(mail.eventKey, mail.pending), kind);
-    if (!row) throw new Error('Missing pending Lead mail');
-    conn.changed('agent_mail', mail.to);
-    return Number(row.id);
-  }
+  if ('pending' in mail) return promotePending(conn, mail, key, kind);
   const id = insert(conn, mail, key, kind, null, blobs);
   if (id !== null) conn.changed('agent_mail', mail.to);
   return id;

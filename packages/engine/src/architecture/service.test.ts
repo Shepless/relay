@@ -219,11 +219,14 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   let leaseCalls = 0;
   const prompts: string[] = [];
   const checkingStates: boolean[] = [];
+  const chat = leadChat(conn);
+  const mailed: string[] = [];
 
   const service = new ArchitectureService({
     conn,
     repoDir,
     recordsDir,
+    onMail: (sessionId) => mailed.push(sessionId),
     now: () => (tick += 1_000),
     lease: async (work) => {
       leaseCalls += 1;
@@ -268,14 +271,24 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   expect(prompts[0]).toContain('id="packages/server"');
 
   // Calling analyze again with nothing changed skips AI entirely.
+  const auditEvents = () => conn.db.prepare("SELECT count(*) AS n FROM domain_events WHERE kind = 'architecture.audit_ready'").get();
+  expect(auditEvents()).toEqual({ n: 1 });
+  const reportsBefore = chat.reports().length;
+  mailed.length = 0;
+  // The review starts at the first tick it reads; the primary Lead's running card takes the next.
+  const startedAt = tick + 1_000;
   const retry = service.analyze(30);
-  const startedAt = tick;
   expect((await service.get(7)).checking).toMatchObject({
     active: true, startedAt, files: [], steps: [], done: 0, total: 0, progressPct: 0,
   });
   await retry;
   expect(leaseCalls).toBe(1);
   expect(prompts).toHaveLength(2);
+  // The primary Lead keeps the card and a readable history report, but gets no Lead receipt and no wake.
+  expect(chat.cards().at(-1)).toMatchObject({ state: 'completed', skipped: true });
+  expect(chat.reports()).toHaveLength(reportsBefore + 1);
+  expect(auditEvents()).toEqual({ n: 1 });
+  expect(mailed).toEqual([]);
 
   // Commit a change touching only packages/server/.
   writeFiles(repoDir, {

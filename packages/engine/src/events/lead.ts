@@ -2,7 +2,7 @@ import { eventPolicy } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { keepMail, leadTarget } from '../pipeline/mail';
 import { primaryLead } from '../views/primary-lead';
-import type { Subscription } from './listeners';
+import type { Subscription } from './subscription';
 
 /** Capture the logical destination. The primary can change between preparation and receipt settlement. */
 export function leadListener(conn: SqlConnection, blobs: BlobStore): Subscription {

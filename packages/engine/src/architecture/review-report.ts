@@ -48,6 +48,8 @@ interface ReviewCard extends ReviewCardRoute {
   /** Set when some passes failed, with how far the audit got. */
   readonly incomplete?: boolean;
   readonly reached?: string;
+  /** Set when nothing changed, so no AI pass ran: kept as history, never routed to Lead. */
+  readonly skipped?: boolean;
 }
 
 /** How one review ended: with the view it left, or with why it did not. */
@@ -92,10 +94,12 @@ function statsOf(view: ArchitectureView): ReviewStats {
   };
 }
 
+const passRan = (view: ArchitectureView, startedAt: number): boolean => Boolean(view.review && view.review.reviewedAt >= startedAt);
+
 /** What a completed review did not do: its failed passes, or that nothing needed reviewing. */
 function noteOf(view: ArchitectureView, startedAt: number): string | undefined {
   if (view.checking.error) return view.checking.error;
-  return view.review && view.review.reviewedAt >= startedAt ? undefined : 'Nothing changed since the last review, so no AI pass ran.';
+  return passRan(view, startedAt) ? undefined : 'Nothing changed since the last review, so no AI pass ran.';
 }
 
 type AuditRoute = NonNullable<ArchitectureView['review']>['deepAudit'];
@@ -121,9 +125,11 @@ export function endedCard(card: Omit<ReviewCard, 'state' | 'endedAt'>, end: Revi
   // A partly failed audit keeps the share it got through, and is never called finished.
   const incomplete = end.view.checking.error !== null;
   const reached = incomplete ? reachedOf(end.view, card.startedAt) : undefined;
+  const skipped = !incomplete && !passRan(end.view, card.startedAt);
   return {
     ...card, state: 'completed', endedAt, progressPct: incomplete ? card.progressPct : 100, label: incomplete ? 'Incomplete' : 'Finished',
     stats: statsOf(end.view), ...(note ? { error: note } : {}), ...(incomplete ? { incomplete: true, ...(reached ? { reached } : {}) } : {}),
+    ...(skipped ? { skipped: true } : {}),
   };
 }
 
@@ -152,7 +158,8 @@ function saveReviewCard(conn: SqlConnection, sessionId: string, card: ReviewCard
 function mailReport(conn: SqlConnection, sessionId: string, lead: boolean, card: ReviewCard, at: number, blobs?: BlobStore): void {
   saveReviewCard(conn, sessionId, card, at);
   const mail = { to: sessionId, body: reportOf(card), at, eventKey: `audit:${card.runId}` };
-  if (card.state === 'cancelled' || !lead) {
+  // A skipped scan (`architecture.scan_skipped`) has no Lead route: it stays readable history like a cancel.
+  if (card.state === 'cancelled' || card.skipped || !lead) {
     keepMail(conn, { ...mail, eventKey: `${mail.eventKey}:${sessionId}`, runId: null, from: null, kind: 'report' }, blobs);
   } else captureMail(conn, { kind: 'architecture.audit_ready' }, card.runId, mail, blobs);
 }
@@ -186,7 +193,8 @@ export function settleReview(conn: SqlConnection, card: ReviewCard, at: number, 
     const primary = conn.prepare(liveLeadChatSql).get()?.id;
     for (const sessionId of watchers) mailReport(conn, sessionId, sessionId === primary, card, at, blobs);
     removeActiveReview(conn, card.runId);
-    return watchers;
+    // A skipped scan only leaves history, which wakes nobody.
+    return card.skipped ? [] : watchers;
   });
 }
 

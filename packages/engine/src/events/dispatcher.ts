@@ -1,6 +1,6 @@
 import { eventPolicy, SchemaError } from '@relay-v3/contract';
 import { DomainEventsStore, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
-import type { Listeners, Subscription } from './listeners';
+import type { Listeners, Subscription } from './subscription';
 
 type Page = ReturnType<DomainEventsStore['due']>;
 type Receipt = Parameters<DomainEventsStore['settle']>[0];
