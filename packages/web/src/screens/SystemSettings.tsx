@@ -8,12 +8,10 @@ import { UpdatesAndServicePanel } from '../components/UpdatesAndServicePanel';
 import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
 import { Button, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
-import { Input, Progress, Select, Switch, Textarea } from '../components/relay/Form';
+import { Input, Progress, Select, Switch } from '../components/relay/Form';
 import { Icon, type IconName } from '../components/relay/Icon';
 import { EmptyState, FlatGroup, SettingRow } from '../components/relay/Panel';
 import { StatusIcon, type StatusTone } from '../components/relay/Status';
-import { useDraft, useRemote } from '../components/SettingsPanel';
-import { ErrorNote } from '../components/relay/ErrorNote';
 import { ThemeControls } from '../components/ThemeControls';
 import type { ThemePreference } from '../components/theme-preference';
 import { SettingsModalChrome } from '../layouts/SettingsModal';
@@ -71,7 +69,7 @@ function activeTab(section: Section, named: string | null | undefined): string {
 const AUTO_SAVED_TABS: ReadonlySet<string> = new Set(['lead', 'notifications']);
 
 /**
- * Relay's host-wide settings for the Settings modal's General (theme, Lead, notifications, global house rules) and Server
+ * Relay's host-wide settings for the Settings modal's General and Server
  * & Updates (access, updates, resources, upkeep) sections: the screen shows the one tab the location names. The
  * settings are read here, above the tabs, so switching tabs never reads them again.
  */
@@ -254,7 +252,7 @@ const errorFor = (state: SettingsState, field: keyof Changes) => state.failures[
 function General({ tab, themePreference, settings }: { readonly tab: string; readonly themePreference: ThemePreference; readonly settings: SettingsState }) {
   if (tab === 'lead') return <LeadPanel state={settings} />;
   if (tab === 'notifications') return <Notifications settings={settings} />;
-  if (tab === 'rules') return <GlobalHouseRules />;
+  if (tab === 'rules') return <EmptyState size="inline" description="The house rules editor has been retired." />;
   // Theme preferences still work if the settings read failed.
   if (settings.settings === null && settings.loadError === null) return <Reading />;
   return <ThemeControls preference={themePreference} />;
@@ -321,46 +319,6 @@ function LeadPanel({ state }: { readonly state: SettingsState }) {
         <div className="flex min-w-0 flex-col px-4 md:px-0">{ARCHITECTURE_MODELS.map(row)}</div>
       </FlatGroup>
     </div>
-  );
-}
-
-/** The host-wide house rules every project's agents follow, saved explicitly and shown only once the server confirmed them. */
-function GlobalHouseRules() {
-  const socket = useTransport();
-  const rules = useRemote(() => socket.call('global.rules', { op: 'get' }));
-  const [content, setContent] = useDraft(rules.value?.content ?? '');
-  const dirty = rules.value !== null && content !== rules.value.content;
-  return (
-    <section aria-label="Global house rules" className="flex min-w-0 flex-col gap-2.5 pt-1">
-      <p className="text-xs text-muted-foreground">Followed by every project&apos;s agents, on top of each project&apos;s own rules.</p>
-      {rules.value === null ? (rules.busy && <Pending />) : (
-        <Textarea
-          code
-          aria-label="Global house rules"
-          rows={9}
-          className="field-sizing-fixed min-h-48 resize-y rounded-md border-field-edge bg-composer px-3.5 py-3 leading-5 max-md:text-[16px] md:text-xs pointer-coarse:text-[16px]"
-          value={content}
-          onChange={(event) => setContent(event.currentTarget.value)}
-        />
-      )}
-      {rules.failed !== null && <ErrorNote {...rules.failed} />}
-      <div className="flex items-center justify-end gap-2 pt-0.5">
-        {rules.value !== null && (
-          <span className="caption mr-auto text-muted-foreground tabular-nums">
-            {dirty ? `Edited · ${content.length.toLocaleString('en-US')} characters` : `${content.length.toLocaleString('en-US')} characters`}
-          </span>
-        )}
-        <Button
-          size="sm"
-          variant="primary"
-          loading={rules.busy}
-          disabled={!dirty}
-          onClick={() => void rules.run(() => socket.call('global.rules', { op: 'set', content }))}
-        >
-          Save
-        </Button>
-      </div>
-    </section>
   );
 }
 

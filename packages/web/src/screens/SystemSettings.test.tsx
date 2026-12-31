@@ -113,36 +113,12 @@ test('General says why the settings could not be read and reads them again on Re
   await screen.answer('global.settings.get', { settings: SETTINGS });
   expect(radios('Highlight')).toHaveLength(6);
 });
-test('Global house rules load from global.rules, save only once edited, and say why a refused save failed', async () => {
+test('settings save what was chosen: Lead default, spill watermark, push and each event; each refused save puts back its own confirmed value', async () => {
   const screen = renderSettings('general', 'rules');
   await screen.answer('global.settings.get', { settings: SETTINGS });
-  expect(screen.calls('global.rules')).toEqual([{ op: 'get' }]);
-  const rules = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Global house rules"]');
-  const save = () => (region('Global house rules') as HTMLElement).querySelector('button') as HTMLButtonElement;
-  expect(rules()).toBeNull(); // waits on the server's answer
-  await screen.answer('global.rules', { content: 'Be kind.' });
-  expect(rules()?.value).toBe('Be kind.');
-  expect(save().disabled).toBe(true);
-  const setText = (text: string) => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(rules(), text);
-    rules()?.dispatchEvent(new Event('input', { bubbles: true }));
-  };
-  act(() => setText('Be kind.\nTest first.'));
-  expect(save().disabled).toBe(false);
-  click('Save', region('Global house rules') as HTMLElement);
-  expect(screen.calls('global.rules').at(-1)).toEqual({ op: 'set', content: 'Be kind.\nTest first.' });
-  expect(save().getAttribute('aria-busy')).toBe('true');
-  await screen.answer('global.rules', { content: 'Be kind.\nTest first.' });
-  expect(save().disabled).toBe(true);
-  act(() => setText('Nope'));
-  click('Save', region('Global house rules') as HTMLElement);
-  await screen.fail('global.rules', 'disk full');
-  expect(alerts(region('Global house rules'))).toEqual(['Not saved: Relay couldn’t do that. Something went wrong on Relay’s side. Try again.Technical details']);
-  expect(rules()?.value).toBe('Nope'); // the edit stays so it can be saved again
-});
-test('settings save what was chosen: Lead default, spill watermark, push and each event; each refused save puts back its own confirmed value', async () => {
-  const screen = renderSettings('general', 'lead');
-  await screen.answer('global.settings.get', { settings: SETTINGS });
+  expect(screen.calls('global.rules')).toEqual([]);
+  expect(document.querySelector('textarea')).toBeNull();
+  screen.showTab('lead');
   await screen.show('subscriptions', SUBSCRIPTIONS);
   const pill = button('Model and effort'); // the first is the Lead default's
   act(() => pill.click());
