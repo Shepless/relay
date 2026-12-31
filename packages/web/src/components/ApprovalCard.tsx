@@ -81,9 +81,12 @@ const LOCAL_WIZARD_KEY = '__local__';
 const EMPTY_APPROVAL: ApprovalDraft = { step: 0, picks: {}, drafts: {}, skipped: [] };
 const stepAttachmentKey = (wizardKey: string, questionKey: string) => `${wizardKey}:step:${questionKey}`;
 
+const allSkipped = (questions: readonly WizardQuestion[]) =>
+  questions.length > 0 && questions.every((item) => item.skipped);
+
 export function ApprovalCard({
   questions, stepJump, open, resolved, answers, onResolved, answer, upload, draftScope,
-  settledExternally = false, skipped = questions.length > 0 && questions.every((item) => item.skipped),
+  settledExternally = false, skipped = allSkipped(questions),
 }: ApprovalCardProps) {
   const settled = settledExternally || skipped || resolved !== undefined || open === false;
   const wizard = useWizard(questions, open, settled, answer, onResolved, upload, draftScope);
@@ -201,23 +204,33 @@ function headingOf(kind: QuestionKind, question: WizardQuestion) {
 
 type OutcomeProps = Pick<ApprovalCardProps, 'questions' | 'resolved' | 'answers' | 'settledExternally' | 'skipped'>;
 
+// Approval tools put the affirmative action first and append its execution outcome.
+function approvalResult(question: WizardQuestion, answer: string | undefined) {
+  const action = question.options[0]?.label;
+  if (!action || !answer) return;
+  if (answer === action) return 'Approved';
+  const prefix = `${action} — `;
+  if (!answer.startsWith(prefix)) return;
+  const result = answer.slice(prefix.length);
+  if (result.startsWith('failed:') || result.startsWith('not run:')) return 'Failed';
+  return commandFailed(question.detail?.[0], result) ? 'Failed' : 'Approved';
+}
+
+// Match the exact command so exit messages in the script or its output cannot decide the status.
+function commandFailed(command: QuestionDetailBlock | undefined, result: string) {
+  if (command?.kind !== 'code') return false;
+  const header = `\`${command.text}\` exited `;
+  return result.startsWith(header) && /^-?[1-9]\d*(?::|$)/.test(result.slice(header.length));
+}
+
 function outcomeLabel({ questions, resolved, answers, settledExternally, skipped }: OutcomeProps) {
   if (settledExternally) return 'Settled';
   if (skipped) return 'Skipped';
-  // Approval tools put the affirmative action first and append its execution outcome.
+  const lone = questions.length === 1;
   for (const question of questions) {
     if (question.questionKind !== 'approval') continue;
-    const action = question.options[0]?.label;
-    const answer = questions.length === 1 ? resolved : answers?.[question.key];
-    if (!action || !answer) continue;
-    if (answer.startsWith(`${action} — failed:`) || answer.startsWith(`${action} — not run:`)) return 'Failed';
-    // Match the exact command so exit messages in the script or its output cannot decide the status.
-    const command = question.detail?.[0];
-    if (command?.kind === 'code') {
-      const header = `${action} — \`${command.text}\` exited `;
-      if (answer.startsWith(header) && /^-?[1-9]\d*(?::|$)/.test(answer.slice(header.length))) return 'Failed';
-    }
-    if (questions.length === 1 && (answer === action || answer.startsWith(`${action} — `))) return 'Approved';
+    const result = approvalResult(question, lone ? resolved : answers?.[question.key]);
+    if (result && (lone || result === 'Failed')) return result;
   }
   return 'Answered';
 }
@@ -230,7 +243,7 @@ const answeredCount = (questions: readonly WizardQuestion[], answers: ApprovalCa
 function outcomeOf(props: OutcomeProps) {
   const { questions, resolved, answers } = props;
   const label = outcomeLabel(props);
-  const success = Boolean(resolved) && (label === 'Approved' || label === 'Answered');
+  const success = Boolean(resolved) && ['Approved', 'Answered'].includes(label);
   const answered = answeredCount(questions, answers);
   const grouped = label !== 'Settled' && label !== 'Skipped' && questions.length > 1;
   const summary = grouped && resolved && answered > 1 ? `${answered} questions` : resolved || plainTitle(questions[0]?.title ?? label);
