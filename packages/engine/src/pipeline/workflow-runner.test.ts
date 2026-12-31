@@ -6,7 +6,8 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { mockRunner } from '../acp/fixture';
-import { sh, tempRepo, testWorktrees } from '../git/fixture';
+import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
+import { MergeQueue } from '../git/merge-queue';
 import type { Worktrees } from '../git/worktrees';
 import { subscription } from '../routing/fixture';
 import { ToolServer } from '../tools/server';
@@ -230,8 +231,10 @@ describe('workflow shapes', () => {
     conn.prepare("UPDATE project_settings SET delivery_mode = 'pull_request', target_branch = 'develop'").run();
     runner.start('s1', workflow('feature'));
 
+    conn.prepare("UPDATE pipeline_runtime SET settled_check_json = '[\"earlier\"]' WHERE slice_id = 's1'").run();
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
     expect(calls).toEqual(['build', 'review']);
+    expect(runtimeRow(conn, 's1').settled_check_json).toBe('[]');
     expect(sliceRow(conn, 's1')).toMatchObject({
       state: 'active',
       step: 'merge',
@@ -709,6 +712,7 @@ describe('dual parallel review', () => {
     // Round 2: the approver is held back, so the one lane left is the dissenter's.
     expect(ran.map(({ model }) => model)).toEqual(['gpt-5', 'gemini-3-pro', 'gpt-5']);
     expect(ran[2]?.reserved).toEqual([B]);
+    expect(runtimeRow(conn, 's1').settled_review_json).toBe('[]');
   });
 
   test('two blocking reviewers merge into one repair carrying every must finding, though the first lane holds the ruling', async () => {
@@ -1414,10 +1418,16 @@ describe('onFailure policies', () => {
   });
 
   /** What a merge dispatch is doing when it ends: stamps `$.mergePhase` and what its check ran on, as the merge queue does live. */
-  const stamping = (conn: SqlConnection, adapters: ReturnType<typeof scriptedAdapters>['adapters'], mark: { phase?: string; basis?: 'as_built' | 'rebased' }): void => {
+  const stamping = (conn: SqlConnection, adapters: ReturnType<typeof scriptedAdapters>['adapters'], mark: { phase?: string; basis?: 'as_built' | 'rebased'; keys?: readonly string[] }): void => {
     const inner = adapters.merge;
     (adapters as { merge: StepAdapter }).merge = {
       run(context: StepContext) {
+        if (mark.keys?.[context.attempt - 1] === 'land') {
+          conn.prepare("UPDATE step_dispatches SET config_json = json_set(config_json, '$.checked', json('true')) WHERE id = ?").run(context.dispatchId);
+        } else if (mark.keys) {
+          conn.prepare("UPDATE step_dispatches SET config_json = json_set(config_json, '$.commandEvidence', json(?)) WHERE id = ?")
+            .run(JSON.stringify({ outcome: 'tests_failed', keys: [mark.keys[context.attempt - 1]] }), context.dispatchId);
+        }
         if (mark.phase) conn.prepare("UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.mergePhase', ?) WHERE id = ?").run(mark.phase, context.dispatchId);
         if (mark.basis) conn.prepare("UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.mergeCheck', json(?)) WHERE id = ?").run(JSON.stringify({ basis: mark.basis }), context.dispatchId);
         return inner.run(context);
@@ -1494,21 +1504,76 @@ describe('onFailure policies', () => {
     expect(runtimeRow(conn, 's1')).toMatchObject({ check_repairs: repairBudget, merge_queue_seq: null, next_retry_at: null });
   });
 
-  test('a rebased build still failing after 2 post-rebase repairs holds as merge_failed at the merge, saying what to do', async () => {
+  test.each([
+    { slug: 'feature', keys: ['a', 'a', 'land', 'a'], repeated: false },
+    { slug: 'feature', keys: ['a', 'b', 'a'], repeated: false },
+    { slug: 'feature', keys: ['a', 'a', 'a'], repeated: true },
+    { slug: 'quick', keys: ['a', 'split', 'lost', 'a', 'a'], repeated: true },
+  ] as const)('runner-third-repeat-stop: $slug at exhaustion with $keys', async ({ slug, keys, repeated }) => {
     const conn = testProject();
-    const { adapters, calls } = scriptedAdapters({ merge: [testsFailed, testsFailed, testsFailed] });
-    stamping(conn, adapters, { basis: 'rebased' });
-    const runner = testRunner(conn, adapters);
+    const quick = slug === 'quick';
+    const { adapters, calls } = scriptedAdapters({ merge: keys.map(key =>
+      key === 'land' ? { outcome: 'failed', summary: 'Fast-forward refused' } :
+      key === 'split' || key === 'lost' ? { outcome: 'requeue', workerLost: key === 'lost' } : testsFailed) });
+    stamping(conn, adapters, { basis: quick ? 'as_built' : 'rebased', keys });
+    const clock = testClock();
+    const runner = testRunner(conn, adapters, clock);
     addSlice(conn, 's1');
-    runner.start('s1', workflow('feature'));
+    if (quick) conn.prepare("UPDATE slices SET milestone_id = NULL WHERE id = 's1'").run();
+    const landingFailed = keys.some(key => key === 'land');
+    runner.start('s1', workflow(slug, {}, { merge: { max_retries: 1 } }));
 
+    if (landingFailed) {
+      expect(await runner.run('s1')).toEqual({ status: 'waiting', until: expect.any(Number) });
+      const row = runtimeRow(conn, 's1');
+      expect(row.settled_check_json).toBe('[]');
+      clock.set(Number(row.next_retry_at));
+    }
     expect(await runner.run('s1')).toEqual({ status: 'held' });
-    expect(calls).toEqual(['build', 'review', 'merge', 'post_rebase_repair', 'merge', 'post_rebase_repair', 'merge']);
+    expect(calls).toEqual(quick
+      ? ['build', 'merge', 'check_repair', 'merge', 'merge', 'merge', 'check_repair', 'merge']
+      : ['build', 'review', 'merge', 'post_rebase_repair', 'merge', 'post_rebase_repair', 'merge', ...(landingFailed ? ['merge'] : [])]);
     expect(sliceRow(conn, 's1')).toMatchObject({
       step: 'merge',
-      hold: { code: 'merge_failed', reason: 'The build still fails the project’s checks once it’s brought up to date with the main branch after 2 automatic repairs. Fix it on the slice’s branch, then retry the merge.', detail: { code: 'merge_failed', lastError: '1 test failed' } },
+      state: 'active',
+      hold: repeated
+        ? { code: 'escalation_exhausted', detail: { repeatedClass: { lane: 'check', key: 'a' }, lastError: '1 test failed' } }
+        : { code: 'merge_failed', reason: 'The build still fails the project’s checks once it’s brought up to date with the main branch after 2 automatic repairs. Fix it on the slice’s branch, then retry the merge.', detail: { code: 'merge_failed', lastError: '1 test failed' } },
     });
-    expect(runtimeRow(conn, 's1')).toMatchObject({ rebase_repairs: 2, merge_queue_seq: null, next_retry_at: null });
+    expect(runtimeRow(conn, 's1')).toMatchObject({ [quick ? 'check_repairs' : 'rebase_repairs']: 2, merge_queue_seq: null, next_retry_at: null });
+  });
+
+  test.for([true, false])('runner-third-repeat-stop: Quick guard without commands, same migration = %s', async (same, { onTestFinished }) => {
+    const { root, repo, cleanup } = tempRepo();
+    onTestFinished(cleanup);
+    const conn = testProject();
+    onTestFinished(() => conn.db.close());
+    addSlice(conn, 's1');
+    conn.prepare("UPDATE slices SET milestone_id = NULL WHERE id = 's1'").run();
+    const a = 'migrations/001_init.sql';
+    const b = 'migrations/002_next.sql';
+    commit(repo, { [a]: 'original', [b]: 'original' });
+    const worktrees = testWorktrees(conn, root, repo);
+    const merge = new MergeQueue({ conn, worktrees, retest: () => { throw new Error('No commands configured'); } });
+    const { adapters } = scriptedAdapters();
+    const runner = testRunner(conn, { ...adapters, merge, repair: {
+      run(context) {
+        if (!same) {
+          const second = context.attempt === 1;
+          commit(build.path, { [a]: second ? 'original' : 'changed', [b]: second ? 'changed' : 'original' });
+        }
+        return adapters.repair.run(context);
+      },
+    } });
+    runner.start('s1', workflow('quick'));
+    const build = await worktrees.createBuild(String(runtimeRow(conn, 's1').run_id), 'quick/guard');
+    commit(build.path, { [a]: 'changed' });
+
+    expect(await runner.run('s1')).toEqual({ status: 'held' });
+    expect(runtimeRow(conn, 's1').check_repairs).toBe(2);
+    expect(sliceRow(conn, 's1').hold).toMatchObject(same
+      ? { code: 'escalation_exhausted', detail: { repeatedClass: { lane: 'check', key: expect.stringMatching(/^guard:migration:/) } } }
+      : { code: 'merge_failed', detail: { lastError: expect.stringContaining(a) } });
   });
 
   test.each(['check_repair', 'post_rebase_repair'] as const)('a %s that strays out of scope has its build reviewed again before it merges', async (repair) => {

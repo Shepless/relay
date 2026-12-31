@@ -43,6 +43,7 @@ export interface Counters {
   readonly reviewRepairs: number;
   /** The lane of the repair last scheduled, or null before any. */
   readonly repairLane: RepairLane | null;
+  readonly settled: Readonly<Record<RepairLane, readonly string[]>>;
 }
 
 /** One slice in flight: its lifecycle row, its counters and the workflow snapshot its run started on. */
@@ -107,6 +108,7 @@ export interface DispatchState {
   readonly outcome: string | null;
   readonly error: string | null;
   readonly mergePhase: string | null;
+  readonly checked: number | null;
   readonly basis: 'as_built' | 'rebased' | null;
 }
 
@@ -138,12 +140,14 @@ const SELECT_RUNTIME = `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, s
     p.last_retry_at AS lastRetryAt, p.next_retry_at AS nextRetryAt, p.tried_routes_json AS triedRoutes,
     p.replan_dispatch_id AS replanDispatchId, p.merge_queue_seq AS mergeQueueSeq, p.conflict_resolutions AS conflictResolutions,
     p.rebase_repairs AS rebaseRepairs, p.check_repairs AS checkRepairs, p.review_repairs AS reviewRepairs, p.repair_lane AS repairLane,
-    r.pipeline_json AS workflow
+    p.settled_check_json AS settledCheck, p.settled_review_json AS settledReview, r.pipeline_json AS workflow
   FROM slices AS s JOIN pipeline_runtime AS p ON p.slice_id = s.id JOIN runs AS r ON r.id = p.run_id
   WHERE s.id = ?`;
 
 /** `SELECT_RUNTIME`'s row: the hold in its four columns, the JSON columns as text. */
-type RuntimeRow = Omit<SliceRuntime, 'hold' | 'holdDetail' | 'triedRoutes' | 'workflow'> & {
+type RuntimeRow = Omit<SliceRuntime, 'hold' | 'holdDetail' | 'triedRoutes' | 'workflow' | 'settled'> & {
+  settledCheck: string;
+  settledReview: string;
   holdCode: HoldCode | null;
   holdMessage: string | null;
   holdSince: number | null;
@@ -161,11 +165,11 @@ const INSERT_RUN = `INSERT INTO runs (id, slice_id, lead_session_id, objective, 
 const UPSERT_RUNTIME = `INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES (?, ?, ?)
   ON CONFLICT (slice_id) DO UPDATE SET run_id = excluded.run_id, retry_count = 0, tried_routes_json = '[]',
     last_retry_at = NULL, next_retry_at = NULL, merge_queue_seq = NULL, conflict_resolutions = 0, rebase_repairs = 0,
-    check_repairs = 0, review_repairs = 0, repair_lane = NULL, updated_at = excluded.updated_at`;
+    check_repairs = 0, review_repairs = 0, repair_lane = NULL, settled_check_json = '[]', settled_review_json = '[]', updated_at = excluded.updated_at`;
 
 const UPDATE_COUNTERS = `UPDATE pipeline_runtime SET retry_count = ?, failure_count = ?, last_retry_at = ?, next_retry_at = ?,
     tried_routes_json = ?, replan_dispatch_id = ?, merge_queue_seq = ?, conflict_resolutions = ?, rebase_repairs = ?,
-    check_repairs = ?, review_repairs = ?, repair_lane = ?, updated_at = ?
+    check_repairs = ?, review_repairs = ?, repair_lane = ?, settled_check_json = ?, settled_review_json = ?, updated_at = ?
   WHERE slice_id = ?`;
 
 const END_RUN = 'UPDATE runs SET state = ?, updated_at = ?, ended_at = ? WHERE id = ?';
@@ -206,7 +210,8 @@ const INTERRUPT_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcom
  * findings and summary (read before the overwrite) so its re-review verifies only what it found itself.
  */
 const WRITE_MERGED_RULING = `UPDATE step_dispatches SET verdict = ?, findings_json = ?, summary = ?, updated_at = ?, ended_at = max(coalesce(ended_at, ?), ?),
-    config_json = json_set(coalesce(config_json, '{}'), '$.merged', 1, '$.own', json_object('findings', json(coalesce(findings_json, '[]')), 'summary', summary))
+    config_json = json_set(coalesce(config_json, '{}'), '$.merged', 1, '$.own', json_object('findings', json(coalesce(findings_json, '[]')), 'summary', summary,
+      'defectKeys', json(coalesce(json_extract(config_json, '$.defectKeys'), '[]'))), '$.defectKeys', json(?))
   WHERE id = ?`;
 
 /** Every lane of the dual-review rounds the dispatches in `?` belong to (`step_dispatches_run_created` seeks each run). */
@@ -215,7 +220,12 @@ const ROUND_LANES = `SELECT DISTINCT lane.id FROM step_dispatches AS orphan
     AND json_extract(lane.config_json, '$.round') = json_extract(orphan.config_json, '$.round')
   WHERE orphan.id IN (SELECT value FROM json_each(?)) AND json_extract(orphan.config_json, '$.round') IS NOT NULL`;
 
-const CHECK_RULINGS = `SELECT id, json_extract(config_json, '$.checkRulings') AS rulings FROM step_dispatches WHERE id IN (SELECT value FROM json_each(?))`;
+const BLOCKERS = `SELECT ids.value AS dispatchId, CASE WHEN ?1 = 'review' THEN json_extract(d.config_json, '$.defectKeys')
+    WHEN json_extract(d.config_json, '$.commandEvidence.outcome') = 'tests_failed' THEN json_extract(d.config_json, '$.commandEvidence.keys')
+    ELSE json_extract(d.config_json, '$.mergeCheck.guardKeys') END AS keys
+  FROM json_each(?2) AS ids LEFT JOIN step_dispatches AS d ON d.id = ids.value ORDER BY ids.key`;
+
+const CHECK_RULINGS = `SELECT id, verdict, json_extract(config_json, '$.defectKeys') AS keys, json_extract(config_json, '$.checkRulings') AS rulings FROM step_dispatches WHERE id IN (SELECT value FROM json_each(?))`;
 
 const LANE_LOOK_CLOSELY = `SELECT id, model_id AS model, json_extract(config_json, '$.lookClosely') AS looks FROM step_dispatches WHERE id IN (SELECT value FROM json_each(?))`;
 const SET_LOOK_CLOSELY = `UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.lookClosely', json(?)) WHERE id = ?`;
@@ -236,7 +246,7 @@ const HEARTBEAT = 'UPDATE step_dispatches SET last_heartbeat_at = ? WHERE id = ?
 
 /** How a dispatch ended, and for a merge what it was doing (`$.mergePhase`) and what its check ran on (`$.mergeCheck.basis`). */
 const DISPATCH_END = `SELECT outcome, last_error AS error, json_extract(config_json, '$.mergePhase') AS mergePhase,
-  json_extract(config_json, '$.mergeCheck.basis') AS basis FROM step_dispatches WHERE id = ?`;
+  json_extract(config_json, '$.checked') AS checked, json_extract(config_json, '$.mergeCheck.basis') AS basis FROM step_dispatches WHERE id = ?`;
 
 /** The route is stamped when a model step is routed, so a dispatch the watchdog reaps still says which model hung. */
 const STAMP_ROUTE = 'UPDATE step_dispatches SET runner_kind = ?, model_id = ?, effort = ?, speed = ? WHERE id = ? AND ended_at IS NULL';
@@ -416,12 +426,13 @@ export class RuntimeStore {
   load(sliceId: string): SliceRuntime | undefined {
     const row = this.conn.prepare(SELECT_RUNTIME).get(sliceId) as RuntimeRow | undefined;
     if (!row) return undefined;
-    const { holdCode, holdMessage, holdSince, holdDetailJson, ...rest } = row;
+    const { holdCode, holdMessage, holdSince, holdDetailJson, settledCheck, settledReview, ...rest } = row;
     // The three are set together or not at all (migration 007's CHECK).
     const hold = holdCode === null ? null : { code: holdCode, reason: holdMessage as string, since: holdSince as number };
     const detail = holdDetailJson === null ? null : JSON.parse(holdDetailJson) as HoldDetail | null;
     const holdDetail = detail?.code === holdCode ? detail : null;
-    return { ...rest, hold, holdDetail, triedRoutes: JSON.parse(row.triedRoutes) as TriedRoute[], workflow: JSON.parse(row.workflow) as Workflow };
+    const settled = { check: JSON.parse(settledCheck) as string[], review: JSON.parse(settledReview) as string[] };
+    return { ...rest, settled, hold, holdDetail, triedRoutes: JSON.parse(row.triedRoutes) as TriedRoute[], workflow: JSON.parse(row.workflow) as Workflow };
   }
 
   /** Starts a run of `workflow` for the slice, snapshotting the workflow into `runs.pipeline_json`; returns its id. */
@@ -446,7 +457,7 @@ export class RuntimeStore {
     this.conn.prepare(UPDATE_COUNTERS).run(
       c.retryCount, c.failureCount, c.lastRetryAt, c.nextRetryAt, JSON.stringify(c.triedRoutes),
       c.replanDispatchId, c.mergeQueueSeq, c.conflictResolutions, c.rebaseRepairs,
-      c.checkRepairs, c.reviewRepairs, c.repairLane, at, sliceId,
+      c.checkRepairs, c.reviewRepairs, c.repairLane, JSON.stringify(c.settled.check), JSON.stringify(c.settled.review), at, sliceId,
     );
   }
 
@@ -509,17 +520,24 @@ export class RuntimeStore {
   }
 
   /** Writes a dual review's merged ruling onto its primary dispatch without touching its already-rolled-up telemetry. */
-  writeMergedRuling(id: string, verdict: ReviewVerdict, findings: readonly string[], summary: string | null, at: number): void {
-    this.conn.prepare(WRITE_MERGED_RULING).run(verdict, JSON.stringify(findings), summary, at, at, at, id);
+  writeMergedRuling(id: string, verdict: ReviewVerdict, findings: readonly string[], summary: string | null, keys: readonly string[], at: number): void {
+    this.conn.prepare(WRITE_MERGED_RULING).run(verdict, JSON.stringify(findings), summary, at, at, at, JSON.stringify(keys), id);
     this.conn.changed('step_dispatches', id);
   }
 
-  /** The per-dispatch acceptance-check rulings recorded by `verdictTool`, in the caller's `ids` order. */
-  checkRulings(ids: readonly string[]): CheckRuling[][] {
-    if (ids.length === 0) return [];
-    const rows = this.conn.prepare(CHECK_RULINGS).all(JSON.stringify(ids)) as { id: string; rulings: string | null }[];
+  /** At most two prior primaries and the accepted dispatch, oldest first. Missing evidence cannot match. */
+  blockers(lane: RepairLane, ids: readonly string[]) {
+    const rows = this.conn.prepare(BLOCKERS).all(lane, JSON.stringify(ids)) as { dispatchId: string; keys: string | null }[];
+    return rows.map(({ dispatchId, keys }) => ({ dispatchId, blockingKeys: new Set(JSON.parse(keys ?? '[]') as string[]) }));
+  }
+
+  reviewEvidence(ids: readonly string[]) {
+    const rows = this.conn.prepare(CHECK_RULINGS).all(JSON.stringify(ids)) as {
+      id: string; verdict: ReviewVerdict; keys: string | null; rulings: string | null;
+    }[];
     const byId = new Map(rows.map((row) => [row.id, row.rulings ? JSON.parse(row.rulings) as CheckRuling[] : []]));
-    return ids.map((id) => byId.get(id) ?? []);
+    const keys = rows.flatMap(row => !approves(row.verdict) && row.keys ? JSON.parse(row.keys) as string[] : []);
+    return { rulings: ids.map(id => byId.get(id) ?? []), keys: [...new Set(keys)].sort() };
   }
 
   /** The `lookClosely` callouts the `ids` lanes' reviewers recorded, each lane with its model's name, in the caller's `ids` order. */

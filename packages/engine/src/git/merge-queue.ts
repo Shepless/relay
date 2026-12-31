@@ -2,6 +2,7 @@
 // runner hands out queue positions and dispatches only the head; this lands it, with the slices waiting behind it in one
 // check where it can (`merge-batch`), then frees the position and wakes the next head directly. A position is in
 // `project.db`, so a crash keeps the order; nothing polls.
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { DIFF_LIMITS, type MergePhase } from '@relay-v3/contract';
 import { readProjectChecks, writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
@@ -29,6 +30,21 @@ interface Retest {
   readonly passed: boolean;
   readonly summary: string;
   readonly failureKind?: FailureKind;
+}
+
+type GuardViolation = Extract<Awaited<ReturnType<typeof checkGuardrails>>, { failureKind: 'tests_failed' }>;
+
+/** Keep the protected subject stable across line moves and bound the dispatch payload. */
+function guardKeys(findings: GuardViolation['findings']): string[] {
+  const keys = new Set<string>();
+  for (const finding of findings) {
+    const subject = 'pattern' in finding ? [finding.job, finding.pattern]
+      : finding.rule === 'shim' ? [finding.path, finding.marker] : [finding.path];
+    const digest = createHash('sha256').update(JSON.stringify(subject)).digest('base64url');
+    keys.add(`guard:${finding.rule}:${digest}`);
+    if (keys.size === 32) break;
+  }
+  return [...keys];
 }
 
 interface MergeQueueOptions {
@@ -493,7 +509,7 @@ export class MergeQueue implements StepAdapter {
    * Writes the live phase of a merge dispatch (and, with `check`, what its check runs on) so views follow it without
    * polling. A dispatch already ended (a watchdog's timeout, a stop) is left as it ended and the merge goes no further.
    */
-  private record({ dispatchId, signal }: StepContext, phase: MergePhase | null, check?: { basis: 'as_built' | 'rebased'; slices?: string[] }): void {
+  private record({ dispatchId, signal }: StepContext, phase: MergePhase | null, check?: { basis: 'as_built' | 'rebased'; slices?: string[]; guardKeys?: string[] }): void {
     const { conn } = this.options;
     const open = conn.transaction(() => {
       if (Number(conn.prepare(SET_PHASE).run(phase, dispatchId).changes) === 0) return false;
@@ -543,7 +559,7 @@ export class MergeQueue implements StepAdapter {
     const to = detached ? await revParse(build.path, 'HEAD') : original;
     const guard = await checkGuardrails(conn, build.path, { from: lane.base, to, materialized: true, signal });
     if (!guard.passed) {
-      this.record(context, null, { basis });
+      this.record(context, null, guard.failureKind === 'tests_failed' ? { basis, guardKeys: guardKeys(guard.findings) } : { basis });
       if (guard.failureKind === 'did_not_run') return failed(guard.summary, guard.failureKind);
       return { ...failed(guard.summary, guard.failureKind), findings: [...new Set(guard.findings.map(finding => finding.rule))] };
     }

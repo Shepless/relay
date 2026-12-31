@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { DECISION_COLUMNS, projectHold, RUNTIME_JOIN, type ProjectedHoldColumns } from '../views/plan';
 import { prepareTargets } from '../git/milestone-branch';
 import { checksSignOffHold, isChecksSignOff, unruledChecks } from './acceptance-gate';
+import { settleDefectRound } from './defect-rounds';
 import { approves, hasFallbackSlot, mergeCheckRulings, mergeLookClosely, mergeRulings, reviewerCount, reviewRound } from './dual-review';
 import { holdOf, settleMove, snapshotSignOff, stepLabel, writeMove, type HoldDetail, type Move, type UnifiedHold } from './fsm';
 import { isMergeRepair, isRunnerAbort, laneOf, onFailure, REPLAN, recheckStep, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
@@ -180,13 +181,27 @@ function enabledStep(workflow: Workflow, type: WorkflowStep['step_type']): Workf
 }
 
 /** What a failed dispatch says about itself, before the failure policy adds what the slice has spent. */
-type FailureNote = Pick<Failure, 'dispatchId' | 'attempt' | 'error' | 'verdict' | 'failureKind' | 'findings' | 'files'>;
+type FailureNote = Pick<Failure, 'dispatchId' | 'attempt' | 'error' | 'verdict' | 'failureKind' | 'findings' | 'files' | 'mergeBasis'>;
 /** A review passes on `approve` or `approve_with_fixes`: small findings stay recorded on its dispatch, with no polish pass. */
 const passed = (step: WorkflowStep, result: StepResult): boolean =>
   result.outcome === 'succeeded' && (step.step_type !== 'review' || approves(result.verdict));
 
 /** A verdict that fails a step: an approval never does. */
 const blocking = (verdict: ReviewVerdict | null): Failure['verdict'] => (approves(verdict) ? null : verdict);
+
+/** A confirmed retest stands even if sign-off or publication stops the merge. */
+function passedLane(step: WorkflowStep, result: StepResult, checked: boolean): RepairLane | null {
+  if (step.step_type === 'review' && passed(step, result)) return 'review';
+  if (step.step_type !== 'merge') return null;
+  const signOff = result.hold?.code === 'owner_requested' && isChecksSignOff(result.hold.reason);
+  return passed(step, result) || checked || signOff ? 'check' : null;
+}
+
+function blockedLane(step: WorkflowStep, result: StepResult): RepairLane | null {
+  if (step.step_type === 'review' && result.outcome === 'succeeded' && result.verdict === 'changes_needed') return 'review';
+  if (step.step_type === 'merge' && result.failureKind === 'tests_failed') return 'check';
+  return null;
+}
 
 /** The repair counters after one more repair in `lane`. */
 const spendRepair = (rt: SliceRuntime, lane: RepairLane): Pick<Counters, 'checkRepairs' | 'reviewRepairs' | 'repairLane'> => ({
@@ -320,7 +335,7 @@ export class WorkflowRunner {
     this.conn.transaction(() => {
       // A fresh window on the target: the owner's request is not a failure, so no retry, route or repair already spent counts against it.
       const triedRoutes = rt.triedRoutes.filter((tried) => tried.step !== target.step_name);
-      this.store.saveCounters(rt.sliceId, { ...rt, retryCount: 0, nextRetryAt: null, triedRoutes, checkRepairs: 0, reviewRepairs: 0, repairLane: null, mergeQueueSeq: null }, at);
+      this.store.saveCounters(rt.sliceId, { ...rt, retryCount: 0, nextRetryAt: null, triedRoutes, checkRepairs: 0, reviewRepairs: 0, repairLane: null, settled: { check: [], review: [] }, mergeQueueSeq: null }, at);
       this.write({ sliceId: rt.sliceId, event: 'gate_changes_requested', step: target.step_name, runId: rt.runId, at, hold: null, data: { note, from: rt.currentStep } });
     });
   }
@@ -566,8 +581,9 @@ export class WorkflowRunner {
   /** Writes a dual review's merged ruling and check rulings onto `primary`, returning the settled `StepResult`. */
   private commitMerged(sliceId: string, stepName: string, primary: LaneEnd, ruled: readonly LaneEnd[], merged: ReturnType<typeof mergeRulings>, at: number): StepResult {
     const result: StepResult = { ...primary.result, verdict: merged.verdict, findings: merged.findings, ...(merged.summary === undefined ? {} : { summary: merged.summary }) };
-    this.store.writeMergedRuling(primary.id, merged.verdict, merged.findings, result.summary ?? null, at);
-    const checks = mergeCheckRulings(this.store.checkRulings(ruled.map(({ id }) => id)));
+    const { rulings, keys } = this.store.reviewEvidence(ruled.map(({ id }) => id));
+    this.store.writeMergedRuling(primary.id, merged.verdict, merged.findings, result.summary ?? null, keys, at);
+    const checks = mergeCheckRulings(rulings);
     if (checks.length > 0) this.store.applyCheckRulings(sliceId, stepName, checks, at);
     const looks = mergeLookClosely(this.store.laneLookClosely(ruled.map(({ id }) => id)));
     if (looks.length > 0) this.store.writeLookClosely(primary.id, looks);
@@ -635,17 +651,24 @@ export class WorkflowRunner {
     const at = this.now();
     const end = toEnd(result);
     const recorded = alreadyRecorded ?? this.store.finishDispatch(dispatchId, end, at);
+    const failedMerge = step.step_type === 'merge' && result.outcome !== 'succeeded' ? this.store.dispatchEnd(dispatchId) : undefined;
     const tried = triedOf(step, result, end);
     const triedRoutes = tried ? [...rt.triedRoutes, tried] : rt.triedRoutes;
     const replanDispatchId = step.step_name === REPLAN ? dispatchId : rt.replanDispatchId;
-    const counters: Counters = { ...rt, triedRoutes, replanDispatchId };
+    let counters: Counters = { ...rt, triedRoutes, replanDispatchId };
     if (recorded) {
       this.audit(rt, step, dispatchId, result, at);
+      const cleared = passedLane(step, result, failedMerge?.checked === 1);
+      if (cleared) {
+        const { settledIds } = settleDefectRound(cleared, [], { outcome: 'passed' });
+        counters = { ...counters, settled: { ...rt.settled, [cleared]: settledIds } };
+      }
       if (passed(step, result)) { this.pass(rt, step, counters, at); return; }
       if (result.hold) { this.holdAfter(rt, step, counters, result.hold, dispatchId, at); return; }
     }
-    const failure = { dispatchId, attempt, ...this.whyFailed(step, dispatchId, recorded ? end : null, result), findings: result.findings ?? [], files: result.files };
-    this.fail(rt, step, { ...counters, failureCount: rt.failureCount + 1 }, failure, at);
+    const failure = { dispatchId, attempt, mergeBasis: failedMerge?.basis ?? undefined, ...this.whyFailed(step, dispatchId, recorded ? end : null, result), findings: result.findings ?? [], files: result.files };
+    const lane = recorded ? blockedLane(step, result) : null;
+    this.fail(rt, step, { ...counters, failureCount: rt.failureCount + 1 }, failure, lane, at);
   }
 
   /** Why a dispatch failed: as `recorded` here, else as it was ended elsewhere (the watchdog reaped it, say). */
@@ -733,13 +756,22 @@ export class WorkflowRunner {
     this.hold(rt, counters, hold, at, { dispatchId, ...(merge ? { step: merge.step_name } : {}) });
   }
 
-  private fail(rt: SliceRuntime, step: WorkflowStep, counters: Counters, failure: FailureNote, at: number): void {
-    const proposed = onFailure({
+  private fail(rt: SliceRuntime, step: WorkflowStep, counters: Counters, failure: FailureNote, lane: RepairLane | null, at: number): void {
+    let repeated: UnifiedHold | null = null;
+    if (lane) {
+      const previous = this.store.blockers(lane, [...rt.settled[lane], failure.dispatchId]);
+      const current = previous.pop()!;
+      const { settledIds, hold } = settleDefectRound(lane, previous, {
+        ...current, outcome: 'blocked', stepName: step.step_name, lastError: failure.error,
+      });
+      counters = { ...counters, settled: { ...rt.settled, [lane]: settledIds } };
+      repeated = hold;
+    }
+    const proposed: FailureAction = repeated ? { kind: 'owner', hold: repeated } : onFailure({
       workflow: rt.workflow, step, ...failure,
       retriesUsed: rt.retryCount,
       conflictResolutionsUsed: rt.conflictResolutions,
       rebaseRepairsUsed: rt.rebaseRepairs,
-      mergeBasis: step.step_type === 'merge' ? this.store.dispatchEnd(failure.dispatchId)?.basis ?? undefined : undefined,
       checkRepairs: rt.checkRepairs, reviewRepairs: rt.reviewRepairs, repairLane: rt.repairLane,
       // With no replan step configured there is nothing to replan on: the owner decides instead.
       replanUsed: counters.replanDispatchId !== null || this.options.replanStep === null,
