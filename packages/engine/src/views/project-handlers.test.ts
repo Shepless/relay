@@ -263,7 +263,7 @@ test('a slice tells its events from what they recorded, its reviews\' summaries 
 test('migration 005 adds the settings columns and the release and run indexes, with no orphans and no table scans', () => {
   const { conn } = engineOf();
   const columns = (conn.db.prepare("SELECT name FROM pragma_table_info('project_settings')").all() as { name: string }[]).map((row) => row.name);
-  expect(columns).toEqual(expect.arrayContaining(['house_rules', 'release_by_itself', 'merge_pull_requests']));
+  expect(columns).toEqual(expect.arrayContaining(['release_by_itself', 'merge_pull_requests']));
   expect(conn.db.prepare("SELECT strict FROM pragma_table_list WHERE name = 'project_settings'").get()).toEqual({ strict: 1 });
   expect(() => conn.db.exec('UPDATE project_settings SET release_by_itself = 2')).toThrow(/CHECK/);
   expect(conn.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);

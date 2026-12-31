@@ -103,7 +103,7 @@ test('add expands ~ and writes the reviewed setup into the new project before an
   });
   const conn = openProjectDatabase(join(projectDataDir(home, projectId as string), 'project.db'));
   try {
-    expect(conn.db.prepare('SELECT target_branch AS branch, house_rules AS rules, architecture_enabled AS arch FROM project_settings').get()).toEqual({ branch: 'main', rules: null, arch: 1 });
+    expect(conn.db.prepare('SELECT target_branch AS branch, architecture_enabled AS arch FROM project_settings').get()).toEqual({ branch: 'main', arch: 1 });
     expect(conn.db.prepare("SELECT 1 FROM standing_consents WHERE key = 'setup:rules'").get()).toBeUndefined();
     expect(conn.db.prepare('SELECT local_files_json AS files, legacy_setup AS legacy FROM project_settings').get()).toEqual({ files: '[".env"]', legacy: 'imported' });
     expect(readOnboarding(conn)).toMatchObject({ mode: 'paused', state: { legacyChoice: 'modernize', startOnboarding: true } });
