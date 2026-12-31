@@ -80,7 +80,7 @@ function staged(engine: Engine): Cutover {
   const text = handoverEnvelope({ from: SOURCE, to: NEXT, capturedAt: 100, sourceOrdinal: 1, snapshot: {} as never, conversation });
   return {
     ...guards(engine), requestId: REQUEST, successorId: NEXT, mark: conversationMark(engine.conn, SOURCE),
-    revision: snapshotRevision(engine.conn, SOURCE), brief: stageHandover(engine.blobs, { from: SOURCE, capturedAt: 100, sourceMode: 'fork' }, text), sourceMode: 'fork',
+    revision: snapshotRevision(engine.conn, SOURCE, 100), brief: stageHandover(engine.blobs, { from: SOURCE, capturedAt: 100, sourceMode: 'fork' }, text), sourceMode: 'fork',
   };
 }
 

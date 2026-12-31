@@ -72,8 +72,9 @@ const projectDb = (v3: string): DatabaseSync => new DatabaseSync(join(v3, 'proje
 const CHECK = '(SELECT command FROM project_checks WHERE position = 0 AND cwd = \'.\') AS check_';
 const SETUP_ROW = `SELECT ${CHECK}, release_target, release_by_itself, release_policy,
   merge_pull_requests, delivery_mode FROM project_settings`;
+/** What the import saved, without the private archive row migration 067 leaves in every project. */
 const consentsOf = (db: DatabaseSync): Record<string, unknown> =>
-  Object.fromEntries(db.prepare('SELECT key, value FROM standing_consents ORDER BY key').all().map((row) => [row['key'], row['value']]));
+  Object.fromEntries(db.prepare("SELECT key, value FROM standing_consents WHERE key <> 'archive:architecture:settings' ORDER BY key").all().map((row) => [row['key'], row['value']]));
 
 test('imports knowledge areas as Living Docs, check and recipes read-only, carrying no agents, chats or secrets', () => {
   const { v2, v3 } = setup();
@@ -85,7 +86,7 @@ test('imports knowledge areas as Living Docs, check and recipes read-only, carry
   const db = projectDb(v3);
   expect(db.prepare(`SELECT ${CHECK}, release_target, release_by_itself FROM project_settings`).get())
     .toEqual({ check_: RECIPE.test, release_target: '{"kind":"tag"}', release_by_itself: 0 });
-  const consents = Object.fromEntries(db.prepare('SELECT key, value FROM standing_consents').all().map((row) => [row['key'], row['value']]));
+  const consents = consentsOf(db);
   expect(db.prepare('SELECT workspace_setup_command AS command FROM project_settings').get()).toEqual({ command: WORKSPACE });
   db.close();
   expect(consents).toEqual({ 'import:v2': '5000', 'import:v2:merge_pull_requests': '5000', 'import:v2:release_by_itself': '5000', 'recipe:run': JSON.stringify(RUN) });
@@ -117,9 +118,7 @@ test('reimport without a baseline keeps only the explicit check command from rul
 
   expect(second.skipped).toContain('run recipe (v2 has none)');
   const db = projectDb(v3);
-  expect(db.prepare('SELECT key, value FROM standing_consents ORDER BY key').all().map((row) => [row['key'], row['value']])).toEqual([
-    ['import:v2', '9000'], ['import:v2:merge_pull_requests', '9000'], ['import:v2:release_by_itself', '9000'],
-  ]);
+  expect(consentsOf(db)).toEqual({ 'import:v2': '9000', 'import:v2:merge_pull_requests': '9000', 'import:v2:release_by_itself': '9000' });
   expect(db.prepare('SELECT workspace_setup_command AS command FROM project_settings').get()).toEqual({ command: null });
   expect(Object.values(db.prepare('SELECT * FROM project_settings').get() ?? {})).not.toContain(RULES);
   expect(db.prepare('SELECT cwd, command FROM project_checks').all()).toEqual([{ cwd: '.', command: 'npm run check' }]);

@@ -1,12 +1,11 @@
-// The built-in schedules on the Triggers page: the daily Architecture Deep audit and the reminders chats scheduled.
-import type { RpcInput, RpcOutput } from '@relay-v3/contract';
-import { useCallback, useRef, useState } from 'react';
+// The built-in schedules on the Triggers page: System Architecture milestone reviews and chat reminders.
+import type { RpcOutput } from '@relay-v3/contract';
+import { useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
-import { AuditScheduleControl, scheduleText } from './architecture/AuditScheduleControl';
-import { DeepAuditPlan, useDeepPlan, type DeepPlanState } from './architecture/DeepAuditPlan';
 import { Button } from './relay/Button';
+import { Switch } from './relay/Form';
 import { EmptyState, FlatGroup, FlatList, FlatListRow, SettingRow } from './relay/Panel';
 import { useRemote } from './SettingsPanel';
 import { describeCron, utcText } from './trigger-schedule';
@@ -15,19 +14,12 @@ type Listed = RpcOutput<'triggers.list'>;
 export type AuditSchedule = NonNullable<Listed['architectureSchedule']>;
 export type Reminder = Listed['reminders'][number];
 
-export const AUDIT_TITLE = 'Architecture Deep Audit';
+export const AUDIT_TITLE = 'System Architecture Review';
 export const REMINDERS_TITLE = 'Scheduled tasks & reminders';
 
-/** When the audit runs, in one line. */
-export const auditText = ({ schedule, nextRunAt }: AuditSchedule): string => scheduleText(schedule, nextRunAt);
-
-/** When the code was last reviewed, how deeply, and when that last happened unasked. */
-function reviewedText({ lastReviewedAt, lastDepth, lastAutoRefreshAt }: AuditSchedule): string {
-  const parts = [lastReviewedAt === null ? 'Not reviewed yet' : `Last reviewed ${utcText(lastReviewedAt)}`];
-  if (lastReviewedAt !== null && lastDepth !== null) parts.push(lastDepth === 'deep' ? 'Deep audit' : 'Fast review');
-  if (lastAutoRefreshAt !== null) parts.push(`last auto-refresh ${utcText(lastAutoRefreshAt)}`);
-  return parts.join(' · ');
-}
+/** When the review runs, in one line. */
+export const auditText = ({ afterMilestone }: AuditSchedule): string =>
+  (afterMilestone ? 'After each milestone completes' : 'Manual only');
 
 export function remindersText(reminders: readonly Reminder[]): string {
   const pending = reminders.filter((reminder) => reminder.enabled);
@@ -39,7 +31,6 @@ export function remindersText(reminders: readonly Reminder[]): string {
 function useAction() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  /** Settles true once the work is done, false once it failed and the error shows. */
   const run = (name: string, work: () => Promise<unknown>, failed: string): Promise<boolean> => {
     setBusy(name);
     setError(null);
@@ -63,56 +54,54 @@ const ErrorLine = ({ error }: { readonly error: string | null }) => (error === n
 export function AuditDetail({ projectId, schedule, phone }: { readonly projectId: string; readonly schedule: AuditSchedule; readonly phone: boolean }) {
   const socket = useTransport();
   const { busy, error, run } = useAction();
-  // A saved plan is why the last automatic audit did not run.
-  const readMap = () => socket.call('architecture.get', {}, projectId);
-  const map = useRemote(readMap);
-  const act = useCallback((payload: RpcInput<'architecture.act'>) => socket.call('architecture.act', payload, projectId), [socket, projectId]);
-  const refused = useRef<(plan: DeepPlanState) => void>(() => undefined);
-  const startDeep = (planId: string) => run('deep', async () => {
-    // The engine answers with a plan only when it refused to start, such as one that changed since it was shown.
-    const { deepPlan } = await act({ op: 'analyze', depth: 'deep', planId });
-    if (deepPlan) refused.current({ status: 'shown', plan: deepPlan });
-    else void map.run(readMap, 'Could not read');
-  }, 'Deep audit failed');
-  const startRef = useRef(startDeep);
-  startRef.current = startDeep;
-  const start = useCallback((planId: string) => startRef.current(planId), []);
-  const { plan, setPlan, request, close } = useDeepPlan(act, start);
-  refused.current = setPlan;
-  const confirm = (planId: string) => {
-    close();
-    start(planId);
+  const summary = useRemote(() => socket.call('architecture.get', { op: 'summary' }, projectId));
+  const head = summary.value?.head ?? null;
+
+  const toggleMilestone = (afterMilestone: boolean) => {
+    if (!head) return;
+    void run('schedule', () => socket.call('architecture.act', {
+      op: 'configure', expectedRev: head.configRev, enabled: true, afterMilestone,
+    }, projectId).then(() => summary.run(() => socket.call('architecture.get', { op: 'summary' }, projectId))), 'Not changed');
   };
-  const skipReason = map.value?.deepPlan?.reason;
+
+  const runNow = () => {
+    if (!head) return;
+    void run('run', () => socket.call('architecture.act', { op: 'run', expectedRev: head.configRev }, projectId)
+      .then(() => summary.run(() => socket.call('architecture.get', { op: 'summary' }, projectId))), 'Review failed');
+  };
+
   return (
     <div className="flex flex-col gap-3 px-4 py-3 tabular-nums md:px-0">
       <SettingRow
-        label="Deep audit schedule"
+        label="Review after milestones"
         description={auditText(schedule)}
         control={(
-          <AuditScheduleControl
-            schedule={schedule.schedule}
-            disabled={busy === 'schedule'}
-            onSave={(next) => run('schedule', () => socket.call('architecture.act', { op: 'setSchedule', schedule: next }, projectId), 'Not changed')}
+          <Switch
+            aria-label="Review after milestones"
+            checked={head?.afterMilestone ?? schedule.afterMilestone}
+            disabled={busy === 'schedule' || !head}
+            onCheckedChange={toggleMilestone}
           />
         )}
       />
-      <p className="m-0 text-xs text-muted-foreground">{reviewedText(schedule)}</p>
-      {skipReason != null && <p role="status" className="m-0 text-xs text-foreground wrap-anywhere">{skipReason}</p>}
+      {schedule.upgradeNotice != null && (
+        <p role="status" className="m-0 text-xs text-muted-foreground wrap-anywhere">{schedule.upgradeNotice}</p>
+      )}
       <div className="flex flex-wrap gap-2">
         <Button
           variant="primary"
           icon="play"
           size={phone ? 'md' : 'sm'}
-          disabled={busy === 'deep' || plan !== null}
-          onClick={request}
+          disabled={busy === 'run' || !head}
+          onClick={runNow}
         >
-          {busy === 'deep' ? 'Running…' : 'Run Deep now'}
+          {busy === 'run' ? 'Starting…' : 'Run check'}
         </Button>
-        <Button variant="outline" icon="network" size={phone ? 'md' : 'sm'} onClick={() => navigate(projectHref(projectId, 'architecture', { mode: 'architecture' }))}>Open Architecture</Button>
+        <Button variant="outline" icon="network" size={phone ? 'md' : 'sm'} onClick={() => navigate(projectHref(projectId, 'architecture', { mode: 'architecture' }))}>
+          Open Architecture
+        </Button>
       </div>
-      <ErrorLine error={error ?? map.error} />
-      <DeepAuditPlan state={plan} onStart={confirm} onRetry={request} onClose={close} />
+      <ErrorLine error={error ?? summary.error} />
     </div>
   );
 }

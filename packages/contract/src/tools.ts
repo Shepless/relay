@@ -151,7 +151,13 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   relay_health: change(CHAT, ['global.server.status', 'global.host.environment'], SAME),
   efficiency_report: look(CHAT, ['efficiency.report', 'efficiency.releaseSlices', 'efficiency.sliceWaterfall', 'efficiency.runMeasures', 'efficiency.stepRankings']),
   architecture_read: look(ANY, ['architecture.get']),
-  architecture: change(CHAT, ['architecture.act']),
+  architecture: change(LEAD, ['architecture.act'], {}, {
+    configure: OWNER,
+    resume: OWNER,
+    ignore: OWNER,
+    resolve: OWNER,
+    reopen: OWNER,
+  }),
   // A worker's own
   verdict: change(WORKER, [], SAME),
   task_done: change(WORKER, [], SAME),
@@ -256,7 +262,7 @@ const CHAT_DETAIL = [
   'Show the owner a file, or keep longer findings as a report or a design, with `artifact`. '
     + '`files_read` lists the project\'s files and reads Living Docs (plain Markdown house knowledge), which `files` writes; '
     + '`chat_history` searches past chats, `reminder` schedules durable reminders that wake this chat, `git_status` reads git, `efficiency_report` reads what runs cost, '
-    + '`architecture_read` reads the codebase map and `architecture` refreshes it.',
+    + 'and `architecture_read` reads the System Architecture map.',
 ];
 
 /**
@@ -271,7 +277,7 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
     'Diagnose freely with read-only shell commands (git log, ls, ps, grep, sqlite3 SELECTs, curl of a health check). Have the owner run any other '
       + 'command with `command_run`. `relay_health` reads and repairs Relay\'s own health; `worker_read` inspects the steps of slices, playbooks, A/B tests and releases.',
     ...CHAT_DETAIL,
-    'Stop, revert or settle a slice with `slice_run`; reach other chats with `chat`. Settings, set-up and engineering standards: `project`; how the product runs: `recipe`; the host\'s AI set-up: '
+    'Stop, revert or settle a slice with `slice_run`; reach other chats with `chat`. Settings, set-up and engineering standards: `project`; System Architecture changes and reviews: `architecture`; how the product runs: `recipe`; the host\'s AI set-up: '
       + '`workflow` and `subscription`; the host\'s integrations and how the project releases: `integration`; remote worker machines: `remote_workers`. Removals and other owner cards only take effect on the owner\'s click.',
   ].join('\n\n'),
   chat: [

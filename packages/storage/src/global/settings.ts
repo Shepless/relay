@@ -34,8 +34,6 @@ interface Stored {
   notifyEvents: Record<NotifyEvent | InboxAlertKey, boolean>;
   leadDefault: Slot | null;
   architectureModel: Slot | null;
-  architectureDeepModel: Slot | null;
-  architectureReaderModel: Slot | null;
   spillWatermarkPercent: number;
   governorReservedCores: number | null;
   governorTestSlots: number | null;
@@ -59,8 +57,6 @@ const EVENT_COLUMNS = Object.entries(EVENT_COLUMN) as [NotifyEvent, string][];
 const SLOT_PREFIX = {
   leadDefault: 'lead_default',
   architectureModel: 'architecture_model',
-  architectureDeepModel: 'architecture_deep_model',
-  architectureReaderModel: 'architecture_reader_model',
 } as const satisfies Partial<Record<keyof Settings, string>>;
 type SlotField = keyof typeof SLOT_PREFIX;
 const SLOT_FIELDS = Object.keys(SLOT_PREFIX) as SlotField[];

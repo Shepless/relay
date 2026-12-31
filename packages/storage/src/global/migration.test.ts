@@ -112,6 +112,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 57, name: 'github_pulls_linked' },
     { version: 58, name: 'engineering_standards' },
     { version: 59, name: 'default_engineering_standards' },
+    { version: 60, name: 'system_audit' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -708,7 +709,7 @@ test('migration 038 keeps a host\'s settings and adds a Deep Code Reader model t
     expect(db.prepare(readStandards).all()).toEqual(customized);
     db.exec('ROLLBACK TO customized; RELEASE customized');
   }
-  migrate(conn, GLOBAL_MIGRATIONS);
+  migrate(conn, GLOBAL_MIGRATIONS.slice(0, 59));
   expect(db.prepare(readStandards).all()).toEqual(defaults);
   expect(db.prepare('SELECT * FROM settings').get()).toEqual({
     ...before,
@@ -720,17 +721,19 @@ test('migration 038 keeps a host\'s settings and adds a Deep Code Reader model t
     standards_rev: 0,
   });
 
+  // Migration 060 promotes a complete deep model into architectureModel and drops the retired columns.
+  expect(migrate(conn, GLOBAL_MIGRATIONS)).toBe(1);
   const { settings } = storeAt(db, { now: 1 });
-  const legacy = settings.get();
-  expect(legacy).toMatchObject({ theme: 'ash', architectureDeepModel: { runner: 'claude', model: 'opus' }, architectureReaderModel: null });
+  const current = settings.get();
+  expect(current).toMatchObject({ theme: 'ash', architectureModel: { runner: 'claude', model: 'opus' } });
 
-  const reader = { runner: 'codex', model: 'gpt-5', effort: 'low', speed: 'fast' } as const;
-  settings.set({ architectureReaderModel: reader });
+  const chosen = { runner: 'codex', model: 'gpt-5', effort: 'low', speed: 'fast' } as const;
+  settings.set({ architectureModel: chosen });
   settings.set({ notify: false });
-  expect(settings.get()).toEqual({ ...legacy, notify: false, architectureReaderModel: reader });
+  expect(settings.get()).toEqual({ ...current, notify: false, architectureModel: chosen });
 
-  settings.set({ architectureReaderModel: null });
-  expect(settings.get()).toEqual({ ...legacy, notify: false });
+  settings.set({ architectureModel: null });
+  expect(settings.get()).toEqual({ ...current, notify: false, architectureModel: null });
 });
 
 test('048 widens parallel models to 1..3 in place, resets a thinking step\'s legacy 2 to 1, and keeps delivery steps, ids, models and foreign keys', () => {

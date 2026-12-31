@@ -22,6 +22,9 @@ test.each([
   { questions: [approval], skipped: true, settledExternally: true, resolved: 'Removed elsewhere', label: 'Settled', success: false },
   { questions: [approval], resolved: 'Remove slice — failed: Slice is queued', label: 'Failed', success: false },
   { questions: [approval], resolved: 'Remove slice — not run: Relay no longer has this action, so ask for it again', label: 'Failed', success: false },
+  // Relay stopped after taking the click and before writing the result: neither a success nor a failure.
+  { questions: [approval], resolved: 'Action unconfirmed. Check the current state before trying again.', label: 'Unconfirmed', success: false },
+  { questions: [approval], resolved: 'Save unconfirmed. Check the current modules and ask Lead for a fresh proposal if needed.', label: 'Unconfirmed', success: false },
   { questions: [approval], resolved: 'Remove slice — removed', label: 'Approved', success: true },
   { questions: [commandApproval('echo bad >&2; exit 3')], resolved: 'Run command — `echo bad >&2; exit 3` exited 3:\nbad', label: 'Failed', success: false },
   { questions: [commandApproval('exit 2')], resolved: 'Run command — `exit 2` exited 2', label: 'Failed', success: false },

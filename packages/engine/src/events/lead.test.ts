@@ -59,13 +59,13 @@ test('only committed mail wakes the current primary, with a claim fenced through
   expect(conn.prepare('SELECT wake_failures FROM sessions WHERE id = ?').get(from)?.wake_failures).toBe(0);
   expect(() => claim(from, [id])).toThrow(/recipient changed/);
   expect(conn.prepare('SELECT id FROM turns').get()).toBeUndefined();
-  const snapshot = await handoverSnapshot(conn, engine.dir, from);
+  const snapshot = await handoverSnapshot(conn, engine.dir, from, guards.now);
   const conversation = { focus: 'Continue', decisions: 'Done', deferredRejected: 'None', preferences: 'Terse', openQuestions: 'None' };
   const text = handoverEnvelope({ from, to, capturedAt: guards.now, sourceOrdinal: 0, snapshot, conversation });
   const brief = stageHandover(blobs, { from, capturedAt: guards.now, sourceMode: 'fork' }, text);
   try {
     expect(commitHandover(conn, { ...guards, successorId: to, mark: conversationMark(conn, from),
-      revision: snapshotRevision(conn, from), brief, sourceMode: 'fork' })).toBe('committed');
+      revision: snapshotRevision(conn, from, guards.now), brief, sourceMode: 'fork' })).toBe('committed');
   } finally {
     brief.release();
   }

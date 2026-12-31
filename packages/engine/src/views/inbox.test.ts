@@ -460,6 +460,7 @@ test('an approval card stands for the very hold, gate or release it asks about, 
     pipeline: {
       'pipeline.resolve': unexpected, 'pipeline.retry': unexpected, 'release.decide': unexpected, 'chat.end': unexpected,
       'git.workspace': unexpected, 'chat.inbox': unexpected, 'files.delete': unexpected, 'files.cleanup': unexpected,
+      'architecture.act': unexpected,
     },
     post: (_, update) => { approvalCard(engine, next++, update); return true; },
   };

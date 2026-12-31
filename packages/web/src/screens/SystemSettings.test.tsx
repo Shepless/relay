@@ -183,38 +183,38 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
   expect(alerts(region('Delivery'))).toEqual(['Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.']);
 });
 
-test('the Architecture models say what applies while unset, save and reset a pick, and roll a failed one back', async () => {
+test('the Architecture model says what applies while unset, saves and resets a pick, and rolls a failed one back', async () => {
   const screen = renderSettings('general', 'lead');
-  await screen.answer('global.settings.get', { settings: { ...SETTINGS, architectureModel: null, architectureDeepModel: null, architectureReaderModel: null } });
+  await screen.answer('global.settings.get', { settings: { ...SETTINGS, architectureModel: null } });
   await screen.show('subscriptions', SUBSCRIPTIONS);
   const architecture = () => region('Architecture') as HTMLElement;
   const pills = () => Array.from(architecture().querySelectorAll('button[aria-label="Model and effort"]'), (pill) => pill.textContent);
-  const unset = ['Same as Default model', 'Same as Quick architecture review', 'Same as Deep audit architect'];
-  const reset = 'Reset Deep audit code readers to Same as Deep audit architect';
+  const unset = ['Same as Default model'];
+  const reset = 'Reset Architecture review model to Same as Default model';
   expect(pills()).toEqual(unset);
   expect(button(reset).disabled).toBe(true);
 
-  act(() => (architecture().querySelectorAll('button[aria-label="Model and effort"]')[2] as HTMLButtonElement).click());
+  act(() => (architecture().querySelectorAll('button[aria-label="Model and effort"]')[0] as HTMLButtonElement).click());
   click('Opus', dialog() as HTMLElement);
   await screen.answer('global.settings.set', { ok: true });
   click(reset);
-  expect(screen.calls('global.settings.set')).toEqual([{ changes: { architectureReaderModel: { runner: 'work', model: 'opus', effort: 'medium' } } }, { changes: { architectureReaderModel: null } }]);
+  expect(screen.calls('global.settings.set')).toEqual([{ changes: { architectureModel: { runner: 'work', model: 'opus', effort: 'medium' } } }, { changes: { architectureModel: null } }]);
   expect(pills()).toEqual(unset);
   await screen.fail('global.settings.set', 'offline');
-  expect(pills()[2]).toContain('Opus');
+  expect(pills()[0]).toContain('Opus');
   expect(alerts(architecture())).toEqual(['Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.']);
 });
 
 test('a new effort keeps the saved speed of the same model, and another model does not inherit it', async () => {
   const screen = renderSettings('general', 'lead');
-  await screen.answer('global.settings.get', { settings: { ...SETTINGS, architectureReaderModel: { runner: 'work', model: 'opus', effort: 'medium', speed: 'fast' } } });
+  await screen.answer('global.settings.get', { settings: { ...SETTINGS, architectureModel: { runner: 'work', model: 'opus', effort: 'medium', speed: 'fast' } } });
   await screen.show('subscriptions', SUBSCRIPTIONS);
-  act(() => (region('Architecture')?.querySelectorAll('button[aria-label="Model and effort"]')[2] as HTMLButtonElement).click());
+  act(() => (region('Architecture')?.querySelectorAll('button[aria-label="Model and effort"]')[0] as HTMLButtonElement).click());
   act(() => (dialog()?.querySelector('[role="radiogroup"][aria-label="Effort"] [role="radio"]:last-child') as HTMLButtonElement).click());
   click('Sonnet', dialog() as HTMLElement);
   expect(screen.calls('global.settings.set')).toEqual([
-    { changes: { architectureReaderModel: { runner: 'work', model: 'opus', effort: 'high', speed: 'fast' } } },
-    { changes: { architectureReaderModel: { runner: 'work', model: 'sonnet', effort: 'high' } } },
+    { changes: { architectureModel: { runner: 'work', model: 'opus', effort: 'high', speed: 'fast' } } },
+    { changes: { architectureModel: { runner: 'work', model: 'sonnet', effort: 'high' } } },
   ]);
 });
 

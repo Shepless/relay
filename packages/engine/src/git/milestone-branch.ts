@@ -356,7 +356,7 @@ async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, b
     retargetSlices(conn, milestone.id, branch, target, tip === main ? null : { from: main, to: tip, paths }, at);
     conn.changed('milestones', milestone.id);
     events.record({ kind: 'milestone.landed', subject: milestone.id, occurrence: randomUUID(), occurredAt: at,
-      schemaVersion: 1, payload: { target, from: main, to: tip } }, auditTargets(conn, 'after_merge'));
+      schemaVersion: 1, payload: { target, from: main, to: tip } }, []);
     return { sliceIds: [], milestoneIds: [milestone.id] };
   });
   await reconcileTarget(conn, worktrees.project, signal);

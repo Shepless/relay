@@ -1,66 +1,90 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test, vi } from 'vitest';
-import { CheckingCard } from './architecture/MapStatus';
-import type { ArchitectureView } from './architecture/tone';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { ArchitectureReviewCard } from './ArchitectureReviewCard';
-import { groupExchanges, type ArchitectureReview, type ChatItem } from './chat-exchanges';
+import type { ArchitectureReview } from './chat-exchanges';
 
-vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-const roots: Root[] = [];
-afterEach(() => { act(() => roots.splice(0).forEach((root) => root.unmount())); document.body.innerHTML = ''; });
+const cleanups: (() => void)[] = [];
+beforeAll(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+});
+afterEach(() => cleanups.splice(0).forEach((done) => done()));
 
-const RUNNING: ArchitectureReview = { runId: 'run', state: 'running', depth: 'fast', label: 'Checking code quality…', progressPct: 60, startedAt: 0, endedAt: null };
-
-/** The review as the chat reads it from its notice. */
-function read(card: object): ArchitectureReview {
-  const item = { id: 1, ordinal: 1, kind: 'notice', noticeKind: 'architecture_review', text: JSON.stringify(card), state: null, turnId: null, streaming: false, at: 0 } as unknown as ChatItem;
-  const [entry] = groupExchanges([item])[0]!.entries;
-  if (entry?.type !== 'archreview') throw new Error('not a review card');
-  return entry.review;
+function render(review: ArchitectureReview, open = vi.fn()) {
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  cleanups.push(() => { act(() => root.unmount()); host.remove(); });
+  act(() => root.render(<ArchitectureReviewCard review={review} actions={{ open }} />));
+  return { host, open };
 }
 
-function render(review: ArchitectureReview) {
-  const actions = { cancel: vi.fn(() => Promise.resolve()), open: vi.fn() };
-  const root = createRoot(document.body.appendChild(document.createElement('div')));
-  roots.push(root);
-  act(() => root.render(<ArchitectureReviewCard review={review} actions={actions} />));
-  const button = (label: string) => Array.from(document.querySelectorAll('button')).find((each) => each.textContent === label);
-  return { actions, button };
-}
-
-test('a running review reads its pass and progress, and offers Cancel and Open Architecture', async () => {
-  const { actions, button } = render(read(RUNNING));
-  expect(document.body.textContent).toContain('Checking code quality…');
-  expect(document.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('60');
-  await act(async () => button('Cancel')!.click());
-  act(() => button('Open Architecture')!.click());
-  expect([actions.cancel.mock.calls.length, actions.open.mock.calls.length]).toEqual([1, 1]);
+test('running review card shows area progress and opens Architecture', () => {
+  const { host, open } = render({
+    runId: 'run-1',
+    state: 'running',
+    label: 'Checking 2 of 6 areas',
+    checkedAreas: 2,
+    totalAreas: 6,
+    checkedFiles: 10,
+    totalFiles: 30,
+    startedAt: 1_000,
+    endedAt: null,
+    runner: 'claude',
+    model: 'claude-sonnet-4-6',
+  });
+  expect(host.textContent).toContain('System Architecture review');
+  expect(host.textContent).toContain('Checking 2 of 6 areas');
+  act(() => {
+    const button = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Open Architecture'));
+    button?.click();
+  });
+  expect(open).toHaveBeenCalledTimes(1);
 });
 
-test('a finished review settles with its results and no Cancel', () => {
-  const stats = { findings: 3, trouble: 1, watch: 2, patterns: 4, filesRead: 12, healthPct: 90 };
-  const { button } = render(read({ ...RUNNING, state: 'completed', endedAt: 65_000, stats }));
-  expect(document.body.textContent).toContain('Fast architecture review · 1:05');
-  expect(document.body.textContent).toContain('3 open findings (High priority: 1, Minor: 2)');
-  expect(button('Cancel')).toBeUndefined();
+test('completed review card shows three honest counts without percentages', () => {
+  const { host } = render({
+    runId: 'run-2',
+    state: 'completed',
+    label: 'Finished',
+    checkedAreas: 6,
+    totalAreas: 6,
+    checkedFiles: 30,
+    totalFiles: 30,
+    startedAt: 1_000,
+    endedAt: 61_000,
+    stats: { issues: 3, boundaryBreaks: 1, uncoveredFolders: 2 },
+  });
+  expect(host.textContent).toContain('Completed');
+  expect(host.textContent).not.toContain('%');
 });
 
-test('only a Deep audit reads its percentage', () => {
-  render(read(RUNNING));
-  expect(document.body.textContent).not.toContain('%');
-  render(read({ ...RUNNING, depth: 'deep', label: 'Pass 2/3 · web' }));
-  expect(document.body.textContent).toContain('Pass 2/3 · web60%');
-});
+test('paused and failed cards show their status and error message', () => {
+  const paused = render({
+    runId: 'run-3',
+    state: 'paused',
+    label: 'Paused',
+    checkedAreas: 1,
+    totalAreas: 4,
+    checkedFiles: 5,
+    totalFiles: 20,
+    startedAt: 1_000,
+    endedAt: 10_000,
+    error: 'Resume to continue.',
+  });
+  expect(paused.host.textContent).toContain('Paused');
 
-test.each([['deep', true], ['fast', false]] as const)('the Architecture page card of a %s review reads its percentage: %s', (depth, shown) => {
-  const step = { id: 'read', label: 'Reading web…', status: 'running', detail: '40%' } as const;
-  const checking: ArchitectureView['checking'] = { active: true, total: 3, done: 0, files: [], startedAt: 0, error: null, depth, progressPct: 40, steps: [step] };
-  const root = createRoot(document.body.appendChild(document.createElement('div')));
-  roots.push(root);
-  act(() => root.render(<CheckingCard checking={checking} />));
-  expect(document.body.textContent).toContain('Reading web…');
-  expect(document.body.textContent?.includes('40%')).toBe(shown);
-  expect(document.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('40');
+  const failed = render({
+    runId: 'run-4',
+    state: 'failed',
+    label: 'Failed',
+    checkedAreas: 0,
+    totalAreas: null,
+    checkedFiles: 0,
+    totalFiles: null,
+    startedAt: 1_000,
+    endedAt: 2_000,
+    error: 'Model unavailable.',
+  });
+  expect(failed.host.textContent).toContain('Failed');
 });

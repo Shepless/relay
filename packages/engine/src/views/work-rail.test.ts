@@ -659,8 +659,8 @@ test('the Architecture review under way rides the rail from memory, and leaves i
     (db) => workRailSource(db, () => live));
   const idle = source.load();
   expect(idle.architecture).toBeNull();
-  live = { runId: 'run', depth: 'deep', label: 'Auditing web…', progressPct: 50, startedAt: 1, sessionId: null };
-  const changes = new Map([['architecture_checking', new Set(['1'])]]);
+  live = { runId: 'run', state: 'reviewing', label: 'Checking 1 of 4 areas', checkedAreas: 1, totalAreas: 4, checkedFiles: 3, totalFiles: 12, startedAt: 1, sessionId: null };
+  const changes = new Map([['architecture_run_records', new Set(['head'])]]);
   const running = source.update(idle, changes);
   expect(running.architecture).toEqual(live);
   expect(source.update(running, changes)).toBe(running);

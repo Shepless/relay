@@ -14,7 +14,7 @@ const toolsOn = (stepType: string) => {
   const conn = dispatchProject(stepType);
   const { handlers } = assembleLeadTools({
     conn, blobs: {} as BlobStore, recordsDir: '/nonexistent', repoDir: '/nonexistent', projectId: 'p', bridge: {} as never,
-    procedures: {} as never, worktrees: {} as never, reminders: {} as never, architecture: {} as never, snapshots: () => ({}) as never, post: () => false,
+    procedures: {} as never, worktrees: {} as never, reminders: {} as never, snapshots: () => ({}) as never, post: () => false,
   });
   const server = new ToolServer({ ...handlers, verdict: verdictTool(conn) });
   const token = server.grant({ role: 'worker', sessionId: 'w', dispatchId: DISPATCH });

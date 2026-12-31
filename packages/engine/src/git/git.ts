@@ -468,6 +468,11 @@ export function clearRunRefs(repoDir: string, runId: string): Promise<void> {
   return deleteRefs(repoDir, [TIP_REF(runId), BASE_REF(runId), UNTESTED_REF(runId), ...carriedRefs(runId)]);
 }
 
+/** The commit at the tip of local `branch`. Fails when the branch does not exist. */
+export async function branchTip(cwd: string, branch: string, signal?: AbortSignal): Promise<string> {
+  return (await runGit(cwd, ['--no-replace-objects', 'rev-parse', '--verify', `refs/heads/${branch}^{commit}`], signal)).trim();
+}
+
 /** Whether `ancestor` is reachable from `descendant` (true when they are the same commit). */
 export function isAncestor(cwd: string, ancestor: string, descendant: string): Promise<boolean> {
   return gitTest(cwd, ['merge-base', '--is-ancestor', ancestor, descendant]);

@@ -141,45 +141,43 @@ test('Work source recovers an unavailable binding, saves at once and shows filte
     { op: 'settings_set', githubIssueFilter: { label: 'bug', milestone: 'v2' } },
   ]);
 });
-test('General renders the Architecture map switch and the Deep audit schedule, saved through architecture.act', async () => {
+test('General turns System Architecture and milestone reviews on and off at the revision it last read', async () => {
   const screen = renderSettings();
-  const archView = (enabled: boolean, autoRefresh = true) => ({
-    enabled, autoRefresh, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
-    windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
-    troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
-    changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
-    parts: [], links: [], coChangeGroups: [], findings: [], history: [],
-    checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
+  const unknown = { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 };
+  const layers = [['interface', 'UI / Interface'], ['core', 'Logic / Core'], ['data', 'Storage / Data'], ['external', 'Infrastructure / External'], ['unknown', 'Unclassified']]
+    .map(([id, label], order) => ({ id, label, order, moduleCount: 0 }));
+  const head = (enabled: boolean, afterMilestone: boolean, configRev: number) => ({
+    snapshot: 'a'.repeat(64), rev: 0, asOf: 1, nextExpiry: null, enabled, afterMilestone, configRev, upgradeNotice: null,
+    budget: { seconds: 1, inputBytes: 1, outputBytes: 1 }, branch: 'main', commitSha: null, currentTarget: null, stale: null,
+    mapRunId: null, scannedAt: null, lastCompleteRunId: null, ownersConfigured: false, ownersRev: 0, ownerBase: null,
+    counts: { issues: null, boundaryBreaks: null, uncoveredFolders: null }, needsRecheck: 0,
+    coverage: { inventory: unknown, references: unknown, rules: unknown, folders: unknown, docs: unknown, history: unknown }, progress: null,
   });
-  await screen.answer('architecture.get', archView(false));
-  const defaults = region('Architecture') as HTMLElement;
-  const toggle = defaults.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Architecture map"]')!;
-  expect(toggle.getAttribute('aria-checked')).toBe('false');
-  expect(defaults.querySelector('[aria-label="Auto-check after merges"]')).toBeNull();
-  act(() => toggle.click());
-  await screen.answer('architecture.act', archView(true));
-  expect(toggle.getAttribute('aria-checked')).toBe('true');
-  expect(defaults.textContent).toContain('After merges');
-  expect(defaults.textContent).not.toContain('code groups');
-  const enter = (element: Element) => act(() => { element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
-  enter(defaults.querySelector('[aria-label="Deep audit schedule"]')!);
-  enter(Array.from(document.querySelectorAll('[role="option"]')).find((each) => each.textContent === 'Daily')!);
-  await screen.answer('architecture.act', { ...archView(true), schedule: { mode: 'daily', hour: 2, minute: 0 }, nextRunAt: Date.UTC(2026, 11, 29, 2) });
-  expect(defaults.textContent).toContain('Daily at 02:00 UTC · next 2026-12-29 02:00 UTC');
-  // The time saves once, when the field is left.
-  type('Audit time (UTC)', '23:45');
-  act(() => { field('Audit time (UTC)').dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
-  await screen.answer('architecture.act', { ...archView(true), schedule: { mode: 'daily', hour: 23, minute: 45 }, nextRunAt: null });
-  expect(defaults.textContent).toContain('Daily at 23:45 UTC');
-  enter(defaults.querySelector('[aria-label="Deep audit schedule"]')!);
-  enter(Array.from(document.querySelectorAll('[role="option"]')).find((each) => each.textContent === 'Manual only')!);
-  await screen.answer('architecture.act', { ...archView(true), schedule: { mode: 'manual' } });
-  expect(defaults.textContent).toContain('Manual only');
+  const summary = (...args: Parameters<typeof head>) => screen.answer('architecture.get', {
+    op: 'summary', head: head(...args), data: { layers, rootId: null, moduleCount: 0, edgeCount: 0, concernCount: 0 },
+  });
+  const saved = async (...args: Parameters<typeof head>) => {
+    await screen.answer('architecture.act', { op: 'configure', head: head(...args), result: { configRev: args[2] } });
+    await summary(...args);
+  };
+  await summary(false, false, 3);
+  const group = region('Architecture')!;
+  const toggle = (label: string) => group.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`);
+  expect(toggle('Architecture map')?.getAttribute('aria-checked')).toBe('false');
+  expect(toggle('Review after milestones')).toBeNull();
+  act(() => toggle('Architecture map')!.click());
+  await saved(true, false, 4);
+  expect(toggle('Architecture map')?.getAttribute('aria-checked')).toBe('true');
+  act(() => toggle('Review after milestones')!.click());
+  await saved(true, true, 5);
+  expect(toggle('Review after milestones')?.getAttribute('aria-checked')).toBe('true');
+  act(() => toggle('Architecture map')!.click());
+  await saved(false, false, 6);
+  expect(toggle('Review after milestones')).toBeNull();
   expect(screen.calls('architecture.act')).toEqual([
-    { op: 'setEnabled', enabled: true },
-    { op: 'setSchedule', schedule: { mode: 'daily', hour: 2, minute: 0 } },
-    { op: 'setSchedule', schedule: { mode: 'daily', hour: 23, minute: 45 } },
-    { op: 'setSchedule', schedule: { mode: 'manual' } },
+    { op: 'configure', expectedRev: 3, enabled: true, afterMilestone: false },
+    { op: 'configure', expectedRev: 4, enabled: true, afterMilestone: true },
+    { op: 'configure', expectedRev: 5, enabled: false, afterMilestone: false },
   ]);
 });
 test('the tab in the URL opens on load, old tab names map to their new tab, and an unknown one falls back to General', async () => {

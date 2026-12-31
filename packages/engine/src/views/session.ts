@@ -329,8 +329,8 @@ export interface EngineSessionOptions {
    * `sync.triggers` so hibernated engines wake on time.
    */
   readonly reminders?: Pick<ReminderEngine, 'nextScheduleAt' | 'scheduled' | 'cancel' | 'clearSent' | 'close'>;
-  /** Codebase architecture scanner & incremental AI review service; closed with the drain. */
-  readonly architecture?: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'planDeep' | 'cancel' | 'keepAsIs' | 'setEnabled' | 'setAutoRefresh' | 'setSchedule' | 'nextScheduleAt' | 'railState' | 'close'>;
+  /** System Architecture Map & uncapped resumable audit service; closed with the drain. */
+  readonly architecture?: Pick<ArchitectureService, 'get' | 'act' | 'nextScheduleAt' | 'railState' | 'fence' | 'close'>;
   /** Lead wakes: closed first by the drain, so none touches the database once it is closed. */
   readonly wakes?: { close(): void };
   /** The agents' tools: the drain ends the project checks they started (after the chats' runners). */
@@ -672,10 +672,11 @@ export class EngineSession {
 
   /** The final schedule must include writes made by runners and handoffs as they stop. */
   private async stopWriters(): Promise<void> {
+    // No milestone still being delivered may start a review that nothing would wait for.
+    this.options.architecture?.fence();
     const events = this.options.events?.drain();
     this.closeSchedulers();
     const cleaning = this.autoCleanup?.close(); // its timers stop now; a sweep under way is awaited below, before the database closes
-    const archClosing = this.options.architecture?.close();
     clearTimeout(this.summaryTimer);
     this.summaryTimer = undefined;
     this.unsynced.clear();
@@ -690,10 +691,16 @@ export class EngineSession {
     await this.options.handovers?.close(); // an attempt under way ends first: it retires a chat's runner
     const terminal = this.terminal.close().catch(error => console.error('relay-engine: closing terminal failed', error));
     await Promise.all([terminal, this.options.runner?.close(), this.options.btw?.close()]);
-    await this.options.tools?.drain();
-    await this.options.pipeline?.close();
+    await this.closeWork(cleaning);
+  }
+
+  /** What the runners were working for ends after them: tools, the pipeline, calls still being answered, and the review. */
+  private async closeWork(cleaning: Promise<void> | undefined): Promise<void> {
+    const { tools, pipeline, architecture } = this.options;
+    await tools?.drain();
+    await pipeline?.close();
     await Promise.allSettled(this.calls);
-    await Promise.allSettled([cleaning, archClosing]);
+    await Promise.allSettled([cleaning, architecture?.close()]);
   }
 
   /** Keeps `call` among the calls the drain waits for until it settles. */
@@ -764,11 +771,11 @@ export class EngineSession {
     }
   }
 
-  /** Whether a write to `table` may move what `sync.triggers` tells the host: a trigger, a reminder, or the audit schedule. */
+  /** Whether a write to `table` may move what `sync.triggers` tells the host: a trigger, a reminder, or an accepted review still to run. */
   private movesWakeHint(table: string): boolean {
     const { triggers, reminders, architecture } = this.options;
     return (table === 'workflow_triggers' && !!triggers) || (table === 'chat_reminders' && !!reminders)
-      || (table === 'project_settings' && !!architecture);
+      || ((table === 'project_settings' || table === 'architecture_run_records') && !!architecture);
   }
 
   private closeSchedulers(): void {

@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { architectureAuditReadOutput, type AuditIssueDetail, type AuditLayer, type AuditModule, type AuditProgress } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { expect, onTestFinished, test } from 'vitest';
-import { systemAuditMigration } from '@relay-v3/storage/testing';
 import { AuditStore } from './audit-store';
 
 const id = (n: number) => n.toString(16).padStart(64, '0');
@@ -71,7 +70,6 @@ function fixture(inMemory = false) {
     conn.db.close();
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
-  conn.transaction(() => conn.db.exec(systemAuditMigration));
   const store = new AuditStore(conn, 'project');
   stage(store, 'one');
   store.publish('one', 'digest', summary);

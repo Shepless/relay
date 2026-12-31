@@ -139,16 +139,15 @@ test('an active slice running on a remote worker and a local one each badge thei
   expect(texts('Active')[2]).not.toMatch(/Main host|Remote worker/);
 });
 
-test('the Architecture review under way is one Active card: its pass agent is not listed again, and it opens and cancels', () => {
-  const architecture = { runId: 'run', depth: 'deep', label: 'Auditing web…', progressPct: 40, startedAt: 0, sessionId: AGENT.sessionId };
-  const { agents, sent } = renderRail({ work: { active: [], queued: [], playbooks: [], gates: [], architecture }, agents: [AGENT] });
-  expect(texts('Active')).toEqual([expect.stringContaining('Deep architecture audit')]);
+test('the Architecture review under way is one Active card: its pass agent is not listed again, and it opens Architecture', () => {
+  const architecture = { runId: 'run', state: 'reviewing', label: 'Checking 2 of 5 areas', checkedAreas: 2, totalAreas: 5, checkedFiles: 8, totalFiles: 20, startedAt: 0, sessionId: AGENT.sessionId };
+  const { agents } = renderRail({ work: { active: [], queued: [], playbooks: [], gates: [], architecture }, agents: [AGENT] });
+  expect(texts('Active')).toEqual([expect.stringContaining('System Architecture review')]);
   expect(section('Active')?.textContent).not.toContain('Fix the parser');
-  expect(section('Active')?.textContent).toContain('Auditing web…40%');
+  expect(section('Active')?.textContent).toContain('Checking 2 of 5 areas');
+  expect(section('Active')?.textContent).toContain('2 / 5');
   act(() => rows('Active')[0]!.click());
-  expect(agents).toEqual(['Deep architecture audit']);
-  act(() => link('Cancel').click());
-  expect(sent.filter(frame => frame.type === 'rpc.call')).toEqual([expect.objectContaining({ projectId: 'p1', call: { name: 'architecture.act', input: { op: 'cancel' } } })]);
+  expect(agents).toEqual(['System Architecture review']);
   act(() => link('Open Architecture').click());
   expect(window.location.hash).toBe('#/p/p1/architecture?mode=architecture');
 });
@@ -171,10 +170,10 @@ test('a step running several models is one playbook card listing each lane, its 
   expect(agents).toEqual(['Why? · research']);
 });
 
-test('a Fast review shows no percentage', () => {
-  const architecture = { runId: 'run', depth: 'fast', label: 'Checking code quality…', progressPct: 40, startedAt: 0, sessionId: null };
+test('a review with unknown totals shows no percentage', () => {
+  const architecture = { runId: 'run', state: 'scanning', label: 'Finding areas…', checkedAreas: 0, totalAreas: null, checkedFiles: 0, totalFiles: null, startedAt: 0, sessionId: null };
   renderRail({ work: { active: [], queued: [], playbooks: [], gates: [], architecture }, agents: [] });
-  expect(section('Active')?.textContent).toContain('Checking code quality…');
+  expect(section('Active')?.textContent).toContain('Finding areas…');
   expect(section('Active')?.textContent).not.toContain('%');
 });
 

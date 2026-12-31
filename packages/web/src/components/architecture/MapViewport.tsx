@@ -6,7 +6,7 @@ import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { Button, IconButton } from '../relay/Button';
 import { wheelZoomFactor, zoomAroundPoint } from '../relay/ZoomPanSurface';
 import { initialOffset, layeredLayout } from './layered-layout';
-import { MobileSystemMap, SystemDiagram, type DiagramProps } from './MobileSystemMap';
+import { FocusButton, MobileSystemMap, SystemDiagram, type DiagramProps } from './MobileSystemMap';
 
 function Desktop(props: DiagramProps) {
   const area = useRef<HTMLDivElement>(null);
@@ -42,6 +42,7 @@ function Desktop(props: DiagramProps) {
   return <>
     <div role="toolbar" aria-label="Map controls" className="flex items-center gap-1 border-y border-edge px-4 py-1">
       <h3 className="mr-auto text-sm font-semibold">System map</h3>
+      <FocusButton {...props} />
       <IconButton icon="minus" label="Zoom out" onClick={() => void zoomOut()} />
       <span className="text-xs tabular-nums">{Math.round(zoom * 100)}%</span>
       <IconButton icon="plus" label="Zoom in" onClick={() => void zoomIn()} />
@@ -60,6 +61,8 @@ function Desktop(props: DiagramProps) {
 type MapProps = Omit<DiagramProps, 'drawing' | 'measured' | 'onMeasure' | 'focusId'> & {
   layout: AuditLayout;
   onNext: (cursor: string) => void;
+  /** Given on a later page of the map. */
+  onFirst?: () => void;
 };
 
 export function MapViewport(props: MapProps) {
@@ -68,7 +71,7 @@ export function MapViewport(props: MapProps) {
   return <MapPage key={page} {...props} />;
 }
 
-function MapPage({ layout, onNext, ...actions }: MapProps) {
+function MapPage({ layout, onNext, onFirst, ...actions }: MapProps) {
   const mobile = useMediaQuery(BELOW_MD);
   const [sizes, setSizes] = useState(new Map<string, number>());
   const onMeasure = useCallback((next: Map<string, number>) => {
@@ -80,6 +83,7 @@ function MapPage({ layout, onNext, ...actions }: MapProps) {
   return <section aria-label="System map" className="flex min-h-0 min-w-0 flex-1 flex-col">
     {mobile ? <MobileSystemMap {...props} /> :
       <ReactFlowProvider><Desktop {...props} /></ReactFlowProvider>}
+    {onFirst && <Button onClick={onFirst}>First map page</Button>}
     {layout.nextCursor && <Button onClick={() => onNext(layout.nextCursor!)}>Next map page</Button>}
   </section>;
 }

@@ -208,11 +208,13 @@ type OutcomeProps = Pick<ApprovalCardProps, 'questions' | 'resolved' | 'answers'
 function approvalResult(question: WizardQuestion, answer: string | undefined) {
   const action = question.options[0]?.label;
   if (!action || !answer) return;
+  if (/^(?:Action|Save) unconfirmed\./.test(answer)) return 'Unconfirmed';
   if (answer === action) return 'Approved';
   const prefix = `${action} — `;
   if (!answer.startsWith(prefix)) return;
   const result = answer.slice(prefix.length);
   if (result.startsWith('failed:') || result.startsWith('not run:')) return 'Failed';
+  if (result.includes('unconfirmed')) return 'Unconfirmed';
   return commandFailed(question.detail?.[0], result) ? 'Failed' : 'Approved';
 }
 

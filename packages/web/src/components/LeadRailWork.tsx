@@ -202,29 +202,25 @@ interface ArchitectureRowProps {
   readonly projectId: string;
 }
 
-/** The Architecture review under way: opens its current pass's transcript, or Architecture between passes. */
+/** The System Architecture review under way: opens Architecture or its active pass transcript. */
 function ArchitectureRow({ review, now, onOpenAgent, projectId }: ArchitectureRowProps) {
-  const socket = useTransport();
-  const action = useCardAction();
   const onOpenArchitecture = () => navigate(projectHref(projectId, 'architecture', { mode: 'architecture' }));
-  const onCancel = () => socket.call('architecture.act', { op: 'cancel' }, projectId);
-  const title = reviewTitle(review.depth);
+  const title = reviewTitle();
   const { sessionId, startedAt } = review;
   const inspect = sessionId === null ? null : () => onOpenAgent({ sessionId, agent: 'Architecture', title, kind: 'worker', state: 'running', startedAt, endedAt: null });
   return (
-    <ItemCard kind="architecture" singleLine title={title} cue={formatElapsed(now - startedAt)} indicator={<StepNode state="active" label="Running" />}
+    <ItemCard kind="architecture" singleLine title={title} cue={formatElapsed(now - startedAt)} indicator={<StepNode state={review.state === 'paused' ? 'needs_user' : 'active'} label={review.state === 'paused' ? 'Paused' : 'Running'} />}
       onClick={inspect ?? onOpenArchitecture}
       actions={<div className="flex flex-wrap items-center gap-1">
         <Button size="sm" variant="ghost" onClick={onOpenArchitecture}>Open Architecture</Button>
-        <Button size="sm" variant="ghost" icon="square" loading={action.pending} onClick={() => action.run(onCancel)}>Cancel</Button>
-        <CardError error={action.error} />
       </div>}>
-      {review.model !== undefined && <ModelBadge model={review.model} runner={review.runner} effort={review.effort ?? undefined} size={14} className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground" />}
+      {review.model !== undefined && <ModelBadge model={review.model} runner={review.runner} size={14} className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground" />}
       <div className="caption flex items-baseline gap-2 text-muted-foreground">
         <p className="min-w-0 flex-1 truncate" title={review.label}>{review.label}</p>
-        {review.depth === 'deep' && <span className="shrink-0 tabular-nums">{review.progressPct}%</span>}
+        <span className="shrink-0 tabular-nums">
+          {review.checkedAreas}{review.totalAreas !== null ? ` / ${review.totalAreas}` : ''}
+        </span>
       </div>
-      <Progress value={review.progressPct} aria-label="Review progress" />
     </ItemCard>
   );
 }

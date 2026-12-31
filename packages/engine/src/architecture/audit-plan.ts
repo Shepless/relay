@@ -1,153 +1,337 @@
-// The Deep audit's plan: every eligible file is given to exactly one Code Reader, in folder-aligned groups, within
-// spending limits. Pure and independent of input order.
-import { posix } from 'node:path';
-import { oversizedFileProblem, type InputEnvelope } from './audit-capacity';
-import { eligiblePaths } from './read-coverage';
+// Chooses the questions a review asks about a published map and the exact places in the code that can answer them.
+import type { AuditArea, AuditConcern } from '@relay-v3/contract';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { parseLivingDoc } from '../files/docs';
+import { isTestOrFixturePath } from '../guardrails/paths';
+import type { RecordInput } from './audit-store';
+import {
+  clip, cut, digestOf, edgeFactId, placeIndex, placesIn, quote, TOGETHER, type File, type Graph, type Inventory, type Place, type Span,
+} from './audit-publish';
+import { compareConcern, concernState, groupConcerns, type Implementation } from './concerns';
+import { freezeAreas, safePayload, safeSource } from './packet';
 
-const MAX_GROUP_FILES = 40;
-/** With fewer parts, the Readers already see across what few seams there are. */
-const MIN_SEAM_PARTS = 3;
+type Decision = { roleId: string; operationId: string; condition: string; outcome: string; delegateId: string | null };
+export type Witness = Span & {
+  id: string; path: string; moduleId: string; edgeIds: string[]; concernIds: string[]; decision: Decision | null;
+} & ({ source: 'git'; blob: string; size: number } | { source: 'livingDoc'; docHash: string });
+type Change = { witnessId: string; responsibilityId: string; partnerId: string };
+export type Question = {
+  id: string; label: string; ask: string; responsibilityId: string; anchorId: string;
+  subject: { type: 'module' | 'concern'; id: string } | null;
+  /** The first witness goes with every part of a split question, so each part can still compare. */
+  required: Witness[]; optional: Witness[];
+  owners: string[] | null; rule: { id: string; meaning: string } | null;
+  changes: [Change, Change][]; instruction: { id: string; contradicts: string[]; meaning: string } | null;
+  /** Its evidence is spread over several requests, so no single one shows all the material. */
+  partial: boolean;
+};
+/** `settled` is the state a concern takes once every request about it comes back clear. */
+export type RangePlan = { questions: Question[]; settled: { state: AuditConcern['state']; modules: number } | null };
 
-interface PlanFile { readonly path: string; readonly partId?: string | null; readonly bytes: number }
+const CONTEXT_LINES = 3;
+const WITNESS_BYTES = 4 * 1024;
+const PER_REQUEST = 7;
+const RANGE_BYTES = 12 * 1024;
+const PER_MODULE = 8;
 
-interface PlanInput {
-  readonly files: readonly PlanFile[];
-  readonly parts: readonly { readonly id: string; readonly path: string }[];
-  /** The Code Reader route's limits. */
-  readonly envelope: InputEnvelope;
-  /** Whether the Architect has to draw the map first. */
-  readonly mapDue: boolean;
+type Candidate = Witness & { source: 'git' };
+
+function groupBy<T>(items: Iterable<T>, keyOf: (item: T) => string) {
+  const groups = new Map<string, T[]>();
+  for (const item of items) groups.set(keyOf(item), [...groups.get(keyOf(item)) ?? [], item]);
+  return groups;
 }
 
-/** Only a Reader owns source; every other kind runs on the Architect. */
-type AuditPass =
-  | { readonly kind: 'reader'; readonly label: string; readonly partId: string | null; readonly files: readonly string[] }
-  | { readonly kind: 'map' | 'seams' | 'structure' | 'synthesis' };
-
-export type PassKind = AuditPass['kind'];
-
-/** `chunks` is the Reader count. Only `ready` launches; there is no limit on how many groups it has. */
-type AuditPlan =
-  | { readonly state: 'ready'; readonly chunks: number; readonly passes: readonly AuditPass[] }
-  | { readonly state: 'blocked'; readonly chunks: 0; readonly passes: readonly []; readonly reason: string }
-  | { readonly state: 'empty'; readonly chunks: 0; readonly passes: readonly [] };
-
-/** Ordinal, never locale. */
-const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-/** With its trailing slash; empty at the repo root. */
-const parentOf = (path: string): string => path.slice(0, path.lastIndexOf('/') + 1);
-
-const blocked = (reason: string): AuditPlan => ({ state: 'blocked', chunks: 0, passes: [], reason });
-
-/** The eligible files of each part in folder order; partless ones share the root partition, keyed ''. */
-function partitions(files: readonly PlanFile[]): [string, PlanFile[]][] {
-  const byPart = new Map<string, PlanFile[]>();
-  for (const file of files) {
-    const id = file.partId ?? '';
-    const own = byPart.get(id);
-    if (own) own.push(file);
-    else byPart.set(id, [file]);
+function changesOf(graph: Graph, inventory: Inventory) {
+  // The file elsewhere that each file most often changes with.
+  const partners = new Map<string, { path: string; times: number }>();
+  for (const [pair, times] of inventory.history.pairs) {
+    if (times < TOGETHER) continue;
+    const [left, right] = pair.split('\0') as [string, string];
+    const from = graph.homes.get(left);
+    const to = graph.homes.get(right);
+    if (!from || !to || from === to) continue;
+    for (const [path, partner] of [[left, right], [right, left]] as const) {
+      const known = partners.get(path);
+      if (!known || times > known.times || (times === known.times && partner < known.path)) partners.set(path, { path: partner, times });
+    }
   }
-  for (const own of byPart.values()) own.sort((a, b) => compare(parentOf(a.path), parentOf(b.path)) || compare(a.path, b.path));
-  return [...byPart].sort(([a], [b]) => compare(a, b));
+  return partners;
 }
 
-/** Fewest groups, then fewest cuts inside a folder, then the most even sizes; `from` is where the last group starts. */
-interface Cost { readonly groups: number; readonly cuts: number; readonly squares: number; readonly from: number }
+interface Uses {
+  edges: string[];
+  concerns: string[];
+}
 
-const cheaper = (a: Cost, b: Cost): boolean => (a.groups - b.groups || a.cuts - b.cuts || a.squares - b.squares) < 0;
+/** Keep one candidate per slot, building it only when there is still room. */
+function keep(group: Map<string, Map<string, Candidate>>, key: string, slot: string, build: () => Candidate | null, max = Infinity) {
+  const found = group.get(key) ?? new Map<string, Candidate>();
+  if (found.has(slot) || found.size >= max) return;
+  const value = build();
+  if (value) group.set(key, found.set(slot, value));
+}
 
-/** The best way to group the first `end` files, given the best for every shorter prefix; ties keep the latest cut. */
-function bestEndingAt(files: readonly PlanFile[], end: number, best: readonly Cost[], sourceBytes: number): Cost {
-  let chosen: Cost | undefined;
+function decisionOf(op: Place['op'], text: string, delegateId: string | null): Candidate['decision'] {
+  if (!op?.verified || op.operation !== 'call') return null;
+  const name = op.binding ? op.binding + op.name.slice(Math.max(0, op.name.search(/\.|::/))) : op.name;
+  return { roleId: digestOf('role', name), operationId: digestOf('operation', name), condition: 'called directly',
+    outcome: digestOf(text.replace(/\s+/g, ' ')), delegateId };
+}
+
+/** Collects witnesses while the publisher reads each pinned file once. */
+export class Planner {
+  private readonly index: ReturnType<typeof placeIndex>;
+  private readonly concerns = new Map<string, Map<string, Candidate>>();
+  private readonly modules = new Map<string, Map<string, Candidate>>();
+  private readonly rules = new Map<string, Map<string, Candidate>>();
+  private readonly documented = new Map<string, Candidate | null>();
+  private readonly hidden = new Map<string, number>();
+  private readonly links: { path: string; link: NonNullable<Inventory['docs']>['links'][number] }[];
+
+  constructor(private readonly graph: Graph, private readonly inventory: Inventory, private readonly secrets: readonly string[]) {
+    this.index = placeIndex(graph);
+    this.links = this.staleLinks();
+    for (const { path } of this.links) this.documented.set(path, null);
+  }
+
+  /** Instructions that name a file which has moved, or lines it no longer has. */
+  private staleLinks() {
+    const wanted = this.inventory.docs?.links.filter(l => l.status === 'candidate' || l.status === 'invalid_range') ?? [];
+    const names = new Set(wanted.map(l => l.target));
+    const found = new Map<string, string>();
+    if (names.size) for (const path of this.inventory.files.keys()) {
+      for (let at = 0; at >= 0; at = path.indexOf('/', at) + 1 || -1) if (names.has(path.slice(at))) found.set(path.slice(at), path);
+    }
+    return wanted.flatMap(link => {
+      const path = found.get(link.target);
+      return path ? [{ path, link }] : [];
+    });
+  }
+
+  /** Quotations for the map facts in this file. Also remembers the places a review question can use. */
+  *visit(file: File, text: string | null): Generator<RecordInput> {
+    const lines = text?.split('\n') ?? null;
+    const reviewed = lines !== null && !isTestOrFixturePath(file.path);
+    const home = this.graph.homes.get(file.path)!;
+    const targets = this.targets(file);
+    for (const place of placesIn(file, this.graph)) {
+      const uses = this.index.get(place.id) ?? { edges: [], concerns: [] };
+      for (const edge of uses.edges) {
+        yield { family: 'citation', factId: edgeFactId(edge), value: quote(place.id, file, lines, place.span, this.inventory.pin, this.secrets) };
+      }
+      if (reviewed) this.remember(file, lines, home.id, place, uses, targets.get(place.op?.targetSite ?? '') ?? null);
+    }
+  }
+
+  /** The module each reference in this file certainly leads to. */
+  private targets(file: File) {
+    const { homes, dirs } = this.graph;
+    const found = new Map<string, string>();
+    for (const site of file.sites) {
+      const to = homes.get(site.targetPath ?? '') ?? dirs.get(site.targetRoot ?? '');
+      if (to && site.resolution === 'resolved') found.set(site.siteId, to.id);
+    }
+    return found;
+  }
+
+  private remember(file: File, lines: string[], moduleId: string, place: Place, uses: Uses, delegateId: string | null) {
+    const { op, span } = place;
+    const text = cut(lines, span);
+    if (!text) return;
+    let built: Candidate | null | undefined;
+    const witness = () => built === undefined ? built = this.witness(file, lines, moduleId, place, uses, text, delegateId) : built;
+    if (op?.verified && op.operation === 'call') {
+      const outcome = digestOf(text.replace(/\s+/g, ' '));
+      // One place stands for every identical decision in the same module.
+      for (const id of uses.concerns) keep(this.concerns, id, digestOf(moduleId, op.name, op.sequence, outcome, delegateId), witness);
+      if (this.documented.get(file.path) === null) this.documented.set(file.path, witness());
+    }
+    for (const id of uses.edges) {
+      const edge = this.edge(id);
+      if (edge.ruleId) keep(this.rules, edge.ruleId + ' ' + edge.fromId, digestOf(text), witness);
+    }
+    keep(this.modules, moduleId, op?.name ?? text, witness, PER_MODULE);
+  }
+
+  private edges?: Map<string, Graph['edges'][number]>;
+  private edge(id: string) {
+    this.edges ??= new Map(this.graph.edges.map(edge => [edge.id, edge]));
+    return this.edges.get(id)!;
+  }
+
+  private witness(file: File, lines: string[], moduleId: string, { id, op, span }: Place, uses: Uses,
+    text: string, delegateId: string | null): Candidate | null {
+    const first = Math.max(1, span.startLine - CONTEXT_LINES);
+    const last = Math.min(lines.length, span.endLine + CONTEXT_LINES);
+    const around = { startLine: first, startColumn: 1, endLine: last, endColumn: lines[last - 1]!.length + 1 };
+    // Prefer a few surrounding lines. Fall back to the statement alone when they are too long or not safe to send.
+    const usable = [around, span].find(option => {
+      const body = cut(lines, option);
+      return body?.trim() && Buffer.byteLength(body) <= WITNESS_BYTES && safeSource(body, this.secrets, file.path);
+    });
+    if (!usable || !safePayload(file.path, this.secrets)) {
+      this.hidden.set(moduleId, (this.hidden.get(moduleId) ?? 0) + 1);
+      return null;
+    }
+    return { id: digestOf('witness', id), source: 'git', path: file.path, blob: file.blob!, size: file.size, ...usable,
+      moduleId, edgeIds: uses.edges, concernIds: uses.concerns, decision: decisionOf(op, text, delegateId) };
+  }
+
+  private concernQuestion(concern: AuditConcern): { question: Question | null; settled: RangePlan['settled']; note: string | null } {
+    const group = this.graph.groups.get(concern.id)!;
+    const witnesses = [...this.concerns.get(concern.id)?.values() ?? []];
+    const byModule = groupBy(witnesses, w => w.moduleId);
+    const [posting] = groupConcerns([{ ownerRuleId: concern.id, operationId: concern.id, anchorId: concern.id, ownerModuleIds: [...group.owners],
+      participants: [...group.callers].map(moduleId => {
+        const own = byModule.get(moduleId) ?? [];
+        const decisions = own.flatMap(w => w.decision ? [{ ...w.decision, witnessIds: [w.id], alternative: false }] : []);
+        const role = group.owners.has(moduleId) ? 'owner' as const : decisions.some(d => !d.delegateId) ? 'implementation' as const : 'caller' as const;
+        return { moduleId, role, checked: decisions.length > 0, decisions, edgeIds: [], contraryIds: [] };
+      }) }]);
+    const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+    const summary = compareConcern({ key: posting!.key, members: posting!.members.sort((a, b) => order(a.moduleId, b.moduleId)),
+      decisions: posting!.decisions.sort((a: Implementation, b: Implementation) =>
+        order(a.operationId, b.operationId) || order(a.condition, b.condition)) });
+    const settled = { state: concernState(summary, this.inventory.owners !== null, true), modules: group.modules.size };
+    const separate = new Set(witnesses.filter(w => w.decision && !w.decision.delegateId).map(w => w.moduleId));
+    const unowned = this.inventory.owners !== null && !group.owners.size && separate.size > 0;
+    // Nothing to compare, so no model time is spent on it.
+    if (separate.size < 2 && !unowned) return { question: null, settled: null,
+      note: 'Relay found no separate decisions to compare here.' };
+    const [anchor, ...rest] = witnesses.sort((a, b) => Number(!!a.decision?.delegateId) - Number(!!b.decision?.delegateId) || order(a.id, b.id));
+    return { settled, note: null, question: { ...this.blank(concern.id, concern.id, concern.label), id: digestOf('question', 'concern', concern.id),
+      ask: 'Do these places make different decisions about the same responsibility, or does nobody own it?',
+      subject: { type: 'concern', id: concern.id }, required: [anchor!], optional: rest,
+      owners: this.inventory.owners ? [...group.owners] : null } };
+  }
+
+  private blank(responsibilityId: string, anchorId: string, label: string) {
+    return { responsibilityId, anchorId, label: clip(label, 160), owners: null, rule: null, changes: [], instruction: null, partial: false,
+      subject: null, optional: [] };
+  }
+
+  private moduleQuestion(moduleId: string, partners: ReturnType<typeof changesOf>): Question {
+    const [first, ...rest] = this.modules.get(moduleId)!.values();
+    const node = this.graph.nodes.get(moduleId)!;
+    const moved = [first!, ...rest].flatMap(w => {
+      const partner = w.decision && !w.decision.delegateId ? partners.get(w.path) : undefined;
+      return partner ? [{ witnessId: w.id, responsibilityId: this.graph.homes.get(partner.path)!.id, partnerId: digestOf('partner', partner.path) }] : [];
+    });
+    const changes = moved.flatMap((left, i) => moved.slice(i + 1)
+      .filter(right => right.responsibilityId !== left.responsibilityId && right.partnerId !== left.partnerId)
+      .map((right): [Change, Change] => [left, right])).slice(0, PER_MODULE);
+    return { ...this.blank(moduleId, moduleId, node.label), id: digestOf('question', 'module', moduleId),
+      ask: 'What is this part of the project for, which layer is it in, and does it do unrelated jobs?',
+      subject: { type: 'module', id: moduleId }, required: [first!], optional: rest, changes,
+      owners: this.inventory.owners ? [...this.graph.ownerIds(moduleId).items] : null };
+  }
+
+  private ruleQuestion(key: string, found: Map<string, Candidate>): Question {
+    const [ruleId, fromId] = key.split(' ') as [string, string];
+    const owner = this.graph.nodes.get(ruleId)!;
+    const patterns = this.inventory.owners!.find(o => o.id === owner.ownerIds.items[0])!.protectedPatterns;
+    const [first, ...rest] = found.values();
+    return { ...this.blank(ruleId, fromId, owner.label), id: digestOf('question', 'rule', ruleId, fromId),
+      ask: 'Does this code do work that an approved job keeps to itself?', required: [first!], optional: rest,
+      rule: { id: ruleId, meaning: clip(`${owner.label} is the only part that may do this: ${patterns.join(', ') || 'work kept out of these folders'}`, 512) } };
+  }
+
+  private async docQuestions(recordsDir: string): Promise<Question[]> {
+    const questions: Question[] = [];
+    for (const { path, link } of this.links) {
+      const code = this.documented.get(path);
+      const text = code && await readDoc(recordsDir, link.doc, link.hash);
+      if (!code || !text) continue;
+      const lines = text.split('\n');
+      const startLine = lines.length - parseLivingDoc(link.doc, text).body.split('\n').length + link.line;
+      const span = { startLine, startColumn: 1, endLine: startLine, endColumn: (lines[startLine - 1]?.length ?? 0) + 1 };
+      const line = cut(lines, span);
+      if (!line?.includes(link.raw) || Buffer.byteLength(line) > WITNESS_BYTES || !safePayload([line, link.doc], this.secrets)) continue;
+      const id = digestOf('witness', link.doc, link.line, link.raw);
+      const said: Witness = { ...span, id, source: 'livingDoc', path: link.doc, docHash: link.hash, moduleId: code.moduleId, edgeIds: [], concernIds: [], decision: null };
+      questions.push({ ...this.blank(digestOf('document', link.doc), code.moduleId, link.responsibility ?? link.doc),
+        id: digestOf('question', 'doc', link.doc, link.line, link.raw), ask: 'Does this written instruction still match the code?',
+        required: [said, code], instruction: { id, contradicts: [code.id], meaning: clip(line, 512) } });
+    }
+    return questions;
+  }
+
+  /** The checks this map needs, in a stable order, and the notes for concerns that need none. */
+  async plan(recordsDir: string) {
+    const { graph } = this;
+    const questions = new Map<string, Question>();
+    const notes = new Map<string, string>();
+    const settled = new Map<string, NonNullable<RangePlan['settled']>>();
+    const areas: { id: string; kind: 'module' | 'concern' | 'doc'; candidateIds: string[] }[] = [];
+    const add = (id: string, kind: 'module' | 'concern' | 'doc', found: Question[]) => {
+      for (const q of found) questions.set(q.id, q);
+      if (found.length) areas.push({ id, kind, candidateIds: found.map(q => q.id) });
+    };
+    const partners = changesOf(graph, this.inventory);
+    for (const id of this.modules.keys()) add(id, 'module', [this.moduleQuestion(id, partners)]);
+    const broken = groupBy([...this.rules], ([key]) => key.split(' ')[0]!);
+    for (const concern of graph.concerns) {
+      const { question, settled: end, note } = this.concernQuestion(concern);
+      if (note) notes.set(concern.id, note);
+      if (end) settled.set(concern.id, end);
+      add(concern.id, 'concern', [...(question ? [question] : []), ...(broken.get(concern.id) ?? []).map(([key, found]) => this.ruleQuestion(key, found))]);
+    }
+    for (const q of await this.docQuestions(recordsDir)) add(q.anchorId, 'doc', [q]);
+    // Merge entries that share a place before freezing the order.
+    const labels = new Map([...graph.modules, ...graph.concerns].map(row => [row.id, row.label]));
+    const frozen = freezeAreas(areas).map(({ id, candidateIds }) => ({ id, label: labels.get(id)!,
+      ranges: pack(id, candidateIds.map(key => questions.get(key)!), settled.get(id) ?? null) }));
+    return { notes, areas: frozen, ranges: frozen.reduce((sum, area) => sum + area.ranges.length, 0) };
+  }
+
+  /** Places left out of the review because they may hold a secret, said on the map instead of dropped silently. */
+  *hiddenRecords(): Generator<RecordInput> {
+    for (const [id, count] of this.hidden) yield { family: 'fact', refs: [{ type: 'module', id }], value: {
+      id: digestOf('fact', 'hidden', id), group: 'gap', label: this.graph.nodes.get(id)!.label, ruleId: null, fromId: id, toId: null,
+      reason: `${count} ${count === 1 ? 'place was' : 'places were'} too long or may contain a password or key, so the review does not include them.`,
+      resolution: null, syntax: null, operation: null, ownerModuleId: null, actualTargetId: null, where: { items: [], total: 0, nextCursor: null } } };
+  }
+}
+
+export async function readDoc(recordsDir: string, path: string, hash: string): Promise<string | null> {
+  const bytes = await readFile(join(recordsDir, path)).catch(() => null);
+  return bytes && createHash('sha256').update(bytes).digest('hex') === hash ? bytes.toString('utf8') : null;
+}
+
+function* parts(question: Question): Generator<Question> {
+  if (question.optional.length <= PER_REQUEST) return yield question;
+  for (let at = 0, part = 0; at < question.optional.length; at += PER_REQUEST, part++) {
+    yield { ...question, id: digestOf(question.id, part), partial: true, optional: question.optional.slice(at, at + PER_REQUEST) };
+  }
+}
+
+function pack(areaId: string, questions: Question[], settled: RangePlan['settled']) {
+  const ranges: { id: string; plan: RangePlan }[] = [];
+  let held: Question[] = [];
   let bytes = 0;
-  for (let from = end - 1; from >= Math.max(0, end - MAX_GROUP_FILES); from -= 1) {
-    bytes += files[from]!.bytes;
-    if (bytes > sourceBytes) break;
-    const before = best[from]!;
-    const cut = from > 0 && parentOf(files[from - 1]!.path) === parentOf(files[from]!.path) ? 1 : 0;
-    const cost = { groups: before.groups + 1, cuts: before.cuts + cut, squares: before.squares + (end - from) ** 2, from };
-    if (!chosen || cheaper(cost, chosen)) chosen = cost;
+  const flush = () => {
+    if (held.length) ranges.push({ id: digestOf('range', areaId, held.map(q => q.id)), plan: { questions: held, settled } });
+    held = [];
+    bytes = 0;
+  };
+  for (const question of questions.flatMap(q => [...parts(q)])) {
+    const size = Buffer.byteLength(JSON.stringify(question));
+    if (held.length && bytes + size > RANGE_BYTES) flush();
+    held.push(question);
+    bytes += size;
   }
-  return chosen!;
+  flush();
+  return ranges;
 }
 
-/** Contiguous groups of a folder-ordered list. Every file must fit `sourceBytes` on its own. */
-function groupsOf(files: readonly PlanFile[], sourceBytes: number): PlanFile[][] {
-  const best: Cost[] = [{ groups: 0, cuts: 0, squares: 0, from: 0 }];
-  for (let end = 1; end <= files.length; end += 1) best.push(bestEndingAt(files, end, best, sourceBytes));
-  const groups: PlanFile[][] = [];
-  for (let end = files.length; end > 0; end = best[end]!.from) groups.push(files.slice(best[end]!.from, end));
-  return groups.reverse();
-}
-
-/** The deepest folder holding every file of a group, with its trailing slash. */
-function commonFolder(files: readonly PlanFile[]): string {
-  let folder = parentOf(files[0]!.path);
-  while (!files.every((file) => file.path.startsWith(folder))) folder = parentOf(folder.slice(0, -1));
-  return folder;
-}
-
-/** Such as `web/screens`: the part's folder name, then the group's folder inside it without a leading `src/`. */
-function labelOf(files: readonly PlanFile[], partPath: string | undefined): string {
-  const root = partPath === undefined || partPath === '.' ? '' : `${partPath}/`;
-  const folder = commonFolder(files);
-  const inside = (folder.startsWith(root) ? folder.slice(root.length) : folder).replace(/^src\//, '').slice(0, -1);
-  const label = [posix.basename(root), inside].filter(Boolean).join('/') || 'root';
-  // Leaves room for a split's number within the 120 characters a label may have.
-  return label.slice(-110);
-}
-
-/** Numbers the labels several groups share, in plan order. */
-function numbered(labels: readonly string[]): string[] {
-  const total = new Map<string, number>();
-  for (const label of labels) total.set(label, (total.get(label) ?? 0) + 1);
-  const seen = new Map<string, number>();
-  return labels.map((label) => {
-    if (total.get(label) === 1) return label;
-    const at = (seen.get(label) ?? 0) + 1;
-    seen.set(label, at);
-    return `${label} (${at})`;
-  });
-}
-
-function assertEveryFileOwnedOnce(readers: readonly { readonly files: readonly string[] }[], eligible: ReadonlySet<string>): void {
-  const owned = readers.flatMap((reader) => reader.files);
-  if (owned.length !== eligible.size || new Set(owned).size !== eligible.size || !owned.every((path) => eligible.has(path))) {
-    throw new Error('The Deep audit plan does not give every eligible file to exactly one Reader.');
+type Plan = Awaited<ReturnType<Planner['plan']>>;
+export function* planRecords({ areas }: Plan): Generator<RecordInput> {
+  for (const { id, label, ranges } of areas) {
+    const value: AuditArea = { id, label, state: 'pending', done: 0, total: ranges.length, reason: null };
+    yield { family: 'area', value };
+    for (const range of ranges) yield { family: 'range', scope: id, id: range.id, value: range.plan };
   }
-}
-
-function passesOf(split: readonly [string, PlanFile[][]][], { parts, mapDue }: PlanInput): AuditPass[] {
-  const pathOf = new Map(parts.map((part) => [part.id, part.path]));
-  const groups = split.flatMap(([partId, own]) => own.map((files) => ({ partId, files })));
-  const labels = numbered(groups.map(({ partId, files }) => labelOf(files, pathOf.get(partId))));
-  const readers = groups.map(({ partId, files }, at) => ({
-    kind: 'reader' as const, label: labels[at]!, partId: partId || null, files: files.map((file) => file.path),
-  }));
-  const partCount = split.filter(([partId]) => partId !== '').length;
-  return [
-    ...(mapDue ? [{ kind: 'map' as const }] : []),
-    ...readers,
-    ...(partCount >= MIN_SEAM_PARTS ? [{ kind: 'seams' as const }] : []),
-    { kind: 'structure' }, { kind: 'synthesis' },
-  ];
-}
-
-export function planDeepAudit(input: PlanInput): AuditPlan {
-  const paths = new Set(input.files.map((file) => posix.normalize(file.path)));
-  if (paths.size !== input.files.length) throw new Error('The same file is listed twice in the Deep audit inventory.');
-  const eligible = eligiblePaths(input.files);
-  if (eligible.size === 0) return { state: 'empty', chunks: 0, passes: [] };
-  if (!input.envelope.ok) return blocked(input.envelope.reason);
-  const { sourceBytes } = input.envelope;
-  const files = input.files.filter((file) => eligible.has(file.path));
-  const oversized = oversizedFileProblem(files, sourceBytes);
-  if (oversized) return blocked(oversized);
-  const byPart = partitions(files);
-  const split = byPart.map(([partId, own]): [string, PlanFile[][]] => [partId, groupsOf(own, sourceBytes)]);
-  const chunks = split.reduce((sum, [, own]) => sum + own.length, 0);
-  const passes = passesOf(split, input);
-  assertEveryFileOwnedOnce(passes.flatMap((pass) => (pass.kind === 'reader' ? [pass] : [])), eligible);
-  return { state: 'ready', chunks, passes };
 }

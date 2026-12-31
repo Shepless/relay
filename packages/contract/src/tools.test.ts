@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { ALWAYS_LOAD_META, alwaysLoads, authorizeTool, engineToServer, mcpInstructions, LEAD_PARITY_EXCEPTIONS, roleSchema, RPC_CATALOG, serverToEngine, TOOL_REGISTRY, validateToolArgs, type JsonSchema, type ToolSession } from './index';
 import { actionSchema, actionsOf, TOOL_SCHEMAS } from './tool-schemas';
@@ -10,6 +8,7 @@ const LOOK_ONLY = ['ai_tools', 'architecture_read', 'chat_history', 'efficiency_
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
+  'architecture configure', 'architecture ignore', 'architecture reopen', 'architecture resolve', 'architecture resume',
   'chat delete', 'chat fix_checks', 'command_run', 'files cleanup', 'files delete', 'integration mcp_remove', 'integration remove', 'milestone release', 'milestone remove', 'project remove', 'project save_owners', 'project set_host_access',
   'release decide', 'remote_workers approve_join', 'remote_workers pair', 'remote_workers setup_over_ssh', 'slice remove', 'slice_run settle', 'subscription remove', 'workflow remove', 'workflow settle_gate',
   'workspace discard', 'workspace hand_off',
@@ -81,14 +80,8 @@ test('removing a milestone, slice, file or project, and the other owner cards, n
   }
 });
 
-test('every tool has an audience, and the registry imports only the contract\'s own modules', () => {
+test('every tool has an audience', () => {
   expect(tools.filter(([, tool]) => tool.audiences.length === 0).map(([name]) => name)).toEqual([]);
-
-  for (const file of ['tools.ts', 'tool-schemas.ts']) {
-    const from = [...readFileSync(join(import.meta.dirname, file), 'utf8').matchAll(/^import .* from '(.*)';$/gm)].map((match) => match[1]);
-    expect(from.length, file).toBeGreaterThan(0);
-    expect(from.filter((path) => !path?.startsWith('./')), file).toEqual([]);
-  }
 });
 
 test('every tool names its fields, and a tool whose fields are all optional takes none and refuses any it does not name', () => {
@@ -308,11 +301,25 @@ test('the GitHub tools take every action the screens offer, with the same bounds
   ] as const) expect(validateToolArgs(name, args), `${name} ${JSON.stringify(args)}`).not.toBeNull();
 });
 
-test('both Architecture tools take only the 7, 30 and 90 day windows', () => {
-  for (const [name, args] of [['architecture_read', {}], ['architecture', { action: 'scan' }]] as const) {
-    for (const windowDays of [7, 30, 90]) expect(validateToolArgs(name, { ...args, windowDays })).toBeNull();
-    for (const windowDays of [14, 45]) expect(validateToolArgs(name, { ...args, windowDays })).toContain(`windowDays: expected one of 7, 30, 90, got ${windowDays}`);
-  }
+test('both Architecture tools mirror the System Architecture audit operations and require owner approval for settings and issue decisions', () => {
+  const snapshot = 'a'.repeat(64);
+  const id = 'b'.repeat(64);
+  const fixRef = 'c'.repeat(40);
+  expect(validateToolArgs('architecture_read', {})).toBeNull();
+  expect(validateToolArgs('architecture_read', { op: 'map', snapshot, limit: 10 })).toBeNull();
+  expect(validateToolArgs('architecture_read', { op: 'detail', snapshot, id })).toBeNull();
+  expect(validateToolArgs('architecture_read', { op: 'map', snapshot, limit: 51 })).toContain('limit: expected 50 or less');
+  expect(validateToolArgs('architecture', { action: 'configure', expectedRev: 0, enabled: true, afterMilestone: false })).toBeNull();
+  expect(validateToolArgs('architecture', { action: 'run', expectedRev: 0 })).toBeNull();
+  expect(validateToolArgs('architecture', { action: 'pause', runId: 'r1', expectedRev: 1 })).toBeNull();
+  expect(validateToolArgs('architecture', { action: 'resume', runId: 'r1', expectedRev: 1 })).toBeNull();
+  expect(validateToolArgs('architecture', { action: 'cancel', runId: 'r1', expectedRev: 1 })).toBeNull();
+  expect(validateToolArgs('architecture', { action: 'ignore', id, expected: { rev: 1, snapshot, status: 'open' }, reason: 'Later', expiresOn: '2027-01-15' })).toBeNull();
+  expect(validateToolArgs('architecture', { action: 'resolve', id, expected: { rev: 1, snapshot, status: 'open' }, reason: 'Fixed', fixRef })).toBeNull();
+  expect(validateToolArgs('architecture', { action: 'reopen', id, expected: { rev: 2, snapshot, status: 'ignored' } })).toBeNull();
+  expect(validateToolArgs('architecture', { action: 'scan' })).not.toBeNull();
+  expect(authorizeTool('architecture', { role: 'chat' }).ok).toBe(false);
+  expect(authorizeTool('architecture', { role: 'worker' }).ok).toBe(false);
 });
 
 test('every tool has a title and complete MCP hints, every parameter a description, and only tools reaching past Relay\'s records are open-world', () => {

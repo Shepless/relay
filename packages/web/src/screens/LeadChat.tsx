@@ -860,13 +860,12 @@ interface OpenedStep {
 }
 
 /** What a chat's Architecture review card can do. */
-function useArchitectureReview(socket: RelaySocket, projectId: string): ArchitectureReviewActions {
+function useArchitectureReview(_socket: RelaySocket, projectId: string): ArchitectureReviewActions {
   return useMemo(
     () => ({
-      cancel: () => socket.call('architecture.act', { op: 'cancel' }, projectId),
       open: () => navigate(projectHref(projectId, 'architecture', { mode: 'architecture' })),
     }),
-    [socket, projectId],
+    [projectId],
   );
 }
 

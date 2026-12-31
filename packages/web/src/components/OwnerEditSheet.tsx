@@ -29,6 +29,8 @@ export interface OwnerActions {
 interface Props extends OwnerActions {
   initial: SubsystemOwner | null;
   draft: { rev: number; base: string; rows: SubsystemOwner[] } | undefined;
+  /** Why this module is being suggested, when the owner didn’t start the edit here. */
+  note?: string | undefined;
   onStage: (proposal: Proposal) => void;
   onClose: (saved?: boolean) => void;
   returnFocus: () => void;
@@ -147,7 +149,7 @@ function prepare(row: Props['initial'], basis: Pick<Props['saved'], 'rev' | 'bas
   return { index, existing, current, proposal, missing, invalid, title };
 }
 
-export function OwnerEditSheet({ initial, draft, saved, disabled, onStage, onPreview, onLookup, onSave, onClose, returnFocus }: Props) {
+export function OwnerEditSheet({ initial, draft, note, saved, disabled, onStage, onPreview, onLookup, onSave, onClose, returnFocus }: Props) {
   const [row, setRow] = useState(initial);
   const [basis, setBasis] = useState(draft ?? saved);
   const [conflict, setConflict] = useState(false);
@@ -266,6 +268,7 @@ export function OwnerEditSheet({ initial, draft, saved, disabled, onStage, onPre
     onCloseAutoFocus={e => { e.preventDefault(); returnFocus(); }}
     footer={footer()}>
     <div className="space-y-3 px-4 pb-4 text-sm wrap-anywhere md:px-6">
+      {note && <p>{note}</p>}
       {warning()}
       {body()}
       {errors()}

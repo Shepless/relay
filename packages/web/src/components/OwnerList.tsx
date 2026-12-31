@@ -1,6 +1,7 @@
 import { ENGINEERING_LIMITS, type SubsystemOwner } from '@relay-v3/contract';
 import { useEffect, useRef, useState } from 'react';
 import { editable, outside, OwnerEditSheet, type OwnerActions } from './OwnerEditSheet';
+import type { OwnerDraft } from './owner-draft-handoff';
 import { mintKey } from './quick-task-state';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
@@ -8,16 +9,35 @@ import { Icon } from './relay/Icon';
 import { FlatGroup, FlatList, FlatListRow } from './relay/Panel';
 
 type Draft = { rev: number; base: string; rows: SubsystemOwner[] };
-type Editor = { row: SubsystemOwner | null; trigger: HTMLElement };
+type Editor = { row: SubsystemOwner | null; trigger: HTMLElement | null; note?: string };
 interface Props extends OwnerActions {
   onDraft: (signal: AbortSignal) => Promise<{ hasCode: boolean | null; rows: readonly SubsystemOwner[] }>;
+  /** An area an Architecture issue proposes to protect. It opens in the editor once nothing else is being edited. */
+  handoff?: OwnerDraft | null;
+  onHandoffDone?: () => void;
+}
+
+/** The proposal as an edit to the module that already owns the job, or as a new module. */
+function proposed({ ownerId, job, path, pattern }: OwnerDraft, rows: readonly SubsystemOwner[]): SubsystemOwner {
+  const owner = rows.find(row => row.id === ownerId);
+  if (!owner) return { id: mintKey(), job, paths: [path], protectedPatterns: pattern ? [pattern] : [], pureRoots: [] };
+  const patterns = owner.protectedPatterns;
+  return { ...editable(owner), paths: owner.paths.includes(path) ? owner.paths : [...owner.paths, path],
+    protectedPatterns: !pattern || patterns.includes(pattern) ? patterns : [...patterns, pattern] };
+}
+
+function handoffNote({ pattern, base, ownersRev }: OwnerDraft, saved: OwnerActions['saved']) {
+  return ['Suggested by an Architecture issue. Nothing is saved until you approve it.',
+    !pattern && 'Relay couldn’t suggest a call or import to protect. Add one below.',
+    (ownersRev !== saved.rev || base !== saved.base) && 'Your code or modules have changed since that check, so look over the details first.',
+  ].filter(Boolean).join(' ');
 }
 
 function waitingForCode({ base, configured }: OwnerActions['saved'], emptyBase?: string) {
   return !base || (!configured && emptyBase === base);
 }
 
-export function OwnerList({ onDraft, ...actions }: Props) {
+export function OwnerList({ onDraft, handoff, onHandoffDone, ...actions }: Props) {
   const { saved, disabled } = actions;
   const [draft, setDraft] = useState<Draft>();
   const [editor, setEditor] = useState<Editor>();
@@ -31,7 +51,13 @@ export function OwnerList({ onDraft, ...actions }: Props) {
   const locked = disabled || scanning || deferred;
   const rows = draft?.rows ?? saved.rows;
 
+  // The editor on screen is never replaced: the proposal waits until it closes, then joins any draft list.
+  useEffect(() => {
+    if (handoff && !editor && !locked) setEditor({ row: proposed(handoff, rows), trigger: null, note: handoffNote(handoff, saved) });
+  }, [handoff, editor, locked, rows, saved]);
+
   function close(committed = false) {
+    if (editor?.note) onHandoffDone?.();
     if (committed) setDraft(undefined);
     setEditor(undefined);
   }
@@ -111,10 +137,10 @@ export function OwnerList({ onDraft, ...actions }: Props) {
           })}
         </FlatList>
       </FlatGroup>}
-      {editor && <OwnerEditSheet {...actions} initial={editor.row} draft={draft}
+      {editor && <OwnerEditSheet {...actions} initial={editor.row} draft={draft} note={editor.note}
         onStage={({ expectedRev, base, rows }) => setDraft({ rev: expectedRev, base, rows })}
         onClose={close}
-        returnFocus={() => (editor.trigger.isConnected ? editor.trigger : heading.current)?.focus()} />}
+        returnFocus={() => (editor.trigger?.isConnected ? editor.trigger : heading.current)?.focus()} />}
     </section>
   );
 }

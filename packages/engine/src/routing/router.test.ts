@@ -1,6 +1,6 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, isModelStepType, type QuotaWindow, type StepSlotConfig, type Workflow } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { architectureDeepRoutes, architectureRoute, preflight, routeLead, routeStep, type Availability } from '../index';
+import { architectureRoute, preflight, routeLead, routeStep, type Availability } from '../index';
 import { AGY_SONNET, GEMINI, GPT, host, OPUS, SONNET, step, subscription } from './fixture';
 
 /** Feature with the given build, review and repair slots; its disabled knowledge step lists a retired model. */
@@ -137,58 +137,14 @@ test('a review route that failed to run is skipped outright, even by a later slo
 
 test('Architecture waits for settings and inherits Lead only when the pick is unset', () => {
   const { catalog, subscriptions } = host([SONNET, OPUS, GPT], { codex: 100 }, [GEMINI]);
-  const route = (settings: { architectureModel?: StepSlotConfig | null; architectureDeepModel?: StepSlotConfig | null }, depth: 'fast' | 'deep') =>
-    architectureRoute({ config: { settings: { leadDefault: OPUS, ...settings } }, workflows: { catalog }, quota: { subscriptions } }, depth);
+  const route = (settings: { architectureModel?: StepSlotConfig | null }) =>
+    architectureRoute({ config: { settings: { leadDefault: OPUS, ...settings } }, workflows: { catalog }, quota: { subscriptions } });
 
-  expect(architectureRoute({ config: null, workflows: { catalog }, quota: { subscriptions } }, 'fast')).toBeNull();
-  expect(route({ architectureModel: null }, 'fast')).toEqual(OPUS);
-  expect(route({}, 'deep')).toEqual(OPUS);
-  expect(route({ architectureModel: SONNET, architectureDeepModel: GPT }, 'fast')).toEqual(SONNET);
-  // over quota is still the owner's pick: never silently swapped
-  expect(route({ architectureModel: SONNET, architectureDeepModel: GPT }, 'deep')).toEqual(GPT);
-  expect(route({ architectureModel: SONNET }, 'deep')).toEqual(SONNET);
-  expect(route({ architectureModel: SONNET, architectureDeepModel: GEMINI }, 'deep')).toEqual(GEMINI);
-  expect(route({ architectureModel: GEMINI }, 'fast')).toEqual(GEMINI);
-});
-
-/** A Deep audit's pair over a host where Codex is over quota, one Claude model is retired and no `gone` subscription exists. */
-const RETIRED: StepSlotConfig = { runner: 'claude', model: 'retired-1' };
-function deepPair(settings: Partial<Record<'architectureModel' | 'architectureDeepModel' | 'architectureReaderModel', StepSlotConfig>>, overrides?: Parameters<typeof architectureDeepRoutes>[1]) {
-  const { catalog, subscriptions, now } = host([OPUS, SONNET, GPT], { codex: 100 }, [RETIRED]);
-  return architectureDeepRoutes({ config: { settings: { leadDefault: OPUS, ...settings } }, workflows: { catalog }, quota: { subscriptions }, now }, overrides);
-}
-
-test('a Deep audit Code Reader is its own saved pick, else the whole resolved Architect, its override included', () => {
-  const pinned = (architect: StepSlotConfig, reader: StepSlotConfig) => ({ kind: 'pinned', architect, reader });
-  const effortful: StepSlotConfig = { ...SONNET, effort: 'high' };
-
-  expect(deepPair({})).toEqual(pinned(OPUS, OPUS));
-  expect(deepPair({ architectureModel: effortful })).toEqual(pinned(effortful, effortful));
-  expect(deepPair({ architectureModel: SONNET, architectureDeepModel: effortful })).toEqual(pinned(effortful, effortful));
-  expect(deepPair({ architectureDeepModel: OPUS }, { architectModel: effortful })).toEqual(pinned(effortful, effortful));
-  expect(deepPair({ architectureReaderModel: SONNET })).toEqual(pinned(OPUS, SONNET));
-  // only the legacy Reader inherits when its saved model is retired
-  expect(deepPair({ architectureDeepModel: GPT })).toEqual(pinned(GPT, GPT));
-  expect(deepPair({ architectureReaderModel: GPT })).toEqual(pinned(OPUS, GPT));
-  expect(deepPair({ architectureReaderModel: RETIRED })).toEqual(pinned(OPUS, OPUS));
-  const missing = { runner: 'gone', model: 'haiku' };
-  expect(deepPair({ architectureDeepModel: missing, architectureReaderModel: missing })).toEqual(pinned(missing, missing));
-  expect(deepPair({ architectureReaderModel: GPT }, { readerModel: SONNET })).toEqual(pinned(OPUS, SONNET));
-
-  const saved = { ...SONNET };
-  const pair = deepPair({ architectureDeepModel: saved });
-  saved.model = 'edited-mid-run';
-  expect(pair).toEqual(pinned(SONNET, SONNET));
-  expect(Object.isFrozen(pair) && pair.kind === 'pinned' && Object.isFrozen(pair.architect) && Object.isFrozen(pair.reader)).toBe(true);
-});
-
-test('a Deep audit override that cannot run fails with why instead of running on another model', () => {
-  const missing: StepSlotConfig = { runner: 'gone', model: 'haiku' };
-  for (const [slot, why] of [[missing, 'Unknown subscription'], [RETIRED, 'unavailable'], [GPT, 'over_quota']] as const) {
-    expect(deepPair({}, { architectModel: slot })).toEqual({ kind: 'unavailable', reason: expect.stringMatching(`Deep Architect.*${why}`) });
-    expect(deepPair({}, { readerModel: slot })).toEqual({ kind: 'unavailable', reason: expect.stringMatching(`Deep Code Reader.*${why}`) });
-  }
-  const signedOut = host([OPUS]);
-  expect(architectureDeepRoutes({ config: null, workflows: { catalog: signedOut.catalog }, quota: { subscriptions: signedOut.subscriptions }, now: 0 }, { readerModel: GPT }))
-    .toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('Deep Code Reader') });
+  expect(architectureRoute({ config: null, workflows: { catalog }, quota: { subscriptions } })).toBeNull();
+  expect(route({ architectureModel: null })).toEqual(OPUS);
+  expect(route({})).toEqual(OPUS);
+  expect(route({ architectureModel: SONNET })).toEqual(SONNET);
+  // over quota or unavailable is still the owner's pick: never silently swapped
+  expect(route({ architectureModel: GPT })).toEqual(GPT);
+  expect(route({ architectureModel: GEMINI })).toEqual(GEMINI);
 });

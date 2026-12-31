@@ -35,7 +35,7 @@ import { idOf, optionalText } from './pipeline-tools';
 import type { ToolCaller, ToolHandler } from './server';
 
 type Args = Readonly<Record<string, unknown>>;
-type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.resolve' | 'pipeline.retry' | 'release.decide' | 'chat.end' | 'chat.inbox' | 'files.delete' | 'files.cleanup' | 'git.workspace'>;
+type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.resolve' | 'pipeline.retry' | 'release.decide' | 'chat.end' | 'chat.inbox' | 'files.delete' | 'files.cleanup' | 'git.workspace' | 'architecture.act'>;
 
 interface ApprovalPlaces {
   readonly conn: SqlConnection;
@@ -1013,6 +1013,77 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       },
       run: async (args) => (await bridge.host('integrations.mcp', { op: 'remove', id: text(args, 'serverId') }), 'removed'),
     },
+    'architecture.configure': {
+      card: (args) => {
+        const parsed = RPC_CATALOG['architecture.act'].input.parse({ op: 'configure', ...args });
+        const enabled = 'enabled' in parsed ? parsed.enabled : false;
+        const afterMilestone = 'afterMilestone' in parsed ? parsed.afterMilestone : false;
+        return {
+          title: enabled
+            ? `Turn on System Architecture${afterMilestone ? ' with milestone reviews' : ''}?`
+            : 'Turn off System Architecture for this project?',
+          detail: note(`Revision ${args.expectedRev}. Enabled: ${enabled ? 'yes' : 'no'}. Review after milestones: ${afterMilestone ? 'yes' : 'no'}.`),
+          approveLabel: enabled ? 'Save settings' : 'Turn off',
+        };
+      },
+      run: async (args) => {
+        const out = await pipeline['architecture.act'](RPC_CATALOG['architecture.act'].input.parse({ op: 'configure', ...args }));
+        return `saved (revision ${out.op === 'configure' ? out.result.configRev : 'updated'})`;
+      },
+    },
+    'architecture.resume': {
+      card: (args) => ({
+        title: 'Resume the paused System Architecture review?',
+        detail: note(`Run ${String(args.runId)} (revision ${String(args.expectedRev)}). Resuming may use model allowance for remaining areas.`),
+        approveLabel: 'Resume review',
+      }),
+      run: async (args) => {
+        const out = await pipeline['architecture.act'](RPC_CATALOG['architecture.act'].input.parse({ op: 'resume', ...args }));
+        return out.op === 'resume' ? `resumed (${out.result.state})` : 'resumed';
+      },
+    },
+    'architecture.ignore': {
+      card: (args) => {
+        const expected = args.expected as { rev: number; snapshot: string; status: string };
+        return {
+          title: 'Ignore this System Architecture issue?',
+          detail: note(`Reason: ${String(args.reason)}\nExpires on: ${String(args.expiresOn)} (UTC)\nIssue revision: ${expected.rev}`),
+          approveLabel: 'Ignore issue',
+        };
+      },
+      run: async (args) => {
+        const out = await pipeline['architecture.act'](RPC_CATALOG['architecture.act'].input.parse({ op: 'ignore', ...args }));
+        return out.op === 'ignore' ? `ignored until ${String(args.expiresOn)}` : 'ignored';
+      },
+    },
+    'architecture.resolve': {
+      card: (args) => {
+        const expected = args.expected as { rev: number; snapshot: string; status: string };
+        return {
+          title: 'Mark this System Architecture issue resolved?',
+          detail: note(`Reason: ${String(args.reason)}\nFix commit: ${String(args.fixRef)}\nIssue revision: ${expected.rev}`),
+          approveLabel: 'Mark resolved',
+        };
+      },
+      run: async (args) => {
+        const out = await pipeline['architecture.act'](RPC_CATALOG['architecture.act'].input.parse({ op: 'resolve', ...args }));
+        return out.op === 'resolve' ? `resolved at ${String(args.fixRef).slice(0, 7)}` : 'resolved';
+      },
+    },
+    'architecture.reopen': {
+      card: (args) => {
+        const expected = args.expected as { rev: number; snapshot: string; status: string };
+        return {
+          title: 'Reopen this System Architecture issue?',
+          detail: note(`Current status: ${expected.status}\nIssue revision: ${expected.rev}`),
+          approveLabel: 'Reopen issue',
+        };
+      },
+      run: async (args) => {
+        const out = await pipeline['architecture.act'](RPC_CATALOG['architecture.act'].input.parse({ op: 'reopen', ...args }));
+        return out.op === 'reopen' ? 'reopened' : 'reopened';
+      },
+    },
   };
 }
 
@@ -1104,9 +1175,10 @@ function claim(payloads: ItemPayloads, id: number, at: number, only?: ReadonlySe
 }
 
 function claimAnswer(approval: PendingApproval) {
-  return keyOf(approval) === 'project.save_owners'
-    ? 'Save unconfirmed. Check the current modules and ask Lead for a fresh proposal if needed.'
-    : approval.approveLabel;
+  if (keyOf(approval) === 'project.save_owners') {
+    return 'Save unconfirmed. Check the current modules and ask Lead for a fresh proposal if needed.';
+  }
+  return 'Action unconfirmed. Check the current state before trying again.';
 }
 
 /** What running an approved action did, or why it failed. */

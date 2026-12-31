@@ -7,8 +7,9 @@ import { EventDispatcher } from './dispatcher';
 import type { Subscription } from './subscription';
 
 const fact = { kind: 'release.shipped', subject: 'r', occurrence: 'ship', occurredAt: 0, schemaVersion: 1, payload: {} } as const;
+const reached = { ...fact, kind: 'milestone.target_reached' } as const;
 const trigger = { listener: 'trigger:release_shipped', destination: 't', configRevision: 1 } as const;
-const audit = { ...trigger, listener: 'audit:release_shipped', destination: 'a' } as const;
+const audit = { ...trigger, listener: 'audit:milestone_completed', destination: 'a' } as const;
 const revision = () => 1;
 const deliver = () => 'delivered' as const;
 
@@ -57,7 +58,10 @@ test('a blocked listener leaves the writer and sibling free, then loses acceptan
     [audit.listener, { revision, prepare: async () => deliver }],
   ]);
   await vi.advanceTimersByTimeAsync(0);
-  conn.transaction(() => store.record(fact, [trigger, audit]));
+  conn.transaction(() => {
+    store.record(fact, [trigger]);
+    store.record(reached, [audit]);
+  });
   expect(signals).toHaveLength(0);
   await vi.advanceTimersByTimeAsync(0);
   expect(receipt('a')?.state).toBe('delivered');
@@ -68,12 +72,12 @@ test('a blocked listener leaves the writer and sibling free, then loses acceptan
   releases[0]!();
   await Promise.resolve();
   expect(receipt()).toMatchObject({ state: 'claimed', attempts: 2 });
-  expect(count()).toBe(1);
+  expect(count()).toBe(2);
   const drained = dispatcher.drain();
   releases[1]!();
   await drained;
   expect(receipt()?.state).toBe('delivered');
-  expect(count()).toBe(2);
+  expect(count()).toBe(3);
   expect(vi.getTimerCount()).toBe(0);
 });
 
@@ -81,7 +85,7 @@ test('restart recovers a lost claim, backs off failed local writes and stops at 
   const { conn, store, start, restart, receipt, count } = setup(ctx);
   conn.transaction(() => {
     store.record(fact, [trigger]);
-    store.record({ ...fact, occurrence: 'unknown', schemaVersion: 2 }, [audit]);
+    store.record({ ...reached, occurrence: 'unknown', schemaVersion: 2 }, [audit]);
     store.claim(store.due(trigger.listener, 0)[0]!, 0, 1);
   });
   const recovered = restart();

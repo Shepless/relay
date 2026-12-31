@@ -14,7 +14,7 @@ import { reviewChunks, windowOf } from './reviewer';
 type Options = Parameters<typeof reviewChunks<string>>[0];
 type Journal = Options['journal'];
 type Checkpoint = ReturnType<Journal['read']>;
-type Range = NonNullable<ReturnType<Journal['next']>>;
+type Range = Extract<Awaited<ReturnType<Journal['next']>>, { prompt: string }>;
 const cleanups: (() => void)[] = [];
 afterEach(() => {
   vi.restoreAllMocks();

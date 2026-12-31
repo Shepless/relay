@@ -358,98 +358,50 @@ test('mobile renders FlatList -> Trigger DrillPage -> Run DrillPage -> Back -> B
   expect(document.querySelector('[data-slot="detail-header"]')).toBeNull();
 });
 
-const AUDIT = { autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, lastReviewedAt: NOW - 3_600_000, lastDepth: 'deep', active: true };
-/** What a scan answers: a map with nothing on it. */
-const SCANNED = {
-  enabled: true, autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, hasSnapshot: true, commitSha: 'abc1234', reviewCommitId: null, historyUnavailable: false,
-  hasBuildHistory: false, truncated: false, windowDays: 30, scannedAt: NOW, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0, troubleCount: 0,
-  watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [],
-  systemSummary: null, review: null, parts: [], links: [], tiers: [], roles: [], flows: [], patterns: [], coChangeGroups: [], findings: [], history: [],
-  patternSummary: { goodCount: 0, rethinkCount: 0, mixedCount: 0, totalCount: 0 },
-  checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
-};
-const PLAN = {
-  state: 'confirm', planId: 'a'.repeat(64), reason: null, commitSha: 'abc1234', sourceBytes: 1000, files: 900, chunks: 12, savedChunks: 0, readerStarts: 12, architectStarts: 1,
-  maxParallel: 4, maxChunks: 32, automaticMaxChunks: 8, architect: null, reader: null,
-};
 const REMINDER = { reminderId: 'rem-1', sessionId: SESSION, sessionTitle: 'Ship notes', note: 'Report back', cron: null, dueAt: NOW + 3_600_000, enabled: true, fireCount: 0, lastFiredAt: null };
 
-test('the audit schedule switches modes, days, times and events, runs Deep and links to Architecture; a pending reminder opens its chat or is cancelled', async () => {
+test('the System Architecture review toggles milestone mode, runs a check and links to Architecture; a pending reminder opens its chat or is cancelled', async () => {
   const screen = render();
+  const auditHead = {
+    snapshot: 'a'.repeat(64), rev: 1, asOf: NOW, nextExpiry: null,
+    enabled: true, afterMilestone: true, configRev: 3, upgradeNotice: 'The previous schedule was retired. Reviews now start manually.',
+    budget: { seconds: 600, inputBytes: 1_000_000, outputBytes: 256_000 },
+    branch: 'main', commitSha: null, currentTarget: null, stale: null,
+    mapRunId: null, scannedAt: null, lastCompleteRunId: null,
+    ownersConfigured: false, ownersRev: 0, ownerBase: null,
+    counts: { issues: null, boundaryBreaks: null, uncoveredFolders: null },
+    needsRecheck: 0,
+    coverage: {
+      inventory: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+      references: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+      rules: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+      folders: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+      docs: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+      history: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+    },
+    progress: null,
+  };
+  const schedule = { afterMilestone: true, active: true, lastCompleteRunId: null, upgradeNotice: auditHead.upgradeNotice };
   await screen.show('projectWorkflows', WORKFLOWS);
-  await screen.show('triggers', { triggers: [], unreadCount: 0, architectureSchedule: AUDIT, reminders: [{ ...REMINDER, note: '## **Check**\n#42 merged?' }] });
-  expect(heading()).toBe('Architecture Deep Audit');
-  expect(document.body.textContent).toContain('After merges');
-  expect(document.body.textContent).not.toContain('code groups');
-  const pick = (aria: string, label: string) => {
-    const enter = (element: Element) => act(() => { element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
-    enter(document.querySelector(`[aria-label="${aria}"]`) as Element);
-    enter(Array.from(document.querySelectorAll('[role="option"]')).find((each) => each.textContent === label) as Element);
-  };
-  const reminders = [{ ...REMINDER, note: '## **Check**\n#42 merged?' }];
-  // Each save answers, then the engine pushes the schedule it stored, as the live view does.
-  const save = async (schedule: object, nextRunAt: number | null = null) => {
-    await screen.answer('architecture.act', SCANNED);
-    await screen.show('triggers', { triggers: [], unreadCount: 0, architectureSchedule: { ...AUDIT, schedule, nextRunAt }, reminders });
-  };
-  const time = () => document.querySelector<HTMLInputElement>('input[aria-label="Audit time (UTC)"]')!;
-  const typeTime = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(time(), value);
-    time().dispatchEvent(new Event('input', { bubbles: true }));
+  await screen.show('triggers', { triggers: [], unreadCount: 0, architectureSchedule: schedule, reminders: [{ ...REMINDER, note: '## **Check**\n#42 merged?' }] });
+  await screen.answer('architecture.get', {
+    op: 'summary', head: auditHead,
+    data: {
+      layers: [
+        { id: 'interface', label: 'UI / Interface', order: 0, moduleCount: 0 },
+        { id: 'core', label: 'Logic / Core', order: 1, moduleCount: 0 },
+        { id: 'data', label: 'Storage / Data', order: 2, moduleCount: 0 },
+        { id: 'external', label: 'Infrastructure / External', order: 3, moduleCount: 0 },
+        { id: 'unknown', label: 'Unclassified', order: 4, moduleCount: 0 },
+      ],
+      rootId: null, moduleCount: 0, edgeCount: 0, concernCount: 0,
+    },
   });
-  const leave = () => act(() => { time().dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
-  const weekly = { mode: 'weekly', dayOfWeek: 0, hour: 3, minute: 0 };
-  pick('Deep audit schedule', 'Weekly');
-  await save(weekly, Date.UTC(2026, 11, 13, 3));
-  expect(document.body.textContent).toContain('Weekly on Sunday at 03:00 UTC · next 2026-12-13 03:00 UTC');
-  pick('Audit day', 'Wednesday');
-  await save({ ...weekly, dayOfWeek: 3 });
-  // Typing a time saves nothing until the field is left, and leaving it unchanged saves nothing either.
-  typeTime('04:15');
-  expect(screen.calls('architecture.act')).toHaveLength(2);
-  leave();
-  await save({ ...weekly, dayOfWeek: 3, hour: 4, minute: 15 });
-  expect(time().disabled).toBe(false);
-  leave();
-  // A refused time goes back to the saved one.
-  typeTime('05:00');
-  leave();
-  await screen.fail('architecture.act', 'Engine is busy');
-  expect(time().value).toBe('04:15');
-  expect(document.body.textContent).toContain('Not changed');
-  pick('Deep audit schedule', 'Daily');
-  await save({ mode: 'daily', hour: 2, minute: 0 });
-  expect(document.body.textContent).toContain('Daily at 02:00 UTC');
-  pick('Deep audit schedule', 'After an event');
-  await save({ mode: 'event', event: 'after_merge' });
-  pick('Audit event', 'After a release ships');
-  await save({ mode: 'event', event: 'release_shipped' });
-  expect(document.body.textContent).toContain('After each release');
-  pick('Audit event', 'After a milestone finishes');
-  await save({ mode: 'event', event: 'milestone_completed' });
-  expect(document.body.textContent).toContain('After each milestone');
-  pick('Deep audit schedule', 'Manual only');
-  await save({ mode: 'manual' });
-  expect(document.body.textContent).toContain('Manual only');
-  await screen.answer('architecture.get', { ...SCANNED, deepPlan: { ...PLAN, planId: null, reason: 'This one needs 12 groups.' } });
-  expect(document.body.textContent).toContain('needs 12 groups');
-  click('Run Deep now');
-  expect(screen.calls('architecture.act').map((call) => call.input)).toEqual([
-    { op: 'setSchedule', schedule: weekly },
-    { op: 'setSchedule', schedule: { ...weekly, dayOfWeek: 3 } },
-    { op: 'setSchedule', schedule: { ...weekly, dayOfWeek: 3, hour: 4, minute: 15 } },
-    { op: 'setSchedule', schedule: { ...weekly, dayOfWeek: 3, hour: 5, minute: 0 } },
-    { op: 'setSchedule', schedule: { mode: 'daily', hour: 2, minute: 0 } },
-    { op: 'setSchedule', schedule: { mode: 'event', event: 'after_merge' } },
-    { op: 'setSchedule', schedule: { mode: 'event', event: 'release_shipped' } },
-    { op: 'setSchedule', schedule: { mode: 'event', event: 'milestone_completed' } },
-    { op: 'setSchedule', schedule: { mode: 'manual' } },
-    { op: 'planDeep' },
-  ]);
-  await screen.answer('architecture.act', { ...SCANNED, deepPlan: PLAN });
-  expect(screen.calls('architecture.act')).toHaveLength(10);
-  click('Start Deep audit', sheet() as HTMLElement);
-  expect(screen.calls('architecture.act').at(-1)?.input).toEqual({ op: 'analyze', depth: 'deep', planId: PLAN.planId });
+  expect(heading()).toBe('System Architecture Review');
+  expect(document.body.textContent).toContain('After each milestone completes');
+  expect(document.body.textContent).toContain('The previous schedule was retired.');
+  click('Run check');
+  expect(screen.calls('architecture.act').at(-1)?.input).toEqual({ op: 'run', expectedRev: 3 });
   await press(rows()[1]);
   expect(document.body.textContent).toContain('Check\n#42 merged?');
   expect(document.body.textContent).toContain('Once · next 2026-12-10 02:00 UTC');

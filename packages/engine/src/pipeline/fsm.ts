@@ -227,17 +227,6 @@ function events(conn: SqlConnection, blobs: Blobs): DomainEventsStore {
   return new DomainEventsStore(conn, blobs instanceof BlobStore ? blobs : new BlobStore(tmpdir(), 0));
 }
 
-// recordOutcome owns the standalone Quick fact and its Lead receipt. Attach the audit
-// to that same occurrence before the completion transaction can commit.
-function subscribeQuick(conn: SqlConnection, sliceId: string, runId: string): void {
-  const [audit] = auditTargets(conn, 'after_merge');
-  if (!audit) return;
-  conn.prepare(`INSERT INTO event_deliveries (event_id, listener, destination, config_revision, due_at)
-    SELECT event_id, ?, ?, ?, occurred_at FROM domain_events
-    WHERE kind = 'slice.completed' AND subject = ? AND occurrence = ?`)
-    .run(audit.listener, audit.destination, audit.configRevision, sliceId, runId);
-}
-
 function closedTogether(conn: SqlConnection, batch: string, milestone: string, runId: string): boolean {
   return !conn.prepare('SELECT 1 FROM slices WHERE batch_id = ? LIMIT 1').get(batch)
     && conn.prepare("SELECT 1 FROM domain_events WHERE kind = 'milestone.completed' AND subject = ? AND occurrence = ?").get(milestone, runId) !== undefined;
@@ -250,14 +239,11 @@ function complete(conn: SqlConnection, { sliceId, at, runId }: Move, { milestone
   // A standalone Quick's completion is itself the summary captured by recordOutcome.
   if (milestone || grouped) {
     store.record({ kind: 'slice.completed', scope: milestone ? 'milestone' : 'batch', subject: sliceId,
-      occurrence: runId, occurredAt: at, schemaVersion: 1, payload: { milestone, batch } }, auditTargets(conn, 'after_merge'));
+      occurrence: runId, occurredAt: at, schemaVersion: 1, payload: { milestone, batch } }, []);
   }
   const reached = milestone && prepareTargets(conn, new Set([milestone]), at).reached.length > 0;
   recordOutcome(conn, sliceId, 'completed', at, blobs);
-  if (!milestone) {
-    if (!grouped) subscribeQuick(conn, sliceId, runId);
-    return;
-  }
+  if (!milestone) return;
 
   // A simultaneous close combines the two sections in the milestone's mail. Keep the batch fact independently.
   if (grouped && closedTogether(conn, batch, milestone, runId)) {

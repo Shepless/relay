@@ -18,6 +18,8 @@ export const windowOf = (conn: SqlConnection, { runner, model }: StepSlotConfig)
 
 const KIB = 1024;
 const ANSWER = 32 * KIB;
+/** What one start or Resume may use before the owner is asked again. */
+export const REVIEW_INTERVAL = { seconds: 300, inputBytes: 1024 * KIB, outputBytes: 256 * KIB } as const;
 type Reason = NonNullable<AuditProgress['reason']>;
 type Interval = { deadline: number; inputRemaining: number; outputRemaining: number };
 type Range = Readonly<{
@@ -49,16 +51,18 @@ type Status = Pick<AuditProgress, 'reason' | 'message' | 'canResume' | 'mayHaveS
  * authorized start or Resume opens a new interval and clears paused. Keep unresolved
  * attempts indexed by digest across runs, independently of disposable results.
  */
-interface Journal<T> {
+export interface Journal<T> {
   read(): Checkpoint;
   begin(interval: Interval): void;
-  next(): Range | null;
+  /** Prepares the next request. It may first divide one that is too large, which costs nothing, or say why it cannot continue. */
+  next(): Promise<Range | { reason: Reason } | null> | Range | null;
   blocked(digest: string): Attempt | null;
   /** Only complete results, with citations revalidated against the current snapshot. */
   verified(range: Range, digest: string): T | null;
   reserve(attempt: Attempt, interval: Interval): void;
   /** Recheck decisions, save proof and coverage, settle the parent if last and clear the matching fence. */
-  accept(range: Range, digest: string, result: T, interval: Interval, attempt: Attempt | null): void;
+  /** Returns how many smaller ranges replaced this one, if the answer did not fit. */
+  accept(range: Range, digest: string, result: T, interval: Interval, attempt: Attempt | null): number | void;
   pause(status: Status): void;
 }
 
@@ -85,7 +89,7 @@ class Guard extends Error {
 function selectedModel<T>(review: Review<T>) {
   const sources = review.snapshots();
   const { quota } = sources;
-  const route = architectureRoute(sources, 'fast');
+  const route = architectureRoute(sources);
   if (!route || !quota) throw new Guard('model_unavailable');
   return { route, sources, quota, provider: providerOf(route.runner, quota.subscriptions) };
 }
@@ -136,13 +140,15 @@ async function dispatch<T>(
   // Pause interrupts the queue only. Once admitted, finish this turn before pausing.
   const waiting = new AbortController();
   const leaveQueue = () => waiting.abort();
-  review.pause.addEventListener('abort', leaveQueue, { once: true });
+  if (review.pause.aborted) leaveQueue();
+  else review.pause.addEventListener('abort', leaveQueue, { once: true });
   const signal = AbortSignal.any([stop, timeout.signal, waiting.signal]);
   const expire = () => timeout.abort();
   const phaseEnd = Math.min(reserved.deadline, now() + 60_000);
   let timer = setTimeout(expire, phaseEnd - now());
   let idle: NodeJS.Timeout | undefined;
   try {
+    if (signal.aborted) throw new Guard('stopped'); // paused before it ever joined the queue
     return await review.strictLease(async grant => {
       review.pause.removeEventListener('abort', leaveQueue);
       if (now() >= phaseEnd) throw new Guard('timeout');
@@ -209,7 +215,8 @@ async function dispatch<T>(
 function openInterval<T>({ conn, journal }: Review<T>, now: number) {
   return conn.transaction(() => {
     const state = journal.read();
-    const interval = state.interval ?? { deadline: now + 300_000, inputRemaining: 1024 * KIB, outputRemaining: 256 * KIB };
+    const interval = state.interval ?? { deadline: now + REVIEW_INTERVAL.seconds * 1000,
+      inputRemaining: REVIEW_INTERVAL.inputBytes, outputRemaining: REVIEW_INTERVAL.outputBytes };
     if (!state.interval && !state.paused) journal.begin(interval);
     return { ...state, interval };
   });
@@ -236,11 +243,13 @@ function verifyAnswer<T>(review: Review<T>, range: Range, answer: string): T {
   return result;
 }
 
-async function reviewRange<T>(review: Review<T>, interval: Interval, remaining: number, now: () => number, check: () => void) {
+async function reviewRange<T>(review: Review<T>, interval: Interval, now: () => number, check: () => void) {
   const { journal, conn } = review;
   const started = now();
-  const range = journal.next();
+  const range = await journal.next();
   if (!range) throw new Guard('storage_error');
+  if ('reason' in range) throw new Guard(range.reason);
+  const { remainingChunks: remaining } = journal.read();
   if (range.prompt.length > 256 * KIB) throw new Guard('context_too_small');
   const selected = selectedModel(review);
   const { runner, model, effort, speed } = selected.route;
@@ -263,10 +272,10 @@ async function reviewRange<T>(review: Review<T>, interval: Interval, remaining: 
   }
   check();
   conn.transaction(() => {
-    journal.accept(range, digest, result, next, attempt);
+    const added = journal.accept(range, digest, result, next, attempt) ?? 0;
     // A non-advancing cursor must never cause a second paid attempt.
     const saved = journal.read();
-    if (saved.remainingChunks !== remaining - 1 || saved.attempt) throw new Guard('storage_error');
+    if (saved.remainingChunks !== remaining - 1 + added || saved.attempt) throw new Guard('storage_error');
   });
   return next;
 }
@@ -287,16 +296,17 @@ export async function reviewChunks<T>(review: Review<T>): Promise<Status> {
     if (now() >= interval.deadline) throw new Guard('timeout');
   };
   try {
-    for (let remaining = initial.remainingChunks; remaining > 0; remaining--) {
+    for (let turn = 1; journal.read().remainingChunks > 0; turn++) {
       check();
       if (review.pause.aborted) return pauseReview(review, null);
-      interval = await reviewRange(review, interval, remaining, now, check);
-      if (remaining % 16 === 0) await yieldTurn();
+      interval = await reviewRange(review, interval, now, check);
+      if (turn % 16 === 0) await yieldTurn();
     }
     const saved = journal.read();
     if (!complete(saved)) throw new Guard('storage_error');
     return { reason: null, canResume: false, mayHaveSpent: false, message: null };
   } catch (error) {
-    return pauseReview(review, error instanceof Guard ? error.reason : 'storage_error');
+    // Preparing the next request can be cut short too, and says so in its own way.
+    return pauseReview(review, error instanceof Guard ? error.reason : review.stop.aborted ? 'stopped' : 'storage_error');
   }
 }

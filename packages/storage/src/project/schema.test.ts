@@ -14,7 +14,7 @@ const TABLES = [
   ...['runs', 'step_dispatches', 'pipeline_runtime', 'pipeline_events', 'domain_events', 'event_deliveries'],
   ...['sessions', 'primary_lead_required', 'turns', 'items', 'item_blobs', 'agent_mail'],
   ...['worktrees', 'check_runs', 'file_changes', 'releases'],
-  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations', 'project_checks', 'chat_reminders', 'architecture_snapshots', 'architecture_suppressions', 'architecture_audit_slots'],
+  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations', 'project_checks', 'chat_reminders', 'architecture_run_records', 'architecture_issues'],
   ...['lead_background', 'lead_watch', 'record_index_state', 'saved_record', 'lead_handover', 'inbox_state', 'worktree_sessions', 'local_items', 'work_links', 'external_links'],
 ];
 
@@ -98,6 +98,7 @@ test('project.db migrates once, idempotently, into strict tables and one FTS5 in
     { version: 64, name: 'work_binding' },
     { version: 65, name: 'engineering_guardrails' },
     { version: 66, name: 'retire_prose' },
+    { version: 67, name: 'system_audit' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -858,7 +859,7 @@ test('031 creates STRICT chat_reminders with session FK cascade, checks, and ind
 
 test('032 creates STRICT architecture_snapshots (indexed on scanned_at DESC) and architecture_suppressions with checks', () => {
   const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 31));
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 31);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS.slice(0, 66))).toBe(66 - 31);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
@@ -1004,7 +1005,7 @@ test('037 indexes saved checkpoint hashes over existing snapshots, and the sweep
   db.exec(`INSERT INTO architecture_snapshots
     (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
     VALUES ('snap', 'abc', 30, 1, 100, 0, 0, 0, 0, 0, 0, '{"review":{"completedPasses":{"replyHash":"h"}}}', 1)`);
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 36);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS.slice(0, 66))).toBe(66 - 36);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const plan = (db.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM architecture_snapshots WHERE json_extract(snapshot_json, '$.review.completedPasses.replyHash') = 'h'").all() as { detail: string }[])
@@ -1018,7 +1019,7 @@ test('038 adds the audit-slot journal beside existing snapshots, keyed by window
   db.exec(`INSERT INTO architecture_snapshots
     (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
     VALUES ('snap', 'abc', 30, 1, 100, 0, 0, 0, 0, 0, 0, '{"parts":[]}', 1)`);
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 37);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS.slice(0, 66))).toBe(66 - 37);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(db.prepare('SELECT id, snapshot_json AS json FROM architecture_snapshots').all()).toEqual([{ id: 'snap', json: '{"parts":[]}' }]);

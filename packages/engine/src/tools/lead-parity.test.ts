@@ -215,10 +215,6 @@ const WORKER_RUN = '00000000-0000-4000-8000-0000000000e2';
 const WORKER_MACHINE = '00000000-0000-4000-8000-0000000000aa';
 const TRIGGER = '00000000-0000-4000-8000-0000000000f1';
 const SLOT = { runner: 'claude', model: 'opus' } as const;
-const DEEP_PLAN = {
-  state: 'ready', planId: 'a'.repeat(64), reason: null, commitSha: 'abc123', files: 2, sourceBytes: 20, chunks: 1, savedChunks: 0,
-  readerStarts: 1, architectStarts: 1, maxParallel: 1, maxChunks: 32, automaticMaxChunks: 8, architect: SLOT, reader: SLOT,
-} as const;
 /** The project's effective Research workflow as the host pushes it, its investigate step given the model a refresh runs on. */
 const RESEARCH: Workflow = {
   id: 'research', ...DEFAULT_WORKFLOW_TEMPLATES.research,
@@ -244,7 +240,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
   'global.subscriptions.signIn': { status: 'waiting', flow: null, command: null, message: 'ok' },
   'global.server.status': { version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 },
-  'global.settings.get': { settings: { theme: 'pitch', governorTestSlots: null, architectureReaderModel: SLOT } },
+  'global.settings.get': { settings: { theme: 'pitch', governorTestSlots: null, architectureModel: SLOT } },
   'global.usage.summary': { days: 7 },
   'global.rules': { rev: 3, rows: [], tokens: 0 },
   'global.host.access': { access: { listenMode: 'local', authMode: 'local' }, certTest: { ok: true, url: 'https://team.cloudflareaccess.com/cdn-cgi/access/certs', keyCount: 2 } },
@@ -274,22 +270,50 @@ const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
   'files.settings': { retentionDays: 30 },
   'files.readDoc': { path: 'docs/rules.md', title: 'Rules', summary: 'House rules', alwaysInclude: true, body: 'Be plain', bytes: 8, mtimeMs: 1 },
   'architecture.get': {
-    enabled: false,
-    autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
-    windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
-    troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
-    changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
-    parts: [], links: [], coChangeGroups: [], findings: [], history: [],
-    checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
+    op: 'summary',
+    head: {
+      snapshot: 'a'.repeat(64), rev: 0, asOf: 1, nextExpiry: null,
+      enabled: false, afterMilestone: false, configRev: 0, upgradeNotice: null,
+      budget: { seconds: 600, inputBytes: 1_000_000, outputBytes: 256_000 },
+      branch: 'main', commitSha: null, currentTarget: null, stale: null,
+      mapRunId: null, scannedAt: null, lastCompleteRunId: null,
+      ownersConfigured: false, ownersRev: 0, ownerBase: null,
+      counts: { issues: null, boundaryBreaks: null, uncoveredFolders: null },
+      needsRecheck: 0,
+      coverage: {
+        inventory: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+        references: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+        rules: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+        folders: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+        docs: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+        history: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+      },
+      progress: null,
+    },
+    data: { layers: [], rootId: null, moduleCount: 0, edgeCount: 0, concernCount: 0 },
   },
   'architecture.act': {
-    enabled: true,
-    autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
-    windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
-    troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
-    changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
-    parts: [], links: [], coChangeGroups: [], findings: [], history: [],
-    checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
+    op: 'configure',
+    head: {
+      snapshot: 'a'.repeat(64), rev: 1, asOf: 1, nextExpiry: null,
+      enabled: true, afterMilestone: false, configRev: 1, upgradeNotice: null,
+      budget: { seconds: 600, inputBytes: 1_000_000, outputBytes: 256_000 },
+      branch: 'main', commitSha: null, currentTarget: null, stale: null,
+      mapRunId: null, scannedAt: null, lastCompleteRunId: null,
+      ownersConfigured: false, ownersRev: 0, ownerBase: null,
+      counts: { issues: null, boundaryBreaks: null, uncoveredFolders: null },
+      needsRecheck: 0,
+      coverage: {
+        inventory: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+        references: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+        rules: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+        folders: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+        docs: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+        history: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+      },
+      progress: null,
+    },
+    result: { configRev: 1 },
   },
 };
 /** A read of an RPC that also writes: it never counts as parity for a tool that changes something. */
@@ -345,15 +369,6 @@ function leadParity() {
   const rules = settingsHandlers(conn, repo)['roadmap.rules'];
   const assembled = assembleLeadTools({
     reminders: new ReminderEngine({ conn, blobs, now: () => 42 }),
-    // the background starter is `architecture.act` `analyze`, reached from the engine itself
-    architecture: {
-      checkDeep: () => Promise.resolve({ start: true, plan: DEEP_PLAN }),
-      startAnalyzeAsync: ({ windowDays, depth, architectModel, readerModel, planId }) => {
-        const asked = Object.entries({ windowDays, depth, architectModel, readerModel, planId }).filter(([, value]) => value !== undefined);
-        reached.push({ name: 'architecture.act', input: { op: 'analyze', ...Object.fromEntries(asked) } });
-        return { started: true, alreadyRunning: false, runId: 'run', depth: depth ?? 'fast', runner: null, model: null, effort: null };
-      },
-    },
     conn, blobs, repoDir: repo, recordsDir, post: approve, snapshots: () => snapshots,
     now: () => 42, bridge, projectId: 'p1',
     procedures: { answer: (name, input) => name === 'roadmap.rules'
@@ -745,7 +760,7 @@ const PLAN: readonly Plan[] = [
     tool: 'project',
     calls: () => Object.entries({
       notify: 'on', release_by_itself: 'on', merge_pull_requests: 'off', theme: 'pitch', accent: 'amber', 'notifyEvents.failures': 'off',
-      leadDefault: JSON.stringify(SLOT), architectureModel: JSON.stringify(SLOT), architectureDeepModel: 'null', architectureReaderModel: JSON.stringify(SLOT), spillWatermarkPercent: '90', governorReservedCores: '1', governorTestSlots: 'auto', governorCoresPerTest: '2', governorMaxParallelSlices: '6',
+      leadDefault: JSON.stringify(SLOT), architectureModel: JSON.stringify(SLOT), spillWatermarkPercent: '90', governorReservedCores: '1', governorTestSlots: 'auto', governorCoresPerTest: '2', governorMaxParallelSlices: '6',
       updateConnectionId: 'c1', file_retention_days: '14',
       target_branch: 'main', delivery_mode: 'milestone_branch', pr_merge_mode: 'auto', milestone_merge_mode: 'direct', release_policy: 'auto_on_milestone', auto_push: 'off',
     }).map(([setting, value]) => ({ action: 'set_setting', setting, value })),
@@ -983,18 +998,41 @@ const PLAN: readonly Plan[] = [
       expect(sent.at(-1)).toEqual({ op: 'pair', name: 'box', serverUrl: 'https://relay.example.com' });
     },
   },
-  { tool: 'architecture_read', calls: () => [{}, { windowDays: 30, area: 'structure' }, { area: 'bug' }, { detail: 'full' }] },
+  {
+    tool: 'architecture_read',
+    calls: () => {
+      const snapshot = 'a'.repeat(64);
+      const id = 'b'.repeat(64);
+      return [
+        {},
+        { op: 'summary' },
+        { op: 'map', snapshot, cursor: 'c', limit: 10, scopeId: null, focusId: null },
+        { op: 'modules', snapshot, cursor: 'c', limit: 10, parentId: null, uncovered: true },
+        { op: 'edges', snapshot, cursor: 'c', limit: 10, moduleId: id, direction: 'out', violation: 'bypass', bundleId: id, scopeId: null, projection: 'direct' },
+        { op: 'concerns', snapshot, cursor: 'c', limit: 10 },
+        { op: 'entity', snapshot, ref: { type: 'module', id } },
+        { op: 'links', snapshot, cursor: 'c', limit: 10, ref: { type: 'module', id }, relation: 'paths' },
+        { op: 'issueIds', snapshot, cursor: 'c', limit: 10, ref: { type: 'module', id } },
+        { op: 'facts', snapshot, cursor: 'c', limit: 10, group: 'bypass', ref: { type: 'module', id } },
+        { op: 'issues', snapshot, cursor: 'c', limit: 10, ref: { type: 'module', id }, status: 'open' },
+        { op: 'detail', snapshot, id },
+        { op: 'affected', snapshot, cursor: 'c', limit: 10, id, type: 'module' },
+        { op: 'evidence', snapshot, cursor: 'c', limit: 10, subject: 'issue', id },
+        { op: 'areas', snapshot, cursor: 'c', limit: 10, runId: 'run-1', state: 'running' },
+      ];
+    },
+  },
   {
     tool: 'architecture',
     calls: () => [
-      { action: 'set_enabled', enabled: true, windowDays: 30 },
-      { action: 'set_auto_refresh', enabled: false, windowDays: 30 },
-      { action: 'set_schedule', schedule: { mode: 'weekly', dayOfWeek: 1, hour: 6, minute: 0 }, windowDays: 30 },
-      { action: 'scan', windowDays: 30 },
-      { action: 'plan_deep', windowDays: 30, architectModel: SLOT, readerModel: SLOT },
-      { action: 'analyze', depth: 'deep', windowDays: 30, architectModel: SLOT, readerModel: SLOT, planId: 'a'.repeat(64) },
-      { action: 'cancel', windowDays: 30 },
-      { action: 'keep_as_is', findingKey: 'file:src/a.ts', keptAsIs: true, note: 'Intentional', windowDays: 30 },
+      { action: 'configure', expectedRev: 0, enabled: true, afterMilestone: false },
+      { action: 'run', expectedRev: 0 },
+      { action: 'pause', runId: 'run-1', expectedRev: 1 },
+      { action: 'resume', runId: 'run-1', expectedRev: 2 },
+      { action: 'cancel', runId: 'run-1', expectedRev: 3 },
+      { action: 'ignore', id: 'b'.repeat(64), expected: { rev: 1, snapshot: 'a'.repeat(64), status: 'open' }, reason: 'Deferred', expiresOn: '2027-02-01' },
+      { action: 'resolve', id: 'b'.repeat(64), expected: { rev: 1, snapshot: 'a'.repeat(64), status: 'open' }, reason: 'Fixed', fixRef: 'c'.repeat(40) },
+      { action: 'reopen', id: 'b'.repeat(64), expected: { rev: 2, snapshot: 'a'.repeat(64), status: 'ignored' } },
     ],
   },
   {
@@ -1147,16 +1185,16 @@ function sliceRun(parity: Parity): (dispatchId: string) => (tool: string, args: 
 }
 const row = (parity: Parity, sql: string, ...params: string[]): unknown => parity.conn.prepare(sql).get(...params);
 
-test('Lead reads, sets and resets the Deep Code Reader model, and a malformed value is refused before the host hears of it', async () => {
+test('Lead reads, sets and resets the Architecture review model, and a malformed value is refused before the host hears of it', async () => {
   const parity = leadParity();
-  const set = (value: string) => parity.call('project', { action: 'set_setting', setting: 'architectureReaderModel', value });
-  expect(await parity.call('ai_tools', { include: ['settings'] })).toMatchObject({ settings: { architectureReaderModel: SLOT } });
+  const set = (value: string) => parity.call('project', { action: 'set_setting', setting: 'architectureModel', value });
+  expect(await parity.call('ai_tools', { include: ['settings'] })).toMatchObject({ settings: { architectureModel: SLOT } });
   const from = reached.length;
   await set(JSON.stringify(SLOT));
   await set('null');
-  expect(reached.slice(from)).toEqual([SLOT, null].map((architectureReaderModel) => ({ name: 'global.settings.set', input: { changes: { architectureReaderModel } } })));
+  expect(reached.slice(from)).toEqual([SLOT, null].map((architectureModel) => ({ name: 'global.settings.set', input: { changes: { architectureModel } } })));
   await expect(set('opus')).rejects.toThrow('is not valid JSON');
-  await expect(set('{"runner":"claude","model":""}')).rejects.toThrow('architectureReaderModel.model');
+  await expect(set('{"runner":"claude","model":""}')).rejects.toThrow('architectureModel.model');
   expect(reached).toHaveLength(from + 2);
 });
 

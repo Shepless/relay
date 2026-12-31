@@ -37,20 +37,20 @@ test('every fact has exactly its live context, Inbox eligibility, resolution, pe
   check('lead.approval_open', 'chat', 'conversation', 'approval/approval/open');
   for (const scope of OWNER_HOLD_CODES) check({ kind: 'slice.held', scope }, 'pipeline', 'work', 'held_build/slice/unfolded');
   for (const scope of ['quota', 'baseline_failing', 'stopped'] as const) check({ kind: 'slice.held', scope }, 'pipeline', 'work');
-  check({ kind: 'slice.completed', scope: 'standalone_quick' }, 'pipeline', 'work', null, 'quick', ['lead', 'audit:after_merge']);
+  check({ kind: 'slice.completed', scope: 'standalone_quick' }, 'pipeline', 'work', null, 'quick', ['lead']);
   for (const scope of ['batch', 'milestone'] as const) {
-    check({ kind: 'slice.completed', scope }, 'pipeline', 'work', null, null, ['audit:after_merge']);
+    check({ kind: 'slice.completed', scope }, 'pipeline', 'work');
   }
   check('milestone.completed', 'pipeline', 'work', null, 'milestone', ['lead']);
   check('batch.completed', 'pipeline', 'work', null, 'batch', ['lead']);
-  check('milestone.landed', 'pipeline', 'work', null, null, ['audit:after_merge']);
+  check('milestone.landed', 'pipeline', 'work');
   check('milestone.target_reached', 'pipeline', 'work', null, null, ['audit:milestone_completed']);
   check('pr.checks_failed', 'github', 'work', 'github_ci/github_ci/open');
   check('pr.review_commented', 'github', 'work', 'github_review/github_review/open');
   check('pr.conflicting', 'github', 'work', 'github_conflict/github_conflict/open');
   for (const kind of ['pr.merged', 'pr.closed'] as const) check(kind, 'github', 'work', null, null, [], 'pr');
   for (const kind of ['release.ready', 'release.held'] as const) check(kind, 'release', 'releases', 'release/release/unfolded');
-  check('release.shipped', 'release', 'releases', null, null, ['trigger:release_shipped', 'audit:release_shipped'], 'release');
+  check('release.shipped', 'release', 'releases', null, null, ['trigger:release_shipped'], 'release');
   check('baseline.failed', 'baseline', 'work', 'baseline_failed/baseline/open', null, ['trigger:baseline_failed']);
   check('baseline.passed', 'baseline', 'work', null, null, [], 'baseline');
   check('preview.unhealthy', 'preview', 'preview', 'preview_down/preview_down/open', null, ['trigger:preview_unhealthy']);

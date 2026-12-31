@@ -1,6 +1,6 @@
 import { expect, expectTypeOf, test } from 'vitest';
 import contractPackage from '../../package.json';
-import { ADAPTER_CAPABILITIES, clientPing, clientWatching, engineToServer, deepOptionsProblem, findingAreaOf, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, serverToEngine, SUBSCRIPTION_AUTH_PHASES, TOOL_BRIDGES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type QuestionDetailBlock, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
+import { ADAPTER_CAPABILITIES, clientPing, clientWatching, engineToServer, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, serverToEngine, SUBSCRIPTION_AUTH_PHASES, TOOL_BRIDGES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type QuestionDetailBlock, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
 import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
@@ -46,10 +46,9 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
   void [listWorkflows, broken, wrongInput]; // referenced so the @ts-expect-error lines above are the assertions
 });
 
-test('the rpc catalog stays within its size bounds and covers exactly the declared namespaces', () => {
+test('the rpc catalog stays at exactly 120 procedures and covers exactly the declared namespaces', () => {
   const names = Object.keys(RPC_CATALOG);
-  expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(120);
+  expect(names.length).toBe(120);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -252,7 +251,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     output: {
       triggers: [TRIGGER_ROW, { ...TRIGGER_ROW, name: '', eventKind: null, cron: '0 6 * * *', enabled: false, lastFiredAt: null, lastRunId: null, lastRunStatus: null, lastReadAt: null, unread: false }],
       unreadCount: 1,
-      architectureSchedule: { autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'daily', hour: 3, minute: 0 }, nextRunAt: 5, lastReviewedAt: 1, lastDepth: 'deep', active: true },
+      architectureSchedule: { afterMilestone: true, active: true, lastCompleteRunId: 'run-1', upgradeNotice: null },
       reminders: [{ reminderId: 'rem-1', sessionId: RUN, sessionTitle: 'Lead', note: 'Report back', cron: null, dueAt: 2, enabled: true, fireCount: 0, lastFiredAt: null }],
     },
     bad: { verbose: true },
@@ -381,45 +380,41 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   },
   {
     name: 'architecture.get',
-    input: { windowDays: 30 },
+    input: { op: 'summary' },
     output: {
-      enabled: false,
-      autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
-      windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
-      troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
-      changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
-      parts: [], links: [],
-      tiers: [{ id: 'core', order: 1, label: 'Core', subtitle: 'Main app' }],
-      roles: [{
-        id: 'web', tierId: 'core', kind: 'internal', optional: false, name: 'Web App', summary: 'Screens',
-        paths: ['packages/web'], owns: [{ label: 'Live screens' }], staysOutOf: [{ label: 'Database writes', detail: 'Engine' }],
-        flowSteps: [{ order: 1, title: 'Render', summary: 'Shows views', file: 'packages/web/src/App.tsx', tone: 'calm' }],
-        patternIds: ['push-views'], troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean', partId: 'web',
-        subModules: [{ name: 'screens', path: 'packages/web/src/screens', fileCount: 3, summary: 'Pages' }, { name: 'transport', fileCount: 1 }],
-      }],
-      flows: [{ id: 'web->server', fromRoleId: 'web', toRoleId: 'server', label: 'Live views (/ws)', busy: false, dashed: false, count: 4, verified: true, kind: 'runtime' }],
-      patterns: [{
-        id: 'push-views', category: 'Live state', title: 'Push-only typed views', rule: 'Subscribe over WebSocket.',
-        files: ['packages/web/src/App.tsx'], status: 'mixed', driftCount: 1, driftingFiles: ['packages/web/src/App.tsx'],
-        interfaceFiles: ['packages/web/src/transport.ts'], usedBy: ['web'], driftNote: 'One screen polls.',
-        patternKind: 'Observer', implementations: ['packages/web/src/App.tsx'],
-      }],
-      patternSummary: { goodCount: 0, rethinkCount: 0, mixedCount: 1, totalCount: 1 },
-      coChangeGroups: [],
-      findings: [{
-        key: 'architect:pattern_drift:packages/web/src/App.tsx', kind: 'pattern_drift', label: 'Pattern drift',
-        severity: 'watch', subject: 'App.tsx', path: 'packages/web/src/App.tsx', partId: 'web',
-        why: 'Polls instead of subscribing.', stats: '1 drifting pattern', linkedFiles: [],
-        actionLabel: 'Fix with Lead', keptAsIs: false, note: null, source: 'architect',
-      }],
-      history: [],
-      checking: {
-        active: true, total: 1, done: 0, files: [], startedAt: 1, error: null, progressPct: 50,
-        steps: [{ id: 'read', label: 'Reading packages/web…', status: 'running', detail: '50%' }],
+      op: 'summary',
+      head: {
+        snapshot: 'a'.repeat(64), rev: 0, asOf: 1000, nextExpiry: null,
+        enabled: false, afterMilestone: false, configRev: 0, upgradeNotice: null,
+        budget: { seconds: 600, inputBytes: 1_000_000, outputBytes: 200_000 },
+        branch: 'main', commitSha: null, currentTarget: null, stale: null,
+        mapRunId: null, scannedAt: null, lastCompleteRunId: null,
+        ownersConfigured: false, ownersRev: 0, ownerBase: null,
+        counts: { issues: null, boundaryBreaks: null, uncoveredFolders: null },
+        needsRecheck: 0,
+        coverage: {
+          inventory: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+          references: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+          rules: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+          folders: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+          docs: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+          history: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+        },
+        progress: null,
+      },
+      data: {
+        layers: [
+          { id: 'interface', label: 'UI / Interface', order: 0, moduleCount: 0 },
+          { id: 'core', label: 'Logic / Core', order: 1, moduleCount: 0 },
+          { id: 'data', label: 'Storage / Data', order: 2, moduleCount: 0 },
+          { id: 'external', label: 'Infrastructure / External', order: 3, moduleCount: 0 },
+          { id: 'unknown', label: 'Unclassified', order: 4, moduleCount: 0 },
+        ],
+        rootId: null, moduleCount: 0, edgeCount: 0, concernCount: 0,
       },
     },
-    bad: { windowDays: 14 },
-    badPath: '$.windowDays',
+    bad: { op: 'map', scopeId: null, focusId: null },
+    badPath: '$.snapshot',
   },
   {
     name: 'project.onboarding',
@@ -440,18 +435,32 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   },
   {
     name: 'architecture.act',
-    input: { op: 'keepAsIs', findingKey: 'file:src/a.ts', keptAsIs: true, note: 'Intentional' },
+    input: { op: 'configure', expectedRev: 0, enabled: true, afterMilestone: false },
     output: {
-      enabled: true,
-      autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
-      windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
-      troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
-      changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
-      parts: [], links: [], coChangeGroups: [], findings: [], history: [],
-      checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
+      op: 'configure',
+      head: {
+        snapshot: 'a'.repeat(64), rev: 1, asOf: 1000, nextExpiry: null,
+        enabled: true, afterMilestone: false, configRev: 1, upgradeNotice: null,
+        budget: { seconds: 600, inputBytes: 1_000_000, outputBytes: 200_000 },
+        branch: 'main', commitSha: null, currentTarget: null, stale: null,
+        mapRunId: null, scannedAt: null, lastCompleteRunId: null,
+        ownersConfigured: false, ownersRev: 0, ownerBase: null,
+        counts: { issues: null, boundaryBreaks: null, uncoveredFolders: null },
+        needsRecheck: 0,
+        coverage: {
+          inventory: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+          references: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+          rules: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+          folders: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+          docs: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+          history: { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 },
+        },
+        progress: null,
+      },
+      result: { configRev: 1 },
     },
-    bad: { op: 'keepAsIs', findingKey: '', keptAsIs: true },
-    badPath: '$.findingKey',
+    bad: { op: 'configure', expectedRev: 0, enabled: false, afterMilestone: true },
+    badPath: '$',
   },
   {
     name: 'work.act', input: { op: 'plan', key: { source: 'relay-local', namespace: '', remoteId: 'i1' }, requestId: 'r1', milestoneTitle: 'Plan', slices: [{ title: 'A', plan: 'p', deps: ['B'] }] },
@@ -519,96 +528,15 @@ test('external.react refuses an alert kind, reaction or field it does not take',
   }
 });
 
-test('architecture findings take optional area, support and plan fields, and older ones without them still parse', () => {
-  const { input, output } = RPC_CATALOG['architecture.get'];
-  const view = ROUND_TRIPS.find((c) => c.name === 'architecture.get')!.output as RpcOutput<'architecture.get'>;
-  const site = { path: 'src/b.ts', quote: 'retry();', quoteLine: 4 };
-  const finding = { ...view.findings[0]!, area: 'structure' as const, support: [site], refactor: { preserve: 'Order', firstStep: 'Extract', check: 'Test' } };
-  const extended = { ...view, bugCount: 0, structureCount: 1, findings: [finding] };
-  expect(output.parse(extended)).toEqual(extended);
-  expect(() => output.parse({ ...view, findings: [{ ...finding, support: [site, site, site] }] })).toThrow(SchemaError);
-  expect(input.parse({ area: 'bug' })).toEqual({ area: 'bug' });
-  expect(() => input.parse({ area: 'all' })).toThrow(SchemaError);
-});
-
-test('a Deep audit plan, its saved result and its live progress are optional and bounded', () => {
-  const { output } = RPC_CATALOG['architecture.get'];
-  const view = ROUND_TRIPS.find((c) => c.name === 'architecture.get')!.output as RpcOutput<'architecture.get'>;
-  const route = { runner: 'claude', model: 'opus' };
-  const deepPlan = {
-    state: 'confirm' as const, planId: 'a'.repeat(64), reason: null, commitSha: 'abc123', files: 798, sourceBytes: 7_482_146, chunks: 25, savedChunks: 0,
-    readerStarts: 25, architectStarts: 4, maxParallel: 3, maxChunks: 32, automaticMaxChunks: 8, architect: { ...route, effort: 'high' as const }, reader: null,
-  };
-  const deepAudit = {
-    version: 2 as const, commitSha: 'abc123', windowDays: 30 as const, state: 'partial' as const, files: 798, covered: 40, chunks: 25, completedChunks: 1,
-    omittedFindings: 0, architect: null, reader: route,
-  };
-  const audit = { chunks: 25, completedChunks: 1, activeReaders: 3, covered: 40, files: 798, role: 'reader' as const };
-  const review = { reviewCommitId: 'abc123', reviewedAt: 1, model: null, systemSummary: '' };
-  expect(output.parse({ ...view, review })).toEqual({ ...view, review });
-  const full = { ...view, deepPlan, review: { ...review, deepAudit }, checking: { ...view.checking, audit } };
-  expect(output.parse(full)).toEqual(full);
-  const rejected = [
-    { deepPlan: { ...deepPlan, planId: 'A'.repeat(64) } },
-    { deepPlan: { ...deepPlan, reason: 'x'.repeat(241) } },
-    { deepPlan: { ...deepPlan, files: -1 } },
-    { deepPlan: { ...deepPlan, architect: { ...route, model: 'x'.repeat(257) } } },
-    { review: { ...review, deepAudit: { ...deepAudit, version: 1 } } },
-    { review: { ...review, deepAudit: { ...deepAudit, reader: { ...route, model: 'é'.repeat(129) } } } },
-    { checking: { ...view.checking, audit: { ...audit, role: 'judge' } } },
-  ];
-  for (const change of rejected) expect(output.safeParse({ ...view, ...change }).ok, JSON.stringify(change)).toBe(false);
-});
-
-test('architecture model picks and a plan id belong to a Deep audit and are never null', () => {
+test('architecture.act rejects retired legacy ops and enforces configure invariants', () => {
   const { input } = RPC_CATALOG['architecture.act'];
-  const slot = { runner: 'claude', model: 'opus', effort: 'high' };
-  const planId = 'a'.repeat(64);
-  for (const asked of [{ op: 'planDeep', windowDays: 7, architectModel: slot, readerModel: slot }, { op: 'analyze', depth: 'deep', readerModel: slot, planId }]) {
-    expect(input.parse(asked)).toEqual(asked);
-  }
-  const weekly = { op: 'setSchedule', schedule: { mode: 'weekly', dayOfWeek: 1, hour: 6, minute: 30 }, windowDays: 30 };
-  expect(input.parse(weekly)).toEqual(weekly);
-  expect(input.safeParse({ op: 'setSchedule', schedule: { mode: 'daily', hour: 24, minute: 0 } }).ok).toBe(false);
-  for (const bad of [{ readerModel: null }, { architectModel: { runner: 'claude', model: '' } }, { planId: 'A'.repeat(64) }, { depth: 'thorough' }]) {
-    expect(input.safeParse({ op: 'analyze', depth: 'deep', ...bad }).ok, JSON.stringify(bad)).toBe(false);
-  }
-  expect(input.safeParse({ op: 'planDeep', planId }).ok).toBe(false);
-  expect(deepOptionsProblem({ depth: 'deep', architectModel: slot, planId })).toBeNull();
-  expect(deepOptionsProblem({ depth: 'fast' })).toBeNull();
-  for (const depth of ['fast', undefined] as const) expect(deepOptionsProblem({ depth, readerModel: slot, planId })).toMatch(/^readerModel, planId: only a Deep audit/);
-});
-
-test('architecture journeys are optional and bounded', () => {
-  const { output } = RPC_CATALOG['architecture.get'];
-  const view = ROUND_TRIPS.find((c) => c.name === 'architecture.get')!.output as RpcOutput<'architecture.get'>;
-  expect(output.parse(view)).not.toHaveProperty('journeys');
-  const local = { roleId: 'web', summary: 'Open the screen' };
-  const hop = { roleId: 'web', toRoleId: 'server', flowId: 'web->server', summary: 'Ask for live views' };
-  const journey = { id: 'open', title: 'Open a project', steps: [hop, local] };
-  expect(output.parse({ ...view, journeys: [journey] }).journeys).toEqual([journey]);
-  const rejected = [
-    [{ ...journey, steps: [local] }],
-    [{ ...journey, steps: Array(7).fill(local) }],
-    [{ ...journey, id: 'x'.repeat(49) }],
-    [{ ...journey, title: 'x'.repeat(49) }],
-    [{ ...journey, steps: [local, { ...local, summary: '' }] }],
-    [{ ...journey, steps: [local, { ...local, summary: 'x'.repeat(121) }] }],
-    [{ ...journey, steps: [local, { ...hop, flowId: 'x'.repeat(99) }] }],
-    [journey, journey],
-    ['a', 'b', 'c', 'd', 'e'].map((id) => ({ ...journey, id })),
-  ];
-  for (const journeys of rejected) expect(output.safeParse({ ...view, journeys }).ok, JSON.stringify(journeys)).toBe(false);
-});
-
-test('findingAreaOf prefers the recorded area and otherwise goes by kind', () => {
-  expect(findingAreaOf({ kind: 'fragile', area: 'structure' })).toBe('structure');
-  expect(findingAreaOf({ kind: 'poor_approach', area: 'bug' })).toBe('bug');
-  expect(findingAreaOf({ kind: 'fragile' })).toBe('bug');
-  for (const kind of ['built_twice', 'over_complicated', 'competing_approaches', 'wrong_place', 'mixed_responsibilities', 'boundary_leak'] as const) {
-    expect(findingAreaOf({ kind })).toBe('structure');
-  }
-  for (const kind of ['circular_imports', 'outdated_doc', 'poor_approach'] as const) expect(findingAreaOf({ kind })).toBeNull();
+  expect(input.safeParse({ op: 'scan' }).ok).toBe(false);
+  expect(input.safeParse({ op: 'planDeep' }).ok).toBe(false);
+  expect(input.safeParse({ op: 'analyze', depth: 'deep' }).ok).toBe(false);
+  expect(input.safeParse({ op: 'keepAsIs', findingKey: 'x', keptAsIs: true }).ok).toBe(false);
+  expect(input.safeParse({ op: 'setSchedule', schedule: { mode: 'daily', hour: 3, minute: 0 } }).ok).toBe(false);
+  expect(input.safeParse({ op: 'configure', expectedRev: 0, enabled: false, afterMilestone: true }).ok).toBe(false);
+  expect(input.safeParse({ op: 'configure', expectedRev: 0, enabled: true, afterMilestone: true }).ok).toBe(true);
 });
 
 test('git.diff accepts a milestone target and lists milestone worktrees, and the source view names one', () => {
@@ -883,11 +811,13 @@ test('settings carry no model tier, effort or background knowledge upkeep', () =
   }
 });
 
-test('the Deep Code Reader model is saved, cleared or left alone, and a bad model slot is refused', () => {
+test('the Architecture review model is saved, cleared or left alone, and retired Deep/Reader picks are refused', () => {
   const { input } = RPC_CATALOG['global.settings.set'];
   const slot = { runner: 'claude', model: 'haiku', effort: 'low' as const };
-  for (const changes of [{ architectureReaderModel: slot }, { architectureReaderModel: null }, {}]) expect(input.parse({ changes })).toStrictEqual({ changes });
-  expect(input.safeParse({ changes: { architectureReaderModel: { runner: 'claude', model: '' } } })).toMatchObject({ ok: false, issues: [{ path: '$.changes.architectureReaderModel.model' }] });
+  for (const changes of [{ architectureModel: slot }, { architectureModel: null }, {}]) expect(input.parse({ changes })).toStrictEqual({ changes });
+  expect(input.safeParse({ changes: { architectureModel: { runner: 'claude', model: '' } } })).toMatchObject({ ok: false, issues: [{ path: '$.changes.architectureModel.model' }] });
+  expect(input.safeParse({ changes: { architectureDeepModel: slot } }).ok).toBe(false);
+  expect(input.safeParse({ changes: { architectureReaderModel: slot } }).ok).toBe(false);
 });
 
 test('a preview reports its surface, capabilities, saved config and services, and starts, restarts, rebuilds, writes and pins as asked', () => {

@@ -1,9 +1,11 @@
-import { RPC_CATALOG, type CardBinding, type EngineToServer, type QuestionDetailBlock } from '@relay-v3/contract';
+import { RPC_CATALOG, type ArchitectureAuditWriteInput, type CardBinding, type EngineToServer, type QuestionDetailBlock } from '@relay-v3/contract';
 import { BlobStore, ItemPayloads, openProjectDatabase, OwnersStore, RoadmapStore } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
+import { AuditStore } from '../architecture/audit-store';
+import { architectureHandlers } from '../architecture/service';
 import { commit, tempRepo } from '../git/fixture';
 import { SessionRecords } from '../acp/records';
 import { scriptedAdapters, testRunner, workflow } from '../pipeline/fixture';
@@ -60,6 +62,7 @@ function project(existingDir?: string, repoDir?: string) {
     conn, blobs, bridge, projectId: 'p1', snapshots: () => ({ workflows: null, config: null, quota: { subscriptions: [{ id: 'work', label: 'Work', options: [] } as never] } }), repoDir: repoDir ?? join(dir, 'repo'), recordsDir: join(dir, 'records'), now,
     pipeline: {
       'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide'), 'chat.end': record('chat.end'), 'git.workspace': () => Promise.resolve({ op: 'list' as const, workspaces: [] }), 'chat.inbox': (input: unknown) => (pipelineCalls.push({ name: 'chat.inbox', input }), Promise.resolve({})),
+      'architecture.act': (input: unknown) => (pipelineCalls.push({ name: 'architecture.act', input }), Promise.resolve({ op: 'configure', head: {} as never, result: { configRev: 1 } } as never)),
       'files.delete': (input: { paths: readonly string[] }) => (pipelineCalls.push({ name: 'files.delete', input }), Promise.resolve({ deleted: input.paths, detached: 1, freedBytes: 0 })),
       'files.cleanup': (input: { op: 'preview' | 'run' }) => (pipelineCalls.push({ name: 'files.cleanup', input }), Promise.resolve({
         buckets: {
@@ -635,6 +638,80 @@ test('a slice_run settle card answers only the hold it was put up for, never a l
   p.answer({ [card]: 'Approve & continue' });
   expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('has moved on since this card was put up');
   expect(p.pipelineCalls).toEqual([]);
+});
+
+test('a click whose result was lost to a crash reads as unconfirmed after a restart, and is never run again', async ({ onTestFinished }) => {
+  const first = project();
+  seed(first.conn, first.dir);
+  const { card } = (await first.tools.slice?.({ action: 'remove', sliceId: SLICE }, LEAD)) as { card: string };
+  first.answer({ [card]: 'Remove slice' });
+  const write = ItemPayloads.prototype.write;
+  const crash = vi.spyOn(ItemPayloads.prototype, 'write').mockImplementationOnce(function (this: ItemPayloads, ...args) {
+    write.apply(this, args);
+    throw new Error('Interrupted after claim');
+  });
+  try {
+    await expect(executeApproval(first.places, LEAD_CHAT)).rejects.toThrow('Interrupted after claim');
+  } finally {
+    crash.mockRestore();
+    first.conn.db.close();
+  }
+
+  const restarted = project(first.dir);
+  onTestFinished(() => restarted.conn.db.close());
+  expect(await executeApproval(restarted.places, LEAD_CHAT)).toEqual({ note: '', ran: [] });
+  expect(restarted.cards()).toMatchObject([{ state: 'answered', answer: 'Action unconfirmed. Check the current state before trying again.' }]);
+  expect(restarted.conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 1 });
+});
+
+test('each System Architecture card changes nothing until approved, then sends exactly what the owner saw, with its revision', async () => {
+  const p = project();
+  const id = 'a'.repeat(64);
+  const expected = { rev: 3, snapshot: 'b'.repeat(64), status: 'open' };
+  const fixRef = 'c'.repeat(40);
+  const store = new AuditStore(p.conn, 'p1');
+  let issueRev = expected.rev;
+  const sent: { op: string }[] = [];
+  const act = vi.fn(async (input: ArchitectureAuditWriteInput) => {
+    sent.push(input);
+    if (input.op === 'configure') return { op: input.op, result: { configRev: store.configure(input, now()) } };
+    if ('expected' in input && input.expected.rev !== issueRev) throw new Error('stale_issue');
+    return { op: input.op, result: { state: 'queued' } };
+  });
+  const service = { act, get: vi.fn() } as unknown as Parameters<typeof architectureHandlers>[0];
+  Object.assign(p.places.pipeline, architectureHandlers(service));
+  const cases = [
+    { action: 'configure', args: { expectedRev: 0, enabled: true, afterMilestone: true }, approve: 'Save settings', outcome: 'saved (revision 42)' },
+    { action: 'resume', args: { runId: 'run-1', expectedRev: 5 }, approve: 'Resume review', outcome: 'resumed (queued)' },
+    { action: 'ignore', args: { id, expected, reason: 'Planned rewrite', expiresOn: '2027-02-01' }, approve: 'Ignore issue', outcome: 'ignored until 2027-02-01' },
+    { action: 'resolve', args: { id, expected, reason: 'Fixed', fixRef }, approve: 'Mark resolved', outcome: 'resolved at ccccccc' },
+    { action: 'reopen', args: { id, expected: { ...expected, status: 'ignored' } }, approve: 'Reopen issue', outcome: 'reopened' },
+  ];
+  const ask = async ({ action, args }: { readonly action: string; readonly args: object }) =>
+    ((await p.tools.architecture?.({ action, ...args }, LEAD)) as { card: string }).card;
+  for (const each of cases) {
+    const before = sent.length;
+    p.answer({ [await ask(each)]: 'Cancel' });
+    await executeApproval(p.places, LEAD_CHAT);
+    expect(sent).toHaveLength(before);
+    p.answer({ [await ask(each)]: each.approve });
+    await executeApproval(p.places, LEAD_CHAT);
+    expect(sent.slice(before)).toEqual([{ op: each.action, ...each.args }]);
+    expect(p.cards().at(-1)?.answer).toBe(`${each.approve} — ${each.outcome}`);
+  }
+  expect(store.settings()).toMatchObject({ enabled: true, afterMilestone: true, configRev: 42 });
+
+  // Approved after someone else changed the settings or the issue: refused in plain words, nothing overwritten.
+  issueRev += 1;
+  for (const [stale, answer] of [
+    [{ action: 'configure', args: { expectedRev: 0, enabled: false, afterMilestone: false } }, 'Turn off — failed: Settings have changed.'],
+    [cases[2]!, 'Ignore issue — failed: This issue has changed.'],
+  ] as const) {
+    p.answer({ [await ask(stale)]: answer.split(' — ')[0]! });
+    await executeApproval(p.places, LEAD_CHAT);
+    expect(p.cards().at(-1)?.answer).toContain(answer);
+  }
+  expect(store.settings()).toMatchObject({ enabled: true, configRev: 42 });
 });
 
 test('only the exact approve answer runs, once: Cancel, an unanswered card or other words run nothing, and settling again runs nothing', async () => {

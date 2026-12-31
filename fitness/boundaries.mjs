@@ -200,21 +200,20 @@ const grants = {
   ],
   'outbox-write': [
     ...['insert', 'claim', 'finish', 'prune'].map(key => 'storage/project/domain-events#' + key),
-    'engine/pipeline/fsm#subscribeQuick',
     // Settles receipts of the retired architecture schedule once, during the upgrade.
     'storage/migrations/project/067_system_audit#',
   ],
   'lead-identity': [
     ...primaryWriters, 'engine/views/handover-cutover#DEMOTE',
     'engine/views/chat-writes#INSERT_SESSION', 'engine/acp/records#OPEN_SESSION', 'engine/acp/btw-runner#ADD_SESSION',
-    'engine/acp/handover-fork#ADD_SESSION', 'engine/architecture/store#ENSURE_BACKGROUND_OWNER',
-    'engine/architecture/store#ADD_REVIEW_SESSION', 'storage/migrator/work#SESSIONS',
+    'engine/acp/handover-fork#ADD_SESSION', 'engine/architecture/review-report#ENSURE_BACKGROUND_OWNER',
+    'storage/migrator/work#SESSIONS',
   ],
   'turn-write': [
     'engine/views/chat-queue#INSERT_TURN', 'engine/acp/records#START_TURN', 'engine/acp/chat-runner#OPEN_COMPACT',
     'storage/migrator/work#TURNS', 'engine/views/chat-queue#steerNow', 'engine/views/chat-writes#SUPERSEDE',
   ],
-  keepMail: ['engine/events/lead#leadListener', 'engine/pipeline/mail#conversationListener', 'engine/architecture/review-report#report'],
+  keepMail: ['engine/events/lead#leadListener', 'engine/pipeline/mail#conversationListener'],
   captureMail: ['engine/pipeline/outcomes#recordOutcome', 'engine/architecture/review-report#report', 'engine/pipeline/reminders#capture'],
   wakeDelivery: ['engine/main#scheduler'],
   claimWakeMail: ['engine/views/chat-queue#append'],

@@ -9,6 +9,7 @@ import {
   filterProjectFiles, formatBytes, groupFilesByType, groupFilesByWork, kindCounts, KIND_LABEL, KIND_PLURAL, listRecent, RECENT_PAGE,
   type FileGroup, type GroupedFile, type GroupMode, type KindFilter, type ProjectFile,
 } from '../components/files-grouping';
+import { useOwnerDraft } from '../components/owner-draft-handoff';
 import { OwnerList } from '../components/OwnerList';
 import { OpenedRecord } from '../components/records';
 import { Button, IconButton } from '../components/relay/Button';
@@ -128,10 +129,11 @@ function ProjectOwners({ projectId }: { readonly projectId: string }) {
   const read = () => list({ op: 'owners' });
   const owners = useRemote(read);
   const reload = () => owners.run(read, 'Could not read modules');
+  const { draft: handoff, clear } = useOwnerDraft(projectId, useLocation().params.get('protect'));
 
   return <>
     {owners.failed && <div><ErrorNote {...owners.failed} /><Button size="sm" onClick={reload}>Retry</Button></div>}
-    {owners.value ? <OwnerList saved={owners.value} disabled={!online}
+    {owners.value ? <OwnerList saved={owners.value} disabled={!online} handoff={handoff} onHandoffDone={clear}
       onDraft={async () => {
         const result = await call({ op: 'draftOwners' });
         if (!('hasCode' in result)) throw new Error('Expected a draft list of modules.');

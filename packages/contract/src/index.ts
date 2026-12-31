@@ -12,7 +12,7 @@ export {
 } from './checks';
 export * from './pipeline';
 export * from './work';
-export { ARCHITECTURE_EXCEPTIONS_LABEL, ARCHITECTURE_SEVERITY_LABELS, ARCHITECTURE_STATUS_LABELS, architectureKindLabel, OWNER_VOICE_RULE } from './voice';
+export { OWNER_VOICE_RULE } from './voice';
 export { cleanPlainText } from './plain-text';
 export * from './subscriptions';
 export {
@@ -27,7 +27,6 @@ export { SchemaError } from './schema';
 export type { LegacyRelay, LegacyRelayMode } from './rpc/project';
 export type { ProjectSetupInput } from './rpc/global';
 export { ANNOTATE_LIMITS } from './rpc/preview';
-export { deepOptionsProblem, findingAreaOf, type ArchitectureFindingArea, type ArchitectureWindowDays } from './rpc/architecture';
 export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 export { CARD_BINDING_KINDS, RELEASE_OUTCOMES, type CardBinding, type QuestionDetailBlock, type ReleaseOutcome } from './rpc/chat';
 export type { DispatchHandoffKind } from './rpc/pipeline';
@@ -78,7 +77,6 @@ export * from './environment';
 export * from './setup';
 export * from './owner-labels';
 export * from './owner-problems';
-export * from './architecture-schedule';
 export * from './architecture-audit';
 export * from './github-external';
 export * from './github-webhooks';

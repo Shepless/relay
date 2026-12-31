@@ -2,7 +2,7 @@
 // put to the owner as cards in the chat, the roadmap read and planned, decisions, reports, designs, files shown, chat
 // history, and the host's agents as it last pushed them. Each answers through the store, procedure or snapshot that already owns its data; the owner's
 // next message settles its open questions and runs the approval cards it approved. `assembleLeadTools` composes every Lead tool.
-import { computeSliceWaves, findingAreaOf, isId, LIFECYCLE_STATES, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RecordKind, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { computeSliceWaves, isId, LIFECYCLE_STATES, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RecordKind, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, readOnboarding, RoadmapStore, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
@@ -320,158 +320,17 @@ function reminderTools(reminders: LeadAssemblyPlaces['reminders']): ToolParts {
   };
 }
 
-const MAX_ARCH_SUMMARY_BYTES = 15_500;
-
-type ArchitectureView = RpcOutput<'architecture.get'>;
-
-const fitsSummary = (summary: object): boolean => Buffer.byteLength(JSON.stringify(summary)) <= MAX_ARCH_SUMMARY_BYTES;
-const clip = (value: string, max: number): string => (value.length <= max ? value : `${value.slice(0, max - 1)}…`);
-
-function findingCountsOf(findings: ArchitectureView['findings']) {
-  const active = findings.filter((f) => !f.keptAsIs);
-  const open = active.filter((f) => f.status !== 'may_be_fixed');
+/** The `architecture_read` and `architecture` tools: map straight onto the registered `architecture.get` and `architecture.act` handlers (approval-gated ops live in `approvalTools`). */
+function architectureTools(procedures: Pick<Procedures, 'architecture.get' | 'architecture.act'>): ToolParts {
   return {
-    total: findings.length, open: open.length, mayBeFixed: active.length - open.length,
-    trouble: open.filter((f) => f.severity === 'trouble').length, watch: open.filter((f) => f.severity === 'watch').length,
-    keptAsIs: findings.filter((f) => f.keptAsIs).length,
-  };
-}
-
-/** Open findings ahead of may-be-fixed ones, so a cut drops the doubtful first. */
-function openFirst(findings: ArchitectureView['findings']): ArchitectureView['findings'] {
-  const fixed = (f: ArchitectureView['findings'][number]): boolean => f.status === 'may_be_fixed';
-  return [...balancedFindings(findings.filter((f) => !fixed(f))), ...balancedFindings(findings.filter(fixed))];
-}
-
-/** "Trouble" first, then the two areas and the unclassified in turn, so a cut never drops a whole group. */
-function balancedFindings(findings: ArchitectureView['findings']): ArchitectureView['findings'] {
-  const rest = findings.filter((f) => f.severity !== 'trouble');
-  const groups = ['bug', 'structure', null].map((area) => rest.filter((f) => findingAreaOf(f) === area));
-  const turns = Array.from({ length: Math.max(0, ...groups.map((group) => group.length)) }, (_, at) => groups.flatMap((group) => group.slice(at, at + 1)));
-  return [...findings.filter((f) => f.severity === 'trouble'), ...turns.flat()];
-}
-
-/** What the running review is doing now, such as the folder a Deep audit is reading. */
-function runningLabel({ active, steps }: ArchitectureView['checking']): string | undefined {
-  const label = active ? steps?.find((step) => step.status === 'running')?.label : undefined;
-  return label && clip(label, 120);
-}
-
-/** The review's counts and model. A Deep audit's folder progress is a core fact; another review's label is an extra. */
-function checkingSummary(checking: ArchitectureView['checking']) {
-  const { active, done, total, progressPct, depth, runner, model, effort, error, audit } = checking;
-  const label = audit ? runningLabel(checking) : undefined;
-  return {
-    active, done, total, progressPct, depth, runner, model, effort, error: error && clip(error, 512),
-    ...(audit ? { audit } : {}), ...(label ? { label } : {}),
-  };
-}
-
-function baseArchitectureSummary(view: ArchitectureView) {
-  return {
-    enabled: view.enabled, autoRefresh: view.autoRefresh, lastAutoRefreshAt: view.lastAutoRefreshAt, schedule: view.schedule, nextRunAt: view.nextRunAt, hasSnapshot: view.hasSnapshot, commitSha: view.commitSha, reviewCommitId: view.reviewCommitId,
-    historyUnavailable: view.historyUnavailable, hasBuildHistory: view.hasBuildHistory ?? false, truncated: view.truncated,
-    windowDays: view.windowDays, scannedAt: view.scannedAt, fileCount: view.fileCount, auditableFileCount: view.auditableFileCount,
-    healthPct: view.healthPct, watchPct: view.watchPct, troublePct: view.troublePct,
-    troubleCount: view.troubleCount, watchCount: view.watchCount, cycleCount: view.cycleCount,
-    outdatedDocCount: view.outdatedDocCount, changedFiles: view.changedFiles, changedFilesSinceReview: view.changedFilesSinceReview,
-    systemSummary: view.systemSummary, review: view.review, patternSummary: view.patternSummary, findingCounts: findingCountsOf(view.findings),
-    bugCount: view.bugCount, structureCount: view.structureCount,
-    checking: checkingSummary(view.checking),
-    parts: view.parts.map(({ id, name, path, fileCount, totalLines, troubleCount, watchCount, tone, statusLabel, summary }) => (
-      { id, name, path, fileCount, totalLines, troubleCount, watchCount, tone, statusLabel, summary }
-    )),
-    links: view.links.slice(0, 20),
-    tiers: view.tiers ?? [],
-    roles: (view.roles ?? []).map(({ id, tierId, kind, optional, name, summary, paths, troubleCount, watchCount, tone, statusLabel, partId }) => (
-      { id, tierId, kind, optional, name, summary, paths: paths.slice(0, 2), troubleCount, watchCount, tone, statusLabel, partId }
-    )),
-    flows: (view.flows ?? []).slice(0, 20),
-    patterns: (view.patterns ?? []).slice(0, 16).map((p) => ({
-      id: p.id, category: p.category, patternKind: p.patternKind, title: p.title, status: p.status, driftCount: p.driftCount, driftingFiles: p.driftingFiles.slice(0, 3),
-    })),
-    findings: openFirst(view.findings.filter((f) => !f.keptAsIs && Buffer.byteLength(f.key) < MAX_ARCH_SUMMARY_BYTES)).slice(0, 20)
-      .map((f) => {
-        const { key, kind, label, severity, path, partId, why, stats, source } = f;
-        return { key, kind, area: findingAreaOf(f) ?? undefined, label, severity, path, partId, why, stats, source };
-      }),
-    history: view.history.slice(-5),
-  };
-}
-
-/** Same entries, fewer words: what an agent can look up with `detail: "full"` goes first. */
-function leanArchitectureSummary(base: ReturnType<typeof baseArchitectureSummary>) {
-  return {
-    ...base, summaryTruncated: true, history: [], links: [],
-    parts: base.parts.slice(0, 40).map(({ id, name, fileCount, troubleCount, watchCount, tone }) => ({ id, name, fileCount, troubleCount, watchCount, tone })),
-    roles: base.roles.slice(0, 20).map(({ id, tierId, name, summary, paths, troubleCount, watchCount, partId }) => (
-      { id, tierId, name, summary: clip(summary, 80), paths: paths.slice(0, 1), troubleCount, watchCount, partId }
-    )),
-    flows: base.flows.map(({ fromRoleId, toRoleId, label }) => ({ fromRoleId, toRoleId, label: clip(label, 60) })),
-    patterns: base.patterns.map(({ id, patternKind, title, status, driftCount }) => ({ id, patternKind, title, status, driftCount })),
-    findings: base.findings.map(({ key, kind, area, severity, path, why }) => ({ key, kind, area, severity, path, why: clip(why, 100) })),
-  };
-}
-
-function coreArchitectureSummary(view: ArchitectureView) {
-  const base = baseArchitectureSummary(view);
-  if (fitsSummary(base)) return base;
-  const lean = leanArchitectureSummary(base);
-  if (fitsSummary(lean)) return lean;
-  for (const limit of [16, 10, 8, 4, 1]) {
-    const summary = {
-      ...lean, parts: lean.parts.slice(0, limit), roles: lean.roles.slice(0, limit), flows: lean.flows.slice(0, limit),
-      patterns: lean.patterns.slice(0, limit), findings: lean.findings.slice(0, limit),
-    };
-    if (fitsSummary(summary)) return summary;
-  }
-  return {
-    enabled: view.enabled, schedule: view.schedule, nextRunAt: view.nextRunAt,
-    hasSnapshot: view.hasSnapshot, truncated: view.truncated, summaryTruncated: true, windowDays: view.windowDays,
-    fileCount: view.fileCount, auditableFileCount: view.auditableFileCount, troubleCount: view.troubleCount, watchCount: view.watchCount, findingCounts: base.findingCounts,
-    // Which models audited how much, and what is running now, are bounded and always kept.
-    review: view.review && { ...view.review, systemSummary: clip(view.review.systemSummary, 200) },
-    bugCount: view.bugCount, structureCount: view.structureCount,
-    cycleCount: view.cycleCount, outdatedDocCount: view.outdatedDocCount, checking: base.checking,
-    parts: [], roles: [], links: [], flows: [], patterns: [], findings: [],
-  };
-}
-
-/** The core summary, plus what the running review is doing where it fits: it never costs a core fact its room. */
-function compactArchitectureSummary(view: ArchitectureView) {
-  const summary = coreArchitectureSummary(view);
-  const label = runningLabel(view.checking);
-  if (!label) return summary;
-  const labelled = { ...summary, checking: { ...summary.checking, label } };
-  return fitsSummary(labelled) ? labelled : summary;
-}
-
-/** The `architecture_read` and `architecture` tools: compact codebase architecture summary by default, full per-part files on demand, zero-token scan, atomic AI review, and "Keep as-is" toggles. */
-function architectureTools(procedures: Pick<Procedures, 'architecture.get' | 'architecture.act'>, architecture: LeadAssemblyPlaces['architecture']): ToolParts {
-  return {
-    architecture_read: async ({ detail, includeFiles, ...query }) => {
-      const view = await procedures['architecture.get'](input('architecture.get', query));
-      return detail === 'full' || includeFiles === true ? view : compactArchitectureSummary(view);
+    architecture_read: (args) => {
+      const op = args.op ?? 'summary';
+      return procedures['architecture.get'](input('architecture.get', { ...args, op }));
     },
     architecture: {
-      set_enabled: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setEnabled', ...args })),
-      set_auto_refresh: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setAutoRefresh', ...args })),
-      set_schedule: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setSchedule', ...args })),
-      scan: (args) => procedures['architecture.act'](input('architecture.act', { op: 'scan', ...args })),
-      plan_deep: async (args) => (await procedures['architecture.act'](input('architecture.act', { op: 'planDeep', ...args }))).deepPlan,
-      // In the background: the review reports back to the calling chat, so its turn is never held.
-      analyze: async (args, caller) => {
-        const { windowDays, depth, architectModel, readerModel, planId } = input('architecture.act', { op: 'analyze', ...args }) as Extract<RpcInput<'architecture.act'>, { op: 'analyze' }>;
-        const asked = { windowDays, depth, architectModel, readerModel, planId };
-        const checked = asked.depth === 'deep' ? await architecture.checkDeep(asked.windowDays, asked) : null;
-        if (checked && !checked.start) return { started: false, plan: checked.plan };
-        const started = architecture.startAnalyzeAsync({ ...asked, sessionId: caller.sessionId });
-        if (!checked) return started;
-        const { architect, reader, files, chunks, savedChunks, readerStarts, architectStarts } = checked.plan;
-        return { ...started, architect, reader, files, chunks, savedChunks, readerStarts, architectStarts };
-      },
+      run: (args) => procedures['architecture.act'](input('architecture.act', { op: 'run', ...args })),
+      pause: (args) => procedures['architecture.act'](input('architecture.act', { op: 'pause', ...args })),
       cancel: (args) => procedures['architecture.act'](input('architecture.act', { op: 'cancel', ...args })),
-      keep_as_is: (args) => procedures['architecture.act'](input('architecture.act', { op: 'keepAsIs', ...args })),
     },
   };
 }
@@ -827,7 +686,7 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   /** Global concurrency leases `tests_run` runs the project check under. */
   readonly leases?: LeaseClient;
   readonly reminders: Pick<ReminderEngine, 'set' | 'list' | 'cancel' | 'clearSent'>;
-  readonly architecture: Pick<ArchitectureService, 'startAnalyzeAsync' | 'checkDeep'>;
+  readonly architecture?: Pick<ArchitectureService, 'get' | 'act'>;
   /** Takes the handover Lead asks of its own chat; an engine that runs no chats has none. */
   readonly handovers?: NonNullable<PipelineToolPlaces['handovers']>;
 }
@@ -850,7 +709,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   return {
     handlers: hideFromRemoteSteps(conn, composeTools(
       leadTools(places, procedures),
-      architectureTools(procedures, places.architecture),
+      architectureTools(procedures),
       reminderTools(places.reminders),
       releaseTools(procedures),
       workspaceTools(procedures),

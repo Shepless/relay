@@ -1,4 +1,3 @@
-import type { AUDIT_EVENTS } from './architecture-schedule';
 import { INBOX_TYPES, INBOX_WIRE_RULES } from './inbox-policy';
 import type { TriggerEventKind } from './rpc/triggers';
 import { oneOf, SchemaError, type Infer, type Schema } from './schema';
@@ -9,7 +8,7 @@ type Source = 'owner' | 'chat' | 'pipeline' | 'github' | 'release' | 'baseline' 
 type Context = 'primary' | 'conversation' | 'work' | 'releases' | 'preview' | 'subscriptions' | 'workers'
   | 'workflows' | 'architecture' | 'pairing';
 type Summary = 'quick' | 'milestone' | 'batch' | 'playbook' | 'scorecard' | 'audit' | 'reminder';
-type Subscriber = 'lead' | 'conversation' | `trigger:${TriggerEventKind}` | `audit:${(typeof AUDIT_EVENTS)[number]}`;
+type Subscriber = 'lead' | 'conversation' | `trigger:${TriggerEventKind}` | 'audit:milestone_completed';
 
 function inbox(type: keyof typeof INBOX_TYPES, wire: string = type, eligibility: 'open' | 'unfolded' | 'unread' = 'open') {
   const rule = INBOX_WIRE_RULES.get(wire)?.find(({ alertKey }) => alertKey === INBOX_TYPES[type].alertKey);
@@ -43,7 +42,6 @@ function route(source: Source, context: Context, options: Options = {}): Rule {
 
 const owner = route('owner', 'primary');
 const work = route('pipeline', 'work');
-const merge = ['audit:after_merge'] as const;
 const prResolved = route('github', 'work', { clears: 'pr' });
 const releaseWait = route('release', 'releases', { inbox: inbox('release', 'release', 'unfolded') });
 const scorecard = route('abtest', 'workflows', { summary: 'scorecard' });
@@ -63,12 +61,11 @@ const catalog = {
   'lead.approval_open': route('chat', 'conversation', { inbox: inbox('approval') }),
   'slice.held': scoped(oneOf(HOLD_CODES), (code) => isOwnerHoldCode(code)
     ? route('pipeline', 'work', { inbox: inbox('held_build', 'slice', 'unfolded') }) : work),
-  'slice.completed': scoped(oneOf(['standalone_quick', 'batch', 'milestone']), (scope) => route('pipeline', 'work', {
-    listeners: merge, ...(scope === 'standalone_quick' ? { summary: 'quick' } : {}),
-  })),
+  'slice.completed': scoped(oneOf(['standalone_quick', 'batch', 'milestone']), (scope) =>
+    scope === 'standalone_quick' ? route('pipeline', 'work', { summary: 'quick' }) : work),
   'milestone.completed': route('pipeline', 'work', { summary: 'milestone' }),
   'batch.completed': route('pipeline', 'work', { summary: 'batch' }),
-  'milestone.landed': route('pipeline', 'work', { listeners: merge }),
+  'milestone.landed': work,
   'milestone.target_reached': route('pipeline', 'work', { listeners: ['audit:milestone_completed'] }),
   'pr.checks_failed': route('github', 'work', { inbox: inbox('github_ci') }),
   'pr.review_commented': route('github', 'work', { inbox: inbox('github_review') }),
@@ -77,7 +74,7 @@ const catalog = {
   'pr.closed': prResolved,
   'release.ready': releaseWait,
   'release.held': releaseWait,
-  'release.shipped': route('release', 'releases', { clears: 'release', listeners: ['trigger:release_shipped', 'audit:release_shipped'] }),
+  'release.shipped': route('release', 'releases', { clears: 'release', listeners: ['trigger:release_shipped'] }),
   'baseline.failed': route('baseline', 'work', { inbox: inbox('baseline_failed', 'baseline'), listeners: ['trigger:baseline_failed'] }),
   'baseline.passed': route('baseline', 'work', { clears: 'baseline' }),
   'preview.unhealthy': route('preview', 'preview', { inbox: inbox('preview_down'), listeners: ['trigger:preview_unhealthy'] }),

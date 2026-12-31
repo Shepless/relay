@@ -148,7 +148,7 @@ function ProjectRow({ project, high, stale, onRemove }: ProjectRowProps) {
       <div className="flex min-w-0 items-center gap-2 pl-10">
         <nav aria-label={`${title} pages`} className="relative z-10 -ml-1.5 flex min-w-0 flex-1 flex-wrap gap-0.5">
           {QUICK_LINKS.filter(({ screen }) => screen !== 'architecture' || summary.architectureEnabled === true).map(({ screen, label }) => (
-            <a key={screen} href={projectHref(projectId, screen)} className="touch-target rounded-sm px-1.5 py-1 text-xs font-medium text-muted-foreground hover:bg-selected hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary max-md:py-2 max-md:text-[13px] max-md:text-foreground">
+            <a key={screen} href={screen === 'architecture' ? projectHref(projectId, screen, { mode: 'architecture' }) : projectHref(projectId, screen)} className="touch-target rounded-sm px-1.5 py-1 text-xs font-medium text-muted-foreground hover:bg-selected hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary max-md:py-2 max-md:text-[13px] max-md:text-foreground">
               {label}
             </a>
           ))}

@@ -140,3 +140,47 @@ test('repairs missing owners together and allows confirmed last removal after a 
   await click('Remove module');
   expect(onSave).toHaveBeenCalledWith({ expectedRev: 4, base: saved.base, rows: [] });
 });
+
+const suggestion = { ownerId: 'io', job: 'Storage', path: 'lib/', pattern: 'query(', base: 'main-tip', ownersRev: 2 };
+const removable = (label: string) => document.querySelector(`button[aria-label="Remove ${label}"]`);
+
+test('a suggested area waits for the open editor, then adds to the module that owns the job', async () => {
+  const root = pageRoot();
+  const onHandoffDone = vi.fn();
+  const onPreview = vi.fn<Props['onPreview']>(async ({ rows }) => ({ rows: rows.map(counted), missing: [], impacted: page }));
+  const render = (handoff: Props['handoff']) => act(() => root.render(<OwnerList saved={saved} handoff={handoff ?? null} onHandoffDone={onHandoffDone}
+    onDraft={async () => ({ hasCode: true, rows: [owner] })} onSave={vi.fn()} onLookup={vi.fn()} onPreview={onPreview} />));
+  render(null);
+  await click('Storage');
+  edit('Job title', 'My unsaved name');
+  render(suggestion);
+  expect(input('Job title').value).toBe('My unsaved name');
+  expect(removable('lib/')).toBeNull();
+  await click('Cancel');
+  expect(input('Job title').value).toBe('Storage');
+  expect(removable('src/')).not.toBeNull();
+  expect(removable('lib/')).not.toBeNull();
+  expect(document.body.textContent).toContain('Suggested by an Architecture issue');
+  await click('Review changes');
+  expect(onPreview.mock.calls[0]![0].rows).toEqual([{ ...owner, paths: ['src/', 'lib/'], protectedPatterns: ['open(', 'query('] }]);
+  expect(onHandoffDone).not.toHaveBeenCalled();
+  await click('Back');
+  await click('Cancel');
+  expect(onHandoffDone).toHaveBeenCalledOnce();
+});
+
+test('a suggested area joins an unsaved draft list and leaves an unknown pattern for the owner', async () => {
+  const root = pageRoot();
+  const props = { saved, onDraft: async () => ({ hasCode: true, rows: [{ ...owner, job: 'Drafted' }] }), onSave: vi.fn(), onLookup: vi.fn(), onPreview: vi.fn() };
+  act(() => root.render(<OwnerList {...props} />));
+  await click('Draft from repo');
+  act(() => root.render(<OwnerList {...props} handoff={{ ...suggestion, ownerId: null, job: 'Reports', pattern: null, ownersRev: 1 }} />));
+  expect(input('Job title').value).toBe('Reports');
+  expect(document.body.textContent).toContain('Add one below.');
+  expect(document.body.textContent).toContain('have changed since that check');
+  expect(button('Update draft').disabled).toBe(true);
+  edit('Add to Protected patterns', 'report(');
+  act(() => root.render(<OwnerList {...props} handoff={null} />));
+  await click('Update draft');
+  expect(document.querySelector('[aria-label="Proposed modules"]')?.textContent).toMatch(/Drafted.*Reports/);
+});

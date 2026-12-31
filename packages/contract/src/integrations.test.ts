@@ -19,9 +19,7 @@ test('the catalog holds each integration key once, every entry self-describing a
   const relay = integrationByKey('relay')!;
   expect(relay.modules.filter((module) => module.recipient)).toEqual([
     { area: 'events', recipient: 'triggers', home: 'engine', direct: [], inbound: [], subscribes: ['release.shipped', 'baseline.failed', 'preview.unhealthy'] },
-    { area: 'events', recipient: 'architecture', home: 'engine', direct: [], inbound: [], subscribes: [
-      'slice.completed', 'milestone.landed', 'milestone.target_reached', 'release.shipped',
-    ] },
+    { area: 'events', recipient: 'architecture', home: 'engine', direct: [], inbound: [], subscribes: ['milestone.target_reached'] },
   ]);
   expect(integrationByKey('local-docker')!.modules).toContainEqual({
     area: 'preview', home: 'host', direct: ['preview.start', 'preview.stop'], inbound: [], subscribes: [],

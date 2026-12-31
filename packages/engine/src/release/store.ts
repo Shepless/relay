@@ -6,7 +6,7 @@ import { BlobStore, DomainEventsStore, OPEN_RELEASE } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import type { Listeners } from '../events/subscription';
-import { auditTargets, triggerReceiver, type ProjectConnection } from '../events/listeners';
+import { triggerReceiver, type ProjectConnection } from '../events/listeners';
 import { rollUpTurns } from '../pipeline/runtime';
 import { applyImageOverrides, validateImageOverrides, type ImageOverrides, type PublishedImage, type PublishPlan } from './publish-plan';
 
@@ -624,7 +624,7 @@ export class ReleaseStore {
       payload: { milestoneIds, version: release.version },
     } as const;
     const commit = (record: (targets: Parameters<DomainEventsStore['record']>[1]) => string) => {
-      record([...(conn[triggerReceiver]?.receiver.targets('release_shipped') ?? []), ...auditTargets(conn, 'release_shipped', listeners)]);
+      record(conn[triggerReceiver]?.receiver.targets('release_shipped') ?? []);
       this.finish(release, runId, at);
       return milestoneIds;
     };

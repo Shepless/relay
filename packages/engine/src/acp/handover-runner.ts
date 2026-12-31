@@ -159,10 +159,10 @@ export class HandoverRunner {
     await ensureRecordIndex(conn, recordsDir);
     for (let stale = 0; stale <= RESTAGES; stale += 1) {
       // Marked before the facts are read, so anything that moves while they are is seen at the commit.
-      const revision = snapshotRevision(conn, sessionId);
-      const snapshot = await handoverSnapshot(conn, recordsDir, sessionId);
-      signal.throwIfAborted();
       const capturedAt = this.now();
+      const revision = snapshotRevision(conn, sessionId, capturedAt);
+      const snapshot = await handoverSnapshot(conn, recordsDir, sessionId, capturedAt);
+      signal.throwIfAborted();
       const text = handoverEnvelope({ from: sessionId, to: successorId, capturedAt, sourceOrdinal: lastOrdinal(conn, sessionId), snapshot, conversation: parsed.brief });
       const brief = stageHandover(blobs, { from: sessionId as SessionId, capturedAt, sourceMode: reply.mode }, text);
       let committed = false;

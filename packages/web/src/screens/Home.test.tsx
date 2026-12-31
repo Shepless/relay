@@ -104,7 +104,7 @@ test('Home shows project rows, quick links and thresholded subscription meters f
     ['Lead', 'Work', 'Settings'],
     ['Lead', 'Work', 'Settings'],
   ]);
-  expect(projects[0]!.querySelector('nav a:last-child')?.getAttribute('href')).toBe('#/p/p1/architecture');
+  expect(projects[0]!.querySelector('nav a:last-child')?.getAttribute('href')).toBe('#/p/p1/architecture?mode=architecture');
   expect(projects[0]!.textContent).toContain('2 building, 5 queued');
   expect(projects[0]!.querySelector('img')?.getAttribute('src')).toBe('/api/projects/p1/icon?v=a');
   expect(projects[1]!.querySelector('img')).toBeNull();

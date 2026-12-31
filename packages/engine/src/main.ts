@@ -45,7 +45,7 @@ import { ChatQueue } from './views/chat-queue';
 import { primaryLead } from './views/primary-lead';
 import { ChatWrites, wakeDelivery } from './views/chat-writes';
 import { recoverHandovers } from './views/handover-recovery';
-import { leasedBy, parallelSlicesOf, withLease, type LeaseClient } from './views/session';
+import { leasedBy, withLease, type LeaseClient } from './views/session';
 import { ENGINE_VERSION } from './version';
 
 const fail = (what: string) => (error: unknown): void => {
@@ -159,14 +159,11 @@ const worktrees = new Worktrees(conn, {
   lease: leasedBy(leases, 'test'),
 });
 const architecture = new ArchitectureService({
-  conn, blobs, repoDir, recordsDir, worktrees,
+  conn, blobs, projectDir, repoDir, recordsDir, readHost: promptSources.readHost, spawn: spawnRunner, onAuthFailed, onTurnUsage,
   snapshots: () => session.snapshots,
-  lease: leasedBy(leases, 'agent'),
-  // A Deep audit's passes stop as soon as their slot is no longer certainly held.
+  // An audit's isolated review passes stop as soon as their slot is no longer certainly held.
   strictLease: (work, signal) => withLease(leases, 'agent', randomUUID(), work, signal, { strict: true }),
-  parallelism: () => parallelSlicesOf(session.snapshots),
-  onAuthFailed,
-  onTurnUsage,
+  now: Date.now,
 });
 const integrations = new ProjectIntegrationsStore(conn);
 // Owner, Lead and trigger runs share the dispatcher’s Primary Lead listener for terminal results.

@@ -14,7 +14,7 @@ import type { ScanRequest, ScanRow } from './scan-worker';
 
 type Row<K> = Extract<ScanRow, { kind: K }>;
 type File = {
-  path: string; mode: string; blob: string | null;
+  path: string; mode: string; blob: string | null; size: number;
   syntax: Row<'file'>['syntax'] | 'link' | 'submodule' | 'reserved' | 'missing';
   lines: number; declaration: boolean; exported: boolean;
   sites: Postings<Row<'site'>['site']>; operations: Operations;
@@ -185,7 +185,8 @@ async function listFiles(input: Input, stage: Stage) {
       for (const entry of entries) {
         const { path, mode } = entry;
         const syntax = isReservedPath(path) ? 'reserved' : mode === '120000' ? 'link' : mode === '160000' ? 'submodule' : 'missing';
-        files.set(path, { path, mode, blob: 'oid' in entry ? entry.oid : null, syntax,
+        files.set(path, { path, mode, blob: 'oid' in entry ? entry.oid : null,
+          size: 'oid' in entry ? entry.size : 0, syntax,
           lines: 0, declaration: false, exported: false, sites: new Postings(stage), operations: new Operations(stage) });
         if ('oid' in entry && syntax === 'missing') regular.push(entry);
       }

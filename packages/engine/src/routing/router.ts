@@ -228,14 +228,12 @@ export function defaultLeadRoute({ config, workflows }: DefaultSources): StepSlo
 
 // ---- Architecture reviews ----
 
-/** What an Architecture review's route is read from: the owner's picks, the model catalog and the signed-in subscriptions. */
+/** What an Architecture review's route is read from: the owner's pick, the model catalog and the signed-in subscriptions. */
 interface ArchitectureSources {
   readonly config: {
     readonly settings: {
       readonly leadDefault?: StepSlotConfig | null | undefined;
       readonly architectureModel?: StepSlotConfig | null | undefined;
-      readonly architectureDeepModel?: StepSlotConfig | null | undefined;
-      readonly architectureReaderModel?: StepSlotConfig | null | undefined;
     };
   } | null;
   readonly workflows: DefaultSources['workflows'];
@@ -243,62 +241,12 @@ interface ArchitectureSources {
 }
 
 /**
- * Whether a saved Architecture pick still stands: one whose model is gone or whose subscription is signed out does not;
- * one that is only over quota does, never silently swapped. Until the host has pushed its catalog and subscriptions,
- * nothing can be told about a pick, so it is taken as is.
+ * Resolve the owner's Architecture model verbatim when configured (never silently swapped).
+ * Only an unset pick inherits the Lead default.
  */
-function savedPickStands(route: StepSlotConfig, { workflows, quota }: ArchitectureSources): boolean {
-  if (!workflows || !quota) return true;
-  const standing = standingOf(route, { catalog: workflows.catalog, subscriptions: quota.subscriptions, now: 0 });
-  return standing.usable || standing.blocker === 'over_quota';
-}
-
-/** Resolve the owner's choice independently of launch eligibility. Only known unset picks inherit. */
-export function architectureRoute(sources: ArchitectureSources, depth: 'fast' | 'deep'): StepSlotConfig | null {
+export function architectureRoute(sources: ArchitectureSources): StepSlotConfig | null {
   if (!sources.config) return null;
-  const { architectureModel, architectureDeepModel } = sources.config.settings;
-  return (depth === 'deep' ? architectureDeepModel : null) ?? architectureModel ?? defaultLeadRoute(sources);
-}
-
-/** The models one Deep audit is pinned to, or why it cannot start. */
-export type DeepRoutes =
-  | { readonly kind: 'pinned'; readonly architect: Readonly<StepSlotConfig>; readonly reader: Readonly<StepSlotConfig> }
-  | { readonly kind: 'unavailable'; readonly reason: string };
-
-/** What a Deep audit's pair is read from; `now` tells whether a named override is over quota. */
-type DeepSources = ArchitectureSources & { readonly now: number };
-
-/** One-run picks for a Deep audit; an omitted one inherits. */
-interface DeepOverrides {
-  readonly architectModel?: StepSlotConfig | undefined;
-  readonly readerModel?: StepSlotConfig | undefined;
-}
-
-/** Why a named Deep override cannot run now, or null; nothing can be told until the host has pushed its catalog and subscriptions. */
-function deepOverridesProblem({ workflows, quota, now }: DeepSources, { architectModel, readerModel }: DeepOverrides): string | null {
-  if (!workflows || !quota) return null;
-  const availability = { catalog: workflows.catalog, subscriptions: quota.subscriptions, now };
-  for (const [role, slot] of [['Deep Architect', architectModel], ['Deep Code Reader', readerModel]] as const) {
-    const problem = slot && overrideProblem(slot, availability);
-    if (problem) return `${role}: ${problem}`;
-  }
-  return null;
-}
-
-/**
- * The Deep Architect and Code Reader pair for one audit, copied and frozen so a setting edited mid-run cannot change it.
- * The Architect is its override, else the `deep` review route; the Reader is its override, else its own saved pick,
- * else the resolved Architect, always a whole slot. A named override that cannot run now (over quota included) fails
- * the audit with why, rather than run on another model.
- */
-export function architectureDeepRoutes(sources: DeepSources, overrides: DeepOverrides = {}): DeepRoutes {
-  const reason = deepOverridesProblem(sources, overrides);
-  if (reason) return { kind: 'unavailable', reason };
-  const architect = overrides.architectModel ?? architectureRoute(sources, 'deep');
-  if (!architect) return { kind: 'unavailable', reason: 'No signed-in AI model is available for a Deep audit.' };
-  const saved = sources.config?.settings.architectureReaderModel;
-  const reader = overrides.readerModel ?? (saved && savedPickStands(saved, sources) ? saved : architect);
-  return Object.freeze({ kind: 'pinned', architect: Object.freeze({ ...architect }), reader: Object.freeze({ ...reader }) });
+  return sources.config.settings.architectureModel ?? defaultLeadRoute(sources);
 }
 
 export function routeLead(request: LeadRequest, availability: Availability): LeadRoute {

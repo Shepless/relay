@@ -1,10 +1,12 @@
+import type { AuditProgress } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
+import { AuditStore } from '../architecture/audit-store';
 import { testProject } from '../pipeline/fixture';
-import { handoverEnvelope, handoverSnapshot, HandoverTooLargeError } from './handover-snapshot';
+import { handoverEnvelope, handoverSnapshot, HandoverTooLargeError, snapshotRevision } from './handover-snapshot';
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -15,7 +17,7 @@ function project() {
     INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 1, 'idle', 1, 1)`);
   const recordsDir = mkdtempSync(join(tmpdir(), 'relay-snapshot-'));
   dirs.push(recordsDir);
-  return { conn, recordsDir, snapshot: () => handoverSnapshot(conn, recordsDir, 'lead') };
+  return { conn, recordsDir, snapshot: (now = 1) => handoverSnapshot(conn, recordsDir, 'lead', now) };
 }
 
 function slices(conn: SqlConnection, prefix: string, count: number, state: string): void {
@@ -84,17 +86,46 @@ test('runs, the chat\'s undecided tests, background work, reminders, unread mail
   expect(facts.latestDesigns).toEqual([]);
 });
 
-test('Architecture health counts open High findings less those kept as-is, and says when it is off or unknown', async () => {
+test('Architecture facts come from the published map, and running progress never makes a handover stale', async () => {
   const p = project();
-  const health = async () => (await p.snapshot()).architecture;
+  const health = async (now?: number) => (await p.snapshot(now)).architecture;
   expect(await health()).toEqual({ status: 'off' });
   p.conn.db.exec('UPDATE project_settings SET architecture_enabled = 1');
   expect(await health()).toEqual({ status: 'never scanned' });
-  const finding = (key: string) => ({ key, severity: 'trouble', path: 'a.ts', why: 'x' });
-  p.conn.prepare("INSERT INTO architecture_snapshots (id, snapshot_json, scanned_at) VALUES ('snap', ?, 5)").run(JSON.stringify(
-    { commitSha: 'abc', scannedAt: 5, truncated: false, files: [], parts: [], findings: [finding('one'), finding('two')] }));
-  p.conn.db.exec("INSERT INTO architecture_suppressions (finding_key, kept_as_is, created_at, updated_at) VALUES ('one', 1, 1, 1)");
-  expect(await health()).toMatchObject({ status: 'never reviewed', commit: 'abc', openHighFindings: 1, partial: false });
+
+  const store = new AuditStore(p.conn, 'project');
+  const commitSha = 'a'.repeat(40);
+  const coverage = { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 } as const;
+  const run = (runId: string, state: AuditProgress['state']): AuditProgress => ({
+    runId, rev: 1, source: 'manual', state, startedAt: 40, commitSha: 'b'.repeat(40), checkedAreas: 0, totalAreas: null, checkedFiles: 0, totalFiles: null,
+    completedChunks: 0, remainingChunks: null, starts: 0, inputBytes: 0, outputBytes: 0, interval: { deadline: null, inputRemaining: 0, outputRemaining: 0 },
+    usage: null, route: null, reason: null, message: null, canResume: false, mayHaveSpent: false,
+  });
+  store.begin('first', 'digest');
+  store.checkpoint(run('first', 'scanning'), null);
+  expect(await health()).toEqual({ status: 'never scanned' });
+  const summary = store.read({ op: 'summary' }, 1);
+  store.publish('first', 'digest', summary, { branch: 'main', ownersRev: 0, commitSha, scannedAt: 5, boundaryBreaks: 0, uncoveredFolders: 0,
+    coverage: { inventory: coverage, references: coverage, rules: coverage, folders: coverage, docs: coverage, history: coverage } });
+  expect(await health()).toMatchObject({ status: 'mapped, review not finished', mapRunId: 'first', commit: commitSha, scannedAt: 5, openIssues: 0 });
+  store.amend('first', { state: 'complete' });
+  expect(await health()).toMatchObject({ status: 'reviewed' });
+
+  // A later run is pinned to another commit. What is handed over still describes the map that can be read.
+  const before = snapshotRevision(p.conn, 'lead', 1);
+  store.begin('second', 'digest');
+  store.checkpoint(run('second', 'scanning'), null);
+  store.amend('second', { state: 'planning', checkedFiles: 9, totalFiles: 9 });
+  expect(await health()).toMatchObject({ status: 'reviewed', mapRunId: 'first', commit: commitSha, scannedAt: 5 });
+  expect(snapshotRevision(p.conn, 'lead', 1)).toBe(before);
+
+  // An ignored issue is open again at its expiry, not a moment later.
+  p.conn.db.exec(`INSERT INTO architecture_issues (id, kind, responsibility, anchor, rev, material_digest, first_seen, last_seen, last_verified_run, verified_sha, proof, decision, reason, expires_at, actor, decided_at)
+    VALUES ('${'c'.repeat(64)}', 'Duplicate logic', 'Reports', '${'d'.repeat(64)}', 1, '${'e'.repeat(64)}', 1, 1, 'first', '${commitSha}', '{}', 'ignored', 'Later', 100, 'owner', 1)`);
+  expect(await health(99)).toMatchObject({ openIssues: 0 });
+  expect(await health(100)).toMatchObject({ openIssues: 1 });
+  expect(snapshotRevision(p.conn, 'lead', 99)).not.toBe(snapshotRevision(p.conn, 'lead', 100));
+  expect(snapshotRevision(p.conn, 'lead', 100)).toBe(snapshotRevision(p.conn, 'lead', 101));
 });
 
 test('100 queued slices and a 40-slice release with real-sized ids and titles fit: titles are cut before the handover is refused', async () => {
@@ -136,7 +167,7 @@ test('the snapshot runs the same number of statements at 100x the history', asyn
     slices(p.conn, 'c', size, 'completed');
     const prepare = p.conn.prepare.bind(p.conn);
     let statements = 0;
-    await handoverSnapshot(Object.assign(Object.create(p.conn) as SqlConnection, { prepare: (sql: string) => ((statements += 1), prepare(sql)) }), p.recordsDir, 'lead');
+    await handoverSnapshot(Object.assign(Object.create(p.conn) as SqlConnection, { prepare: (sql: string) => ((statements += 1), prepare(sql)) }), p.recordsDir, 'lead', 1);
     return statements;
   };
   expect(await count(300)).toBe(await count(3));

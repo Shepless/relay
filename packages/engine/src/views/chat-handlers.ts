@@ -159,6 +159,6 @@ function reread<V>(tables: readonly string[], read: () => V): ViewSource<V> {
 export function chatViews(reads: ChatReads): Pick<ViewSources, 'chats'> {
   return {
     // Beside the chats, what the primary Lead chat's handover health reads; never `items`, which change as a reply streams.
-    chats: () => reread(['sessions', 'runs', 'step_dispatches', 'slices', 'releases', 'architecture_snapshots', 'architecture_checking'], () => reads.list({})),
+    chats: () => reread(['sessions', 'runs', 'step_dispatches', 'slices', 'releases', 'architecture_run_records', 'architecture_issues'], () => reads.list({})),
   };
 }

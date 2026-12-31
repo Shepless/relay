@@ -1,4 +1,4 @@
-import { AUDIT_EVENTS, TRIGGER_EVENT_KINDS, type ServerToEngine, type TriggerEventKind } from '@relay-v3/contract';
+import { TRIGGER_EVENT_KINDS, type ServerToEngine, type TriggerEventKind } from '@relay-v3/contract';
 import { DomainEventsStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { EventFacts, TriggerReceiver } from '../views/triggers-view';
 import { leadListener } from './lead';
@@ -57,22 +57,22 @@ function triggerListener(triggers: TriggerReceiver, kind: TriggerEventKind): Sub
   };
 }
 
-export function listeners(conn: ProjectConnection, blobs: BlobStore, architecture?: { auditSubscription(event: typeof AUDIT_EVENTS[number]): Subscription }): Listeners {
+export type AuditEvent = 'milestone_completed';
+
+export function listeners(conn: ProjectConnection, blobs: BlobStore, architecture?: { auditSubscription(event: AuditEvent): Subscription }): Listeners {
   const result = new Map<Parameters<Listeners['get']>[0], Subscription>([['lead', leadListener(conn, blobs)]]);
   const binding = conn[triggerReceiver];
   if (binding) {
     for (const kind of TRIGGER_EVENT_KINDS) result.set(`trigger:${kind}`, triggerListener(binding.receiver, kind));
   }
   if (architecture) {
-    for (const event of AUDIT_EVENTS) {
-      result.set(`audit:${event}`, architecture.auditSubscription(event));
-    }
+    result.set('audit:milestone_completed', architecture.auditSubscription('milestone_completed'));
     conn[auditListeners] = result;
   }
   return result;
 }
 
-export function auditTargets(conn: ProjectConnection, event: typeof AUDIT_EVENTS[number], routes = conn[auditListeners]): Destinations {
+export function auditTargets(conn: ProjectConnection, event: AuditEvent, routes = conn[auditListeners]): Destinations {
   const listener = `audit:${event}` as const;
   const destination = 'architecture';
   const configRevision = routes?.get(listener)?.revision(destination) ?? null;

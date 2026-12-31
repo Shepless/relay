@@ -240,19 +240,22 @@ const hasParam = (params: URLSearchParams, key: string): boolean => {
   return value !== null && value !== '';
 };
 
+/** What opens one level below a screen's list. */
+const DETAIL_KEYS = ['milestone', 'release', 'trigger', 'part', 'item', 'edge', 'concern'] as const;
+/** What opens inside one of those: a milestone's slice, a trigger's run, an architecture part's issue. */
+const NESTED_KEYS = ['slice', 'run', 'issue'] as const;
+
 /** How deep the owner has drilled within the current screen (0 on home or a top-level list). */
 export function navDepthOf(location: AppLocation): number {
   if (location.kind !== 'project') return 0;
-  let depth = 0;
-  if (hasParam(location.params, 'milestone') || hasParam(location.params, 'release') || hasParam(location.params, 'trigger') || hasParam(location.params, 'part') || hasParam(location.params, 'item')) depth += 1;
-  if (hasParam(location.params, 'slice') || hasParam(location.params, 'run')) depth += 1;
-  return depth;
+  const has = (key: string) => hasParam(location.params, key);
+  return Number(DETAIL_KEYS.some(has)) + Number(NESTED_KEYS.some(has));
 }
 
 const screenKeyOf = (location: AppLocation): string =>
   location.kind === 'project' ? `${location.kind}:${location.projectId}:${location.screen}` : location.kind;
 
-const DRILL_KEYS = ['milestone', 'slice', 'release', 'trigger', 'run', 'part', 'item'] as const;
+const DRILL_KEYS = ['milestone', 'slice', 'release', 'trigger', 'run', 'part', 'item', 'edge', 'concern', 'issue'] as const;
 
 const drillTargetOf = (location: AppLocation): string =>
   location.kind === 'project'
@@ -843,7 +846,7 @@ export function useDrillDirection(): DrillDirection {
   return syncDrillState(hash);
 }
 
-/** Active drill target key (`milestone|slice|release|trigger|run|role|part`) for restarting directional drill animations on target changes. */
+/** Active drill target key (one value per `DRILL_KEYS`) for restarting directional drill animations on target changes. */
 export function useDrillTargetKey(): string {
   const hash = useSyncExternalStore(subscribe, currentHash, () => '');
   return useMemo(() => drillTargetOf(parseHash(hash)), [hash]);

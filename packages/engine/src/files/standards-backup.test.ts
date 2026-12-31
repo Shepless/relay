@@ -19,7 +19,7 @@ test('project-backup-drain retries interrupted swaps and protects archived prose
   insert.run('archive:house_rules', 'Rules', rules);
   insert.run('archive:setup:rules', 'Setup', 'small');
   insert.run('setup:checks', 'Checks', note);
-  const rows = conn.prepare('SELECT key, value, blob_hash FROM standing_consents ORDER BY key');
+  const rows = conn.prepare("SELECT key, value, blob_hash FROM standing_consents WHERE key <> 'archive:architecture:settings' ORDER BY key");
 
   conn.db.exec(`CREATE TEMP TRIGGER interrupt AFTER UPDATE ON standing_consents
     BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);

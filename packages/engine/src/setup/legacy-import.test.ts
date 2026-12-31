@@ -18,7 +18,7 @@ function project(consents: Record<string, unknown> = { 'recipe:build': { install
   }
   return conn;
 }
-const keys = (conn: ReturnType<typeof project>) => (conn.prepare('SELECT key FROM standing_consents ORDER BY key').all() as { key: string }[]).map((row) => row.key);
+const keys = (conn: ReturnType<typeof project>) => (conn.prepare("SELECT key FROM standing_consents WHERE key <> 'archive:architecture:settings' ORDER BY key").all() as { key: string }[]).map((row) => row.key);
 
 test('imports the recipe and committed file once, drops only the build recipe, and does nothing on a second start', async () => {
   commit(repo.repo, { 'relay.environment.json': RELAY_FILE });

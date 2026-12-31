@@ -298,7 +298,7 @@ export function commitHandover(conn: SqlConnection, cutover: Cutover): 'committe
       if (attempt?.request !== cutover.requestId || attempt.phase !== 'preparing') throw new HandoverRefused('cancelled');
       const cards = assertStartable(conn, cutover);
       if (conversationMark(conn, cutover.sessionId) !== cutover.mark) throw new HandoverRefused('changed');
-      if (snapshotRevision(conn, cutover.sessionId) !== cutover.revision) return 'stale';
+      if (snapshotRevision(conn, cutover.sessionId, cutover.now) !== cutover.revision) return 'stale';
       swap(conn, cutover, cards);
       return 'committed';
     });

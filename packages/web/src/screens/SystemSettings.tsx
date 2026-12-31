@@ -285,9 +285,7 @@ function HostStandards() {
 /** The model settings, in the order shown; an override that can be cleared names what applies while it is unset. */
 const DEFAULT_MODEL = { field: 'leadDefault', label: 'Default model', hint: 'Lead chat, and any model below you haven’t chosen' } as const;
 const ARCHITECTURE_MODELS = [
-  { field: 'architectureModel', label: 'Quick architecture review', unset: 'Same as Default model', hint: 'Fast updates after changes' },
-  { field: 'architectureDeepModel', label: 'Deep audit architect', unset: 'Same as Quick architecture review', hint: 'Draws the System Map, checks how the parts fit together and sums up the findings' },
-  { field: 'architectureReaderModel', label: 'Deep audit code readers', unset: 'Same as Deep audit architect', hint: 'Read every code folder in parallel for 100% coverage. A strong mid-tier model speeds up large projects.' },
+  { field: 'architectureModel', label: 'Architecture review model', unset: 'Same as Default model', hint: 'Checks the System Map, shared concerns, and code areas in isolated passes' },
 ] as const;
 
 function ModelRow({ state, providers, onOpenChange, setting }: {

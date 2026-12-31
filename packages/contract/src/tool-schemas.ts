@@ -5,7 +5,7 @@
  * from the tools that change things, so a runner may make read calls side by side.
  */
 import { ENGINEERING_LIMITS } from './engineering';
-import { AUDIT_EVENTS } from './architecture-schedule';
+import { AUDIT_PAGE_LIMITS } from './architecture-audit';
 import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS, INBOX_PRIORITIES } from './inbox-policy';
 import { CANONICAL_UUID } from './ids';
 import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest';
@@ -17,7 +17,6 @@ import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_BATCH_MAX, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
 import { EXTERNAL_DESTINATIONS, EXTERNAL_LIST_FILTERS, EXTERNAL_REACT_ACTIONS, EXTERNAL_WORK_SOURCES } from './rpc/external';
-import { ARCHITECTURE_FINDING_AREAS, ARCHITECTURE_WINDOW_DAYS } from './rpc/architecture';
 import { MACHINE_LABEL_LIMIT } from './environment';
 import { SETUP_LIMITS } from './setup';
 import { CLEANUP_BUCKETS, FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
@@ -73,19 +72,37 @@ const uuid = (description: string): JsonSchema => ({ type: 'string', description
 const strOrNull = (description: string): JsonSchema => ({ type: ['string', 'null'], description });
 const int = (description: string, minimum?: number, maximum?: number): JsonSchema =>
   ({ type: 'integer', description, ...(minimum === undefined ? {} : { minimum }), ...(maximum === undefined ? {} : { maximum }) });
-const windowDays: JsonSchema = { type: 'integer', enum: ARCHITECTURE_WINDOW_DAYS, description: 'Time window in days: 7, 30 (default), or 90.' };
 const num = (description: string): JsonSchema => ({ type: 'number', description });
 const bool = (description: string): JsonSchema => ({ type: 'boolean', description });
 const usageDays: JsonSchema = { type: 'integer', enum: [7, 30, 90], description: 'With usage: how many UTC days of token and cache burn to total, 7, 30 or 90 (default 30).' };
 const choice = (values: readonly string[], description: string): JsonSchema => ({ type: 'string', enum: values, description });
-const auditSchedule: JsonSchema = {
-  type: 'object', description: 'When the Deep audit runs on its own ("set_schedule"): {mode:"manual"}, {mode:"daily",hour,minute}, {mode:"weekly",dayOfWeek (0=Sunday),hour,minute} (all UTC), or {mode:"event",event:"release_shipped"|"milestone_completed"|"after_merge"}.',
-  properties: {
-    mode: choice(['manual', 'daily', 'weekly', 'event'], 'The kind of schedule.'),
-    hour: int('Hour of day, UTC (daily and weekly).', 0, 23), minute: int('Minute of the hour (daily and weekly).', 0, 59),
-    dayOfWeek: int('Day of the week, 0 = Sunday (weekly).', 0, 6), event: choice(AUDIT_EVENTS, 'The project event that starts an audit (event).'),
-  },
-  required: ['mode'], additionalProperties: false,
+const auditEntityRef: JsonSchema = {
+  description: 'A module, edge, or concern reference on the map.',
+  ...obj({ type: choice(['module', 'edge', 'concern'], 'Item kind.'), id: text('64-character lowercase item ID.') }),
+};
+const auditExpectedIssue: JsonSchema = {
+  description: 'The issue version and snapshot currently viewed.',
+  ...obj({
+    rev: int('Current issue revision.', 0),
+    snapshot: text('Current snapshot ID returned in head.'),
+    status: choice(['open', 'ignored', 'resolved'], 'Expected effective status.'),
+  }),
+};
+const auditExpectedOpen: JsonSchema = {
+  description: 'The open issue version and snapshot currently viewed.',
+  ...obj({
+    rev: int('Current issue revision.', 0),
+    snapshot: text('Current snapshot ID returned in head.'),
+    status: choice(['open'], 'Must currently be open.'),
+  }),
+};
+const auditExpectedClosed: JsonSchema = {
+  description: 'The ignored or resolved issue version and snapshot currently viewed.',
+  ...obj({
+    rev: int('Current issue revision.', 0),
+    snapshot: text('Current snapshot ID returned in head.'),
+    status: choice(['ignored', 'resolved'], 'Must currently be ignored or resolved.'),
+  }),
 };
 const list = (items: JsonSchema, description: string, maxItems?: number): JsonSchema => ({ type: 'array', items, description, ...(maxItems === undefined ? {} : { maxItems }) });
 const texts = (description: string): JsonSchema => list({ type: 'string' }, description);
@@ -265,7 +282,7 @@ const PROJECT_SETTINGS = [
   'check_command', 'release_by_itself', 'merge_pull_requests', 'target_branch', 'delivery_mode', 'pr_merge_mode', 'milestone_merge_mode', 'release_policy', 'auto_push',
   'lead_runner', 'lead_model', 'lead_effort', 'worker_retention_days', 'file_retention_days', 'parallel_checks',
   'inline_payload_max_bytes', 'theme', 'accent', 'notify', 'spillWatermarkPercent', 'leadDefault', 'architectureModel',
-  'architectureDeepModel', 'architectureReaderModel', 'governorReservedCores',
+  'governorReservedCores',
   'governorTestSlots', 'governorCoresPerTest', 'governorMaxParallelSlices', 'updateConnectionId', 'notifyEvents.questions', 'notifyEvents.failures', 'notifyEvents.usageLimit',
   'notifyEvents.releaseReady', 'notifyEvents.milestoneReleased', 'notifyEvents.sliceCompleted', 'notifyEvents.updateAvailable',
   'notifyEvents.previewFailed', 'notifyEvents.leadReplied', 'notifyEvents.highLoad',
@@ -578,7 +595,7 @@ const ACTION_SETS = {
   project: {
     fields: {
       setting: choice(PROJECT_SETTINGS, 'The setting changed.'),
-      value: str('The new value, as text ("set_setting": on/off for switches, a whole number for counts, "auto" or "none" to clear, JSON (or null) for leadDefault, architectureModel, architectureDeepModel and architectureReaderModel, '
+      value: str('The new value, as text ("set_setting": on/off for switches, a whole number for counts, "auto" or "none" to clear, JSON (or null) for leadDefault and architectureModel, '
         + 'a registry connection id or "none" for updateConnectionId, a whole number of days or "off" for file_retention_days, "on" or "off" for parallel_checks: separate subfolder checks side by side), '
         + 'or the fix\'s value or the note ("setup").'),
       setup: choice(SETUP_ACTS, 'What to do to the set-up items: list them, or act on one.'), setupItemId: choice(['check', 'release', 'docs'], 'The set-up item acted on.'),
@@ -861,26 +878,25 @@ const ACTION_SETS = {
   },
   architecture: {
     fields: {
-      enabled: bool('Whether to turn on (true) or off (false) the Architecture map ("set_enabled") or its AI refresh after merges ("set_auto_refresh").'),
-      windowDays,
-      schedule: auditSchedule,
-      depth: choice(['fast', 'deep'], 'How far "analyze" reads: "fast" (default) is a quick pass; "deep" audits each major part in turn.'),
-      architectModel: { ...stepModel, description: 'Deep audit only: the model that judges the design, for this run alone (saved settings are unchanged). Omit to inherit.' },
-      readerModel: { ...stepModel, description: 'Deep audit only: the model that reads the source files, for this run alone. Omit to inherit.' },
-      planId: text('Deep "analyze" only: the planId "plan_deep" answered, which confirms a plan too big to start on its own.'),
-      findingKey: text('The finding key to mark or unmark as "Keep as-is" ("keep_as_is").'),
-      keptAsIs: bool('Whether to keep this finding as-is (true) or restore it to Worth fixing (false).'),
-      note: strOrNull('Optional note explaining why this finding is kept as-is ("keep_as_is").'),
+      expectedRev: int('Expected configuration revision ("configure", "run") or review control revision ("pause", "resume", "cancel").', 0),
+      enabled: bool('Whether to turn the System Architecture map on or off ("configure").'),
+      afterMilestone: bool('Whether to automatically queue a review when a milestone completes ("configure"; requires enabled: true).'),
+      runId: text('The review run ID ("pause", "resume", "cancel").'),
+      id: text('The 64-character lowercase issue ID ("ignore", "resolve", "reopen").'),
+      expected: auditExpectedIssue,
+      reason: text('Plain-English reason, 1 to 240 trimmed characters ("ignore", "resolve").'),
+      expiresOn: text('UTC calendar date in YYYY-MM-DD format when the ignore expires ("ignore").'),
+      fixRef: text('Full Git commit SHA proving the fix ("resolve").'),
     },
     actions: {
-      set_enabled: { does: 'Turn the Architecture map on or off for this project; turning it on runs an immediate scan and starts the initial blueprint pass when unreviewed.', needs: ['enabled'], takes: ['windowDays'] },
-      set_auto_refresh: { does: 'Turn the AI refresh after merges on or off for this project (a Deep audit at most once every 24 hours, plus a quick re-check at most every 15 minutes when a merge touches flagged code).', needs: ['enabled'], takes: ['windowDays'] },
-      set_schedule: { does: 'Choose when the Deep audit runs on its own: manual, daily or weekly at a UTC time, or after a release ships, a milestone finishes or a merge lands. A run is skipped, at no token cost, when no source files changed since the last completed audit.', needs: ['schedule'], takes: ['windowDays'] },
-      scan: { does: 'Run a zero-token codebase architecture scan and save a fresh snapshot.', takes: ['windowDays'] },
-      plan_deep: { does: 'Say what a Deep audit would read and cost (files, groups, both models, and whether it needs confirming) without starting any model.', takes: ['architectModel', 'readerModel', 'windowDays'] },
-      analyze: { does: 'Start an incremental code-reading AI Architect pass in the background (tiered roles, boundary flows, patterns, findings). Returns once started; the chat shows a live card and you are woken with the result, so do not poll or wait. A Deep audit that is blocked, already current, changed since planned or needs confirming returns {started: false, plan} instead: show the plan to the owner before passing its planId.', takes: ['depth', 'windowDays', 'architectModel', 'readerModel', 'planId'] },
-      cancel: { does: 'Cancel an active AI Architect blueprint pass, keeping the latest vital signs and previous blueprint intact.', takes: ['windowDays'] },
-      keep_as_is: { does: 'Mark or unmark a finding as "Keep as-is".', needs: ['findingKey', 'keptAsIs'], takes: ['note', 'windowDays'] },
+      configure: { does: 'Ask the owner to enable or disable System Architecture and milestone reviews.', needs: ['expectedRev', 'enabled', 'afterMilestone'] },
+      run: { does: 'Start or join a System Architecture map and review run.', needs: ['expectedRev'] },
+      pause: { does: 'Pause a running review cleanly after its current step.', needs: ['runId', 'expectedRev'] },
+      resume: { does: 'Ask the owner to resume a paused or interrupted review.', needs: ['runId', 'expectedRev'] },
+      cancel: { does: 'Stop a running review now and save the unfinished range as paused.', needs: ['runId', 'expectedRev'] },
+      ignore: { does: 'Ask the owner to ignore an open issue until a future UTC date.', needs: ['id', 'expected', 'reason', 'expiresOn'], narrow: { expected: auditExpectedOpen } },
+      resolve: { does: 'Ask the owner to mark an open issue resolved with a commit SHA.', needs: ['id', 'expected', 'reason', 'fixRef'], narrow: { expected: auditExpectedOpen } },
+      reopen: { does: 'Ask the owner to reopen an ignored or resolved issue.', needs: ['id', 'expected'], narrow: { expected: auditExpectedClosed } },
     },
   },
   workspace: {
@@ -1051,11 +1067,29 @@ export const TOOL_SCHEMAS = {
     runId: str('With `sliceId`: the run whose steps to show (default the newest).'),
     limit: int('With `releaseId` or `sliceId`: most slices or steps to return (1-100, default 50).', 1, 100),
   }),
-  architecture_read: tool('Read architecture', 'Read the project\'s codebase architecture map. Returns a compact summary (< 16 KB) by default, with a running review\'s progress; pass detail: "full" or includeFiles: true for per-part keyFiles and folderSummaries.', {}, {
-    windowDays,
-    area: choice(ARCHITECTURE_FINDING_AREAS, 'Only the findings of one area: "bug" (reliability defects) or "structure" (design issues, which never lower health). Default: all findings.'),
-    detail: choice(['summary', 'full'], 'Default "summary" returns a compact overview (< 16 KB). "full" includes per-part keyFiles and folderSummaries.'),
-    includeFiles: bool('Include per-part keyFiles and folderSummaries (equivalent to detail: "full").'),
+  architecture_read: tool('Read architecture', 'Read the project\'s System Architecture Map, Shared Concerns strip, verified issues, and audit progress. Defaults to "summary" when called with {}. Every other op takes snapshot from head.', {}, {
+    op: choice(['summary', 'map', 'modules', 'edges', 'concerns', 'entity', 'links', 'issueIds', 'facts', 'issues', 'detail', 'affected', 'evidence', 'areas'], 'What to read (default "summary").'),
+    snapshot: text('Snapshot ID returned in head (required for every op except "summary").'),
+    cursor: text('Continuation cursor from a previous page.'),
+    limit: int(`Page size (1-${AUDIT_PAGE_LIMITS.max}, default ${AUDIT_PAGE_LIMITS.default}).`, 1, AUDIT_PAGE_LIMITS.max),
+    scopeId: { type: ['string', 'null'], description: 'Optional parent module ID to scope map or edges.' },
+    focusId: { type: ['string', 'null'], description: 'Optional focused module ID for map.' },
+    parentId: { type: ['string', 'null'], description: 'Optional parent module ID for modules.' },
+    uncovered: bool('Filter modules to uncovered folders only.'),
+    moduleId: text('Filter edges by module ID.'),
+    direction: choice(['in', 'out'], 'Filter module edges by direction (requires moduleId).'),
+    violation: choice(['bypass', 'pure'], 'Filter edges to bypass or pure violations.'),
+    bundleId: text('Filter edges inside a bundle ID.'),
+    projection: choice(['direct', 'bundle'], 'Edge projection mode.'),
+    ref: auditEntityRef,
+    relation: choice(['paths', 'ownerIds', 'ownerModuleIds', 'moduleIds', 'edgeIds', 'participants'], 'Linked relation to page ("links").'),
+    group: choice(['reference', 'bypass', 'pure', 'uncovered', 'doc', 'rule', 'gap', 'history'], 'Fact group to page ("facts").'),
+    status: choice(['open', 'ignored', 'resolved'], 'Filter issues by effective status ("issues").'),
+    id: text('64-character lowercase item ID ("detail", "affected", "evidence").'),
+    type: choice(['module', 'edge', 'concern'], 'Affected item kind ("affected").'),
+    subject: choice(['issue', 'fact'], 'Evidence subject kind ("evidence").'),
+    runId: text('Review run ID ("areas").'),
+    state: choice(['pending', 'running', 'done', 'blocked'], 'Filter areas by state ("areas").'),
   }),
   architecture: actionTool('Architecture', 'Enable or disable the Architecture map, scan the codebase (zero tokens), run incremental plain-English AI review on changed parts, or toggle "Keep as-is" on a finding.', ACTION_SETS.architecture),
   // A worker's own: its verdict and ticks (the step and dispatch are known from its session: it never names them)

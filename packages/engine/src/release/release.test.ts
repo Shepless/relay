@@ -6,7 +6,7 @@ import { commit, sh, tempRepo } from '../git/fixture';
 import { commandPublisher, gitTagPublisher, reconcileAfterRestart, registryPublisher, ReleaseRunner, ReleaseStore, type ReleaseAdapters } from '../index';
 import { addSlice, plainConnection, testClock, testProject, workflow } from '../pipeline/fixture';
 import { BlobStore } from '@relay-v3/storage';
-import { dispatchPending, openRuns, scheduledAudit } from '../pipeline/assembled.fixture';
+import { openRuns } from '../pipeline/assembled.fixture';
 import { TriggerEngine } from '../pipeline/triggers';
 import { Releases } from '../pipeline/releases';
 import type { HostInput } from '../tools/preview';
@@ -58,8 +58,7 @@ test('"Not yet" with a note is kept and announced; a later go forgets it, passes
   repos.push({ cleanup });
   commit(repo, { 'packages/web/src/screens/Home.ts': 'export const version = 1;' }, 'release');
   const blobs = new BlobStore(join(root, 'blobs'));
-  const { architecture, routes } = scheduledAudit(conn, root, repo, blobs, 'release_shipped');
-  const runner = new ReleaseRunner({ conn, blobs, listeners: routes, now: testClock().now, adapters: {
+  const runner = new ReleaseRunner({ conn, blobs, now: testClock().now, adapters: {
     notes: () => Promise.resolve({ notes: 'Engine release', version: 'v1.0.0' }),
     check: () => Promise.resolve(),
     publish: { publish: ({ idempotencyKey, version }) => (published.push(idempotencyKey), Promise.resolve({ version, commitId: null })) },
@@ -78,7 +77,7 @@ test('"Not yet" with a note is kept and announced; a later go forgets it, passes
   expect(shipped(conn, releaseId)).toEqual([]);
   runner.decide('m1', 'go');
   conn.db.exec(`CREATE TEMP TRIGGER reject_close BEFORE UPDATE OF ended_at ON runs
-    WHEN NEW.state = 'completed' AND (SELECT count(*) FROM event_deliveries) = 2
+    WHEN NEW.state = 'completed' AND (SELECT count(*) FROM event_deliveries) = 1
     BEGIN SELECT RAISE(ABORT, 'close failed'); END`);
   await expect(runner.run(releaseId)).rejects.toThrow('close failed');
   expect(shipped(conn, releaseId)).toEqual([]);
@@ -92,17 +91,10 @@ test('"Not yet" with a note is kept and announced; a later go forgets it, passes
   expect(published).toEqual(['m1:1']);
   expect(shipped(conn, releaseId)).toEqual([{ subject: releaseId, version: 'v1.0.0', milestones: '["m1"]' }]);
   expect(conn.prepare('SELECT listener, destination, config_revision AS configRevision FROM event_deliveries ORDER BY listener').all())
-    .toEqual([{ listener: 'audit:release_shipped', destination: 'architecture', configRevision: 12 }, {
+    .toEqual([{
       listener: 'trigger:release_shipped', destination: 't', configRevision: triggers.revision('t', 'release_shipped'),
     }]);
-  await dispatchPending(conn, blobs, routes);
-  expect(conn.prepare("SELECT state FROM event_deliveries WHERE listener LIKE '%:release_shipped'").all())
-    .toEqual([{ state: 'delivered' }, { state: 'delivered' }]);
-  expect(conn.prepare("SELECT id FROM runs WHERE trigger_id = 't'").all()).toHaveLength(1);
-  expect((await architecture.analyze()).review?.depth).toBe('deep');
-  expect(conn.prepare("SELECT subject FROM domain_events WHERE kind = 'architecture.audit_ready'").all()).toHaveLength(1);
   triggers.close();
-  await architecture.close();
 });
 
 test('a retried held release gets its failed step\'s full retry budget again before it holds once more', async () => {

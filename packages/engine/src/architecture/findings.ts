@@ -83,7 +83,7 @@ function citation(c: AuditCitation, source: ReturnType<typeof sourceIndex>, secr
 
 // Citation pages bound each encoded snippet. Split only after checking the full
 // witness, so a boundary cannot hide a mismatched quote or a secret.
-function* citationParts(c: AuditCitation) {
+export function* citationParts(c: AuditCitation) {
   if (Buffer.byteLength(JSON.stringify(c.snippet)) <= 1024) {
     yield c;
     return;
@@ -217,6 +217,9 @@ function proves(kind: unknown, q: Question, cited: Set<string>, decisions: Map<s
   }
 }
 
+/** One issue per kind, responsibility and place, so a later review updates it instead of adding another. */
+export const issueId = (kind: unknown, { responsibilityId, anchorId }: QuestionIdentity) => key(kind, responsibilityId, anchorId);
+
 function claim(value: unknown, q: Question, witnesses: Set<string>, contrary: Set<string>) {
   const row = object(value, 'kind responsibilityId anchorId witnessIds contraryIds title problem howToFix verify canonicalHome preserve counterEvidence');
   const { responsibilityId, anchorId } = q;
@@ -238,7 +241,7 @@ function claim(value: unknown, q: Question, witnesses: Set<string>, contrary: Se
   const verify = prose(row.verify);
   check(new Set([problem, howToFix, verify]).size === 3 && [problem, howToFix, verify].every(s => /\S+\s+\S+/.test(s)));
   return {
-    id: key(row.kind, responsibilityId, anchorId), kind: row.kind, responsibilityId, anchorId,
+    id: issueId(row.kind, q), kind: row.kind, responsibilityId, anchorId,
     material, materialDigest: key([...material].sort()),
     title: prose(row.title, 160), problem, howToFix, verify, canonicalHome: prose(row.canonicalHome),
     preserve: prose(row.preserve), counterEvidence: prose(row.counterEvidence),
@@ -248,7 +251,7 @@ function claim(value: unknown, q: Question, witnesses: Set<string>, contrary: Se
   };
 }
 
-type Finding = ReturnType<typeof claim>;
+export type Finding = ReturnType<typeof claim>;
 
 function mergeProof(first: Finding, next: Finding) {
   const size = first.material.size;
@@ -385,7 +388,8 @@ export function decide(issue: Issue, action: Command, approval: Approval) {
   return { issue: { ...issue, rev: issue.rev + 1, choice }, previous: issue.choice };
 }
 
-function recurs(choice: Choice | null, finding: Finding, commit: string, ancestors: ReadonlySet<string>) {
+export function recurs(choice: Pick<Choice, 'status' | 'digest' | 'fixRef' | 'commitSha'> | null, finding: Pick<Finding, 'materialDigest'>,
+  commit: string, ancestors: ReadonlySet<string>) {
   if (!choice || choice.status === 'open' || choice.digest === finding.materialDigest) return false;
   const base = choice.fixRef ?? choice.commitSha;
   return base !== commit && ancestors.has(base);
@@ -408,7 +412,7 @@ export function refreshIssue(prior: Issue | null, finding: Finding, run: string,
   return { issue, previous: recurrence ? choice : null };
 }
 
-export function protectArea(issue: Issue, homeId: string,
+export function protectArea(issue: Pick<Issue, 'finding' | 'commitSha'>, homeId: string,
   input: Omit<NonNullable<AuditIssueDetail['proposal']>, 'path' | 'base'>) {
   const { ownerId, job, pattern, ownersRev } = input;
   const home = issue.finding.where.get(homeId);

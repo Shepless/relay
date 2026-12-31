@@ -378,7 +378,7 @@ export function workRailSource(conn: Pick<SqlConnection, 'prepare'>, architectur
 }
 
 class WorkRailSource implements ViewSource<WorkRail> {
-  readonly tables: ReadonlySet<string> = new Set(['slices', 'milestones', 'runs', 'items', 'step_dispatches', 'sessions', 'releases', 'architecture_checking']);
+  readonly tables: ReadonlySet<string> = new Set(['slices', 'milestones', 'runs', 'items', 'step_dispatches', 'sessions', 'releases', 'architecture_run_records']);
   /** The slices and milestones the value shows: a change to one of them always re-reads it. */
   private readonly shownSlices = new Set<string>();
   private readonly shownMilestones = new Set<string>();
@@ -414,7 +414,7 @@ class WorkRailSource implements ViewSource<WorkRail> {
 
   update(current: WorkRail, changes: Changes): WorkRail {
     const next = this.updateStored(current, changes);
-    if (!changes.has('architecture_checking')) return next;
+    if (!changes.has('architecture_run_records')) return next;
     const live = this.withArchitecture(next);
     return JSON.stringify(live.architecture) === JSON.stringify(next.architecture) ? next : live;
   }

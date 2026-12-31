@@ -1116,7 +1116,6 @@ describe('liveAdapters', () => {
   test('a quick task with no checks is built, checked and landed on main without a hold', async () => {
     const dir = project({});
     const e = await engine(dir, {}, NO_DEPLOYMENT);
-    const { architecture } = scheduledAudit(e.conn, dir, e.repo, e.blobs, 'after_merge');
     e.conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test -f feature.txt')").run();
     new RoadmapStore(e.conn, () => 1).createQuickTask({ id: ids.s1, title: 'Quick', intent: 'Add the file' });
     await e.connect();
@@ -1127,8 +1126,7 @@ describe('liveAdapters', () => {
     expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'completed', hold: null });
     expect(read(e.repo, 'feature.txt')).toBe(`built by ${ids.s1}\n`);
     expect(e.conn.prepare(`SELECT listener FROM event_deliveries JOIN domain_events USING (event_id)
-      WHERE kind = 'slice.completed' ORDER BY listener`).all()).toEqual([{ listener: 'audit:after_merge' }, { listener: 'lead' }]);
-    await architecture.close();
+      WHERE kind = 'slice.completed' ORDER BY listener`).all()).toEqual([{ listener: 'lead' }]);
   });
 
   test('release.landMilestone rebases a milestone branch onto a moved main, retests it with the project check, lands it, and prepares its milestone release', async () => {
@@ -1138,7 +1136,7 @@ describe('liveAdapters', () => {
     await e.connect();
     const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
     const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
-    const { routes, architecture } = scheduledAudit(e.conn, dir, e.repo, e.blobs, 'milestone_completed');
+    const { routes, architecture } = scheduledAudit(e.conn, dir, e.repo, e.blobs);
     const tip = commit(worktree.path, { 'm.txt': 'm', 'packages/web/src/screens/Home.ts': 'export const landed = true;' }, 'milestone work');
     commit(e.repo, { 'other.txt': 'o' }, 'main moved');
     e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ?, landed_to = ? WHERE id = ?").run(branch, tip, ids.s1);
@@ -1151,8 +1149,7 @@ describe('liveAdapters', () => {
     expect(audits()).toEqual([{ state: 'pending' }]);
     await dispatchPending(e.conn, e.blobs, routes);
     expect(audits()).toEqual([{ state: 'delivered' }]);
-    expect((await architecture.analyze()).review?.depth).toBe('deep');
-    expect(pipelineFacts(e.conn).filter(row => row.kind === 'architecture.audit_ready')).toHaveLength(1);
+    expect(architecture.railState()).toMatchObject({ state: 'queued' });
     await architecture.close();
     await until(() => releaseState(e) === 'awaiting_gate', true);
     expect(e.conn.prepare('SELECT milestone_id AS milestoneId FROM releases').get()).toEqual({ milestoneId: M1 });

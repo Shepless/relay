@@ -236,6 +236,46 @@ test('a lost final frame stops cleanup timers and leaves the pending wake recove
   }
 });
 
+test('shutdown stops new reviews before events finish delivering, and saves the wake time only after the review has stopped', async () => {
+  const { dir, blobs } = engine();
+  const conn = openProjectDatabase(join(dir, 'review.db'));
+  const steps: string[] = [];
+  let due: number | null = null;
+  const sent: EngineToServer[] = [];
+  const architecture = {
+    get: vi.fn(), act: vi.fn(), railState: () => null, nextScheduleAt: () => due,
+    fence: () => void steps.push('fence'),
+    // The review saves where it stopped as it closes, which leaves work for the next start.
+    close: async () => { await new Promise(setImmediate); steps.push(`closed, database open: ${conn.db.isOpen}`); due = 7; },
+  };
+  const events = { drain: async () => { steps.push('events'); await new Promise(setImmediate); steps.push('delivered'); } };
+  const session = new EngineSession({ conn, blobs, version: '3.0.0', checkInFull: false, onClosed: () => undefined, send: message => sent.push(message), architecture, events });
+  await session.receive({ type: 'lifecycle.drain', reason: 'idle' });
+  expect(steps).toEqual(['fence', 'events', 'delivered', 'closed, database open: true']);
+  expect(sent.at(-1)).toEqual({ type: 'lifecycle.drained', schedule: { nextScheduleAt: 7, hasPreviewTrigger: false } });
+  expect(conn.db.isOpen).toBe(false);
+});
+
+test('accepting a review tells the host when to wake this project', async () => {
+  vi.useFakeTimers();
+  try {
+    const { dir, blobs } = engine();
+    const conn = openProjectDatabase(join(dir, 'wake.db'));
+    let due: number | null = null;
+    const sent: EngineToServer[] = [];
+    const architecture = { get: vi.fn(), act: vi.fn(), railState: () => null, nextScheduleAt: () => due, fence: () => undefined, close: async () => undefined };
+    const session = new EngineSession({ conn, blobs, version: '3.0.0', checkInFull: false, onClosed: () => undefined, send: message => sent.push(message), architecture });
+    made.push({ remove: () => session.drain() });
+    await vi.advanceTimersByTimeAsync(300);
+    due = 9;
+    conn.transaction(() => conn.changed('architecture_run_records', 'run-1'));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sent.findLast(message => message.type === 'sync.triggers')).toMatchObject({ nextScheduleAt: 9 });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('a drain waits for an RPC still being answered and expires pending leases, then closes even with the IPC gone', async () => {
   let answer = (): void => undefined;
   const slow = (): Promise<{ milestones: [] }> => new Promise((resolve) => (answer = () => resolve({ milestones: [] })));

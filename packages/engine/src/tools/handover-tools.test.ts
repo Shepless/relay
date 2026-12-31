@@ -54,7 +54,7 @@ function setup() {
     conn, blobs, repoDir: dir, recordsDir: `${dir}/records`, post: () => true, snapshots: () => ({ workflows: null, quota: null, config: null }),
     bridge: new HostBridge(() => undefined), projectId: 'p1', worktrees: { remove: () => Promise.resolve(), toolsEnv: () => Promise.resolve({}) },
     procedures: { answer: (name, input) => session.answer(name, input) },
-    reminders: {} as never, architecture: {} as never, handovers: runner as HandoverRunner,
+    reminders: {} as never, handovers: runner as HandoverRunner,
   });
   const tools = new ToolServer(lead.handlers);
   const call = async (sessionId: string, tool: string, args: Readonly<Record<string, unknown>>): Promise<unknown> => {

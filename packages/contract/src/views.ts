@@ -144,10 +144,19 @@ const workRailPlaybook = object({
 const workRailGate = object({
   releaseId: name, milestoneCode: nullable(name), milestoneTitle: string(), version: nullable(name), updatedAt: timestamp,
 });
-/** The Architecture review under way, whoever started it: its live pass and the session that pass runs in. */
+/** The Architecture review under way, whoever started it: its live progress and the session it runs in (if any). */
 const workRailArchitecture = object({
-  runId: name, depth: oneOf(['fast', 'deep']), label: string(), progressPct: count, startedAt: timestamp, sessionId: nullable(sessionId),
-  runner: optional(name), model: optional(string()), effort: optional(nullable(string())),
+  runId: name,
+  state: oneOf(['queued', 'scanning', 'planning', 'reviewing', 'pausing', 'paused']),
+  label: string(),
+  checkedAreas: count,
+  totalAreas: nullable(count),
+  checkedFiles: count,
+  totalFiles: nullable(count),
+  startedAt: timestamp,
+  sessionId: nullable(sessionId),
+  runner: optional(name),
+  model: optional(string()),
 });
 /**
  * An open A/B test: the challenger's replay progress and the trial now running, with the session that trial runs in.

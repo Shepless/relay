@@ -2,10 +2,12 @@ import {
   architectureAuditReadInput, architectureAuditWriteInput, AUDIT_PAGE_LIMITS,
   type ArchitectureAuditReadInput as Read, type ArchitectureAuditReadOutput as Reply,
   type ArchitectureAuditWriteInput, type AuditArea, type AuditCitation, type AuditConcern, type AuditEdge,
-  type AuditFact, type AuditIssueDetail, type AuditIssueRow, type AuditLayout, type AuditModule, type AuditProgress,
+  type AuditFact, type AuditHead, type AuditIssueDetail, type AuditIssueRow, type AuditLayout, type AuditModule, type AuditProgress,
+  type RpcOutput,
 } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { createHash, createHmac } from 'node:crypto';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 
 type Data<K extends Read['op']> = Extract<Reply, { op: K }>['data'];
 type Ref = Extract<Read, { op: 'entity' }>['ref'];
@@ -13,24 +15,29 @@ type Decision = Extract<ArchitectureAuditWriteInput, { op: 'ignore' | 'resolve' 
 type Status = AuditIssueRow['status'];
 type Entity = AuditModule | AuditEdge | AuditConcern;
 type Participant = { moduleId: string; role: 'owner' | 'implementation' | 'caller' | 'candidate'; siteCount: number };
-type RecordInput =
+export type RecordInput =
   | { family: 'module'; value: AuditModule }
-  | { family: 'edge'; value: AuditEdge; scopeId: string | null; bundleId?: string }
+  // A drawn arrow names its map scope. An underlying reference has none and lists the arrows that group it.
+  | { family: 'edge'; value: AuditEdge; scopeId?: string | null; bundleIds?: readonly string[] }
   | { family: 'concern'; value: AuditConcern }
   | { family: 'fact'; value: AuditFact; refs: Ref[] }
   | { family: 'area'; value: AuditArea }
   | { family: 'citation'; value: AuditCitation; factId: string }
   | { family: 'membership'; ref: Ref; relation: Extract<Read, { op: 'links' }>['relation']; value: string | Participant }
   | { family: 'inventory' | 'symbol' | 'reference' | 'range'; id: string; scope: string; value: object };
-type Finding = {
+/** Mechanical facts of one published map, kept with it so a later run never relabels them. */
+export type Published = Pick<AuditHead, 'branch' | 'ownersRev' | 'coverage'> & {
+  commitSha: string; scannedAt: number; boundaryBreaks: number | null; uncoveredFolders: number | null;
+};
+export type Finding = {
   issue: AuditIssueDetail; materialDigest: string; expectedRev: number;
   refs: Ref[]; citations: AuditCitation[]; recurrence?: boolean; chunk?: string; stagedTargetCount?: number; stagedCitationCount?: number;
 };
-type RangeResult = { marker: Marker } & (
+type RangeResult = { marker: Marker; answer?: string } & (
   | { outcome: 'issue' | 'clear' | 'uncertain' }
   | { outcome: 'split'; children: { id: string; rank: number; value: object }[] }
 );
-type Marker = { runId: string; areaId: string; rangeId: string; digest: string; sessionId: string; attempt: number; deadline: number; remaining: number };
+export type Marker = { runId: string; areaId: string; rangeId: string; digest: string; sessionId: string; attempt: number; deadline: number; remaining: number };
 type Saved = {
   id: string; kind: AuditIssueRow['kind']; responsibility: string; anchor: string; materialDigest: string;
   expectedRev: number; run: string; commitSha: string; reopens: boolean;
@@ -44,6 +51,12 @@ type Control = {
   current: string | null; previous: string | null; staging: string | null; rev: number;
   overlay: string | null; overlayAt: number;
   marker: Marker | null; progress: AuditProgress | null; areaRev: number;
+  /** The last run whose review finished, however many later maps were published. */
+  completed?: string;
+  /** The paid attempt the owner was told about. Only Resume can agree to repeat it. */
+  unconfirmed?: Marker | null;
+  /** A milestone finished after the active run pinned its commit. */
+  followUp?: boolean;
 };
 type Key = { rank: number; id: string };
 const compareKeys = (a: Key, b: Key) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -65,6 +78,8 @@ const links = '@links';
 // A staged issue is listed under the same two totals that the issue table keeps.
 const allIssues = 'issues';
 const verifiedIn = (run: string) => 'verified:' + run;
+// A saved answer shares its range row with the evidence plan. A longer one is asked again instead of reused.
+const answerLimit = 8 * 1024;
 const pendingMessage = 'Finish indexing the published chunk first';
 const sameAttempt = (a: Marker, b: Marker) => a.runId === b.runId && a.areaId === b.areaId &&
   a.rangeId === b.rangeId && a.digest === b.digest && a.attempt === b.attempt && a.sessionId === b.sessionId;
@@ -91,7 +106,7 @@ function collectRelations(batch: readonly RecordInput[], layers: Record<string, 
   const endpoints: [string, string][] = [];
   const checks: [string, string, string, string, string][] = [];
   let missing = 0;
-  const module = (id: string | null) => { if (id) endpoints.push(['module', id]); };
+  const module = (id: string | null | undefined) => { if (id) endpoints.push(['module', id]); };
   function addModule(m: AuditModule) {
     layers[m.layerId] = (layers[m.layerId] ?? 0) + 1;
     missing += m.paths.total + m.ownerIds.total + m.childCount;
@@ -122,8 +137,8 @@ function collectRelations(batch: readonly RecordInput[], layers: Record<string, 
         const e = item.value;
         module(e.fromId); module(e.toId); module(e.actualTargetId); module(item.scopeId);
         if (e.kind === 'bundle') missing += e.memberCount;
-        if (item.bundleId) checks.push(['edge', item.bundleId, '$.memberCount', 'membership',
-          edgeKey(undefined, undefined, undefined, undefined, undefined, item.bundleId)]);
+        for (const bundle of item.bundleIds ?? []) checks.push(['edge', bundle, '$.memberCount', 'membership',
+          edgeKey(undefined, undefined, undefined, undefined, undefined, bundle)]);
         break;
       }
       case 'concern':
@@ -155,7 +170,9 @@ const emptySummary: Data<'summary'> = {
 const all = '*';
 function edgeKey(scope: string | null | undefined, projection?: string, module?: string, direction?: string,
   violation?: string, bundle?: string) {
-  return scopeKey('edge', scope === undefined ? all : scope, projection, module, direction, violation, bundle);
+  // Only direct references belong to a drawn arrow, so asking for them by name changes nothing.
+  const kind = bundle && projection === 'direct' ? undefined : projection;
+  return scopeKey('edge', scope === undefined ? all : scope, kind, module, direction, violation, bundle);
 }
 
 function edgeIndexes(input: Extract<RecordInput, { family: 'edge' }>) {
@@ -169,9 +186,9 @@ function edgeIndexes(input: Extract<RecordInput, { family: 'edge' }>) {
   for (const scope of [undefined, input.scopeId])
     for (const projection of [undefined, e.kind === 'bundle' ? 'bundle' : 'direct'])
       for (const [module, direction] of ends)
-        for (const violation of filters)
-          for (const bundle of new Set([undefined, input.bundleId]))
-            keys.add(edgeKey(scope, projection, module, direction, violation, bundle));
+        for (const violation of filters) keys.add(edgeKey(scope, projection, module, direction, violation));
+  for (const bundle of input.bundleIds ?? [])
+    for (const violation of filters) keys.add(edgeKey(undefined, undefined, undefined, undefined, violation, bundle));
   return [...keys];
 }
 
@@ -220,6 +237,12 @@ function stagedIssue(old: StoredIssue | undefined, saved: Saved, proof: string):
 }
 
 /** One writer per project. Callers supply server time and a stable project-specific cursor key. */
+function childrenOf(result: RangeResult) {
+  if (result.outcome !== 'split') return [];
+  if (result.children.length < 2) throw new Error('inventory_incomplete');
+  return result.children;
+}
+
 export class AuditStore {
   constructor(private readonly conn: SqlConnection, private readonly projectKey: string) {}
 
@@ -265,7 +288,10 @@ export class AuditStore {
       const state = this.stamp(this.control(), asOf);
       const issues = this.issueTotal(state.overlay, 'open', asOf);
       const verified = state.current ? this.issueTotal(state.overlay, 'open', asOf, state.current) : 0;
-      return { ...state, issues, needsRecheck: issues - verified };
+      const row = state.current ? this.conn.prepare(`SELECT body FROM ${records}
+        WHERE generation=? AND family='header' AND scope='' AND id='published'`).get(state.current) : undefined;
+      const published = row ? JSON.parse(String(row.body)) as Published : null;
+      return { ...state, issues, needsRecheck: issues - verified, published };
     });
   }
 
@@ -290,15 +316,58 @@ export class AuditStore {
     });
   }
 
+  private openHeader(run: string, inputDigest: string) {
+    this.conn.prepare(`INSERT INTO ${records} VALUES (?,'header','','input',0,'','ready',0,0,?)`)
+      .run(run, JSON.stringify({ inputDigest, layers: {}, missing: 0, moduleCount: 0, edgeCount: 0, concernCount: 0 }));
+  }
+
   begin(run: string, inputDigest: string) {
     this.write(state => {
       if (state.staging || !run.trim() || run.includes('\0') || run.startsWith(root) || run.length > 64 ||
         this.conn.prepare(`SELECT 1 FROM ${records} WHERE generation=? LIMIT 1`).get(run)) throw new Error('stale_run');
-      this.conn.prepare(`INSERT INTO ${records} VALUES (?,'header','','input',0,'','ready',0,0,?)`)
-        .run(run, JSON.stringify({ inputDigest, layers: {}, missing: 0, moduleCount: 0, edgeCount: 0, concernCount: 0 }));
+      this.openHeader(run, inputDigest);
       state.staging = run;
       state.areaRev++;
     });
+  }
+
+  /** Empty an unpublished run one page at a time, so an interrupted scan starts again under the same ID. */
+  restart(run: string, inputDigest: string): boolean {
+    return this.write(state => {
+      if (state.staging !== run) throw new Error('stale_run');
+      const { changes } = this.conn.prepare(`DELETE FROM ${records} WHERE rowid IN
+        (SELECT rowid FROM ${records} WHERE generation=? LIMIT 128)`).run(run);
+      if (Number(changes) === 128) return false;
+      this.openHeader(run, inputDigest);
+      state.areaRev++;
+      return true;
+    });
+  }
+
+  /** Stage any number of records in bounded writes, yielding between them. Returns the rank the next records continue from. */
+  async stageAll(run: string, items: Iterable<RecordInput>, signal: AbortSignal, rank = 0) {
+    let batch: RecordInput[] = [];
+    let rows = 0;
+    let bytes = 0;
+    const flush = async () => {
+      if (!batch.length) return;
+      signal.throwIfAborted();
+      this.stage(run, batch, rank);
+      rank += batch.length;
+      batch = [];
+      rows = bytes = 0;
+      await yieldTurn();
+    };
+    for (const item of items) {
+      const cost = 2 * (1 + indexes(item).length) + (item.family === 'edge' ? 2 : item.family === 'area' ? 1 : 0);
+      const size = Buffer.byteLength(JSON.stringify(item));
+      if (rows + cost > 254 || bytes + size > 256 * 1024) await flush();
+      batch.push(item);
+      rows += cost;
+      bytes += size;
+    }
+    await flush();
+    return rank;
   }
 
   stage(run: string, batch: readonly RecordInput[], startRank = 0) {
@@ -322,7 +391,9 @@ export class AuditStore {
         rows.push([family, scope, id, rank, item.state, value]);
         for (const key of item.keys) rows.push(['membership', key, id, rank, 'ready', {}]);
         if (family === 'area') state.areaRev++;
-        if (family === 'edge' || family === 'module' || family === 'concern') header[`${family}Count`]++;
+        // A drawn arrow repeats references that are already counted.
+        const drawn = family === 'edge' && 'kind' in value && value.kind === 'bundle';
+        if ((family === 'edge' && !drawn) || family === 'module' || family === 'concern') header[`${family}Count`]++;
       }
       checkSize(rows, 2 * rows.length + 2 + batch.reduce((n, item) =>
         n + (item.family === 'edge' ? 2 : item.family === 'area' ? 1 : 0), 0));
@@ -365,7 +436,7 @@ export class AuditStore {
           'pure',(body->>'pure')+(excluded.body->>'pure'))`).run(run, JSON.stringify(ports));
   }
 
-  publish(run: string, inputDigest: string, summary: Data<'summary'>) {
+  publish(run: string, inputDigest: string, summary: Data<'summary'>, facts?: Published) {
     this.write(state => {
       if (state.staging !== run) throw new Error('stale_run');
       const header = this.body(run, 'header', 'input');
@@ -378,6 +449,8 @@ export class AuditStore {
       }
       this.conn.prepare(`INSERT INTO ${records} VALUES (?,'header','','summary',0,'','ready',0,0,?)`)
         .run(run, JSON.stringify(summary));
+      if (facts) this.conn.prepare(`INSERT INTO ${records} VALUES (?,'header','','published',0,'','ready',0,0,?)`)
+        .run(run, JSON.stringify(facts));
       state.previous = state.current;
       state.current = run;
       state.staging = null;
@@ -412,7 +485,7 @@ export class AuditStore {
   prune(run: string) {
     return this.conn.transaction(() => {
       const state = this.control();
-      if ([root, links, state.overlay, state.current, state.previous, state.staging, state.marker?.runId, state.progress?.runId].includes(run))
+      if (this.kept(state).includes(run))
         throw new Error('stale_run');
       const deleted = this.conn.prepare(`DELETE FROM ${records} WHERE rowid IN
         (SELECT rowid FROM ${records} WHERE generation=? ORDER BY family DESC LIMIT 32)`).run(run).changes;
@@ -424,12 +497,133 @@ export class AuditStore {
     });
   }
 
+  private kept(state: Control) {
+    return [root, links, state.overlay, state.current, state.previous, state.staging, state.marker?.runId, state.progress?.runId];
+  }
+
+  /** The next run or link page that nothing points to. Seeks from key to key without reading their rows. */
+  stale(): string | null {
+    return this.conn.transaction(() => {
+      const keep = this.kept(this.control());
+      const next = this.conn.prepare(`SELECT generation FROM ${records} WHERE generation>? ORDER BY generation LIMIT 1`);
+      for (let run = next.get('')?.generation; typeof run === 'string'; run = next.get(run)?.generation) {
+        if (!keep.includes(run)) return run;
+      }
+      return null;
+    });
+  }
+
+  /** What the coordinator needs to continue, stop or replace a run. */
+  run() {
+    const { current, staging, progress, marker, completed = null, unconfirmed = null, followUp = false } = this.control();
+    return { current, staging, progress, marker, completed, unconfirmed, followUp };
+  }
+
+  /** Change the run on record while its paid turn may still be open. */
+  amend(runId: string, patch: Partial<AuditProgress>): AuditProgress {
+    return this.write(state => {
+      if (state.progress?.runId !== runId) throw new Error('stale_run');
+      state.progress = { ...state.progress, ...patch };
+      if (state.progress.state === 'complete') state.completed = runId;
+      return state.progress;
+    });
+  }
+
+  /** Remember that the target moved after the active run pinned it, or that a run has picked that up. */
+  setFollowUp(followUp: boolean) {
+    this.write(state => { state.followUp = followUp; });
+  }
+
+  /** Close the interrupted attempt and keep it as the one the owner must agree to repeat. */
+  settleAttempt() {
+    const { marker } = this.control();
+    if (!marker) return null;
+    this.interrupt(marker);
+    this.setUnconfirmed(marker);
+    return marker;
+  }
+
+  setUnconfirmed(marker: Marker | null) {
+    this.write(state => { state.unconfirmed = marker; });
+  }
+
+  /** The distinct results of an area's checked ranges. */
+  outcomes(run: string, areaId: string): string[] {
+    return this.conn.prepare(`SELECT DISTINCT body->>'outcome' AS outcome FROM ${records}
+      WHERE generation=? AND family='range' AND target=? AND state='done'`).all(run, areaId).map(row => String(row.outcome));
+  }
+
+  /** A published concern or arrow as stored, without its badges. */
+  concern(run: string, id: string) { return this.body(run, 'concern', id) as AuditConcern; }
+  edge(run: string, id: string) { return this.body(run, 'edge', id) as AuditEdge; }
+
+  /** The first unfinished evidence range in plan order. An interrupted range comes before later ones. */
+  nextRange(run: string) {
+    const first = (family: 'area' | 'range', target: string, state: 'pending' | 'blocked') => this.conn.prepare(`SELECT rank,id,revision,body
+      FROM ${records} WHERE generation=? AND family=? AND target=? AND state=? ORDER BY rank,id LIMIT 1`)
+      .get(run, family, target, state) as (Row & { revision: number }) | undefined;
+    const parent = first('area', '', 'pending');
+    if (!parent) return null;
+    const range = first('range', parent.id, 'blocked') ?? first('range', parent.id, 'pending');
+    if (!range) throw new Error('inventory_incomplete');
+    return { area: JSON.parse(parent.body) as AuditArea, id: range.id, rank: range.rank, attempt: range.revision,
+      value: JSON.parse(range.body) as { marker?: Marker } & Record<string, unknown> };
+  }
+
+  /** The accepted answer to this exact input in the previous publication, if it was short enough to keep. */
+  reusableAnswer(areaId: string, rangeId: string, digest: string): string | null {
+    const { previous } = this.control();
+    const row = previous && this.conn.prepare(`SELECT body->>'answer' AS answer FROM ${records} WHERE generation=? AND family='range'
+      AND scope=? AND id=? AND state='done' AND body->>'$.marker.digest'=?`).get(previous, areaId, rangeId, digest);
+    return row && typeof row.answer === 'string' ? row.answer : null;
+  }
+
+  /** What saving a verified finding must respect. Fold any published chunk first. */
+  savedIssues(ids: readonly string[]) {
+    return this.conn.prepare(`SELECT id,rev,responsibility,material_digest AS digest,decision,fix_ref AS fixRef,verified_sha AS commitSha
+      FROM architecture_issues WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as {
+      id: string; rev: number; responsibility: string; digest: string; decision: Status; fixRef: string | null; commitSha: string;
+    }[];
+  }
+
+  /** A module and every box that contains it, so a badge on a closed group counts what is inside. */
+  containers(id: string): string[] {
+    const { current } = this.control();
+    const found: string[] = [];
+    for (let at: string | null = id; at && !found.includes(at);) {
+      found.push(at);
+      at = (this.body(current!, 'module', at) as AuditModule).parentId;
+    }
+    return found;
+  }
+
+  /** Add reviewed wording or state to a box or concern without moving it on the map. */
+  annotate(run: string, ref: Ref, patch: Partial<Pick<AuditModule, 'role' | 'roleSource' | 'layerId'>> | Partial<Pick<AuditConcern, 'state' | 'explanation' | 'checkedModules'>>) {
+    this.write(state => {
+      if (state.current !== run && state.staging !== run) throw new Error('stale_run');
+      const before = this.body(run, ref.type, ref.id) as Entity;
+      if ('layerId' in patch && 'layerId' in before && patch.layerId !== before.layerId) {
+        const summary = this.body(run, 'header', 'summary') as Data<'summary'>;
+        const layers = summary.layers.map(layer => ({ ...layer, moduleCount: layer.moduleCount
+          + Number(layer.id === patch.layerId) - Number(layer.id === before.layerId) }));
+        this.saveBody(run, 'header', 'summary', { ...summary, layers });
+      }
+      this.saveBody(run, ref.type, ref.id, { ...before, ...patch });
+      state.rev++;
+    });
+  }
+
+  private saveBody(run: string, family: string, id: string, body: object) {
+    this.conn.prepare(`UPDATE ${records} SET body=? WHERE generation=? AND family=? AND scope='' AND id=?`)
+      .run(JSON.stringify(body), run, family, id);
+  }
+
   private startRange(progress: AuditProgress, marker: Marker, confirmation?: Marker) {
     const { runId, areaId, rangeId, digest, attempt } = marker;
     const blocked = this.blockedAttempt(digest);
     if (blocked && (!confirmation || !sameAttempt(blocked, confirmation) ||
-      confirmation.runId !== runId || confirmation.areaId !== areaId || confirmation.rangeId !== rangeId ||
-      confirmation.attempt >= attempt)) throw new Error('interrupted');
+      confirmation.areaId !== areaId || confirmation.rangeId !== rangeId ||
+      (confirmation.runId === runId && confirmation.attempt >= attempt))) throw new Error('interrupted');
     if (runId !== progress.runId || !this.conn.prepare(`UPDATE ${records}
       SET state='running',revision=?,body=json_set(body,'$.marker',json(?))
       WHERE generation=? AND family='range' AND scope=? AND id=? AND state IN ('pending','blocked') AND revision<?`)
@@ -472,12 +666,12 @@ export class AuditStore {
     if (!result || !state.marker || !sameAttempt(state.marker, result.marker) || run !== state.marker.runId)
       throw new Error('stale_run');
     const { areaId, rangeId, attempt, digest } = state.marker;
-    const children = result.outcome === 'split' ? result.children : [];
-    if (result.outcome === 'split' && children.length < 2) throw new Error('inventory_incomplete');
+    const children = childrenOf(result);
+    const answer = result.answer && Buffer.byteLength(JSON.stringify(result.answer)) <= answerLimit ? result.answer : null;
     if (!this.conn.prepare(`UPDATE ${records} SET state='done',
-      body=json_set(body,'$.outcome',?,'$.children',json(?)) WHERE generation=? AND family='range'
+      body=json_set(body,'$.outcome',?,'$.children',json(?),'$.answer',?) WHERE generation=? AND family='range'
       AND scope=? AND id=? AND revision=? AND state='running'`)
-      .run(result.outcome, JSON.stringify(children.map(c => c.id)), run, areaId, rangeId, attempt).changes)
+      .run(result.outcome, JSON.stringify(children.map(c => c.id)), answer, run, areaId, rangeId, attempt).changes)
       throw new Error('stale_run');
     if (children.length) this.conn.prepare(`INSERT INTO ${records}
       SELECT ?,'range',?,value->>'id',value->>'rank',?,'pending',0,0,value->'value' FROM json_each(?)`)
@@ -1148,4 +1342,20 @@ export class AuditStore {
         input, ['facts'], rows => this.load<AuditFact>(run, 'fact', rows.map(r => r.id)));
     }
   }
+}
+
+export function readAuditSchedule(conn: Pick<SqlConnection, 'prepare'>): RpcOutput<'triggers.list'>['architectureSchedule'] {
+  const row = conn.prepare(`SELECT architecture_enabled AS enabled, architecture_auto_refresh AS automatic,
+    architecture_schedule_json AS notice FROM project_settings WHERE id = 1`).get() as {
+    enabled: number; automatic: number; notice: string | null;
+  } | undefined;
+  if (!row || row.enabled !== 1) return null;
+  const control = conn.prepare("SELECT body FROM architecture_run_records WHERE generation='@' AND family='control' AND scope='' AND id='head'").get() as { body: string } | undefined;
+  const completed = control ? (JSON.parse(control.body) as { completed?: string }).completed ?? null : null;
+  return {
+    afterMilestone: row.automatic === 1,
+    active: row.enabled === 1 && row.automatic === 1,
+    lastCompleteRunId: completed,
+    upgradeNotice: row.notice ? (JSON.parse(row.notice) as string) : null,
+  };
 }

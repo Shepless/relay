@@ -135,10 +135,6 @@ const settings = object({
   leadDefault: optional(nullable(stepSlotConfig)),
   /** The model that runs Architecture reviews; null (not set) runs them on the Lead default. */
   architectureModel: optional(nullable(stepSlotConfig)),
-  /** The model that runs Deep audits; null (not set) runs them on `architectureModel`. */
-  architectureDeepModel: optional(nullable(stepSlotConfig)),
-  /** The model that reads source files during a Deep audit; null (not set) uses the Deep audit's own model. */
-  architectureReaderModel: optional(nullable(stepSlotConfig)),
   spillWatermarkPercent: optional(number({ integer: true, min: 1, max: 100 })),
   /**
    * The resource governor's core partition: cores kept back for the server, how many disjoint test slots, and cores

@@ -1,5 +1,6 @@
 import type { ArchitectureAuditWriteInput, AuditHead } from '@relay-v3/contract';
 import { Button } from '../relay/Button';
+import { isRunning } from './use-audit';
 
 const metrics = [
   ['issues', 'Issues', 'Design problems to fix'],
@@ -16,8 +17,6 @@ interface Props {
   onDismiss: () => void;
   pending?: boolean;
 }
-
-const running = (head: AuditHead) => head.progress && ['queued', 'scanning', 'planning', 'reviewing', 'pausing'].includes(head.progress.state);
 
 const states = {
   queued: 'Waiting to start', scanning: 'Mapping files', planning: 'Planning checks', reviewing: 'Checking code',
@@ -37,7 +36,7 @@ function Progress({ head, pending, onWrite }: Props) {
       {p.message && <p>{p.message}</p>}
       {p.canResume && p.mayHaveSpent && <p>Retrying interrupted work may use more model credits.</p>}
     </div>
-    {running(head) && <>
+    {isRunning(head) && <>
       <Button disabled={pending || p.state === 'pausing'} onClick={() => control('pause')}>Pause</Button>
       <Button disabled={pending} onClick={() => control('cancel')}>Cancel</Button>
     </>}
@@ -55,7 +54,7 @@ function Heading({ head, pending, onWrite }: Props) {
     </span>
     {!head.enabled ? <Button className="ml-auto" disabled={pending} onClick={() => onWrite({
       op: 'configure', enabled: true, afterMilestone: false, expectedRev: head.configRev,
-    })}>Enable architecture</Button> : !running(head) && !head.progress?.canResume &&
+    })}>Enable architecture</Button> : !isRunning(head) && !head.progress?.canResume &&
       <Button className="ml-auto" variant="primary" disabled={pending} onClick={() => onWrite({ op: 'run', expectedRev: head.configRev })}>Run check</Button>}
   </div>;
 }

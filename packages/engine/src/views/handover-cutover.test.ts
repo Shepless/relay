@@ -64,7 +64,7 @@ function prepared(p: Project, from: string, to: string, requestId: string): Cuto
   const text = handoverEnvelope({ from, to, capturedAt: 100, sourceOrdinal: 4, snapshot: {} as never, conversation: said });
   const brief = stageHandover(p.blobs, { from: from as never, capturedAt: 100, sourceMode: 'fork' }, text);
   return {
-    ...guards(p, from), requestId, successorId: to, mark: conversationMark(p.conn, from), revision: snapshotRevision(p.conn, from), brief, sourceMode: 'fork',
+    ...guards(p, from), requestId, successorId: to, mark: conversationMark(p.conn, from), revision: snapshotRevision(p.conn, from, 100), brief, sourceMode: 'fork',
   };
 }
 

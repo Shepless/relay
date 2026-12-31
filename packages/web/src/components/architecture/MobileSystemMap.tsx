@@ -121,8 +121,15 @@ export function SystemDiagram({ drawing, onSelect, onMeasure, onPort, focusId, s
   </div>;
 }
 
+/** Shows one module with everything it connects to, or the whole map again. */
+export function FocusButton({ drawing, focusId, onFocus, selectedId }: DiagramProps) {
+  if (focusId) return <Button className="min-h-11 md:min-h-0" onClick={() => onFocus(null)}>Show all modules</Button>;
+  const selected = drawing.boxes.find(box => box.node.id === selectedId);
+  return selected ? <Button className="min-h-11 md:min-h-0" onClick={() => onFocus(selected.node.id)}>Show connected modules</Button> : null;
+}
+
 export function MobileSystemMap(props: DiagramProps) {
-  const { drawing, focusId, onFocus, onSelect, selectedId } = props;
+  const { drawing, onSelect } = props;
   const viewport = useRef<HTMLDivElement>(null);
   const positioned = useRef<boolean | null>(null);
   useLayoutEffect(() => {
@@ -133,10 +140,8 @@ export function MobileSystemMap(props: DiagramProps) {
     area.scrollTop = offset.y;
     area.scrollLeft = offset.x;
   }, [drawing, props.measured]);
-  const selected = drawing.boxes.find(box => box.node.id === selectedId);
   return <>
-    {focusId ? <Button className="min-h-11" onClick={() => onFocus(null)}>Show all modules</Button> :
-      selected && <Button className="min-h-11" onClick={() => onFocus(selected.node.id)}>Show connected modules</Button>}
+    <FocusButton {...props} />
     <div ref={viewport} role="region" aria-label="Layered diagram" className="max-h-[75dvh] overflow-auto bg-sidebar"><SystemDiagram {...props} /></div>
     <details>
       <summary className="min-h-11 cursor-pointer px-4 py-3 text-sm">Connections · {drawing.paths.length}</summary>

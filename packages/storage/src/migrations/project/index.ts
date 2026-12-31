@@ -65,6 +65,7 @@ import deliveryOccurrences from './063_delivery_occurrences';
 import workBinding from './064_work_binding';
 import engineeringGuardrails from './065_engineering_guardrails';
 import retireProse from './066_retire_prose';
+import systemAudit from './067_system_audit';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -134,4 +135,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 64, name: 'work_binding', sql: workBinding },
   { version: 65, name: 'engineering_guardrails', sql: engineeringGuardrails },
   { version: 66, name: 'retire_prose', sql: retireProse },
+  { version: 67, name: 'system_audit', sql: systemAudit },
 ];

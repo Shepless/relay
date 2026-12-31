@@ -121,7 +121,7 @@ test('034 adds finding_count (backfilled from snapshot_json) and indexes archite
     VALUES (?, 'abc1234', ?, 10, 90, 5, 5, 1, 1, 0, 0, ?, ?)`);
   insert.run('s-with-findings', 30, JSON.stringify({ findings: [{ key: 'a' }, { key: 'b' }, { key: 'c' }] }), 100);
   insert.run('s-empty', 7, '{}', 200);
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 33);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS.slice(0, 66))).toBe(66 - 33);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(db.prepare('SELECT id, finding_count AS findingCount FROM architecture_snapshots ORDER BY id').all()).toEqual([
@@ -137,8 +137,8 @@ test('034 adds finding_count (backfilled from snapshot_json) and indexes archite
 
 test('035 turns the daily architecture refresh on by default, unstarted, checks 0/1 and migrates once', () => {
   const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 34));
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 34);
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(0);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS.slice(0, 66))).toBe(66 - 34);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS.slice(0, 66))).toBe(0);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(db.prepare('SELECT architecture_auto_refresh AS enabled, architecture_last_auto_refresh_at AS lastAt FROM project_settings WHERE id = 1').get())
     .toEqual({ enabled: 1, lastAt: null });

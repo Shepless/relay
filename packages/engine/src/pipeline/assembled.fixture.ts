@@ -5,7 +5,7 @@
 import { vi, type TestContext } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { ArchitectureService } from '../architecture/service';
-import { activeReviews, setArchitectureEnabled, setAuditSchedule } from '../architecture/store';
+import { AuditStore } from '../architecture/audit-store';
 import { EventDispatcher } from '../events/dispatcher';
 import { listeners } from '../events/listeners';
 import type { Listeners } from '../events/subscription';
@@ -13,7 +13,7 @@ import { fakeGitHub, tempRepo, testWorktrees } from '../git/fixture';
 import { LEAD_CHAT, seedPrimaryLead } from '../views/fixture';
 import { isModelStepType, serverToEngine, type RunId, type TriggerId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, DomainEventsStore, openGlobalStore, openProjectDatabase, writeProjectChecks, type GlobalStore, type SqlConnection } from '@relay-v3/storage';
-import { appendFileSync, mkdirSync, writeFileSync, writeSync } from 'node:fs';
+import { mkdirSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
 import type { AcpSessionOptions, RelayMcp } from '../acp/session';
@@ -81,40 +81,7 @@ export const openRuns = (conn: SqlConnection, at: number) => ({
   },
 });
 
-// `structure` answers the Structure pass of a Deep audit; other passes read `findings`.
-export const NO_QUALITY = JSON.stringify({ findings: [], approaches: [], structure: [] });
-export const webRoles = [{ id: 'web', name: 'Web', partId: 'packages/web', paths: ['packages/web/src/screens/Home.ts'] }];
-export const DRAWN_MAP = JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles });
-/** The complete envelope a Reader owes: every receipt, the claims about its own files and a verdict per earlier finding. */
-export function readerReply(prompt: string, text = NO_QUALITY, status = 'still_present'): string {
-  let json: { findings?: { path: string }[]; approaches?: { files: string[] }[] };
-  try { json = JSON.parse(text) as typeof json; } catch { return text; }
-  const owns = (path: string): boolean => prompt.includes(`=== file ${JSON.stringify(path)}`);
-  const earlier = prompt.split('\nEarlier findings:\n')[1]?.split(/\n(?!- id=)/)[0] ?? '';
-  return JSON.stringify({
-    receipts: [...prompt.matchAll(/^receipt: (\S+)$/gm)].map((match) => match[1]),
-    bugs: (json.findings ?? []).filter(({ path }) => owns(path)),
-    structure: [],
-    approaches: (json.approaches ?? []).filter(({ files }) => files.every(owns)),
-    priorVerdicts: [...earlier.matchAll(/^- id="([^"]+)"/gm)].map((match) => ({ id: match[1], status })),
-  });
-}
-
-/** Keeps everything the synthesis pass was offered. */
-export const synthesisReply = (prompt: string): string => JSON.stringify({
-  keepFindings: [...prompt.matchAll(/^(F\d+) /gm)].map((match) => match[1]),
-  keepApproaches: [...prompt.matchAll(/^(A\d+) /gm)].map((match) => match[1]),
-  duplicates: [], reject: [],
-});
-
-/** The reply of any pass of a clean audit. */
-export const cleanReply = ({ pass, prompt }: { readonly pass: string; readonly prompt: string }): string => {
-  if (pass === 'map') return DRAWN_MAP;
-  if (pass === 'reader') return readerReply(prompt);
-  return pass === 'synthesis' ? synthesisReply(prompt) : NO_QUALITY;
-};
-
-/** The context window `model` reported in an earlier turn; a Deep audit cannot size a Reader without one. */
+/** The context window `model` reported in an earlier turn; a review cannot size a request without one. */
 export function knownWindow(conn: SqlConnection, runner = 'claude', model = 'opus', size = 200_000): void {
   conn.db.prepare(`INSERT OR IGNORE INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at)
     VALUES ('window-seed', 'Seed', 'claude', 'opus', 'closed', 1, 1)`).run();
@@ -122,7 +89,7 @@ export function knownWindow(conn: SqlConnection, runner = 'claude', model = 'opu
     VALUES ('window-seed', (SELECT count(*) + 1 FROM turns), 'system', 'done', ?, ?, ?, 1)`).run(runner, model, size);
 }
 
-export const architectSnapshots = () => ({ config: { settings: { leadDefault: { runner: 'claude', model: 'opus' } } }, workflows: null, quota: null } as const);
+const architectSnapshots = () => ({ config: { settings: { leadDefault: { runner: 'claude', model: 'opus' } } }, workflows: null, quota: null } as const);
 
 export async function dispatchPending(conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore, routes: Listeners) {
   const dispatcher = new EventDispatcher(conn, blobs, routes);
@@ -136,24 +103,18 @@ export async function dispatchPending(conn: ReturnType<typeof openProjectDatabas
   }
 }
 
-export function scheduledAudit(conn: ReturnType<typeof openProjectDatabase>, root: string, repoDir: string, blobs: BlobStore,
-  event: 'milestone_completed' | 'release_shipped' | 'after_merge') {
-  setArchitectureEnabled(conn, true);
-  setAuditSchedule(conn, { mode: 'event', event }, 12);
+export function scheduledAudit(conn: ReturnType<typeof openProjectDatabase>, root: string, repoDir: string, blobs: BlobStore) {
+  const store = new AuditStore(conn, 'test-key');
+  store.configure({ op: 'configure', expectedRev: store.settings().configRev, enabled: true, afterMilestone: true }, 12);
   knownWindow(conn);
   return auditEngine(conn, root, repoDir, blobs);
 }
 
-export function auditEngine(conn: ReturnType<typeof openProjectDatabase>, root: string, repoDir: string, blobs: BlobStore, record = false) {
+function auditEngine(conn: ReturnType<typeof openProjectDatabase>, root: string, repoDir: string, blobs: BlobStore) {
   const architecture = new ArchitectureService({
-    conn, repoDir, blobs, worktrees: testWorktrees(conn, root, repoDir), snapshots: architectSnapshots,
-    analyzeRunner: async request => {
-      if (record) {
-        const reviews = activeReviews(conn);
-        appendFileSync(join(root, 'analysis.log'), JSON.stringify([reviews.map(row => row.runId), request.pass]) + '\n');
-      }
-      return { model: null, text: cleanReply(request) };
-    },
+    conn, projectDir: root, repoDir, blobs, recordsDir: join(root, 'records'), snapshots: architectSnapshots,
+    readHost: async () => ({ rev: 0, rows: [] }),
+    strictLease: async (work) => work({ leaseId: 'l1', budget: undefined, waitMs: 0 }),
   });
   const routes = listeners(conn, blobs, architecture);
   return { architecture, routes };
@@ -475,16 +436,16 @@ async function runAuditChild(
   conn: ReturnType<typeof openProjectDatabase>, root: string, blobs: BlobStore, at: number,
   boundary: 'before acceptance' | 'published', stop: () => void,
 ) {
-  const { routes } = auditEngine(conn, root, join(root, 'repo'), blobs, true);
+  const { routes } = auditEngine(conn, root, join(root, 'repo'), blobs);
   const events = new DomainEventsStore(conn, blobs);
-  const [due] = events.due('audit:release_shipped', at);
-  const route = routes.get('audit:release_shipped')!;
+  const [due] = events.due('audit:milestone_completed', at);
+  const route = routes.get('audit:milestone_completed')!;
   const claim = conn.transaction(() => events.claim(due!, at, route.revision(due!.destination)))!;
   const accept = await route.prepare({ ...claim, fact: events.read(claim.eventId)!, signal: new AbortController().signal });
   if (typeof accept !== 'function') throw new Error('Expected audit admission');
   if (boundary === 'before acceptance') return stop();
   conn.onChange(({ table }) => {
-    if (table === 'architecture_snapshots' && conn.prepare("SELECT 1 FROM lead_background WHERE json_extract(detail, '$.published') IS NOT NULL").get()) stop();
+    if (table === 'architecture_run_records') stop();
   });
   conn.transaction(() => events.settle(claim, at, accept()));
 }

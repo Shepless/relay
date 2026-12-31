@@ -5,9 +5,6 @@ import {
   isInFlight, recordTitleOf, sliceStatusOf, type LifecycleState, type SliceHold, type SliceStatus,
 } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
-import { isReviewVersionStale } from '../architecture/freshness';
-import { summarizeArchitectureHealth } from '../architecture/health-summary';
-import { isArchitectureEnabled, latestAnySnapshotRow, parseStoredSnapshot, readSuppressions, type StoredSnapshot } from '../architecture/store';
 import { recentRecords } from '../files/record-index';
 import { releaseMembers } from '../release/store';
 import { clip } from './chat-items';
@@ -26,11 +23,18 @@ const TIGHTER_BYTES = [64, 32] as const;
 const DESCRIPTIVE: ReadonlySet<string> = new Set(['title', 'holdReason', 'blocker', 'objective', 'note', 'doing']);
 
 /** The stored review's identity, without reading it: enough to tell that the facts told from it moved. */
-const REVIEW_REVISION = `SELECT id, length(snapshot_json) AS bytes,
-    CASE WHEN json_valid(snapshot_json) THEN json_extract(snapshot_json, '$.review.reviewedAt') END AS reviewedAt
-  FROM architecture_snapshots ORDER BY scanned_at DESC, id DESC LIMIT 1`;
-const SUPPRESSION_REVISION = 'SELECT count(*) AS total, max(updated_at) AS latest FROM architecture_suppressions';
+const ARCH_SETTINGS = 'SELECT architecture_enabled AS enabled FROM project_settings WHERE id = 1';
+// Only what is published. A run's progress moves many times a minute and is not part of what is handed over.
+const ARCH_CONTROL = "SELECT revision, body->>'current' AS current, body->>'completed' AS completed FROM architecture_run_records WHERE generation='@' AND family='control' AND scope='' AND id='head'";
+const ARCH_PUBLISHED = "SELECT body FROM architecture_run_records WHERE generation=? AND family='header' AND scope='' AND id='published'";
+const ARCH_OPEN_ISSUES = `SELECT count(*) AS n FROM architecture_issues WHERE available_at <= ?`;
+const ARCH_ISSUE_REV = 'SELECT count(*) AS total, coalesce(sum(rev), 0) AS revs FROM architecture_issues';
 const RECORD_REVISION = 'SELECT path, mtime_ms AS mtimeMs FROM saved_record WHERE kind = ? ORDER BY mtime_ms DESC, path LIMIT 3';
+
+function isArchitectureEnabled(conn: Reader): boolean {
+  const row = conn.prepare(ARCH_SETTINGS).get() as { enabled: number } | undefined;
+  return row?.enabled === 1;
+}
 
 /** The facts do not fit a handover; `category` says which of them, and the old chat stays in charge. */
 export class HandoverTooLargeError extends Error {
@@ -184,25 +188,25 @@ function observedOf(conn: Reader, sessionId: string): Row[] {
   });
 }
 
-/** What the latest review says of itself; nothing of one never made. */
-const reviewFacts = (review: StoredSnapshot['review']): Row =>
-  (review ? { status: 'reviewed', reviewedAt: review.reviewedAt, depth: review.depth } : { status: 'never reviewed' });
-
-/** Stored facts only: no scan, Git or model. What is not known is said so, never shown as healthy. */
-function architectureOf(conn: Reader): Row {
+/** Stored facts only: no scan, Git or model. Uses injected `now` for effective ignore expiry. */
+function architectureOf(conn: Reader, now: number): Row {
   if (!isArchitectureEnabled(conn)) return { status: 'off' };
-  const row = latestAnySnapshotRow(conn);
-  if (!row) return { status: 'never scanned' };
-  const stored = parseStoredSnapshot(row.snapshotJson);
-  if (!stored) return { status: 'unreadable' };
-  const review = stored.review ?? null;
-  const { openHighCount } = summarizeArchitectureHealth(stored, readSuppressions(conn));
+  const map = publishedMap(conn);
+  if (!map?.current) return { status: 'never scanned' };
+  const row = conn.prepare(ARCH_PUBLISHED).get(map.current) as { body: string } | undefined;
+  const { commitSha, scannedAt } = row ? JSON.parse(row.body) as { commitSha: string; scannedAt: number } : { commitSha: null, scannedAt: null };
   return said({
-    ...reviewFacts(review), snapshotId: row.id, windowDays: row.windowDays, commit: stored.commitSha, scannedAt: stored.scannedAt,
-    openHighFindings: review || openHighCount > 0 ? openHighCount : null,
-    partial: Boolean(stored.truncated) || review?.deepAudit?.state === 'partial', stale: isReviewVersionStale(review),
+    status: map.completed === map.current ? 'reviewed' : 'mapped, review not finished',
+    mapRunId: map.current,
+    commit: commitSha,
+    scannedAt,
+    openIssues: openIssuesAt(conn, now),
   });
 }
+
+const publishedMap = (conn: Reader) => conn.prepare(ARCH_CONTROL).get() as { revision: number; current: string | null; completed: string | null } | undefined;
+/** An ignored issue counts again from the moment its time runs out. */
+const openIssuesAt = (conn: Reader, now: number) => Number((conn.prepare(ARCH_OPEN_ISSUES).get(now) as { n: number }).n);
 
 async function recordsOf(conn: SqlConnection, recordsDir: string, kind: 'report' | 'design'): Promise<Row[]> {
   const found = await recentRecords(conn, recordsDir, kind, 3);
@@ -249,22 +253,25 @@ function storedFacts(conn: Reader, sessionId: string) {
  * Changes whenever what `handoverSnapshot` would tell does, but for a review's progress. Synchronous, so the cutover can
  * check inside its transaction that the facts it commits are still true.
  */
-export function snapshotRevision(conn: Reader, sessionId: string): string {
+export function snapshotRevision(conn: Reader, sessionId: string, now: number): string {
   return JSON.stringify([
     storedFacts(conn, sessionId),
-    isArchitectureEnabled(conn), conn.prepare(REVIEW_REVISION).get() ?? null, conn.prepare(SUPPRESSION_REVISION).get(),
+    isArchitectureEnabled(conn),
+    publishedMap(conn) ?? null,
+    conn.prepare(ARCH_ISSUE_REV).get(),
+    openIssuesAt(conn, now),
     conn.prepare(RECORD_REVISION).all('report'), conn.prepare(RECORD_REVISION).all('design'),
-  ], (key, value: unknown) => (key === 'progressPct' ? undefined : value));
+  ]);
 }
 
 /**
  * The live facts chat `sessionId` hands to its successor. Refuses with {@link HandoverTooLargeError} rather than leave
  * work out; a record index that cannot be read rejects. The database is read in one turn of the event loop.
  */
-export async function handoverSnapshot(conn: SqlConnection, recordsDir: string, sessionId: string) {
+export async function handoverSnapshot(conn: SqlConnection, recordsDir: string, sessionId: string, now: number) {
   const latestReports = await recordsOf(conn, recordsDir, 'report');
   const latestDesigns = await recordsOf(conn, recordsDir, 'design');
-  return fitted({ ...storedFacts(conn, sessionId), architecture: architectureOf(conn), latestReports, latestDesigns });
+  return fitted({ ...storedFacts(conn, sessionId), architecture: architectureOf(conn, now), latestReports, latestDesigns });
 }
 
 /** The canonical brief: what the successor is shown and prompted with, byte for byte. */

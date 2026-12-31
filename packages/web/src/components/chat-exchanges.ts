@@ -106,27 +106,25 @@ export interface PlaybookRun {
   readonly error: string | null;
 }
 
-/** A background Architecture review, as the engine's `architecture_review` notice carries it (JSON in its text). */
+/** A background System Architecture review, as the engine's `architecture_review` notice carries it (JSON in its text). */
 export interface ArchitectureReview {
   readonly runId: string;
-  readonly state: 'running' | 'completed' | 'failed' | 'cancelled';
-  readonly depth: 'fast' | 'deep';
+  readonly state: 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
   readonly label: string;
-  readonly progressPct: number;
+  readonly checkedAreas: number;
+  readonly totalAreas: number | null;
+  readonly checkedFiles: number;
+  readonly totalFiles: number | null;
   readonly startedAt: number;
   readonly endedAt: number | null;
-  readonly runner?: string;
-  readonly model?: string;
-  readonly effort?: string;
+  readonly runner?: string | null;
+  readonly model?: string | null;
   readonly stats?: {
-    readonly findings: number;
-    readonly trouble: number;
-    readonly watch: number;
-    readonly patterns: number;
-    readonly filesRead: number | null;
-    readonly healthPct: number;
+    readonly issues?: number | null;
+    readonly boundaryBreaks?: number | null;
+    readonly uncoveredFolders?: number | null;
   };
-  /** Why it failed, or what a finished review left out. */
+  /** Why it failed or paused. */
   readonly error?: string;
 }
 
@@ -290,7 +288,7 @@ export function findAbTestRun(items: readonly ChatItem[], runId: RunId): AbTestC
   return null;
 }
 
-const REVIEW_STATES: ReadonlySet<string> = new Set<ArchitectureReview['state']>(['running', 'completed', 'failed', 'cancelled']);
+const REVIEW_STATES: ReadonlySet<string> = new Set<ArchitectureReview['state']>(['running', 'paused', 'completed', 'failed', 'cancelled']);
 
 /** The review an `architecture_review` notice carries; null for any other notice (or one it cannot read). */
 function architectureReviewOf(item: NoticeItem): ArchitectureReview | null {
@@ -302,21 +300,37 @@ function architectureReviewOf(item: NoticeItem): ArchitectureReview | null {
   }
 }
 
-function reviewFrom({ runId, state, depth, startedAt, ...rest }: Record<string, unknown>): ArchitectureReview | null {
+function reviewFrom({ runId, state, startedAt, ...rest }: Record<string, unknown>): ArchitectureReview | null {
   if (!str(runId) || typeof state !== 'string' || !REVIEW_STATES.has(state)) return null;
-  if ((depth !== 'fast' && depth !== 'deep') || typeof startedAt !== 'number') return null;
-  return { runId, state: state as ArchitectureReview['state'], depth, startedAt, ...reviewProgressOf(rest), ...reviewResultOf(rest) };
+  if (typeof startedAt !== 'number') return null;
+  return { runId, state: state as ArchitectureReview['state'], startedAt, ...reviewProgressOf(rest), ...reviewResultOf(rest) };
 }
 
-function reviewProgressOf({ endedAt, label, progressPct, runner, model, effort }: Record<string, unknown>) {
+function reviewProgressOf({ endedAt, label, checkedAreas, totalAreas, checkedFiles, totalFiles, runner, model }: Record<string, unknown>) {
   return {
-    endedAt: time(endedAt), label: str(label) ? label : '', progressPct: typeof progressPct === 'number' ? progressPct : 0,
-    ...(str(runner) ? { runner } : {}), ...(str(model) ? { model } : {}), ...(str(effort) ? { effort } : {}),
+    endedAt: time(endedAt),
+    label: str(label) ? label : '',
+    checkedAreas: typeof checkedAreas === 'number' ? checkedAreas : 0,
+    totalAreas: typeof totalAreas === 'number' ? totalAreas : null,
+    checkedFiles: typeof checkedFiles === 'number' ? checkedFiles : 0,
+    totalFiles: typeof totalFiles === 'number' ? totalFiles : null,
+    runner: str(runner) ? runner : null,
+    model: str(model) ? model : null,
   };
 }
 
-function reviewResultOf({ stats, error }: Record<string, unknown>): Pick<ArchitectureReview, 'stats' | 'error'> {
-  return { ...(isRecord(stats) ? { stats: stats as NonNullable<ArchitectureReview['stats']> } : {}), ...(str(error) ? { error } : {}) };
+function reviewResultOf({ issues, boundaryBreaks, uncoveredFolders, error }: Record<string, unknown>): Pick<ArchitectureReview, 'stats' | 'error'> {
+  const hasCounts = typeof issues === 'number' || typeof boundaryBreaks === 'number' || typeof uncoveredFolders === 'number';
+  return {
+    ...(hasCounts ? {
+      stats: {
+        issues: typeof issues === 'number' ? issues : null,
+        boundaryBreaks: typeof boundaryBreaks === 'number' ? boundaryBreaks : null,
+        uncoveredFolders: typeof uncoveredFolders === 'number' ? uncoveredFolders : null,
+      },
+    } : {}),
+    ...(str(error) ? { error } : {}),
+  };
 }
 
 /** One of the five parts of the outgoing Lead's recollection, a line to an item. */

@@ -6,7 +6,6 @@ import { ProjectPipelinePanel } from '../components/ProjectPipelinePanel';
 import { useGithubSettings, WorkSourceRows } from '../components/PipelineIssuesStage';
 import { Monogram } from '../components/relay/Badge';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
-import { AuditScheduleControl, scheduleText } from '../components/architecture/AuditScheduleControl';
 import { Button } from '../components/relay/Button';
 import { Input, Switch } from '../components/relay/Form';
 import { EmptyState } from '../components/relay/Panel';
@@ -137,25 +136,27 @@ function WorkGroup({ projectId, report }: { readonly projectId: string; readonly
   );
 }
 
-/** The map's switch, and while it is on, how often a deep audit re-checks the code with AI. */
+/** The System Architecture switch and optional review after each milestone completes. */
 function ArchitectureGroup({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
-  const architecture = useRemote(() => socket.call('architecture.get', {}, projectId));
-  const view = architecture.value;
+  const architecture = useRemote(() => socket.call('architecture.get', { op: 'summary' }, projectId));
+  const head = architecture.value?.head ?? null;
+  const save = (enabled: boolean, afterMilestone: boolean) => {
+    if (!head) return;
+    void architecture.run(() => socket.call('architecture.act', {
+      op: 'configure', expectedRev: head.configRev, enabled, afterMilestone: enabled && afterMilestone,
+    }, projectId).then(() => socket.call('architecture.get', { op: 'summary' }, projectId)));
+  };
   return (
     <SettingGroup title="Architecture">
-      <SettingRow label="Architecture map" hint="Maps parts and trouble spots after each merge">
-        {view === null
+      <SettingRow label="System Architecture" hint="Maps layers, shared concerns, and verified issues">
+        {head === null
           ? (architecture.busy ? <Skeleton className="h-5 w-9 rounded-full" /> : null)
-          : <Switch aria-label="Architecture map" checked={view.enabled} disabled={architecture.busy} onCheckedChange={(enabled) => void architecture.run(() => socket.call('architecture.act', { op: 'setEnabled', enabled }, projectId))} />}
+          : <Switch aria-label="Architecture map" checked={head.enabled} disabled={architecture.busy} onCheckedChange={(enabled) => save(enabled, head.afterMilestone)} />}
       </SettingRow>
-      {view?.enabled && (
-        <SettingRow label="Deep audit" hint={`${scheduleText(view.schedule, view.nextRunAt)}. Uses AI tokens`}>
-          <AuditScheduleControl
-            schedule={view.schedule}
-            disabled={architecture.busy}
-            onSave={(schedule) => architecture.run(() => socket.call('architecture.act', { op: 'setSchedule', schedule }, projectId))}
-          />
+      {head?.enabled && (
+        <SettingRow label="Review after milestones" hint="Queues a review when a milestone completes. Uses AI tokens">
+          <Switch aria-label="Review after milestones" checked={head.afterMilestone} disabled={architecture.busy} onCheckedChange={(afterMilestone) => save(true, afterMilestone)} />
         </SettingRow>
       )}
       {architecture.failed !== null && <ErrorNote {...architecture.failed} />}

@@ -1,6 +1,6 @@
 import { DIFF_LIMITS, subsystemOwners, type SubsystemOwner } from '@relay-v3/contract';
 import type { OwnersStore } from '@relay-v3/storage';
-import { runGit, type GitProject } from '../git/git';
+import { branchTip, type GitProject } from '../git/git';
 import { draftOwners } from './draft';
 import { evaluateGuardrails } from './evaluate';
 import { pinnedOwnerModes, scanOutside, sitePage } from './lookup';
@@ -23,10 +23,9 @@ export class OwnerService {
 
   private async checkTarget(base: string, signal: AbortSignal) {
     const branch = this.project.mainBranch;
-    const target = await runGit(this.project.repoDir,
-      ['--no-replace-objects', 'rev-parse', '--verify', 'refs/heads/' + branch + '^{commit}'], signal);
+    const target = await branchTip(this.project.repoDir, branch, signal);
     signal.throwIfAborted();
-    if (branch !== this.project.mainBranch || target.trim() !== base) throw new Error('Module target changed. Reload before saving.');
+    if (branch !== this.project.mainBranch || target !== base) throw new Error('Module target changed. Reload before saving.');
   }
 
   private async inspect({ expectedRev, base, rows: input }: Proposal, signal?: AbortSignal, cursor?: string, limit?: number) {
