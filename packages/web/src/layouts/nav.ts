@@ -200,7 +200,7 @@ export const settingsOverlayHref = (location: AppLocation, section: SettingsSect
  * new Back entry; while Settings is already open it replaces, so Back still closes in one step.
  */
 export function openSettings(section: SettingsSection, tab: string | null = null, options?: { readonly replace?: boolean }): void {
-  const location = parseHash(currentHash());
+  const location = currentLocation();
   navigate(settingsOverlayHref(location, section, tab), options ?? { replace: location.settings !== null });
 }
 
@@ -317,7 +317,8 @@ const isLeadOf = (location: AppLocation, projectId: string): boolean =>
   location.kind === 'project' && location.projectId === projectId && location.screen === 'lead';
 
 const isBareLead = (location: AppLocation): location is Extract<AppLocation, { readonly kind: 'project' }> =>
-  location.kind === 'project' && location.screen === 'lead' && !hasParam(location.params, 'chat') && location.settings === null;
+  location.kind === 'project' && location.screen === 'lead' && !hasParam(location.params, 'chat')
+  && !hasParam(location.params, 'run') && location.settings === null;
 
 const stateObj = (state: unknown): Record<string, unknown> | null =>
   state !== null && typeof state === 'object' ? (state as Record<string, unknown>) : null;
@@ -822,6 +823,9 @@ export function followLink(event: MouseEvent<HTMLAnchorElement>): void {
 }
 
 const currentHash = (): string => pendingHref ?? window.location.hash;
+
+/** Includes queued navigation while browser history catches up after closing a sheet. */
+export const currentLocation = (): AppLocation => parseHash(currentHash());
 
 /** Where the location hash points now, following Back, Forward, links and `navigate`. */
 export function useLocation(): AppLocation {

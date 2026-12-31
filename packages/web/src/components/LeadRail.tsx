@@ -1,5 +1,5 @@
 import { type InboxCursor, type InboxItem, type RpcOutput, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
-import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref, settingsOverlayHref, useLocation } from '../layouts/nav';
@@ -199,17 +199,10 @@ function OpenActivity({ onOpenChange, onOpenMessage, onOpenAgent, onOpenSlice, o
       onOpenChange(false);
       act(...args);
     };
-  // Inbox navigates first. Close against the new location so we keep any Settings overlay.
-  const [navigated, setNavigated] = useState(false);
-  useLayoutEffect(() => {
-    if (!navigated) return;
-    setNavigated(false);
-    onOpenChange(false);
-  }, [navigated, onOpenChange]);
   const view = useRailView({
     ...rail, onOpenMessage: closeThen(onOpenMessage), onOpenAgent: closeThen(onOpenAgent), onOpenSlice: closeThen(onOpenSlice),
     onViewCode: closeThen(onViewCode), onOpenPlaybook: closeThen(onOpenPlaybook),
-  }, () => setNavigated(true));
+  }, () => onOpenChange(false));
   return (
     <Sheet
       open

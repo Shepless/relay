@@ -167,11 +167,12 @@ export function useInboxActions(onNavigate?: () => void) {
     if (undoToast.current !== null) socket.dismissToast(undoToast.current);
     undoToast.current = socket.pushToast({ tone: 'success', title, body, action: { label: 'Undo', run: undo } });
   };
-  const openDestination = (href: string) => {
-    navigate(href);
+  // Build Settings over the page left after the mobile sheet closes.
+  const openDestination = (href: string | (() => string)) => {
     onNavigate?.();
+    navigate(typeof href === 'string' ? href : href());
   };
-  const open = (target: InboxTarget, item: InboxItem) => openDestination(inboxHref(target.projectId, item));
+  const open = (target: InboxTarget, item: InboxItem) => openDestination(() => inboxHref(target.projectId, item));
   const gone = (target: InboxTarget, item: InboxItem) => ({ key: moveKey(target, item), to: GONE });
   /** Each button that does more than open where the item is dealt with. */
   const press: Partial<Record<InboxButton['verb'], (target: InboxTarget & { readonly projectId: string }, item: InboxItem) => void>> = {

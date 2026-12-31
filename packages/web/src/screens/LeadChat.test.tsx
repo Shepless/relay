@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi, type MockInstance } from 'vitest';
 import { setPendingLeadDraft } from '../components/architecture/lead-draft-handoff';
+import { inboxHref } from '../components/inbox-model';
 import { AppShell } from '../layouts/AppShell';
 import { navigate, parseHash, projectHref } from '../layouts/nav';
 import type { FrameScheduler } from '../transport/raf-batcher';
@@ -421,10 +422,11 @@ function feedRail(screen: ReturnType<typeof renderLeadChat>) {
   screen.say({ type: 'view.patch', subId: screen.subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [composer], queued: [], playbooks: [], gates: [] } } });
 }
 
+const PLAYBOOK_RUN = '99999999-8888-4777-8666-555555555555';
 /** A running playbook run on the work rail, as its view carries it. */
 function feedPlaybook(screen: ReturnType<typeof renderLeadChat>) {
   const run = {
-    runId: '99999999-8888-4777-8666-555555555555', workflowSlug: 'research', title: 'Plan the launch', objective: 'Find the best launch week', state: 'running', error: null,
+    runId: PLAYBOOK_RUN, workflowSlug: 'research', title: 'Plan the launch', objective: 'Find the best launch week', state: 'running', error: null,
     createdAt: 0, updatedAt: 0, steps: [{ name: 'research', type: 'agent', output: 'report', status: 'running', sessionId: null, artifacts: [], startedAt: 0, endedAt: null }],
   };
   const subId = screen.sent.findLast((message) => message.view?.name === 'workRail')?.subId;
@@ -437,6 +439,30 @@ const sheet = () => Array.from(document.querySelectorAll('[role="dialog"]')).fin
   ['Agents', 'Inbox', 'Terminal'].includes(dialog.querySelector('h2')?.textContent ?? '')) ?? null;
 const sheetTitle = () => sheet()?.querySelector('h2')?.textContent;
 const shortcut = (name: string) => act(() => document.querySelector<HTMLButtonElement>(`button[title="${name}"]`)!.click());
+test('a session-less Inbox playbook opens from Work and reopens from Lead after dismissal', async () => {
+  screenWidth(false);
+  navigate(projectHref('p-a', 'lead'), { replace: true });
+  navigate(projectHref('p-a', 'work'));
+  const href = inboxHref('p-a', { kind: 'playbook', runId: PLAYBOOK_RUN });
+  const returned = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+  navigate(href);
+  await returned;
+  const screen = renderLeadChat();
+  try {
+    feedPlaybook(screen);
+    expect(playbookSheet()).toBeDefined();
+    expect(window.location.hash).toBe('#/p/p-a/lead');
+    act(() => playbookSheet()!.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+    expect(playbookSheet()).toBeUndefined();
+    act(() => navigate(href));
+    feedPlaybook(screen);
+    expect(playbookSheet()).toBeDefined();
+    expect(window.location.hash).toBe('#/p/p-a/lead');
+  } finally {
+    act(() => screen.root.unmount());
+  }
+});
+
 test('on a phone a playbook run in the Agents sheet closes it and opens the playbook slide-over', async () => {
   screenWidth(false, true);
   const screen = renderLeadChat();

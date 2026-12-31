@@ -1,5 +1,5 @@
 import { Skeleton } from '../components/relay/Extras';
-import { recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
+import { isId, recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { ShellInbox } from '../layouts/AppShell';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type ModelSwitchItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
@@ -146,7 +146,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   }, [thread.known, boxReady, pendingDraft.draft, pendingDraft.consume, slice.close, setRewound]);
   const agent = useWatchedAgent(thread.runningAgents);
   const playbook = usePlaybookSteps(socket, projectId, stream.items);
-  const shownRun = useShownRun();
+  const shownRun = useShownRun(projectId);
   const abTest = useAbTestTrials(socket, projectId, stream.items);
   const architecture = useArchitectureReview(socket, projectId);
   const mentionSource = useMentionSource(socket, projectId);
@@ -835,9 +835,18 @@ function useSliceOpener(projectId: string) {
   return { shown: shown?.sliceId ?? null, tab: shown?.tab, close, viewCode, roadmap };
 }
 
-/** The one playbook run shown in the live playbook slide-over, opened from the rail. */
-function useShownRun() {
+/** The playbook opened from the rail or a one-time Inbox link. */
+function useShownRun(projectId: string) {
   const [shown, setShown] = useState<RunId | null>(null);
+  const { params, settings } = useLocation();
+  useEffect(() => {
+    const rawRun = params.get('run');
+    if (settings || !rawRun || !isId('run', rawRun)) return;
+    setShown(rawRun);
+    const rest = new URLSearchParams(params);
+    rest.delete('run');
+    navigate(projectHref(projectId, 'lead', Object.fromEntries(rest)), { replace: true });
+  }, [params, settings, projectId]);
   const close = useCallback(() => setShown(null), []);
   return { shown, open: setShown, close };
 }
