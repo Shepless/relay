@@ -117,6 +117,8 @@ test('a failed wake backfill sends no final chunk, so the host keeps holding liv
   logged.mockRestore();
 });
 
+const emptyPullReport = (generation: number) => ({ openPulls: [], pullPage: { generation, offset: 0, total: 0 } });
+
 test('lifecycle.wake immediately emits sync.summary counting pending/running releases as active and only held or non-notYet awaiting_gate as releaseReady', async () => {
   const { session, conn, sent } = engine();
   conn.db.exec(`INSERT INTO releases (id, idempotency_key, title, target, state, data_json, created_at, updated_at, released_at) VALUES
@@ -139,7 +141,7 @@ test('lifecycle.wake immediately emits sync.summary counting pending/running rel
   await session.receive({ type: 'lifecycle.wake', projectId: 'p1', usageWatermark: { lastTurnId: 0, alreadyCountedTurnIds: [] } });
 
   expect(sent.filter((message) => message.type === 'sync.summary')).toEqual([
-    { type: 'sync.summary', summary: { title: '', active: 3, queued: 0, releaseReady: 4, updatedAt: 42 }, openPulls: [] },
+    { type: 'sync.summary', summary: { title: '', active: 3, queued: 0, releaseReady: 4, updatedAt: 42 }, ...emptyPullReport(1) },
   ]);
 });
 
@@ -188,7 +190,7 @@ test('an idle drain maintains and closes the database, and reports its summary l
   expect(openAtClose).toBe(true);
   expect(closed()).toBe(true);
   expect(sent.slice(-2)).toEqual([
-    { type: 'sync.summary', summary: { title: '', active: 2, queued: 1, releaseReady: 0, updatedAt: 42 }, openPulls: [] },
+    { type: 'sync.summary', summary: { title: '', active: 2, queued: 1, releaseReady: 0, updatedAt: 42 }, ...emptyPullReport(1) },
     { type: 'lifecycle.drained', schedule: { nextScheduleAt: null, hasPreviewTrigger: false } },
   ]);
   // Its counts each seek an index (running and queued slices through `slices_active`).
@@ -324,7 +326,7 @@ test('EngineSession emits a debounced sync.summary on slice, release and run cha
     await vi.advanceTimersByTimeAsync(300);
     const summaries = sent.filter((m) => m.type === 'sync.summary');
     expect(summaries).toHaveLength(1);
-    expect(summaries[0]).toEqual({ type: 'sync.summary', summary: { title: '', active: 0, queued: 1, releaseReady: 0, updatedAt: 42 }, openPulls: [] });
+    expect(summaries[0]).toEqual({ type: 'sync.summary', summary: { title: '', active: 0, queued: 1, releaseReady: 0, updatedAt: 42 }, ...emptyPullReport(1) });
     conn.transaction(() => {
       conn.db.exec("INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('p1', 'o', '{}', 'active', 1, 1)");
       conn.changed('runs', 'p1');
@@ -352,7 +354,7 @@ test('EngineSession emits a debounced sync.summary on slice, release and run cha
       conn.changed('project_settings', 1);
     });
     await vi.advanceTimersByTimeAsync(300);
-    expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toMatchObject({ openPulls: [] });
+    expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toMatchObject({ githubRepo: null, ...emptyPullReport(4) });
 
     // A fix slice linked to an open pull request is never reported as a second owner of it.
     conn.transaction(() => {
@@ -402,7 +404,7 @@ test('EngineSession emits architectureEnabled: true on sync.summary only when en
     expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toEqual({
       type: 'sync.summary',
       summary: { title: '', active: 0, queued: 0, releaseReady: 0, updatedAt: 42, architectureEnabled: true },
-      openPulls: [],
+      ...emptyPullReport(1),
     });
     conn.transaction(() => {
       conn.db.exec('UPDATE project_settings SET architecture_enabled = 0 WHERE id = 1');
@@ -412,7 +414,7 @@ test('EngineSession emits architectureEnabled: true on sync.summary only when en
     expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toEqual({
       type: 'sync.summary',
       summary: { title: '', active: 0, queued: 0, releaseReady: 0, updatedAt: 42 },
-      openPulls: [],
+      ...emptyPullReport(2),
     });
   } finally {
     vi.useRealTimers();

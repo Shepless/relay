@@ -32,9 +32,8 @@ export function openPulls(conn: SqlConnection) {
     try {
       if (alerts) conn.prepare(SNAPSHOT).run();
       const total = Number(conn.prepare('SELECT count(*) AS n FROM open_pull_snapshot').get()!.n);
-      // An empty set fits atomically in the summary, including when alerts are disabled.
-      if (!total) return send({ ...base, openPulls: [] });
       generation++;
+      if (!total) return send({ ...base, openPulls: [], pullPage: { generation, offset: 0, total } });
       const page = conn.prepare('SELECT * FROM open_pull_snapshot WHERE prNumber > ? ORDER BY prNumber LIMIT ?');
       let after = 0;
       for (let offset = 0; offset < total; offset += PAGE_SIZE) {

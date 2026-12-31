@@ -431,19 +431,21 @@ const openPull = object({
   repo: name, title: string(), url: name, branch: name, headSha: nullable(name),
 });
 
+const pullCount = number({ integer: true, min: 0, max: Number.MAX_SAFE_INTEGER });
 const summaryFrame = object({
   type: literal('sync.summary'), summary: projectSummary,
   /** Watched GitHub repository: a name = alerts on with a GitHub remote, `null` = alerts off or no GitHub remote, absent = remote unreadable or older engine (host keeps what it has). */
   githubRepo: optional(nullable(name)),
-  pullPage: optional(object({ generation: positiveId, offset: number({ integer: true, min: 0, max: Number.MAX_SAFE_INTEGER }), total: positiveId })),
+  pullPage: optional(object({ generation: positiveId, offset: pullCount, total: pullCount })),
   openPulls: optional(refine(array(openPull), (pulls) => (pulls.length > OPEN_PULLS_PAGE_SIZE ? `expected at most ${OPEN_PULLS_PAGE_SIZE} pull requests` : null))),
 });
 
-/** A missing report leaves the watch alone. An empty set is atomic. Every nonempty page must identify its generation. */
+/** Omitting both fields leaves links alone. Even an empty replacement must be ordered. */
 const checkedSummary = refine(summaryFrame, ({ openPulls, pullPage }) => {
-  const size = openPulls?.length ?? 0;
-  if (!pullPage) return size ? 'expected a generation for open pull requests' : null;
-  return size && size <= pullPage.total - pullPage.offset ? null : 'expected a nonempty page within the reported total';
+  if (!openPulls || !pullPage) return openPulls || pullPage ? 'expected open pulls and page together' : null;
+  const { offset, total } = pullPage;
+  if (!openPulls.length) return offset === 0 && total === 0 ? null : 'expected an empty snapshot';
+  return openPulls.length <= total - offset ? null : 'page exceeds the reported total';
 });
 
 /** Sent by the engine: lifecycle, what the server caches for `/all`, lease requests, forwarded preview tool and host calls, and RPC, view and stream answers. */

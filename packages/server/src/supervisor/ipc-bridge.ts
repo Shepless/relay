@@ -131,9 +131,9 @@ export class EngineLink {
   private receiveSummary({ summary, openPulls, pullPage, githubRepo }: SummaryFrame): void {
     const { store } = this.options;
     if (openPulls) {
-      if (pullPage && !this.acceptsPage(pullPage, githubRepo)) return;
+      if (!pullPage || !this.acceptsPage(pullPage, githubRepo)) return;
       store.githubPulls.syncProjectPulls(this.projectId, openPulls, pullPage, githubRepo);
-      if (pullPage && this.pendingPulls) {
+      if (this.pendingPulls) {
         this.pendingPulls.next += openPulls.length;
         if (this.pendingPulls.next !== pullPage.total) return;
       }

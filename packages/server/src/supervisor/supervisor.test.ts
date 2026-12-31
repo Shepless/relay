@@ -111,7 +111,13 @@ test('a hibernated project serves its last synced summary from global.db with no
   expect(due.filter(row => row.linked).map(row => row.prNumber)).toEqual(links.map(link => link.prNumber));
   expect(due.find(row => row.prNumber === 7)?.linked).toBe(false);
 
-  engine('p-a').say({ type: 'sync.summary', summary, githubRepo: null, openPulls: [] });
+  const alertsOff = (generation: number) => engine('p-a').say({
+    type: 'sync.summary', summary, githubRepo: null, openPulls: [], pullPage: { generation, offset: 0, total: 0 },
+  });
+  alertsOff(1);
+  expect(store.githubPulls.watchedRepos()).toEqual(watched);
+  expect(store.githubPulls.listDue(1_000, 203)).toEqual(due);
+  alertsOff(3);
   expect(store.githubPulls.watchedRepos()).toEqual([]);
   expect(store.githubPulls.listDue(1_000, 10)).toEqual([]);
   expect(store.githubPulls.listActiveAlerts('p-a')).toEqual([]);

@@ -171,8 +171,9 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     type: 'sync.summary', summary: { title: 'Relay', active: 1, queued: 2, releaseReady: 1, updatedAt: 9 }, pullPage,
     openPulls: [{ repo: 'o/r', prNumber: 101, prKind: 'slice', localId: SLICE, title: 'T', url: 'https://github.com/o/r/pull/101', branch: 'b', headSha: null }],
   };
+  const empty = { ...page, openPulls: [], pullPage: { generation: 3, offset: 0, total: 0 } };
   roundTrips(engineToServer, [
-    page,
+    page, empty,
     { type: 'lifecycle.ready', version: '3.0.0' },
     { type: 'lifecycle.drained' },
     { type: 'lifecycle.drained', schedule: { nextScheduleAt: null, hasPreviewTrigger: true } },
@@ -198,6 +199,11 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     [{ type: 'lifecycle.drained', schedule: { nextScheduleAt: 12 } }, '$.schedule.hasPreviewTrigger'],
     [{ type: 'handoff.previewsAck', through: 0 }, '$.through'],
     [{ ...page, pullPage: undefined }, '$'],
+    [{ ...empty, pullPage: undefined }, '$'],
+    [{ ...empty, openPulls: undefined }, '$'],
+    [{ ...empty, pullPage: { ...empty.pullPage, offset: 1 } }, '$'],
+    [{ ...page, openPulls: [] }, '$'],
+    [{ ...page, pullPage: empty.pullPage }, '$'],
     [{ ...page, pullPage: { ...pullPage, offset: 101 } }, '$'],
     [{ ...page, openPulls: Array(101).fill(page.openPulls[0]) }, '$.openPulls'],
     [{ ...page, pullPage: { ...pullPage, generation: 0 } }, '$.pullPage.generation'],
