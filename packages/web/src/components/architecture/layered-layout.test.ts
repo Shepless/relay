@@ -36,8 +36,14 @@ test('opposite columns separate coincident measured source tracks', () => {
   checkRoutes(drawing, drawing.boxes);
 });
 
+type Track = { vertical: boolean; axis: number; low: number; high: number };
+
+function tracksSeparated(a: Track, b: Track) {
+  return a.vertical !== b.vertical || a.axis !== b.axis || a.high < b.low || a.low > b.high;
+}
+
 function checkRoutes(drawing: ReturnType<typeof layeredLayout>, boxes: Parameters<typeof separated>[0][]) {
-  const tracks: { vertical: boolean; axis: number; low: number; high: number }[] = [];
+  const tracks: Track[] = [];
   for (const { points } of drawing.paths) {
     for (let i = 1; i < points.length; i++) {
       const a = points[i - 1]!, b = points[i]!;
@@ -50,6 +56,6 @@ function checkRoutes(drawing: ReturnType<typeof layeredLayout>, boxes: Parameter
     }
   }
   for (const [i, a] of tracks.entries()) {
-    for (const b of tracks.slice(i + 1)) expect(a.vertical !== b.vertical || a.axis !== b.axis || a.high < b.low || a.low > b.high).toBe(true);
+    for (const b of tracks.slice(i + 1)) expect(tracksSeparated(a, b)).toBe(true);
   }
 }

@@ -26,14 +26,18 @@ function group<T>(items: readonly T[], key: (item: T) => string) {
   return groups;
 }
 
+function destinationLabel(edge: AuditEdge, modules: Map<string, AuditModule>) {
+  if (edge.actualTargetId) return modules.get(edge.actualTargetId)?.label ?? 'Target outside this page';
+  return edge.kind === 'bypass' ? 'Unknown destination' : modules.get(edge.toId)?.label;
+}
+
 function caption(edge: AuditEdge, modules: Map<string, AuditModule>) {
   const bypass = edge.kind === 'bypass' || !!edge.overlay.boundaryBreakCount;
   const wrong = edge.kind === 'pure' || !!edge.overlay.pureViolationCount;
   const boundary = edge.label.startsWith('Skips ') ? edge.label : 'Boundary break';
   const reasons = [bypass && boundary, wrong && 'Wrong layer'].filter(Boolean);
   const label = reasons.join(' · ') || edge.label;
-  const destination = edge.actualTargetId ? modules.get(edge.actualTargetId)?.label ?? 'Target outside this page'
-    : edge.kind === 'bypass' ? 'Unknown destination' : modules.get(edge.toId)?.label;
+  const destination = destinationLabel(edge, modules);
   const count = edge.kind === 'bundle' ? edge.memberCount + ' connections' : edge.siteCount;
   return { text: label + ' · ' + count, bypass, wrong, destination };
 }
