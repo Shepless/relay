@@ -252,19 +252,17 @@ interface RailRow extends ProjectedHoldColumns {
  * columns, folded into one hold, and its live columns, kept only when known.
  */
 const railEntry = (row: RailRow, followers: ReadonlyMap<string, number>): readonly [RailRow['arm'], RailSlice, string | null] => {
-  const { arm, budgetCapReached, liveRunId, runStartedAt, sliceCode, activeEffort, activeRunner, activeModel, activeWorkerId, waitingFor, stepStartedAt, pipeline, mergeAhead, mergePhase, mergeSlices, origin, scopeWarned, attempts } = row;
-  const { fields, awaitingSignOff } = listHold(row);
+  // The hold's stored columns fold into `fields`; the rest of the shown columns pass through as they are.
+  const { arm, unifiedCode, holdMessage, holdSince, holdDetailJson, holdRunId, revision, checkedTip, budgetCapReached, liveRunId, runStartedAt, sliceCode, activeEffort, activeRunner, activeModel, activeWorkerId, waitingFor, stepStartedAt, pipeline, mergeAhead, mergePhase, mergeSlices, origin, scopeWarned, attempts, ...shown } = row;
+  const { fields, awaitingSignOff } = listHold({ ...shown, unifiedCode, holdMessage, holdSince, holdDetailJson, holdRunId, revision, checkedTip });
   const { hold } = fields;
-  return [arm, {
-    sliceId: row.sliceId, milestoneId: row.milestoneId, milestoneCode: row.milestoneCode, milestoneTitle: row.milestoneTitle,
-    title: row.title, state: row.state, currentStep: row.currentStep, workflowSlug: row.workflowSlug,
-    queuedSeq: row.queuedSeq, updatedAt: row.updatedAt, nextRetryAt: row.nextRetryAt, ...fields,
+  return [arm, { ...shown, ...fields,
     ...(budgetCapReached === null ? {} : { budgetCapReached: Boolean(budgetCapReached) }),
     ...(runStartedAt === null ? {} : { runStartedAt }), ...(sliceCode ? { sliceCode } : {}), ...(activeEffort ? { activeEffort } : {}),
     ...(activeRunner ? { activeRunner } : {}), ...(activeModel ? { activeModel } : {}), ...(activeWorkerId ? { activeWorkerId } : {}), ...(waitingFor ? { waitingFor } : {}),
-    ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, row.currentStep, origin, scopeWarned === 1, hold?.code === 'stopped',
+    ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, shown.currentStep, origin, scopeWarned === 1, hold?.code === 'stopped',
       awaitingSignOff),
-    ...mergeOf({ mergeAhead, mergePhase, mergeSlices, pipeline, currentStep: row.currentStep, waitingFor, sliceId: row.sliceId }, hold !== null, followers) }, liveRunId];
+    ...mergeOf({ mergeAhead, mergePhase, mergeSlices, pipeline, currentStep: shown.currentStep, waitingFor, sliceId: shown.sliceId }, hold !== null, followers) }, liveRunId];
 };
 
 const mergeOf = (row: Pick<RailRow, 'mergeAhead' | 'mergePhase' | 'mergeSlices' | 'pipeline' | 'currentStep' | 'waitingFor' | 'sliceId'>, held: boolean, followers: ReadonlyMap<string, number>) => mergeProgressOf({
