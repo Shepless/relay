@@ -219,10 +219,15 @@ test('project remove with data delete stays owner-card gated: nothing is removed
   expect(p.hostCalls).toEqual([{ name: 'global.projects.remove', input: { projectId: 'p1', deleteFiles: true } }]);
 });
 
-test('project set_host_access publicUrl stays owner-card gated: the host is not called until "Change access", never on Cancel', async () => {
+test('project set_host_access refuses owner-only changes before posting a card and applies allowed changes only on approval', async () => {
   const p = project();
   seed(p.conn, p.dir);
-  const ask = () => p.tools.project?.({ action: 'set_host_access', publicUrl: 'https://relay.example.com' }, LEAD);
+  for (const change of [{ authMode: 'token' }, { listenMode: 'network' }, { cloudflare: { teamDomain: 'team.cloudflareaccess.com' } }, { publicUrl: null, port: 4200 }]) {
+    await expect(p.tools.project?.({ action: 'set_host_access', ...change }, LEAD)).rejects.toThrow('only be done by the owner in System Settings → Server & Updates');
+  }
+  expect(p.cards()).toEqual([]);
+
+  const ask = () => p.tools.project?.({ action: 'set_host_access', port: 4200, previewDomain: 'example.com' }, LEAD);
   await ask();
   const card = p.cards().at(-1);
   expect([card?.questionKind, card?.options.map((option) => option.label)]).toEqual(['approval', ['Change access', 'Cancel']]);
@@ -235,7 +240,7 @@ test('project set_host_access publicUrl stays owner-card gated: the host is not 
   await ask();
   p.answer({ [p.cards().at(-1)?.title ?? '']: 'Change access' });
   await executeApproval(p.places, LEAD_CHAT);
-  expect(p.hostCalls).toEqual([{ name: 'global.host.access', input: { op: 'set', publicUrl: 'https://relay.example.com' } }]);
+  expect(p.hostCalls).toEqual([{ name: 'global.host.access', input: { op: 'set', port: 4200, previewDomain: 'example.com' } }]);
 });
 
 test('a files delete card names every file and the attachments it will detach, and refuses a path that is no project file', async () => {

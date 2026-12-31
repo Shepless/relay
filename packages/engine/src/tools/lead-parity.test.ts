@@ -132,6 +132,9 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'integrations.mcp#op=oauthFinish.callbackUrl': MCP_CREDENTIAL_OWNER_ONLY,
   'global.host.access#op=revealToken': ACCESS_TOKEN_OWNER_ONLY,
   'global.host.access#op=rotateToken': ACCESS_TOKEN_OWNER_ONLY,
+  ...Object.fromEntries(['authMode', 'listenMode', 'cloudflare', 'publicUrl'].map((field) => [
+    `global.host.access#op=set.${field}`, 'Only the owner can change sign-in, network exposure or webhook destination in the browser.',
+  ])),
   'global.projects.setIcon#op=upload': ICON_UPLOAD,
   'global.projects.setIcon#op=upload.projectId': ICON_UPLOAD,
   'global.projects.setIcon#op=upload.data': ICON_UPLOAD,
@@ -568,12 +571,13 @@ const PLAN: readonly Plan[] = [
     calls: () => [
       { action: 'host_access' }, { action: 'host_access', testCloudflareDomain: 'team.cloudflareaccess.com' }, { action: 'host_access', testPreviewDomain: 'example.com' },
       { action: 'host_access', connectedWebhooks: true, webhookQuery: 'cli', webhookOffset: 50, webhookLimit: 25 }, { action: 'host_access', recheckWebhooks: true },
-      { action: 'set_host_access', listenMode: 'network', port: 4200, authMode: 'cloudflare', previewDomain: null, publicUrl: 'https://relay.example.com', cloudflare: { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: ['me@example.com'] } },
+      { action: 'set_host_access', port: 4200, previewDomain: null },
     ],
     proves: async (_, p) => {
       expect(reached.filter(({ name }) => name === 'global.host.access').map(({ input }) => (input as { op: string }).op)).toEqual(['get', 'testCloudflareCerts', 'testPreviewRoute', 'connectedWebhooks', 'recheckWebhooks', 'set']);
       expect(reached).toContainEqual({ name: 'global.host.access', input: { op: 'connectedWebhooks', query: 'cli', offset: 50, limit: 25 } });
       await expect(p.call('project', { action: 'host_access', testCloudflareDomain: 'a.example.com', testPreviewDomain: 'example.com' })).rejects.toThrow('not both');
+      await expect(p.call('project', { action: 'set_host_access', publicUrl: 'https://relay.example.com' })).rejects.toThrow('System Settings → Server & Updates');
       await expect(p.call('project', { action: 'set_host_access' })).rejects.toThrow('say what changes');
     },
   },

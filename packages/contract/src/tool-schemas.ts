@@ -592,7 +592,8 @@ const ACTION_SETS = {
       rename: { does: 'Rename the project everywhere it is shown, its preview address included; its folder and repository are untouched.', needs: ['name'] },
       remove: { does: 'Ask the owner to remove the project.', needs: ['work', 'data'] },
       host_access: { does: 'Read how the host listens and signs people in (the access token only as a hint), check a Cloudflare team\'s certs, or check that a preview domain\'s wildcard route reaches this server. The read includes the webhook summary (exact counts and every repository needing attention); "connectedWebhooks" pages the healthy connected repositories (filter with webhookQuery), and "recheckWebhooks" ("Check again") reads every unverified webhook back from GitHub now.', takes: ['testCloudflareDomain', 'testPreviewDomain', 'connectedWebhooks', 'webhookQuery', 'webhookOffset', 'webhookLimit', 'recheckWebhooks'] },
-      set_host_access: { does: 'Ask the owner to change how the host listens and signs people in; a field left out is kept.', takes: ['listenMode', 'port', 'authMode', 'cloudflare', 'previewDomain', 'publicUrl'] },
+      // Recognize owner-only fields so the handler can direct callers to settings before asking for approval.
+      set_host_access: { does: 'Request approval for port or previewDomain only. Only the owner can change listenMode, authMode, cloudflare or publicUrl in System Settings → Server & Updates.', takes: ['listenMode', 'port', 'authMode', 'cloudflare', 'previewDomain', 'publicUrl'] },
     },
   },
   workflow: {

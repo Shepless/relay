@@ -167,10 +167,13 @@ function text(args: Args, key: string): string {
 }
 
 /** The host-access fields `project` `set_host_access` may send: the change it asks for, never a token or a cert test. */
-const ACCESS_FIELDS = ['listenMode', 'port', 'authMode', 'cloudflare', 'previewDomain', 'publicUrl'] as const;
+const ACCESS_FIELDS = ['port', 'previewDomain'] as const;
 
 /** `set_host_access`'s given fields as the procedure's `set`; refuses a call that changes nothing. */
 function accessChange(args: Args): Extract<HostInput<'global.host.access'>, { op: 'set' }> {
+  if (args.authMode !== undefined || args.listenMode !== undefined || args.cloudflare !== undefined || args.publicUrl !== undefined) {
+    throw new Error('Changing who is let in, how the host signs people in, where it listens or its public URL may only be done by the owner in System Settings → Server & Updates');
+  }
   const given = ACCESS_FIELDS.filter((field) => args[field] !== undefined);
   if (given.length === 0) throw new Error(`say what changes: ${ACCESS_FIELDS.join(', ')}`);
   return { op: 'set', ...Object.fromEntries(given.map((field) => [field, args[field]])) };
@@ -591,8 +594,9 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     },
     'project.set_host_access': {
       card: (args) => {
-        const fields = Object.keys(accessChange(args)).filter((key) => key !== 'op');
-        return { title: `Change how this host listens and signs people in (${fields.join(', ')})? Browsers signed in another way are signed out.`, approveLabel: 'Change access' };
+        const { port, previewDomain } = accessChange(args);
+        const fields = [port !== undefined && 'port', previewDomain !== undefined && 'preview domain'].filter(Boolean);
+        return { title: `Change this host’s ${fields.join(' and ')}?`, approveLabel: 'Change access' };
       },
       run: async (args) => (await bridge.host('global.host.access', accessChange(args)), 'changed'),
     },
