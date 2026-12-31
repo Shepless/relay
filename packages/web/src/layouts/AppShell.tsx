@@ -96,6 +96,12 @@ export function AppShell(props: AppShellProps) {
     : <Frame {...props} />;
 }
 
+function placeInboxTrigger(location: AppLocation, trigger: ReactNode) {
+  return location.kind === 'project' && location.screen === 'lead'
+    ? { leadTrigger: trigger, frameTrigger: null }
+    : { leadTrigger: null, frameTrigger: trigger };
+}
+
 function ConnectedShell(props: AppShellProps & { projectChoices: NonNullable<AppShellProps['projectChoices']> }) {
   const { location, projectTitle, offline, projectChoices: choices } = props;
   const source = useGlobalInbox(choices.projects);
@@ -106,11 +112,11 @@ function ConnectedShell(props: AppShellProps & { projectChoices: NonNullable<App
   const open = (scope: HomeScope) => setDrawer({ location, scope });
   const outdated = offline || choices.error !== null || entry.status === 'error' || !!all?.stale.length;
   const trigger = <InboxTrigger all={all} outdated={outdated} expanded={!!drawer} onOpen={() => open('all')} />;
-  const lead = location.kind === 'project' && location.screen === 'lead';
+  const { leadTrigger, frameTrigger } = placeInboxTrigger(location, trigger);
   const strip = projectAttentionStrip(all, location, projectTitle, open);
   return (
-    <ShellInbox.Provider value={{ open: !!drawer, strip: !!strip, trigger: lead ? trigger : null }}>
-      <Frame {...props} trigger={lead ? null : trigger} strip={strip} />
+    <ShellInbox.Provider value={{ open: !!drawer, strip: !!strip, trigger: leadTrigger }}>
+      <Frame {...props} trigger={frameTrigger} strip={strip} />
       <Sheet open={!!drawer} onOpenChange={shown => { if (!shown) setDrawer(null); }} title="Inbox" kind="inspector"
         className="max-md:h-[90dvh] md:w-[clamp(28rem,38vw,34rem)] md:max-w-none">
         <div className="min-w-0 px-4 pb-4 md:px-6">
