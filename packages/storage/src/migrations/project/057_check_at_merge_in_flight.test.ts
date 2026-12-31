@@ -27,7 +27,7 @@ test('in-flight slices leave the legacy Test step and merge repair; finished his
   const finished = history();
   const hold = JSON.stringify(db.prepare("SELECT hold_code, hold_message FROM slices WHERE id = 'stopped'").get());
 
-  migrate(plainConnection(db), PROJECT_MIGRATIONS);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS.slice(0, 57))).toBe(1);
 
   const current = (id: string): string => (db.prepare('SELECT current_step AS c FROM slices WHERE id = ?').get(id) as { c: string }).c;
   expect([current('a'), current('stopped'), current('rebase')]).toEqual(['review', 'review', 'post_rebase_repair']);
