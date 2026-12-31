@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { INBOX_WIRE_RULES } from './inbox-policy';
 import {
-  DOMAIN_EVENT_KINDS, domainEventKindSchema, eventPolicy, INBOX_TYPES, SchemaError, type DomainEvent,
+  DOMAIN_EVENT_KINDS, domainEventKindSchema, eventPolicy, INBOX_TYPES, OWNER_HOLD_CODES, SchemaError, type DomainEvent,
 } from './index';
 
 test('every fact has exactly its live context, Inbox eligibility, resolution, permitted Lead summary and subscribers', () => {
@@ -20,6 +20,10 @@ test('every fact has exactly its live context, Inbox eligibility, resolution, pe
     expect([rule.source, rule.context, rule.clears, rule.summary, rule.wakesLead, rule.subscribers], label)
       .toEqual([source, context, clears, summary, summary !== null, subscribers]);
     expect(inbox && [inbox.type, inbox.wire, inbox.eligibility].join('/'), label).toBe(card);
+    // A listener must never schedule its own output, even through a second subscription.
+    if (rule.source === 'architecture' || rule.source === 'playbook') {
+      expect(rule.subscribers.every(listener => listener === 'lead'), label).toBe(true);
+    }
     if (inbox) {
       const expected = INBOX_TYPES[inbox.type];
       const wire = INBOX_WIRE_RULES.get(inbox.wire)?.find((item) => item.alertKey === expected.alertKey);
@@ -31,7 +35,7 @@ test('every fact has exactly its live context, Inbox eligibility, resolution, pe
   for (const kind of ['owner.message', 'owner.reply', 'owner.retry', 'owner.ask_lead'] as const) check(kind, 'owner', 'primary');
   check('lead.question_open', 'chat', 'conversation', 'question/question/open');
   check('lead.approval_open', 'chat', 'conversation', 'approval/approval/open');
-  check({ kind: 'slice.held', scope: 'waiting_owner' }, 'pipeline', 'work', 'held_build/slice/unfolded');
+  for (const scope of OWNER_HOLD_CODES) check({ kind: 'slice.held', scope }, 'pipeline', 'work', 'held_build/slice/unfolded');
   for (const scope of ['quota', 'baseline_failing', 'stopped'] as const) check({ kind: 'slice.held', scope }, 'pipeline', 'work');
   check({ kind: 'slice.completed', scope: 'standalone_quick' }, 'pipeline', 'work', null, 'quick', ['lead', 'audit:after_merge']);
   for (const scope of ['batch', 'milestone'] as const) {

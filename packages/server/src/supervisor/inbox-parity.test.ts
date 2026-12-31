@@ -94,8 +94,8 @@ test('the serialized host pages for Lead match Home’s open and snoozed decisio
   const home = webInbox(systemViews(store, () => 'cold', undefined, undefined, now, inbox)).host!;
   expect(home).toEqual(PARITY_HOST);
 
-  const page = (input: Parameters<HostInbox['page']>[1]) => {
-    const answer = { name: 'host.inbox', output: inbox.page('p1', { limit: 1, ...input }) };
+  const page = (input: Parameters<HostInbox['page']>[1], projectId = 'p1') => {
+    const answer = { name: 'host.inbox', output: inbox.page(projectId, { limit: 1, ...input }) };
     const reply = serverToEngine.parse(JSON.parse(JSON.stringify({ type: 'host.answer', callId: 1, answer })));
     if (reply.type !== 'host.answer' || reply.answer.name !== 'host.inbox') throw new Error('Missing host Inbox');
     return reply.answer.output;
@@ -109,4 +109,35 @@ test('the serialized host pages for Lead match Home’s open and snoozed decisio
     expect(result).toEqual(parityPage(index));
     next = result.next;
   }
+
+  const verifyPages = () => {
+    const view = webInbox(systemViews(store, () => 'cold', undefined, undefined, now, inbox)).host!;
+    for (const id of ['p1', 'p-b']) {
+      const visible = (entry: { projectId?: string }) => !entry.projectId || entry.projectId === id;
+      const items = view.items.filter(visible);
+      const sleeping = view.snoozed.filter(visible);
+      let result = page({}, id);
+      expect(result.counts).toEqual({ open: items.length, snoozed: sleeping.length });
+      for (const [i, item] of items.entries()) {
+        expect(result.items).toEqual([item]);
+        expect(Boolean(result.next)).toBe(i + 1 < items.length);
+        if (result.next) result = page({ after: result.next }, id);
+      }
+      for (const [i, entry] of sleeping.entries()) {
+        expect(result.snoozed).toEqual([entry]);
+        expect(Boolean(result.snoozedNext)).toBe(i + 1 < sleeping.length);
+        if (result.snoozedNext) result = page({ snoozedAfter: result.snoozedNext }, id);
+      }
+    }
+  };
+  const old = { kind: 'github_ci', entityId: 'p1#7', occurrence: 'red' } as const;
+  inbox.triage({ op: 'dismiss', ...old });
+  expect(page({}).counts.open).toBe(first.counts.open - 1);
+  verifyPages();
+  store.githubPulls.recordObservation('p1', 7, {
+    headSha: 'new', ci: 'red-again', review: 'comment', conflict: 'merge', summary: {}, nextAt: 2,
+  });
+  expect(() => inbox.triage({ op: 'undismiss', ...old })).toThrow(expect.objectContaining({ code: 'conflict' }));
+  expect(page({}).items[0]?.item.occurrence).toBe('red-again');
+  verifyPages();
 });

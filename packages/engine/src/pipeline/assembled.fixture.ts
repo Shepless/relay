@@ -2,18 +2,18 @@
 // gate drive: the real `Worktrees` + `worktree-setup`, `liveAdapters`, `MergeQueue`, `WorkflowRunner`,
 // `PipelineCoordinator`, `ToolServer`, `ChatRunner`, `WakeScheduler` and the `worker_read`, `task_done` and `verdict` tools, on a real temp git repository,
 // with a fast in-memory ACP runner whose every turn is answered by the test's `onTurn`.
-import { vi } from 'vitest';
+import { vi, type TestContext } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { ArchitectureService } from '../architecture/service';
 import { setArchitectureEnabled, setAuditSchedule } from '../architecture/store';
 import { EventDispatcher } from '../events/dispatcher';
-import { listeners } from '../events/listeners';
+import { listeners, previewImporter } from '../events/listeners';
 import type { Listeners } from '../events/subscription';
-import { testWorktrees } from '../git/fixture';
-import { seedPrimaryLead } from '../views/fixture';
+import { tempRepo, testWorktrees } from '../git/fixture';
+import { LEAD_CHAT, seedPrimaryLead } from '../views/fixture';
 import { isModelStepType, type RunId, type TriggerId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { BlobStore, DomainEventsStore, openGlobalStore, openProjectDatabase, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
+import { mkdirSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
 import type { AcpSessionOptions, RelayMcp } from '../acp/session';
@@ -28,7 +28,9 @@ import { wakeDelivery } from '../views/chat-writes';
 import type { LeaseClient, Snapshots } from '../views/session';
 import { liveAdapters } from './adapters';
 import { PipelineCoordinator } from './coordinator';
-import { workflow } from './fixture';
+import { reserveHandover } from '../views/handover-cutover';
+import { TriggerEngine } from './triggers';
+import { testClock, testProject, workflow } from './fixture';
 
 
 export const OPUS = { runner: 'claude', model: 'opus' } as const;
@@ -136,6 +138,10 @@ export function scheduledAudit(conn: ReturnType<typeof openProjectDatabase>, roo
   setArchitectureEnabled(conn, true);
   setAuditSchedule(conn, { mode: 'event', event }, 12);
   knownWindow(conn);
+  return auditEngine(conn, root, repoDir, blobs);
+}
+
+function auditEngine(conn: ReturnType<typeof openProjectDatabase>, root: string, repoDir: string, blobs: BlobStore) {
   const architecture = new ArchitectureService({
     conn, repoDir, blobs, worktrees: testWorktrees(conn, root, repoDir), snapshots: architectSnapshots,
     analyzeRunner: async request => ({ model: null, text: cleanReply(request) }),
@@ -290,4 +296,97 @@ export function assembleEngine(options: {
       if (conn.db.isOpen) conn.db.close();
     },
   };
+}
+
+/** Reopen the last committed state without a drain, final hint or implicit ACK. */
+export function routingStores({ onTestFinished }: TestContext) {
+  const { root, repo, cleanup } = tempRepo();
+  const clock = testClock();
+  const path = join(root, 'project.db');
+  const openHost = () => openGlobalStore(join(root, 'global.db'), clock.now);
+  let host = openHost();
+  let conn = testProject(path);
+  const blobs = new BlobStore(join(root, 'blobs'));
+  host.store.projects.add({ id: 'p1', name: 'One', path: repo, position: 0 });
+  onTestFinished(() => {
+    if (conn.db.isOpen) conn.db.close();
+    if (host.conn.db.isOpen) host.conn.db.close();
+    cleanup();
+  });
+  return {
+    root, repo, blobs, clock,
+    get conn() { return conn; },
+    get host() { return host.store; },
+    restartHost() {
+      host.conn.db.close();
+      host = openHost();
+    },
+    restartProject() {
+      conn.db.close();
+      conn = openProjectDatabase(path, clock.now);
+      return conn;
+    },
+  };
+}
+
+type Boundary = 'before hint' | 'host commit' | 'before ACK' | 'after ACK' | 'before drive' | 'before acceptance' | 'published' | 'handover';
+
+/** Runs only in the disposable child. A synchronous marker distinguishes the intended kill from a timeout. */
+export async function runToBoundary(root: string, at: number, boundary: Boundary) {
+  const now = () => at;
+  const stop = () => {
+    writeSync(1, boundary);
+    process.kill(process.pid, 'SIGKILL');
+  };
+  if (boundary === 'host commit') {
+    const { store } = openGlobalStore(join(root, 'global.db'), now);
+    const preview = { projectId: 'p1', url: null, pinned: false, config: null, lastActiveAt: 1 };
+    store.previews.save({ ...preview, state: 'running' });
+    store.previews.save({ ...preview, state: 'failed' }, { occurredAt: at, detail: 'web exited' });
+    return stop();
+  }
+
+  const conn = openProjectDatabase(join(root, 'project.db'), now);
+  const blobs = new BlobStore(join(root, 'blobs'));
+  switch (boundary) {
+    case 'before hint':
+      conn.db.exec(`INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, created_at, updated_at)
+        VALUES ('t', 'research', 'Investigate', 'preview_unhealthy', 1, 1)`);
+      return stop();
+    case 'before ACK':
+    case 'after ACK': {
+      const { store } = openGlobalStore(join(root, 'global.db'), now);
+      const page = store.pendingHandoffs.claimPreviews()!;
+      new TriggerEngine({ conn, workflows: () => [workflow('research')], playbooks: openRuns(conn, at), now });
+      previewImporter(conn, blobs)(page.failures);
+      if (boundary === 'after ACK' && (page.attempt !== 2 || !store.pendingHandoffs.acknowledgePreviews(page.projectId, page.failures[0]!.sequence))) {
+        throw new Error('Expected replay and ACK');
+      }
+      return stop();
+    }
+    case 'before drive':
+      // The owner changed policy after automatic train creation, before its first drive.
+      conn.db.exec("UPDATE project_settings SET release_policy = 'manual'");
+      if (!conn.prepare("SELECT id FROM releases WHERE state = 'pending'").get()) throw new Error('No train to drive');
+      return stop();
+    case 'handover':
+      reserveHandover(conn, { sessionId: LEAD_CHAT, requestId: 'transfer', previousRequestId: null, draftRevision: 0,
+        busy: () => false, readBlob: hash => blobs.read(hash), now: at });
+      return stop();
+    case 'before acceptance':
+    case 'published': {
+      const { routes } = auditEngine(conn, root, join(root, 'repo'), blobs);
+      const events = new DomainEventsStore(conn, blobs);
+      const [due] = events.due('audit:release_shipped', at);
+      const route = routes.get('audit:release_shipped')!;
+      const claim = conn.transaction(() => events.claim(due!, at, route.revision(due!.destination)))!;
+      const accept = await route.prepare({ ...claim, fact: events.read(claim.eventId)!, signal: new AbortController().signal });
+      if (typeof accept !== 'function') throw new Error('Expected audit admission');
+      if (boundary === 'before acceptance') return stop();
+      conn.onChange(({ table }) => {
+        if (table === 'architecture_snapshots' && conn.prepare("SELECT 1 FROM lead_background WHERE json_extract(detail, '$.published') IS NOT NULL").get()) stop();
+      });
+      conn.transaction(() => events.settle(claim, at, accept()));
+    }
+  }
 }
