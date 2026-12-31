@@ -147,14 +147,30 @@ function SliceMetadata({ slice, status, children }: {
   );
 }
 
+function SliceProgress({ slice, status, projectId, readOnly }: {
+  slice: ScopeSlice; status: Status; projectId: string | null; readOnly: boolean | undefined;
+}) {
+  const signOff = status.kind === 'waiting_owner' ? status.signOff : undefined;
+  const decision = status.kind === 'waiting_owner' && status.code === 'needs_decision';
+  return <>
+    {'reason' in status && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(signOff ? signOff.heading + ': ' + signOff.checks.join('; ') : status.reason)}</p>}
+    {!decision && <>
+      {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
+      <LiveTrack slice={slice} projectId={projectId} status={status} />
+    </>}
+    {projectId && !readOnly && <>
+      {signOff && <SignOff projectId={projectId} sliceId={slice.sliceId} label={signOff.action} />}
+      {decision && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}
+    </>}
+  </>;
+}
+
 export function LiveSliceCard({ slice, code, projectId, readOnly, open, children }: {
   slice: ScopeSlice; code: string | null; projectId: string | null; open: () => void; children?: React.ReactNode;
   /** Follows the slice live but offers no decision on it, as in an archived chat. */
   readOnly?: boolean | undefined;
 }) {
   const status = sliceStatusOf(slice);
-  const signOff = status.kind === 'waiting_owner' ? status.signOff : undefined;
-  const decision = status.kind === 'waiting_owner' && status.code === 'needs_decision';
   return (
     <div data-slot="card" className="min-w-0 wrap-anywhere">
       <div className={cn(chatSurface, 'shrink-0 overflow-hidden')}>
@@ -165,13 +181,7 @@ export function LiveSliceCard({ slice, code, projectId, readOnly, open, children
             <SliceBadge status={status} slice={slice} projectId={projectId} />
           </div>
           <SliceMetadata slice={slice} status={status}>{projectId && <ChecksOff projectId={projectId} sliceId={slice.sliceId} status={status} />}{children}</SliceMetadata>
-          {'reason' in status && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(signOff ? signOff.heading + ': ' + signOff.checks.join('; ') : status.reason)}</p>}
-          {!decision && <>
-            {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
-            <LiveTrack slice={slice} projectId={projectId} status={status} />
-          </>}
-          {projectId && !readOnly && signOff && <SignOff projectId={projectId} sliceId={slice.sliceId} label={signOff.action} />}
-          {projectId && !readOnly && decision && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}
+          <SliceProgress slice={slice} status={status} projectId={projectId} readOnly={readOnly} />
           <OpenSlice open={open} />
         </div>
       </div>

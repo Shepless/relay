@@ -384,18 +384,19 @@ function failureCard(conn: SqlConnection, args: Args): CardSpec {
   if (!hold || (!gate && slice.code === 'waiting_owner')) throw new Error(`Slice ${sliceId} is not held, so there is no failure to settle`);
   if (gate) return { ...gateCard(sliceId, slice, action), gate: hold };
   const bindings = [{ kind: 'slice', id: sliceId }] as const;
-  const title = heldTitle(slice);
-  if (action === 'allow') {
-    const { signOff, current } = acceptancePlan(new RuntimeStore(conn), sliceId);
-    if (signOff) {
-      const delivery = current?.step_type === 'merge' ? readSliceDelivery(conn, sliceId) : undefined;
-      const prompt = checkSignOff(slice.reason, delivery?.prFix ? 'pr_fix' : delivery?.target.mode);
-      if (!prompt) throw new Error('The checks awaiting approval have changed');
-      return { title: `"${slice.title}" — ${firstLine(prompt.checks.join('; '))}\n${prompt.question}`, approveLabel: prompt.action, bindings, gate: hold };
-    }
-    return { title: `${title}\nSkip this step and continue without fixing the issue?`, approveLabel: 'Allow & continue', bindings, gate: hold };
+  if (action === 'allow') return { ...allowPrompt(conn, sliceId, slice), bindings, gate: hold };
+  return { title: `${heldTitle(slice)}\nRetry with the saved workflow models? Relay may repair the work or rebuild if no committed work is available.`, approveLabel: 'Retry step', bindings, gate: hold };
+}
+
+function allowPrompt(conn: SqlConnection, sliceId: SliceId, slice: ApprovalSlice): Pick<CardSpec, 'title' | 'approveLabel'> {
+  const { signOff, current } = acceptancePlan(new RuntimeStore(conn), sliceId);
+  if (!signOff) {
+    return { title: `${heldTitle(slice)}\nSkip this step and continue without fixing the issue?`, approveLabel: 'Allow & continue' };
   }
-  return { title: `${title}\nRetry with the saved workflow models? Relay may repair the work or rebuild if no committed work is available.`, approveLabel: 'Retry step', bindings, gate: hold };
+  const delivery = current?.step_type === 'merge' ? readSliceDelivery(conn, sliceId) : undefined;
+  const prompt = checkSignOff(slice.reason, delivery?.prFix ? 'pr_fix' : delivery?.target.mode);
+  if (!prompt) throw new Error('The checks awaiting approval have changed');
+  return { title: `"${slice.title}" — ${firstLine(prompt.checks.join('; '))}\n${prompt.question}`, approveLabel: prompt.action };
 }
 
 /**
