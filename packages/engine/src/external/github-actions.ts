@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   ciFingerprint, conflictFingerprint, GITHUB_ISSUE_DETAIL_QUERY, GITHUB_ISSUES_QUERY, GITHUB_PR_DETAIL_QUERY, issueSearchString, parseIssueDetailResponse,
-  parseIssuesResponse, parsePrDetailResponse, PULL_BLOCKS, pullFixBlock, type GithubIssueDetail, type GithubIssueFilter, type GithubPrDetail, type MilestoneId, type RpcInput, type RpcOutput,
+  parseIssuesResponse, parsePrDetailResponse, reviewFingerprint, PULL_BLOCKS, pullFixBlock, type GithubIssueDetail, type GithubIssueFilter, type GithubPrDetail, type MilestoneId, type RpcInput, type RpcOutput,
 } from '@relay-v3/contract';
 import { ExternalLinksStore, linkForRequest, RoadmapStore, type ExternalLink, type SqlConnection, type WorkItemKey, type WorkLink, type WorkLinkOwner } from '@relay-v3/storage';
 import type { RunCommand } from '../git/github';
@@ -250,7 +250,7 @@ export class GithubActions {
       const detail = await this.pullRequest(repo, input.prNumber);
       if (isFault(detail)) return detail;
       if (detail.number !== input.prNumber || detail.state !== 'OPEN' || !alertStillHolds(detail, input.alertKind, input.fingerprint)) {
-        return fault('not_found', 'This alert has changed or been resolved on GitHub since you saw it. Look at the pull request again.');
+        return fault('conflict', 'This alert has changed or been resolved on GitHub since you saw it. Look at the pull request again.');
       }
       const blocked = await this.fixBlock(repo, detail, input.action);
       if (blocked) return fault('unsupported', blocked);
@@ -288,9 +288,14 @@ export class GithubActions {
   private async pullRequest(repo: string, prNumber: number): Promise<GithubPrDetail | Fault> {
     const [owner = '', name = ''] = repo.split('/');
     const reply = await this.graphql(GITHUB_PR_DETAIL_QUERY, [['owner', owner], ['name', name]], { number: prNumber });
-    const parsed = 'raw' in reply ? parsePrDetailResponse(reply.raw) : undefined;
-    if (!parsed?.ok) return parsed ? parseFailure(parsed) : (reply as Fault);
-    return parsed.value;
+    if (isFault(reply)) return reply;
+    const parsed = parsePrDetailResponse(reply.raw);
+    if (parsed.ok) return parsed.value;
+    if (parsed.code !== 'github_error') return parseFailure(parsed);
+    const body = reply.raw as { data?: { repository?: { pullRequest?: unknown } }; errors?: { type?: string }[] };
+    if (body.data?.repository?.pullRequest === null && (!body.errors?.length ||
+        (Array.isArray(body.errors) && body.errors.every(error => error?.type === 'NOT_FOUND')))) return missingPull();
+    return fault('offline', 'GitHub could not confirm the pull request. Check your access and try again.');
   }
 
   // ---------- one start ----------
@@ -469,6 +474,8 @@ export class GithubActions {
   private async graphql(query: string, strings: readonly (readonly [string, string])[], numbers: Record<string, string | number> = {}): Promise<{ raw: unknown } | Fault> {
     const reply = await ghGraphql(this.deps.run, this.deps.repoDir, query, strings, numbers);
     if ('raw' in reply) return reply;
+    // gh exits non-zero for GraphQL errors, including a missing pull request.
+    if (query === GITHUB_PR_DETAIL_QUERY && /could not resolve to a pullrequest/i.test(reply.failed)) return missingPull();
     return reply.failed === '' ? fault('offline', 'GitHub sent an answer that could not be read.') : failure(reply.failed);
   }
 }
@@ -518,10 +525,12 @@ const startedOf = (link: WorkLink, repeated: boolean): Started => ({
   op: 'started', started: { linkId: externalLinkId(link.requestId), kind: link.kind, sliceId: link.sliceId as Started['started']['sliceId'], sessionId: link.sessionId as Started['started']['sessionId'], milestoneId: link.milestoneId as Started['started']['milestoneId'], repeated },
 });
 
+const missingPull = (): Fault => fault('not_found', 'That pull request was not found on GitHub.');
+
 /** Whether the alert the owner saw is still what GitHub shows: a review alert names a comment, the others the head and what is wrong with it. */
 function alertStillHolds(detail: GithubPrDetail, kind: PrAlertKind, fingerprint: string): boolean {
   if (kind === 'github_ci') return ciFingerprint(detail) === fingerprint;
   if (kind === 'github_conflict') return conflictFingerprint(detail) === fingerprint;
-  return detail.items.some((i) => `${i.id}@${i.editedAt ?? ''}` === fingerprint);
+  return reviewFingerprint(detail) === fingerprint;
 }
 

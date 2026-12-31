@@ -301,11 +301,21 @@ test('work-binding-check shares the registry and saves GitHub settings atomicall
 
 test('a pull-request alert starts a fix on its branch, goes to Lead and refuses a stale alert', async () => {
   const { conn, github, state, kicked, count, snapshot, link, primaryLead } = subject();
-  const fingerprint = ciFingerprint((parsePrDetailResponse(PR_DETAIL) as { ok: true; value: Parameters<typeof ciFingerprint>[0] }).value) as string;
+  const parsed = parsePrDetailResponse(PR_DETAIL);
+  if (!parsed.ok) throw new Error(parsed.message);
+  const fingerprint = ciFingerprint(parsed.value)!;
   const react = (requestId: string, action: 'quick' | 'lead', over: { alertKind?: 'github_ci' | 'github_review'; fingerprint?: string; ids?: string[] } = {}) =>
     github.reactToPullAlert({ requestId, prNumber: 15247, alertKind: over.alertKind ?? 'github_ci', fingerprint: over.fingerprint ?? fingerprint, action, includeOutsiderCommentIds: over.ids ?? [] });
 
-  expect(await react('s0', 'quick', { fingerprint: 'old@sha|x#1' })).toMatchObject({ op: 'fault' });
+  const stale = { op: 'fault', fault: { code: 'conflict', message: expect.stringMatching(/alert has changed/) } };
+  expect(await react('s0', 'quick', { fingerprint: 'old@sha|x#1' })).toMatchObject(stale);
+  const older = parsed.value.items.find(item => item.id !== parsed.value.latestReview?.id)!;
+  expect(await react('s1', 'lead', { alertKind: 'github_review', fingerprint: `${older.id}@${older.editedAt ?? ''}` })).toMatchObject(stale);
+  state.online = false;
+  expect(await react('s2', 'quick')).toMatchObject({ fault: { code: 'offline' } });
+  state.online = true;
+  const missing = subject({ pull: reply => Object.assign(reply.data.repository, { pullRequest: null }) });
+  expect(await ciReact(missing.github, 'quick')).toMatchObject({ fault: { code: 'not_found', message: expect.stringMatching(/pull request was not found/) } });
   expect(count('external_links')).toBe(0);
 
   const fix = started(await react('a1', 'quick'));
@@ -340,7 +350,7 @@ test('a pull-request alert pairs on the pull request\'s fetched head, and refuse
   const fingerprint = ciFingerprint((parsePrDetailResponse(PR_DETAIL) as { ok: true; value: Parameters<typeof ciFingerprint>[0] }).value) as string;
   const react = (requestId: string) => github.reactToPullAlert({ requestId, prNumber: 15247, alertKind: 'github_ci', fingerprint, action: 'worktree', includeOutsiderCommentIds: [] });
   state.branchHead = null;
-  expect(await react('w0')).toMatchObject({ op: 'fault', fault: { code: 'not_found' } });
+  expect(await react('w0')).toMatchObject({ op: 'fault', fault: { code: 'not_found', message: expect.stringMatching(/branch fix-branch/) } });
   expect(paired).toEqual([]);
 
   const head = sh(repository().repo, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'pr head');

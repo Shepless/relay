@@ -244,16 +244,23 @@ export class GithubWatcher {
   private async checkBatch(repo: string, batch: readonly Due[]): Promise<void> {
     // Projects may share a repository and so a pull request number; one alias per number keeps the query valid.
     const reply = await this.ask(repo, prStatusQuery([...new Set(batch.map((p) => p.prNumber))]));
-    const parsed = reply.ok ? parsePrStatusResponse(reply.value) : reply;
+    if (!reply.ok) return this.fail(batch, reply, reply.resetAt);
+    const parsed = parsePrStatusResponse(reply.value);
     if (!parsed.ok) return this.fail(batch, parsed, reply.resetAt);
+    const { data } = reply.value as { data: { repository: Record<string, unknown> } };
+    const nodes = data.repository;
+    const size = Object.keys(nodes).length;
     const byNumber = new Map(parsed.value.map((p) => [p.number, p]));
     let pending = false;
     for (const due of batch) {
       if (this.stopped) break;
       const status = byNumber.get(due.prNumber);
-      if (!status) this.gone(due);
+      const alias = `pr${due.prNumber}`;
+      const node = nodes[Object.hasOwn(nodes, alias) ? alias : `${alias}of${size}`];
+      if (!status && node === null) this.gone(due);
+      else if (!status) this.fail([due], { code: 'github_error', message: 'Missing pull request in GitHub batch.' });
       else {
-        const result = await this.record(repo, due, status);
+        const result = await this.record(repo, due, status, node);
         if (result === 'stop') break;
         if (result === 'queued') pending = true;
       }
@@ -262,19 +269,33 @@ export class GithubWatcher {
   }
 
   /** Stores one pull request's check; stop when the limit was hit and the rest of the batch should wait. */
-  private async record(repo: string, due: Due, status: GithubPrStatus): Promise<'stop' | 'queued' | 'continue'> {
+  private async record(repo: string, due: Due, status: GithubPrStatus, node: unknown): Promise<'stop' | 'queued' | 'continue'> {
     const { store } = this.options;
-    const prior = parseSummary(due.summaryJson, repo);
+    const prior = parseSummary(due.summaryJson, repo, due.review);
     const conflicting = settleConflict(prior.conflicting, status.conflicting);
     const open = status.state === 'OPEN';
     // a closed or merged pull request nobody's slice owns has nothing left to watch; a linked one waits for its project's report
-    const { ci, review, conflict } = fingerprints(status, conflicting);
+    const { ci, review: current, conflict } = fingerprints(status, conflicting);
+    // A resolved thread can expose older activity. Keep the high-water mark even across empty windows.
+    const mark = latestSummaryMark(status.latestReview);
+    // With no recoverable ordering, baseline a checked legacy row silently. A modern empty window can receive its first comment.
+    const newer = mark && (prior.latest ? compareByActivity(mark, prior.latest) > 0
+      : due.firstCheck || (due.review === null && !!prior.headOid));
+    const latest = newer ? mark : prior.latest ?? mark;
+    const review = newer || current === due.review ? current : null;
     const changed = ci !== due.ci || review !== due.review || conflict !== due.conflict;
-    const fetched = await this.detailFor(repo, due, prior, changed && (ci ?? review ?? conflict) !== null, changed);
-    if ('stop' in fetched) return fetched.stop ? 'stop' : 'continue';
-    const { detail, legacy } = fetched;
+    let detail: ParsedSummary['detail'] = null;
+    let legacy = false;
+    if (changed && (ci ?? review ?? conflict) !== null) {
+      const fetched = await this.detailFor(repo, due, status);
+      if ('stop' in fetched) return fetched.stop ? 'stop' : 'continue';
+      detail = fetched;
+    } else if (!changed && (!prior.headOid || prior.headOid === status.headOid)) {
+      detail = pruneConversation(prior, node);
+      legacy = prior.legacy;
+    }
     const { nextAt, finalAt } = this.nextCheck(due, open, prior.finalAt);
-    const summary = encodeSummary(repo, due.prNumber, status, conflicting, detail, finalAt, legacy);
+    const summary = encodeSummary(repo, due.prNumber, status, conflicting, detail, finalAt, legacy, latest);
     const queued = store.githubPulls.recordObservation(due.projectId, due.prNumber, {
       headSha: status.headOid, ci, review, conflict, summary,
       nextAt,
@@ -282,11 +303,8 @@ export class GithubWatcher {
     return queued ? 'queued' : 'continue';
   }
 
-  /** The alert detail to keep: fetched when a fingerprint moved to something alertable, else kept or cleared. `stop` says whether the failure was a rate limit that holds back the rest of the batch. */
-  private async detailFor(
-    repo: string, due: Due, prior: ParsedSummary, alertable: boolean, changed: boolean,
-  ): Promise<{ detail: SummaryDetail | LegacyDetail | null; legacy: boolean } | { stop: boolean }> {
-    if (!alertable) return changed ? { detail: null, legacy: false } : { detail: prior.detail, legacy: prior.legacy };
+  /** Only commit the batch together with matching evidence. A rate limit also stops the rest of this batch. */
+  private async detailFor(repo: string, due: Due, status: GithubPrStatus): Promise<SummaryDetail | { stop: boolean }> {
     const reply = await this.ask(repo, GITHUB_PR_DETAIL_QUERY, due.prNumber);
     const parsed = reply.ok ? parsePrDetailResponse(reply.value) : reply;
     if (!parsed.ok) {
@@ -294,7 +312,14 @@ export class GithubWatcher {
       this.fail([due], parsed, reply.resetAt);
       return { stop: parsed.code === 'rate_limited' };
     }
-    return { detail: summarize(repo, parsed.value), legacy: false };
+    const detail = parsed.value;
+    if (detail.number !== status.number || detail.headOid !== status.headOid || detail.state !== status.state ||
+        detail.conflicting !== status.conflicting || ciFingerprint(detail) !== ciFingerprint(status) ||
+        reviewFingerprint(detail) !== reviewFingerprint(status)) {
+      this.fail([due], { code: 'github_error', message: 'Pull request changed while reading GitHub details.' });
+      return { stop: false };
+    }
+    return summarize(repo, detail);
   }
 
   private nextCheck(due: Due, open: boolean, pending: number): { nextAt: number; finalAt?: number } {
@@ -445,6 +470,8 @@ interface LegacyDetail {
 }
 
 interface SummaryEnvelope {
+  // Review fingerprints omit the head, and listDue doesn't expose the row's head SHA.
+  headOid: string;
   v?: number;
   state: GithubPrStatus['state'] | 'GONE';
   conflicting: boolean | null;
@@ -461,6 +488,8 @@ interface SummaryEnvelope {
 }
 
 interface ParsedSummary {
+  headOid?: string | undefined;
+  latest?: SummaryEnvelope['latest'];
   conflicting: boolean | null;
   detail: SummaryDetail | LegacyDetail | null;
   legacy: boolean;
@@ -605,31 +634,81 @@ function legacyDetail(d: unknown): LegacyDetail | null {
   return failedChecks.length || items.length ? { failedChecks, items } : null;
 }
 
-function parseSummary(json: string, repo: string): ParsedSummary {
+// Legacy items saved creation time only. The matching fingerprint carries the last edit.
+function legacyMark(detail: unknown, fingerprint: string | null): SummaryEnvelope['latest'] {
+  if (!fingerprint || !isRecord(detail) || !Array.isArray(detail.items)) return undefined;
+  const [id, editedAt] = fingerprint.split('@');
+  if (!id || !idField(id) || editedAt === undefined || (editedAt && (!timeField(editedAt) || !Number.isFinite(Date.parse(editedAt))))) return undefined;
+  for (const item of detail.items) {
+    if (isRecord(item) && item.id === id && typeof item.at === 'string' && timeField(item.at) && Number.isFinite(Date.parse(item.at))) {
+      return { id, at: item.at, ...optional('editedAt', editedAt) };
+    }
+  }
+  return undefined;
+}
+
+function parseSummary(json: string, repo: string, fingerprint: string | null): ParsedSummary {
   try {
     const value: unknown = JSON.parse(json);
     if (!isRecord(value)) return { conflicting: null, detail: null, legacy: false, finalAt: 0 };
     const finalAt = typeof value.finalAt === 'number' && Number.isFinite(value.finalAt) && value.finalAt > 0 ? value.finalAt : 0;
     const conflicting = typeof value.conflicting === 'boolean' ? value.conflicting : null;
     if (Buffer.byteLength(json) > SUMMARY_MAX_BYTES) return { conflicting, detail: null, legacy: false, finalAt };
+    const mark = value.latest;
+    const latest = isRecord(mark) && typeof mark.id === 'string' && idField(mark.id) && typeof mark.at === 'string' && timeField(mark.at)
+      ? { id: mark.id, at: mark.at, ...(typeof mark.editedAt === 'string' && timeField(mark.editedAt) ? { editedAt: mark.editedAt } : {}) }
+      : undefined;
+    const headOid = typeof value.headOid === 'string' ? value.headOid : undefined;
     if (value.v === SUMMARY_VERSION) {
-      return { conflicting, detail: isV1Detail(value.detail, repo) ? value.detail : null, legacy: false, finalAt };
+      return { conflicting, latest, headOid, detail: isV1Detail(value.detail, repo) ? value.detail : null, legacy: false, finalAt };
     }
     // Unsupported future versions or malformed detail objects fall back safely without triggering extra reads.
     if (value.v !== undefined) return { conflicting, detail: null, legacy: false, finalAt };
+    const previous = latest ?? legacyMark(value.detail, fingerprint);
     const detail = legacyDetail(value.detail);
-    return { conflicting, detail, legacy: detail !== null, finalAt };
+    return { conflicting, latest: previous, headOid, detail, legacy: detail !== null, finalAt };
   } catch {
     return { conflicting: null, detail: null, legacy: false, finalAt: 0 };
   }
 }
 
-const activityOf = (item: { at: string; editedAt: string | null }): string => (item.editedAt && item.editedAt > item.at ? item.editedAt : item.at);
+type Activity = { id: string; at: string; editedAt?: string | null };
+const activityOf = (item: Activity): string => (item.editedAt && item.editedAt > item.at ? item.editedAt : item.at);
 
-function compareByActivity(a: { id: string; at: string; editedAt: string | null }, b: { id: string; at: string; editedAt: string | null }): number {
-  const aa = activityOf(a);
-  const ab = activityOf(b);
-  return aa === ab ? a.id.localeCompare(b.id) : aa.localeCompare(ab);
+function compareByActivity(a: Activity, b: Activity): number {
+  const left = activityOf(a);
+  const right = activityOf(b);
+  if (left !== right) return left > right ? 1 : -1;
+  return a.id === b.id ? 0 : a.id > b.id ? 1 : -1;
+}
+
+function pruneConversation(prior: ParsedSummary, pullRequest: unknown): ParsedSummary['detail'] {
+  const { detail } = prior;
+  if (!detail?.items.length) return detail;
+  // Batch nodes carry the same activity fields. Reuse the contract's visibility and edit rules without another request.
+  if (!('groups' in detail)) return { ...detail, items: [] };
+  const parsed = parsePrDetailResponse({ data: { repository: { pullRequest } } });
+  const visible = new Map(parsed.ok ? parsed.value.items.map(item => [item.id, item]) : []);
+  const before = detail.items.length;
+  detail.items = detail.items.filter(item => {
+    const live = visible.get(item.id);
+    if (!prior.headOid || !live || live.at !== item.at || live.editedAt !== (item.editedAt ?? null)) return false;
+    // Dismissal changes a review's state without editing its text.
+    const verdict = summaryVerdict(live);
+    if (verdict) item.verdict = verdict;
+    else delete item.verdict;
+    return true;
+  });
+  if (before === detail.items.length && visible.size === (detail.totalItems ?? before)) return detail;
+  if (detail.focusId && !detail.items.some(item => item.id === detail.focusId)) delete detail.focusId;
+  if (detail.items.length !== visible.size) {
+    detail.partial = true;
+    detail.totalItems = visible.size;
+  } else delete detail.totalItems;
+  delete detail.totalGroups;
+  for (const group of detail.groups) delete group.totalMessages;
+  pruneEmptyGroups(detail);
+  return detail;
 }
 
 const annotationRank = (level: string): number => (level === 'FAILURE' ? 0 : level === 'WARNING' ? 1 : 2);
@@ -742,12 +821,13 @@ function buildSummaryGroup(bucket: GroupBucket, partialGroup: boolean): { group:
   };
 }
 
+const summaryVerdict = (msg: RawDetailItem) => msg.verdict ? sanitizeText(msg.verdict, MAX_VERDICT_CHARS).value : '';
+
 function buildSummaryItem(msg: RawDetailItem, groupIndex: number): { item: SummaryItem; truncated: boolean } {
   const id = sanitizeText(msg.id, MAX_ID_CHARS);
   const at = sanitizeText(msg.at, MAX_TIME_CHARS);
   const editedAt = msg.editedAt ? sanitizeText(msg.editedAt, MAX_TIME_CHARS).value : '';
   const login = sanitizeText(msg.author.login, MAX_LOGIN_CHARS);
-  const verdict = msg.verdict ? sanitizeText(msg.verdict, MAX_VERDICT_CHARS).value : '';
   const body = sanitizeText(msg.body, MAX_BODY_CHARS);
   return {
     truncated: id.truncated || body.truncated || login.truncated,
@@ -757,7 +837,7 @@ function buildSummaryItem(msg: RawDetailItem, groupIndex: number): { item: Summa
       at: at.value,
       ...optional('editedAt', editedAt),
       author: { login: login.value || 'ghost', role: msg.author.kind },
-      ...optional('verdict', verdict),
+      ...optional('verdict', summaryVerdict(msg)),
       body: body.value,
       ...optional('excerpted', body.truncated ? (true as const) : false),
     },
@@ -835,12 +915,13 @@ function latestSummaryMark(mark: GithubPrStatus['latestReview']): SummaryEnvelop
 
 function encodeSummary(
   repo: string, prNumber: number, status: GithubPrStatus, conflicting: boolean | null,
-  detail: SummaryDetail | LegacyDetail | null, finalAt: number | undefined, legacy: boolean,
+  detail: SummaryDetail | LegacyDetail | null, finalAt: number | undefined, legacy: boolean, latest: SummaryEnvelope['latest'],
 ): Record<string, unknown> {
   const review = status.reviewDecision ? sanitizeText(status.reviewDecision, MAX_REVIEW_DECISION_CHARS).value : '';
   const envelope: SummaryEnvelope = {
     ...optional('v', legacy ? undefined : SUMMARY_VERSION),
     state: status.state,
+    headOid: sanitizeText(status.headOid, MAX_ID_CHARS).value,
     conflicting,
     ...optional('finalAt', finalAt !== undefined && finalAt > 0 ? finalAt : undefined),
     ...optional('prUrl', derivePullUrl(repo, prNumber)),
@@ -848,7 +929,7 @@ function encodeSummary(
     ...optional('checks', status.checks !== 'UNKNOWN' ? status.checks : undefined),
     ...optional('review', review),
     conflictCertain: status.conflicting !== null,
-    ...optional('latest', latestSummaryMark(status.latestReview)),
+    ...optional('latest', latest),
     ...optional('checksPartial', status.checksPartial ? (true as const) : false),
     ...optional('activityPartial', status.activityPartial ? (true as const) : false),
     detail,

@@ -13,7 +13,16 @@ interface StatusFixture {
   commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: unknown[] } } } }[] };
 }
 const BATCH = fixture('pr-status-batch') as { data: { repository: Record<string, StatusFixture | null> } };
-const DETAIL = fixture('pr-detail');
+const DETAIL = fixture('pr-detail') as { data: { repository: { pullRequest: Conversation & {
+  title: string; url: string; headRefOid: string;
+  commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: CapturedCheck[] } } } }[] };
+} } } };
+
+function matchingDetail(status: typeof BATCH, number = 15247) {
+  const detail = structuredClone(DETAIL);
+  Object.assign(detail.data.repository.pullRequest, status.data.repository[`pr${number}`]);
+  return detail;
+}
 const RATE_LIMITED = fixture('rate-limited');
 const MIN = 60_000;
 
@@ -32,17 +41,17 @@ function setup(projects: number) {
     store.githubPulls.syncProjectPulls(id, [{ repo: 'cli/cli', prNumber: 15247, prKind: 'slice', localId: `s${i}`, title: 'T', url: 'https://github.com/cli/cli/pull/15247', branch: `relay/s${i}` }]);
   }
   const calls: string[] = [];
-  let status: unknown = BATCH;
+  let status = BATCH;
   let limited: { headers: string[] } | null = null;
   const run: RunGh = async (_args, query) => {
     calls.push(query === GITHUB_PR_DETAIL_QUERY ? 'detail' : 'status');
     if (limited) return reply(RATE_LIMITED, limited.headers);
-    return reply(calls.at(-1) === 'detail' ? DETAIL : status);
+    return reply(calls.at(-1) === 'detail' ? (status === BATCH ? DETAIL : matchingDetail(status)) : status);
   };
   const watcher = new GithubWatcher({ store, run, now: () => clock.now });
   return {
     clock, store, spawn, supervisor, watcher, calls,
-    setStatus: (next: unknown) => { status = next; },
+    setStatus: (next: typeof BATCH) => { status = next; },
     limit: (headers: string[]) => { limited = { headers }; },
     sleeping: () => supervisor.active(),
   };
@@ -122,15 +131,17 @@ function discovery(startAt = 1_000_000, extra: Partial<GithubWatcherOptions> = {
   const viewer = structuredClone(VIEWER);
   viewer.data.viewer.pullRequests.nodes[1] = { ...viewer.data.viewer.pullRequests.nodes[1]!, number: 15247, isCrossRepository: true };
   const calls: string[] = [];
-  let status: unknown = BATCH;
-  const run: RunGh = async (_args, query) => {
+  let status = BATCH;
+  const run: RunGh = async (args, query) => {
     const kind = query === GITHUB_PR_DETAIL_QUERY ? 'detail' : query === GITHUB_VIEWER_PULLS_QUERY ? 'discover' : 'status';
     calls.push(kind);
-    return reply(kind === 'discover' ? viewer : kind === 'detail' ? detail : status);
+    if (kind !== 'detail') return reply(kind === 'discover' ? viewer : status);
+    const number = Number(args.find(arg => arg.startsWith('number='))?.slice(7));
+    return reply(detail ?? (number === 15247 && status === BATCH ? DETAIL : matchingDetail(status, number)));
   };
-  let detail: unknown = DETAIL;
+  let detail: unknown;
   const watcher = new GithubWatcher({ store, run, now: () => clock.now, ...extra });
-  return { clock, store, viewer, calls, watcher, setStatus: (next: unknown) => { status = next; }, setDetail: (next: unknown) => { detail = next; } };
+  return { clock, store, viewer, calls, watcher, run, setStatus: (next: typeof BATCH) => { status = next; }, setDetail: (next: unknown) => { detail = next; } };
 }
 
 test('only the signed-in user\'s pull requests in watched repositories are discovered, a fork\'s included, and raise alerts', async () => {
@@ -155,9 +166,9 @@ test('activity from before watching started is quiet on the first look, and anyt
   expect(before.store.githubPulls.listActiveAlerts().map((a) => a.kind)).toEqual(['ci']);
 
   // the owner's own review, submitted after watching started, alerts on the next look
-  const reviewed = structuredClone(BATCH) as unknown as { data: { repository: { pr15247: { reviews: { nodes: unknown[] } } } } };
+  const reviewed = structuredClone(BATCH);
   const login = VIEWER.data.viewer.login;
-  reviewed.data.repository.pr15247.reviews.nodes.push({
+  (reviewed.data.repository.pr15247! as StatusFixture & Conversation).reviews.nodes.push({
     id: 'PRR_own', author: { login, __typename: 'User' }, authorAssociation: 'MEMBER', state: 'COMMENTED', body: 'Ready for another look.',
     createdAt: '2027-01-01T00:01:00Z', submittedAt: '2027-01-01T00:01:00Z', lastEditedAt: null,
   });
@@ -392,14 +403,11 @@ interface Conversation {
   reviewThreads: { nodes: unknown[] };
 }
 const LONG_THREAD = fixture('pr-detail-long-thread') as { data: { repository: { pullRequest: {
-  reviewThreads: { nodes: { path: string; comments: { nodes: { id: string; body: string; lastEditedAt: string | null }[] } }[] };
+  reviewThreads: { nodes: { path: string; comments: { nodes: { id: string; createdAt: string; body: string; lastEditedAt: string | null }[] } }[] };
 } } } };
 
 function capturedEvidence() {
-  const detail = structuredClone(DETAIL) as { data: { repository: { pullRequest: Conversation & {
-    title: string; url: string;
-    commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: CapturedCheck[] } } } }[] };
-  } } } };
+  const detail = structuredClone(DETAIL);
   const status = structuredClone(BATCH);
   const pr = detail.data.repository.pullRequest;
   const batch = status.data.repository.pr15247! as StatusFixture & Conversation;
@@ -463,6 +471,114 @@ test('captured pull-request detail stores a versioned bounded summary with locat
   await t.watcher.tick();
   expect(t.calls).toEqual(['status']);
   expect(JSON.parse(t.store.githubPulls.listDue(Number.MAX_SAFE_INTEGER, 1)[0]!.summaryJson).detail).toEqual(detail);
+
+  evidence.thread.comments.nodes[0]!.lastEditedAt = '2025-01-19T22:00:00Z';
+  t.clock.now += 3 * MIN;
+  await t.watcher.tick();
+  const saved = () => JSON.parse(t.store.githubPulls.listDue(Number.MAX_SAFE_INTEGER, 1)[0]!.summaryJson);
+  expect(saved().detail.items).toEqual([detail.items[1]]);
+  expect(t.calls.filter(call => call === 'detail')).toEqual([]);
+
+  const approval = structuredClone(DETAIL.data.repository.pullRequest.reviews.nodes.at(-1)) as { state: string };
+  evidence.batch.reviews.nodes = evidence.pr.reviews.nodes = [approval];
+  t.clock.now += 3 * MIN;
+  await t.watcher.tick();
+  expect(saved().detail.items.at(-1).verdict).toBe('APPROVED');
+  t.calls.length = 0;
+  approval.state = 'DISMISSED';
+  t.clock.now += 3 * MIN;
+  await t.watcher.tick();
+  expect(saved().detail.items.at(-1).verdict).toBe('DISMISSED');
+  expect(t.calls.filter(call => call !== 'discover')).toEqual(['status']);
+});
+
+test('racing heads and reruns preserve the last coherent evidence through backoff and restart', async () => {
+  const t = discovery();
+  await t.watcher.tick();
+  const row = () => t.store.githubPulls.listDue(Number.MAX_SAFE_INTEGER, 1)[0]!;
+  const prior = row();
+  const { status, batch, detail, pr, failure, thread } = capturedEvidence();
+  thread.comments.nodes[0]!.lastEditedAt = '2026-12-30T00:00:00Z';
+  t.setStatus(status);
+  t.setDetail(detail);
+  const head = pr.headRefOid;
+  const checks = batch.commits.nodes;
+  batch.commits.nodes = []; // Neither side has a failure marker, only the head differs.
+  pr.headRefOid = 'e'.repeat(40);
+  t.clock.now += 3 * MIN;
+  await t.watcher.tick();
+  expect(row()).toMatchObject({ failures: 1, summaryJson: prior.summaryJson, ci: prior.ci, review: prior.review });
+  await t.watcher.stop();
+  const timers = manualTimers(t.clock);
+  const restarted = new GithubWatcher({ store: t.store, run: t.run, now: () => t.clock.now, schedule: timers.schedule });
+  restarted.nudge(TARGET);
+  await timers.advance(1_000);
+  expect(row().failures).toBe(1);
+
+  pr.headRefOid = head;
+  batch.commits.nodes = checks;
+  failure.databaseId++;
+  t.clock.now += MIN - 1_000;
+  await restarted.tick();
+  expect(row()).toMatchObject({ failures: 2, summaryJson: prior.summaryJson });
+  expect(t.store.githubPulls.listDue(t.clock.now + 2 * MIN - 1, 1)).toEqual([]);
+  batch.commits.nodes[0]!.commit.statusCheckRollup.contexts.nodes = [failure];
+  pr.reviewThreads.nodes = [];
+  t.clock.now += 2 * MIN;
+  await restarted.tick();
+  expect(row()).toMatchObject({ failures: 3, summaryJson: prior.summaryJson });
+  pr.reviewThreads.nodes = batch.reviewThreads.nodes;
+  t.clock.now += 4 * MIN;
+  await restarted.tick();
+  expect(row().failures).toBe(0);
+  expect(JSON.parse(row().summaryJson).detail.failedChecks[0].checkId).toBe(failure.databaseId);
+  await restarted.stop();
+});
+
+test.each(['current', 'legacy', 'missing item'])('resolving the newest thread keeps older activity quiet across restarts until a newer edit (%s)', async format => {
+  const t = discovery();
+  const { status, detail, batch, pr, thread } = capturedEvidence();
+  const older = structuredClone(thread);
+  older.comments.nodes = older.comments.nodes.slice(0, 1);
+  thread.comments.nodes = thread.comments.nodes.slice(-1);
+  batch.reviewThreads.nodes = pr.reviewThreads.nodes = [older, thread];
+  batch.commits.nodes = pr.commits.nodes = [];
+  t.setStatus(status);
+  t.setDetail(detail);
+  await t.watcher.tick();
+  const alerts = () => t.store.githubPulls.listActiveAlerts().map(a => a.fingerprint);
+  expect(alerts()).toEqual([`${thread.comments.nodes[0]!.id}@`]);
+  batch.headRefOid = 'e'.repeat(40);
+  t.clock.now += 3 * MIN;
+  await t.watcher.tick();
+  const saved = () => JSON.parse(t.store.githubPulls.listDue(Number.MAX_SAFE_INTEGER, 1)[0]!.summaryJson);
+  expect(saved().detail).toBeNull();
+  expect(t.calls.filter(c => c === 'detail')).toHaveLength(1);
+  pr.headRefOid = batch.headRefOid;
+  const newest = thread.comments.nodes[0]!;
+  if (format !== 'current') {
+    const item = { id: newest.id, at: newest.createdAt, body: newest.body, author: { login: 'ana' } };
+    t.store.githubPulls.recordObservation('w0', 15247, {
+      headSha: batch.headRefOid, ci: null, conflict: null, review: `${newest.id}@`, nextAt: t.clock.now,
+      summary: { state: 'OPEN', conflicting: false, detail: { failedChecks: [], items: format === 'legacy' ? [item] : [] } },
+    });
+  }
+  Object.assign(thread, { isResolved: true });
+  t.clock.now += 3 * MIN;
+  await t.watcher.tick();
+  expect(alerts()).toEqual([]);
+  expect(saved().latest.id).toBe(format === 'missing item' ? older.comments.nodes[0]!.id : newest.id);
+  await t.watcher.stop();
+  const restarted = new GithubWatcher({ store: t.store, run: t.run, now: () => t.clock.now });
+  t.clock.now += 3 * MIN;
+  await restarted.tick();
+  expect(alerts()).toEqual([]);
+  const edit = older.comments.nodes[0]!;
+  edit.lastEditedAt = '2026-12-30T00:00:00Z';
+  t.clock.now += 3 * MIN;
+  await restarted.tick();
+  expect(alerts()).toEqual([`${edit.id}@${edit.lastEditedAt}`]);
+  await restarted.stop();
 });
 
 test('escaped Unicode summaries stay within 4,096 bytes, retain the triggering item and first failure, sanitize text, and reject unsafe URLs', async () => {
