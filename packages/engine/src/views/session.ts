@@ -3,6 +3,7 @@
 import { effectiveProviderKey, isId, ProblemError, serverToEngine, type MachineNeed, type EngineToServer, type InboxHead, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine, type WorkerRunnableAiTool } from '@relay-v3/contract';
 import { backfillBlobSearch, backfillQuestionSummaries, backfillToolCallSummaries, DomainEventsStore, snoozeTimer, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { previewImporter } from '../events/listeners';
 import { LeaseError, type LeaseGrant, type Leased, type ResourceBudget } from '../pipeline/containment';
 import { noMachine, type Machine } from '../pipeline/machine-need';
 import type { CheckPlacement } from '../pipeline/project-check';
@@ -308,11 +309,7 @@ export interface EngineSessionOptions {
   readonly machines?: () => Promise<readonly Machine[]>;
   /** Given what remote workers say about this engine's jobs. */
   readonly remoteJobs?: { receive(message: Extract<ServerToEngine, { type: 'worker.job' }>): void } & Partial<CheckJobs>;
-  /**
-   * The project's workflow triggers: served as the `triggers` view and procedures, fired by a failed baseline commit and
-   * the host's `event.internal`, and summed up for the host as `sync.triggers` whenever one is written. Closed first by
-   * the drain, which sends their final summary.
-   */
+  /** The project's workflow triggers and their wake schedule. */
   readonly triggers?: Triggers;
   /** Return only after committing the page and its accepted prefix. A failed import stays unacknowledged. */
   readonly importPreviews?: (failures: Snapshot<'handoff.previews'>['failures']) => void | Promise<void>;
@@ -388,10 +385,12 @@ export class EngineSession {
   private readonly snoozes: ReturnType<typeof snoozeTimer>;
   private draining: Promise<void> | null = null;
   private readonly now: () => number;
+  private readonly importPreviews: NonNullable<EngineSessionOptions['importPreviews']>;
 
   constructor(private readonly options: EngineSessionOptions) {
     const { conn, send, triggers } = options;
     this.now = options.now ?? Date.now;
+    this.importPreviews = options.importPreviews ?? previewImporter(conn, options.blobs);
     this.reportPulls = openPulls(conn);
     backfillBlobSearch(conn, options.blobs); // once per project; afterwards one lookup by key
     backfillToolCallSummaries(conn, options.blobs); // reads only the blobs of tool calls still lacking their summary
@@ -491,8 +490,7 @@ export class EngineSession {
     'snapshot.secrets': ({ secrets }) => void (this.snapshots.secrets = secrets),
     'snapshot.mcp': ({ servers }) => void (this.snapshots.mcp = servers),
     'handoff.previews': ({ failures }) => {
-      if (!this.options.importPreviews) return;
-      return this.track(Promise.resolve(this.options.importPreviews(failures)).then(() => {
+      return this.track(Promise.resolve(this.importPreviews(failures)).then(() => {
         this.options.send({ type: 'handoff.previewsAck', through: failures[failures.length - 1]!.sequence });
       }));
     },
@@ -535,7 +533,6 @@ export class EngineSession {
       this.sendSummary();
       this.syncInbox(true); // also clears the host's mark that the head may be out of date
     },
-    'event.internal': ({ event, detail, at }) => this.options.triggers?.onEvent(event, { detail, at: new Date(at).toISOString() }),
     // The contract has no stream error to send: a stream this engine does not serve is the server's to route elsewhere.
     'stream.sub': ({ subId, stream }) => {
       if (stream.name === 'terminal') this.terminal.subscribe(subId);

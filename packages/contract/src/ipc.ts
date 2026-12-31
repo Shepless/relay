@@ -397,8 +397,6 @@ export const serverToEngine = discriminated(
   object({ type: literal('host.answer'), callId, answer: hostAnswer }),
   object({ type: literal('host.error'), callId, error: rpcError }),
   object({ type: literal('rpc.call'), callId, call: rpcCall }),
-  /** A host-observed Relay event (a running preview that has failed) for the engine's workflow triggers to fire on. */
-  object({ type: literal('event.internal'), event: oneOf(['preview_unhealthy']), detail: string(), at: timestamp }),
   viewSub,
   viewUnsub,
   streamSub,

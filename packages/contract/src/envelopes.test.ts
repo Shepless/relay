@@ -135,7 +135,6 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     { type: 'preview.answer', callId: 3, answer: { tool: 'exec', output: { exitCode: 1, output: 'no such table' } } },
     { type: 'preview.error', callId: 4, error: { code: 'failed', message: 'preview is stopped' } },
     call,
-    { type: 'event.internal', event: 'preview_unhealthy', detail: 'web exited with code 1', at: 9 },
     { type: 'view.sub', subId: 'v1', view: { name: 'plan', projectId: 'relay' } },
     { type: 'stream.unsub', subId: 's1' },
   ], [
@@ -147,7 +146,6 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     [{ ...pull, projectId: 'other' }, '$.projectId'],
     [{ ...pull, generation: Number.MAX_SAFE_INTEGER + 1 }, '$.generation'],
     [{ type: 'lifecycle.drain', reason: 'bored' }, '$.reason'],
-    [{ type: 'event.internal', event: 'baseline_failed', detail: '', at: 9 }, '$.event'],
     [{ ...call, call: { name: 'roadmap.tick', input: { sliceId: SLICE } } }, '$.call.input.task'],
     [{ ...call, call: { name: 'roadmap.nope', input: {} } }, '$.call.name'],
     [{ type: 'lease.revoke', leaseId: 'l1' }, '$.type'],

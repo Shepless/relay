@@ -5,7 +5,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { addSlice, testProject, workflow } from '../pipeline/fixture';
+import { EventDispatcher } from '../events/dispatcher';
+import { listeners } from '../events/listeners';
+import { addSlice, testClock, testProject, workflow } from '../pipeline/fixture';
 import { Releases } from '../pipeline/releases';
 import type { TriggerItem } from '../pipeline/triggers';
 import { TriggerEngine } from '../pipeline/triggers';
@@ -23,7 +25,7 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 const T0 = Date.UTC(2026, 11, 10, 0, 30);
 const ADD_RUN = "INSERT INTO runs (id, trigger_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, ?, ?, '{}', 'running', ?, ?)";
 /** Lets the session's post-commit work, view flush and `sync.*` debounce (0 ms here) run. */
-const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+const settle = () => vi.advanceTimersByTimeAsync(1);
 
 const CHAT = "INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES (?, 'Reviewer', 'claude', 'Ship notes', 'idle', 1, 1)";
 const EMPTY_SCAN: ArchitectureScanSnapshot = {
@@ -37,11 +39,13 @@ const EMPTY_SCAN: ArchitectureScanSnapshot = {
 const openRuns = (conn: ReturnType<typeof openProjectDatabase>) => ({
   runTriggered: ({ objective, triggerId, onInserted }: { objective: string; triggerId: TriggerId; onInserted: (runId: RunId, at: number) => void }) => {
     const runId = randomUUID() as RunId;
-    conn.transaction(() => {
+    const insert = () => {
       conn.prepare(ADD_RUN).run(runId, triggerId, objective, T0, T0);
       onInserted(runId, T0);
       conn.changed('runs', runId);
-    });
+    };
+    if (conn.db.isTransaction) insert();
+    else conn.transaction(insert);
     return { runId };
   },
 });
@@ -53,18 +57,22 @@ const openRuns = (conn: ReturnType<typeof openProjectDatabase>) => ({
 function engine({ beforeStart }: { beforeStart?: (conn: ReturnType<typeof openProjectDatabase>) => void } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-triggers-view-'));
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  vi.useFakeTimers({ now: T0 });
+  cleanups.push(() => { vi.useRealTimers(); });
+  const clock = testClock(T0);
+  const blobs = new BlobStore(join(dir, 'blobs'));
   beforeStart?.(conn);
   const architecture = new ArchitectureService({ conn, repoDir: dir, now: () => T0 });
   const sent: EngineToServer[] = [];
   let ticking = false;
   const playbooks = openRuns(conn);
   const triggers = new TriggerEngine({
-    conn, playbooks, workflows: () => [workflow('research')], now: () => T0,
+    conn, playbooks, workflows: () => [workflow('research')], now: clock.now,
     every: () => ((ticking = true), () => void (ticking = false)),
   });
   const reminders = new ReminderEngine({ conn, onMail: () => undefined, now: () => T0, setTimer: () => () => undefined });
   const session = new EngineSession({
-    conn, blobs: new BlobStore(join(dir, 'blobs')),
+    conn, blobs,
     send: (message) => sent.push(message), triggers, reminders, architecture, version: '3.0.0', onClosed: () => undefined, now: () => T0, summaryDebounceMs: 0,
   });
   cleanups.push(async () => {
@@ -82,7 +90,7 @@ function engine({ beforeStart }: { beforeStart?: (conn: ReturnType<typeof openPr
   const view = (): unknown => sent.findLast((m) => m.type === 'view.patch')?.view;
   const syncs = (): unknown[] => sent.filter((m) => m.type === 'sync.triggers');
   const objectives = (): string[] => (conn.prepare('SELECT objective FROM runs ORDER BY rowid').all() as { objective: string }[]).map((row) => row.objective);
-  return { conn, session, triggers, reminders, architecture, sent, rpc, view, syncs, objectives, ticking: () => ticking };
+  return { conn, clock, blobs, session, triggers, reminders, architecture, sent, rpc, view, syncs, objectives, ticking: () => ticking };
 }
 
 test('the triggers view reads again for a trigger write or a run a trigger started, and runs no query for any other run', () => {
@@ -153,7 +161,8 @@ test('a failed baseline commit and the host’s preview_unhealthy fire their ena
   const save = (eventKind: string, enabled = true) =>
     e.rpc('triggers.save', { on: 'event', eventKind, workflowSlug: 'research', objective: `On ${eventKind}`, enabled });
   await save('baseline_failed');
-  await save('preview_unhealthy');
+  const watched = await save('preview_unhealthy') as { triggerId: TriggerId };
+  const renewed = await save('preview_unhealthy') as { triggerId: TriggerId };
   await save('release_shipped', false);
   const baseline = (commit: string, outcome: string, cwd = '.'): void => e.conn.transaction(() => {
     const { id: checkRunId } = e.conn.prepare("INSERT INTO check_runs (command, cwd, outcome, exit_code, created_at) VALUES ('npm test', ?, ?, 1, ?) RETURNING id").get(cwd, outcome, T0) as { id: number };
@@ -169,9 +178,39 @@ test('a failed baseline commit and the host’s preview_unhealthy fire their ena
   await settle();
   expect(e.objectives()).toEqual([expect.stringMatching(/^On baseline_failed[\s\S]*- commit: badc0de\n- command: game: npm test\n- exitCode: 1$/)]);
 
-  await e.session.receive({ type: 'event.internal', event: 'preview_unhealthy', detail: 'web exited with code 1', at: T0 });
-  expect(e.objectives()[1]).toMatch(/^On preview_unhealthy[\s\S]*- detail: web exited with code 1/);
+  e.clock.add(2);
+  await e.rpc('triggers.toggle', { triggerId: renewed.triggerId, enabled: false });
+  await e.rpc('triggers.toggle', { triggerId: renewed.triggerId, enabled: true });
+  await save('preview_unhealthy');
+  const page = { type: 'handoff.previews', failures: [
+    { sequence: 2, occurredAt: T0 - 1, detail: 'before subscription' },
+    { sequence: 5, occurredAt: T0 + 1, detail: 'web exited with code 1' },
+  ] };
+  const acks = () => e.sent.filter(m => m.type === 'handoff.previewsAck');
+  e.conn.db.exec(`CREATE TEMP TRIGGER reject_receipt BEFORE INSERT ON event_deliveries
+    BEGIN SELECT RAISE(ABORT, 'receipt failed'); END`);
+  await expect(e.session.receive(page)).rejects.toThrow('receipt failed');
+  expect(acks()).toEqual([]);
+  expect(e.conn.prepare('SELECT occurrence FROM domain_events').all()).toEqual([]);
+  e.conn.db.exec('DROP TRIGGER reject_receipt');
+  await e.session.receive(page);
+  await e.session.receive(page);
+  expect(acks()).toEqual(Array(2).fill({ type: 'handoff.previewsAck', through: 5 }));
+  expect(e.conn.prepare('SELECT occurrence FROM domain_events ORDER BY sequence').all()).toEqual([{ occurrence: '2' }, { occurrence: '5' }]);
+  expect(e.conn.prepare('SELECT destination FROM event_deliveries').all()).toEqual([{ destination: watched.triggerId }]);
+  const dispatcher = new EventDispatcher(e.conn, e.blobs, listeners(e.conn, e.blobs));
+  dispatcher.start();
+  await settle();
+  expect(e.objectives().slice(1)).toEqual([expect.stringMatching(/^On preview_unhealthy[\s\S]*- detail: web exited with code 1\n- at: 2026-12-10T00:30:00.001Z$/)]);
+  // A retry after retention can overlap a new crash. Only its suffix creates receipts.
+  e.conn.db.exec('DELETE FROM domain_events');
+  await e.session.receive({ ...page, failures: [...page.failures, { sequence: 8, occurredAt: T0 + 3, detail: 'x'.repeat(2048) }] });
+  expect(e.conn.prepare('SELECT occurrence FROM domain_events').all()).toEqual([{ occurrence: '8' }]);
+  expect(e.conn.prepare('SELECT count(*) AS n FROM event_deliveries').get()).toEqual({ n: 3 });
 
+  await vi.advanceTimersByTimeAsync(3); // one turn per receipt
+  await dispatcher.drain();
+  expect(e.objectives()).toHaveLength(4);
   e.triggers.start();
   expect(e.ticking()).toBe(true);
   await e.session.drain();

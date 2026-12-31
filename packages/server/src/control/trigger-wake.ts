@@ -5,7 +5,7 @@ import type { EngineSupervisor } from '../supervisor/supervisor';
 type Hints = Extract<EngineToServer, { type: 'sync.triggers' }>;
 
 interface TriggerWakeOptions {
-  readonly engines: Pick<EngineSupervisor, 'state' | 'wake' | 'wakeDue' | 'send'>;
+  readonly engines: Pick<EngineSupervisor, 'state' | 'wake' | 'wakeDue'>;
   /** Whether the project is still registered, so a removed project's hints are dropped. */
   readonly exists: (projectId: string) => boolean;
   readonly now: () => number;
@@ -30,16 +30,13 @@ export class TriggerWake {
     return this.sweeping;
   }
 
-  /**
-   * Tells the project's engine its preview turned unhealthy: at once when it runs, else only when it said a failed
-   * preview fires a trigger, waking it first, so a project with none stays asleep.
-   */
-  unhealthy(projectId: string, detail: string): void {
-    const { engines, now } = this.options;
-    const send = (): void => void engines.send(projectId, { type: 'event.internal', event: 'preview_unhealthy', detail, at: now() });
-    if (engines.state(projectId) === 'active') return send();
-    if (this.options.persistence.get(projectId)?.hasPreviewTrigger !== true) return;
-    engines.wake(projectId).then(send, (error: unknown) => {
+  /** Only nudge a sleeping subscriber. Handoffs owns the ordered payload and retries. */
+  unhealthy(projectId: string, _detail: string): void {
+    const { engines, persistence } = this.options;
+    if (engines.state(projectId) === 'active') return;
+    const hint = persistence.get(projectId);
+    if (!hint || (!hint.hasPreviewTrigger && hint.generation === null)) return;
+    engines.wake(projectId).catch((error: unknown) => {
       console.error(`relay-server: could not wake project ${projectId} for its unhealthy preview:`, error);
     });
   }

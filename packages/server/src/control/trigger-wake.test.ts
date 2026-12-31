@@ -80,11 +80,11 @@ test('a hint the engine sends while its wake is under way is kept, not cleared b
   expect(store.triggerHints.list()).toEqual(new Map([['p-a', { nextScheduleAt: NOW + 60_000, hasPreviewTrigger: true }]]));
 });
 
-test('a failed preview goes straight to a running engine, wakes a cold one only when it watches for it, and leaves any other asleep', async () => {
+test('a crash only nudges cold subscribers or projects whose last schedule is uncertain', async () => {
   const fake = engines({ 'p-a': 'active' });
-  const wakeUp = wakeOf(fake);
+  const store = controlStore({ now: NOW });
+  const wakeUp = wakeOf(fake, store);
   wakeUp.unhealthy('p-a', 'web failed');
-  expect(fake.sent).toEqual([['p-a', { type: 'event.internal', event: 'preview_unhealthy', detail: 'web failed', at: NOW }]]);
 
   wakeUp.hint('p-b', { nextScheduleAt: null, hasPreviewTrigger: false });
   wakeUp.unhealthy('p-b', 'web failed');
@@ -93,9 +93,8 @@ test('a failed preview goes straight to a running engine, wakes a cold one only 
   wakeUp.hint('p-b', { nextScheduleAt: null, hasPreviewTrigger: true });
   wakeUp.unhealthy('p-b', 'web failed');
   await fake.wake.mock.results[0]!.value;
-  expect(fake.sent).toHaveLength(2);
   expect(fake.wake.mock.calls).toEqual([['p-b']]);
-  expect(fake.sent[1]).toEqual(['p-b', { type: 'event.internal', event: 'preview_unhealthy', detail: 'web failed', at: NOW }]);
+  expect(fake.sent).toEqual([]);
 });
 
 test('restart pages tied schedules and old crashes past running engines without clearing either on wake', async () => {
@@ -119,9 +118,11 @@ test('restart pages tied schedules and old crashes past running engines without 
   expect(store.triggerHints.get('due-0')?.nextScheduleAt).toBe(NOW - 1);
   expect(store.triggerHints.get('due-1')?.generation).toEqual(expect.any(Number));
 
-  after.unhealthy('p-b', 'web failed');
-  await fake.wake.mock.results.at(-1)!.value;
-  expect(fake.sent).toEqual([['p-b', { type: 'event.internal', event: 'preview_unhealthy', detail: 'web failed', at: NOW }]]);
+  const restarted = engines({});
+  const wake = wakeOf(restarted, store);
+  wake.unhealthy('p-b', 'web failed');
+  wake.unhealthy('due-1', 'web failed');
+  expect(restarted.wake.mock.calls).toEqual([['p-b'], ['due-1']]);
 });
 
 let host: Awaited<ReturnType<typeof previewHost>> | undefined;
@@ -142,23 +143,22 @@ test('a preview turning failed is reported once, by the active check or a start 
   sidecar.failing.add('p-a');
   await Promise.all([manager.checkActive(), manager.checkActive()]);
   expect(store.previews.get('p-a')).toMatchObject({ state: 'failed' });
-  expect(fake.sent).toEqual([['p-a', { type: 'event.internal', event: 'preview_unhealthy', detail: 'web failed', at: NOW }]]);
 
   await manager.checkActive();
   await manager.status('p-a');
-  expect(fake.sent).toHaveLength(1);
+  expect(fake.sent).toEqual([]);
 
-  // The live notification cannot acknowledge the durable page. Lose its first ACK and replay the same occurrence.
+  // Lose the first ACK and replay the same occurrence.
   const sequence = store.previews.failed()[0]!.failureOccurrence;
   const handoffs = new Handoffs({ pending: store.pendingHandoffs, engines: fake, diagnose: vi.fn() });
   const page = ['p-a', { type: 'handoff.previews', failures: [{ sequence, occurredAt: clock.now, detail: 'web failed' }] }];
   await handoffs.sweep();
-  expect(fake.sent[1]).toEqual(page);
+  expect(fake.sent[0]).toEqual(page);
   clock.now += 30_000;
   await handoffs.sweep();
-  expect(fake.sent[2]).toEqual(page);
+  expect(fake.sent[1]).toEqual(page);
   handoffs.receiveHandoff('p-a', { type: 'handoff.previewsAck', through: sequence });
   clock.now += 60_000;
   await handoffs.sweep();
-  expect(fake.sent).toHaveLength(3);
+  expect(fake.sent).toHaveLength(2);
 });
