@@ -18,14 +18,19 @@ vi.mock('pdfjs-dist', () => {
     GlobalWorkerOptions: { workerSrc: '' },
     getDocument: (options: { url: string; disableAutoFetch?: boolean; disableStream?: boolean }) => {
       pdf.opened.push(options);
-      return { promise: Promise.resolve({ numPages: 2, getPage: () => Promise.resolve(page) }), destroy: () => Promise.resolve() };
+      return { promise: Promise.resolve({ numPages: 12, getPage: () => Promise.resolve(page) }), destroy: () => Promise.resolve() };
     },
   };
 });
 
 // jsdom lays nothing out: a scroller shows 600 px, and a scroll moves it where it was asked to and says so
 vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
-vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100);
+vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+  if (this.getAttribute('aria-label') === 'Pages') return 600;
+  const canvas = this.firstElementChild;
+  if (canvas instanceof HTMLCanvasElement) return 16 + 900 * Number.parseFloat(canvas.style.width) / 100;
+  return 100;
+});
 vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
   return Number.parseFloat((this.firstElementChild as HTMLElement | null)?.style.height ?? '') || 0;
 });
@@ -183,6 +188,53 @@ test('PDF zoom leaves plain wheel and one finger free to scroll and redraws page
   } finally {
     act(() => root.unmount());
     vi.useRealTimers();
+  }
+});
+
+test('reset keeps the same passage visible across resized PDF pages', async () => {
+  // During scrolling the virtualizer measures newly mounted rows through ResizeObserver.
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private readonly resize: (entries: Partial<ResizeObserverEntry>[]) => void) {}
+    observe(target: HTMLElement) {
+      if (target.getAttribute('role') !== 'listitem') return;
+      queueMicrotask(() => this.resize([{ target, borderBoxSize: [{ blockSize: target.offsetHeight, inlineSize: 600 }] }]));
+    }
+    unobserve() {}
+    disconnect() {}
+  });
+  const root = open('pdf', 'spec.pdf');
+  await settle();
+  const pages = dialog()!.querySelector<HTMLElement>('[aria-label="Pages"]')!;
+  const scroll = async (top: number) => {
+    await act(async () => pages.scrollTo({ top }));
+  };
+  const passage = (number: number, offset: number) => {
+    const row = pages.querySelector<HTMLElement>(`[aria-label="Page ${number}"]`)?.parentElement;
+    expect(row).toBeTruthy();
+    const start = Number.parseFloat(row!.style.transform.slice('translateY('.length));
+    expect(pages.scrollTop - start).toBeCloseTo(8 + offset);
+    expect(pages.scrollTop - start).toBeLessThan(row!.offsetHeight);
+  };
+  try {
+    for (let i = 0; i < 7; i++) act(() => button('Zoom in')!.click());
+    expect(percent()).toBe('400%');
+    await scroll(8 + 2800);
+    passage(1, 2800);
+    await act(async () => button('Reset')!.click());
+    passage(1, 700);
+    // Visit enough rows for the first pages to leave the mounted range.
+    for (let i = 1; i <= 4; i++) await scroll(i * 916 + 8 + 100);
+    passage(5, 100);
+    await act(async () => button('Zoom in')!.click());
+    passage(5, 125);
+    await act(async () => button('Reset')!.click());
+    passage(5, 100);
+    await scroll(pages.scrollTop + 916);
+    passage(6, 100);
+    await scroll(pages.scrollTop - 2 * 916);
+    passage(4, 100);
+  } finally {
+    act(() => root.unmount());
   }
 });
 

@@ -386,6 +386,7 @@ function PdfView({ url }: { readonly url: string }) {
 }
 
 const PAGE_PX = 1100;
+const PAGE_INSET = 8;
 
 const PDF_MIN = 0.5;
 const PDF_MAX = 4;
@@ -404,8 +405,42 @@ function PdfPages({ doc }: { readonly doc: PDFDocumentProxy }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
   const currentZoom = useEffectEvent(() => zoom);
-  const virtualizer = useVirtualizer({ count: doc.numPages, getScrollElement: () => scroller.current, estimateSize: () => PAGE_PX, overscan: 1 });
+  // Keep unscaled content heights so even pages outside the mounted range resize with the document.
+  const heights = useMemo(() => new Map<number, number>(), [doc]);
+  const anchor = useRef<{ index: number; offset: number } | null>(null);
+  const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
+    count: doc.numPages,
+    getScrollElement: () => scroller.current,
+    estimateSize: index => (heights.get(index) ?? PAGE_PX) * zoom + 2 * PAGE_INSET,
+    measureElement: (element, entry) => {
+      const size = entry?.borderBoxSize[0]?.blockSize ?? element.offsetHeight;
+      const index = Number(element.dataset.index);
+      heights.set(index, (size - 2 * PAGE_INSET) / zoom);
+      return size;
+    },
+    overscan: 1,
+  });
   const rows = virtualizer.getVirtualItems();
+
+  function changeZoom(next: number | ((current: number) => number)) {
+    if (typeof next === 'number' && pdfZoom(next) === zoom && !anchor.current) return;
+    const top = scroller.current!.scrollTop;
+    const row = virtualizer.getVirtualItemForOffset(top);
+    if (row && top > 0 && !anchor.current) {
+      anchor.current = { index: row.index, offset: (top - row.start - PAGE_INSET) / zoom };
+    }
+    virtualizer.measure();
+    setZoom(current => pdfZoom(typeof next === 'number' ? next : next(current)));
+  }
+  const gestureZoom = useEffectEvent(changeZoom);
+
+  useLayoutEffect(() => {
+    const saved = anchor.current;
+    if (!saved) return;
+    anchor.current = null;
+    const start = virtualizer.getOffsetForIndex(saved.index, 'start')?.[0];
+    if (start !== undefined) virtualizer.scrollToOffset(start + PAGE_INSET + saved.offset * zoom);
+  });
 
   useEffect(() => {
     const element = scroller.current!;
@@ -413,7 +448,7 @@ function PdfPages({ doc }: { readonly doc: PDFDocumentProxy }) {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       const factor = wheelZoomFactor(event.deltaY, event.deltaMode);
-      setZoom(current => pdfZoom(current * factor));
+      gestureZoom(current => current * factor);
     };
     // Always measure from the start, even after the fingers pass a zoom limit.
     let start: ReturnType<typeof touchPair> = null;
@@ -428,7 +463,7 @@ function PdfPages({ doc }: { readonly doc: PDFDocumentProxy }) {
       if (!to) return;
       event.preventDefault();
       const view = { zoom: startZoom, pan: { x: 0, y: 0 } };
-      setZoom(pdfZoom(pinchStep(view, start.a, start.b, to.a, to.b).zoom));
+      gestureZoom(pinchStep(view, start.a, start.b, to.a, to.b).zoom);
     };
     const listeners = new AbortController();
     const { signal } = listeners;
@@ -443,16 +478,16 @@ function PdfPages({ doc }: { readonly doc: PDFDocumentProxy }) {
   return (
     <>
       <div role="group" aria-label="Zoom" className="flex shrink-0 items-center justify-center gap-1 border-b border-hairline bg-sidebar py-1.5 pointer-coarse:gap-3">
-        <IconButton size="sm" label="Zoom out" icon="minus" disabled={zoom <= PDF_MIN} onClick={() => setZoom(pdfZoom(zoom / 1.25))} />
+        <IconButton size="sm" label="Zoom out" icon="minus" disabled={zoom <= PDF_MIN} onClick={() => changeZoom(zoom / 1.25)} />
         <span className="w-11 text-center text-xs tabular-nums">{Math.round(zoom * 100)}%</span>
-        <IconButton size="sm" label="Zoom in" icon="plus" disabled={zoom >= PDF_MAX} onClick={() => setZoom(pdfZoom(zoom * 1.25))} />
-        <IconButton size="sm" label="Reset" icon="rotate-ccw" onClick={() => setZoom(1)} />
+        <IconButton size="sm" label="Zoom in" icon="plus" disabled={zoom >= PDF_MAX} onClick={() => changeZoom(zoom * 1.25)} />
+        <IconButton size="sm" label="Reset" icon="rotate-ccw" onClick={() => changeZoom(1)} />
       </div>
       <div ref={scroller} role="list" aria-label="Pages" className="min-h-0 flex-1 overflow-auto bg-sidebar" style={{ touchAction: 'pan-x pan-y' }}>
         <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
           {rows.map((row) => (
-            <div key={row.key} role="listitem" data-index={row.index} ref={virtualizer.measureElement} className="absolute left-0 w-full p-2" style={{ transform: `translateY(${row.start}px)` }}>
-              <PdfPage doc={doc} number={row.index + 1} zoom={zoom} />
+            <div key={row.key} role="listitem" data-index={row.index} ref={virtualizer.measureElement} className="absolute left-0 w-full" style={{ padding: PAGE_INSET, transform: `translateY(${row.start}px)` }}>
+              <PdfPage doc={doc} number={row.index + 1} zoom={zoom} estimatedHeight={row.size - 2 * PAGE_INSET} />
             </div>
           ))}
         </div>
@@ -461,7 +496,12 @@ function PdfPages({ doc }: { readonly doc: PDFDocumentProxy }) {
   );
 }
 
-function PdfPage({ doc, number, zoom }: { readonly doc: PDFDocumentProxy; readonly number: number; readonly zoom: number }) {
+function PdfPage({ doc, number, zoom, estimatedHeight }: {
+  readonly doc: PDFDocumentProxy;
+  readonly number: number;
+  readonly zoom: number;
+  readonly estimatedHeight: number;
+}) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [baseWidth, setBaseWidth] = useState<number>();
   const [error, setError] = useState<string | null>(null);
@@ -498,7 +538,12 @@ function PdfPage({ doc, number, zoom }: { readonly doc: PDFDocumentProxy; readon
   }, [doc, number, zoom]);
   return error === null ? (
     <canvas ref={canvas} aria-label={`Page ${number}`} className="mx-auto block h-auto bg-white shadow-sm"
-      style={{ width: `${zoom * 100}%`, maxWidth: baseWidth === undefined ? '100%' : baseWidth * zoom }} />
+      style={{
+        width: `${zoom * 100}%`,
+        maxWidth: baseWidth === undefined ? '100%' : baseWidth * zoom,
+        // A newly mounted canvas has a default 2:1 aspect ratio until the page loads.
+        height: baseWidth === undefined ? estimatedHeight : undefined,
+      }} />
   ) : (
     <p role="alert" className="text-center text-sm text-destructive">
       Page {number} could not be drawn: {error}
