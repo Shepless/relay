@@ -45,22 +45,25 @@ function text(side: Input['changes'][number]['after']) {
 
 // Treat each protected span as one unit so two calls with a shared prefix
 // cannot splice together. Keep nested hits independently and in source order.
-// A `;` outside parentheses ends a statement; one inside is a loop-header slot.
+// A `;` directly inside parentheses is a loop-header slot; any other `;`,
+// including one in a block nested inside a call's parentheses, ends a statement.
+const openers: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
 function units(source: Source, outside: Rules) {
   const result: { key: string; hit?: Hit; terminator?: true }[] = [];
-  const depths: number[] = [];
-  let depth = 0;
+  const header: boolean[] = [];
+  const stack: string[] = [];
   for (const token of source.tokens) {
-    if (token === ')' && depth) depth--;
-    depths.push(depth);
-    if (token === '(') depth++;
+    const opener = openers[token];
+    if (opener && stack.at(-1) === opener) stack.pop();
+    header.push(stack.at(-1) === '(');
+    if (token === '(' || token === '[' || token === '{') stack.push(token);
   }
   let cursor = 0;
   let remaining = 8 * 1024 * 1024;
   function context(end: number) {
     while (cursor < end) {
       const token = source.tokens[cursor];
-      result.push(token === ';' && !depths[cursor] ? { key: 'token:;', terminator: true } : { key: 'token:' + token });
+      result.push(token === ';' && !header[cursor] ? { key: 'token:;', terminator: true } : { key: 'token:' + token });
       cursor++;
     }
   }
