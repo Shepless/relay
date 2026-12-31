@@ -1173,9 +1173,9 @@ describe('liveAdapters', () => {
   }
 
   test.each([
-    ['test -f m.txt -a -f other.txt', /^Milestone "M1.*" landed on the target branch \(commits [0-9a-f]{12}\.\.[0-9a-f]{12}\)\.$/],
-    ['false', /^Landing milestone "M1.*" failed: Tests failed after rebasing/],
-  ])('an async direct landing answers at once and mails Lead how it ended (check `%s`)', async (check, outcome) => {
+    ['test -f m.txt -a -f other.txt', 'succeeded', /^Landed on the target branch \(commits [0-9a-f]{12}\.\.[0-9a-f]{12}\)\.$/],
+    ['false', 'failed', /^Landing failed: Tests failed after rebasing/],
+  ])('an async direct landing answers at once and records %s quietly', async (check, status, outcome) => {
     const github = fakeGitHub(args => args.startsWith('pr list --state all') ? { ok: false, reason: 'offline' } : undefined);
     const { e } = await milestoneToLand(check, github.run, true, { s1: 'docs', s2: 'docs' });
     addOrigin(join(e.repo, '..'), e.repo);
@@ -1185,17 +1185,22 @@ describe('liveAdapters', () => {
     expect(await rpc(e, 'release.landMilestone', { milestoneId: M1 as never, async: true })).toEqual(started);
     expect(await rpc(e, 'release.landMilestone', { milestoneId: M1 as never, async: true })).toEqual(started);
     expect(e.mailed).toEqual([]);
-    await until(() => e.mailed.length > 0, true);
+    const joined = rpc(e, 'release.landMilestone', { milestoneId: M1 as never });
+    if (status === 'failed') await expect(joined).rejects.toThrow('Tests failed after rebasing');
+    else await joined;
 
-    expect(e.mailed).toEqual(['lead']);
-    expect(e.conn.prepare('SELECT recipient_session_id AS recipient, kind, body FROM agent_mail').all())
-      .toEqual([{ recipient: 'lead', kind: 'report', body: expect.stringMatching(outcome) as string }]);
+    expect(e.conn.prepare('SELECT landing_status AS status, landing_message AS message FROM milestones WHERE id = ?').get(M1))
+      .toEqual({ status, message: expect.stringMatching(outcome) as string });
+    expect(e.mailed).toEqual([]);
+    expect(e.conn.prepare('SELECT 1 FROM agent_mail').all()).toEqual([]);
   });
 
-  test('an async direct landing with no Lead chat to mail answers its outcome itself', async () => {
+  test('a direct landing can detach from a running request without a Lead chat', async () => {
     const { e } = await milestoneToLand('false', undefined, false);
-
-    await expect(rpc(e, 'release.landMilestone', { milestoneId: M1 as never, async: true })).rejects.toThrow('Tests failed after rebasing');
+    const joined = e.pipeline.handlers['release.landMilestone']({ milestoneId: M1 as never });
+    await expect(e.pipeline.handlers['release.landMilestone']({ milestoneId: M1 as never, async: true })).resolves.toMatchObject({ started: true });
+    await expect(joined).rejects.toThrow('Tests failed after rebasing');
+    expect(e.conn.prepare('SELECT landing_status FROM milestones WHERE id = ?').get(M1)).toEqual({ landing_status: 'failed' });
   });
 
   test('an async landing as a pull request answers its URL at once, also to a call that asked for a direct one meanwhile', async () => {
