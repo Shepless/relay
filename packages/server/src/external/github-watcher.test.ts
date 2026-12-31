@@ -7,7 +7,11 @@ import { EngineSupervisor, LeaseArbiter, type EngineChild } from '../index';
 import { GithubWatcher, type GithubWatcherOptions, type RunGh } from './github-watcher';
 
 const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(`../../../contract/src/fixtures/github/${name}.json`, import.meta.url), 'utf8'));
-const BATCH = fixture('pr-status-batch') as { data: { repository: Record<string, { headRefOid: string } | null> } };
+interface StatusFixture {
+  headRefOid: string;
+  commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: unknown[] } } } }[] };
+}
+const BATCH = fixture('pr-status-batch') as { data: { repository: Record<string, StatusFixture | null> } };
 const DETAIL = fixture('pr-detail');
 const RATE_LIMITED = fixture('rate-limited');
 const MIN = 60_000;
@@ -219,25 +223,35 @@ function nudging(instant: string[] = [], announce?: (projectId: string) => void)
   return { ...t, timers, settled, statuses: () => t.calls.filter((c) => c === 'status').length };
 }
 
-test('a burst of webhooks is read once after a quiet second or at most five seconds, then once more 20 seconds later', async () => {
+test('a burst of webhooks is read once after a quiet second or at most five seconds, then catches delayed CI at five seconds and checks once more at twenty', async () => {
   const t = nudging();
   await t.watcher.tick(); // first sight is also a nudged read, so its own follow-up is pending
   await t.timers.advance(20_000);
   t.calls.length = 0;
+  const stale = structuredClone(BATCH);
+  stale.data.repository.pr15247!.commits.nodes[0]!.commit.statusCheckRollup.contexts.nodes.length = 0;
+  t.setStatus(stale);
   for (let i = 0; i < 6; i++) { t.watcher.nudge(TARGET); await t.timers.advance(400); }
   expect(t.statuses()).toBe(0);
   await t.timers.advance(600); // the quiet window ends: one read for all six
   expect(t.statuses()).toBe(1);
-  await t.timers.advance(19_999);
+  const failed = () => t.store.githubPulls.listActiveAlerts().some((alert) => alert.kind === 'ci');
+  expect(failed()).toBe(false);
+  t.setStatus(BATCH);
+  await t.timers.advance(4_999);
   expect(t.statuses()).toBe(1);
   await t.timers.advance(1); // the follow-up timer itself reads again
   expect(t.statuses()).toBe(2);
+  expect(failed()).toBe(true);
+  await t.timers.advance(15_000);
+  expect(t.statuses()).toBe(3);
+  expect(t.store.githubPulls.listDue(t.clock.now + 2 * MIN - 1, 10)).toEqual([]);
 
   // nudges every 0.9s never leave a quiet second, so the cap reads them 5s after the first
   for (let i = 0; i < 6; i++) { t.watcher.nudge(TARGET); await t.timers.advance(i === 5 ? 499 : 900); }
-  expect(t.statuses()).toBe(2);
-  await t.timers.advance(1);
   expect(t.statuses()).toBe(3);
+  await t.timers.advance(1);
+  expect(t.statuses()).toBe(4);
 });
 
 test('overlapping nudged checks each get their own 20-second follow-up', async () => {
@@ -251,11 +265,13 @@ test('overlapping nudged checks each get their own 20-second follow-up', async (
   await t.timers.advance(10_000);
   t.watcher.nudge({ ...TARGET, prNumbers: [15453] });
   await t.timers.advance(1_000); // 15453 read 11s later
-  expect(t.statuses()).toBe(2);
-  await t.timers.advance(9_000);
-  expect(t.statuses()).toBe(3); // 15247's follow-up
+  expect(t.statuses()).toBe(3);
+  await t.timers.advance(5_000);
+  expect(t.statuses()).toBe(4);
+  await t.timers.advance(4_000);
+  expect(t.statuses()).toBe(5); // 15247's follow-up
   await t.timers.advance(11_000);
-  expect(t.statuses()).toBe(4); // 15453's follow-up, on time rather than at the next 30-second tick
+  expect(t.statuses()).toBe(6); // 15453's follow-up, on time rather than at the next 30-second tick
 });
 
 test('a nudge that lands while a read is under way makes one more read', async () => {

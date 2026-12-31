@@ -50,11 +50,11 @@ test('a hook is registered, found by repository or GitHub id, verified once and 
   hooks.saveSynced('o/r', hook(7));
   expect(hooks.get('o/r')?.state).toBe('verified');
 
-  // within a minute: no write; after: the timestamp moves, still silent
-  hooks.markDelivered(7, 2000 + 59_999);
+  // within five seconds: no write; after: the timestamp moves, still silent
+  hooks.markDelivered(7, 2000 + 4_999);
   expect(hooks.get('o/r')?.lastDeliveryAt).toBe(2000);
-  hooks.markDelivered(7, 2000 + 60_000);
-  expect(hooks.get('o/r')?.lastDeliveryAt).toBe(62_000);
+  hooks.markDelivered(7, 2000 + 5_000);
+  expect(hooks.get('o/r')?.lastDeliveryAt).toBe(7_000);
   expect(told()).toEqual([]);
 
   // a problem drops a verified hook back to registered, keeping its secret

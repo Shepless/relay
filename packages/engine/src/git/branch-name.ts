@@ -35,9 +35,10 @@ export function slugifyBranchText(text: string, maxLen = 40): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+/, '')
-    .slice(0, maxLen)
     .replace(/-+$/, '');
-  return slug === '' ? 'work' : slug;
+  if (slug.length <= maxLen) return slug || 'work';
+  const boundary = slug.lastIndexOf('-', maxLen);
+  return slug.slice(0, boundary < 0 ? maxLen : boundary) || 'work';
 }
 
 /** A title often starts with its own ticket or milestone key; drop it so the branch does not say it twice. */

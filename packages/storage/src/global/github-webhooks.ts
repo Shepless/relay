@@ -1,7 +1,7 @@
 import type { SqlConnection } from '../migrations/runner';
 
 /** Healthy deliveries rewrite `last_delivery_at` at most this often, so a busy repository does not churn the database. */
-const DELIVERY_WRITE_INTERVAL_MS = 60_000;
+const DELIVERY_WRITE_INTERVAL_MS = 5_000;
 const CONNECTED_PAGE_DEFAULT = 50;
 const CONNECTED_PAGE_MAX = 200;
 /** Same case folding as `github_pulls`: GitHub repository names are case-insensitive. */
@@ -197,7 +197,7 @@ export class GithubWebhooksStore {
 
   /**
    * A signed delivery arrived on this hook. The first one verifies it (announced); later ones only refresh the timestamp, and
-   * at most once a minute. False when no row has this hook id.
+   * at most once every five seconds. False when no row has this hook id.
    */
   markDelivered(hookId: number, now: number): boolean {
     return this.conn.transaction(() => {

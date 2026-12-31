@@ -20,6 +20,10 @@ test('branch-name-formatting: every kind of work gets a clean, valid, unprefixed
   expect(slugifyBranchText('  Fïx the *Login*… page.lock ')).toBe('fix-the-login-page');
   expect(slugifyBranchText('日本語')).toBe('work');
   expect(slugifyBranchText('a'.repeat(60)).length).toBe(40);
+  const title = 'mention-live-buffering-placeholder-in-project-readme';
+  expect(formatSliceBranch({ title })).toBe('quick/mention-live-buffering-placeholder-in');
+  expect(formatMilestoneBranch({ title, milestoneCode: 'M81', fallbackId: 'x' })).toBe('M81/mention-live-buffering-placeholder-in');
+  expect(slugifyBranchText('one two three', 7)).toBe('one-two');
   const names = [
     formatMilestoneBranch({ milestoneCode: 'M81', title: 'M81: Branch names', fallbackId: 'abcdef123456' }),
     formatMilestoneBranch({ title: 'Branch names', fallbackId: 'abcdef123456' }),

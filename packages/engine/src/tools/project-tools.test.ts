@@ -260,7 +260,7 @@ test('chat reads a pipeline step\'s session as a chat, and refuses to send to, s
 });
 
 test('relay_health uses watchdog deadlines and reports orphaned processes, stuck turns, unscheduled active slices, leaked worktrees, open runs, and mediaTools', async () => {
-  const { conn, repo, recordsDir, worktrees } = project();
+  const { conn, root, repo, recordsDir, worktrees } = project();
   const at = 100 * 86_400_000;
   const mediaTools = { ffmpeg: true, ffprobe: false, transcriber: 'whisper' };
   const hostCall: HostCall = async () => ({ version: '3.0.0', uptimeMs: 1, updateAvailable: null, diskFreeBytes: 1, mediaTools });
@@ -296,6 +296,8 @@ test('relay_health uses watchdog deadlines and reports orphaned processes, stuck
       ('sess-ended', 'done-disp', 1, 'user', 'running', ${at - 10_000}, ${at - 10_000}),
       ('sess-orphan-turn', NULL, 1, 'user', 'running', ${at - 25 * 60_000}, ${at - 25 * 60_000}),
       ('sess-short-wall', 'short-wall', 1, 'user', 'running', ${at - 6 * 60_000}, ${at - 6 * 60_000});
+    UPDATE milestones SET branch_name = 'M2/web' WHERE id = '${M2}';
+    UPDATE milestones SET branch_name = 'M1/engine', pr_number = 7, pr_state = 'open' WHERE id = '${M1}';
     -- Build worktrees: ended run and missing path are leaked; existing path and in-progress 'creating' worktree are healthy.
     INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES
       ('wt-healthy', 'run-open', 'build', '${repo}', 'relay/ok', 'abc', 'active', 1),
@@ -303,7 +305,9 @@ test('relay_health uses watchdog deadlines and reports orphaned processes, stuck
       ('wt-ended', 'run-ended', 'build', '${recordsDir}', 'relay/old', 'abc', 'active', 3),
       ('wt-missing', 'run-open', 'build', '${join(repo, 'no-such-dir')}', 'relay/gone', 'abc', 'active', 4),
       -- an idle pairing workspace has no run and is not a leak
-      ('pair-sess-live', NULL, 'build', '${join(repo, 'pair-dir')}', 'pair/sess-live', 'abc', 'active', 5);
+      ('pair-sess-live', NULL, 'build', '${join(repo, 'pair-dir')}', 'pair/sess-live', 'abc', 'active', 5),
+      ('milestone-${M1}', NULL, 'build', '${root}', 'M1/engine', 'abc', 'ready', 6),
+      ('milestone-${M2}', NULL, 'build', '${join(repo, 'missing-milestone')}', 'M2/web', 'abc', 'ready', 7);
     INSERT INTO worktree_sessions (session_id, created_at) VALUES ('sess-live', 1);
   `);
   await expect(call(tools, 'git_tidy', { action: 'remove_copy', copyId: 'pair-sess-live' })).rejects.toThrow('pairing workspace');
@@ -327,6 +331,7 @@ test('relay_health uses watchdog deadlines and reports orphaned processes, stuck
     leakedWorktrees: [
       { id: 'wt-ended', reason: 'ended_run' },
       { id: 'wt-missing', reason: 'missing_path' },
+      { id: `milestone-${M2}`, reason: 'missing_path' },
     ],
     // 'expired' and 'short-wall' started together: the higher rowid ('short-wall', a step with no runner/model/effort) wins.
     openRuns: [{ id: 'run-open', sliceId: S1, activeDispatches: 3, currentDispatch: { step: 'verify', runner: null, model: null, effort: null, startedAt: at - 6 * 60_000, elapsedMs: 6 * 60_000 } }],
@@ -334,11 +339,16 @@ test('relay_health uses watchdog deadlines and reports orphaned processes, stuck
   });
 
   conn.db.exec(`
+    UPDATE milestones SET archived_at = 2 WHERE id = '${M1}';
+    UPDATE milestones SET branch_name = NULL WHERE id = '${M2}';
     UPDATE step_dispatches SET config_json = json_set(config_json, '$.timeoutMs', NULL) WHERE id = 'patient';
     UPDATE step_dispatches SET runner_kind = 'codex', model_id = 'gpt-x', effort = 'high' WHERE id = 'expired';
     UPDATE step_dispatches SET ended_at = ${at} WHERE id = 'short-wall';
   `);
   const updated = await call(tools, 'relay_health') as { openRuns: { currentDispatch: unknown }[]; stuckTurns: { sessionId: string }[] };
+  expect(updated).toMatchObject({ leakedWorktrees: expect.arrayContaining([
+    { id: `milestone-${M1}`, reason: 'no_run' }, { id: `milestone-${M2}`, reason: 'no_run' },
+  ].map((row) => expect.objectContaining(row))) });
   expect(updated.stuckTurns.map((turn) => turn.sessionId)).not.toContain('sess-live');
   expect(updated.openRuns[0]?.currentDispatch).toEqual({ step: 'review', runner: 'codex', model: 'gpt-x', effort: 'high', startedAt: at - 6 * 60_000, elapsedMs: 6 * 60_000 });
   conn.db.exec(`UPDATE step_dispatches SET ended_at = ${at} WHERE id IN ('patient', 'expired')`);
