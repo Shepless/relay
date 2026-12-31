@@ -9,6 +9,7 @@ import { migrate, openProjectDatabase, PROJECT_MIGRATIONS, readOnboarding, write
 import { count, migratedProjectDb, seedPrimaryLead, seedProject } from './fixture';
 
 const TABLES = [
+  'engineering_standards', 'code_owners',
   ...['milestones', 'slices', 'slice_dependencies', 'slice_checklist', 'acceptance_checks'],
   ...['runs', 'step_dispatches', 'pipeline_runtime', 'pipeline_events', 'domain_events', 'event_deliveries'],
   ...['sessions', 'primary_lead_required', 'turns', 'items', 'item_blobs', 'agent_mail'],
@@ -95,6 +96,7 @@ test('project.db migrates once, idempotently, into strict tables and one FTS5 in
     { version: 62, name: 'primary_lead' },
     { version: 63, name: 'delivery_occurrences' },
     { version: 64, name: 'work_binding' },
+    { version: 65, name: 'engineering_guardrails' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
