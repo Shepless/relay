@@ -1,8 +1,5 @@
-// A v2 project's set-up, read once and written into a v3 project, shared by the full migration (`migrateV2ToV3`), the
-// preview import (`importV2Setup`) and the `--setup-only` backfill: the app's and the project's house rules, the project
-// check, the release recipe and settings, and the run and build recipes. v2 is only read: its store is attached
-// `mode=ro` on a connection of its own.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+// Full migration, preview import and setup-only backfill share this read-only v2 setup reader.
+import { existsSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import type { SqlConnection } from '../migrations/runner';
@@ -27,7 +24,6 @@ export interface SetupLines {
 
 /** The v2 project's settings carried, all read before anything is written. */
 export interface V2ProjectSetup {
-  readonly rules: string | null;
   /** The project check; null when v2 has none. */
   readonly check: string | null;
   readonly byItself: boolean | null;
@@ -41,14 +37,14 @@ export interface V2ProjectSetup {
 /** v2 store tables only the set-up reads (each optional: an older v2 store may lack it). */
 export const SETUP_TABLES = ['baselines', 'project_state'] as const;
 
-/** The consent key an import is recorded under; `roadmap.rules` reads it as `importedFromV2At`. */
+/** The consent key recording the import time. */
 const PROVENANCE = 'import:v2';
 const UPSERT_CONSENT = `INSERT INTO standing_consents (key, label, value, created_at) VALUES (?, ?, ?, ?)
   ON CONFLICT (key) DO UPDATE SET label = excluded.label, value = excluded.value`;
 const INSERT_CONSENT = `INSERT INTO standing_consents (key, label, value, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING`;
 const FORGET_CONSENT = 'DELETE FROM standing_consents WHERE key = ?';
 const HAS_CONSENT = 'SELECT EXISTS (SELECT 1 FROM standing_consents WHERE key = ?) AS held';
-const SETTINGS_ROW = `SELECT house_rules, release_target, release_by_itself, merge_pull_requests, release_policy, delivery_mode
+const SETTINGS_ROW = `SELECT release_target, release_by_itself, merge_pull_requests, release_policy, delivery_mode
   FROM project_settings WHERE id = 1`;
 /** v2 keeps one release recipe per project root (`release.recipe:<root>`); the newest saved is the project's. */
 const V2_RECIPE = "SELECT json FROM v2.project_state WHERE key >= 'release.recipe:' AND key < 'release.recipe;' ORDER BY at DESC LIMIT 1";
@@ -67,6 +63,8 @@ const READ_AS = {
   merge_pull_requests: { column: 'delivery_mode', on: 'pull_request', off: 'direct' },
 } as const;
 
+type SetupColumn = keyof typeof READ_AS | 'release_target';
+
 /** What v2's store holds for the set-up: its release recipe and its baseline's recipe (when one is proven). */
 interface V2Store {
   readonly recipe: string | undefined;
@@ -75,25 +73,11 @@ interface V2Store {
 
 /** The v3 project's settings row, as `fillMissing` reads it. */
 interface SettingsRow {
-  house_rules: string | null;
   release_target: string | null;
   release_by_itself: number;
   merge_pull_requests: number;
   release_policy: string;
   delivery_mode: string;
-}
-
-/**
- * Copies the v2 app house rules (`<v2Home>/rules.md`) to `<v3Home>/rules.md`; `fillMissing` keeps a v3 file already
- * there.
- */
-export function migrateAppRules(v2Home: string, v3Home: string, mode: SetupMode, lines: SetupLines): void {
-  const file = join(v2Home, 'rules.md');
-  if (!existsSync(file)) return void lines.skipped.push('app house rules (v2 has none)');
-  const target = join(v3Home, 'rules.md');
-  if (mode === 'fillMissing' && existsSync(target)) return void lines.skipped.push('app house rules (v3 already has them)');
-  writeFileSync(target, readFileSync(file, 'utf8'));
-  lines.copied.push('app house rules');
 }
 
 /**
@@ -103,14 +87,13 @@ export function migrateAppRules(v2Home: string, v3Home: string, mode: SetupMode,
 export function readV2ProjectSetup(v2Project: string, lines: SetupLines): V2ProjectSetup {
   const records = join(v2Project, 'records');
   const store = join(v2Project, 'relay.db');
-  const rulesFile = join(records, 'rules.md');
-  const rules = existsSync(rulesFile) ? readFileSync(rulesFile, 'utf8') : null;
   const { recipe, baseline } = existsSync(store) ? readStore(store) : { recipe: undefined, baseline: undefined };
   const { byItself, pullRequests } = settingsFlags(readJson<Record<string, unknown>>(join(records, 'settings.json'), {}), lines);
   const run = readJson<Record<string, unknown> | null>(join(records, 'run.json'), null);
-  const common = { rules, byItself, pullRequests, recipe, run };
+  const common = { byItself, pullRequests, recipe, run };
   if (baseline !== undefined) return { ...common, check: typeof baseline['test'] === 'string' ? baseline['test'] : null, build: baseline };
-  const check = rules === null ? null : checkCommand(rules);
+  const rulesFile = join(records, 'rules.md');
+  const check = existsSync(rulesFile) ? checkCommand(readFileSync(rulesFile, 'utf8')) : null;
   const copies = copiesOf(readJson<Record<string, unknown> | null>(join(records, 'worktrees.json'), null), lines);
   const build = copies === null && check === null ? null : { ...copies, ...(check === null ? {} : { test: check }) };
   return { ...common, check, build };
@@ -129,24 +112,16 @@ export function writeV2ProjectSetup(conn: SqlConnection, setup: V2ProjectSetup, 
   // closes only the former; each flag written is recorded under its own `import:v2:<flag>` key.
   const flagImported = (column: string): boolean => held(`${PROVENANCE}:${column}`) || (column === 'release_by_itself' && held(PROVENANCE));
   /** A column is open while v3 holds NULL; a flag only before its import, while it and the column it is read as are default. */
-  const unset = (column: keyof SettingsRow): boolean => {
-    if (column !== 'release_by_itself' && column !== 'merge_pull_requests') return current[column] === null;
+  const unset = (column: SetupColumn): boolean => {
+    if (column === 'release_target') return current[column] === null;
     const read = READ_AS[column];
     return !flagImported(column) && current[column] === 0 && current[read.column] === read.off;
   };
-  /**
-   * One setting: `value` undefined when v2 lacks it (replace then clears a `clearable` one), else written when the
-   * mode lets it be. A 0/1 flag has no "unset", hence `unset`; the column it is read as is written with it.
-   */
-  const apply = (column: keyof SettingsRow, value: string | number | null | undefined, clearable: boolean, copied: string, missing: string): void => {
-    const set = (to: string | number | null): void => void conn.prepare(`UPDATE project_settings SET ${column} = ? WHERE id = 1`).run(to);
-    if (value === undefined) {
-      if (!fill && clearable) set(null);
-      return void lines.skipped.push(missing);
-    }
+  const apply = (column: SetupColumn, value: string | number | undefined, copied: string, missing: string): void => {
+    if (value === undefined) return void lines.skipped.push(missing);
     if (fill && !unset(column)) return void lines.skipped.push(`${copied} (v3 already has it)`);
-    set(value);
-    if (column === 'release_by_itself' || column === 'merge_pull_requests') {
+    conn.prepare(`UPDATE project_settings SET ${column} = ? WHERE id = 1`).run(value);
+    if (column !== 'release_target') {
       const read = READ_AS[column];
       conn.prepare(`UPDATE project_settings SET ${read.column} = ? WHERE id = 1`).run(value === 1 ? read.on : read.off);
       conn.prepare(UPSERT_CONSENT).run(`${PROVENANCE}:${column}`, `Imported ${column} from v2`, String(at), at);
@@ -155,11 +130,10 @@ export function writeV2ProjectSetup(conn: SqlConnection, setup: V2ProjectSetup, 
   };
   const flag = (value: boolean | null): number | undefined => (value === null ? undefined : Number(value));
 
-  apply('house_rules', setup.rules ?? undefined, true, 'project house rules', 'project house rules (v2 has none)');
   applyCheck(conn, setup.check, fill, lines);
-  apply('release_by_itself', flag(setup.byItself), false, 'release by itself', 'release by itself (v2 leaves it unset)');
-  apply('merge_pull_requests', flag(setup.pullRequests), false, 'merge pull requests', 'merge pull requests (v2 leaves it unset)');
-  apply('release_target', setup.recipe, false, setup.recipe === '{"kind":"none"}' ? 'release recipe (none: a merge alone)' : 'release recipe', 'release recipe (v2 saved none)');
+  apply('release_by_itself', flag(setup.byItself), 'release by itself', 'release by itself (v2 leaves it unset)');
+  apply('merge_pull_requests', flag(setup.pullRequests), 'merge pull requests', 'merge pull requests (v2 leaves it unset)');
+  apply('release_target', setup.recipe, setup.recipe === '{"kind":"none"}' ? 'release recipe (none: a merge alone)' : 'release recipe', 'release recipe (v2 saved none)');
   keep(conn, 'recipe:run', 'Run recipe', setup.run, options);
   applyBuild(conn, setup.build, options);
   conn.prepare(UPSERT_CONSENT).run(PROVENANCE, 'Imported from v2', String(at), at);

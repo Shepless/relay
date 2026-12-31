@@ -1,13 +1,11 @@
-// The minimum set-up a v3 preview needs from the live v2 Relay, imported again whenever it is run: the house rules (the
-// app's and the project's), the knowledge areas (as Living Docs), the project check, and the build, run and release
-// recipes. v2 is only read (its store attached `mode=ro`); only the v3 home's `rules.md`, the project's `project.db`
-// settings and consents, and its `records/docs/` are written. Agents, chats, runs and secrets are never carried.
+// The preview imports checks, settings, recipes and Living Docs from a read-only v2 project.
+// Agents, chats, runs and secrets are never carried.
 import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { openProjectDatabase } from '../project/database';
 import { migrateKnowledge } from './knowledge';
 import { emptyReport } from './report';
-import { migrateAppRules, readV2ProjectSetup, writeV2ProjectSetup } from './setup';
+import { readV2ProjectSetup, writeV2ProjectSetup } from './setup';
 
 /** Where the import reads from and writes to. */
 interface SetupPlaces {
@@ -48,7 +46,6 @@ export function importV2Setup(places: SetupPlaces): SetupImport {
   const setup = readV2ProjectSetup(v2Project, report);
   const v3Project = join(places.v3Home, 'projects', places.projectId);
   mkdirSync(v3Project, { recursive: true });
-  migrateAppRules(places.v2Home, places.v3Home, 'replace', report);
   const conn = openProjectDatabase(join(v3Project, 'project.db'), places.now);
   try {
     conn.transaction(() => writeV2ProjectSetup(conn, setup, { mode: 'replace', at: report.importedAt, lines: report }));

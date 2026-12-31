@@ -73,8 +73,8 @@ describe('relay-migrate-v2-to-v3', () => {
     const result = run('--setup-only', v2, v3);
     expect(result.stderr).not.toContain('relay-migrate-v2-to-v3:');
     expect(result.status).toBe(0);
-    expect((JSON.parse(result.stdout) as { app: { copied: string[] }; projects: Record<string, unknown> })).toMatchObject({ app: { copied: ['app house rules'] } });
-    expect(Object.keys((JSON.parse(result.stdout) as { projects: Record<string, unknown> }).projects)).toEqual(['p1']);
+    expect(JSON.parse(result.stdout)).toEqual({ projects: { p1: expect.any(Object) } });
+    expect(existsSync(join(v3, 'rules.md'))).toBe(false);
     expect(snapshot(v2)).toEqual(before);
 
     const refused = run('--setup-only', v2, join(root, 'nowhere'));

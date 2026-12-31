@@ -1,11 +1,6 @@
-// A project set up by `importV2Setup` from a v2 home works in the engine as the preview runs it: the house rules and when
-// they were imported come back through `roadmap.rules`; Lead's own tools, assembled as `main.ts` assembles them, give
-// the imported rules (`project` `house_rules`, both scopes), its knowledge areas land as `records/docs/` Living Docs,
-// and a worker's prompt is assembled from the rules they give, in spec order.
 import { importV2Setup } from '@relay-v3/storage';
 import { withinBudget, writeV2Home, writeV2Packs } from '@relay-v3/storage/testing';
-import type { EngineToServer } from '@relay-v3/contract';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
@@ -17,7 +12,7 @@ import { assembleLeadTools } from '../tools/lead-tools';
 import { composeTools } from '../tools/actions';
 import { HostBridge } from '../tools/preview';
 import type { ToolCaller, ToolHandler } from '../tools/server';
-import { rpc, testEngine } from './fixture';
+import { testEngine } from './fixture';
 import { settingsHandlers } from './settings-handlers';
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -25,8 +20,6 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-const APP_RULES = '# House rules\n\n- Be plain.\n';
-const PROJECT_RULES = '# Rules for relay\n\n- v3 lives only in relay-v3/.\n';
 // The live v3-architecture README's head, here verified at the repository's HEAD.
 const v3Architecture = (head: string): string => '---\ntitle: v3-architecture\ndescription: "Relay v3\'s locked architecture."\n'
   + `include: [relay-v3]\neveryone: true\nverified: ${head}\n---\n# v3-architecture\n\n<!-- Contents below are kept up to date by Relay -->\n\n## Contents\n`;
@@ -35,20 +28,18 @@ const PROJECT_STATE = (recipe: string): string => `CREATE TABLE project_state (k
 INSERT INTO project_state VALUES ('release.recipe:/home/relay/Development/relay', '{"recipe":${recipe},"from":"Lead set it","savedAt":1}', 1);`;
 
 /**
- * A v2 home with project `p1`'s rules, two packs (one verified at a commit the repository does not have) and release
+ * A v2 home with project `p1`'s two packs (one verified at a commit the repository does not have) and release
  * recipe `recipe` (none saved when null), imported.
  */
 function imported(recipe: string | null = '{"kind":"tag"}'): { v3: string; repo: string } {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const v2 = writeV2Home(root);
-  writeFileSync(join(v2, 'rules.md'), APP_RULES);
   const records = join(v2, 'projects', 'p1', 'records');
   writeV2Packs(join(records, 'knowledge'), {
     'v3-architecture': { 'README.md': v3Architecture(sh(repo, 'rev-parse', 'HEAD')), 'architecture.md': '# Relay v3 architecture (locked)\n' },
     'engine-notes': { 'README.md': '---\ntitle: Engine notes\ninclude: [relay-v3/packages/engine]\nverified: 0114675\n---\n# Engine notes\n' },
   });
-  writeFileSync(join(records, 'rules.md'), PROJECT_RULES);
   const store = new DatabaseSync(join(v2, 'projects', 'p1', 'relay.db'));
   if (recipe !== null) store.exec(PROJECT_STATE(recipe));
   store.close();
@@ -57,22 +48,10 @@ function imported(recipe: string | null = '{"kind":"tag"}'): { v3: string; repo:
   return { v3, repo };
 }
 
-test('roadmap.rules gives the imported house rules with when they were imported from v2, in the same answer', async () => {
-  const { v3 } = imported();
-  const engine = testEngine({}, undefined, undefined, undefined, join(v3, 'projects', 'p1'));
-  cleanups.push(engine.remove);
-  expect(await rpc(engine, 'roadmap.rules', { op: 'get' })).toEqual({ content: PROJECT_RULES, importedFromV2At: 5000 });
-});
-
 const lead: ToolCaller = { role: 'lead', sessionId: 'lead', dispatchId: null };
 
-/** Every Lead tool over the imported project, its host answering `global.rules` from the v3 home's `rules.md` as the server does. */
-function leadToolsOver(v3: string, repo: string, engine: ReturnType<typeof testEngine>): Record<string, ToolHandler> {
-  const bridge: HostBridge = new HostBridge((message: EngineToServer) => {
-    if (message.type !== 'host.call' || message.call.name !== 'global.rules') throw new Error(`no host for ${message.type}`);
-    const output = { content: readFileSync(join(v3, 'rules.md'), 'utf8') };
-    queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: 'global.rules', output } }));
-  });
+function leadToolsOver(repo: string, engine: ReturnType<typeof testEngine>): Record<string, ToolHandler> {
+  const bridge = new HostBridge((message) => { throw new Error(`no host for ${message.type}`); });
   return composeTools(assembleLeadTools({
     reminders: new ReminderEngine({ conn: engine.conn, blobs: engine.blobs, now: () => 42 }),
     architecture: { checkDeep: () => Promise.resolve(null), startAnalyzeAsync: () => { throw new Error('unused'); } },
@@ -83,28 +62,20 @@ function leadToolsOver(v3: string, repo: string, engine: ReturnType<typeof testE
   }).handlers);
 }
 
-test('Lead\'s tools give the imported rules, and the knowledge areas land as Living Docs', async () => {
-  const { v3, repo } = imported();
-  const engine = testEngine({}, undefined, undefined, undefined, join(v3, 'projects', 'p1'));
-  cleanups.push(engine.remove);
-  const tools = leadToolsOver(v3, repo, engine);
-  const call = async <T>(name: string, args: Record<string, unknown>): Promise<T> => (await tools[name]?.(args, lead)) as T;
-
-  const docs = join(engine.dir, 'records', 'docs');
+test('imported knowledge areas land as Living Docs', () => {
+  const { v3 } = imported();
+  const docs = join(v3, 'projects', 'p1', 'records', 'docs');
   expect(readdirSync(docs).sort()).toEqual(['engine-notes.md', 'v3-architecture.md']);
   expect(readFileSync(join(docs, 'v3-architecture.md'), 'utf8')).toContain('alwaysInclude: true');
   expect(readFileSync(join(docs, 'v3-architecture.md'), 'utf8')).toContain('# Relay v3 architecture (locked)');
-  const app = await call<{ content: string }>('project', { action: 'house_rules', scope: 'app' });
-  const project = await call<{ content: string }>('project', { action: 'house_rules', scope: 'project' });
-  expect([app.content, project.content]).toEqual([APP_RULES, PROJECT_RULES]);
 });
 
 /** The imported project's engine, with no local registry configured unless a test sets one. */
-function importedEngine(recipe: string | null): { v3: string; repo: string; engine: ReturnType<typeof testEngine>; tools: Record<string, ToolHandler> } {
+function importedEngine(recipe: string | null): { repo: string; engine: ReturnType<typeof testEngine>; tools: Record<string, ToolHandler> } {
   const { v3, repo } = imported(recipe);
   const engine = testEngine({}, undefined, undefined, undefined, join(v3, 'projects', 'p1'));
   cleanups.push(engine.remove);
-  return { v3, repo, engine, tools: leadToolsOver(v3, repo, engine) };
+  return { repo, engine, tools: leadToolsOver(repo, engine) };
 }
 
 /** Lead's `integration` `bind` of the deployment Area. */

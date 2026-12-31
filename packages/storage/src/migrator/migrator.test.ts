@@ -231,8 +231,7 @@ describe('v2 → v3 migrator core', () => {
   it('removes a destination it created on failure, but only its own files from one that already existed', async () => {
     const root = tempRoot();
     const v2 = writeV2Home(root);
-    // fails after rules.md and global.db are written
-    writeFileSync(join(v2, 'rules.md'), '# Rules\n');
+    // Fail after global.db has been written.
     writeFileSync(join(v2, 'projects', 'p1', 'relay.db'), 'not a database');
     const existing = join(root, 'existing');
     mkdirSync(existing);

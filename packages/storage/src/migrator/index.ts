@@ -6,7 +6,7 @@ import { EMPTY_TABLES, SHADOW_TABLES } from './anomalies';
 import { migrateGlobal, v2ProjectStore, type V2Project } from './global';
 import { migrateProject } from './project';
 import { emptyReport, type MigrationReport } from './report';
-import { migrateAppRules, readV2ProjectSetup, writeV2ProjectSetup, type SetupLines } from './setup';
+import { readV2ProjectSetup, writeV2ProjectSetup, type SetupLines } from './setup';
 
 /**
  * Migrates the v2 home `v2Home` into the empty (or absent) folder `v3Home`: `global.db` with all ten built-in
@@ -22,7 +22,6 @@ export async function migrateV2ToV3(v2Home: string, v3Home: string, now: () => n
   const report = emptyReport();
   report.retiredTables.push(...EMPTY_TABLES, ...SHADOW_TABLES);
   try {
-    migrateAppRules(v2Home, v3Home, 'replace', { copied: [], skipped: [], unmapped: report.anomalies });
     const projects = migrateGlobal(v2Home, join(v3Home, 'global.db'), now, report);
     for (const project of projects) {
       const store = v2ProjectStore(v2Home, project.id);
@@ -40,7 +39,7 @@ export async function migrateV2ToV3(v2Home: string, v3Home: string, now: () => n
 /** Held in the destination while a migration writes it. */
 const CLAIM_FILE = '.migrating';
 /** Everything a migration writes at the top of a v3 home. */
-const WRITTEN = ['rules.md', 'global.db', 'global.db-journal', 'global.db-wal', 'global.db-shm', 'projects'];
+const WRITTEN = ['global.db', 'global.db-journal', 'global.db-wal', 'global.db-shm', 'projects'];
 
 /**
  * Takes the empty (or absent) folder `dir` for this run alone, by creating its claim file exclusively. `rollback`
@@ -73,28 +72,21 @@ const knowledgeSources = (v2Home: string, project: V2Project): string[] =>
 
 /** What a `--setup-only` backfill did, per project, one plain line each. */
 export interface SetupBackfill {
-  readonly app: SetupLines;
   readonly projects: Record<string, SetupLines>;
 }
 
-/**
- * Backfills the v2 set-up into an existing v3 home (`relay-migrate-v2-to-v3 --setup-only`): the app house rules, and for
- * each v3 project that v2 also has, the house rules, check, release recipe and settings, and run and build recipes,
- * writing only what v3 does not hold yet (`fillMissing`), so a value edited in v3 stays. Run as often as wanted.
- */
+/** Fills missing checks, release settings and recipes for projects present in both homes, preserving v3 edits. */
 export function backfillV2Setup(v2Home: string, v3Home: string, now: () => number = Date.now): SetupBackfill {
   if (!statSync(v2Home, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${v2Home} is not a folder: give the v2 home (e.g. ~/.relay)`);
   if (!existsSync(join(v3Home, 'global.db'))) throw new Error(`${v3Home} is not a v3 home: --setup-only fills an existing one`);
-  const lines = (): SetupLines => ({ copied: [], skipped: [], unmapped: [] });
-  const result: SetupBackfill = { app: lines(), projects: {} };
-  migrateAppRules(v2Home, v3Home, 'fillMissing', result.app);
+  const result: SetupBackfill = { projects: {} };
   const projectsDir = join(v3Home, 'projects');
   const ids = existsSync(projectsDir) ? readdirSync(projectsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort() : [];
   for (const id of ids) {
     const v2Project = join(v2Home, 'projects', id);
     const dbFile = join(projectsDir, id, 'project.db');
     if (!statSync(v2Project, { throwIfNoEntry: false })?.isDirectory() || !existsSync(dbFile)) continue;
-    const projectLines = lines();
+    const projectLines: SetupLines = { copied: [], skipped: [], unmapped: [] };
     const setup = readV2ProjectSetup(v2Project, projectLines);
     const conn = openProjectDatabase(dbFile, now);
     try {
