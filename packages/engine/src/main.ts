@@ -9,7 +9,7 @@ import { ENVIRONMENTS_FOLDER } from '@relay-v3/storage/machine-probe';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EventDispatcher } from './events/dispatcher';
-import { listeners } from './events/listeners';
+import { listeners, releaseWriter } from './events/listeners';
 import { BtwRunner } from './acp/btw-runner';
 import type { AcpSessionOptions } from './acp/session';
 import { migrateKnowledgePacksToDocs } from './files/migrate';
@@ -191,6 +191,7 @@ const reminders = new ReminderEngine({ conn, blobs });
 const abTests = new AbTestRunner({
   conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), recordsDir, assemble, leases, onAuthFailed, onTurnUsage,
 });
+const recordRelease = releaseWriter(conn, blobs, triggers);
 const pipeline = new PipelineCoordinator({
   conn, blobs, worktrees, snapshots: () => session.snapshots, remoteJobsDir: jobsDir,
   playbooks,
@@ -199,7 +200,7 @@ const pipeline = new PipelineCoordinator({
   onMilestoneCompleted: () => void architecture.onEvent('milestone_completed'),
   onReleased: (release, milestoneIds) => {
     void architecture.onEvent('release_shipped');
-    triggers.onEvent('release_shipped', { releaseId: release.id, milestoneIds: milestoneIds.join(','), version: release.version });
+    recordRelease(release, milestoneIds);
   },
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,

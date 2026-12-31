@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { EventDispatcher } from '../events/dispatcher';
-import { listeners } from '../events/listeners';
+import { listeners, releaseWriter } from '../events/listeners';
 import { addSlice, testClock, testProject, workflow } from '../pipeline/fixture';
 import { Releases } from '../pipeline/releases';
 import type { TriggerItem } from '../pipeline/triggers';
@@ -224,15 +224,11 @@ test('triggers-direct-path-deleted: baseline and preview runs wait for delivery,
 
 test('a milestone release completing fires an enabled release_shipped trigger with its release, milestone and version', async () => {
   const { conn, blobs, triggers } = engine({ open: testProject });
-  const events = new DomainEventsStore(conn, blobs);
   conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1").run();
   addSlice(conn, 's1', 'completed');
   const releases = new Releases({
     conn, now: () => T0, workflows: () => [workflow('release')],
-    onReleased: (release, milestoneIds) => conn.transaction(() => events.record({
-      kind: 'release.shipped', subject: release.id, occurrence: 'ship', occurredAt: T0, schemaVersion: 1,
-      payload: { milestoneIds, version: release.version },
-    }, triggers.targets('release_shipped'))),
+    onReleased: releaseWriter(conn, blobs, triggers),
     adapters: {
       notes: () => Promise.resolve({ notes: 'Engine release', version: 'v1.0.0' }),
       check: () => Promise.resolve(),
@@ -251,6 +247,7 @@ test('a milestone release completing fires an enabled release_shipped trigger wi
   expect(conn.prepare('SELECT state FROM event_deliveries').all()).toEqual([]);
   releases.decide('m1', 'go');
   await releases.advance(releaseId, () => true);
+  expect(conn.prepare('SELECT state FROM event_deliveries').all()).toEqual([{ state: 'pending' }]);
   const objectives = () => conn.prepare('SELECT objective FROM runs WHERE release_id IS NULL').all();
   expect(objectives()).toEqual([]);
   const dispatcher = new EventDispatcher(conn, blobs, listeners(conn, blobs));

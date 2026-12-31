@@ -275,27 +275,6 @@ export class TriggerEngine {
     return 'delivered';
   }
 
-  /** Bridge for the remaining callbacks until their producers capture facts in the source transaction. */
-  onEvent(kind: Exclude<TriggerEventKind, 'baseline_failed'>, facts: EventFacts): void {
-    if (this.closed) return;
-    const store = this.conn[triggerReceiver]?.store;
-    if (store) {
-      const source = {
-        preview_unhealthy: { kind: 'preview.unhealthy', subject: 'preview' },
-        release_shipped: { kind: 'release.shipped', subject: String(facts.releaseId) },
-      } as const;
-      const occurredAt = kind === 'preview_unhealthy' && typeof facts.at === 'string' ? Date.parse(facts.at) : this.now();
-      const occurrence = randomUUID();
-      const fact = { ...source[kind], occurrence, occurredAt, schemaVersion: 1, payload: facts };
-      store.withPrepared(fact, { expected: occurrence, current: () => this.closed ? null : fact.occurrence }, record =>
-        this.conn.transaction(() => record(this.targets(kind))));
-      return;
-    }
-    for (const { destination: id } of this.targets(kind)) {
-      this.attempt(id, () => this.fire(this.row(id), { event: kind, ...facts }, false));
-    }
-  }
-
   /** Fires each enabled schedule that has come due since its cursor: at most once, however many slots it missed. */
   tick(): void {
     if (this.closed) return;

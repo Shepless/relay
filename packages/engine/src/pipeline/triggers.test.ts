@@ -188,7 +188,7 @@ test('triggers-via-outbox: a failed start retries independently while edits, rem
 });
 
 test('test() bypasses enabled and cooldown but not an open run; a run that cannot start leaves no run and no stamp', async () => {
-  const { conn, host, start, dispatch } = harness();
+  const { conn, clock, host, start, store, dispatch } = harness();
   const { playbooks, triggers } = start();
   const trigger = triggers.save({ workflowSlug: 'pb', objective: 'Probe', eventKind: 'preview_unhealthy', enabled: false, cooldownMs: HOUR });
 
@@ -200,17 +200,19 @@ test('test() bypasses enabled and cooldown but not an open run; a run that canno
   await playbooks.stop(second, 'owner');
   expect(runs(conn)).toHaveLength(2);
 
-  // the workflow can no longer run: test() says why, an event logs it once, and neither writes anything
+  // A missing workflow fails manual starts and logs once across repeated ticks of the same due slot.
+  const cron = triggers.save({ workflowSlug: 'pb', objective: 'Scheduled probe', cronExpr: '0 * * * *' });
+  clock.add(HOUR);
   host.workflows = [];
   const before = stamp(conn, trigger.triggerId);
   expect(() => triggers.test(trigger.triggerId)).toThrow('This project has no workflow "pb"');
   triggers.toggle(trigger.triggerId, true);
-  conn.prepare('UPDATE workflow_triggers SET cooldown_ms = 0').run();
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  triggers.onEvent('preview_unhealthy', { detail: 'exited 137' });
-  triggers.onEvent('preview_unhealthy', { detail: 'exited 137' });
-  expect(errors.mock.calls).toEqual([[`relay-engine: trigger ${trigger.triggerId} did not fire: This project has no workflow "pb"`]]);
+  triggers.tick();
+  triggers.tick();
+  expect(errors.mock.calls).toEqual([[`relay-engine: trigger ${cron.triggerId} did not fire: This project has no workflow "pb"`]]);
   errors.mockRestore();
+  expect(stamp(conn, cron.triggerId)).toEqual({ firedAt: null, runId: null });
   expect([runs(conn).length, stamp(conn, trigger.triggerId)]).toEqual([2, before]);
 
   // what the hook throws inside the run's transaction takes the run with it
@@ -219,7 +221,10 @@ test('test() bypasses enabled and cooldown but not an open run; a run that canno
   expect(runs(conn)).toHaveLength(2);
 
   dispatch();
-  triggers.onEvent('preview_unhealthy', { detail: 'exited 137', at: new Date(T0).toISOString() });
+  conn.transaction(() => store.record({
+    kind: 'preview.unhealthy', subject: 'preview', occurrence: '1', occurredAt: T0, schemaVersion: 1,
+    payload: { detail: 'exited 137' },
+  }, triggers.targets('preview_unhealthy')));
   await vi.advanceTimersByTimeAsync(0);
   expect(runs(conn)[2]?.objective).toContain('- event: preview_unhealthy\n- detail: exited 137\n- at: 2026-12-10T00:30:00.000Z');
 });

@@ -1,6 +1,7 @@
 import { TRIGGER_EVENT_KINDS, type ServerToEngine, type TriggerEventKind } from '@relay-v3/contract';
 import { DomainEventsStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { ArchitectureService } from '../architecture/service';
+import type { ReleaseRow } from '../release/store';
 import type { EventFacts, TriggerReceiver } from '../views/triggers-view';
 import { leadListener } from './lead';
 import type { Listeners, Subscription } from './subscription';
@@ -10,10 +11,12 @@ type PreviewPage = Extract<ServerToEngine, { type: 'handoff.previews' }>['failur
 type Destinations = Parameters<DomainEventsStore['record']>[1];
 type RecordFact = (targets: Destinations) => string;
 
+type TriggerTargets = { targets(kind: TriggerEventKind): Destinations };
+
 export const triggerReceiver = Symbol('project trigger receiver');
 // The runner and dispatcher share one project connection. Keep their binding local to its lifetime.
 export type ProjectConnection = SqlConnection & {
-  [triggerReceiver]?: { receiver: TriggerReceiver & { targets(kind: TriggerEventKind): Destinations }; store?: DomainEventsStore };
+  [triggerReceiver]?: { receiver: TriggerReceiver & TriggerTargets };
 };
 
 // Only the original objective fields cross into a thinking workflow.
@@ -58,7 +61,6 @@ export function listeners(conn: ProjectConnection, blobs: BlobStore, architectur
   const result = new Map<Parameters<Listeners['get']>[0], Subscription>([['lead', leadListener(conn, blobs)]]);
   const binding = conn[triggerReceiver];
   if (binding) {
-    binding.store = new DomainEventsStore(conn, blobs);
     for (const kind of TRIGGER_EVENT_KINDS) result.set(`trigger:${kind}`, triggerListener(binding.receiver, kind));
   }
   if (architecture) {
@@ -67,6 +69,21 @@ export function listeners(conn: ProjectConnection, blobs: BlobStore, architectur
     }
   }
   return result;
+}
+
+export function releaseWriter(conn: SqlConnection, blobs: BlobStore, triggers: TriggerTargets) {
+  const store = new DomainEventsStore(conn, blobs);
+  return (release: ReleaseRow, milestoneIds: readonly string[]): void => {
+    const source = {
+      expected: release.idempotencyKey,
+      current: () => conn.prepare("SELECT idempotency_key FROM releases WHERE id = ? AND state = 'released'")
+        .get(release.id)?.idempotency_key as string | undefined ?? null,
+    };
+    store.withPrepared({
+      kind: 'release.shipped', subject: release.id, occurrence: 'ship', occurredAt: Date.now(), schemaVersion: 1,
+      payload: { milestoneIds, version: release.version },
+    }, source, record => conn.transaction(() => record(triggers.targets('release_shipped'))));
+  };
 }
 
 function previewTargets(conn: ProjectConnection) {
