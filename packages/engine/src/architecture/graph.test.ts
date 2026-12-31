@@ -1,5 +1,6 @@
 import type { AuditEdge } from '@relay-v3/contract';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
@@ -9,12 +10,17 @@ import { scanInventory } from './inventory';
 import { buildGraph } from './graph';
 
 let inventory: Awaited<ReturnType<typeof scanInventory>>;
-afterAll(() => inventory?.close());
 let graph: ReturnType<typeof buildGraph>;
+const bundle = mkdtempSync(join(tmpdir(), 'relay-graph-'));
+const outfile = join(bundle, 'scan.mjs');
+const workerUrl = pathToFileURL(outfile);
+afterAll(() => {
+  inventory?.close();
+  rmSync(bundle, { recursive: true, force: true });
+});
 beforeAll(async () => {
   const { root, repo, cleanup } = tempRepo();
   try {
-    const outfile = join(root, 'scan.mjs');
     await build({ entryPoints: ['packages/engine/src/architecture/scan-worker.ts'], outfile, bundle: true, platform: 'node', format: 'esm' });
     const pin = commit(repo, {
       'core/data.ts': 'import "./other"; export function readData() {}',
@@ -66,7 +72,7 @@ beforeAll(async () => {
     ];
     mkdirSync(join(root, 'docs'));
     writeFileSync(join(root, 'docs/policy.md'), 'Check limits: [first](one/use.ts) [second](two/use.ts)');
-    inventory = await scanInventory({ repo, recordsDir: root, pin, signal: AbortSignal.timeout(10000), workerUrl: pathToFileURL(outfile), owners });
+    inventory = await scanInventory({ repo, recordsDir: root, pin, signal: AbortSignal.timeout(10000), workerUrl, owners });
     graph = buildGraph(inventory);
   } finally { cleanup(); }
 });
@@ -82,6 +88,49 @@ test('interface consumers are clean, an HTTP proxy and the unclaimed part of a f
   expect(graph.homes.get('core/shared.ts')).toMatchObject({ overlap: true, ownerIds: { items: ['data', 'pure'] } });
   expect(graph.homes.get('pure/run.rs')?.missingPath).toBe(true);
   expect(graph.modules.reduce((n, m) => n + m.fileCount, 0)).toBe(inventory.files.size);
+});
+
+async function layers(files: Record<string, string>) {
+  const { root, repo, cleanup } = tempRepo();
+  try {
+    const pin = commit(repo, {
+      'core/data.ts': 'export function readData() {}',
+      'screens/show.tsx': 'import "../core/data"; import "../billing/index"; export function Show() {}',
+      'views/cart.tsx': 'import "../billing/index"; export function Cart() {}',
+      'routes/watch.ts': 'import "../screens/show"; export const route = { path: "/watch" };',
+      'pages/settings.ts': 'import "../core/data"; export const settings = { title: "Settings" };',
+      'billing/index.ts': 'import "decimal"; export function price() {}',
+      'proxy/index.ts': 'import "../core/data"; void fetch("https://example.org")',
+      ...files,
+    });
+    const scanned = await scanInventory({ repo, recordsDir: root, pin, signal: AbortSignal.timeout(10000), workerUrl,
+      owners: [{ id: 'data', job: 'Read data', paths: ['core/'], protectedPatterns: [], pureRoots: [] }] });
+    try {
+      const { dirs } = buildGraph(scanned);
+      return (dir: string) => ({ layerId: dirs.get(dir)?.layerId, uncovered: dirs.get(dir)?.uncovered });
+    } finally { scanned.close(); }
+  } finally { cleanup(); }
+}
+
+const imports = 'import { route } from "../routes/watch"; import { settings } from "../pages/settings"; ';
+const topLevel = { layerId: 'interface', uncovered: false };
+
+test.each([
+  ['app/main.ts', 'route; settings;'],
+  ['src/router.ts', 'export const router = [route, settings];'],
+  ['src/index.ts', 'route; settings;'],
+])('%s alone keeps the routes and settings it reads in the interface layer', async (path, body) => {
+  const layer = await layers({ [path]: imports + body });
+  for (const dir of [path.split('/')[0]!, 'routes', 'pages', 'screens', 'views']) expect(layer(dir), dir).toEqual(topLevel);
+  for (const dir of ['billing', 'proxy']) expect(layer(dir).uncovered, dir).toBe(true);
+});
+
+test.each([
+  ['exports code', { 'src/index.ts': imports + 'export const list = [route, settings];' }],
+  ['is read by another folder', { 'src/index.ts': imports + 'route; settings;', 'jobs/run.ts': 'import "../src/index";' }],
+])('an index that %s is not an entrypoint', async (_, files) => {
+  const layer = await layers(files);
+  for (const dir of ['src', 'routes', 'pages', 'billing', 'proxy']) expect(layer(dir).uncovered, dir).toBe(true);
 });
 
 test('one bypass per operation, pure restrictions even in tests, and distinct lexical and dependency evidence', () => {

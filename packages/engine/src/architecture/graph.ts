@@ -64,24 +64,39 @@ function directIO(op: Operation) {
 
 const componentFile = /\.(?:tsx|jsx|vue|svelte)$/i;
 const entryFile = /(?:^|\/)(?:app|main|entry|bootstrap|router|routes)\.[^/]+$/i;
+const indexFile = /(?:^|\/)index\.[^/]+$/i;
 const topLayer = (path: string) => interfacePath.test(path) || componentFile.test(path);
+
+// Named entry files, or an index that starts a program: it exports nothing and
+// no other folder reads it.
+function entrypoint(file: File, shared: boolean) {
+  return entryFile.test(file.path) || (indexFile.test(file.path) && !file.exported && !shared);
+}
 
 // Who reaches into each file from another folder, reduced to what the layer needs.
 type Importers = { top: boolean; entry: boolean };
 function sharedExports(input: Inventory) {
-  const shared = new Map<string, Importers>();
-  for (const { path, sites } of [...input.files.values()].filter(active)) {
-    for (const { targetPath } of sites) {
-      if (!targetPath || posix.dirname(targetPath) === posix.dirname(path)) continue;
-      const { top, entry } = shared.get(targetPath) ?? { top: true, entry: true };
-      shared.set(targetPath, { top: top && topLayer(path), entry: entry && entryFile.test(path) });
+  const readers = new Map<string, Set<File>>();
+  for (const file of input.files.values()) {
+    if (!active(file)) continue;
+    for (const { targetPath } of file.sites) {
+      if (!targetPath || posix.dirname(targetPath) === posix.dirname(file.path)) continue;
+      const files = readers.get(targetPath) ?? new Set<File>();
+      readers.set(targetPath, files.add(file));
     }
   }
+  // An index qualifies only once every incoming reference is known.
+  const shared = new Map<string, Importers>();
+  for (const [path, files] of readers) {
+    const importers = { top: true, entry: true };
+    for (const file of files) {
+      const entry = entrypoint(file, readers.has(file.path));
+      importers.entry &&= entry;
+      importers.top &&= entry || topLayer(file.path);
+    }
+    shared.set(path, importers);
+  }
   return shared;
-}
-
-function entrypoint(file: File, shared: boolean) {
-  return /(?:^|\/)index\.[^/]+$/i.test(file.path) && !file.exported && !shared;
 }
 
 // Routes and view settings export definitions upwards. They compose another
@@ -92,16 +107,16 @@ function wiring(file: File, importers: Importers) {
     !!targetPath && !typeOnly && topLayer(targetPath) && posix.dirname(targetPath) !== posix.dirname(file.path)));
 }
 
-function exportsShared(file: File, ui: boolean, importers?: Importers) {
+function exportsShared(file: File, top: boolean, importers?: Importers) {
   if (!file.exported) return false;
-  if (!ui) return !!importers || !componentFile.test(file.path);
+  if (!top) return !!importers || !componentFile.test(file.path);
   return !!importers && !componentFile.test(file.path) && !wiring(file, importers);
 }
 
 function consumerRole(file: File, importers?: Importers) {
   const ui = interfacePath.test(file.path);
-  if (file.operations.some(directIO) || exportsShared(file, ui, importers)) return 'blocked';
   const entry = entrypoint(file, !!importers);
+  if (file.operations.some(directIO) || exportsShared(file, ui || entry, importers)) return 'blocked';
   if ((ui || entry) && file.sites.some(s => s.resolution === 'resolved' || (ui && s.resolution === 'external'))) return 'consumer';
   return 'other';
 }
