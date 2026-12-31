@@ -949,6 +949,7 @@ body:has([data-desktop-sidebar]) { --workspace-left: 15rem; }
   body {
     overflow: hidden;
     overscroll-behavior: none;
+    touch-action: pan-x pan-y;
   }
   #root {
     overflow: hidden auto;
