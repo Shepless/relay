@@ -23,33 +23,61 @@ test('pure patterns use exact name segments and distinguish empty calls from quo
     'new /* UTC */ global.Date(\n); Math.random();',
   ].join('\n'), patterns);
   expect(result.occurrences.map(hit => hit.pattern)).toEqual(patterns);
+  const extra = matchSource('pure/script', [
+    '`Date.now() \\${fetch()} ${{ stamp: Date.now(), text: "}" }.stamp} ${`${Math.random()}`}`',
+    'class Clock { #stamp = Date.now(); async read(key: Key): Promise<Result<T>> { this.#stamp = Date.now(); } }',
+    'const client = { open(signal, options = {}) { return fetch<Response>(url); } }; client.open();',
+    'if fetch(url): pass',
+    'db.query<Row<Item>>(sql); new DatabaseSync<T>(path); io::read::<T>(file);',
+    "fn f<'a>(x: &str) { io::read(x); }",
+    "const S: &'static str = \"x\"; io::read(S);",
+    "'fetch()'; #fetch()",
+    '#note: Date.now();',
+  ].join('\n'), [...patterns, 'open(', 'read(', 'db.query(', 'new DatabaseSync(']);
+  expect(extra.occurrences.map(hit => hit.pattern)).toEqual([
+    'Date.now()', 'Math.random()', 'Date.now()', 'Date.now()', 'fetch(', 'open(', 'fetch(', 'db.query(', 'new DatabaseSync(',
+    'read(', 'io::read(', 'read(', 'io::read(', 'read(', 'io::read(',
+  ]);
   const fetch = result.occurrences[0]!;
   expect(result.tokens.slice(fetch.start, fetch.end)).toEqual(['global', '.', 'fetch', '(', 'url', ')']);
 });
 
 test('only literal module imports match across import forms and module boundaries', () => {
-  const result = matchSource('pure/script', [
+  const scan = (source: string) => matchSource('pure/script', source, [
+    'import fs', 'import node:fs', 'import @org/io', 'import pkg.io', 'import read', 'import os', 'import io',
+    'import fmt', 'import net/http',
+  ]);
+  const result = scan([
     'import fs from "node:fs"; import "node:fs/promises"; require("node:fs" + suffix);',
     'import("@org/io"); require("fs"); from pkg.io import read',
     'import pkg.io.extra; import pkg.io; import fs-extra; export { read } from "node:fs"',
     'log("node:fs"); obj.require("fs"); // import "node:fs"',
-  ].join('\n'), ['import fs', 'import node:fs', 'import @org/io', 'import pkg.io', 'import read']);
+    'import (\n "fmt"\n http "net/http"\n); import("fs" + suffix);',
+  ].join('\n'));
   expect(result.occurrences.map(hit => hit.pattern)).toEqual([
     'import node:fs', 'import @org/io', 'import fs', 'import pkg.io', 'import pkg.io', 'import node:fs',
+    'import fmt', 'import net/http',
   ]);
+  const spans = (text: string) => {
+    const { occurrences, tokens } = scan(text);
+    return occurrences.map(({ start, end }) => tokens.slice(start, end).join(' '));
+  };
+  expect(spans('import os as system, io')).toEqual(['import os as system', 'io']);
+  expect(spans('from pkg.io import read')).toEqual(['from pkg . io import read']);
+  expect(spans('from pkg.io import write')).toEqual(['from pkg . io import write']);
 });
 
 test('only actual shim comments carry a single valid UTC expiry', () => {
   const { shims } = matchSource('src/x', [
     String.raw`"escaped \" // compat: 2028-02-29"; /* // legacy-shim: */`,
-    'x(); // compat: remove by 2028-02-29',
+    'this.#stamp = Date.now(); // compat: remove by 2028-02-29',
     '// legacy-shim: 2027-02-29',
     '// compat: 2027-2-01',
     '// compat: 2027-02-01 or 2027-02-02',
     '// ordinary // compat:',
   ].join('\n'), []);
   expect(shims).toEqual([
-    { line: 2, column: 6, marker: 'compat', expiresAt: Date.UTC(2028, 1, 29) },
+    { line: 2, column: 27, marker: 'compat', expiresAt: Date.UTC(2028, 1, 29) },
     { line: 3, column: 1, marker: 'legacy-shim', expiresAt: null },
     { line: 4, column: 1, marker: 'compat', expiresAt: null },
     { line: 5, column: 1, marker: 'compat', expiresAt: null },
