@@ -561,7 +561,7 @@ type HostCall = Extract<EngineToServer, { type: 'host.call' }>['call'];
 type HostReply = Extract<ServerToEngine, { type: 'host.answer' | 'host.error' }>;
 type HostAnswer = Extract<HostReply, { type: 'host.answer' }>['answer'];
 /** The `global.*` procedures an engine may call: the IPC contract has already refused every other. */
-type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | 'host.release.probe' | 'host.mcp.resolve' | 'host.github.pulls' | 'host.github.webhook' | ServedProjectName>;
+type HostGlobalName = Exclude<HostCall['name'], EngineOnlyName | ServedProjectName>;
 
 /** The host procedures the server serves for the calling project, not a host handler. */
 type ServedProjectName = 'preview.configure' | 'preview.detect' | 'integrations.mcpBindings';
@@ -578,6 +578,7 @@ export interface HostRoutes {
   readonly mcp: { resolve(projectId: string, serverIds: readonly string[]): Promise<ResolvedMcpServer[]> };
   /** Who watches an engine's pull requests and its one-click Own, answered for the calling project alone. */
   readonly githubPulls: GithubOwnership;
+  readonly hostInbox?: Pick<HostInbox, 'page'>;
   /** The repository webhook of the calling project's own repository; the repository is never named by the engine. */
   readonly githubWebhooks: Pick<GithubWebhooks, 'statusForProject' | 'registerForProject' | 'removeForProject'>;
   /** The host's usage ledger, read for an engine as its own project may see it. */
@@ -707,7 +708,7 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
   }
 }
 
-type EngineOnlyName = 'host.release.job' | 'host.release.probe' | 'host.mcp.resolve' | 'host.github.pulls' | 'host.github.webhook';
+type EngineOnlyName = Extract<HostCall['name'], `host.${string}`>;
 
 /** The host calls only an engine makes (never in `RPC_CATALOG`); anything else is a project-less host procedure. */
 async function answerEngineOnly(routes: HostRoutes, projectId: string, call: Extract<HostCall, { name: EngineOnlyName | HostGlobalName }>): Promise<HostAnswer> {
@@ -718,6 +719,9 @@ async function answerEngineOnly(routes: HostRoutes, projectId: string, call: Ext
       return { name: call.name, output: await releaseProbe(routes, call.input) };
     case 'host.mcp.resolve':
       return { name: call.name, output: { servers: await routes.mcp.resolve(projectId, call.input.serverIds) } };
+    case 'host.inbox':
+      if (!routes.hostInbox) throw new CodedError('failed', 'Host Inbox is unavailable.');
+      return { name: call.name, output: routes.hostInbox.page(projectId, call.input) };
     case 'host.github.pulls':
     case 'host.github.webhook':
       return answerGithub(routes, projectId, call);

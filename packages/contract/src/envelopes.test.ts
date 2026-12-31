@@ -1,6 +1,7 @@
 import { expect, expectTypeOf, test } from 'vitest';
 import {
   DEFAULT_WORKFLOW_TEMPLATES,
+  INBOX_HEAD_CAP,
   engineToServer,
   serverToClient,
   RPC_CATALOG,
@@ -300,9 +301,12 @@ test('an engine cannot call Home triage, which is the owner\'s', () => {
   expect(engineToServer.safeParse(call)).toMatchObject({ ok: false });
 });
 
-test('integrations.mcp and integrations.mcpBindings are host calls an engine may send, answered by their catalog shapes', () => {
+test('host calls validate integration bindings and channel-bound Inbox paging', () => {
   const call = (name: string, input: unknown) => ({ type: 'host.call', callId: 4, call: { name, input } });
-  roundTrips(engineToServer, [call('integrations.mcp', { op: 'list' }), call('integrations.mcpBindings', { op: 'set', serverId: 's1', enabled: true })], [
+  roundTrips(engineToServer, [call('host.inbox', {}), call('integrations.mcp', { op: 'list' }), call('integrations.mcpBindings', { op: 'set', serverId: 's1', enabled: true })], [
+    [call('host.inbox', { projectId: 'p-b' }), '$.call.input.projectId'],
+    [call('host.inbox', { limit: INBOX_HEAD_CAP + 1 }), '$.call.input.limit'],
+    [call('host.inbox', { snoozedAfter: { priority: 'high', occurredAt: 1, kind: 'sign_in', entityId: 'a', occurrence: '1' } }), '$.call.input.snoozedAfter.until'],
     [call('integrations.mcp', { op: 'oauthStart', id: 's1' }), '$.call.input.redirectOrigin'],
     [call('integrations.mcpBindings', { op: 'set', serverId: 's1' }), '$.call.input.enabled'],
   ]);

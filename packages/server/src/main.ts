@@ -387,7 +387,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
     if (message.type === 'sync.triggers') triggerWake.hint(projectId, message);
     else if (message.type === 'subscription.authFailed') subscriptions.reportAuthFailure(message.subscriptionId, message.reason);
     else if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
-    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, releases, integrations, mcp: mcpResolver, githubPulls, githubWebhooks, tokenUsage: store.tokenUsage, onReleasePushed: refreshUpdateStatus }, projectId, message).then((reply) => supervisor.send(projectId, reply));
+    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, releases, integrations, mcp: mcpResolver, githubPulls, githubWebhooks, hostInbox, tokenUsage: store.tokenUsage, onReleasePushed: refreshUpdateStatus }, projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'worker.job') jobRelay.receive(projectId, message);
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },

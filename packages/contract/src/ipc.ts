@@ -1,7 +1,7 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
-import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS } from './inbox-policy';
+import { GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS, INBOX_PRIORITIES } from './inbox-policy';
 import { PROBLEM_REASONS } from './owner-problems';
-import { inboxHead } from './rpc/inbox';
+import { INBOX_HEAD_CAP, inboxHead, projectInbox, type InboxItem } from './rpc/inbox';
 import { count, modelAvailability, name, none, pressureLevel, runner, runId, sessionId, timestamp, workflowSchema } from './rpc/common';
 import { USAGE_ROLES } from './rpc/global';
 import { webhookStatus } from './github-webhooks';
@@ -292,11 +292,40 @@ const githubWebhookInput = discriminated(
 type GithubWebhookInput = Infer<typeof githubWebhookInput>;
 type GithubWebhookOutput = Infer<typeof webhookStatus>;
 
+// The authenticated channel supplies the project. Open and snoozed pages advance independently.
+const positionFields = { priority: oneOf(INBOX_PRIORITIES), occurredAt: timestamp, kind: name, entityId: name, occurrence: name };
+const openPosition = object(positionFields);
+const snoozedPosition = object({ ...positionFields, until: timestamp });
+const hostInboxInput = object({
+  limit: optional(number({ integer: true, min: 1, max: INBOX_HEAD_CAP })),
+  after: optional(openPosition), snoozedAfter: optional(snoozedPosition),
+});
+
+// The public Inbox exposes its item validator through the items array. Keep its action and capability checks.
+const inboxItems = projectInbox.shape.items;
+const hostItem: Schema<InboxItem> = {
+  optional: false,
+  check(input, path) {
+    const result = inboxItems.check([input], path);
+    return result.ok ? { ok: true, value: result.value[0]! } : result;
+  },
+  safeParse(input) { return this.check(input, '$'); },
+  parse(input) { return inboxItems.parse([input])[0]!; },
+};
+const hostEntry = { projectId: optional(name), item: hostItem };
+const hostInboxOutput = object({
+  counts: object({ open: count, snoozed: count }),
+  items: array(object({ ...hostEntry, url: optional(githubPullRef.url), prNumber: optional(githubPullRef.prNumber), fingerprint: optional(name) })),
+  snoozed: array(object({ ...hostEntry, until: timestamp })),
+  next: nullable(openPosition), snoozedNext: nullable(snoozedPosition),
+});
+
 type HostCall =
   | { [N in HostRpc]: { readonly name: N; readonly input: RpcInput<N> } }[HostRpc]
   | { readonly name: 'host.release.job'; readonly input: ReleaseJobInput }
   | { readonly name: 'host.release.probe'; readonly input: ReleaseProbeInput }
   | { readonly name: 'host.mcp.resolve'; readonly input: McpResolveInput }
+  | { readonly name: 'host.inbox'; readonly input: Infer<typeof hostInboxInput> }
   | { readonly name: 'host.github.pulls'; readonly input: GithubPullsInput }
   | { readonly name: 'host.github.webhook'; readonly input: GithubWebhookInput };
 type HostAnswer =
@@ -304,6 +333,7 @@ type HostAnswer =
   | { readonly name: 'host.release.job'; readonly output: ReleaseJobOutput }
   | { readonly name: 'host.release.probe'; readonly output: ReleaseProbeOutput }
   | { readonly name: 'host.mcp.resolve'; readonly output: McpResolveOutput }
+  | { readonly name: 'host.inbox'; readonly output: Infer<typeof hostInboxOutput> }
   | { readonly name: 'host.github.pulls'; readonly output: GithubPullsOutput }
   | { readonly name: 'host.github.webhook'; readonly output: GithubWebhookOutput };
 
@@ -313,6 +343,7 @@ const hostCall = byProcedure<HostCall>(
   object({ name: literal('host.release.job'), input: releaseJobInput }),
   object({ name: literal('host.release.probe'), input: releaseProbeInput }),
   object({ name: literal('host.mcp.resolve'), input: mcpResolveInput }),
+  object({ name: literal('host.inbox'), input: hostInboxInput }),
   object({ name: literal('host.github.pulls'), input: githubPullsInput }),
   object({ name: literal('host.github.webhook'), input: githubWebhookInput }),
 );
@@ -322,6 +353,7 @@ const hostAnswer = byProcedure<HostAnswer>(
   object({ name: literal('host.release.job'), output: releaseJobOutput }),
   object({ name: literal('host.release.probe'), output: releaseProbeOutput }),
   object({ name: literal('host.mcp.resolve'), output: mcpResolveOutput }),
+  object({ name: literal('host.inbox'), output: hostInboxOutput }),
   object({ name: literal('host.github.pulls'), output: githubPullsOutput }),
   object({ name: literal('host.github.webhook'), output: webhookStatus }),
 );

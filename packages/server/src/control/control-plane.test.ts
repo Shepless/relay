@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { engineToServer, serverToEngine, viewPatch, type EngineToServer, type ReleaseJobOutput, type RunId, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
+import { engineToServer, serverToEngine, viewPatch, WORKER_PATHS, type EngineToServer, type ReleaseJobOutput, type RunId, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild, type ProviderTools } from '../index';
@@ -17,6 +17,7 @@ import { AuthFlowManager } from './auth-flows';
 import { cliInstallerOf } from './cli-installer';
 import { engineArgs, pushMcp } from './engines';
 import { controlStore, fakeEngines, fakeTools, probeAnswer, testGovernor } from './fixture';
+import { HostInbox } from './host-inbox';
 import { IntegrationsService } from './integrations';
 import { McpServersService } from './mcp-servers';
 import { resolveForProject } from '../mcp/resolve';
@@ -767,6 +768,9 @@ test("an engine's host calls reach only its own project: its preview is configur
   const h = host();
   const fresh = freshStore();
   const engines = fakeEngines([]);
+  const workers = createWorkerControl({ workers: h.store.workers, now: () => 1_000 });
+  onTestFinished(() => workers.close());
+  const hostInbox = new HostInbox({ store: h.store, joinRequests: workers.joinRequests, now: () => 1_000 });
   const handlers = {
     ...globalHandlers({ store: h.store, engines, subscriptions: new SubscriptionService(h.store, engines, fakeTools()) }), ...h.rpc,
     'integrations.mcp': async (): Promise<never> => {
@@ -775,19 +779,49 @@ test("an engine's host calls reach only its own project: its preview is configur
     ...integrationHandlers(new IntegrationsService(h.store, new SecretBox(Buffer.alloc(32))), new McpServersService(h.store, new SecretBox(Buffer.alloc(32), 1, 'mcp_secret'))),
     ...hostAccessHandlers(() => access, () => webhooksNow),
     ...environmentOf(fresh),
-    ...createWorkerControl({ workers: h.store.workers }).handlers,
+    ...workers.handlers,
   };
   const configure = vi.fn(async () => ({ ok: true as const }));
   const setBinding = vi.fn(async () => ({ bindings: [] }));
   const routes = { handlers, project: { rpcs: { 'preview.configure': configure, 'integrations.mcpBindings': setBinding }, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp, githubPulls: noPulls, githubWebhooks: noWebhooks, tokenUsage: noUsage };
   let callId = 0;
   // each call is checked by the IPC contract first, as the engine's bridge checks it before the server routes it
-  const answerOf = async (call: unknown) => {
+  const answerOf = async (call: unknown, to: HostRoutes = { ...routes, hostInbox }) => {
     const message = engineToServer.parse({ type: 'host.call', callId: ++callId, call }) as Extract<EngineToServer, { type: 'host.call' }>;
-    const reply = await answerHostCall(routes, 'p-a', message);
+    const reply = await answerHostCall(to, 'p-a', message);
     expect(serverToEngine.parse(reply)).toEqual(reply);
     return reply;
   };
+  const inboxCall = { name: 'host.inbox', input: { limit: 1 } };
+  expect(await answerOf(inboxCall, routes)).toMatchObject({ type: 'host.error', error: { code: 'failed', message: 'Host Inbox is unavailable.' } });
+  const { subscriptions, previews, githubPulls } = h.store;
+  subscriptions.save(subscriptions.builtIn('claude')!);
+  subscriptions.replaceQuotaWindows('claude', [], 800, true);
+  subscriptions.replaceQuotaWindows('claude', [], 900, false);
+  const pull = { repo: 'o/r', prNumber: 7, prKind: 'slice', localId: 's', title: 'Login', url: 'https://github.com/o/r/pull/7', branch: 'login' } as const;
+  for (const projectId of ['p-a', 'p-b']) {
+    previews.save({ projectId, state: 'failed', url: null, pinned: false, config: null, lastActiveAt: 900 });
+    githubPulls.syncProjectPulls(projectId, [pull]);
+    githubPulls.recordObservation(projectId, 7, { headSha: 'h', ci: projectId, review: null, conflict: null, summary: { state: 'OPEN' }, nextAt: 1 });
+  }
+  for (const { item: { kind, entityId, occurrence } } of hostInbox.page('p-a').items) {
+    if (kind === 'preview_down' || kind === 'sign_in') hostInbox.triage({ op: 'snooze', kind, entityId, occurrence, until: 2_000 });
+  }
+  await workers.routes[WORKER_PATHS.join]({ op: 'request', name: 'box' });
+  const expected = hostInbox.page('p-a');
+  expect(expected.counts).toEqual({ open: 2, snoozed: 2 });
+  expect(expected.items).toContainEqual(expect.objectContaining({ projectId: 'p-a', url: pull.url, prNumber: 7, fingerprint: 'p-a' }));
+  expect(expected.items).toContainEqual(expect.objectContaining({ item: expect.objectContaining({ kind: 'worker_join' }) }));
+  expect(expected.snoozed.map(({ item }) => item.kind).sort()).toEqual(['preview_down', 'sign_in']);
+  const first = await answerOf(inboxCall);
+  if (first.type !== 'host.answer' || first.answer.name !== 'host.inbox') throw new Error('Missing host Inbox page');
+  const { next, snoozedNext } = first.answer.output;
+  expect(first.answer.output).toEqual(hostInbox.page('p-a', inboxCall.input));
+  const second = await answerOf({ name: 'host.inbox', input: { after: next, snoozedAfter: snoozedNext } });
+  expect(second).toMatchObject({ answer: { output: { ...expected, items: expected.items.slice(1), snoozed: expected.snoozed.slice(1) } } });
+  await workers.handlers['global.workers']({ op: 'denyJoin', requestId: workers.joinRequests()[0]!.requestId });
+  expect(await answerOf(inboxCall)).toMatchObject({ answer: { output: { counts: { open: 1 }, next: null } } });
+
   expect(await answerOf({ name: 'global.workflows.list', input: { projectId: 'p-b' } })).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
   expect(await answerOf({ name: 'global.workflows.list', input: { projectId: 'p-a' } })).toMatchObject({ type: 'host.answer', answer: { name: 'global.workflows.list' } });
   expect(await answerOf({ name: 'global.server.status', input: {} })).toMatchObject({ type: 'host.answer', answer: { output: { version: '3.0.0' } } });
