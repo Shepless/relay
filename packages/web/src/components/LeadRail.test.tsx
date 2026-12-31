@@ -11,9 +11,9 @@ afterEach(() => { unmountPages(); vi.unstubAllGlobals(); localStorage.removeItem
 const noop = () => undefined;
 const props = { projectId: 'p', runningAgents: [], leadChats: [], onOpenSlice: noop, onOpenAgent: noop, onOpenMessage: noop, onOpenPlaybook: noop };
 function desktop() { vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === XL_UP, addEventListener: noop, removeEventListener: noop })); }
-function mountRail(panel: string | null = 'inbox') {
+function mountRail() {
   desktop();
-  window.location.hash = panel === null ? '' : `#/p/p/lead?panel=${panel}`;
+  window.location.hash = '#/p/p/lead';
   return renderOnWire(<LeadRail {...props} />);
 }
 function dock() {
@@ -56,12 +56,11 @@ const report = (entityId: string, over: object) => ({
 const inbox = { items: [report('Check the deploy', {}), report('Elsewhere', { sessionId: '99999999-2222-4333-8444-555555555555' })], counts: { high: 2, normal: 0, low: 0 }, more: [], snoozed: [] };
 
 test('the panel opens on Agents, keeps its tab in the address and has no Source tab', async () => {
-  const wire = mountRail(null);
-  expect(tabs().map((tab) => tab.textContent)).toEqual(['Agents', 'Inbox', 'Terminal']);
-  await wire.show('inbox', inbox);
-  expect(tabs()[1]!.textContent).toBe('Inbox2 high priority');
+  const wire = mountRail();
+  expect(tabs().map((tab) => tab.textContent)).toEqual(['Agents0 running', 'Terminal']);
+  expect(wire.views()).not.toContain('inbox');
   act(() => tabs()[1]!.click());
-  expect(window.location.hash).toBe('#/p/p/lead?panel=inbox');
+  expect(window.location.hash).toBe('#/p/p/lead?panel=terminal');
   act(() => tabs()[0]!.click());
   expect(window.location.hash).toBe('#/p/p/lead?panel=agents');
   await wire.show('workRail', { active: [], queued: [], playbooks: [],
@@ -77,7 +76,7 @@ test('a card about a Lead message goes to it, with no button to open the chat', 
   window.location.hash = '#/p/p/lead?panel=inbox';
   const opened: Array<readonly [SessionId, number]> = [];
   const wire = renderOnWire(
-    <LeadRail {...props} leadChats={[PLAN]}
+    <LeadActivity {...props} open onOpenChange={noop} leadChats={[PLAN]}
       onOpenMessage={(id, ordinal) => void opened.push([id, ordinal])} />,
   );
   const question = report('31', { kind: 'question', alertKey: 'highQuestion', canDismiss: false, occurrence: '10:1', ordinal: 12, title: 'Which view first?', actions: [{ verb: 'answer', label: 'Answer', cardId: 31 }, { verb: 'open', label: 'Open chat' }] });
@@ -104,7 +103,7 @@ test('Open on a waiting or failed playbook opens it over Lead, its chat open or 
   const onOpenPlaybook = (runId: RunId) => void told.push(runId);
   desktop();
   window.location.hash = '#/p/p/lead?panel=inbox';
-  await renderOnWire(<LeadRail {...props} leadChats={[PLAN]} onOpenPlaybook={onOpenPlaybook} />).show('inbox', { ...inbox, items });
+  await renderOnWire(<LeadActivity {...props} open onOpenChange={noop} leadChats={[PLAN]} onOpenPlaybook={onOpenPlaybook} />).show('inbox', { ...inbox, items });
   pressAll();
   expect(told).toEqual(runs);
   unmountPages();
@@ -117,7 +116,8 @@ test('Open on a waiting or failed playbook opens it over Lead, its chat open or 
 });
 
 test('further waiting items page in place, and a moved boundary drops the page it was read from', async () => {
-  const wire = mountRail();
+  window.location.hash = '#/p/p/lead?panel=inbox';
+  const wire = renderOnWire(<LeadActivity {...props} open onOpenChange={noop} />);
   const press = (label: string) => act(() => Array.from(document.querySelectorAll('button')).find((each) => each.textContent === label)!.click());
   const further = { source: 'question', at: 9, id: '9' };
   const listed = () => document.querySelector('[aria-label="Older"]')?.textContent ?? '';

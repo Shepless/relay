@@ -524,14 +524,32 @@ test('on a phone a playbook run in the Agents sheet closes it and opens the play
   expect(playbookSheet()?.textContent).toContain('Find the best launch week');
   act(() => screen.root.unmount());
 });
-test('the phone Lead header puts the global Inbox between the idle Agents count and Terminal', () => {
+test('desktop keeps one global Inbox beside Search when the rail collapses and reopens', async () => {
+  screenWidth(true);
+  const screen = renderLeadChat(true);
+  try {
+    await openChat(screen);
+    const inbox = button('Inbox');
+    expect(button('Search this chat').nextElementSibling).toBe(inbox);
+    act(() => button('Collapse inspector').click());
+    expect(rail()).toBeNull();
+    act(() => button('Show inspector').click());
+    expect(rail()!.querySelectorAll('[aria-label="Inspector"] button')).toHaveLength(2);
+    act(() => inbox.click());
+    expect(sheetTitle()).toBe('Inbox');
+    expect(window.location.hash).not.toContain('panel=inbox');
+  } finally { act(() => screen.root.unmount()); }
+});
+test('the phone Lead header puts the global Inbox between the idle Agents count and Terminal', async () => {
   screenWidth(false, true);
   const screen = renderLeadChat(true);
   try {
+    await openChat(screen);
     const agents = button('Agents, 0 running');
     expect(agents.textContent).toBe('0');
     const inbox = button('Inbox');
     expect(document.querySelectorAll('button[aria-label^="Inbox"]')).toHaveLength(1);
+    expect(button('Search this chat').nextElementSibling).toBe(agents);
     expect(agents.nextElementSibling).toBe(inbox);
     expect(inbox.nextElementSibling).toBe(button('Terminal'));
     act(() => inbox.click());
@@ -563,8 +581,8 @@ test('a tab picked beside the chat opens no sheet over it once the window narrow
   const screen = renderLeadChat();
   try {
     await openChat(screen);
-    act(() => Array.from(rail()!.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button')).find((each) => each.textContent === 'Inbox')!.click());
-    expect(window.location.hash).toContain('panel=inbox');
+    act(() => Array.from(rail()!.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button')).find((each) => each.textContent === 'Terminal')!.click());
+    expect(window.location.hash).toContain('panel=terminal');
     act(() => { wide = false; for (const listener of [...listeners]) listener(); });
     expect(sheet()).toBeNull();
     expect(window.location.hash).not.toContain('panel=');
@@ -615,6 +633,7 @@ test("the rail's Agents tab lists Lead's working agents live from the chats view
   await openChat(screen);
   expect(runningSection()).toBeFalsy();
   runningPatch(screen, 2, [worker('running'), sideChat]);
+  expect(rail()!.querySelector('[aria-label="Inspector"] button')?.textContent).toBe('Agents2 running');
   openAgent('Fix the parser');
   const sub = screen.sent.findLast((message) => message.type === 'stream.sub' && (message.stream as { sessionId?: string } | undefined)?.sessionId === WORKER);
   expect(sub).toBeDefined();
@@ -1408,7 +1427,8 @@ test('clicking a reply or reminder card in the Inbox jumps to and highlights its
   screen.say({ type: 'view.patch', subId: screen.subOf('inbox'), rev: 1, view: { name: 'inbox', value: {
     items: [card('stored', CHAT, 'Newest reply', '92'), card(CHAT, CHAT, 'Colour reply', '13'), card(FRESH, FRESH, 'Release reply', '24')], counts: { high: 0, normal: 0, low: 0 }, more: [], snoozed: [],
   } } });
-  const needRow = (title: string) => rail()!.querySelector<HTMLButtonElement>(`[aria-label="Show in chat: ${title}"]`)!;
+  expect(sheetTitle()).toBe('Inbox');
+  const needRow = (title: string) => sheet()!.querySelector<HTMLButtonElement>(`[aria-label="Show in chat: ${title}"]`)!;
 
   const followInbox = (at: string) => act(() => navigate(projectHref('p-a', 'lead', { chat: CHAT, at, panel: 'inbox' })));
   followInbox('1.5');
@@ -1421,6 +1441,8 @@ test('clicking a reply or reminder card in the Inbox jumps to and highlights its
   // Already-open chat: jumps immediately to the unloaded reply and highlights it.
   followInbox('13');
   expect(window.location.hash).toBe('#/p/p-a/lead?panel=inbox');
+  act(() => button('Close').click());
+  expect(sheet()).toBeNull();
   const openAround = screen.sent.find((message) => message.call?.name === 'chat.transcript' && (message.call.input as { around?: number }).around === 13);
   expect(openAround?.call?.input).toEqual({ sessionId: CHAT, around: 13, limit: 100 });
   await screen.answerCall(openAround, { items: [inTurn(2, item(11, 'user_message', 'Start')), inTurn(2, item(13, 'assistant_message', 'Pick a colour.'))], more: false, hasMoreBefore: true, hasMoreAfter: true });
@@ -1444,6 +1466,7 @@ test('clicking a reply or reminder card in the Inbox jumps to and highlights its
   vi.useRealTimers();
 
   // Switching chats: waits until the target chat catches up before calling chat.transcript around its reply.
+  act(() => navigate(projectHref('p-a', 'lead', { panel: 'inbox' }), { replace: true }));
   act(() => needRow('Release reply').click());
   expect(screen.sent.find((message) => message.call?.name === 'chat.transcript' && (message.call.input as { sessionId?: string }).sessionId === FRESH)).toBeUndefined();
   await screen.answer('chat.item', { chat: otherSummary, options: { runner: 'claude', model: 'opus', effort: 'medium' } });

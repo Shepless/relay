@@ -15,7 +15,6 @@ import { projectPanel, titleOf } from './home/global-inbox-model';
 import { messageTargetOf } from './inbox-model';
 import type { RunningAgent } from './lead-chat-state';
 import { EmptyState } from './relay/Panel';
-import { StatusDot } from './relay/Status';
 import { Rail, Sheet } from './relay/Templates';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { Button, IconButton } from './relay/Button';
@@ -69,7 +68,7 @@ interface LeadRailProps {
 }
 
 /**
- * Agents, Inbox and Terminal, docked beside the chat from `xl` up.
+ * Agents and Terminal, docked beside the chat from `xl` up.
  * Narrower screens mount nothing, so no live `workRail` subscription or timer runs for a rail nobody sees;
  * they open individual panels in `LeadActivity`.
  */
@@ -79,9 +78,17 @@ export function LeadRail(props: LeadRailProps) {
 }
 
 function DockedRail(props: LeadRailProps) {
-  const view = useRailView(props);
+  const panel = useLeadPanel(props.projectId);
+  const tab = panel.tab === 'terminal' ? 'terminal' : 'agents';
+  const facts = useRailFacts(props.projectId, props.runningAgents);
+  const header = (
+    <SegmentedControl block aria-label="Inspector" size="slim" value={tab} onValueChange={(next) => panel.show(next as LeadTab)} items={[
+      { value: 'agents', label: <><Icon name="bot" />{PANEL_TITLES.agents}<RunningCount count={facts.activeCount} /><span className="sr-only"> running</span></> },
+      { value: 'terminal', label: <><Icon name="terminal" />{PANEL_TITLES.terminal}</> },
+    ]} />
+  );
   const slot = useRightRailSlot();
-  const rail = <ResizableRail {...view} />;
+  const rail = <ResizableRail header={header} panel={tab === 'terminal' ? <Terminal projectId={props.projectId} /> : <Agents {...props} facts={facts} />} />;
   // In the shell the rail takes the full-height column beside the top bar; standalone it stays inline.
   return slot === null ? rail : createPortal(rail, slot);
 }
@@ -108,7 +115,7 @@ function watchWidth(update: () => void) {
   return () => window.removeEventListener('resize', update);
 }
 
-function ResizableRail({ header, panel }: ReturnType<typeof useRailView>) {
+function ResizableRail({ header, panel }: { header: ReactNode; panel: ReactNode }) {
   const [saved, setWidth] = useState(initialWidth);
   const [collapsed, setCollapsed] = useState(false);
   const responsive = useSyncExternalStore(watchWidth, defaultWidth);
@@ -162,7 +169,7 @@ function ResizableRail({ header, panel }: ReturnType<typeof useRailView>) {
   );
   if (collapsed) return (
     <div className="p-2">
-      <IconButton variant="toolbar" icon="panel-right" label="Show inspector" onClick={() => setCollapsed(false)} />
+      <IconButton variant="toolbar" size="sm" icon="panel-right" label="Show inspector" onClick={() => setCollapsed(false)} />
     </div>
   );
   const toolbar = (
@@ -185,7 +192,7 @@ interface LeadActivityProps extends LeadRailProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
-/** Below `xl`: each header shortcut opens its own panel. Closed, it subscribes to nothing. */
+/** Header shortcuts and explicit project Inbox links open a sheet. */
 export function LeadActivity({ open, ...props }: LeadActivityProps) {
   return <ExitPresence value={open || null}>{() => <OpenActivity {...props} />}</ExitPresence>;
 }
@@ -197,10 +204,11 @@ function OpenActivity({ onOpenChange, onOpenMessage, onOpenAgent, onOpenSlice, o
       onOpenChange(false);
       act(...args);
     };
-  const view = useRailView({
+  const tab = useLeadPanel(rail.projectId).tab ?? 'agents';
+  const props = {
     ...rail, onOpenMessage: closeThen(onOpenMessage), onOpenAgent: closeThen(onOpenAgent), onOpenSlice: closeThen(onOpenSlice),
     onOpenPlaybook: closeThen(onOpenPlaybook),
-  }, () => onOpenChange(false));
+  };
   return (
     <Sheet
       open
@@ -212,10 +220,13 @@ function OpenActivity({ onOpenChange, onOpenMessage, onOpenAgent, onOpenSlice, o
         }
       }}
       kind="inspector"
-      title={view.title}
+      title={PANEL_TITLES[tab]}
       className="bg-background md:w-rail-lead max-md:h-[88%]"
     >
-      <div className="flex h-full min-h-full flex-1 flex-col gap-0.5 p-2">{view.panel}</div>
+      <div className="flex h-full min-h-full flex-1 flex-col gap-0.5 p-2">
+        {tab === 'inbox' ? <Inbox {...props} onNavigate={() => onOpenChange(false)} />
+          : tab === 'terminal' ? <Terminal projectId={rail.projectId} /> : <AgentSheet {...props} />}
+      </div>
     </Sheet>
   );
 }
@@ -262,13 +273,7 @@ function useRailInbox(projectId: string) {
 }
 
 function RunningCount({ count }: { readonly count: number }) {
-  if (count === 0) return null;
-  return (
-    <span className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
-      <StatusDot tone="building" className="animate-pulse motion-reduce:animate-none" />
-      {count}<span className="sr-only"> running</span>
-    </span>
-  );
+  return <span className="rounded-full bg-info/15 px-1.5 text-xs text-info tabular-nums">{count}</span>;
 }
 
 interface LeadShortcutsProps {
@@ -283,11 +288,11 @@ export function LeadShortcuts({ inbox, projectId, runningAgents, onPick }: LeadS
   const { activeCount } = useRailFacts(projectId, runningAgents);
   return (
     <>
-      <Button variant="toolbar" icon="bot" title={PANEL_TITLES.agents} aria-label={`Agents, ${activeCount} running`} onClick={() => onPick('agents')}>
-        <span className="rounded-full bg-info/15 px-1.5 text-xs text-info tabular-nums">{activeCount}</span>
+      <Button variant="toolbar" size="sm" icon="bot" title={PANEL_TITLES.agents} aria-label={`Agents, ${activeCount} running`} onClick={() => onPick('agents')}>
+        <RunningCount count={activeCount} />
       </Button>
       {inbox ?? <ProjectInboxShortcut projectId={projectId} onPick={onPick} />}
-      <IconButton variant="toolbar" icon="terminal" label={PANEL_TITLES.terminal} onClick={() => onPick('terminal')} />
+      <IconButton variant="toolbar" size="sm" icon="terminal" label={PANEL_TITLES.terminal} onClick={() => onPick('terminal')} />
     </>
   );
 }
@@ -295,32 +300,23 @@ export function LeadShortcuts({ inbox, projectId, runningAgents, onPick }: LeadS
 function ProjectInboxShortcut({ projectId, onPick }: Pick<LeadShortcutsProps, 'projectId' | 'onPick'>) {
   const { high } = useRailInbox(projectId);
   return (
-    <Button variant="toolbar" icon="inbox" title={PANEL_TITLES.inbox} aria-label={high ? `Inbox, ${high} high priority` : 'Inbox'} onClick={() => onPick('inbox')}>
+    <Button variant="toolbar" size="sm" icon="inbox" title={PANEL_TITLES.inbox} aria-label={high ? `Inbox, ${high} high priority` : 'Inbox'} onClick={() => onPick('inbox')}>
       <HighCount count={high} />
     </Button>
   );
 }
 
-/** The selected panel, its sheet title and the docked rail's tabs. */
-function useRailView(props: LeadRailProps, onNavigate?: () => void) {
+function AgentSheet(props: LeadRailProps) {
   const facts = useRailFacts(props.projectId, props.runningAgents);
-  const inbox = useRailInbox(props.projectId);
-  const actions = useInboxActions(onNavigate);
-  const panel = useLeadPanel(props.projectId);
-  const tab = panel.tab ?? 'agents';
-  return {
-    title: PANEL_TITLES[tab],
-    header: <SegmentedControl block aria-label="Inspector" size="slim" value={tab} onValueChange={(next) => panel.show(next as LeadTab)} items={[
-      { value: 'agents', label: <><Icon name="bot" />{PANEL_TITLES.agents}<RunningCount count={facts.activeCount} /></> },
-      { value: 'inbox', label: <><Icon name="inbox" />{PANEL_TITLES.inbox}<HighCount count={inbox.high} /></> },
-      { value: 'terminal', label: <><Icon name="terminal" />{PANEL_TITLES.terminal}</> },
-    ]} />,
-    panel: tab === 'terminal' ? (
-      <Suspense fallback={<Skeleton className="flex-1" />}>
-        <LeadTerminal key={props.projectId} projectId={props.projectId} />
-      </Suspense>
-    ) : tab === 'agents' ? <Agents {...props} facts={facts} /> : <Inbox {...props} state={inbox} actions={actions} />,
-  };
+  return <Agents {...props} facts={facts} />;
+}
+
+function Terminal({ projectId }: { projectId: string }) {
+  return (
+    <Suspense fallback={<Skeleton className="flex-1" />}>
+      <LeadTerminal key={projectId} projectId={projectId} />
+    </Suspense>
+  );
 }
 
 const olderCursors = (more: readonly InboxCursor[], view: InboxView): readonly InboxCursor[] =>
@@ -340,14 +336,9 @@ function withPlaybooks(actions: InboxActions, onOpenPlaybook: LeadRailProps['onO
   };
 }
 
-type RailInbox = ReturnType<typeof useRailInbox>;
-
-interface InboxTabProps extends LeadRailProps {
-  readonly state: RailInbox;
-  readonly actions: InboxActions;
-}
-
-function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { inbox, panel, label, error, retry }, actions }: InboxTabProps) {
+function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, onNavigate }: LeadRailProps & { onNavigate: () => void }) {
+  const { inbox, panel, label, error, retry } = useRailInbox(projectId);
+  const actions = useInboxActions(onNavigate);
   const jumpOf = ({ item }: InboxRowData) => {
     const target = messageTargetOf(item);
     if (target === null || !leadChats.some((chat) => chat.sessionId === target.sessionId)) return undefined;

@@ -417,8 +417,8 @@ const tabVisible = (): boolean => document.visibilityState === 'visible';
 const isOpen = (status: string): boolean => status === 'open';
 
 /**
- * Tells the server which chat the owner is watching: the open one while this tab is visible and the Inbox sheet (below
- * `xl`) does not lie over it, none otherwise or once the screen is left. An unread chat watched is marked read up to the newest item received, so a
+ * Watch the open chat while this tab is visible and no Inbox sheet covers it.
+ * An unread chat watched is marked read up to the newest item received, so a
  * reply still on its way stays unread; the server only ever moves it forward.
  */
 function useWatchPresence(
@@ -428,12 +428,11 @@ function useWatchPresence(
   { caughtUp, newest }: ReturnType<typeof useChatItems>,
   fail: (failure: unknown) => void,
 ) {
-  const docked = useMediaQuery(XL_UP);
   const panel = useLeadPanel(projectId);
   const unread = summary?.unread === true;
   const received = caughtUp ? newest?.ordinal : undefined;
   const tabShown = useSyncExternalStore(subscribeVisibility, tabVisible, () => true);
-  const visible = !useContext(ShellInbox).open && tabShown && (docked || panel.tab !== 'inbox');
+  const visible = !useContext(ShellInbox).open && tabShown && panel.tab !== 'inbox';
   const online = useStore(socket.connection, isOpen);
   useEffect(() => {
     socket.setWatching(visible ? projectId : null, visible ? opened : null);
@@ -1013,14 +1012,16 @@ interface ChatHeaderProps {
  * request for the sheet, so narrowing the window drops it rather than covering the chat.
  */
 function useSheetOpen(docked: boolean, { tab, close }: ReturnType<typeof useLeadPanel>): boolean {
+  // The global Inbox links here for older project items, including on desktop.
+  const dockable = tab !== null && tab !== 'inbox';
   const [wasDocked, setWasDocked] = useState(docked);
   if (docked && !wasDocked) setWasDocked(true);
-  if (!docked && wasDocked && tab === null) setWasDocked(false);
-  const left = !docked && wasDocked && tab !== null;
+  if (!docked && wasDocked && !dockable) setWasDocked(false);
+  const left = !docked && wasDocked && dockable;
   useEffect(() => {
     if (left) close();
   }, [left, close]);
-  return !docked && !wasDocked && tab !== null;
+  return tab === 'inbox' || (!docked && !wasDocked && tab !== null);
 }
 
 function ChatHeader({ onSearch, rail }: ChatHeaderProps) {
@@ -1035,7 +1036,7 @@ function ChatHeader({ onSearch, rail }: ChatHeaderProps) {
         title={<h1 className="sr-only">Lead</h1>}
         actions={
           <div className="flex shrink-0 items-center gap-1.5">
-            {onSearch && <IconButton variant="toolbar" icon="search" label="Search this chat" size="md" onClick={onSearch} />}
+            {onSearch && <IconButton variant="toolbar" icon="search" label="Search this chat" size="sm" onClick={onSearch} />}
             {docked ? inbox.trigger : <LeadShortcuts inbox={inbox.trigger} projectId={rail.projectId} runningAgents={rail.runningAgents} onPick={panel.show} />}
           </div>
         }

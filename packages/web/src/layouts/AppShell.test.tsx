@@ -465,6 +465,7 @@ test('unmissable-inbox-shell and project-attention-strip follow live waiting ite
   const titles = () => Array.from(dialog()!.querySelectorAll('h4'), row => row.textContent);
   await wire.show('globalInbox', PARITY_VIEW);
   expect(strip()?.textContent).toContain('4 waiting');
+  expect(buttonsByLabel('Inbox, 7 waiting', topBar())).toHaveLength(1);
   clickButton(strip());
   expect(dialog()?.getAttribute('data-side')).toBe('right');
   expect(titles()).toEqual(['Preview stopped working', 'Which colour?', 'Checkout build', 'Nightly audit']);
