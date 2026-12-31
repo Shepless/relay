@@ -2,13 +2,12 @@
 // slice is done), run on the project's release workflow to its gate, passed there by the owner's go (or by themselves, when the project releases by itself and the
 // owner has not said "Not yet"). What drives them, one at a time each, is the coordinator's.
 import type { Workflow } from '@relay-v3/contract';
-import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import type { SqlConnection } from '@relay-v3/storage';
 import { savedReleaseTarget, syncTargetReady } from '../events/milestones';
 import { ReleaseRunner, type ReleaseAdapters, type ReleaseRunnerOptions } from '../release/runner';
 import { hasOverwriteWarnings, hasProbeErrors, type ImageOverrides } from '../release/publish-plan';
 import { ReleaseStore } from '../release/store';
 import { ownerVersion } from '../release/version';
-import { mailReleaseHold } from './release-mail';
 
 const OPEN_RELEASES = 'SELECT id, state FROM releases WHERE released_at IS NULL';
 const BY_ITSELF = "SELECT release_policy = 'auto_on_milestone' AS byItself FROM project_settings WHERE id = 1";
@@ -25,10 +24,6 @@ interface ReleasesOptions {
   readonly now: () => number;
   /** Told once each release is released, right after that commits, with the milestones it finished. */
   readonly onReleased?: ReleaseRunnerOptions['onReleased'];
-  /** Where a large hold report is kept (main.ts always gives it). */
-  readonly blobs?: Pick<BlobStore, 'put'>;
-  /** Wakes the Lead session a hold was mailed to, once the mail commits. */
-  readonly onMail?: (sessionId: string) => void;
 }
 
 export class Releases {
@@ -39,9 +34,7 @@ export class Releases {
   constructor(private readonly options: ReleasesOptions) {
     this.conn = options.conn;
     const { conn, adapters, now, onReleased } = options;
-    // A hold is told once, as it happens: Lead is mailed it inside the hold's own transaction, so a hold re-driven or polled later never mails again.
-    const mailHold: ReleaseRunnerOptions['mailHold'] = (release, at) => mailReleaseHold(conn, release, at, options.blobs);
-    this.runner = new ReleaseRunner({ conn, adapters, now, ...(onReleased ? { onReleased } : {}), mailHold, ...(options.onMail ? { onMail: options.onMail } : {}) });
+    this.runner = new ReleaseRunner({ conn, adapters, now, ...(onReleased ? { onReleased } : {}) });
     this.store = new ReleaseStore(options.conn);
   }
 

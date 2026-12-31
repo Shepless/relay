@@ -1,8 +1,15 @@
 import type { DeploymentTarget } from '@relay-v3/contract';
+import { openProjectDatabase } from '@relay-v3/storage';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { parsePinnedDeployment, ProjectIntegrationsStore } from '../integrations/registry';
+import { parsePinnedDeployment, ProjectIntegrationsStore, UnreadableTargetError } from '../integrations/registry';
 import { addSlice, testClock, testProject, workflow } from '../pipeline/fixture';
 import { Releases } from '../pipeline/releases';
+import { RuntimeStore } from '../pipeline/runtime';
+import { LEAD_CHAT, seedPrimaryLead } from '../views/fixture';
+import { inboxSource } from '../views/inbox';
 import { releasesSource } from '../views/project-handlers';
 import { ReleaseStore } from './store';
 
@@ -11,9 +18,12 @@ const SIGNER = { id: 'signer', label: 'Signer', image: 'acme/signer', tagMode: '
 const targetWith = (...companions: (typeof UPDATER | typeof SIGNER)[]): DeploymentTarget =>
   ({ integrationKey: 'local-docker', registry: 'localhost:5000', image: 'acme/app', companions });
 
+const publishError = `registry said no\n${'x'.repeat(5_000)}`;
+
 /** A train of one completed slice on a target with two companions, its gate planning images against a registry whose answer for the signer is `registry.signer`. */
 function planned() {
   const conn = testProject();
+  seedPrimaryLead(conn, LEAD_CHAT);
   addSlice(conn, 's1', 'completed');
   conn.transaction(() => new ProjectIntegrationsStore(conn).saveDeployment(targetWith(UPDATER, SIGNER), 1));
   // `wait` holds the registry's answer back until a test lets it through; `entered` tells it was asked.
@@ -24,7 +34,7 @@ function planned() {
     conn, now: testClock().now, workflows: () => [workflow('release', {}, { publish: { max_retries: 0 } })], adapters: {
       notes: () => Promise.resolve({ notes: 'Notes', version: '1.2.0' }),
       check: () => Promise.resolve(),
-      publish: { publish: ({ version, releaseId }) => (published.push(includedIds(store, releaseId ?? '')), registry.publishFails ? Promise.reject(new Error('push refused')) : Promise.resolve({ version, commitId: null })) },
+      publish: { publish: ({ version, releaseId }) => (published.push(includedIds(store, releaseId ?? '')), registry.publishFails ? Promise.reject(new Error(publishError)) : Promise.resolve({ version, commitId: null })) },
       prepareGate: ({ id }) => {
         // As the live gate does, a release that pinned no recipe takes the project's saved deployment, else the one the repository suggests.
         const pinned = (conn.prepare('SELECT target FROM releases WHERE id = ?').get(id) as { target: string }).target;
@@ -79,6 +89,7 @@ test('a release that goes by itself waits at its gate while a registry could not
   registry.signer = 'error';
   await releases.advance(releaseId, () => true);
   expect(conn.prepare('SELECT state FROM releases').get()).toEqual({ state: 'awaiting_gate' });
+  expectQuietRelease(conn, releaseId);
   expect(store.publishPlan(releaseId)?.items.at(-1)).toMatchObject({ included: false, reason: 'probe_failed', probeError: 'HTTP 503' });
 
   releases.setImages(releaseId, { signer: true });
@@ -167,6 +178,76 @@ test('a reprobe saves nothing when the recipe changes while the registry is aske
   expect(store.publishPlan(releaseId)).toBeNull();
 });
 
+function expectQuietRelease(conn: Conn, releaseId: string) {
+  const items = inboxSource(conn, testClock().now).load().items;
+  expect(items).toMatchObject([{ kind: 'release', releaseId }]);
+  expect(conn.prepare('SELECT 1 FROM agent_mail LIMIT 1').get()).toBeUndefined();
+  expect(conn.prepare('SELECT 1 FROM turns LIMIT 1').get()).toBeUndefined();
+  return items[0]!;
+}
+
+function expectQuietHold(conn: Conn, releaseId: string, lastError: string) {
+  expect(releasesSource(conn).load().releases[0]).toMatchObject({ releaseId, state: 'held', lastError });
+  const item = expectQuietRelease(conn, releaseId);
+  expect(item.subtitle).toBe('Release is on hold');
+  return item.occurrence;
+}
+
+test('gate preparation failure keeps its dispatch and one Inbox action without waking Lead', async () => {
+  const { conn, releases, releaseId } = planned();
+  conn.prepare("UPDATE releases SET target = '{' WHERE id = ?").run(releaseId);
+  await releases.advance(releaseId, () => true);
+  expectQuietHold(conn, releaseId, new UnreadableTargetError().message);
+  expect(conn.prepare("SELECT step_name FROM step_dispatches WHERE outcome = 'failed'").all()).toEqual([{ step_name: 'release_gate' }]);
+});
+
+test('a verify hold commits with its failure, survives restart and shows the watchdog timeout on retry without mailing the queuer', async ({ onTestFinished }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'release-runner-'));
+  const path = join(dir, 'project.db');
+  let conn = testProject(path);
+  onTestFinished(() => {
+    conn.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  seedPrimaryLead(conn, LEAD_CHAT);
+  addSlice(conn, 's1', 'completed');
+  conn.prepare('UPDATE slices SET queued_by_session_id = ?').run(LEAD_CHAT);
+  const start = () => new Releases({
+    conn, now: testClock().now, workflows: () => [workflow('release', {}, { verify: { max_retries: 0 } })],
+    adapters: {
+      notes: async () => ({ notes: 'Notes', version: '1.2.0' }),
+      check: async ({ dispatchId, attempt }) => {
+        if (attempt === 1) throw new Error('first verify failed');
+        new RuntimeStore(conn).endDispatches([dispatchId], 'timed_out', 'Step timed out', 2_000_000);
+        throw new Error('aborted by the watchdog');
+      },
+      publish: { publish: async () => { throw new Error('unexpected publish'); } },
+    },
+  });
+  const releases = start();
+  const id = releases.cutTrain('Train')!;
+  releases.prepare(id);
+  conn.db.exec(`CREATE TRIGGER reject_hold BEFORE UPDATE OF state ON releases WHEN NEW.state = 'held'
+    BEGIN SELECT RAISE(ABORT, 'hold failed'); END`);
+  await expect(releases.advance(id, () => true)).rejects.toThrow('hold failed');
+  expect(conn.prepare('SELECT state FROM releases').get()).toEqual({ state: 'running' });
+  expect(conn.prepare("SELECT ended_at FROM step_dispatches WHERE step_name = 'verify'").get()).toEqual({ ended_at: null });
+  conn.db.exec('DROP TRIGGER reject_hold');
+  await releases.advance(id, () => true);
+  const first = expectQuietHold(conn, id, 'first verify failed');
+  conn.db.close();
+  conn = openProjectDatabase(path, () => 1);
+  const restarted = start();
+  await restarted.advance(id, () => true);
+  expect(expectQuietHold(conn, id, 'first verify failed')).toBe(first);
+  expect(await restarted.retryHeld(id)).toBe(id);
+  await restarted.advance(id, () => true);
+  expect(expectQuietHold(conn, id, 'Step timed out')).not.toBe(first);
+  expect(conn.prepare("SELECT outcome, last_error FROM step_dispatches WHERE step_name = 'verify' ORDER BY attempt").all()).toEqual([
+    { outcome: 'failed', last_error: 'first verify failed' }, { outcome: 'timed_out', last_error: 'Step timed out' },
+  ]);
+});
+
 test('retrying a held release plans its images again for the recipe it now pins, before it publishes', async () => {
   const { conn, releases, releaseId, registry, published, store } = planned();
   await releases.advance(releaseId, () => true);
@@ -193,13 +274,14 @@ test('retrying a held release whose registry cannot be asked keeps it held with 
   registry.publishFails = true;
   releases.decide(releaseId, 'go');
   await releases.advance(releaseId, () => true);
-  expect(state()).toEqual({ state: 'held' });
+  expectQuietHold(conn, releaseId, publishError);
   expect(published).toEqual([['primary', 'updater', 'signer']]);
 
   registry.signer = 'error';
   await expect(releases.retryHeld(releaseId)).rejects.toThrow('could not be asked about Signer');
-  expect(state()).toEqual({ state: 'held' });
+  expectQuietHold(conn, releaseId, publishError);
   expect(store.publishPlan(releaseId)?.items.at(-1)).toMatchObject({ included: false, reason: 'probe_failed', probeError: 'HTTP 503' });
+  expect(releasesSource(conn).load().releases[0]?.publishPlan).toEqual(store.publishPlan(releaseId));
   expect(published).toHaveLength(1);
 
   registry.signer = 'missing';
@@ -233,6 +315,7 @@ test('a held release retried once its registry answers again goes on without an 
 
 test('lastPushedCommits walks past skipped releases to the prior pushed or pre-companion commit, and v0.17.1 drift pauses byItself at the gate', async () => {
   const conn = testProject();
+  seedPrimaryLead(conn, LEAD_CHAT);
   addSlice(conn, 's1', 'completed');
   const signer = { id: 'signer', label: 'Signer', image: 'acme/signer', tagMode: 'fixed' as const, fixedTag: '46.2.3', publishPolicy: 'if_missing' as const, watchPaths: ['signer/**'] };
   const target: DeploymentTarget = { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'acme/app', companions: [UPDATER, signer] };
@@ -269,7 +352,8 @@ test('lastPushedCommits walks past skipped releases to the prior pushed or pre-c
   await releases.advance(releaseId, () => true);
 
   expect(conn.prepare('SELECT state FROM releases WHERE id = ?').get(releaseId)).toEqual({ state: 'awaiting_gate' });
-  const signerItem = store.publishPlan(releaseId)?.items.find((item) => item.id === 'signer');
+  expectQuietRelease(conn, releaseId);
+  const signerItem = releasesSource(conn).load().releases[0]?.publishPlan?.items.find((item) => item.id === 'signer');
   expect(signerItem).toMatchObject({
     included: true, defaultIncluded: true, reason: 'watch_paths_changed', defaultReason: 'watch_paths_changed',
     baseCommitId: 'c16', probeStatus: 'exists', overwritesExistingTag: true,
