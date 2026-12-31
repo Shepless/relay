@@ -149,7 +149,7 @@ test('an answer given where only its card is shown leaves the turn\'s other ques
 test('closing a chat drops the answers still queued and opens again the cards they settled, so none shows an approval that will never run', async () => {
   const engine = testEngine();
   made.push(engine);
-  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
   withCards(engine, sessionId, [{ title: 'Remove slice?', approval: true }, { title: 'Which view?' }]);
   await rpc(engine, 'chat.send', { kind: 'answer', sessionId, answers: { 'Remove slice?': 'Remove' } });
   expect(cardStates(engine)).toEqual(['answered:by', 'open']);
