@@ -223,8 +223,6 @@ const projectSetup = object({
   targetBranch: optional(name),
   /** Copy the repository's `.env*` files into slice worktrees. */
   copyEnvFiles: optional(boolean()),
-  /** The AI tool instruction file whose text becomes the project's House rules. */
-  importAiDoc: optional(oneOf(AI_DOC_FILES)),
   legacyRelayMode: optional(oneOf(['modernize', 'ignore', 'keep'])),
   enableArchitecture: optional(boolean()),
   startOnboarding: optional(boolean()),

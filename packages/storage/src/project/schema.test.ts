@@ -968,13 +968,16 @@ test('036 starts legacy .relay/ files paused, constrains both columns, and write
   expect(() => db.exec("UPDATE project_settings SET onboarding_state_json = 'no'")).toThrow(/CHECK/);
 
   const state = { legacyChoice: 'keep' as const, startOnboarding: true, dismissedAt: null, completedAt: null };
-  const setup = { targetBranch: 'dev', checks: [{ cwd: '.', command: 'npm test' }], copy: ['.env'], houseRules: '- x', architectureEnabled: true, legacyRelayMode: 'keep' as const, onboarding: state };
+  const setup = { targetBranch: 'dev', checks: [{ cwd: '.', command: 'npm test' }], copy: ['.env'], architectureEnabled: true, legacyRelayMode: 'keep' as const, onboarding: state };
+  db.exec("UPDATE project_settings SET house_rules = 'existing'");
+  const settings = db.prepare('SELECT target_branch AS branch, house_rules AS rules, architecture_enabled AS arch FROM project_settings');
+  const before = settings.get();
   // a refused check rolls the whole setup back
   expect(() => writeProjectSetup(conn, { ...setup, checks: [{ cwd: '..', command: 'x' }] })).toThrow(/CHECK/);
-  expect(db.prepare('SELECT target_branch AS branch FROM project_settings').get()).toEqual({ branch: null });
+  expect(settings.get()).toEqual(before);
 
   writeProjectSetup(conn, setup);
-  expect(db.prepare('SELECT target_branch AS branch, house_rules AS rules, architecture_enabled AS arch FROM project_settings').get()).toEqual({ branch: 'dev', rules: '- x', arch: 1 });
+  expect(settings.get()).toEqual({ branch: 'dev', rules: 'existing', arch: 1 });
   expect(readProjectChecks(conn)).toEqual(setup.checks);
   expect(db.prepare('SELECT local_files_json AS files, legacy_setup AS legacy FROM project_settings').get()).toEqual({ files: '[".env"]', legacy: 'imported' });
   expect(readOnboarding(conn)).toEqual({ mode: 'keep', state });

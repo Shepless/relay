@@ -1,9 +1,10 @@
+import { RPC_CATALOG } from '@relay-v3/contract';
 import { openProjectDatabase, readOnboarding } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, beforeAll, expect, test } from 'vitest';
 import { projectDataDir } from '../http/layout';
 import { addProjectHandlers } from './add-project';
 import { controlStore } from './fixture';
@@ -18,15 +19,25 @@ afterEach(() => {
 
 const commit = (root: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd: root });
 
+let starter: string;
+beforeAll(() => {
+  starter = mkdtempSync(join(tmpdir(), 'add-project-starter-'));
+  execFileSync('git', ['init', '--quiet', '-b', 'main', starter]);
+  commit(starter, 'commit', '--quiet', '--allow-empty', '-m', 'initial');
+  return () => rmSync(starter, { recursive: true, force: true });
+});
+
 function repo(name: string, files: Record<string, string> = {}, tracked: string[] = []): string {
   const root = join(dir, name);
-  execFileSync('git', ['init', '--quiet', '-b', 'main', root]);
+  cpSync(starter, root, { recursive: true });
   for (const [file, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), text);
   }
-  if (tracked.length > 0) commit(root, 'add', ...tracked);
-  commit(root, 'commit', '--quiet', '--allow-empty', '-m', 'x');
+  if (tracked.length > 0) {
+    commit(root, 'add', ...tracked);
+    commit(root, 'commit', '--quiet', '-m', 'x');
+  }
   return root;
 }
 
@@ -84,13 +95,16 @@ test('add expands ~ and writes the reviewed setup into the new project before an
   restored.push(() => { process.env['HOME'] = saved; });
   process.env['HOME'] = dir;
   const root = repo('shop', { '.gitignore': '.env\n', '.env': 'A=1', '.env.local': 'NOT=ignored', 'AGENTS.md': 'Be plain.', 'web/x': '', '.relay/rules.md': 'old' });
+  writeFileSync(join(dir, 'secret'), 's');
+  symlinkSync(join(dir, 'secret'), join(root, 'CLAUDE.md'));
   const { projectId } = await handlers['global.projects.add']({
     op: 'folder', path: '~/shop',
-    setup: { targetBranch: 'main', copyEnvFiles: true, importAiDoc: 'AGENTS.md', legacyRelayMode: 'modernize', enableArchitecture: true, startOnboarding: true },
+    setup: { targetBranch: 'main', copyEnvFiles: true, legacyRelayMode: 'modernize', enableArchitecture: true, startOnboarding: true },
   });
   const conn = openProjectDatabase(join(projectDataDir(home, projectId as string), 'project.db'));
   try {
-    expect(conn.db.prepare('SELECT target_branch AS branch, house_rules AS rules, architecture_enabled AS arch FROM project_settings').get()).toEqual({ branch: 'main', rules: 'Be plain.', arch: 1 });
+    expect(conn.db.prepare('SELECT target_branch AS branch, house_rules AS rules, architecture_enabled AS arch FROM project_settings').get()).toEqual({ branch: 'main', rules: null, arch: 1 });
+    expect(conn.db.prepare("SELECT 1 FROM standing_consents WHERE key = 'setup:rules'").get()).toBeUndefined();
     expect(conn.db.prepare('SELECT local_files_json AS files, legacy_setup AS legacy FROM project_settings').get()).toEqual({ files: '[".env"]', legacy: 'imported' });
     expect(readOnboarding(conn)).toMatchObject({ mode: 'paused', state: { legacyChoice: 'modernize', startOnboarding: true } });
   } finally {
@@ -101,16 +115,11 @@ test('add expands ~ and writes the reviewed setup into the new project before an
 
 test('a setup the repository refuses adds nothing', async () => {
   const { handlers, store } = setup();
-  const root = repo('shop', { '.relay/rules.md': 'old', 'AGENTS.md': 'new' });
-  writeFileSync(join(dir, 'secret'), 's');
-  symlinkSync(join(dir, 'secret'), join(root, 'CLAUDE.md'));
+  const root = repo('shop');
   const before = store.projects.count();
-  for (const [bad, reason] of [
-    [{ targetBranch: 'nope' }, 'no local branch'], [{ importAiDoc: 'CLAUDE.md' as const }, 'no CLAUDE.md'],
-    [{ importAiDoc: 'AGENTS.md' as const, legacyRelayMode: 'keep' as const }, 'one source of House rules'],
-  ] as const) {
-    await expect(handlers['global.projects.add']({ op: 'folder', path: root, setup: bad })).rejects.toThrow(reason);
-  }
+  const input = { op: 'folder' as const, path: root };
+  expect(() => RPC_CATALOG['global.projects.add'].input.parse({ ...input, setup: { importAiDoc: 'CLAUDE.md' } })).toThrow('$.setup.importAiDoc: unknown key');
+  await expect(handlers['global.projects.add']({ ...input, setup: { targetBranch: 'nope' } })).rejects.toThrow('no local branch');
   expect(store.projects.count()).toBe(before);
 });
 

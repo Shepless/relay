@@ -5,16 +5,14 @@ import { problem, type ProjectSetupInput, type RpcHandler, type RpcInput, type R
 import { markLegacySetupImported, openProjectDatabase, writeProjectSetup, type GlobalStore, type ProjectSetup } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
-import { readFile, realpath, rm, stat } from 'node:fs/promises';
-import { basename, dirname, join, sep } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { projectDataDir } from '../http/layout';
 import { CodedError } from '../ws/project-served';
 import { expandHome, inspectFolder } from './folder-inspect';
 import { detectProjectIcon } from './project-icon';
 import { checkRepository, cloneRepository, hasLocalBranch, initRepository, listFolder, makeFolder, undoInit } from './projects';
 import { stagedClones, type StagedClones } from './staged-clones';
-
-const MAX_AI_DOC_BYTES = 128 * 1024;
 
 export interface AddProjectPlane {
   readonly store: GlobalStore;
@@ -30,20 +28,6 @@ type AddHandlers = {
   'global.projects.browse': RpcHandler<'global.projects.browse'>;
 };
 
-/** A real folder inside the repository, however its links lead. */
-async function insideRepository(top: string, path: string): Promise<string | null> {
-  const real = await realpath(join(top, path)).catch(() => null);
-  return real === top || real?.startsWith(top + sep) === true ? real : null;
-}
-
-async function aiDocText(top: string, file: string): Promise<string> {
-  const real = await insideRepository(top, file);
-  const found = real === null ? null : await stat(real);
-  if (real === null || found?.isFile() !== true) throw new Error(`The repository has no ${file} to import`);
-  if (found.size > MAX_AI_DOC_BYTES) throw new Error(`${file} is too large to import as House rules (over ${MAX_AI_DOC_BYTES / 1024} KB)`);
-  return readFile(real, 'utf8');
-}
-
 /** How legacy `.relay/` files are treated from the start, and what the onboarding card begins with. */
 function firstRun({ legacyRelayMode, startOnboarding }: ProjectSetupInput, hasLegacy: boolean): Pick<ProjectSetup, 'legacyRelayMode' | 'onboarding'> {
   return {
@@ -52,26 +36,14 @@ function firstRun({ legacyRelayMode, startOnboarding }: ProjectSetupInput, hasLe
   };
 }
 
-/** What the setup takes from the repository's own files: its `.env*` copy list and the House rules imported from it. */
-async function carriedOver(top: string, { copyEnvFiles, importAiDoc }: ProjectSetupInput, envFiles: readonly string[]): Promise<Pick<ProjectSetup, 'copy' | 'houseRules'>> {
-  return {
-    copy: copyEnvFiles === true ? envFiles : [],
-    ...(importAiDoc === undefined ? {} : { houseRules: await aiDocText(top, importAiDoc) }),
-  };
-}
-
 /** The reviewed setup held against the repository: everything that can be refused is, before anything is written. */
 async function resolveSetup(top: string, input: ProjectSetupInput): Promise<ProjectSetup> {
   const found = await inspectFolder(top);
   const { targetBranch } = input;
   if (targetBranch !== undefined && !(await hasLocalBranch(top, targetBranch))) throw new Error(`The repository has no local branch ${targetBranch}`);
-  // imported House rules replace `.relay/rules.md`, so keeping that file would do nothing, unseen
-  if (input.legacyRelayMode === 'keep' && input.importAiDoc !== undefined && found.legacyRelay?.rulesFile === true) {
-    throw new Error(`Choose one source of House rules: import ${input.importAiDoc}, or keep the ones in .relay/rules.md`);
-  }
   return {
     targetBranch,
-    ...(await carriedOver(top, input, found.envFiles)),
+    copy: input.copyEnvFiles === true ? found.envFiles : [],
     architectureEnabled: input.enableArchitecture === true,
     ...firstRun(input, found.legacyRelay !== null),
   };
