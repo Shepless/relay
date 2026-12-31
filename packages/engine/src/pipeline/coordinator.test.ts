@@ -1180,7 +1180,7 @@ describe('liveAdapters', () => {
     commit(e.repo, { 'other.txt': 'o' }, 'main moved');
     e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ?, landed_to = ? WHERE id = ?").run(branch, tip, ids.s1);
     if (withLead) seedPrimaryLead(e.conn, 'lead', { model: 'opus', state: 'open' });
-    return { e, branch };
+    return { e, branch, worktree };
   }
 
   test.each([
@@ -1215,7 +1215,8 @@ describe('liveAdapters', () => {
   test('an async landing as a pull request answers its URL at once, also to a call that asked for a direct one meanwhile', async () => {
     const github = fakeGitHub((args) => (args === 'auth status' ? { ok: true, stdout: '' } : args.startsWith('pr list') ? { ok: true, stdout: '[]' }
       : args.startsWith('pr create') ? { ok: true, stdout: 'https://github.com/o/r/pull/5\n' } : undefined));
-    const { e } = await milestoneToLand('false', github.run);
+    const { e, worktree } = await milestoneToLand('false', github.run);
+    sh(worktree.path, 'merge', '--no-edit', 'main');
     addOrigin(join(e.repo, '..'), e.repo);
 
     const land = (mode: 'direct' | 'pull_request') => rpc(e, 'release.landMilestone', { milestoneId: M1 as never, mode, async: true });
