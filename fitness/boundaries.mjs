@@ -153,3 +153,358 @@ export function importCycleFiles(sources) {
   for (const path of edges.keys()) if (!index.has(path)) connect(path);
   return cyclic.sort();
 }
+
+// Use the same module graph for virtual fixtures and production, even before dist exists.
+function policyProgram(sources) {
+  const options = {
+    target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+    jsx: ts.JsxEmit.Preserve, types: [], lib: ['lib.es2023.d.ts'], strict: true,
+    baseUrl: '.', paths: { '@relay-v3/*': ['packages/*/src/index.ts'] },
+  };
+  const host = ts.createCompilerHost(options);
+  host.getCurrentDirectory = () => '/';
+  const local = path => path.replace(/^\//, '');
+  const dirs = new Set();
+  for (const path of sources.keys()) {
+    for (let dir = posix.dirname(path); !dirs.has(dir); dir = posix.dirname(dir)) dirs.add(dir);
+  }
+  const { readFile } = host;
+  host.directoryExists = path => dirs.has(local(path));
+  host.fileExists = path => sources.has(local(path));
+  host.readFile = path => sources.get(local(path)) ?? readFile(path);
+  return ts.createProgram([...sources.keys()], options, host);
+}
+
+const moduleId = node => node.getSourceFile().fileName.replace(/^\/?packages\/(\w+)\/src\//, '$1/').replace(/\.tsx?$/, '');
+function owner(node) {
+  let binding;
+  for (let p = node.parent; p; p = p.parent) {
+    if (ts.isVariableDeclaration(p)) binding = p.name.text;
+    if (ts.isFunctionDeclaration(p) || ts.isMethodDeclaration(p)) binding = p.name?.text;
+  }
+  return moduleId(node) + '#' + (binding ?? '');
+}
+
+// Pin authority to the operation, including the few migration and recovery statements.
+const migration = 'storage/migrations/project/062_primary_lead#';
+const primaryWriters = ['engine/views/primary-lead#primaryLead', 'engine/views/handover-cutover#SUCCEED', migration];
+const grants = {
+  'mail-write': [
+    'engine/pipeline/mail#ADD_MAIL', 'engine/pipeline/mail#promotePending', 'engine/views/handover-targets#MOVE_MAIL',
+    ...['MARK_READ', 'CLAIM', 'MOVE_CLAIMS', 'ACKNOWLEDGE', 'RELEASE'].map(key => 'engine/acp/wakes#' + key),
+    'storage/migrator/work#MAIL', migration,
+  ],
+  'unresolved-write': [
+    'engine/files/store#BUMP', 'storage/roadmap/store#bump', 'storage/roadmap/store#remove',
+    'storage/roadmap/store#updatePart', 'storage/migrations/project/063_delivery_occurrences#waitGeneration',
+  ],
+  'outbox-write': [
+    ...['insert', 'claim', 'finish', 'prune'].map(key => 'storage/project/domain-events#' + key),
+    'engine/pipeline/fsm#subscribeQuick',
+  ],
+  'lead-identity': [
+    ...primaryWriters, 'engine/views/handover-cutover#DEMOTE',
+    'engine/views/chat-writes#INSERT_SESSION', 'engine/acp/records#OPEN_SESSION', 'engine/acp/btw-runner#ADD_SESSION',
+    'engine/acp/handover-fork#ADD_SESSION', 'engine/architecture/store#ENSURE_BACKGROUND_OWNER',
+    'engine/architecture/store#ADD_REVIEW_SESSION', 'storage/migrator/work#SESSIONS',
+  ],
+  'turn-write': [
+    'engine/views/chat-queue#INSERT_TURN', 'engine/acp/records#START_TURN', 'engine/acp/chat-runner#OPEN_COMPACT',
+    'storage/migrator/work#TURNS', 'engine/views/chat-queue#steerNow', 'engine/views/chat-writes#SUPERSEDE',
+  ],
+  keepMail: ['engine/events/lead#leadListener', 'engine/pipeline/mail#conversationListener', 'engine/architecture/review-report#report'],
+  captureMail: ['engine/pipeline/outcomes#recordOutcome', 'engine/architecture/review-report#report', 'engine/pipeline/reminders#capture'],
+  wakeDelivery: ['engine/main#scheduler'],
+  claimWakeMail: ['engine/views/chat-queue#append'],
+  append: ['engine/views/chat-writes#wakeDelivery', 'engine/views/chat-writes#append', 'engine/acp/btw-runner#ask'],
+  record: [
+    'engine/pipeline/mail#captureMail', 'engine/pipeline/fsm#settleMove', 'engine/pipeline/fsm#complete',
+    'engine/git/milestone-branch#commitLandings', 'engine/git/milestone-branch#landDirect', 'engine/git/milestone-branch#settleVerified',
+    'engine/release/store#release', 'engine/views/chat-writes#recordReply', 'storage/blobs/payloads#recordOpenCard',
+  ],
+  withPrepared: [
+    'engine/events/listeners#previewImporter', 'engine/pipeline/project-check#keepBaseline', 'engine/release/store#release',
+    'engine/pipeline/playbook-runner#finish', 'engine/pipeline/abtest-runner#finish',
+  ],
+  claim: ['engine/events/dispatcher#tick', 'engine/events/dispatcher#finish'],
+  settle: ['engine/events/dispatcher#finish'],
+  prune: [],
+  startTurn: ['engine/acp/session#prompt'],
+};
+
+function sqlRules(text) {
+  const sql = text.replace(/\/\*[\s\S]*?\*\/|--[^\n]*/g, ' ').replace(/["'`\[\]]/g, '').toLowerCase();
+  const rules = new Set();
+  if (/\b(?:into|delete\s+from|update(?:\s+or\s+\w+)?)\s+(?:main\.)?\?(?:\s+(?:set|where|values|select)|\s*\(|$)/.test(sql)) {
+    rules.add('unresolved-write');
+  }
+  for (const [, verb, table, tail] of sql.matchAll(/\b(insert(?:\s+or\s+\w+)?\s+into|replace\s+into|update(?:\s+or\s+\w+)?|delete\s+from)\s+(?:\w+\s*\.\s*)?(\w+)\b(?=([^;]*))/g)) {
+    const update = verb.startsWith('update');
+    const insert = verb.endsWith('into');
+    const assignments = tail.split(/\bwhere\b/)[0];
+    if (table === 'agent_mail') rules.add('mail-write');
+    if (['domain_events', 'event_deliveries', 'outbox', 'event_outbox'].includes(table)) rules.add('outbox-write');
+    if (table === 'sessions' && (insert || (update && /\b(agent_name|is_primary_lead)\b/.test(assignments)))) rules.add('lead-identity');
+    if (table === 'turns' && (insert || (update && /\bsource\b/.test(assignments)))) rules.add('turn-write');
+    if (/^(slices|runs|milestones|releases|release_runs|step_dispatches|merge_queue)$/.test(table)) rules.add('pipeline-write');
+  }
+  return rules;
+}
+
+function resolver(checker) {
+  function declaration(node) {
+    let symbol = ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
+      ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
+    if (symbol?.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    return symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+  }
+  const strings = new Map();
+  function value(node) {
+    if (!node || strings.has(node)) return strings.get(node);
+    strings.set(node, undefined);
+    const result = evaluate(node);
+    strings.set(node, result);
+    return result;
+  }
+  function evaluate(node) {
+    node = ts.skipOuterExpressions(node);
+    if (ts.isStringLiteralLike(node)) return node.text;
+    if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map(s => (value(s.expression) ?? '?') + s.literal.text).join('');
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      return (value(node.left) ?? '?') + (value(node.right) ?? '?');
+    }
+    if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      return value(reference(node)?.initializer);
+    }
+  }
+  function key(node) {
+    if (ts.isElementAccessExpression(node)) return value(node.argumentExpression);
+    if (ts.isIdentifier(node)) return node.text;
+    const name = node.propertyName ?? node.name;
+    return name && ts.isComputedPropertyName(name) ? value(name.expression) : name?.text;
+  }
+  function member(base, name) {
+    return checker.getTypeAtLocation(base).getProperty(name)?.valueDeclaration;
+  }
+  function reference(node) {
+    let decl = ts.isElementAccessExpression(node) ? member(node.expression, key(node) ?? '') : declaration(node);
+    if (decl && ts.isBindingElement(decl)) {
+      const base = decl.parent.parent.initializer;
+      if (base) decl = member(base, key(decl));
+    }
+    if (decl && ts.isShorthandPropertyAssignment(decl)) decl = checker.getShorthandAssignmentValueSymbol(decl)?.valueDeclaration;
+    return decl;
+  }
+  function target(node, seen = new Set()) {
+    if (!node || seen.has(node)) return;
+    seen.add(node);
+    node = ts.skipOuterExpressions(node);
+    if (ts.isFunctionLike(node)) return node;
+    const decl = reference(node);
+    return decl?.initializer ? target(decl.initializer, seen) ?? decl : decl;
+  }
+  return { value, key, member, target, declaration };
+}
+
+const callback = /^(?:onLanded|(?:on|publish|emit|notify)(?:Domain|Pipeline|Delivery)?Event|dispatchDomainEvent|on(?:Slice|Milestone|Release|Batch|Baseline|Playbook|Preview|Pr|Audit|Merge)(?:Completed|Failed|Shipped|Held|Ready|Merged|Landed|Unhealthy))$/;
+const protectedFunctions = new Set(['keepMail', 'captureMail', 'wakeDelivery', 'claimWakeMail']);
+const eventMethods = new Set(['record', 'withPrepared', 'claim', 'settle', 'prune']);
+const core = new Set(['PipelineCoordinator', 'MergeQueue', 'Releases', 'ReleaseRunner', 'ReleaseStore']);
+const namedCoreWrite = /^(?:writeMove|settleMove|applyMove|assertTransition|transitionSlice|moveSlice|writeLanded|shipRelease|openRelease)$/;
+
+function walk(node, visit) {
+  visit(node);
+  ts.forEachChild(node, child => walk(child, visit));
+}
+
+function listenerRoot(node, resolve) {
+  // TriggerReceiver is injected through an interface, so its methods have no body at the call site.
+  if (ts.isMethodDeclaration(node) && node.parent.name?.text === 'TriggerEngine' &&
+      ['accept', 'revision'].includes(resolve.key(node))) return true;
+  if (ts.isObjectLiteralExpression(node) || ts.isClassDeclaration(node)) {
+    const keys = (node.properties ?? node.members).map(resolve.key);
+    return keys.includes('prepare') && keys.includes('revision');
+  }
+  return ts.isFunctionLike(node) && node.body && (
+    /Listener$/.test(node.name?.text ?? node.parent.name?.text ?? '') ||
+    node.parameters.some(p => p.type?.typeName?.text === 'DomainEvent'));
+}
+
+// Start at the subscription contract, then follow helpers across modules, including
+// the closures returned by prepare. A renamed handler keeps the same authority.
+function inspectListeners(roots, resolve, report) {
+  const seen = new Set();
+  function inspect(body) {
+    if (!body || seen.has(body)) return;
+    seen.add(body);
+    walk(body, node => {
+      if (ts.isReturnStatement(node) && node.expression && ts.isIdentifier(node.expression)) {
+        inspect(resolve.target(node.expression)?.body);
+      }
+      if (ts.isShorthandPropertyAssignment(node) || ts.isPropertyAssignment(node)) {
+        const name = resolve.key(node);
+        if (name === 'prepare' || name === 'revision') inspect(resolve.target(node.initializer ?? node.name)?.body);
+      }
+      if (!ts.isCallExpression(node)) return;
+      const decl = resolve.target(node.expression);
+      const name = decl?.name?.text ?? resolve.key(node.expression);
+      // A trigger may request a thinking run. Its execution belongs to the runner.
+      if (name === 'runTriggered' && decl && moduleId(decl) === 'engine/pipeline/playbook-runner' &&
+          decl.parent.name?.text === 'PlaybookRunner' && owner(node) === 'engine/pipeline/triggers#launch') return;
+      if (core.has(decl?.parent.name?.text) || namedCoreWrite.test(name) ||
+          /^(pipeline|coordinator|mergeQueue|releases)$/.test(resolve.key(node.expression.expression ?? node.expression))) {
+        report(node, 'listener-pipeline-write');
+        return;
+      }
+      if (name === 'prepare' || name === 'exec' || name === 'run') {
+        if (sqlRules(resolve.value(node.arguments[0]) ?? '').has('pipeline-write')) report(node, 'listener-pipeline-write');
+      }
+      if (decl?.body && !decl.getSourceFile().isDeclarationFile) inspect(decl.body);
+    });
+  }
+  for (const root of roots) inspect(root);
+}
+
+export function deliveryViolations(sources) {
+  const program = policyProgram(sources);
+  const checker = program.getTypeChecker();
+  const resolve = resolver(checker);
+  const findings = new Set();
+  const roots = [];
+  const catalog = program.getSourceFile('packages/contract/src/event-policy.ts');
+  const kinds = new Set();
+  if (catalog) walk(catalog, node => {
+    if (ts.isVariableDeclaration(node) && node.name.text === 'catalog') {
+      for (const prop of ts.skipOuterExpressions(node.initializer).properties) kinds.add(resolve.key(prop));
+    }
+  });
+  if (catalog && !kinds.size) throw new Error('Cannot resolve the domain event catalog');
+  function report(node, rule) {
+    const sf = node.getSourceFile();
+    const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+    findings.add(`${sf.fileName.replace(/^\//, '')}:${line}:${rule}`);
+  }
+  function restrict(node, rule) {
+    if (!grants[rule].includes(owner(node))) report(node, rule);
+  }
+  function inspectReference(node) {
+    const name = resolve.key(node);
+    const base = ts.isBindingElement(node) ? node.parent.parent.initializer : node.expression;
+    if (!name && base) {
+      const type = checker.getTypeAtLocation(base).getNonNullableType();
+      if (['onEvent', ...protectedFunctions, 'withPrepared'].some(k => type.getProperty(k)) ||
+          ['ChatQueue', 'SessionRecords', ...core].includes(type.symbol?.name)) report(node, 'unresolved-dispatch');
+    }
+    if (!name) return;
+    if (base && ts.isIdentifier(base) && namespaces.has(base.text)) {
+      const original = resolve.declaration(node)?.name?.text ?? resolve.member(base, name)?.name?.text;
+      if (protectedFunctions.has(original)) restrict(node, original);
+      if (callback.test(original)) report(node, 'event-callback');
+    }
+    if (callback.test(name)) report(node, 'event-callback');
+    if (protectedFunctions.has(name)) restrict(node, name);
+    if (!base) return;
+    if (name === 'emit') {
+      const decl = resolve.member(base, name);
+      const symbol = decl && moduleId(decl) + '#' + decl.parent.name?.text;
+      if (!['engine/git/events#RepoEventBus', 'web/components/card-draft-store#CardDraftStore', 'web/components/attachments#AttachmentStore'].includes(symbol)
+          && !(owner(node) === 'engine/acp/remote-process#finish' && resolve.key(base) === 'events' &&
+            ['error', 'exit'].includes(resolve.value(node.parent.arguments?.[0])))) report(node, 'domain-emitter');
+    }
+    if (eventMethods.has(name) || name === 'append' || name === 'startTurn') {
+      const type = checker.getTypeAtLocation(base).getNonNullableType();
+      const receiver = type.getProperty(name)?.valueDeclaration?.parent.name?.text;
+      if (receiver === 'DomainEventsStore' || (name === 'append' && receiver === 'ChatQueue') ||
+          (name === 'startTurn' && (receiver === 'SessionRecords' || resolve.value(node.parent.arguments?.[0]) === 'system')) ||
+          (name === 'append' && node.parent.arguments?.some(arg => resolve.value(arg) === 'system'))) restrict(node, name);
+    }
+  }
+  function isDomainArgument(input, seen = new Set()) {
+    if (!input || seen.has(input)) return false;
+    seen.add(input);
+    input = ts.skipOuterExpressions(input);
+    if (ts.isStringLiteralLike(input)) return kinds.has(input.text);
+    if (ts.isIdentifier(input)) {
+      const decl = resolve.declaration(input);
+      const type = decl?.type?.typeName;
+      if (type && resolve.declaration(type)?.name?.text === 'DomainEvent') return true;
+      return isDomainArgument(decl?.initializer, seen);
+    }
+    return ts.isObjectLiteralExpression(input) && input.properties.some(prop =>
+      ['kind', 'type'].includes(resolve.key(prop)) && kinds.has(resolve.value(prop.initializer ?? prop.name)));
+  }
+  function inspectCall(node) {
+    const expr = ts.skipOuterExpressions(node.expression);
+    if (ts.isIdentifier(expr) && expr.text === 'emit' &&
+        !['server/previews/local-process#collectLines', 'server/previews/served#followLogs'].includes(owner(node))) report(node, 'domain-emitter');
+    const called = resolve.key(expr);
+    if (['run', 'get'].includes(called) && expr.expression && ts.isCallExpression(expr.expression) &&
+        resolve.key(expr.expression.expression) === 'prepare' && resolve.value(node.arguments[1])?.trim().toLowerCase() === 'lead' &&
+        sqlRules(resolve.value(expr.expression.arguments[0]) ?? '').has('lead-identity')) report(node, 'lead-identity');
+    if (/^(?:subscribe|registerListener|addListener|listen|on)$/.test(called)) {
+      const handler = node.arguments.at(-1);
+      const body = resolve.target(handler)?.body;
+      if (body && (called === 'registerListener' || kinds.has(resolve.value(node.arguments[0])))) roots.push(body);
+    }
+    if (!node.arguments.some(arg => isDomainArgument(arg))) return;
+    if (called === 'eventPolicy' && moduleId(resolve.target(expr) ?? expr) === 'contract/event-policy') return;
+    if (called === 'record' || called === 'withPrepared' || called === 'captureMail') restrict(node, called);
+    else report(node, 'event-callback');
+  }
+  const importedWriters = new Set();
+  const namespaces = new Set();
+  function visit(node) {
+    if (listenerRoot(node, resolve)) roots.push(node);
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isBindingElement(node)) inspectReference(node);
+    if (ts.isCallExpression(node)) inspectCall(node);
+    if (ts.isNewExpression(node) && resolve.key(node.expression) === 'EventEmitter' &&
+        !(moduleId(node) === 'engine/acp/remote-process' && node.parent.name?.text === 'events')) report(node, 'domain-emitter');
+    if (ts.isIdentifier(node) && (importedWriters.has(node.text) || protectedFunctions.has(node.text) || callback.test(node.text)) &&
+        ts.isExpressionNode(node) && !ts.isPropertyAccessExpression(node.parent)) {
+      const decl = resolve.declaration(node);
+      const name = decl?.name?.text ?? node.text;
+      if (protectedFunctions.has(name)) restrict(node, name);
+      if (callback.test(name)) report(node, 'event-callback');
+    }
+    if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
+      const key = resolve.key(node);
+      if (['agent', 'agentName', 'agent_name'].includes(key) &&
+          resolve.value(node.initializer ?? node.name)?.trim().toLowerCase() === 'lead') report(node, 'lead-identity');
+      if (callback.test(key)) report(node, 'event-callback');
+    }
+    if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) ||
+        (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken)) {
+      if (ts.isTemplateExpression(node) && !/insert|replace|update|delete/i.test(node.head.text) &&
+          !node.templateSpans.some(span => /\b(into|from|set|values)\b/i.test(span.literal.text)) &&
+          !(ts.isCallExpression(node.parent) && ['prepare', 'exec'].includes(resolve.key(node.parent.expression)))) return;
+      const text = resolve.value(node);
+      if (text && /insert|replace|update|delete/i.test(text)) {
+        for (const rule of sqlRules(text)) {
+          if (rule === 'pipeline-write') continue;
+          if (rule === 'lead-identity' && /['"]\s*lead\s*['"]/i.test(text) && !primaryWriters.includes(owner(node))) {
+            report(node, rule);
+          } else restrict(node, rule);
+        }
+      }
+    }
+  }
+  for (const path of sources.keys()) {
+    const sf = program.getSourceFile(path);
+    importedWriters.clear();
+    namespaces.clear();
+    for (const statement of sf.statements) {
+      if (!ts.isImportDeclaration(statement)) continue;
+      const clause = statement.importClause;
+      const bindings = clause?.namedBindings;
+      if (clause?.name) importedWriters.add(clause.name.text);
+      if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
+      for (const spec of bindings?.elements ?? []) {
+        const name = resolve.declaration(spec.name)?.name?.text;
+        if (protectedFunctions.has(name) || callback.test(name)) importedWriters.add(spec.name.text);
+      }
+    }
+    walk(sf, visit);
+  }
+  inspectListeners(roots, resolve, report);
+  return [...findings].sort();
+}
