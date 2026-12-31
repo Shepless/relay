@@ -230,7 +230,7 @@ export function OwnerEditSheet({ initial, draft, saved, disabled, onStage, onPre
           <Sites first={preview.impacted} load={async cursor => (await onPreview(proposal, cursor)).impacted} />
         </> : proposal.rows.map(item => <Details key={item.id} row={item} />)}
       </> : <>
-        <fieldset disabled={busy || disabled} className="min-w-0 [&_[role=group]>span]:h-auto [&_[role=group]>span>span]:whitespace-normal [&_[role=group]>span>span]:wrap-anywhere max-md:[&_[role=group]_button]:size-11">
+        <fieldset disabled={busy || disabled} className="min-w-0 [&_[role=group]>span]:h-auto [&_[role=group]>span>span]:whitespace-normal [&_[role=group]>span>span]:wrap-anywhere">
           <Fields row={row} change={setRow} missing={missing.map(item => item.path)} />
         </fieldset>
         {!draft && current && <div className="space-y-2">
