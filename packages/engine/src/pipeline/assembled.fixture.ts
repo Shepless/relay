@@ -12,7 +12,7 @@ import type { Listeners } from '../events/subscription';
 import { fakeGitHub, tempRepo, testWorktrees } from '../git/fixture';
 import { LEAD_CHAT, seedPrimaryLead } from '../views/fixture';
 import { isModelStepType, serverToEngine, type RunId, type TriggerId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import { BlobStore, DomainEventsStore, openGlobalStore, openProjectDatabase, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, DomainEventsStore, openGlobalStore, openProjectDatabase, writeProjectChecks, type GlobalStore, type SqlConnection } from '@relay-v3/storage';
 import { appendFileSync, mkdirSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
@@ -307,8 +307,20 @@ export function assembleEngine(options: {
   };
 }
 
+interface RoutingStores {
+  readonly root: string;
+  readonly repo: string;
+  readonly blobs: BlobStore;
+  readonly clock: ReturnType<typeof testClock>;
+  readonly conn: ReturnType<typeof openProjectDatabase>;
+  readonly hostConn: SqlConnection;
+  readonly host: GlobalStore;
+  restartHost(): void;
+  restartProject(): ReturnType<typeof openProjectDatabase>;
+}
+
 /** Reopen the last committed state without a drain, final hint or implicit ACK. */
-export function routingStores({ onTestFinished }: TestContext) {
+export function routingStores({ onTestFinished }: TestContext): RoutingStores {
   const { root, repo, cleanup } = tempRepo();
   const clock = testClock();
   const path = join(root, 'project.db');
@@ -454,19 +466,25 @@ export async function runRoutingChild(root: string, at: number, boundary: Bounda
         busy: () => false, readBlob: hash => blobs.read(hash), now: at });
       return stop();
     case 'before acceptance':
-    case 'published': {
-      const { routes } = auditEngine(conn, root, join(root, 'repo'), blobs, true);
-      const events = new DomainEventsStore(conn, blobs);
-      const [due] = events.due('audit:release_shipped', at);
-      const route = routes.get('audit:release_shipped')!;
-      const claim = conn.transaction(() => events.claim(due!, at, route.revision(due!.destination)))!;
-      const accept = await route.prepare({ ...claim, fact: events.read(claim.eventId)!, signal: new AbortController().signal });
-      if (typeof accept !== 'function') throw new Error('Expected audit admission');
-      if (boundary === 'before acceptance') return stop();
-      conn.onChange(({ table }) => {
-        if (table === 'architecture_snapshots' && conn.prepare("SELECT 1 FROM lead_background WHERE json_extract(detail, '$.published') IS NOT NULL").get()) stop();
-      });
-      conn.transaction(() => events.settle(claim, at, accept()));
-    }
+    case 'published':
+      return runAuditChild(conn, root, blobs, at, boundary, stop);
   }
+}
+
+async function runAuditChild(
+  conn: ReturnType<typeof openProjectDatabase>, root: string, blobs: BlobStore, at: number,
+  boundary: 'before acceptance' | 'published', stop: () => void,
+) {
+  const { routes } = auditEngine(conn, root, join(root, 'repo'), blobs, true);
+  const events = new DomainEventsStore(conn, blobs);
+  const [due] = events.due('audit:release_shipped', at);
+  const route = routes.get('audit:release_shipped')!;
+  const claim = conn.transaction(() => events.claim(due!, at, route.revision(due!.destination)))!;
+  const accept = await route.prepare({ ...claim, fact: events.read(claim.eventId)!, signal: new AbortController().signal });
+  if (typeof accept !== 'function') throw new Error('Expected audit admission');
+  if (boundary === 'before acceptance') return stop();
+  conn.onChange(({ table }) => {
+    if (table === 'architecture_snapshots' && conn.prepare("SELECT 1 FROM lead_background WHERE json_extract(detail, '$.published') IS NOT NULL").get()) stop();
+  });
+  conn.transaction(() => events.settle(claim, at, accept()));
 }
