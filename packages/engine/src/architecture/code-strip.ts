@@ -1,4 +1,4 @@
-// Language-aware comment & string stripping for import extraction and complexity measurement.
+// Language-aware comment and string masking for import extraction.
 export const JS_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'] as const;
 const JS_EXTS = new Set<string>(JS_EXTENSIONS);
 const TRIPLE_QUOTE_EXTS = new Set(['.py', '.ex', '.exs', '.java', '.kt', '.kts', '.scala', '.swift', '.dart', '.cs']);
@@ -99,69 +99,6 @@ function skipString(code: string, i: number, ext: string): number | null {
   if (js && ch === '\'' && PROSE_APOSTROPHE.test(code.slice(Math.max(0, i - 8), i))) return null;
   return skipQuotedString(code, i, ch, js);
 }
-
-interface Stripped { readonly out: string; readonly end: number; }
-
-/** Walks a JS template literal, returning the code of its `${...}` interpolations so their branches still count. */
-function stripTemplate(code: string, start: number, ext: string): Stripped {
-  let out = '';
-  let i = start + 1;
-  while (i < code.length) {
-    if (code[i] === '\\') { i += 2; continue; }
-    if (code[i] === '`') return { out, end: i + 1 };
-    if (code[i] !== '$' || code[i + 1] !== '{') { i += 1; continue; }
-    const inner = stripRange(code, i + 2, ext, false, true);
-    out += ` ${inner.out} `;
-    i = inner.end;
-  }
-  return { out, end: code.length };
-}
-
-/** The literal starting at `i`, as what replaces it and where it ends; null when `i` starts none. */
-function stripLiteral(code: string, i: number, lastSignificant: number, ext: string, keepStrings: boolean): Stripped | null {
-  if (code[i] === '`' && JS_EXTS.has(ext)) {
-    const template = stripTemplate(code, i, ext);
-    return { out: keepStrings ? '""' : `""${template.out}`, end: template.end };
-  }
-  const end = skipString(code, i, ext) ?? skipRegexLiteral(code, i, lastSignificant, ext);
-  if (end === null) return null;
-  return { out: keepStrings && !isTextBlock(code, i, ext) ? code.slice(i, end) : '""', end };
-}
-
-/** Strips from `start`; with `untilBrace`, stops after the `}` that closes an interpolation. */
-function stripRange(code: string, start: number, ext: string, keepStrings: boolean, untilBrace: boolean): Stripped {
-  let out = '';
-  let i = start;
-  let lastSignificant = -1;
-  let depth = 0;
-  while (i < code.length) {
-    const commentEnd = skipComment(code, i, ext);
-    if (commentEnd !== null) { i = commentEnd; continue; }
-    const literal = stripLiteral(code, i, lastSignificant, ext, keepStrings);
-    if (literal) {
-      out += literal.out;
-      lastSignificant = literal.end - 1;
-      i = literal.end;
-      continue;
-    }
-    const ch = code[i] ?? '';
-    if (untilBrace) {
-      if (ch === '}' && depth === 0) return { out, end: i + 1 };
-      depth += ch === '{' ? 1 : ch === '}' ? -1 : 0;
-    }
-    if (ch.trim()) lastSignificant = i;
-    out += ch;
-    i += 1;
-  }
-  return { out, end: code.length };
-}
-
-/** Strips comments and text blocks (and, unless `keepStrings`, every string and regex literal), leaving `""` for each literal. */
-export const stripNoise = (code: string, ext: string, keepStrings: boolean): string =>
-  stripRange(code, 0, ext, keepStrings, false).out;
-
-/** Strips comments and text blocks while preserving ordinary string literals verbatim (safe for import extraction regexes). */
-export const stripCommentsOnly = (code: string, ext: string): string => stripNoise(code, ext, true);
 
 /** Extracts `<script>` blocks (and Astro `--- ... ---` frontmatter) from SFC files. */
 export function extractScriptContent(code: string, ext: string): string {

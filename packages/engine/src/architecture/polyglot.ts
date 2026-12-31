@@ -1,5 +1,5 @@
-// Polyglot language registry, comment/string stripping, complexity measurement, workspace part discovery,
-// and 18+ language local-import extraction for the zero-token architecture scanner.
+// Polyglot language registry, workspace part discovery, and 18+ language local-import extraction
+// for the zero-token architecture scanner.
 import { createHash } from 'node:crypto';
 import { extname, posix } from 'node:path';
 import { extractScriptContent, JS_EXTENSIONS, referenceMask } from './code-strip';
@@ -19,29 +19,11 @@ const SOURCE_EXTENSIONS = new Set<string>([
   ...ELIXIR_EXTENSIONS, '.lua', ...SHELL_EXTENSIONS,
 ]);
 
-export const IGNORED_DIRS = new Set([
-  'node_modules', '.git', 'dist', 'build', 'out', 'target', '.next', '.turbo',
-  'coverage', '__pycache__', '.venv', 'venv', 'vendor', 'third_party', '.relay-v3', 'fixtures',
-  '.dart_tool', '.nuxt', '.svelte-kit', '.gradle', '.build', 'Pods', 'DerivedData', 'obj',
-]);
-
 export { discoverParts, type DiscoveredPart } from './workspace-discovery';
 import { ancestors, type TreeReader, type DiscoveredPart } from './workspace-discovery';
 
-const TEST_AND_GENERATED_PATTERNS = [
-  /\.d\.[mc]?ts$/, /\.min\.js$/, /\.(?:test|spec|generated|fixture)\.[^.]+$/, /^(?:fixture|fake-wire)\.[^.]+$/,
-  /-fixture\.[^.]+$/, /_test\.(?:go|py|rs|dart|rb|exs|c|cc|cpp|sh|lua)$/, /^test_.*\.py$/,
-  /_spec\.(?:rb|lua)$/, /(?:Tests?|Spec|Suite)\.(?:java|kt|scala|cs|swift|php)$/,
-  /_generated\.[^.]+$/, /\.pb\.[^.]+$/, /_pb2\.py$/, /\.g\.dart$/, /\.freezed\.dart$/, /\.designer\.cs$/i,
-];
-
-const isIgnoredSourceFile = (name: string): boolean => TEST_AND_GENERATED_PATTERNS.some((p) => p.test(name));
 export const isSourceExtension = (name: string): boolean => SOURCE_EXTENSIONS.has(extname(name));
-export const isSupportedSource = (name: string): boolean => SOURCE_EXTENSIONS.has(extname(name)) && !isIgnoredSourceFile(name);
-
 const TEST_DIR = /(?:^|\/)(?:__tests__|__mocks__|tests?|specs?|testdata)\//i;
-/** .NET keeps tests in a sibling project, `MyApp.Tests/`. */
-const DOTNET_TEST_DIR = /[^/]\.(?:Unit|Integration)?Tests?\//;
 const TEST_NAME = /^test_(?=.*\.py$)|(?:\.(?:test|spec)|_test|_spec|(?<=[a-z0-9])(?:Tests?|Spec|Suite))(?=\.[^.]+$)/;
 const stemOf = (name: string): string => name.slice(0, name.length - extname(name).length);
 /** A test or test fixture, by its folder or its name. */
@@ -50,42 +32,6 @@ export const isTestPath = (path: string): boolean => {
   return testNamed || TEST_DIR.test(path);
 };
 const dirOf = (path: string): string => path.slice(0, path.lastIndexOf('/') + 1);
-
-/** Whether a product file has a test named after it, beside it or in a test folder. */
-export function testMatcher(paths: readonly string[]): (path: string) => boolean {
-  const beside = new Set<string>();
-  const inTestDirs = new Set<string>();
-  for (const path of paths) {
-    const name = path.slice(path.lastIndexOf('/') + 1);
-    const testNamed = TEST_NAME.test(name);
-    const inTestDir = TEST_DIR.test(path) || (testNamed && DOTNET_TEST_DIR.test(path));
-    if (!inTestDir && !testNamed) continue;
-    // `store.integration.test.ts` is a test of `store` too.
-    const stem = stemOf(name.replace(TEST_NAME, ''));
-    for (const subject of [stem, stem.split('.')[0] ?? stem]) {
-      if (inTestDir) inTestDirs.add(subject);
-      else beside.add(`${dirOf(path)}${subject}`);
-    }
-  }
-  return (path) => {
-    const stem = stemOf(path.slice(path.lastIndexOf('/') + 1));
-    return beside.has(`${dirOf(path)}${stem}`) || inTestDirs.has(stem);
-  };
-}
-const DATA_LINE = /^[\s\d.,:;"'`[\]{}()+-]*$/;
-const NUMBER_LITERAL = /\b(?:0x[\da-f]+|\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?)\b/gi;
-
-/** Tables, weights and bundles: mostly bare literals, or lines far too long to be hand-written. */
-function isDataContent(content: string): boolean {
-  const lines = content.split('\n');
-  if (content.length / lines.length > 300) return true;
-  if (lines.length < 100) return false;
-  const literal = lines.filter((line) => DATA_LINE.test(line.replace(NUMBER_LITERAL, '0').replace(/(["'])(?:\\.|(?!\1)[^\\])*\1/g, '""'))).length;
-  return literal / lines.length > 0.7;
-}
-
-/** Code the owner maintains as product: only this can raise a finding or be nominated for review. */
-export const isProductSource = (path: string, content: string): boolean => !TEST_DIR.test(path) && !isDataContent(content);
 
 // null records a collision. Never choose a file based on tree enumeration order.
 type Index = Map<string, string | null>;
