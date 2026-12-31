@@ -59,7 +59,9 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
     const rows = conn.prepare(`SELECT e.event_id, e.kind, d.listener, d.destination, d.state FROM domain_events e
       LEFT JOIN event_deliveries d USING (event_id) WHERE e.subject = ?`).all(runId);
     expect(rows).toEqual([{ event_id: expect.any(String), kind: `playbook.${state}`, listener: 'lead', destination: 'primary', state: 'pending' }]);
-    return events.read(String(rows[0]!.event_id))!.payload.summary;
+    const summary = events.read(String(rows[0]!.event_id))!.payload.summary;
+    if (typeof summary !== 'string') throw new Error('Expected a playbook summary');
+    return summary;
   };
   const quiet = () => {
     expect(conn.prepare('SELECT kind FROM domain_events').all()).toEqual([]);
@@ -178,7 +180,7 @@ test('a playbook runs its enabled steps in order, each handed what the steps bef
   const h = harness([playbook(steps)], {
     investigate: [{ report: 'Build profile', say: 'Webpack dominates.' }, { say: 'Again.' }],
     draft: [{ say: 'Cache the loaders.' }, { say: 'Drafted again.' }],
-    review: [{ verdict: 'approve_with_fixes' }, { verdict: 'approve' }],
+    review: [{ report: 'Review notes', verdict: 'approve_with_fixes' }, { verdict: 'approve' }],
   });
   const runner = h.start();
 
@@ -199,7 +201,7 @@ test('a playbook runs its enabled steps in order, each handed what the steps bef
     count: 1, revision: 11,
     card: { state: 'completed', error: null, steps: [
       { name: 'investigate', status: 'succeeded', runner: expect.any(String), artifacts: [{ type: 'report', path: 'reports/build-profile.md' }] },
-      { name: 'draft', status: 'succeeded' }, { name: 'critique', status: 'succeeded', artifacts: [] },
+      { name: 'draft', status: 'succeeded' }, { name: 'critique', status: 'succeeded', artifacts: [{ type: 'report', path: 'reports/review-notes.md' }] },
     ] },
   });
   expect(h.conn.prepare("SELECT step_name AS step, verdict FROM step_dispatches WHERE run_id = ? AND step_type = 'review'").all(runId)).toEqual([{ step: 'critique', verdict: 'approve_with_fixes' }]);
@@ -212,7 +214,8 @@ test('a playbook runs its enabled steps in order, each handed what the steps bef
   expect([runRow(h.conn, runId), h.created]).toEqual([{ state: 'completed', kind: 'thinking' }, []]);
   expect(mailTo(h.conn)).toEqual([]);
   const summary = h.outcome(runId);
-  expect(summary).toContain('reports/build-profile.md');
+  expect(summary.match(/reports\/build-profile\.md/g)).toHaveLength(1);
+  expect(summary.match(/reports\/review-notes\.md/g)).toHaveLength(1);
   expect(summary).toMatch(new RegExp(`^Playbook "Probe" \\(run ${runId}\\) completed\\.[\\s\\S]*### critique\\nVerdict: approve_with_fixes\\nHolds up\\.\\n- \\[small\\] Cite the profile$`));
 
   const owned = runner.run({ slug: 'pb', objective: 'And now?', sessionId: LEAD as never, initiatedBy: 'owner' });
@@ -264,7 +267,7 @@ test('a long playbook keeps every record path and both gate notes in its handoff
 });
 
 test.each([
-  { output: 'design' as const, turn: { say: 'Here is the idea.' }, why: 'The step saved no design (artifact save_design)' },
+  { output: 'design' as const, turn: { report: 'Design notes', say: 'Here is the idea.' }, why: 'The step saved no design (artifact save_design)' },
   { output: 'report' as const, turn: {}, why: 'The step kept no report and said nothing to keep as one' },
   { output: 'verdict' as const, turn: { say: 'Looks fine.' }, why: 'The reviewer gave no verdict. Its last words: Looks fine.' },
 ])('a step that leaves no $output fails the run, with why on its card, and its copy is removed', async ({ output, turn, why }) => {
@@ -276,7 +279,9 @@ test.each([
 
   expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'failed', error: `Step check failed: ${why}`, steps: [{ status: 'succeeded' }, { status: 'failed' }] });
   expect([runRow(h.conn, runId), h.created, h.removed]).toEqual([{ state: 'failed', kind: 'thinking' }, [runId], [runId]]);
-  expect(h.outcome(runId, 'failed')).toContain(why);
+  const summary = h.outcome(runId, 'failed');
+  expect(summary).toContain(why);
+  if (output === 'design') expect(summary.match(/reports\/design-notes\.md/g)).toHaveLength(1);
 });
 
 test('a design step that saves and Visual-QA-checks its mock-up again and again keeps each record once, screenshots included', async () => {

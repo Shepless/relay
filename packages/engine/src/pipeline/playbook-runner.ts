@@ -235,9 +235,13 @@ function keep(kept: Artifact[], artifact: Artifact): void {
  * every heading, every `Kept <type> ...` record line and every approved gate's words. The prose between is cut to what room
  * is left, the newest step's first, so the whole is at most HANDOFF_MAX_BYTES. Empty before the first step.
  */
-function handoffOf(prior: readonly Handed[], recordsDir: string): string {
-  if (prior.length === 0) return '';
-  const header = `Records named below are kept under ${recordsDir}.`;
+function handoffOf(prior: readonly Handed[], recordsDir: string, artifacts: readonly Artifact[] = []): string {
+  if (!prior.length && !artifacts.length) return '';
+  // Terminal summaries list saved paths once, including records from failed attempts. Dispatch
+  // lines still carry records across a gate or restart when a triggered run has no chat card.
+  const records = new Map(artifacts.map(each => [each.path, recordLine(each)]));
+  const listed = new Set(artifacts.map(recordLine));
+  const header = [`Records named below are kept under ${recordsDir}.`, ...records.values()].join('\n');
   const parts = prior.map(({ step, summary, model, failed }) => {
     // A side-by-side step is one section per model, headed by both, so the next step tells whose answer is whose.
     const title = `### ${step}${model ? ` (${model})` : ''}`;
@@ -245,7 +249,8 @@ function handoffOf(prior: readonly Handed[], recordsDir: string): string {
     const text = summary?.trim() || '(it said nothing)';
     const lines = text.split('\n');
     if (text.startsWith(GATE_APPROVED)) return { head: [title, text].join('\n'), prose: '' };
-    return { head: [title, ...lines.filter(isKeptLine)].join('\n'), prose: lines.filter((line) => !isKeptLine(line)).join('\n').trim() };
+    const kept = lines.filter(line => isKeptLine(line) && !listed.has(line));
+    return { head: [title, ...kept].join('\n'), prose: lines.filter((line) => !isKeptLine(line)).join('\n').trim() };
   });
   let room = HANDOFF_MAX_BYTES - bytes(header) - parts.reduce((sum, { head }) => sum + bytes(head) + 2, 0);
   const sections = parts.map(({ head }) => head);
@@ -277,6 +282,7 @@ function revisionsOf(history: readonly Handed[]): string {
   }
   return [heading, ...parts].join('\n\n');
 }
+const recordLine = ({ type, title, path }: Artifact): string => `Kept ${type} "${title}": ${path}`;
 const isKeptLine = (line: string): boolean => /^Kept (report|design|screenshot) /.test(line);
 
 export class PlaybookRunner {
@@ -448,6 +454,7 @@ export class PlaybookRunner {
         return;
       }
       if (outcome.kind === 'failed') {
+        card = { ...card, steps: card.steps.map(each => each.name === step.step_name ? { ...each, artifacts: outcome.artifacts } : each) };
         this.finish(run, this.withLanes(card), 'failed', `Step ${step.step_name} failed: ${outcome.reason}`, done);
         return await this.discardCopy(runId);
       }
@@ -567,17 +574,20 @@ export class PlaybookRunner {
    */
   private async runStep(
     run: Run, step: WorkflowStep, prior: readonly Handed[], driven: Driven, onSession: OnStepSession,
-  ): Promise<'interrupted' | { kind: 'failed'; reason: string } | { kind: 'succeeded'; handed: Handed[]; artifacts: readonly Artifact[] }> {
+  ): Promise<'interrupted' | { kind: 'failed'; reason: string; artifacts: readonly Artifact[] } | { kind: 'succeeded'; handed: Handed[]; artifacts: readonly Artifact[] }> {
     const tried: StepSlotConfig[] = [];
+    const artifacts: Artifact[] = [];
     let reason = 'Step failed';
     for (let attempt = 0; attempt <= step.max_retries; attempt += 1) {
       const ended = await this.attempt(run, step, prior, driven, onSession, tried, attempt === 0 ? laneCount(step) : 1);
-      if (ended === 'interrupted' || ended.kind === 'succeeded') return ended;
+      if (ended === 'interrupted') return ended;
+      for (const each of ended.artifacts) keep(artifacts, each);
+      if (ended.kind === 'succeeded') return { ...ended, artifacts };
       reason = ended.reason;
       if (ended.final) break;
       tried.push(...ended.routes);
     }
-    return { kind: 'failed', reason };
+    return { kind: 'failed', reason, artifacts };
   }
 
   /**
@@ -587,7 +597,7 @@ export class PlaybookRunner {
    */
   private async attempt(
     run: Run, step: WorkflowStep, prior: readonly Handed[], driven: Driven, onSession: OnStepSession, tried: readonly StepSlotConfig[], width: number,
-  ): Promise<'interrupted' | { kind: 'succeeded'; handed: Handed[]; artifacts: readonly Artifact[] } | { kind: 'failed'; reason: string; final: boolean; routes: StepSlotConfig[] }> {
+  ): Promise<'interrupted' | { kind: 'succeeded'; handed: Handed[]; artifacts: readonly Artifact[] } | { kind: 'failed'; reason: string; artifacts: readonly Artifact[]; final: boolean; routes: StepSlotConfig[] }> {
     const round = width > 1 ? randomUUID() : null;
     const at = this.now();
     const opened = this.conn.transaction(() => Array.from({ length: width }, (_, lane) => this.store.openDispatch(run.runId, step, at, round === null ? undefined : { round, lane, firstTry: true })));
@@ -616,17 +626,16 @@ export class PlaybookRunner {
       return 'interrupted';
     }
     const names = lanes.map(({ result }, lane) => (round === null ? '' : result.route ? `${result.route.runner}/${result.route.model}` : `lane ${lane + 1}`));
+    const artifacts = lanes.flatMap(lane => lane.artifacts);
     if (lanes.some(({ result }) => result.outcome === 'succeeded')) {
       const handed = lanes.map(({ result }, lane): Handed => {
         if (round === null) return { step: step.step_name, summary: result.summary ?? '' };
         return result.outcome === 'succeeded' ? { step: step.step_name, summary: result.summary ?? '', model: names[lane]! } : { step: step.step_name, summary: null, model: names[lane]!, failed: result.summary ?? 'It failed' };
       });
-      const artifacts: Artifact[] = [];
-      for (const ran of lanes) if (ran.result.outcome === 'succeeded') for (const each of ran.artifacts) keep(artifacts, each);
       return { kind: 'succeeded', handed, artifacts };
     }
     const reason = lanes.map(({ result }, lane) => (round === null ? '' : `${names[lane]}: `) + (result.summary ?? 'Step failed')).join('; ');
-    return { kind: 'failed', reason, final: lanes.every((each) => each.final), routes: lanes.flatMap(({ result }) => result.route ?? []) };
+    return { kind: 'failed', reason, artifacts, final: lanes.every((each) => each.final), routes: lanes.flatMap(({ result }) => result.route ?? []) };
   }
 
   /** A `command` step: the project check, in the run's copy or the repository, under a `test` lease. */
@@ -687,11 +696,13 @@ export class PlaybookRunner {
         recordDispatchHandoff(conn, blobs, dispatchId, { ...this.handoffClass(run, step, prior), text: task });
         const end = await acp.prompt(await promptOf(this.options, { sessionId, instructions: agent.instructions, task }), 'step');
         const usage = turnUsage(conn, dispatchId, end.usage);
-        if (end.state === 'failed') return { result: { outcome: 'failed', route, usage, summary: end.stopReason ?? 'The runner failed' }, artifacts: [] };
+        if (end.state === 'failed') return { result: { outcome: 'failed', route, usage, summary: end.stopReason ?? 'The runner failed' }, artifacts: live.artifacts };
         const said = lastWords(new ChatReads(conn, (hash) => blobs.read(hash)), sessionId);
         const output = await this.output(run, step, dispatchId, said, live.artifacts, lane);
-        return { ...output, result: { ...output.result, route, usage } };
+        return { result: { ...output, route, usage }, artifacts: live.artifacts };
       });
+    } catch (error) {
+      return { ...failed(reasonOf(error), route), artifacts: live.artifacts };
     } finally {
       this.sessions.delete(sessionId);
     }
@@ -701,24 +712,23 @@ export class PlaybookRunner {
    * What a finished turn leaves, as its `output` asks: a verdict it gave, a design it saved, a report it kept (else its last
    * words kept as one), or its last words. Each step's output is kept on its dispatch, the records it kept named first.
    */
-  private async output(run: Run, step: WorkflowStep, dispatchId: string, said: string, kept: readonly Artifact[], lane?: number): Promise<Ran> {
+  private async output(run: Run, step: WorkflowStep, dispatchId: string, said: string, kept: Artifact[], lane?: number): Promise<StepResult> {
     const kind = stepOutputOf(step);
+    const summary = (text: string) => clip([...kept.map(recordLine), text].filter(Boolean).join('\n'), OUTPUT_MAX_BYTES);
     if (kind === 'verdict') {
       const row = this.store.recordedVerdict(dispatchId);
-      if (!row) return failed(`The reviewer gave no verdict${said ? `. Its last words: ${said}` : ''}`);
+      if (!row) return { outcome: 'failed', summary: `The reviewer gave no verdict${said ? `. Its last words: ${said}` : ''}` };
       const findings = row.findings ?? [];
       const text = [`Verdict: ${row.verdict}`, row.summary ?? '', ...findings.map((finding) => `- ${finding}`)].filter(Boolean).join('\n');
-      return { result: { outcome: 'succeeded', verdict: row.verdict, summary: clip(text, OUTPUT_MAX_BYTES), findings }, artifacts: [] };
+      return { outcome: 'succeeded', verdict: row.verdict, summary: summary(text), findings };
     }
-    let artifacts = kept;
-    if (kind === 'design' && !kept.some((each) => each.type === 'design')) return failed('The step saved no design (artifact save_design)');
+    if (kind === 'design' && !kept.some((each) => each.type === 'design')) return { outcome: 'failed', summary: 'The step saved no design (artifact save_design)' };
     if ((kind === 'report' || kind === 'slices') && !kept.some((each) => each.type === 'report')) {
-      if (!said) return failed('The step kept no report and said nothing to keep as one');
+      if (!said) return { outcome: 'failed', summary: 'The step kept no report and said nothing to keep as one' };
       const title = `${run.playbook.title} ${step.step_name} ${run.runId.slice(0, 8)}${laneSuffix(lane)}`;
-      artifacts = [...kept, { type: 'report', title, path: await keepRecord(this.conn, this.options.recordsDir, 'report', title, `# ${title}\n\n${said}\n`, lane) }];
+      keep(kept, { type: 'report', title, path: await keepRecord(this.conn, this.options.recordsDir, 'report', title, `# ${title}\n\n${said}\n`, lane) });
     }
-    const named = artifacts.map(({ type, title, path }) => `Kept ${type} "${title}": ${path}`);
-    return { result: { outcome: 'succeeded', summary: clip([...named, said].filter(Boolean).join('\n'), OUTPUT_MAX_BYTES) }, artifacts };
+    return { outcome: 'succeeded', summary: summary(said) };
   }
 
   /** What `step` is handed: the plan first, the owner's note after a gate or a send-back, else what the step before it left. */
@@ -795,7 +805,7 @@ export class PlaybookRunner {
     if (state === 'stopped') return commit();
 
     const head = `Playbook "${run.playbook.title}" (run ${runId}) ${state}${settled.error === null ? '.' : `: ${settled.error}`}`;
-    const left = handoffOf(done, this.options.recordsDir);
+    const left = handoffOf(done, this.options.recordsDir, settled.steps.flatMap(step => step.artifacts));
     const events = new DomainEventsStore(this.conn, this.options.blobs);
     events.withPrepared({
       kind: `playbook.${state}`, subject: runId, occurrence: runId, occurredAt: at, schemaVersion: 1,
