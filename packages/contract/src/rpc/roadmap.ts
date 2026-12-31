@@ -1,6 +1,25 @@
 import { GLOBAL_PROCEDURES } from './global';
-import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
+import { ENGINEERING_LIMITS, engineeringStandards, subsystemOwners } from '../engineering';
+import { limited } from '../environment';
+import { anyOf, array, boolean, discriminated, literal, nullable, object, oneOf, optional, refine, string } from '../schema';
 import { attachmentNote, count, done, lifecycleState, limit, milestoneId, name, procedure, recordAttachment, recordPath, signOffDetail, sliceHold, sliceId, sliceOrMilestone, timestamp, toMilestone, toSlice, workKey } from './common';
+
+// Validate the saved definitions with the same limits as drafts, excluding server observations.
+const savedOwners = refine(limited(object({
+  id: name, job: name, paths: array(name), protectedPatterns: array(name),
+  pureRoots: array(object({ path: name, forbiddenPatterns: array(name) })),
+  counts: limited(object({ pattern: name, current: count, ceiling: count }), ENGINEERING_LIMITS.patterns),
+}), ENGINEERING_LIMITS.owners), rows => {
+  const owners = [];
+  for (const { counts, ...row } of rows) {
+    if (counts.length !== row.protectedPatterns.length || counts.some(({ pattern }, i) => pattern !== row.protectedPatterns[i])) {
+      return 'Expected one count per protected pattern in order';
+    }
+    owners.push(row);
+  }
+  const definitions = subsystemOwners.safeParse(owners);
+  return definitions.ok ? null : definitions.issues[0]!.message;
+});
 
 /**
  * A live milestone or slice named exactly: its id, its code (a milestone's own, a slice's `<milestone code>/<NN>` by its
@@ -132,6 +151,20 @@ export const ROADMAP_PROCEDURES = {
    * active one is stopped first with `stopIfActive`), or brings it back. Its history stays; its dependencies are dropped.
    */
   'roadmap.archiveSlice': procedure(object({ sliceId, archived: boolean(), stopIfActive: optional(boolean()) }), done),
-  'roadmap.rules': GLOBAL_PROCEDURES['global.rules'],
+  'roadmap.rules': procedure(
+    discriminated('op',
+      object({ op: literal('standards') }),
+      object({ op: literal('saveStandards'), expectedRev: count, rows: engineeringStandards }),
+      object({ op: literal('owners') }),
+      object({ op: literal('draftOwners') }),
+    ),
+    anyOf(
+      GLOBAL_PROCEDURES['global.rules'].output,
+      object({ configured: boolean(), rev: count, base: nullable(name), rows: savedOwners }),
+      refine(object({ hasCode: nullable(boolean()), rows: subsystemOwners, error: optional(name) }), draft =>
+        (draft.hasCode === null) === (draft.error !== undefined) && (draft.hasCode || !draft.rows.length)
+          ? null : 'Only successful scans can propose owners and only failed scans carry errors'),
+    ),
+  ),
   'roadmap.tick': procedure(object({ sliceId, task: count, done: boolean() }), done),
 } as const;

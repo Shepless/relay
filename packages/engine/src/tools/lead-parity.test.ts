@@ -6,12 +6,12 @@
 // reached to its catalog input: every op/action branch and key field of it is sent by some Lead call, or is named in the
 // field exceptions (the owner's by design) or field gaps (to close), under the same shrink-only rule.
 import { DEFAULT_WORKFLOW_TEMPLATES, RPC_CATALOG, TOOL_REGISTRY, type EngineToServer, type Workflow } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, OwnersStore, RoadmapStore } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { tempRepo, testWorktrees } from '../git/fixture';
+import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { readGuide } from '../guardrails/guides';
 import { ReminderEngine } from '../pipeline/reminders';
 import { ProjectIntegrationsStore } from '../integrations/registry';
@@ -573,6 +573,31 @@ const PLAN: readonly Plan[] = [
       expect(answers[1]).toEqual(answers[0]);
       expect(answers[2]).toEqual(HOST_OUTPUT['global.rules']);
       expect(reached).toContainEqual({ name: 'global.rules', input: { op: 'saveStandards', expectedRev: 3, rows: [{ do: 'Reuse', dont: 'Duplicate' }] } });
+    },
+  },
+  {
+    tool: 'project',
+    calls: ({ repo }) => {
+      commit(repo, { 'src/store.ts': 'db.write(value)\n' });
+      return [{ action: 'owners' }, { action: 'draft_owners' }, { action: 'owners' }];
+    },
+    proves: async ([before, draft, after], p) => {
+      const { input, output } = RPC_CATALOG['roadmap.rules'];
+      const base = sh(p.repo, 'rev-parse', 'HEAD');
+      expect(output.parse(before)).toEqual({ configured: false, rev: 0, base, rows: [] });
+      expect(after).toEqual(before);
+      const proposal = output.parse(draft);
+      expect(proposal).toMatchObject({ hasCode: true, rows: [{ paths: ['src/'], protectedPatterns: ['db.write('] }] });
+      if (!('hasCode' in proposal)) throw new Error('Missing owner proposal');
+      p.conn.prepare("UPDATE project_settings SET target_branch = 'missing'").run();
+      expect(output.parse(await p.call('project', { action: 'draft_owners' }))).toEqual({ hasCode: null, rows: [], error: expect.any(String) });
+      p.conn.prepare("UPDATE project_settings SET target_branch = 'main'").run();
+      const row = proposal.rows[0]!;
+      const saved = new OwnersStore(p.conn).saveApproved(0, base, proposal.rows,
+        new Map([[row.id, new Map([['db.write(', 2]])]]));
+      expect(output.parse(await p.call('project', { action: 'owners' }))).toEqual(saved);
+      expect(input.safeParse({ op: 'draftOwners', rows: proposal.rows }).ok).toBe(false);
+      await expect(p.call('project', { action: 'draft_owners', rows: [] })).rejects.toThrow();
     },
   },
   {

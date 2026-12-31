@@ -1,8 +1,10 @@
 import { latestBaseline } from './baseline';
-import { normalizeProjectChecks, renderEngineeringStandards, type CompanionImage, type DeploymentTarget, type DetectedCompanion, type ProjectCheck, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
-import { EngineeringStandardsStore, readProjectChecks, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
+import { DIFF_LIMITS, normalizeProjectChecks, renderEngineeringStandards, type CompanionImage, type DeploymentTarget, type DetectedCompanion, type ProjectCheck, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { EngineeringStandardsStore, OwnersStore, readProjectChecks, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
 import { probeGitHub, refused, repoOf, runCommand, type RunCommand } from '../git/github';
 import { syncOpenPrStates, type MergedPullRequests, type PrSync } from '../git/milestone-branch';
+import { draftOwners } from '../guardrails/draft';
+import { currentBranch, gitStatus } from '../git/git';
 import { checkoutMismatch, validateTargetBranch } from '../git/target-branch';
 import type { Worktrees } from '../git/worktrees';
 import { retentionDaysOf } from '../files/store';
@@ -52,6 +54,19 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees,
   pipeline?: { syncPullRequests(alwaysFastForward: boolean): Promise<PrSync> } | ((merged: MergedPullRequests) => void)): SettingsProcedures {
   const standards = new EngineeringStandardsStore(conn, 'project');
+  const owners = new OwnersStore(conn);
+  const ownerTarget = async () => {
+    if (repoDir === undefined) return null;
+    const branch = releaseSettings().targetBranch;
+    const ref = branch ? 'refs/heads/' + branch : 'HEAD';
+    const deadline = AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs);
+    const stop = check?.signal ? AbortSignal.any([check.signal, deadline]) : deadline;
+    const result = await gitStatus(repoDir, ['--no-replace-objects', 'rev-parse', '--verify', '--quiet', ref + '^{commit}'], stop);
+    if (result.code === 0) return result.output.trim();
+    // An unborn target has no commit. A missing target on another checkout is a scan failure.
+    if (result.code === 1 && (!branch || await currentBranch(repoDir, stop) === ref)) return null;
+    throw new Error('Could not resolve the owner target commit.');
+  };
   const pullRequests = async (): Promise<PullRequests> => {
     if (repoDir === undefined) return refused('This engine was not told where the repository is');
     const standing = await probeGitHub(repoDir, run);
@@ -104,6 +119,16 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   };
   return {
     'roadmap.rules': async (input) => {
+      if (input.op === 'owners' || input.op === 'draftOwners') {
+        const saved = owners.read();
+        if (input.op === 'owners') return { ...saved, base: saved.base ?? await ownerTarget() };
+        const base = saved.base ?? await ownerTarget().catch(() => {
+          check?.signal?.throwIfAborted();
+          return undefined;
+        });
+        if (!repoDir || base === undefined) return { hasCode: null, rows: [], error: 'Could not inspect the repository target.' };
+        return base ? draftOwners(repoDir, base, check?.signal) : { hasCode: false, rows: [] };
+      }
       const result = input.op === 'standards' ? standards.read() : standards.save(input.expectedRev, input.rows);
       return { ...result, tokens: renderEngineeringStandards([], result.rows).tokens };
     },

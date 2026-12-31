@@ -608,6 +608,8 @@ const ACTION_SETS = {
       setup: { does: 'The project\'s set-up items: list them (the release item its recipe source and any problem), or act on one.', needs: ['setup'], takes: ['setupItemId', 'value'] },
       host_standards: { does: 'Read engineering standards for every project and their revision.' },
       save_host_standards: { does: 'Replace engineering standards for every project at the revision read.', needs: ['expectedRev', 'rows'] },
+      owners: { does: 'Read this project’s Subsystem Owner List, revision, target commit and outside counts.' },
+      draft_owners: { does: 'Scan committed code for proposed subsystem owners without using model tokens or saving changes.' },
       project_standards: { does: 'Read this project’s engineering standards and their revision.' },
       save_project_standards: { does: 'Replace this project’s engineering standards at the revision read.', needs: ['expectedRev', 'rows'] },
       setup_commands: { does: 'Read the project\'s setup (machine setup, workspace setup, local files, and which connected computers fit its system requirement, or why none does), or change only the fields given.', takes: ['machineSetup', 'workspaceSetup', 'localFiles'] },
@@ -985,7 +987,7 @@ export const TOOL_SCHEMAS = {
   external: actionTool('GitHub', 'Change the Work Source and GitHub alert settings, start work from an issue, remove an issue link, and act on a GitHub pull-request alert.', ACTION_SETS.external),
   recipe: actionTool('Recipe', 'Save how the product is run.', ACTION_SETS.recipe),
   // Settings, set-up and the host's AI tools
-  project: actionTool('Project', 'The project\'s settings, set-up items, project and host engineering standards, how the host listens and signs people in, and asking the owner to remove it.', ACTION_SETS.project),
+  project: actionTool('Project', 'The project\'s settings, set-up items, project and host engineering standards, subsystem owners, how the host listens and signs people in, and asking the owner to remove it.', ACTION_SETS.project),
   ai_tools: tool('AI tools', 'The host\'s AI tools (subscriptions) and its workflows; the presets and registry agents a subscription can be added '
     + 'from, and the host\'s live settings (theme, Lead default, spill watermark, resource governor cores, test slots and max parallel slices) and host-wide token usage, only when asked.', {}, {
     include: list(choice(['subscriptions', 'workflows', 'presets', 'registry', 'settings', 'usage'], 'One part.'), 'What to list (default: subscriptions and workflows).'),
