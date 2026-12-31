@@ -9,7 +9,7 @@ import type { RelaySocket } from '../transport/ws';
 import { pendingLeadDraft, setPendingLeadDraft } from '../components/lead-draft-handoff';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { Architecture } from './Architecture';
-import { Documents } from './Documents';
+import { ProjectSettings } from './ProjectSettings';
 
 const SNAP = 'a'.repeat(64);
 const MOD_ID = 'b'.repeat(64);
@@ -335,20 +335,26 @@ test('Ask Lead to fix leaves an unsent draft in Lead Chat', async () => {
   setPendingLeadDraft('p1', null);
 });
 
+test('Manage modules opens Project Settings on the Standards & modules tab', async () => {
+  const { host } = await open('');
+  await press(host, 'Manage modules');
+  expect(window.location.hash).toBe('#/p/p1/settings?tab=standards');
+});
+
 test('Protect this area opens the module editor filled in, and nothing is saved until the owner approves', async () => {
   const { host } = await open(`&issue=${ISSUE_ID}`);
   await press(details(host), 'Protect this area');
-  expect(window.location.hash).toBe(`#/p/p1/documents?tab=standards&protect=${ISSUE_ID}`);
+  expect(window.location.hash).toBe(`#/p/p1/settings?tab=standards&protect=${ISSUE_ID}`);
   cleanups.splice(0).forEach((done) => done());
 
   cleanups.push(unmountPages);
-  const documents = renderOnWire(<Documents projectId="p1" />);
-  await documents.answer('roadmap.rules', { configured: true, rev: 1, base: SHA, rows: [] });
+  const settings = renderOnWire(<ProjectSettings projectId="p1" />);
+  await settings.answer('roadmap.rules', { configured: true, rev: 1, base: SHA, rows: [] });
   const sheet = () => document.querySelector<HTMLElement>('[role="dialog"]');
   expect(sheet()?.querySelector<HTMLInputElement>('[aria-label="Job title"]')?.value).toBe('Database access');
   expect(sheet()?.textContent).toContain('packages/storage/src');
   expect(sheet()?.textContent).toContain('Relay couldn’t suggest a call or import to protect.');
-  expect(documents.calls('roadmap.rules').map((input) => (input as { op: string }).op)).not.toContain('saveOwners');
+  expect(settings.calls('roadmap.rules').map((input) => (input as { op: string }).op)).not.toContain('saveOwners');
   await press(sheet()!, 'Cancel');
   expect(sheet()).toBeNull();
 });

@@ -9,7 +9,7 @@ import { useAuditHead, useAuditIssue, useAuditItem, useAuditList, type AuditSour
 import { SourceWorkspace } from '../components/code/SourceWorkspace';
 import { enqueueLeadDraftHandoff } from '../components/lead-draft-handoff';
 import { enqueueOwnerDraft } from '../components/owner-draft-handoff';
-import { Button } from '../components/relay/Button';
+import { Button, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
 import { EmptyState } from '../components/relay/Panel';
 import { SegmentedControl } from '../components/relay/SegmentedControl';
@@ -107,9 +107,16 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
     const line = params.get('line') ?? '';
     return <SourceWorkspace projectId={projectId} {...(file ? { path: file } : {})} {...(/^\d+$/.test(line) ? { line: Number(line) } : {})} title={TITLE} tabs={modes} />;
   }
+  const manageModules = () => navigate(projectHref(projectId, 'settings', { tab: 'standards' }));
   return (
     <>
-      <PageHeader title={TITLE} tabs={modes} />
+      <PageHeader
+        title={TITLE}
+        tabs={modes}
+        actions={phone
+          ? <IconButton icon="settings" label="Manage modules" size="md" onClick={manageModules} />
+          : <Button size="sm" variant="ghost" icon="settings" onClick={manageModules}>Manage modules</Button>}
+      />
       <Audit projectId={projectId} place={place} setParams={setParams} />
     </>
   );

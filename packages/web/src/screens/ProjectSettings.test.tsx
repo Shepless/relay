@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { ADAPTER_CAPABILITIES } from '@relay-v3/contract';
-import { openWire, pageRoot, unmountPages } from '../transport/fake-wire';
+import { ADAPTER_CAPABILITIES, RPC_CATALOG, type RpcOutput } from '@relay-v3/contract';
+import { openWire, pageRoot, renderOnWire, unmountPages } from '../transport/fake-wire';
 import { act, type ReactNode } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
+import { navigate } from '../layouts/nav';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
@@ -54,15 +55,18 @@ const type = (label: string, text: string, at = 0) =>
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 afterEach(() => { unmountPages(); vi.unstubAllGlobals(); window.location.hash = ''; });
-test('General links to project standards and switching tabs updates the panel and URL', () => {
+test('switching tabs updates the panel and URL, and General has no Edit in Documents link', () => {
   const screen = renderSettings();
-  expect(tabs()).toEqual(['General*', 'Setup', 'Delivery', 'Agent tools', 'Advanced']);
-  click('Edit in Documents', region('Work')!);
-  expect(window.location.hash).toBe('#/p/p1/documents?tab=standards');
+  expect(tabs()).toEqual(['General*', 'Setup', 'Delivery', 'Standards & modules', 'Agent tools', 'Advanced']);
+  expect(() => button('Edit in Documents', region('Work')!)).toThrow();
   openTab('Setup');
   expect(window.location.hash).toBe(`${SETTINGS}?tab=setup`);
   expect(region('Project')).toBeNull();
   expect([screen.calls('project.setup').length, screen.calls('pipeline.tests').length].map(Boolean)).toEqual([true, true]);
+  openTab('Standards & modules');
+  expect(window.location.hash).toBe(`${SETTINGS}?tab=standards`);
+  expect(screen.calls('global.rules').length).toBeGreaterThan(0);
+  expect(screen.calls('roadmap.rules').length).toBeGreaterThan(0);
   openTab('Agent tools');
   expect(window.location.hash).toBe(`${SETTINGS}?tab=tools`);
   expect(screen.calls('integrations.mcpBindings').length).toBeGreaterThan(0);
@@ -181,7 +185,7 @@ test('General turns System Architecture and milestone reviews on and off at the 
   ]);
 });
 test('the tab in the URL opens on load, old tab names map to their new tab, and an unknown one falls back to General', async () => {
-  const ALL = ['General', 'Setup', 'Delivery', 'Agent tools', 'Advanced'];
+  const ALL = ['General', 'Setup', 'Delivery', 'Standards & modules', 'Agent tools', 'Advanced'];
   const lit = (name: string) => ALL.map((each) => (each === name ? `${each}*` : each));
   renderSettings(`${SETTINGS}?tab=engine`);
   expect(tabs()).toEqual(lit('Advanced'));
@@ -189,7 +193,7 @@ test('the tab in the URL opens on load, old tab names map to their new tab, and 
   expect(tabs()).toEqual(lit('General'));
   // Back and Forward only change the hash; jsdom would fire its event on a later task
   const go = (hash: string) => act(async () => { window.location.hash = hash; window.dispatchEvent(new HashChangeEvent('hashchange')); });
-  for (const [asked, shown] of [['engine', 'Advanced'], ['pipeline', 'Delivery'], ['integrations', 'Delivery'], ['delivery', 'Delivery'], ['tools', 'Agent tools'], ['nope', 'General']] as const) {
+  for (const [asked, shown] of [['engine', 'Advanced'], ['pipeline', 'Delivery'], ['integrations', 'Delivery'], ['delivery', 'Delivery'], ['standards', 'Standards & modules'], ['tools', 'Agent tools'], ['nope', 'General']] as const) {
     await go(`${SETTINGS}?tab=${asked}`);
     expect(tabs()).toEqual(lit(shown));
   }
@@ -198,7 +202,7 @@ test('on a phone the tabs sit in the shared bar under the header', () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined }));
   renderSettings();
   expect(document.querySelector('[data-slot="mobile-tab-bar"] [role="tablist"]')).not.toBeNull();
-  expect(tabs()).toEqual(['General*', 'Setup', 'Delivery', 'Tools', 'Advanced']);
+  expect(tabs()).toEqual(['General*', 'Setup', 'Delivery', 'Standards', 'Tools', 'Advanced']);
 });
 
 test('Advanced lists snapshots newest first, takes one, restores one and removes the project only after asking; files are kept unless ticked', async () => {
@@ -266,4 +270,151 @@ test('a preview restart that fails after the save says the settings were saved; 
   expect(document.body.textContent).not.toContain('Not saved');
   // the tab's Save bar leaves once nothing is unsaved
   expect(() => button('Save')).toThrow();
+});
+
+test('Standards & modules inherits host standards, saves only project rows and opens host editing over the same tab', async () => {
+  window.location.hash = `${SETTINGS}?tab=standards`;
+  const screen = renderOnWire(<ProjectSettings projectId="p1" />);
+  await screen.answer('global.rules', { rev: 8, rows: [{ do: 'Reuse helpers', dont: 'Duplicate logic' }], tokens: 10 });
+  await screen.answer('roadmap.rules', { rev: 2, rows: [{ do: 'Check inputs', dont: 'Trust requests' }], tokens: 9 }, 0);
+  expect(document.querySelector('[aria-label="Host standards"]')?.textContent).toContain('Reuse helpers');
+  expect(document.querySelector('[aria-label="Host standards"] input')).toBeNull();
+  type('Do 1', 'Validate inputs');
+  click('Edit host standards');
+  expect(window.location.hash).toBe(`${SETTINGS}?tab=standards&settings=general.rules`);
+  act(() => navigate(`${SETTINGS}?tab=standards`, { replace: true }));
+  await screen.answer('global.rules', { rev: 9, rows: [{ do: 'Share helpers', dont: 'Duplicate logic' }], tokens: 10 });
+  expect(document.querySelector('[aria-label="Host standards"]')?.textContent).toContain('Share helpers');
+  click('Save');
+  const rows = [{ do: 'Validate inputs', dont: 'Trust requests' }];
+  expect(screen.calls('roadmap.rules')).toEqual([{ op: 'standards' }, { op: 'owners' }, { op: 'saveStandards', expectedRev: 2, rows }]);
+  expect(screen.calledIn('roadmap.rules')).toEqual(['p1', 'p1', 'p1']);
+  expect(screen.calls('global.rules')).toEqual([{ op: 'standards' }, { op: 'standards' }]);
+  await screen.answer('roadmap.rules', { rev: 3, rows, tokens: 9 });
+});
+
+test('Standards & modules approves only reviewed definitions, pages by owner and recovers a stale save before removing and adding owners', async () => {
+  window.location.hash = `${SETTINGS}?tab=standards`;
+  const screen = renderOnWire(<ProjectSettings projectId="p1" />);
+  const rpc = 'roadmap.rules';
+  const base = 'a'.repeat(40);
+  const owner = { id: 'io', job: 'Storage', paths: ['src/'], protectedPatterns: ['open('], pureRoots: [] };
+  const counts = [{ pattern: 'open(', current: 0, ceiling: 0 }];
+  const saved = { configured: true, base, rev: 1, rows: [{ ...owner, counts }] };
+  const initial = { configured: false, rev: 0, base, rows: [] };
+  const snapshot = 'b'.repeat(64);
+  const cursor = snapshot + ':1';
+  const site = { path: 'app', line: 4, column: 2, pattern: 'open(' };
+  const page = { paths: owner.paths, total: 2, snapshot };
+  type Impact = Extract<RpcOutput<'roadmap.rules'>, { impacted: unknown }>['impacted'];
+  const press = (text: string, scope: ParentNode = document) => {
+    const found = Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim().startsWith(text) || each.getAttribute('aria-label') === text);
+    if (found === undefined) throw new Error(`no button ${text}`);
+    act(() => found.click());
+  };
+  const clickIn = (text: string) => press(text, dialog() as HTMLElement);
+  const preview = async (impacted: Impact = { total: 0, snapshot, sites: [], nextCursor: null }) => {
+    const input = RPC_CATALOG[rpc].input.parse(screen.calls(rpc).at(-1));
+    if (input.op !== 'previewOwners') throw new Error('Expected owner preview');
+    const rows = input.rows.map(row => ({ ...row, counts: row.protectedPatterns.map(pattern => ({ pattern, current: impacted.total })) }));
+    await screen.answer(rpc, { expectedRev: input.expectedRev, base: input.base, rows, missing: [], impacted });
+  };
+  const tag = (label: string, value: string) => {
+    const selector = 'input[aria-label="Add to ' + label + '"]';
+    type('Add to ' + label, value);
+    act(() => void document.querySelector(selector)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  };
+  await screen.answer(rpc, initial);
+  click('Draft from repo');
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'draftOwners' });
+  await screen.answer(rpc, { hasCode: true, rows: [owner] });
+  click('Review draft');
+  clickIn('Check impacted uses');
+  const proposal = { expectedRev: 0, base, rows: [owner] };
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'previewOwners', ...proposal });
+  await screen.fail(rpc, 'Inspection failed');
+  await screen.answer(rpc, initial);
+  expect(() => button('Approve Modules')).toThrow();
+  clickIn('Check impacted uses');
+  await preview({ total: 2, snapshot, sites: [{ ...site, id: owner.id }], nextCursor: cursor });
+  clickIn('Next page');
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'previewOwners', ...proposal, cursor });
+  await preview({ total: 2, snapshot, sites: [{ ...site, id: owner.id, line: 7 }], nextCursor: null });
+  expect(dialog()?.textContent).toContain('app:7:2');
+  clickIn('Approve Modules');
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'saveOwners', ...proposal });
+  await screen.answer(rpc, saved);
+  press('Storage');
+  clickIn('Show outside uses');
+  await screen.answer(rpc, { ...page, sites: [site], nextCursor: cursor });
+  clickIn('Next page');
+  expect(screen.calls(rpc).slice(-2)).toEqual([{ op: 'lookupOwner', id: owner.id }, { op: 'lookupOwner', id: owner.id, cursor }]);
+  await screen.answer(rpc, { ...page, sites: [{ ...site, line: 9 }], nextCursor: null });
+  expect(dialog()?.textContent).toContain('app:9:2');
+  type('Job title', 'Local');
+  const save = async () => {
+    clickIn('Review changes');
+    await preview();
+    clickIn('Save changes');
+  };
+  await save();
+  await screen.fail(rpc, 'Changed', 'conflict');
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'owners' });
+  await screen.answer(rpc, { ...saved, rev: 2 });
+  clickIn('Use latest list with my edits');
+  await save();
+  const local = { ...owner, job: 'Local' };
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'saveOwners', expectedRev: 2, base, rows: [local] });
+  await screen.answer(rpc, { ...saved, rev: 3, rows: [{ ...local, counts }] });
+  press('Local');
+  clickIn('Remove');
+  act(() => button('Remove module', document.querySelector('[role=alertdialog]')!).click());
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'saveOwners', expectedRev: 3, base, rows: [] });
+  await screen.answer(rpc, { ...saved, rev: 4, rows: [] });
+  expect(dialog()).toBeNull();
+  click('Add module');
+  type('Job title', 'Storage');
+  tag('Canonical paths', 'src/');
+  tag('Protected patterns', 'open(');
+  clickIn('Review changes');
+  await preview();
+  clickIn('Save module');
+  const added = screen.calls(rpc).at(-1);
+  expect(added).toEqual({ op: 'saveOwners', expectedRev: 4, base, rows: [{ ...owner, id: expect.any(String) }] });
+  await screen.fail(rpc, 'Missing or invalid module path');
+  const other = { ...owner, id: 'net', job: 'Network', paths: ['net/'] };
+  const broken = { ...saved, rev: 5, rows: [...saved.rows, { ...other, counts }],
+    missing: [owner, other].map(row => ({ job: row.job, path: row.paths[0]! })) };
+  await screen.answer(rpc, broken);
+  expect(dialog()?.textContent).toContain('A module path is missing or invalid.');
+  expect(dialog()?.querySelector<HTMLInputElement>('[aria-label="Job title"]')?.value).toBe('Storage');
+  clickIn('Cancel');
+
+  for (const row of [owner, other]) {
+    press(row.job);
+    clickIn('Remove ' + row.paths[0]);
+    tag('Canonical paths', 'lib/' + row.paths[0]);
+    clickIn('Update draft');
+  }
+  click('Review draft');
+  clickIn('Check impacted uses');
+  const repairs = { expectedRev: 5, base, rows: [owner, other].map(row => ({ ...row, paths: ['lib/' + row.paths[0]] })) };
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'previewOwners', ...repairs });
+  await preview();
+  clickIn('Approve Modules');
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'saveOwners', ...repairs });
+  await screen.fail(rpc, 'Module target changed. Reload before saving.');
+  const latest = 'c'.repeat(40);
+  await screen.answer(rpc, { ...broken, base: latest });
+  expect(button('Check impacted uses', dialog()!).disabled).toBe(true);
+  clickIn('Use latest list with my edits');
+  expect(() => button('Approve Modules')).toThrow();
+  clickIn('Check impacted uses');
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'previewOwners', ...repairs, base: latest });
+  await preview();
+  clickIn('Approve Modules');
+  expect(screen.calls(rpc).at(-1)).toEqual({ op: 'saveOwners', ...repairs, base: latest });
+  await screen.answer(rpc, { ...saved, rev: 6, base: latest, rows: repairs.rows.map(row => ({ ...row, counts })) });
+  expect(dialog()).toBeNull();
+  expect(new Set(screen.calledIn(rpc))).toEqual(new Set(['p1']));
 });

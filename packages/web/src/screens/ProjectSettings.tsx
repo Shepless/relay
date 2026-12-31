@@ -1,9 +1,12 @@
 import { previewHostUrl, projectDisplayName, PROJECT_ICON_MIMES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RetentionSelect } from '../components/CleanupSheet';
+import { useOwnerDraft } from '../components/owner-draft-handoff';
+import { OwnerList } from '../components/OwnerList';
 import { ProjectMcpPanel } from '../components/ProjectMcpPanel';
 import { ProjectPipelinePanel } from '../components/ProjectPipelinePanel';
 import { useGithubSettings, WorkSourceRows } from '../components/PipelineIssuesStage';
+import { StandardsEditor } from '../components/StandardsEditor';
 import { Monogram } from '../components/relay/Badge';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
 import { Button } from '../components/relay/Button';
@@ -23,19 +26,22 @@ import { SettingRow } from '../components/settings/SettingRow';
 import { useReportSection, useSaveSections, type ReportSection } from '../components/settings/useSaveSections';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
+import { RpcFailure } from '../transport/rpc';
+import { useStore } from '../transport/store';
 import { cn } from '../ui/cn';
 import { ConfirmModal } from '../ui/modal';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
-import { messageOf } from '../transport/error';
+import { messageOf, rawTextOf } from '../transport/error';
 
-type Tab = 'general' | 'setup' | 'delivery' | 'tools' | 'advanced';
+type Tab = 'general' | 'setup' | 'delivery' | 'standards' | 'tools' | 'advanced';
 type Backup = RpcOutput<'global.projects.backups'>['backups'][number];
 
-/** `short` is the phone label: the full "Agent tools" would crowd the touch tabs at 390px. */
+/** `short` is the phone label: longer names would crowd the touch tabs at 390px. */
 const TABS: readonly { readonly value: Tab; readonly label: string; readonly short: string }[] = [
   { value: 'general', label: 'General', short: 'General' },
   { value: 'setup', label: 'Setup', short: 'Setup' },
   { value: 'delivery', label: 'Delivery', short: 'Delivery' },
+  { value: 'standards', label: 'Standards & modules', short: 'Standards' },
   { value: 'tools', label: 'Agent tools', short: 'Tools' },
   { value: 'advanced', label: 'Advanced', short: 'Advanced' },
 ];
@@ -46,7 +52,7 @@ const LEGACY_TABS: Readonly<Record<string, Tab>> = { pipeline: 'delivery', integ
 const tabOf = (asked: string | null): Tab => (isTab(asked) ? asked : LEGACY_TABS[asked ?? ''] ?? 'general');
 
 /**
- * One project's settings in five tabs (kept in the URL as `?tab=`): General, Setup, Delivery, Agent tools and Advanced.
+ * One project's settings in six tabs (kept in the URL as `?tab=`): General, Setup, Delivery, Standards & modules, Agent tools and Advanced.
  * The tabs sit in the top bar on a desktop and under it on a phone.
  */
 export function ProjectSettings({ projectId }: { readonly projectId: string }) {
@@ -65,6 +71,7 @@ export function ProjectSettings({ projectId }: { readonly projectId: string }) {
         {tab === 'general' && <General key={projectId} projectId={projectId} />}
         {tab === 'setup' && <ProjectSetupTab key={projectId} projectId={projectId} />}
         {tab === 'delivery' && <ProjectPipelinePanel key={projectId} projectId={projectId} />}
+        {tab === 'standards' && <StandardsTab key={projectId} projectId={projectId} />}
         {tab === 'tools' && <ProjectMcpPanel key={projectId} projectId={projectId} />}
         {tab === 'advanced' && <Advanced key={projectId} projectId={projectId} />}
       </Page>
@@ -121,9 +128,6 @@ function WorkGroup({ projectId, report }: { readonly projectId: string; readonly
   return (
     <SettingGroup title="Work">
       <WorkSourceRows state={github} repo={release.value?.status?.github.repo} report={report} />
-      <SettingRow label="Engineering standards" hint="Review host standards and edit this project’s rules">
-        <Button size="sm" onClick={() => navigate(projectHref(projectId, 'documents', { tab: 'standards' }))}>Edit in Documents</Button>
-      </SettingRow>
       <SettingRow
         label="Workflows"
         hint={view.status === 'error' ? <span role="alert">{view.message}</span> : rows === undefined
@@ -348,6 +352,112 @@ function Backups({ projectId }: { readonly projectId: string }) {
       />
     </>
   );
+}
+
+/** Standards & modules: inherited host standards, editable project standards, and protected module definitions. */
+function StandardsTab({ projectId }: { readonly projectId: string }) {
+  return (
+    <>
+      <ProjectStandards projectId={projectId} />
+      <ProjectOwners projectId={projectId} />
+    </>
+  );
+}
+
+function ProjectStandards({ projectId }: { readonly projectId: string }) {
+  const socket = useTransport();
+  const online = useStore(socket.connection, status => status === 'open');
+  const readHost = () => socket.call('global.rules', { op: 'standards' });
+  const projectStandards = async (input: RpcInput<'global.rules'>) => {
+    const result = await socket.call('roadmap.rules', input, projectId);
+    if (!('tokens' in result)) throw new Error('Expected project standards but received modules.');
+    return result;
+  };
+  const readProject = () => projectStandards({ op: 'standards' });
+  const host = useRemote(readHost);
+  const project = useRemote(readProject);
+  const failed = host.failed ?? project.failed;
+  const retry = () => {
+    if (host.failed) void host.run(readHost, 'Could not read host standards');
+    if (project.failed) void project.run(readProject, 'Could not read project standards');
+  };
+  const editingHost = useLocation().settings?.tab === 'rules';
+  const wasEditingHost = useRef(editingHost);
+  useEffect(() => {
+    // Host settings open over this page. Refresh inherited rows without losing the project draft.
+    if (wasEditingHost.current && !editingHost) void host.run(readHost, 'Could not read host standards');
+    wasEditingHost.current = editingHost;
+  }, [editingHost]);
+
+  return (
+    <>
+      {failed && <div><ErrorNote {...failed} /><Button size="sm" onClick={retry}>Retry</Button></div>}
+      {host.value && project.value ? (
+        <StandardsEditor inherited={host.value.rows} saved={project.value} disabled={!online} onSave={async input => {
+          try {
+            return await projectStandards({ op: 'saveStandards', ...input });
+          } catch (error) {
+            if (error instanceof RpcFailure && error.code === 'conflict') void project.run(readProject, 'Could not read project standards');
+            throw error;
+          }
+        }} />
+      ) : !failed && <Skeleton className="h-48 w-full" />}
+    </>
+  );
+}
+
+function ProjectOwners({ projectId }: { readonly projectId: string }) {
+  const socket = useTransport();
+  const online = useStore(socket.connection, status => status === 'open');
+  const call = (input: RpcInput<'roadmap.rules'>) => socket.call('roadmap.rules', input, projectId);
+  const list = async (input: Extract<RpcInput<'roadmap.rules'>, { op: 'owners' | 'saveOwners' }>) => {
+    const result = await call(input);
+    if (!('configured' in result)) throw new Error('Expected the project modules.');
+    return { ...result, rows: [...result.rows], missing: result.missing ?? [] };
+  };
+  const read = () => list({ op: 'owners' });
+  const owners = useRemote(read);
+  const reload = () => owners.run(read, 'Could not read modules');
+  const { draft: handoff, clear } = useOwnerDraft(projectId, useLocation().params.get('protect'));
+
+  return <>
+    {owners.failed && <div><ErrorNote {...owners.failed} /><Button size="sm" onClick={reload}>Retry</Button></div>}
+    {owners.value ? <OwnerList saved={owners.value} disabled={!online} handoff={handoff} onHandoffDone={clear}
+      onDraft={async () => {
+        const result = await call({ op: 'draftOwners' });
+        if (!('hasCode' in result)) throw new Error('Expected a draft list of modules.');
+        return result;
+      }}
+      onPreview={async (proposal, cursor) => {
+        try {
+          const result = await call({ op: 'previewOwners', ...proposal, ...(cursor && { cursor }) });
+          if (!('impacted' in result)) throw new Error('Expected a module preview.');
+          return result;
+        } catch (error) {
+          void reload();
+          throw error;
+        }
+      }}
+      onLookup={async (id, cursor) => {
+        const result = await call({ op: 'lookupOwner', id, ...(cursor && { cursor }) });
+        if (!('sites' in result)) throw new Error('Expected outside uses.');
+        return result;
+      }}
+      onSave={async proposal => {
+        try {
+          const saved = await list({ op: 'saveOwners', ...proposal });
+          await owners.run(async () => saved);
+        } catch (error) {
+          // A target change can arrive as an ordinary engine failure. Refresh without remounting the sheet.
+          void reload();
+          if (error instanceof RpcFailure && rawTextOf(error) === 'Missing or invalid module path') {
+            throw new Error('A module path is missing or invalid. Check that each file or folder is committed.');
+          }
+          throw error;
+        }
+      }}
+    /> : !owners.failed && <Skeleton className="h-32 w-full" />}
+  </>;
 }
 
 /** Advanced: backups, the engine, and removing the project. */

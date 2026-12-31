@@ -1,5 +1,5 @@
-import { recordUrlOf, type RpcInput } from '@relay-v3/contract';
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { recordUrlOf } from '@relay-v3/contract';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFileDrop, useFilePicker } from '../components/attachments';
 import { CleanupSheet } from '../components/CleanupSheet';
 import { DocEditorSheet } from '../components/DocEditorSheet';
@@ -9,8 +9,6 @@ import {
   filterProjectFiles, formatBytes, groupFilesByType, groupFilesByWork, kindCounts, KIND_LABEL, KIND_PLURAL, listRecent, RECENT_PAGE,
   type FileGroup, type GroupedFile, type GroupMode, type KindFilter, type ProjectFile,
 } from '../components/files-grouping';
-import { useOwnerDraft } from '../components/owner-draft-handoff';
-import { OwnerList } from '../components/OwnerList';
 import { OpenedRecord } from '../components/records';
 import { Button, IconButton } from '../components/relay/Button';
 import { Chip, Skeleton } from '../components/relay/Extras';
@@ -24,16 +22,11 @@ import { SegmentedControl } from '../components/relay/SegmentedControl';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot, MILESTONE_STATUS_TONE } from '../components/relay/Status';
 import { Page, Sheet } from '../components/relay/Templates';
-import { MobileTabBar, Tabs } from '../components/relay/Tabs';
-import { ErrorNote } from '../components/relay/ErrorNote';
-import { StandardsEditor } from '../components/StandardsEditor';
 import { useRemote } from '../components/SettingsPanel';
 import { ago } from '../components/work-index';
-import { navigate, projectHref, useLocation } from '../layouts/nav';
-import { messageOf, rawTextOf } from '../transport/error';
+import { navigate, projectHref } from '../layouts/nav';
+import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
-import { RpcFailure } from '../transport/rpc';
-import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -41,134 +34,7 @@ import { ExitPresence } from '../ui/presence';
 
 export function Documents({ projectId }: { readonly projectId: string }) {
   const phone = useMediaQuery(BELOW_MD);
-  const tab = useLocation().params.get('tab') === 'standards' ? 'standards' : 'files';
-  const tabs = <Tabs items={[{ value: 'files', label: 'Files' }, { value: 'standards', label: 'Standards & modules' }]}
-    value={tab} variant={phone ? 'touch' : 'bar'}
-    onValueChange={next => navigate(projectHref(projectId, 'documents', { tab: next === 'files' ? undefined : next }))} />;
-  const header = (actions?: ReactNode) => (
-    <>
-      <PageHeader title="Documents" tabs={phone ? undefined : tabs} actions={actions} />
-      {phone && <MobileTabBar>{tabs}</MobileTabBar>}
-    </>
-  );
-  return (
-    <Fragment key={projectId}>
-      <DocumentPanel active={tab === 'files'}>
-        <Files projectId={projectId} phone={phone} header={tab === 'files' ? header : undefined} />
-      </DocumentPanel>
-      <DocumentPanel active={tab === 'standards'}>
-        {tab === 'standards' && header()}
-        <Page width="narrow" gap={4}>
-          <ProjectStandards projectId={projectId} />
-          <ProjectOwners projectId={projectId} />
-        </Page>
-      </DocumentPanel>
-    </Fragment>
-  );
-}
-
-// Defer the first read, then keep drafts and pending uploads alive across tab changes.
-function DocumentPanel({ active, children }: { readonly active: boolean; readonly children: ReactNode }) {
-  const [visited, setVisited] = useState(active);
-  if (active && !visited) setVisited(true);
-  if (!active && !visited) return null;
-  return <div hidden={!active} className={active ? 'contents' : undefined}>{children}</div>;
-}
-
-function ProjectStandards({ projectId }: { readonly projectId: string }) {
-  const socket = useTransport();
-  const online = useStore(socket.connection, status => status === 'open');
-  const readHost = () => socket.call('global.rules', { op: 'standards' });
-  const projectStandards = async (input: RpcInput<'global.rules'>) => {
-    const result = await socket.call('roadmap.rules', input, projectId);
-    if (!('tokens' in result)) throw new Error('Expected project standards but received modules.');
-    return result;
-  };
-  const readProject = () => projectStandards({ op: 'standards' });
-  const host = useRemote(readHost);
-  const project = useRemote(readProject);
-  const failed = host.failed ?? project.failed;
-  const retry = () => {
-    if (host.failed) void host.run(readHost, 'Could not read host standards');
-    if (project.failed) void project.run(readProject, 'Could not read project standards');
-  };
-  const editingHost = useLocation().settings?.tab === 'rules';
-  const wasEditingHost = useRef(editingHost);
-  useEffect(() => {
-    // Host settings open over this page. Refresh inherited rows without losing the project draft.
-    if (wasEditingHost.current && !editingHost) void host.run(readHost, 'Could not read host standards');
-    wasEditingHost.current = editingHost;
-  }, [editingHost]);
-
-  return (
-    <>
-      {failed && <div><ErrorNote {...failed} /><Button size="sm" onClick={retry}>Retry</Button></div>}
-      {host.value && project.value ? (
-        <StandardsEditor inherited={host.value.rows} saved={project.value} disabled={!online} onSave={async input => {
-          try {
-            return await projectStandards({ op: 'saveStandards', ...input });
-          } catch (error) {
-            if (error instanceof RpcFailure && error.code === 'conflict') void project.run(readProject, 'Could not read project standards');
-            throw error;
-          }
-        }} />
-      ) : !failed && <Skeleton className="h-48 w-full" />}
-    </>
-  );
-}
-
-function ProjectOwners({ projectId }: { readonly projectId: string }) {
-  const socket = useTransport();
-  const online = useStore(socket.connection, status => status === 'open');
-  const call = (input: RpcInput<'roadmap.rules'>) => socket.call('roadmap.rules', input, projectId);
-  const list = async (input: Extract<RpcInput<'roadmap.rules'>, { op: 'owners' | 'saveOwners' }>) => {
-    const result = await call(input);
-    if (!('configured' in result)) throw new Error('Expected the project modules.');
-    return { ...result, rows: [...result.rows], missing: result.missing ?? [] };
-  };
-  const read = () => list({ op: 'owners' });
-  const owners = useRemote(read);
-  const reload = () => owners.run(read, 'Could not read modules');
-  const { draft: handoff, clear } = useOwnerDraft(projectId, useLocation().params.get('protect'));
-
-  return <>
-    {owners.failed && <div><ErrorNote {...owners.failed} /><Button size="sm" onClick={reload}>Retry</Button></div>}
-    {owners.value ? <OwnerList saved={owners.value} disabled={!online} handoff={handoff} onHandoffDone={clear}
-      onDraft={async () => {
-        const result = await call({ op: 'draftOwners' });
-        if (!('hasCode' in result)) throw new Error('Expected a draft list of modules.');
-        return result;
-      }}
-      onPreview={async (proposal, cursor) => {
-        try {
-          const result = await call({ op: 'previewOwners', ...proposal, ...(cursor && { cursor }) });
-          if (!('impacted' in result)) throw new Error('Expected a module preview.');
-          return result;
-        } catch (error) {
-          void reload();
-          throw error;
-        }
-      }}
-      onLookup={async (id, cursor) => {
-        const result = await call({ op: 'lookupOwner', id, ...(cursor && { cursor }) });
-        if (!('sites' in result)) throw new Error('Expected outside uses.');
-        return result;
-      }}
-      onSave={async proposal => {
-        try {
-          const saved = await list({ op: 'saveOwners', ...proposal });
-          await owners.run(async () => saved);
-        } catch (error) {
-          // A target change can arrive as an ordinary engine failure. Refresh without remounting the sheet.
-          void reload();
-          if (error instanceof RpcFailure && rawTextOf(error) === 'Missing or invalid module path') {
-            throw new Error('A module path is missing or invalid. Check that each file or folder is committed.');
-          }
-          throw error;
-        }
-      }}
-    /> : !owners.failed && <Skeleton className="h-32 w-full" />}
-  </>;
+  return <Files key={projectId} projectId={projectId} phone={phone} />;
 }
 
 /** A line of what is happening or what went wrong. */
@@ -228,7 +94,7 @@ const searchBox = (view: View, phone: boolean) => (
   />
 );
 
-function Files({ projectId, phone, header }: { readonly projectId: string; readonly phone: boolean; readonly header: ((actions: ReactNode) => ReactNode) | undefined }) {
+function Files({ projectId, phone }: { readonly projectId: string; readonly phone: boolean }) {
   const socket = useTransport();
   const read = () => socket.call('files.list', {}, projectId);
   const list = useRemote(read);
@@ -265,7 +131,7 @@ function Files({ projectId, phone, header }: { readonly projectId: string; reado
 
   return (
     <>
-      {header?.(<HeaderActions phone={phone} canClean={all.length > 0} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} onCleanUp={() => setCleaning(true)} />)}
+      <PageHeader title="Documents" actions={<HeaderActions phone={phone} canClean={all.length > 0} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} onCleanUp={() => setCleaning(true)} />} />
       {chooser.element}
       <Page>
         <div {...drop.handlers} className={cn('flex flex-1 flex-col gap-3 rounded-lg border border-transparent md:gap-4', drop.highlight)}>

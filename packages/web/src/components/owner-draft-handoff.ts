@@ -17,10 +17,10 @@ function parse(stored: unknown): OwnerDraft | null {
 const drafts = draftHandoff('owner-draft-handoff', parse);
 const keyOf = (projectId: string, issueId: string) => `${projectId}:${issueId}`;
 
-/** Opens Documents → Standards & modules with this issue's proposal waiting for the module editor. Nothing is saved. */
+/** Opens Project settings → Standards & modules with this issue's proposal waiting for the module editor. Nothing is saved. */
 export function enqueueOwnerDraft(projectId: string, issueId: string, draft: OwnerDraft): void {
   drafts.write(keyOf(projectId, issueId), draft);
-  navigate(projectHref(projectId, 'documents', { tab: 'standards', protect: issueId }));
+  navigate(projectHref(projectId, 'settings', { tab: 'standards', protect: issueId }));
 }
 
 /** The proposal waiting for the module editor from issue `issueId`, and how to drop it once the owner has decided. */
