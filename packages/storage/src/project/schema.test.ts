@@ -97,6 +97,7 @@ test('project.db migrates once, idempotently, into strict tables and one FTS5 in
     { version: 63, name: 'delivery_occurrences' },
     { version: 64, name: 'work_binding' },
     { version: 65, name: 'engineering_guardrails' },
+    { version: 66, name: 'retire_prose' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -969,15 +970,14 @@ test('036 starts legacy .relay/ files paused, constrains both columns, and write
 
   const state = { legacyChoice: 'keep' as const, startOnboarding: true, dismissedAt: null, completedAt: null };
   const setup = { targetBranch: 'dev', checks: [{ cwd: '.', command: 'npm test' }], copy: ['.env'], architectureEnabled: true, legacyRelayMode: 'keep' as const, onboarding: state };
-  db.exec("UPDATE project_settings SET house_rules = 'existing'");
-  const settings = db.prepare('SELECT target_branch AS branch, house_rules AS rules, architecture_enabled AS arch FROM project_settings');
+  const settings = db.prepare('SELECT target_branch AS branch, architecture_enabled AS arch FROM project_settings');
   const before = settings.get();
   // a refused check rolls the whole setup back
   expect(() => writeProjectSetup(conn, { ...setup, checks: [{ cwd: '..', command: 'x' }] })).toThrow(/CHECK/);
   expect(settings.get()).toEqual(before);
 
   writeProjectSetup(conn, setup);
-  expect(settings.get()).toEqual({ branch: 'dev', rules: 'existing', arch: 1 });
+  expect(settings.get()).toEqual({ branch: 'dev', arch: 1 });
   expect(readProjectChecks(conn)).toEqual(setup.checks);
   expect(db.prepare('SELECT local_files_json AS files, legacy_setup AS legacy FROM project_settings').get()).toEqual({ files: '[".env"]', legacy: 'imported' });
   expect(readOnboarding(conn)).toEqual({ mode: 'keep', state });
