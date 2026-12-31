@@ -472,7 +472,7 @@ test('Home and both switchers count host-wide items separately, and each Lead In
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === XL_UP, addEventListener: noop, removeEventListener: noop }));
   for (const projectId of ['p-a', 'p-b'] as const) {
     window.location.hash = `#/p/${projectId}/lead?panel=inbox`;
-    const lead = renderOnWire(<LeadRail projectId={projectId} runningAgents={[]} leadChats={[]} onOpenSlice={noop} onViewCode={noop} onOpenAgent={noop} onOpenMessage={noop} onOpenPlaybook={noop} />);
+    const lead = renderOnWire(<LeadRail projectId={projectId} runningAgents={[]} leadChats={[]} onOpenSlice={noop} onOpenAgent={noop} onOpenMessage={noop} onOpenPlaybook={noop} />);
     // the project's own view holds only what its engine knows of
     const own = PARITY_VIEW.projects.find((head) => head.projectId === projectId)!.items;
     await lead.show('inbox', { items: own, counts: { high: own.filter((item) => item.priority === 'high').length, normal: 0, low: 0 }, more: [], snoozed: [] });

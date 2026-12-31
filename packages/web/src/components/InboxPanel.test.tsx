@@ -63,7 +63,7 @@ test('the project Inbox keeps its name and icon while reading, paging and viewin
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener: noop, removeEventListener: noop }));
   try {
     const wire = renderOnWire(<LeadActivity projectId="p1" open onOpenChange={noop} runningAgents={[]} leadChats={[]}
-      onOpenSlice={noop} onViewCode={noop} onOpenAgent={noop} onOpenMessage={noop} onOpenPlaybook={noop} />);
+      onOpenSlice={noop} onOpenAgent={noop} onOpenMessage={noop} onOpenPlaybook={noop} />);
     await wire.show('projects', { projects: [{ projectId: 'p1', path: '/repo', engine: 'active', iconUrl: '/atlas.png',
       summary: { title: 'Atlas', active: 0, queued: 0, releaseReady: 0, updatedAt: 0 } }] });
     await wire.show('inbox', PARITY_LIVE);

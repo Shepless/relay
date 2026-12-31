@@ -39,14 +39,13 @@ function renderRail(fed: Fed = BUSY) {
   window.location.hash = '#/p/p1/lead?panel=agents';
   const { sent, events, socket } = openWire<Sent>();
   const opened: SliceId[] = [];
-  const coded: SliceId[] = [];
   const agents: string[] = [];
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
   act(() => root.render(
     <TransportProvider socket={socket}>
       <TooltipProvider><LeadRail
-        projectId="p1" leadChats={[]} runningAgents={fed.agents} onViewCode={(id) => void coded.push(id)}
+        projectId="p1" leadChats={[]} runningAgents={fed.agents}
         onOpenMessage={() => undefined} onOpenAgent={(agent) => void agents.push(agent.title)} onOpenSlice={(id) => void opened.push(id)} onOpenPlaybook={() => undefined}
       /></TooltipProvider>
     </TransportProvider>,
@@ -57,7 +56,7 @@ function renderRail(fed: Fed = BUSY) {
   };
   patch('workRail', fed.work);
   const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
-  return { sent, opened, coded, agents, say };
+  return { sent, opened, agents, say };
 }
 const rail = () => document.querySelector('aside[aria-label="Lead panel"]');
 const section = (title: string) => rail()?.querySelector(`section[aria-label="${title}"]`);
@@ -77,18 +76,18 @@ test('rows open the selected slice or agent transcript, and only live and queued
   expect(sent.some(frame => frame.type === 'rpc.call')).toBe(false);
 });
 
-test('View code is offered on builds alone, never on a research run, review or agent', () => {
-  const run = {
-    runId: '11111111-2222-4333-8444-555555555555', workflowSlug: 'research', title: 'Research', objective: 'Why?', state: 'running', error: null, createdAt: 0, updatedAt: 0,
-    steps: [{ name: 'research', type: 'agent', output: 'report', status: 'running', sessionId: null, artifacts: [], startedAt: 0, endedAt: null }],
-  };
-  const architecture = { runId: 'run', depth: 'fast', label: 'Checking…', progressPct: 0, startedAt: 0, sessionId: null };
-  const { coded, opened } = renderRail({ ...BUSY, work: { ...WORK, active: [WORK.active[0]], gates: [], playbooks: [run], architecture } });
-  const view = Array.from(rail()!.querySelectorAll('button')).filter((button) => button.textContent === 'View code');
-  expect(view).toHaveLength(1);
-  act(() => view[0]!.click());
-  expect(coded).toEqual([sliceId(1)]);
-  expect(opened).toEqual([]);
+test('active cards show the slice total without a View code action and keep the live step time separate', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(100_000);
+  const active = [railSlice(1, 'Composer', {
+    currentStep: 'build', stepStartedAt: 93_000,
+    stepNames: ['plan', 'build', 'review', 'merge'], stepDurationsMs: [10_000, 30_000, 5_000, null],
+  })];
+  renderRail({ work: { ...WORK, active }, agents: [] });
+  const card = rows('Active')[0]!;
+  expect(card.textContent).not.toContain('View code');
+  expect(card.textContent).toContain('22s');
+  expect(card.querySelector('[aria-label$="(7s)"]')).not.toBeNull();
 });
 
 test('rail slice, playbook-less agent cards keep one-line titles with the full title in a tooltip', () => {

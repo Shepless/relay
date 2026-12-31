@@ -81,8 +81,6 @@ interface SliceCardProps extends RailSlice {
   /** Shows the live step, its elapsed time and model (an active slice). */
   readonly now?: number;
   readonly onOpenSlice: (sliceId: SliceId) => void;
-  /** Offers the build's changes: only a build with a worktree has them. */
-  readonly onViewCode?: (sliceId: SliceId) => void;
   /** The remote worker running the live step. */
   readonly worker?: string | undefined;
   /** The main Relay machine, which runs the step when no remote worker does. */
@@ -126,8 +124,13 @@ function WorkMetadata({ workflow, host, stepType, activeModel, activeRunner, act
 
 const currentStepType = ({ currentStep, stepTypes }: WorkRailSlice) => (currentStep ? stepTypes?.[currentStep] : undefined);
 
-function sliceElapsedMs(now: number | undefined, start: number | undefined) {
-  return now !== undefined && start !== undefined ? now - start : undefined;
+function sliceElapsedMs(slice: WorkRailSlice, elapsedMs: number | undefined) {
+  const active = slice.currentStep ? slice.stepNames?.indexOf(slice.currentStep) : undefined;
+  let total = elapsedMs;
+  slice.stepDurationsMs?.forEach((ms, index) => {
+    if (ms !== null && index !== active) total = (total ?? 0) + ms;
+  });
+  return total;
 }
 
 /** Said of the live step in place of the runner: a slot it still waits for, else what the merge is doing. */
@@ -135,14 +138,14 @@ function waitingWords(slice: WorkRailSlice, status: SliceStatus): string | undef
   return slotWaitLabel(slice.waitingFor, status) ?? (slice.mergeActivity && status.kind === 'building' ? mergeActivityLabel(slice.mergeActivity) : undefined);
 }
 
-function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode, worker, machineName }: SliceCardProps) {
-  const elapsedMs = sliceElapsedMs(now, slice.stepStartedAt);
+function SliceCard({ slice, status, cue, now, onOpenSlice, worker, machineName }: SliceCardProps) {
+  const elapsedMs = now !== undefined && slice.stepStartedAt !== undefined ? now - slice.stepStartedAt : undefined;
+  const totalMs = sliceElapsedMs(slice, elapsedMs);
   const showSteps = now !== undefined && slice.currentStep;
   const waiting = waitingWords(slice, status);
   return (
-    <ItemCard singleLine kind="slice" title={sliceTitle(slice)} cue={cue ?? (elapsedMs === undefined ? undefined : duration(elapsedMs))} onClick={() => onOpenSlice(slice.sliceId)}
-      indicator={showSteps ? null : <SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-foreground' : ''} />}
-      actions={onViewCode && <Button size="sm" variant="ghost" icon="code" onClick={() => onViewCode(slice.sliceId)}>View code</Button>}>
+    <ItemCard singleLine kind="slice" title={sliceTitle(slice)} cue={cue ?? (totalMs === undefined ? undefined : duration(totalMs))} onClick={() => onOpenSlice(slice.sliceId)}
+      indicator={showSteps ? null : <SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-foreground' : ''} />}>
       <WorkMetadata stepType={currentStepType(slice)} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort} waiting={waiting}
         workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />}
         // Between retries or queued for a slot, the step is on no machine yet.
@@ -333,11 +336,10 @@ interface ActiveProps {
   readonly onOpenSlice: (sliceId: SliceId) => void;
   readonly onOpenPlaybook: (runId: RunId) => void;
   readonly onOpenAgent: (agent: RunningAgent) => void;
-  readonly onViewCode: (sliceId: SliceId) => void;
 }
 
 /** Active: the slices in flight, the playbook runs, the A/B tests, the Architecture review, then the other agents working for Lead; a click opens the slice, the run or the agent's transcript. */
-export function ActiveWork({ running, playbooks, abTests, agents, architecture, ticking, onOpenSlice, onOpenPlaybook, onOpenAgent, onViewCode, projectId }: ActiveProps) {
+export function ActiveWork({ running, playbooks, abTests, agents, architecture, ticking, onOpenSlice, onOpenPlaybook, onOpenAgent, projectId }: ActiveProps) {
   const count = running.length + playbooks.length + abTests.length + agents.length + (architecture ? 1 : 0);
   const now = useNow(ticking);
   const workers = useWorkerNames(running.map((item) => item.slice.activeWorkerId));
@@ -345,7 +347,7 @@ export function ActiveWork({ running, playbooks, abTests, agents, architecture, 
   return (
     <WorkGroup title="Active" count={count}>
       {running.map((item) => (
-        <SliceCard key={item.slice.sliceId} {...item} now={now} onOpenSlice={onOpenSlice} onViewCode={onViewCode} worker={workers.get(item.slice.activeWorkerId ?? '')} machineName={machineName} />
+        <SliceCard key={item.slice.sliceId} {...item} now={now} onOpenSlice={onOpenSlice} worker={workers.get(item.slice.activeWorkerId ?? '')} machineName={machineName} />
       ))}
       {playbooks.map((run) => (
         <PlaybookRow key={run.runId} run={run} now={now} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />

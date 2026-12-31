@@ -174,7 +174,6 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     onOpenMessage: messageJump.openMessage,
     onOpenAgent: agent.open,
     onOpenSlice: slice.roadmap.openSlice,
-    onViewCode: slice.viewCode,
     onOpenPlaybook: shownRun.open,
   };
   return (
@@ -248,7 +247,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         )}
       </WorkspaceSplit>
       {fresh.dialog}
-      <SliceSlideOver projectId={projectId} sliceId={slice.shown} initialTab={slice.tab} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
+      <SliceSlideOver projectId={projectId} sliceId={slice.shown} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
       <PlaybookSlideOver projectId={projectId} runId={shownRun.shown} actions={playbook.actions} onClose={shownRun.close} />
       <AgentTranscriptSlideOver projectId={projectId} agent={agent.watched} onClose={agent.close} />
       <AgentTranscriptSlideOver projectId={projectId} agent={playbook.watched} onClose={playbook.close} />
@@ -818,19 +817,15 @@ function useMentionSource(socket: RelaySocket, projectId: string): MentionSource
   );
 }
 
-/**
- * The one slice shown in the live slice slide-over, opened from the feed's cards and the rail alike (on its changes by
- * View code); and the Roadmap, opened on exactly the items a card names.
- */
+/** Shared slice and Roadmap navigation for feed cards and the rail. */
 function useSliceOpener(projectId: string) {
-  const [shown, setShown] = useState<{ readonly sliceId: SliceId; readonly tab?: 'changes' } | null>(null);
+  const [shown, setShown] = useState<SliceId | null>(null);
   const close = useCallback(() => setShown(null), []);
-  const viewCode = useCallback((sliceId: SliceId) => setShown({ sliceId, tab: 'changes' }), []);
   const roadmap = useMemo<RoadmapOpens>(
-    () => ({ projectId, openSlice: (sliceId) => setShown({ sliceId }), openRoadmap: (target) => navigate(workHref(target, projectId)) }),
+    () => ({ projectId, openSlice: setShown, openRoadmap: (target) => navigate(workHref(target, projectId)) }),
     [projectId],
   );
-  return { shown: shown?.sliceId ?? null, tab: shown?.tab, close, viewCode, roadmap };
+  return { shown, close, roadmap };
 }
 
 /** The playbook opened from the rail or a one-time Inbox link. */

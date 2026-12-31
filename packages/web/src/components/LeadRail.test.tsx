@@ -9,7 +9,7 @@ import { closeSettings, parseHash, useLocation } from '../layouts/nav';
 import { LeadActivity, LeadRail, useLeadPanel } from './LeadRail';
 afterEach(() => { unmountPages(); vi.unstubAllGlobals(); localStorage.removeItem('relay.leadRail.width'); window.location.hash = ''; });
 const noop = () => undefined;
-const props = { projectId: 'p', runningAgents: [], leadChats: [], onOpenSlice: noop, onViewCode: noop, onOpenAgent: noop, onOpenMessage: noop, onOpenPlaybook: noop };
+const props = { projectId: 'p', runningAgents: [], leadChats: [], onOpenSlice: noop, onOpenAgent: noop, onOpenMessage: noop, onOpenPlaybook: noop };
 function desktop() { vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === XL_UP, addEventListener: noop, removeEventListener: noop })); }
 function mountRail(panel: string | null = 'inbox') {
   desktop();

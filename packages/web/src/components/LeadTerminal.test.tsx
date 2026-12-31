@@ -134,7 +134,7 @@ test('Escape reaches the shell from the terminal input and closes Activity from 
   function Activity() {
     const [open, setOpen] = useState(true);
     return <LeadActivity open={open} onOpenChange={setOpen} projectId="p" runningAgents={[]} leadChats={[]}
-      onOpenSlice={noop} onOpenAgent={noop} onViewCode={() => {}} onOpenMessage={noop} onOpenPlaybook={noop} />;
+      onOpenSlice={noop} onOpenAgent={noop} onOpenMessage={noop} onOpenPlaybook={noop} />;
   }
   const subscribe = vi.spyOn(RelaySocket.prototype, 'subscribeStream');
   window.location.hash = '#/p/p/lead?panel=terminal';

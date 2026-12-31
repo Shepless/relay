@@ -64,8 +64,6 @@ interface LeadRailProps {
   readonly onOpenAgent: (agent: RunningAgent) => void;
   /** Opens a slice in the screen's live slice slide-over. */
   readonly onOpenSlice: (sliceId: SliceId) => void;
-  /** Opens that slide-over on the slice's changes. */
-  readonly onViewCode: (sliceId: SliceId) => void;
   /** Opens a playbook run in the screen's live playbook slide-over. */
   readonly onOpenPlaybook: (runId: RunId) => void;
 }
@@ -192,7 +190,7 @@ export function LeadActivity({ open, ...props }: LeadActivityProps) {
   return <ExitPresence value={open || null}>{() => <OpenActivity {...props} />}</ExitPresence>;
 }
 
-function OpenActivity({ onOpenChange, onOpenMessage, onOpenAgent, onOpenSlice, onViewCode, onOpenPlaybook, ...rail }: Omit<LeadActivityProps, 'open'>) {
+function OpenActivity({ onOpenChange, onOpenMessage, onOpenAgent, onOpenSlice, onOpenPlaybook, ...rail }: Omit<LeadActivityProps, 'open'>) {
   const closeThen =
     <A extends unknown[]>(act: (...args: A) => void) =>
     (...args: A) => {
@@ -201,7 +199,7 @@ function OpenActivity({ onOpenChange, onOpenMessage, onOpenAgent, onOpenSlice, o
     };
   const view = useRailView({
     ...rail, onOpenMessage: closeThen(onOpenMessage), onOpenAgent: closeThen(onOpenAgent), onOpenSlice: closeThen(onOpenSlice),
-    onViewCode: closeThen(onViewCode), onOpenPlaybook: closeThen(onOpenPlaybook),
+    onOpenPlaybook: closeThen(onOpenPlaybook),
   }, () => onOpenChange(false));
   return (
     <Sheet
@@ -364,13 +362,13 @@ function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { i
   );
 }
 
-function Agents({ projectId, facts, onOpenAgent, onOpenSlice, onViewCode, onOpenPlaybook }: LeadRailProps & { facts: RailFacts }) {
+function Agents({ projectId, facts, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps & { facts: RailFacts }) {
   const onOpenWork = () => navigate(projectHref(projectId, 'work'));
   return (
     <>
       <div key={`${projectId}-${facts.loading}`} aria-label="Agents" role="region" className="flex shrink-0 flex-col px-1 tabular-nums empty:hidden">
         <ActiveWork running={facts.running} playbooks={facts.playbooks} agents={facts.otherAgents} architecture={facts.architecture} abTests={facts.abTests} projectId={projectId} ticking={facts.activeCount > 0}
-          onOpenSlice={onOpenSlice} onViewCode={onViewCode} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
+          onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
         <QueuedWork queued={facts.queued} onOpenSlice={onOpenSlice} />
       </div>
       {!facts.liveCount && (facts.loading ? <Skeleton className="h-20 w-full" /> : (
