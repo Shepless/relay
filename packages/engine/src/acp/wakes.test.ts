@@ -1,4 +1,5 @@
-import { BlobStore, ItemPayloads, type SqlConnection } from '@relay-v3/storage';
+import { GUIDE_INDEX } from '../guardrails/guides';
+import { BlobStore, EngineeringStandardsStore, ItemPayloads, type SqlConnection } from '@relay-v3/storage';
 import type { SessionId, SliceId, Workflow } from '@relay-v3/contract';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -239,7 +240,7 @@ function heldRunner(options: { steering?: boolean; holdInit?: boolean } = {}) {
 
 /**
  * The primary Lead chat as `main.ts` wires it: its runner tells the scheduler when it goes idle, the scheduler queues the
- * notes as Relay's own message and runs it, and a fresh Lead thread's first prompt is assembled with the rules and docs.
+ * notes as Relay's own message and runs it, and a fresh Lead thread's first prompt is assembled with the standards and docs.
  */
 async function wiredLead(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus') {
   let scheduler: WakeScheduler | null = null;
@@ -253,7 +254,7 @@ async function wiredLead(spawn: AcpSessionOptions['spawn'], model: string | null
     chatRunner = new ChatRunner({
       conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => null,
       tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-      assemble: promptAssembler(conn, { recordsDir: join(dir, 'records'), globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
+      assemble: promptAssembler(conn, { recordsDir: join(dir, 'records'), readHost: async () => ({ rev: 1, rows: [{ do: 'Be plain.', dont: 'Use jargon.' }] }) }),
       onIdle: (sessionId) => scheduler?.notify(sessionId),
     });
     scheduler = new WakeScheduler(conn, { busy: (sessionId) => chatRunner.busy(sessionId), deliver: wakeDelivery(conn, chatQueue, chatRunner) }, blobs);
@@ -276,12 +277,14 @@ test('a worker\'s report wakes an idle Lead once, waits for a busy Lead\'s turn 
   const live = heldRunner();
   const { engine, lead, report, unread, notify } = await wiredLead(live.spawn);
 
-  // Idle: woken at once, by one turn, its fresh thread given the rules and docs, the notes kept as Relay's own message.
+  new EngineeringStandardsStore(engine.conn, 'project').save(0, [{ do: 'Share logic.', dont: 'Duplicate.' }]);
+  // Idle: woken at once, by one turn, its fresh thread given the standards and docs, the notes kept as Relay's own message.
   report('Task t1 "Build" completed.');
   await settle(() => live.prompts.length === 1);
   await settle();
   expect(live.prompts).toHaveLength(1);
-  expect(live.prompts[0]).toMatch(/# Rules for every project\n\n- Be plain\.[\s\S]*- v3 only\.[\s\S]*House notes\.[\s\S]*1 new message[\s\S]*Task t1 "Build" completed\./);
+  expect(live.prompts[0]).toContain(GUIDE_INDEX);
+  expect(live.prompts[0]).toMatch(/# Engineering standards[\s\S]*Be plain\.[\s\S]*Share logic\.[\s\S]*House notes\.[\s\S]*1 new message[\s\S]*Task t1 "Build" completed\./);
   expect(engine.conn.prepare('SELECT pack_name AS pack FROM knowledge_deliveries WHERE session_id = ?').all(lead)).toEqual([{ pack: 'docs/house.md' }]);
   // Relay's own message and turn: never one Retry or Edit may replace.
   expect(engine.conn.prepare(`SELECT json_extract(i.payload_json, '$.source') AS said, t.source AS turn FROM items AS i JOIN turns AS t ON t.id = i.turn_id
@@ -298,6 +301,7 @@ test('a worker\'s report wakes an idle Lead once, waits for a busy Lead\'s turn 
   live.state.held = false;
   live.state.release();
   await settle(() => live.prompts.length === 3);
+  expect(live.prompts[2]).not.toContain(GUIDE_INDEX);
   expect(live.prompts[2]).toContain('Task t2 "Test" failed.');
 
   // Stopped by the owner: the report stays unread until they write; their turn runs first, then the wake.

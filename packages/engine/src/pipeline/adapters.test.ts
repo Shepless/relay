@@ -1,3 +1,4 @@
+import { GUIDE_INDEX } from '../guardrails/guides';
 import type { DispatchId, ResolvedMcpServer, WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, writeProjectChecks, writeSetup, type SqlConnection } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
@@ -49,7 +50,7 @@ async function mergeCheck(deps: LiveDeps, worktree: { id: string; path: string }
   return { outcome: ran.passed ? 'succeeded' : 'failed', summary: ran.summary, failureKind: ran.failureKind };
 }
 
-test('a review step is prompted with its core mechanics, its brief, the rules and the Living Docs with no host agent consulted, recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async () => {
+test('a review step is prompted with its core mechanics, its brief, standards and the Living Docs with no host agent consulted, recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async () => {
   const conn = reviewRun();
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -62,7 +63,7 @@ test('a review step is prompted with its core mechanics, its brief, the rules an
     worktrees: { project: { repoDir: dir }, toolsEnv: async () => ({}) } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
-    assemble: promptAssembler(conn, { recordsDir: join(dir, 'records'), globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
+    assemble: promptAssembler(conn, { recordsDir: join(dir, 'records'), readHost: async () => ({ rev: 1, rows: [{ do: 'Be plain.', dont: 'Use jargon.' }] }) }),
     spawn: () => {
       const runner = mockRunner(7, {
         notification: () => undefined,
@@ -86,7 +87,8 @@ test('a review step is prompted with its core mechanics, its brief, the rules an
 
   expect(result).toMatchObject({ outcome: 'failed', summary: 'The reviewer gave no verdict. Its last words: Two problems found.' });
   expect(prompts).toHaveLength(1);
-  expect(prompts[0]).toMatch(/independent, adversarial reviewer[\s\S]*- Be plain\.[\s\S]*- v3 only\.[\s\S]*Engine notes\.[\s\S]*# Slice: Slice s1\n\nBuild the thing\.[\s\S]*This step's brief:\nCheck the plan's acceptance\.[\s\S]*relay `verdict` tool/);
+  expect(prompts[0]).toContain(GUIDE_INDEX);
+  expect(prompts[0]).toMatch(/independent, adversarial reviewer[\s\S]*Be plain\.[\s\S]*Engine notes\.[\s\S]*# Slice: Slice s1\n\nBuild the thing\.[\s\S]*This step's brief:\nCheck the plan's acceptance\.[\s\S]*relay `verdict` tool/);
   expect(prompts[0]).toContain('- docs/style.md — Style guide.');
   expect(prompts[0]).not.toContain('Style details.');
   // The review is recorded as handed the build's work; its full text is the step's ask, kept inline or in the blob its hash names.

@@ -1,3 +1,5 @@
+import { OwnersStore } from '@relay-v3/storage';
+import { GUIDE_INDEX } from '../guardrails/guides';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -45,9 +47,15 @@ test('a remote prompt names staged copies of its records, docs and logs, and no 
   }
   const plan = `Match ${recordsDir}/designs/home.html. Edit ${worktreeDir}/src/a.ts:12, then run in ${repoDir}.`;
   const task = await buildSliceTask(conn, recordsDir, { id: 's1', title: 'T', plan }, 'build', `Full log: ${log}`, inputs);
-  const assemble = promptAssembler(conn, { recordsDir, globalRules: async () => "Be plain.", projectRules: async () => '' });
+  new OwnersStore(conn).saveApproved(0, 'main', [{
+    id: 'build', job: 'Build', paths: ['src/a.ts'], protectedPatterns: ['compile('], pureRoots: [],
+  }], new Map([['build', new Map([['compile(', 0]])]]));
+  const assemble = promptAssembler(conn, { recordsDir, readHost: async () => ({ rev: 1, rows: [{ do: 'Be plain.', dont: 'Use jargon.' }] }) });
   const text = await assemble({ sessionId: 'x', instructions: 'Role', task, inputs });
 
+  expect(text).toContain('| Be plain. | Use jargon. |');
+  expect(text).toContain(GUIDE_INDEX);
+  expect(text).toContain('- `Build` — `src/a.ts`');
   expect(text).not.toContain(dataDir);
   expect(text).not.toContain(repoDir);
   expect(text).toContain('- Design: ../inputs/1-home.html (from slice)');

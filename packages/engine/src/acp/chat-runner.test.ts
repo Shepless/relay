@@ -1,5 +1,5 @@
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type EngineToServer, type SessionId, type Subscription } from '@relay-v3/contract';
-import { migrate, openConnection, PROJECT_MIGRATIONS } from '@relay-v3/storage';
+import { EngineeringStandardsStore, migrate, openConnection, PROJECT_MIGRATIONS } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -116,7 +116,7 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
     ...(repoDir ? { executeApproval: (sessionId: string, only?: ReadonlySet<number>) => executeApproval(approvals(repoDir), sessionId, only) } : {}),
     ...(leases ? { leases } : {}),
     ...(externalMcp ? { externalMcp } : {}),
-    ...(recordsDir ? { assemble: promptAssembler(conn, { recordsDir, globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }) } : {}),
+    ...(recordsDir ? { assemble: promptAssembler(conn, { recordsDir, readHost: async () => ({ rev: 1, rows: [{ do: 'Be plain.', dont: 'Use jargon.' }] }) }) } : {}),
     conn, blobs, spawn, cwd: '/project', now, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
     secrets: () => engine().session.snapshots.secrets ?? {},
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
@@ -252,7 +252,7 @@ test('an agent chat reuses its live runner across turns and ACP permissions auto
   expect(live.calls).toHaveLength(1);
 });
 
-test('only the primary Lead gets Lead instructions, tools and side questions, while legacy chats retain rules and docs', async () => {
+test('only the primary Lead gets Lead instructions, tools and side questions, while legacy chats retain standards and docs', async () => {
   const recordsDir = mkdtempSync(join(tmpdir(), 'relay-chat-docs-'));
   made.push({ remove: () => rmSync(recordsDir, { recursive: true, force: true }) });
   mkdirSync(join(recordsDir, 'docs'));
@@ -260,11 +260,8 @@ test('only the primary Lead gets Lead instructions, tools and side questions, wh
     writeFileSync(join(recordsDir, 'docs', `${name}.md`), `---\ntitle: ${name}\nsummary: ${name} guide.\nalwaysInclude: ${always}\n---\n\n${body}\n`);
   }
   const live = runners(async () => ({ stopReason: 'end_turn' }));
-  const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, recordsDir, undefined, undefined, (path) => {
-    const conn = openConnection(path);
-    migrate(conn, PROJECT_MIGRATIONS.slice(0, 61));
-    return conn;
-  });
+  const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, recordsDir);
+  new EngineeringStandardsStore(engine.conn, 'project').save(0, [{ do: 'v3 only.', dont: 'Support v2.' }]);
   const send = async (sessionId: SessionId, text: string): Promise<string> => {
     await rpc(engine, 'chat.send', { kind: 'message', sessionId, text });
     await engine.runner.sent(sessionId);
@@ -279,7 +276,7 @@ test('only the primary Lead gets Lead instructions, tools and side questions, wh
   const ascending = (at: number[]) => at.every((position, index) => position >= 0 && position > (at[index - 1] ?? -1));
 
   const lead = await send(engine.lead, 'Plan.');
-  expect(inOrder(lead, [LEAD_INSTRUCTIONS, '- Be plain.', 'House notes.', '- docs/web.md — web guide.', 'Plan.'])).toSatisfy(ascending);
+  expect(inOrder(lead, [LEAD_INSTRUCTIONS, '| Be plain. | Use jargon. |', 'House notes.', '- docs/web.md — web guide.', 'Plan.'])).toSatisfy(ascending);
   expect(lead).not.toContain('Web notes.');
   expect(await send(engine.lead, 'Again.')).toBe('Again.');
   const btw = new BtwRunner({ conn: engine.conn, blobs: engine.blobs, spawn: live.spawn, cwd: '/project', subscriptions: () => null });
@@ -290,18 +287,33 @@ test('only the primary Lead gets Lead instructions, tools and side questions, wh
   expect(engine.conn.prepare('SELECT agent_name, is_primary_lead, parent_session_id FROM sessions WHERE id = ?').get(side))
     .toEqual({ agent_name: 'Side question', is_primary_lead: 0, parent_session_id: engine.lead });
 
-  // A legacy Lead that loses primary status must also lose its warm runner's tools.
-  engine.conn.prepare('UPDATE sessions SET is_primary_lead = 0 WHERE id = ?').run(engine.lead);
-  expect(() => btw.ask(engine.lead, 'Which task?')).toThrow('This chat no longer exists');
-  await send(engine.lead, 'Continue.');
-  expect(live.mcpServers.at(-1)).toMatchObject([{ name: 'relay-chat' }]);
-
   const researcher = await open('Researcher');
   const first = await send(researcher, 'Look.');
-  expect(inOrder(first, ['- Be plain.', '- v3 only.', 'House notes.', 'Look.'])).toSatisfy(ascending);
+  expect(inOrder(first, ['| Be plain. | Use jargon. |', '| v3 only. | Support v2. |', 'House notes.', 'Look.'])).toSatisfy(ascending);
   expect(first).not.toContain(LEAD_INSTRUCTIONS);
   expect(first).not.toContain('Web notes.');
   expect(await send(researcher, 'Again.')).toBe('Again.');
+});
+
+test('a legacy Lead that loses primary status also loses side questions and its warm runner’s tools', async () => {
+  const live = runners(async () => ({ stopReason: 'end_turn' }));
+  const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, undefined, undefined, undefined, (path) => {
+    const conn = openConnection(path);
+    migrate(conn, PROJECT_MIGRATIONS.slice(0, 61));
+    return conn;
+  });
+  const btw = new BtwRunner({ conn: engine.conn, blobs: engine.blobs, spawn: live.spawn, cwd: '/project', subscriptions: () => null });
+  made.push({ remove: () => btw.close() });
+  const send = async (text: string) => {
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text });
+    await engine.runner.sent(engine.lead);
+  };
+  await send('Plan.');
+  expect(live.mcpServers.at(-1)).toMatchObject([{ name: 'relay' }]);
+  engine.conn.prepare('UPDATE sessions SET is_primary_lead = 0 WHERE id = ?').run(engine.lead);
+  expect(() => btw.ask(engine.lead, 'Which task?')).toThrow('This chat no longer exists');
+  await send('Continue.');
+  expect(live.mcpServers.at(-1)).toMatchObject([{ name: 'relay-chat' }]);
 });
 
 test('Retry clears the thread, ends the live runner, and runs again on a fresh runner thread', async () => {
@@ -731,7 +743,7 @@ test('compacting runs the runner\'s own /compact when advertised, else hands the
   }
 });
 
-test('a same-runner move resumes the thread (same_provider_switch, nothing dropped) and a move to another runner hands over fresh, with the rules and docs it was given and the tool calls left behind', async () => {
+test('a same-runner move resumes the thread (same_provider_switch, nothing dropped) and a move to another runner hands over fresh, with the standards and docs it was given and the tool calls left behind', async () => {
   const recordsDir = mkdtempSync(join(tmpdir(), 'relay-chat-handoff-'));
   made.push({ remove: () => rmSync(recordsDir, { recursive: true, force: true }) });
   mkdirSync(join(recordsDir, 'docs'));
@@ -753,7 +765,7 @@ test('a same-runner move resumes the thread (same_provider_switch, nothing dropp
   await turn('Three', { runner: 'codex', model: 'gpt-5' });
   const [same, cross] = (await switches(engine, lead)).map((item) => item.handoff);
   expect(same).toEqual({ strategy: 'same_provider_switch', beforeTokens: 26830, carriedTokens: 26830, droppedTurns: 0, droppedToolCalls: 0, attachedDocs: [] });
-  expect(cross).toMatchObject({ strategy: 'fresh_handoff', beforeTokens: 26830, droppedTurns: 0, droppedToolCalls: 1, attachedDocs: ['Global rules', 'Project rules', 'docs/house.md'] });
+  expect(cross).toMatchObject({ strategy: 'fresh_handoff', beforeTokens: 26830, droppedTurns: 0, droppedToolCalls: 1, attachedDocs: ['Engineering standards', 'Practice guides (read when relevant)', 'docs/house.md'] });
 });
 
 test('ChatRunner acquires and releases global chat leases for chat turns and defers external_thread_id persistence until compact handoff succeeds', async () => {

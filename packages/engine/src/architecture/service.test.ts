@@ -16,7 +16,7 @@ import { copyEmptyGitRepo, testWorktrees } from '../git/fixture';
 import { LeaseError } from '../pipeline/containment';
 import { addSlice, scriptedAdapters, testProject, testRunner, workflow } from '../pipeline/fixture';
 import { ChatReads } from '../views/chat-reads';
-import { assemblePrompt, promptAssembler } from '../files/prompt';
+import { promptAssembler } from '../files/prompt';
 import { ReminderEngine } from '../pipeline/reminders';
 import { assembleLeadTools } from '../tools/lead-tools';
 import { HostBridge } from '../tools/preview';
@@ -1368,11 +1368,10 @@ test('promptAssembler never injects # Project architecture even when snapshots a
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at)
     VALUES ('worker-1', 'Coder', 'claude', 'opus', 'open', 1, 1)`);
 
-  const assemble = promptAssembler(conn, { recordsDir, globalRules: async () => 'Global rule', projectRules: async () => 'Project rule' });
+  const assemble = promptAssembler(conn, { recordsDir, readHost: async () => ({ rev: 1, rows: [{ do: 'Be plain.', dont: 'Use jargon.' }] }) });
   const built = await assemble({ sessionId: 'worker-1', instructions: 'Build carefully.', task: 'Task A' });
   expect(built).not.toContain('# Project architecture');
   expect(built).not.toContain('Screens and previews');
-  expect(assemblePrompt({ instructions: 'Role', globalRules: 'G', projectRules: 'P', docs: [], recordsDir, task: 'Do work' }).text).not.toContain('# Project architecture');
 });
 
 test('ArchitectureService heals older snapshots per window, carrying the paid AI review onto the new part IDs', async () => {

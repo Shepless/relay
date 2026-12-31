@@ -1,3 +1,5 @@
+import { EngineeringStandardsStore, OwnersStore } from '@relay-v3/storage';
+import { GUIDE_INDEX } from '../guardrails/guides';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -155,23 +157,36 @@ test('a pack that cannot be read leaves knowledge in place, the others converted
   expect(existsSync(join(dir, 'knowledge.migrated', 'good'))).toBe(true);
 });
 
-test('an agent\'s prompt carries both sets of rules and the docs, and each doc version given whole is recorded once against its session', async () => {
+test('an agent\'s prompt carries both standards scopes, only the guide index, owners and docs, and each doc version given whole is recorded once against its session', async () => {
   const dir = projectDir();
   write(dir, { 'records/docs/house.md': formatLivingDoc({ title: 'House', summary: 'h', alwaysInclude: true, body: 'House notes.' }),
     'records/docs/web.md': formatLivingDoc({ title: 'Web', summary: 'Web guide.', alwaysInclude: false, body: 'Web notes.' }) });
   const conn = dispatchProject();
-  const assemble = promptAssembler(conn, { recordsDir: join(dir, 'records'), globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.', now: () => 7 });
+  new EngineeringStandardsStore(conn, 'project').save(0, [{ do: 'v3 only.', dont: 'Support v2.' }]);
+  new OwnersStore(conn).saveApproved(0, 'main', [{
+    id: 'io', job: 'Read files', paths: ['src/io/'], protectedPatterns: ['read('], pureRoots: [],
+  }], new Map([['io', new Map([['read(', 1]])]]));
+  const assemble = promptAssembler(conn, { recordsDir: join(dir, 'records'), readHost: async () => ({ rev: 1, rows: [{ do: 'Be plain.', dont: 'Use jargon.' }] }), now: () => 7 });
   const input = { sessionId: 'lead', instructions: 'You are the Coder.', task: 'Build it.' };
   const delivered = () => conn.prepare('SELECT pack_name AS pack, pack_hash AS hash FROM knowledge_deliveries WHERE session_id = ? ORDER BY pack, hash').all('lead');
 
   let record: (() => void) | undefined;
   const text = await assemble({ ...input,
-    onAssembled: labels => expect(labels).toEqual(['Global rules', 'Project rules', 'docs/house.md']),
+    onAssembled: labels => expect(labels).toEqual(['Engineering standards', 'Practice guides (read when relevant)', 'Subsystem Owner List', 'docs/house.md']),
     onRecord: save => { record = save; } });
   expect(delivered()).toEqual([]);
   record?.();
-  expect(['You are the Coder.', '- Be plain.', '- v3 only.', 'House notes.', '- docs/web.md — Web guide.', 'Build it.'].map((part) => text.indexOf(part)))
-    .toSatisfy((at: number[]) => at.every((position, index) => position >= 0 && position > (at[index - 1] ?? -1)));
+  expect(text.split('## Doc:')[0]).toBe([
+    input.instructions,
+    '# Engineering standards',
+    '| Do | Don’t |\n| --- | --- |\n| Be plain. | Use jargon. |\n| v3 only. | Support v2. |',
+    '# Practice guides (read when relevant)',
+    GUIDE_INDEX,
+    '# Subsystem Owner List',
+    '- `Read files` — `src/io/`',
+    '',
+  ].join('\n\n'));
+  expect(text).toMatch(/House notes\.[\s\S]*- docs\/web.md — Web guide\.[\s\S]*Build it\./);
   expect(delivered()).toEqual([{ pack: 'docs/house.md', hash: sha('House notes.') }]);
 
   await assemble(input);

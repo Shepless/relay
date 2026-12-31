@@ -1,13 +1,9 @@
-// The one way an agent's first prompt is made: its instructions, the house rules (every project's, then this project's),
-// the always-included Living Docs, a one-line index of every other doc, the owner's writing rule, then its task. The long head is byte-identical
-// across tasks, so a runner's prompt cache keeps hitting. Which version of each doc went in whole is kept in
-// `knowledge_deliveries` against the agent's session. The rules are read through readers the engine's entrypoint gives,
-// so this module reaches neither the host nor the settings procedures itself.
+// Keep the shared prompt prefix stable across tasks so runners can reuse it.
 import { OWNER_VOICE_RULE } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
 import type { JobInputs } from '../pipeline/job-inputs';
-import type { readCompactContext } from './context';
+import { readCompactContext } from './context';
 import { loadLivingDocs, type LivingDoc } from './docs';
 
 /** The docs' share of the prompt, in estimated tokens: inside the 6–8k the spec allows. */
@@ -20,10 +16,8 @@ const byPath = (docs: readonly LivingDoc[]): LivingDoc[] => [...docs].sort((a, b
 
 const docSection = (doc: LivingDoc): string => `## Doc: ${doc.title} (${doc.path})\n\n${doc.body.trim()}`;
 
-type Guidance = { readonly globalRules: string; readonly projectRules: string }
-  | { readonly context: Awaited<ReturnType<typeof readCompactContext>> };
-
 interface PromptInput {
+  readonly context: Awaited<ReturnType<typeof readCompactContext>>;
   readonly instructions: string;
   /** Every doc in the project: those marked `alwaysInclude` go in whole while they fit, the rest are only named. */
   readonly docs: readonly LivingDoc[];
@@ -43,7 +37,7 @@ interface Prompt {
 }
 
 /** Assembles the prompt; nothing in it depends on the clock or on the order docs were read. A doc that does not fit is skipped and later smaller ones may still go in. */
-export function assemblePrompt(input: PromptInput & Guidance): Prompt {
+export function assemblePrompt(input: PromptInput): Prompt {
   const budget = input.docBudgetTokens ?? DEFAULT_DOC_BUDGET;
   const included: LivingDoc[] = [];
   const indexed: LivingDoc[] = [];
@@ -59,8 +53,7 @@ export function assemblePrompt(input: PromptInput & Guidance): Prompt {
   const from = input.stagedDocs ? '' : `from \`${input.recordsDir}/\` `;
   const sections = [
     input.instructions.trim(),
-    'context' in input ? input.context.text
-      : `# Rules for every project\n\n${input.globalRules.trim()}\n\n# Rules for this project\n\n${input.projectRules.trim()}`,
+    input.context.text,
     ...included.map(docSection),
     ...(index.length > 0 ? [`# Project docs (read ${from}when relevant)\n\n${index.join('\n')}`] : []),
     OWNER_VOICE_RULE,
@@ -72,10 +65,7 @@ export function assemblePrompt(input: PromptInput & Guidance): Prompt {
 /** Where an agent's prompt is made from. */
 interface PromptSources {
   readonly recordsDir: string;
-  /** Every project's house rules (the host's own). */
-  readonly globalRules: () => Promise<string>;
-  /** This project's house rules. */
-  readonly projectRules: () => Promise<string>;
+  readonly readHost: Parameters<typeof readCompactContext>[1];
   readonly now?: () => number;
 }
 
@@ -84,7 +74,7 @@ export interface AgentPrompt {
   readonly sessionId: string;
   readonly instructions: string;
   readonly task: string;
-  /** Told what the house rules and docs given whole were, once the prompt is made (a chat's hand-over records them). */
+  /** Told which guidance sections and full docs were included, once the prompt is made (a chat's hand-over records them). */
   readonly onAssembled?: (attachedDocs: readonly string[]) => void;
   /** Set for a remote job: indexed docs are staged and no path into this computer is left. Fails with `MissingInputError`. */
   readonly inputs?: JobInputs | undefined;
@@ -99,11 +89,11 @@ const DELIVERED = 'INSERT OR IGNORE INTO knowledge_deliveries (session_id, pack_
 
 const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex');
 
-export function promptAssembler(conn: Pick<SqlConnection, 'prepare' | 'transaction'>, sources: PromptSources): PromptAssembler {
+export function promptAssembler(conn: SqlConnection, sources: PromptSources): PromptAssembler {
   const now = sources.now ?? Date.now;
   return async ({ sessionId, instructions, task, onAssembled, inputs, onRecord }) => {
-    const [globalRules, projectRules, docs] = await Promise.all([sources.globalRules(), sources.projectRules(), loadLivingDocs(sources.recordsDir)]);
-    const input = { instructions, globalRules, projectRules, docs, recordsDir: sources.recordsDir, task };
+    const [context, docs] = await Promise.all([readCompactContext(conn, sources.readHost), loadLivingDocs(sources.recordsDir)]);
+    const input = { instructions, context, docs, recordsDir: sources.recordsDir, task };
     let prompt = assemblePrompt(input);
     let { text } = prompt;
     if (inputs) {
@@ -111,7 +101,10 @@ export function promptAssembler(conn: Pick<SqlConnection, 'prepare' | 'transacti
       prompt = assemblePrompt({ ...input, stagedDocs });
       text = await inputs.rewrite(prompt.text);
     }
-    onAssembled?.([...(globalRules.trim() ? ['Global rules'] : []), ...(projectRules.trim() ? ['Project rules'] : []), ...prompt.included.map((doc) => doc.path)]);
+    onAssembled?.([
+      ...Array.from(context.text.matchAll(/^# (.+)$/gm), ([heading]) => heading.slice(2)),
+      ...prompt.included.map((doc) => doc.path),
+    ]);
     if (prompt.included.length === 0) return text;
     const at = now();
     const delivered = conn.prepare(DELIVERED);

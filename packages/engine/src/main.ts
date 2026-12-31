@@ -3,7 +3,7 @@
 // engine's ToolServer and every Lead tool on loopback), builds and releases its slices live through one `PipelineCoordinator`, and exits once the session has drained, ended every runner, closed the
 // database and stopped listening.
 import { randomUUID } from 'node:crypto';
-import { renderEngineeringStandards, WORKER_JOBS_FOLDER, type EngineToServer } from '@relay-v3/contract';
+import { WORKER_JOBS_FOLDER, type EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { ENVIRONMENTS_FOLDER } from '@relay-v3/storage/machine-probe';
 import { basename, join } from 'node:path';
@@ -45,7 +45,6 @@ import { primaryLead } from './views/primary-lead';
 import { ChatWrites, wakeDelivery } from './views/chat-writes';
 import { recoverHandovers } from './views/handover-recovery';
 import { leasedBy, parallelSlicesOf, withLease, type LeaseClient } from './views/session';
-import { settingsHandlers } from './views/settings-handlers';
 import { ENGINE_VERSION } from './version';
 
 const fail = (what: string) => (error: unknown): void => {
@@ -72,15 +71,9 @@ const send = (message: EngineToServer): void => {
 };
 // Agents' tools reach the host (previews, `global.db`, Docker) only over IPC, each call paired with its answer.
 const bridge = new HostBridge(send);
-// The tool server serves the runners the pipeline and Lead's own tools start: each reads it as its runner starts, once
-// it is made below from those very tools.
-const settings = settingsHandlers(conn, repoDir);
-// Every agent's first prompt (a step's, a worker's, a fresh Lead thread's) is made one way: its role, the host's rules and
-// this project's, and the always-included Living Docs, each doc given recorded against its session.
 const assemble = promptAssembler(conn, {
   recordsDir,
-  globalRules: async () => renderEngineeringStandards((await bridge.host('global.rules', { op: 'standards' })).rows, []).markdown,
-  projectRules: async () => (await settings['roadmap.rules']({ op: 'get' })).content,
+  readHost: () => bridge.host('global.rules', { op: 'standards' }),
 });
 const mcp = {
   get server(): ToolServer { return tools; },
