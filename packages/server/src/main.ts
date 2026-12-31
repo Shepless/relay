@@ -682,14 +682,17 @@ sweepInbox = () => {
     snoozes.arm();
   });
 };
-const WEBHOOK_TABLES: ReadonlySet<string> = new Set(['github_project_repos', 'projects', 'host_access']);
-conn.onChange((change) => {
-  const { table, entityId } = change;
+function refreshInboxAndPullSummary(table: string, entityId: string | number): void {
   // removing a project takes its Inbox rows with it, by cascade; its other writes (each summary) leave the Inbox as it was
   const removed = table === 'projects' && store.projects.get(String(entityId)) === undefined;
   if (HOST_INBOX_TABLES.has(table) || removed) sweepInbox();
   const pullProject = removed ? String(entityId) : pullSummaryProject(table, entityId);
   if (pullProject !== undefined) mux.projectChanged('pullSummary', pullProject);
+}
+const WEBHOOK_TABLES: ReadonlySet<string> = new Set(['github_project_repos', 'projects', 'host_access']);
+conn.onChange((change) => {
+  const { table, entityId } = change;
+  refreshInboxAndPullSummary(table, entityId);
   // a preview's row is keyed by its project
   if (table === 'previews') return mux.projectChanged('preview', String(entityId));
   if (table === 'workers') {
