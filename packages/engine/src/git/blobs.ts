@@ -16,7 +16,7 @@ export function checkPath(path: string) {
 export type BlobEntry = { path: string; mode: '100644' | '100755'; oid: string; size: number };
 type TreeEntry = BlobEntry | { path: string; mode: BlobEntry['mode'] | '040000' | '120000' | '160000' };
 
-function parseEntry(record: string, modesOnly: boolean): TreeEntry {
+function parseTreeRecord(record: string, modesOnly: boolean) {
   const tab = record.indexOf('\t');
   const [mode, type, oid, length, extra] = record.slice(0, tab).split(/ +/);
   if (tab < 0 || !oid || !objectId.test(oid) || extra !== undefined || modesOnly !== (length === undefined)) {
@@ -24,13 +24,22 @@ function parseEntry(record: string, modesOnly: boolean): TreeEntry {
   }
   const path = record.slice(tab + 1);
   checkPath(path);
+  return { path, mode, type, oid, length };
+}
+
+function blobSize(length: string | undefined) {
+  const size = Number(length);
+  if (!Number.isSafeInteger(size) || size < 0 || String(size) !== length) throw new Error('Missing or invalid Git blob size');
+  return size;
+}
+
+function parseEntry(record: string, modesOnly: boolean): TreeEntry {
+  const { path, mode, type, oid, length } = parseTreeRecord(record, modesOnly);
   if ((mode === '040000' && type === 'tree') || (mode === '160000' && type === 'commit') ||
       (mode === '120000' && type === 'blob')) return { path, mode };
   if ((mode !== '100644' && mode !== '100755') || type !== 'blob') throw new Error('Invalid Git file mode');
   if (modesOnly) return { path, mode };
-  const size = Number(length);
-  if (!Number.isSafeInteger(size) || size < 0 || String(size) !== length) throw new Error('Missing or invalid Git blob size');
-  return { path, mode, oid, size };
+  return { path, mode, oid, size: blobSize(length) };
 }
 
 /** A prefix with one extra entry lets the caller distinguish sampling from a complete scan. */
@@ -52,24 +61,29 @@ export async function listTree(repo: string, base: string, signal: AbortSignal, 
   return entries;
 }
 
+function batchIds(files: readonly BlobEntry[], first: number) {
+  let budget = BATCH_BYTES;
+  const ids = [];
+  for (let i = first; i < files.length; i++) {
+    const { path, mode, oid, size } = files[i]!;
+    checkPath(path);
+    if (mode !== '100644' && mode !== '100755') throw new Error('Invalid Git file mode');
+    if (!objectId.test(oid) || !Number.isSafeInteger(size) || size < 0 || size + FRAME_BYTES > BATCH_BYTES) {
+      throw new Error('Invalid or oversized Git blob');
+    }
+    if (size + FRAME_BYTES > budget) break;
+    ids.push(oid);
+    budget -= size + FRAME_BYTES;
+  }
+  return ids;
+}
+
 export async function readBlobs(repo: string, files: readonly BlobEntry[], signal: AbortSignal,
   visit: (path: string, bytes: Buffer) => void) {
   let first = 0;
   while (first < files.length) {
     signal.throwIfAborted();
-    let budget = BATCH_BYTES;
-    const ids = [];
-    for (let i = first; i < files.length; i++) {
-      const { path, mode, oid, size } = files[i]!;
-      checkPath(path);
-      if (mode !== '100644' && mode !== '100755') throw new Error('Invalid Git file mode');
-      if (!objectId.test(oid) || !Number.isSafeInteger(size) || size < 0 || size + FRAME_BYTES > BATCH_BYTES) {
-        throw new Error('Invalid or oversized Git blob');
-      }
-      if (size + FRAME_BYTES > budget) break;
-      ids.push(oid);
-      budget -= size + FRAME_BYTES;
-    }
+    const ids = batchIds(files, first);
     const bytes = await offlineGit.batch(repo, signal, ids.join('\n') + '\n', BATCH_BYTES);
     let offset = 0;
     let nextYield = 65536;

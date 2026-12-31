@@ -1,9 +1,10 @@
 import { expect, test } from 'vitest';
+import { spreadAcrossFolders as scannerSample } from '../architecture/scanner';
 import { spreadAcrossFolders } from './sampling';
 
 test('each round starts with local files, then sorted siblings at every depth', () => {
   const paths = ['z/1', 'a/z/1', 'b', 'a/a/1', 'a/local', 'z/2', 'a/a/2', 'a', 'a/local2'];
-  expect(spreadAcrossFolders(paths)).toEqual([
+  expect(scannerSample(paths)).toEqual([
     'b', 'a/local', 'z/1', 'a', 'a/a/1', 'z/2', 'a/z/1', 'a/local2', 'a/a/2',
   ]);
 });

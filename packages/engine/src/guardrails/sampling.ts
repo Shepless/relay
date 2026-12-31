@@ -6,9 +6,7 @@ function folder(depth: number): Folder {
   return { depth, files: [], children: new Map() };
 }
 
-/** Keep input order within each folder. Take one own file then one from each
- * sorted child per round, applying the same order at every depth. */
-export function spreadAcrossFolders(paths: readonly string[], onInspect?: (depth: number) => void): string[] {
+function buildFolders(paths: readonly string[]) {
   const root = folder(0);
   const folders = [root];
   for (const path of paths) {
@@ -26,7 +24,13 @@ export function spreadAcrossFolders(paths: readonly string[], onInspect?: (depth
     }
     parent.files.push(path);
   }
+  return { root, folders };
+}
 
+/** Keep input order within each folder. Take one own file then one from each
+ * sorted child per round, applying the same order at every depth. */
+export function spreadAcrossFolders(paths: readonly string[], onInspect?: (depth: number) => void): string[] {
+  const { root, folders } = buildFolders(paths);
   // Parents were created first. Drain children bottom up and release their queues.
   while (folders.length) {
     const node = folders.pop()!;
