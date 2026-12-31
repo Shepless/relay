@@ -501,7 +501,7 @@ test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drill
     await screen.answer('roadmap.item', { title: 'Gate card', plan: '' });
     await screen.show('slice', { ...DETAIL, sliceId: GATE, state: 'active', ...hold('waiting_owner') });
     expect(detailHeader()?.textContent).toBe('Gate cardFeature·Ready for review');
-    await click(button('Approve'));
+    await click(button('Approve & continue'));
     expect(screen.calls('pipeline.resolve')).toEqual([{ of: 'gate', sliceId: GATE, approve: true }]);
     const popToM1 = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
     await click(byLabel('Back to M6'));
@@ -666,7 +666,7 @@ test('Roadmap approval targets the selected gate', async () => {
   await click(pressable(GATE));
   await screen.show('slice', { ...DETAIL, sliceId: GATE, state: 'active', ...hold('waiting_owner') });
   expect(dialog()).toBeNull();
-  await click(button('Approve'));
+  await click(button('Approve & continue'));
   expect(screen.calls('pipeline.resolve')).toEqual([{ of: 'gate', sliceId: GATE, approve: true }]);
 });
 
