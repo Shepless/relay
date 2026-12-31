@@ -187,6 +187,17 @@ test('a gate needs a note to send back, and each owner hold resolves through its
   expect(card('No reviewer outside the claude family for review')?.textContent).toContain('2 configured, all from the claude family.');
   expect(hrefs()).toContain('#/p/p1/work?tab=board&settings=workflows');
 });
+test('a stuck build shows the review summary and any blocking findings', async () => {
+  const screen = await open();
+  const summary = { code: 'escalation_exhausted', stepName: 'review', attempts: 3, lastError: 'Saving failed' } as const;
+  const findings = ['Write lost', 'Missing error message'];
+  await screen.show(detail(held(summary.code, 'Build stuck', { ...summary, findings })));
+  expect(card('Build stuck')?.textContent).toContain(summary.lastError);
+  expect(Array.from(card('Build stuck')!.querySelectorAll('li'), li => li.textContent)).toEqual(findings);
+  await screen.show(detail(held(summary.code, 'Build stuck', summary)));
+  expect(card('Build stuck')?.textContent).toContain(summary.lastError);
+  expect(card('Build stuck')?.querySelector('ul')).toBeNull();
+});
 test('failure holds offer recovery through the control that moves it on; retrying announces the scheduled attempt', async () => {
   const screen = await open();
   const log = Array.from({ length: 20 }, (_, at) => `line ${at + 1}`).join('\n');

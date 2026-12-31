@@ -4,6 +4,7 @@ import { act } from 'react';
 import { afterEach, expect, test } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { useInboxActions } from './inbox-actions';
+import { pendingLeadDraft, setPendingLeadDraft } from './lead-draft-handoff';
 import { useView } from '../transport/react';
 import { GlobalInboxTile } from './home/GlobalInboxTile';
 import { InboxRow, type InboxRowData } from './InboxRow';
@@ -39,6 +40,28 @@ const SNOOZE = 'Snooze until tomorrow 9:00 AM';
 afterEach(() => {
   unmountPages();
   window.location.hash = '';
+});
+
+test.each([
+  { verb: 'ask_lead', label: 'Ask Lead' },
+  { verb: 'open_settings', label: 'Open Subscriptions', section: 'subscriptions' },
+  { verb: 'open_settings', label: 'Edit workflow', section: 'workflows' },
+] as const)('held build opens $label', async (button) => {
+  window.location.hash = '#/p/p1/work';
+  const row = { projectId: 'p2', item: item({ sliceId: SLICE as NonNullable<InboxItem['sliceId']>, actions: [button] }) };
+  function HeldRow() {
+    return <InboxRow row={row} actions={useInboxActions()} />;
+  }
+  renderOnWire(<HeldRow />);
+  await press(row.item.title, button.label);
+  if (button.verb === 'open_settings') {
+    expect(window.location.hash).toBe(`#/p/p1/work?settings=${button.section}`);
+  } else {
+    expect(window.location.hash).toBe('#/p/p2/lead');
+    const draft = pendingLeadDraft('p2');
+    setPendingLeadDraft('p2', null);
+    for (const context of [row.item.title, SLICE, row.item.subtitle]) expect(draft).toContain(context);
+  }
 });
 
 function HomeInbox() {

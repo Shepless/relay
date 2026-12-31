@@ -1,6 +1,7 @@
 import { GITHUB_ALERT_KINDS, inboxSenderOf, type GlobalInbox, type InboxItem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { navigate, projectHref } from '../layouts/nav';
+import { navigate, openSettings, projectHref } from '../layouts/nav';
+import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
 import { useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
 import { messageOf } from '../transport/error';
@@ -175,7 +176,16 @@ export function useInboxActions(onNavigate?: () => void) {
   const open = (target: InboxTarget, item: InboxItem) => openDestination(() => inboxHref(target.projectId, item));
   const gone = (target: InboxTarget, item: InboxItem) => ({ key: moveKey(target, item), to: GONE });
   /** Each button that does more than open where the item is dealt with. */
-  const press: Partial<Record<InboxButton['verb'], (target: InboxTarget & { readonly projectId: string }, item: InboxItem) => void>> = {
+  const press: Partial<Record<InboxButton['verb'], (target: InboxTarget & { readonly projectId: string }, item: InboxItem, button: InboxButton) => void>> = {
+    ask_lead({ projectId }, item) {
+      onNavigate?.();
+      enqueueLeadDraftHandoff(projectId, `Please help me unblock the build “${item.title}” (${item.sliceId ?? item.entityId}).\n${item.subtitle}`);
+    },
+    open_settings(target, item, { section }) {
+      if (!section) return open(target, item);
+      onNavigate?.();
+      openSettings(section);
+    },
     retry(target, item) {
       const { sliceId } = item;
       // Only a build can be tried again from here: a failed run is started again where it is shown.
@@ -236,14 +246,15 @@ export function useInboxActions(onNavigate?: () => void) {
     report,
     openDestination,
     open,
-    act(target: InboxTarget, item: InboxItem, { verb }: InboxButton) {
+    act(target: InboxTarget, item: InboxItem, button: InboxButton) {
+      const { verb } = button;
       // a machine asking to join is the host's, answered where it is listed
       if (item.kind === 'worker_join' && (verb === 'approve' || verb === 'deny')) {
         const op = verb === 'approve' ? 'approveJoin' : 'denyJoin';
         return run(() => socket.call('global.workers', { op, requestId: item.entityId }), undefined, gone(target, item));
       }
       const handler = press[verb];
-      if (handler && target.projectId !== null) handler({ ...target, projectId: target.projectId }, item);
+      if (handler && target.projectId !== null) handler({ ...target, projectId: target.projectId }, item, button);
       else open(target, item);
     },
     /** A card answered where it is listed; an answer cannot be taken back. */

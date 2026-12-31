@@ -173,7 +173,9 @@ test.for(['spend', 'repairs', 'repeat'] as const)('repeat-hold-routing-proof: th
   });
   if (limit === 'repeat') expect(detail).toMatchObject({ lastError: 'Saving failed', repeatedClass: { lane: 'review', key: 'class:lost-write' } });
   else expect(detail).not.toHaveProperty('repeatedClass');
-  if (limit === 'spend') expect(detail).toHaveProperty('budgetCapReached', true);
+  if (limit === 'spend') expect(detail).toMatchObject({
+    budgetCapReached: true, lastError: 'Budget cap 2 reached: spent 2\nSaving failed',
+  });
   else expect(detail).not.toHaveProperty('budgetCapReached');
 });
 

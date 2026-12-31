@@ -785,7 +785,12 @@ export class WorkflowRunner {
       ? this.budgetBreach(rt, step) : null;
     const override = breach ?? repeated?.detail;
     const action: FailureAction = override?.code === 'escalation_exhausted'
-      ? { kind: 'owner', hold: holdOf({ ...override, ...reviewFindings(failure) }) }
+      ? { kind: 'owner', hold: holdOf({
+        ...override,
+        lastError: breach && failure.verdict === 'changes_needed'
+          ? `${override.lastError}\n${failure.error}` : override.lastError,
+        ...reviewFindings(failure),
+      }) }
       : proposed;
     this.apply(rt, step, counters, failure, action, at);
   }

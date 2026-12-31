@@ -698,6 +698,10 @@ interface Way { readonly body?: ReactNode; readonly controls: ReactNode }
 /** A summary beyond the heading: empty when the engine gave the hold the same words. */
 const beyond = (text: string | undefined, reason: string): string => (text === undefined || text.trim() === reason ? '' : text);
 
+const findingList = (findings?: readonly string[]) => findings?.length
+  ? <ul className="list-disc pl-5 text-muted-foreground">{findings.map((finding, at) => <li key={at}>{finding}</li>)}</ul>
+  : null;
+
 const decide = (detail: HoldDetail | null, { settle, reason, touch }: Controls): Way => {
   const decision = of(detail, 'needs_decision');
   const summary = beyond(decision?.summary, reason);
@@ -708,7 +712,7 @@ const decide = (detail: HoldDetail | null, { settle, reason, touch }: Controls):
     body: decision !== null && (
       <>
         {summary !== '' && <p>{summary}</p>}
-        {decision.findings.length > 0 && <ul className="list-disc pl-5 text-muted-foreground">{decision.findings.map((finding, at) => <li key={at}>{finding}</li>)}</ul>}
+        {findingList(decision.findings)}
       </>
     ),
   };
@@ -802,7 +806,10 @@ const WAYS: Readonly<Record<CardCode, (detail: HoldDetail | null, controls: Cont
   needs_decision: decide,
   no_model: noModel,
   no_reviewer: noReviewer,
-  escalation_exhausted: (detail, { again }) => ({ controls: again, body: failure(of(detail, 'escalation_exhausted')?.lastError) }),
+  escalation_exhausted: (detail, { again }) => {
+    const stuck = of(detail, 'escalation_exhausted');
+    return { controls: again, body: <>{failure(stuck?.lastError)}{findingList(stuck?.findings)}</> };
+  },
   check_did_not_run: (detail, { again }) => ({ controls: again, body: failure(of(detail, 'check_did_not_run')?.lastError) }),
   merge_failed: mergeFailed,
   quota,
