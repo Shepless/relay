@@ -313,7 +313,8 @@ export class PipelineCoordinator {
     };
   }
 
-  private async requestLanding({ milestoneId, mode, async: detached }: RpcInput<'release.landMilestone'>): Promise<Landed> {
+  private async requestLanding(input: RpcInput<'release.landMilestone'>): Promise<Landed> {
+    const { milestoneId } = input;
     const deps = this.options.milestoneLanding;
     if (!deps) throw new Error('This engine cannot land milestone branches');
     this.refuseClosing();
@@ -323,14 +324,24 @@ export class PipelineCoordinator {
     }
     // Recheck after sync. A detached caller may also join a synchronous landing already in flight.
     const running = this.landings.get(milestoneId);
-    const how = running?.how ?? mode ?? (this.conn.prepare(MILESTONE_MERGE_MODE).get() as { mode: MergeMode }).mode;
-    // Persist the first detached request before starting Git so a crash leaves a recoverable attempt.
-    const attempt = detached && how === 'direct' && !running?.detached ? this.watches.open(milestoneId) : null;
-    const done = running?.done ?? this.landMilestone(deps, milestoneId, how).finally(() => this.landings.delete(milestoneId));
-    if (!running || attempt) this.landings.set(milestoneId, { how, done, detached: attempt !== null });
-    if (attempt) this.recordLanding(milestoneId, done, attempt);
-    if (!detached || how !== 'direct') return (await done).answer;
+    const how = running?.how ?? input.mode ?? (this.conn.prepare(MILESTONE_MERGE_MODE).get() as { mode: MergeMode }).mode;
+    const detached = input.async === true && how === 'direct';
+    const done = this.startOrJoinLanding(deps, milestoneId, how, running, detached);
+    if (!detached) return (await done).answer;
     return { mode: how, started: true, prUrl: null, prNumber: null };
+  }
+
+  private startOrJoinLanding(
+    deps: NonNullable<CoordinatorOptions['milestoneLanding']>, milestoneId: string, how: MergeMode,
+    running: RunningLanding | undefined, detached: boolean,
+  ): Promise<Landing> {
+    // Persist the first detached request before starting Git so a crash leaves a recoverable attempt.
+    const attempt = detached && !running?.detached ? this.watches.open(milestoneId) : null;
+    if (running && !attempt) return running.done;
+    const done = running?.done ?? this.landMilestone(deps, milestoneId, how).finally(() => this.landings.delete(milestoneId));
+    this.landings.set(milestoneId, { how, done, detached: attempt !== null });
+    if (attempt) this.recordLanding(milestoneId, done, attempt);
+    return done;
   }
 
   /** The answer for a milestone GitHub has already merged, which is never landed again; null when it still needs landing. */
