@@ -1,7 +1,8 @@
 import type { DispatchId, WorkflowStep } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { holdOf, type HoldDetail } from './fsm';
-import { workflow } from './fixture';
+import { verdictTool } from '../tools/verdict';
+import { addSlice, scriptedAdapters, sliceRow, testProject, testRunner, workflow } from './fixture';
 import { CHECK_REPAIR, conflictStep, onFailure, POST_REBASE_REPAIR, REBASE_REPAIR, repairsLeft, RESOLVE_CONFLICT, stepNamed, type Failure } from './policy';
 
 const feature = workflow('feature');
@@ -136,6 +137,32 @@ test('check and review repairs are separate budgets: spending one leaves the oth
   // a failing repair draws on the lane it was scheduled for
   expect(onFailure(failure('repair', { repairLane: 'review', checkRepairs: repairs }))).toMatchObject({ kind: 'repair' });
   expect(onFailure(failure('repair', { repairLane: 'review', reviewRepairs: repairs }))).toMatchObject({ kind: 'owner' });
+});
+
+test.for(['spend', 'repairs'] as const)('repeat-hold-routing-proof: the %s limit stops a recurring blocker on review two', async (limit, { onTestFinished }) => {
+  const conn = testProject();
+  onTestFinished(() => conn.db.close());
+  addSlice(conn, 's1');
+  const verdict = verdictTool(conn);
+  const { adapters, calls } = scriptedAdapters();
+  const runner = testRunner(conn, { ...adapters, review: {
+    async run({ dispatchId }) {
+      verdict({ verdict: 'changes_needed', findings: [{ severity: 'must', defectClass: 'lost-write', text: 'Write lost' }] },
+        { role: 'worker', sessionId: 'reviewer', dispatchId });
+      return { outcome: 'succeeded', verdict: 'changes_needed', usage: { inputTokens: 1, outputTokens: 0, costUsd: 1 } };
+    },
+  } });
+  runner.start('s1', workflow('feature', {}, {
+    review: { token_or_cost_cap: limit === 'spend' ? 2 : 10 },
+    repair: { max_retries: limit === 'repairs' ? 0 : 3 },
+  }));
+  expect(await runner.run('s1')).toEqual({ status: 'held' });
+  expect(calls).toEqual(['build', 'repair']);
+  const detail = sliceRow(conn, 's1').hold?.detail;
+  expect(detail).toMatchObject({ code: 'escalation_exhausted', stepName: 'review', attempts: 2 });
+  expect(detail).not.toHaveProperty('repeatedClass');
+  if (limit === 'spend') expect(detail).toHaveProperty('budgetCapReached', true);
+  else expect(detail).not.toHaveProperty('budgetCapReached');
 });
 
 test('replan only from the check lane, never from a review lane', () => {

@@ -13,6 +13,7 @@ import { listeners } from '../events/listeners';
 import { addOrigin, commit, testWorktrees } from '../git/fixture';
 import * as github from '../git/github';
 import { prepareTargets } from '../git/milestone-branch';
+import { verdictTool } from '../tools/verdict';
 import { subscription } from '../routing/fixture';
 import { PARITY_HOST } from '@relay-v3/contract/testing';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
@@ -20,7 +21,7 @@ import { LEAD_CHAT, seedPrimaryLead } from '../views/fixture';
 import { recoverHandovers } from '../views/handover-recovery';
 import { inboxSource } from '../views/inbox';
 import { auditEngine, leadInbox, pullSession, dispatchPending, openRuns, pipelineFacts, routingStores, scheduledAudit, type runRoutingChild } from './assembled.fixture';
-import { addSlice, idleMergeQueue, scriptedAdapters, testRunner, workflow } from './fixture';
+import { addSlice, idleMergeQueue, scriptedAdapters, sliceRow, testRunner, workflow } from './fixture';
 import { settleMove } from './fsm';
 import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
 import { TriggerEngine } from './triggers';
@@ -76,6 +77,7 @@ async function decisions({ conn, clock, repo, root, blobs, host }: Stores, kinds
   const closed = conn.prepare("SELECT 1 FROM domain_events WHERE kind = 'milestone.completed'").get();
   expect(conn.prepare(`SELECT kind, destination FROM event_deliveries JOIN domain_events USING(event_id)
     WHERE listener = 'lead'`).all()).toEqual(closed ? [{ kind: 'milestone.completed', destination: 'primary' }] : []);
+  if (!closed) expect(conn.prepare('SELECT 1 FROM agent_mail WHERE recipient_session_id = ?').all(LEAD_CHAT)).toEqual([]);
   const local = view.items.map(item => ({ ...item, projectId: 'p1' }));
   if (offline) expect(await leadInbox(places)()).toEqual({ ...view, items: local, incomplete: true });
   expect(await read()).toEqual({
@@ -148,6 +150,29 @@ function coordinator({ conn, blobs, root, repo, clock }: Stores, publish?: Coord
     },
   });
 }
+
+test('repeat-hold-routing-proof: a third blocked review appears once in both Inboxes and leaves Lead quiet', async ctx => {
+  const db = routingStores(ctx);
+  const { conn, blobs, clock } = db;
+  seedPrimaryLead(conn, LEAD_CHAT);
+  addSlice(conn, 's1');
+  const verdict = verdictTool(conn, clock.now);
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, review: {
+    async run({ dispatchId }) {
+      verdict({ verdict: 'changes_needed', findings: [{ severity: 'must', defectClass: 'stale-read', text: 'Stale read' }] },
+        { role: 'worker', sessionId: 'reviewer', dispatchId });
+      return { outcome: 'succeeded', verdict: 'changes_needed' };
+    },
+  } }, clock);
+  runner.start('s1', workflow('feature', {}, { repair: { max_retries: 4 } }));
+  expect(await runner.run('s1')).toEqual({ status: 'held' });
+  expect(sliceRow(conn, 's1').hold).toMatchObject({
+    code: 'escalation_exhausted', detail: { repeatedClass: { lane: 'review', key: 'class:stale-read' } },
+  });
+  await dispatchPending(conn, blobs, listeners(conn, blobs));
+  expect(pipelineFacts(conn).map(row => row.kind)).toEqual(['slice.held']);
+  await decisions(db, ['slice']);
+});
 
 async function queueWork(db: Stores) {
   const { conn, blobs, clock } = db;

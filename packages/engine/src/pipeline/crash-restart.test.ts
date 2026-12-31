@@ -140,6 +140,44 @@ test('a restart during a retry backoff keeps the backoff, and the step waits it 
   after.db.close();
 });
 
+test('repeat-hold-routing-proof: the first check after restarting at two failures stops on the third match', async ({ onTestFinished }) => {
+  const path = join(folder, 'repeat.db');
+  const clock = testClock();
+  const checks = (conn: SqlConnection) => {
+    const { adapters, calls } = scriptedAdapters();
+    const record = conn.prepare(`UPDATE step_dispatches SET config_json = json_set(config_json,
+      '$.commandEvidence', json_object('outcome', 'tests_failed', 'keys', json_array('check-a'))) WHERE id = ?`);
+    const runner = testRunner(conn, { ...adapters, merge: {
+      async run({ dispatchId }) {
+        record.run(dispatchId);
+        return SCRIPT.merge[0]!;
+      },
+    } }, clock);
+    return { runner, calls };
+  };
+  const before = testProject(path);
+  addSlice(before, 's1');
+  const first = checks(before);
+  first.runner.start('s1', FLOW);
+  // Stop immediately after the second failed check, before its repair starts.
+  for (let i = 0; i < 5; i++) await first.runner.advance('s1');
+  expect(runtimeRow(before, 's1')).toMatchObject({ check_repairs: 2 });
+  expect(sliceRow(before, 's1')).toMatchObject({ step: 'check_repair', hold: null });
+  before.db.close();
+
+  const after = reopen(path);
+  onTestFinished(() => after.db.close());
+  reconcileAfterRestart(after, clock.now());
+  const resumed = checks(after);
+  expect(await resumed.runner.run('s1')).toEqual({ status: 'held' });
+  expect(resumed.calls).toEqual(['check_repair']);
+  expect(sliceRow(after, 's1')).toMatchObject({
+    state: 'active', step: 'merge',
+    hold: { code: 'escalation_exhausted', detail: { repeatedClass: { lane: 'check', key: 'check-a' } } },
+  });
+  expect(runtimeRow(after, 's1')).toMatchObject({ check_repairs: 2, next_retry_at: null, merge_queue_seq: null });
+});
+
 test('a merge that fails and restarts keeps its queue position ahead of a later slice, and both merge in order', async () => {
   const path = join(folder, 'merge-queue.db');
   const clock = testClock();
