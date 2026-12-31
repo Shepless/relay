@@ -5,8 +5,9 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { INTEGRATION_CATALOG, engineToServer, renderEngineeringStandards, serverToEngine, viewPatch, WORKER_PATHS, type EngineToServer, type ReleaseJobOutput, type RunId, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
+import { BUILT_IN_ADAPTER_PACKAGES, COPILOT_PACKAGE, INTEGRATION_CATALOG, engineToServer, renderEngineeringStandards, serverToEngine, viewPatch, WORKER_PATHS, type EngineToServer, type ReleaseJobOutput, type RunId, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
+import { npmToolInstallArgs } from '@relay-v3/storage/tool-installer';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild, type ProviderTools } from '../index';
 import { openStoreOrExit } from '../main';
@@ -947,36 +948,44 @@ test("the owner's global.host.environment keeps the wizard due through its own p
   expect(Object.keys((await facts()).capabilities)).toEqual(['gh', 'docker']);
 });
 
+function freshToolsDir(): string {
+  const home = mkdtempSync(join(tmpdir(), 'relay-cli-'));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  return join(home, 'tools');
+}
+
 test("the owner's installCli installs each CLI into the tools prefix one after another, reports each outcome and rescans with auto-connect", async () => {
   const changed = vi.fn();
   const run = vi.fn<RunCommand>(async (_cmd, args) => (args.includes('@openai/codex@latest') ? { code: 1, output: 'EACCES' } : { code: 0, output: '' }));
-  const mkdir = vi.fn(async () => undefined);
-  const plane = { probe: { probe }, store: freshStore(), installMode: 'native-direct', initialPath: null, installCli: cliInstallerOf({ run, toolsDir: '/t/tools', mkdir }), now: () => 7, changed } as const;
+  const toolsDir = freshToolsDir();
+  const plane = { probe: { probe }, store: freshStore(), installMode: 'native-direct', initialPath: null, installCli: cliInstallerOf({ run, toolsDir }), now: () => 7, changed } as const;
   const environment = hostEnvironmentHandlers(plane).handlers['global.host.environment'];
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   const answer = await environment({ op: 'installCli', clis: ['claude', 'codex', 'copilot'] });
   // npm's captured failure never reaches the owner's screen
   expect(JSON.stringify(answer.installResults)).not.toContain('EACCES');
   expect(answer.installResults).toEqual([{ cli: 'claude', ok: true, error: null }, { cli: 'codex', ok: false, error: expect.stringMatching(/^Relay couldn’t install Codex on this computer\. .*disk space/) }, { cli: 'copilot', ok: true, error: null }]);
-  expect(mkdir).toHaveBeenCalledWith('/t/tools');
-  expect(run.mock.calls.map(([cmd, args, ms]) => [cmd, args.join(' '), ms])).toEqual(
-    ['@anthropic-ai/claude-code', '@openai/codex', '@github/copilot'].map((pkg) => ['npm', `install --global --prefix /t/tools --no-audit --no-fund ${pkg}@latest`, 120_000]),
-  );
+  expect(run.mock.calls).toEqual([
+    ['npm', npmToolInstallArgs(toolsDir, ['@anthropic-ai/claude-code@latest', `${BUILT_IN_ADAPTER_PACKAGES['claude-agent-acp']}@latest`]), 120_000],
+    ['npm', npmToolInstallArgs(toolsDir, ['@openai/codex@latest', `${BUILT_IN_ADAPTER_PACKAGES['codex-acp']}@latest`]), 120_000],
+    ['npm', npmToolInstallArgs(toolsDir, [`${COPILOT_PACKAGE}@latest`]), 120_000],
+  ]);
   expect(probe).toHaveBeenLastCalledWith({ refresh: true, autoAdd: true });
   expect(changed).toHaveBeenCalledTimes(1);
 });
 
 test('installCli installs Antigravity from its downloaded script into the tools bin folder', async () => {
   const run = vi.fn<RunCommand>(async () => ({ code: 0, output: '' }));
-  const install = cliInstallerOf({ run, toolsDir: '/t/tools', mkdir: async () => undefined, download: async () => undefined });
+  const toolsDir = freshToolsDir();
+  const install = cliInstallerOf({ run, toolsDir, download: async () => undefined });
   expect(await install(['agy'])).toEqual([{ cli: 'agy', ok: true, error: null }]);
-  expect(run.mock.calls.map(([cmd, args]) => [cmd, args[1], args[2]])).toEqual([['bash', '--dir', '/t/tools/bin']]);
+  expect(run.mock.calls.map(([cmd, args]) => [cmd, args[1], args[2]])).toEqual([['bash', '--dir', join(toolsDir, 'bin')]]);
 });
 
 test('a second installCli while one runs is rejected with conflict, and installs are allowed again afterwards', async () => {
   let finish: (() => void) | undefined;
   const run = vi.fn<RunCommand>(() => new Promise((resolve) => { finish = () => resolve({ code: 0, output: '' }); }));
-  const install = cliInstallerOf({ run, toolsDir: '/t/tools', mkdir: async () => undefined });
+  const install = cliInstallerOf({ run, toolsDir: freshToolsDir() });
   const first = install(['claude']);
   await expect(install(['codex'])).rejects.toMatchObject({ code: 'conflict' });
   await vi.waitFor(() => expect(finish).toBeDefined());

@@ -15,7 +15,6 @@ export interface CliInstallerDeps {
   readonly run: RunCommand;
   readonly toolsDir: string;
   readonly download?: DownloadScript;
-  readonly mkdir: (dir: string) => Promise<unknown>;
 }
 
 async function installOne(deps: CliInstallerDeps, cli: InstallableCli): Promise<InstallResult> {
@@ -47,7 +46,6 @@ export function cliInstallerOf(deps: CliInstallerDeps): (clis: readonly Installa
     if (running) throw new CodedError('conflict', 'A CLI install is already running; wait for it to finish');
     running = true;
     try {
-      await deps.mkdir(deps.toolsDir);
       const results: InstallResult[] = [];
       for (const cli of new Set(clis)) {
         results.push(await installOne(deps, cli));

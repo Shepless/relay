@@ -1,4 +1,5 @@
-import type { WorkerCapabilities, WorkerFrame } from '@relay-v3/contract';
+import { BUILT_IN_ADAPTER_PACKAGES, type WorkerCapabilities, type WorkerFrame } from '@relay-v3/contract';
+import { npmToolInstallArgs } from '@relay-v3/storage/tool-installer';
 import { existsSync, mkdtempSync, readlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,14 +32,14 @@ test('installs allow-listed packages into the tools folder one at a time, then r
   await expect(installs.whenIdle(async () => void (adminWork = true))).rejects.toThrow('nothing was changed');
   await vi.waitFor(() => expect(running).toHaveLength(1));
   expect(adminWork).toBe(false);
-  const args = (pkg: string) => ['install', '--global', '--prefix', join(home, 'tools'), '--no-audit', '--no-fund', `${pkg}@latest`];
-  expect(ran).toEqual([args('@anthropic-ai/claude-code')]);
+  const toolsDir = join(home, 'tools');
+  expect(ran).toEqual([npmToolInstallArgs(toolsDir, ['@anthropic-ai/claude-code@latest', `${BUILT_IN_ADAPTER_PACKAGES['claude-agent-acp']}@latest`])]);
 
   running[0]!.done();
   await vi.waitFor(() => expect(running).toHaveLength(2));
   running[1]!.fail(new Error(`npm failed (exit 1): ${'x'.repeat(600)} E404`));
   await vi.waitFor(() => expect(sent).toHaveLength(2));
-  expect(ran[1]).toEqual(args('@openai/codex'));
+  expect(ran[1]).toEqual(npmToolInstallArgs(toolsDir, ['@openai/codex@latest', `${BUILT_IN_ADAPTER_PACKAGES['codex-acp']}@latest`]));
   expect(sent[0]).toMatchObject({ type: 'tool_installed', requestId: 'a', tool: 'claude', ok: true, error: null });
   await installs.whenIdle(async () => void (adminWork = true));
   expect(adminWork).toBe(true);

@@ -5,7 +5,6 @@ import { openGlobalStore, snoozeTimer, type GlobalStore } from '@relay-v3/storag
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
 import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -488,7 +487,7 @@ const environment = hostEnvironmentHandlers({
   store,
   installMode,
   initialPath: process.env['RELAY_INITIAL_PROJECT_PATH'] || null,
-  installCli: cliInstallerOf({ run: probeRun, toolsDir: installLayout.toolsDir, mkdir: (dir) => mkdir(dir, { recursive: true }) }),
+  installCli: cliInstallerOf({ run: probeRun, toolsDir: installLayout.toolsDir }),
   now: Date.now,
   changed: () => {
     hostView.changed();

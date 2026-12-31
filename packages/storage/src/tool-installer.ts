@@ -3,7 +3,7 @@
 // it, each passing its own command runner (the worker's supervises and scrubs the environment). Only the recipes
 // named here ever run: a caller picks a tool, never a package or a command. Node only: no SQLite, so a worker can
 // import it.
-import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 import { BUILT_IN_ADAPTER_PACKAGES, BUILT_IN_RUNNER_LAUNCHES, COPILOT_PACKAGE } from '@relay-v3/contract';
@@ -53,7 +53,11 @@ export function npmToolInstallArgs(toolsDir: string, packages: readonly string[]
   return ['install', '--global', '--prefix', toolsDir, '--no-audit', '--no-fund', ...packages];
 }
 
-const ensureToolsDir = (toolsDir: string) => mkdir(toolsDir, { recursive: true, mode: 0o700 });
+async function ensureToolsDir(toolsDir: string): Promise<void> {
+  await mkdir(toolsDir, { recursive: true, mode: 0o700 });
+  // mkdir leaves the permissions of an existing prefix unchanged.
+  if (process.platform !== 'win32') await chmod(toolsDir, 0o700);
+}
 
 /** Install or upgrade the CLI together with its built-in ACP adapter, if any. */
 export async function installAiCli(cli: AiCli, options: AiCliInstall): Promise<void> {

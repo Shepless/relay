@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BUILT_IN_ADAPTER_PACKAGES, COPILOT_PACKAGE } from '@relay-v3/contract';
@@ -32,6 +32,15 @@ test.each([
     calls.push([command, args, timeout]);
   } });
   expect(calls).toEqual([['npm', npmToolInstallArgs(toolsDir, packages.map((pkg) => `${pkg}@latest`)), 120_000]]);
+});
+
+test.skipIf(process.platform === 'win32')('an existing tools folder is private before npm starts', async () => {
+  const toolsDir = await freshToolsDir();
+  await mkdir(toolsDir);
+  await chmod(toolsDir, 0o755);
+  await installAiCli('claude', { toolsDir, run: async () => {
+    expect((await stat(toolsDir)).mode & 0o777).toBe(0o700);
+  } });
 });
 
 test('agy runs the downloaded official script into <tools>/bin and removes its temp file, even when it fails', async () => {
