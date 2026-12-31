@@ -34,6 +34,7 @@ export {
   canDismiss, compareInboxItems, GITHUB_ALERT_KINDS, INBOX_ALERT_KEYS, INBOX_GROUP_LABELS, INBOX_GROUPS, INBOX_PRIORITIES, INBOX_TYPES,
   inboxDestination, inboxGroupOf, isBlockingAlert, type InboxAlertKey, type InboxDestination, type InboxGroup, type InboxPriority,
 } from './inbox-policy';
+export { DOMAIN_EVENT_KINDS, domainEventKindSchema, eventPolicy, type DomainEvent, type DomainEventKind } from './event-policy';
 export type { GlobalInbox, InboxCursor, InboxHead, InboxItem, ProjectInbox } from './rpc/inbox';
 export { CLEANUP_BUCKETS, FILES_DELETE_MAX } from './rpc/files';
 export { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX, type TriggerEventKind, type TriggerRunStatus } from './rpc/triggers';
