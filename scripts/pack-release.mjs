@@ -17,7 +17,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const REQUIRED_RELEASE_FILES = ['dist/relay-cli.mjs', 'dist/relay-server.mjs', 'dist/relay-engine.mjs', 'dist/relay-mcp.mjs', 'dist/web/index.html'];
 
 /** Packed into every release but not needed to boot Relay, so installing an older release without it still works. */
-const PACKED_PROGRAMS = ['dist/relay-worker.mjs'];
+const PACKED_PROGRAMS = ['dist/relay-worker.mjs', 'dist/relay-audit-scan.mjs'];
 
 /** The release version: RELAY_VERSION, else the latest git tag (either may carry a `v`), else the root package.json version (e.g. no .git in Docker). */
 export function releaseVersion(env = process.env, root = ROOT) {

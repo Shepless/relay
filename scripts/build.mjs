@@ -11,6 +11,7 @@ const DIST = join(ROOT, 'dist');
 const NODE_PROGRAMS = {
   'relay-server': 'packages/server/src/main.ts',
   'relay-engine': 'packages/engine/src/main.ts',
+  'relay-audit-scan': 'packages/engine/src/architecture/scan-worker.ts',
   'relay-mcp': 'packages/engine/src/mcp.ts',
   'relay-migrate-v2-to-v3': 'packages/storage/src/migrator/cli.ts',
   'relay-docker': 'packages/server/src/updater/main.ts',
@@ -42,7 +43,9 @@ const buildCli = (outdir = DIST) => nodeBuild(CLI_PROGRAM, {
   outdir, banner: { js: '#!/usr/bin/env node' }, splitting: true, chunkNames: 'relay-cli-[hash]',
 });
 
-if (process.argv[2] === '--cli-only') {
+if (process.argv[2] === '--scan-only') {
+  await nodeBuild({ 'relay-audit-scan': NODE_PROGRAMS['relay-audit-scan'] }, { outdir: process.argv[3] });
+} else if (process.argv[2] === '--cli-only') {
   await buildCli(process.argv[3]);
 } else {
   await Promise.all([
