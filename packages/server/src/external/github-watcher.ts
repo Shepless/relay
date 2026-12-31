@@ -64,6 +64,7 @@ const MAX_GROUPS = 3;
 const MAX_ITEMS = 5;
 const MAX_FAILED_CHECKS = 3;
 const MAX_ANNOTATIONS = 2;
+const ANNOTATION_WINDOW = 10; // GITHUB_PR_DETAIL_QUERY requests first: 10 without totalCount.
 const MAX_TITLE_CHARS = 140;
 const MAX_PATH_CHARS = 160;
 const MAX_NAME_CHARS = 80;
@@ -263,7 +264,7 @@ export class GithubWatcher {
   /** Stores one pull request's check; stop when the limit was hit and the rest of the batch should wait. */
   private async record(repo: string, due: Due, status: GithubPrStatus): Promise<'stop' | 'queued' | 'continue'> {
     const { store } = this.options;
-    const prior = parseSummary(due.summaryJson);
+    const prior = parseSummary(due.summaryJson, repo);
     const conflicting = settleConflict(prior.conflicting, status.conflicting);
     const open = status.state === 'OPEN';
     // a closed or merged pull request nobody's slice owns has nothing left to watch; a linked one waits for its project's report
@@ -284,7 +285,7 @@ export class GithubWatcher {
   /** The alert detail to keep: fetched when a fingerprint moved to something alertable, else kept or cleared. `stop` says whether the failure was a rate limit that holds back the rest of the batch. */
   private async detailFor(
     repo: string, due: Due, prior: ParsedSummary, alertable: boolean, changed: boolean,
-  ): Promise<{ detail: SummaryDetail | Record<string, unknown> | null; legacy: boolean } | { stop: boolean }> {
+  ): Promise<{ detail: SummaryDetail | LegacyDetail | null; legacy: boolean } | { stop: boolean }> {
     if (!alertable) return changed ? { detail: null, legacy: false } : { detail: prior.detail, legacy: prior.legacy };
     const reply = await this.ask(repo, GITHUB_PR_DETAIL_QUERY, due.prNumber);
     const parsed = reply.ok ? parsePrDetailResponse(reply.value) : reply;
@@ -438,6 +439,11 @@ interface SummaryDetail {
   items: SummaryItem[];
 }
 
+interface LegacyDetail {
+  failedChecks: { name: string }[];
+  items: { author: { login: string }; body: string }[];
+}
+
 interface SummaryEnvelope {
   v?: number;
   state: GithubPrStatus['state'] | 'GONE';
@@ -451,18 +457,17 @@ interface SummaryEnvelope {
   latest?: { id: string; at: string; editedAt?: string };
   checksPartial?: true;
   activityPartial?: true;
-  detail: SummaryDetail | Record<string, unknown> | null;
+  detail: SummaryDetail | LegacyDetail | null;
 }
 
 interface ParsedSummary {
   conflicting: boolean | null;
-  detail: SummaryDetail | Record<string, unknown> | null;
+  detail: SummaryDetail | LegacyDetail | null;
   legacy: boolean;
   finalAt: number;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const isV1Detail = (v: unknown): v is SummaryDetail => isRecord(v) && Array.isArray(v.failedChecks) && Array.isArray(v.groups) && Array.isArray(v.items);
 const positiveInt = (v: unknown): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined);
 const utf8Bytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), 'utf8');
 
@@ -525,18 +530,95 @@ function validateActionsUrl(raw: unknown, repo: string): string | null {
   return jobId === undefined ? base : `${base}/job/${jobId}`;
 }
 
-function parseSummary(json: string): ParsedSummary {
+// Saved evidence must satisfy the same bounds as fresh evidence before it reaches trimming or Inbox.
+// Clipping a sanitized excerpt may leave a trailing space.
+const textField = (limit: number) => (value: unknown): boolean =>
+  typeof value === 'string' && [...value].length <= limit && sanitizeGithubText(value) === value.trimEnd();
+const fields = (row: Record<string, unknown>, allowed: Record<string, (value: unknown) => boolean>): boolean =>
+  Object.entries(row).every(([key, value]) => Object.hasOwn(allowed, key) && allowed[key]!(value));
+const count = (value: unknown): boolean => positiveInt(value) !== undefined;
+const flag = (value: unknown): boolean => value === true;
+const pathField = (value: unknown): boolean => typeof value === 'string' && sanitizePath(value).value === value.trimEnd() && [...value].length <= MAX_PATH_CHARS;
+const idField = textField(MAX_ID_CHARS);
+const timeField = textField(MAX_TIME_CHARS);
+
+function validAnnotation(a: unknown): boolean {
+  return isRecord(a) && typeof a.level === 'string' && typeof a.message === 'string'
+    && fields(a, { path: pathField, line: count, level: textField(MAX_LEVEL_CHARS), message: textField(MAX_ANNOTATION_CHARS), excerpted: flag });
+}
+
+function validCheck(c: unknown, repo: string): boolean {
+  if (!isRecord(c) || typeof c.name !== 'string' || !Array.isArray(c.annotations)) return false;
+  if (c.url !== undefined) {
+    const url = validateActionsUrl(c.url, repo);
+    if (url) c.url = url;
+    else delete c.url;
+  }
+  // Older writers treated a full window as an exact count.
+  if (c.totalAnnotations === ANNOTATION_WINDOW) {
+    delete c.totalAnnotations;
+    c.truncated = true;
+  }
+  return fields(c, {
+    name: textField(MAX_NAME_CHARS), checkId: count, url: (v) => typeof v === 'string',
+    annotations: (v) => Array.isArray(v) && v.length <= MAX_ANNOTATIONS && v.every(validAnnotation),
+    totalAnnotations: (v) => count(v) && Number(v) < ANNOTATION_WINDOW, truncated: flag,
+  });
+}
+
+function validGroup(g: unknown): boolean {
+  return isRecord(g) && (g.kind === 'review' || g.kind === 'thread' || g.kind === 'comment')
+    && fields(g, { kind: () => true, threadId: idField, path: pathField, line: count, startLine: count, outdated: flag, totalMessages: count, partial: flag });
+}
+
+function validItem(i: unknown, groupCount: number): boolean {
+  return isRecord(i) && typeof i.id === 'string' && typeof i.at === 'string' && typeof i.body === 'string'
+    && typeof i.g === 'number' && Number.isInteger(i.g) && i.g >= 0 && i.g < groupCount && isRecord(i.author)
+    && fields(i, {
+      id: idField, at: timeField, editedAt: timeField, g: () => true, body: textField(MAX_BODY_CHARS),
+      verdict: textField(MAX_VERDICT_CHARS), excerpted: flag,
+      author: (a) => isRecord(a) && typeof a.login === 'string' && fields(a, {
+        login: textField(MAX_LOGIN_CHARS), role: (v) => v === 'team' || v === 'bot' || v === 'outsider',
+      }),
+    });
+}
+
+function isV1Detail(d: unknown, repo: string): d is SummaryDetail {
+  if (!isRecord(d) || typeof d.title !== 'string' || !Array.isArray(d.groups) || !Array.isArray(d.items) || !Array.isArray(d.failedChecks)) return false;
+  const groupCount = d.groups.length;
+  return fields(d, {
+    title: textField(MAX_TITLE_CHARS), focusId: idField, checksPartial: flag, activityPartial: flag, partial: flag,
+    totalFailedChecks: count, totalGroups: count, totalItems: count,
+    groups: (v) => Array.isArray(v) && v.length <= MAX_GROUPS && v.every(validGroup),
+    items: (v) => Array.isArray(v) && v.length <= MAX_ITEMS && v.every((item) => validItem(item, groupCount)),
+    failedChecks: (v) => Array.isArray(v) && v.length <= MAX_FAILED_CHECKS && v.every((c) => validCheck(c, repo)),
+  }) && (d.focusId === undefined || d.items.some((item: SummaryItem) => item.id === d.focusId));
+}
+
+function legacyDetail(d: unknown): LegacyDetail | null {
+  if (!isRecord(d) || !Array.isArray(d.failedChecks) || !Array.isArray(d.items)) return null;
+  const failedChecks = d.failedChecks.slice(0, MAX_FAILED_CHECKS).flatMap((c: unknown) =>
+    isRecord(c) && typeof c.name === 'string' ? [{ name: sanitizeText(c.name, MAX_NAME_CHARS).value }] : []);
+  const items = d.items.slice(-MAX_ITEMS).flatMap((i: unknown) =>
+    isRecord(i) && isRecord(i.author) && typeof i.author.login === 'string' && typeof i.body === 'string'
+      ? [{ author: { login: sanitizeText(i.author.login, MAX_LOGIN_CHARS).value }, body: sanitizeText(i.body, MAX_BODY_CHARS).value }] : []);
+  return failedChecks.length || items.length ? { failedChecks, items } : null;
+}
+
+function parseSummary(json: string, repo: string): ParsedSummary {
   try {
     const value: unknown = JSON.parse(json);
     if (!isRecord(value)) return { conflicting: null, detail: null, legacy: false, finalAt: 0 };
     const finalAt = typeof value.finalAt === 'number' && Number.isFinite(value.finalAt) && value.finalAt > 0 ? value.finalAt : 0;
     const conflicting = typeof value.conflicting === 'boolean' ? value.conflicting : null;
+    if (Buffer.byteLength(json) > SUMMARY_MAX_BYTES) return { conflicting, detail: null, legacy: false, finalAt };
     if (value.v === SUMMARY_VERSION) {
-      return { conflicting, detail: isV1Detail(value.detail) ? value.detail : null, legacy: false, finalAt };
+      return { conflicting, detail: isV1Detail(value.detail, repo) ? value.detail : null, legacy: false, finalAt };
     }
     // Unsupported future versions or malformed detail objects fall back safely without triggering extra reads.
     if (value.v !== undefined) return { conflicting, detail: null, legacy: false, finalAt };
-    return { conflicting, detail: isRecord(value.detail) ? value.detail : null, legacy: isRecord(value.detail), finalAt };
+    const detail = legacyDetail(value.detail);
+    return { conflicting, detail, legacy: detail !== null, finalAt };
   } catch {
     return { conflicting: null, detail: null, legacy: false, finalAt: 0 };
   }
@@ -588,7 +670,7 @@ function summarizeCheck(repo: string, check: GithubPrDetail['failedChecks'][numb
       ...optional('checkId', positiveInt(check.runId)),
       ...optional('url', validateActionsUrl(check.url, repo)),
       annotations,
-      ...optional('totalAnnotations', check.annotations.length > MAX_ANNOTATIONS ? check.annotations.length : undefined),
+      ...optional('totalAnnotations', check.annotations.length > MAX_ANNOTATIONS && check.annotations.length < ANNOTATION_WINDOW ? check.annotations.length : undefined),
       ...optional('truncated', truncated ? (true as const) : false),
     },
   };
@@ -753,7 +835,7 @@ function latestSummaryMark(mark: GithubPrStatus['latestReview']): SummaryEnvelop
 
 function encodeSummary(
   repo: string, prNumber: number, status: GithubPrStatus, conflicting: boolean | null,
-  detail: SummaryDetail | Record<string, unknown> | null, finalAt: number | undefined, legacy: boolean,
+  detail: SummaryDetail | LegacyDetail | null, finalAt: number | undefined, legacy: boolean,
 ): Record<string, unknown> {
   const review = status.reviewDecision ? sanitizeText(status.reviewDecision, MAX_REVIEW_DECISION_CHARS).value : '';
   const envelope: SummaryEnvelope = {
@@ -762,7 +844,7 @@ function encodeSummary(
     conflicting,
     ...optional('finalAt', finalAt !== undefined && finalAt > 0 ? finalAt : undefined),
     ...optional('prUrl', derivePullUrl(repo, prNumber)),
-    ...optional('draft', status.draft ?? undefined),
+    ...(status.draft === null ? {} : { draft: status.draft }),
     ...optional('checks', status.checks !== 'UNKNOWN' ? status.checks : undefined),
     ...optional('review', review),
     conflictCertain: status.conflicting !== null,
@@ -822,17 +904,16 @@ function dropSecondaryChecks(envelope: SummaryEnvelope, detail: SummaryDetail, t
     detail.totalFailedChecks = totalChecks;
     detail.partial = true;
   }
-  for (let c = detail.failedChecks.length - 1; c >= 0 && !fits(envelope); c--) {
-    const check = detail.failedChecks[c]!;
-    const startCount = check.totalAnnotations ?? check.annotations.length;
-    const floor = c === 0 ? 1 : 0;
-    while (!fits(envelope) && check.annotations.length > floor) {
-      check.annotations.pop();
-      check.totalAnnotations = startCount;
-      check.truncated = true;
-      detail.partial = true;
-    }
-  }
+  const first = detail.failedChecks[0];
+  if (first && !fits(envelope) && first.annotations.length > 1) trimAnnotations(first, detail, 1);
+}
+
+function trimAnnotations(check: SummaryFailedCheck, detail: SummaryDetail, keep: number): void {
+  // A previously truncated check without a total may represent a full GitHub window.
+  if (!check.truncated) check.totalAnnotations = check.annotations.length;
+  check.annotations.length = keep;
+  check.truncated = true;
+  detail.partial = true;
 }
 
 function shrinkPrimaryTexts(envelope: SummaryEnvelope, detail: SummaryDetail): void {
@@ -864,12 +945,7 @@ function stripPrimaryCheck(envelope: SummaryEnvelope, detail: SummaryDetail): vo
   if (!check || fits(envelope)) return;
   const ann = check.annotations[0];
   if (ann?.path) { delete ann.path; check.truncated = true; detail.partial = true; }
-  if (!fits(envelope) && check.annotations.length > 0) {
-    check.totalAnnotations ??= check.annotations.length;
-    check.annotations.length = 0;
-    check.truncated = true;
-    detail.partial = true;
-  }
+  if (!fits(envelope) && check.annotations.length > 0) trimAnnotations(check, detail, 0);
   if (!fits(envelope) && check.url) { delete check.url; detail.partial = true; }
   while (!fits(envelope) && check.name.length > 0) {
     check.name = shrinkField(check.name);
@@ -898,7 +974,7 @@ function stripPrimaryItem(envelope: SummaryEnvelope, detail: SummaryDetail): voi
 /** Enforces the strict UTF-8 byte cap while preserving the triggering message and first failure until last. */
 function fitSummary(envelope: SummaryEnvelope, legacy: boolean): SummaryEnvelope {
   if (fits(envelope)) return envelope;
-  if (legacy || !isV1Detail(envelope.detail)) {
+  if (legacy || !envelope.detail || !('groups' in envelope.detail)) {
     envelope.detail = null;
     envelope.v = SUMMARY_VERSION;
     return fits(envelope) ? envelope : trimEnvelope(envelope);

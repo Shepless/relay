@@ -379,8 +379,48 @@ test('a linked pull request turning merged or closed wakes its sleeping engine t
   await supervisor.shutdown();
 });
 
+interface CapturedCheck {
+  name: string;
+  conclusion: string;
+  databaseId: number;
+  detailsUrl: string;
+  annotations: { nodes: { path: string; message: string; annotationLevel: string }[] };
+}
+interface Conversation {
+  reviews: { nodes: unknown[] };
+  comments: { nodes: unknown[] };
+  reviewThreads: { nodes: unknown[] };
+}
+const LONG_THREAD = fixture('pr-detail-long-thread') as { data: { repository: { pullRequest: {
+  reviewThreads: { nodes: { path: string; comments: { nodes: { id: string; body: string; lastEditedAt: string | null }[] } }[] };
+} } } };
+
+function capturedEvidence() {
+  const detail = structuredClone(DETAIL) as { data: { repository: { pullRequest: Conversation & {
+    title: string; url: string;
+    commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: CapturedCheck[] } } } }[] };
+  } } } };
+  const status = structuredClone(BATCH);
+  const pr = detail.data.repository.pullRequest;
+  const batch = status.data.repository.pr15247! as StatusFixture & Conversation;
+  const thread = structuredClone(LONG_THREAD.data.repository.pullRequest.reviewThreads.nodes[0]!);
+  const contexts = pr.commits.nodes[0]!.commit.statusCheckRollup.contexts;
+  const failure = contexts.nodes.find((c) => c.name === 'govulncheck')!;
+  for (const target of [pr, batch]) {
+    target.reviews.nodes = [];
+    target.comments.nodes = [];
+    target.reviewThreads.nodes = [thread];
+  }
+  return { detail, status, pr, batch, thread, contexts, failure };
+}
+
 test('captured pull-request detail stores a versioned bounded summary with locations, replies, failure annotations, and trusted URLs', async () => {
   const t = discovery();
+  const evidence = capturedEvidence();
+  Object.assign(evidence.thread, { originalStartLine: 10, originalLine: 14, isOutdated: true });
+  evidence.thread.comments.nodes = evidence.thread.comments.nodes.slice(-2);
+  t.setStatus(evidence.status);
+  t.setDetail(evidence.detail);
   await t.watcher.tick();
   expect(t.calls).toEqual(['discover', 'status', 'detail']);
 
@@ -409,86 +449,56 @@ test('captured pull-request detail stores a versioned bounded summary with locat
       { path: '.github', line: 353, level: 'FAILURE', message: 'api.telemetryDisablerTransport.RoundTrip calls http.Transport.RoundTrip, which eventually calls idna.Profile.ToASCII' },
     ],
   }]);
-  expect(detail.groups.length).toBeGreaterThan(0);
-  expect(detail.groups.length).toBeLessThanOrEqual(3);
-  expect(detail.items.length).toBeGreaterThan(0);
-  expect(detail.items.length).toBeLessThanOrEqual(5);
-  expect(detail.items.at(-1)?.id).toBe(detail.focusId);
-  expect(detail.items.every((item) => item.g >= 0 && item.g < detail.groups.length)).toBe(true);
+  expect(detail.groups).toMatchObject([{
+    kind: 'thread', path: 'text/0000-const-trait-impls.md', startLine: 10, line: 14, outdated: true,
+  }]);
+  expect(detail.items).toMatchObject([
+    { id: 'PRRC_kwDOAQt0tc5yidWi', g: 0, body: expect.stringMatching(/^>  less common cases/) },
+    { id: 'PRRC_kwDOAQt0tc5yjAxK', g: 0, body: expect.stringMatching(/^> The RFC says next to nothing/) },
+  ]);
+  expect(detail.focusId).toBe('PRRC_kwDOAQt0tc5yjAxK');
+
+  t.calls.length = 0;
+  t.clock.now += 3 * MIN;
+  await t.watcher.tick();
+  expect(t.calls).toEqual(['status']);
+  expect(JSON.parse(t.store.githubPulls.listDue(Number.MAX_SAFE_INTEGER, 1)[0]!.summaryJson).detail).toEqual(detail);
 });
 
 test('escaped Unicode summaries stay within 4,096 bytes, retain the triggering item and first failure, sanitize text, and reject unsafe URLs', async () => {
   const t = discovery();
-  const heavyBody = `${'quote " slash \\ nl \n 🔥'.repeat(60)}<!-- hidden -->`;
-  const statusCopy = structuredClone(BATCH) as unknown as {
-    data: { repository: { pr15247: {
-      commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: Record<string, unknown>[] } } } }[] };
-      reviews: { nodes: Record<string, unknown>[] };
-      comments: { nodes: Record<string, unknown>[] };
-      reviewThreads: { nodes: Record<string, unknown>[] };
-    } } };
-  };
-  const detailCopy = structuredClone(DETAIL) as unknown as {
-    data: { repository: { pullRequest: {
-      title: string; url: string;
-      commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: Record<string, unknown>[] } } } }[] };
-      reviews: { nodes: Record<string, unknown>[] };
-      comments: { nodes: Record<string, unknown>[] };
-      reviewThreads: { nodes: Record<string, unknown>[] };
-    } } };
-  };
-  const pr = detailCopy.data.repository.pullRequest;
+  const heavyBody = `quote " slash \\ nl \n ${'🔥'.repeat(300)}<!-- hidden -->`;
+  const { status, detail, pr, batch, thread, failure, contexts } = capturedEvidence();
   pr.url = 'https://evil.example/cli/cli/pull/15247';
   pr.title = `Title <!-- secret --> ${'🔥"\\'.repeat(40)}`;
-
-  // Build 4 failed checks with unsafe URLs and NOTICE ahead of FAILURE annotations.
-  const makeCheck = (name: string, databaseId: number, detailsUrl: string | null) => ({
-    __typename: 'CheckRun', name, databaseId, status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl,
-    annotations: { nodes: [
-      { path: 'a\\b\nc.ts', message: `notice ${heavyBody}`, annotationLevel: 'NOTICE', location: { start: { line: 1 } } },
-      { path: 'src\\err.ts', message: `first failure ${heavyBody}`, annotationLevel: 'FAILURE', location: { start: { line: 42 } } },
-      { path: 'src\\err2.ts', message: `second failure ${heavyBody}`, annotationLevel: 'FAILURE', location: { start: { line: 99 } } },
-    ] },
-  });
+  const [notice, error] = failure.annotations.nodes;
+  const annotations = [
+    { ...notice!, annotationLevel: 'NOTICE', message: heavyBody },
+    { ...error!, path: 'src\\err.ts', message: `first failure ${heavyBody}` },
+    ...Array.from({ length: 8 }, () => ({ ...error!, path: '🔥'.repeat(160), message: heavyBody })),
+  ];
   const checks = [
-    makeCheck('alpha-fail', 101, 'http://github.com/cli/cli/actions/runs/100/job/101'),
-    makeCheck('beta-fail', 102, 'https://github.com/other/repo/actions/runs/100/job/102'),
-    makeCheck('gamma-fail', 103, 'https://github.com/cli/cli/runs/103'),
-    makeCheck('delta-fail', 104, 'https://user:pass@github.com/cli/cli/actions/runs/100?redirect=evil'),
-  ];
-  pr.commits.nodes[0]!.commit.statusCheckRollup.contexts.nodes = checks;
-  statusCopy.data.repository.pr15247.commits.nodes[0]!.commit.statusCheckRollup.contexts.nodes = checks;
+    'https://github.com/cli/cli/runs/103',
+    'https://github.com/other/repo/actions/runs/100/job/102',
+    'http://github.com/cli/cli/actions/runs/100/job/101',
+    'https://user:pass@github.com/cli/cli/actions/runs/100?redirect=evil',
+  ].map((detailsUrl, index) => ({
+    ...failure, name: `fail-${index}`, databaseId: 101 + index, detailsUrl, annotations: { ...failure.annotations, nodes: annotations },
+  }));
+  contexts.nodes = checks;
+  batch.commits.nodes[0]!.commit.statusCheckRollup.contexts.nodes = checks;
 
-  // Older thread message edited last becomes the triggering item across 4 groups.
-  const threads = [
-    {
-      id: 'PRRT_focus', isResolved: false, isOutdated: true, path: 'pkg\\a.ts', line: null, originalLine: 14, originalStartLine: 10,
-      comments: { totalCount: 3, nodes: [
-        { id: 'focus-edited', author: { login: 'ana', __typename: 'User' }, authorAssociation: 'MEMBER', body: `trigger ${heavyBody}`, createdAt: '2026-12-01T00:00:00Z', lastEditedAt: '2026-12-30T00:00:00Z', diffHunk: '@@ -1 +1 @@' },
-        { id: 'reply-2', author: { login: 'bob', __typename: 'User' }, authorAssociation: 'NONE', body: heavyBody, createdAt: '2026-12-02T00:00:00Z', lastEditedAt: null, diffHunk: '@@ -1 +1 @@' },
-        { id: 'reply-3', author: { login: 'carol', __typename: 'User' }, authorAssociation: 'MEMBER', body: heavyBody, createdAt: '2026-12-03T00:00:00Z', lastEditedAt: null, diffHunk: '@@ -1 +1 @@' },
-      ] },
-    },
-    {
-      id: 'PRRT_other', isResolved: false, isOutdated: false, path: 'pkg/b.ts', line: 5, startLine: 5,
-      comments: { totalCount: 1, nodes: [
-        { id: 'other-1', author: { login: 'dan', __typename: 'User' }, authorAssociation: 'MEMBER', body: heavyBody, createdAt: '2026-12-20T00:00:00Z', lastEditedAt: null, diffHunk: '@@ -1 +1 @@' },
-      ] },
-    },
-  ];
-  const comments = [
-    { id: 'c-new', author: { login: 'eve', __typename: 'User' }, authorAssociation: 'MEMBER', body: heavyBody, createdAt: '2026-12-25T00:00:00Z', lastEditedAt: null },
-    { id: 'c-old', author: { login: 'frank', __typename: 'User' }, authorAssociation: 'MEMBER', body: heavyBody, createdAt: '2026-12-10T00:00:00Z', lastEditedAt: null },
-  ];
-  const reviews: Record<string, unknown>[] = [];
-  for (const target of [pr, statusCopy.data.repository.pr15247]) {
-    target.reviews.nodes = reviews;
-    target.comments.nodes = comments;
-    target.reviewThreads.nodes = threads;
-  }
-
-  t.setStatus(statusCopy);
-  t.setDetail(detailCopy);
+  thread.path = '🔥'.repeat(160);
+  const trigger = thread.comments.nodes[0]!;
+  trigger.lastEditedAt = '2026-12-30T00:00:00Z';
+  trigger.body = `trigger ${heavyBody}`;
+  for (const reply of thread.comments.nodes.slice(1)) reply.body = heavyBody;
+  const threads = [thread, ...thread.comments.nodes.splice(-3).map((message, index) => ({
+    ...thread, path: `pkg/${index}.ts`, comments: { ...thread.comments, nodes: [message] },
+  }))];
+  pr.reviewThreads.nodes = batch.reviewThreads.nodes = threads;
+  t.setStatus(status);
+  t.setDetail(detail);
   await t.watcher.tick();
   expect(t.calls).toEqual(['discover', 'status', 'detail']);
 
@@ -515,31 +525,52 @@ test('escaped Unicode summaries stay within 4,096 bytes, retain the triggering i
   };
   expect(summary.v).toBe(1);
   expect(summary.prUrl).toBe('https://github.com/cli/cli/pull/15247');
-  expect(summary.latest).toMatchObject({ id: 'focus-edited', editedAt: '2026-12-30T00:00:00Z' });
+  expect(summary.latest).toMatchObject({ id: trigger.id, editedAt: '2026-12-30T00:00:00Z' });
   expect(summary.detail.partial).toBe(true);
   expect(summary.detail.title).not.toContain('secret');
-  expect(summary.detail.focusId).toBe('focus-edited');
-  expect(summary.detail.items.at(-1)?.id).toBe('focus-edited');
+  expect(summary.detail.focusId).toBe(trigger.id);
+  expect(summary.detail.items.at(-1)?.id).toBe(trigger.id);
   expect(summary.detail.items.at(-1)?.body).not.toContain('hidden');
   expect(summary.detail.groups.length).toBeLessThanOrEqual(3);
   expect(summary.detail.items.length).toBeLessThanOrEqual(5);
   expect(summary.detail.failedChecks.length).toBeGreaterThanOrEqual(1);
   expect(summary.detail.failedChecks.length).toBeLessThanOrEqual(3);
-  expect(summary.detail.failedChecks[0]?.name).toBe('alpha-fail');
+  expect(summary.detail.failedChecks[0]?.name).toBe('fail-0');
   expect(summary.detail.failedChecks[0]?.checkId).toBe(101);
   expect(summary.detail.failedChecks.every((c) => c.url === undefined)).toBe(true);
-  if (summary.detail.failedChecks[0]?.annotations[0]) {
-    expect(summary.detail.failedChecks[0].annotations[0].level).toBe('FAILURE');
-    if (summary.detail.failedChecks[0].annotations[0].path) {
-      expect(summary.detail.failedChecks[0].annotations[0].path).not.toContain('\\');
-    }
-  }
+  expect(summary.detail.items.at(-1)).toMatchObject({ body: expect.stringMatching(/^trigger quote/), excerpted: true });
+  const first = summary.detail.failedChecks[0]!;
+  expect(first.truncated).toBe(true);
+  expect(first).not.toHaveProperty('totalAnnotations');
+  expect(first.annotations).toHaveLength(1);
+  expect(first.annotations[0]).toMatchObject({
+    level: 'FAILURE', path: 'src/err.ts', line: 353, message: expect.stringMatching(/^first failure quote/), excerpted: true,
+  });
 });
 
 test('legacy and damaged summaries fall back safely without extra GitHub requests', async () => {
   const t = discovery();
-  const cases: { name: string; input: string; expectDetail: 'legacy' | 'null' }[] = [
-    { name: 'legacy', input: JSON.stringify({ state: 'OPEN', conflicting: true, detail: { failedChecks: [{ name: 'govulncheck' }], items: [] } }), expectDetail: 'legacy' },
+  const status = structuredClone(BATCH);
+  Object.assign(status.data.repository.pr15247!, { isDraft: false });
+  const check = { name: 'govulncheck', annotations: [] };
+  const saved = (fields: Record<string, unknown>) => JSON.stringify({
+    v: 1, prUrl: 'https://evil.example', detail: { title: 'Test', failedChecks: [], groups: [], items: [], ...fields },
+  });
+  const message = { id: 'a', g: 0, at: '2026-12-01', author: { login: 'ana' }, body: 'hello' };
+  const cases: { name: string; input: string; expectDetail: 'legacy' | 'null' | 'safe' }[] = [
+    { name: 'legacy', input: JSON.stringify({ detail: { failedChecks: [null, { name: 'govulncheck<!--hidden-->', url: 'javascript:bad' }], items: [null] } }), expectDetail: 'legacy' },
+    { name: 'invalid legacy', input: JSON.stringify({ detail: { failedChecks: [null], items: [] } }), expectDetail: 'null' },
+    { name: 'null check', input: saved({ failedChecks: [null] }), expectDetail: 'null' },
+    { name: 'null annotation', input: saved({ failedChecks: [{ ...check, annotations: [null] }] }), expectDetail: 'null' },
+    { name: 'invalid group', input: saved({ groups: [null], items: [message] }), expectDetail: 'null' },
+    { name: 'missing group', input: saved({ items: [message] }), expectDetail: 'null' },
+    { name: 'invalid author', input: saved({ groups: [{ kind: 'comment' }], items: [{ ...message, author: null }] }), expectDetail: 'null' },
+    { name: 'oversized malformed', input: saved({ title: 'x'.repeat(5000), items: [null] }), expectDetail: 'null' },
+    { name: 'unsafe persisted URLs', input: saved({ failedChecks: [
+      { ...check, url: 'https://github.com/other/repo/actions/runs/100' },
+      { ...check, url: 'http://github.com/cli/cli/actions/runs/100' },
+      { ...check, url: 'https://user:pass@github.com/cli/cli/actions/runs/100' },
+    ] }), expectDetail: 'safe' },
     { name: 'oversized-legacy', input: JSON.stringify({ state: 'OPEN', conflicting: false, detail: { blob: 'x'.repeat(5_000) } }), expectDetail: 'null' },
     { name: 'future-version', input: JSON.stringify({ v: 99, state: 'OPEN', conflicting: false, detail: { bad: true } }), expectDetail: 'null' },
     { name: 'corrupt-v1', input: JSON.stringify({ v: 1, state: 'OPEN', conflicting: false, detail: { failedChecks: 'nope' } }), expectDetail: 'null' },
@@ -561,13 +592,13 @@ test('legacy and damaged summaries fall back safely without extra GitHub request
     run: async (_args, query) => {
       const kind = query === GITHUB_PR_DETAIL_QUERY ? 'detail' : query === GITHUB_VIEWER_PULLS_QUERY ? 'discover' : 'status';
       t.calls.push(kind);
-      return reply(kind === 'discover' ? t.viewer : kind === 'detail' ? DETAIL : BATCH);
+      return reply(kind === 'discover' ? t.viewer : kind === 'detail' ? DETAIL : status);
     },
     now: () => t.clock.now,
   });
   await watcher.tick();
 
-  // Wait past the 20s follow-up but inside the 5-min discovery window: each tick asks for status only.
+  // Periodic discovery may run, but unchanged fingerprints must never fetch detail.
   for (const item of cases) {
     injected = item.input;
     t.calls.length = 0;
@@ -578,7 +609,10 @@ test('legacy and damaged summaries fall back safely without extra GitHub request
     const [after] = t.store.githubPulls.listDue(Number.MAX_SAFE_INTEGER, 1);
     expect(Buffer.byteLength(after!.summaryJson, 'utf8'), item.name).toBeLessThanOrEqual(4_096);
     const parsed = JSON.parse(after!.summaryJson) as { v?: number; detail: unknown };
-    if (item.expectDetail === 'legacy') {
+    expect(parsed, item.name).toMatchObject({ draft: false, prUrl: 'https://github.com/cli/cli/pull/15247' });
+    if (item.expectDetail === 'safe') {
+      expect(parsed.detail).toEqual({ title: 'Test', failedChecks: [check, check, check], groups: [], items: [] });
+    } else if (item.expectDetail === 'legacy') {
       expect(parsed.v, item.name).toBeUndefined();
       expect(parsed.detail, item.name).toEqual({ failedChecks: [{ name: 'govulncheck' }], items: [] });
     } else {
