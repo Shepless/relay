@@ -3,30 +3,20 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setImmediate } from 'node:timers/promises';
-import { gitRecords, runGitBytes } from '../git/git';
+import { checkPath, listTree, readBlobs, type BlobEntry } from '../git/blobs';
+import { offlineGit } from '../git/git';
 import { matchSource } from './match';
-import { isReservedPath, isTestOrFixturePath } from './paths';
+import { isReservedPath, isTestOrFixturePath, ownsPath } from './paths';
 
-const git = ['--no-replace-objects', '--no-optional-locks'];
+export { ownsPath };
 const maxBlob = 2 * 1024 * 1024;
-const batchBytes = 8 * 1024 * 1024;
 const maxEntries = 250_000;
 type Site = { path: string; pattern: string; line: number; column: number };
 type NeedsContent = (path: string) => boolean;
 type Visit = (path: string, bytes: Buffer) => void;
 
-async function listing(repo: string, args: string[], signal: AbortSignal) {
-  const { records } = await gitRecords(repo, [...git, ...args], signal, maxEntries + 1);
-  if (records.length > maxEntries) throw new Error('Owner scan exceeds the repository entry budget');
-  return records;
-}
-
-function checkPath(path: string) {
-  if (path.includes('\0') || path.includes('\uFFFD') || path.includes('\\') || /^[a-z]:/i.test(path) ||
-      path.split('/').some(part => !part || part === '.' || part === '..' || /^\.git$/i.test(part))) {
-    throw new Error('Unsafe owner scan path');
-  }
+function checkCount(count: number) {
+  if (count > maxEntries) throw new Error('Owner scan exceeds the repository entry budget');
 }
 
 function checkedSize(size: number) {
@@ -35,52 +25,18 @@ function checkedSize(size: number) {
 }
 
 async function pinned(repo: string, base: string, signal: AbortSignal, needsContent: NeedsContent, visit: Visit, paths?: string[]) {
-  if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base)) throw new Error('Expected a pinned commit');
-  const target = base + '^{commit}';
-  const records = await listing(repo, paths
-    ? ['--literal-pathspecs', 'ls-tree', '-tz', '--full-tree', target, '--', ...paths]
-    : ['ls-tree', '-rltz', '--full-tree', target], signal);
+  const entries = await listTree(repo, base, signal, maxEntries, paths ? { modePaths: paths } : { includeTrees: true });
+  checkCount(entries.length);
   const modes = new Map<string, string>();
-  const batch: { path: string; oid: string; size: number }[] = [];
-  let budget = batchBytes;
-  async function flush() {
-    if (!batch.length) return;
-    const input = batch.map(file => file.oid + '\n').join('');
-    const bytes = await runGitBytes(repo, [...git, 'cat-file', '--batch'], signal, batchBytes, input);
-    let offset = 0;
-    let nextYield = 65536;
-    for (const { path, oid, size } of batch) {
-      const header = oid + ' blob ' + size + '\n';
-      const start = offset + header.length;
-      if (bytes.toString('latin1', offset, start) !== header || bytes[start + size] !== 10) {
-        throw new Error('Incomplete owner scan');
-      }
-      visit(path, bytes.subarray(start, start + size));
-      offset = start + size + 1;
-      if (offset >= nextYield) {
-        await setImmediate();
-        nextYield = offset + 65536;
-      }
-      signal.throwIfAborted();
+  const files: BlobEntry[] = [];
+  for (const entry of entries) {
+    modes.set(entry.path, entry.mode);
+    if ('oid' in entry && needsContent(entry.path)) {
+      checkedSize(entry.size);
+      files.push(entry);
     }
-    batch.length = 0;
-    budget = batchBytes;
   }
-  for (const record of records) {
-    const tab = record.indexOf('\t');
-    const path = record.slice(tab + 1);
-    const [mode, , oid, length] = record.slice(0, tab).split(/ +/);
-    if (!mode || tab < 0) throw new Error('Invalid tree entry');
-    checkPath(path);
-    modes.set(path, mode);
-    if ((mode !== '100644' && mode !== '100755') || !needsContent(path)) continue;
-    if (!oid) throw new Error('Missing Git object ID');
-    const size = checkedSize(Number(length));
-    if (size + 100 > budget) await flush();
-    batch.push({ path, oid, size });
-    budget -= size + 100;
-  }
-  await flush();
+  await readBlobs(repo, files, signal, visit);
   return modes;
 }
 
@@ -123,7 +79,8 @@ async function liveFile(root: string, path: string) {
 
 async function workspace(repo: string, signal: AbortSignal, needsContent: NeedsContent, visit: Visit) {
   const root = await realpath(repo);
-  const records = await listing(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], signal);
+  const records = await offlineGit.records(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], signal, maxEntries + 1);
+  checkCount(records.length);
   const paths = [...new Set(records)].filter(path => {
     checkPath(path);
     return needsContent(path);
@@ -136,10 +93,6 @@ async function workspace(repo: string, signal: AbortSignal, needsContent: NeedsC
       if (bytes) visit(group[index]!, bytes);
     });
   }
-}
-
-export function ownsPath(owner: SubsystemOwner, path: string) {
-  return owner.paths.some(root => root.endsWith('/') ? path.startsWith(root) : path === root);
 }
 
 /** Match once per file even when several jobs protect the same pattern. */

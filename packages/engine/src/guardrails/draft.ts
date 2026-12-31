@@ -2,15 +2,13 @@ import { DIFF_LIMITS, subsystemOwners, type SubsystemOwner } from '@relay-v3/con
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
-import { DEFAULT_MAX_FILES, spreadAcrossFolders } from '../architecture/scanner';
-import { gitRecords, gitTest, runGitBytes } from '../git/git';
+import { BATCH_BYTES, FRAME_BYTES, listTree, readBlobs, type BlobEntry } from '../git/blobs';
+import { offlineGit } from '../git/git';
 import { matchSource } from './match';
 import { isReservedPath, isTestOrFixturePath } from './paths';
+import { DEFAULT_MAX_FILES, spreadAcrossFolders } from './sampling';
 
-const objectId = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
-const git = '--no-replace-objects';
 const MAX_ROWS = 15;
-const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_SAMPLES = 256;
 const metadata = /(?:^|\/)(?:\.git(?:ignore|attributes|modules|keep)?|\.editorconfig|(?:readme|licen[cs]e|changelog)(?:\.txt)?|[^/]*\.(?:md|rst|lock))$/i;
 const hostingMetadata = /^\.(?:github|gitlab)\/CODEOWNERS$/i;
@@ -22,59 +20,31 @@ function skipDraftPath(path: string) {
   return isReservedPath(path) || isTestOrFixturePath(path) || nonCode.test(path) || metadata.test(path) || hostingMetadata.test(path);
 }
 
-function treeEntries(records: string[]) {
-  const entries = new Map<string, { oid: string; size: number }>();
-  for (const record of records) {
-    const field = record.indexOf('\t');
-    const path = record.slice(field + 1);
-    const [mode, , oid, bytes] = record.slice(0, field).split(/ +/);
-    if (mode === '120000' || mode === '160000' || skipDraftPath(path)) continue;
-    const size = Number(bytes);
-    if (!oid || !objectId.test(oid) || !Number.isSafeInteger(size) ||
-        field < 0 || path.includes('\uFFFD') || path.split('/').length > 128) throw new Error('Invalid tree entry');
-    if (size) entries.set(path, { oid, size });
-  }
-
-  return entries;
-}
-
 async function sample(repo: string, target: string, signal: AbortSignal) {
-  if (target === 'HEAD' && !await gitTest(repo, [git, 'rev-parse', '--verify', '--quiet', 'HEAD'], signal)) {
-    return { files: [], incomplete: false };
+  const base = target === 'HEAD' ? await offlineGit.head(repo, signal) : target;
+  if (base === null) return { files: [], incomplete: false };
+  const tree = await listTree(repo, base, signal, DEFAULT_MAX_FILES);
+  const entries = new Map<string, BlobEntry>();
+  for (const entry of tree) {
+    if (!('oid' in entry) || skipDraftPath(entry.path)) continue;
+    if (entry.path.split('/').length > 128) throw new Error('Invalid tree entry');
+    if (entry.size) entries.set(entry.path, entry);
   }
-  const { records } = await gitRecords(repo, [git, 'ls-tree', '-rlz', '--full-tree', target], signal, DEFAULT_MAX_FILES + 1);
-  const entries = treeEntries(records);
-  // Reserve framing space too. Reading by object ID never follows worktree links or edits.
   const selected = [];
-  let budget = MAX_BYTES;
+  let budget = BATCH_BYTES;
   for (const path of spreadAcrossFolders([...entries.keys()])) {
     const entry = entries.get(path)!;
-    if (entry.size + 100 > budget) continue;
-    selected.push({ path, ...entry });
-    budget -= entry.size + 100;
+    if (entry.size + FRAME_BYTES > budget) continue;
+    selected.push(entry);
+    budget -= entry.size + FRAME_BYTES;
     if (selected.length === MAX_SAMPLES) break;
   }
-  const incomplete = records.length > DEFAULT_MAX_FILES || selected.length < entries.size;
-  const files = selected.length ? await readSamples(repo, selected, signal) : [];
-  return { files, incomplete };
-}
-
-async function readSamples(repo: string, selected: { path: string; oid: string; size: number }[], signal: AbortSignal) {
-  const files = [];
-  const input = selected.map(file => file.oid + '\n').join('');
-  const batch = await runGitBytes(repo, [git, 'cat-file', '--batch'], signal, MAX_BYTES, input);
-  let offset = 0;
-  for (const { path, oid, size } of selected) {
-    const header = oid + ' blob ' + size + '\n';
-    const start = offset + header.length;
-    if (batch.toString('ascii', offset, start) !== header || batch[start + size] !== 10) {
-      throw new Error('Missing or truncated object');
-    }
-    offset = start + size + 1;
-    const bytes = batch.subarray(start, offset - 1);
+  const incomplete = tree.length > DEFAULT_MAX_FILES || selected.length < entries.size;
+  const files: { path: string; bytes: Buffer }[] = [];
+  await readBlobs(repo, selected, signal, (path, bytes) => {
     if (!bytes.includes(0) && isUtf8(bytes)) files.push({ path, bytes });
-  }
-  return files;
+  });
+  return { files, incomplete };
 }
 
 const commonImport = /^(?:\.{1,2}\/|(?:vitest|@vitest|jest|@jest|pytest|unittest|mocha|chai|node:test|bun:test)(?:[/.]|$))/;
@@ -160,7 +130,6 @@ export async function draftOwners(repo: string, target = 'HEAD', signal?: AbortS
   const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
   try {
     stop.throwIfAborted();
-    if (target !== 'HEAD' && !objectId.test(target)) throw new Error('Invalid target');
     const { files, incomplete } = await sample(repo, target, stop);
     const result = await propose(files, stop);
     stop.throwIfAborted();

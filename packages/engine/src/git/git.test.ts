@@ -2,7 +2,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { commit, read, sh, tempRepo } from './fixture';
-import { backToBranch, currentBranch, gitTest, runGit } from './git';
+import { backToBranch, currentBranch, gitTest, offlineGit, runGit } from './git';
 
 test('backToBranch drops a conflicted rebase and leftovers, unless its signal is already aborted', async () => {
   const { repo, cleanup } = tempRepo();
@@ -52,4 +52,17 @@ test('tempRepo copies are independent repositories that start from the same main
     a.cleanup();
     b.cleanup();
   }
+});
+
+test('offline listing ignores object replacements and preserves cancellation reasons', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  onTestFinished(cleanup);
+  const base = sh(repo, 'rev-parse', 'HEAD');
+  const next = commit(repo, { extra: 'new' });
+  sh(repo, 'replace', base, next);
+  const args = ['ls-tree', '-z', '--name-only', base];
+  expect(sh(repo, ...args)).toContain('extra');
+  expect(await offlineGit.records(repo, args, AbortSignal.timeout(5000), 10)).toEqual(['shared.txt']);
+  const reason = new Error('cancelled');
+  await expect(offlineGit.records(repo, args, AbortSignal.abort(reason), 10)).rejects.toBe(reason);
 });

@@ -38,3 +38,18 @@ test('owners-lookup-service pages one live job, binds cursors to content and ref
   symlinkSync(join(root, 'outside'), join(repo, 'io2'));
   await expect(lookupOwner(repo, list, 'io')).rejects.toThrow(/Unsafe/);
 });
+
+test('live lookup respects the global excludes file for untracked matches', async ({ onTestFinished }) => {
+  const { repo, root, cleanup } = tempRepo();
+  onTestFinished(cleanup);
+  process.env.GIT_CONFIG_GLOBAL = join(root, 'gitconfig');
+  const excludes = join(root, 'custom ignores');
+  writeFileSync(excludes, 'ignored.ts\n');
+  sh(repo, 'config', '--global', 'core.excludesFile', excludes);
+  writeFileSync(join(repo, 'ignored.ts'), 'open()');
+  writeFileSync(join(repo, 'visible.ts'), 'open()');
+  const io = { id: 'io', job: 'IO', paths: ['io/'], protectedPatterns: ['open('], pureRoots: [] };
+  expect(await lookupOwner(repo, { rev: 1, rows: [io] }, 'io')).toMatchObject({
+    total: 1, sites: [{ path: 'visible.ts' }],
+  });
+});

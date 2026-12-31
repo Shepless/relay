@@ -1,13 +1,14 @@
 // Host git safety: every engine git call ignores a worktree's fsmonitor, hooks and diff.external, refuses a replaced
 // `.git`, and a build's copied/reflinked `node_modules` never mutates the repository's.
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { addSlice, testProject, workflow } from '../pipeline/fixture';
 import { RuntimeStore } from '../pipeline/runtime';
 import { commit, sh, tempRepo, testWorktrees } from './fixture';
-import { gitStatus, gitTest, revParse, runGit, UntrustedGitDirError, withNoExtDiff } from './git';
+import { listTree, readBlobs } from './blobs';
+import { gitStatus, gitTest, offlineGit, revParse, runGit, UntrustedGitDirError, withNoExtDiff } from './git';
 
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
@@ -45,6 +46,7 @@ test('a malicious core.fsmonitor or core.hooksPath in the repository config neve
   execFileSync('rm', [marker]);
 
   writeFileSync(join(wt, 'new.txt'), 'x');
+  await offlineGit.records(wt, ['ls-files', '-z'], AbortSignal.timeout(5000), 10);
   await runGit(wt, ['status', '--porcelain']);
   await runGit(wt, ['add', '-A']);
   await runGit(wt, ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '--quiet', '-m', 'w']);
@@ -169,4 +171,25 @@ test('a genuine linked worktree runs with its own git dir, and the main reposito
   expect(await revParse(wt, 'HEAD')).not.toBe(await revParse(repo.repo, 'HEAD'));
   expect((await runGit(wt, ['rev-parse', '--show-toplevel'])).trim()).toBe(execFileSync('realpath', [wt], { encoding: 'utf8' }).trim());
   expect(await runGit(repo.repo, ['rev-parse', '--git-dir'])).toMatch(/\.git/);
+});
+
+test('a partial clone cannot fetch missing blobs or change any repository files during inspection', async () => {
+  const clone = join(repo.root, 'partial');
+  const base = sh(repo.repo, 'rev-parse', 'HEAD');
+  const stop = AbortSignal.timeout(5000);
+  const files = (await listTree(repo.repo, base, stop, 10)).filter(entry => 'oid' in entry);
+  expect(files).toHaveLength(1);
+  sh(repo.repo, 'config', 'uploadpack.allowFilter', 'true');
+  sh(repo.root, 'clone', '--quiet', '--no-checkout', '--origin', 'upstream', '--filter=blob:none', '--no-local', repo.repo, clone);
+  sh(clone, 'config', 'protocol.file.allow', 'always');
+  const snapshot = () => readdirSync(clone, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name)).sort()
+    .map(path => [path, readFileSync(path)]);
+  const before = snapshot();
+  await expect(listTree(clone, base, stop, 10)).rejects.toThrow();
+  await expect(readBlobs(clone, files, stop, () => {})).rejects.toThrow();
+  expect(snapshot()).toEqual(before);
+  // The same remote really can supply the missing object.
+  expect(sh(clone, 'cat-file', 'blob', files[0]!.oid)).toBe('one\ntwo\nthree');
+  expect(snapshot()).not.toEqual(before);
 });

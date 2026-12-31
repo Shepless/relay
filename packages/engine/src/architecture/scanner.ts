@@ -8,6 +8,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { basename, extname, join, relative } from 'node:path';
+import { DEFAULT_MAX_FILES, spreadAcrossFolders } from '../guardrails/sampling';
 import { digestSource, nominateCandidates, type ArchitectureCandidate, type SourceDigest } from './candidates';
 import { analysableCode, countDecisions } from './complexity';
 import { detectOutdatedDocs, type ArchitectureOutdatedDoc } from './doc-drift';
@@ -76,7 +77,7 @@ export interface ArchitectureScanSnapshot {
 export const SCANNER_VERSION = 8;
 
 const DEFAULT_WINDOW_DAYS = 30;
-export const DEFAULT_MAX_FILES = 25_000;
+export { DEFAULT_MAX_FILES, spreadAcrossFolders };
 const DEFAULT_MAX_COMMITS = 5000;
 const MAX_FILE_BYTES = 512 * 1024;
 const SOURCE_BATCH_SIZE = 8;
@@ -84,29 +85,6 @@ const MS_PER_DAY = 86_400_000;
 
 const toPosix = (p: string): string => p.replaceAll('\\', '/');
 const toneRank = (tone: ArchitectureTone): number => (tone === 'trouble' ? 2 : tone === 'watch' ? 1 : 0);
-
-/** Orders paths so that any prefix shares the places evenly between folders, at every depth. */
-export function spreadAcrossFolders(paths: readonly string[], depth = 0): string[] {
-  const folders = new Map<string, string[]>();
-  const own: string[] = [];
-  for (const path of paths) {
-    const segs = path.split('/');
-    if (segs.length <= depth + 1) { own.push(path); continue; }
-    const folder = segs[depth] ?? '';
-    const list = folders.get(folder);
-    if (list) list.push(path);
-    else folders.set(folder, [path]);
-  }
-  const queues = [own, ...[...folders.keys()].sort().map((name) => spreadAcrossFolders(folders.get(name) ?? [], depth + 1))];
-  const out: string[] = [];
-  for (let i = 0; out.length < paths.length; i += 1) {
-    for (const queue of queues) {
-      const next = queue[i];
-      if (next !== undefined) out.push(next);
-    }
-  }
-  return out;
-}
 
 const topFolder = (path: string): string => (path.includes('/') ? path.slice(0, path.indexOf('/')) : '.');
 

@@ -131,11 +131,29 @@ async function worktreeGitDirProblem(gitDir: string, dotGit: string, workTree: s
   return commonReal === repoReal ? null : 'its git dir is not inside the repository it names';
 }
 
-async function gitCommand(cwd: string, args: readonly string[]) {
+const OFFLINE_ARGS = [
+  '--no-replace-objects', '--no-optional-locks', '--no-pager',
+  '-c', 'remote.origin.promisor=false', '-c', 'credential.helper=', '-c', 'protocol.allow=never',
+];
+
+async function gitCommand(cwd: string, args: readonly string[], offline = false) {
   const location = await worktreeGitArgs(cwd);
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
   for (const key of REDIRECTING_ENV) delete env[key];
-  return { argv: [...SAFE_ARGS, ...location, ...withNoExtDiff(args)], env };
+  if (offline) {
+    // Older Git ignores GIT_NO_LAZY_FETCH. An empty protocol allowlist also blocks
+    // named promisor remotes, even when local config explicitly allows their transport.
+    const readConfig = args[0] === 'config';
+    for (const key of Object.keys(env)) {
+      if (readConfig && ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM'].includes(key)) continue;
+      if (key.startsWith('GIT_')) delete env[key];
+    }
+    if (!readConfig) Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
+    Object.assign(env, {
+      GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '',
+    });
+  }
+  return { argv: [...SAFE_ARGS, ...location, ...(offline ? OFFLINE_ARGS : []), ...withNoExtDiff(args)], env };
 }
 
 /**
@@ -144,9 +162,10 @@ async function gitCommand(cwd: string, args: readonly string[]) {
  * reason only once they are gone, so the caller may use the folder again.
  */
 async function execBytes(
-  cwd: string, args: readonly string[], signal?: AbortSignal, input?: string, limit = MAX_OUTPUT_BYTES,
+  cwd: string, args: readonly string[], signal?: AbortSignal, input?: string, limit = MAX_OUTPUT_BYTES, offline = false,
 ): Promise<{ code: number; stdout: Buffer; stderr: string }> {
-  const { argv, env } = await gitCommand(cwd, args);
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > MAX_OUTPUT_BYTES) throw new Error('Invalid Git output limit');
+  const { argv, env } = await gitCommand(cwd, args, offline);
   signal?.throwIfAborted();
   return new Promise((done, reject) => {
     const child = spawn('git', argv, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -195,7 +214,6 @@ const failure = (args: readonly string[], result: Pick<GitExit, 'code' | 'stderr
 export async function runGitBytes(
   cwd: string, args: readonly string[], signal: AbortSignal, limit: number, input?: string,
 ): Promise<Buffer> {
-  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > MAX_OUTPUT_BYTES) throw new Error('Invalid Git output limit');
   const result = await execBytes(cwd, args, signal, input, limit);
   if (result.code !== 0) throw failure(args, result);
   return result.stdout;
@@ -212,10 +230,10 @@ export async function runGit(cwd: string, args: readonly string[], signal?: Abor
  * Retain only the first `limit` records of a -z listing. Stop there unless the caller
  * needs the full count. Keep the prefix in bytes so chunk boundaries can split UTF-8 names.
  */
-export async function gitRecords(
-  cwd: string, args: readonly string[], signal: AbortSignal, limit: number, countAll = false,
+async function readRecords(
+  cwd: string, args: readonly string[], signal: AbortSignal, limit: number, countAll = false, offline = false,
 ): Promise<{ records: string[]; count: number }> {
-  const { argv, env } = await gitCommand(cwd, args);
+  const { argv, env } = await gitCommand(cwd, args, offline);
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn('git', argv, { cwd, env, signal, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -256,10 +274,47 @@ export async function gitRecords(
       if (code !== 0 && !(!countAll && count === limit && killedBy === 'SIGKILL')) {
         return reject(failure(args, { code: code ?? -1, stderr }));
       }
-      resolve({ records: Buffer.concat(chunks, bytes).toString('utf8').split('\0', Math.min(count, limit)), count });
+      const raw = Buffer.concat(chunks, bytes);
+      if (offline && raw.length && raw.at(-1) !== 0) return reject(new Error('Truncated Git listing'));
+      resolve({ records: raw.toString('utf8').split('\0', Math.min(count, limit)), count });
     });
   });
 }
+
+export function gitRecords(cwd: string, args: readonly string[], signal: AbortSignal, limit: number, countAll = false) {
+  return readRecords(cwd, args, signal, limit, countAll);
+}
+
+/** Only raw object and name reads. No filters, text conversion or checkout. */
+export const offlineGit = {
+  async head(cwd: string, signal: AbortSignal) {
+    const args = ['rev-parse', '--verify', '--quiet', 'HEAD'];
+    const result = await execBytes(cwd, args, signal, undefined, MAX_OUTPUT_BYTES, true);
+    if (result.code !== 0 && result.code !== 1) throw failure(args, result);
+    return result.code === 0 ? result.stdout.toString('utf8').trim() : null;
+  },
+  async records(cwd: string, args: readonly string[], signal: AbortSignal, limit: number) {
+    const command = args[0] === '--literal-pathspecs' ? args[1] : args[0];
+    if (command !== 'ls-tree' && command !== 'ls-files') throw new Error('Expected a Git listing');
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid Git listing limit');
+    // Resolve normal config precedence without loading unrelated user settings into the listing.
+    if (command === 'ls-files' && args.includes('--exclude-standard')) {
+      const query = ['config', '--null', '--get', 'core.excludesFile'];
+      const result = await execBytes(cwd, query, signal, undefined, 64 * 1024, true);
+      if (result.code === 0) {
+        const excludes = result.stdout.subarray(0, -1).toString('utf8');
+        args = ['-c', `core.excludesFile=${excludes}`, ...args];
+      } else if (result.code !== 1) throw failure(query, result);
+    }
+    return (await readRecords(cwd, args, signal, limit, false, true)).records;
+  },
+  async batch(cwd: string, signal: AbortSignal, input: string, limit: number) {
+    const args = ['cat-file', '--batch'];
+    const result = await execBytes(cwd, args, signal, input, limit, true);
+    if (result.code !== 0) throw failure(args, result);
+    return result.stdout;
+  },
+};
 
 /** Runs `git args` in `cwd`; false when it exits 1 (the expected "no"), throws on any other failure. */
 export async function gitTest(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<boolean> {
