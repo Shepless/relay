@@ -2,7 +2,7 @@
 // chat (`questionKind: 'approval'`: the approve label and Cancel, nothing else); the chat waits on them once the turn ends.
 // The action runs later, at most once, and only when the owner's answer is exactly the approve label: the card is
 // claimed in `project.db` before it runs, so neither a second settle nor an engine restart runs it again.
-import { isId, RPC_CATALOG, type CardBinding, type MilestoneId, type RpcHandlerMap, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
+import { checkSignOff, isId, RPC_CATALOG, type CardBinding, type MilestoneId, type RpcHandlerMap, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
@@ -15,6 +15,7 @@ import { GATE_NOTE_MAX_CHARS } from '../pipeline/playbook-runner';
 import { holdGate, milestoneRetries, playbookGate, sameWait, type MilestoneRetries, type WaitGate } from '../views/card-reconciler';
 import { OPEN_WAIT_CARDS } from '../views/inbox-waits';
 import { ProcessGroup } from '../pipeline/run-command';
+import { readSliceDelivery } from '../pipeline/delivery-target';
 import { acceptancePlan } from '../pipeline/runner';
 import { RuntimeStore } from '../pipeline/runtime';
 import { ReleaseStore } from '../release/store';
@@ -385,10 +386,14 @@ function failureCard(conn: SqlConnection, args: Args): CardSpec {
   const bindings = [{ kind: 'slice', id: sliceId }] as const;
   const title = heldTitle(slice);
   if (action === 'allow') {
-    const { signOff } = acceptancePlan(new RuntimeStore(conn), sliceId);
-    return signOff
-      ? { title: `${title}\nMark the outstanding checks as met and continue?`, approveLabel: 'Approve checks', bindings, gate: hold }
-      : { title: `${title}\nSkip this step and continue without fixing the issue?`, approveLabel: 'Allow & continue', bindings, gate: hold };
+    const { signOff, current } = acceptancePlan(new RuntimeStore(conn), sliceId);
+    if (signOff) {
+      const delivery = current?.step_type === 'merge' ? readSliceDelivery(conn, sliceId) : undefined;
+      const prompt = checkSignOff(slice.reason, delivery?.prFix ? 'pr_fix' : delivery?.target.mode);
+      if (!prompt) throw new Error('The checks awaiting approval have changed');
+      return { title: `"${slice.title}" — ${firstLine(prompt.checks.join('; '))}\n${prompt.question}`, approveLabel: prompt.action, bindings, gate: hold };
+    }
+    return { title: `${title}\nSkip this step and continue without fixing the issue?`, approveLabel: 'Allow & continue', bindings, gate: hold };
   }
   return { title: `${title}\nRetry with the saved workflow models? Relay may repair the work or rebuild if no committed work is available.`, approveLabel: 'Retry step', bindings, gate: hold };
 }

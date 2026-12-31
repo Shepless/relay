@@ -31,7 +31,6 @@ import { stepTranscriptOf, type TranscriptStep } from './SliceStepTrack';
 import { FailureTail, SliceTabPanel, sliceTabItems, type Run, type SliceDep, type SliceTab } from './SliceTabs';
 import { ExitPresence } from '../ui/presence';
 import { TicketLink } from './TicketLink';
-import { CHECKS_SIGNOFF_PREFIXES } from './roadmap-card-model';
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
@@ -538,7 +537,7 @@ function holdOf({ tab, shown, projectId, actions, phone: touch, changes }: Pick<
   const { code } = status;
   if (code === 'waiting_owner') return <GateCard projectId={projectId} attachments={detail.attachments} worktree={changes.diff?.worktree ?? null} actions={actions} touch={touch} />;
   const found = detail.holdDetail;
-  return <ReasonCard code={code} reason={status.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} touch={touch} />;
+  return <ReasonCard code={code} signOff={status.kind === 'waiting_owner' ? status.signOff : undefined} reason={status.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} touch={touch} />;
 }
 
 const go = (href: string, label: string) => <a key={href} href={href} onClick={followLink} className="inline-flex items-center text-xs text-primary underline-offset-2 hover:underline touch-target">{label}</a>;
@@ -547,6 +546,7 @@ const of = <C extends HoldDetail['code']>(detail: HoldDetail | null, code: C) =>
 
 interface ReasonCardProps {
   readonly code: CardCode;
+  readonly signOff: Extract<SliceStatus, { kind: 'waiting_owner' }>['signOff'];
   /** The hold's plain words for the owner. */
   readonly reason: string;
   /** What the hold carries beyond its words, when it has any. */
@@ -561,7 +561,7 @@ interface Controls {
   readonly settle: (label: string, settle: 'retry' | 'accept' | 'putBack', variant: 'primary' | 'outline') => ReactNode;
   /** Where the card's Settings links open over. */
   readonly location: AppLocation;
-  readonly resume: boolean;
+  readonly signOff: ReasonCardProps['signOff'];
   /** The card's heading, so its body does not say it again. */
   readonly reason: string;
   /** A phone's stacked card, where a row of three buttons has to wrap. */
@@ -631,18 +631,10 @@ const quota = (detail: HoldDetail | null, { again }: Controls): Way => {
 /** A failure's output, when the hold carries one. */
 const failure = (text: string | undefined): ReactNode => <FailureTail text={text ?? ''} />;
 
-/** The check descriptions of a sign-off hold (current or stored legacy wording; legacy items are `key (text)`), else null. */
-function uncheckedChecks(reason: string): readonly string[] | null {
-  const prefix = CHECKS_SIGNOFF_PREFIXES.find((candidate) => reason.startsWith(candidate));
-  if (prefix === undefined) return null;
-  const legacy = prefix === CHECKS_SIGNOFF_PREFIXES[1];
-  return reason.slice(prefix.length).split('; ').map((item) => (legacy ? item.trim().replace(/^[\w.-]+ \(([\s\S]*)\)$/, '$1') : item.trim())).filter(Boolean);
-}
-
 function UncheckedChecks({ checks }: { readonly checks: readonly string[] }) {
   return (
     <>
-      <p>No automated step verified these checks yet. Review the changes and approve to merge.</p>
+      <p>Review the changes and confirm that these checks are met.</p>
       <ul className="list-disc pl-5 text-muted-foreground">{checks.map((check, at) => <li key={at}>{check}</li>)}</ul>
     </>
   );
@@ -659,31 +651,30 @@ const WAYS: Readonly<Record<CardCode, (detail: HoldDetail | null, controls: Cont
   quota,
   baseline_failing: (detail, { again, reason }) => ({ controls: again, body: failure(beyond(of(detail, 'baseline_failing')?.summary, reason)) }),
   // Unruled checks only wait for the owner's sign-off: approving rules them met, so Resume would only hold on them again.
-  owner_requested: (_, { again, settle, resume, reason }) => {
-    const checks = uncheckedChecks(reason);
-    return { controls: resume ? again : [settle('Approve checks', 'accept', 'primary'), again], body: checks && <UncheckedChecks checks={checks} /> };
-  },
+  owner_requested: (_, { again, settle, signOff }) => signOff
+    ? { controls: [settle(signOff.action, 'accept', 'primary'), again], body: <UncheckedChecks checks={signOff.checks} /> }
+    : { controls: again },
   stopped: () => ({ controls: null }),
 };
 
 /** Any hold but the gate, and a stop: its plain reason as the heading, what it carries, and the controls that move it on. */
-function ReasonCard({ code, reason, detail, actions, touch }: ReasonCardProps) {
+function ReasonCard({ code, signOff, reason, detail, actions, touch }: ReasonCardProps) {
   const location = useLocation();
   const act = (label: string, onClick: () => void, variant: 'primary' | 'outline') => (
     <Button key={label} variant={variant} size="md" disabled={actions.busy} onClick={onClick}>{label}</Button>
   );
   const resume = code === 'no_model' || code === 'no_reviewer' || code === 'quota'
-    || (code === 'owner_requested' && uncheckedChecks(reason) === null);
+    || (code === 'owner_requested' && !signOff);
   const controls: Controls = {
     again: act(resume ? 'Resume' : 'Retry', () => void actions.retry(), 'primary'),
     settle: (label, settle, variant) => act(label, () => void actions.resolve({ of: 'failure', settle }), variant),
     location,
-    resume,
+    signOff,
     reason,
     touch,
   };
   const way = WAYS[code](detail, controls);
-  return <Hold code={code} heading={code === 'owner_requested' && uncheckedChecks(reason) ? 'Confirm checks before merging' : plainTitle(reason)} actions={way.controls} touch={touch}>
+  return <Hold code={code} heading={signOff?.heading ?? plainTitle(reason)} actions={way.controls} touch={touch}>
     {way.body}
     <HoldHints decision={code === 'needs_decision'} resume={resume} />
   </Hold>;

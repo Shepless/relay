@@ -10,7 +10,7 @@ import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import { WorkTypeLabel, workTypeFromSlug, SLICE_STATUS_TONE } from './relay/Status';
 import { ChecksOffChip, RailSliceTrack, slotWaitLabel, SliceStepTrack, SliceTrack, useNow, useRailSlice } from './SliceStepTrack';
-import { isSignoffHold, statusWords, stepLabel, timingLine, type ScopeSlice } from './roadmap-card-model';
+import { statusWords, stepLabel, timingLine, type ScopeSlice } from './roadmap-card-model';
 import { useEffect, useState } from 'react';
 import { Sheet } from './relay/Templates';
 import { Button } from './relay/Button';
@@ -147,20 +147,14 @@ function SliceMetadata({ slice, status, children }: {
   );
 }
 
-/** What a slice waits on the owner for: a decision on a failure, or the sign-off once the merge's checks passed. */
-function ownerAsk(status: Status): 'decision' | 'signoff' | null {
-  if (isSignoffHold(status)) return 'signoff';
-  return status.kind === 'waiting_owner' && status.code === 'needs_decision' ? 'decision' : null;
-}
-
 export function LiveSliceCard({ slice, code, projectId, readOnly, open, children }: {
   slice: ScopeSlice; code: string | null; projectId: string | null; open: () => void; children?: React.ReactNode;
   /** Follows the slice live but offers no decision on it, as in an archived chat. */
   readOnly?: boolean | undefined;
 }) {
   const status = sliceStatusOf(slice);
-  const ask = ownerAsk(status);
-  const decision = ask === 'decision';
+  const signOff = status.kind === 'waiting_owner' ? status.signOff : undefined;
+  const decision = status.kind === 'waiting_owner' && status.code === 'needs_decision';
   return (
     <div data-slot="card" className="min-w-0 wrap-anywhere">
       <div className={cn(chatSurface, 'shrink-0 overflow-hidden')}>
@@ -171,12 +165,13 @@ export function LiveSliceCard({ slice, code, projectId, readOnly, open, children
             <SliceBadge status={status} slice={slice} projectId={projectId} />
           </div>
           <SliceMetadata slice={slice} status={status}>{projectId && <ChecksOff projectId={projectId} sliceId={slice.sliceId} status={status} />}{children}</SliceMetadata>
-          {'reason' in status && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(status.reason)}</p>}
+          {'reason' in status && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(signOff ? signOff.heading + ': ' + signOff.checks.join('; ') : status.reason)}</p>}
           {!decision && <>
             {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
             <LiveTrack slice={slice} projectId={projectId} status={status} />
           </>}
-          {projectId && !readOnly && <OwnerAsk ask={ask} projectId={projectId} sliceId={slice.sliceId} status={status} />}
+          {projectId && !readOnly && signOff && <SignOff projectId={projectId} sliceId={slice.sliceId} label={signOff.action} />}
+          {projectId && !readOnly && decision && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}
           <OpenSlice open={open} />
         </div>
       </div>
@@ -184,13 +179,7 @@ export function LiveSliceCard({ slice, code, projectId, readOnly, open, children
   );
 }
 
-function OwnerAsk({ ask, projectId, sliceId, status }: { ask: ReturnType<typeof ownerAsk>; projectId: string; sliceId: SliceId; status: Status }) {
-  if (ask === 'signoff') return <SignOff projectId={projectId} sliceId={sliceId} />;
-  return ask === 'decision' ? <Decision key={'reason' in status ? status.reason : ''} projectId={projectId} sliceId={sliceId} /> : null;
-}
-
-/** The merge's checks passed and only the owner's word is left: one tap lands it. */
-function SignOff({ projectId, sliceId }: { projectId: string; sliceId: SliceId }) {
+function SignOff({ projectId, sliceId, label }: { projectId: string; sliceId: SliceId; label: string }) {
   const socket = useTransport();
   const action = useCardAction();
   const [resolved, setResolved] = useState(false);
@@ -198,7 +187,7 @@ function SignOff({ projectId, sliceId }: { projectId: string; sliceId: SliceId }
     <CardActions>
       <Button size="sm" variant="primary" disabled={action.pending || resolved} onClick={() => action.run(
         () => socket.call('pipeline.resolve', { sliceId, of: 'failure', settle: 'accept' }, projectId), () => setResolved(true),
-      )}>Confirm and merge</Button>
+      )}>{label}</Button>
     </CardActions>
     <CardError error={action.error} />
   </>;

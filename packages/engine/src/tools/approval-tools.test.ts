@@ -146,8 +146,26 @@ test('an empty merge offers a rebuild on retry and only allows signing off outst
 
   p.conn.transaction(() => writeMove(p.conn, { sliceId: SLICE, event: 'hold', at: now(),
     hold: { code: 'owner_requested', reason: 'Confirm these checks before merging: Owner verified' } }));
-  await settle('allow');
-  expect(p.cards().at(-1)?.options[0]?.label).toBe('Approve checks');
+  const expectSignOff = async (next: string) => {
+    await settle('allow');
+    const card = p.cards().at(-1);
+    expect(card?.title).toBe(`"Board" — Owner verified\nMark these checks as met and ${next}?`);
+    expect(card?.options[0]?.label).toBe('Approve checks');
+    p.answer({ [card!.title]: 'Cancel' });
+  };
+  for (const [mode, next] of [
+    ['direct', 'merge into the target branch'],
+    ['milestone_branch', 'merge into the milestone branch'],
+    ['pull_request', 'open a pull request'],
+  ] as const) {
+    p.conn.prepare('UPDATE project_settings SET delivery_mode = ? WHERE id = 1').run(mode);
+    await expectSignOff(next);
+  }
+  p.conn.prepare(`INSERT INTO external_links (id, provider, scope_id, kind, remote_id, external_key, url, title_cache, slice_id, pr_number, pr_branch, updated_at)
+    VALUES ('l1', 'github', 'o/r', 'pr_fix', '7', 'o/r#7', 'u7', 'PR 7', ?, 7, 'fix', 1)`).run(SLICE);
+  await expectSignOff('update the pull request');
+  p.conn.prepare('UPDATE slices SET current_step = ? WHERE id = ?').run(workflow('docs').steps[0]!.step_name, SLICE);
+  await expectSignOff('continue');
 });
 
 /** An open release of the seeded milestone, waiting at its gate unless `state` says otherwise. */

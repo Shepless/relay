@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import {
-  HOLD_CODES, isDone, isHoldCode, isInFlight, isOwnerHoldCode, needsOwner, OWNER_HOLD_CODES, sliceStatusOf, SYSTEM_HOLD_CODES,
+  checkSignOff, HOLD_CODES, isDone, isHoldCode, isInFlight, isOwnerHoldCode, needsOwner, OWNER_HOLD_CODES, sliceStatusOf, SYSTEM_HOLD_CODES,
   type HoldCode, type LifecycleState, type SliceHold, type SliceStatus,
 } from './index';
 
@@ -35,6 +35,23 @@ test('status follows strict precedence: terminal > hold > retry > building > que
   ];
   expect(held.map(([code]) => code).sort()).toEqual([...HOLD_CODES].sort());
   for (const [code, status] of held) expect(sliceStatusOf({ state: 'active', hold: hold(code), nextRetryAt: 5 }), code).toEqual(status);
+  // consistent-signoff-wording: current and saved holds ask for the same decision, independent of delivery.
+  const reason = 'Confirm these checks before merging: Owner verified; Docs updated';
+  const signOff = checkSignOff(reason);
+  expect(signOff).toMatchObject({ heading: 'Confirm checks', action: 'Approve checks', checks: ['Owner verified', 'Docs updated'], question: 'Mark these checks as met and continue?' });
+  for (const message of [reason, 'Checks not ruled: manual-ok (Owner verified); docs-ok (Docs updated)']) {
+    expect(sliceStatusOf({ state: 'active', hold: { ...hold('owner_requested'), reason: message } }))
+      .toMatchObject({ kind: 'waiting_owner', label: 'Needs your sign-off', signOff });
+  }
+  expect(sliceStatusOf({ state: 'active', hold: { ...hold('needs_decision'), reason } })).not.toHaveProperty('signOff');
+  for (const [mode, heading, next] of [
+    ['direct', 'Confirm checks before merging', 'merge into the target branch'],
+    ['milestone_branch', 'Confirm checks before merging', 'merge into the milestone branch'],
+    ['pull_request', 'Confirm checks before opening a pull request', 'open a pull request'],
+    ['pr_fix', 'Confirm checks before updating the pull request', 'update the pull request'],
+  ] as const) {
+    expect(checkSignOff(reason, mode)).toEqual({ ...signOff, heading, question: `Mark these checks as met and ${next}?` });
+  }
   // A preflight hold on a queued slice carries queued: true and its hold reason.
   expect(sliceStatusOf({ state: 'queued', hold: { code: 'no_model', reason: 'Configure a coder model', since: 1 } })).toEqual({
     kind: 'waiting_owner', label: 'No model', code: 'no_model', reason: 'Configure a coder model', queued: true,

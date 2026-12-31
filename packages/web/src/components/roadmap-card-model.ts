@@ -222,15 +222,10 @@ export function stepTitle(name: string, type: string | undefined, checksOff: boo
   return stepLabel(name);
 }
 
-export const SIGNOFF_WORD = 'Needs your sign-off';
+export { SIGNOFF_WORD } from '@relay-v3/contract';
 
-/** How the engine's sign-off hold reason starts: the current wording, then the one older stored holds carry. */
-export const CHECKS_SIGNOFF_PREFIXES = ['Confirm these checks before merging:', 'Checks not ruled:'] as const;
-
-/** Whether the slice is paused for the owner's sign-off once the merge's checks passed (an `owner_requested` hold). */
 export function isSignoffHold(status: SliceStatus): boolean {
-  return status.kind === 'waiting_owner' && status.code === 'owner_requested'
-    && CHECKS_SIGNOFF_PREFIXES.some((prefix) => status.reason.startsWith(prefix));
+  return status.kind === 'waiting_owner' && status.signOff !== undefined;
 }
 
 /**
@@ -240,12 +235,10 @@ export function isSignoffHold(status: SliceStatus): boolean {
 const CHECKS_FAILING_HOLD = /^The build (?:still )?fails (?:its tests|the project['’]s checks)\b/i;
 
 /**
- * What a slice's badge says: live merge progress in place of "Running", the sign-off pause after the merge's checks
- * passed, and "Checks still failing" for a merge held on failing tests.
+ * What a slice's badge says: live merge progress in place of "Running" and "Checks still failing" for a merge held on failing tests.
  */
 export function statusWords(status: SliceStatus, mergeActivity?: MergeActivity): string {
   if (status.kind === 'building' && mergeActivity !== undefined) return mergeActivityLabel(mergeActivity);
-  if (isSignoffHold(status)) return SIGNOFF_WORD;
   return status.kind === 'waiting_owner' && status.code === 'merge_failed' && CHECKS_FAILING_HOLD.test(status.reason)
     ? 'Checks still failing' : status.label;
 }

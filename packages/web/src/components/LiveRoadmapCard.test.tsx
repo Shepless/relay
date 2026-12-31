@@ -139,7 +139,7 @@ test('a read-only card follows its slice through the slot queue but offers no de
   expect(button(/^Put back$/)).toBeDefined();
 });
 
-test('a merging card says its live merge phase and "Checks off"; a sign-off pause is amber with one tap to confirm and merge', async () => {
+test('a merging card says its live merge phase and "Checks off"; a sign-off pause is amber with one tap on "Approve checks"', async () => {
   const card = renderOnWire(<LiveRoadmapCard projectId="p1" items={[item(1, [], [sliceChange(1, 1)])]} onOpenSlice={() => undefined} onOpenRoadmap={() => undefined} />);
   const built = { name: 'build', type: 'agent', status: 'succeeded' } as const;
   const steps = [built, { name: 'merge', type: 'merge', status: 'running' } as const];
@@ -163,6 +163,6 @@ test('a merging card says its live merge phase and "Checks off"; a sign-off paus
   expect(head()).toContain('Needs your sign-off');
   expect(all('[aria-label]').map((each) => each.getAttribute('aria-label')).filter((label) => label?.startsWith('Check & merge')))
     .toEqual(['Check & merge · Needs your sign-off · Checks passed']);
-  await click(/^Confirm and merge$/);
+  await click(/^Approve checks$/);
   expect(card.calls('pipeline.resolve')).toEqual([{ sliceId: sid(1), of: 'failure', settle: 'accept' }]);
 });
