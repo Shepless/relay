@@ -10,6 +10,7 @@ import { InboxHeadStore } from './inbox-head';
 import { IntegrationsStore } from './integrations';
 import { Leases } from './leases';
 import { McpServersStore } from './mcp-servers';
+import { PendingHandoffs } from './pending-handoffs';
 import { Previews } from './previews';
 import { Projects } from './projects';
 import { PushSubscriptions } from './push-subscriptions';
@@ -24,6 +25,7 @@ import { Workflows } from './workflows';
 /** `global.db`, the host-wide control plane `relay-server` alone owns: one typed part per table. */
 export class GlobalStore {
   readonly projects: Projects;
+  readonly pendingHandoffs: PendingHandoffs;
   readonly previews: Previews;
   readonly subscriptions: SubscriptionsStore;
   readonly githubPulls: GithubPullsStore;
@@ -45,6 +47,7 @@ export class GlobalStore {
   /** `now` is the clock for stored times and lease expiry, in epoch milliseconds. */
   constructor(conn: SqlConnection, now: () => number = Date.now) {
     this.projects = new Projects(conn, now);
+    this.pendingHandoffs = new PendingHandoffs(conn, now);
     this.previews = new Previews(conn);
     this.subscriptions = new SubscriptionsStore(conn, now);
     this.githubPulls = new GithubPullsStore(conn, now);
