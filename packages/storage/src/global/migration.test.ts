@@ -6,6 +6,15 @@ import { afterEach, expect, test } from 'vitest';
 import { GLOBAL_MIGRATIONS, migrate, openGlobalStore } from '../index';
 import { migratedGlobalDb, plainConnection, storeAt } from './fixture';
 
+const readStandards = 'SELECT position, do_text, dont_text FROM engineering_standards WHERE position >= 0 ORDER BY position';
+const defaults = [
+  [0, 'Keep one source for each fact.', 'Store the same fact twice.'],
+  [1, 'Use public interfaces.', 'Reach into module internals.'],
+  [2, 'Reuse existing helpers.', 'Copy logic between features.'],
+  [3, 'Remove unused files and exports.', 'Leave dead code behind.'],
+  [4, 'Page results at the source.', 'Load all rows to count them.'],
+].map(([position, do_text, dont_text]) => ({ position, do_text, dont_text }));
+
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -13,11 +22,25 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   dir = mkdtempSync(join(tmpdir(), 'relay-global-'));
   const path = join(dir, 'global.db');
 
-  openGlobalStore(path).conn.db.close();
+  const fresh = openGlobalStore(path).conn.db;
+  expect(fresh.prepare(readStandards).all()).toEqual(defaults);
+  fresh.exec("UPDATE engineering_standards SET do_text = 'Edited' WHERE position = 0; UPDATE settings SET standards_rev = 1");
+  fresh.close();
   const { conn } = openGlobalStore(path); // reopening applies nothing and keeps the one settings row
   expect(migrate(conn, GLOBAL_MIGRATIONS)).toBe(0);
 
   const { db } = conn;
+  expect(db.prepare(readStandards).all()).toEqual([{ ...defaults[0], do_text: 'Edited' }, ...defaults.slice(1)]);
+  expect(db.prepare('SELECT standards_rev FROM settings').get()).toEqual({ standards_rev: 1 });
+  expect(db.prepare(`EXPLAIN QUERY PLAN ${readStandards}`).get()?.['detail']).toMatch(/^SEARCH engineering_standards USING INTEGER PRIMARY KEY/);
+  expect(() => db.exec('UPDATE settings SET standards_rev = -1')).toThrow(/CHECK/);
+  const insert = db.prepare('INSERT INTO engineering_standards VALUES (?, ?, ?)');
+  expect(() => insert.run(-1, 'a', 'b')).toThrow(/CHECK/);
+  expect(() => insert.run(5, ' ', 'b')).toThrow(/CHECK/);
+  expect(() => insert.run(5, 'a', '')).toThrow(/CHECK/);
+  expect(() => insert.run(5, 'a\nb', 'b')).toThrow(/CHECK/);
+  expect(() => insert.run(5, 'a', 'é'.repeat(513))).toThrow(/CHECK/);
+
   expect(db.prepare('SELECT version, name FROM schema_migrations').all()).toEqual([
     { version: 1, name: 'initial' },
     { version: 2, name: 'unified_workflows' },
@@ -76,6 +99,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 55, name: 'pending_handoffs' },
     { version: 56, name: 'github_pulls_active' },
     { version: 57, name: 'github_pulls_linked' },
+    { version: 58, name: 'engineering_standards' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -85,7 +109,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   const tables = db.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
   expect(tables).toEqual(
     [
-      'agents', 'concurrency_leases', 'github_project_repos', 'github_pulls', 'github_webhooks', 'host_access', 'host_inbox_state', 'inbox_head', 'inbox_head_meta', 'integration_connections', 'mcp_oauth', 'mcp_server_secrets', 'mcp_servers', 'pending_handoffs', 'previews', 'project_mcp_servers', 'projects', 'push_subscriptions', 'revoked_sessions', 'schema_migrations', 'settings',
+      'agents', 'concurrency_leases', 'engineering_standards', 'github_project_repos', 'github_pulls', 'github_webhooks', 'host_access', 'host_inbox_state', 'inbox_head', 'inbox_head_meta', 'integration_connections', 'mcp_oauth', 'mcp_server_secrets', 'mcp_servers', 'pending_handoffs', 'previews', 'project_mcp_servers', 'projects', 'push_subscriptions', 'revoked_sessions', 'schema_migrations', 'settings',
       'subscription_quota_windows', 'subscription_secrets', 'subscriptions', 'token_usage_daily', 'token_usage_inflight_turns', 'token_usage_watermarks', 'trigger_wake_hints', 'worker_projects', 'workers', 'workflow_step_models', 'workflow_steps', 'workflows',
     ].map((name) => ({ name, strict: 1 })),
   );
@@ -653,7 +677,13 @@ test('migration 038 keeps a host\'s settings and adds a Deep Code Reader model t
   db.exec("UPDATE settings SET theme = 'ash', architecture_deep_model_runner = 'claude', architecture_deep_model_model = 'opus'");
   const before = db.prepare('SELECT * FROM settings').get();
 
-  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+  const conn = plainConnection(db);
+  migrate(conn, GLOBAL_MIGRATIONS.slice(0, 57));
+  expect(migrate(conn, GLOBAL_MIGRATIONS.slice(0, 58))).toBe(1);
+  expect(db.prepare(readStandards).all()).toEqual(defaults);
+  db.exec('DELETE FROM engineering_standards');
+  migrate(conn, GLOBAL_MIGRATIONS);
+  expect(db.prepare(readStandards).all()).toEqual([]);
   expect(db.prepare('SELECT * FROM settings').get()).toEqual({
     ...before,
     architecture_reader_model_runner: null, architecture_reader_model_model: null,
@@ -661,6 +691,7 @@ test('migration 038 keeps a host\'s settings and adds a Deep Code Reader model t
     notify_inbox_json: '{}',
     local_labels_json: '[]',
     local_ignored_tools_json: '[]',
+    standards_rev: 0,
   });
 
   const { settings } = storeAt(db, { now: 1 });
