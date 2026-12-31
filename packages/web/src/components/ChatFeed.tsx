@@ -487,7 +487,7 @@ const finished = (meta: TurnMeta | undefined): boolean => meta !== undefined && 
  */
 function offersFor(exchange: Exchange | undefined, turns: ReadonlyMap<number, TurnMeta>, running: boolean, actions: TurnActions): Offers | null {
   const prompt = exchange?.prompt ?? null;
-  if (exchange === undefined || running || exchange.streaming || prompt === null || prompt.turnId === null) return null;
+  if (exchange === undefined || running || exchange.streaming || prompt === null || prompt.turnId === null || prompt.answers?.length) return null;
   const turnId = currentTurn(exchange.items, prompt.turnId, turns);
   const meta = turns.get(turnId);
   if (meta?.replacedKind != null) return null;
@@ -593,9 +593,7 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
     <article className="flex min-w-0 flex-col gap-[22px]">
       {prompt !== null && (
         <Prompt
-          text={prompt.text}
-          attachments={prompt.attachments}
-          mentions={prompt.mentions}
+          message={prompt}
           roadmap={context.readOnly ? null : context.roadmap}
           fileUrl={context.actions.fileUrl}
           onOpenAttachment={context.openAttachment}
@@ -717,10 +715,7 @@ function QuietAction({ label, icon, onClick }: { readonly label: string; readonl
 }
 
 interface PromptProps {
-  readonly text: string;
-  readonly attachments: readonly string[];
-  /** The roadmap items it `@`-named: their labels in the text are pills. */
-  readonly mentions: readonly Mention[] | undefined;
+  readonly message: NonNullable<Exchange['prompt']>;
   /** What a pill opens; null where the feed opens nothing (a read-only transcript), whose pills only name. */
   readonly roadmap: RoadmapOpens | null;
   readonly fileUrl: (path: string) => string;
@@ -743,13 +738,15 @@ function splitAnnotationFiles(annotation: AnnotationView | null, attachments: re
 }
 
 /** The owner's message: right-aligned, with the files it carried, and Edit while it is the newest. */
-function Prompt({ text, attachments, mentions, roadmap, fileUrl, onOpenAttachment, edited, steered, highlighted, onEdit }: PromptProps) {
-  const annotation = useMemo(() => parseAnnotation(text), [text]);
+function Prompt(props: PromptProps) {
+  const { message, fileUrl, onOpenAttachment, edited, steered, highlighted, onEdit } = props;
+  const { text, attachments, answers } = message;
+  const annotation = useMemo(() => answers?.length ? null : parseAnnotation(text), [answers, text]);
   const { docked, rest } = splitAnnotationFiles(annotation, attachments);
   return (
     <div className={cn('flex min-w-0 flex-col items-end gap-1.5', edited && 'opacity-75')}>
       {annotation === null ? (
-        <PromptBubble text={text} mentions={mentions} roadmap={roadmap} highlighted={highlighted} />
+        <PromptBubble {...props} />
       ) : (
         <AnnotationCard annotation={annotation} screenshot={docked} fileUrl={fileUrl} onOpenAttachment={onOpenAttachment} className={cn(highlighted && HIGHLIGHT)} />
       )}
@@ -765,11 +762,23 @@ function Prompt({ text, attachments, mentions, roadmap, fileUrl, onOpenAttachmen
   );
 }
 
-/** The owner's plain message bubble, its `@` labels drawn as pills. */
-function PromptBubble({ text, mentions, roadmap, highlighted }: Pick<PromptProps, 'text' | 'mentions' | 'roadmap' | 'highlighted'>) {
+function PromptBubble({ message, roadmap, highlighted, fileUrl, onOpenAttachment }: PromptProps) {
+  const { text, mentions, answers } = message;
   return (
     <div className={cn('max-w-[94%] min-w-0 rounded-[18px] bg-secondary px-3.5 py-[7px] md:max-w-[91%] body whitespace-pre-wrap', WRAP, highlighted && HIGHLIGHT)}>
-      {mentions === undefined || mentions.length === 0
+      {answers?.length ? (
+        <dl className="m-0 flex flex-col gap-2">
+          {answers.map(({ question, answer, files }, index) => (
+            <div key={index} className="flex min-w-0 flex-col gap-0.5">
+              <dt className="text-xs font-medium text-muted-foreground">{question}</dt>
+              <dd className="m-0">
+                {answer}
+                {files && files.length > 0 && <SentAttachments paths={files} fileUrl={fileUrl} onOpen={onOpenAttachment} />}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : mentions === undefined || mentions.length === 0
         ? text
         : mentionSpans(text, mentions).map((span, index) => (typeof span === 'string' ? span : <MentionPill key={index} mention={span.mention} label={span.label} roadmap={roadmap} />))}
     </div>

@@ -46,9 +46,11 @@ export interface HomeInbox {
 const inScope = (scope: HomeScope, projectId: string | null): boolean =>
   projectId === null || scope === 'all' || (scope !== 'host' && projectId === scope.projectId);
 
-function hostRows<T extends { readonly projectId?: string }>(scope: HomeScope, entries: readonly T[] = []) {
+export type InboxProject = Pick<HomeRow, 'project' | 'iconUrl'>;
+
+function hostRows<T extends { readonly projectId?: string }>(scope: HomeScope, entries: readonly T[] = [], label?: InboxProject) {
   return entries.filter((entry) => inScope(scope, entry.projectId ?? null))
-    .map(({ projectId, ...entry }) => ({ ...entry, projectId: projectId ?? null, host: true }));
+    .map(({ projectId, ...entry }) => ({ ...entry, ...(projectId === undefined ? {} : label), projectId: projectId ?? null, host: true }));
 }
 
 const isHigh = (item: InboxItem): boolean => item.priority === 'high';
@@ -98,14 +100,15 @@ export function homeInbox(inbox: GlobalInbox, projects: readonly Named[], scope:
 }
 
 /** The live first page counts older local items too. The global head never supplies local rows or counts here. */
-export function projectPanel(projectId: string, inbox: ProjectInbox | null, global: GlobalInbox | null) {
+export function projectPanel(projectId: string, inbox: ProjectInbox | null, global: GlobalInbox | null, label?: InboxProject) {
   const scope = { projectId };
-  const hosted = hostRows(scope, global?.host?.items);
+  const local = { projectId, ...label };
+  const hosted = hostRows(scope, global?.host?.items, label);
   const items = inbox?.items ?? [];
   const { high, normal, low } = inbox?.counts ?? { high: 0, normal: 0, low: 0 };
   return {
-    rows: [...items.map((item) => ({ projectId, item })), ...hosted],
-    snoozed: [...(inbox?.snoozed ?? []).map((entry) => ({ projectId, ...entry })), ...hostRows(scope, global?.host?.snoozed)],
+    rows: [...items.map((item) => ({ ...local, item })), ...hosted],
+    snoozed: [...(inbox?.snoozed ?? []).map((entry) => ({ ...local, ...entry })), ...hostRows(scope, global?.host?.snoozed, label)],
     high: high + hosted.filter(({ item }) => isHigh(item)).length,
     uncarried: Math.max(0, high + normal + low - items.length),
   };

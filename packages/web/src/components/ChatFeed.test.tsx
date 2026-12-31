@@ -133,6 +133,25 @@ const atBottom = () => scroller().scrollTop === scroller().scrollHeight;
 const scrollTop = (top: number) => act(() => void ((scroller().scrollTop = top), scroller().dispatchEvent(new Event('scroll'))));
 const chat = (length: number) => Array.from({ length }, (_, index) => (index % 2 === 0 ? owner(index + 1, `ask ${index}`) : answer(index + 1, `reply ${index}`)));
 afterEach(() => { document.body.innerHTML = ''; vi.unstubAllGlobals(); });
+test('card answers pair each question with its answer and files above the reply without Edit or Retry', () => {
+  const prompt: ChatItem = {
+    kind: 'user_message', ...base(1), source: 'owner', text: 'Answer: raw payload', attachments: [],
+    answers: [{ question: 'Which day?', answer: 'Friday' }, { question: 'What time?', answer: 'Noon', files: ['uploads/agenda.pdf'] }],
+  };
+  const meta: TurnMeta = {
+    turnId: 1, runner: 'claude', model: 'opus', effort: null, state: 'done', startedAt: null, endedAt: null, activeMs: 0, waitMs: 0,
+    inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, contextUsed: null, contextSize: null,
+    telemetryQuality: 'full', replacedKind: null, supersedesTurnId: null,
+  };
+  const root = render([prompt, answer(2, 'Scheduled.')], fakeActions(), undefined, {
+    turns: new Map([[1, meta]]), turnActions: { edit: vi.fn(), retry: vi.fn() },
+  });
+  expect(document.body.textContent).toMatch(/Which day\?Friday.*What time\?Noon.*Scheduled\./);
+  expect(document.body.textContent).not.toMatch(/Answer:|Edit|Retry/);
+  expect(document.querySelector('[aria-label="Open agenda.pdf"]')).not.toBeNull();
+  act(() => root.unmount());
+});
+
 test('a reply batches distinct file checks and opens only existing references at their line', async () => {
   const filesExist = vi.fn<ChatActions['filesExist']>().mockResolvedValue(['src/app.ts']);
   const body = Array.from({ length: 50 }, (_, index) => `line ${index + 1}`).join('\n');

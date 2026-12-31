@@ -1,4 +1,4 @@
-import { GITHUB_ALERT_KINDS, type GlobalInbox, type InboxItem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { GITHUB_ALERT_KINDS, inboxSenderOf, type GlobalInbox, type InboxItem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
 import { useTransport, useView } from '../transport/react';
@@ -244,8 +244,12 @@ export function useInboxActions(onNavigate?: () => void) {
       else open(target, item);
     },
     /** A card answered where it is listed; an answer cannot be taken back. */
-    answered(target: InboxTarget, item: InboxItem) {
+    answered(target: InboxTarget, item: InboxItem, answerSummary: string) {
       move(moveKey(target, item), GONE);
+      socket.pushToast({
+        tone: 'success', title: `Sent to ${inboxSenderOf(item).label}`, body: answerSummary,
+        ...(item.sessionId === undefined ? {} : { action: { label: 'Open chat', run: () => open(target, item) } }),
+      });
     },
     bringBack: (target: InboxTarget, item: InboxItem) => restore(target, item, () => snoozing(target, item)),
     done(target: InboxTarget, item: InboxItem) {

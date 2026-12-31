@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import type { InboxItem } from '@relay-v3/contract';
+import { PARITY_HOST, PARITY_LIVE } from '@relay-v3/contract/testing';
 import { act, useState, type ComponentProps } from 'react';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { useInboxActions } from './inbox-actions';
+import { LeadActivity } from './LeadRail';
 import { InboxPanel } from './InboxPanel';
 
 const SESSION = '00000000-0000-4000-8000-000000000001' as NonNullable<InboxItem['sessionId']>;
@@ -31,6 +33,64 @@ const titles = () => Array.from(document.querySelectorAll('h4'), (each) => each.
 const pressed = () => Array.from(document.querySelectorAll('[aria-label="Inbox type"] [aria-pressed="true"]'), (each) => each.textContent);
 
 afterEach(unmountPages);
+
+test('Inbox rows identify the sender and keep it beside the project and badge while reading', async () => {
+  const sources: [Pick<InboxItem, 'kind' | 'paired'>, string][] = [
+    [{ kind: 'question' }, 'Lead'], [{ kind: 'chat', paired: true }, 'Worktree'],
+    [{ kind: 'slice' }, 'Build'], [{ kind: 'playbook' }, 'Playbook'],
+    [{ kind: 'release' }, 'Release'], [{ kind: 'worker_join' }, 'Worker'],
+    [{ kind: 'sign_in' }, 'Host'], [{ kind: 'github_review' }, 'GitHub · PR #42'],
+  ];
+  renderOnWire(<Panel />);
+  const rows = sources.map(([source]) => ({
+    projectId: 'p1', project: 'Atlas', item: item(source.kind, { ...source, subtitle: '' }),
+    ...(source.kind === 'github_review' ? { prNumber: 42 } : {}),
+  }));
+  await act(async () => report({ rows, snoozed: [] }));
+  for (const [source, sender] of sources) {
+    const row = document.querySelector(`[aria-label="Open: ${source.kind}"]`)?.closest('[data-item]');
+    expect(row?.textContent).toContain(`From ${sender}`);
+  }
+  await press('Open: github_review');
+  const reading = document.querySelector('[aria-label="Reading"]')?.textContent;
+  for (const label of ['From GitHub · PR #42', 'Atlas', 'Report ready']) expect(reading).toContain(label);
+});
+
+test('the project Inbox keeps its name and icon while reading, paging and viewing snoozed items', async () => {
+  const noop = () => undefined;
+  const previous = window.location.hash;
+  window.location.hash = '#/p/p1/lead?panel=inbox';
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener: noop, removeEventListener: noop }));
+  try {
+    const wire = renderOnWire(<LeadActivity projectId="p1" open onOpenChange={noop} runningAgents={[]} leadChats={[]}
+      onOpenSlice={noop} onViewCode={noop} onOpenAgent={noop} onOpenMessage={noop} onOpenPlaybook={noop} />);
+    await wire.show('projects', { projects: [{ projectId: 'p1', path: '/repo', engine: 'active', iconUrl: '/atlas.png',
+      summary: { title: 'Atlas', active: 0, queued: 0, releaseReady: 0, updatedAt: 0 } }] });
+    await wire.show('inbox', PARITY_LIVE);
+    await wire.show('globalInbox', { projects: [], host: PARITY_HOST });
+    const row = (title: string) => document.querySelector(`[aria-label="Open: ${title}"]`)?.closest('[data-item]');
+    const checkProject = (element: Element | null | undefined) => {
+      expect(element?.textContent).toContain('Atlas');
+      expect(element?.querySelector('img')?.getAttribute('src')).toBe('/atlas.png');
+    };
+    expect(row('box wants to join as a worker')?.textContent).toContain('From Worker');
+    expect(row('box wants to join as a worker')?.textContent).not.toContain('Atlas');
+    const title = PARITY_LIVE.items[0]!.title;
+    checkProject(row(title));
+    await press(`Open: ${title}`);
+    checkProject(document.querySelector('[aria-label="Reading"]'));
+    await press('Inbox');
+    await press('Show older questions');
+    await wire.show('inbox', { ...PARITY_LIVE, items: [ASK], more: [], snoozed: [] });
+    checkProject(row('Any day?'));
+    await press('Snoozed3');
+    checkProject(row(PARITY_LIVE.snoozed[0]!.item.title));
+  } finally {
+    unmountPages();
+    vi.unstubAllGlobals();
+    window.location.hash = previous;
+  }
+});
 
 test('what waits is one flat list newest first, narrowed by type, under Needs you and Snoozed, with no Done or Clear all', async () => {
   const held = item('Held', { badge: 'Held build', alertKey: 'highHeldBuild', occurredAt: 3 });
@@ -70,7 +130,12 @@ test('what is snoozed, dismissed or answered moves at once with live counts, and
   await wire.answer('chat.transcript', { items: [card], turnMeta: [], queued: [], more: false, hasMoreBefore: false, hasMoreAfter: false, oldestOrdinal: 1, newestOrdinal: 1 });
   expect(document.body.textContent).toContain('Weekends included.');
   await press('Yes');
+  expect(wire.socket.toasts.get().some(toast => toast.title === 'Sent to Lead')).toBe(false);
   await wire.answer('chat.send', { ok: true });
+  const confirmation = wire.socket.toasts.get().at(-1)!;
+  expect(confirmation).toMatchObject({ title: 'Sent to Lead', body: 'Yes', action: { label: 'Open chat' } });
+  await act(async () => confirmation.action!.run());
+  expect(window.location.hash).toBe(`#/p/p1/lead?chat=${SESSION}`);
   expect(tabs()).toEqual(['Needs you', 'Snoozed1']);
   expect(document.body.textContent).toContain('All caught up');
 });

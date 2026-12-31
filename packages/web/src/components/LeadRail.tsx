@@ -11,7 +11,7 @@ import { OlderItems } from './InboxOlder';
 import { HighCount } from './relay/Badge';
 import { InboxPanel, type InboxView } from './InboxPanel';
 import type { InboxRowData } from './InboxRow';
-import { projectPanel } from './home/global-inbox-model';
+import { projectPanel, titleOf } from './home/global-inbox-model';
 import { messageTargetOf } from './inbox-model';
 import type { RunningAgent } from './lead-chat-state';
 import { EmptyState } from './relay/Panel';
@@ -247,10 +247,14 @@ function useRailInbox(projectId: string) {
   const host = useView(GLOBAL_INBOX_VIEW);
   const inbox = entry.status === 'ready' ? entry.value : null;
   const global = useLastReady(host);
-  const panel = useMemo(() => projectPanel(projectId, inbox, global), [projectId, inbox, global]);
+  const project = useLastReady(useView({ name: 'projects' }))?.projects.find(each => each.projectId === projectId);
+  const label = useMemo(() => ({
+    project: project ? titleOf(project) : projectId, iconUrl: project?.iconUrl ?? null,
+  }), [project, projectId]);
+  const panel = useMemo(() => projectPanel(projectId, inbox, global, label), [projectId, inbox, global, label]);
   const failed = entry.status === 'error' ? entry : host.status === 'error' ? host : null;
   const retry = useRetryView(failed === host ? GLOBAL_INBOX_VIEW : view);
-  return { inbox, panel, high: panel.high, error: failed?.message ?? null, retry };
+  return { inbox, panel, label, high: panel.high, error: failed?.message ?? null, retry };
 }
 
 function RunningCount({ count }: { readonly count: number }) {
@@ -338,14 +342,14 @@ interface InboxTabProps extends LeadRailProps {
   readonly actions: InboxActions;
 }
 
-function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { inbox, panel, error, retry }, actions }: InboxTabProps) {
+function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { inbox, panel, label, error, retry }, actions }: InboxTabProps) {
   const jumpOf = ({ item }: InboxRowData) => {
     const target = messageTargetOf(item);
     if (target === null || !leadChats.some((chat) => chat.sessionId === target.sessionId)) return undefined;
     return () => onOpenMessage(target.sessionId, target.ordinal);
   };
   const shown = withPlaybooks(actions, onOpenPlaybook);
-  const older = (view: InboxView) => <OlderItems projectId={projectId} cursors={olderCursors(inbox?.more ?? [], view)} actions={shown} />;
+  const older = (view: InboxView) => <OlderItems projectId={projectId} label={label} cursors={olderCursors(inbox?.more ?? [], view)} actions={shown} />;
   return (
     <div className="flex min-h-full flex-1 flex-col p-1">
       <InboxPanel rows={panel.rows} snoozed={panel.snoozed} uncarried={panel.uncarried} actions={shown} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />

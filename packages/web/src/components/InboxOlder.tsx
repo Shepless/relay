@@ -1,6 +1,7 @@
 import type { InboxCursor, ProjectInbox } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { useLastReady, useRetryView, useView } from '../transport/react';
+import type { InboxProject } from './home/global-inbox-model';
 import { useReportedRows, type InboxActions } from './inbox-actions';
 import { olderLabel } from './inbox-model';
 import { InboxRow } from './InboxRow';
@@ -10,6 +11,7 @@ import { FlatList } from './relay/Panel';
 
 interface OlderProps {
   readonly projectId: string;
+  readonly label: InboxProject;
   readonly actions: InboxActions;
 }
 
@@ -41,7 +43,7 @@ interface PageProps extends OlderProps {
   readonly next: (after: InboxCursor) => void;
 }
 
-function OlderPage({ projectId, cursor, actions, previous, next }: PageProps) {
+function OlderPage({ projectId, label, cursor, actions, previous, next }: PageProps) {
   const view = { name: 'inbox', projectId, after: cursor } as const;
   const entry = useView(view);
   const retry = useRetryView(view);
@@ -57,7 +59,7 @@ function OlderPage({ projectId, cursor, actions, previous, next }: PageProps) {
           <Button variant="outline" size="sm" icon="rotate-cw" onClick={retry}>Retry</Button>
         </div>
       )}
-      {inbox !== null ? <PageRows projectId={projectId} inbox={inbox} actions={actions} />
+      {inbox !== null ? <PageRows projectId={projectId} label={label} inbox={inbox} actions={actions} />
         : entry.status !== 'error' && <Skeleton aria-label="Loading older items" className="h-12 w-3/5" />}
       <div className="flex flex-wrap gap-2">
         <Button variant="ghost" size="sm" onClick={previous}>Previous</Button>
@@ -67,7 +69,7 @@ function OlderPage({ projectId, cursor, actions, previous, next }: PageProps) {
   );
 }
 
-function PageRows({ projectId, inbox, actions }: OlderProps & { readonly inbox: ProjectInbox }) {
+function PageRows({ projectId, label, inbox, actions }: OlderProps & { readonly inbox: ProjectInbox }) {
   const rows = [
     ...inbox.snoozed.map(({ item, until }) => ({ item, state: { view: 'snoozed', until } as const })),
     ...inbox.items.map((item) => ({ item, state: undefined })),
@@ -76,7 +78,7 @@ function PageRows({ projectId, inbox, actions }: OlderProps & { readonly inbox: 
   return (
     <FlatList aria-label="Older">
       {rows.map(({ item, state }) => (
-        <InboxRow key={`${item.kind}:${item.entityId}`} row={{ projectId, item }} actions={actions} {...(state && { state })} />
+        <InboxRow key={`${item.kind}:${item.entityId}`} row={{ projectId, ...label, item }} actions={actions} {...(state && { state })} />
       ))}
     </FlatList>
   );

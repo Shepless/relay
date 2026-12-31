@@ -1,4 +1,4 @@
-import { canDismiss, compareInboxItems, type GlobalInbox, type InboxItem } from '@relay-v3/contract';
+import { canDismiss, compareInboxItems, inboxSenderOf, type GlobalInbox, type InboxItem } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { InboxAttachmentSheet } from './InboxAttachmentSheet';
@@ -50,10 +50,11 @@ function UnreadDot({ row: { item }, state }: PartProps) {
   return <span aria-label="Unread" role="img" className="size-1.5 shrink-0 rounded-full bg-primary" />;
 }
 
-/** Project and alert type stay visible even when the subject is clipped. */
-function Tags({ row: { item, project, iconUrl, projectId }, message }: PartProps) {
+/** Sender, project and alert type stay visible even when the subject is clipped. */
+function Tags({ row: { item, project, iconUrl, projectId, prNumber }, message }: PartProps) {
   return (
     <>
+      <span className="text-xs font-semibold text-foreground">From {inboxSenderOf({ ...item, prNumber }).label}</span>
       {project !== undefined && (
         <span data-project className="inline-flex max-w-32 min-w-0 items-center gap-1 font-medium">
           {message && projectId === null ? <Icon name="server" size={14} /> : <Monogram name={project} iconUrl={iconUrl ?? null} />}
@@ -172,7 +173,7 @@ function Answering({ row, actions, cardId }: { readonly row: InboxRowData; reado
   if (cardId === null || projectId === null) return null;
   return (
     <div className="relative min-w-0">
-      <InlineAnswer projectId={projectId} item={item} cardId={cardId} onAnswered={() => actions.answered(row, item)} />
+      <InlineAnswer projectId={projectId} item={item} cardId={cardId} onAnswered={(summary) => actions.answered(row, item, summary)} />
     </div>
   );
 }
@@ -234,12 +235,12 @@ function Mail(props: BodyProps & { back: (() => void) | undefined }) {
   );
 }
 
-/** Two lines at every width, with what brings it back beside both. */
+/** Let the sender and return time wrap beside the action on narrow screens. */
 function SnoozedBody({ row, actions, state, message }: BodyProps) {
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1">
       <Title row={row} state={state} message={message} clip />
-      <div className={cn('row-start-2 flex min-w-0 items-center gap-1.5 text-[11px]', THROUGH)}>
+      <div className={cn('row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]', THROUGH)}>
         <Tags row={row} state={state} message={message} />
         <p className="m-0 min-w-24 flex-1 truncate text-xs text-muted-foreground tabular-nums">{row.stale && <Stale />}{row.stale && ' · '}{detailOf(row.item, state)}</p>
       </div>
