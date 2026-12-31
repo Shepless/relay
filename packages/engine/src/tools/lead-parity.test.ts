@@ -11,9 +11,11 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { tempRepo } from '../git/fixture';
+import { tempRepo, testWorktrees } from '../git/fixture';
 import { ReminderEngine } from '../pipeline/reminders';
-import { externalHandlers } from '../sources/external-handlers';
+import { ProjectIntegrationsStore } from '../integrations/registry';
+import { projectSources } from '../integrations/sources';
+import { testProject } from '../pipeline/fixture';
 import type { Snapshots } from '../views/session';
 import { composeTools } from './actions';
 import { externalTools } from './external-tools';
@@ -1061,13 +1063,36 @@ test('a slice\'s builder ticks its plan\'s tasks; a task the plan lacks is refus
   expect(parity.conn.prepare('SELECT position, done FROM slice_checklist WHERE slice_id = ? ORDER BY position').all(S1)).toEqual([{ position: 1, done: 0 }, { position: 2, done: 1 }]);
 });
 
-test('the webhook ops forward the matching host call and answer its status alike from the UI endpoint and Lead\'s tools', async () => {
+test('unified-work-source-ui: Lead and the UI share backlog changes and failures, and webhooks stay independent', async () => {
   const status = { repo: 'cli/cli', state: 'verified', instant: true, problem: null, detail: null, webhookUrl: 'https://r.example.com/api/webhooks/github', bypassPath: '/api/webhooks/github', hookId: 1, lastDeliveryAt: 1, lastSyncAt: 1, lastResponseCode: 200, sharedProjects: 1 } as const;
   const host: unknown[] = [];
-  // GitHub and the pull list are never reached by a webhook op
-  const handlers = externalHandlers({} as never, {} as never, (input) => (host.push(input), Promise.resolve(status)));
+  const conn = testProject();
+  cleanups.push(() => conn.db.close());
+  const store = new ProjectIntegrationsStore(conn);
+  const unexpected = (): never => { throw new Error('Settings must not start work or contact GitHub'); };
+  const bridge = new HostBridge((message) => {
+    if (message.type !== 'host.call' || message.call.name !== 'host.github.webhook') return unexpected();
+    host.push(message.call.input);
+    bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output: status } });
+  });
+  const { external: handlers, work } = projectSources(conn, store, {
+    bridge, worktrees: testWorktrees(conn, '', ''), repoDir: '', recordsDir: '', projectId: 'p', mainBranch: () => 'main',
+    now: () => 1, starter: { start: unexpected, startPair: unexpected }, chats: { open: unexpected }, kick: unexpected, run: unexpected,
+  });
   const tools = composeTools(externalTools(handlers));
   const caller = { role: 'lead', sessionId: LEAD, dispatchId: null } as never;
+  const ui = handlers['external.items'];
+  const read = () => tools.external_read!({ action: 'settings' }, caller);
+  const github = await ui({ op: 'settings_set', workSource: 'github', githubIssueFilter: { label: 'bug' } });
+  expect(await read()).toEqual(github);
+  expect(work.capabilities()).toEqual({ ok: true, value: { edit: false } });
+  conn.db.exec("UPDATE project_integrations SET integration_key = 'jira' WHERE area = 'work'");
+  const { problem } = store.areaBinding('work');
+  expect(problem).toMatch(/jira.*not available/);
+  await expect(read()).rejects.toThrow(problem);
+  await expect(ui({ op: 'settings_get' })).rejects.toThrow(problem);
+  expect(work.capabilities()).toMatchObject({ ok: false, fault: { message: problem } });
+
   const answer = { op: 'webhook', webhook: status };
   const cases = [
     { ui: { op: 'webhook_get' }, tool: ['external_read', { action: 'webhook' }], host: { op: 'get' } },
@@ -1083,4 +1108,9 @@ test('the webhook ops forward the matching host call and answer its status alike
     expect(RPC_CATALOG['external.items'].output.parse(fromUi)).toEqual(answer);
     expect(fromLead).toEqual(fromUi);
   }
+
+  const recovered = await tools.external!({ action: 'set_settings', workSource: 'local', githubPrAlerts: false }, caller);
+  expect(recovered).toEqual({ op: 'settings', settings: { workSource: 'local', githubPrAlerts: false, githubIssueFilter: { label: 'bug' } } });
+  expect(await ui({ op: 'settings_get' })).toEqual(recovered);
+  expect(work.capabilities()).toEqual({ ok: true, value: { edit: true } });
 });

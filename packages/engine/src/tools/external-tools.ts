@@ -14,7 +14,7 @@ const given = (args: Args, ...keys: readonly string[]): Record<string, unknown> 
 
 /** `args` as an `external.items` call of `op`; the procedure refuses anything it does not take. */
 const items = (procedures: Procedures, op: RpcInput<'external.items'>['op'], args: Args, ...keys: readonly string[]) =>
-  procedures['external.items'](RPC_CATALOG['external.items'].input.parse({ op, ...given(args, ...keys) }));
+  procedures['external.items'](RPC_CATALOG['external.items'].input.parse({ ...(keys.length ? given(args, ...keys) : args), op }));
 
 export function externalTools(procedures: Procedures): ToolParts {
   return {
@@ -27,7 +27,8 @@ export function externalTools(procedures: Procedures): ToolParts {
       links: (args) => items(procedures, 'links', args, 'sliceId', 'milestoneId', 'sessionId'),
     },
     external: {
-      set_settings: (args) => items(procedures, 'settings_set', args, 'workSource', 'githubPrAlerts', 'githubIssueFilter'),
+      // Keep source and GitHub changes in the same transaction, including recovery from an unavailable binding.
+      set_settings: (args) => items(procedures, 'settings_set', args),
       import: (args) => items(procedures, 'import', { includeOutsiderCommentIds: [], ...args }, 'requestId', 'remoteId', 'destination', 'includeOutsiderCommentIds'),
       own: (args) => items(procedures, 'own', args, 'prNumber'),
       webhook_register: () => items(procedures, 'webhook_register', {}),

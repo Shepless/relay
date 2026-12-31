@@ -25,11 +25,12 @@ type Change = Omit<Extract<RpcInput<'external.items'>, { op: 'settings_set' }>, 
 export function useGithubSettings(projectId: string) {
   const socket = useTransport();
   const send = (input: RpcInput<'external.items'>) => socket.call('external.items', input, projectId).then((answer) => {
-    if (answer.op !== 'settings') throw new Error('Unexpected answer');
+    if (answer.op !== 'settings') throw new Error(answer.op === 'fault' ? answer.fault.message : 'The work source could not be read.');
     return answer.settings;
   });
-  const remote = useRemote(() => send({ op: 'settings_get' }));
-  return { remote, save: (change: Change) => remote.run(() => send({ op: 'settings_set', ...change })) };
+  const read = () => send({ op: 'settings_get' });
+  const remote = useRemote(read);
+  return { projectId, remote, retry: () => remote.run(read, 'Could not read'), save: (change: Change) => remote.run(() => send({ op: 'settings_set', ...change })) };
 }
 export type GithubSettingsState = ReturnType<typeof useGithubSettings>;
 
@@ -151,26 +152,39 @@ function InstantAlerts({ projectId }: { readonly projectId: string }) {
   );
 }
 
+/** An unavailable saved integration rejects settings_get. The binding still names it. */
+export function WorkSourceFailure({ state }: { readonly state: GithubSettingsState }) {
+  const socket = useTransport();
+  const binding = useRemote(async () => (await socket.call('integrations.bindings', { op: 'get' }, state.projectId)).work);
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {binding.value?.problem
+        ? <p role="alert" className="small wrap-anywhere text-warning">{binding.value.problem}</p>
+        : state.remote.failed && <ErrorNote {...state.remote.failed} />}
+      <Button size="sm" disabled={state.remote.busy} onClick={() => void state.retry()}>Try again</Button>
+    </div>
+  );
+}
+
 /** General → Work: where the project's backlog comes from (saved at once), and for GitHub Issues the label and milestone filters (Save bar). */
 export function WorkSourceRows({ state, repo, report }: { readonly state: GithubSettingsState; readonly repo: string | null | undefined; readonly report: ReportSection }) {
   const { remote, save } = state;
   const { gh } = useHostTools();
-  const hint = ghHint(gh, 'import issues');
   const settings = remote.value;
-  if (settings === null) {
-    return remote.failed === null ? <Skeleton className="my-2.5 h-9 w-full" /> : <ErrorNote {...remote.failed} />;
-  }
-  const githubOff = repo == null || hint !== undefined;
+  if (settings === null && remote.failed === null) return <Skeleton className="my-2.5 h-9 w-full" />;
+  const unavailable = ghHint(gh, 'import issues') ?? (repo === undefined ? 'GitHub connection status is unavailable.' :
+    repo === null ? 'Connect a GitHub repository to import its issues.' : undefined);
+  const hint = unavailable ?? (settings?.workSource === 'github' ? `Issues from ${repo}` : 'Where new work comes from');
   return (
     <>
-      <SettingRow label="Work source" hint={settings.workSource === 'github' ? `Importing issues from ${repo ?? 'GitHub'}` : githubOff ? (repo == null ? 'Connect a GitHub repository to import its issues' : hint) : 'Where new work comes from'}>
-        <SegmentedControl size="sm" aria-label="Work source" value={settings.workSource} items={[
+      <SettingRow label="Work source" hint={hint}>
+        <SegmentedControl size="sm" aria-label="Work source" value={settings?.workSource ?? ''} items={[
           { value: 'local', label: 'Relay', disabled: remote.busy },
-          { value: 'github', label: 'GitHub Issues', disabled: remote.busy || githubOff },
+          { value: 'github', label: 'GitHub Issues', disabled: remote.busy || unavailable !== undefined },
         ]} onValueChange={(next) => (next === 'local' || next === 'github') && void save({ workSource: next })} />
       </SettingRow>
-      {settings.workSource === 'github' && <IssueFilters settings={settings} save={save} report={report} />}
-      {remote.failed !== null && <ErrorNote {...remote.failed} />}
+      {settings?.workSource === 'github' && <IssueFilters settings={settings} save={save} report={report} />}
+      {settings === null ? <WorkSourceFailure state={state} /> : remote.failed && <ErrorNote {...remote.failed} />}
     </>
   );
 }

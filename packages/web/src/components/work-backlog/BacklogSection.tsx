@@ -9,6 +9,7 @@ import { Icon } from '../relay/Icon';
 import { EmptyState, FlatList, FlatListRow, StatusRow } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { StatusBadge } from '../relay/Status';
+import { useGithubSettings, WorkSourceFailure } from '../PipelineIssuesStage';
 import { WorkBacklog } from '../WorkBacklog';
 import { ago } from '../work-index';
 import { IssueDetailPane } from './IssueDetailPane';
@@ -117,17 +118,20 @@ function GithubBacklog({ projectId }: { readonly projectId: string }) {
   );
 }
 
-/** Where the backlog comes from: the project's Work Source decides; until it answers (or if it cannot) the project's own backlog shows. */
 export function BacklogSection({ projectId }: { readonly projectId: string }) {
-  const socket = useTransport();
-  const [source, setSource] = useState<'local' | 'github'>('local');
-  useEffect(() => {
-    let current = true;
-    socket.call('external.items', { op: 'settings_get' }, projectId).then(
-      (answer) => { if (current) setSource(answer.op === 'settings' ? answer.settings.workSource : 'local'); },
-      () => { if (current) setSource('local'); },
+  return <ProjectBacklog key={projectId} projectId={projectId} />;
+}
+
+function ProjectBacklog({ projectId }: { readonly projectId: string }) {
+  const state = useGithubSettings(projectId);
+  if (state.remote.failed) {
+    return (
+      <section aria-label="Backlog" className="flex flex-col gap-2 px-4 py-3 md:px-6">
+        <h3 className="title">Backlog unavailable</h3>
+        <WorkSourceFailure state={state} />
+      </section>
     );
-    return () => { current = false; };
-  }, [socket, projectId]);
-  return source === 'github' ? <GithubBacklog projectId={projectId} /> : <WorkBacklog projectId={projectId} />;
+  }
+  // work.get resolves the binding itself. Only the GitHub-specific controls need a confirmed choice.
+  return state.remote.value?.workSource === 'github' ? <GithubBacklog projectId={projectId} /> : <WorkBacklog projectId={projectId} />;
 }

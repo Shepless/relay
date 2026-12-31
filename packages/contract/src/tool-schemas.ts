@@ -315,7 +315,7 @@ const EXTERNAL_FIELDS: Fields = {
   sliceId: text('Only the links of this slice ("links").'),
   milestoneId: text('Only the links of this milestone ("links").'),
   sessionId: text('Only the links of this pairing conversation ("links").'),
-  workSource: choice(EXTERNAL_WORK_SOURCES, 'Where the project\'s backlog lives: Relay\'s own or GitHub Issues ("set_settings").'),
+  workSource: choice(EXTERNAL_WORK_SOURCES, 'The Work binding in Project Settings. "local" selects Relay (relay-local) and "github" selects GitHub Issues.'),
   githubPrAlerts: bool('Whether GitHub pull-request alerts (failed checks, reviews, merge conflicts) reach the Inbox ("set_settings").'),
   githubIssueFilter: { description: 'The saved GitHub issue search: any of state, mine, label, milestone and text ("set_settings").', ...obj({}, {
     state: choice(['open', 'closed', 'all'], 'Which issues by state.'), mine: bool('Only issues assigned to the signed-in user.'),
@@ -726,7 +726,7 @@ const ACTION_SETS = {
       edit: { does: 'Change a connection\'s name or registry settings; its token is left as it is.', needs: ['connectionId'], takes: ['label', 'registry', 'username', 'scheme'] },
       remove: { does: 'Ask the owner to remove a connection.', needs: ['connectionId'] },
       test: { does: 'Sign in to a saved connection\'s registry, checking push access to image and to each of images when given.', needs: ['connectionId'], takes: ['image', 'images'] },
-      bindings: { does: 'Read which integration serves each Area (deployment, preview, events) of this project, how the deployment publishes, and the companion images the repository suggests (suggestedCompanions).' },
+      bindings: { does: 'Read which integration serves each Area (work, deployment, preview, events) of this project, including any problem with the saved backlog source, how the deployment publishes, and the companion images the repository suggests (suggestedCompanions).' },
       bind: {
         does: 'Bind an Area of this project to an integration. A deployment through "docker-registry" needs its connectionId; through a registry it needs registry and image.',
         needs: ['area', 'integrationKey'], takes: ['connectionId', 'mode', 'command', 'registry', 'image', 'dockerfile', 'context', 'companions', 'githubRelease'],
@@ -895,7 +895,7 @@ const ACTION_SETS = {
   external_read: {
     fields: externalFields('remoteId', 'search', 'filter', 'cursor', 'limit', 'sliceId', 'milestoneId', 'sessionId', 'refresh'),
     actions: {
-      settings: { does: 'The project\'s Work Source, whether GitHub pull-request alerts are on, and the saved GitHub issue search.' },
+      settings: { does: 'Read the Work binding, GitHub pull-request alerts and issue search. If the source is unavailable, use integration bindings to inspect the saved choice and problem.' },
       list: { does: 'One page of GitHub issues, with whether work has started from each.', takes: ['search', 'filter', 'cursor', 'limit'] },
       pulls: { does: 'One page of the repository\'s open pull requests, newest activity first, each with its checks, review, conflict state, who owns it here and, where it cannot be taken over, why.', takes: ['cursor', 'limit'] },
       webhook: { does: 'The project\'s GitHub webhook for instant pull-request alerts: its state, any problem, the webhook address and the last delivery.', takes: ['refresh'] },
@@ -906,7 +906,7 @@ const ACTION_SETS = {
   external: {
     fields: externalFields('workSource', 'githubPrAlerts', 'githubIssueFilter', 'remoteId', 'requestId', 'destination', 'includeOutsiderCommentIds', 'linkId', 'prNumber', 'alertKind', 'fingerprint', 'reaction'),
     actions: {
-      set_settings: { does: 'Change the Work Source, turn GitHub pull-request alerts on or off, or save the GitHub issue search; give at least one.', takes: ['workSource', 'githubPrAlerts', 'githubIssueFilter'] },
+      set_settings: { does: 'Set or replace the backlog source, change pull-request alerts or save the issue search. Supply at least one setting. Changes save together and omitted settings stay unchanged.', takes: ['workSource', 'githubPrAlerts', 'githubIssueFilter'] },
       import: { does: 'Start work from a GitHub issue, linked to it. The same requestId starts it once. Outside contributors\' comments are shared only when named.', needs: ['remoteId', 'requestId', 'destination'], takes: ['includeOutsiderCommentIds'] },
       own: { does: 'Own an open pull request of a teammate (or your own) so this project watches it and can fix it. Refused, with the reason, for fork, read-only, main-branch or other-base pull requests, when alerts are off or when another project owns it. Owning cannot be undone.', needs: ['prNumber'] },
       webhook_register: { does: 'Set up (or set up again) the project\'s GitHub webhook so pull-request alerts arrive instantly.' },
