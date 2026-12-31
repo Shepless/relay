@@ -85,7 +85,8 @@ function summarizeAlerts(prior: Record<string, unknown>, o: PullObservation, now
 
 // Captured before GitHub I/O and compared inside the write transaction, including links without a readable remote.
 const watchIdentity = `json_array(g.repo, g.pr_kind, g.local_id, g.adopted_at, w.repo, w.watched_since)`;
-const watchJoin = 'LEFT JOIN github_project_repos w ON w.project_id = g.project_id';
+const openWatchedPulls = `FROM github_pulls g LEFT JOIN github_project_repos w ON w.project_id = g.project_id
+  WHERE g.resolved_at IS NULL AND (w.repo IS NULL OR w.repo = g.repo)`;
 
 interface DuePull {
   readonly identity: string;
@@ -167,7 +168,7 @@ export class GithubPullsStore {
   setProjectRepo(projectId: string, repo: string | null): void {
     this.conn.transaction(() => {
       this.discardPullPages(projectId);
-      if (this.applyRepo(projectId, repo)) this.conn.changed('github_pulls', projectId);
+      if (this.applyRepo(projectId, repo, this.watchedRepo(projectId))) this.conn.changed('github_pulls', projectId);
     });
   }
 
@@ -175,12 +176,12 @@ export class GithubPullsStore {
     return this.conn.prepare('SELECT repo FROM github_project_repos WHERE project_id = ?').get(projectId)?.repo as string | undefined;
   }
 
-  private applyRepo(projectId: string, repo: string | null): boolean {
+  private applyRepo(projectId: string, repo: string | null, current: string | undefined): boolean {
     const key = repo === null ? null : repoKey(repo);
-    const current = this.watchedRepo(projectId);
-    if (key === current) return false;
     // Even resolved rows can be revived with dismissals. A different repository must start from defaults.
     const removed = this.conn.prepare('DELETE FROM github_pulls WHERE project_id = ? AND repo IS NOT ?').run(projectId, key);
+    // Older reports could restore stale links after the watch had already changed.
+    if (key === current) return Boolean(removed.changes);
     if (key !== null) {
       this.conn.prepare('INSERT OR REPLACE INTO github_project_repos (project_id, repo, watched_since) VALUES (?, ?, ?)').run(projectId, key, this.now());
     } else if (current !== undefined) {
@@ -223,8 +224,9 @@ export class GithubPullsStore {
         return;
       }
 
-      const watched = githubRepo === undefined ? this.watchedRepo(projectId) : githubRepo;
-      let changed = Number(githubRepo !== undefined && this.applyRepo(projectId, githubRepo));
+      const current = this.watchedRepo(projectId);
+      const watched = githubRepo === undefined ? current : githubRepo;
+      let changed = Number(watched !== undefined && this.applyRepo(projectId, watched, current));
       // Validate after counting the complete snapshot so stale links cannot prevent a disconnect.
       this.conn.prepare(`DELETE FROM incoming_pulls WHERE project_id = ? AND generation = ? AND (
         (? AND repo IS NOT ?) OR ((? OR instr(url, '://') > 0) AND
@@ -338,7 +340,7 @@ export class GithubPullsStore {
       .prepare(`SELECT ${watchIdentity} AS identity, g.project_id AS projectId, g.repo, g.pr_number AS prNumber, g.failures, g.ci_fingerprint AS ci, g.review_fingerprint AS review,
           g.conflict_fingerprint AS conflict, g.summary_json AS summaryJson, g.pr_kind IS NOT NULL AS linked, g.adopted_at IS NOT NULL AS adopted,
           g.last_checked_at IS NULL AS firstCheck, g.next_at = 0 AS nudged, w.watched_since AS watchedSince
-        FROM github_pulls g ${watchJoin} WHERE g.resolved_at IS NULL AND g.next_at <= ? ORDER BY g.next_at, g.project_id, g.pr_number LIMIT ?`)
+        ${openWatchedPulls} AND g.next_at <= ? ORDER BY g.next_at, g.project_id, g.pr_number LIMIT ?`)
       .all(now, limit) as unknown as (Omit<DuePull, 'linked' | 'adopted' | 'firstCheck' | 'nudged'> & { linked: number; adopted: number; firstCheck: number; nudged: number })[];
     return rows.map((r) => ({ ...r, linked: r.linked === 1, adopted: r.adopted === 1, firstCheck: r.firstCheck === 1, nudged: r.nudged === 1 }));
   }
@@ -352,7 +354,7 @@ export class GithubPullsStore {
       const prior = this.conn
         .prepare(`SELECT ${watchIdentity} AS identity, g.repo, pr_kind, sync_generation, failures, summary_json->>'state' AS state, ${alertTimes},
           ci_fingerprint AS ci, review_fingerprint AS review, conflict_fingerprint AS conflict
-          FROM github_pulls g ${watchJoin} WHERE g.project_id = ? AND pr_number = ? AND resolved_at IS NULL`)
+          ${openWatchedPulls} AND g.project_id = ? AND g.pr_number = ?`)
         .get(projectId, prNumber);
       // The engine can change the repository or unlink a pull while GitHub is answering.
       if (!prior || (opts.repo !== undefined && prior.repo !== repoKey(opts.repo)) || (opts.identity !== undefined && prior.identity !== opts.identity)) return false;
@@ -394,8 +396,8 @@ export class GithubPullsStore {
   recordFailure({ projectId, prNumber, identity }: DuePull, nextAt: number): void {
     this.conn.transaction(() => {
       const row = this.conn.prepare(`UPDATE github_pulls SET failures = failures + 1, next_at = ? WHERE rowid = (
-        SELECT g.rowid FROM github_pulls g ${watchJoin}
-        WHERE g.project_id = ? AND g.pr_number = ? AND g.resolved_at IS NULL AND ${watchIdentity} = ?)
+        SELECT g.rowid ${openWatchedPulls}
+        AND g.project_id = ? AND g.pr_number = ? AND ${watchIdentity} = ?)
         RETURNING failures`).get(nextAt, projectId, prNumber, identity);
       if (row?.failures === 1) this.conn.changed('github_pulls', pullKey(projectId, prNumber));
     });

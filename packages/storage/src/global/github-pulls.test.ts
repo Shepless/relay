@@ -255,7 +255,7 @@ test('explicit disconnect clears even reported links and announces removal once'
 });
 
 test('same-number replacement drops old ownership, dismissals and pending work and rejects late results', () => {
-  const { pulls, store, told } = setup();
+  const { pulls, store, told, db, clock } = setup();
   pulls.setProjectRepo('p1', 'o/r');
   pulls.adopt('p1', claim(1));
   pulls.syncProjectPulls('p1', [pull(1)]);
@@ -280,6 +280,21 @@ test('same-number replacement drops old ownership, dismissals and pending work a
   }]);
   pulls.recordObservation('p1', 1, seen({ ci: 'red' }));
   expect(pulls.listActiveAlerts()).toMatchObject([{ url: replacement.url, fingerprint: 'red' }]);
+
+  // Older snapshots could reinsert the previous repository's link after switching the watch.
+  pulls.syncProjectPulls('p2', [pull(2)], undefined, 'o/r');
+  pulls.recordObservation('p2', 2, seen({ ci: 'old' }));
+  db.prepare("UPDATE github_project_repos SET repo = ? WHERE project_id = 'p2'").run(repo);
+  clock.now++;
+  told();
+  expect(pulls.listDue(clock.now, 10).map(row => row.projectId)).toEqual(['p1']);
+  pulls.recordObservation('p2', 2, seen({ ci: 'late' }), { repo: 'o/r' });
+  expect(told()).toEqual([]);
+  pulls.syncProjectPulls('p2', [pull(2)], undefined, repo);
+  expect(told()).toEqual(['p2']);
+  expect(pulls.ownersOf('o/r', [2])).toEqual([]);
+  expect(pulls.listActiveAlerts('p2')).toEqual([]);
+  expect(pulls.watchedRepos()).toContainEqual({ projectId: 'p2', repo, watchedSince: 1000 });
 });
 
 test('a pull request the engine stops reporting is looked at now with its first-look and takeover facts, and a baseline review is dismissed in the same write', () => {
