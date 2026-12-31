@@ -167,7 +167,7 @@ function EditableRows({ section, entries, locked, update, move, add }: ReturnTyp
             {columns.map(([field, label]) => (
               <label key={field} className="min-w-0 flex-1 text-xs text-muted-foreground">
                 <span className={index ? 'md:sr-only' : undefined}>{label}</span>
-                <Input aria-label={label + ' ' + (index + 1)} className="bg-composer max-md:h-11" value={row[field]}
+                <Input aria-label={label + ' ' + (index + 1)} className="bg-composer" value={row[field]}
                   disabled={locked} maxLength={ENGINEERING_LIMITS.cell} aria-invalid={!row[field].trim()}
                   onChange={event => update(entries.with(index, { key, row: { ...row, [field]: event.target.value } }))} />
               </label>
