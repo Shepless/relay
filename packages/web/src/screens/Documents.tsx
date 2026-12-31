@@ -1,4 +1,4 @@
-import { recordUrlOf } from '@relay-v3/contract';
+import { recordUrlOf, type RpcInput } from '@relay-v3/contract';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFileDrop, useFilePicker } from '../components/attachments';
 import { CleanupSheet } from '../components/CleanupSheet';
@@ -76,7 +76,12 @@ function ProjectStandards({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const online = useStore(socket.connection, status => status === 'open');
   const readHost = () => socket.call('global.rules', { op: 'standards' });
-  const readProject = () => socket.call('roadmap.rules', { op: 'standards' }, projectId);
+  const projectStandards = async (input: RpcInput<'global.rules'>) => {
+    const result = await socket.call('roadmap.rules', input, projectId);
+    if (!('tokens' in result)) throw new Error('Expected project standards but received subsystem owners.');
+    return result;
+  };
+  const readProject = () => projectStandards({ op: 'standards' });
   const host = useRemote(readHost);
   const project = useRemote(readProject);
   const failed = host.failed ?? project.failed;
@@ -98,7 +103,7 @@ function ProjectStandards({ projectId }: { readonly projectId: string }) {
       {host.value && project.value ? (
         <StandardsEditor inherited={host.value.rows} saved={project.value} disabled={!online} onSave={async input => {
           try {
-            return await socket.call('roadmap.rules', { op: 'saveStandards', ...input }, projectId);
+            return await projectStandards({ op: 'saveStandards', ...input });
           } catch (error) {
             if (error instanceof RpcFailure && error.code === 'conflict') void project.run(readProject, 'Could not read project standards');
             throw error;
