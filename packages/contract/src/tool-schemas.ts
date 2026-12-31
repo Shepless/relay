@@ -100,7 +100,7 @@ const hostPosition = {
   kind: text('Item kind.'), entityId: text('Item identifier.'), occurrence: text('Current occurrence.'),
 };
 const inboxAfter: JsonSchema = {
-  type: 'object', description: 'Pass each cursor from "more" unchanged in a separate inbox call. Follow each page until its "more" is empty.',
+  type: 'object', description: 'Pass each cursor in "more" unchanged in a separate inbox call. Follow each page until its "more" is empty.',
   oneOf: [
     obj({
       source: choice(['question', 'slice', 'parkedPlaybook', 'release', 'failedPlaybook', 'urgentChat', 'snoozed'], 'Project list.'),
