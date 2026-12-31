@@ -45,3 +45,26 @@ test('project-backup-drain retries interrupted swaps and protects archived prose
   expect(restarted.read(hash)).toBe(rules);
   expect(restarted.read(existing.hash)).toBe(note);
 });
+
+test('architecture backups roll back a failed batch, release every blob and resume across pages', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'audit-backup-'));
+  const conn = openProjectDatabase(':memory:');
+  onTestFinished(() => {
+    conn.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const blobs = new BlobStore(dir);
+  const insert = conn.prepare("INSERT INTO standing_consents(key,label,value,created_at) VALUES (?,'note',?,1)");
+  const value = 'é\0'.repeat(800);
+  for (let i = 0; i < 70; i++) insert.run('archive:architecture:' + i, value + (i % 2));
+  insert.run('archive:architectureX', value);
+  conn.db.exec(`CREATE TEMP TRIGGER interrupt AFTER UPDATE ON standing_consents WHEN OLD.key='archive:architecture:10'
+    BEGIN SELECT RAISE(ABORT,'interrupted'); END`);
+  expect(() => drainStandardsBackups(conn, blobs)).toThrow('interrupted');
+  expect(sweepOrphanBlobs(conn, blobs)).toBe(2);
+  conn.db.exec('DROP TRIGGER interrupt');
+  drainStandardsBackups(conn, blobs);
+  const rows = conn.prepare("SELECT key,blob_hash FROM standing_consents WHERE blob_hash IS NOT NULL").all();
+  expect(rows).toHaveLength(70);
+  for (const row of rows) expect(blobs.read(String(row.blob_hash))).toBe(value + (Number(String(row.key).split(':').pop()) % 2));
+});
