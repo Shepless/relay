@@ -72,6 +72,10 @@ function countPages(conn: Conn, now: number, parts: Map<keyof typeof SOURCES, Pa
 const altered = ({ tables, folds }: Source, changes: Changes, cardsMoved: boolean): boolean =>
   changes.has('inbox_state') || (folds === true && cardsMoved) || tables.some((table) => changes.has(table));
 
+// A partial question list cannot rule out a change to cards beyond the page.
+const questionCardsChanged = (part: Part, before: Part | undefined): boolean =>
+  part.more !== null || !isDeepStrictEqual(part.eligible, before?.eligible);
+
 /**
  * The newest of every source, or the one page `after` names, as `draw` puts it together. It keeps what each source last
  * listed, so a commit reads again only the sources it can alter, and answers a new value only when that value differs.
@@ -103,7 +107,7 @@ function projection<V>(
         const part = SOURCES[name].read(conn, now(), after);
         parts.set(name, part);
         changed ||= part.more !== null || !isDeepStrictEqual(part, before);
-        if (name === 'question') cardsMoved ||= part.more !== null || !isDeepStrictEqual(part.eligible, before?.eligible);
+        if (name === 'question') cardsMoved ||= questionCardsChanged(part, before);
       }
       if (!changed) return current;
       const next = value();
