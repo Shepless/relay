@@ -131,7 +131,9 @@ export const INTEGRATION_PROCEDURES = {
       object({ op: literal('get') }),
       object({ op: literal('save'), binding: refine(
         object({ area, ...deploymentTarget.shape, integrationKey: oneOf(INTEGRATION_KEYS) }),
-        (binding) => integrationsForArea(binding.area).some(({ key }) => key === binding.integrationKey) ? null : 'integration does not serve this area',
+        ({ area, integrationKey }) => integrationsForArea(area).some(({ key }) => key === integrationKey)
+          ? null
+          : `${integrationKey} does not serve ${area}`,
       ) }),
       object({ op: literal('reset'), area }),
     ),
