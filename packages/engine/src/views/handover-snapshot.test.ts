@@ -43,7 +43,7 @@ test('every live, held and queued slice is carried past the rail\'s 50, held fir
 
   expect(facts.liveSlices).toHaveLength(62);
   expect(facts.liveSlices.slice(0, 3)).toMatchObject([
-    { sliceId: 'h1', status: 'Waiting for quota', holdReason: 'No quota', heldSince: 5 },
+    { sliceId: 'h1', status: 'Paused · usage limit', holdReason: 'No quota', heldSince: 5 },
     { sliceId: 'a1', status: 'Running' },
     { sliceId: 'q1', status: 'Queued', queuePosition: 1 },
   ]);

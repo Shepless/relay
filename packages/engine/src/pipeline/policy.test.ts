@@ -1,5 +1,7 @@
 import type { DispatchId, WorkflowStep } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
+import { reviewResult } from './adapters';
+import { RuntimeStore } from './runtime';
 import { holdOf, type HoldDetail } from './fsm';
 import { verdictTool } from '../tools/verdict';
 import { addSlice, scriptedAdapters, sliceRow, testProject, testRunner, workflow } from './fixture';
@@ -139,17 +141,23 @@ test('check and review repairs are separate budgets: spending one leaves the oth
   expect(onFailure(failure('repair', { repairLane: 'review', reviewRepairs: repairs }))).toMatchObject({ kind: 'owner' });
 });
 
-test.for(['spend', 'repairs'] as const)('repeat-hold-routing-proof: the %s limit stops a recurring blocker on review two', async (limit, { onTestFinished }) => {
+test.for(['spend', 'repairs', 'repeat'] as const)('repeat-hold-routing-proof: the %s limit keeps only the latest blocking review findings', async (limit, { onTestFinished }) => {
   const conn = testProject();
   onTestFinished(() => conn.db.close());
   addSlice(conn, 's1');
-  const verdict = verdictTool(conn);
+  const verdict = verdictTool(conn, () => 1);
+  const store = new RuntimeStore(conn);
   const { adapters, calls } = scriptedAdapters();
   const runner = testRunner(conn, { ...adapters, review: {
-    async run({ dispatchId }) {
-      verdict({ verdict: 'changes_needed', findings: [{ severity: 'must', defectClass: 'lost-write', text: 'Write lost' }] },
-        { role: 'worker', sessionId: 'reviewer', dispatchId });
-      return { outcome: 'succeeded', verdict: 'changes_needed', usage: { inputTokens: 1, outputTokens: 0, costUsd: 1 } };
+    async run({ dispatchId, attempt }) {
+      verdict({
+        verdict: 'changes_needed', summary: 'Saving failed',
+        findings: [
+          { severity: 'must', defectClass: 'lost-write', text: `Write lost on attempt ${attempt}` },
+          { severity: 'small', text: 'Rename variable' },
+        ],
+      }, { role: 'worker', sessionId: 'reviewer', dispatchId });
+      return { ...reviewResult(store, dispatchId), usage: { inputTokens: 1, outputTokens: 0, costUsd: 1 } };
     },
   } });
   runner.start('s1', workflow('feature', {}, {
@@ -157,10 +165,14 @@ test.for(['spend', 'repairs'] as const)('repeat-hold-routing-proof: the %s limit
     repair: { max_retries: limit === 'repairs' ? 0 : 3 },
   }));
   expect(await runner.run('s1')).toEqual({ status: 'held' });
-  expect(calls).toEqual(['build', 'repair']);
+  const attempts = limit === 'repeat' ? 3 : 2;
+  expect(calls).toEqual(limit === 'repeat' ? ['build', 'repair', 'repair'] : ['build', 'repair']);
   const detail = sliceRow(conn, 's1').hold?.detail;
-  expect(detail).toMatchObject({ code: 'escalation_exhausted', stepName: 'review', attempts: 2 });
-  expect(detail).not.toHaveProperty('repeatedClass');
+  expect(detail).toMatchObject({
+    code: 'escalation_exhausted', stepName: 'review', attempts, findings: [`[must] Write lost on attempt ${attempts}`],
+  });
+  if (limit === 'repeat') expect(detail).toMatchObject({ lastError: 'Saving failed', repeatedClass: { lane: 'review', key: 'class:lost-write' } });
+  else expect(detail).not.toHaveProperty('repeatedClass');
   if (limit === 'spend') expect(detail).toHaveProperty('budgetCapReached', true);
   else expect(detail).not.toHaveProperty('budgetCapReached');
 });
@@ -208,6 +220,7 @@ test('every hold tells its step by display name and its tools by product name, n
     const { reason } = holdOf(detail);
     expect(reason, detail.code).not.toMatch(/plan-review|_|\bagy\b|abc1234|[0-9a-f]{8}-|CONFLICT|a\.ts/u);
   }
+  expect(holdOf(details[2] as HoldDetail).reason).toContain('Edit the workflow to choose a different AI tool for “Plan review”');
   expect(holdOf(details[5] as HoldDetail).reason).toBe('The “Plan review” step failed 3 times in a row. Open the build to see why.');
   expect(holdOf(details[3] as HoldDetail).reason).toContain('Gemini, Codex');
   expect(holdOf(details[8] as HoldDetail).reason).toBe('Its changes clash with newer work on the main branch, and Relay couldn’t combine them automatically. Open the build to see the files, then try again.');

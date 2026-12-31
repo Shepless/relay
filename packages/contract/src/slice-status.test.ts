@@ -21,16 +21,16 @@ test('status follows strict precedence: terminal > hold > retry > building > que
   expect(sliceStatusOf({ state: 'completed', hold: hold('merge_failed') })).toEqual({ kind: 'merged', label: 'Merged' });
   // A hold beats a due retry, and keeps its fixed label, reason and queued flag.
   const held: Array<[HoldCode, SliceStatus]> = [
-    ['waiting_owner', { kind: 'waiting_owner', label: 'At gate', code: 'waiting_owner', reason: 'held: waiting_owner', queued: false }],
-    ['owner_requested', { kind: 'waiting_owner', label: 'Needs you', code: 'owner_requested', reason: 'held: owner_requested', queued: false }],
+    ['waiting_owner', { kind: 'waiting_owner', label: 'Ready for review', code: 'waiting_owner', reason: 'held: waiting_owner', queued: false }],
+    ['owner_requested', { kind: 'waiting_owner', label: 'Needs sign-off', code: 'owner_requested', reason: 'held: owner_requested', queued: false }],
     ['needs_decision', { kind: 'waiting_owner', label: 'Needs decision', code: 'needs_decision', reason: 'held: needs_decision', queued: false }],
-    ['no_model', { kind: 'waiting_owner', label: 'No model', code: 'no_model', reason: 'held: no_model', queued: false }],
-    ['no_reviewer', { kind: 'waiting_owner', label: 'No reviewer', code: 'no_reviewer', reason: 'held: no_reviewer', queued: false }],
-    ['escalation_exhausted', { kind: 'waiting_owner', label: 'Needs you', code: 'escalation_exhausted', reason: 'held: escalation_exhausted', queued: false }],
-    ['check_did_not_run', { kind: 'waiting_owner', label: 'Check not run', code: 'check_did_not_run', reason: 'held: check_did_not_run', queued: false }],
-    ['merge_failed', { kind: 'waiting_owner', label: 'Merge failed', code: 'merge_failed', reason: 'held: merge_failed', queued: false }],
-    ['quota', { kind: 'held', label: 'Waiting for quota', code: 'quota', reason: 'held: quota', queued: false }],
-    ['baseline_failing', { kind: 'held', label: 'Main failing', code: 'baseline_failing', reason: 'held: baseline_failing', queued: false }],
+    ['no_model', { kind: 'waiting_owner', label: 'No model ready', code: 'no_model', reason: 'held: no_model', queued: false }],
+    ['no_reviewer', { kind: 'waiting_owner', label: 'Reviewer needed', code: 'no_reviewer', reason: 'held: no_reviewer', queued: false }],
+    ['escalation_exhausted', { kind: 'waiting_owner', label: 'Build stuck', code: 'escalation_exhausted', reason: 'held: escalation_exhausted', queued: false }],
+    ['check_did_not_run', { kind: 'waiting_owner', label: 'Checks couldn’t run', code: 'check_did_not_run', reason: 'held: check_did_not_run', queued: false }],
+    ['merge_failed', { kind: 'waiting_owner', label: 'Merge conflict', code: 'merge_failed', reason: 'held: merge_failed', queued: false }],
+    ['quota', { kind: 'held', label: 'Paused · usage limit', code: 'quota', reason: 'held: quota', queued: false }],
+    ['baseline_failing', { kind: 'held', label: 'Main branch failing', code: 'baseline_failing', reason: 'held: baseline_failing', queued: false }],
     ['stopped', { kind: 'stopped', label: 'Stopped', code: 'stopped', reason: 'held: stopped', queued: false }],
   ];
   expect(held.map(([code]) => code).sort()).toEqual([...HOLD_CODES].sort());
@@ -54,10 +54,10 @@ test('status follows strict precedence: terminal > hold > retry > building > que
   }
   // A preflight hold on a queued slice carries queued: true and its hold reason.
   expect(sliceStatusOf({ state: 'queued', hold: { code: 'no_model', reason: 'Configure a coder model', since: 1 } })).toEqual({
-    kind: 'waiting_owner', label: 'No model', code: 'no_model', reason: 'Configure a coder model', queued: true,
+    kind: 'waiting_owner', label: 'No model ready', code: 'no_model', reason: 'Configure a coder model', queued: true,
   });
   expect(sliceStatusOf({ state: 'queued', hold: { code: 'quota', reason: 'Rate limit reached', since: 1 } })).toEqual({
-    kind: 'held', label: 'Waiting for quota', code: 'quota', reason: 'Rate limit reached', queued: true,
+    kind: 'held', label: 'Paused · usage limit', code: 'quota', reason: 'Rate limit reached', queued: true,
   });
   expect(sliceStatusOf({ state: 'queued', hold: { code: 'stopped', reason: 'Stopped by owner', since: 1 } })).toEqual({
     kind: 'stopped', label: 'Stopped', code: 'stopped', reason: 'Stopped by owner', queued: true,

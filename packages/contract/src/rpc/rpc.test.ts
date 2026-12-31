@@ -755,6 +755,7 @@ test('every slice read requires the unified hold, its structured detail and next
     { code: 'no_reviewer', workflowSlug: 'feature', stepName: 'review', builderFamily: 'claude', configuredCount: 1 },
     { code: 'needs_decision', dispatchId: '22222222-3333-4444-8555-666666666666', summary: 'Two designs fit', findings: ['A is simpler'] },
     { code: 'escalation_exhausted', stepName: 'build', attempts: 3, lastError: 'tests failed' },
+    { code: 'escalation_exhausted', stepName: 'review', attempts: 3, lastError: 'Changes needed', findings: ['[must] Missing rollback'] },
     { code: 'quota', runners: ['codex'], earliestResetAt: 10 },
     { code: 'baseline_failing', commitId: 'abc123', summary: 'main fails' },
     { code: 'check_did_not_run', stepName: 'tests', lastError: 'command not found' },

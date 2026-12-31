@@ -500,7 +500,7 @@ test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drill
     expect(document.querySelectorAll('[data-slot="detail-header"] h2')).toHaveLength(1);
     await screen.answer('roadmap.item', { title: 'Gate card', plan: '' });
     await screen.show('slice', { ...DETAIL, sliceId: GATE, state: 'active', ...hold('waiting_owner') });
-    expect(detailHeader()?.textContent).toBe('Gate cardFeature·At gate');
+    expect(detailHeader()?.textContent).toBe('Gate cardFeature·Ready for review');
     await click(button('Approve'));
     expect(screen.calls('pipeline.resolve')).toEqual([{ of: 'gate', sliceId: GATE, approve: true }]);
     const popToM1 = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));

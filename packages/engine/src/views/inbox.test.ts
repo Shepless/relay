@@ -83,6 +83,28 @@ const later = 31 * 24 * 60 * 60 * 1000;
 const load = (engine: Engine, now = 1000, after?: InboxCursor): ProjectInbox => inboxSource(engine.conn, () => now, after).load();
 const listed = (inbox: ProjectInbox): string[] => inbox.items.map((item) => `${item.priority} ${item.kind} ${item.title}`);
 
+test('held builds open without a code attachment and offer only the action for their cause', () => {
+  const engine = seeded();
+  const update = engine.conn.prepare('UPDATE slices SET hold_code = ? WHERE id = ?');
+  const open = { verb: 'open', label: 'Open' };
+  const ask = { verb: 'ask_lead', label: 'Ask Lead' };
+  for (const [code, actions] of Object.entries({
+    waiting_owner: [open],
+    owner_requested: [open],
+    needs_decision: [open],
+    escalation_exhausted: [open, ask],
+    merge_failed: [open, ask],
+    no_model: [{ verb: 'open_settings', label: 'Open Subscriptions', section: 'subscriptions' }, open],
+    no_reviewer: [{ verb: 'open_settings', label: 'Edit workflow', section: 'workflows' }, open],
+    check_did_not_run: [open, { verb: 'retry', label: 'Try again' }],
+  })) {
+    update.run(code, id(10));
+    const item = load(engine).items.find(each => each.kind === 'slice');
+    expect(item?.actions, code).toEqual(actions);
+    expect(item, code).not.toHaveProperty('attachment');
+  }
+});
+
 test('lists only what asks the owner to act, newest first, each saying why it is there and what it allows', () => {
   const inbox = load(seeded());
   expect(listed(inbox)).toEqual([
@@ -108,7 +130,7 @@ test('lists only what asks the owner to act, newest first, each saying why it is
     }
     expect(item.canDismiss).toBe(!isBlockingAlert(item.alertKey!));
   }
-  expect(inbox.items.find((item) => item.kind === 'slice')).toMatchObject({ subtitle: 'Needs decision: Pick one', attachment: { kind: 'code', sliceId: id(10) } });
+  expect(inbox.items.find((item) => item.kind === 'slice')).toMatchObject({ subtitle: 'Needs decision: Pick one' });
   expect(inbox.items.filter((item) => item.kind === 'release').map((item) => item.subtitle))
     .toEqual(['Release is on hold', 'You said not yet', 'Release is waiting for your go-ahead']);
   expect(inbox.items.at(-1)).toMatchObject({ badge: 'Reminder', subtitle: 'Time to check the deploy', actions: [{ verb: 'open', label: 'Open chat' }] });

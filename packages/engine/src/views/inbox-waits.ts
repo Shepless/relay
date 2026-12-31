@@ -83,15 +83,28 @@ const HELD = statementsOf({
   occurrence: "s.hold_code || ':' || s.hold_since",
 });
 
-/** Holds that trying again can clear; any other one wants the owner to look first. */
-const RETRYABLE: ReadonlySet<string> = new Set(['no_model', 'no_reviewer', 'escalation_exhausted', 'check_did_not_run', 'merge_failed']);
+function heldActions(code: SliceHold['code']): InboxActions {
+  const open = openAction('Open');
+  switch (code) {
+    case 'escalation_exhausted':
+    case 'merge_failed':
+      return [...open, { verb: 'ask_lead', label: 'Ask Lead' }];
+    case 'no_model':
+      return [{ verb: 'open_settings', label: 'Open Subscriptions', section: 'subscriptions' }, ...open];
+    case 'no_reviewer':
+      return [{ verb: 'open_settings', label: 'Edit workflow', section: 'workflows' }, ...open];
+    case 'check_did_not_run':
+      return [...open, { verb: 'retry', label: 'Try again' }];
+    default:
+      return open;
+  }
+}
 
 type HeldRow = SliceHold & { occurrence: string; sliceId: SliceRef; title: string; state: LifecycleState };
 const heldItem = (row: HeldRow): Candidate => ({
   kind: 'slice', entityId: row.sliceId, occurrence: row.occurrence, title: plain(row.title, 'Build'),
   subtitle: plain(`${sliceStatusOf({ ...row, hold: row }).label}: ${row.reason}`, ''), occurredAt: row.since, sliceId: row.sliceId,
-  attachment: { kind: 'code', label: 'View code', sliceId: row.sliceId },
-  ...capabilities('held_build', RETRYABLE.has(row.code) ? [{ verb: 'retry', label: 'Try again' }] : openAction('Open build')),
+  ...capabilities('held_build', heldActions(row.code)),
 });
 
 const PARKED = statementsOf({

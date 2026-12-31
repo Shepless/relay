@@ -10,10 +10,11 @@ import { count, done, milestoneId, name, procedure, runId, sessionId, sliceId, t
  */
 const inboxAction = object({
   verb: oneOf([
-    'open', 'answer', 'approve', 'deny', 'request_changes', 'retry', 'restart_preview', 'sign_in',
+    'open', 'answer', 'approve', 'deny', 'request_changes', 'retry', 'restart_preview', 'sign_in', 'ask_lead', 'open_settings',
   ]),
   label: name,
   cardId: optional(count),
+  section: optional(oneOf(['subscriptions', 'workflows'])),
   choices: optional(array(name)),
 });
 

@@ -148,6 +148,7 @@ const noModelFields = {
 const noReviewerFields = { workflowSlug: name, stepName: name, builderFamily: name, configuredCount: count };
 const needsDecisionFields = { dispatchId, summary: string(), findings: array(string()) };
 const escalationFields = {
+  findings: optional(array(string())),
   stepName: name, attempts: count, lastError: string(), budgetCapReached: optional(literal(true)),
   repeatedClass: optional(object({ lane: oneOf(['check', 'review']), key: name })),
 };

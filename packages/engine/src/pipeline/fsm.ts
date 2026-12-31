@@ -74,11 +74,14 @@ export const told = (...args: Parameters<typeof describeProblem>): string => {
 const summaryOr = (summary: string, fallback: string): string => summary.trim() || fallback;
 
 function exhaustionReason(detail: Extract<HoldDetail, { code: 'escalation_exhausted' }>, step: string): string {
-  if (!detail.repeatedClass) return told('step_failed_repeatedly', { step, attempts: detail.attempts });
+  if (!detail.repeatedClass) {
+    if (detail.findings?.length && !detail.budgetCapReached) return `The reviewer requested changes in “${step}”. Ask Lead to help fix the issues.`;
+    return told('step_failed_repeatedly', { step, attempts: detail.attempts });
+  }
   const cause = detail.repeatedClass.lane === 'check'
     ? 'The same check failed three times in a row.'
     : 'The same issue blocked three reviews in a row.';
-  return `${cause} Rethink the root cause before trying another fix.`;
+  return `${cause} Ask Lead to find the root cause before trying again.`;
 }
 
 /** The one plain sentence each structured hold is told to the owner in; no step slug, family or runner key appears raw. */
@@ -92,7 +95,7 @@ function sentenceOf(detail: HoldDetail): string {
         ? told('step_needs_model', { step })
         : `None of the AI models chosen for the “${step}” step can run right now.`;
     case 'no_reviewer':
-      return `Every reviewer chosen for the “${step}” step comes from the same AI family as the builder (${toolName(detail.builderFamily)}), so none can give an independent review.`;
+      return `The builder used ${toolName(detail.builderFamily)}. Edit the workflow to choose a different AI tool for “${step}” so it can review the changes independently.`;
     case 'quota':
       return `Every AI tool that can do this step has hit its usage limit (${detail.runners.map(toolName).join(', ')}).`;
     case 'needs_decision':

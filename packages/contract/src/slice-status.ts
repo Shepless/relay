@@ -64,16 +64,16 @@ export type SliceStatus =
   | { readonly kind: 'stopped'; readonly label: string; readonly code: 'stopped'; readonly reason: string; readonly queued: boolean };
 
 const HOLD_LABELS: Readonly<Record<HoldCode, string>> = {
-  waiting_owner: 'At gate',
-  owner_requested: 'Needs you',
+  waiting_owner: 'Ready for review',
+  owner_requested: 'Needs sign-off',
   needs_decision: 'Needs decision',
-  no_model: 'No model',
-  no_reviewer: 'No reviewer',
-  escalation_exhausted: 'Needs you',
-  check_did_not_run: 'Check not run',
-  merge_failed: 'Merge failed',
-  quota: 'Waiting for quota',
-  baseline_failing: 'Main failing',
+  no_model: 'No model ready',
+  no_reviewer: 'Reviewer needed',
+  escalation_exhausted: 'Build stuck',
+  check_did_not_run: 'Checks couldn’t run',
+  merge_failed: 'Merge conflict',
+  quota: 'Paused · usage limit',
+  baseline_failing: 'Main branch failing',
   stopped: 'Stopped',
 };
 

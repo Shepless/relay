@@ -12,6 +12,19 @@ const item = {
 const head = (items: readonly object[]) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'inbox', value: { items, counts: { high: 1, normal: 0, low: 0 }, more: [], snoozed: [] } } });
 const accepts = (value: object): boolean => viewPatch.safeParse(head([value])).ok;
 
+test('held builds can ask Lead or open the relevant settings section', () => {
+  const held = { ...item, kind: 'slice', alertKey: 'highHeldBuild' };
+  for (const action of [
+    { verb: 'ask_lead', label: 'Ask Lead' },
+    { verb: 'open_settings', label: 'Open Subscriptions', section: 'subscriptions' },
+    { verb: 'open_settings', label: 'Edit workflow', section: 'workflows' },
+  ]) {
+    const patch = head([{ ...held, actions: [action] }]);
+    expect(viewPatch.parse(patch)).toEqual(patch);
+  }
+  expect(accepts({ ...held, actions: [{ verb: 'open_settings', label: 'Open', section: 'unknown' }] })).toBe(false);
+});
+
 test('an item declares its priority, badge, what it allows and one or two buttons, all together, with at most one thing to view', () => {
   expect(viewPatch.parse(head([item]))).toEqual(head([item]));
   for (const [kind, alertKey, canDismiss, canSnooze] of [

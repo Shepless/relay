@@ -10,7 +10,7 @@ import { checksSignOffHold, isChecksSignOff, unruledChecks } from './acceptance-
 import { settleDefectRound } from './defect-rounds';
 import { approves, hasFallbackSlot, mergeCheckRulings, mergeLookClosely, mergeRulings, reviewerCount, reviewRound } from './dual-review';
 import { holdOf, settleMove, snapshotSignOff, stepLabel, writeMove, type HoldDetail, type Move, type UnifiedHold } from './fsm';
-import { isMergeRepair, isRunnerAbort, laneOf, onFailure, REPLAN, recheckStep, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
+import { isMergeRepair, isRunnerAbort, laneOf, onFailure, REPLAN, recheckStep, repairStep, RESOLVE_CONFLICT, reviewFindings, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
 import { attachPaired } from './paired';
 import { RemoteJobError } from './remote-jobs';
 import { RuntimeStore, WORKER_LOST, type Counters, type Decision, type DispatchEnd, type DispatchState, type LaneTag, type SliceRuntime, type TriedRoute } from './runtime';
@@ -783,7 +783,11 @@ export class WorkflowRunner {
     // A final attempt can exhaust both limits. Record the cap so a retry that resets it requires inspection.
     const breach = proposed.kind !== 'owner' || proposed.hold.code === 'escalation_exhausted'
       ? this.budgetBreach(rt, step) : null;
-    this.apply(rt, step, counters, failure, breach ? { kind: 'owner', hold: holdOf(breach) } : proposed, at);
+    const override = breach ?? repeated?.detail;
+    const action: FailureAction = override?.code === 'escalation_exhausted'
+      ? { kind: 'owner', hold: holdOf({ ...override, ...reviewFindings(failure) }) }
+      : proposed;
+    this.apply(rt, step, counters, failure, action, at);
   }
 
   /** Writes what the failure policy chose for a failed dispatch: its counters and the move, in the caller's transaction. */

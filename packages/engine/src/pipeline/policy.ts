@@ -1,6 +1,7 @@
 // What happens after a step fails: the workflow's `onFailure` policy as one pure decision, so every runner path and
 // every test reads the same rule.
 import { MERGE_REPAIR_STEP_NAMES, RECOVERY_STEPS, RETIRED_RECOVERY_STEP_NAMES, RUNNER_ABORT_KINDS, type DispatchId, type ReviewVerdict, type StepFailureKind, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { mergeRulings } from './dual-review';
 import { holdOf, type HoldDetail, type UnifiedHold } from './fsm';
 
 /** What the runner does next about a failed step. */
@@ -269,11 +270,18 @@ function retry({ step, verdict, retriesUsed }: Failure): FailureAction | null {
   return verdict === null && step.step_type !== 'repair' ? { kind: 'retry' } : null;
 }
 
+// Use the same blocking list as a combined review, including unmet checks but no optional notes.
+export function reviewFindings({ verdict, findings }: Pick<Failure, 'verdict' | 'findings'>) {
+  if (verdict !== 'changes_needed') return {};
+  const blocking = mergeRulings([{ verdict, findings }]).findings;
+  return blocking.length ? { findings: [...blocking] } : {};
+}
+
 /** Recovery is spent: a merge step's failure is a failed merge, any other step's an exhausted escalation. */
 function exhausted(failure: Failure): FailureAction {
   const { step, attempt, error } = failure;
   if (step.step_type === 'merge') return mergeFailed(failure);
-  return owner({ code: 'escalation_exhausted', stepName: step.step_name, attempts: attempt, lastError: error });
+  return owner({ code: 'escalation_exhausted', stepName: step.step_name, attempts: attempt, lastError: error, ...reviewFindings(failure) });
 }
 
 /**
