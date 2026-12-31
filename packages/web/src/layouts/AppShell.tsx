@@ -1,5 +1,5 @@
 import { GlobalInboxPanel, useGlobalInbox } from '../components/home/GlobalInboxTile';
-import type { HomeScope } from '../components/home/global-inbox-model';
+import type { HomeInbox, HomeScope } from '../components/home/global-inbox-model';
 import { Button } from '../components/relay/Button';
 import { createContext, useState, type ComponentProps, type ReactNode } from 'react';
 import { HomeCommandBar, HomePhoneHeader } from '../components/home/HomeCommandBar';
@@ -104,28 +104,9 @@ function ConnectedShell(props: AppShellProps & { projectChoices: NonNullable<App
   // Also close on navigation outside the Inbox, including browser history.
   if (drawer && drawer.location !== location) setDrawer(null);
   const open = (scope: HomeScope) => setDrawer({ location, scope });
-  const projectId = location.kind === 'project' ? location.projectId : null;
-  const local = projectId && all ? all.rows.filter(row => row.projectId === projectId) : [];
-  const latest = local.reduce<typeof local[number] | undefined>((top, row) =>
-    !top || row.item.occurredAt > top.item.occurredAt ? row : top, undefined);
-  const waiting = local.length + (all?.more.find(row => row.projectId === projectId)?.count ?? 0);
-  const count = all && all.rows.length + all.more.reduce((total, row) => total + row.count, 0);
   const outdated = offline || choices.error !== null || entry.status === 'error' || !!all?.stale.length;
-  const trigger = (
-    <Button size="sm" variant="toolbar" icon="inbox" aria-haspopup="dialog" aria-expanded={!!drawer}
-      aria-label={`Inbox${count === null ? '' : `, ${count} waiting`}${outdated ? ', may be out of date' : ''}`}
-      className="gap-1 px-2" onClick={() => open('all')}>
-      <span className="hidden md:inline">Inbox</span>
-      <span aria-live="polite" className="rounded-full bg-selection px-1.5 text-xs text-primary tabular-nums">{count ?? (outdated ? '!' : '…')}</span>
-    </Button>
-  );
-  const strip = projectId && waiting > 0 ? (
-    <Button variant="ghost" iconRight="chevron-right" onClick={() => open({ projectId })}
-      className="h-11 min-w-0 justify-start rounded-none border-b-hairline bg-primary/5 px-3 text-xs text-foreground hover:bg-primary/10 md:h-9 md:px-5">
-      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />
-      <span className="truncate">{waiting} waiting in {projectTitle ?? latest?.project ?? 'this project'} · {latest?.item.title ?? 'Open Inbox'}</span>
-    </Button>
-  ) : null;
+  const trigger = <InboxTrigger all={all} outdated={outdated} expanded={!!drawer} onOpen={() => open('all')} />;
+  const strip = projectAttentionStrip(all, location, projectTitle, open);
   return (
     <ShellInbox.Provider value={{ open: !!drawer, strip: !!strip, available: true }}>
       <Frame {...props} trigger={trigger} strip={strip} />
@@ -138,6 +119,39 @@ function ConnectedShell(props: AppShellProps & { projectChoices: NonNullable<App
       </Sheet>
     </ShellInbox.Provider>
   );
+}
+
+function InboxTrigger({ all, outdated, expanded, onOpen }: {
+  all: HomeInbox | null;
+  outdated: boolean;
+  expanded: boolean;
+  onOpen: () => void;
+}) {
+  const count = all && all.rows.length + all.more.reduce((total, row) => total + row.count, 0);
+  return (
+    <Button size="sm" variant="toolbar" icon="inbox" aria-haspopup="dialog" aria-expanded={expanded}
+      aria-label={`Inbox${count === null ? '' : `, ${count} waiting`}${outdated ? ', may be out of date' : ''}`}
+      className="gap-1 px-2" onClick={onOpen}>
+      <span className="hidden md:inline">Inbox</span>
+      <span aria-live="polite" className="rounded-full bg-selection px-1.5 text-xs text-primary tabular-nums">{count ?? (outdated ? '!' : '…')}</span>
+    </Button>
+  );
+}
+
+function projectAttentionStrip(all: HomeInbox | null, location: AppLocation, projectTitle: AppShellProps['projectTitle'], open: (scope: HomeScope) => void) {
+  if (!all || location.kind !== 'project') return null;
+  const { projectId } = location;
+  const local = all.rows.filter(row => row.projectId === projectId);
+  const latest = local.reduce<typeof local[number] | undefined>((top, row) =>
+    !top || row.item.occurredAt > top.item.occurredAt ? row : top, undefined);
+  const waiting = local.length + (all.more.find(row => row.projectId === projectId)?.count ?? 0);
+  return waiting > 0 ? (
+    <Button variant="ghost" iconRight="chevron-right" onClick={() => open({ projectId })}
+      className="h-11 min-w-0 justify-start rounded-none border-b-hairline bg-primary/5 px-3 text-xs text-foreground hover:bg-primary/10 md:h-9 md:px-5">
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />
+      <span className="truncate">{waiting} waiting in {projectTitle ?? latest?.project ?? 'this project'} · {latest?.item.title ?? 'Open Inbox'}</span>
+    </Button>
+  ) : null;
 }
 
 function Frame({ children, offline = false, projectTitle = null, trigger, strip, ...props }: AppShellProps & { trigger?: ReactNode; strip?: ReactNode }) {
