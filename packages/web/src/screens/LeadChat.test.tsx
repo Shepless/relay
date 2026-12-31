@@ -394,17 +394,18 @@ test('an opened empty chat with no model, its settings unreadable, starts on the
   expect(screen.callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: CHAT, text: 'Hello' });
   act(() => screen.root.unmount());
 });
-test("New chat from a chat already on a model starts on the owner's Lead default, not the chat it left", async () => {
+test('a refused /new keeps the current chat and its model', async () => {
   const screen = renderLeadChat();
   await openChat(screen);
   await screen.answer('global.settings.get', { settings: { leadDefault: { runner: 'claude', model: 'sonnet', effort: 'high' } } });
   expect(button('Model and effort').textContent).toContain('opus');
-  await press(type('/new'));
-  expect(button('Model and effort').textContent).toContain('sonnet');
-  expect(button('Model and effort').textContent).toContain('high');
+  const box = type('/new');
+  await press(box);
+  expect(box.value).toBe('/new');
+  expect(button('Model and effort').textContent).toContain('opus');
   await press(type('Hello'));
-  await screen.answer('chat.open', { sessionId: FRESH });
-  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: FRESH, runner: 'claude', model: 'sonnet', effort: 'high' });
+  expect(screen.callOf('chat.open')).toBeUndefined();
+  expect(screen.callOf('chat.send')?.call?.input).toMatchObject({ sessionId: CHAT, text: 'Hello' });
   act(() => screen.root.unmount());
 });
 const rail = () => document.querySelector('aside[aria-label="Lead panel"]');
@@ -1220,7 +1221,7 @@ test('/abtest opens the A/B picker over the composer on the project\'s delivery 
   expect(abTestCard()).toBeNull();
   act(() => screen.root.unmount());
 });
-test('/btw streams a side answer into a dashed card off the thread, with Stop, Copy and Esc; /status shows a live snapshot with Quick Compact and writes nothing; /preview and /new run at once', async () => {
+test('/btw streams a side answer into a dashed card off the thread, with Stop, Copy and Esc; /status shows a live snapshot with Quick Compact and writes nothing; /preview opens the preview', async () => {
   const BTW = '22222222-3333-4444-8555-666666666666';
   const screen = renderLeadChat();
   const { sent, callOf, say, subOf, flush } = screen;
@@ -1271,9 +1272,6 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   await press(type('/preview'));
   expect(window.location.hash).toBe('#/p/p-a/preview');
   window.location.hash = '';
-  await press(type('/new'));
-  await press(type('Hello'));
-  expect(callOf('chat.open')).toBeDefined();
   act(() => screen.root.unmount());
 });
 test('a live roadmap hold accepts or puts back the selected slice', async ({ onTestFinished }) => {
@@ -1461,8 +1459,11 @@ test('a new unsent chat keeps its selection and attached files across navigation
     Promise.resolve(reply(url.endsWith('/init') ? { uploadId: 'unew' } : url.endsWith('/chunk') ? {} : { path: 'uploads/unew/draft.png' })),
   );
   const screen = renderLeadChat();
-  await openChat(screen);
-  await press(type('/new'));
+  const emptyChats = (rev: number) => screen.say({
+    type: 'view.patch', subId: screen.sent.findLast((message) => message.view?.name === 'chats')?.subId,
+    rev, view: { name: 'chats', value: { chats: [], folders: [], more: false } },
+  });
+  emptyChats(1);
   await pickFiles([new File(['img'], 'draft.png', { type: 'image/png' })]);
   expect(document.querySelector('[aria-label="Remove draft.png"]')).not.toBeNull();
 
@@ -1470,10 +1471,8 @@ test('a new unsent chat keeps its selection and attached files across navigation
   expect(urls.revoked).toEqual([]);
   const again = screen.mount();
   onTestFinished(() => { act(() => again.unmount()); });
-  screen.say({ type: 'view.patch', subId: screen.sent.findLast((message) => message.view?.name === 'chats')?.subId, rev: 2, view: { name: 'chats', value: { chats: [summary('idle')], folders: [], more: false } } });
-
-  // returns to the new chat (not CHAT) with its attached preview intact
-  expect(screen.sent.filter((message) => message.type === 'stream.sub')).toHaveLength(1);
+  emptyChats(2);
+  expect(screen.sent.some((message) => message.type === 'stream.sub')).toBe(false);
   expect(document.querySelector('[aria-label="Remove draft.png"]')).not.toBeNull();
   expect(document.querySelector('img')?.getAttribute('src')).toBe('blob:shot-1');
 
