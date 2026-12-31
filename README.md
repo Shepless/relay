@@ -74,11 +74,11 @@ If it turns out to be bigger than that, promote it to a full milestone, even hal
 
 ### See how your code really fits together
 
-Browse source and diffs without leaving Relay. Turn on the System Map to get a clickable picture of your codebase: what each part owns, what it talks to and what’s worth fixing.
+Browse source and diffs without leaving Relay. Turn on **Architecture** to get a layered, clickable map of your codebase: what each module owns, which layers depend on what, and where calls skip a module boundary. A **Shared concerns** strip tracks cross-cutting responsibilities (showing whether each has one clear owner, is split across modules, or is bypassed), and three honest counts sit at the top—**Issues**, **Boundary breaks**, and **Uncovered folders**—with no synthetic health score.
 
-<p align="center"><img src="docs/screenshots/code-system-map.png" width="100%" alt="An interactive map of Relay’s own codebase, showing each part, how the parts connect and how many issues each has."></p>
+<p align="center"><img src="docs/screenshots/code-system-map.png" width="100%" alt="Relay’s layered System Architecture map showing module dependencies, shared concerns, and linked issues across layers."></p>
 
-Run a **Fast** check on what changed, or a **Deep** audit of the whole codebase. Every AI finding has to quote your code, and Relay checks the quote is really there before showing it to you.
+Run an uncapped, resumable check across the pinned commit: pause, cancel, or resume partway without losing verified work. Every finding quotes your code verbatim, and Relay checks that the quote exists before showing it to you.
 
 ### Test a new model on work you’ve already done
 
