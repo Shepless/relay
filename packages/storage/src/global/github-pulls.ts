@@ -63,6 +63,13 @@ interface PullObservation {
   readonly nextAt: number;
 }
 
+function observationAction(prior: Record<string, unknown>, state: unknown): 'resolve' | 'record' | 'sync' {
+  const terminal = state === 'MERGED' || state === 'CLOSED';
+  if (prior.pr_kind === null) return terminal || state === 'GONE' ? 'resolve' : 'record';
+  // A terminal observation from before the migration has no generation yet.
+  return terminal && (prior.state !== state || prior.sync_generation === 0) ? 'sync' : 'record';
+}
+
 interface DuePull {
   readonly projectId: string;
   readonly repo: string;
@@ -322,9 +329,8 @@ export class GithubPullsStore {
         .get(projectId, prNumber);
       // The engine can change the repository or unlink a pull while GitHub is answering.
       if (!prior || (opts.repo !== undefined && prior.repo !== opts.repo)) return false;
-      const state = o.summary['state'];
-      const terminal = state === 'MERGED' || state === 'CLOSED';
-      if (prior.pr_kind === null && (terminal || state === 'GONE')) {
+      const action = observationAction(prior, o.summary['state']);
+      if (action === 'resolve') {
         this.resolvePull(projectId, prNumber);
         return false;
       }
@@ -334,9 +340,7 @@ export class GithubPullsStore {
           summary_json = ?, last_checked_at = ?, next_at = ?, failures = 0 WHERE project_id = ? AND pr_number = ?`)
         .run(o.headSha, o.ci, o.review, o.conflict, opts.baselineReview === true ? 1 : 0, o.review, o.review, JSON.stringify(o.summary), this.now(), o.nextAt, projectId, prNumber);
       if (prior.ci !== o.ci || prior.review !== o.review || prior.conflict !== o.conflict) this.conn.changed('github_pulls', pullKey(projectId, prNumber));
-      if (!terminal) return false;
-      // A terminal observation from before the migration has no generation yet.
-      if (prior.state === state && prior.sync_generation !== 0) return false;
+      if (action !== 'sync') return false;
       new PendingHandoffs(this.conn, this.now).enqueuePull(projectId, prior.repo as string, prNumber);
       return true;
     });
