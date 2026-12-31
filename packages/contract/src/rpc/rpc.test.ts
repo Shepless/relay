@@ -427,7 +427,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     name: 'project.onboarding',
     input: { op: 'setLegacyMode', mode: 'keep' },
     output: {
-      branch: 'main', checksCount: 1, worktreeEnv: true, livingDocsCount: 0, legacyRelay: { releaseFile: true, knowledgeCount: 0, files: ['release.json'] },
+      branch: 'main', ownersConfigured: false, hasCode: true, checksCount: 1, worktreeEnv: true, livingDocsCount: 0, legacyRelay: { releaseFile: true, knowledgeCount: 0, files: ['release.json'] },
       migrationPending: false, pending: true, mode: 'keep', dismissedAt: null,
     },
     bad: { op: 'setLegacyMode', mode: 'auto' },

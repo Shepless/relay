@@ -25,6 +25,9 @@ export const PROJECT_PROCEDURES = {
     object({
       /** The target branch, else the one checked out; null when neither is known. */
       branch: nullable(name),
+      ownersConfigured: boolean(),
+      /** Committed code on the target branch. Null means the scan could not determine readiness. */
+      hasCode: nullable(boolean()),
       checksCount: count,
       /** Whether slice worktrees get the repository's `.env*` files. */
       worktreeEnv: boolean(),

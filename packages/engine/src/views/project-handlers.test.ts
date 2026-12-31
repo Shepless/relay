@@ -4,9 +4,9 @@ import type { EngineToServer, RpcInput, RpcOutput, DispatchId, SliceId } from '@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readOnboarding, RoadmapStore, writeOnboarding, writeSetup } from '@relay-v3/storage';
+import { OwnersStore, readOnboarding, RoadmapStore, writeOnboarding, writeSetup } from '@relay-v3/storage';
 import { afterEach, expect, test, vi } from 'vitest';
-import { addOrigin, commit, fakeGitHub, sh, tempRepo, testWorktrees } from '../git/fixture';
+import { addOrigin, commit, copyEmptyGitRepo, fakeGitHub, sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { RunCommand } from '../git/github';
 import { rpc, testEngine } from './fixture';
 import { withinBudget } from '@relay-v3/storage/testing';
@@ -318,13 +318,14 @@ test('settings procedures save project standards, checks and release settings, a
   expect(await rpc(engine, 'release.settings', { op: 'get' })).toEqual({ settings });
 });
 
-test('project.onboarding reads live readiness, waits on a paused legacy folder, and dismisses once', async () => {
+test('onboarding-owner-readiness: project.onboarding tracks code and approval independently of migration and dismissal', async () => {
   const engine = engineOf();
-  expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({ checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, migrationPending: false, mode: 'paused', pending: true, dismissedAt: null });
+  expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({ ownersConfigured: false, hasCode: null, checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, migrationPending: false, mode: 'paused', pending: true, dismissedAt: null });
 
+  copyEmptyGitRepo(engine.dir);
   mkdirSync(join(engine.dir, '.relay', 'knowledge', 'ui'), { recursive: true });
   writeFileSync(join(engine.dir, '.relay', 'rules.md'), 'Retired rules');
-  expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({ legacyRelay: null, migrationPending: false });
+  expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({ hasCode: false, legacyRelay: null, migrationPending: false });
 
   writeFileSync(join(engine.dir, '.relay', 'knowledge', 'ui', 'topic.md'), 'x');
   writeFileSync(join(engine.dir, '.relay', 'release.json'), '{}');
@@ -339,7 +340,23 @@ test('project.onboarding reads live readiness, waits on a paused legacy folder, 
   engine.conn.transaction(() => writeOnboarding(engine.conn, { state: { ...readOnboarding(engine.conn).state, legacyChoice: 'ignore' } }));
   expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({ mode: 'paused', legacyRelay: { releaseFile: true }, migrationPending: false, pending: true });
 
-  expect(await rpc(engine, 'project.onboarding', { op: 'dismiss' })).toMatchObject({ pending: false, dismissedAt: expect.any(Number) });
+  expect(await rpc(engine, 'project.onboarding', { op: 'dismiss' })).toMatchObject({
+    pending: false, dismissedAt: expect.any(Number), ownersConfigured: false, hasCode: false,
+  });
+
+  writeFileSync(join(engine.dir, 'logic.unknown'), 'value := 42');
+  sh(engine.dir, 'add', 'logic.unknown');
+  sh(engine.dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--no-gpg-sign', '-m', 'First code');
+  expect(await rpc(engine, 'project.onboarding', { op: 'complete' })).toMatchObject({
+    pending: false, ownersConfigured: false, hasCode: true,
+  });
+
+  const owners = new OwnersStore(engine.conn);
+  const base = sh(engine.dir, 'rev-parse', 'HEAD');
+  owners.saveApproved(0, base, [{ id: 'logic', job: 'Logic', paths: ['logic.unknown'], protectedPatterns: ['compute('], pureRoots: [] }],
+    new Map([['logic', new Map([['compute(', 0]])]]));
+  owners.saveApproved(1, base, [], new Map());
+  expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({ pending: false, ownersConfigured: true, hasCode: true });
 });
 
 test('integrations.bindings answers every Area, binds and resets them, and refuses what the catalog or the repository does not allow', async () => {
