@@ -8,7 +8,6 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
 import { ensureRecordIndex, recentRecords } from '../files/record-index';
-import type { ReleaseRow } from '../release/store';
 import { subscription } from '../routing/fixture';
 import { composeTools } from '../tools/actions';
 import { keepRecord } from '../tools/records';
@@ -16,9 +15,8 @@ import { ToolServer } from '../tools/server';
 import { verdictTool } from '../tools/verdict';
 import { AbTestRunner } from './abtest-runner';
 import { waitUntil } from './assembled.fixture';
-import { addSlice, testProject, workflow } from './fixture';
+import { testProject, workflow } from './fixture';
 import { PlaybookRunner } from './playbook-runner';
-import { mailReleaseHold } from './release-mail';
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -216,21 +214,4 @@ test('a handover while an A/B decision is being applied records it in the succes
 
   const decided = (chat: string): unknown => h.conn.prepare("SELECT json_extract(json_extract(payload_json, '$.text'), '$.decision.target') AS target FROM items WHERE session_id = ? AND item_key = ?").get(chat, `abtest:${runId}`);
   expect([decided(OLD), decided(NEW)]).toEqual([{ target: null }, { target: 'global' }]);
-});
-
-test.each(['pinned', 'unpinned'])('a %s release hold mails the successor of the chat that queued its newest slice, not a newer chat', (kind) => {
-  const { conn } = project();
-  conn.db.exec("INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('r1', 'm1', 'm1:1', 'M1', 'main', 'held', 1, 1)");
-  addSlice(conn, 'older', 'completed');
-  addSlice(conn, 'newer', 'completed');
-  addChat(conn, 'elsewhere', 1);
-  const own = conn.prepare('UPDATE slices SET queued_by_session_id = ?, updated_at = ?, release_id = ? WHERE id = ?');
-  const pin = kind === 'pinned' ? 'r1' : null;
-  own.run('elsewhere', 5, pin, 'older');
-  own.run(OLD, 6, pin, 'newer');
-  handOver(conn);
-
-  const release = { id: 'r1', runId: null, version: 'v1', idempotencyKey: 'm1:1' } as ReleaseRow;
-  expect(conn.transaction(() => mailReleaseHold(conn, release, 10))).toBe(NEW);
-  expect(mailedChats(conn)).toEqual([NEW]);
 });

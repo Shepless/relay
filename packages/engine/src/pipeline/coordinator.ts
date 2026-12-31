@@ -251,7 +251,6 @@ export class PipelineCoordinator {
     });
     this.releases = new Releases({
       conn, adapters: options.release, repoDir: () => options.worktrees.project.repoDir, now: this.now, workflows: () => options.snapshots().workflows?.workflows,
-      ...(options.blobs ? { blobs: options.blobs } : {}), ...(options.onMail ? { onMail: options.onMail } : {}),
       ...(options.onReleased ? { onReleased: options.onReleased } : {}),
     });
     this.runtime = new RuntimeStore(conn);

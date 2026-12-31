@@ -268,7 +268,7 @@ test.each([
   { name: 'saved for the project', at: 'release_notes', saved: true, pinned: null },
   { name: 'pinned before the notes', at: 'release_notes', saved: false, pinned: 'before' },
   { name: 'pinned past the notes', at: 'release_gate', saved: false, pinned: 'after' },
-])('an unreadable target $name holds the live release at $at, tells Lead, and a saved publisher then lets it go out', async ({ at, saved, pinned }) => {
+])('an unreadable target $name holds the live release at $at without waking Lead and retries successfully with a saved publisher', async ({ at, saved, pinned }) => {
   const conn = testProject();
   addSlice(conn, 's1', 'completed');
   conn.db.exec("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 1, 'open', 1, 1)");
@@ -283,7 +283,7 @@ test.each([
   const { message } = new UnreadableTargetError();
   expect(state()).toBe('held');
   expect(conn.prepare("SELECT step_name AS step, last_error AS error FROM step_dispatches WHERE outcome = 'failed'").all()).toEqual([{ step: at, error: message }]);
-  expect(conn.prepare('SELECT count(*) AS mails FROM agent_mail WHERE recipient_session_id = ? AND instr(body, ?) > 0').get('lead', message)).toEqual({ mails: 1 });
+  expect(conn.prepare('SELECT count(*) AS mails FROM agent_mail').get()).toEqual({ mails: 0 });
 
   conn.transaction(() => store.saveDeployment(NONE, 6));
   expect(await releases.retryHeld(releaseId)).toBe(releaseId);
