@@ -148,12 +148,15 @@ export function acceptancePlan(store: RuntimeStore, sliceId: string, replanStep:
   }
   const current = stepNamed(rt.workflow, rt.currentStep, replanStep);
   const signOff = rt.hold.code === 'owner_requested' && (rt.holdDetail?.code === 'owner_requested' || isChecksSignOff(rt.hold.reason));
-  if (signOff) return { rt, current, signOff };
-  if (current?.step_type === 'merge' || isMergeRecovery(rt.currentStep)) {
+  if (!signOff) assertSkippable(rt.currentStep, current);
+  return { rt, current, signOff };
+}
+
+function assertSkippable(step: string | null, current: WorkflowStep | undefined): void {
+  if (current?.step_type === 'merge' || isMergeRecovery(step)) {
     throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
   }
-  if (rt.currentStep === REPLAN) throw new Error('A replan cannot be accepted: retry it or put the slice back');
-  return { rt, current, signOff };
+  if (step === REPLAN) throw new Error('A replan cannot be accepted: retry it or put the slice back');
 }
 
 /** Whether a check ran out of time: a merge reaped while it was checking. */

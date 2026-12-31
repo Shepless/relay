@@ -195,12 +195,16 @@ function slice(card: OpenCard, { conn }: Places): string | null {
   const removing = card.key === 'slice.remove';
   if (!row) return removing ? 'Already removed' : 'Slice removed';
   if (removing) return row.state !== 'planned' || row.hasRun === 1 ? 'Slice is no longer removable' : null;
-  const gate = GATE_DECISIONS.has(String(card.approval.args?.['decision']));
+  const decision = card.approval.args?.['decision'];
+  const gate = GATE_DECISIONS.has(String(decision));
   if (gate === (row.code === 'waiting_owner') && sameWait(card.approval.gate, holdGate(conn, id))) {
-    if (card.approval.args?.['decision'] === 'allow' && currentDecision(conn, id).awaitingSignOff) return 'Open the slice to approve checks';
-    return null;
+    return pendingSliceDecision(conn, id, decision);
   }
   return gate ? 'Gate already resolved' : 'Failure already settled';
+}
+
+function pendingSliceDecision(conn: SqlConnection, id: string, decision: unknown): string | null {
+  return decision === 'allow' && currentDecision(conn, id).awaitingSignOff ? 'Open the slice to approve checks' : null;
 }
 
 function milestone(card: OpenCard, { conn }: Places): string | null {

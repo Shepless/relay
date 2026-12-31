@@ -712,11 +712,9 @@ export class PipelineCoordinator {
       assertHeldAtStep(sliceId, building);
       const rt = this.refreshModels(building);
       const plan = this.retryRestart(rt, note);
-      const kind = plan ? plan.kind : null;
-      const restartAt = plan ? plan.step : null;
-      const resumedStep = restartAt ?? rt.currentStep;
+      const { kind, step: resumedStep } = plan ?? { kind: null, step: rt.currentStep };
       // A fresh window: no retries used, and the routes tried on the steps it carries on from are tried again.
-      const fresh = new Set([rt.currentStep, restartAt]);
+      const fresh = new Set([rt.currentStep, resumedStep]);
       const triedRoutes = rt.triedRoutes.filter((tried) => !fresh.has(tried.step));
       // A retry also grants a fresh merge-conflict resolution and fresh rebase and lane repairs (entering or resuming one spends the first).
       const leavesQueue = kind === 'rebuild' || kind === 'mergeRepair' || resumedStep === RESOLVE_CONFLICT;

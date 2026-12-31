@@ -339,6 +339,28 @@ async function retryMilestone({ conn, pipeline }: ApprovalPlaces, milestoneId: M
   return 'trying again';
 }
 
+async function settleGate(pipeline: PipelineHandlers, sliceId: SliceId, approve: boolean, note: { note?: string }): Promise<string> {
+  await pipeline['pipeline.resolve']({
+    of: 'gate', sliceId, approve, ...(approve ? {} : { revise: true }), ...note,
+  });
+  return approve ? 'approved' : 'changes requested';
+}
+
+function checkToken(conn: SqlConnection, sliceId: SliceId, slice: ApprovalSlice): ExpectedHold {
+  const { holdDetail } = slice.code === 'owner_requested' ? currentDecision(conn, sliceId) : { holdDetail: null };
+  return holdDetail?.code === 'owner_requested' ? holdDetail.expectedHold : undefined;
+}
+
+function checkedCardToken(conn: SqlConnection, sliceId: SliceId, allow: boolean, at?: CardTarget): ExpectedHold {
+  const expectedHold = at?.expectedHold;
+  if (at?.gate?.revision.hold?.code === 'owner_requested') {
+    const { awaitingSignOff, holdDetail } = currentDecision(conn, sliceId);
+    if (allow && awaitingSignOff) throw new Error('Open the slice to approve checks.');
+    if (!expectedHold && holdDetail?.code === 'owner_requested') throw new Error('Ask again to retry the current checks.');
+  }
+  return expectedHold;
+}
+
 /** A `slice_run` `settle` card answering the gate slice `sliceId` waits at. */
 function gateCard(sliceId: SliceId, slice: ApprovalSlice, action: SettleAction): CardSpec {
   const bindings = [{ kind: 'slice', id: sliceId }] as const;
@@ -392,8 +414,7 @@ function failureCard(conn: SqlConnection, args: Args): CardSpec | PendingSignOff
   if (!hold || (!gate && slice.code === 'waiting_owner')) throw new Error(`Slice ${sliceId} is not held, so there is no failure to settle`);
   if (gate) return { ...gateCard(sliceId, slice, action), gate: hold };
   const bindings = [{ kind: 'slice', id: sliceId }] as const;
-  const { holdDetail } = slice.code === 'owner_requested' ? currentDecision(conn, sliceId) : { holdDetail: null };
-  const expectedHold = holdDetail?.code === 'owner_requested' ? holdDetail.expectedHold : undefined;
+  const expectedHold = checkToken(conn, sliceId, slice);
   if (action === 'allow') {
     if (acceptancePlan(new RuntimeStore(conn), sliceId).signOff) {
       return { awaitingOwner: true, sliceId, decision: 'checks_sign_off', expectedHold, next: 'Open the slice to review and approve the pending checks.' };
@@ -585,19 +606,8 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         }
         const allow = action === 'allow';
         const note = typeof args.note === 'string' && !allow ? { note: args.note } : {};
-        if (GATE_ANSWERS.has(action)) {
-          const approve = action === 'approve';
-          await pipeline['pipeline.resolve']({
-            of: 'gate', sliceId, approve, ...(approve ? {} : { revise: true }), ...note,
-          });
-          return approve ? 'approved' : 'changes requested';
-        }
-        const expectedHold = at?.expectedHold;
-        if (at?.gate?.revision.hold?.code === 'owner_requested') {
-          const { awaitingSignOff, holdDetail } = currentDecision(conn, sliceId);
-          if (allow && awaitingSignOff) throw new Error('Open the slice to approve checks.');
-          if (!expectedHold && holdDetail?.code === 'owner_requested') throw new Error('Ask again to retry the current checks.');
-        }
+        if (GATE_ANSWERS.has(action)) return settleGate(pipeline, sliceId, action === 'approve', note);
+        const expectedHold = checkedCardToken(conn, sliceId, allow, at);
         const result = await pipeline['pipeline.resolve']({ of: 'failure', sliceId, settle: allow ? 'accept' : 'retry', ...note, ...(expectedHold && { expectedHold }) });
         if (!result.ok) throw new Error('The hold changed. Open the slice to review it.');
         return allow ? 'accepted' : 'trying again';
