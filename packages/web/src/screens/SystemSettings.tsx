@@ -12,11 +12,13 @@ import { Input, Progress, Select, Switch } from '../components/relay/Form';
 import { Icon, type IconName } from '../components/relay/Icon';
 import { EmptyState, FlatGroup, SettingRow } from '../components/relay/Panel';
 import { StatusIcon, type StatusTone } from '../components/relay/Status';
+import { useRemote } from '../components/SettingsPanel';
+import { StandardsEditor } from '../components/StandardsEditor';
 import { ThemeControls } from '../components/ThemeControls';
 import type { ThemePreference } from '../components/theme-preference';
 import { SettingsModalChrome } from '../layouts/SettingsModal';
 import { SETTINGS_TABS, useLocation } from '../layouts/nav';
-import { optimistic } from '../transport/rpc';
+import { optimistic, RpcFailure } from '../transport/rpc';
 import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
 import { ConfirmModal } from '../ui/modal';
@@ -252,10 +254,32 @@ const errorFor = (state: SettingsState, field: keyof Changes) => state.failures[
 function General({ tab, themePreference, settings }: { readonly tab: string; readonly themePreference: ThemePreference; readonly settings: SettingsState }) {
   if (tab === 'lead') return <LeadPanel state={settings} />;
   if (tab === 'notifications') return <Notifications settings={settings} />;
-  if (tab === 'rules') return <EmptyState size="inline" description="The house rules editor has been retired." />;
+  if (tab === 'rules') return <HostStandards />;
   // Theme preferences still work if the settings read failed.
   if (settings.settings === null && settings.loadError === null) return <Reading />;
   return <ThemeControls preference={themePreference} />;
+}
+
+function HostStandards() {
+  const socket = useTransport();
+  const read = () => socket.call('global.rules', { op: 'standards' });
+  const { value, failed, run } = useRemote(read);
+  const reload = () => void run(read, 'Could not read');
+  return (
+    <>
+      {failed && <SettingsLoadError message={messageOf(failed.failure)} onRetry={reload} />}
+      {value ? (
+        <StandardsEditor saved={value} onSave={async (input) => {
+          try {
+            return await socket.call('global.rules', { op: 'saveStandards', ...input });
+          } catch (error) {
+            if (error instanceof RpcFailure && error.code === 'conflict') reload();
+            throw error;
+          }
+        }} />
+      ) : !failed && <Reading />}
+    </>
+  );
 }
 
 /** The model settings, in the order shown; an override that can be cleared names what applies while it is unset. */

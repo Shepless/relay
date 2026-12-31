@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { openWire, pageRoot, unmountPages } from '../transport/fake-wire';
-import { DEFAULT_VERSION, EMPTY_CAPABILITIES } from '@relay-v3/contract';
+import { DEFAULT_VERSION, EMPTY_CAPABILITIES, renderEngineeringStandards } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { ThemePreference } from '../components/theme-preference';
@@ -53,7 +53,7 @@ function renderSettings(section: 'general' | 'server' = 'general', tab?: string)
     subscriptions: (name: string) => sent.filter((message) => message.type === 'view.sub' && message.view?.name === name),
     calls: (name: string) => named(name).map((message) => message.call?.input),
     answer: (name: string, output: object, nth = -1) => say({ type: 'rpc.answer', callId: callId(name, nth), answer: { name, output } }),
-    fail: (name: string, message: string, nth = -1) => say({ type: 'rpc.error', callId: callId(name, nth), error: { code: 'failed', message } }),
+    fail: (name: string, message: string, nth = -1, code = 'failed') => say({ type: 'rpc.error', callId: callId(name, nth), error: { code, message } }),
     show: (name: string, value: object) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === name)?.subId, rev: ++rev, view: { name, value } }),
     endView: (name: string, message: string) => say({ type: 'sub.error', subId: sent.find((each) => each.view?.name === name)?.subId, error: { code: 'failed', message } }),
   };
@@ -116,8 +116,26 @@ test('General says why the settings could not be read and reads them again on Re
 test('settings save what was chosen: Lead default, spill watermark, push and each event; each refused save puts back its own confirmed value', async () => {
   const screen = renderSettings('general', 'rules');
   await screen.answer('global.settings.get', { settings: SETTINGS });
-  expect(screen.calls('global.rules')).toEqual([]);
-  expect(document.querySelector('textarea')).toBeNull();
+  const first = { do: 'Reuse helpers', dont: 'Duplicate logic' };
+  const second = { do: 'Test changes', dont: 'Skip checks' };
+  const snapshot = (rev: number, rows: typeof first[]) => ({ rev, rows, tokens: renderEngineeringStandards(rows, []).tokens });
+  expect(screen.calls('global.rules')).toEqual([{ op: 'standards' }]);
+  await screen.answer('global.rules', snapshot(2, [first, second]));
+  const rows = [{ ...second, do: 'Test inputs | outputs' }, first];
+  act(() => setValue(document.querySelector<HTMLInputElement>('input[aria-label="Do 2"]')!, rows[0]!.do));
+  click('Move row 2 up');
+  expect(document.querySelector('output')?.textContent).toContain('~' + snapshot(2, rows).tokens);
+  click('Save');
+  expect(screen.calls('global.rules').at(-1)).toEqual({ op: 'saveStandards', expectedRev: 2, rows });
+  await screen.fail('global.rules', 'Standards changed', -1, 'conflict');
+  expect(screen.calls('global.rules').at(-1)).toEqual({ op: 'standards' });
+  await screen.answer('global.rules', snapshot(3, [first]));
+  click('Review changes');
+  click('Save');
+  expect(screen.calls('global.rules').at(-1)).toEqual({ op: 'saveStandards', expectedRev: 3, rows });
+  await screen.answer('global.rules', snapshot(4, rows));
+  expect(document.querySelector('[aria-label="Saving changes"]')).toBeNull();
+  expect(document.querySelector<HTMLInputElement>('input[aria-label="Do 1"]')?.value).toBe(rows[0]!.do);
   screen.showTab('lead');
   await screen.show('subscriptions', SUBSCRIPTIONS);
   const pill = button('Model and effort'); // the first is the Lead default's

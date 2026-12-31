@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { act, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeAll, expect, test, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { Sheet as RelaySheet } from '../components/relay/Templates';
 import { ConfirmModal } from '../ui/modal';
 import { Sheet, SheetContent, SheetTitle } from '../ui/sheet';
 import { AppShell } from './AppShell';
-import { navigate, useLocation, type SettingsOverlay } from './nav';
+import { openSettings, useLocation, type SettingsOverlay } from './nav';
 import { SettingsModal } from './SettingsModal';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 beforeAll(() => {
@@ -15,7 +15,9 @@ beforeAll(() => {
 });
 
 let root: Root | null = null;
+beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root?.unmount());
   root = null;
   localStorage.removeItem('relay.projectTree.collapsed');
@@ -59,7 +61,7 @@ const click = (element: HTMLElement) => act(() => element.click());
 const pressOn = (element: HTMLElement) =>
   act(async () => { element.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); element.click(); });
 /** Radix listens for a press outside only from the task after the modal mounts. */
-const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1); });
 /** Closing an overlay the owner opened steps Back, which the browser performs in a task of its own, and Radix returns focus in another. */
 const settleBack = async () => { for (let task = 0; task < 3; task += 1) await settle(); };
 test('a tab switches in place, and Close, Esc and a press on the scrim each drop only the overlay', async () => {
@@ -84,12 +86,12 @@ test('a tab switches in place, and Close, Esc and a press on the scrim each drop
 test('opening Settings over a page is one Back entry and closing steps back over it, so Back never lands on a copy of the page; a link that arrived open replaces', async () => {
   renderAt('#/p/p1/work?tab=board');
   const length = window.history.length;
-  act(() => navigate('#/p/p1/work?tab=board&settings=server'));
+  act(() => openSettings('general', 'rules'));
   expect(window.history.length).toBe(length + 1);
   expect(modal()).not.toBeNull();
   click(buttonNamed('Close', modal() as HTMLElement));
   // Shut before Back lands, so a swipe close is never taken for a refused one
-  expect(window.location.hash).toBe('#/p/p1/work?tab=board&settings=server');
+  expect(window.location.hash).toBe('#/p/p1/work?tab=board&settings=general.rules');
   expect(modal()).toBeNull();
   await settleBack();
   expect(window.location.hash).toBe('#/p/p1/work?tab=board');
@@ -240,7 +242,7 @@ test('desktop keeps full settings tab labels while phone uses shortened touch la
   mockPhoneMedia(false);
   renderAt('#/p/p1/work?settings=general');
   await settle();
-  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Appearance', 'Lead', 'Notifications', 'House rules']);
+  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Appearance', 'Lead', 'Notifications', 'Engineering standards']);
   act(() => void window.history.replaceState(null, '', '#/p/p1/work?settings=server'));
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   await settle();
@@ -264,7 +266,7 @@ test('desktop keeps full settings tab labels while phone uses shortened touch la
   mockPhoneMedia(true);
   renderAt('#/p/p1/work?settings=general');
   await settle();
-  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Appearance', 'Lead', 'Alerts', 'Rules']);
+  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Appearance', 'Lead', 'Alerts', 'Standards']);
   act(() => void window.history.replaceState(null, '', '#/p/p1/work?settings=server'));
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   await settle();
@@ -302,21 +304,16 @@ test('phone keeps settings size, mounts one tablist outside sheet-head, and drag
   expect(modal()).toBe(card);
   expect(card.style.transform).toBe('translate3d(0, 0, 0)');
 
-  vi.useFakeTimers();
-  try {
-    dispatchPointer('pointerdown', head, 100);
-    dispatchPointer('pointermove', card, 520); // 420px = 52.5% of 800px
-    expect(card.style.transform).toBe('translate3d(0, 420px, 0)');
-    expect(overlay.style.opacity).toBe('0.475');
-    dispatchPointer('pointerup', card, 520);
-    expect(card.style.transform).toBe('translate3d(0, 800px, 0)');
-    expect(overlay.style.opacity).toBe('0');
-    act(() => vi.advanceTimersByTime(160));
-    expect(window.location.hash).toBe('#/p/p1/work');
-    expect(modal()).toBeNull();
-  } finally {
-    vi.useRealTimers();
-  }
+  dispatchPointer('pointerdown', head, 100);
+  dispatchPointer('pointermove', card, 520); // 420px = 52.5% of 800px
+  expect(card.style.transform).toBe('translate3d(0, 420px, 0)');
+  expect(overlay.style.opacity).toBe('0.475');
+  dispatchPointer('pointerup', card, 520);
+  expect(card.style.transform).toBe('translate3d(0, 800px, 0)');
+  expect(overlay.style.opacity).toBe('0');
+  act(() => vi.advanceTimersByTime(160));
+  expect(window.location.hash).toBe('#/p/p1/work');
+  expect(modal()).toBeNull();
 });
 
 test('phone: dragging a bottom sheet opened inside Settings moves only that sheet, never the Settings card beneath', async () => {

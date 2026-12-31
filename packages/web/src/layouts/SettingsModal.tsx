@@ -11,7 +11,7 @@ import { closeSettings, navigate, SETTINGS_NAV, SETTINGS_TABS, settingsOverlayHr
 
 /** What each tab is called; `nav.ts` names the tabs, the modal words them. */
 const TAB_LABEL: Readonly<Record<string, string>> = {
-  appearance: 'Appearance', lead: 'Lead', notifications: 'Notifications', rules: 'House rules',
+  appearance: 'Appearance', lead: 'Lead', notifications: 'Notifications', rules: 'Engineering standards',
   accounts: 'Accounts', usage: 'Usage & burn',
   registries: 'Registries', tools: 'Agent tools', work: 'Work & docs',
   access: 'Access & Network', updates: 'Updates', resources: 'Resources', upkeep: 'Upkeep',
@@ -20,7 +20,7 @@ const TAB_LABEL: Readonly<Record<string, string>> = {
 /** Short labels for `<768px` touch tab strips so every tab fits at 390px without horizontal scroll. */
 const TAB_SHORT_LABEL: Readonly<Record<string, string>> = {
   notifications: 'Alerts',
-  rules: 'Rules',
+  rules: 'Standards',
   usage: 'Usage',
   tools: 'Tools',
   work: 'Work',
