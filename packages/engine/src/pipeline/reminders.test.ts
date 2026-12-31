@@ -5,6 +5,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
+import { EventDispatcher } from '../events/dispatcher';
+import { listeners } from '../events/listeners';
 import { WakeScheduler } from '../acp/wakes';
 import { seedPrimaryLead } from '../views/fixture';
 import { assembleLeadTools } from '../tools/lead-tools';
@@ -92,8 +94,17 @@ test('set validates note, schedule exclusivity, ISO-8601 future timestamps, posi
   expect(fromCron.dueAt).toBe(T0 + HOUR);
 });
 
-test('reminder fires via keepMail (kind: reminder) and WakeScheduler, completes one-shots, catches up cron once, and disables ended sessions', async () => {
+test('reminders wake through committed receipts, complete one-shots, catch up cron once, and disable ended sessions', async () => {
   const { conn, clock, timers, engine } = setup();
+  const dir = mkdtempSync(join(tmpdir(), 'relay-due-'));
+  const blobs = new BlobStore(dir);
+  const dispatcher = new EventDispatcher(conn, blobs, listeners(conn, blobs));
+  const queued: (() => void)[] = [];
+  cleanups.push(async () => {
+    await dispatcher.drain();
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  });
   const delivered: { sessionId: string; prompt: string }[] = [];
   const wakes = new WakeScheduler(
     conn,
@@ -106,15 +117,14 @@ test('reminder fires via keepMail (kind: reminder) and WakeScheduler, completes 
         return Promise.resolve('delivered');
       },
     },
-    { read: () => '' },
-    (run) => run(),
+    blobs,
+    (run) => queued.push(run),
     clock.now,
   );
   cleanups.push(() => wakes.close());
 
   const live = new ReminderEngine({
-    conn,
-    onMail: (sessionId) => wakes.notify(sessionId),
+    conn, blobs,
     now: clock.now,
     setTimer: timers.setTimer,
   });
@@ -122,14 +132,26 @@ test('reminder fires via keepMail (kind: reminder) and WakeScheduler, completes 
 
   const oneShot = engine.set(LEAD, { note: 'Check release PR', afterSeconds: 120 });
   const recurring = engine.set(LEAD, { note: 'Hourly status', cron: '0 * * * *' });
+  const scoped = '00000000-0000-4000-8000-000000000004';
+  addSession(conn, scoped, 'Other');
+  engine.set(scoped, { note: 'Private follow-up', afterSeconds: 30 });
   const orphan = engine.set(CHAT, { note: 'Chat went away', afterSeconds: 60 });
   // Simulate the chat ending after scheduling its reminder.
   conn.prepare('UPDATE sessions SET ended_at = ? WHERE id = ?').run(T0 + 10_000, CHAT);
 
   // Move 5 hours ahead while engine was offline: one-shot fires once, cron catches up once (not 5 times), ended chat is disabled silently.
   clock.add(5 * HOUR);
+  vi.useFakeTimers({ now: clock.now() });
   live.start(conn);
-  await settle();
+  wakes.recover();
+  queued.splice(0).forEach(run => run());
+  expect(delivered.splice(0)).toEqual([{ sessionId: scoped, prompt: 'You have 1 new message:\n\n[reminder from Relay] Private follow-up' }]);
+  dispatcher.start();
+  await vi.advanceTimersByTimeAsync(2);
+  expect(conn.prepare("SELECT state FROM event_deliveries WHERE listener = 'lead'").all())
+    .toEqual([{ state: 'delivered' }, { state: 'delivered' }]);
+  queued.splice(0).forEach(run => run());
+  await Promise.resolve();
 
   expect(delivered).toHaveLength(1);
   expect(delivered[0]?.sessionId).toBe(LEAD);
@@ -138,6 +160,7 @@ test('reminder fires via keepMail (kind: reminder) and WakeScheduler, completes 
 
   const mailRows = conn.prepare('SELECT recipient_session_id AS toId, kind, read_at AS readAt FROM agent_mail ORDER BY id').all() as { toId: string; kind: string; readAt: number | null }[];
   expect(mailRows).toEqual([
+    { toId: scoped, kind: 'reminder', readAt: T0 + 5 * HOUR },
     { toId: LEAD, kind: 'reminder', readAt: T0 + 5 * HOUR },
     { toId: LEAD, kind: 'reminder', readAt: T0 + 5 * HOUR },
   ]);
@@ -192,6 +215,9 @@ test('finishing or disabling a reminder prunes finished rows past 30 days or bey
   expect(ids().sort()).toEqual([first.reminderId, 'recent'].sort());
 
   for (let index = 0; index < 24; index += 1) finished(`row-${index}`, T0 - DAY + index);
+  const scoped = '00000000-0000-4000-8000-000000000004';
+  addSession(conn, scoped, 'Other');
+  engine.set(scoped, { note: 'Private follow-up', afterSeconds: 30 });
   const orphan = engine.set(CHAT, { note: 'Ended', afterSeconds: 1 });
   conn.prepare('UPDATE sessions SET ended_at = ? WHERE id = ?').run(T0, CHAT);
   clock.add(1000);

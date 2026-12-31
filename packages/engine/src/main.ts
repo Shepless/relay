@@ -177,26 +177,22 @@ const architecture = new ArchitectureService({
   parallelism: () => parallelSlicesOf(session.snapshots),
   onAuthFailed,
   onTurnUsage,
-  onMail: (sessionId) => scheduler.notify(sessionId),
 });
 const integrations = new ProjectIntegrationsStore(conn);
 // Playbooks: thinking workflows run once on an objective from a chat, their steps' reports kept beside the roadmap's records.
 const playbooks = new PlaybookRunner({
   conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases, onAuthFailed, onTurnUsage, externalMcp: external,
-  onMail: (sessionId) => scheduler.notify(sessionId),
 });
 // Workflow triggers: playbooks started on their own by Relay's events or a cron schedule, on the host's workflows as last pushed.
 const triggers = new TriggerEngine({ conn, playbooks, recordsDir, workflows: () => session.snapshots.workflows?.workflows });
 // Durable reminders: wake their owning chat via `agent_mail` and `WakeScheduler`, persisted in `chat_reminders`.
-const reminders = new ReminderEngine({ conn, blobs, onMail: (sessionId) => scheduler.notify(sessionId) });
+const reminders = new ReminderEngine({ conn, blobs });
 // A/B tests: a challenger replayed on completed slices in throwaway worktrees; `apply` saves the winner over the bridge.
 const abTests = new AbTestRunner({
   conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), recordsDir, assemble, leases, onAuthFailed, onTurnUsage,
-  onMail: (sessionId) => scheduler.notify(sessionId),
 });
 const pipeline = new PipelineCoordinator({
   conn, blobs, worktrees, snapshots: () => session.snapshots, remoteJobsDir: jobsDir,
-  onMail: (sessionId) => scheduler.notify(sessionId),
   playbooks,
   abTests,
   onMerged: () => architecture.onPostMerge(),
@@ -250,7 +246,7 @@ await pipeline.recover();
 architecture.recover();
 // Read once: a remote that cannot be read now stays unreported (the host keeps what it has) rather than being called non-GitHub.
 const githubRepo = await readGithubRepo(runCommand, repoDir);
-const events = new EventDispatcher(conn, blobs, listeners);
+const events = new EventDispatcher(conn, blobs, listeners(conn, blobs));
 const session: EngineSession = new EngineSession({
   // The server is our own parent process: production checks only each message's type; dev and tests check it in full.
   checkInFull: process.env['NODE_ENV'] !== 'production',

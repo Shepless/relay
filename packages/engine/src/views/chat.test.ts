@@ -629,9 +629,13 @@ test('a Lead reply or question marks its chat unread and is told once, stamped u
   expect(await unread()).toBe(false);
 
   const wake = wakeDelivery(engine.conn, new ChatQueue(engine.conn, engine.blobs, () => 42), runner!);
-  const woken = (kind: string, text: string) => {
+  let occurrence = 0;
+  const woken = (kind: 'reminder' | 'report', text: string) => {
     replies.push(said(text));
-    const id = engine.conn.transaction(() => keepMail(engine.conn, { runId: null, from: null, to: sessionId, kind, body: 'news', at: 42 }));
+    const id = engine.conn.transaction(() => keepMail(engine.conn, {
+      route: kind === 'reminder' ? 'reminder' : 'quick', eventKey: (++occurrence).toString(16).padStart(64, '0'),
+      to: sessionId, body: 'news', at: 42,
+    }));
     return wake(sessionId, 'news', [id!]);
   };
   const newest = () => (engine.conn.prepare('SELECT max(ordinal) AS at FROM items WHERE session_id = ?').get(sessionId) as { at: number }).at;

@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { ChatRunner, ToolServer, WakeScheduler } from '../index';
+import { EventDispatcher } from '../events/dispatcher';
+import { listeners } from '../events/listeners';
 import { keepMail } from '../pipeline/mail';
 import { PipelineCoordinator } from '../pipeline/coordinator';
 import { scriptedAdapters, sliceRow, testProject, workflow } from '../pipeline/fixture';
@@ -526,8 +528,11 @@ test('WakeScheduler drops report mail from already-ended runs without waking Lea
   expect(unread(conn)).toEqual({ n: 0 });
 });
 
-test('a closed pipeline run keeps its old slice report as history without authorizing a wake', async () => {
+test('a committed completion wakes the primary once and leaves legacy reports as history', async () => {
   const conn = testProject();
+  const dir = mkdtempSync(join(tmpdir(), 'relay-wakes-'));
+  const blobs = new BlobStore(dir);
+  const dispatcher = new EventDispatcher(conn, blobs, listeners(conn, blobs));
   seedPrimaryLead(conn, 'lead', { state: 'open' });
   conn.db.exec(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, created_at, updated_at) VALUES ('s1', 'm1', 'Parser', 1, 'docs', 'in-place', 1, 1);`);
   const inPlace: Workflow = { ...workflow('docs'), id: 'wf-in-place', slug: 'in-place', usesWorktree: false };
@@ -541,29 +546,33 @@ test('a closed pipeline run keeps its old slice report as history without author
     },
   }, { read: () => '' });
   const pipeline = new PipelineCoordinator({
-    conn, steps: scriptedAdapters().adapters, mergeQueue: { on: () => undefined, resume: () => undefined } as never,
+    conn, blobs, steps: scriptedAdapters().adapters, mergeQueue: { on: () => undefined, resume: () => undefined } as never,
     worktrees: { recover: async () => undefined, removeForRun: async () => undefined, buildFor: () => null, mergedBuildOf: () => null, stopMilestoneSetups: () => undefined } as never,
     release: { notes: () => Promise.resolve({ notes: '', version: '1.0.0' }), check: () => Promise.resolve(), publish: { publish: () => Promise.resolve({ version: '1.0.0', commitId: null }) } },
-    settled: () => Promise.resolve(), onMail: (sessionId) => scheduler.notify(sessionId),
+    settled: () => Promise.resolve(),
     snapshots: () => ({
       workflows: { workflows: [inPlace], catalog: [{ runner: 'claude', model: 'opus', available: true }] },
       quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null,
     }),
   });
-  made.push({ remove: () => pipeline.close() });
+  made.push({ remove: async () => {
+    await pipeline.close();
+    await dispatcher.drain();
+    scheduler.close();
+    rmSync(dir, { recursive: true, force: true });
+  } });
+  conn.db.exec("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES ('lead', 'report', 'Legacy', 1)");
+  scheduler.recover();
+  dispatcher.start();
 
   await pipeline.handlers['pipeline.build']({ target: 'slice', sliceId: 's1' as SliceId, leadSessionId: 'lead' as SessionId });
   await settle(() => sliceRow(conn, 's1').state === 'completed');
-  await settle();
-
-  expect(sliceRow(conn, 's1').state).toBe('completed');
-  expect(conn.prepare("SELECT ended_at IS NOT NULL AS closed FROM runs WHERE slice_id = 's1'").get()).toEqual({ closed: 1 });
-  expect(woken).toEqual([]);
-  expect(conn.prepare('SELECT body FROM agent_mail WHERE read_at IS NULL').get()?.body).toContain('Slice "Parser" completed');
-
-  reportMail(conn, 'lead', 'Batch finished', 1);
   await settle(() => woken.length === 1);
-  expect(woken).toEqual(['You have 1 new message:\n\n[report from Relay] Batch finished']);
+  expect(conn.prepare("SELECT ended_at IS NOT NULL AS closed FROM runs WHERE slice_id = 's1'").get()).toEqual({ closed: 1 });
+  expect(woken).toEqual([expect.stringContaining('[report from Relay] Slice "Parser" completed')]);
+  expect(woken[0]).not.toContain('Legacy');
+  expect(conn.prepare("SELECT state FROM event_deliveries WHERE listener = 'lead'").all()).toEqual([{ state: 'delivered' }]);
+  expect(conn.prepare('SELECT body FROM agent_mail WHERE read_at IS NULL').all()).toEqual([{ body: 'Legacy' }]);
   expect(unread(conn)).toEqual({ n: 1 });
 });
 

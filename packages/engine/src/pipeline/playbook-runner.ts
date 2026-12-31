@@ -27,7 +27,7 @@ import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
 import { availabilityOf, briefOf, lastWords, OUTPUT_DONE, promptOf, runCheck, turnUsage } from './adapters';
-import { keepMail } from './mail';
+import { captureMail, keepMail } from './mail';
 import { saveNoticeCard } from './notice-card';
 import { doneSteps, laneLabel, parkedGate, type Handed, type ParkedGate } from './parked-gate';
 import { lanesOf, roundOf, type LaneDetail } from './playbook-steps';
@@ -52,8 +52,7 @@ interface PlaybookRunnerOptions {
   readonly snapshots: () => Snapshots;
   /** Where a step's reports are kept, as `artifact` keeps them. */
   readonly recordsDir: string;
-  /** Told once mail for Lead's session is kept, so its wake is queued. */
-  readonly onMail: (sessionId: string) => void;
+  readonly onMail?: (sessionId: string) => void;
   /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
@@ -465,15 +464,16 @@ export class PlaybookRunner {
       const steps = card.steps.map((each) => (each.name === step.step_name ? { ...each, status: 'waiting' as const, startedAt: each.startedAt ?? at, endedAt: null } : each));
       this.saveCard({ ...card, state: 'awaiting_gate', steps }, at);
       if (run.playbook.initiatedBy === 'lead' && sessionId !== null) {
+        const revision = parkedGate(this.conn, run.runId)!.revision;
         const left = handoffOf(done, this.options.recordsDir);
         const head = `Playbook "${run.playbook.title}" (run ${run.runId}) is waiting for the owner at its gate ${step.step_name}; it carries on when they approve it, or stops.`;
-        keepMail(this.conn, { runId: run.runId, from: null, to: sessionId, kind: 'report', body: left ? `${head}\n\n${left}` : head, at }, this.options.blobs);
+        keepMail(this.conn, { runId: run.runId, from: null, to: sessionId, kind: 'report', eventKey: `gate:${run.runId}:${step.step_name}:${revision}`, body: left ? `${head}\n\n${left}` : head, at }, this.options.blobs);
       }
       return { sessionId };
     });
     if (!parked) return;
     const { sessionId } = parked;
-    if (sessionId !== null && isId('session', sessionId) && run.playbook.initiatedBy === 'lead') this.options.onMail(sessionId);
+    if (sessionId !== null && isId('session', sessionId) && run.playbook.initiatedBy === 'lead') this.options.onMail?.(sessionId);
   }
 
   /**
@@ -795,12 +795,14 @@ export class PlaybookRunner {
       const sessionId = this.sessionOf(run.runId);
       this.saveCard(settled, at);
       if (!notify || run.playbook.initiatedBy !== 'lead' || sessionId === null) return { mailedTo: null };
-      keepMail(this.conn, { runId: run.runId, from: null, to: sessionId, kind: 'report', body: this.outcomeNote(run, state, error), at }, this.options.blobs);
+      const mail = { eventKey: `playbook:${run.runId}`, to: sessionId, body: this.outcomeNote(run, state, error), at };
+      if (state === 'stopped') keepMail(this.conn, { ...mail, runId: run.runId, from: null, kind: 'report' }, this.options.blobs);
+      else captureMail(this.conn, { kind: `playbook.${state}` }, run.runId, mail, this.options.blobs);
       return { mailedTo: sessionId };
     });
     // A run already ended (stopped, say, before a step in flight failed) is no news: only the call that ends it tells anyone.
     if (ended === null) return;
-    if (ended.mailedTo !== null) this.options.onMail(ended.mailedTo);
+    if (ended.mailedTo !== null) this.options.onMail?.(ended.mailedTo);
   }
 
   private outcomeNote(run: Run, state: RunState, error: string | null): string {

@@ -25,7 +25,7 @@ import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
 import { availabilityOf, lastWords, promptOf, reviewResult, runCheck, stepTask, turnUsage } from './adapters';
-import { keepMail } from './mail';
+import { captureMail, keepMail } from './mail';
 import { saveNoticeCard } from './notice-card';
 import { toEnd, type StepResult } from './runner';
 import { RuntimeStore } from './runtime';
@@ -53,8 +53,7 @@ interface AbTestRunnerOptions {
   readonly bridge: Pick<HostBridge, 'host'>;
   /** The project this engine serves: the one `apply` `project` overrides. */
   readonly projectId: string;
-  /** Told once mail for Lead's session is kept, so its wake is queued. */
-  readonly onMail: (sessionId: string) => void;
+  readonly onMail?: (sessionId: string) => void;
   /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
@@ -569,10 +568,12 @@ export class AbTestRunner {
       this.saveCard(card, at);
       const sessionId = this.sessionOf(runId);
       if (!notify || card.initiatedBy !== 'lead' || sessionId === null) return null;
-      keepMail(this.conn, { runId, from: null, to: sessionId, kind: 'report', body: outcomeNote(card), at }, this.options.blobs);
+      const mail = { eventKey: `abtest:${runId}`, to: sessionId, body: outcomeNote(card), at };
+      if (state === 'stopped') keepMail(this.conn, { ...mail, runId: runId, from: null, kind: 'report' }, this.options.blobs);
+      else captureMail(this.conn, { kind: `abtest.${state}` }, runId, mail, this.options.blobs);
       return sessionId;
     });
-    if (mailedTo !== null) this.options.onMail(mailedTo);
+    if (mailedTo !== null) this.options.onMail?.(mailedTo);
   }
 
   /** Rewrites the open run's card with `change` (its summary recomputed) in `runs` and in its chat, in one transaction; answers the new card. */

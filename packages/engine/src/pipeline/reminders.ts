@@ -7,7 +7,7 @@
 import { nextCronRun, parseCron } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { keepMail } from './mail';
+import { captureMail, keepMail } from './mail';
 
 interface ReminderItem {
   readonly reminderId: string;
@@ -42,7 +42,7 @@ interface ChangeBus {
 interface ReminderEngineOptions {
   readonly conn: SqlConnection;
   readonly blobs?: Pick<BlobStore, 'put'>;
-  readonly onMail: (sessionId: string) => void;
+  readonly onMail?: (sessionId: string) => void;
   readonly now?: () => number;
   readonly setTimer?: (run: () => void, ms: number) => () => void;
 }
@@ -61,6 +61,7 @@ interface Row {
 }
 
 interface DueRow {
+  readonly primaryLead: number;
   readonly id: string;
   readonly sessionId: string;
   readonly note: string;
@@ -98,7 +99,7 @@ const DUE = `SELECT id ${ACTIVE} AND due_at <= ? ORDER BY due_at ASC, id ASC`;
 const NEXT_DUE = `SELECT due_at AS dueAt ${ACTIVE} ORDER BY due_at ASC, id ASC LIMIT 1`;
 const NEXT_AFTER = `SELECT due_at AS dueAt ${ACTIVE} AND due_at > ? ORDER BY due_at ASC, id ASC LIMIT 1`;
 const ONE_WITH_SESSION = `SELECT r.id, r.session_id AS sessionId, r.note, r.cron_expr AS cronExpr, r.due_at AS dueAt, r.enabled,
-  s.ended_at AS endedAt FROM chat_reminders r LEFT JOIN sessions s ON s.id = r.session_id WHERE r.id = ?`;
+  s.is_primary_lead AS primaryLead, s.ended_at AS endedAt FROM chat_reminders r LEFT JOIN sessions s ON s.id = r.session_id WHERE r.id = ?`;
 const OWNER = 'SELECT session_id AS sessionId FROM chat_reminders WHERE id = ?';
 const SESSION_OPEN = 'SELECT ended_at AS endedAt FROM sessions WHERE id = ?';
 const INSERT = `INSERT INTO chat_reminders (id, session_id, note, cron_expr, due_at, enabled, fire_count, created_at, updated_at)
@@ -273,7 +274,7 @@ export class ReminderEngine {
       this.ticking = false;
       this.arm(at);
     }
-    for (const sessionId of notified) this.options.onMail(sessionId);
+    for (const sessionId of notified) this.options.onMail?.(sessionId);
     return fired;
   }
 
@@ -310,7 +311,7 @@ export class ReminderEngine {
         return null;
       }
       if (row.cronExpr !== null) return this.fireCron(row, at);
-      keepMail(this.conn, { runId: null, from: null, to: row.sessionId, kind: 'reminder', body: row.note, at }, this.options.blobs);
+      this.capture(row, row.note, at);
       this.finish(COMPLETE_ONE_SHOT, id, at);
       return row.sessionId;
     });
@@ -323,6 +324,12 @@ export class ReminderEngine {
     this.conn.changed('chat_reminders', id);
   }
 
+  private capture(row: DueRow, body: string, at: number): void {
+    const mail = { eventKey: `${row.id}:${row.dueAt}`, to: row.sessionId, body, at };
+    if (row.primaryLead) captureMail(this.conn, { kind: 'reminder.due', scope: 'lead' }, row.id, mail, this.options.blobs);
+    else keepMail(this.conn, { ...mail, route: 'conversation' }, this.options.blobs);
+  }
+
   private fireCron(row: DueRow, at: number): string | null {
     const parsed = parseCron(row.cronExpr ?? '');
     if (!parsed.ok) {
@@ -332,7 +339,7 @@ export class ReminderEngine {
     }
     // Advance strictly past `at` (now), never `dueAt`, so offline missed slots catch up at most once.
     const nextDueAt = nextCronRun(parsed.schedule, at);
-    keepMail(this.conn, { runId: null, from: null, to: row.sessionId, kind: 'reminder', body: `${row.note} (recurring: ${row.cronExpr ?? ''} UTC)`, at }, this.options.blobs);
+    this.capture(row, `${row.note} (recurring: ${row.cronExpr ?? ''} UTC)`, at);
     this.conn.prepare(ADVANCE_CRON).run(row.id, nextDueAt, at);
     this.conn.changed('chat_reminders', row.id);
     return row.sessionId;

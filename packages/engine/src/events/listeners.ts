@@ -1,4 +1,5 @@
-import type { DomainEventsStore } from '@relay-v3/storage';
+import type { BlobStore, DomainEventsStore, SqlConnection } from '@relay-v3/storage';
+import { leadListener } from './lead';
 
 type Listener = Parameters<DomainEventsStore['due']>[0];
 type Fact = NonNullable<ReturnType<DomainEventsStore['read']>>;
@@ -20,5 +21,6 @@ export interface Subscription {
 
 export type Listeners = ReadonlyMap<Listener, Subscription>;
 
-// Bind each destination when its producer switches to transactional capture.
-export const listeners: Listeners = new Map();
+export function listeners(conn: SqlConnection, blobs: BlobStore): Listeners {
+  return new Map([['lead', leadListener(conn, blobs)]]);
+}

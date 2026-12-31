@@ -7,7 +7,7 @@ import { rpc, testEngine } from '../views/fixture';
 import { commitHandover, conversationMark, reserveHandover } from '../views/handover-cutover';
 import { handoverEnvelope, handoverSnapshot, snapshotRevision } from '../views/handover-snapshot';
 import { EventDispatcher } from './dispatcher';
-import { leadListener } from './lead';
+import { listeners } from './listeners';
 
 const target = { listener: 'lead', destination: 'primary', configRevision: 1 } as const;
 const fact = { kind: 'batch.completed', subject: 'batch', occurrence: 'done', occurredAt: 1, schemaVersion: 1, payload: { summary: 'Batch finished' } } as const;
@@ -19,8 +19,7 @@ test('only committed mail wakes the current primary, with a claim fenced through
   const to = '00000000-0000-4000-8000-00000000000b';
   vi.useFakeTimers({ now: 100 });
   const store = new DomainEventsStore(conn, blobs);
-  const listener = leadListener(conn, blobs);
-  const dispatcher = new EventDispatcher(conn, blobs, new Map([['lead', listener]]));
+  const dispatcher = new EventDispatcher(conn, blobs, listeners(conn, blobs));
   const queue = new ChatQueue(conn, blobs, Date.now);
   const claim = (session: string, ids: readonly number[]) => conn.transaction(() =>
     queue.append(session, queue.store({ text: 'Batch finished' }, false, 'system'), false, 'system', ids).turnId);

@@ -8,6 +8,7 @@ import { afterEach, expect, test } from 'vitest';
 import { makeSessionDir, sessionRuntimeRoot, sweepSessionRuntime } from '../acp/runtime-dir';
 import { tempRepo } from '../git/fixture';
 import { assembleEngine, waitUntil } from '../pipeline/assembled.fixture';
+import { keepMail } from '../pipeline/mail';
 import { stageHandover } from './chat-items';
 import { ChatReads } from './chat-reads';
 import { commitHandover, conversationMark, reserveHandover, type Cutover } from './handover-cutover';
@@ -46,8 +47,10 @@ function project() {
   seedPrimaryLead(engine.conn, SOURCE, { model: 'opus', title: 'Lead' });
   engine.conn.db.exec(`INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES ('${SOURCE}', 1, 'owner', 'done', 1);
     INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
-      VALUES ('${SOURCE}', 1, 'm', 1, 'user_message', '{"text":"Ship it"}', 1, 1);
-    INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES ('${SOURCE}', 'report', 'The build passed', 1)`);
+      VALUES ('${SOURCE}', 1, 'm', 1, 'user_message', '{"text":"Ship it"}', 1, 1)`);
+  engine.conn.transaction(() => keepMail(engine.conn, {
+    route: 'quick', eventKey: '1'.padStart(64, '0'), to: SOURCE, body: 'The build passed', at: 1,
+  }));
 
   /** The restart, in the order `main.ts` recovers: then the host's snapshots are in and unread mail wakes its chat. */
   const restart = async (killed: ReturnType<typeof boot>) => {

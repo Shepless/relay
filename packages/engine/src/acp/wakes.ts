@@ -39,7 +39,8 @@ const ELIGIBLE = `m.read_at IS NULL AND m.wake_turn_id IS NULL AND
     length(m.event_key) = ${LEAD_MAIL_PREFIX.length + 64}
     AND substr(m.event_key, ${LEAD_MAIL_PREFIX.length + 1}) NOT GLOB '*[^0-9a-f]*'
     AND s.is_primary_lead = 1 AND m.kind IN ('report', 'reminder')
-  ELSE m.kind = 'reminder' END`;
+  WHEN m.event_key GLOB 'conversation:*' THEN m.kind = 'reminder' AND s.is_primary_lead = 0
+  ELSE m.kind = 'reminder' AND (m.event_key IS NULL OR m.event_key GLOB 'direct:*') END`;
 const UNREAD_CHATS = `SELECT m.recipient_session_id AS id FROM agent_mail AS m INDEXED BY agent_mail_unread
   JOIN sessions AS s ON s.id = m.recipient_session_id
   WHERE m.recipient_session_id > ? AND ${ELIGIBLE} AND ${WAKEABLE}

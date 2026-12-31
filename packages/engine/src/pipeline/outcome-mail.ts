@@ -3,7 +3,7 @@
 // note commit or roll back together.
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import type { Outcome } from './fsm';
-import { keepMail } from './mail';
+import { captureMail, keepMail } from './mail';
 
 /** A slice as its outcome is reported. */
 export interface OutcomeRow {
@@ -66,6 +66,8 @@ interface Moving {
   readonly batch: number | null;
 }
 
+interface BatchSummary { batch: number; text: string }
+
 interface Member {
   readonly milestoneId: string | null;
   readonly state: string;
@@ -87,7 +89,7 @@ export function batchFor(conn: SqlConnection, sessionId: string): number {
  * A retried or unblocked slice can move beside a newer batch. Batches found moving together become one, so whichever
  * slice ends last closes them all.
  */
-function batchSummary(conn: SqlConnection, sessionId: string, sliceId: string): string | null {
+function batchSummary(conn: SqlConnection, sessionId: string, sliceId: string): BatchSummary | null {
   const batch = (conn.prepare(BATCH_OF).get(sliceId, sessionId) as { batch: number | null } | undefined)?.batch ?? null;
   if (batch === null) return null;
   const moving = movingOf(conn, sessionId);
@@ -100,7 +102,7 @@ function batchSummary(conn: SqlConnection, sessionId: string, sliceId: string): 
   if (mine.length < 2 || mine.every((each) => each.milestoneId === null)) return null;
   const done = mine.filter((each) => each.state === 'completed' || each.state === 'released').length;
   const putBack = mine.filter((each) => each.state === 'planned' && each.hold === null).length;
-  return `Your queued batch has finished: ${done} done, ${mine.length - done - putBack} held, ${putBack} put back.`;
+  return { batch, text: `Your queued batch has finished: ${done} done, ${mine.length - done - putBack} held, ${putBack} put back.` };
 }
 
 interface Delivery {
@@ -148,23 +150,28 @@ function outcomeNote(row: OutcomeRow, outcome: Outcome, at: number): string {
 }
 
 /** The note `outcome` sends and to whom; null when it is routine, or no Lead is to hear of it. */
-function noteOf(conn: SqlConnection, sliceId: string, row: OutcomeRow, outcome: Outcome, at: number): { to: string; body: string } | null {
+function noteOf(conn: SqlConnection, sliceId: string, row: OutcomeRow, outcome: Outcome, at: number): { to: string; body: string; milestone: string | null; summary: BatchSummary | null } | null {
   const to = outcome === 'held' ? row.leadSessionId : row.queuedBy;
   if (to === null) return null;
   const summary = batchSummary(conn, to, sliceId);
   const milestone = outcome === 'completed' && row.milestoneId !== null ? milestoneNote(conn, row.milestoneId) : null;
   // A milestone slice's success waits for its milestone or batch; a quick task's is news at once.
   if (outcome === 'completed' && row.milestoneId !== null && milestone === null && summary === null) return null;
-  return { to, body: [outcomeNote(row, outcome, at), milestone, summary].filter((part) => part !== null).join('\n') };
+  return { to, milestone, summary, body: [outcomeNote(row, outcome, at), milestone, summary?.text].filter(Boolean).join('\n') };
 }
 
 /** Keeps the Lead note `sliceId`'s outcome calls for, if any, and answers the chat to wake once that committed. */
 export function mailOutcome(conn: SqlConnection, sliceId: string, row: OutcomeRow, outcome: Outcome, at: number, blobs: Blobs): string | null {
   const note = noteOf(conn, sliceId, row, outcome, at);
   if (!note) return null;
-  const mailed = keepMail(conn, {
-    runId: row.runId, from: null, to: note.to, kind: 'report', body: note.body, at, eventKey: sliceEventKey(sliceId, row, outcome),
-  }, blobs);
+  const mail = { to: note.to, body: note.body, at, eventKey: sliceEventKey(sliceId, row, outcome) };
+  const mailed = note.milestone !== null
+    ? captureMail(conn, { kind: 'milestone.completed' }, row.milestoneId!, mail, blobs)
+    : note.summary !== null
+      ? captureMail(conn, { kind: 'batch.completed' }, sliceId, mail, blobs)
+      : outcome === 'completed'
+        ? captureMail(conn, { kind: 'slice.completed', scope: 'standalone_quick' }, sliceId, mail, blobs)
+        : keepMail(conn, { ...mail, runId: row.runId, from: null, kind: 'report' }, blobs);
   return mailed === null ? null : note.to;
 }
 
@@ -180,6 +187,6 @@ export function mailIfBatchEnds(
   move();
   const summary = wasMoving ? batchSummary(conn, queuedBy, sliceId) : null;
   if (queuedBy === null || summary === null) return null;
-  keepMail(conn, { runId: null, from: null, to: queuedBy, kind: 'report', body: `Slice "${title}" was ${how}.\n${summary}`, at }, blobs);
+  captureMail(conn, { kind: 'batch.completed' }, sliceId, { eventKey: `batch:${summary.batch}:${how}`, to: queuedBy, body: `Slice "${title}" was ${how}.\n${summary.text}`, at }, blobs);
   return queuedBy;
 }
