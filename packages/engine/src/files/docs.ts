@@ -2,10 +2,10 @@
 // `summary`, `alwaysInclude`). A file with no or broken frontmatter is still a doc: its fields are derived from its
 // text, so a hand-written or hand-edited file is never rejected.
 import { recordKindOf, recordTitleOf } from '@relay-v3/contract';
-import { randomBytes } from 'node:crypto';
-import { link, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { assertSavedRecord } from '../tools/records';
+import { createHash, randomBytes } from 'node:crypto';
+import { constants, type BigIntStats } from 'node:fs';
+import { link, lstat, mkdir, open, opendir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 
 /** The folder under `records/` that holds Living Docs. */
 export const DOCS_FOLDER = 'docs';
@@ -17,7 +17,9 @@ const TITLE_MAX_CHARS = 200;
 const SUMMARY_MAX_CHARS = 280;
 const BODY_MAX_BYTES = 512 * 1024;
 /** Room above `BODY_MAX_BYTES` for frontmatter so a max-size doc written by `saveLivingDoc` is never skipped before parsing. */
-const DOC_FILE_MAX_BYTES = BODY_MAX_BYTES + 4 * 1024;
+const FRONTMATTER_MAX_BYTES = 4 * 1024;
+const DOC_FILE_MAX_BYTES = BODY_MAX_BYTES + FRONTMATTER_MAX_BYTES;
+const READ_BATCH = 4;
 /** How many names (`slug`, `slug-2`, …) a new doc tries before giving up. */
 const SLUG_TRIES = 999;
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)(?:\r?\n)?/;
@@ -91,33 +93,104 @@ export function formatLivingDoc(doc: Pick<LivingDoc, 'title' | 'summary' | 'alwa
 
 const noEntry = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT';
 
-/** Reads one Living Doc; skips files that vanished (`ENOENT`) or exceed the doc size bound. */
-async function loadDoc(dir: string, name: string): Promise<LivingDoc | null> {
-  const file = join(dir, name);
+async function docFolder(recordsDir: string) {
+  const dir = join(recordsDir, DOCS_FOLDER);
   try {
-    const info = await stat(file);
-    if (!info.isFile() || info.size > DOC_FILE_MAX_BYTES) return null;
-    const doc = parseLivingDoc(`${DOCS_FOLDER}/${name}`, await readFile(file, 'utf8'));
-    return Buffer.byteLength(doc.body) > BODY_MAX_BYTES ? null : doc;
+    if (!(await lstat(recordsDir)).isDirectory()) return null;
+    const info = await lstat(dir, { bigint: true });
+    return info.isDirectory() ? { dir, info } : null;
   } catch (error) {
     if (noEntry(error)) return null;
     throw error;
   }
 }
 
+type Folder = NonNullable<Awaited<ReturnType<typeof docFolder>>>;
+
+function sameFile(a: BigIntStats, b: BigIntStats) {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+/** Never follow a link or let a growing file extend the read. Verify the name and handle around the read. */
+async function loadDoc(folder: Folder, path: string) {
+  const file = join(folder.dir, basename(path));
+  try {
+    const info = await lstat(file, { bigint: true });
+    if (!info.isFile() || info.nlink !== 1n || info.size > DOC_FILE_MAX_BYTES) return null;
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const unchanged = (value: BigIntStats) => value.isFile() && sameFile(info, value)
+        && info.size === value.size && info.ctimeNs === value.ctimeNs && info.mtimeNs === value.mtimeNs;
+      const inFolder = async () => sameFile(folder.info, await lstat(folder.dir, { bigint: true }));
+      if (!unchanged(await handle.stat({ bigint: true })) || !await inFolder()) return null;
+      const bytes = Buffer.alloc(Number(info.size) + 1);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset);
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      if (offset !== Number(info.size) || !unchanged(await handle.stat({ bigint: true }))
+        || !unchanged(await lstat(file, { bigint: true })) || !await inFolder()) return null;
+      const content = bytes.subarray(0, offset);
+      const raw = content.toString('utf8');
+      const doc = parseLivingDoc(path, raw);
+      const head = raw.slice(0, raw.length - doc.body.length);
+      if (Buffer.byteLength(doc.body) > BODY_MAX_BYTES || Buffer.byteLength(head) > FRONTMATTER_MAX_BYTES) return null;
+      return { doc, content, mtimeMs: Number(info.mtimeMs) };
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (noEntry(error) || (error as NodeJS.ErrnoException).code === 'ELOOP') return null;
+    throw error;
+  }
+}
+
+async function* docBatches(recordsDir: string) {
+  const folder = await docFolder(recordsDir);
+  if (!folder) return;
+  const paths: string[] = [];
+  const read = async () => (await Promise.all(paths.splice(0).map(path => loadDoc(folder, path))))
+    .filter(entry => entry !== null);
+  for await (const entry of await opendir(folder.dir)) {
+    const path = `${DOCS_FOLDER}/${entry.name}`;
+    if (!entry.isFile() || recordKindOf(path) !== 'doc') continue;
+    paths.push(path);
+    if (paths.length === READ_BATCH) yield await read();
+  }
+  if (paths.length) yield await read();
+}
+
+const byPath = (a: { path: string }, b: { path: string }) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+
 /** Every Living Doc under `recordsDir`, alphabetical by path; a missing folder holds none. */
 export async function loadLivingDocs(recordsDir: string): Promise<LivingDoc[]> {
-  const dir = join(recordsDir, DOCS_FOLDER);
-  const entries = await readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
-    if (noEntry(error)) return [];
-    throw error;
-  });
-  const names = entries
-    .filter((entry) => entry.isFile() && recordKindOf(`${DOCS_FOLDER}/${entry.name}`) === 'doc')
-    .map((entry) => entry.name)
-    .sort();
-  const docs = await Promise.all(names.map((name) => loadDoc(dir, name)));
-  return docs.filter((doc): doc is LivingDoc => doc !== null);
+  const docs: LivingDoc[] = [];
+  for await (const batch of docBatches(recordsDir)) {
+    for (const { doc } of batch) docs.push(doc);
+  }
+  return docs.sort(byPath);
+}
+
+type DocHash = { readonly path: string; readonly hash: string };
+type DocBatch = readonly (LivingDoc & DocHash)[];
+
+/** Await each page before reading more bodies. Only path/hash pairs survive for the ordered digest. */
+export async function readLivingDocsSnapshot(recordsDir: string, visit?: (batch: DocBatch) => Promise<void> | void) {
+  const entries: DocHash[] = [];
+  for await (const batch of docBatches(recordsDir)) {
+    if (!batch.length) continue;
+    const docs = batch.map(({ doc, content }) => {
+      const hash = createHash('sha256').update(content).digest('hex');
+      entries.push({ path: doc.path, hash });
+      return { ...doc, hash };
+    });
+    await visit?.(docs);
+  }
+  const digest = createHash('sha256');
+  for (const { path, hash } of entries.sort(byPath)) digest.update(JSON.stringify([path, hash]));
+  return { entries, digest: digest.digest('hex') };
 }
 
 /**
@@ -151,10 +224,10 @@ const fileFacts = async (file: string): Promise<Pick<LivingDocFile, 'bytes' | 'm
 /** Doc `path` ("docs/x.md") whole; refused for any other path, a file that is not there, or a link leading out of `docs/`. */
 export async function readLivingDoc(recordsDir: string, path: string): Promise<LivingDocFile> {
   if (recordKindOf(path) !== 'doc') throw new Error(`${path} is not a Living Doc (docs/<name>.md)`);
-  await assertSavedRecord(recordsDir, path);
-  const file = join(recordsDir, path);
-  const [raw, facts] = await Promise.all([readFile(file, 'utf8'), fileFacts(file)]);
-  return { ...parseLivingDoc(path, raw), ...facts };
+  const folder = await docFolder(recordsDir);
+  const loaded = folder && await loadDoc(folder, path);
+  if (!loaded) throw new Error(`no saved record at ${path}`);
+  return { ...loaded.doc, bytes: loaded.content.length, mtimeMs: loaded.mtimeMs };
 }
 
 /** What `saveLivingDoc` writes. `path` names the doc to change (or to add at); none adds one named from its title. */

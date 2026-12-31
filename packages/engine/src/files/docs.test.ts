@@ -1,27 +1,27 @@
 import { EngineeringStandardsStore, OwnersStore } from '@relay-v3/storage';
 import { GUIDE_INDEX } from '../guardrails/guides';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { dispatchProject } from '../acp/fixture';
-import { formatLivingDoc, loadLivingDocs, parseLivingDoc, saveLivingDoc, slugOf } from './docs';
+import { formatLivingDoc, loadLivingDocs, parseLivingDoc, readLivingDocsSnapshot, saveLivingDoc, slugOf } from './docs';
 import { migrateKnowledgePacksToDocs } from './migrate';
 import { promptAssembler } from './prompt';
 
-const hooks: { onStat?: ((path: string) => void) | undefined; onReadFile?: ((path: string) => void) | undefined } = {};
+const hooks: { onStat?: ((path: string) => void) | undefined; onOpen?: ((path: string) => void) | undefined } = {};
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
-    stat: (...args: Parameters<typeof actual.stat>) => {
+    lstat: (...args: Parameters<typeof actual.lstat>) => {
       hooks.onStat?.(String(args[0]));
-      return actual.stat(...args);
+      return actual.lstat(...args);
     },
-    readFile: (...args: Parameters<typeof actual.readFile>) => {
-      hooks.onReadFile?.(String(args[0]));
-      return actual.readFile(...args);
+    open: (...args: Parameters<typeof actual.open>) => {
+      hooks.onOpen?.(String(args[0]));
+      return actual.open(...args);
     },
   };
 });
@@ -29,7 +29,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 const cleanups: (() => void)[] = [];
 afterEach(() => {
   hooks.onStat = undefined;
-  hooks.onReadFile = undefined;
+  hooks.onOpen = undefined;
   cleanups.splice(0).forEach((cleanup) => cleanup());
 });
 
@@ -89,13 +89,48 @@ test('loading skips oversized files and tolerates ENOENT races without throwing'
     'records/docs/ok.md': 'OK',
     'records/docs/huge.md': 'x'.repeat(600 * 1024),
     'records/docs/over-body.md': 'y'.repeat(512 * 1024 + 1),
+    'records/docs/over-head.md': '---\n' + 'x'.repeat(4096 - 8) + '\n---\nshort',
+    'records/docs/limit.md': '---\n' + 'x'.repeat(4096 - 9) + '\n---\n' + 'z'.repeat(512 * 1024),
     'records/docs/vanish-stat.md': 'gone before stat',
     'records/docs/vanish-read.md': 'gone before read',
   });
   await saveLivingDoc(join(dir, 'records'), { title: 'Max', summary: 'at limit', alwaysInclude: false, body: 'z'.repeat(512 * 1024) });
   hooks.onStat = (path) => { if (path.endsWith('vanish-stat.md')) rmSync(path, { force: true }); };
-  hooks.onReadFile = (path) => { if (path.endsWith('vanish-read.md')) rmSync(path, { force: true }); };
-  expect((await docsOf(dir)).map((doc) => doc.path)).toEqual(['docs/max.md', 'docs/ok.md']);
+  hooks.onOpen = (path) => { if (path.endsWith('vanish-read.md')) rmSync(path, { force: true }); };
+  expect((await docsOf(dir)).map((doc) => doc.path)).toEqual(['docs/limit.md', 'docs/max.md', 'docs/ok.md']);
+});
+
+test('snapshots page every doc and hash the exact bytes, including equal-size frontmatter edits', async () => {
+  const dir = projectDir();
+  const raw = '---\r\ntitle: Old\r\n---\r\nBody';
+  write(dir, { 'docs/z.md': raw, ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`docs/${i}.md`, 'Text'])) });
+  const pages: number[] = [];
+  const first = await readLivingDocsSnapshot(dir, batch => {
+    pages.push(batch.length);
+    for (const doc of batch) expect(doc.alwaysInclude).toBe(false);
+  });
+  expect(pages).toEqual([4, 4, 1]);
+  expect(first.entries.at(-1)).toEqual({ path: 'docs/z.md', hash: sha(raw) });
+  expect(await readLivingDocsSnapshot(dir)).toEqual(first);
+  write(dir, { 'docs/z.md': raw.replace('Old', 'New') });
+  expect((await readLivingDocsSnapshot(dir)).digest).not.toBe(first.digest);
+});
+
+test('the reader excludes linked files, linked folders and same-size replacements during open', async () => {
+  const dir = projectDir();
+  write(dir, { 'private.md': 'secret', 'docs/swap.md': 'before' });
+  symlinkSync(join(dir, 'private.md'), join(dir, 'docs/link.md'));
+  linkSync(join(dir, 'private.md'), join(dir, 'docs/hard.md'));
+  hooks.onOpen = path => {
+    if (path.endsWith('swap.md')) {
+      writeFileSync(path + '.tmp', 'second');
+      renameSync(path + '.tmp', path);
+    }
+  };
+  expect((await readLivingDocsSnapshot(dir)).entries).toEqual([]);
+  const other = projectDir();
+  symlinkSync(dir, join(other, 'docs'), 'junction');
+  expect((await readLivingDocsSnapshot(other)).entries).toEqual([]);
 });
 
 /** The shipped packs' shape: a `pack.md` with list frontmatter, plus topic files. */

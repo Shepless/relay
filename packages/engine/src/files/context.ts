@@ -2,6 +2,7 @@ import { renderEngineeringStandards, type EngineeringStandard } from '@relay-v3/
 import { EngineeringStandardsStore, OwnersStore, type SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
 import { GUIDE_INDEX } from '../guardrails/guides';
+import { readLivingDocsSnapshot } from './docs';
 
 const FORMAT = 1;
 const PACK = 'chat:engineering';
@@ -19,12 +20,32 @@ export async function readCompactContext(conn: SqlConnection, readHost: () => Pr
   return compactContext(conn, host);
 }
 
-function compactContext(conn: SqlConnection, host: HostStandards) {
+function readLocalContext(conn: SqlConnection) {
   // Local edits can land during the host call. Take one snapshot after it resolves.
-  const { project, owners } = conn.transaction(() => ({
+  return conn.transaction(() => ({
     project: new EngineeringStandardsStore(conn, 'project').read(),
     owners: new OwnersStore(conn).read(),
   }));
+}
+
+/** Audits read the saved baseline without reconciling owners or acknowledging chat delivery. */
+export async function readProjectContext(
+  conn: SqlConnection,
+  readHost: () => Promise<HostStandards>,
+  recordsDir: string,
+  visit?: Parameters<typeof readLivingDocsSnapshot>[1],
+): Promise<ReturnType<typeof readLocalContext> & {
+  host: Pick<HostStandards, 'rev' | 'rows'>;
+  docs: Awaited<ReturnType<typeof readLivingDocsSnapshot>>;
+}> {
+  const { rev, rows } = await readHost();
+  const local = readLocalContext(conn);
+  const docs = await readLivingDocsSnapshot(recordsDir, visit);
+  return { host: { rev, rows }, ...local, docs };
+}
+
+function compactContext(conn: SqlConnection, host: HostStandards) {
+  const { project, owners } = readLocalContext(conn);
   const { markdown } = renderEngineeringStandards(host.rows, project.rows);
   const jobs = owners.rows.map(({ job, paths }) => `- ${literal(job)} — ${paths.map(literal).join(', ')}`);
   const text = [
