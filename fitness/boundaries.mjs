@@ -201,6 +201,8 @@ const grants = {
   'outbox-write': [
     ...['insert', 'claim', 'finish', 'prune'].map(key => 'storage/project/domain-events#' + key),
     'engine/pipeline/fsm#subscribeQuick',
+    // Settles receipts of the retired architecture schedule once, during the upgrade.
+    'storage/migrations/project/067_system_audit#',
   ],
   'lead-identity': [
     ...primaryWriters, 'engine/views/handover-cutover#DEMOTE',
