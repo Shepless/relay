@@ -26,7 +26,7 @@ export type { ProjectSetupInput } from './rpc/global';
 export { ANNOTATE_LIMITS } from './rpc/preview';
 export { deepOptionsProblem, findingAreaOf, type ArchitectureFindingArea, type ArchitectureWindowDays } from './rpc/architecture';
 export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
-export { CARD_BINDING_KINDS, RELEASE_OUTCOMES, type CardBinding, type ReleaseOutcome } from './rpc/chat';
+export { CARD_BINDING_KINDS, RELEASE_OUTCOMES, type CardBinding, type QuestionDetailBlock, type ReleaseOutcome } from './rpc/chat';
 export type { DispatchHandoffKind } from './rpc/pipeline';
 export { TINTS, normalizeTint, PROJECT_ICON_MIMES } from './rpc/global';
 export { DIFF_LIMITS } from './rpc/git';

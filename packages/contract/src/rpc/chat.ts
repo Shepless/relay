@@ -140,6 +140,22 @@ export type ReleaseOutcome = (typeof RELEASE_OUTCOMES)[number];
 const cardBinding = object({ kind: oneOf(CARD_BINDING_KINDS), id: name });
 export type CardBinding = Infer<typeof cardBinding>;
 
+/** Supporting content below a question or approval title. */
+const questionDetailBlock = discriminated(
+  'kind',
+  object({ kind: literal('note'), text }),
+  object({ kind: literal('code'), text, location: optional(text) }),
+  object({
+    kind: literal('list'),
+    items: array(object({
+      label: text,
+      lines: optional(array(text)),
+      tag: optional(oneOf(['added', 'updated', 'removed', 'unchanged'])),
+    })),
+  }),
+);
+export type QuestionDetailBlock = Infer<typeof questionDetailBlock>;
+
 /** What one Lead turn did to a roadmap entity, its same-turn changes netted (created then edited stays created). */
 const roadmapOp = oneOf(['created', 'edited', 'removed']);
 const roadmapMilestoneChange = object({ milestoneId, op: roadmapOp, code: nullable(name), title: string() });
@@ -171,6 +187,7 @@ const chatItem = discriminated(
   object({ kind: literal('edits'), ...itemBase, files: array(object({ path: name, added: nullable(count), removed: nullable(count) })) }),
   object({
     kind: literal('question'), ...itemBase, title: text, questionKind: string(), state,
+    detail: optional(array(questionDetailBlock)),
     options: array(object({ id: string(), label: text })), answer: nullable(string()),
     /** The one domain target this card is about; absent on plain `ask_user` questions and on cards with no or several targets. */
     binding: optional(cardBinding),

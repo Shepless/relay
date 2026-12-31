@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { ADAPTER_CAPABILITIES, clientPing, clientWatching, engineToServer, deepOptionsProblem, findingAreaOf, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, serverToEngine, SUBSCRIPTION_AUTH_PHASES, TOOL_BRIDGES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
+import { ADAPTER_CAPABILITIES, clientPing, clientWatching, engineToServer, deepOptionsProblem, findingAreaOf, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, serverToEngine, SUBSCRIPTION_AUTH_PHASES, TOOL_BRIDGES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type QuestionDetailBlock, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
 import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
@@ -991,6 +991,36 @@ test('a transcript pages before, after or around an ordinal, and a long tool out
   expect(blob.input.parse({ sessionId: SESSION, itemId: 3 })).toEqual({ sessionId: SESSION, itemId: 3 });
   expect(blob.input.safeParse({ sessionId: SESSION })).toMatchObject({ ok: false, issues: [{ path: '$.itemId' }] });
   expect(blob.output.parse({ text: 'full output' })).toEqual({ text: 'full output' });
+});
+
+test('a transcript preserves older questions and structured approval details', () => {
+  const detail: QuestionDetailBlock[] = [
+    { kind: 'note', text: 'These commands run before checks.' },
+    { kind: 'code', text: 'npm ci', location: 'Project root' },
+    { kind: 'code', text: 'npm test' },
+    { kind: 'list', items: [
+      { label: 'Workspace setup', tag: 'updated', lines: ['Install dependencies', 'Run tests'] },
+      { label: 'Machine setup' },
+    ] },
+  ];
+  const question = CHAT_ITEMS[4];
+  const approval = { ...question, ...item(6), questionKind: 'approval', detail };
+  const page = { items: [question, approval], more: false };
+  expect(RPC_CATALOG['chat.transcript'].output.parse(page)).toStrictEqual(page);
+});
+
+test('invalid question details identify the malformed field', () => {
+  const { output } = RPC_CATALOG['chat.transcript'];
+  for (const [block, field] of [
+    [{ kind: 'note' }, 'text'],
+    [{ kind: 'code', text: 'npm test', location: 42 }, 'location'],
+    [{ kind: 'list', items: [{ label: 'Checks', lines: 'test' }] }, 'items[0].lines'],
+    [{ kind: 'list', items: [{ label: 'Checks', tag: 'pending' }] }, 'items[0].tag'],
+    [{ kind: 'unknown' }, 'kind'],
+  ] as const) {
+    const page = { items: [{ ...CHAT_ITEMS[4], detail: [block] }], more: false };
+    expect(output.safeParse(page)).toMatchObject({ ok: false, issues: [{ path: `$.items[0].detail[0].${field}` }] });
+  }
 });
 
 test('a toast names an Inbox alert, a browser says which chat it watches, and compact, retry and edit stay the owner\'s', () => {
