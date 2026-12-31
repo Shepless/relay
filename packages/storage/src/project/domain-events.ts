@@ -26,7 +26,7 @@ type Fact = DomainEvent & {
 };
 type SourceRevision = { expected: string | number; current(): string | number | null };
 type Cursor = { occurredAt: number; sequence: number };
-type Outcome = 'delivered' | 'skipped' | 'retry' | 'dead';
+type Outcome = 'delivered' | 'skipped' | 'retry' | 'deferred' | 'dead';
 const INLINE_BYTES = 2048;
 const MAX_PAYLOAD_BYTES = 1024 * 1024;
 const DAY = 86_400_000;
@@ -172,13 +172,18 @@ export class DomainEventsStore {
   /** Throw on a lost lease so any local effect in this transaction rolls back too. */
   settle(claim: Receipt, now: number, outcome: Outcome): void {
     this.requireTransaction();
-    const reasons = { delivered: null, skipped: 'Guard refused', retry: 'Temporary failure', dead: 'Permanent failure' };
+    const reasons = { delivered: null, skipped: 'Guard refused', deferred: 'Destination busy', retry: 'Temporary failure', dead: 'Permanent failure' };
     if (now >= claim.dueAt || !this.finish({ ...claim, state: 'claimed' }, now, outcome, reasons[outcome])) {
       throw new Error('Stale delivery claim');
     }
   }
 
   private finish(row: Due, now: number, outcome: Outcome, reason: string | null): boolean {
+    if (outcome === 'deferred') {
+      // Keep the lease deadline as the next wake so a busy destination cannot spin.
+      return !!this.conn.prepare(`UPDATE event_deliveries SET state = 'pending', attempts = attempts - 1,
+        reason = ? WHERE ${MATCH}`).run(reason, ...key(row)).changes;
+    }
     const state = outcome === 'retry' ? (row.attempts >= 8 ? 'dead' : 'pending') : outcome;
     const due = state === 'pending' ? now + Math.min(900_000, 5000 * 2 ** (row.attempts - 1)) : null;
     return !!this.conn.prepare(`UPDATE event_deliveries SET state = ?, due_at = ?, terminal_at = ?, reason = ?

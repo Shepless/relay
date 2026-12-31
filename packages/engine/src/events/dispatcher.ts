@@ -10,6 +10,9 @@ interface Attempt {
   controller: AbortController;
 }
 
+/** The destination is occupied. Release the claim without charging a failed attempt. */
+export class DeliveryDeferred extends Error {}
+
 const DRAIN_MS = 2_000;
 
 /** One slot per member of the closed listener catalog. Each turn takes at most one row per free slot. */
@@ -112,19 +115,20 @@ export class EventDispatcher {
 
   private async prepare(attempt: Attempt, subscription: Subscription): Promise<void> {
     const { receipt: { eventId, destination, listener }, controller: { signal } } = attempt;
-    let result: Acceptance | 'retry';
+    let result: Acceptance | 'retry' | 'deferred';
     try {
       const fact = this.store.read(eventId);
       result = fact && fact.schemaVersion === 1 && eventPolicy(fact).subscribers.includes(listener)
         ? await subscription.prepare({ eventId, destination, fact, signal })
         : 'dead';
     } catch (error) {
-      result = error instanceof SchemaError || error instanceof SyntaxError ? 'dead' : 'retry';
+      result = error instanceof DeliveryDeferred ? 'deferred'
+        : error instanceof SchemaError || error instanceof SyntaxError ? 'dead' : 'retry';
     }
     this.finish(attempt, result);
   }
 
-  private finish(attempt: Attempt, result: Acceptance | 'retry'): void {
+  private finish(attempt: Attempt, result: Acceptance | 'retry' | 'deferred'): void {
     const { receipt } = attempt;
     if (this.active.get(receipt.listener) !== attempt) return;
     this.active.delete(receipt.listener);
@@ -148,10 +152,10 @@ export class EventDispatcher {
         } else outcome = result;
         this.store.settle(receipt, Date.now(), outcome);
       });
-    } catch {
+    } catch (error) {
       // Roll back the local effect before retrying. A lost fence must never affect its successor.
       try {
-        this.conn.transaction(() => this.store.settle(receipt, Date.now(), 'retry'));
+        this.conn.transaction(() => this.store.settle(receipt, Date.now(), error instanceof DeliveryDeferred ? 'deferred' : 'retry'));
       } catch {
         console.error('relay-engine: could not settle event for', receipt.listener);
       }

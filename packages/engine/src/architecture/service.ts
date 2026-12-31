@@ -16,6 +16,8 @@ import { dialectFor } from '../dialects/registry';
 import { runGit } from '../git/git';
 import type { Worktrees } from '../git/worktrees';
 import type { Leased, ResourceBudget } from '../pipeline/containment';
+import { DeliveryDeferred } from '../events/dispatcher';
+import type { Subscription } from '../events/subscription';
 import { architectureRoute } from '../routing/router';
 import { messageOf, payloadOf } from '../views/chat-items';
 import { BACKGROUND_OWNER } from '../views/chat-reads';
@@ -39,7 +41,7 @@ import {
 } from './quality-review';
 import { addReadPaths, eligiblePaths, stillAudited, toolCallReads, unionReceipts } from './read-coverage';
 import {
-  chatsWithUnreadReport, endedCard, saveReviewProgress, settleInterruptedReviews, settleReview, watchReview,
+  endedCard, saveReviewProgress, settleInterruptedReviews, settleReview, watchReview,
   type ReviewCardRoute, type ReviewEnd,
 } from './review-report';
 import { boundViewSize, mapBaseline, type ArchitectureReviewData, type ReviewDepth } from './review';
@@ -48,7 +50,7 @@ import {
   addActiveReview, ADD_REVIEW_SESSION, CLOSE_REVIEW_SESSION, ENSURE_BACKGROUND_OWNER, LAST_ASSISTANT_ITEM, LAST_TOOL_CALL_ITEM, TOOL_CALL_ITEMS,
   listedFindingCount, isArchitectureEnabled, latestScannerVersion, latestSnapshotRow, parseStoredSnapshot,
   latestReview, nextScheduledRunAt, readAuditScheduleConfig, readAutoRefresh, readHistory, readViewSettings, readSuppressions, recordAutoRefresh, saveSnapshotRow, setArchitectureEnabled,
-  saveSkippedAudit, setAuditSchedule, setAutoRefresh, updateSnapshotReview, upsertSuppression, writeSnapshotReview,
+  latestSnapshotId, markPublished, reviewDetail, writeAutoRefresh, saveSkippedAudit, setAuditSchedule, setAutoRefresh, updateSnapshotReview, upsertSuppression, writeSnapshotReview,
   type StoredSnapshot, type SuppressionEntry,
 } from './store';
 
@@ -127,8 +129,6 @@ interface ArchitectureServiceOptions {
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
   readonly analyzeRunner?: ArchitectureAnalyzeRunner;
-  /** Wakes a chat that was mailed a review's report. */
-  readonly onMail?: (sessionId: string) => void;
   readonly now?: () => number;
   readonly debounceMs?: number;
   readonly maxFiles?: number;
@@ -542,7 +542,57 @@ export class ArchitectureService {
     return this.get(requestedWindow);
   }
 
-  /** A release shipped or a milestone finished: runs the Deep audit when the schedule asks for that event and sources changed. */
+  auditSubscription(event: 'release_shipped' | 'milestone_completed'): Subscription {
+    const { conn } = this.options;
+    const windowDays = DEFAULT_WINDOW_DAYS;
+    const revision = (destination: string): number | null => {
+      if (destination !== 'architecture' || !isArchitectureEnabled(conn) || !readAutoRefresh(conn).autoRefresh) return null;
+      const { schedule, updatedAt } = readAuditScheduleConfig(conn);
+      return schedule.mode === 'event' && schedule.event === event ? updatedAt : null;
+    };
+    const available = (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      if (!this.isIdle() || this.scheduledRun || this.scans.has(windowDays)) throw new DeliveryDeferred('Architecture review busy');
+    };
+    return {
+      revision,
+      prepare: async ({ signal: attempt, destination }) => {
+        const signal = AbortSignal.any([attempt, this.abort.signal]);
+        if (revision(destination) === null || !this.canAutoAnalyze('deep')) return 'skipped';
+        available(signal);
+        this.scheduledRun = true;
+        try {
+          await this.runScan(windowDays, signal);
+          signal.throwIfAborted();
+          const target = await this.changedAuditTarget(windowDays, signal);
+          if (!target) return 'skipped';
+          const plan = await this.withDeepPlan(windowDays, target.stored.review ?? null, {}, signal, async result => result.plan);
+          signal.throwIfAborted();
+          if (plan.state !== 'ready' || !plan.planId) return 'skipped';
+          if (plan.commitSha !== target.stored.commitSha) throw new Error('Architecture revision changed');
+          const run = this.newRun(windowDays, 'deep', { planId: plan.planId });
+          return () => {
+            available(signal);
+            if (latestSnapshotId(conn, windowDays) !== target.rowId) throw new Error('Architecture snapshot changed');
+            this.store(run);
+            writeAutoRefresh(conn, run.startedAt);
+            // The dispatcher may still roll this transaction back on a lost receipt fence.
+            void Promise.resolve().then(() => {
+              if (this.isOpen() && reviewDetail(conn, run.runId)) return this.launch(run, false);
+              return undefined;
+            }).catch((error: unknown) => {
+              if (!this.closed) console.warn('relay-engine: scheduled architecture audit failed', error);
+            });
+            return 'delivered';
+          };
+        } finally {
+          this.scheduledRun = false;
+        }
+      },
+    };
+  }
+
+  /** The existing producers call this until the engine switches to the outbox subscriptions in D22. */
   onEvent(event: 'release_shipped' | 'milestone_completed'): Promise<void> {
     const { schedule } = readAuditScheduleConfig(this.options.conn);
     if (schedule.mode !== 'event' || schedule.event !== event) return Promise.resolve();
@@ -568,7 +618,7 @@ export class ArchitectureService {
     recordAutoRefresh(conn, nowMs);
     try {
       await this.runScan(windowDays);
-      if (this.canAutoAnalyze('deep') && await this.sourceChangedSinceAudit(windowDays) && this.isIdle()) {
+      if (this.canAutoAnalyze('deep') && await this.changedAuditTarget(windowDays, this.abort.signal) && this.isIdle()) {
         await this.refreshDeep(windowDays, nowMs, 'scheduled');
       }
     } catch (error: unknown) {
@@ -579,19 +629,19 @@ export class ArchitectureService {
   }
 
   /**
-   * Whether a scheduled audit has anything to judge: true without a complete current-version Deep audit, or when the map is due
+   * The snapshot a scheduled audit needs to judge: due without a complete current-version Deep audit, or when the map is due
    * or a source file it tracks changed since that audit's commit. A commit touching only docs or config costs nothing.
    */
-  private async sourceChangedSinceAudit(windowDays: ArchitectureWindowDays): Promise<boolean> {
+  private async changedAuditTarget(windowDays: ArchitectureWindowDays, signal: AbortSignal) {
     const target = this.autoTarget(windowDays);
-    if (!target) return false;
+    if (!target) return null;
     const { stored } = target;
     const review = stored.review ?? null;
     const audit = review?.deepAudit;
-    if (!review || audit?.state !== 'complete' || isReviewVersionStale(review) || isMapDue(stored, review)) return true;
-    const changed = await computeChangedSinceReview(this.options.repoDir, stored, audit.commitSha, readSuppressions(this.options.conn), this.abort.signal);
+    if (!review || audit?.state !== 'complete' || isReviewVersionStale(review) || isMapDue(stored, review)) return target;
+    const changed = await computeChangedSinceReview(this.options.repoDir, stored, audit.commitSha, readSuppressions(this.options.conn), signal);
     const tracked = reviewedPaths(review, stored.files, stored.candidates ?? []);
-    return changed.some((path) => tracked.has(path) || review.auditedFiles?.[path] !== undefined);
+    return changed.some((path) => tracked.has(path) || review.auditedFiles?.[path] !== undefined) ? target : null;
   }
 
   /** When the host must wake the engine for a time-based Deep audit; null while Architecture is off or nothing is scheduled.
@@ -658,7 +708,7 @@ export class ArchitectureService {
     return this.withDeepPlan(windowDays, review, overrides, signal, async ({ plan }) => plan);
   }
 
-  /** A review the owner starts: the Lead chat watches it. Automatic reviews call `startAnalysis` and stay quiet. */
+  /** A review the owner starts: the Lead chat watches it. Automatic reviews start without a watcher card. */
   async analyze(requestedWindow?: ArchitectureWindowDays, depth: ReviewDepth = 'fast', request: DeepRequest = {}): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
     assertDeepOptions({ depth, ...request });
@@ -692,10 +742,7 @@ export class ArchitectureService {
     return { start: refusal === null && plan.state !== 'current', plan: refusal === null ? plan : refusedPlan(plan, refusal) };
   }
 
-  /**
-   * Scans and reviews in the background. A chat that asks gets a live card, and a report mailed to wake it when the
-   * review ends, also when it joins one already running.
-   */
+  /** Each chat that starts or joins a review gets a live card. The run has one Lead result. */
   startAnalyzeAsync(
     { windowDays: requested, depth = 'fast', sessionId, ...request }: DeepRequest & { readonly windowDays?: ArchitectureWindowDays | undefined; readonly depth?: ReviewDepth | undefined; readonly sessionId?: string | undefined },
   ): AsyncAnalyzeStart {
@@ -714,16 +761,14 @@ export class ArchitectureService {
     return { started: true, alreadyRunning, runId, depth: run.depth, runner, model, effort };
   }
 
-  /** Settles the cards and mails the reports of reviews the last engine left running. Call once, before any review starts. */
+  /** Recover published and interrupted reviews before any new review starts. */
   recover(): void {
     settleInterruptedReviews(this.options.conn, this.now(), this.options.blobs);
   }
 
-  /** Wakes, once, the chats whose review report no engine has delivered yet. Call when their runners can start. */
   start(): void {
     if (this.started || !this.isOpen()) return;
     this.started = true;
-    for (const sessionId of chatsWithUnreadReport(this.options.conn)) this.options.onMail?.(sessionId);
     this.syncScheduleTimer();
     void this.runDueSchedule();
   }
@@ -763,14 +808,13 @@ export class ArchitectureService {
 
   /** Once the review ends, however it was started, tells whoever watches it by then and forgets it. */
   private reportWhenDone({ work, controller, run }: Analysis): void {
-    const { conn, blobs, onMail } = this.options;
+    const { conn, blobs } = this.options;
     const tell = (end: ReviewEnd): void => {
       // A review the engine's stop cut short stays stored, and `recover` settles it on the next start.
       if (!conn.db.isOpen || (controller.signal.reason as Error | undefined)?.message === ENGINE_STOPPING) return;
       const at = this.now();
-      const watchers = settleReview(conn, endedCard(this.cardOf(run), end, at), at, blobs);
-      // Closing leaves nothing to wake: `start` wakes the chats on the next start.
-      if (!this.closed) for (const sessionId of watchers) onMail?.(sessionId);
+      const card = endedCard(this.cardOf(run), end, at);
+      settleReview(conn, run.refusal ? { ...card, skipped: true } : card, at, blobs);
     };
     const ended = (view: ArchitectureView): ReviewEnd => (run.refusal ? { state: 'failed', error: run.refusal } : { state: 'completed', view, skipped: run.skipped === true });
     void work
@@ -815,8 +859,14 @@ export class ArchitectureService {
       if (depth === 'deep' && conflicts(active.run.request, request)) return Promise.reject(new Error(OTHER_MODELS_RUNNING));
       return active.work;
     }
-    const controller = new AbortController();
     const run = this.newRun(windowDays, depth, request);
+    this.options.conn.transaction(() => this.store(run));
+    return this.launch(run, rescan);
+  }
+
+  private launch(run: ReviewRun, rescan: boolean): Promise<ArchitectureView> {
+    const { windowDays } = run;
+    const controller = new AbortController();
     if (this.analyses.size === 0) this.current = run;
     // A review of another window still under way owns `checking` until it settles.
     if ([...this.analyses.values()].every((pass) => pass.controller.signal.aborted)) this.checking = run.checking;
@@ -835,7 +885,6 @@ export class ArchitectureService {
     });
     const analysis: Analysis = { work, controller, run };
     this.analyses.set(windowDays, analysis);
-    this.store(run);
     this.publish();
     this.reportWhenDone(analysis);
     return work;
@@ -844,9 +893,8 @@ export class ArchitectureService {
   /** Keeps a review, watched or quiet and queued or running, across a restart until it is settled. */
   private store(run: ReviewRun): void {
     const { conn } = this.options;
-    if (!conn.db.isOpen) return;
     const { runId, ...card } = this.cardOf(run);
-    conn.transaction(() => addActiveReview(conn, runId, { windowDays: run.windowDays, ...card }));
+    addActiveReview(conn, runId, { windowDays: run.windowDays, ...card });
   }
 
   async close(): Promise<void> {
@@ -1019,10 +1067,10 @@ export class ArchitectureService {
     this.publish();
   }
 
-  private runScan(windowDays: ArchitectureWindowDays): Promise<void> {
+  private runScan(windowDays: ArchitectureWindowDays, signal = this.abort.signal): Promise<void> {
     const active = this.scans.get(windowDays);
     if (active) return active;
-    const work = this.executeScan(windowDays).finally(() => {
+    const work = this.executeScan(windowDays, signal).finally(() => {
       this.scans.delete(windowDays);
       if (this.rescanPending.delete(windowDays)) this.scheduleScan(windowDays);
     });
@@ -1046,10 +1094,10 @@ export class ArchitectureService {
     });
   }
 
-  private async executeScan(windowDays: ArchitectureWindowDays): Promise<void> {
+  private async executeScan(windowDays: ArchitectureWindowDays, signal: AbortSignal): Promise<void> {
     const scan = await scanProjectArchitecture({
       repoDir: this.options.repoDir, ...(this.options.recordsDir ? { recordsDir: this.options.recordsDir } : {}),
-      conn: this.options.conn, windowDays, nowMs: this.now(), signal: this.abort.signal,
+      conn: this.options.conn, windowDays, nowMs: this.now(), signal,
       ...(this.options.maxFiles === undefined ? {} : { maxFiles: this.options.maxFiles }),
       ...(this.options.maxCommits === undefined ? {} : { maxCommits: this.options.maxCommits }),
     });
@@ -1057,6 +1105,7 @@ export class ArchitectureService {
     const refresh = await reverifyStoredReviewQuotes(this.options.repoDir, latestReview(this.options.conn));
     const { conn, blobs } = this.options;
     if (this.closed || !conn.db.isOpen) return;
+    signal.throwIfAborted();
     const freed = saveSnapshotRow(conn, scan, refresh);
     if (blobs) sweepOrphanBlobs(conn, blobs, freed);
   }
@@ -1270,13 +1319,16 @@ export class ArchitectureService {
    * Stores the review, then drops the saved answers nothing names any more. New `quality` results end the pending audits
    * built on the old ones, except the partial audit publishing them; a map checkpoint changes none.
    */
-  private writeReview({ rowId, stored, windowDays, depth }: AnalyzePassParams, review: ArchitectureReviewData, writes: 'map' | 'quality'): void {
+  private writeReview({ rowId, stored, windowDays, depth, run }: AnalyzePassParams, review: ArchitectureReviewData, writes: 'map' | 'quality'): void {
     const { conn, blobs } = this.options;
     if (this.closed || !conn.db.isOpen) return;
     const legacy = latestReview(conn)?.completedPasses?.replyHash;
     const displaced = legacy ? [legacy] : [];
     updateSnapshotReview(conn, rowId, windowDays, review, listedFindingCount(stored.findings, review), () => {
-      if (writes === 'quality') displaced.push(...dropSupersededAudits(conn, depth === 'deep' ? windowDays : null));
+      if (writes === 'quality') {
+        displaced.push(...dropSupersededAudits(conn, depth === 'deep' ? windowDays : null));
+        markPublished(conn, run.runId, this.now(), depth === 'deep');
+      }
     });
     if (blobs && displaced.length > 0) sweepOrphanBlobs(conn, blobs, displaced);
   }
@@ -1399,7 +1451,7 @@ export class ArchitectureService {
   private async publishAudit(
     run: AnalyzePassParams, context: AuditContext, journal: AuditJournal, audit: AuditProgress, incomplete: string | null,
   ): Promise<ArchitectureView> {
-    const { stored, windowDays, priorReview, rowId, signal } = run;
+    const { stored, windowDays, priorReview, rowId, signal, run: { runId } } = run;
     const { conn } = this.options;
     const reached = this.checking.progressPct;
     const outcome = await auditOutcome(context, this.choicesNow(run));
@@ -1417,7 +1469,10 @@ export class ArchitectureService {
     this.updateCheckingSteps(stored.fileCount, windowDays, 'writing');
     const displaced = priorReview?.completedPasses?.replyHash;
     if (!this.closed && conn.db.isOpen) {
-      journal.publish(() => writeSnapshotReview(conn, rowId, windowDays, review, listedFindingCount(stored.findings, review), true));
+      journal.publish(() => {
+        writeSnapshotReview(conn, rowId, windowDays, review, listedFindingCount(stored.findings, review), true);
+        markPublished(conn, runId, this.now(), false);
+      });
       if (displaced && this.options.blobs) sweepOrphanBlobs(conn, this.options.blobs, [displaced]);
     }
     audit.committed();

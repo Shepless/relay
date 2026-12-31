@@ -42,11 +42,15 @@ const LATEST_REVIEW_META = `SELECT json_extract(snapshot_json, '$.review.reviewe
   json_extract(snapshot_json, '$.review.depth') AS depth, json_extract(snapshot_json, '$.review.reviewCommitId') AS commitId ${LATEST_ANY}`;
 const SUPPRESSIONS_QUERY = 'SELECT finding_key AS key, kept_as_is AS keptAsIs, note FROM architecture_suppressions';
 const ARCH_ENABLED_QUERY = 'SELECT architecture_enabled AS enabled FROM project_settings WHERE id = 1';
-const SET_ARCH_ENABLED = 'UPDATE project_settings SET architecture_enabled = ? WHERE id = 1';
+const SET_ARCH_ENABLED = `UPDATE project_settings SET architecture_enabled = $enabled,
+  architecture_schedule_updated_at = CASE
+    WHEN architecture_enabled = 0 AND $enabled = 1 AND json_extract(architecture_schedule_json, '$.mode') = 'event'
+    THEN coalesce(architecture_schedule_updated_at, 0) + 1 ELSE architecture_schedule_updated_at END
+  WHERE id = 1`;
 const AUTO_REFRESH_QUERY = `SELECT architecture_auto_refresh AS enabled, architecture_last_auto_refresh_at AS lastAt
   FROM project_settings WHERE id = 1`;
 // The old toggle wins over a schedule the owner picked earlier: clearing the schedule lets the toggle decide again.
-const SET_AUTO_REFRESH = 'UPDATE project_settings SET architecture_auto_refresh = ?, architecture_schedule_json = NULL WHERE id = 1';
+const SET_AUTO_REFRESH = 'UPDATE project_settings SET architecture_auto_refresh = $enabled, architecture_schedule_json = NULL WHERE id = 1';
 const SCHEDULE_QUERY = `SELECT architecture_schedule_json AS json, architecture_schedule_updated_at AS updatedAt
   FROM project_settings WHERE id = 1`;
 const SET_SCHEDULE = `UPDATE project_settings SET architecture_schedule_json = ?, architecture_schedule_updated_at = ?,
@@ -56,7 +60,7 @@ const UPSERT_SUPPRESSION = `INSERT INTO architecture_suppressions (finding_key, 
   VALUES (?, ?, ?, ?, ?) ON CONFLICT(finding_key) DO UPDATE SET kept_as_is = excluded.kept_as_is, note = excluded.note, updated_at = excluded.updated_at`;
 
 const ADD_ACTIVE_REVIEW = "INSERT INTO lead_background (kind, work_key, started_at, detail) VALUES ('review', ?, ?, ?)";
-const SET_REVIEW_DETAIL = "UPDATE lead_background SET detail = ? WHERE kind = 'review' AND work_key = ?";
+const SET_REVIEW_DETAIL = "UPDATE lead_background SET detail = ? WHERE kind = 'review' AND work_key = ? AND json_type(detail, '$.published') IS NULL";
 const ACTIVE_REVIEWS = "SELECT work_key AS runId, detail FROM lead_background WHERE kind = 'review'";
 const REMOVE_ACTIVE_REVIEW = "DELETE FROM lead_background WHERE kind = 'review' AND work_key = ?";
 /** Selecting from `sessions` makes a chat that no longer exists subscribe nothing. */
@@ -76,6 +80,7 @@ export const LAST_TOOL_CALL_ITEM = `SELECT id FROM items WHERE session_id = ? AN
 
 /** What is kept of a queued or running review, enough to write its card after a restart. Stays under 2 KB. */
 export interface ActiveReviewDetail {
+  readonly published?: { at: number; incomplete: boolean };
   readonly windowDays: ArchitectureWindowDays;
   readonly depth: ReviewDepth;
   readonly startedAt: number;
@@ -89,7 +94,7 @@ export interface ActiveReviewDetail {
 /** A label names a file being read, so it is cut to keep the detail within its bound. */
 const detailJson = (detail: ActiveReviewDetail): string => JSON.stringify({ ...detail, label: detail.label.slice(0, 200) });
 
-// The four writes below belong to the caller's transaction.
+// Review writes belong to the caller's transaction.
 export const addActiveReview = (conn: Pick<SqlConnection, 'prepare'>, runId: string, detail: ActiveReviewDetail): void => {
   conn.prepare(ADD_ACTIVE_REVIEW).run(runId, detail.startedAt, detailJson(detail));
 };
@@ -97,6 +102,17 @@ export const addActiveReview = (conn: Pick<SqlConnection, 'prepare'>, runId: str
 export const setReviewDetail = (conn: Pick<SqlConnection, 'prepare'>, runId: string, detail: ActiveReviewDetail): void => {
   conn.prepare(SET_REVIEW_DETAIL).run(detailJson(detail), runId);
 };
+
+export function markPublished(conn: SqlConnection, runId: string, at: number, incomplete: boolean): void {
+  const result = conn.prepare(`UPDATE lead_background SET detail = json_set(detail, '$.published', json(?))
+    WHERE kind = 'review' AND work_key = ?`).run(JSON.stringify({ at, incomplete }), runId);
+  if (!result.changes) throw new Error('Missing Architecture review at publication');
+}
+
+export function reviewDetail(conn: SqlConnection, runId: string): ActiveReviewDetail | undefined {
+  const row = conn.prepare("SELECT detail FROM lead_background WHERE kind = 'review' AND work_key = ?").get(runId);
+  return row ? JSON.parse(String(row.detail)) as ActiveReviewDetail : undefined;
+}
 
 /** Its watchers go with it. */
 export const removeActiveReview = (conn: Pick<SqlConnection, 'prepare'>, runId: string): void => {
@@ -146,6 +162,9 @@ export const latestReview = (conn: Pick<SqlConnection, 'prepare'>): Architecture
   return (row ? parseStoredSnapshot(row.snapshotJson)?.review : null) ?? null;
 };
 
+export const latestSnapshotId = (conn: SqlConnection, windowDays: ArchitectureWindowDays) =>
+  conn.prepare(`SELECT id ${LATEST_BY_WINDOW}`).get(windowDays)?.id;
+
 export const latestSnapshotRow = (conn: Pick<SqlConnection, 'prepare'>, windowDays: ArchitectureWindowDays) =>
   conn.prepare(LATEST_SNAPSHOT_BY_WINDOW).get(windowDays) as SnapshotRow | undefined;
 
@@ -191,7 +210,7 @@ export const readAutoRefresh = (conn: Pick<SqlConnection, 'prepare'>): { autoRef
   return { autoRefresh: row?.enabled === 1, lastAutoRefreshAt: row?.lastAt ?? null };
 };
 
-/** The chosen Deep audit schedule, or the one the old auto-refresh toggle implies while none was chosen; `updatedAt` is when it was chosen. */
+/** The chosen Deep audit schedule, or the one the old auto-refresh toggle implies while none was chosen; `updatedAt` also fences event deliveries across re-enablement. */
 export function readAuditScheduleConfig(conn: Pick<SqlConnection, 'prepare'>): { schedule: ArchitectureAuditSchedule; updatedAt: number | null } {
   const row = conn.prepare(SCHEDULE_QUERY).get() as { json: string | null; updatedAt: number | null } | undefined;
   if (row?.json) return { schedule: JSON.parse(row.json) as ArchitectureAuditSchedule, updatedAt: row.updatedAt };
@@ -228,18 +247,23 @@ export function readAuditSchedule(conn: Pick<SqlConnection, 'prepare'>): RpcOutp
   };
 }
 
-const updateSettings = (conn: SqlConnection, sql: string, value: number): void => {
+const updateSettings = (conn: SqlConnection, sql: string, enabled: boolean): void => {
   conn.transaction(() => {
-    conn.prepare(sql).run(value);
+    conn.prepare(sql).run({ $enabled: Number(enabled) });
     conn.changed('project_settings', 1);
   });
 };
 
-export const setArchitectureEnabled = (conn: SqlConnection, enabled: boolean): void => updateSettings(conn, SET_ARCH_ENABLED, enabled ? 1 : 0);
+export const setArchitectureEnabled = (conn: SqlConnection, enabled: boolean): void => updateSettings(conn, SET_ARCH_ENABLED, enabled);
 
-export const setAutoRefresh = (conn: SqlConnection, enabled: boolean): void => updateSettings(conn, SET_AUTO_REFRESH, enabled ? 1 : 0);
+export const setAutoRefresh = (conn: SqlConnection, enabled: boolean): void => updateSettings(conn, SET_AUTO_REFRESH, enabled);
 
-export const recordAutoRefresh = (conn: SqlConnection, at: number): void => updateSettings(conn, SET_LAST_AUTO_REFRESH, at);
+export function writeAutoRefresh(conn: SqlConnection, at: number): void {
+  conn.prepare(SET_LAST_AUTO_REFRESH).run(at);
+  conn.changed('project_settings', 1);
+}
+
+export const recordAutoRefresh = (conn: SqlConnection, at: number): void => conn.transaction(() => writeAutoRefresh(conn, at));
 
 export const upsertSuppression = (
   conn: SqlConnection,

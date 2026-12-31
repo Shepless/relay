@@ -1,5 +1,6 @@
 import { TRIGGER_EVENT_KINDS, type TriggerEventKind } from '@relay-v3/contract';
 import { DomainEventsStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import type { ArchitectureService } from '../architecture/service';
 import type { EventFacts, TriggerReceiver } from '../views/triggers-view';
 import { leadListener } from './lead';
 import type { Listeners, Subscription } from './subscription';
@@ -49,12 +50,17 @@ function triggerListener(triggers: TriggerReceiver, kind: TriggerEventKind): Sub
   };
 }
 
-export function listeners(conn: ProjectConnection, blobs: BlobStore): Listeners {
+export function listeners(conn: ProjectConnection, blobs: BlobStore, architecture?: Pick<ArchitectureService, 'auditSubscription'>): Listeners {
   const result = new Map<Parameters<Listeners['get']>[0], Subscription>([['lead', leadListener(conn, blobs)]]);
   const binding = conn[triggerReceiver];
   if (binding) {
     binding.store = new DomainEventsStore(conn, blobs);
     for (const kind of TRIGGER_EVENT_KINDS) result.set(`trigger:${kind}`, triggerListener(binding.receiver, kind));
+  }
+  if (architecture) {
+    for (const event of ['milestone_completed', 'release_shipped'] as const) {
+      result.set(`audit:${event}`, architecture.auditSubscription(event));
+    }
   }
   return result;
 }

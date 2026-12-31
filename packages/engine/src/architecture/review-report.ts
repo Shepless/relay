@@ -1,16 +1,15 @@
-// What a chat that asked for a background Architecture review is told: its live `architecture_review` card and, once the
-// review ends, the report mailed to wake it. Who is watching is read from the database each time, never held in memory.
 import {
   ARCHITECTURE_EXCEPTIONS_LABEL, ARCHITECTURE_SEVERITY_LABELS, ARCHITECTURE_STATUS_LABELS, architectureKindLabel, type RpcOutput,
 } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { liveLeadChatSql } from '../acp/usage-sync';
+import { BACKGROUND_OWNER } from '../views/chat-reads';
 import { saveNoticeCard } from '../pipeline/notice-card';
 import { captureMail, keepMail } from '../pipeline/mail';
 import { openHighCount } from './health-summary';
 import type { ReviewDepth } from './review';
 import {
-  activeReviews, addReviewWatch, liveReviewWatchers, removeActiveReview, setReviewDetail, type ActiveReviewDetail,
+  ENSURE_BACKGROUND_OWNER, activeReviews, addReviewWatch, liveReviewWatchers, removeActiveReview, reviewDetail, setReviewDetail, type ActiveReviewDetail,
 } from './store';
 
 type ArchitectureView = RpcOutput<'architecture.get'>;
@@ -64,13 +63,9 @@ const RESTARTED = 'The engine restarted while this review ran.';
 /** The open chats, and the range of `items (session_id, item_key)` holding a chat's review cards: neither reads other items. */
 const OPEN_CHATS = 'FROM sessions AS s INDEXED BY sessions_open';
 const REVIEW_CARDS = "i.session_id = s.id AND i.item_key >= 'architecture:' AND i.item_key < 'architecture;'";
-const RUNNING_CARDS = `SELECT s.id AS sessionId, s.is_primary_lead AS lead, json_extract(i.payload_json, '$.text') AS card
+const RUNNING_CARDS = `SELECT s.id AS sessionId, json_extract(i.payload_json, '$.text') AS card
   ${OPEN_CHATS} CROSS JOIN items AS i ON ${REVIEW_CARDS}
   WHERE s.ended_at IS NULL AND s.archived_at IS NULL AND json_extract(i.payload_json, '$.state') = 'running'`;
-const UNREAD_REPORTS = `SELECT s.id ${OPEN_CHATS} WHERE s.ended_at IS NULL
-  AND EXISTS (SELECT 1 FROM agent_mail AS m WHERE m.recipient_session_id = s.id AND m.read_at IS NULL)
-  AND EXISTS (SELECT 1 FROM items AS i WHERE ${REVIEW_CARDS})`;
-
 /** `Bug risk: 2, Duplicate code: 1`: how often each label occurs, in first-seen order. */
 function tally(labels: readonly string[]): string {
   const counts = new Map<string, number>();
@@ -137,7 +132,8 @@ function reportOf(card: ReviewCard): string {
   const name = `Architecture ${card.depth === 'deep' ? 'Deep audit' : 'Fast review'}`;
   if (card.state === 'cancelled') return `${name} was cancelled.`;
   if (card.state === 'failed') return `${name} failed: ${card.error}`;
-  const { findings, trouble, watch, bugs, structure, patterns, filesRead, healthPct, breakdown } = card.stats!;
+  if (!card.stats) return `${name} ${card.incomplete ? 'is incomplete' : 'finished'}. Read the details with architecture_read.`;
+  const { findings, trouble, watch, bugs, structure, patterns, filesRead, healthPct, breakdown } = card.stats;
   const { trouble: high, watch: minor } = ARCHITECTURE_SEVERITY_LABELS;
   return [
     card.incomplete ? `${name} is incomplete: what is below is partial.` : `${name} finished.`,
@@ -154,14 +150,16 @@ function saveReviewCard(conn: SqlConnection, sessionId: string, card: ReviewCard
   saveNoticeCard(conn, sessionId, `architecture:${card.runId}`, { noticeKind: 'architecture_review', state: card.state, text: JSON.stringify(card) }, at);
 }
 
-/** Writes the card and mails it as the report, inside the caller's transaction. */
-function mailReport(conn: SqlConnection, sessionId: string, lead: boolean, card: ReviewCard, at: number, blobs?: BlobStore): void {
-  saveReviewCard(conn, sessionId, card, at);
-  const mail = { to: sessionId, body: reportOf(card), at, eventKey: `audit:${card.runId}` };
-  // A skipped scan (`architecture.scan_skipped`) has no Lead route: it stays readable history like a cancel.
-  if (card.state === 'cancelled' || card.skipped || !lead) {
-    keepMail(conn, { ...mail, eventKey: `${mail.eventKey}:${sessionId}`, runId: null, from: null, kind: 'report' }, blobs);
-  } else captureMail(conn, { kind: 'architecture.audit_ready' }, card.runId, mail, blobs);
+function report(conn: SqlConnection, card: ReviewCard, at: number, watchers: string[], blobs?: BlobStore): void {
+  const mail = { body: reportOf(card), at, eventKey: `audit:${card.runId}` };
+  const lead = conn.prepare(liveLeadChatSql).get()?.id as string | undefined;
+  if (card.state === 'cancelled' || card.skipped) {
+    if (lead && watchers.includes(lead)) keepMail(conn, { ...mail, to: lead, runId: null, from: null, kind: 'report' }, blobs);
+    return;
+  }
+  // Pending mail needs an FK even before the project has a Lead. Only the Lead consumer chooses the final recipient.
+  if (!lead) conn.prepare(ENSURE_BACKGROUND_OWNER).run(BACKGROUND_OWNER, at, at, at);
+  captureMail(conn, { kind: 'architecture.audit_ready' }, card.runId, { ...mail, to: lead ?? BACKGROUND_OWNER }, blobs);
 }
 
 /** What a card and the stored review have in common, and nothing else of either. */
@@ -183,34 +181,42 @@ export function saveReviewProgress(conn: SqlConnection, card: ReviewCard, window
   for (const sessionId of liveReviewWatchers(conn, runId)) saveReviewCard(conn, sessionId, card, now());
 }
 
-/**
- * Reports an ended review to the chats watching it now, wherever their subscriptions have moved, and drops it in the same
- * transaction so it is told once. Returns the chats to wake.
- */
-export function settleReview(conn: SqlConnection, card: ReviewCard, at: number, blobs?: BlobStore): string[] {
-  return conn.transaction(() => {
+/** Publication wins over a later stop or failure while rebuilding the live view. */
+export function settleReview(conn: SqlConnection, card: ReviewCard, at: number, blobs?: BlobStore): void {
+  conn.transaction(() => {
+    const detail = reviewDetail(conn, card.runId);
+    if (!detail) return;
+    const published = detail.published;
+    if (published && card.state !== 'completed') {
+      const { incomplete } = published;
+      card = {
+        runId: card.runId, ...sharedFields(detail), state: 'completed', endedAt: published.at,
+        label: incomplete ? 'Incomplete' : 'Finished', progressPct: incomplete ? detail.progressPct : 100, incomplete,
+      };
+    }
+    const endedAt = published?.at ?? at;
     const watchers = liveReviewWatchers(conn, card.runId);
-    const primary = conn.prepare(liveLeadChatSql).get()?.id;
-    for (const sessionId of watchers) mailReport(conn, sessionId, sessionId === primary, card, at, blobs);
+    for (const id of watchers) saveReviewCard(conn, id, card, endedAt);
+    report(conn, card, endedAt, watchers, blobs);
     removeActiveReview(conn, card.runId);
-    // A skipped scan only leaves history, which wakes nobody.
-    return card.skipped ? [] : watchers;
   });
 }
 
-/** Settles every review a stopped engine left queued or running as failed, and mails its chats; waking them is the caller's. */
 export function settleInterruptedReviews(conn: SqlConnection, at: number, blobs?: BlobStore): void {
   const failed: ReviewEnd = { state: 'failed', error: RESTARTED };
   for (const { runId, detail } of activeReviews(conn)) {
     settleReview(conn, endedCard({ runId, ...sharedFields(detail) }, failed, at), at, blobs);
   }
-  // Cards left running by an engine that did not yet store its subscriptions.
-  for (const { sessionId, lead, card } of conn.prepare(RUNNING_CARDS).all() as { sessionId: string; lead: number; card: string }[]) {
-    conn.transaction(() => mailReport(conn, sessionId, lead === 1, endedCard(JSON.parse(card) as ReviewCard, failed, at), at, blobs));
-  }
-}
-
-/** The open chats that asked for a review and have mail no turn has read. */
-export function chatsWithUnreadReport(conn: SqlConnection): string[] {
-  return (conn.prepare(UNREAD_REPORTS).all() as { id: string }[]).map(({ id }) => id);
+  // Old engines saved only cards. Replace all copies and capture one result per run atomically.
+  const legacy = conn.prepare(RUNNING_CARDS).all() as { sessionId: string; card: string }[];
+  if (!legacy.length) return;
+  conn.transaction(() => {
+    const reported = new Set<string>();
+    for (const row of legacy) {
+      const card = endedCard(JSON.parse(row.card) as ReviewCard, failed, at);
+      saveReviewCard(conn, row.sessionId, card, at);
+      if (!reported.has(card.runId)) report(conn, card, at, [], blobs);
+      reported.add(card.runId);
+    }
+  });
 }

@@ -1,5 +1,7 @@
 import { seedPrimaryLead } from '../views/fixture';
-import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
+import { EventDispatcher } from '../events/dispatcher';
+import { listeners } from '../events/listeners';
+import { BlobStore, DomainEventsStore, openProjectDatabase } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';;
 import { tmpdir } from 'node:os';
@@ -31,10 +33,10 @@ const eventually = (check: () => unknown) => vi.waitFor(check, { timeout: 15_000
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).reverse().forEach((fn) => fn()));
 
-function nextSnapshot(conn: ReturnType<typeof testProject>): Promise<void> {
+function nextChange(conn: ReturnType<typeof testProject>, expected: 'architecture_snapshots' | 'agent_mail'): Promise<void> {
   return new Promise((resolve) => {
     const off = conn.onChange(({ table }) => {
-      if (table !== 'architecture_snapshots') return;
+      if (table !== expected) return;
       off();
       resolve();
     });
@@ -204,7 +206,7 @@ test('ArchitectureService caches snapshots, builds sparkline history, persists k
   const beforeCount = (conn.prepare('SELECT count(*) AS n FROM architecture_snapshots').get() as { n: number }).n;
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   cleanups.push(() => vi.useRealTimers());
-  const saved = nextSnapshot(conn);
+  const saved = nextChange(conn, 'architecture_snapshots');
   service.scheduleScan(30);
   service.scheduleScan(30);
   vi.advanceTimersByTime(20);
@@ -220,13 +222,11 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   const prompts: string[] = [];
   const checkingStates: boolean[] = [];
   const chat = leadChat(conn);
-  const mailed: string[] = [];
 
   const service = new ArchitectureService({
     conn,
     repoDir,
     recordsDir,
-    onMail: (sessionId) => mailed.push(sessionId),
     now: () => (tick += 1_000),
     lease: async (work) => {
       leaseCalls += 1;
@@ -274,7 +274,6 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   const auditEvents = () => conn.db.prepare("SELECT count(*) AS n FROM domain_events WHERE kind = 'architecture.audit_ready'").get();
   expect(auditEvents()).toEqual({ n: 1 });
   const reportsBefore = chat.reports().length;
-  mailed.length = 0;
   // The review starts at the first tick it reads; the primary Lead's running card takes the next.
   const startedAt = tick + 1_000;
   const retry = service.analyze(30);
@@ -288,7 +287,6 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   expect(chat.cards().at(-1)).toMatchObject({ state: 'completed', skipped: true });
   expect(chat.reports()).toHaveLength(reportsBefore + 1);
   expect(auditEvents()).toEqual({ n: 1 });
-  expect(mailed).toEqual([]);
 
   // Commit a change touching only packages/server/.
   writeFiles(repoDir, {
@@ -367,7 +365,7 @@ test('PipelineCoordinator schedules a scan on a merged slice without losing an i
       writeFiles(repoDir, { 'packages/server/src/new.ts': 'export const added = true;' });
       git(repoDir, 'add', '.');
       git(repoDir, 'commit', '-m', 'merged slice');
-      const saved = nextSnapshot(conn);
+      const saved = nextChange(conn, 'architecture_snapshots');
       pipeline.pullRequestsMerged({ sliceIds: ['merged'], milestoneIds: [] });
       vi.advanceTimersByTime(10);
       await saved;
@@ -434,7 +432,7 @@ async function reviewedProject(
     writeFiles(repoDir, files);
     git(repoDir, 'add', '.');
     git(repoDir, 'commit', '-m', 'merge');
-    const saved = nextSnapshot(conn);
+    const saved = nextChange(conn, 'architecture_snapshots');
     service.onPostMerge();
     await saved;
   };
@@ -516,9 +514,9 @@ test('between daily audits, a merge touching a flagged finding starts one scoped
   await merge({ [HOME]: 'export const home = () => "ok";\n// again\n' });
   await service.get();
   expect(prompts).toHaveLength(6);
-  // Neither automatic review told the Lead chat.
+  // Automatic reviews have no watcher cards. Each real review has a single Lead result.
   expect(chat.cards()).toEqual([]);
-  expect(chat.reports()).toEqual([]);
+  expect(conn.prepare("SELECT count(*) AS n FROM domain_events WHERE kind = 'architecture.audit_ready'").get()).toEqual({ n: 3 });
 });
 
 test('a chosen schedule starts the Deep audit on its clock or event, never on a merge, and skips for free when no source changed', async () => {
@@ -575,6 +573,103 @@ test('a chosen schedule starts the Deep audit on its clock or event, never on a 
 
   await service.setSchedule({ mode: 'manual' });
   expect(await service.get()).toMatchObject({ autoRefresh: false, nextRunAt: null });
+});
+
+test('a deferred audit survives lost acceptance, admits once and skips only covered changes', async () => {
+  const fixture = makeFixture();
+  const { conn, root, repoDir } = fixture;
+  const deps = deepDeps(fixture);
+  const first = new ArchitectureService({ conn, repoDir, ...deps, now: () => 1 });
+  await first.setSchedule({ mode: 'event', event: 'release_shipped' });
+  const listener = 'audit:release_shipped';
+  const destination = 'architecture';
+  const fact = { kind: 'release.shipped', subject: 'release', occurrence: 'ship', occurredAt: 1, schemaVersion: 1, payload: {} } as const;
+  const store = new DomainEventsStore(conn, deps.blobs);
+  const target = { listener, destination, configRevision: 1 } as const;
+  const eventId = conn.transaction(() => store.record(fact, [target]));
+  const subscription = first.auditSubscription('release_shipped');
+  const context = { destination, fact, eventId, signal: new AbortController().signal };
+  const claim = conn.transaction(() => store.claim(store.due(listener, 1)[0]!, 1, subscription.revision(destination)))!;
+  const accept = await subscription.prepare(context);
+  if (typeof accept !== 'function') throw new Error('Expected an audit plan');
+  expect(() => conn.transaction(() => store.settle(claim, claim.dueAt, accept()))).toThrow('Stale delivery claim');
+  await Promise.resolve();
+  expect(storedReviews(conn)).toEqual([]);
+  expect(first.railState()).toBeNull();
+  expect((await first.get()).lastAutoRefreshAt).toBeNull();
+  await first.close();
+  conn.db.close();
+
+  const live = openProjectDatabase(join(root, 'project.db'));
+  cleanups.push(() => live.db.close());
+  const paid = runnerEntry();
+  const resume = runnerEntry();
+  const service = new ArchitectureService({
+    conn: live, repoDir, ...deps, worktrees: testWorktrees(live, root, repoDir),
+    analyzeRunner: async request => {
+      paid.entered();
+      await resume.started;
+      return { model: null, text: cleanReply(request) };
+    },
+  });
+  const routes = listeners(live, deps.blobs, service);
+  const dispatcher = new EventDispatcher(live, deps.blobs, routes);
+  vi.useFakeTimers({ now: claim.dueAt });
+  cleanups.push(() => vi.useRealTimers());
+  dispatcher.start();
+  await vi.advanceTimersByTimeAsync(5000);
+  await paid.started;
+  const runId = service.railState()!.runId;
+  expect(live.prepare('SELECT state FROM event_deliveries WHERE event_id = ?').get(eventId)).toEqual({ state: 'delivered' });
+  expect(live.prepare('SELECT work_key FROM lead_background WHERE started_at = (SELECT architecture_last_auto_refresh_at FROM project_settings)').all())
+    .toEqual([{ work_key: runId }]);
+  const audit = routes.get(listener)!;
+  const restarted = new DomainEventsStore(live, deps.blobs);
+  const record = (subject: string, configRevision: number = target.configRevision) => live.transaction(() =>
+    restarted.record({ ...fact, subject, occurredAt: Date.now() }, [{ ...target, configRevision }]));
+  const receipt = (id: string) => live.prepare('SELECT state, attempts FROM event_deliveries WHERE event_id = ?').get(id);
+  const second = record('second');
+  await vi.advanceTimersByTimeAsync(15 * 60_000);
+  expect(receipt(second)).toEqual({ state: 'pending', attempts: 0 });
+  const done = service.analyze();
+  resume.entered();
+  await done;
+  const stamp = (await service.get()).lastAutoRefreshAt;
+  await vi.advanceTimersByTimeAsync(restarted.due(listener, Number.MAX_SAFE_INTEGER)[0]!.dueAt - Date.now());
+  await dispatcher.drain();
+  expect(receipt(second)).toEqual({ state: 'skipped', attempts: 1 });
+  expect((await service.get()).lastAutoRefreshAt).toBe(stamp);
+  expect(live.prepare("SELECT subject FROM domain_events WHERE kind = 'architecture.audit_ready'").all()).toEqual([{ subject: runId }]);
+
+  const stale = record('before disable');
+  await service.setEnabled(false);
+  expect(audit.revision(destination)).toBeNull();
+  await service.setEnabled(true);
+  const revision = audit.revision(destination)!;
+  expect(revision).toBeGreaterThan(target.configRevision);
+  await service.setEnabled(true);
+  expect(audit.revision(destination)).toBe(revision);
+  writeFiles(repoDir, { [LOGIN]: 'export const login = 5;\n' });
+  git(repoDir, 'commit', '-am', 'change login');
+  await vi.advanceTimersByTimeAsync(1);
+  const fresh = record('after enable', revision);
+  const next = new EventDispatcher(live, deps.blobs, routes);
+  next.start();
+  await vi.advanceTimersByTimeAsync(1);
+  await next.drain();
+  expect(receipt(stale)).toEqual({ state: 'skipped', attempts: 0 });
+  expect(receipt(fresh)).toEqual({ state: 'delivered', attempts: 1 });
+  await service.analyze();
+  expect(live.prepare("SELECT subject FROM domain_events WHERE kind = 'architecture.audit_ready'").all()).toHaveLength(2);
+  const daily = await service.setSchedule({ mode: 'daily', hour: 3, minute: 0 });
+  await service.setEnabled(false);
+  vi.setSystemTime(daily.nextRunAt! + 1);
+  expect((await service.setEnabled(true)).nextRunAt).toBe(daily.nextRunAt);
+  vi.useRealTimers();
+  await service.setSchedule({ mode: 'event', event: 'milestone_completed' });
+  expect(routes.get('audit:milestone_completed')!.revision(destination)).toBeTypeOf('number');
+  expect(await audit.prepare(context)).toBe('skipped');
+  await service.close();
 });
 
 test('a Fast update after an audit keeps untouched findings, and keeps a later merge\'s "may be fixed" marks', async () => {
@@ -1338,7 +1433,7 @@ test('ArchitectureService heals older snapshots per window, carrying the paid AI
   expect(afterThirty.map((row) => [row.windowDays, row.v])).toEqual([[7, null], [30, SCANNER_VERSION]]);
   expect(afterThirty.every((row) => row.summary === 'Preserved summary across v2 rescan.')).toBe(true);
 
-  const rescanned = nextSnapshot(conn);
+  const rescanned = nextChange(conn, 'architecture_snapshots');
   expect((await service.get(7)).scannedAt).toBe(500);
   await rescanned;
   expect((await service.get(7)).scannedAt).toBe(2_000);
@@ -2008,11 +2103,9 @@ test('lost saved answers make the retry ask every Reader and check again', async
 function leadChat(conn: ReturnType<typeof testProject>, create = true) {
   const id = '11111111-2222-4333-8444-555555555555';
   if (create) seedPrimaryLead(conn, id, { model: 'opus', state: 'open' });
-  let woken = (): void => undefined;
   return {
     id,
-    woken: () => new Promise<void>((resolve) => { woken = resolve; }),
-    onMail: (sessionId: string) => { if (sessionId === id) woken(); },
+    reported: () => nextChange(conn, 'agent_mail'),
     cards: () => (conn.db.prepare("SELECT payload_json AS payload FROM items WHERE session_id = ? AND item_key LIKE 'architecture:%' ORDER BY ordinal").all(id) as { payload: string }[])
       .map((row) => JSON.parse((JSON.parse(row.payload) as { text: string }).text) as Record<string, unknown>),
     reports: () => (conn.db.prepare('SELECT kind, body FROM agent_mail WHERE recipient_session_id = ? ORDER BY id').all(id) as { kind: string; body: string }[]),
@@ -2039,9 +2132,8 @@ test('a review follows its stored watchers when they move, and a queued quiet on
   let release = (): void => undefined;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const { entered, started } = runnerEntry();
-  const mailed: string[] = [];
   const service = new ArchitectureService({
-    conn, repoDir, recordsDir, onMail: (sessionId) => mailed.push(sessionId),
+    conn, repoDir, recordsDir,
     analyzeRunner: async (request) => {
       entered();
       await gate;
@@ -2059,9 +2151,9 @@ test('a review follows its stored watchers when they move, and a queued quiet on
   release();
   await quiet;
 
-  expect(mailed.sort()).toEqual(['other', 'successor']);
+  expect(conn.prepare("SELECT count(*) AS n FROM domain_events WHERE kind = 'architecture.audit_ready'").get()).toEqual({ n: 1 });
   expect(['source', 'successor', 'other'].map((id) => [mailCount(conn, id), cardStates(conn, id)])).toEqual([
-    [0, ['running']], [1, ['completed']], [1, ['completed']],
+    [0, ['running']], [0, ['completed']], [0, ['completed']],
   ]);
   expect(storedReviews(conn)).toEqual([]);
 });
@@ -2070,15 +2162,15 @@ test('the shared health summary matches the view and the report, and follows "Ke
   const { repoDir, recordsDir, conn } = makeFixture();
   const chat = leadChat(conn);
   const service = new ArchitectureService({
-    conn, repoDir, recordsDir, onMail: chat.onMail,
+    conn, repoDir, recordsDir,
     analyzeRunner: async ({ pass }) => ({
       model: null, text: pass === 'quality' ? JSON.stringify({ approaches: [], bugs: [{ ...homeClaim, severity: 'trouble' }], structure: [] }) : DRAWN_MAP,
     }),
   });
   cleanups.push(() => { void service.close(); });
-  const woken = chat.woken();
+  const reported = chat.reported();
   service.startAnalyzeAsync({ sessionId: chat.id });
-  await woken;
+  await reported;
   const summary = () => summarizeArchitectureHealth(parseStoredSnapshot(latestSnapshotRow(conn, 30)!.snapshotJson)!, readSuppressions(conn));
 
   const view = await service.get();
@@ -2099,7 +2191,7 @@ test('startAnalyzeAsync returns at once, keeps one live card in the calling chat
   const { entered, started } = runnerEntry();
   let tick = 1_000;
   const service = new ArchitectureService({
-    conn, repoDir, recordsDir, now: () => (tick += 1_000), onMail: chat.onMail,
+    conn, repoDir, recordsDir, now: () => (tick += 1_000),
     analyzeRunner: async ({ pass }) => {
       entered();
       await gate;
@@ -2112,7 +2204,7 @@ test('startAnalyzeAsync returns at once, keeps one live card in the calling chat
   });
   cleanups.push(() => { void service.close(); });
 
-  const woken = chat.woken();
+  const reported = chat.reported();
   const first = service.startAnalyzeAsync({ sessionId: chat.id });
   expect(first).toMatchObject({ started: true, alreadyRunning: false, depth: 'fast' });
   expect(chat.cards()).toEqual([expect.objectContaining({ runId: first.runId, state: 'running' })]);
@@ -2122,7 +2214,7 @@ test('startAnalyzeAsync returns at once, keeps one live card in the calling chat
   expect(() => service.startAnalyzeAsync({ depth: 'deep', sessionId: chat.id })).toThrow('A Fast review is already running');
 
   release();
-  await woken;
+  await reported;
   expect(service.railState()).toBeNull();
   expect(chat.cards()).toEqual([expect.objectContaining({ state: 'completed', progressPct: 100, stats: expect.objectContaining({ findings: expect.any(Number) }) })]);
   expect(chat.reports()).toEqual([{ kind: 'report', body: expect.stringContaining('1 bugs, 1 structure') }]);
@@ -2136,7 +2228,7 @@ test('a background review that fails or is cancelled says so in the card and the
   let fail = true;
   let entry = runnerEntry();
   const service = new ArchitectureService({
-    conn, repoDir, recordsDir, onMail: chat.onMail,
+    conn, repoDir, recordsDir,
     analyzeRunner: ({ signal }) => {
       if (fail) return Promise.reject(new Error('runner broke'));
       return new Promise((_, reject) => {
@@ -2147,30 +2239,30 @@ test('a background review that fails or is cancelled says so in the card and the
   });
   cleanups.push(() => { void service.close(); });
 
-  let woken = chat.woken();
+  let reported = chat.reported();
   service.startAnalyzeAsync({ sessionId: chat.id });
-  await woken;
+  await reported;
   expect(chat.cards().at(-1)).toMatchObject({ state: 'failed', error: 'runner broke' });
   expect(chat.reports().at(-1)!.body).toBe('Architecture Fast review failed: runner broke');
 
   fail = false;
-  woken = chat.woken();
+  reported = chat.reported();
   service.startAnalyzeAsync({ sessionId: chat.id });
   await entry.started;
   await service.cancel();
-  await woken;
+  await reported;
   expect(chat.cards().at(-1)).toMatchObject({ state: 'cancelled' });
   expect(chat.reports().at(-1)!.body).toBe('Architecture Fast review was cancelled.');
   expect(storedReviews(conn)).toEqual([]);
 
   entry = runnerEntry();
-  woken = chat.woken();
+  reported = chat.reported();
   const fromUi = service.analyze();
   await entry.started;
   // A refused Deep audit adds no card.
   await expect(service.analyze(undefined, 'deep')).rejects.toThrow('A Fast review is already running');
   await service.cancel();
-  await Promise.all([fromUi, woken]);
+  await Promise.all([fromUi, reported]);
   expect(chat.cards()).toHaveLength(3);
   expect(chat.reports().at(-1)!.body).toBe('Architecture Fast review was cancelled.');
 
@@ -2197,7 +2289,7 @@ test('a Deep audit started from the UI gives the primary Lead chat one card and 
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const { entered, started } = runnerEntry();
   const service = new ArchitectureService({
-    conn, repoDir, recordsDir, onMail: chat.onMail, ...deepDeps(fixture),
+    conn, repoDir, recordsDir, ...deepDeps(fixture),
     analyzeRunner: async (request) => {
       entered();
       await gate;
@@ -2206,19 +2298,36 @@ test('a Deep audit started from the UI gives the primary Lead chat one card and 
   });
   cleanups.push(() => { void service.close(); });
 
-  const woken = chat.woken();
+  // Copy the committed database at publication, before the live view and report have been built.
+  const path = join(fixture.root, 'published.db');
+  const off = conn.onChange(({ table }) => {
+    if (table !== 'architecture_snapshots' || !conn.prepare("SELECT 1 FROM lead_background WHERE json_extract(detail, '$.published') IS NOT NULL").get()) return;
+    off();
+    conn.db.prepare('VACUUM INTO ?').run(path);
+  });
+  cleanups.push(off);
+  const reported = chat.reported();
   const fromUi = service.analyze(30, 'deep');
   expect(chat.cards()).toEqual([expect.objectContaining({ depth: 'deep', state: 'running' })]);
   await started;
   expect(service.startAnalyzeAsync({ sessionId: chat.id })).toMatchObject({ alreadyRunning: true, depth: 'deep' });
 
   release();
-  await Promise.all([fromUi, woken]);
+  await Promise.all([fromUi, reported]);
   expect(chat.cards()).toEqual([expect.objectContaining({ state: 'completed' })]);
   expect(chat.reports()).toEqual([{ kind: 'report', body: expect.stringContaining('Architecture Deep audit finished.') }]);
+  const reopened = openProjectDatabase(path);
+  cleanups.push(() => reopened.db.close());
+  const next = new ArchitectureService({ conn: reopened, repoDir });
+  next.recover();
+  next.recover();
+  const recovered = leadChat(reopened, false);
+  expect(recovered.cards()).toEqual([expect.objectContaining({ state: 'completed', runId: chat.cards()[0]!['runId'] })]);
+  expect(recovered.reports()).toEqual([{ kind: 'report', body: expect.stringContaining('Architecture Deep audit finished.') }]);
+  await next.close();
 });
 
-test.each(['crash', 'drain'])('a review cut short by an engine %s is settled, reported and woken for once by the next engine', async (stop) => {
+test.each(['crash', 'drain'])('a review cut short by an engine %s is settled, reported and captured once by the next engine', async (stop) => {
   const fixture = makeFixture();
   const { root, repoDir, recordsDir, conn } = fixture;
   const chat = leadChat(conn);
@@ -2245,16 +2354,16 @@ test.each(['crash', 'drain'])('a review cut short by an engine %s is settled, re
   cleanups.push(() => reopened.db.close());
   const after = leadChat(reopened, false);
   expect(after.cards()).toEqual([expect.objectContaining({ state: 'running' })]);
-  const mailed: string[] = [];
-  const next = new ArchitectureService({ conn: reopened, repoDir, recordsDir, onMail: (sessionId) => mailed.push(sessionId) });
+  const next = new ArchitectureService({ conn: reopened, repoDir, recordsDir });
   cleanups.push(() => { void next.close(); });
   next.recover();
-  expect(mailed).toEqual([]);
   next.start();
   next.start();
-  expect(mailed).toEqual([chat.id]);
+  next.recover();
   expect(after.cards()).toEqual([expect.objectContaining({ state: 'failed', endedAt: expect.any(Number), error: 'The engine restarted while this review ran.' })]);
-  expect(after.reports()).toEqual([{ kind: 'report', body: 'Architecture Deep audit failed: The engine restarted while this review ran.' }]);
+  expect(after.reports().sort((a, b) => a.body.localeCompare(b.body))).toEqual(['Deep audit', 'Fast review'].map(name => ({
+    kind: 'report', body: `Architecture ${name} failed: The engine restarted while this review ran.`,
+  })));
   expect(storedReviews(reopened)).toEqual([]);
   expect(cardStates(reopened, 'old')).toEqual(['running']);
   expect(mailCount(reopened, 'old')).toBe(0);
@@ -2266,7 +2375,7 @@ test('a review that waited for another window shows as under way as soon as it t
   const { entered, started } = runnerEntry();
   let fail = (): void => undefined;
   const service = new ArchitectureService({
-    conn, repoDir, recordsDir, onMail: chat.onMail,
+    conn, repoDir, recordsDir,
     analyzeRunner: () => new Promise((_, reject) => {
       fail = () => reject(new Error('runner broke'));
       entered();
