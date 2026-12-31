@@ -77,9 +77,7 @@ export class WorktreeSessionService {
       assertOtherAgent(chat.agent);
     };
     if (!preparation?.insertChatInTx) assertPairable();
-    const existing = this.conn.prepare(SESSION).get(sessionId) as SessionRow | undefined;
-    if (existing?.handedOffAt != null) throw new Error('This workspace was already handed off, so it cannot be started again');
-    const live = existing?.discardedAt === null ? this.findLive(sessionId) : undefined;
+    const live = this.existingWorkspace(sessionId);
     if (live && inTx) throw new Error('This conversation already has a pairing workspace');
     if (live) return live;
     // Named after registration and `inTx`, so a ticket link written there gives the ticket key.
@@ -191,6 +189,12 @@ export class WorktreeSessionService {
     const found = this.findLive(sessionId);
     if (!found) throw new Error('The pairing workspace is missing: it was discarded, handed off or lost');
     return found;
+  }
+
+  private existingWorkspace(sessionId: string): Worktree | undefined {
+    const existing = this.conn.prepare(SESSION).get(sessionId) as SessionRow | undefined;
+    if (existing?.handedOffAt != null) throw new Error('This workspace was already handed off, so it cannot be started again');
+    return existing?.discardedAt === null ? this.findLive(sessionId) : undefined;
   }
 
   private findLive(sessionId: string): Worktree | undefined {
