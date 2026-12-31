@@ -589,12 +589,18 @@ const PLAN: readonly Plan[] = [
       const proposal = output.parse(draft);
       expect(proposal).toMatchObject({ hasCode: true, rows: [{ paths: ['src/'], protectedPatterns: ['db.write('] }] });
       if (!('hasCode' in proposal)) throw new Error('Missing owner proposal');
-      p.conn.prepare("UPDATE project_settings SET target_branch = 'missing'").run();
-      expect(output.parse(await p.call('project', { action: 'draft_owners' }))).toEqual({ hasCode: null, rows: [], error: expect.any(String) });
-      p.conn.prepare("UPDATE project_settings SET target_branch = 'main'").run();
       const row = proposal.rows[0]!;
       const saved = new OwnersStore(p.conn).saveApproved(0, base, proposal.rows,
         new Map([[row.id, new Map([['db.write(', 2]])]]));
+      sh(p.repo, 'checkout', '-qb', 'next');
+      commit(p.repo, { 'src/store.ts': 'cache.put(value)\n' });
+      sh(p.repo, 'checkout', '-q', 'main');
+      p.conn.prepare("UPDATE project_settings SET target_branch = 'next'").run();
+      expect(output.parse(await p.call('project', { action: 'draft_owners' }))).toMatchObject({
+        hasCode: true, rows: [{ paths: ['src/'], protectedPatterns: ['cache.put('] }],
+      });
+      p.conn.prepare("UPDATE project_settings SET target_branch = 'missing'").run();
+      expect(output.parse(await p.call('project', { action: 'draft_owners' }))).toEqual({ hasCode: null, rows: [], error: expect.any(String) });
       expect(output.parse(await p.call('project', { action: 'owners' }))).toEqual(saved);
       expect(input.safeParse({ op: 'draftOwners', rows: proposal.rows }).ok).toBe(false);
       await expect(p.call('project', { action: 'draft_owners', rows: [] })).rejects.toThrow();

@@ -119,10 +119,12 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   };
   return {
     'roadmap.rules': async (input) => {
-      if (input.op === 'owners' || input.op === 'draftOwners') {
+      if (input.op === 'owners') {
         const saved = owners.read();
-        if (input.op === 'owners') return { ...saved, base: saved.base ?? await ownerTarget() };
-        const base = saved.base ?? await ownerTarget().catch(() => {
+        return { ...saved, base: saved.base ?? await ownerTarget() };
+      }
+      if (input.op === 'draftOwners') {
+        const base = await ownerTarget().catch(() => {
           check?.signal?.throwIfAborted();
           return undefined;
         });
