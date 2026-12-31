@@ -122,6 +122,9 @@ function WorkGroup({ projectId, report }: { readonly projectId: string; readonly
   return (
     <SettingGroup title="Work">
       <WorkSourceRows state={github} repo={release.value?.status?.github.repo} report={report} />
+      <SettingRow label="Engineering standards" hint="Review host standards and edit this project’s rules">
+        <Button size="sm" onClick={() => navigate(projectHref(projectId, 'documents', { tab: 'standards' }))}>Edit in Documents</Button>
+      </SettingRow>
       <SettingRow
         label="Workflows"
         hint={view.status === 'error' ? <span role="alert">{view.message}</span> : rows === undefined

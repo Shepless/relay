@@ -1,31 +1,16 @@
 // @vitest-environment jsdom
-import { openWire } from '../transport/fake-wire';
+import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import type { RpcOutput } from '@relay-v3/contract';
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { TransportProvider } from '../transport/react';
-import { TooltipProvider } from '../ui/tooltip';
+import { navigate } from '../layouts/nav';
 import { Documents } from './Documents';
-type Sent = { readonly type: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown } };
 type Listing = RpcOutput<'files.list'>;
 type ProjectFile = Listing['files'][number];
-const roots: Root[] = [];
 
-/** Documents on a socket over a fake wire, at `hash`: `calls` reads calls' inputs, `answer` (the `nth` call, the last by default) and `fail` (the last) reply to a call of a name. */
 function renderDocuments(hash = '#/p/p-a/documents') {
   window.location.hash = hash;
-  const { sent, events, socket } = openWire<Sent>();
-  const root = createRoot(document.body.appendChild(document.createElement('div')));
-  roots.push(root);
-  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><Documents projectId="p-a" /></TooltipProvider></TransportProvider>));
-  const calls = (name: string) => sent.filter((message) => message.call?.name === name).map((message) => message.call?.input);
-  const reply = (name: string, body: object, nth: number) => act(async () => events?.message(JSON.stringify({ ...body, callId: sent.filter((message) => message.call?.name === name).at(nth)?.callId })));
-  return {
-    calls,
-    answer: (name: string, output: object, nth = -1) => reply(name, { type: 'rpc.answer', answer: { name, output } }, nth),
-    fail: (name: string, message: string) => reply(name, { type: 'rpc.error', error: { code: 'failed', message } }, -1),
-  };
+  return renderOnWire(<Documents projectId="p-a" />);
 }
 const NOW = Date.now();
 const M72 = '71111111-2222-4333-8444-555555555555';
@@ -77,8 +62,7 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
-  act(() => roots.splice(0).forEach((root) => root.unmount()));
-  document.body.innerHTML = '';
+  unmountPages();
   window.location.hash = '';
   vi.unstubAllGlobals();
   delete (window as Partial<Window>).matchMedia;
@@ -90,6 +74,9 @@ const buttonIn = (scope: ParentNode, text: string) => {
 };
 const button = (text: string) => buttonIn(document, text);
 const click = (text: string) => act(() => button(text).click());
+const openTab = (label: string) => act(() => {
+  button(label).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+});
 const dialog = () => {
   const found = document.querySelector<HTMLElement>('[role="dialog"]');
   if (found === null) throw new Error('no dialog');
@@ -271,6 +258,7 @@ test('Upload queues overlapping batches sequentially, reloads only when at least
   // Overlapping batches serialize rather than running concurrently or clearing status mid-upload.
   const gates: (() => void)[] = [];
   const started: string[] = [];
+  const completed: string[] = [];
   vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
     if (url.endsWith('/init')) {
       const body = JSON.parse(String(init?.body ?? '{}')) as { name?: string };
@@ -279,18 +267,46 @@ test('Upload queues overlapping batches sequentially, reloads only when at least
         gates.push(() => resolve({ ok: true, status: 200, headers: new Headers(), json: () => Promise.resolve({ uploadId: `u${started.length}` }) }));
       });
     }
+    if (url.endsWith('/complete')) completed.push(url);
     return Promise.resolve({ ok: true, status: 200, headers: new Headers(), json: () => Promise.resolve({ path: 'uploads/ok.txt' }) });
   }));
   await pick([new File(['a'], 'first.txt')]);
   await pick([new File(['b'], 'second.txt')]);
   expect(started).toEqual(['first.txt']);
+  openTab('Standards & owners');
+  expect(window.location.hash).toBe('#/p/p-a/documents?tab=standards');
   await act(async () => gates.shift()?.());
   expect(started).toEqual(['first.txt', 'second.txt']);
   expect(screen.calls('files.list')).toHaveLength(2);
   await act(async () => gates.shift()?.());
+  expect(completed).toEqual(['/api/uploads/u1/complete', '/api/uploads/u2/complete']);
+  openTab('Files');
   expect(document.querySelector('[role="status"]')).toBeNull();
   expect(screen.calls('files.list')).toHaveLength(3);
 });
+test('Documents inherits host standards, saves only project rows and opens host editing over the same tab', async () => {
+  const screen = renderDocuments('#/p/p-a/documents?tab=standards');
+  await screen.answer('global.rules', { rev: 8, rows: [{ do: 'Reuse helpers', dont: 'Duplicate logic' }], tokens: 10 });
+  await screen.answer('roadmap.rules', { rev: 2, rows: [{ do: 'Check inputs', dont: 'Trust requests' }], tokens: 9 });
+  expect(document.querySelector('[aria-label="Host standards"]')?.textContent).toContain('Reuse helpers');
+  expect(document.querySelector('[aria-label="Host standards"] input')).toBeNull();
+  type('input[aria-label="Do 1"]', 'Validate inputs');
+  openTab('Files');
+  await screen.answer('files.list', LISTING);
+  openTab('Standards & owners');
+  click('Edit host standards');
+  expect(window.location.hash).toBe('#/p/p-a/documents?tab=standards&settings=general.rules');
+  act(() => navigate('#/p/p-a/documents?tab=standards', { replace: true }));
+  await screen.answer('global.rules', { rev: 9, rows: [{ do: 'Share helpers', dont: 'Duplicate logic' }], tokens: 10 });
+  expect(document.querySelector('[aria-label="Host standards"]')?.textContent).toContain('Share helpers');
+  click('Save');
+  const rows = [{ do: 'Validate inputs', dont: 'Trust requests' }];
+  expect(screen.calls('roadmap.rules')).toEqual([{ op: 'standards' }, { op: 'saveStandards', expectedRev: 2, rows }]);
+  expect(screen.calledIn('roadmap.rules')).toEqual(['p-a', 'p-a']);
+  expect(screen.calls('global.rules')).toEqual([{ op: 'standards' }, { op: 'standards' }]);
+  await screen.answer('roadmap.rules', { rev: 3, rows, tokens: 9 });
+});
+
 test('A retired house rules link opens Files with selection for bulk attach and delete', async () => {
   const screen = await filesScreen('#/p/p-a/documents?tab=rules');
   expect(screen.calls('global.rules')).toEqual([]);

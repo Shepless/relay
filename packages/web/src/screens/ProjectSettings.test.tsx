@@ -54,10 +54,11 @@ const type = (label: string, text: string, at = 0) =>
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 afterEach(() => { unmountPages(); vi.unstubAllGlobals(); window.location.hash = ''; });
-test('General omits the retired editor link and switching tabs updates the panel and URL', () => {
+test('General links to project standards and switching tabs updates the panel and URL', () => {
   const screen = renderSettings();
   expect(tabs()).toEqual(['General*', 'Setup', 'Delivery', 'Agent tools', 'Advanced']);
-  expect(region('Work')!.textContent).not.toContain('Edit in Documents');
+  click('Edit in Documents', region('Work')!);
+  expect(window.location.hash).toBe('#/p/p1/documents?tab=standards');
   openTab('Setup');
   expect(window.location.hash).toBe(`${SETTINGS}?tab=setup`);
   expect(region('Project')).toBeNull();

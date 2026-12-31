@@ -1,5 +1,5 @@
 import { recordUrlOf } from '@relay-v3/contract';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFileDrop, useFilePicker } from '../components/attachments';
 import { CleanupSheet } from '../components/CleanupSheet';
 import { DocEditorSheet } from '../components/DocEditorSheet';
@@ -22,18 +22,91 @@ import { SegmentedControl } from '../components/relay/SegmentedControl';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot, MILESTONE_STATUS_TONE } from '../components/relay/Status';
 import { Page, Sheet } from '../components/relay/Templates';
+import { MobileTabBar, Tabs } from '../components/relay/Tabs';
+import { ErrorNote } from '../components/relay/ErrorNote';
+import { StandardsEditor } from '../components/StandardsEditor';
 import { useRemote } from '../components/SettingsPanel';
 import { ago } from '../components/work-index';
-import { navigate, projectHref } from '../layouts/nav';
+import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
+import { RpcFailure } from '../transport/rpc';
+import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { ExitPresence } from '../ui/presence';
 
 export function Documents({ projectId }: { readonly projectId: string }) {
-  return <Files key={projectId} projectId={projectId} />;
+  const phone = useMediaQuery(BELOW_MD);
+  const tab = useLocation().params.get('tab') === 'standards' ? 'standards' : 'files';
+  const tabs = <Tabs items={[{ value: 'files', label: 'Files' }, { value: 'standards', label: 'Standards & owners' }]}
+    value={tab} variant={phone ? 'touch' : 'bar'}
+    onValueChange={next => navigate(projectHref(projectId, 'documents', { tab: next === 'files' ? undefined : next }))} />;
+  const header = (actions?: ReactNode) => (
+    <>
+      <PageHeader title="Documents" tabs={phone ? undefined : tabs} actions={actions} />
+      {phone && <MobileTabBar>{tabs}</MobileTabBar>}
+    </>
+  );
+  return (
+    <Fragment key={projectId}>
+      <DocumentPanel active={tab === 'files'}>
+        <Files projectId={projectId} phone={phone} header={tab === 'files' ? header : undefined} />
+      </DocumentPanel>
+      <DocumentPanel active={tab === 'standards'}>
+        {tab === 'standards' && header()}
+        <Page width="narrow" gap={4}>
+          <ProjectStandards projectId={projectId} />
+        </Page>
+      </DocumentPanel>
+    </Fragment>
+  );
+}
+
+// Defer the first read, then keep drafts and pending uploads alive across tab changes.
+function DocumentPanel({ active, children }: { readonly active: boolean; readonly children: ReactNode }) {
+  const [visited, setVisited] = useState(active);
+  if (active && !visited) setVisited(true);
+  if (!active && !visited) return null;
+  return <div hidden={!active} className={active ? 'contents' : undefined}>{children}</div>;
+}
+
+function ProjectStandards({ projectId }: { readonly projectId: string }) {
+  const socket = useTransport();
+  const online = useStore(socket.connection, status => status === 'open');
+  const readHost = () => socket.call('global.rules', { op: 'standards' });
+  const readProject = () => socket.call('roadmap.rules', { op: 'standards' }, projectId);
+  const host = useRemote(readHost);
+  const project = useRemote(readProject);
+  const failed = host.failed ?? project.failed;
+  const retry = () => {
+    if (host.failed) void host.run(readHost, 'Could not read host standards');
+    if (project.failed) void project.run(readProject, 'Could not read project standards');
+  };
+  const editingHost = useLocation().settings?.tab === 'rules';
+  const wasEditingHost = useRef(editingHost);
+  useEffect(() => {
+    // Host settings open over this page. Refresh inherited rows without losing the project draft.
+    if (wasEditingHost.current && !editingHost) void host.run(readHost, 'Could not read host standards');
+    wasEditingHost.current = editingHost;
+  }, [editingHost]);
+
+  return (
+    <>
+      {failed && <div><ErrorNote {...failed} /><Button size="sm" onClick={retry}>Retry</Button></div>}
+      {host.value && project.value ? (
+        <StandardsEditor inherited={host.value.rows} saved={project.value} disabled={!online} onSave={async input => {
+          try {
+            return await socket.call('roadmap.rules', { op: 'saveStandards', ...input }, projectId);
+          } catch (error) {
+            if (error instanceof RpcFailure && error.code === 'conflict') void project.run(readProject, 'Could not read project standards');
+            throw error;
+          }
+        }} />
+      ) : !failed && <Skeleton className="h-48 w-full" />}
+    </>
+  );
 }
 
 /** A line of what is happening or what went wrong. */
@@ -93,9 +166,8 @@ const searchBox = (view: View, phone: boolean) => (
   />
 );
 
-function Files({ projectId }: { readonly projectId: string }) {
+function Files({ projectId, phone, header }: { readonly projectId: string; readonly phone: boolean; readonly header: ((actions: ReactNode) => ReactNode) | undefined }) {
   const socket = useTransport();
-  const phone = useMediaQuery(BELOW_MD);
   const read = () => socket.call('files.list', {}, projectId);
   const list = useRemote(read);
   const reload = () => void list.run(read, 'Could not read');
@@ -131,7 +203,7 @@ function Files({ projectId }: { readonly projectId: string }) {
 
   return (
     <>
-      <PageHeader title="Documents" actions={<HeaderActions phone={phone} canClean={all.length > 0} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} onCleanUp={() => setCleaning(true)} />} />
+      {header?.(<HeaderActions phone={phone} canClean={all.length > 0} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} onCleanUp={() => setCleaning(true)} />)}
       {chooser.element}
       <Page>
         <div {...drop.handlers} className={cn('flex flex-1 flex-col gap-3 rounded-lg border border-transparent md:gap-4', drop.highlight)}>
