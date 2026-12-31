@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { plainConnection } from '../pipeline/fixture';
-import { CardReconciler } from './card-reconciler';
+import { CardReconciler, holdGate } from './card-reconciler';
 
 type HostTargets = ReturnType<ConstructorParameters<typeof CardReconciler>[0]['targets']>;
 
@@ -176,12 +176,25 @@ test('a legacy standalone-agent or knowledge-pack card still open when the engin
   const reset = card(conn, sessionId, { tool: 'agent', action: 'reset', args: { name: 'Reviewer' } });
   const packs = card(conn, sessionId, { tool: 'knowledge', action: 'remove_packs', bindings: [{ kind: 'knowledge_pack', id: 'old-pack' }], args: { packs: ['old-pack'] } });
 
+  const other = chat(conn);
+  conn.db.exec(`INSERT INTO slices (id, title, position, hold_code, hold_message, hold_since, created_at, updated_at)
+    VALUES ('checks', 'Check', 1, 'owner_requested', 'Checks not ruled: Docs', 1, 1, 1),
+           ('gate', 'Gate', 2, 'waiting_owner', 'Wait', 1, 1, 1)`);
+  const settle = (sliceId: string, decision: string) => card(conn, other, {
+    tool: 'slice_run', action: 'settle', args: { sliceId, decision }, gate: holdGate(conn, sliceId),
+  });
+  const signOff = settle('checks', 'allow');
+  const retry = settle('checks', 'switch');
+  const gate = settle('gate', 'approve');
+
   cards.reconcileAll();
   await tick();
 
   for (const id of [removal, reset]) {
     expect(payload(conn, id)).toMatchObject({ state: 'settled', answer: 'Standalone agents were retired', approval: { settledAt: 777 } });
   }
+  expect(payload(conn, signOff)).toMatchObject({ state: 'settled', answer: 'Open the slice to approve checks' });
+  expect([payload(conn, retry).state, payload(conn, gate).state, stateOf(conn, other)]).toEqual(['open', 'open', 'needs_user']);
   expect(payload(conn, packs)).toMatchObject({ state: 'settled', answer: 'Knowledge packs were retired', approval: { settledAt: 777 } });
   expect(stateOf(conn, sessionId)).toBe('idle');
 });

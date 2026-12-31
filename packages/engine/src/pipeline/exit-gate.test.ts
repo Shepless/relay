@@ -138,7 +138,18 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
   expect(held).toMatchObject({ step_name: 'merge', outcome: 'failed', checked: 1 });
   expect(held!.head_commit).toMatch(/^[0-9a-f]{40}$/);
 
-  await engine.coordinator.handlers['pipeline.resolve']({ of: 'failure', sliceId: 's-mixed' as SliceId, settle: 'accept' });
+  const resolve = engine.coordinator.handlers['pipeline.resolve'];
+  const approval = { of: 'failure', sliceId: 's-mixed' as SliceId, settle: 'accept' } as const;
+  const missing = await resolve(approval);
+  expect(missing).toMatchObject({ ok: false, stale: { holdDetail: { kind: 'checks_sign_off' } } });
+  const detail = missing.stale?.holdDetail;
+  if (detail?.code !== 'owner_requested') throw new Error('Expected pending checks');
+  engine.conn.prepare("UPDATE acceptance_checks SET text = 'Verify all links' WHERE slice_id = 's-mixed' AND check_key = 'verify-links'").run();
+  const retry = await resolve({ ...approval, settle: 'retry', expectedHold: detail.expectedHold });
+  expect(retry).toMatchObject({ ok: false, stale: { holdDetail: { checks: expect.arrayContaining([expect.objectContaining({ text: 'Verify all links' })]) } } });
+  const refreshed = retry.stale?.holdDetail;
+  if (refreshed?.code !== 'owner_requested') throw new Error('Expected refreshed checks');
+  expect(await resolve({ ...approval, expectedHold: refreshed.expectedHold })).toEqual({ ok: true });
   await waitUntil(() => sliceRow(engine.conn, 's-mixed').state === 'completed');
   expect(sh(repo, 'rev-parse', 'HEAD')).toBe(held!.head_commit);
   expect(engine.conn.prepare('SELECT count(*) AS n FROM check_runs WHERE slice_id = ?').get('s-mixed')).toEqual(ran);

@@ -6,6 +6,7 @@ import { CARD_BINDING_KINDS, type CardBinding, type ReleaseOutcome } from '@rela
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { lstatSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
+import { currentDecision } from '../pipeline/runner';
 import { parkedGate, type ParkedGate } from '../pipeline/parked-gate';
 import { projectFileLocation } from '../tools/records';
 import { OPEN_QUESTION } from './chat-queue';
@@ -195,7 +196,10 @@ function slice(card: OpenCard, { conn }: Places): string | null {
   if (!row) return removing ? 'Already removed' : 'Slice removed';
   if (removing) return row.state !== 'planned' || row.hasRun === 1 ? 'Slice is no longer removable' : null;
   const gate = GATE_DECISIONS.has(String(card.approval.args?.['decision']));
-  if (gate === (row.code === 'waiting_owner') && sameWait(card.approval.gate, holdGate(conn, id))) return null;
+  if (gate === (row.code === 'waiting_owner') && sameWait(card.approval.gate, holdGate(conn, id))) {
+    if (card.approval.args?.['decision'] === 'allow' && currentDecision(conn, id).awaitingSignOff) return 'Open the slice to approve checks';
+    return null;
+  }
   return gate ? 'Gate already resolved' : 'Failure already settled';
 }
 

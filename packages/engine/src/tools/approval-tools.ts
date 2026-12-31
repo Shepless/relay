@@ -2,7 +2,7 @@
 // chat (`questionKind: 'approval'`: the approve label and Cancel, nothing else); the chat waits on them once the turn ends.
 // The action runs later, at most once, and only when the owner's answer is exactly the approve label: the card is
 // claimed in `project.db` before it runs, so neither a second settle nor an engine restart runs it again.
-import { checkSignOff, isId, RPC_CATALOG, type CardBinding, type MilestoneId, type RpcHandlerMap, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
+import { isId, RPC_CATALOG, type CardBinding, type MilestoneId, type RpcHandlerMap, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
@@ -15,8 +15,7 @@ import { GATE_NOTE_MAX_CHARS } from '../pipeline/playbook-runner';
 import { holdGate, milestoneRetries, playbookGate, sameWait, type MilestoneRetries, type WaitGate } from '../views/card-reconciler';
 import { OPEN_WAIT_CARDS } from '../views/inbox-waits';
 import { ProcessGroup } from '../pipeline/run-command';
-import { readSliceDelivery } from '../pipeline/delivery-target';
-import { acceptancePlan } from '../pipeline/runner';
+import { acceptancePlan, currentDecision, type ExpectedHold } from '../pipeline/runner';
 import { RuntimeStore } from '../pipeline/runtime';
 import { ReleaseStore } from '../release/store';
 import { assertDeletableChats } from '../views/chat-writes';
@@ -75,22 +74,31 @@ interface PendingApproval {
   readonly revision?: number;
   /** `workflow` `remove`: the id of the exact workflow row (global or this project's override) the card was put up for. */
   readonly targetWorkflowId?: string;
+  readonly expectedHold?: ExpectedHold;
   readonly gate?: WaitGate;
   readonly retries?: MilestoneRetries;
 }
 
-type CardTarget = Pick<PendingApproval, 'gate' | 'retries' | 'releaseId' | 'revision'>;
+type CardTarget = Pick<PendingApproval, 'expectedHold' | 'gate' | 'retries' | 'releaseId' | 'revision'>;
 
 /** What an approval action words its card with, and the domain targets it binds the card to. */
-interface CardSpec extends Pick<PendingApproval, 'bindings' | 'releaseId' | 'revision' | 'targetWorkflowId' | 'gate' | 'retries'> {
+interface CardSpec extends Pick<PendingApproval, 'expectedHold' | 'bindings' | 'releaseId' | 'revision' | 'targetWorkflowId' | 'gate' | 'retries'> {
   readonly title: string;
   readonly approveLabel: string;
+}
+
+interface PendingSignOff {
+  readonly awaitingOwner: true;
+  readonly sliceId: SliceId;
+  readonly decision: 'checks_sign_off';
+  readonly expectedHold: ExpectedHold;
+  readonly next: string;
 }
 
 /** One approval tool: its card, once its target is checked, and what an approval runs. */
 interface ApprovalAction {
   /** Checks the target is there and words the card; throws to refuse before the owner is asked. */
-  card(args: Args): Promise<CardSpec> | CardSpec;
+  card(args: Args): Promise<CardSpec> | CardSpec | PendingSignOff;
   /** Runs the approved action for chat `sessionId`; answers a short summary of what it did. `at` is where its target stood when the card went up, when kept. */
   run(args: Args, sessionId: string, at?: CardTarget): Promise<string>;
   /** Whether this call is one the owner need not approve, so it runs at once instead of putting a card up. */
@@ -223,7 +231,7 @@ function waitDecision(approval: PendingApproval) {
     case 'release.decide':
       return { gate, releaseId, decision: args.decision ?? 'go', imageOverrides: approval.tool === 'release' ? args.imageOverrides ?? {} : {} };
     case 'slice_run.settle':
-      return { gate, retries, decision: args.decision, note: args.note };
+      return { gate, retries, expectedHold: approval.expectedHold, decision: args.decision, note: args.note };
     case 'workflow.settle_gate':
       return { gate, approve: args.approve, revise: args.revise === true, note: args.note };
     default:
@@ -371,7 +379,7 @@ function assertSettleNote(action: SettleAction, note: unknown): void {
 }
 
 /** A `slice_run` `settle` card: one slice held on a failure or waiting at a gate, or a milestone to try again. */
-function failureCard(conn: SqlConnection, args: Args): CardSpec {
+function failureCard(conn: SqlConnection, args: Args): CardSpec | PendingSignOff {
   const action = args.decision as SettleAction;
   const gate = GATE_ANSWERS.has(action);
   assertSettleNote(action, args.note);
@@ -384,19 +392,15 @@ function failureCard(conn: SqlConnection, args: Args): CardSpec {
   if (!hold || (!gate && slice.code === 'waiting_owner')) throw new Error(`Slice ${sliceId} is not held, so there is no failure to settle`);
   if (gate) return { ...gateCard(sliceId, slice, action), gate: hold };
   const bindings = [{ kind: 'slice', id: sliceId }] as const;
-  if (action === 'allow') return { ...allowPrompt(conn, sliceId, slice), bindings, gate: hold };
-  return { title: `${heldTitle(slice)}\nRetry with the saved workflow models? Relay may repair the work or rebuild if no committed work is available.`, approveLabel: 'Retry step', bindings, gate: hold };
-}
-
-function allowPrompt(conn: SqlConnection, sliceId: SliceId, slice: ApprovalSlice): Pick<CardSpec, 'title' | 'approveLabel'> {
-  const { signOff, current } = acceptancePlan(new RuntimeStore(conn), sliceId);
-  if (!signOff) {
-    return { title: `${heldTitle(slice)}\nSkip this step and continue without fixing the issue?`, approveLabel: 'Allow & continue' };
+  const { holdDetail } = slice.code === 'owner_requested' ? currentDecision(conn, sliceId) : { holdDetail: null };
+  const expectedHold = holdDetail?.code === 'owner_requested' ? holdDetail.expectedHold : undefined;
+  if (action === 'allow') {
+    if (acceptancePlan(new RuntimeStore(conn), sliceId).signOff) {
+      return { awaitingOwner: true, sliceId, decision: 'checks_sign_off', expectedHold, next: 'Open the slice to review and approve the pending checks.' };
+    }
+    return { title: `${heldTitle(slice)}\nSkip this step and continue without fixing the issue?`, approveLabel: 'Allow & continue', bindings, gate: hold };
   }
-  const delivery = current?.step_type === 'merge' ? readSliceDelivery(conn, sliceId) : undefined;
-  const prompt = checkSignOff(slice.reason, delivery?.prFix ? 'pr_fix' : delivery?.target.mode);
-  if (!prompt) throw new Error('The checks awaiting approval have changed');
-  return { title: `"${slice.title}" — ${firstLine(prompt.checks.join('; '))}\n${prompt.question}`, approveLabel: prompt.action };
+  return { title: `${heldTitle(slice)}\nRetry with the saved workflow models? Relay may repair the work or rebuild if no committed work is available.`, approveLabel: 'Retry step', bindings, gate: hold, expectedHold };
 }
 
 /**
@@ -588,7 +592,14 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
           });
           return approve ? 'approved' : 'changes requested';
         }
-        await pipeline['pipeline.resolve']({ of: 'failure', sliceId, settle: allow ? 'accept' : 'retry', ...note });
+        const expectedHold = at?.expectedHold;
+        if (at?.gate?.revision.hold?.code === 'owner_requested') {
+          const { awaitingSignOff, holdDetail } = currentDecision(conn, sliceId);
+          if (allow && awaitingSignOff) throw new Error('Open the slice to approve checks.');
+          if (!expectedHold && holdDetail?.code === 'owner_requested') throw new Error('Ask again to retry the current checks.');
+        }
+        const result = await pipeline['pipeline.resolve']({ of: 'failure', sliceId, settle: allow ? 'accept' : 'retry', ...note, ...(expectedHold && { expectedHold }) });
+        if (!result.ok) throw new Error('The hold changed. Open the slice to review it.');
         return allow ? 'accepted' : 'trying again';
       },
     },
@@ -876,6 +887,7 @@ export function approvalTools(places: ApprovalPlaces): ToolParts {
     const handler: ToolHandler = async (args, caller) => {
       if (action.runsAtOnce?.(args) === true) return { done: await action.run(args, caller.sessionId) };
       const spec = action.card(args);
+      if ('awaitingOwner' in spec) return spec;
       return approvalCard(places, caller, { ...(spec instanceof Promise ? await spec : spec), key, args });
     };
     if (key.action === undefined) parts[key.tool] = handler;

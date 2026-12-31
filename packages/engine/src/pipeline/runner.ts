@@ -1,12 +1,14 @@
 // The flat step-table workflow runner: one workflow row after another, each step type handled by an injected
 // adapter, every move committed with its runtime in one `BEGIN IMMEDIATE` so a restart resumes where it stopped.
-import { describeProblem, problem, type DispatchId, type MergePhase, type ReviewVerdict, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { describeProblem, problem, type RpcInput, type DispatchId, type MergePhase, type ReviewVerdict, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { DECISION_COLUMNS, projectHold, RUNTIME_JOIN, type ProjectedHoldColumns } from '../views/plan';
 import { prepareTargets } from '../git/milestone-branch';
 import { checksSignOffHold, isChecksSignOff, unruledChecks } from './acceptance-gate';
 import { approves, hasFallbackSlot, mergeCheckRulings, mergeLookClosely, mergeRulings, reviewerCount, reviewRound } from './dual-review';
-import { holdOf, settleMove, stepLabel, type HoldDetail, type Move, type UnifiedHold } from './fsm';
+import { holdOf, settleMove, snapshotSignOff, stepLabel, writeMove, type HoldDetail, type Move, type UnifiedHold } from './fsm';
 import { isMergeRepair, isRunnerAbort, laneOf, onFailure, REPLAN, recheckStep, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
 import { attachPaired } from './paired';
 import { RemoteJobError } from './remote-jobs';
@@ -104,6 +106,40 @@ const MERGE_LANDED = "SELECT EXISTS (SELECT 1 FROM step_dispatches WHERE run_id 
 /** Whether `name` is a merge recovery step (a conflict resolution or a merge repair), which only a landed merge settles. */
 const isMergeRecovery = (name: string | null): boolean => name === RESOLVE_CONFLICT || (name !== null && isMergeRepair(name));
 
+export type ExpectedHold = Extract<RpcInput<'pipeline.resolve'>, { of: 'failure' }>['expectedHold'];
+
+const DECISION = `SELECT ${DECISION_COLUMNS}, s.hold_detail_json AS holdDetailJson FROM slices AS s ${RUNTIME_JOIN} WHERE s.id = ?`;
+
+export function currentDecision(conn: SqlConnection, sliceId: string) {
+  const row = conn.prepare(DECISION).get(sliceId) as ProjectedHoldColumns | undefined;
+  const decision = row ? projectHold(row) : { hold: null, holdDetail: null, awaitingSignOff: false };
+  return { ...decision, runId: row?.holdRunId ?? null };
+}
+
+export class StaleHold extends Error {
+  constructor(readonly current: ReturnType<typeof currentDecision>) {
+    super('This approval is out of date. Open the slice to review the current checks.');
+  }
+}
+
+// Return a stale result inside the transaction so a refreshed snapshot commits before the caller throws.
+export function verifyHold(conn: SqlConnection, sliceId: string, expected: ExpectedHold, at: number): StaleHold | null {
+  const current = currentDecision(conn, sliceId);
+  if (!current.hold || !current.awaitingSignOff) return expected ? new StaleHold(current) : null;
+
+  if (!current.runId) return new StaleHold(current);
+  const detail = current.holdDetail;
+  const live = snapshotSignOff(conn, sliceId);
+  if (detail?.code !== 'owner_requested' || !isDeepStrictEqual(live.checks, detail.checks)
+    || !isDeepStrictEqual(live.destination, detail.destination)) {
+    // A replacement can have identical evidence within the same clock tick.
+    const since = Math.max(at, current.hold.since + 1);
+    writeMove(conn, { sliceId, event: 'hold', at: since, hold: holdOf(live), runId: current.runId });
+    return new StaleHold(currentDecision(conn, sliceId));
+  }
+  return isDeepStrictEqual(expected, detail.expectedHold) ? null : new StaleHold(current);
+}
+
 /** Check eligibility both when offering approval and again inside the transaction that applies it. */
 export function acceptancePlan(store: RuntimeStore, sliceId: string, replanStep: WorkflowStep | null = null) {
   const rt = store.load(sliceId);
@@ -111,7 +147,7 @@ export function acceptancePlan(store: RuntimeStore, sliceId: string, replanStep:
     throw problem('slice_not_paused', undefined, `Slice ${sliceId} is not held at a step: retry it or put the slice back`);
   }
   const current = stepNamed(rt.workflow, rt.currentStep, replanStep);
-  const signOff = rt.hold.code === 'owner_requested' && isChecksSignOff(rt.hold.reason);
+  const signOff = rt.hold.code === 'owner_requested' && (rt.holdDetail?.code === 'owner_requested' || isChecksSignOff(rt.hold.reason));
   if (signOff) return { rt, current, signOff };
   if (current?.step_type === 'merge' || isMergeRecovery(rt.currentStep)) {
     throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
@@ -286,22 +322,18 @@ export class WorkflowRunner {
     });
   }
 
-  /**
-   * The owner accepts a held step as it is: moves via the same transition rules as a passed step (so a held `repair`
-   * re-verifies from `recheckStep` rather than skipping to `merge`). Accepting into `merge` or completion signs off the
-   * remaining checks as the owner's, so one click advances without a second `Checks not ruled` hold. Refuses merges, merge recoveries, and replans. A `Checks not ruled` hold is the exception: accepting
-   * it is the owner's sign-off, so the checks are ruled met and the slice merges (when it has not yet) or completes.
-   */
-  accept(sliceId: string): 'completed' | 'active' | 'held' {
-    return this.conn.transaction(() => {
-      const { rt, current, signOff } = acceptancePlan(this.store, sliceId, this.options.replanStep);
+  /** An ordinary failure follows its normal next step. A check sign-off resumes the unlanded merge only after verifying the owner's snapshot. */
+  accept(sliceId: string, expected?: ExpectedHold): 'completed' | 'active' | 'held' {
+    const result = this.conn.transaction(() => {
       const at = this.now();
+      const stale = verifyHold(this.conn, sliceId, expected, at);
+      if (stale) return stale;
+      const { rt, current, signOff } = acceptancePlan(this.store, sliceId, this.options.replanStep);
       if (signOff) return this.signOffChecks(rt, current, at);
-      const next = this.nextAfter(rt, current) ?? null;
-      // Accepting into completion is the owner's sign-off on the checks; a merge asks for it itself, after its own check.
-      if (next === null) this.ruleOwnerChecks(sliceId, at);
-      return this.acceptInto(rt, next, at);
+      return this.acceptInto(rt, this.nextAfter(rt, current) ?? null, at);
     });
+    if (result instanceof StaleHold) throw result;
+    return result;
   }
 
   private acceptInto(rt: SliceRuntime, next: WorkflowStep | null, at: number): 'completed' | 'active' | 'held' {

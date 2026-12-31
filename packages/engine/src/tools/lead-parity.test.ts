@@ -15,7 +15,9 @@ import { tempRepo, testWorktrees } from '../git/fixture';
 import { ReminderEngine } from '../pipeline/reminders';
 import { ProjectIntegrationsStore } from '../integrations/registry';
 import { projectSources } from '../integrations/sources';
-import { testProject } from '../pipeline/fixture';
+import { scriptedAdapters, testProject, testRunner, workflow } from '../pipeline/fixture';
+import { writeMove } from '../pipeline/fsm';
+import { checksSignOffHold } from '../pipeline/acceptance-gate';
 import type { Snapshots } from '../views/session';
 import { composeTools } from './actions';
 import { externalTools } from './external-tools';
@@ -865,6 +867,16 @@ const PLAN: readonly Plan[] = [
       { action: 'cancel', windowDays: 30 },
       { action: 'keep_as_is', findingKey: 'file:src/a.ts', keptAsIs: true, note: 'Intentional', windowDays: 30 },
     ],
+  },
+  {
+    tool: 'slice_run',
+    calls: ({ conn }) => {
+      conn.transaction(() => writeMove(conn, { sliceId: S1, event: 'queue', to: 'queued', at: 41 }));
+      testRunner(conn, scriptedAdapters().adapters).start(S1, workflow('docs'));
+      conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof) VALUES (?, 'manual', 1, 'Docs', 'manual')").run(S1);
+      conn.transaction(() => writeMove(conn, { sliceId: S1, event: 'hold', at: 42, hold: checksSignOffHold('Docs') }));
+      return [{ action: 'settle', decision: 'switch', sliceId: S1 }];
+    },
   },
 ];
 

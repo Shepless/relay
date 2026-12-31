@@ -23,7 +23,7 @@ import type { PlaybookRunner } from './playbook-runner';
 import { quickFileHints, quickIntent, quickTaskId, quickTitle } from './quick-task';
 import { CHECK_REPAIR, laneOf, POST_REBASE_REPAIR, REBASE_REPAIR, repairsLeft, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
 import { busyWorkspaceHold, missingWorkspaceHold, pairedWorkflow, pairedWorkOf } from './paired';
-import { nextStep, WorkflowRunner, type StepAdapters } from './runner';
+import { nextStep, StaleHold, verifyHold, WorkflowRunner, type ExpectedHold, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { LandingWatch } from './landing-watch';
 import { joinBatches } from './outcomes';
@@ -288,9 +288,17 @@ export class PipelineCoordinator {
           if (!options.playbooks) throw new Error('This engine runs no playbooks');
           await options.playbooks.resolveGate(input.runId, input.approve, input.note, input.revise, 'owner', input.expectedGate);
         } else if (input.of === 'gate') { this.runner.resolveGate(input.sliceId, input.approve, input.note, input.revise); this.drive(input.sliceId); }
-        else if (input.settle === 'retry') this.retry(input.sliceId, input.note);
-        else if (input.settle === 'accept') this.accept(input.sliceId);
-        else await this.putBack(input.sliceId, 'The owner put it back');
+        else if (input.settle === 'putBack') await this.putBack(input.sliceId, 'The owner put it back');
+        else {
+          try {
+            if (input.settle === 'retry') this.retry(input.sliceId, input.note, input.expectedHold);
+            else if (this.runner.accept(input.sliceId, input.expectedHold) !== 'held') this.drive(input.sliceId);
+          } catch (error) {
+            if (!(error instanceof StaleHold)) throw error;
+            const { hold, holdDetail } = error.current;
+            return { ok: false, stale: { hold, holdDetail } };
+          }
+        }
         return DONE;
       },
       'release.decide': async (input) => (await this.decideRelease(input), DONE),
@@ -692,9 +700,11 @@ export class PipelineCoordinator {
     }
   }
 
-  private retry(sliceId: string, note?: string): void {
+  private retry(sliceId: string, note?: string, expected?: ExpectedHold): void {
     const state = this.conn.transaction(() => {
       const at = this.now();
+      const stale = expected && verifyHold(this.conn, sliceId, expected, at);
+      if (stale) return stale;
       if (!this.runtime.load(sliceId)) {
         return this.settle({ sliceId, event: 'retry', from: 'queued', at, hold: null });
       }
@@ -722,6 +732,7 @@ export class PipelineCoordinator {
       this.settle({ sliceId, at, runId: rt.runId, hold: null, ...restartMove(rt.currentStep, plan) });
       return leavesQueue ? 'requeued' : 'active';
     });
+    if (state instanceof StaleHold) throw state;
     if (state === 'queued') return this.pump();
     // Its merge place went with the restart, so the slices behind it in the merge queue land.
     if (state === 'requeued') this.options.mergeQueue.resume();
@@ -836,12 +847,6 @@ export class PipelineCoordinator {
     // Release planning can yield while another slice enters a new hold.
     if (!isDeepStrictEqual(slices, retryableSlices(this.conn, milestoneId))) throw new Error('Milestone failures changed during retry');
     for (const { id } of slices) this.retry(id);
-  }
-
-  /** The owner accepts the held step as it is: the slice moves past it, completing when it was the last. */
-  private accept(sliceId: string): void {
-    const outcome = this.runner.accept(sliceId);
-    if (outcome !== 'held') this.drive(sliceId);
   }
 
   /** The runtime of a slice being built (started, and neither finished nor put back); throws for any other. */

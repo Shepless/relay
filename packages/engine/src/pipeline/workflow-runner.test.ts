@@ -18,7 +18,7 @@ import { holdOf, writeMove } from './fsm';
 import { pairedWorkflow, pairedWorkOf } from './paired';
 import { onFailure } from './policy';
 import { loadReviewHistory } from './review-scope';
-import type { StepAdapter, StepContext } from './runner';
+import { currentDecision, StaleHold, type StepAdapter, type StepContext } from './runner';
 import { reconcileAfterRestart, RuntimeStore } from './runtime';
 import { sweepStaleDispatches } from './watchdog';
 
@@ -250,14 +250,25 @@ describe('workflow shapes', () => {
       ],
     });
 
-    // Once the unruled checks are met and the hold is lifted, the slice merges and completes.
-    conn.prepare("UPDATE acceptance_checks SET met = 1 WHERE slice_id = 's1'").run();
-    conn.transaction(() => writeMove(conn, { sliceId: 's1', event: 'carry_on', at: clock.now(), hold: null }));
+    const previous = signOffToken(conn);
+    expect(() => runner.accept('s1', previous)).toThrow(expect.objectContaining({
+      current: expect.objectContaining({ holdDetail: expect.objectContaining({ destination: { mode: 'direct', branch: 'main' } }) }),
+    }));
+    expect(() => runner.accept('s1', previous)).toThrow(StaleHold);
+    expect(conn.prepare("SELECT ruled_reason FROM acceptance_checks WHERE check_key = 'docs-ok'").get()).toEqual({ ruled_reason: 'Broken; see guide' });
+
+    expect(runner.accept('s1', signOffToken(conn))).toBe('active');
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
     expect(sliceRow(conn, 's1')).toMatchObject({ state: 'completed', step: null, hold: null });
     expect(calls).toEqual(['build', 'review', 'merge']);
   });
 });
+
+function signOffToken(conn: SqlConnection) {
+  const { holdDetail } = currentDecision(conn, 's1');
+  if (holdDetail?.code !== 'owner_requested') throw new Error('Expected pending checks');
+  return holdDetail.expectedHold;
+}
 
 describe('the owner signs off unruled checks', () => {
   const addManualCheck = (conn: SqlConnection): void => {
@@ -280,9 +291,33 @@ describe('the owner signs off unruled checks', () => {
       destination: { mode: 'milestone_branch', milestoneId: 'm1', branch: 'milestone/engine' },
     } } });
 
+    const original = signOffToken(conn);
+    expect(() => runner.accept('s1')).toThrow(expect.objectContaining({ current: currentDecision(conn, 's1') }));
+    const replacement = holdOf({ code: 'merge_failed', files: ['guide.md'], lastError: 'Conflict' });
+    conn.transaction(() => writeMove(conn, { sliceId: 's1', event: 'hold', at: clock.now(), hold: replacement }));
+    expect(() => runner.accept('s1', original)).toThrow(expect.objectContaining({
+      current: expect.objectContaining({ holdDetail: replacement.detail }),
+    }));
+
     // Before structured holds, only the original prefix identified this decision.
-    conn.prepare("UPDATE slices SET hold_message = 'Checks not ruled: Owner verified', hold_detail_json = NULL WHERE id = 's1'").run();
-    expect(runner.accept('s1')).toBe('active');
+    conn.prepare("UPDATE slices SET hold_code = 'owner_requested', hold_message = 'Checks not ruled: Owner verified', hold_detail_json = NULL WHERE id = 's1'").run();
+    expect(() => runner.accept('s1')).toThrow(expect.objectContaining({
+      current: expect.objectContaining({ holdDetail: expect.objectContaining({ expectedHold: expect.any(Object) }) }),
+    }));
+    expect(() => runner.accept('s1', original)).toThrow(StaleHold);
+    const held = signOffToken(conn);
+    conn.prepare("UPDATE step_dispatches SET config_json = json_set(config_json, '$.checked', 1), head_commit = 'new-tip' WHERE step_type = 'merge'").run();
+    expect(() => runner.accept('s1', held)).toThrow(StaleHold);
+    expect(checks(conn)).toEqual([{ met: 0, by: null, at: null, reason: null }]);
+    const beforeEdit = signOffToken(conn);
+    conn.prepare("UPDATE acceptance_checks SET text = 'Changed'").run();
+    expect(() => runner.accept('s1', beforeEdit)).toThrow(expect.objectContaining({
+      current: expect.objectContaining({ holdDetail: expect.objectContaining({ checks: [expect.objectContaining({ text: 'Changed' })] }) }),
+    }));
+    const fresh = signOffToken(conn);
+    expect(fresh.evidenceHash).not.toBe(beforeEdit.evidenceHash);
+    expect(runner.accept('s1', fresh)).toBe('active');
+    expect(() => runner.accept('s1', fresh)).toThrow(expect.objectContaining({ current: expect.objectContaining({ hold: null }) }));
     expect(checks(conn)).toEqual([{ met: 1, by: 'owner', at: expect.any(Number), reason: null }]);
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
     expect(scripted.calls).toEqual(['build', 'review', 'merge']);
@@ -324,21 +359,26 @@ describe('the owner signs off unruled checks', () => {
     expect(calls).not.toContain('merge');
   });
 
-  test('a workflow with no merge step holds for the sign-off before completing, and accepting completes it', async () => {
+  test.each([false, true])('a workflow with no merge requires sign-off before completion (skip failed review: %s)', async (skipReview) => {
     const conn = testProject();
     const clock = testClock();
-    const { adapters, calls } = scriptedAdapters();
+    const { adapters, calls } = scriptedAdapters(skipReview ? { review: ['needs_decision'] } : {});
     const runner = testRunner(conn, adapters, clock);
     addSlice(conn, 's1');
     addManualCheck(conn);
     runner.start('s1', workflow('feature', {}, { merge: { enabled: false } }));
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+    if (skipReview) {
+      conn.prepare("UPDATE acceptance_checks SET ruled_by = 'review', ruled_at = 7, ruled_reason = 'Missing evidence'").run();
+      expect(runner.accept('s1')).toBe('held');
+      expect(checks(conn)).toEqual([{ met: 0, by: 'review', at: 7, reason: 'Missing evidence' }]);
+    }
     expect(sliceRow(conn, 's1')).toMatchObject({ hold: {
       code: 'owner_requested', reason: 'Confirm these checks before merging: Owner verified',
-      detail: { destination: { mode: 'no_merge' }, checks: [{ checkId: 'manual-ok', status: 'unruled' }] },
+      detail: { destination: { mode: 'no_merge' }, checks: [{ checkId: 'manual-ok', status: skipReview ? 'failed' : 'unruled' }] },
     } });
 
-    expect(runner.accept('s1')).toBe('completed');
+    expect(testRunner(conn, adapters, clock).accept('s1', signOffToken(conn))).toBe('completed');
     expect(calls).not.toContain('merge');
     expect(sliceRow(conn, 's1')).toMatchObject({ state: 'completed', step: null, hold: null });
     expect(checks(conn)).toEqual([{ met: 1, by: 'owner', at: expect.any(Number), reason: null }]);

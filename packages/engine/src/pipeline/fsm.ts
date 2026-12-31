@@ -131,9 +131,13 @@ function signOffDestination(conn: SqlConnection, sliceId: string): SignOff['dest
 /** Both gates arrive with a compatibility message. Snapshot the rows inside the move, never by parsing that message. */
 function snapshotHold(conn: SqlConnection, sliceId: string, hold: Hold | null): Hold | null {
   if (hold?.code !== 'owner_requested' || hold.detail || !isChecksSignOff(hold.reason)) return hold;
-  const checks = conn.prepare(OUTSTANDING_CHECKS).all(sliceId) as SignOff['checks'][number][];
-  if (!checks.length) return hold;
-  return holdOf({ code: hold.code, kind: 'checks_sign_off', checks, destination: signOffDestination(conn, sliceId) });
+  const detail = snapshotSignOff(conn, sliceId);
+  return detail.checks.length ? holdOf(detail) : hold;
+}
+
+export function snapshotSignOff(conn: SqlConnection, sliceId: string): SignOff {
+  const rows = conn.prepare(OUTSTANDING_CHECKS).all(sliceId) as SignOff['checks'][number][];
+  return { code: 'owner_requested', kind: 'checks_sign_off', checks: rows.map((row) => ({ ...row })), destination: signOffDestination(conn, sliceId) };
 }
 
 /** The hold columns `given` is written to; all null when the slice waits on nothing. */

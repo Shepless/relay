@@ -14,6 +14,7 @@ import {
   procedure,
   runId,
   sessionId,
+  signOffDetail,
   sliceAttachment,
   sliceHold,
   sliceId,
@@ -179,9 +180,9 @@ export const PIPELINE_PROCEDURES = {
       /** A thinking playbook paused at its human gate: approve to carry on (the note is handed to the steps after), stop it, or `revise` (with approve false and a note): send the step before the gate back with the note as feedback. `expectedGate` (an approval card's) refuses the answer unless the run is parked at that gate and revision. */
       object({ of: literal('playbookGate'), runId, approve: boolean(), note: optional(string()), revise: optional(boolean()), expectedGate: optional(object({ gateStep: name, revision: count })) }),
       /** A held failure: a `retry` with a `note` on a `needs_decision` hold sends the slice to its repair step with the note as the owner's feedback. */
-      object({ of: literal('failure'), sliceId, settle: oneOf(['retry', 'accept', 'putBack']), note: optional(string()) }),
+      object({ of: literal('failure'), sliceId, settle: oneOf(['retry', 'accept', 'putBack']), note: optional(string()), expectedHold: optional(signOffDetail.shape.expectedHold) }),
     ),
-    done,
+    object({ ok: boolean(), stale: optional(object({ hold: nullable(sliceHold), holdDetail: nullable(holdDetail) })) }),
   ),
   'pipeline.baseline': procedure(none, object({ standing, checkedAt: nullable(timestamp) })),
   /** One slice as it is being built: why it is held, its workflow and steps, checks, evidence, revisions and ticked tasks, and a window of its events (`before` an event's time). */
