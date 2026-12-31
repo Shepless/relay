@@ -244,7 +244,15 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in HostName | 
       };
     },
     'global.rules': async (input: RpcInput<'global.rules'>) => {
-      const result = input.op === 'standards' ? store.standards.read() : store.standards.save(input.expectedRev, input.rows);
+      let result;
+      try {
+        result = input.op === 'standards' ? store.standards.read() : store.standards.save(input.expectedRev, input.rows);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'Engineering standards changed. Reload before saving.') {
+          throw new CodedError('conflict', error.message);
+        }
+        throw error;
+      }
       return { ...result, tokens: renderEngineeringStandards(result.rows, []).tokens };
     },
     'global.inbox.triage': async (input: RpcInput<'global.inbox.triage'>) => {

@@ -834,7 +834,7 @@ test("an engine's host calls reach only its own project: its preview is configur
   const rows = [{ do: 'Keep it small', dont: 'Duplicate code' }];
   const save = { name: 'global.rules', input: { op: 'saveStandards', expectedRev: 0, rows } } as const;
   expect(await answerOf(save)).toMatchObject({ type: 'host.answer', answer: { output: { rev: 1, rows } } });
-  expect(await answerOf(save)).toMatchObject({ type: 'host.error', error: { message: expect.stringContaining('Reload') } });
+  expect(await answerOf(save)).toMatchObject({ type: 'host.error', error: { code: 'conflict', message: expect.stringContaining('Reload') } });
   const current = await h.rpc['global.rules']({ op: 'standards' });
   expect(current).toMatchObject({ rev: 1, rows });
   expect(await answerOf({ name: 'global.rules', input: { op: 'standards' } })).toMatchObject({ answer: { output: current } });
@@ -995,7 +995,7 @@ test('host standards ignore legacy prose and reject stale edits without losing t
   const rows = [{ do: 'Use | safely', dont: 'Break the table' }];
   const saved = await rules({ op: 'saveStandards', expectedRev: 0, rows });
   expect(saved).toEqual({ rev: 1, rows, tokens: renderEngineeringStandards(rows, []).tokens });
-  await expect(rules({ op: 'saveStandards', expectedRev: 0, rows: [] })).rejects.toThrow('Reload');
+  await expect(rules({ op: 'saveStandards', expectedRev: 0, rows: [] })).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('Reload') });
   expect(await rules({ op: 'standards' })).toEqual(saved);
   expect(readFileSync(legacy, 'utf8')).toBe('Old rules');
 });
