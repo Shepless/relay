@@ -158,7 +158,7 @@ export function importCycleFiles(sources) {
 function policyProgram(sources) {
   const options = {
     target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
-    jsx: ts.JsxEmit.Preserve, types: [], lib: ['lib.es2023.d.ts'], strict: true,
+    jsx: ts.JsxEmit.Preserve, types: [], lib: ['lib.es2023.d.ts'], strict: true, moduleDetection: ts.ModuleDetectionKind.Force,
     baseUrl: '.', paths: { '@relay-v3/*': ['packages/*/src/index.ts'] },
   };
   const host = ts.createCompilerHost(options);
@@ -229,6 +229,8 @@ const grants = {
   claim: ['engine/events/dispatcher#tick', 'engine/events/dispatcher#finish'],
   settle: ['engine/events/dispatcher#finish'],
   prune: [],
+  open: ['engine/views/chat-handlers#chatHandlers', ...['start', 'startWorkspace', 'startMilestone'].map(key => 'engine/external/github-actions#' + key)],
+  send: ['engine/views/chat-handlers#chatHandlers'],
   startTurn: ['engine/acp/session#prompt'],
 };
 
@@ -245,16 +247,44 @@ function sqlRules(text) {
     if (table === 'agent_mail') rules.add('mail-write');
     if (['domain_events', 'event_deliveries', 'outbox', 'event_outbox'].includes(table)) rules.add('outbox-write');
     if (table === 'sessions' && (insert || (update && /\b(agent_name|is_primary_lead)\b/.test(assignments)))) rules.add('lead-identity');
+    if (table === 'sessions' && ((insert && /\bis_primary_lead\b/.test(assignments.split(/\b(values|select)\b/)[0])) ||
+        (update && /\bis_primary_lead\s*=(?!\s*0\s*(?:,|$))/.test(assignments)))) rules.add('primary-only');
     if (table === 'turns' && (insert || (update && /\bsource\b/.test(assignments)))) rules.add('turn-write');
     if (/^(slices|runs|milestones|releases|release_runs|step_dispatches|merge_queue)$/.test(table)) rules.add('pipeline-write');
   }
   return rules;
 }
 
+// SQLite numbers anonymous parameters after the largest slot already used.
+function agentSlot(text) {
+  const sql = text.replace(/["`\[\]]/g, '').replace(/'(?:''|[^'])*'/g, "''").toLowerCase();
+  const insert = /\bsessions\s*\(([^)]+)\)\s*values\s*\(([^)]+)\)/.exec(sql);
+  let prefix;
+  if (insert) {
+    const index = insert[1].split(',').findIndex(column => column.trim() === 'agent_name');
+    if (index < 0) return -1;
+    prefix = insert[2].split(',').slice(0, index + 1).join(',');
+  } else {
+    prefix = /^(.*?\bagent_name\s*=\s*\?\d*)/s.exec(sql)?.[1];
+  }
+  if (!prefix) return;
+  if (!/\?\d*\s*$/.test(prefix)) return -1;
+  let max = 0;
+  let slot;
+  for (const [, number] of prefix.matchAll(/\?(\d*)/g)) {
+    slot = number ? Number(number) : max + 1;
+    max = Math.max(max, slot);
+  }
+  return slot - 1;
+}
+
 function resolver(checker) {
   function declaration(node) {
-    let symbol = ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
+    const symbol = ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
       ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
+    return original(symbol);
+  }
+  function original(symbol) {
     if (symbol?.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
     return symbol?.valueDeclaration ?? symbol?.declarations?.[0];
   }
@@ -266,31 +296,34 @@ function resolver(checker) {
     strings.set(node, result);
     return result;
   }
-  function evaluate(node) {
+  function evaluate(node, read = value) {
     node = ts.skipOuterExpressions(node);
     if (ts.isStringLiteralLike(node)) return node.text;
-    if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map(s => (value(s.expression) ?? '?') + s.literal.text).join('');
+    if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map(s => (read(s.expression) ?? '?') + s.literal.text).join('');
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-      return (value(node.left) ?? '?') + (value(node.right) ?? '?');
+      return (read(node.left) ?? '?') + (read(node.right) ?? '?');
     }
     if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      return value(reference(node)?.initializer);
+      return read(reference(node)?.initializer);
     }
   }
+  function knownKey(node) {
+    const text = value(node);
+    return text?.includes('?') ? undefined : text;
+  }
   function key(node) {
-    if (ts.isElementAccessExpression(node)) return value(node.argumentExpression);
+    if (ts.isElementAccessExpression(node)) return knownKey(node.argumentExpression);
     if (ts.isIdentifier(node)) return node.text;
     const name = node.propertyName ?? node.name;
-    return name && ts.isComputedPropertyName(name) ? value(name.expression) : name?.text;
+    return name && ts.isComputedPropertyName(name) ? knownKey(name.expression) : name?.text;
   }
   function member(base, name) {
-    return checker.getTypeAtLocation(base).getProperty(name)?.valueDeclaration;
+    return original(checker.getTypeAtLocation(base).getNonNullableType().getProperty(name));
   }
   function reference(node) {
     let decl = ts.isElementAccessExpression(node) ? member(node.expression, key(node) ?? '') : declaration(node);
     if (decl && ts.isBindingElement(decl)) {
-      const base = decl.parent.parent.initializer;
-      if (base) decl = member(base, key(decl));
+      if (ts.isObjectBindingPattern(decl.parent)) decl = member(decl.parent, key(decl));
     }
     if (decl && ts.isShorthandPropertyAssignment(decl)) decl = checker.getShorthandAssignmentValueSymbol(decl)?.valueDeclaration;
     return decl;
@@ -303,7 +336,47 @@ function resolver(checker) {
     const decl = reference(node);
     return decl?.initializer ? target(decl.initializer, seen) ?? decl : decl;
   }
-  return { value, key, member, target, declaration };
+  function source(node, bindings = new Map(), seen = new Set()) {
+    if (!node || seen.has(node)) return;
+    seen.add(node);
+    node = ts.skipOuterExpressions(node);
+    if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node)) return node;
+    const decl = reference(node);
+    const next = bindings.get(decl) ?? decl?.initializer;
+    return next ? source(next, bindings, seen) : node;
+  }
+  // Interpret only string composition at SQL sinks. Local bindings must not enter the global constant cache.
+  function sql(node, bindings = new Map(), active = new Set()) {
+    node = source(node, bindings);
+    if (!node || active.has(node)) return;
+    active.add(node);
+    const read = child => sql(child, bindings, active);
+    try {
+      if (!ts.isCallExpression(node)) return evaluate(node, read);
+      if (key(node.expression) === 'join') {
+        const list = source(node.expression.expression, bindings);
+        const separator = node.arguments.length ? read(node.arguments[0]) : ',';
+        if (list && ts.isArrayLiteralExpression(list) && separator !== undefined) {
+          return list.elements.map(item => read(item) ?? '?').join(separator);
+        }
+      }
+      const fn = target(node.expression);
+      if (!fn?.body || fn.getSourceFile().isDeclarationFile) return;
+      const result = ts.isBlock(fn.body) ? fn.body.statements.find(ts.isReturnStatement)?.expression : fn.body;
+      const local = new Map(bindings);
+      fn.parameters.forEach((p, i) => local.set(p, source(node.arguments[i], bindings)));
+      return sql(result, local, active);
+    } finally {
+      active.delete(node);
+    }
+  }
+  function statement(call, bindings) {
+    const expr = ts.skipOuterExpressions(call.expression);
+    if (!['run', 'get', 'all', 'iterate'].includes(key(expr))) return;
+    const prepared = source(expr.expression, bindings);
+    if (prepared && ts.isCallExpression(prepared) && key(prepared.expression) === 'prepare') return prepared.arguments[0];
+  }
+  return { value, key, member, target, declaration, source, statement, sql };
 }
 
 const callback = /^(?:onLanded|(?:on|publish|emit|notify)(?:Domain|Pipeline|Delivery)?Event|dispatchDomainEvent|on(?:Slice|Milestone|Release|Batch|Baseline|Playbook|Preview|Pr|Audit|Merge)(?:Completed|Failed|Shipped|Held|Ready|Merged|Landed|Unhealthy))$/;
@@ -317,13 +390,21 @@ function walk(node, visit) {
   ts.forEachChild(node, child => walk(child, visit));
 }
 
-function listenerRoot(node, resolve) {
+function isSubscription(type) {
+  return !!type?.getProperty('prepare') && !!type.getProperty('revision');
+}
+
+function listenerRoot(node, resolve, checker) {
   // TriggerReceiver is injected through an interface, so its methods have no body at the call site.
   if (ts.isMethodDeclaration(node) && node.parent.name?.text === 'TriggerEngine' &&
       ['accept', 'revision'].includes(resolve.key(node))) return true;
   if (ts.isObjectLiteralExpression(node) || ts.isClassDeclaration(node)) {
     const keys = (node.properties ?? node.members).map(resolve.key);
-    return keys.includes('prepare') && keys.includes('revision');
+    if (keys.includes('prepare') && keys.includes('revision')) return true;
+    if (ts.isObjectLiteralExpression(node) && (keys.includes('prepare') || node.properties.some(ts.isSpreadAssignment))) {
+      return isSubscription(checker.getContextualType(node)) || isSubscription(checker.getTypeAtLocation(node));
+    }
+    return false;
   }
   return ts.isFunctionLike(node) && node.body && (
     /Listener$/.test(node.name?.text ?? node.parent.name?.text ?? '') ||
@@ -333,17 +414,23 @@ function listenerRoot(node, resolve) {
 // Start at the subscription contract, then follow helpers across modules, including
 // the closures returned by prepare. A renamed handler keeps the same authority.
 function inspectListeners(roots, resolve, report) {
-  const seen = new Set();
-  function inspect(body) {
-    if (!body || seen.has(body)) return;
-    seen.add(body);
+  const seen = new Map();
+  function inspect(body, bindings = new Map()) {
+    if (!body) return;
+    const signature = [...bindings].filter(([param]) => param.parent.body === body).map(([param]) => param.pos).join(',');
+    if (!seen.has(body)) seen.set(body, new Set());
+    if (seen.get(body).has(signature)) return;
+    seen.get(body).add(signature);
     walk(body, node => {
+      if (ts.isSpreadAssignment(node) && ts.isObjectLiteralExpression(node.parent)) {
+        inspect(resolve.source(node.expression, bindings), bindings);
+      }
       if (ts.isReturnStatement(node) && node.expression && ts.isIdentifier(node.expression)) {
-        inspect(resolve.target(node.expression)?.body);
+        inspect(resolve.target(node.expression)?.body, bindings);
       }
       if (ts.isShorthandPropertyAssignment(node) || ts.isPropertyAssignment(node)) {
         const name = resolve.key(node);
-        if (name === 'prepare' || name === 'revision') inspect(resolve.target(node.initializer ?? node.name)?.body);
+        if (name === 'prepare' || name === 'revision') inspect(resolve.target(node.initializer ?? node.name)?.body, bindings);
       }
       if (!ts.isCallExpression(node)) return;
       const decl = resolve.target(node.expression);
@@ -356,10 +443,18 @@ function inspectListeners(roots, resolve, report) {
         report(node, 'listener-pipeline-write');
         return;
       }
-      if (name === 'prepare' || name === 'exec' || name === 'run') {
-        if (sqlRules(resolve.value(node.arguments[0]) ?? '').has('pipeline-write')) report(node, 'listener-pipeline-write');
+      const sql = resolve.statement(node, bindings) ?? (['prepare', 'exec', 'run'].includes(name) ? node.arguments[0] : undefined);
+      if (sql && sqlRules(resolve.sql(sql, bindings) ?? '').has('pipeline-write')) report(node, 'listener-pipeline-write');
+      if (decl?.body && !decl.getSourceFile().isDeclarationFile) {
+        const local = new Map(bindings);
+        decl.parameters.forEach((param, i) => {
+          const arg = resolve.source(node.arguments[i], bindings);
+          if (!arg) return;
+          const query = ts.isCallExpression(arg) && resolve.key(arg.expression) === 'prepare' ? arg.arguments[0] : arg;
+          if (sqlRules(resolve.sql(query, bindings) ?? '').has('pipeline-write')) local.set(param, arg);
+        });
+        inspect(decl.body, local);
       }
-      if (decl?.body && !decl.getSourceFile().isDeclarationFile) inspect(decl.body);
     });
   }
   for (const root of roots) inspect(root);
@@ -389,15 +484,16 @@ export function deliveryViolations(sources) {
   }
   function inspectReference(node) {
     const name = resolve.key(node);
-    const base = ts.isBindingElement(node) ? node.parent.parent.initializer : node.expression;
+    if (ts.isBindingElement(node) && !ts.isObjectBindingPattern(node.parent)) return;
+    const base = ts.isBindingElement(node) ? node.parent : node.expression;
     if (!name && base) {
       const type = checker.getTypeAtLocation(base).getNonNullableType();
       if (['onEvent', ...protectedFunctions, 'withPrepared'].some(k => type.getProperty(k)) ||
-          ['ChatQueue', 'SessionRecords', ...core].includes(type.symbol?.name)) report(node, 'unresolved-dispatch');
+          ['DomainEventsStore', 'ChatQueue', 'ChatWrites', 'SessionRecords', ...core].includes(type.symbol?.name)) report(node, 'unresolved-dispatch');
     }
     if (!name) return;
-    if (base && ts.isIdentifier(base) && namespaces.has(base.text)) {
-      const original = resolve.declaration(node)?.name?.text ?? resolve.member(base, name)?.name?.text;
+    if (base) {
+      const original = (ts.isPropertyAccessExpression(node) ? resolve.declaration(node.name) : resolve.member(base, name))?.name?.text;
       if (protectedFunctions.has(original)) restrict(node, original);
       if (callback.test(original)) report(node, 'event-callback');
     }
@@ -411,9 +507,9 @@ export function deliveryViolations(sources) {
           && !(owner(node) === 'engine/acp/remote-process#finish' && resolve.key(base) === 'events' &&
             ['error', 'exit'].includes(resolve.value(node.parent.arguments?.[0])))) report(node, 'domain-emitter');
     }
-    if (eventMethods.has(name) || name === 'append' || name === 'startTurn') {
-      const type = checker.getTypeAtLocation(base).getNonNullableType();
-      const receiver = type.getProperty(name)?.valueDeclaration?.parent.name?.text;
+    if (eventMethods.has(name) || ['append', 'startTurn', 'open', 'send'].includes(name)) {
+      const receiver = resolve.member(base, name)?.parent.name?.text;
+      if (receiver === 'ChatWrites' && ['open', 'send'].includes(name)) restrict(node, name);
       if (receiver === 'DomainEventsStore' || (name === 'append' && receiver === 'ChatQueue') ||
           (name === 'startTurn' && (receiver === 'SessionRecords' || resolve.value(node.parent.arguments?.[0]) === 'system')) ||
           (name === 'append' && node.parent.arguments?.some(arg => resolve.value(arg) === 'system'))) restrict(node, name);
@@ -424,6 +520,13 @@ export function deliveryViolations(sources) {
     seen.add(input);
     input = ts.skipOuterExpressions(input);
     if (ts.isStringLiteralLike(input)) return kinds.has(input.text);
+    if (ts.isIdentifier(input) || ts.isPropertyAccessExpression(input) || ts.isElementAccessExpression(input)) {
+      const type = checker.getTypeAtLocation(input).getNonNullableType();
+      const kind = type.getProperty('kind');
+      if (kind?.declarations?.some(d => moduleId(d) === 'contract/event-policy') ||
+          type.aliasSymbol?.name === 'DomainEvent' ||
+          type.aliasTypeArguments?.some(t => t.aliasSymbol?.name === 'Fact')) return true;
+    }
     if (ts.isIdentifier(input)) {
       const decl = resolve.declaration(input);
       const type = decl?.type?.typeName;
@@ -433,34 +536,63 @@ export function deliveryViolations(sources) {
     return ts.isObjectLiteralExpression(input) && input.properties.some(prop =>
       ['kind', 'type'].includes(resolve.key(prop)) && kinds.has(resolve.value(prop.initializer ?? prop.name)));
   }
+  function inspectSql(node, text) {
+    if (!text || !/insert|replace|update|delete/i.test(text)) return;
+    const rules = sqlRules(text);
+    if ((rules.has('primary-only') || (rules.has('lead-identity') && /['"]\s*lead\s*['"]/i.test(text))) &&
+        !primaryWriters.includes(owner(node))) report(node, 'lead-identity');
+    for (const rule of rules) {
+      if (rule === 'unresolved-write' && ts.isCallExpression(node)) {
+        const factory = resolve.target(node.expression);
+        if (factory?.body && grants[rule].includes(owner(factory.body))) continue;
+      }
+      if (rule !== 'pipeline-write' && rule !== 'primary-only') restrict(node, rule);
+    }
+  }
   function inspectCall(node) {
     const expr = ts.skipOuterExpressions(node.expression);
     if (ts.isIdentifier(expr) && expr.text === 'emit' &&
         !['server/previews/local-process#collectLines', 'server/previews/served#followLogs'].includes(owner(node))) report(node, 'domain-emitter');
     const called = resolve.key(expr);
-    if (['run', 'get'].includes(called) && expr.expression && ts.isCallExpression(expr.expression) &&
-        resolve.key(expr.expression.expression) === 'prepare' && resolve.value(node.arguments[1])?.trim().toLowerCase() === 'lead' &&
-        sqlRules(resolve.value(expr.expression.arguments[0]) ?? '').has('lead-identity')) report(node, 'lead-identity');
+    if (['prepare', 'exec'].includes(called)) {
+      const source = resolve.source(node.arguments[0]);
+      if (source) inspectSql(source, resolve.sql(source));
+    }
+    const statement = resolve.statement(node);
+    if (statement && !primaryWriters.includes(owner(node)) &&
+        node.arguments.some(arg => resolve.value(arg)?.trim().toLowerCase() === 'lead')) {
+      const text = resolve.sql(statement) ?? '';
+      const slot = agentSlot(text);
+      if (sqlRules(text).has('lead-identity') && (slot === undefined ||
+          resolve.value(node.arguments[slot])?.trim().toLowerCase() === 'lead')) report(node, 'lead-identity');
+    }
+    if (called === 'set' && node.arguments.length === 2) {
+      const entry = node.arguments[1];
+      if (isSubscription(checker.getTypeAtLocation(entry))) roots.push(resolve.source(entry));
+    }
     if (/^(?:subscribe|registerListener|addListener|listen|on)$/.test(called)) {
       const handler = node.arguments.at(-1);
       const body = resolve.target(handler)?.body;
       if (body && (called === 'registerListener' || kinds.has(resolve.value(node.arguments[0])))) roots.push(body);
     }
     if (!node.arguments.some(arg => isDomainArgument(arg))) return;
-    if (called === 'eventPolicy' && moduleId(resolve.target(expr) ?? expr) === 'contract/event-policy') return;
+    const consumer = resolve.target(expr);
+    if (consumer && ['contract/event-policy#eventPolicy', 'engine/events/listeners#context',
+      'engine/events/listeners#baselineContext', 'engine/events/listeners#releaseContext',
+      'storage/project/domain-events#encode', 'storage/project/domain-events#insert']
+      .includes(moduleId(consumer) + '#' + consumer.name?.text)) return;
     if (called === 'record' || called === 'withPrepared' || called === 'captureMail') restrict(node, called);
     else report(node, 'event-callback');
   }
   const importedWriters = new Set();
-  const namespaces = new Set();
   function visit(node) {
-    if (listenerRoot(node, resolve)) roots.push(node);
+    if (listenerRoot(node, resolve, checker)) roots.push(node);
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isBindingElement(node)) inspectReference(node);
     if (ts.isCallExpression(node)) inspectCall(node);
     if (ts.isNewExpression(node) && resolve.key(node.expression) === 'EventEmitter' &&
         !(moduleId(node) === 'engine/acp/remote-process' && node.parent.name?.text === 'events')) report(node, 'domain-emitter');
     if (ts.isIdentifier(node) && (importedWriters.has(node.text) || protectedFunctions.has(node.text) || callback.test(node.text)) &&
-        ts.isExpressionNode(node) && !ts.isPropertyAccessExpression(node.parent)) {
+        ts.isExpressionNode(node) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) {
       const decl = resolve.declaration(node);
       const name = decl?.name?.text ?? node.text;
       if (protectedFunctions.has(name)) restrict(node, name);
@@ -474,30 +606,17 @@ export function deliveryViolations(sources) {
     }
     if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) ||
         (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken)) {
-      if (ts.isTemplateExpression(node) && !/insert|replace|update|delete/i.test(node.head.text) &&
-          !node.templateSpans.some(span => /\b(into|from|set|values)\b/i.test(span.literal.text)) &&
-          !(ts.isCallExpression(node.parent) && ['prepare', 'exec'].includes(resolve.key(node.parent.expression)))) return;
-      const text = resolve.value(node);
-      if (text && /insert|replace|update|delete/i.test(text)) {
-        for (const rule of sqlRules(text)) {
-          if (rule === 'pipeline-write') continue;
-          if (rule === 'lead-identity' && /['"]\s*lead\s*['"]/i.test(text) && !primaryWriters.includes(owner(node))) {
-            report(node, rule);
-          } else restrict(node, rule);
-        }
-      }
+      inspectSql(node, resolve.value(node));
     }
   }
   for (const path of sources.keys()) {
     const sf = program.getSourceFile(path);
     importedWriters.clear();
-    namespaces.clear();
     for (const statement of sf.statements) {
       if (!ts.isImportDeclaration(statement)) continue;
       const clause = statement.importClause;
       const bindings = clause?.namedBindings;
       if (clause?.name) importedWriters.add(clause.name.text);
-      if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
       for (const spec of bindings?.elements ?? []) {
         const name = resolve.declaration(spec.name)?.name?.text;
         if (protectedFunctions.has(name) || callback.test(name)) importedWriters.add(spec.name.text);
