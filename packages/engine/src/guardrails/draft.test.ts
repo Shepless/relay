@@ -49,9 +49,13 @@ test('ordinary calls and test imports count as code without crowding out subsyst
     'JSON.parse(); Object.keys(); Array.from(); Math.min(); Number.isFinite(); String.raw(); Boolean(); console.log();',
     'setTimeout(); clearTimeout(); setInterval(); clearInterval(); vi.fn(); jest.mock(); expect(); describe(); test(); it();',
     'beforeEach(); afterEach(); beforeAll(); afterAll();',
+    'expect(value).toEqual(expected); expect(value).not.toBeNull(); vi.fn().mockReturnValue(42);',
+    "const fs = require('fs'); import { join } from 'path';",
   ].join('\n');
   commit(repo, { 'shared.txt': '', 'src/run.ts': noise });
   expect(await draftOwners(repo)).toEqual({ hasCode: true, rows: [] });
+  commit(repo, { 'src/run.ts': noise + "\nimport { charge } from 'payments';" });
+  expect((await draftOwners(repo)).rows).toMatchObject([{ protectedPatterns: ['import payments'] }]);
   const calls = Array.from({ length: 64 }, (_, i) => 'vi.helper' + i + '()');
   commit(repo, { 'src/run.ts': [...calls, 'billing.charge()'].join('; '), 'src/run.spec.ts': 'mock.load()' });
   expect((await draftOwners(repo)).rows).toMatchObject([{ paths: ['src/'], protectedPatterns: ['billing.charge('] }]);

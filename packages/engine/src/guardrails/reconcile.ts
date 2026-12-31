@@ -4,6 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 import { gitRecords, gitTest, runGit, type GitProject } from '../git/git';
 import { readGuardInput } from '../git/guard-input';
 import { matchSource } from './match';
+import { isReservedPath, isTestOrFixturePath } from './paths';
 
 type Snapshot = ReturnType<OwnersStore['read']>;
 type Rescan = (target: string, owners: readonly SubsystemOwner[], signal: AbortSignal) =>
@@ -36,6 +37,7 @@ async function landings(repo: string, base: string, target: string, signal: Abor
 
 function applyChange(rows: Snapshot['rows'], totals: Map<string, Map<string, number>>, change: Change) {
   const { path, before, after } = change;
+  if (isReservedPath(path) || isTestOrFixturePath(path)) return;
   const outside = rows.filter(row => !row.paths.some(p => p.endsWith('/') ? path.startsWith(p) : path === p));
   const patterns = [...new Set(outside.flatMap(row => row.protectedPatterns))];
   if (!patterns.length) return;

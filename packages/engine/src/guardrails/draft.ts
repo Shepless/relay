@@ -1,6 +1,7 @@
 import { DIFF_LIMITS, subsystemOwners, type SubsystemOwner } from '@relay-v3/contract';
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import { isBuiltin } from 'node:module';
 import { setImmediate } from 'node:timers/promises';
 import { DEFAULT_MAX_FILES, spreadAcrossFolders } from '../architecture/scanner';
 import { gitRecords, gitTest, runGitBytes } from '../git/git';
@@ -85,10 +86,15 @@ const commonMember = /^(?:JSON|Object|Array|Math|Number|String|Boolean|Date|Prom
 // These are hints only. The guard matcher rejects declarations, comments and quoted examples.
 function witnessed(path: string, text: string) {
   const hints = new Set<string>();
-  const candidates = /\b(?:import|from|require)\s*\(?\s*['"]?([@\w./:-]+)|\b((?:new )?[\w$]+(?:(?:\.|::)[\w$]+){0,8})\s*\(/g;
+  const jsOrTs = /\.[cm]?[jt]sx?$/i.test(path);
+  // Consume chained suffixes like expect(value).not.toEqual(...) without proposing them as standalone calls.
+  const candidates = /\b(?:import|from|require)\s*\(?\s*['"]?([@\w./:-]+)|(\)\s*\.\s*)?\b((?:new )?[\w$]+(?:(?:\.|::)[\w$]+){0,8})\s*\(/g;
   for (const hit of text.matchAll(candidates)) {
-    const [, moduleName, call] = hit;
-    if (moduleName && !commonImport.test(moduleName)) hints.add('import ' + moduleName);
+    const [, moduleName, chained, call] = hit;
+    if (chained) continue;
+    if (moduleName && !commonImport.test(moduleName) && !(jsOrTs && isBuiltin(moduleName))) {
+      hints.add('import ' + moduleName);
+    }
     if (call && !commonCall.test(call) && !commonConstructor.test(call) && !commonMember.test(call)) {
       hints.add(call + '(');
     }

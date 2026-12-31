@@ -60,6 +60,20 @@ test('debt-reconcile follows only the target and resumes at the last atomic low 
   expect((await reconcile()).gap).toBeNull();
 });
 
+test('adding and removing calls in tests, fixtures and reserved paths leaves outside counts at zero', async () => {
+  const { repo, store, initial, reconcile } = setup();
+  const paths = ['src/io.test.ts', 'fixtures/io.ts', '.relay/io.ts'];
+  const files = (text: string) => Object.fromEntries(paths.map(path => [path, text]));
+  const base = commit(repo, { 'db2/use': '', ...files('open()') });
+  store.advance(initial.rev, initial.base!, base, observed(0));
+  for (const text of ['', 'open()']) {
+    const tip = commit(repo, files(text));
+    expect((await reconcile()).snapshot).toMatchObject({
+      base: tip, rows: [{ counts: [{ current: 0, ceiling: 0 }] }],
+    });
+  }
+});
+
 test('a lost cursor requires a pinned rescan, rejects concurrent edits and reports the gap without raising lows', async () => {
   const { repo, store, initial, reconcile } = setup();
   const cleaned = commit(repo, { 'db2/use': '' });
