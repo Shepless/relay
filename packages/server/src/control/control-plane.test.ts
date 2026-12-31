@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { engineToServer, serverToEngine, viewPatch, WORKER_PATHS, type EngineToServer, type ReleaseJobOutput, type RunId, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
+import { INTEGRATION_CATALOG, engineToServer, serverToEngine, viewPatch, WORKER_PATHS, type EngineToServer, type ReleaseJobOutput, type RunId, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild, type ProviderTools } from '../index';
@@ -673,7 +673,7 @@ test('integrations.connections answers its listing on every op, from the window 
 
   const added = await rpc['integrations.connections']({ op: 'add', integrationKey: 'docker-registry', label: 'Hub', config: { registry: 'docker.io', username: 'me' }, secret: 'SENTINEL-token' });
   await settle();
-  expect([added.connection?.id, added.catalog.map((each) => each.key), labels(got.at(-1))]).toEqual(['c1', ['relay', 'local-docker', 'docker-registry', 'relay-local'], [['Hub', true]]]);
+  expect([added.connection?.id, added.catalog.map((each) => each.key), labels(got.at(-1))]).toEqual(['c1', INTEGRATION_CATALOG.map(({ key }) => key), [['Hub', true]]]);
 
   // an engine reaches it over host.call, as Lead's integration tool does
   const routes = { handlers: rpc as never, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp, githubPulls: noPulls, githubWebhooks: noWebhooks, tokenUsage: noUsage };

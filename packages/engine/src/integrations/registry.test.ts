@@ -1,6 +1,6 @@
 import type { DeploymentTarget } from '@relay-v3/contract';
 import { BlobStore } from '@relay-v3/storage';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import type { Worktree } from '../git/worktrees';
@@ -8,9 +8,10 @@ import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { liveAdapters } from '../pipeline/adapters';
 import { addSlice, testClock, testProject, workflow } from '../pipeline/fixture';
 import { Releases } from '../pipeline/releases';
-import type { HostBridge } from '../tools/preview';
+import { HostBridge } from '../tools/preview';
 import { ToolServer } from '../tools/server';
 import { DEPLOYMENT_HANDLERS, handlerFor, parsePinnedDeployment, ProjectIntegrationsStore, UnreadableTargetError, type DeploymentDeps } from './registry';
+import { projectSources } from './sources';
 
 const repos: { cleanup: () => void }[] = [];
 afterEach(() => repos.splice(0).forEach((repo) => repo.cleanup()));
@@ -18,6 +19,40 @@ afterEach(() => repos.splice(0).forEach((repo) => repo.cleanup()));
 const IMAGE = { registry: 'localhost:5000', image: 'shepless/relay', dockerfile: 'deploy/Dockerfile', context: '.' };
 const LOCAL: DeploymentTarget = { integrationKey: 'local-docker', ...IMAGE };
 const NONE: DeploymentTarget = { integrationKey: 'relay', mode: 'none' };
+
+const pullPage = readFileSync(new URL('../../../contract/src/fixtures/github/repo-pulls.json', import.meta.url), 'utf8');
+
+test('pull requests stay connected when Work changes from local to GitHub or becomes unavailable', async ({ onTestFinished }) => {
+  const conn = testProject();
+  onTestFinished(() => conn.db.close());
+  const store = new ProjectIntegrationsStore(conn);
+  const unexpected = (): never => { throw new Error('Listing pull requests must not start work'); };
+  const bridge = new HostBridge((message) => {
+    if (message.type !== 'host.call' || message.call.name !== 'host.github.pulls' || message.call.input.op !== 'observe') {
+      throw new Error('Expected a pull request observation');
+    }
+    bridge.receive({ type: 'host.answer', callId: message.callId, answer: {
+      name: message.call.name, output: { op: 'observed', watching: true, owners: [] },
+    } });
+  });
+  const { work, external } = projectSources(conn, store, {
+    bridge, worktrees: testWorktrees(conn, '', ''), repoDir: '', recordsDir: '', projectId: 'p', mainBranch: () => 'trunk',
+    now: () => 1, starter: { start: unexpected, startPair: unexpected }, chats: { open: unexpected }, kick: unexpected,
+    run: async (command) => ({ ok: true, stdout: command === 'git' ? 'git@github.com:cli/cli.git\n' : pullPage }),
+  });
+  const pulls = () => external['external.items']({ op: 'pulls' });
+  expect(await work.create({ title: 'Local', body: '' })).toMatchObject({
+    ok: true, value: { row: { key: { source: store.areaBinding('work').integrationKey } } },
+  });
+  const page = await pulls();
+  expect(page).toMatchObject({ op: 'pulls', total: 75 });
+  conn.transaction(() => store.saveBinding({ area: 'work', integrationKey: 'github' }, 1));
+  expect(work.capabilities()).toEqual({ ok: true, value: { edit: false } });
+  expect(await pulls()).toEqual(page);
+  conn.db.exec("UPDATE project_integrations SET integration_key = 'jira' WHERE area = 'work'");
+  expect(work.capabilities()).toMatchObject({ ok: false, fault: { code: 'unsupported' } });
+  expect(await pulls()).toEqual(page);
+});
 
 test.each([
   { name: 'a current relay pin', raw: '{"integrationKey":"relay","mode":"command","command":"npm run release"}', expected: { integrationKey: 'relay', mode: 'command', command: 'npm run release' } },

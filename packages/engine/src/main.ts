@@ -4,7 +4,7 @@
 // database and stopped listening.
 import { randomUUID } from 'node:crypto';
 import { WORKER_JOBS_FOLDER, type EngineToServer } from '@relay-v3/contract';
-import { BlobStore, ExternalLinksStore, openProjectDatabase } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { ENVIRONMENTS_FOLDER } from '@relay-v3/storage/machine-probe';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,7 @@ import { HandoverRunner } from './acp/handover-runner';
 import { pairingIdleLimit } from './acp/pairing-place';
 import { sessionRuntimeRoot, sweepSessionRuntime } from './acp/runtime-dir';
 import { ProjectIntegrationsStore } from './integrations/registry';
+import { projectSources } from './integrations/sources';
 import { AbTestRunner } from './pipeline/abtest-runner';
 import { liveAdapters } from './pipeline/adapters';
 import { connectedMachines } from './pipeline/machine-need';
@@ -33,15 +34,7 @@ import { conversationListener } from './pipeline/mail';
 import { ReminderEngine } from './pipeline/reminders';
 import { TriggerEngine } from './pipeline/triggers';
 import { acquireProjectLock } from './pipeline/watchdog';
-import { GithubActions } from './external/github-actions';
-import { GithubPullList } from './external/github-pull-list';
-import { readGithubRepo } from './external/github-api';
-import { runCommand } from './git/github';
-import { fetchRemoteBranch } from './git/merge-queue';
-import { externalHandlers } from './sources/external-handlers';
 import { workHandlers } from './sources/handlers';
-import { LocalWorkSource } from './sources/local-work';
-import { WorkService } from './sources/work';
 import { WorkStarter } from './sources/start';
 import { worktreeHandlers, worktreesSource } from './worktree-sessions/handlers';
 import { WorktreeSessionService } from './worktree-sessions/service';
@@ -210,20 +203,15 @@ const worktreeSessions = new WorktreeSessionService(conn, worktrees, pipeline, a
 });
 // The backlog: the project's bound Work source, and the one place work is started from one of its items.
 const workStarter = new WorkStarter(conn, pipeline, () => session.snapshots.workflows ?? null, Date.now, worktreeSessions);
-const work = workHandlers(new WorkService(integrations, { 'relay-local': () => new LocalWorkSource(conn) }), workStarter);
-// GitHub Issues and pull-request alerts start work through the same starter; the chats they open are written as the owner's window writes them.
-const githubLinks = new ExternalLinksStore(conn, Date.now);
-const githubHandlers = externalHandlers(new GithubActions({
-  conn, recordsDir, repoDir, now: Date.now, run: runCommand, starter: workStarter, chats: new ChatWrites(conn, new ChatQueue(conn, blobs, Date.now), Date.now),
+const sources = projectSources(conn, integrations, {
+  recordsDir, repoDir, bridge, worktrees, now: Date.now, starter: workStarter,
+  projectId: basename(projectDir), mainBranch: () => target?.mainBranch ?? 'main',
+  chats: new ChatWrites(conn, new ChatQueue(conn, blobs, Date.now), Date.now),
   kick: (sessionId) => {
     runner.sent(sessionId).catch((error: unknown) => console.error(`relay-engine: running chat ${sessionId}:`, error));
   },
-  fetchBranch: (branch) => fetchRemoteBranch(worktrees, runCommand, branch),
-  projectId: basename(projectDir), mainBranch: () => target?.mainBranch ?? 'main', pulls: (input) => bridge.host('host.github.pulls', input),
-}), new GithubPullList({
-  run: runCommand, repoDir, projectId: basename(projectDir), mainBranch: () => target?.mainBranch ?? 'main', pulls: (input) => bridge.host('host.github.pulls', input),
-  alertsOn: () => githubLinks.readGithub().prAlerts,
-}), (input) => bridge.host('host.github.webhook', input));
+});
+const work = workHandlers(sources.work, workStarter);
 // Ends a live diff's git commands when the engine closes (each is also bounded by its own timeout).
 const workspaceGit = new AbortController();
 // Every Lead tool (the registry gives each session only those its role may call), and a reviewer's `verdict`. A tool
@@ -243,7 +231,7 @@ const loopback = await serveLoopback(tools);
 await pipeline.recover();
 architecture.recover();
 // Read once: a remote that cannot be read now stays unreported (the host keeps what it has) rather than being called non-GitHub.
-const githubRepo = await readGithubRepo(runCommand, repoDir);
+const githubRepo = await sources.repo();
 const events = new EventDispatcher(conn, blobs, subscriptions);
 const session: EngineSession = new EngineSession({
   // The server is our own parent process: production checks only each message's type; dev and tests check it in full.
@@ -261,7 +249,7 @@ const session: EngineSession = new EngineSession({
   triggers,
   reminders,
   architecture,
-  handlers: { ...pipeline.handlers, ...work, ...githubHandlers, ...worktreeHandlers(conn, worktreeSessions, { conn, repoDir, worktrees, signal: workspaceGit.signal }) },
+  handlers: { ...pipeline.handlers, ...work, ...sources.external, ...worktreeHandlers(conn, worktreeSessions, { conn, repoDir, worktrees, signal: workspaceGit.signal }) },
   views: { worktrees: () => worktreesSource(conn) },
   onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
   // Start the trigger schedules and reminders (catching up slots missed while cold), and wake chats for review reports, only after

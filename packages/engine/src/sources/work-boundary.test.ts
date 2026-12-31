@@ -6,7 +6,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import ts from 'typescript';
 import { expect, test } from 'vitest';
-import { DEPLOYMENT_HANDLERS, ProjectIntegrationsStore } from '../integrations/registry';
+import { DEPLOYMENT_HANDLERS } from '../integrations/registry';
+import { CODE_HOSTING_FACTORIES, WORK_FACTORIES } from '../integrations/sources';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { idleMergeQueue, workflow } from '../pipeline/fixture';
 import type { ToolCaller } from '../tools/server';
@@ -14,13 +15,15 @@ import { workTools } from '../tools/work-tools';
 import { planSource, quickTasksSource } from '../views/plan';
 import type { Snapshots } from '../views/session';
 import { workHandlers } from './handlers';
-import { LocalWorkSource } from './local-work';
 import { WorkStarter } from './start';
 import { WorkService } from './work';
 
 const PACKAGES = join(__dirname, '..', '..', '..');
 const ADAPTER_IMPORTS = {
-  'engine/src/sources/local-work.ts': 'engine/src/main.ts',
+  'engine/src/sources/local-work.ts': 'engine/src/integrations/sources.ts',
+  'engine/src/external/github-actions.ts': 'engine/src/integrations/sources.ts',
+  'engine/src/external/github-pull-list.ts': 'engine/src/integrations/sources.ts',
+  'engine/src/sources/github-work.ts': 'engine/src/external/github-actions.ts',
   'storage/src/project/local-items.ts': 'storage/src/index.ts',
 };
 const adapters = Object.keys(ADAPTER_IMPORTS);
@@ -51,7 +54,7 @@ function sources(dir: string): string[] {
   });
 }
 
-test('Work adapters stay behind the registry and engine factories cover the declared capabilities', async ({ onTestFinished }) => {
+test('Work adapters stay behind the registry and engine factories cover the declared capabilities', () => {
   const imports: string[][] = [];
   const leaks: string[] = [];
   for (const file of sources(PACKAGES)) {
@@ -68,17 +71,15 @@ test('Work adapters stay behind the registry and engine factories cover the decl
     .filter(({ modules }) => modules.some(({ home, direct }) => home === 'engine' && direct.includes(capability)))
     .map(({ key }) => key);
   expect(providers('deploy.publish')).toEqual(Object.keys(DEPLOYMENT_HANDLERS));
-  const conn = openProjectDatabase(':memory:', () => 1);
-  onTestFinished(() => conn.db.close());
-  const factories = { 'relay-local': () => new LocalWorkSource(conn, () => 1) };
-  for (const capability of ['work.list', 'work.read', 'work.create', 'work.edit', 'work.start'] as const) {
-    expect(providers(capability)).toEqual(Object.keys(factories));
+  for (const capability of ['work.list', 'work.read', 'work.start'] as const) {
+    expect(providers(capability)).toEqual(Object.keys(WORK_FACTORIES));
   }
-  const bindings = new ProjectIntegrationsStore(conn);
-  const service = new WorkService(bindings, factories);
-  const { integrationKey } = bindings.areaBinding('work');
-  const saved = await service.create({ title: 'Local', body: '' });
-  expect(saved).toMatchObject({ ok: true, value: { row: { key: { source: integrationKey } } } });
+  for (const capability of ['pulls.list', 'pulls.own', 'pulls.react'] as const) {
+    expect(providers(capability)).toEqual(Object.keys(CODE_HOSTING_FACTORIES));
+  }
+  for (const capability of ['work.create', 'work.edit'] as const) {
+    expect(providers(capability)).toEqual(['relay-local']);
+  }
 });
 
 const KEY: Key = { source: 'fourth', namespace: 'board', remoteId: 'F-1' };

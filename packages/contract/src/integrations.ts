@@ -13,7 +13,7 @@ const INTEGRATION_AUTH_MODES = ['none', 'credentials', 'token'] as const;
 
 /** The integrations a release can publish through: the only keys a `DeploymentTarget` carries. */
 export const DEPLOYMENT_KEYS = ['relay', 'local-docker', 'docker-registry'] as const;
-export const INTEGRATION_KEYS = [...DEPLOYMENT_KEYS, 'relay-local'] as const;
+export const INTEGRATION_KEYS = [...DEPLOYMENT_KEYS, 'relay-local', 'github'] as const;
 
 /** An image built from the repository and pushed to a registry, with the companion images one release pushes beside it. */
 interface RegistryImage {
@@ -38,7 +38,7 @@ export type DeploymentTarget =
   | ({ readonly integrationKey: 'docker-registry'; readonly connectionId: string } & RegistryImage);
 
 /** Which brand mark a screen draws for an integration; the web package maps each to its inline SVG. */
-const INTEGRATION_LOGOS = ['relay', 'docker'] as const;
+const INTEGRATION_LOGOS = ['relay', 'docker', 'github'] as const;
 
 /** Where a stored connection stands; `needs_secret` means its secret could not be read with this host's key. */
 const INTEGRATION_CONNECTION_STATUSES = ['untested', 'connected', 'error', 'needs_secret'] as const;
@@ -64,7 +64,8 @@ const moduleSchema = object({
   area: oneOf([...INTEGRATION_AREAS, 'code-hosting']),
   recipient: optional(oneOf(['triggers', 'architecture'])),
   home: oneOf(['engine', 'host']),
-  direct: array(oneOf(['deploy.publish', 'preview.start', 'preview.stop', 'work.list', 'work.read', 'work.create', 'work.edit', 'work.start'])),
+  direct: array(oneOf(['deploy.publish', 'preview.start', 'preview.stop', 'work.list', 'work.read', 'work.create', 'work.edit', 'work.start',
+    'pulls.list', 'pulls.own', 'pulls.react', 'host.github.pulls', 'host.github.webhook'])),
   inbound: array(object({ verified: literal(true), nudge: literal('refresh') })),
   subscribes: array(domainEventKindSchema),
 });
@@ -165,6 +166,21 @@ export const INTEGRATION_CATALOG: readonly IntegrationDefinition[] = [
     areas: {
       work: { label: 'Relay Local Roadmap' },
     },
+  },
+  {
+    key: 'github',
+    name: 'GitHub',
+    logo: 'github',
+    description: 'Browse issues and start work, or manage pull requests with any backlog.',
+    builtIn: true,
+    authMode: 'none',
+    areas: { work: { label: 'GitHub Issues' } },
+    modules: [
+      { area: 'work', home: 'engine', direct: ['work.list', 'work.read', 'work.start'], inbound: [], subscribes: [] },
+      { area: 'code-hosting', home: 'engine', direct: ['pulls.list', 'pulls.own', 'pulls.react'], inbound: [], subscribes: [] },
+      { area: 'code-hosting', home: 'host', direct: ['host.github.pulls', 'host.github.webhook'],
+        inbound: [{ verified: true, nudge: 'refresh' }], subscribes: [] },
+    ],
   },
 ];
 
