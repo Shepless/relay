@@ -27,19 +27,19 @@ const [OLD, NEW, OTHER] = ['00000000-0000-4000-8000-00000000000a', '00000000-000
 const [OPUS, GPT] = [{ runner: 'claude', model: 'opus' }, { runner: 'codex', model: 'gpt-5' }] as const;
 const SLICE = '00000000-0000-4000-8000-000000000001';
 
-function addChat(conn: SqlConnection, id: string, updatedAt: number): void {
-  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 0, 'open', 1, ?)").run(id, updatedAt);
+function addChat(conn: SqlConnection, id: string, updatedAt: number, primary = false): void {
+  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', ?, 'open', 1, ?)").run(id, Number(primary), updatedAt);
 }
 
 /** What the handover's cutover does to `OLD`'s work, then a competing Lead chat opens, newer than the successor. */
 function handOver(conn: SqlConnection): void {
-  addChat(conn, NEW, 2);
   conn.transaction(() => {
+    conn.prepare('UPDATE sessions SET is_primary_lead = 0, archived_at = 3 WHERE id = ?').run(OLD);
+    addChat(conn, NEW, 2, true);
     conn.prepare('UPDATE runs SET lead_session_id = ? WHERE lead_session_id = ?').run(NEW, OLD);
     conn.prepare('UPDATE slices SET queued_by_session_id = ? WHERE queued_by_session_id = ?').run(NEW, OLD);
     conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
       SELECT ?, item_key, ordinal, kind, payload_json, created_at, updated_at FROM items WHERE session_id = ? AND kind = 'notice'`).run(NEW, OLD);
-    conn.prepare('UPDATE sessions SET archived_at = 3 WHERE id = ?').run(OLD);
   });
   addChat(conn, OTHER, 99);
 }
@@ -78,7 +78,7 @@ const snapshots = (flow: Workflow) => () => ({
 function project() {
   const dir = mkdtempSync(join(tmpdir(), 'relay-handover-'));
   const conn = testProject();
-  addChat(conn, OLD, 1);
+  addChat(conn, OLD, 1, true);
   cleanups.push(() => { conn.db.close(); rmSync(dir, { recursive: true, force: true }); });
   return { dir, conn };
 }
