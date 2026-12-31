@@ -71,6 +71,18 @@ function observationAction(prior: Record<string, unknown>, state: unknown): 'res
   return terminal && (prior.state !== state || prior.sync_generation === 0) ? 'sync' : 'record';
 }
 
+function summarizeAlerts(prior: Record<string, unknown>, o: PullObservation, now: number) {
+  const times: Partial<Record<PullAlertKind, number>> = {};
+  let changed = false;
+  for (const kind of ALERT_KINDS) {
+    const same = prior[kind] === o[kind];
+    if (!same) changed = true;
+    if (o[kind] !== null) times[kind] = same ? Number(prior[`${kind}At`]) : now;
+  }
+  const summary = { ...o.summary, alertTimes: Object.keys(times).length ? times : undefined };
+  return { summary, changed };
+}
+
 interface DuePull {
   readonly projectId: string;
   readonly repo: string;
@@ -332,14 +344,7 @@ export class GithubPullsStore {
         return false;
       }
       const now = this.now();
-      const times: Partial<Record<PullAlertKind, number>> = {};
-      let changed = false;
-      for (const kind of ALERT_KINDS) {
-        const same = prior[kind] === o[kind];
-        if (!same) changed = true;
-        if (o[kind] !== null) times[kind] = same ? Number(prior[`${kind}At`]) : now;
-      }
-      const summary = { ...o.summary, alertTimes: Object.keys(times).length ? times : undefined };
+      const { summary, changed } = summarizeAlerts(prior, o, now);
       this.conn
         .prepare(`UPDATE github_pulls SET head_sha = ?, ci_fingerprint = ?, review_fingerprint = ?, conflict_fingerprint = ?,
           review_dismissed = CASE WHEN ? = 1 AND ? IS NOT NULL THEN ? ELSE review_dismissed END,
