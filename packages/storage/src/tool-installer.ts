@@ -6,11 +6,12 @@
 import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
+import { BUILT_IN_ADAPTER_PACKAGES, BUILT_IN_RUNNER_LAUNCHES, COPILOT_PACKAGE } from '@relay-v3/contract';
 
 export const AI_CLI_PACKAGES = {
   claude: '@anthropic-ai/claude-code',
   codex: '@openai/codex',
-  copilot: '@github/copilot',
+  copilot: COPILOT_PACKAGE,
 } as const;
 export type AiCli = keyof typeof AI_CLI_PACKAGES | 'agy';
 export type InstallableTool = 'git' | 'python3' | 'cargo' | 'openscad' | 'browser' | AiCli;
@@ -48,10 +49,26 @@ export interface AiCliInstall {
   readonly download?: DownloadScript;
 }
 
-/** npm packages go under `<toolsDir>`, always at their latest release so installing again upgrades in place; Antigravity's own script is fetched to a temp file (always removed) and put in `<toolsDir>/bin`. */
-export async function installAiCli(cli: AiCli, { toolsDir, run, download = downloadScript }: AiCliInstall): Promise<void> {
+export function npmToolInstallArgs(toolsDir: string, packages: readonly string[]): readonly string[] {
+  return ['install', '--global', '--prefix', toolsDir, '--no-audit', '--no-fund', ...packages];
+}
+
+const ensureToolsDir = (toolsDir: string) => mkdir(toolsDir, { recursive: true, mode: 0o700 });
+
+/** Install or upgrade the CLI together with its built-in ACP adapter, if any. */
+export async function installAiCli(cli: AiCli, options: AiCliInstall): Promise<void> {
+  await ensureToolsDir(options.toolsDir);
+  await runAiInstaller(cli, options);
+}
+
+async function runAiInstaller(cli: AiCli, { toolsDir, run, download = downloadScript }: AiCliInstall): Promise<void> {
   if (cli !== 'agy') {
-    await run('npm', ['install', '--global', '--prefix', toolsDir, '--no-audit', '--no-fund', `${AI_CLI_PACKAGES[cli]}@latest`], AI_CLI_INSTALL_MS);
+    const packages = [`${AI_CLI_PACKAGES[cli]}@latest`];
+    if (cli !== 'copilot') {
+      const [command] = BUILT_IN_RUNNER_LAUNCHES[cli].installed;
+      packages.push(`${BUILT_IN_ADAPTER_PACKAGES[command]}@latest`);
+    }
+    await run('npm', npmToolInstallArgs(toolsDir, packages), AI_CLI_INSTALL_MS);
     return;
   }
   await withScript(download, AGY_INSTALLER_URL, (file) => run('bash', [file, '--dir', join(toolsDir, 'bin')], AI_CLI_INSTALL_MS));
@@ -164,7 +181,7 @@ async function nativeInstall(host: ToolInstallHost, packages: { readonly apt: re
 }
 
 const installAi = (host: ToolInstallHost, tool: AiCli): Promise<void> =>
-  installAiCli(tool, { toolsDir: host.toolsDir, download: host.download, run: (command, args, timeoutMs) => exec(host, command, args, undefined, timeoutMs) });
+  runAiInstaller(tool, { toolsDir: host.toolsDir, download: host.download, run: (command, args, timeoutMs) => exec(host, command, args, undefined, timeoutMs) });
 
 /** Runs a system install that the tool can do without; why it could not run is kept as the caveat. */
 const optionalSystemInstall = (host: ToolInstallHost, what: string, choices: readonly SystemPackages[]): Promise<Caveat> =>
@@ -229,6 +246,6 @@ const RECIPES: Readonly<Record<InstallableTool, (host: ToolInstallHost) => Promi
 
 /** Installs one standard tool; resolves with what it left undone (null when nothing), rejects with why it could not. */
 export async function installTool(tool: InstallableTool, host: ToolInstallHost): Promise<Caveat> {
-  await mkdir(host.toolsDir, { recursive: true, mode: 0o700 });
+  await ensureToolsDir(host.toolsDir);
   return RECIPES[tool](host);
 }
