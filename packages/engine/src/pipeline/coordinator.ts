@@ -113,7 +113,7 @@ const ARCHIVED_TARGET = {
   ],
 } as const;
 const QUICK_MADE = 'SELECT spec_markdown AS intent, lanes_json AS hints FROM slices WHERE id = ?';
-const NO_CHECK_NOTICE = 'This project has no check set up, so nothing will verify this change before it is merged.';
+const NO_CHECK_NOTICE = 'This project has no check command set up. Built-in safeguards still run before merge.';
 const PLANNED_IN = `${PLANNED} AND s.milestone_id = ? ORDER BY s.position`;
 const NEXT_PLACE = "SELECT coalesce(max(queued_seq), 0) + 1 AS n FROM slices WHERE state = 'queued'";
 /** Its queue place, and the Lead session that queued it (NULL when the owner did, or the session is gone). */
@@ -720,7 +720,7 @@ export class PipelineCoordinator {
       // A retry also grants a fresh merge-conflict resolution and fresh rebase and lane repairs (entering or resuming one spends the first).
       const leavesQueue = kind === 'rebuild' || kind === 'mergeRepair' || resumedStep === RESOLVE_CONFLICT;
       const counters = {
-        ...rt, retryCount: 0, nextRetryAt: null, triedRoutes,
+        ...rt, retryCount: 0, nextRetryAt: null, triedRoutes, settled: { check: [], review: [] },
         conflictResolutions: resumedStep === RESOLVE_CONFLICT ? 1 : 0,
         rebaseRepairs: resumedStep === POST_REBASE_REPAIR ? 1 : 0,
         ...freshRepairs(rt, resumedStep),
@@ -738,11 +738,11 @@ export class PipelineCoordinator {
     this.drive(sliceId);
   }
 
-  /**
-   * The owner's feedback on a slice held for a decision restarts it at its repair step; null without feedback,
-   * or when the workflow has no repair step (a plain retry).
-   */
-  private ownerFeedbackPlan(rt: SliceRuntime, feedback: string | undefined): RestartPlan | null {
+  /** Recover missing work first, otherwise send an owner's decision feedback to repair. */
+  private buildRestart(rt: SliceRuntime, note?: string): RestartPlan | null {
+    const feedback = rt.hold?.code === 'needs_decision' ? note?.trim() || undefined : undefined;
+    const rebuild = this.rebuildFrom(rt);
+    if (rebuild !== null) return { step: rebuild, reason: REBUILD_REASON, kind: 'rebuild', ...(feedback ? { note: feedback } : {}) };
     if (!feedback) return null;
     const repair = repairStep(rt.workflow);
     return repair ? { step: repair.step_name, reason: `The owner's feedback: ${feedback.slice(0, 200)}`, kind: 'repair', note: feedback } : null;
@@ -750,11 +750,10 @@ export class PipelineCoordinator {
 
   /** Which recovery step a retry restarts at, if any, and why; null when it resumes where it stands. */
   private retryRestart(rt: SliceRuntime, note?: string): RestartPlan | null {
-    const feedback = rt.hold?.code === 'needs_decision' ? note?.trim() || undefined : undefined;
-    const rebuild = this.rebuildFrom(rt);
-    if (rebuild !== null) return { step: rebuild, reason: REBUILD_REASON, kind: 'rebuild', ...(feedback ? { note: feedback } : {}) };
-    const owner = this.ownerFeedbackPlan(rt, feedback);
-    if (owner !== null) return owner;
+    // A third repeat needs fresh evidence from the held step before another repair or rebuild.
+    if (rt.holdDetail?.code === 'escalation_exhausted' && rt.holdDetail.repeatedClass) return null;
+    const build = this.buildRestart(rt, note);
+    if (build !== null) return build;
     const mergeRepair = this.mergeRepairFrom(rt);
     if (mergeRepair !== null) return { step: mergeRepair, reason: mergeRepair === CHECK_REPAIR ? CHECK_REPAIR_REASON : POST_REBASE_REPAIR_REASON, kind: 'mergeRepair' };
     const repair = this.repairFrom(rt);

@@ -3,7 +3,7 @@
 // fast-forwarded untested, and either lands with its rollback refs cleared or holds cleanly at the merge for the owner,
 // whose retry re-tests at the merge and repairs the rebased build again if it still fails.
 import type { SliceId } from '@relay-v3/contract';
-import { writeSetup } from '@relay-v3/storage';
+import { type openProjectDatabase, writeSetup } from '@relay-v3/storage';
 import { chmodSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -25,7 +25,7 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const prompts: string[] = [];
-  let stuckFixable = false;
+  let stuckAttempts = 0;
   const engine = assembleEngine({
     root, repo,
     workflows: [twoFamilyFlow('feature', { review: { enabled: false } })],
@@ -33,7 +33,10 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
       const name = prompt.includes('Slice s-heal') ? 'heal' : 'stuck';
       if (prompt.includes('where its tests now fail')) {
         prompts.push(prompt);
-        if (name === 'heal' || stuckFixable) writeIn(cwd, `${name}.txt`, 'api v2\n');
+        if (name === 'heal') return writeIn(cwd, 'heal.txt', 'api v2\n');
+        stuckAttempts++;
+        if (stuckAttempts === 4) writeIn(cwd, 'stuck.txt', read(cwd, 'stuck.txt')!.replace('v1', 'v2'));
+        else if (stuckAttempts > 1) writeIn(cwd, 'stuck.txt', `api v1, attempt ${stuckAttempts}\n`);
         return;
       }
       // The build would pass on its own; main then moves to api v2 under it.
@@ -71,15 +74,30 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
   expect(runtimeRow(engine.conn, 's-stuck')).toMatchObject({ rebase_repairs: 1, merge_queue_seq: null });
   expect(read(repo, 'stuck.txt')).toBeNull();
 
-  // (iii) The idle repair may mean main was at fault, so the owner's retry re-tests at the merge first; still failing, it gets a
-  // fresh rebase repair, which heals it to a clean merge.
-  stuckFixable = true;
-  await engine.coordinator.handlers['pipeline.retry']({ target: 'slice', sliceId: 's-stuck' as SliceId });
-  await waitUntil(() => sliceRow(engine.conn, 's-stuck').state === 'completed');
-  expect(steps('s-stuck').slice(3)).toEqual([
+  // The empty repair still gets a fresh check. Two substantive repairs then exhaust the rebased lane.
+  const retry = async () => {
+    const settled = new Promise<void>((resolve) => {
+      const stop = (engine.conn as ReturnType<typeof openProjectDatabase>).onChange(({ table }) => {
+        if (table !== 'slices') return;
+        const row = sliceRow(engine.conn, 's-stuck');
+        if (!row.hold && row.state !== 'completed') return;
+        stop();
+        resolve();
+      });
+    });
+    await engine.coordinator.handlers['pipeline.retry']({ target: 'slice', sliceId: 's-stuck' as SliceId });
+    await settled;
+  };
+  await retry();
+  expect(sliceRow(engine.conn, 's-stuck')).toMatchObject({
+    step: 'merge', hold: { code: 'escalation_exhausted', detail: { repeatedClass: { lane: 'check' } } },
+  });
+  const held = steps('s-stuck').length;
+  await retry();
+  expect(steps('s-stuck').slice(held)).toEqual([
     { step: 'merge', kind: 'tests_failed' }, { step: 'post_rebase_repair', kind: null }, { step: 'merge', kind: null },
   ]);
-  expect([read(repo, 'stuck.txt'), read(repo, 'api-stuck.txt')]).toEqual(['api v2\n', 'v2\n']);
+  expect([read(repo, 'stuck.txt'), read(repo, 'api-stuck.txt')]).toEqual(['api v2, attempt 3\n', 'v2\n']);
   expect(rollbackRefs()).toBe('');
 }, 30_000);
 
