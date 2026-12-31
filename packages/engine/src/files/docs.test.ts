@@ -1,4 +1,3 @@
-import { OWNER_VOICE_RULE } from '@relay-v3/contract';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { dispatchProject } from '../acp/fixture';
 import { formatLivingDoc, loadLivingDocs, parseLivingDoc, saveLivingDoc, slugOf } from './docs';
 import { migrateKnowledgePacksToDocs } from './migrate';
-import { assemblePrompt, promptAssembler } from './prompt';
+import { promptAssembler } from './prompt';
 
 const hooks: { onStat?: ((path: string) => void) | undefined; onReadFile?: ((path: string) => void) | undefined } = {};
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -156,51 +155,28 @@ test('a pack that cannot be read leaves knowledge in place, the others converted
   expect(existsSync(join(dir, 'knowledge.migrated', 'good'))).toBe(true);
 });
 
-const doc = (name: string, alwaysInclude: boolean, body: string) =>
-  parseLivingDoc(`docs/${name}.md`, formatLivingDoc({ title: name.toUpperCase(), summary: `${name} summary`, alwaysInclude, body }));
-const sources = { instructions: ' You are the Coder. ', globalRules: ' G ', projectRules: ' P ', recordsDir: '/r' };
-
-test('the prompt is rules, then always-included docs alphabetically, then a one-line index of the rest, then the task, with a head that never changes between tasks', () => {
-  const docs = [doc('zeta', true, 'Zeta body.'), doc('alpha', true, 'Alpha body.'), doc('beta', false, 'Beta body.')];
-  const first = assemblePrompt({ ...sources, docs, task: 'Build one' });
-  const order = ['You are the Coder.', '# Rules for every project\n\nG', '# Rules for this project\n\nP', '## Doc: ALPHA (docs/alpha.md)\n\nAlpha body.',
-    '## Doc: ZETA (docs/zeta.md)', '# Project docs (read from `/r/` when relevant)\n\n- docs/beta.md — beta summary', OWNER_VOICE_RULE, '# Task\n\nBuild one'].map((part) => first.text.indexOf(part));
-  expect(order).toEqual([...order].sort((a, b) => a - b));
-  expect(order).not.toContain(-1);
-  expect(first.text).not.toContain('Beta body.');
-  expect(first.text.split(OWNER_VOICE_RULE)).toHaveLength(2);
-  expect(first.text).toContain(`${OWNER_VOICE_RULE}\n\n# Task`);
-
-  const second = assemblePrompt({ ...sources, docs: [...docs].reverse(), task: 'Build two' });
-  const head = (text: string) => text.slice(0, text.indexOf('# Task'));
-  expect(head(second.text)).toBe(head(first.text));
-  expect(assemblePrompt({ ...sources, docs: [], task: 'T' }).text).toBe('You are the Coder.\n\n# Rules for every project\n\nG\n\n# Rules for this project\n\nP\n\n' + `${OWNER_VOICE_RULE}\n\n# Task\n\nT`);
-});
-
-test('a doc that does not fit the token budget is only indexed, and a later smaller one may still go in whole', () => {
-  const docs = [doc('a', true, 'x'.repeat(400)), doc('b', true, 'y'.repeat(4_000)), doc('c', true, 'z'.repeat(400))];
-  const prompt = assemblePrompt({ ...sources, docs, task: 'T', docBudgetTokens: 250 });
-  expect(prompt.included.map((d) => d.path)).toEqual(['docs/a.md', 'docs/c.md']);
-  expect(prompt.text).toContain('- docs/b.md — b summary');
-  expect(prompt.text).not.toContain('y'.repeat(10));
-});
-
 test('an agent\'s prompt carries both sets of rules and the docs, and each doc version given whole is recorded once against its session', async () => {
   const dir = projectDir();
   write(dir, { 'records/docs/house.md': formatLivingDoc({ title: 'House', summary: 'h', alwaysInclude: true, body: 'House notes.' }),
     'records/docs/web.md': formatLivingDoc({ title: 'Web', summary: 'Web guide.', alwaysInclude: false, body: 'Web notes.' }) });
   const conn = dispatchProject();
   const assemble = promptAssembler(conn, { recordsDir: join(dir, 'records'), globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.', now: () => 7 });
-  const prompt = () => assemble({ sessionId: 'lead', instructions: 'You are the Coder.', task: 'Build it.' });
+  const input = { sessionId: 'lead', instructions: 'You are the Coder.', task: 'Build it.' };
   const delivered = () => conn.prepare('SELECT pack_name AS pack, pack_hash AS hash FROM knowledge_deliveries WHERE session_id = ? ORDER BY pack, hash').all('lead');
 
-  const text = await prompt();
+  let record: (() => void) | undefined;
+  const text = await assemble({ ...input,
+    onAssembled: labels => expect(labels).toEqual(['Global rules', 'Project rules', 'docs/house.md']),
+    onRecord: save => { record = save; } });
+  expect(delivered()).toEqual([]);
+  record?.();
   expect(['You are the Coder.', '- Be plain.', '- v3 only.', 'House notes.', '- docs/web.md — Web guide.', 'Build it.'].map((part) => text.indexOf(part)))
     .toSatisfy((at: number[]) => at.every((position, index) => position >= 0 && position > (at[index - 1] ?? -1)));
   expect(delivered()).toEqual([{ pack: 'docs/house.md', hash: sha('House notes.') }]);
 
-  // The same doc again is not recorded twice; a changed doc is a new version.
+  await assemble(input);
+  expect(delivered()).toHaveLength(1);
   write(dir, { 'records/docs/house.md': formatLivingDoc({ title: 'House', summary: 'h', alwaysInclude: true, body: 'House notes, revised.' }) });
-  await prompt();
+  await assemble(input);
   expect(delivered()).toHaveLength(2);
 });

@@ -7,6 +7,7 @@ import { OWNER_VOICE_RULE } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
 import type { JobInputs } from '../pipeline/job-inputs';
+import type { readCompactContext } from './context';
 import { loadLivingDocs, type LivingDoc } from './docs';
 
 /** The docs' share of the prompt, in estimated tokens: inside the 6–8k the spec allows. */
@@ -19,10 +20,11 @@ const byPath = (docs: readonly LivingDoc[]): LivingDoc[] => [...docs].sort((a, b
 
 const docSection = (doc: LivingDoc): string => `## Doc: ${doc.title} (${doc.path})\n\n${doc.body.trim()}`;
 
+type Guidance = { readonly globalRules: string; readonly projectRules: string }
+  | { readonly context: Awaited<ReturnType<typeof readCompactContext>> };
+
 interface PromptInput {
   readonly instructions: string;
-  readonly globalRules: string;
-  readonly projectRules: string;
   /** Every doc in the project: those marked `alwaysInclude` go in whole while they fit, the rest are only named. */
   readonly docs: readonly LivingDoc[];
   /** Where the docs' paths are relative to, so an agent can read an indexed one. */
@@ -41,7 +43,7 @@ interface Prompt {
 }
 
 /** Assembles the prompt; nothing in it depends on the clock or on the order docs were read. A doc that does not fit is skipped and later smaller ones may still go in. */
-export function assemblePrompt(input: PromptInput): Prompt {
+export function assemblePrompt(input: PromptInput & Guidance): Prompt {
   const budget = input.docBudgetTokens ?? DEFAULT_DOC_BUDGET;
   const included: LivingDoc[] = [];
   const indexed: LivingDoc[] = [];
@@ -57,8 +59,8 @@ export function assemblePrompt(input: PromptInput): Prompt {
   const from = input.stagedDocs ? '' : `from \`${input.recordsDir}/\` `;
   const sections = [
     input.instructions.trim(),
-    `# Rules for every project\n\n${input.globalRules.trim()}`,
-    `# Rules for this project\n\n${input.projectRules.trim()}`,
+    'context' in input ? input.context.text
+      : `# Rules for every project\n\n${input.globalRules.trim()}\n\n# Rules for this project\n\n${input.projectRules.trim()}`,
     ...included.map(docSection),
     ...(index.length > 0 ? [`# Project docs (read ${from}when relevant)\n\n${index.join('\n')}`] : []),
     OWNER_VOICE_RULE,
