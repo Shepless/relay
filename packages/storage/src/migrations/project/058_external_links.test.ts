@@ -7,7 +7,7 @@ test('external links and Work Source settings arrive; existing data is kept and 
   const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 57));
   seedProject(db);
   const slices = db.prepare('SELECT count(*) AS n FROM slices').get();
-  migrate(plainConnection(db), PROJECT_MIGRATIONS);
+  migrate(plainConnection(db), PROJECT_MIGRATIONS.slice(0, 58));
   expect(db.prepare('SELECT count(*) AS n FROM slices').get()).toEqual(slices);
   expect(db.prepare('SELECT work_source AS w, github_pr_alerts AS a, github_issue_filter_json AS f FROM project_settings').get()).toEqual({ w: 'local', a: 1, f: '{}' });
   const insert = (id: string, provider: string, path: string | null, slice: string | null = 's1'): unknown =>
