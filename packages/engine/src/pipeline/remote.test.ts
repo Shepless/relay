@@ -1,5 +1,5 @@
 import { SETUP_ENV, type DispatchId, type ServerToEngine } from '@relay-v3/contract';
-import { BlobStore, writeProjectChecks, writeSetup } from '@relay-v3/storage';
+import { BlobStore, EngineeringStandardsStore, OwnersStore, writeProjectChecks, writeSetup } from '@relay-v3/storage';
 import { build } from 'esbuild';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -7,6 +7,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterAll, beforeAll, expect, onTestFinished, test, vi } from 'vitest';
+import { promptAssembler } from '../files/prompt';
+import { GUIDE_INDEX, readGuide } from '../guardrails/guides';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { sliceCommitMessage } from '../git/merge-queue';
 import { subscription } from '../routing/fixture';
@@ -16,6 +18,7 @@ import type { LeaseClient, RemoteAsk } from '../views/session';
 import { savePairing, TOOLS_FOLDER } from '../worker/credential';
 import { liveAdapters, runCheck } from './adapters';
 import { addSlice, testProject, workflow } from './fixture';
+import { checkGuardrails } from './project-check';
 import { JobCaller } from './remote';
 import { RuntimeStore } from './runtime';
 import { AGENT, SERVER } from './remote.fixture';
@@ -64,7 +67,15 @@ beforeAll(async () => {
   await savePairing(home, { workerId, credential: 'secret', server: `http://127.0.0.1:${String(port)}` } as Parameters<typeof savePairing>[1]);
   const bin = join(root, 'bin');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'claude-agent-acp'), AGENT, { mode: 0o755 });
+  // Send the first prompt back in the worker's commit, alongside a deliberate ownership violation.
+  const capture = `
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { method, params } = JSON.parse(line);
+  if (method !== 'session/prompt') return;
+  const [{ text }] = params.prompt;
+  if (text.includes('[capture]')) writeFileSync('built.txt', 'publish(' + JSON.stringify(text) + ')', { flag: 'wx' });
+});`;
+  writeFileSync(join(bin, 'claude-agent-acp'), AGENT + capture, { mode: 0o755 });
   // the worker user's own git settings, which would drop the build's file or fail its commit
   writeFileSync(join(root, 'ignored'), 'built.txt\n');
   writeFileSync(join(root, 'gitconfig'), `[core]\n\texcludesFile = ${join(root, 'ignored')}\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n`);
@@ -267,8 +278,10 @@ function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<Ret
     inputs.push(JobCaller.inputOf(caller));
     return grant(caller);
   });
+  const recordsDir = join(dir, 'records');
   const adapters = liveAdapters({
-    conn, blobs, worktrees, leases, remoteJobs: jobsFor(repo), recordsDir: join(dir, 'records'), now: Date.now,
+    conn, blobs, worktrees, leases, remoteJobs: jobsFor(repo), recordsDir, now: Date.now,
+    assemble: promptAssembler(conn, { recordsDir, readHost: async () => ({ rev: 1, rows: [{ do: 'Use helpers.', dont: 'Duplicate code.' }] }) }),
     deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     tools: { server: tools, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
@@ -295,17 +308,37 @@ test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
   if (worker.killed) await startWorker(); // the check tests ended the last one
   const built = await slice();
   try {
-    const { worktree, repo } = built;
+    const { worktree, repo, conn, dir } = built;
     const run = turns(built, () => void worker.kill('SIGKILL'));
 
     const start = sh(worktree.path, 'rev-parse', 'HEAD');
-    const build = await run('agent', '[write]');
-    expect(build).toMatchObject({ outcome: 'succeeded', ranOn: workerId, headCommit: sh(worktree.path, 'rev-parse', 'HEAD') });
+    new EngineeringStandardsStore(conn, 'project').save(0, [{ do: `Read ${repo}/shared.txt`, dont: 'Guess.' }]);
+    new OwnersStore(conn).saveApproved(0, start, [{
+      id: 'release', job: 'Release', paths: ['shared.txt'], protectedPatterns: ['publish('], pureRoots: [],
+    }], new Map([['release', new Map([['publish(', 0]])]]));
+    const build = await run('agent', `[capture] Check ${worktree.path}/change.txt:1`);
+    const tip = sh(worktree.path, 'rev-parse', 'HEAD');
+    expect(build).toMatchObject({ outcome: 'succeeded', ranOn: workerId, headCommit: tip });
+    const output = sh(repo, 'show', `${tip}:built.txt`);
+    const prompt: string = JSON.parse(output.slice('publish('.length, -1));
+    expect(prompt).toContain('| Use helpers. | Duplicate code. |\n| Read shared.txt | Guess. |');
+    expect(prompt).toContain('- `Release` — `shared.txt`');
+    expect(prompt).toContain(GUIDE_INDEX);
+    expect(prompt).not.toContain(readGuide('testing'));
+    expect(prompt).not.toContain('publish(');
+    expect(prompt).toContain('Check change.txt:1');
+    expect(prompt).not.toContain(dir);
     expect(sh(worktree.path, 'log', '-1', '--format=%an')).toBe('Relay Test');
     expect(sh(worktree.path, 'log', '-1', '--format=%B')).toBe(sliceCommitMessage('Slice s1', 's1').trim());
     expect(sh(worktree.path, 'show', '--name-only', '--format=', 'HEAD')).toBe('built.txt');
     expect(sh(worktree.path, 'status', '--porcelain')).toBe('');
     expect(sh(repo, 'for-each-ref', 'refs/relay')).toBe('');
+    expect(await checkGuardrails(conn, worktree.path, {
+      from: start, to: tip, materialized: true, signal: new AbortController().signal,
+    })).toMatchObject({
+      passed: false, basis: { from: start, to: tip },
+      findings: [{ rule: 'outside', path: 'built.txt', pattern: 'publish(' }],
+    });
 
     expect(await run('repair', 'Change nothing')).toMatchObject({ outcome: 'failed', failureKind: 'empty_build', ranOn: workerId });
     expect(await run('review', '[rule]')).toMatchObject({ outcome: 'succeeded', verdict: 'approve', summary: 'Reads well on the worker', ranOn: workerId });

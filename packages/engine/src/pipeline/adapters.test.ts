@@ -1,6 +1,6 @@
-import { GUIDE_INDEX } from '../guardrails/guides';
+import { GUIDE_INDEX, readGuide } from '../guardrails/guides';
 import type { DispatchId, ResolvedMcpServer, WorkflowStep } from '@relay-v3/contract';
-import { BlobStore, writeProjectChecks, writeSetup, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, EngineeringStandardsStore, OwnersStore, writeProjectChecks, writeSetup, type SqlConnection } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -57,6 +57,10 @@ test('a review step is prompted with its core mechanics, its brief, standards an
   mkdirSync(join(dir, 'records', 'docs'), { recursive: true });
   writeFileSync(join(dir, 'records', 'docs', 'engine.md'), '---\ntitle: Engine\nsummary: Engine guide.\nalwaysInclude: true\n---\n\nEngine notes.\n');
   writeFileSync(join(dir, 'records', 'docs', 'style.md'), '---\ntitle: Style\nsummary: Style guide.\nalwaysInclude: false\n---\n\nStyle details.\n');
+  new EngineeringStandardsStore(conn, 'project').save(0, [{ do: 'Reuse the engine.', dont: 'Duplicate checks.' }]);
+  new OwnersStore(conn).saveApproved(0, 'main', [{
+    id: 'engine', job: 'Checks', paths: ['src/engine.ts'], protectedPatterns: ['runCheck('], pureRoots: [],
+  }], new Map([['engine', new Map([['runCheck(', 0]])]]));
   const prompts: string[] = [];
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
@@ -87,15 +91,22 @@ test('a review step is prompted with its core mechanics, its brief, standards an
 
   expect(result).toMatchObject({ outcome: 'failed', summary: 'The reviewer gave no verdict. Its last words: Two problems found.' });
   expect(prompts).toHaveLength(1);
-  expect(prompts[0]).toContain(GUIDE_INDEX);
-  expect(prompts[0]).toMatch(/independent, adversarial reviewer[\s\S]*Be plain\.[\s\S]*Engine notes\.[\s\S]*# Slice: Slice s1\n\nBuild the thing\.[\s\S]*This step's brief:\nCheck the plan's acceptance\.[\s\S]*relay `verdict` tool/);
-  expect(prompts[0]).toContain('- docs/style.md — Style guide.');
-  expect(prompts[0]).not.toContain('Style details.');
+  const first = prompts[0]!;
+  expect(first).toContain('| Be plain. | Use jargon. |\n| Reuse the engine. | Duplicate checks. |');
+  expect(first.split(GUIDE_INDEX)).toHaveLength(2);
+  expect(first).toContain('- `Checks` — `src/engine.ts`');
+  expect(first).not.toContain('runCheck(');
+  expect(first).not.toContain(readGuide('testing'));
+  // The local reviewer needs the records directory to open indexed docs. It belongs only in that index.
+  expect(first.replace(`from \`${join(dir, 'records')}/\``, '')).not.toContain(dir);
+  expect(first).toMatch(/independent, adversarial reviewer[\s\S]*Be plain\.[\s\S]*Engine notes\.[\s\S]*# Slice: Slice s1\n\nBuild the thing\.[\s\S]*This step's brief:\nCheck the plan's acceptance\.[\s\S]*relay `verdict` tool/);
+  expect(first).toContain('- docs/style.md — Style guide.');
+  expect(first).not.toContain('Style details.');
   // The review is recorded as handed the build's work; its full text is the step's ask, kept inline or in the blob its hash names.
   const kept = conn.prepare("SELECT json_extract(config_json, '$.handoff.kind') AS kind, json_extract(config_json, '$.handoff.inlineText') AS inline, handoff_blob_hash AS hash FROM step_dispatches WHERE id = ?").get(DISPATCH) as { kind: string; inline: string | null; hash: string | null };
   expect(kept.kind).toBe('build_to_review');
   expect(kept.inline !== null || kept.hash !== null).toBe(true);
-  expect(prompts[0]).toContain(kept.inline ?? new BlobStore(join(dir, 'blobs')).read(kept.hash as string));
+  expect(first).toContain(kept.inline ?? new BlobStore(join(dir, 'blobs')).read(kept.hash as string));
   // The docs given whole are recorded against the step's own session.
   expect(conn.prepare('SELECT s.agent_name AS agent, k.pack_name AS pack FROM knowledge_deliveries AS k JOIN sessions AS s ON s.id = k.session_id ORDER BY pack').all())
     .toEqual([{ agent: 'review', pack: 'docs/engine.md' }]);

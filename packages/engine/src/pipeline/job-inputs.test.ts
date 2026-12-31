@@ -1,4 +1,4 @@
-import { OwnersStore } from '@relay-v3/storage';
+import { EngineeringStandardsStore, OwnersStore } from '@relay-v3/storage';
 import { GUIDE_INDEX } from '../guardrails/guides';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -50,10 +50,13 @@ test('a remote prompt names staged copies of its records, docs and logs, and no 
   new OwnersStore(conn).saveApproved(0, 'main', [{
     id: 'build', job: 'Build', paths: ['src/a.ts'], protectedPatterns: ['compile('], pureRoots: [],
   }], new Map([['build', new Map([['compile(', 0]])]]));
-  const assemble = promptAssembler(conn, { recordsDir, readHost: async () => ({ rev: 1, rows: [{ do: 'Be plain.', dont: 'Use jargon.' }] }) });
+  new EngineeringStandardsStore(conn, 'project').save(0, [{ do: `Edit ${worktreeDir}/src/a.ts:12`, dont: `Copy ${repoDir}/old.ts` }]);
+  const assemble = promptAssembler(conn, {
+    recordsDir, readHost: async () => ({ rev: 1, rows: [{ do: `Read ${recordsDir}/designs/home.html`, dont: 'Guess.' }] }),
+  });
   const text = await assemble({ sessionId: 'x', instructions: 'Role', task, inputs });
 
-  expect(text).toContain('| Be plain. | Use jargon. |');
+  expect(text).toContain('| Read ../inputs/1-home.html | Guess. |\n| Edit src/a.ts:12 | Copy old.ts |');
   expect(text).toContain(GUIDE_INDEX);
   expect(text).toContain('- `Build` — `src/a.ts`');
   expect(text).not.toContain(dataDir);
@@ -66,6 +69,11 @@ test('a remote prompt names staged copies of its records, docs and logs, and no 
   expect(inputs.staged().toSorted()).toEqual(['1-home.html', '2-the-brief.pdf', '3-rules.md', '4-check.log']);
   expect(staged('1-home.html')).toBe('<p>home</p>');
   expect(staged('4-check.log')).toBe('boom');
+
+  const unsafe = promptAssembler(conn, {
+    recordsDir, readHost: async () => ({ rev: 2, rows: [{ do: `Read ${dataDir}/project.db`, dont: 'Guess.' }] }),
+  });
+  await expect(unsafe({ sessionId: 'x', instructions: 'Role', task, inputs })).rejects.toThrow(MissingInputError);
 });
 
 test('a path is known by where it starts and ends, and files added at once are numbered in the order asked', async () => {
