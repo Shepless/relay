@@ -126,6 +126,9 @@ interface GithubReviewMark {
   id: string; at: string; editedAt: string | null; kind: 'review' | 'thread' | 'comment';
   path: string | null; thread: Omit<GithubThreadInfo, 'diffHunk'> | null;
 }
+export const GITHUB_CHECKS = ['NONE', 'SUCCESS', 'PENDING', 'EXPECTED', 'ERROR', 'FAILURE'] as const;
+export const GITHUB_DECISIONS = ['APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED'] as const;
+
 export interface GithubPrStatus {
   number: number;
   state: 'OPEN' | 'CLOSED' | 'MERGED';
@@ -135,7 +138,9 @@ export interface GithubPrStatus {
   draft: boolean | null;
   reviewDecision: string | null;
   /** Only an explicit null rollup on the matching head means no checks. */
-  checks: 'UNKNOWN' | 'NONE' | 'SUCCESS' | 'PENDING' | 'EXPECTED' | 'ERROR' | 'FAILURE';
+  checks: 'UNKNOWN' | typeof GITHUB_CHECKS[number];
+  openThreads: number | null;
+  threadsPartial: boolean;
   checksPartial: boolean;
   activityPartial: boolean;
   failedChecks: GithubFailedCheck[];
@@ -163,10 +168,7 @@ function headRollup(pr: Json, headOid: string): unknown {
 function checkState(rollup: unknown): GithubPrStatus['checks'] {
   if (rollup === null) return 'NONE';
   const state = obj(rollup)?.state;
-  switch (state) {
-    case 'SUCCESS': case 'PENDING': case 'EXPECTED': case 'ERROR': case 'FAILURE': return state;
-    default: return 'UNKNOWN';
-  }
+  return GITHUB_CHECKS.find(value => value !== 'NONE' && value === state) ?? 'UNKNOWN';
 }
 
 function partial(connection: unknown): boolean {
@@ -186,7 +188,6 @@ const shownAt = (n: Json): string | null => str(n.submittedAt) ?? str(n.createdA
 /** Alerts must point to visible items. Drafts are private and inline-only reviews have no text of their own. */
 const visibleReviews = (pr: Json): Json[] => nodes(pr.reviews).filter((n) =>
   n.state !== 'PENDING' && !(n.state === 'COMMENTED' && sanitizeGithubText(str(n.body) ?? '') === ''));
-const unresolvedThreads = (pr: Json): Json[] => nodes(pr.reviewThreads).filter((t) => t.isResolved !== true);
 
 function threadLocation(t: Json) {
   return {
@@ -204,7 +205,7 @@ function isLater(mark: GithubReviewMark, best: GithubReviewMark): boolean {
   return at === prior ? mark.id > best.id : at > prior;
 }
 
-function latestActivity(pr: Json, items?: GithubTextItem[]): Pick<GithubPrStatus, 'latestReview' | 'activityPartial'> {
+function latestActivity(pr: Json, items?: GithubTextItem[]): Pick<GithubPrStatus, 'latestReview' | 'activityPartial' | 'openThreads' | 'threadsPartial'> {
   let activityPartial = partial(pr.reviews) || partial(pr.comments) || partial(pr.reviewThreads);
   let best: GithubReviewMark | null = null;
   function consider(n: Json, kind: GithubReviewMark['kind'], path: string | null = null, thread: GithubReviewMark['thread'] = null, diffHunk = '') {
@@ -220,14 +221,28 @@ function latestActivity(pr: Json, items?: GithubTextItem[]): Pick<GithubPrStatus
   }
   for (const n of visibleReviews(pr)) consider(n, 'review');
   for (const n of nodes(pr.comments)) consider(n, 'comment');
-  for (const t of unresolvedThreads(pr)) {
+  const counts = reviewThreads(pr.reviewThreads, (t) => {
     activityPartial ||= partial(t.comments);
     const comments = nodes(t.comments);
     const { path, thread } = threadLocation(t);
     const diffHunk = sanitizeGithubText(str(comments[0]?.diffHunk) ?? '');
     for (const n of comments) consider(n, 'thread', path, thread, diffHunk);
+  });
+  return { latestReview: best, activityPartial, ...counts };
+}
+
+function reviewThreads(connection: unknown, visit: (thread: Json) => void) {
+  const threads = nodes(connection);
+  const total = num(obj(connection)?.totalCount);
+  let threadsPartial = !Array.isArray(obj(connection)?.nodes) || total !== threads.length;
+  let open = 0;
+  for (const t of threads) {
+    if (t.isResolved === true) continue;
+    if (t.isResolved === false) open++;
+    else threadsPartial = true;
+    visit(t);
   }
-  return { latestReview: best, activityPartial };
+  return { openThreads: threadsPartial && !open ? null : open, threadsPartial };
 }
 
 /** `null` while GitHub is still working it out. */

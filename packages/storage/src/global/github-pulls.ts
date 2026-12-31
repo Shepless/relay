@@ -1,4 +1,4 @@
-import type { EngineToServer, InboxItem } from '@relay-v3/contract';
+import { GITHUB_CHECKS, GITHUB_DECISIONS, type EngineToServer, type InboxItem } from '@relay-v3/contract';
 import { hash } from 'node:crypto';
 import type { SqlConnection } from '../migrations/runner';
 import { PendingHandoffs } from './pending-handoffs';
@@ -147,13 +147,22 @@ type EvidenceRow = Pick<DuePull, 'repo' | 'prNumber' | 'ci' | 'review' | 'confli
   stale: number;
 };
 
+function threadCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 function compactEvidence({ summaryJson, ci, review, conflict, stale, ...link }: EvidenceRow & Pick<OpenPull, 'prKind' | 'localId'>) {
-  const summary = JSON.parse(summaryJson) as { state?: unknown; conflicting?: unknown } | null;
-  const state = summary?.state;
+  const summary: Record<string, unknown> = JSON.parse(summaryJson) ?? {};
+  const state = summary.state;
   return {
     ...link, stale: Boolean(stale),
     state: state === 'OPEN' || state === 'CLOSED' || state === 'MERGED' || state === 'GONE' ? state : null,
-    conflicting: typeof summary?.conflicting === 'boolean' ? summary.conflicting : null,
+    checks: GITHUB_CHECKS.find(value => value === summary.checks) ?? null,
+    review: GITHUB_DECISIONS.find(value => value === summary.review) ?? null,
+    checksPartial: summary.checksPartial === true, activityPartial: summary.activityPartial === true,
+    openThreads: threadCount(summary.openThreads),
+    threadsPartial: summary.threadsPartial === true,
+    conflicting: summary.conflictCertain === true && typeof summary.conflicting === 'boolean' ? summary.conflicting : null,
     ciFailed: ci !== null, reviewActivity: review !== null,
     evidenceRevision: hash('sha256', JSON.stringify([link.repo, link.headSha, ci, review, conflict, stale, summaryJson])),
   };

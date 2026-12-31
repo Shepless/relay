@@ -1,5 +1,6 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useView } from '../transport/react';
 import { BuildReady, plannedIn } from './BuildReady';
 import { ArchivedMilestones, HIGHLIGHT, MilestoneAttachments, MilestoneMenu, MilestoneProgress, shownMilestoneCode, type ArchivedPlan, type MilestoneArchive } from './MilestoneParts';
 import { MilestoneBranch } from './MilestoneBranch';
@@ -21,7 +22,7 @@ import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { cleared, matchingEntries, SliceFilters, type WorkFilter } from './WorkFilters';
 import { Parallelism, shownWaves, WaveCue, WaveGroups } from './WorkWaves';
-import { sliceDetailOf, type Entry, type Milestone, type Plan, type PlanIndex } from './work-index';
+import { PullContext, pullIndex, sliceDetailOf, type Entry, type Milestone, type Plan, type PlanIndex } from './work-index';
 
 /**
  * The Roadmap: on a desktop a `MasterDetail` with the live milestones in its rail and the chosen one's slices as
@@ -111,6 +112,12 @@ function searchMilestones(source: Plan | null, query: string) {
   return (source?.milestones ?? []).filter((item) => `${item.code ?? ''} ${item.title}`.toLowerCase().includes(needle));
 }
 
+function RoadmapPulls({ projectId, children }: { readonly projectId: string; readonly children: ReactNode }) {
+  const pulls = useView({ name: 'pullSummary', projectId });
+  const lookup = useMemo(() => pullIndex(pulls), [pulls]);
+  return <PullContext value={lookup}>{children}</PullContext>;
+}
+
 export function WorkRoadmap(props: WorkRoadmapProps) {
   const { plan, index, onOpen, initialMilestoneId, highlightSliceIds, highlightMilestoneIds, filter, onFilter, archived, changes, query, onQuery } = props;
   const [chosen, setChosen] = useChosen(initialMilestoneId);
@@ -137,7 +144,7 @@ export function WorkRoadmap(props: WorkRoadmapProps) {
     <DesktopRoadmap {...props} plan={visible} railHeader={railHeader} empty={empty} milestone={milestone} onChoose={setChosen} onArchive={changes.archive} />
   );
   // `contents`: the wrapper only carries the scroll lookup, so the page's own flex column still lays out its children
-  return <div ref={shell} className="contents">{body}</div>;
+  return <div ref={shell} className="contents"><RoadmapPulls projectId={props.projectId}>{body}</RoadmapPulls></div>;
 }
 
 type ArchivedProps = Pick<WorkRoadmapProps, 'projectId' | 'archived' | 'changes'> & {

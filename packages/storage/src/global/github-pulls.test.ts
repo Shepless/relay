@@ -375,8 +375,11 @@ test('linked-pr-summary-query and point-pr-lookup keep the linked window compact
     UNION ALL SELECT 'p2', 'o/r', n, '', '', '', 'slice', 's' || n, NULL FROM numbers WHERE n > 1
     UNION ALL SELECT 'p1', 'o/r', 4000 + n, '', '', '', NULL, NULL, NULL FROM numbers`);
   pulls.adopt('p1', claim(1));
-  const observe = (body: string) => pulls.recordObservation('p1', 3001, {
-    ...seen({ review: 'same' }), summary: { state: 'OPEN', detail: { items: [{ body }] }, finalAt: clock.now },
+  const observe = (body: string, conflictCertain = true) => pulls.recordObservation('p1', 3001, {
+    ...seen({ review: 'same' }), summary: {
+      state: 'OPEN', conflicting: false, conflictCertain, checks: 'SUCCESS', review: 'APPROVED', openThreads: 0,
+      detail: { items: [{ body }] }, finalAt: clock.now,
+    },
   });
   observe('first');
   const { plans, measured } = measurePlans(db, clock);
@@ -385,7 +388,8 @@ test('linked-pr-summary-query and point-pr-lookup keep the linked window compact
   expect(page.pulls.map(row => row.prNumber)).toEqual(Array.from({ length: 100 }, (_, i) => 3001 + i));
   expect(page.pulls[0]).toEqual({
     repo: 'o/r', prNumber: 3001, prKind: 'slice', localId: 's3001', state: 'OPEN', headSha: 'abc',
-    stale: false, conflicting: null, ciFailed: false, reviewActivity: true, evidenceRevision: expect.any(String),
+    checks: 'SUCCESS', review: 'APPROVED', openThreads: 0, threadsPartial: false, activityPartial: false, checksPartial: false,
+    stale: false, conflicting: false, ciFailed: false, reviewActivity: true, evidenceRevision: expect.any(String),
   });
   expect(measured.pullStatus('p1', 'O/R', 3101)).toMatchObject({ title: 'PR 3101', prNumber: 3101 });
   expect(plans).toEqual([
@@ -401,6 +405,8 @@ test('linked-pr-summary-query and point-pr-lookup keep the linked window compact
   observe('edited');
   expect(pulls.linkedSummary('p1').pulls[0]?.evidenceRevision).not.toBe(page.pulls[0]?.evidenceRevision);
   expect(pulls.pullStatus('p1', 'o/r', 3001)?.summaryJson).toContain('edited');
+  observe('edited', false);
+  expect(pulls.linkedSummary('p1').pulls[0]?.conflicting).toBeNull();
   pulls.resolve('p1', 3101);
   expect(pulls.linkedSummary('p1').partial).toBe(false);
 });

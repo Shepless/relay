@@ -440,6 +440,7 @@ test('captured pull-request detail stores a versioned bounded summary with locat
     state: 'OPEN',
     conflicting: false,
     conflictCertain: true,
+    openThreads: 1,
     prUrl: 'https://github.com/cli/cli/pull/15247',
   });
   const detail = summary.detail as {

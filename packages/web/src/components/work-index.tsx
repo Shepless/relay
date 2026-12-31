@@ -1,4 +1,6 @@
 import { isDone, sliceStatusOf, type MergeActivity, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { createContext } from 'react';
+import type { TypedViewEntry } from '../transport/react';
 import { WorkTypeLabel, workTypeFromSlug, type StatusTone } from './relay/Status';
 import { statusWords } from './roadmap-card-model';
 import { duration, slotWaitLabel } from './SliceStepTrack';
@@ -11,6 +13,80 @@ import { duration, slotWaitLabel } from './SliceStepTrack';
 export type Plan = RpcOutput<'roadmap.get'>;
 export type Milestone = Plan['milestones'][number];
 type Slice = Milestone['slices'][number];
+
+type PullView = TypedViewEntry<'pullSummary'>;
+type Pull = Extract<PullView, { status: 'ready' }>['value']['pulls'][number];
+type Link = Pick<Slice, 'prNumber' | 'prState' | 'prUrl'> & (Pick<Slice, 'sliceId' | 'relatedPrNumber'> | Pick<Milestone, 'milestoneId'>);
+
+const CHECKS = {
+  SUCCESS: 'Checks passed', FAILURE: 'Checks failed', ERROR: 'Checks errored',
+  EXPECTED: 'Checks expected', PENDING: 'Checks pending', NONE: 'No checks',
+};
+const REVIEW = { APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', REVIEW_REQUIRED: 'Review required' };
+
+function threadWords({ openThreads: count, threadsPartial }: Pull): string {
+  if (count === null) return 'Threads unknown';
+  if (threadsPartial) return `${count}+ open threads`;
+  return `${count} open thread${count === 1 ? '' : 's'}`;
+}
+
+function openWords(row: Pull): string {
+  return [
+    'Open', row.checks ? CHECKS[row.checks] : row.ciFailed ? 'Checks failed' : 'Checks unknown',
+    row.review ? REVIEW[row.review] : row.reviewActivity ? 'Review activity' : 'Review unknown',
+    row.conflicting === null ? 'Conflict unknown' : row.conflicting ? 'Conflict' : 'No conflicts',
+    threadWords(row),
+    (row.checksPartial || row.activityPartial || row.threadsPartial) && 'Partial',
+  ].filter(Boolean).join(' · ');
+}
+
+interface PullDisplay { words: string; state: Slice['prState'] }
+
+/** Fixes refer to the owner's PR, even after a push gives the fix its own copy of the URL. */
+const relatedFix = (link: Link) => 'sliceId' in link && link.relatedPrNumber != null && link.relatedPrNumber === link.prNumber;
+
+function matchesPull(row: Pull, link: Link, related: boolean): boolean {
+  const url = `https://github.com/${row.repo}/pull/${row.prNumber}`;
+  if (link.prUrl && link.prUrl.toLowerCase() !== url.toLowerCase()) return false;
+  if (related) return true;
+  return 'sliceId' in link
+    ? row.prKind === 'slice' && row.localId === link.sliceId
+    : row.prKind === 'milestone' && row.localId === link.milestoneId;
+}
+
+function liveDisplay(row: Pull): PullDisplay {
+  const prefix = row.stale ? 'Stale · ' : '';
+  switch (row.state) {
+    case 'OPEN': return { words: prefix + openWords(row), state: 'open' };
+    case 'MERGED': return { words: prefix + 'Merged', state: 'merged' };
+    case 'CLOSED': return { words: prefix + 'Closed', state: 'closed' };
+    case 'GONE': return { words: prefix + 'Unavailable', state: null };
+    case null: return { words: prefix + 'Unknown', state: null };
+  }
+}
+
+export function pullIndex(view: PullView) {
+  const summary = view.status === 'ready' ? view.value : null;
+  const rows = new Map(summary?.pulls.map(row => [row.prNumber, row]));
+  return (link: Link): PullDisplay => {
+    const related = relatedFix(link);
+    const display = (words: string, state: Slice['prState'] = null) => ({
+      words: related ? `Related fix · ${words}` : words, state,
+    });
+    if (link.prState === 'merged') return display('Merged', 'merged');
+    if (link.prState === 'closed') return display('Closed', 'closed');
+    if (!summary) return display(view.status === 'loading' ? 'Checking…' : 'Unavailable');
+    if (summary.repo === null) return display('Tracking off');
+    const row = link.prNumber == null ? undefined : rows.get(link.prNumber);
+    if (!row || row.repo !== summary.repo || !matchesPull(row, link, related)) {
+      return display(summary.partial ? 'Partial · Status unknown' : 'Unknown');
+    }
+    const { words, state } = liveDisplay(row);
+    return display(words, state);
+  };
+}
+
+export const PullContext = createContext(pullIndex({ status: 'loading' }));
 
 /** A slice with its milestone, its place on the roadmap and its status: `code` is its position in the milestone, `place` adds the milestone (`M6 · 03`). */
 export interface Entry {
@@ -30,6 +106,11 @@ export interface PlanIndex {
 /** A plan slice's one display status, from `sliceStatusOf`; its queue position when the caller knows it. */
 export const statusOf = (slice: Slice, queuePosition?: number): SliceStatus =>
   sliceStatusOf(slice, queuePosition === undefined ? {} : { queuePosition });
+
+export function milestoneProgress({ slices }: Milestone) {
+  const complete = slices.filter(slice => isDone(statusOf(slice))).length;
+  return { complete, total: slices.length, label: `${complete}/${slices.length} complete` };
+}
 
 /** A queued slice's queue place; one without a place (queued before places were kept) goes first, as SQLite sorts NULLs in the coordinator's `ORDER BY queued_seq`. */
 const queueOrder = (slice: Slice): number => slice.queuedSeq ?? -1;
@@ -79,19 +160,30 @@ export const isReady = (slice: Slice, entries: PlanIndex['entries']): boolean =>
 export const ago = (at: number): string => `${duration(Date.now() - at)} ago`;
 
 type Tone = 'step' | 'ready' | 'quiet';
-interface Cue { readonly text: string; readonly tone: Tone }
+interface LocalCue { readonly text: string; readonly tone: Tone }
+type Cue = LocalCue | { readonly tone: 'pull'; readonly link: string; readonly state?: Slice['prState']; readonly local: LocalCue | null };
 
-function plannedCue({ slice, milestone }: Entry, entries: PlanIndex['entries']): Cue | null {
+function plannedCue({ slice, milestone }: Entry, entries: PlanIndex['entries']): LocalCue | null {
   const [first, ...more] = openDepsOf(slice, entries);
   if (first === undefined) return isReady(slice, entries) ? { text: 'Ready', tone: 'ready' } : null;
   return { text: `Waits on ${first.milestone.milestoneId === milestone.milestoneId ? first.code : first.place}${more.length === 0 ? '' : ` +${more.length}`}`, tone: 'quiet' };
 }
 
-/**
- * The one thing a slice's card or row adds to its status, never the status again: the step it is on or stopped at,
- * its queue position, what it waits on, that it is ready, or when it merged. A hold says all it has in its status.
- */
-export function cueOf(entry: Entry, index: PlanIndex): Cue | null {
+/** A related fix or parent reference identifies a PR without claiming that this slice landed in it. */
+export function cueOf(entry: Entry, index: PlanIndex, lookup: ReturnType<typeof pullIndex>): Cue | null {
+  const local = localCue(entry, index);
+  const { slice, milestone } = entry;
+  if (slice.prNumber != null || slice.prUrl) {
+    const { words, state } = lookup(slice);
+    const link = slice.prUrl ? words : `#${slice.prNumber} · ${words}`;
+    return { tone: 'pull', link, state, local };
+  }
+  if (slice.relatedPrNumber != null) return { tone: 'pull', link: `Related fix · #${slice.relatedPrNumber}`, local };
+  if (milestone.prNumber != null) return { tone: 'pull', link: `Milestone PR #${milestone.prNumber}`, local };
+  return local;
+}
+
+function localCue(entry: Entry, index: PlanIndex): LocalCue | null {
   const { slice, status } = entry;
   switch (status.kind) {
     case 'building':
@@ -108,7 +200,14 @@ export function cueOf(entry: Entry, index: PlanIndex): Cue | null {
 const CUE_TONE: Readonly<Record<Tone, string>> = { step: 'text-primary', ready: 'text-success', quiet: '' };
 
 export function CueText({ cue }: { readonly cue: Cue }) {
-  return <span className={CUE_TONE[cue.tone]}>{cue.text}</span>;
+  if (cue.tone !== 'pull') return <span className={CUE_TONE[cue.tone]}>{cue.text}</span>;
+  const { link, local } = cue;
+  return (
+    <span className="flex max-w-48 flex-col whitespace-normal wrap-anywhere tabular-nums md:max-w-28 lg:max-w-36">
+      {local && local.tone !== 'step' && <span className={CUE_TONE[local.tone]}>{local.text}</span>}
+      <span>{link}</span>
+    </span>
+  );
 }
 
 /** A slice's work type with its workflow's own name when it is a custom one: the filters have no workflow list to name it from. */
@@ -129,8 +228,10 @@ interface LiveStatus {
  * or retries (`Running · build`).
  */
 export function statusText(status: SliceStatus, cue: Cue | null, live?: LiveStatus): string {
+  if (status.kind === 'merged' && cue?.tone === 'pull') return 'Complete locally';
   const words = slotWaitLabel(live?.waitingFor, status) ?? statusWords(status, live?.mergeActivity);
-  return cue?.tone === 'step' && words === status.label ? `${words} · ${cue.text}` : words;
+  const local = cue?.tone === 'pull' ? cue.local : cue;
+  return local?.tone === 'step' && words === status.label ? `${words} · ${local.text}` : words;
 }
 
 export type LaneId = 'needs' | 'running' | 'held' | 'queued' | 'planned' | 'done';

@@ -1,5 +1,5 @@
 import { isDone, type SliceId } from '@relay-v3/contract';
-import { useState, type MouseEvent, type ReactNode } from 'react';
+import { useContext, useState, type MouseEvent, type ReactNode } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { useRailSlice, ChecksOffChip } from './SliceStepTrack';
@@ -7,7 +7,7 @@ import { PrBadge } from './PrBadge';
 import { Button } from './relay/Button';
 import { FlatList, FlatListRow, StatusRow } from './relay/Panel';
 import { SLICE_STATUS_TONE, StatusDot, type StatusTone, workTypeFromSlug } from './relay/Status';
-import { CueText, cueOf, isReady, statusText, type Entry, type PlanIndex } from './work-index';
+import { CueText, cueOf, isReady, PullContext, statusText, type Entry, type PlanIndex } from './work-index';
 
 export function WorkRows({ label, children }: { readonly label?: string | undefined; readonly children: ReactNode }) {
   return <FlatList aria-label={label}>{children}</FlatList>;
@@ -63,7 +63,7 @@ export function SliceRow({ projectId, entry, index, layout, opened, highlighted,
   const [error, setError] = useState<string | null>(null);
   const { slice, code, status } = entry;
   const selected = opened === slice.sliceId;
-  const cue = cueOf(entry, index);
+  const cue = cueOf(entry, index, useContext(PullContext));
   const live = useRailSlice(projectId, slice.sliceId);
   const quick = layout === 'inline' ? quickOf(entry, index) : null;
   const run = async (event: MouseEvent, act: Quick) => {
@@ -87,7 +87,7 @@ export function SliceRow({ projectId, entry, index, layout, opened, highlighted,
         title={slice.title}
         workType={workTypeFromSlug(slice.workflowSlug)}
         meta={countsOf(entry)}
-        link={slice.prUrl ? <PrBadge url={slice.prUrl} number={slice.prNumber} state={slice.prState} /> : null}
+        link={slice.prUrl ? <PrBadge url={slice.prUrl} number={slice.prNumber} state={cue?.tone === 'pull' ? cue.state : null} /> : null}
         cue={rowCue(cue === null || cue.tone === 'step' ? null : <CueText cue={cue} />, live?.checksOff === true)}
         badge={statusText(status, cue, live)}
         phoneBadgeLine

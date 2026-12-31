@@ -1,3 +1,4 @@
+import { GITHUB_CHECKS, GITHUB_DECISIONS } from './github-external';
 import { RPC_CATALOG } from './rpc/catalog';
 import { globalInbox, inboxCursor, projectInbox } from './rpc/inbox';
 import { hostFacts } from './rpc/global';
@@ -200,6 +201,8 @@ const pullSummary = projectView('pullSummary', {}, object({
   pulls: array(object({
     repo: name, prNumber: count, prKind: oneOf(['slice', 'milestone']), localId: name,
     headSha: nullable(string()), state: nullable(oneOf(['OPEN', 'CLOSED', 'MERGED', 'GONE'])),
+    checks: nullable(oneOf(GITHUB_CHECKS)), review: nullable(oneOf(GITHUB_DECISIONS)),
+    checksPartial: boolean(), activityPartial: boolean(), openThreads: nullable(count), threadsPartial: boolean(),
     stale: boolean(), conflicting: nullable(boolean()), ciFailed: boolean(), reviewActivity: boolean(), evidenceRevision: name,
   })),
 }));

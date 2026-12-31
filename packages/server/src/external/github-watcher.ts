@@ -486,6 +486,8 @@ interface SummaryEnvelope {
   checks?: Exclude<GithubPrStatus['checks'], 'UNKNOWN'>;
   review?: string;
   conflictCertain?: boolean;
+  openThreads?: number;
+  threadsPartial?: true;
   latest?: { id: string; at: string; editedAt?: string };
   checksPartial?: true;
   activityPartial?: true;
@@ -942,6 +944,8 @@ function encodeSummary(
     ...optional('checks', status.checks !== 'UNKNOWN' ? status.checks : undefined),
     ...optional('review', review),
     conflictCertain: status.conflicting !== null,
+    ...optional('openThreads', status.openThreads),
+    ...optional('threadsPartial', status.threadsPartial ? (true as const) : false),
     ...optional('latest', latest),
     ...optional('checksPartial', status.checksPartial ? (true as const) : false),
     ...optional('activityPartial', status.activityPartial ? (true as const) : false),

@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { PrBadge } from './PrBadge';
 import { Button } from './relay/Button';
 import { Row } from './relay/Layout';
-import type { Milestone } from './work-index';
+import { PullContext, type Milestone } from './work-index';
 
 interface Landing { readonly target: string; readonly mode: 'direct' | 'pull_request' }
 
@@ -73,13 +73,14 @@ function BranchActions({ projectId, milestone, touch = false }: BranchProps) {
     }
     setBusy(false);
   };
+  const lookup = useContext(PullContext);
   const prUrl = milestone.prUrl ?? null;
   const shown = error ?? failure;
   return (
     <Row gap={2} wrap>
       <code className="truncate rounded-sm bg-secondary px-1.5 py-0.5 text-xs">{milestone.branchName}</code>
       <a href={projectHref(projectId, 'preview')} className="touch-target inline-flex items-center small text-primary hover:underline">Preview</a>
-      {prUrl !== null && <PrBadge url={prUrl} number={milestone.prNumber} state={milestone.prState} />}
+      {prUrl !== null && <PrBadge url={prUrl} number={milestone.prNumber} state={lookup(milestone).state} />}
       {landing !== null && landable(milestone) && (
         <Button size={touch ? 'md' : 'sm'} variant="outline" disabled={busy} onClick={() => void land()}>
           {landing.mode === 'direct' ? `Merge to ${landing.target}` : 'Open combined PR'}

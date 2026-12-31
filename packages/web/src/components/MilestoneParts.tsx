@@ -1,5 +1,5 @@
-import { isDone, type SliceStatus } from '@relay-v3/contract';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import type { SliceStatus } from '@relay-v3/contract';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useTransport } from '../transport/react';
 import { Modal } from '../ui/modal';
 import { Toast } from '../ui/toast';
@@ -10,7 +10,7 @@ import { ActionMenu } from './relay/Menu';
 import { EmptyState, FlatList, FlatListRow, StatusRow } from './relay/Panel';
 import { ArchivedSlices } from './ArchiveSlice';
 import { AttachmentLine } from './RecordAttachments';
-import { ago, statusOf, type Milestone, type Plan } from './work-index';
+import { ago, milestoneProgress, PullContext, statusOf, type Milestone, type Plan } from './work-index';
 import { messageOf } from '../transport/error';
 
 /**
@@ -49,15 +49,22 @@ export function MilestoneAttachments({ projectId, milestone, readOnly = false }:
   );
 }
 
-/** Merged of all, as a bar and words; `thin` is the phone row's 3px bar that fills the line. */
+/** Local completion, as a bar and words; `thin` is the phone row's 3px bar that fills the line. */
 export function MilestoneProgress({ milestone, thin = false }: { readonly milestone: Milestone; readonly thin?: boolean }) {
-  const merged = milestone.slices.filter((slice) => isDone(statusOf(slice))).length;
-  const total = milestone.slices.length;
-  if (total === 0) return <span className="text-xs text-muted-foreground">No slices planned</span>;
+  const lookup = useContext(PullContext);
+  const { complete, total, label } = milestoneProgress(milestone);
+  const linked = milestone.prNumber != null || !!milestone.prUrl;
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-2">
-      <Progress value={(merged / total) * 100} className={thin ? 'h-[3px] min-w-0 flex-1' : 'w-24 shrink-0'} />
-      <span className="text-xs whitespace-nowrap tabular-nums text-muted-foreground">{merged}/{total} merged</span>
+    <span className="flex min-w-0 flex-1 flex-col gap-1 text-xs tabular-nums text-muted-foreground">
+      {total === 0 ? <span>No slices planned</span> : (
+        <span className="flex min-w-0 items-center gap-2">
+          <Progress value={(complete / total) * 100} className={thin ? 'h-[3px] min-w-0 flex-1' : 'w-24 shrink-0'} />
+          <span className="whitespace-nowrap">{label}</span>
+        </span>
+      )}
+      {linked && <span className="whitespace-normal wrap-anywhere">
+        {milestone.prNumber == null ? 'PR' : `#${milestone.prNumber}`} · {lookup(milestone).words}
+      </span>}
     </span>
   );
 }

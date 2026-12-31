@@ -17,7 +17,7 @@ export function PrBadge({ url, number, state }: PrBadgeProps) {
   return (
     // a click on the link must not also open the row it sits in
     <a href={url} target="_blank" rel="noreferrer" className="touch-target inline-flex items-center" data-pr-state={state ?? undefined} aria-label={`${label}${state ? ` (${state})` : ''}`} onClick={(event: MouseEvent) => event.stopPropagation()}>
-      <StatusBadge tone={PR_TONE[state ?? 'open']} icon={false}>{label}</StatusBadge>
+      <StatusBadge tone={state ? PR_TONE[state] : 'planned'} icon={false}>{label}</StatusBadge>
     </a>
   );
 }
