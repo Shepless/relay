@@ -2,7 +2,7 @@ import { latestBaseline } from './baseline';
 import { DIFF_LIMITS, normalizeProjectChecks, renderEngineeringStandards, type CompanionImage, type DeploymentTarget, type DetectedCompanion, type ProjectCheck, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { EngineeringStandardsStore, OwnersStore, readProjectChecks, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
 import { probeGitHub, refused, repoOf, runCommand, type RunCommand } from '../git/github';
-import { syncOpenPrStates, type MergedPullRequests, type PrSync } from '../git/milestone-branch';
+import { reconcileTarget, serializePublication, syncOpenPrStates, type MergedPullRequests, type PrSync } from '../git/milestone-branch';
 import { lookupOwner } from '../guardrails/lookup';
 import { OwnerService } from '../guardrails/owners';
 import { draftOwners } from '../guardrails/draft';
@@ -58,13 +58,20 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   const standards = new EngineeringStandardsStore(conn, 'project');
   const owners = new OwnersStore(conn);
   const lookupSignal = check?.signal ? { signal: check.signal } : {};
-  const saveOwners = async (proposal: Parameters<OwnerService['saveApproved']>[0]) => {
+  const ownerProject = async () => {
     if (!repoDir) throw new Error('No repository available for owner approval');
     const target = await resolveTargetBranch(conn, repoDir);
-    const service = new OwnerService({ repoDir, get mainBranch() { return target.mainBranch; } }, owners);
-    return service.saveApproved(proposal, check?.signal);
+    return {
+      repoDir,
+      get mainBranch() { return target.mainBranch; },
+      // Lead can reconcile committed files without a checkout manager.
+      get worktreeRoot() {
+        if (!worktrees) throw new Error('No worktrees available');
+        return worktrees.project.worktreeRoot;
+      },
+    };
   };
-  const ownerTarget = async () => {
+  const ownerTarget = async (savedBase?: string | null) => {
     if (repoDir === undefined) return null;
     const branch = releaseSettings().targetBranch;
     const ref = branch ? 'refs/heads/' + branch : 'HEAD';
@@ -72,6 +79,8 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     const stop = check?.signal ? AbortSignal.any([check.signal, deadline]) : deadline;
     const result = await gitStatus(repoDir, ['--no-replace-objects', 'rev-parse', '--verify', '--quiet', ref + '^{commit}'], stop);
     if (result.code === 0) return result.output.trim();
+    // Keep the last verified list readable when its branch is missing.
+    if (result.code === 1 && savedBase) return savedBase;
     // An unborn target has no commit. A missing target on another checkout is a scan failure.
     if (result.code === 1 && (!branch || await currentBranch(repoDir, stop) === ref)) return null;
     throw new Error('Could not resolve the owner target commit.');
@@ -133,10 +142,19 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         const { id, op: _op, ...page } = input;
         return lookupOwner(repoDir, owners.read(), id, { ...page, ...lookupSignal });
       }
-      if (input.op === 'saveOwners') return saveOwners(input);
+      if (input.op === 'saveOwners') return new OwnerService(await ownerProject(), owners).saveApproved(input, check?.signal);
       if (input.op === 'owners') {
         const saved = owners.read();
-        return { ...saved, base: saved.base ?? await ownerTarget() };
+        const base = await ownerTarget(saved.base);
+        if (!saved.configured) return { ...saved, base };
+        if (!base || base === saved.base) return saved;
+        const project = await ownerProject();
+        const signal = check?.signal;
+        await serializePublication(conn, () => reconcileTarget(conn, project, signal), signal);
+        signal?.throwIfAborted();
+        const refreshed = owners.read();
+        if (refreshed.base !== base) throw new Error('Owner target changed. Reload before saving.');
+        return refreshed;
       }
       if (input.op === 'draftOwners') {
         const base = await ownerTarget().catch(() => {

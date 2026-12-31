@@ -611,9 +611,21 @@ const PLAN: readonly Plan[] = [
       expect(output.parse(await p.call('project', { action: 'draft_owners' }))).toMatchObject({
         hasCode: true, rows: [{ paths: ['src/'], protectedPatterns: ['cache.put('] }],
       });
+      const next = sh(p.repo, 'rev-parse', 'next');
+      const refreshed = output.parse(await p.call('project', { action: 'owners' }));
+      expect(refreshed).toEqual({ ...saved, base: next });
+      await expect(p.call('project', { action: 'save_owners', expectedRev: 1, base, rows: [] })).rejects.toThrow(/target changed/);
+      const replacement = { ...proposal.rows[0]!, job: 'Own storage writes' };
+      const fresh = await p.call('project', { action: 'save_owners', expectedRev: 1, base: next, rows: [replacement] });
+      expect(fresh).toMatchObject({ awaitingOwner: true, card: expect.stringContaining(next) });
+      expect((await p.executeApproval()).note).toContain('Saved the Subsystem Owner List at revision 2');
+      const updated = output.parse(await p.call('project', { action: 'owners' }));
+      expect(updated).toEqual({ configured: true, rev: 2, base: next, rows: [
+        { ...replacement, counts: [{ pattern: 'db.write(', current: 0, ceiling: 0 }] },
+      ] });
       p.conn.prepare("UPDATE project_settings SET target_branch = 'missing'").run();
       expect(output.parse(await p.call('project', { action: 'draft_owners' }))).toEqual({ hasCode: null, rows: [], error: expect.any(String) });
-      expect(output.parse(await p.call('project', { action: 'owners' }))).toEqual(saved);
+      expect(output.parse(await p.call('project', { action: 'owners' }))).toEqual(updated);
       expect(input.safeParse({ op: 'draftOwners', rows: proposal.rows }).ok).toBe(false);
       await expect(p.call('project', { action: 'draft_owners', rows: [] })).rejects.toThrow();
     },
