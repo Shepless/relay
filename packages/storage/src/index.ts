@@ -5,6 +5,7 @@ export { migrate, type SqlConnection } from './migrations/runner';
 export { GLOBAL_MIGRATIONS } from './migrations/global';
 export { PROJECT_MIGRATIONS } from './migrations/project';
 export { EngineeringStandardsStore } from './engineering';
+export { OwnersStore } from './project/owners';
 export { GlobalStore, openGlobalStore } from './global/store';
 export { snoozeTimer } from './snooze-timer';
 export { findListedPath } from './listed-path';
