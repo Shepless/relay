@@ -1,4 +1,4 @@
-import { openProjectDatabase, writeSetup, type SqlConnection } from '@relay-v3/storage';
+import { openProjectDatabase, OwnersStore, writeSetup, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -238,7 +238,15 @@ test('landing as a pull request pushes the branch and opens one combined pull re
     if (args.startsWith('pr create')) return { ok: true, stdout: 'https://github.com/o/r/pull/5\n' };
     return { ok: true, stdout: '' };
   });
-  const { conn, deps } = await milestone(run);
+  const { conn, deps, preview } = await milestone(run);
+  const main = sh(repo.repo, 'rev-parse', 'main');
+  commit(preview, { 'm.txt': '// compat: undated' });
+  for (const mode of ['direct', 'pull_request'] as const) {
+    expect(await landMilestoneBranch(deps, 'm1', mode, never)).toMatchObject({ ok: false, reason: expect.stringContaining('shim: m.txt') });
+  }
+  expect(sh(repo.repo, 'rev-parse', 'main')).toBe(main);
+  expect(sh(origin, 'branch', '--list', BRANCH)).toBe('');
+  commit(preview, { 'm.txt': 'm' }, 'milestone work');
   expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toEqual({ ok: true, mode: 'pull_request', pullRequest: { number: 5, url: 'https://github.com/o/r/pull/5' } });
   expect(sh(origin, 'log', '-1', '--format=%s', BRANCH)).toBe('milestone work');
   expect(conn.prepare("SELECT pr_number AS n, pr_state AS state FROM milestones WHERE id = 'm1'").get()).toEqual({ n: 5, state: 'open' });
@@ -247,6 +255,30 @@ test('landing as a pull request pushes the branch and opens one combined pull re
   open = '[{"isCrossRepository":false,"number":5,"url":"https://github.com/o/r/pull/5"}]';
   expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toMatchObject({ ok: true });
   expect(calls.filter((call) => call.startsWith('gh pr edit 5'))).toHaveLength(1);
+  const pushed = sh(origin, 'rev-parse', BRANCH);
+  commit(preview, { 'later.txt': 'later' });
+  const racing: RunCommand = async (...args) => {
+    const result = await run(...args);
+    if (args[0] === 'git' && args[1][0] === 'fetch') colleaguePush(repo.root, repo.repo, origin, 'main', false);
+    return result;
+  };
+  expect(await landMilestoneBranch({ ...deps, run: racing }, 'm1', 'pull_request', never)).toMatchObject({ ok: false });
+  expect(sh(origin, 'rev-parse', BRANCH)).toBe(pushed);
+  expect(sh(repo.repo, 'rev-parse', 'main')).toBe(main);
+  expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toMatchObject({ ok: false, reason: expect.stringContaining('latest main') });
+  expect(sh(origin, 'rev-parse', BRANCH)).toBe(pushed);
+
+  sh(origin, 'update-ref', '-d', 'refs/heads/main');
+  expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toMatchObject({ ok: false, reason: expect.stringContaining('Could not fetch main') });
+  expect(sh(origin, 'rev-parse', BRANCH)).toBe(pushed);
+  sh(origin, 'update-ref', 'refs/heads/main', main);
+  commit(repo.repo, { 'migrations/001.sql': 'target only' });
+  expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toMatchObject({ ok: false, reason: expect.stringContaining('latest main') });
+  expect(sh(origin, 'rev-parse', BRANCH)).toBe(pushed);
+
+  const invalid = commit(preview, { 'later.txt': '// legacy-shim: undated' });
+  expect(await landMilestoneBranch(deps, 'm1', 'direct', never)).toMatchObject({ ok: false, reason: expect.stringContaining('shim: later.txt') });
+  expect([sh(preview, 'symbolic-ref', 'HEAD'), sh(repo.repo, 'rev-parse', BRANCH)]).toEqual([`refs/heads/${BRANCH}`, invalid]);
 });
 
 test('a pull request with no recorded push is not forced, records what it pushes, and then never overwrites a colleague', async () => {
@@ -341,7 +373,8 @@ test('serialized-pr-reconcile: a sync settles merged and closed pull requests, t
   expect(await syncOpenPrStates({ conn, worktrees, run: fakeGitHub(() => ({ ok: false, reason: 'offline' })).run, now })).toEqual({ ok: false, reason: 'offline' });
 });
 
-test('a slice landed on the milestone branch after its pull request was opened stays there when the pull request merges', async () => {
+test('milestone-guard-reconcile: only merged slices lower debt, later work stays on the milestone until direct landing', async () => {
+  const base = commit(repo.repo, { 's1.txt': 'open()', 's2.txt': 'open()' });
   const origin = addOrigin(repo.root, repo.repo);
   let head = '';
   const github = fakeGitHub((args) => {
@@ -367,14 +400,19 @@ test('a slice landed on the milestone branch after its pull request was opened s
     expect(await runner.run(sliceId)).toEqual({ status: 'done' });
     return sh(repo.repo, 'rev-parse', BRANCH);
   };
+  const owners = new OwnersStore(conn);
+  const initial = owners.saveApproved(0, base, [{ id: 'io', job: 'Storage', paths: ['shared.txt'], protectedPatterns: ['open('], pureRoots: [] }],
+    new Map([['io', new Map([['open(', 2]])]]));
   head = await land('s1');
   expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toMatchObject({ ok: true });
   const later = await land('s2');
+  expect(owners.read()).toEqual(initial);
   const { path: preview } = await worktrees.ensureMilestoneWorktree('m1', BRANCH, head);
   sh(origin, 'update-ref', 'refs/heads/main', head);
 
   expect(await syncOpenPrStates({ conn, worktrees, run: github.run, now })).toEqual({ ok: true, settled: 1, merged: { sliceIds: [], milestoneIds: ['m1'] }, waiting: [] });
 
+  expect(owners.read()).toMatchObject({ base: head, rows: [{ counts: [{ current: 1, ceiling: 1 }] }] });
   expect([sh(repo.repo, 'rev-parse', BRANCH), read(preview, 's2.txt'), branchName(conn)]).toEqual([later, 's2', { branch: BRANCH }]);
   expect(conn.prepare('SELECT id, landed_branch AS landed, landed_from AS f, landed_to AS t FROM slices ORDER BY id').all()).toEqual([
     { id: 's1', landed: 'main', f: sh(repo.repo, 'rev-parse', `${head}^`), t: head }, { id: 's2', landed: BRANCH, f: head, t: later },
@@ -393,6 +431,7 @@ test('a slice landed on the milestone branch after its pull request was opened s
   sh(repo.repo, 'branch', BRANCH, later);
   // What is left still lands. Stop after the commit, before any driver prepares the release.
   expect(await landMilestoneBranch(deps, 'm1', 'direct', never)).toMatchObject({ ok: true, paths: ['s2.txt'] });
+  expect(owners.read()).toMatchObject({ base: later, rows: [{ counts: [{ current: 0, ceiling: 0 }] }] });
   conn.db.close();
   const live = openProjectDatabase(db);
   try {
@@ -424,7 +463,7 @@ test('a sync looks up a tracked pull request older than the list, and keeps the 
 test('a sync asked to always fast-forward brings a target left behind up to origin with no pull request open', async () => {
   const origin = addOrigin(repo.root, repo.repo);
   const { deps } = await milestone(fakeGitHub(() => undefined).run);
-  const remote = commit(repo.repo, { 'a.txt': 'a' }, 'merged on GitHub');
+  const remote = commit(repo.repo, { 'a.txt': 'open()' }, 'merged on GitHub');
   sh(repo.repo, 'push', '--quiet', 'origin', 'main');
   sh(repo.repo, 'reset', '--hard', '--quiet', 'HEAD^');
   expect(sh(origin, 'rev-parse', 'main')).toBe(remote);
@@ -433,6 +472,14 @@ test('a sync asked to always fast-forward brings a target left behind up to orig
   expect(sh(repo.repo, 'rev-parse', 'main')).not.toBe(remote);
   await syncOpenPrStates(deps, true);
   expect(sh(repo.repo, 'rev-parse', 'main')).toBe(remote);
+
+  const owners = new OwnersStore(deps.conn);
+  owners.saveApproved(0, remote, [{ id: 'io', job: 'Storage', paths: ['shared.txt'], protectedPatterns: ['open('], pureRoots: [] }],
+    new Map([['io', new Map([['open(', 1]])]]));
+  const advanced = commit(repo.repo, { 'a.txt': 'a' });
+  sh(repo.repo, 'push', '--quiet', 'origin', 'main');
+  expect(await syncOpenPrStates(deps, true)).toMatchObject({ ok: true });
+  expect(owners.read()).toMatchObject({ base: advanced, rows: [{ counts: [{ current: 0, ceiling: 0 }] }] });
 });
 
 test('a merged pull request fast-forwards the local target (checked out or not), is recorded as where its slice landed, and names what merged', async () => {

@@ -1,4 +1,4 @@
-import { openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { openProjectDatabase, OwnersStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -403,6 +403,43 @@ async function spawnOrphanGroup(mode: 'leader_traps' | 'grandchild_traps'): Prom
   return { pid: child.pid as number, grandchildPid };
 }
 
+function recoveryCoordinator(conn: SqlConnection, worktrees: Worktrees) {
+  return new PipelineCoordinator({
+    conn,
+    steps: scriptedAdapters().adapters,
+    mergeQueue: new MergeQueue({ conn, worktrees, retest: () => Promise.resolve({ passed: true, summary: 'ok' }) }),
+    worktrees,
+    release: { notes: () => Promise.resolve({ notes: '', version: '1.0.0' }), check: () => Promise.resolve(), publish: { publish: () => Promise.resolve({ version: '1.0.0', commitId: null }) } },
+    settled: () => Promise.resolve(),
+    snapshots: () => ({ workflows: null, agents: null, quota: null, config: null }),
+    now: () => 24 * 60 * MINUTE,
+    watchdogIntervalMs: 20,
+  });
+}
+
+test('milestone-guard-reconcile: restart catches up a moved target without publishing or losing an intermediate low', async ({ onTestFinished }) => {
+  const repo = tempRepo();
+  onTestFinished(repo.cleanup);
+  const path = join(repo.root, 'project.db');
+  const before = testProject(path);
+  const base = commit(repo.repo, { 'use.txt': 'open()' });
+  new OwnersStore(before).saveApproved(0, base, [{ id: 'io', job: 'Storage', paths: ['shared.txt'], protectedPatterns: ['open('], pureRoots: [] }],
+    new Map([['io', new Map([['open(', 1]])]]));
+  commit(repo.repo, { 'use.txt': '' });
+  before.db.close();
+  const tip = commit(repo.repo, { 'use.txt': 'open()' });
+  const after = reopen(path);
+  const coordinator = recoveryCoordinator(after, testWorktrees(after, repo.root, repo.repo));
+  try {
+    await coordinator.recover();
+    expect(new OwnersStore(after).read()).toMatchObject({ base: tip, rows: [{ counts: [{ current: 1, ceiling: 0 }] }] });
+    expect(sh(repo.repo, 'rev-parse', 'main')).toBe(tip);
+  } finally {
+    await coordinator.close();
+    after.db.close();
+  }
+});
+
 test('spawnRunner kills detached process groups with SIGKILL escalation and coordinator.recover() reaps active_processes before reconcileAfterRestart', async () => {
   // 1. A runner that ignores SIGTERM is still killed via SIGKILL escalation along with its background grandchild.
   const trapped = await spawnGroupWithChild(true);
@@ -430,17 +467,7 @@ test('spawnRunner kills detached process groups with SIGKILL escalation and coor
       VALUES (${leaderTraps.pid}, 'runner', 'd-orphan', NULL, 'sh -c trap', 1),
              (${grandchildTraps.pid}, 'runner', 'd-orphan', NULL, 'sh -c grandchild', 1);`);
   const worktrees = new Worktrees(conn, { repoDir: folder, mainBranch: 'main', worktreeRoot: join(folder, 'wt') });
-  const coordinator = new PipelineCoordinator({
-    conn,
-    steps: scriptedAdapters().adapters,
-    mergeQueue: new MergeQueue({ conn, worktrees, retest: () => Promise.resolve({ passed: true, summary: 'ok' }) }),
-    worktrees,
-    release: { notes: () => Promise.resolve({ notes: '', version: '1.0.0' }), check: () => Promise.resolve(), publish: { publish: () => Promise.resolve({ version: '1.0.0', commitId: null }) } },
-    settled: () => Promise.resolve(),
-    snapshots: () => ({ workflows: null, agents: null, quota: null, config: null }),
-    now: () => 24 * 60 * MINUTE,
-    watchdogIntervalMs: 20,
-  });
+  const coordinator = recoveryCoordinator(conn, worktrees);
 
   await new Promise((resolve) => setTimeout(resolve, 60));
   expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE id = 'd-orphan'").get()).toEqual({ outcome: null });

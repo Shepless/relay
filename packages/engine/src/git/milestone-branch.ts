@@ -1,12 +1,15 @@
 // A milestone's own branch (`delivery_mode = milestone_branch`): slices land on it one by one, its preview worktree follows,
 // and the milestone then lands on the target branch whole, directly or as one combined pull request. Also settles the
 // open pull requests Relay raised once GitHub reports them merged or closed.
-import { BlobStore, DomainEventsStore, writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, DomainEventsStore, OwnersStore, writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { auditTargets } from '../events/listeners';
 import { tmpdir } from 'node:os';
 import { syncTargetReady } from '../events/milestones';
+import { scanOutside } from '../guardrails/lookup';
+import { reconcileOwners } from '../guardrails/reconcile';
+import { checkGuardrails } from '../pipeline/project-check';
 import { readySlice } from '../release/store';
 import { realpath } from 'node:fs/promises';
 import { formatMilestoneBranch, pickAvailableBranch, resolveBranchContext } from './branch-name';
@@ -203,6 +206,12 @@ interface TargetSync {
   readonly stuck: string | null;
 }
 
+async function fetchPullRequestBase(repo: string, run: RunCommand, target: string) {
+  const ref = `refs/remotes/origin/${target}`;
+  const fetched = await run('git', ['fetch', 'origin', `+refs/heads/${target}:${ref}`], repo);
+  return fetched.ok ? refOf(repo, ref) : null;
+}
+
 /**
  * Brings the local target branch up to `origin/<target>` by fast-forward (through `merge` where it is checked out, else
  * by moving the ref), so builds, release checks and tags see what a merged pull request left there. Stuck when offline,
@@ -242,7 +251,7 @@ const refuse = (reason: string) => ({ ok: false as const, reason });
 
 /** Lands milestone `milestoneId`'s branch on the target branch (`direct`) or opens one combined pull request for it (`pull_request`). */
 export async function landMilestoneBranch(deps: MilestoneLandingDeps, milestoneId: string, mode: 'direct' | 'pull_request', signal: AbortSignal): Promise<MilestoneLanding> {
-  return serializePublication(deps.conn, () => landBranch(deps, milestoneId, mode, signal));
+  return serializePublication(deps.conn, () => landBranch(deps, milestoneId, mode, signal), signal);
 }
 
 async function landBranch(deps: MilestoneLandingDeps, milestoneId: string, mode: 'direct' | 'pull_request', signal: AbortSignal): Promise<MilestoneLanding> {
@@ -252,10 +261,41 @@ async function landBranch(deps: MilestoneLandingDeps, milestoneId: string, mode:
   if (!milestone?.branchName) return refuse('The milestone has no branch to land');
   const unfinished = (conn.prepare(UNFINISHED).get(milestoneId) as { n: number }).n;
   if (unfinished > 0) return refuse(`${unfinished} slice(s) of the milestone are still queued or active`);
-  return mode === 'direct' ? landDirect(deps, milestone, milestone.branchName, signal) : landAsPullRequest(deps, milestone, milestone.branchName);
+  const branch = milestone.branchName;
+  let remote: string | null = null;
+  if (mode === 'pull_request') {
+    const probe = await probeGitHub(deps.worktrees.project.repoDir, deps.run);
+    if (!probe.canOpen) return refuse(probe.reason ?? 'GitHub is not available');
+    const { repoDir, mainBranch } = deps.worktrees.project;
+    remote = await fetchPullRequestBase(repoDir, deps.run, mainBranch);
+    if (!remote) return refuse(`Could not fetch ${mainBranch} from origin`);
+  }
+  const prepared = await prepareLanding(deps, milestone, branch, remote, signal);
+  if (!prepared.ok) return prepared;
+  const stale = await staleReason(deps, branch, prepared, signal);
+  if (stale) return refuse(stale);
+  if (mode === 'pull_request') return landAsPullRequest(deps, milestone, branch, prepared.basis.to);
+  return landDirect(deps, milestone, branch, prepared, signal);
 }
 
-async function prepareDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, branch: string, signal: AbortSignal) {
+type Prepared = Extract<Awaited<ReturnType<typeof prepareLanding>>, { ok: true }>;
+
+async function staleReason({ conn, worktrees, now, run }: MilestoneLandingDeps, branch: string, prepared: Prepared, signal: AbortSignal) {
+  const { basis, current } = prepared;
+  const repo = worktrees.project.repoDir;
+  if (prepared.remote) {
+    const ref = `refs/heads/${prepared.target}`;
+    const listed = await run('git', ['ls-remote', '--exit-code', 'origin', ref], repo);
+    if (!listed.ok || listed.stdout.trim() !== `${prepared.remote}\t${ref}`) return `Could not confirm the checked origin/${prepared.target} before pushing`;
+  }
+  const [head, target] = await Promise.all([refOf(repo, `refs/heads/${branch}`), worktrees.mainHead()]);
+  signal.throwIfAborted();
+  if (target !== prepared.main) return `${prepared.target} moved to ${target.slice(0, 12)} while landing`;
+  return head === basis.to && current() && conn.prepare('SELECT owners_rev FROM project_settings WHERE id = 1').get()?.['owners_rev'] === basis.ownerRev
+    && new Date(now()).toISOString().slice(0, 10) === basis.utcDay ? null : STALE;
+}
+
+async function prepareLanding(deps: MilestoneLandingDeps, milestone: MilestoneRow, branch: string, remote: string | null, signal: AbortSignal) {
   const { conn, worktrees } = deps;
   const repo = worktrees.project.repoDir;
   const target = worktrees.project.mainBranch;
@@ -267,36 +307,46 @@ async function prepareDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow
   const main = await worktrees.mainHead();
   const saved = await refOf(repo, `refs/heads/${branch}`);
   // Restoring a missing ref creates it from main, which by itself proves nothing about the remaining work.
-  let tip = saved ?? main;
-  if ((!saved && !snapshot.length) || (await slicesIn(snapshot, repo, tip)).length !== snapshot.length) {
+  const tip = saved ?? main;
+  if ((!saved && (remote || !snapshot.length)) || (await slicesIn(snapshot, repo, tip)).length !== snapshot.length) {
     return refuse(`Cannot verify the remaining milestone commits on ${saved ? branch : target}`);
   }
   const worktree = (await ensureMilestoneBranch(conn, worktrees, milestone)).worktree;
   if (await refOf(repo, `refs/heads/${branch}`) !== tip || !current()) return refuse(STALE);
-  if (!(await isAncestor(repo, main, tip))) {
-    // An earlier landing interrupted while detached left the worktree off its branch: put it back before starting again.
-    if ((await currentBranch(worktree.path)) !== `refs/heads/${branch}`) await backToBranch(worktree.path, branch);
-    const rebased = await rebaseAndRetest(deps, worktree, branch, main, signal);
-    if (!rebased.ok) return rebased;
-    tip = rebased.tip;
+  const candidate = await guardCandidate(deps, worktree, branch, remote, main, tip, signal);
+  if (!candidate.ok) return candidate;
+  const { basis } = candidate;
+  if (tip !== basis.to) {
     // The rebase rewrote the slices' commits: record the new ones now, as the target may yet refuse them and a pull request land them instead.
-    const landing = { from: main, to: tip, paths: await changedPaths(repo, main, tip) };
+    const landing = { from: main, to: basis.to, paths: await changedPaths(repo, main, basis.to) };
     if (!current()) return refuse(STALE);
     conn.transaction(() => retargetSlices(conn, milestone.id, branch, branch, landing, deps.now()));
     snapshot = members();
   }
-  return { ok: true as const, main, tip, target, expected, current };
+  return { ok: true as const, target, expected, current, basis, main, remote };
 }
 
-/** Rebases the milestone branch onto the target when it moved, tests it again, fast-forwards the target and tidies the branch away. */
-async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, branch: string, signal: AbortSignal): Promise<MilestoneLanding> {
-  const prepared = await prepareDirect(deps, milestone, branch, signal);
-  if (!prepared.ok) return prepared;
-  const { main, tip, target, expected, current } = prepared;
+async function guardCandidate(deps: MilestoneLandingDeps, worktree: Worktree, branch: string,
+  remote: string | null, main: string, tip: string, signal: AbortSignal) {
+  const inspect = (to: string) => checkGuardrails(deps.conn, worktree.path, {
+    from: remote ?? main, to, materialized: true, signal, now: deps.now,
+  });
+  if (await isAncestor(worktree.path, main, tip) && (!remote || remote === main || await isAncestor(worktree.path, remote, tip))) {
+    if (await revParse(worktree.path, 'HEAD') !== tip) return refuse(STALE);
+    const guard = await inspect(tip);
+    return guard.passed ? { ok: true as const, basis: guard.basis } : refuse(guard.summary);
+  }
+  if (remote) return refuse(`Update ${branch} with the latest ${deps.worktrees.project.mainBranch} before opening the pull request.`);
+  // An interrupted rebase may have left the milestone checkout detached.
+  if ((await currentBranch(worktree.path)) !== `refs/heads/${branch}`) await backToBranch(worktree.path, branch);
+  return rebaseAndRetest(deps, worktree, branch, main, tip, signal, inspect);
+}
+
+async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, branch: string,
+  prepared: Prepared, signal: AbortSignal): Promise<MilestoneLanding> {
+  const { basis: { from: main, to: tip }, target, expected, current } = prepared;
   const { conn, worktrees } = deps;
   const repo = worktrees.project.repoDir;
-  signal.throwIfAborted();
-  if (!current()) return refuse(STALE);
   const stuck = await fastForwardBranch(repo, target, main, tip);
   if (stuck) return refuse(stuck);
   const paths = tip === main ? [] : await changedPaths(repo, main, tip);
@@ -309,6 +359,7 @@ async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, b
       schemaVersion: 1, payload: { target, from: main, to: tip } }, auditTargets(conn, 'after_merge'));
     return { sliceIds: [], milestoneIds: [milestone.id] };
   });
+  await reconcileTarget(conn, worktrees.project, signal);
   await removeLandedBranch(worktrees, milestone.id, branch, tip);
   const warning = await pushDirect(deps, milestone, branch, target);
   return { ok: true, mode: 'direct', from: main, to: tip, paths, warning };
@@ -330,34 +381,43 @@ async function pushDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, b
  * passes, then moves the branch there. Any refusal or failure (an abort included) puts the worktree back on its branch.
  */
 async function rebaseAndRetest(
-  deps: MilestoneLandingDeps, worktree: Worktree, branch: string, main: string, signal: AbortSignal,
-): Promise<{ readonly ok: true; readonly tip: string } | { readonly ok: false; readonly reason: string }> {
+  deps: MilestoneLandingDeps, worktree: Worktree, branch: string, main: string, before: string, signal: AbortSignal,
+  inspect: (tip: string) => ReturnType<typeof checkGuardrails>,
+) {
   const target = deps.worktrees.project.mainBranch;
   const repo = deps.worktrees.project.repoDir;
-  const before = await revParse(repo, `refs/heads/${branch}`);
   try {
-    await runGit(worktree.path, ['checkout', '--detach', '--quiet'], signal);
+    await runGit(worktree.path, ['checkout', '--detach', '--quiet', before], signal);
     if (!(await gitTest(worktree.path, ['rebase', '--quiet', main], signal))) {
       await backToBranch(worktree.path, branch);
-      return { ok: false, reason: `${branch} conflicts with ${target} at ${main.slice(0, 12)}` };
+      return refuse(`${branch} conflicts with ${target} at ${main.slice(0, 12)}`);
+    }
+    const guard = await inspect(await revParse(worktree.path, 'HEAD'));
+    if (!guard.passed) {
+      await backToBranch(worktree.path, branch);
+      return refuse(guard.summary);
     }
     // The worktree may predate its setup, or the rebase may have changed a lockfile.
     await deps.worktrees.prepareMilestoneWorktree(worktree, signal);
     const retest = await deps.retest({ ...worktree, baseCommit: main }, signal);
     if (!retest.passed) {
       await backToBranch(worktree.path, branch);
-      return { ok: false, reason: `Tests failed after rebasing ${branch} onto ${target}: ${retest.summary}` };
+      return refuse(`Tests failed after rebasing ${branch} onto ${target}: ${retest.summary}`);
     }
     // A slice may have landed on the branch while the retest ran: `-B` would overwrite its commits, so start again on them.
     const now = await revParse(repo, `refs/heads/${branch}`);
+    if (await revParse(worktree.path, 'HEAD') !== guard.basis.to) {
+      await backToBranch(worktree.path, branch);
+      return refuse(STALE);
+    }
     if (now !== before) {
       await backToBranch(worktree.path, branch);
-      return { ok: false, reason: `${branch} moved to ${now.slice(0, 12)} while landing: the landing runs again on it` };
+      return refuse(`${branch} moved to ${now.slice(0, 12)} while landing: the landing runs again on it`);
     }
     await runGit(worktree.path, ['reset', '--hard', '--quiet'], signal);
     await runGit(worktree.path, ['clean', '-fd', '--quiet'], signal);
     await runGit(worktree.path, ['checkout', '--quiet', '-B', branch], signal);
-    return { ok: true, tip: await revParse(worktree.path, 'HEAD') };
+    return { ok: true as const, basis: guard.basis };
   } catch (error) {
     if ((await currentBranch(worktree.path)) !== `refs/heads/${branch}`) await backToBranch(worktree.path, branch);
     throw error;
@@ -396,15 +456,11 @@ export async function mergedRange(repo: string, target: string, mergeCommit: str
 }
 
 /** Pushes the milestone branch and opens, or updates, the one pull request that lands all its slices. */
-async function landAsPullRequest(deps: MilestoneLandingDeps, milestone: MilestoneRow, branch: string): Promise<MilestoneLanding> {
+async function landAsPullRequest(deps: MilestoneLandingDeps, milestone: MilestoneRow, branch: string, tip: string): Promise<MilestoneLanding> {
   const { conn, worktrees, run } = deps;
   const repo = worktrees.project.repoDir;
   const target = worktrees.project.mainBranch;
   const expected = [target, milestone.id, branch, milestone.prNumber, milestone.prState] as const;
-  const probe = await probeGitHub(repo, run);
-  if (!probe.canOpen) return refuse(probe.reason ?? 'GitHub is not available');
-  // Pushed by commit, so what is recorded is what `origin` got even if a slice lands on the branch meanwhile.
-  const tip = await revParse(repo, `refs/heads/${branch}`);
   const pushed = await pushBranch(repo, run, branch, tip, pushLeaseFor(milestone.pushedSha, milestone.prNumber));
   if (!pushed.ok) return refuse(`Could not push ${branch}: ${pushed.reason}`);
   if (!conn.transaction(() => conn.prepare(SET_PUSHED).run(...expected, milestone.pushedSha, tip).changes)) return refuse(STALE);
@@ -438,7 +494,32 @@ export type PrSync =
   | { readonly ok: true; readonly settled: number; readonly merged: MergedPullRequests; readonly waiting: readonly WaitingPullRequest[] }
   | { readonly ok: false; readonly reason: string };
 
-type PrSyncDeps = Pick<MilestoneLandingDeps, 'conn' | 'worktrees' | 'run' | 'now' | 'onCommitted'>;
+type PrSyncDeps = Pick<MilestoneLandingDeps, 'conn' | 'worktrees' | 'run' | 'now' | 'onCommitted'> & { signal?: AbortSignal };
+
+// Called under the publication lock. A count failure must never turn a committed landing into a retry.
+export async function reconcileTarget(conn: SqlConnection, project: Worktrees['project'], signal?: AbortSignal): Promise<void> {
+  const store = new OwnersStore(conn);
+  const deadline = AbortSignal.timeout(60_000);
+  const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    const rescan: Parameters<typeof reconcileOwners>[2] = async (target, rows, scanSignal) => {
+      const counts = new Map(rows.map(row => [row.id, new Map(row.protectedPatterns.map(pattern => [pattern, 0]))]));
+      await scanOutside(project.repoDir, target, rows, (row, site) => {
+        const rules = counts.get(row.id)!;
+        rules.set(site.pattern, rules.get(site.pattern)! + 1);
+      }, scanSignal);
+      return counts;
+    };
+    for (;;) {
+      stop.throwIfAborted();
+      const { pending, gap } = await reconcileOwners(store, project, rescan, stop);
+      if (gap) console.warn('relay-engine: rescanned owner counts after unverifiable target history', gap);
+      if (!pending) return;
+    }
+  } catch (error) {
+    if (!signal?.aborted) console.warn('relay-engine: owner counts pending reconciliation', error);
+  }
+}
 
 // Direct landings and all refresh sources share the same project writer.
 const syncing = new WeakMap<SqlConnection, Promise<unknown>>();
@@ -470,7 +551,7 @@ export function serializePublication<T>(conn: SqlConnection, command: () => Prom
  * target up to origin's when nothing merged just now, so an earlier fast-forward that was blocked or offline is retried.
  */
 export function syncOpenPrStates(deps: PrSyncDeps, alwaysFastForward = false): Promise<PrSync> {
-  return serializePublication(deps.conn, () => settleOpenPrs(deps, alwaysFastForward))
+  return serializePublication(deps.conn, () => settleOpenPrs(deps, alwaysFastForward), deps.signal)
     .catch((error: unknown) => ({ ok: false, reason: error instanceof Error ? error.message : String(error) }));
 }
 
@@ -509,7 +590,11 @@ async function settleOpenPrs(deps: PrSyncDeps, alwaysFastForward: boolean): Prom
   const { changes, waiting } = await verifyPulls(deps, target, groups, pulls, sync);
   waiting.push(...unresolvedOf(tracked, listed.value.unresolved));
   if (!changes.length && !waiting.length && sync?.stuck) return { ok: false, reason: sync.stuck };
-  return settleVerified(deps, target, changes, waiting);
+  const result = await settleVerified(deps, target, changes, waiting);
+  if (sync?.stuck === null || result.merged.sliceIds.length + result.merged.milestoneIds.length > 0) {
+    await reconcileTarget(conn, worktrees.project, deps.signal);
+  }
+  return result;
 }
 
 type SyncPull = Extract<Awaited<ReturnType<typeof listPullRequestsForSync>>, { ok: true }>['value']['pulls'][number];
@@ -600,7 +685,7 @@ function settleOwner(conn: SqlConnection, target: string, at: number, row: Track
 
 async function settleVerified(
   deps: PrSyncDeps, target: string, changes: Settlement[], waiting: WaitingPullRequest[],
-): Promise<PrSync> {
+): Promise<Extract<PrSync, { ok: true }>> {
   const { conn, worktrees } = deps;
   const merged: { sliceIds: string[]; milestoneIds: string[] } = { sliceIds: [], milestoneIds: [] };
   if (!changes.length) return { ok: true, settled: 0, merged, waiting };

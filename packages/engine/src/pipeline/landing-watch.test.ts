@@ -6,6 +6,8 @@ import { idleMergeQueue, testClock, testProject } from './fixture';
 import { keepMail } from './mail';
 
 vi.mock('../git/milestone-branch', () => ({
+  serializePublication: (_conn: unknown, publish: () => unknown) => publish(),
+  reconcileTarget: () => Promise.resolve(),
   landMilestoneBranch: vi.fn(),
   syncOpenPrStates: () => Promise.resolve({ ok: true, waiting: [], merged: { sliceIds: [], milestoneIds: [] } }),
 }));

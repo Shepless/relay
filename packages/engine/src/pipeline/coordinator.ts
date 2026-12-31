@@ -7,7 +7,7 @@ import { EfficiencyStore, readProjectChecks, moveLinkToPlan, RevisionConflict, R
 import type { Listeners } from '../events/subscription';
 import { clearJobRefs } from '../git/bundle';
 import type { MergeQueue } from '../git/merge-queue';
-import { landMilestoneBranch, prepareTargets, syncOpenPrStates, type PrSync, type MergedPullRequests, type WaitingPullRequest } from '../git/milestone-branch';
+import { landMilestoneBranch, prepareTargets, reconcileTarget, serializePublication, syncOpenPrStates, type PrSync, type MergedPullRequests, type WaitingPullRequest } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
 import type { ImageOverrides } from '../release/publish-plan';
 import type { ReleaseAdapters } from '../release/runner';
@@ -399,7 +399,7 @@ export class PipelineCoordinator {
   syncPullRequests(alwaysFastForward = false): Promise<PrSync> {
     const deps = this.options.milestoneLanding;
     if (!deps || this.closed) return Promise.resolve({ ok: false, reason: this.closed ? 'Engine is closing' : 'Pull request sync unavailable' });
-    const sync = syncOpenPrStates({ ...deps, onCommitted: this.pullRequestsMerged }, alwaysFastForward).then((synced) => {
+    const sync = syncOpenPrStates({ ...deps, signal: this.landing.signal, onCommitted: this.pullRequestsMerged }, alwaysFastForward).then((synced) => {
       const failure = synced.ok ? synced.waiting.map(({ reason }) => reason).join('\n') || null : synced.reason;
       if (failure !== null && failure !== this.syncFailure) console.error('relay-engine: syncing pull requests:', failure);
       this.syncFailure = failure;
@@ -418,6 +418,7 @@ export class PipelineCoordinator {
       reconcileAfterRestart(this.conn, this.now());
       this.watches.interrupted();
       await this.options.worktrees.recover();
+      await this.refreshOwnerCounts();
       await this.clearRemoteLeftovers();
     } finally { this.recovering = false; }
     this.startWatchdog();
@@ -994,12 +995,19 @@ export class PipelineCoordinator {
     return hold !== null;
   }
 
+  private async refreshOwnerCounts(): Promise<void> {
+    const signal = this.landing.signal;
+    await serializePublication(this.conn, () => reconcileTarget(this.conn, this.options.worktrees.project, signal), signal)
+      .catch(fail('refreshing owner counts'));
+  }
+
   private async completed(sliceId: string): Promise<void> {
     // Observe the committed edge. A later PR may change readiness while the worktree is being removed.
-    const result = this.conn.prepare(`SELECT p.run_id AS runId, r.id AS pending
+    const result = this.conn.prepare(`SELECT p.run_id AS runId, s.landed_branch AS landed, r.id AS pending
       FROM slices s JOIN pipeline_runtime p ON p.slice_id = s.id
       LEFT JOIN releases r ON r.id = s.release_id AND r.state = 'pending'
       WHERE s.id = ?`).get(sliceId);
+    if (result?.landed === this.options.worktrees.project.mainBranch) await this.refreshOwnerCounts();
     if (result?.pending) this.prepareRelease(String(result.pending));
     if (result?.runId) await this.options.worktrees.removeForRun(String(result.runId));
   }
