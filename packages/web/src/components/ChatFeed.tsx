@@ -594,6 +594,11 @@ const newestAnswerIn = (entries: readonly ExchangeEntry[], isNewest: boolean) =>
 const wasEdited = (promptTurnId: number | null | undefined, replies: readonly Reply[], turns: ReadonlyMap<number, TurnMeta>): boolean =>
   [promptTurnId ?? null, ...replies.map((reply) => reply.turn)].some((turn) => turn !== null && turns.get(turn)?.replacedKind === 'edited');
 
+function waitingForReply(replies: readonly Reply[], turns: ReadonlyMap<number, TurnMeta>) {
+  const last = replies.at(-1);
+  return !last || turns.get(last.turn ?? -1)?.replacedKind != null;
+}
+
 const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers, highlight, isNewest, context }: ExchangeViewProps) {
   // Once a reply is finished, the paths its answers name are checked in one batched call (none while its text changes)
   const paths = useMemo(() => (live ? [] : replyFilePaths(exchange.entries.flatMap((entry) => (entry.type === 'answer' ? [entry.item.text] : [])))), [live, exchange.entries]);
@@ -605,7 +610,7 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
   const replies = useMemo(() => repliesOf(entries.slice(0, replyEnd), turns), [entries, replyEnd, turns]);
   // an exchange holding only a switch (a turn stopped before it replied) draws no empty Lead header above it
   // so does a retry not yet heard from: its reply is drawn live below the one it replaced
-  const waiting = live && (replies.length === 0 || turns.get(replies.at(-1)?.turn ?? -1)?.replacedKind != null);
+  const waiting = live && waitingForReply(replies, turns);
   const shown = waiting ? [...replies, { turn: null, answerTurn: null, entries: [] }] : replies;
   const writing = useMemo(() => writingEntry(entries), [entries]);
   const newestAnswer = newestAnswerIn(exchange.entries, isNewest);
@@ -933,19 +938,12 @@ function Entry({ entry, live, highlight: target, inLiveCards, boundReleases, new
           <ReleaseEntry item={entry.item} releaseRef={entry.releaseRef} context={context} />
         </CardFrame>
       );
-    case 'questions': {
-      const step = target === null ? -1 : entry.items.findIndex(item => item.id === highlight);
-      const stepJump = target && step >= 0 ? { step, claim: target.claimStep } : undefined;
-      return (
-        <CardFrame itemId={entry.items[step]?.id ?? entry.key} highlight={highlight}>
-          <Questions items={entry.items} stepJump={stepJump} context={context} resolveKey={`q:${entry.key}`} />
-        </CardFrame>
-      );
-    }
+    case 'questions':
+      return <QuestionsEntry entry={entry} target={target} context={context} />;
     case 'answer': {
       const shownLive = inLiveCards.get(entry.item.turnId);
       return (
-        <div data-item-id={entry.item.id} {...(entry.item.id === highlight ? { 'data-highlighted': '' } : {})} className={cn('min-w-0 rounded-md break-words', entry.item.id === highlight && HIGHLIGHT)}>
+        <AnswerFrame itemId={entry.item.id} highlight={highlight}>
           <ChatMarkdown
             text={entry.item.text}
             streaming={live}
@@ -963,12 +961,32 @@ function Entry({ entry, live, highlight: target, inLiveCards, boundReleases, new
                 : shown;
             }}
           />
-        </div>
+        </AnswerFrame>
       );
     }
     default:
       return <BackgroundEntry entry={entry} context={context} />;
   }
+}
+
+function QuestionsEntry({ entry, target, context }: {
+  readonly entry: Extract<ExchangeEntry, { type: 'questions' }>;
+  readonly target: EntryProps['highlight'];
+  readonly context: FeedContext;
+}) {
+  const highlight = target?.itemId ?? null;
+  const step = target === null ? -1 : entry.items.findIndex(item => item.id === highlight);
+  const stepJump = target && step >= 0 ? { step, claim: target.claimStep } : undefined;
+  return (
+    <CardFrame itemId={entry.items[step]?.id ?? entry.key} highlight={highlight}>
+      <Questions items={entry.items} stepJump={stepJump} context={context} resolveKey={`q:${entry.key}`} />
+    </CardFrame>
+  );
+}
+
+function AnswerFrame({ children, itemId, highlight }: { readonly children: ReactNode; readonly itemId: number; readonly highlight: number | null }) {
+  const highlighted = itemId === highlight;
+  return <div data-item-id={itemId} data-highlighted={highlighted ? '' : undefined} className={cn('min-w-0 rounded-md break-words', highlighted && HIGHLIGHT)}>{children}</div>;
 }
 
 /**

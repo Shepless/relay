@@ -147,15 +147,21 @@ interface InboxRowProps {
   readonly onBack?: () => void;
 }
 
-export function InboxRow({ row, actions, state = TODO, message = false, onJump, onRead, onBack }: InboxRowProps) {
-  const [answering, setAnswering] = useState<number | null>(null);
+function useRowNavigation({ row, actions, state, onJump, onRead, onBack }: InboxRowProps) {
   const [expanded, expand] = useState(false);
+  const back = onBack ?? (expanded ? () => expand(false) : undefined);
+  const press = onJump ?? onRead ?? (state?.view === 'snoozed' ? () => actions.open(row, row.item) : () => expand(true));
+  return { back, press };
+}
+
+export function InboxRow(input: InboxRowProps) {
+  const { row, actions, state = TODO, message = false, onJump } = input;
+  const { back, press } = useRowNavigation(input);
+  const [answering, setAnswering] = useState<number | null>(null);
   const { item } = row;
   if (state.view === 'todo' && actions.moves.has(moveKey(row, item))) return null;
   const snoozed = state.view === 'snoozed';
-  const back = onBack ?? (expanded ? () => expand(false) : undefined);
   const cardId = back && row.projectId !== null ? inlineCardIdOf(item) : null;
-  const press = onJump ?? onRead ?? (snoozed ? () => actions.open(row, item) : () => expand(true));
   const props = { row, actions, state, message, cardId, answering, onAnswering: setAnswering, opensByPress: !!onJump };
   return (
     <FlatListRow data-item={rowId(row)}>
