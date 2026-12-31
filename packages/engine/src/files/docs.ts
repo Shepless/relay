@@ -112,35 +112,40 @@ function sameFile(a: BigIntStats, b: BigIntStats) {
 }
 
 /** Never follow a link or let a growing file extend the read. Verify the name and handle around the read. */
+async function readVerifiedContent(folder: Folder, file: string, info: BigIntStats) {
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const unchanged = (value: BigIntStats) => value.isFile() && sameFile(info, value)
+      && info.size === value.size && info.ctimeNs === value.ctimeNs && info.mtimeNs === value.mtimeNs;
+    const inFolder = async () => sameFile(folder.info, await lstat(folder.dir, { bigint: true }));
+    if (!unchanged(await handle.stat({ bigint: true })) || !await inFolder()) return null;
+    const bytes = Buffer.alloc(Number(info.size) + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== Number(info.size) || !unchanged(await handle.stat({ bigint: true }))
+      || !unchanged(await lstat(file, { bigint: true })) || !await inFolder()) return null;
+    return bytes.subarray(0, offset);
+  } finally {
+    await handle.close();
+  }
+}
+
 async function loadDoc(folder: Folder, path: string) {
   const file = join(folder.dir, basename(path));
   try {
     const info = await lstat(file, { bigint: true });
     if (!info.isFile() || info.nlink !== 1n || info.size > DOC_FILE_MAX_BYTES) return null;
-    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const unchanged = (value: BigIntStats) => value.isFile() && sameFile(info, value)
-        && info.size === value.size && info.ctimeNs === value.ctimeNs && info.mtimeNs === value.mtimeNs;
-      const inFolder = async () => sameFile(folder.info, await lstat(folder.dir, { bigint: true }));
-      if (!unchanged(await handle.stat({ bigint: true })) || !await inFolder()) return null;
-      const bytes = Buffer.alloc(Number(info.size) + 1);
-      let offset = 0;
-      while (offset < bytes.length) {
-        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset);
-        if (!bytesRead) break;
-        offset += bytesRead;
-      }
-      if (offset !== Number(info.size) || !unchanged(await handle.stat({ bigint: true }))
-        || !unchanged(await lstat(file, { bigint: true })) || !await inFolder()) return null;
-      const content = bytes.subarray(0, offset);
-      const raw = content.toString('utf8');
-      const doc = parseLivingDoc(path, raw);
-      const head = raw.slice(0, raw.length - doc.body.length);
-      if (Buffer.byteLength(doc.body) > BODY_MAX_BYTES || Buffer.byteLength(head) > FRONTMATTER_MAX_BYTES) return null;
-      return { doc, content, mtimeMs: Number(info.mtimeMs) };
-    } finally {
-      await handle.close();
-    }
+    const content = await readVerifiedContent(folder, file, info);
+    if (!content) return null;
+    const raw = content.toString('utf8');
+    const doc = parseLivingDoc(path, raw);
+    const head = raw.slice(0, raw.length - doc.body.length);
+    if (Buffer.byteLength(doc.body) > BODY_MAX_BYTES || Buffer.byteLength(head) > FRONTMATTER_MAX_BYTES) return null;
+    return { doc, content, mtimeMs: Number(info.mtimeMs) };
   } catch (error) {
     if (noEntry(error) || (error as NodeJS.ErrnoException).code === 'ELOOP') return null;
     throw error;
