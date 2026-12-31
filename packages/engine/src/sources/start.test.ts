@@ -1,6 +1,6 @@
 import { RPC_CATALOG, type SessionId, type SliceId, type WorkSourceAdapter } from '@relay-v3/contract';
 import { createLocalItem, linkForRequest, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
-import { expect, test } from 'vitest';
+import { expect, onTestFinished, test } from 'vitest';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { idleMergeQueue, workflow } from '../pipeline/fixture';
 import { planSource, quickTasksSource } from '../views/plan';
@@ -16,6 +16,7 @@ const slice = (key: string, deps: string[] = []) => ({ key, title: `Slice ${key}
 
 function subject() {
   const conn = openProjectDatabase(':memory:', () => 1);
+  onTestFinished(() => conn.db.close());
   conn.transaction(() => createLocalItem(conn, { id: 'item-1', title: 'Item', body: '' }, 1));
   const pipeline = new PipelineCoordinator({
     conn, mergeQueue: idleMergeQueue(), worktrees: { removeForRun: async () => undefined }, settled: async () => undefined,
@@ -69,10 +70,13 @@ test.each([
 
 test('changed text is refused, under one request id and against what was previewed', () => {
   const { starter, count } = subject();
-  starter.start(quick());
+  const { link } = starter.start(quick());
+  expect(() => starter.start({ ...quick(), previewDigest: 'stale' })).toThrow('changed since you previewed');
+  expect(() => starter.start({ ...quick(), importDigest: link.requestDigest, key: { ...KEY, namespace: 'other' } })).toThrow('already used for different work');
   expect(() => starter.start(quick('Something else'))).toThrow('already used for different work');
   const shown = plan([slice('a')]);
   expect(() => starter.start({ ...shown, previewDigest: startDigest(plan([slice('b')])) })).toThrow('changed since you previewed');
+  expect(() => starter.start({ ...shown, alsoInTx: () => { throw new Error('reservation failed'); } })).toThrow('reservation failed');
   expect([count('milestones'), count('work_links')]).toEqual([0, 1]);
 });
 

@@ -50,6 +50,11 @@ export function handOffBlocker(conn: Pick<SqlConnection, 'prepare'>, sessionId: 
   return undefined;
 }
 
+export interface PairPreparation {
+  readonly insertChatInTx?: () => void;
+  readonly verifyOrigin?: () => Promise<void>;
+}
+
 export class WorktreeSessionService {
   constructor(
     private readonly conn: SqlConnection,
@@ -65,13 +70,13 @@ export class WorktreeSessionService {
    * runs with the registration, before git. A repeat finishes or returns the same workspace; a handed-off one is refused,
    * and so is a new reservation on a workspace already open (it would be skipped and leave the item unlinked).
    */
-  async start(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, inTx?: () => void, baseCommit?: string): Promise<Worktree> {
+  async start(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, inTx?: () => void, baseCommit?: string, preparation?: PairPreparation): Promise<Worktree> {
     const assertPairable = (): void => {
       const chat = this.conn.prepare(PAIRABLE).get(sessionId) as { agent: string } | undefined;
       if (!chat) throw new Error('A Lead chat or a chat a run started cannot pair in a workspace: start one from its own conversation');
       assertOtherAgent(chat.agent);
     };
-    assertPairable();
+    if (!preparation?.insertChatInTx) assertPairable();
     const existing = this.conn.prepare(SESSION).get(sessionId) as SessionRow | undefined;
     if (existing?.handedOffAt != null) throw new Error('This workspace was already handed off, so it cannot be started again');
     const live = existing?.discardedAt === null ? this.findLive(sessionId) : undefined;
@@ -80,11 +85,13 @@ export class WorktreeSessionService {
     // Named after registration and `inTx`, so a ticket link written there gives the ticket key.
     const branch = async (): Promise<string> =>
       pickAvailableBranch(this.worktrees.project.repoDir, formatPairBranch({ ...resolveBranchContext(this.conn, { ...link, sessionId }), sessionId }));
-    return this.worktrees.createPair(sessionId, link, baseCommit ?? await freshTargetBase(this.worktrees, runCommand), () => {
+    const base = baseCommit ?? await freshTargetBase(this.worktrees, runCommand);
+    if (preparation?.verifyOrigin) await preparation.verifyOrigin();
+    return this.worktrees.createPair(sessionId, link, base, () => {
       // The target fetch may have yielded since the preflight. Roll back registration if identity changed.
       assertPairable();
       inTx?.();
-    }, branch);
+    }, branch, preparation?.insertChatInTx);
   }
 
   /**

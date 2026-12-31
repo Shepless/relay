@@ -280,21 +280,33 @@ export class ChatWrites {
   }
 
   /** The chat `input` opens: the primary Lead chat (made once), a new chat, or one resumed. */
-  open(input: Open): { sessionId: SessionId } {
+  open(input: Extract<Open, { kind: 'agent' }>, commit: 'prepare'): { sessionId: SessionId; insertInTx: () => void };
+  open(input: Open, commit?: (enqueue: () => SessionId) => void): { sessionId: SessionId };
+  open(input: Open, commit?: 'prepare' | ((enqueue: () => SessionId) => void)): { sessionId: SessionId; insertInTx?: () => void } {
     switch (input.kind) {
       case 'lead':
         return { sessionId: this.conn.transaction(() => primaryLead(this.conn, this.now)) };
-      case 'agent':
-        return { sessionId: this.start(input.agent, input.prompt) };
+      case 'agent': {
+        const chat = this.prepareAgent(input.agent, input.prompt);
+        if (commit === 'prepare') return chat;
+        this.conn.transaction(chat.insertInTx);
+        return { sessionId: chat.sessionId };
+      }
       case 'askLead': {
         const about = [input.sliceId && `slice ${input.sliceId}`, input.milestoneId && `milestone ${input.milestoneId}`].filter(Boolean);
         const text = [`About ${input.topic}${about.length ? ` (${about.join(', ')})` : ''}.`, input.note].filter(Boolean).join('\n\n');
         const stored = this.queue.store({ text });
-        return this.conn.transaction(() => {
-          const sessionId = primaryLead(this.conn, this.now);
+        // Prepare blobs before the write, but resolve the primary inside the reservation transaction.
+        let sessionId: SessionId | undefined;
+        const enqueue = () => {
+          sessionId = primaryLead(this.conn, this.now);
           this.append(sessionId, stored, false);
-          return { sessionId };
-        });
+          return sessionId;
+        };
+        if (typeof commit === 'function') commit(enqueue);
+        else this.conn.transaction(enqueue);
+        if (!sessionId) throw new Error('The Lead message was not queued');
+        return { sessionId };
       }
       case 'resume':
         return { sessionId: input.mode === 'fresh' ? this.fresh(input.sessionId) : this.reopen(input.sessionId) };
@@ -583,15 +595,16 @@ export class ChatWrites {
   }
 
   /** A new chat with `agent`, its first message `prompt` when one is given. */
-  private start(agent: string, prompt: string | undefined): SessionId {
+  private prepareAgent(agent: string, prompt: string | undefined) {
     assertOtherAgent(agent);
     const title = prompt?.split('\n')[0]?.trim() ?? '';
     const stored = prompt ? this.queue.store({ text: prompt }) : null;
-    return this.conn.transaction(() => {
-      const id = this.insert(agent, title);
-      if (stored) this.append(id, stored, false);
-      return id;
-    });
+    const sessionId = randomUUID() as SessionId;
+    const insertInTx = () => {
+      this.insert(sessionId, agent, title);
+      if (stored) this.append(sessionId, stored, false);
+    };
+    return { sessionId, insertInTx };
   }
 
   /** A new chat with the same agent on the same AI tool and model as `sessionId`. */
@@ -601,7 +614,7 @@ export class ChatWrites {
         .get(sessionId) as { agent: string; runner: string; model: string | null; effort: string | null; title: string } | undefined;
       if (!from) throw new Error(`No chat ${sessionId}`);
       assertOtherAgent(from.agent);
-      return this.insert(from.agent, from.title, from.runner, from.model, from.effort);
+      return this.insert(randomUUID() as SessionId, from.agent, from.title, from.runner, from.model, from.effort);
     });
   }
 
@@ -614,8 +627,7 @@ export class ChatWrites {
     return sessionId as SessionId;
   }
 
-  private insert(agent: string, title: string, runner: string = FIRST_RUNNER, model: string | null = null, effort: string | null = null): SessionId {
-    const id = randomUUID() as SessionId;
+  private insert(id: SessionId, agent: string, title: string, runner: string = FIRST_RUNNER, model: string | null = null, effort: string | null = null): SessionId {
     const now = this.now();
     this.conn.prepare(INSERT_SESSION).run(id, agent, runner, model, effort, title, now, now);
     this.conn.changed('sessions', id);

@@ -2,8 +2,11 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ciFingerprint, parsePrDetailResponse, type RpcOutput, type SessionId } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase, registerWorktreeSession } from '@relay-v3/storage';
-import { onTestFinished, expect, test } from 'vitest';
+import { BlobStore, openProjectDatabase, writeSetup } from '@relay-v3/storage';
+import { onTestFinished, expect, test, vi } from 'vitest';
+import { sh, tempRepo, testWorktrees } from '../git/fixture';
+import * as mergeQueue from '../git/merge-queue';
+import { WorktreeSessionService } from '../worktree-sessions/service';
 import type { RunCommand } from '../git/github';
 import { ProjectIntegrationsStore } from '../integrations/registry';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
@@ -51,9 +54,9 @@ function subject(opts: { online?: boolean; association?: string; origin?: string
     conn.db.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  const state = { online: opts.online ?? true, association: opts.association ?? 'NONE', calls: 0, args: [] as (readonly string[])[], branchHead: 'f'.repeat(40) as string | null };
+  const state = { origin: opts.origin ?? 'git@github.com:cli/cli.git', online: opts.online ?? true, association: opts.association ?? 'NONE', calls: 0, args: [] as (readonly string[])[], branchHead: undefined as string | null | undefined };
   const run: RunCommand = (command, args) => {
-    if (command === 'git') return Promise.resolve({ ok: true, stdout: `${opts.origin ?? 'git@github.com:cli/cli.git'}\n` });
+    if (command === 'git') return Promise.resolve({ ok: true, stdout: `${state.origin}\n` });
     state.calls += 1;
     state.args.push(args);
     if (!state.online) return Promise.resolve({ ok: false, reason: 'dial tcp: network is unreachable' });
@@ -69,7 +72,19 @@ function subject(opts: { online?: boolean; association?: string; origin?: string
   const paired: string[] = [];
   const bases: (string | undefined)[] = [];
   const kicked: string[] = [];
-  const pairing = { start: async (sessionId: string, _link: unknown, inTx?: () => void, baseCommit?: string) => { paired.push(sessionId); bases.push(baseCommit); conn.transaction(() => { registerWorktreeSession(conn, { sessionId }, 5); inTx?.(); }); return undefined as never; } };
+  let repo: ReturnType<typeof tempRepo> | undefined;
+  const repository = () => repo ??= tempRepo();
+  onTestFinished(() => repo?.cleanup());
+  const pairing: Pick<WorktreeSessionService, 'start'> = {
+    async start(...args) {
+      const { root, repo } = repository();
+      const service = new WorktreeSessionService(conn, testWorktrees(conn, root, repo), pipeline);
+      const workspace = await service.start(...args);
+      paired.push(args[0]);
+      bases.push(args[3]);
+      return workspace;
+    },
+  };
   const queue = new ChatQueue(conn, blobs, () => 5);
   const chats = new ChatWrites(conn, queue, () => 5);
   const starter = new WorkStarter(conn, pipeline, () => null, () => 5, pairing);
@@ -78,7 +93,7 @@ function subject(opts: { online?: boolean; association?: string; origin?: string
     chats,
     // A chat is run only once what it works in exists: a pairing chat's turn after its workspace.
     kick: (sessionId) => void kicked.push(paired.includes(sessionId) ? `${sessionId} in its workspace` : sessionId),
-    fetchBranch: (branch) => Promise.resolve(branch === 'fix-branch' ? state.branchHead : null),
+    fetchBranch: (branch) => Promise.resolve(branch === 'fix-branch' ? (state.branchHead === undefined ? sh(repository().repo, 'rev-parse', 'HEAD') : state.branchHead) : null),
     projectId: 'p1', mainBranch: () => 'main',
     pulls: () => Promise.resolve({ op: 'observed', watching: true, owners: opts.owners ?? ownedHere }),
   });
@@ -94,9 +109,10 @@ function subject(opts: { online?: boolean; association?: string; origin?: string
     };
     return { sessionId, expectMessage };
   };
-  const binding = { areaBinding: () => ({ integrationKey: 'github', connectionId: null, source: 'saved' as const }) };
+  const binding = new ProjectIntegrationsStore(conn);
+  github.setSettings({ op: 'settings_set', workSource: 'github' });
   const work = workHandlers(new WorkService(binding, { github: () => github.work }), starter);
-  return { conn, github, work, state, paired, bases, kicked, count, snapshot, link, blobs, primaryLead };
+  return { conn, github, work, state, repository, paired, bases, kicked, count, snapshot, link, blobs, primaryLead };
 }
 
 const issue = searchNode.id as string;
@@ -157,10 +173,24 @@ test('the summary\'s repository is the lowercased GitHub origin, none for anothe
 
 test('a quick import saves the snapshot once however often it is pressed, leaves outsider comments out unless ticked, and sends outsider work through Bug fix', async () => {
   const { conn, github, work, state, count, snapshot, link } = subject();
+  const starting = work['work.act'](workQuick);
+  github.setSettings({ op: 'settings_set', workSource: 'local' });
+  await expect(starting).rejects.toThrow('work source changed');
+  expect(count('slices')).toBe(0);
+  github.setSettings({ op: 'settings_set', workSource: 'github' });
+  const moved = github.importIssue(importOf('quick'));
+  state.origin = 'git@github.com:other/repo.git';
+  expect(await moved).toMatchObject({ op: 'fault', fault: { code: 'conflict' } });
+  state.origin = 'git@github.com:cli/cli.git';
   const first = started(await work['work.act'](workQuick));
   expect(first).toMatchObject({ kind: 'quick', repeated: false });
   const calls = state.calls;
+  const receipt = conn.prepare('SELECT request_digest FROM work_links');
+  const original = receipt.get();
+  conn.db.exec("UPDATE work_links SET request_digest = 'legacy-generated-content'");
+  expect(await github.importIssue(importOf('quick', 'r1', ['C_out']))).toMatchObject({ op: 'fault', fault: { code: 'conflict' } });
   expect(started(await github.importIssue(importOf('quick')))).toMatchObject({ linkId: first.linkId, sliceId: first.sliceId, repeated: true });
+  expect(receipt.get()).toEqual(original);
   expect(state.calls).toBe(calls);
   expect([count('slices'), count('external_links'), count('record_attachments')]).toEqual([1, 1, 1]);
   // The link a start answers is the backlog link the list shows and unlink removes.
@@ -187,11 +217,36 @@ test('work by the team alone stays on the Quick task workflow', async () => {
 });
 
 test('an issue can start a pairing workspace or a milestone that Lead is asked to plan, each chat run once its work exists', async () => {
-  const { conn, github, work, paired, bases, kicked, count, link, primaryLead } = subject();
-  const pair = started(await work['work.act']({
+  const { conn, github, work, state, paired, bases, kicked, count, link, primaryLead } = subject();
+  const start = () => work['work.act']({
     op: 'pair', key, requestId: 'p1', sessionId: '33333333-3333-4333-8333-333333333333' as SessionId,
-  }));
-  expect(pair).toMatchObject({ kind: 'pair', sliceId: null, repeated: false });
+  });
+  const target = vi.spyOn(mergeQueue, 'freshTargetBase');
+  onTestFinished(() => target.mockRestore());
+  target.mockImplementationOnce(async () => {
+    state.origin = 'git@github.com:other/repo.git';
+    return undefined;
+  });
+  expect(await start()).toMatchObject({ op: 'fault', fault: { code: 'conflict' } });
+  state.origin = 'git@github.com:cli/cli.git';
+  target.mockImplementationOnce(async () => {
+    github.setSettings({ op: 'settings_set', workSource: 'local' });
+    return undefined;
+  });
+  await expect(start()).rejects.toThrow('work source changed');
+  expect([count('sessions'), count('turns'), count('worktree_sessions'), count('work_links')]).toEqual([0, 0, 0, 0]);
+  github.setSettings({ op: 'settings_set', workSource: 'github' });
+  conn.transaction(() => writeSetup(conn, { workspaceCommand: 'exit 3' }));
+  await expect(start()).rejects.toMatchObject({ code: 'workspace_setup_failed' });
+  conn.transaction(() => writeSetup(conn, { workspaceCommand: null }));
+  expect(kicked).toEqual([]);
+  const saved = conn.prepare('SELECT session_id AS sessionId FROM worktree_sessions').get();
+  const pair = started(await start());
+  expect(pair).toMatchObject({ kind: 'pair', sliceId: null, repeated: true });
+  expect(saved).toEqual({ sessionId: pair.sessionId });
+  expect([count('sessions'), count('turns'), count('worktrees')]).toEqual([1, 1, 1]);
+  const workspace = conn.prepare("SELECT path FROM worktrees WHERE state = 'ready'").get() as { path: string };
+  expect(sh(workspace.path, 'status', '--porcelain')).toBe('');
   expect(paired).toEqual([pair.sessionId]);
   expect(bases).toEqual([undefined]);
   expect(kicked).toEqual([`${pair.sessionId} in its workspace`]);
@@ -200,7 +255,16 @@ test('an issue can start a pairing workspace or a milestone that Lead is asked t
   expect(paired).toHaveLength(1);
 
   const lead = primaryLead();
-  const plan = started(await github.importIssue(importOf('milestone', 'm1')));
+  conn.db.exec(`CREATE TEMP TRIGGER fail_prompt BEFORE INSERT ON turns
+    BEGIN SELECT RAISE(ABORT, 'prompt failed'); END`);
+  await expect(github.importIssue(importOf('milestone', 'm1'))).rejects.toThrow('prompt failed');
+  expect([count('milestones'), count('work_links'), count('external_links'), count('record_attachments')]).toEqual([0, 1, 1, 0]);
+  conn.db.exec('DROP TRIGGER fail_prompt');
+  const retry = () => github.importIssue(importOf('milestone', 'm1'));
+  const [made, duplicate, changed] = await Promise.all([retry(), retry(), github.importIssue(importOf('quick', 'm1'))]);
+  const plan = started(made);
+  expect(duplicate).toEqual(made);
+  expect(changed).toMatchObject({ op: 'fault', fault: { code: 'conflict' } });
   expect(plan).toMatchObject({ kind: 'plan', sliceId: null, repeated: false });
   expect(await work['work.act']({ op: 'plan', key, requestId: 'm1', milestoneTitle: 'Another title', slices: [] }))
     .toMatchObject({ op: 'started', started: { milestoneId: plan.milestoneId, repeated: true } });
@@ -217,6 +281,7 @@ test('an issue can start a pairing workspace or a milestone that Lead is asked t
 test('work-binding-check shares the registry and saves GitHub settings atomically', () => {
   const { conn, github } = subject();
   const registry = new ProjectIntegrationsStore(conn);
+  conn.transaction(() => registry.reset('work', 1));
   expect(github.settings().workSource).toBe('local');
   expect(github.setSettings({ op: 'settings_set', workSource: 'github', githubPrAlerts: false, githubIssueFilter: { label: 'bug' } }))
     .toEqual({ workSource: 'github', githubPrAlerts: false, githubIssueFilter: { label: 'bug' } });
@@ -254,23 +319,39 @@ test('a pull-request alert starts a fix on its branch, goes to Lead and refuses 
   expect(conn.prepare('SELECT workflow_slug AS w FROM slices').get()).toEqual({ w: 'quick' });
 
   const lead = primaryLead();
+  conn.db.exec(`CREATE TEMP TRIGGER fail_link BEFORE INSERT ON external_links
+    BEGIN SELECT RAISE(ABORT, 'link failed'); END`);
+  await expect(react('a2', 'lead')).rejects.toThrow('link failed');
+  expect(count('turns')).toBe(0);
+  expect(kicked).toEqual([]);
+  conn.db.exec('DROP TRIGGER fail_link');
+  const conflict = { op: 'fault', fault: { code: 'conflict' } };
+  expect(await react('a1', 'lead')).toMatchObject(conflict);
+  expect(await react('a1', 'quick', { fingerprint: 'changed' })).toMatchObject(conflict);
   expect(started(await react('a2', 'lead'))).toMatchObject({ kind: 'pr_fix', sliceId: null, sessionId: lead.sessionId });
   expect(started(await react('a2', 'lead')).repeated).toBe(true);
+  expect(await react('a2', 'lead', { ids: ['C_out'] })).toMatchObject(conflict);
   lead.expectMessage('govulncheck');
   expect(kicked).toEqual([lead.sessionId]);
 });
 
 test('a pull-request alert pairs on the pull request\'s fetched head, and refuses when its branch is gone', async () => {
-  const { github, state, paired, bases, kicked, link } = subject();
+  const { conn, github, state, repository, paired, bases, kicked, link } = subject();
   const fingerprint = ciFingerprint((parsePrDetailResponse(PR_DETAIL) as { ok: true; value: Parameters<typeof ciFingerprint>[0] }).value) as string;
   const react = (requestId: string) => github.reactToPullAlert({ requestId, prNumber: 15247, alertKind: 'github_ci', fingerprint, action: 'worktree', includeOutsiderCommentIds: [] });
   state.branchHead = null;
   expect(await react('w0')).toMatchObject({ op: 'fault', fault: { code: 'not_found' } });
   expect(paired).toEqual([]);
 
-  state.branchHead = 'a'.repeat(40);
+  const head = sh(repository().repo, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'pr head');
+  state.branchHead = head;
+  conn.db.exec(`CREATE TEMP TRIGGER fail_workspace BEFORE INSERT ON worktrees
+    BEGIN SELECT RAISE(ABORT, 'workspace failed'); END`);
+  await expect(react('w1')).rejects.toThrow('workspace failed');
+  conn.db.exec('DROP TRIGGER fail_workspace');
+  state.branchHead = null;
   const pair = started(await react('w1'));
-  expect(bases).toEqual(['a'.repeat(40)]);
+  expect(bases).toEqual([head]);
   expect(kicked).toEqual([`${pair.sessionId} in its workspace`]);
   expect(link()).toMatchObject({ kind: 'pr_fix', pr: 15247, sliceId: null, meta: expect.stringContaining(pair.sessionId as string) });
   expect(github.linksFor({ op: 'links', sessionId: pair.sessionId! })).toMatchObject({ links: [{ linkId: pair.linkId }] });
@@ -357,7 +438,7 @@ test('a review reaction asks for a review of the feedback, names the PR branch, 
 });
 
 test('the link that sends a fix to its pull request cannot be removed from a slice or a live pairing workspace, while a Lead chat\'s can', async () => {
-  const { conn, github, count } = subject();
+  const { conn, github, count, kicked } = subject();
   const stays = { op: 'fault', fault: { code: 'unsupported', message: 'This link sends the fix to its pull request and stays with it.' } };
   const quick = started(await ciReact(github, 'quick', 'u1'));
   const pair = started(await ciReact(github, 'worktree', 'u2'));
@@ -368,6 +449,9 @@ test('the link that sends a fix to its pull request cannot be removed from a sli
   expect(count('external_links')).toBe(3);
   expect(github.unlink(lead.linkId)).toEqual({ op: 'unlinked', ok: true });
   conn.db.exec('UPDATE worktree_sessions SET discarded_at = 9');
+  const before = kicked.length;
+  expect(started(await ciReact(github, 'worktree', 'u2'))).toMatchObject({ repeated: true, sessionId: pair.sessionId });
+  expect(kicked).toHaveLength(before);
   expect(github.unlink(pair.linkId)).toEqual({ op: 'unlinked', ok: true });
 });
 
