@@ -216,6 +216,14 @@ function recordsHandlers(
   return { ...filesHandlers({ conn, recordsDir, now, onDeleted }), ...(bridge ? previewHandlers({ bridge, chat, recordsDir }) : {}) };
 }
 
+function previewHandoff({ conn, blobs, importPreviews, send }: EngineSessionOptions) {
+  const accept = importPreviews ?? previewImporter(conn, blobs);
+  return async ({ failures }: Snapshot<'handoff.previews'>) => {
+    await accept(failures);
+    send({ type: 'handoff.previewsAck', through: failures[failures.length - 1]!.sequence });
+  };
+}
+
 function terminalSession({ repoDir, sendFlushed, send }: EngineSessionOptions, signal: AbortSignal) {
   const terminal = new ProjectTerminal(repoDir, sendFlushed ?? send);
   const handlers = {
@@ -385,12 +393,12 @@ export class EngineSession {
   private readonly snoozes: ReturnType<typeof snoozeTimer>;
   private draining: Promise<void> | null = null;
   private readonly now: () => number;
-  private readonly importPreviews: NonNullable<EngineSessionOptions['importPreviews']>;
+  private readonly acceptPreviews: ReturnType<typeof previewHandoff>;
 
   constructor(private readonly options: EngineSessionOptions) {
     const { conn, send, triggers } = options;
     this.now = options.now ?? Date.now;
-    this.importPreviews = options.importPreviews ?? previewImporter(conn, options.blobs);
+    this.acceptPreviews = previewHandoff(options);
     this.reportPulls = openPulls(conn);
     backfillBlobSearch(conn, options.blobs); // once per project; afterwards one lookup by key
     backfillToolCallSummaries(conn, options.blobs); // reads only the blobs of tool calls still lacking their summary
@@ -489,11 +497,7 @@ export class EngineSession {
     },
     'snapshot.secrets': ({ secrets }) => void (this.snapshots.secrets = secrets),
     'snapshot.mcp': ({ servers }) => void (this.snapshots.mcp = servers),
-    'handoff.previews': ({ failures }) => {
-      return this.track(Promise.resolve(this.importPreviews(failures)).then(() => {
-        this.options.send({ type: 'handoff.previewsAck', through: failures[failures.length - 1]!.sequence });
-      }));
-    },
+    'handoff.previews': page => this.track(this.acceptPreviews(page)),
     'handoff.pull': ({ repo, prNumber, generation }) => {
       const { reconcilePull, send } = this.options;
       const pull = { repo, prNumber, generation };
