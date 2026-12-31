@@ -267,7 +267,25 @@ export function offerOwners(
     const id = Number(conn.prepare(ADD_CHAT_ITEM).get(sessionId, turnId, `question:${turnId}:owners`, now(), 'question')!['id']);
     new ItemPayloads(conn, blobs, now).writeWithin(id, JSON.stringify(proposal ?? question));
     return id;
-  });
+  }, proposal !== undefined);
+}
+
+// The receipt may point to an answered invitation. Only the full proposal carries
+// its tool and action when the inline payload is a blob summary.
+function pendingOwnerCard({ conn, blobs }: Pick<ApprovalPlaces, 'conn' | 'blobs'>, sessionId: string, proposing: boolean) {
+  const cards = conn.prepare(`SELECT i.payload_json AS payload, b.hash,
+      i.id = json_extract(p.onboarding_state_json, '$.ownersInvitedItemId') AS invited
+    FROM project_settings p JOIN items i INDEXED BY items_open_questions ON i.session_id = ?
+    LEFT JOIN item_blobs b ON b.item_id = i.id
+    WHERE p.id = 1 AND i.hidden = 0 AND ${OPEN_QUESTION}
+      AND (invited OR (p.owners_configured = 0 AND (? OR json_extract(i.payload_json, '$.approval') IS NOT NULL)))
+    ORDER BY i.ordinal`).iterate(sessionId, Number(proposing));
+  for (const row of cards) {
+    const raw = row.hash === null ? row.payload : blobs.read(String(row.hash));
+    const card = JSON.parse(String(raw)) as { title: string; approval?: ApprovalKey };
+    if (proposing || row.invited || (card.approval && keyOf(card.approval) === 'project.save_owners')) return card.title;
+  }
+  return undefined;
 }
 
 /**
@@ -289,14 +307,9 @@ function approvalCard(
   // A tool can ask later in the same reply that opened the invitation. Do not mark
   // its action as posted or approved, or let an answer to setup authorize it.
   const proposing = keyOf(key) === 'project.save_owners';
-  const pending = places.conn.prepare(`SELECT json_extract(i.payload_json, '$.title') AS title
-    FROM project_settings p JOIN items i INDEXED BY items_open_questions ON i.session_id = ?
-    WHERE p.id = 1 AND i.hidden = 0 AND ${OPEN_QUESTION}
-      AND (i.id = json_extract(p.onboarding_state_json, '$.ownersInvitedItemId')
-        OR (? AND p.owners_configured = 0))
-    ORDER BY i.ordinal LIMIT 1`).get(caller.sessionId, Number(proposing));
-  if (pending) return {
-    awaitingOwner: true, card: String(pending['title']),
+  const pending = pendingOwnerCard(places, caller.sessionId, proposing);
+  if (pending !== undefined) return {
+    awaitingOwner: true, card: pending,
     next: 'Another card is still open. No new approval was requested. End this turn and ask for approval after the owner replies.',
   };
   const update = {

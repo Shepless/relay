@@ -256,34 +256,51 @@ test('existing-project-one-time-prompt waits for approvals and an approved comma
   expect(new OwnersStore(engine.conn).read().configured).toBe(false);
 });
 
-test('an onboarding proposal consumes the invitation even when completion arrives after the proposal and the owner declines', async () => {
+test.each(['first message', 'approval answer', 'accepted invitation'])(
+  'existing-project-one-time-prompt keeps the proposal alone and never repeats after cancellation on %s', async (source) => {
   const { repo, cleanup } = tempRepo();
   made.push({ remove: cleanup });
   const base = commit(repo, { 'src/io.ts': 'open(file)' });
   const rows = [{ id: 'io', job: 'File access', paths: ['src/'], protectedPatterns: ['open('], pureRoots: [] }];
+  const proposalTurn = source === 'first message' ? 1 : 2;
   const live = runners(async () => {
-    if (live.prompts.length === 1) {
-      const tools = composeTools(approvalTools({ ...approvals(engine, repo), post: engine.runner.post.bind(engine.runner) }));
-      const caller = { role: 'lead', sessionId: engine.lead, dispatchId: null } as const;
+    if (live.prompts.length === 1 && source === 'approval answer') await command();
+    if (live.prompts.length === proposalTurn) {
       await tools.project!({ action: 'save_owners', expectedRev: 0, base, rows }, caller);
-      await tools.command_run!({ command: 'pwd', summary: 'Check the directory' }, caller);
+      await command();
     }
     return { stopReason: 'end_turn' };
   });
   const engine = await liveEngine(live.spawn, 'opus', repo);
   const sessionId = engine.lead;
+  const tools = composeTools(approvalTools({ ...approvals(engine, repo), post: engine.runner.post.bind(engine.runner) }));
+  const caller = { role: 'lead', sessionId, dispatchId: null } as const;
+  const command = () => tools.command_run!({ command: 'pwd', summary: 'Check the directory' }, caller);
+  if (source === 'accepted invitation') {
+    await rpc(engine, 'project.onboarding', { op: 'complete' });
+    engine.conn.db.exec('UPDATE project_settings SET inline_payload_max_bytes = 512');
+  }
+  const cards = engine.conn.prepare(`SELECT i.id, json_extract(i.payload_json, '$.title') AS title, b.item_id IS NOT NULL AS blob
+    FROM items i LEFT JOIN item_blobs b ON i.id = b.item_id WHERE i.kind = 'question' ORDER BY i.ordinal`);
+  const answer = async (title: string, value: string) => {
+    await rpc(engine, 'chat.send', { kind: 'answer', sessionId, answers: { [title]: value } });
+    await engine.runner.sent(sessionId);
+  };
   await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Start here' });
   await engine.runner.sent(sessionId);
-  const cards = engine.conn.prepare("SELECT id, json_extract(payload_json, '$.title') AS title FROM items WHERE kind = 'question'");
-  const proposal = cards.get()!;
+  const first = cards.get()!;
+  if (proposalTurn === 2) await answer(String(first.title), source === 'accepted invitation' ? 'Draft the owner list' : 'Cancel');
+  const all = cards.all();
+  expect(all).toHaveLength(proposalTurn);
+  const proposal = all.at(-1)!;
   expect(proposal.title).toContain(base);
-  await rpc(engine, 'project.onboarding', { op: 'complete' });
-  expect(readOnboarding(engine.conn).state).toMatchObject({ ownersInvitedItemId: proposal.id });
-  await rpc(engine, 'chat.send', { kind: 'answer', sessionId, answers: { [String(proposal.title)]: 'Cancel' } });
-  await engine.runner.sent(sessionId);
+  if (source === 'accepted invitation') expect(proposal.blob).toBe(1);
+  else await rpc(engine, 'project.onboarding', { op: 'complete' });
+  expect(readOnboarding(engine.conn).state).toMatchObject({ ownersInvitedItemId: source === 'accepted invitation' ? first.id : proposal.id });
+  await answer(String(proposal.title), 'Cancel');
   await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Continue' });
   await engine.runner.sent(sessionId);
-  expect(cards.all()).toEqual([proposal]);
+  expect(cards.all().map(card => card.id)).toEqual(all.map(card => card.id));
   expect(new OwnersStore(engine.conn).read().configured).toBe(false);
 });
 

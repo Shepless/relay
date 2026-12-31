@@ -4,7 +4,7 @@ import { OPEN_QUESTION } from '../views/chat-queue';
 const ELIGIBLE = `SELECT 1 FROM turns t JOIN sessions s ON s.id = t.session_id
   JOIN project_settings p ON p.id = 1
   WHERE t.id = ? AND s.id = ? AND s.is_primary_lead = 1 AND p.owners_configured = 0
-    AND t.state = 'running' AND t.source IN ('owner', 'steer', 'retry', 'user')
+    AND t.state = 'running' AND (t.source IN ('owner', 'steer', 'retry', 'user') OR (? AND t.source = 'answer'))
     AND NOT EXISTS (SELECT 1 FROM items i WHERE i.session_id = s.id AND i.hidden = 0 AND ${OPEN_QUESTION})`;
 
 const QUESTION = {
@@ -14,10 +14,10 @@ const QUESTION = {
 } as const;
 
 /** The caller checks onboarding and repository readiness before entering this short write. */
-export function inviteOwners(conn: SqlConnection, sessionId: string, turnId: number, insert: (question: typeof QUESTION) => number): boolean {
+export function inviteOwners(conn: SqlConnection, sessionId: string, turnId: number, insert: (question: typeof QUESTION) => number, explicitProposal = false): boolean {
   return conn.transaction(() => {
     const { state } = readOnboarding(conn);
-    if ('ownersInvitedItemId' in state || !conn.prepare(ELIGIBLE).get(turnId, sessionId)) return false;
+    if ('ownersInvitedItemId' in state || !conn.prepare(ELIGIBLE).get(turnId, sessionId, Number(explicitProposal))) return false;
 
     // Keep the receipt across handovers and skipped cards, independently of approval.
     const next = { ...state, ownersInvitedItemId: insert(QUESTION) };
