@@ -42,7 +42,7 @@ const alert = () => dialog()?.querySelector('[role="alert"]')?.textContent;
 const HOST = { version: '3.0.0', updateAvailable: null, projectsDir: '/home/me/dev' };
 const inspection = (over: object = {}) => ({
   path: '/home/me/dev/shop', name: 'shop', branch: 'main',
-  branches: ['main', 'dev'], envFiles: ['.env.local'], aiDocFiles: ['CLAUDE.md'], legacyRelay: null, ...over,
+  branches: ['main', 'dev'], envFiles: ['.env.local'], legacyRelay: null, ...over,
 });
 type Wire = ReturnType<typeof renderOnWire>;
 const inspected = (over: object = {}) => ({ path: '/home/me/dev/shop', entries: [], inspection: inspection(over) });
