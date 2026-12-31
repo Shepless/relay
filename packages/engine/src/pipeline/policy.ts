@@ -210,14 +210,21 @@ function repairRoute(failure: Failure): 'check' | 'rebased' | null {
   return step.step_type === 'merge' ? (failure.mergeBasis === 'rebased' ? 'rebased' : 'check') : null;
 }
 
-/** How a merge check failure is told when no repair (more) is coming: what it ran on, and how many automatic repairs were spent. */
+/**
+ * How a merge check failure is told when no repair (more) is coming: what it ran on, and how many automatic repairs
+ * were spent. Only a merge's own result names what failed (a guardrail's findings or the project's checks); a failed
+ * repair dispatch ran no check, so it is told neutrally.
+ */
 function stillFailing(failure: Failure, route: 'check' | 'rebased', spent: number): string {
-  const guard = failure.step.step_type === 'merge' && failure.findings.length > 0;
-  const check = guard ? 'a guardrail' : 'the project’s checks';
+  const fix = 'Fix it on the slice’s branch, then retry the merge.';
+  const repairs = `${spent} automatic ${spent === 1 ? 'repair' : 'repairs'}`;
+  if (failure.step.step_type !== 'merge') {
+    const on = route === 'rebased' ? ' on the build brought up to date with the main branch' : '';
+    return `Automatic repair failed${on}${spent === 0 ? '' : ` after ${repairs}`}. ${fix}`;
+  }
+  const check = failure.findings.length > 0 ? 'a guardrail' : 'the project’s checks';
   const when = route === 'rebased' ? ' once it’s brought up to date with the main branch' : '';
-  const what = `The build fails ${check}${when}.`;
-  const after = spent === 0 ? what : what.replace('fails', 'still fails').replace(/\.$/, ` after ${spent} automatic ${spent === 1 ? 'repair' : 'repairs'}.`);
-  return `${after} Fix it on the slice’s branch, then retry the merge.`;
+  return spent === 0 ? `The build fails ${check}${when}. ${fix}` : `The build still fails ${check}${when} after ${repairs}. ${fix}`;
 }
 
 /**

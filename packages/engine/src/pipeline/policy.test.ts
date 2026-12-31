@@ -64,10 +64,16 @@ test('a failed check on a build that never moved (or with no basis recorded) is 
   const repairer = stepNamed(feature, CHECK_REPAIR, null)!;
   expect(onFailure({ ...failure('merge', { checkRepairs: repairs - 1 }), step: repairer })).toEqual(checkRepair);
   // spent: the reviewed code is kept and the owner decides, even where the workflow would replan and no check has passed
-  for (const spent of [failure('merge', { ...testsFailed, checkRepairs: repairs }), { ...failure('merge', { checkRepairs: repairs }), step: repairer }]) {
+  // only a merge's own result names what failed; a failed repair ran no check (even one sent by a guardrail), so it is told neutrally
+  const told = [
+    [failure('merge', { ...testsFailed, checkRepairs: repairs }), `The build still fails the project’s checks after ${repairs} automatic repairs.`],
+    [failure('merge', { ...testsFailed, checkRepairs: repairs, findings: ['no-secrets'] }), `The build still fails a guardrail after ${repairs} automatic repairs.`],
+    [{ ...failure('merge', { checkRepairs: repairs, findings: ['no-secrets'] }), step: repairer }, `Automatic repair failed after ${repairs} automatic repairs.`],
+  ] as const;
+  for (const [spent, reason] of told) {
     const held = onFailure({ ...spent, replanUsed: false });
     expect(held).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed' } });
-    expect(held.kind === 'owner' && held.hold.reason).toBe(`The build still fails the project’s checks after ${repairs} automatic repairs. Fix it on the slice’s branch, then retry the merge.`);
+    expect(held.kind === 'owner' && held.hold.reason).toBe(`${reason} Fix it on the slice’s branch, then retry the merge.`);
   }
 });
 
@@ -81,6 +87,9 @@ test('a failed check after rebasing onto newer work is repaired on the rebased b
   const spent = onFailure(failure('merge', { ...rebased, rebaseRepairsUsed: 2 }));
   expect(spent).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed', detail: { lastError: '1 test failed' } } });
   expect(spent.kind === 'owner' && spent.hold.reason).toBe('The build still fails the project’s checks once it’s brought up to date with the main branch after 2 automatic repairs. Fix it on the slice’s branch, then retry the merge.');
+  // a failed post-rebase repair after a guardrail failure claims no check result
+  const repairSpent = onFailure({ ...failure('merge', { rebaseRepairsUsed: 2, findings: ['no-secrets'] }), step: repairer });
+  expect(repairSpent.kind === 'owner' && repairSpent.hold.reason).toBe('Automatic repair failed on the build brought up to date with the main branch after 2 automatic repairs. Fix it on the slice’s branch, then retry the merge.');
 });
 
 test('a workflow that does not repair holds a failed merge check at once, told by what it ran on', () => {
