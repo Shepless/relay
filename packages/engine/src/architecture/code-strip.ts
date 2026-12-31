@@ -185,33 +185,104 @@ export function extractScriptContent(code: string, ext: string): string {
 
 const blank = (text: string) => text.replace(/[^\r\n]/g, ' ');
 
-/** Keep delimiters for literal imports. Match on this mask and slice values from the original source. */
-export function referenceMask(source: string, ext: string): string {
-  let out = '';
+/** A comment or literal that the text ends inside. `body` follows its opening delimiter. */
+interface Unfinished { readonly body: number; readonly closer: string; }
+
+/** `at` follows a newline or semicolon outside parentheses. `last` and `next` locate the code on either side, or -1. */
+export interface StatementBreak { at: number; readonly last: number; next: number; }
+
+function delimiters(code: string, i: number, ext: string, comment: boolean): readonly [open: string, close: string] {
+  if (!comment) {
+    const quote = isTripleQuote(code, i, ext) ? code.slice(i, i + 3) : code[i]!;
+    return [quote, quote];
+  }
+  if (ext === '.lua') return code.startsWith('--[[', i) ? ['--[[', ']]'] : ['--', '\n'];
+  return code.startsWith('/*', i) ? ['/*', '*/'] : [code[i] === '#' ? '#' : '//', '\n'];
+}
+
+/** The construct spanning `i` to the end of the text, unless its closing delimiter is there. */
+function unfinishedAt(code: string, i: number, ext: string, comment: boolean): Unfinished | null {
+  const [open, close] = delimiters(code, i, ext, comment);
+  const closed = code.length - i >= open.length + close.length && code.endsWith(close);
+  return closed ? null : { body: i + open.length, closer: close };
+}
+
+/** On the last line, a JS quote or regex with no end can still be finished by the text that follows. */
+function unfinishedLine(code: string, i: number, last: number, ext: string): Unfinished | null {
+  const ch = code[i]!;
+  if (!JS_EXTS.has(ext)) return null;
+  const literal = ch === '/' ? BEFORE_REGEX.test(code.slice(Math.max(0, last - 11), last + 1))
+    : QUOTE_CHARS.has(ch) && !PROSE_APOSTROPHE.test(code.slice(Math.max(0, i - 8), i));
+  return literal ? { body: i + 1, closer: ch } : null;
+}
+
+function breakTracker() {
+  const breaks: StatementBreak[] = [];
+  let depth = 0;
+  const found = { breaks, line: 0, token: 0 };
+  function code(at: number) {
+    const tail = breaks.at(-1);
+    if (tail && tail.next < 0) tail.next = at;
+  }
+  function split(at: number, last: number) {
+    const tail = breaks.at(-1);
+    if (tail && tail.next < 0 && tail.last === last) tail.at = at;
+    else breaks.push({ at, last, next: -1 });
+  }
+  function character(ch: string, i: number, last: number) {
+    if ('(['.includes(ch)) depth++;
+    else if (')]'.includes(ch)) depth = Math.max(0, depth - 1);
+    else if (',;{}'.includes(ch)) found.token = i + 1;
+    else if (ch === '\n') found.line = i + 1;
+    if (!depth && (ch === ';' || ch === '\n')) split(i + 1, last);
+  }
+  return { found, code, character };
+}
+
+/**
+ * Keeps delimiters for literal imports, so match on the mask and slice values from the original source.
+ * Also locates where a long source can be divided: `breaks` between statements, and the end of the last
+ * whole `line` or `token` at any depth. None of them falls inside a comment or literal.
+ */
+export function scanReferences(source: string, ext: string) {
+  let mask = '';
   let last = -1;
+  let open: Unfinished | null = null;
+  const lastLine = source.lastIndexOf('\n');
+  const { found, code, character } = breakTracker();
+  function hide(i: number, end: number, comment: boolean) {
+    if (end === source.length) open ??= comment || source[i] !== '/' ? unfinishedAt(source, i, ext, comment) : null;
+    if (comment) return;
+    code(i);
+    last = end - 1;
+  }
+  function keep(i: number) {
+    const ch = source[i]!;
+    if (i > lastLine) open ??= unfinishedLine(source, i, last, ext);
+    if (ch.trim()) {
+      code(i);
+      last = i;
+    }
+    if (!open) character(ch, i, last);
+    mask += ch;
+  }
   for (let i = 0; i < source.length;) {
     const comment = skipComment(source, i, ext);
     const hidden = comment ?? skipRegexLiteral(source, i, last, ext);
-    if (hidden !== null) {
-      out += blank(source.slice(i, hidden));
-      if (comment === null) last = hidden - 1;
-      i = hidden;
+    const end = hidden ?? skipString(source, i, ext);
+    if (end === null) {
+      keep(i++);
       continue;
     }
-    const end = skipString(source, i, ext);
+    const token = source.slice(i, end);
     const ch = source[i]!;
-    if (end !== null) {
-      const token = source.slice(i, end);
-      out += (isTextBlock(source, i, ext) && !JS_EXTS.has(ext)) || token.length < 2 || !token.endsWith(ch)
-        ? blank(token)
-        : ch + token.slice(1, -1).replace(/[^\r\n]/g, ':') + ch;
-      last = end - 1;
-      i = end;
-      continue;
-    }
-    if (ch.trim()) last = i;
-    out += ch;
-    i++;
+    mask += hidden !== null || (isTextBlock(source, i, ext) && !JS_EXTS.has(ext)) || token.length < 2 || !token.endsWith(ch)
+      ? blank(token)
+      : ch + token.slice(1, -1).replace(/[^\r\n]/g, ':') + ch;
+    hide(i, end, comment !== null);
+    i = end;
   }
-  return out;
+  return { mask, open: open as Unfinished | null, ...found };
 }
+
+export const referenceMask = (source: string, ext: string): string => scanReferences(source, ext).mask;

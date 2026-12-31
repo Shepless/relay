@@ -51,17 +51,30 @@ function active(file: File) {
 }
 
 const interfacePath = /(?:^|\/)(?:ui|views?|screens?|pages?|routes?|app|entrypoints?|components?)(?:\/|$)|(?:^|\/)(?:app|main|entry|bootstrap)\.[^/]+$/i;
+// An import alone proves a reference, not use of the protected operation.
+function directOperation(op: Operation) {
+  return op.verified && op.operation === 'call';
+}
+
 function directIO(op: Operation) {
-  return op.verified && (op.hits.some(h => h.pure.length || h.outside.length)
+  if (op.verified && op.hits.some(h => h.pure.length)) return true;
+  return directOperation(op) && (op.hits.some(h => h.outside.length)
     || /^(?:fetch|XMLHttpRequest|new XMLHttpRequest|(?:axios|https?|requests|httpx)\.(?:get|post|request|put|delete))$/i.test(op.name));
 }
 
+const componentFile = /\.(?:tsx|jsx|vue|svelte)$/i;
+const entryFile = /(?:^|\/)(?:app|main|entry|bootstrap|router|routes)\.[^/]+$/i;
+const topLayer = (path: string) => interfacePath.test(path) || componentFile.test(path);
+
+// Who reaches into each file from another folder, reduced to what the layer needs.
+type Importers = { top: boolean; entry: boolean };
 function sharedExports(input: Inventory) {
-  const shared = new Set<string>();
-  for (const file of input.files.values()) {
-    if (!active(file)) continue;
-    for (const site of file.sites) {
-      if (site.targetPath && posix.dirname(site.targetPath) !== posix.dirname(file.path)) shared.add(site.targetPath);
+  const shared = new Map<string, Importers>();
+  for (const { path, sites } of [...input.files.values()].filter(active)) {
+    for (const { targetPath } of sites) {
+      if (!targetPath || posix.dirname(targetPath) === posix.dirname(path)) continue;
+      const { top, entry } = shared.get(targetPath) ?? { top: true, entry: true };
+      shared.set(targetPath, { top: top && topLayer(path), entry: entry && entryFile.test(path) });
     }
   }
   return shared;
@@ -71,13 +84,24 @@ function entrypoint(file: File, shared: boolean) {
   return /(?:^|\/)index\.[^/]+$/i.test(file.path) && !file.exported && !shared;
 }
 
-function consumerRole(file: File, shared: boolean) {
+// Routes and view settings export definitions upwards. They compose another
+// interface folder, or only an entrypoint reads them. Code that other views
+// share without either signal is an implementation that needs an owner.
+function wiring(file: File, importers: Importers) {
+  return importers.top && (importers.entry || file.sites.some(({ targetPath, typeOnly }) =>
+    !!targetPath && !typeOnly && topLayer(targetPath) && posix.dirname(targetPath) !== posix.dirname(file.path)));
+}
+
+function exportsShared(file: File, ui: boolean, importers?: Importers) {
+  if (!file.exported) return false;
+  if (!ui) return !!importers || !componentFile.test(file.path);
+  return !!importers && !componentFile.test(file.path) && !wiring(file, importers);
+}
+
+function consumerRole(file: File, importers?: Importers) {
   const ui = interfacePath.test(file.path);
-  const component = /\.(?:tsx|jsx|vue|svelte)$/i.test(file.path);
-  if (file.operations.some(directIO)) return 'blocked';
-  if (file.exported && shared && !(ui && component)) return 'blocked';
-  if (file.exported && !ui && !component) return 'blocked';
-  const entry = entrypoint(file, shared);
+  if (file.operations.some(directIO) || exportsShared(file, ui, importers)) return 'blocked';
+  const entry = entrypoint(file, !!importers);
   if ((ui || entry) && file.sites.some(s => s.resolution === 'resolved' || (ui && s.resolution === 'external'))) return 'consumer';
   return 'other';
 }
@@ -89,7 +113,7 @@ function consumers(input: Inventory) {
   for (const file of input.files.values()) {
     if (!active(file) || input.owners?.some(owner => ownsPath(owner, file.path))) continue;
     const dir = posix.dirname(file.path);
-    const role = consumerRole(file, shared.has(file.path));
+    const role = consumerRole(file, shared.get(file.path));
     if (role === 'blocked') blocked.add(dir);
     if (role === 'consumer') clean.add(dir);
   }
@@ -326,7 +350,7 @@ function dependencies(input: Inventory, assignment: Assignment) {
         const owner = nodes.get(ownerId(key))!;
         const job = groups.get(owner.id)!;
         witness(job, from, span);
-        if (op.verified) {
+        if (directOperation(op)) {
           job.edges.add(add(from, owner, 'bypass', 'Skips ' + owner.label, span, owner.id, actual?.id ?? null)!);
         }
       }

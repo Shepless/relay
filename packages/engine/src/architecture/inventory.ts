@@ -17,7 +17,7 @@ type File = {
   path: string; mode: string; blob: string | null;
   syntax: Row<'file'>['syntax'] | 'link' | 'submodule' | 'reserved' | 'missing';
   lines: number; declaration: boolean; exported: boolean;
-  sites: Postings<Row<'site'>['site']>; operations: Postings<Row<'operation'>>;
+  sites: Postings<Row<'site'>['site']>; operations: Operations;
 };
 
 type Block = { offset: number; size: number };
@@ -73,6 +73,25 @@ class Postings<T> {
   }
 }
 
+// A name imported in one window can be called or redeclared in another. Link
+// calls while reading, after the worker has seen the complete file.
+class Operations extends Postings<Row<'operation'>> {
+  bindings: Postings<Row<'binding'>>;
+  constructor(stage: Stage) {
+    super(stage);
+    this.bindings = new Postings(stage);
+  }
+  override *pages() {
+    const names = new Map(Array.from(this.bindings, row => [row.name, row]));
+    for (const items of super.pages()) {
+      yield items.map(op => {
+        const bound = op.operation === 'call' ? names.get(op.name.split('.', 1)[0]!) : undefined;
+        return bound ? { ...op, targetSite: bound.targetSite, binding: bound.binding } : op;
+      });
+    }
+  }
+}
+
 const deadline = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
 
 // A request remains outstanding until every result page has been consumed.
@@ -102,11 +121,13 @@ function exchange(worker: Worker, request: ScanRequest, signal: AbortSignal, vis
 }
 
 const sourceWindow = 128 * 1024;
-function* batches(files: BlobEntry[], singleAbove = BATCH_BYTES - 1024) {
+// Bounds one Git process. Its bodies still reach the worker one chunk at a time.
+const streamBytes = 64 * 1024 * 1024;
+function* batches(files: BlobEntry[], limit = BATCH_BYTES - 1024) {
   let batch: BlobEntry[] = [];
   let size = 0;
   for (const file of files) {
-    if (file.size > singleAbove) {
+    if (file.size > limit) {
       if (batch.length) yield batch;
       yield [file];
       batch = [];
@@ -114,7 +135,7 @@ function* batches(files: BlobEntry[], singleAbove = BATCH_BYTES - 1024) {
       continue;
     }
     const bytes = file.size + FRAME_BYTES + 128 + file.path.length * 2;
-    if (batch.length && (size + bytes > BATCH_BYTES - 1024 || batch.length >= 2048)) {
+    if (batch.length && (size + bytes > limit || batch.length >= 2048)) {
       yield batch;
       size = 0;
       batch = [];
@@ -165,7 +186,7 @@ async function listFiles(input: Input, stage: Stage) {
         const { path, mode } = entry;
         const syntax = isReservedPath(path) ? 'reserved' : mode === '120000' ? 'link' : mode === '160000' ? 'submodule' : 'missing';
         files.set(path, { path, mode, blob: 'oid' in entry ? entry.oid : null, syntax,
-          lines: 0, declaration: false, exported: false, sites: new Postings(stage), operations: new Postings(stage) });
+          lines: 0, declaration: false, exported: false, sites: new Postings(stage), operations: new Operations(stage) });
         if ('oid' in entry && syntax === 'missing') regular.push(entry);
       }
       await setImmediate(undefined, { signal });
@@ -178,12 +199,19 @@ async function listFiles(input: Input, stage: Stage) {
 }
 
 type Listing = Awaited<ReturnType<typeof listFiles>>;
+function collect<T>(groups: Map<string, T[]>, path: string, row: T) {
+  const group = groups.get(path) ?? [];
+  group.push(row);
+  groups.set(path, group);
+}
+
 function writer({ files, parts }: Listing, stage: Stage) {
   const configs = new Set<string>();
   const deferred = new Postings<Row<'site'>['site']>(stage);
   function visit(rows: ScanRow[]) {
     const sites = new Map<string, Row<'site'>['site'][]>();
     const operations = new Map<string, Row<'operation'>[]>();
+    const bindings = new Map<string, Row<'binding'>[]>();
     const pending: Row<'site'>['site'][] = [];
     for (const row of rows) {
       switch (row.kind) {
@@ -191,46 +219,36 @@ function writer({ files, parts }: Listing, stage: Stage) {
         case 'part': parts.set(row.path, row); break;
         case 'file': Object.assign(files.get(row.path)!, row); break;
         case 'pending': pending.push(row.site); break;
-        case 'site': {
-          const group = sites.get(row.site.path) ?? [];
-          group.push(row.site);
-          sites.set(row.site.path, group);
-          break;
-        }
-        case 'operation': {
-          const group = operations.get(row.path) ?? [];
-          group.push(row);
-          operations.set(row.path, group);
-          break;
-        }
+        case 'site': collect(sites, row.site.path, row.site); break;
+        case 'operation': collect(operations, row.path, row); break;
+        case 'binding': collect(bindings, row.path, row); break;
       }
     }
     deferred.append(pending);
     for (const [path, items] of sites) files.get(path)!.sites.append(items);
     for (const [path, items] of operations) files.get(path)!.operations.append(items);
+    for (const [path, items] of bindings) files.get(path)!.operations.bindings.append(items);
   }
   return { configs, deferred, visit };
 }
 
 async function sources(input: Input, listing: Listing, send: (request: ScanRequest) => Promise<void>, stage: Stage) {
   const { repo, signal } = input;
-  for (const group of batches(listing.regular, sourceWindow)) {
-    const file = group[0]!;
-    if (file.size > sourceWindow) {
-      const { path, oid } = file;
-      for await (const bytes of blobChunks(repo, file, signal)) await send({ kind: 'chunk', path, oid, bytes, last: false });
-      await send({ kind: 'chunk', path, oid, bytes: new Uint8Array(), last: true });
+  for (const group of batches(listing.regular.filter(file => file.size <= sourceWindow))) {
+    const request: Extract<ScanRequest, { files: unknown }> = { kind: 'source', files: [] };
+    await readBlobs(repo, group, deadline(signal), (path, bytes) => {
+      request.files.push({ path, oid: listing.files.get(path)!.blob!, bytes });
+    });
+    await send(request);
+  }
+  for (const group of batches(listing.regular.filter(file => file.size > sourceWindow), streamBytes)) {
+    for await (const { file: { path, oid }, bytes, last } of blobChunks(repo, group, signal)) {
+      await send({ kind: 'chunk', path, oid, bytes, last });
       const result = listing.files.get(path)!;
-      if (result.syntax === 'binary' || result.syntax === 'undecodable') {
-        result.operations = new Postings(stage);
+      if (last && (result.syntax === 'binary' || result.syntax === 'undecodable')) {
+        result.operations = new Operations(stage);
         result.sites = new Postings(stage);
       }
-    } else {
-      const request: Extract<ScanRequest, { files: unknown }> = { kind: 'source', files: [] };
-      await readBlobs(repo, group, deadline(signal), (path, bytes) => {
-        request.files.push({ path, oid: listing.files.get(path)!.blob!, bytes });
-      });
-      await send(request);
     }
   }
 }

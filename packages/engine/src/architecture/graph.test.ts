@@ -23,9 +23,14 @@ beforeAll(async () => {
       'core/shared.ts': 'export const shared = true;',
       'views/player.tsx': 'import { readData } from "../core/data"; export function View(){return readData()}',
       'screens/show.ts': 'import "../views/player";',
-      'routes/watch.ts': 'import "../screens/show";',
-      'app/main.ts': 'import "../routes/watch";',
-      'proxy/index.ts': 'import "../core/data"; fetch("https://example.org")',
+      'routes/watch.ts': 'import "../screens/show"; export const route = { path: "/watch" };',
+      'app/main.ts': 'import { route } from "../routes/watch"; route;',
+      'proxy/index.ts': 'import "../core/data"; void fetch("https://example.org")',
+      'pages/tax.ts': 'import "../core/data"; export function tax() {}',
+      'views/tax.tsx': 'import "../pages/tax";',
+      'typed/panel.ts': 'import type { Row } from "vault"; import * as vault from "vault"; export const row = 1;',
+      'components/row.ts': 'import type { Row } from "vault"; import "../core/data";',
+      'void/use.ts': 'void seal(1);', 'void/Api.java': 'interface Api { void seal(int x); }',
       'src/main.ts': 'import "./App";', 'src/App.tsx': 'export function App() {}',
       'src/owned.ts': 'fetch()',
       'billing/index.ts': 'import "decimal"; export function price() {}',
@@ -56,6 +61,8 @@ beforeAll(async () => {
         protectedPatterns: ['read(', 'io::read('], pureRoots: [] },
       { id: 'pure', job: 'Calculation', paths: ['pure/', 'core/shared.ts', 'missing/'], protectedPatterns: [],
         pureRoots: [{ path: 'pure/', forbiddenPatterns: ['read(', 'import os', 'import ./tests/run'] }] },
+      { id: 'vault', job: 'Vault', paths: ['vault/'], protectedPatterns: ['import vault'], pureRoots: [] },
+      { id: 'seal', job: 'Seal', paths: ['seal/'], protectedPatterns: ['seal('], pureRoots: [] },
     ];
     mkdirSync(join(root, 'docs'));
     writeFileSync(join(root, 'docs/policy.md'), 'Check limits: [first](one/use.ts) [second](two/use.ts)');
@@ -65,11 +72,12 @@ beforeAll(async () => {
 });
 
 test('interface consumers are clean, an HTTP proxy and the unclaimed part of a folder remain visible', () => {
-  for (const dir of ['views', 'screens', 'routes', 'app', 'src']) {
+  for (const dir of ['views', 'screens', 'routes', 'app', 'src', 'components']) {
     expect(graph.dirs.get(dir)).toMatchObject({ layerId: 'interface', uncovered: false });
   }
   expect(graph.dirs.get('billing')?.uncovered).toBe(true);
   expect(graph.dirs.get('proxy')?.uncovered).toBe(true);
+  expect(graph.dirs.get('pages')?.uncovered).toBe(true);
   expect(graph.residuals.get('core')).toEqual(['core/extra.ts']);
   expect(graph.homes.get('core/shared.ts')).toMatchObject({ overlap: true, ownerIds: { items: ['data', 'pure'] } });
   expect(graph.homes.get('pure/run.rs')?.missingPath).toBe(true);
@@ -77,7 +85,11 @@ test('interface consumers are clean, an HTTP proxy and the unclaimed part of a f
 });
 
 test('one bypass per operation, pure restrictions even in tests, and distinct lexical and dependency evidence', () => {
-  expect(graph.boundaryBreaks).toBe(3);
+  expect(graph.boundaryBreaks).toBe(4);
+  const breaks = (path: string) => graph.homes.get(path)!.overlay.boundaryBreakCount;
+  expect(['components/row.ts', 'typed/panel.ts', 'void/use.ts'].map(breaks)).toEqual([0, 0, 1]);
+  expect([...inventory.files.get('components/row.ts')!.operations][0]).toMatchObject({ verified: true, hits: [{ outside: ['vault'] }] });
+  expect([...inventory.files.get('void/Api.java')!.operations]).toMatchObject([{ name: 'seal', verified: false }]);
   expect(graph.pureViolationCount).toBe(5);
   expect(graph.edges.find(e => e.kind === 'bypass')).toMatchObject({ label: 'Skips Read data', actualTargetId: null });
   expect(graph.edges.filter(e => e.kind === 'pure').map(e => e.label)).toEqual(Array(5).fill('Wrong layer'));

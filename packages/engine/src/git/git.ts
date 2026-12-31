@@ -301,7 +301,8 @@ async function* offlineStream(cwd: string, args: string[], signal: AbortSignal, 
   child.stderr.on('error', fail).setEncoding('utf8').on('data', (chunk: string) => {
     if (stderr.length < 8192) stderr += chunk.slice(0, 8192 - stderr.length);
   });
-  child.stdin.on('error', fail).end(input);
+  // As in execBytes, a Git that exits first closes the pipe. Its status and output decide the result.
+  child.stdin.on('error', () => undefined).end(input);
   try {
     for await (const chunk of child.stdout) {
       stop.throwIfAborted();
@@ -348,8 +349,8 @@ export const offlineGit = {
   tree(cwd: string, pin: string, signal: AbortSignal) {
     return recordPages(offlineStream(cwd, ['ls-tree', '-rlz', '--full-tree', pin + '^{commit}'], signal));
   },
-  blob(cwd: string, oid: string, signal: AbortSignal) {
-    return offlineStream(cwd, ['cat-file', 'blob', oid], signal);
+  objects(cwd: string, input: string, signal: AbortSignal) {
+    return offlineStream(cwd, ['cat-file', '--batch'], signal, input);
   },
   changes(cwd: string, input: string, signal: AbortSignal) {
     return recordPages(offlineStream(cwd, ['diff-tree', '--stdin', '--root', '--raw', '--no-renames',

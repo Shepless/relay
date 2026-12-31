@@ -58,15 +58,40 @@ export async function* treePages(repo: string, pin: string, signal: AbortSignal,
   if (count < skip) throw new Error('Incomplete pinned tree before checkpoint');
 }
 
-export async function* blobChunks(repo: string, file: BlobEntry, signal: AbortSignal) {
-  if (!objectId.test(file.oid)) throw new Error('Expected a pinned blob');
-  let size = 0;
-  for await (const bytes of offlineGit.blob(repo, file.oid, signal)) {
-    size += bytes.length;
-    if (size > file.size) throw new Error('Unexpected Git blob size');
-    yield bytes;
+// Tracks one file's frame, whose header and body can each span several chunks.
+function blobFrame({ oid, size }: BlobEntry) {
+  const expected = oid + ' blob ' + size + '\n';
+  let header = '';
+  let left = size + 1;
+  return (chunk: Buffer) => {
+    const start = Math.min(expected.length - header.length, chunk.length);
+    header += chunk.toString('latin1', 0, start);
+    if (!expected.startsWith(header)) throw new Error('Missing or invalid Git blob');
+    const frame = chunk.subarray(start, start + left);
+    left -= frame.length;
+    if (!left && frame.at(-1) !== 10) throw new Error('Unexpected Git blob size');
+    return { bytes: left ? frame : frame.subarray(0, -1), last: !left, rest: chunk.subarray(start + frame.length) };
+  };
+}
+
+/** Streams bodies of any size from one Git process. Every file ends with exactly one `last` chunk. */
+export async function* blobChunks(repo: string, files: readonly BlobEntry[], signal: AbortSignal) {
+  if (files.some(file => !objectId.test(file.oid))) throw new Error('Expected a pinned blob');
+  const pending = files.values();
+  let file = pending.next().value;
+  let read = file && blobFrame(file);
+  for await (let rest of offlineGit.objects(repo, files.map(({ oid }) => oid + '\n').join(''), signal)) {
+    while (rest.length) {
+      if (!file || !read) throw new Error('Unexpected trailing Git data');
+      const { bytes, last, rest: next } = read(rest);
+      rest = next;
+      if (bytes.length || last) yield { file, bytes, last };
+      if (!last) continue;
+      file = pending.next().value;
+      read = file && blobFrame(file);
+    }
   }
-  if (size !== file.size) throw new Error('Truncated Git blob');
+  if (file) throw new Error('Truncated Git blob');
 }
 
 /** A prefix with one extra entry lets the caller distinguish sampling from a complete scan. */

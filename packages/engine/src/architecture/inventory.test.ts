@@ -4,9 +4,10 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BroadcastChannel } from 'node:worker_threads';
 import { build } from 'esbuild';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { treePages } from '../git/blobs';
 import { commit, sh, tempRepo } from '../git/fixture';
+import { offlineGit } from '../git/git';
 import { scanInventory } from './inventory';
 
 test('pinned manifests, forward declarations, source gaps, docs and first-parent touches survive checkout changes', async ({ onTestFinished }) => {
@@ -149,3 +150,56 @@ test('wide first-parent changes and deferred sites survive many worker pages', a
   expect(sites.some(s => s.targetPath !== 'z.cs')).toBe(false);
   for (const page of sites.pages()) expect(page.length).toBeLessThanOrEqual(256);
 });
+
+test('large files keep references and bindings across windows and share Git reads', async ({ onTestFinished }) => {
+  const { root, repo, cleanup } = tempRepo();
+  onTestFinished(cleanup);
+  const outfile = join(root, 'scan.mjs');
+  await build({ entryPoints: ['packages/engine/src/architecture/scan-worker.ts'], outfile, bundle: true, platform: 'node', format: 'esm' });
+  // Fill just past one window, then repeat the statement so that every possible
+  // cut position for a newline falls inside at least one copy.
+  const fill = (line: string, bytes: number) => line.repeat(Math.ceil(bytes / line.length));
+  const names = Array.from({ length: 40 }, (_, i) => '  name' + i + ',\n').join('');
+  const multiline = 'import {\n' + names + '}\n  from\n  "./lib"\n';
+  const go = 'package main\nimport n "example.org/p/net"\n';
+  const prose = "<p>Don't stop</p>\n";
+  const pin = commit(repo, {
+    'lib.ts': 'export const one = 1;',
+    'multi.ts': fill(multiline, 300_000),
+    'page.vue': '<template>\n' + fill(prose, 90_000) + '</template>\n<script setup lang="ts">\nimport {\n one\n} from "./lib";\n'
+      + fill('work(one);\n', 200_000) + 'import "./lib";\n</script>\n<style>\n' + fill('a { color: red }\n', 90_000) + '</style>\n',
+    'late.astro': '---\n' + fill('work();\n', 150_000) + 'import "./lib";\n---\n' + fill(prose, 90_000),
+    'go.mod': 'module example.org/p', 'net/a.go': 'package net',
+    'late.go': go + fill('// note\nvar x = 1\n', 200_000) + 'func run() { n.Send() }\n',
+    'shadow.go': go + 'func run() { n.Send() }\n' + fill('var x = 1\n', 200_000) + 'func other(n T) {}\n',
+    'late.ts': 'import * as store from "storage";\n' + fill('const x = 1;\n', 200_000) + 'store.save(1);',
+    'guard.py': 'from typing import TYPE_CHECKING\n' + fill('x = 1\n', 65_500) + 'if TYPE_CHECKING:\n' + fill('    import guard\n', 100_000),
+    'native.c': fill('int\nread(int fd);\n', 200_000),
+    'huge.ts': 'const x = [\n' + fill('1,\n', 3_000_000) + '];\nimport "./lib";\n',
+    ...Object.fromEntries(Array.from({ length: 200 }, (_, i) => ['assets/' + i, i + '\0'.repeat(140_000)])),
+  });
+  const reads = [vi.spyOn(offlineGit, 'objects'), vi.spyOn(offlineGit, 'batch')];
+  onTestFinished(() => reads.forEach(spy => spy.mockRestore()));
+  const result = await scanInventory({ repo, pin, signal: AbortSignal.timeout(20000), workerUrl: pathToFileURL(outfile),
+    owners: [{ id: 'read', job: 'Read', paths: ['owned/'], protectedPatterns: ['read('], pureRoots: [] }] });
+  onTestFinished(result.close);
+  expect(reads[0]!.mock.calls).toHaveLength(1);
+  expect(reads[1]!.mock.calls.length).toBeLessThan(6);
+  const file = (path: string) => result.files.get(path)!;
+  const sites = [...file('multi.ts').sites];
+  expect(sites).toHaveLength(Math.ceil(300_000 / multiline.length));
+  expect(sites.every(site => site.targetPath === 'lib.ts' && site.start.column === 4)).toBe(true);
+  expect(sites.at(-1)!.end.line).toBe(sites.length * 44);
+  expect(Array.from(file('page.vue').sites, s => s.targetPath)).toEqual(['lib.ts', 'lib.ts']);
+  expect(Array.from(file('late.astro').sites, s => s.targetPath)).toEqual(['lib.ts']);
+  const last = (path: string) => [...file(path).operations].filter(op => op.operation === 'call').at(-1);
+  expect(last('late.go')).toMatchObject({ name: 'n.Send', verified: true, binding: 'net/a.go', targetSite: [...file('late.go').sites][0]!.siteId });
+  expect(last('late.ts')).toMatchObject({ name: 'store.save', binding: 'storage' });
+  expect(last('shadow.go')).toMatchObject({ name: 'n.Send', targetSite: null, binding: null });
+  expect(Array.from(file('guard.py').sites).filter(s => s.literal === 'guard').every(s => s.typeOnly)).toBe(true);
+  expect(file('native.c').operations.some(op => op.verified)).toBe(false);
+  expect(file('assets/0').syntax).toBe('binary');
+  // A statement larger than any window is disclosed and never blocks the rest.
+  expect(result.gaps.map(f => f.path)).toEqual(['huge.ts']);
+  expect([...file('huge.ts').sites].at(-1)?.targetPath).toBe('lib.ts');
+}, 30000);

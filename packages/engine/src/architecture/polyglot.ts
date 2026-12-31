@@ -544,14 +544,21 @@ function isScript(ext: string) {
   return SFC_EXTENSIONS.has(ext) || JS_EXTENSIONS.some(e => e === ext);
 }
 
-/** Sites are in source order. Only the graph consumer collapses repeated destinations. */
+function importMask(source: string, ext: string, script = false) {
+  if (!SFC_EXTENSIONS.has(ext)) return referenceMask(source, ext);
+  return referenceMask(script ? source : extractScriptContent(source, ext), '.ts');
+}
+
+/**
+ * Sites are in source order. A `script` base marks text already taken from inside a component's script tags.
+ * Only the graph consumer collapses repeated destinations.
+ */
 export function extractImports(path: string, source: string, ctx: Context, blob: string | null = null,
-  base?: { offset: number; line: number; column: number }) {
+  base?: { offset: number; line: number; column: number; script?: boolean }) {
   const origin = base ?? { offset: 0, line: 1, column: 1 };
   const ext = extname(path);
-  const sfc = SFC_EXTENSIONS.has(ext);
   const syntax = SOURCE_EXTENSIONS.has(ext) ? 'known' : 'generic';
-  const mask = sfc ? referenceMask(extractScriptContent(source, ext), '.ts') : referenceMask(source, ext);
+  const mask = importMask(source, ext, base?.script);
   const locate = lineLookup(source);
   function position(offset: number) {
     const { line, column } = locate(offset);
