@@ -17,7 +17,7 @@ import { assertChatOpenToChange, handoverPreamble } from '../views/handover-cuto
 import { acknowledgeContext, forgetContext, warmContext, type ContextRevisions } from '../files/context';
 import { promptAssembler, type PromptAssembler } from '../files/prompt';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
-import { settleQuestions } from '../tools/lead-tools';
+import { ownerInvitation, settleQuestions } from '../tools/lead-tools';
 import { findReply, recordReply, replyPreview, replyText, type Reply } from '../views/chat-writes';
 import { withLease, type LeaseClient } from '../views/session';
 import { LeaseError } from '../pipeline/containment';
@@ -169,6 +169,7 @@ export class ChatRunner {
   private readonly untilEnded = new Map<number, () => void>();
   private readonly now: () => number;
   private readonly queue: ChatQueue;
+  private readonly inviteOwners: ReturnType<typeof ownerInvitation>;
   private readonly readBlob = (hash: string): string => this.options.blobs.read(hash);
   private closed = false;
   private resumed = false;
@@ -177,6 +178,7 @@ export class ChatRunner {
   constructor(private readonly options: ChatRunnerOptions) {
     this.now = options.now ?? Date.now;
     this.queue = new ChatQueue(options.conn, options.blobs, this.now);
+    this.inviteOwners = ownerInvitation(options.conn, options.blobs, options.cwd, this.now);
     this.queue.recover();
   }
 
@@ -343,6 +345,13 @@ export class ChatRunner {
     const { prompt, summary, brief } = this.handedOver(sessionId, turnId, fresh, [note, this.queue.prompt(turnId, new Set(ran))].filter((part) => part !== '').join('\n\n'));
     const docs: { attached: readonly string[] } = { attached: [] };
     const sent = await framed(sessionId, chat, prompt, fresh, this.options, (attached) => { docs.attached = attached; });
+    if (isLead(chat)) {
+      try {
+        await this.inviteOwners(sessionId, turnId);
+      } catch (error) {
+        console.error('relay-engine: could not offer owner setup:', error);
+      }
+    }
     if (!(await this.stillRunning(sessionId, turnId, acp))) return; // stopped or steered while its prompt was made
     if (fresh && sent.acknowledge) conn.transaction(() => forgetContext(conn, sessionId));
     const end = stallOf(place, await acp.prompt(sent.prompt, 'owner', turnId));

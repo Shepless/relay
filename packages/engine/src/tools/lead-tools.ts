@@ -3,18 +3,20 @@
 // history, and the host's agents as it last pushed them. Each answers through the store, procedure or snapshot that already owns its data; the owner's
 // next message settles its open questions and runs the approval cards it approved. `assembleLeadTools` composes every Lead tool.
 import { computeSliceWaves, findingAreaOf, isId, LIFECYCLE_STATES, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RecordKind, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
-import { ItemPayloads, RoadmapStore, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { ItemPayloads, readOnboarding, RoadmapStore, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import type { RoadmapChange } from '../acp/stream';
 import { canReadProjectOwners, ownerReadTool } from './owner-read';
+import { draftOwners } from '../guardrails/draft';
+import { settingsHandlers } from '../views/settings-handlers';
 import { readGuide } from '../guardrails/guides';
 import type { Worktrees } from '../git/worktrees';
 import { cdpBrowserDriver } from '../visual-qa/cdp';
 import { runVisualQa } from '../visual-qa/runner';
 import type { BrowserDriver, TintAttr, ViewportName, VisualQaRequest } from '../visual-qa/types';
 import { ChatReads, searchChat } from '../views/chat-reads';
-import { settleCards, supersedeOpenQuestions } from '../views/chat-queue';
+import { OPEN_QUESTION, settleCards, supersedeOpenQuestions } from '../views/chat-queue';
 import { tookOverFrom } from '../views/handover-cutover';
 import { planSource, quickTasksSource, roadmapMilestone, roadmapPlan } from '../views/plan';
 import { projectHandlers, releasesSource } from '../views/project-handlers';
@@ -25,7 +27,7 @@ import type { CheckJobs } from '../pipeline/remote';
 import type { RemoteCapture, RemoteJobs } from '../pipeline/remote-jobs';
 import { readActiveDispatches } from './active-dispatches';
 import { composeTools, type ToolParts } from './actions';
-import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
+import { approvalTools, executeApproval, offerOwners, type ApprovalsRun } from './approval-tools';
 import { externalTools } from './external-tools';
 import { hostTools } from './host-tools';
 import { workTools } from './work-tools';
@@ -91,7 +93,7 @@ const REACHES = `WITH RECURSIVE reach(id) AS (SELECT value FROM json_each(?1)
 /** The owner's messages in turn `?`, through `items_turn`. */
 const TURN_MESSAGES = "SELECT id, ordinal FROM items WHERE turn_id = ? AND kind = 'user_message' ORDER BY ordinal";
 /** Whether turn `?` is an owner turn (not a system wake or compaction). */
-const OWNER_TURN = "SELECT 1 AS yes FROM turns WHERE id = ? AND source IN ('owner', 'steer', 'retry', 'user')";
+const OWNER_TURN = "SELECT created_at AS queuedAt FROM turns WHERE id = ? AND source IN ('owner', 'steer', 'retry', 'user')";
 
 /** `deps` as `slice` `save` takes it: absent, or a list of distinct slice ids. */
 function depsOf({ deps }: Args): string[] | undefined {
@@ -746,6 +748,26 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
         return { milestoneId: saved.milestoneId, slices, parallelism: saved.parallelism };
       },
     },
+  };
+}
+
+/** A delayed onboarding completion must not turn its own queued brief into an invitation.
+ * Cache only a verified empty commit, so the first commit with code becomes eligible. */
+export function ownerInvitation(conn: SqlConnection, blobs: BlobStore, repo: string, now: () => number) {
+  let emptyBase: string | undefined;
+  return async (sessionId: string, turnId: number) => {
+    const { state } = readOnboarding(conn);
+    if (state.completedAt === null || 'ownersInvitedItemId' in state) return;
+    const turn = conn.prepare(OWNER_TURN).get(turnId);
+    if (!turn || Number(turn['queuedAt']) < state.completedAt ||
+        !conn.prepare(`SELECT 1 FROM project_settings WHERE id = 1 AND owners_configured = 0
+          AND NOT EXISTS (SELECT 1 FROM items i WHERE i.session_id = ? AND i.hidden = 0 AND ${OPEN_QUESTION})`).get(sessionId)) return;
+
+    const target = await settingsHandlers(conn, repo)['roadmap.rules']({ op: 'owners' });
+    if (!('configured' in target) || target.configured || !target.base || target.base === emptyBase) return;
+    const { hasCode } = await draftOwners(repo, target.base);
+    if (hasCode === false) emptyBase = target.base;
+    if (hasCode) offerOwners({ conn, blobs, now }, sessionId, turnId);
   };
 }
 

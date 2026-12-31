@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { inviteOwners } from '../acp/invitation';
 import { hasCheckAlert } from '../efficiency/check-health';
 import { checkedBuckets, type CleanupBucket } from '../files/cleanup';
 import { checkedPaths } from '../files/store';
@@ -18,6 +19,7 @@ import { ProcessGroup } from '../pipeline/run-command';
 import { acceptancePlan, currentDecision, type ExpectedHold } from '../pipeline/runner';
 import { RuntimeStore } from '../pipeline/runtime';
 import { ReleaseStore } from '../release/store';
+import { OPEN_QUESTION } from '../views/chat-queue';
 import { assertDeletableChats } from '../views/chat-writes';
 import { settingsHandlers } from '../views/settings-handlers';
 import { projectHandlers } from '../views/project-handlers';
@@ -151,9 +153,9 @@ const ATTACHMENTS = 'SELECT count(*) AS n FROM record_attachments WHERE path IN 
 const CHAT_TITLES = "SELECT id, coalesce(nullif(title, ''), agent_name) AS title FROM sessions WHERE id IN (SELECT value FROM json_each(?))";
 /** The turn chat `?1` is taking as an approval runs: what the approval changed is shown in it. */
 const TAKING = "SELECT id FROM turns WHERE session_id = ? AND state = 'running' ORDER BY id DESC LIMIT 1";
-/** A roadmap card in the chat's timeline, keyed apart from the turn stream's own; its payload is written next. */
-const ADD_ROADMAP_ITEM = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, created_at, updated_at)
-  VALUES (?1, ?2, ?3, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'roadmap_changes', ?4, ?4) RETURNING id`;
+/** A card in the chat's timeline, keyed apart from the turn stream's own; its payload is written next. */
+const ADD_CHAT_ITEM = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, created_at, updated_at)
+  VALUES (?1, ?2, ?3, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), ?5, ?4, ?4) RETURNING id`;
 const BUSY = "SELECT count(*) AS n FROM slices WHERE state IN ('queued', 'active')";
 /** How much of a command's output is kept, from its end, and how long it may run. */
 const OUTPUT_TAIL = 8000;
@@ -255,12 +257,25 @@ function existingWaitTitle({ conn, blobs }: Pick<ApprovalPlaces, 'conn' | 'blobs
   return undefined;
 }
 
+/** The first proposal and the automatic invitation share one project receipt. The stream's
+ * normal post opens its own transactions, so use the same timeline insert as approval results. */
+export function offerOwners(
+  { conn, blobs, now = Date.now }: Pick<ApprovalPlaces, 'conn' | 'blobs' | 'now'>,
+  sessionId: string, turnId: number, proposal?: Readonly<Record<string, unknown>>,
+): boolean {
+  return inviteOwners(conn, sessionId, turnId, (question) => {
+    const id = Number(conn.prepare(ADD_CHAT_ITEM).get(sessionId, turnId, `question:${turnId}:owners`, now(), 'question')!['id']);
+    new ItemPayloads(conn, blobs, now).writeWithin(id, JSON.stringify(proposal ?? question));
+    return id;
+  });
+}
+
 /**
  * Puts `card` to the owner as an approval question in the caller's chat turn, as `ask_user` does: the chat waits on them once the
  * turn ends, not while Lead is still replying. What runs on approval is kept on the card (`approval`), which the chat never shows.
  */
 function approvalCard(
-  places: Pick<ApprovalPlaces, 'post' | 'conn' | 'blobs'>,
+  places: Pick<ApprovalPlaces, 'post' | 'conn' | 'blobs' | 'now'>,
   caller: ToolCaller,
   card: CardSpec & { readonly key: ApprovalKey; readonly args: Args },
 ): { awaitingOwner: true; card: string; next: string } {
@@ -271,12 +286,29 @@ function approvalCard(
   const waiting = (question: string) => ({ awaitingOwner: true as const, card: question, next: 'End your turn now: the action runs only if the owner clicks to approve it.' });
   const existing = binding && existingWaitTitle(places, binding, approval);
   if (existing !== undefined) return waiting(existing);
-  const posted = places.post(caller.sessionId, {
+  // A tool can ask later in the same reply that opened the invitation. Do not mark
+  // its action as posted or approved, or let an answer to setup authorize it.
+  const proposing = keyOf(key) === 'project.save_owners';
+  const pending = places.conn.prepare(`SELECT json_extract(i.payload_json, '$.title') AS title
+    FROM project_settings p JOIN items i INDEXED BY items_open_questions ON i.session_id = ?
+    WHERE p.id = 1 AND i.hidden = 0 AND ${OPEN_QUESTION}
+      AND (i.id = json_extract(p.onboarding_state_json, '$.ownersInvitedItemId')
+        OR (? AND p.owners_configured = 0))
+    ORDER BY i.ordinal LIMIT 1`).get(caller.sessionId, Number(proposing));
+  if (pending) return {
+    awaitingOwner: true, card: String(pending['title']),
+    next: 'Another card is still open. No new approval was requested. End this turn and ask for approval after the owner replies.',
+  };
+  const update = {
     sessionUpdate: 'question', title, questionKind: 'approval', state: 'open', answer: null,
     options: [{ id: '1', label: approveLabel }, { id: '2', label: CANCEL }],
     ...(binding ? { binding } : {}), approval,
-  });
-  if (!posted) throw new Error(`${labelOf(card.key)} is only for a chat turn under way`);
+  };
+  if (proposing) {
+    const turn = places.conn.prepare(TAKING).get(caller.sessionId);
+    if (turn && offerOwners(places, caller.sessionId, Number(turn['id']), update)) return waiting(title);
+  }
+  if (!places.post(caller.sessionId, update)) throw new Error(`${labelOf(card.key)} is only for a chat turn under way`);
   return waiting(title);
 }
 
@@ -443,7 +475,7 @@ async function removeMilestone(places: ApprovalPlaces, project: ReturnType<typeo
   await project['roadmap.remove']({ target: 'milestone', milestoneId: id }, revision);
   const itemId = conn.transaction(() => {
     const turn = conn.prepare(TAKING).get(sessionId) as { id: number } | undefined;
-    return (conn.prepare(ADD_ROADMAP_ITEM).get(sessionId, turn?.id ?? null, `roadmap_changes:approval:${id}`, now()) as { id: number }).id;
+    return (conn.prepare(ADD_CHAT_ITEM).get(sessionId, turn?.id ?? null, `roadmap_changes:approval:${id}`, now(), 'roadmap_changes') as { id: number }).id;
   });
   const payload = {
     sessionUpdate: 'roadmap_changes',

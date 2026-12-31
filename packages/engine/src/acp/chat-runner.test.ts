@@ -1,13 +1,15 @@
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type EngineToServer, type SessionId, type Subscription } from '@relay-v3/contract';
-import { EngineeringStandardsStore, OwnersStore, migrate, openConnection, PROJECT_MIGRATIONS } from '@relay-v3/storage';
+import { EngineeringStandardsStore, OwnersStore, readOnboarding, migrate, openConnection, PROJECT_MIGRATIONS } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { ChatRunner, defaultLeadRoute, ToolServer } from '../index';
 import type { promptAssembler } from '../files/prompt';
+import { commit, tempRepo } from '../git/fixture';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
-import { executeApproval } from '../tools/approval-tools';
+import { composeTools } from '../tools/actions';
+import { approvalTools, executeApproval } from '../tools/approval-tools';
 import { hostTools } from '../tools/host-tools';
 import { HostBridge } from '../tools/preview';
 import { ChatQueue } from '../views/chat-queue';
@@ -103,21 +105,24 @@ function runners(
 
 type Engine = ReturnType<typeof testEngine>;
 
+function approvals({ conn, blobs, session }: Engine, repoDir: string) {
+  return {
+    conn, blobs, bridge: new HostBridge(() => undefined), projectId: 'p1', repoDir, recordsDir: join(repoDir, 'records'), pipeline: {} as never,
+    post: () => false, snapshots: () => session.snapshots,
+  };
+}
+
 /**
  * A chat runner on `spawn` over an engine's database, as `main.ts` starts one (running
  * approved cards' commands in `repoDir` when given); `engine` is read once it runs.
  */
 function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], repoDir?: string, leases?: LeaseClient, assemble?: Parameters<typeof promptAssembler>[1], externalMcp?: ExternalMcp, now: () => number = () => 42): ChatRunner {
-  const approvals = (dir: string) => ({
-    conn, blobs, bridge: new HostBridge(() => undefined), projectId: 'p1', repoDir: dir, recordsDir: `${dir}/records`, pipeline: {} as never,
-    post: () => false, snapshots: () => engine().session.snapshots,
-  });
   return new ChatRunner({
-    ...(repoDir ? { executeApproval: (sessionId: string, only?: ReadonlySet<number>) => executeApproval(approvals(repoDir), sessionId, only) } : {}),
+    ...(repoDir ? { executeApproval: (sessionId: string, only?: ReadonlySet<number>) => executeApproval(approvals(engine(), repoDir), sessionId, only) } : {}),
     ...(leases ? { leases } : {}),
     ...(externalMcp ? { externalMcp } : {}),
     ...(assemble ? { assemble } : {}),
-    conn, blobs, spawn, cwd: '/project', now, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
+    conn, blobs, spawn, cwd: repoDir ?? '/project', now, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
     secrets: () => engine().session.snapshots.secrets ?? {},
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     defaultRoute: () => defaultLeadRoute(engine().session.snapshots),
@@ -192,9 +197,9 @@ test('an owner message runs live in the chat\'s ACP session, streaming each item
   expect(live.calls).toHaveLength(1); // the same runner answered both
 });
 
-test('an approved command_run tells Lead only the command, its exit code and its stdout and stderr apart, never its card, alone or beside the turn\'s other answers', async () => {
-  const repoDir = mkdtempSync(join(tmpdir(), 'relay-command-'));
-  made.push({ remove: () => rmSync(repoDir, { recursive: true, force: true }) });
+test('existing-project-one-time-prompt waits for approvals and an approved command_run tells Lead only the command, its exit code and its stdout and stderr apart, never its card, alone or beside the turn\'s other answers', async () => {
+  const { repo: repoDir, cleanup } = tempRepo();
+  made.push({ remove: cleanup });
   const big = 'x'.repeat(5000); // over the 4 KB a payload keeps inline, so the run card's payload goes to blobs/
   const command = `printf ${big}; echo; echo warned >&2`;
   const card = (summary: string, run: string) => ({
@@ -214,6 +219,7 @@ test('an approved command_run tells Lead only the command, its exit code and its
 
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text: 'Check the build' });
   await engine.runner.sent(engine.lead);
+  await rpc(engine, 'project.onboarding', { op: 'complete' });
   const answers = { [build.title]: 'Run command', [wipe.title]: 'Cancel', 'Which branch?': 'main', 'Which branch?.files': 'uploads/branches.txt' };
   await rpc(engine, 'chat.send', { kind: 'answer', sessionId: engine.lead, answers });
   await engine.runner.sent(engine.lead);
@@ -224,10 +230,61 @@ test('an approved command_run tells Lead only the command, its exit code and its
     `The owner approved, and Relay ran:\n- command_run: \`${command}\` exited 0:\nstdout:\n${big}\nstderr:\nwarned\n\n${wipe.title}\nAnswer: Cancel\n\nWhich branch?\nAnswer: main\nFiles attached:\nuploads/branches.txt`,
   ]);
 
+  const say = async (text: string) => {
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text });
+    await engine.runner.sent(engine.lead);
+  };
+  await say('Keep the approval open');
+  expect(readOnboarding(engine.conn).state).not.toHaveProperty('ownersInvitedItemId');
+
   // Approved alone, the run is all Lead is told.
   await rpc(engine, 'chat.send', { kind: 'answer', sessionId: engine.lead, answers: { [again.title]: 'Run command' } });
   await engine.runner.sent(engine.lead);
-  expect(live.prompts[2]).toBe(`The owner approved, and Relay ran:\n- command_run: \`printf ${big}\` exited 0:\n${big}`);
+  expect(live.prompts[3]).toBe(`The owner approved, and Relay ran:\n- command_run: \`printf ${big}\` exited 0:\n${big}`);
+
+  await wakeDelivery(engine.conn, new ChatQueue(engine.conn, engine.blobs, () => 42), engine.runner)(engine.lead, 'You have 1 new message');
+  await engine.runner.sent(engine.lead);
+  expect(readOnboarding(engine.conn).state).not.toHaveProperty('ownersInvitedItemId');
+  await say('Continue');
+  const offers = engine.conn.prepare("SELECT id, json_extract(payload_json, '$.title') AS title, json_extract(payload_json, '$.state') AS state FROM items WHERE item_key LIKE 'question:%:owners'");
+  const offer = offers.get()!;
+  expect(readOnboarding(engine.conn).state).toMatchObject({ ownersInvitedItemId: offer.id });
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId: engine.lead, answers: { [String(offer.title)]: 'No thanks' } });
+  await engine.runner.sent(engine.lead);
+  await say('Carry on');
+  expect(offers.all()).toEqual([{ ...offer, state: 'answered' }]);
+  expect(new OwnersStore(engine.conn).read().configured).toBe(false);
+});
+
+test('an onboarding proposal consumes the invitation even when completion arrives after the proposal and the owner declines', async () => {
+  const { repo, cleanup } = tempRepo();
+  made.push({ remove: cleanup });
+  const base = commit(repo, { 'src/io.ts': 'open(file)' });
+  const rows = [{ id: 'io', job: 'File access', paths: ['src/'], protectedPatterns: ['open('], pureRoots: [] }];
+  const live = runners(async () => {
+    if (live.prompts.length === 1) {
+      const tools = composeTools(approvalTools({ ...approvals(engine, repo), post: engine.runner.post.bind(engine.runner) }));
+      const caller = { role: 'lead', sessionId: engine.lead, dispatchId: null } as const;
+      await tools.project!({ action: 'save_owners', expectedRev: 0, base, rows }, caller);
+      await tools.command_run!({ command: 'pwd', summary: 'Check the directory' }, caller);
+    }
+    return { stopReason: 'end_turn' };
+  });
+  const engine = await liveEngine(live.spawn, 'opus', repo);
+  const sessionId = engine.lead;
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Start here' });
+  await engine.runner.sent(sessionId);
+  const cards = engine.conn.prepare("SELECT id, json_extract(payload_json, '$.title') AS title FROM items WHERE kind = 'question'");
+  const proposal = cards.get()!;
+  expect(proposal.title).toContain(base);
+  await rpc(engine, 'project.onboarding', { op: 'complete' });
+  expect(readOnboarding(engine.conn).state).toMatchObject({ ownersInvitedItemId: proposal.id });
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId, answers: { [String(proposal.title)]: 'Cancel' } });
+  await engine.runner.sent(sessionId);
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Continue' });
+  await engine.runner.sent(sessionId);
+  expect(cards.all()).toEqual([proposal]);
+  expect(new OwnersStore(engine.conn).read().configured).toBe(false);
 });
 
 test('an agent chat reuses its live runner across turns and ACP permissions auto-approve', async () => {
