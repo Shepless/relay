@@ -65,7 +65,11 @@ export async function prepareRunWorkspace(home: string, input: WorkspaceInput, o
   // A git command that had to be killed leaves its lock behind; no other job is in this folder now.
   await rm(join(dir, '.git', 'index.lock'), { force: true });
   if (bundle) await unpackBundle(dir, { ...bundle, ref: JOB_REF(jobId), tip: inputCommit }, signal);
-  await runGit(dir, ['checkout', '--quiet', '--force', '--detach', inputCommit], signal);
+  // Bundles carry LFS pointers, and the worker has no LFS remote to fetch their contents from.
+  await runGit(dir, [
+    '-c', 'filter.lfs.smudge=', '-c', 'filter.lfs.process=', '-c', 'filter.lfs.required=false',
+    'checkout', '--quiet', '--force', '--detach', inputCommit,
+  ], signal);
   // The files the runner placed stay: they are untracked, and a current stamp would not place them again. Kept with ignore
   // rules, not pathspec excludes: git removes an untracked parent folder whole without testing excludes inside it.
   await runGit(dir, ['clean', '-fd', '--quiet', ...setup.localFiles.flatMap((path) => ['-e', keptPattern(path)])], signal);

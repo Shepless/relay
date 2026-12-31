@@ -72,6 +72,15 @@ test('checks out the exact commit, places the local files, and sets up again onl
   await checkpointWorkspace(dir, stampFile);
   await prepareRunWorkspace(home, { runId, jobId: jobId(7), inputCommit: mine, setup: { ...setup, workspaceCommand: 'echo y >> cache.log' }, stagedFilesDir: staged });
   expect(read(dir, 'cache.log')).toBe('x\nx\nx\ny\n');
+
+  // The worker has required LFS filters but no server to fetch the object from.
+  sh(dir, 'config', 'filter.lfs.smudge', 'false');
+  sh(dir, 'config', 'filter.lfs.process', 'false');
+  sh(dir, 'config', 'filter.lfs.required', 'true');
+  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'a'.repeat(64)}\nsize 42\n`;
+  const third = commit(repo, { '.gitattributes': '*.step filter=lfs\n', 'part.step': pointer });
+  await step(8, third, second);
+  expect(read(dir, 'part.step')).toBe(pointer);
 });
 
 test('prepares the machine tools in the project\'s own folder before the workspace command, and keeps them across restarts', async () => {
