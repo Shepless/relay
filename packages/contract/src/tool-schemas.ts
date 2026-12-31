@@ -795,6 +795,9 @@ const ACTION_SETS = {
   files_read: {
     fields: {
       kind: choice(FILE_KINDS, 'Only files of this kind ("list"); none lists every kind.'),
+      ownerId: text('The saved subsystem owner ID ("owner_sites").'),
+      cursor: text('Pass nextCursor unchanged to continue the same owner lookup.'),
+      limit: int('Sites per page (default 50).', 1, 200),
       name: choice(['testing', 'boundaries', 'performance', 'hygiene'], 'The built-in practice guide to read ("guide").'),
       path: text('The Living Doc read ("read_doc"): "docs/x.md".'),
     },
@@ -802,6 +805,7 @@ const ACTION_SETS = {
       list: { does: 'The project\'s files of every kind, with what each is attached to (milestones, slices) and what made it (a trigger, a playbook, Visual QA), and the auto-clean window.', takes: ['kind'] },
       read_doc: { does: 'One Living Doc whole: its title, summary, whether it is always included, and its body.', needs: ['path'] },
       guide: { does: 'Read one built-in engineering practice guide.', needs: ['name'] },
+      owner_sites: { does: 'Find exact matches outside one owner’s paths in this workspace. Remote jobs see their starting snapshot.', needs: ['ownerId'], takes: ['cursor', 'limit'] },
       cleanup_preview: { does: 'What a clean-up would delete now: each bucket\'s file count and bytes, and the auto-clean window in days (null: off). Living Docs and files attached to a milestone or slice that is not archived are never in a bucket.' },
     },
   },
@@ -969,7 +973,7 @@ export const TOOL_SCHEMAS = {
   chat: actionTool('Chats', 'List the project\'s chats, read, send to, steer or stop them, read a step\'s transcript, dismiss what a chat needs, fix or put off the efficiency report\'s Check Health findings, rename, archive or unarchive chats, ask to delete them, or hand the Lead chat over to a fresh one.', ACTION_SETS.chat),
   reminder: actionTool('Reminder', 'Schedule durable one-shot or recurring reminders that persist across restarts and wake this chat when due, list them, cancel one, or clear the sent ones.', ACTION_SETS.reminder),
   remote_workers: actionTool('Worker machines', 'See the remote worker machines (shared by all projects; jobs are balanced across them and this computer automatically), install or sign its AI tools in, re-probe it or read its logs, pause, resume or revoke one, set one up over SSH, approve or deny one asking to join, or ask the owner to issue a pairing code.', ACTION_SETS.remote_workers),
-  files_read: actionTool('Read files', 'List the project\'s files (Living Docs, reports, mock-ups, Visual QA screenshots and uploads) with what each is attached to and what made it, read one Living Doc or practice guide, or preview a clean-up of unlinked files.', ACTION_SETS.files_read),
+  files_read: actionTool('Read files', 'List the project\'s files (Living Docs, reports, mock-ups, Visual QA screenshots and uploads) with what each is attached to and what made it, read one Living Doc or practice guide, find sites outside a subsystem, or preview a clean-up of unlinked files.', ACTION_SETS.files_read),
   files: actionTool('Files', 'Write a Living Doc (plain Markdown agents read on demand, or always), ask the owner to delete project files, or to clean up whole buckets of unlinked or archived ones.', ACTION_SETS.files),
   // Step dispatches of slices, playbooks, A/B tests and releases
   worker_read: tool('Read worker', 'Read any step dispatch of this project, read-only: a slice, playbook, A/B test or release step, or a past worker\'s (its route, outcome, findings, transcript most recent last, and newest check runs). '

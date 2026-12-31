@@ -13,6 +13,8 @@ import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { readGuide } from '../guardrails/guides';
+import { JobCaller } from '../pipeline/remote';
+import { settingsHandlers } from '../views/settings-handlers';
 import { ReminderEngine } from '../pipeline/reminders';
 import { ProjectIntegrationsStore } from '../integrations/registry';
 import { projectSources } from '../integrations/sources';
@@ -340,6 +342,7 @@ function leadParity() {
   const snapshots: Snapshots = { workflows: { workflows: [RESEARCH], catalog: [] }, quota: { subscriptions: [{ id: 'work', label: 'Work', options: [] } as never] }, config: null };
   const blobs = new BlobStore(join(root, 'blobs'));
   const recordsDir = join(root, 'records');
+  const rules = settingsHandlers(conn, repo)['roadmap.rules'];
   const assembled = assembleLeadTools({
     reminders: new ReminderEngine({ conn, blobs, now: () => 42 }),
     // the background starter is `architecture.act` `analyze`, reached from the engine itself
@@ -353,7 +356,9 @@ function leadParity() {
     },
     conn, blobs, repoDir: repo, recordsDir, post: approve, snapshots: () => snapshots,
     now: () => 42, bridge, projectId: 'p1',
-    procedures: { answer: (name, input) => (reached.push({ name, input }), Promise.resolve((PROCEDURE_OUTPUT[name] ?? { ok: true }) as never)) },
+    procedures: { answer: (name, input) => name === 'roadmap.rules'
+      ? Promise.resolve(rules(RPC_CATALOG['roadmap.rules'].input.parse(input))) as never
+      : (reached.push({ name, input }), Promise.resolve((PROCEDURE_OUTPUT[name] ?? { ok: true }) as never)) },
     worktrees: { remove: () => Promise.resolve(), toolsEnv: () => Promise.resolve({}) },
   });
   // as main.ts serves them: every Lead tool, and the verdict
@@ -604,6 +609,41 @@ const PLAN: readonly Plan[] = [
       expect(output.parse(await p.call('project', { action: 'owners' }))).toEqual(saved);
       expect(input.safeParse({ op: 'draftOwners', rows: proposal.rows }).ok).toBe(false);
       await expect(p.call('project', { action: 'draft_owners', rows: [] })).rejects.toThrow();
+    },
+  },
+  {
+    tool: 'files_read',
+    calls: ({ conn, repo }) => {
+      writeFileSync(join(repo, 'client.ts'), 'db.write(a)\n  db.write(b)');
+      return [{ action: 'owner_sites', ownerId: new OwnersStore(conn).read().rows[0]!.id, limit: 1 }];
+    },
+    proves: async ([answer], { conn, repo, call, server }) => {
+      const { input, output } = RPC_CATALOG['roadmap.rules'];
+      const first = output.parse(answer);
+      if (!('sites' in first) || !first.nextCursor) throw new Error('Missing first owner page');
+      const site = { path: 'client.ts', pattern: 'db.write(' };
+      expect(first).toMatchObject({ paths: ['src/'], total: 2, sites: [{ ...site, line: 1, column: 1 }] });
+      const id = new OwnersStore(conn).read().rows[0]!.id;
+      const args = { action: 'owner_sites', ownerId: id, cursor: first.nextCursor };
+      const next = await call('files_read', args);
+      expect(output.parse(next)).toEqual({ ...first, sites: [{ ...site, line: 2, column: 3 }], nextCursor: null });
+      expect(input.safeParse({ op: 'lookupOwner', id, root: repo }).ok).toBe(false);
+      const job = new JobCaller(WORKER, DISPATCH as never, { preTurnHead: sh(repo, 'rev-parse', 'HEAD'), path: repo }, false);
+      const token = server.grant(job);
+      expect(await server.call(token, 'files_read', args)).toEqual({ ok: true, value: next });
+      expect(await server.call(token, 'files_read', { ...args, root: repo })).toMatchObject({ ok: false });
+      const chat = server.grant({ role: 'chat', sessionId: CHAT, dispatchId: null });
+      const read = { action: 'owner_sites', ownerId: id };
+      expect(await server.call(chat, 'files_read', read)).toMatchObject({ ok: false, error: 'No authorized workspace for owner lookup' });
+      const pair = tempRepo();
+      cleanups.push(pair.cleanup);
+      writeFileSync(join(pair.repo, 'paired.ts'), 'db.write(c)');
+      conn.prepare('INSERT INTO worktree_sessions (session_id, created_at) VALUES (?, 1)').run(CHAT);
+      conn.prepare("INSERT INTO worktrees (id, kind, path, branch, base_commit, state, created_at) VALUES (?, 'build', ?, 'pair/test', ?, 'active', 1)")
+        .run('pair-' + CHAT, pair.repo, sh(pair.repo, 'rev-parse', 'HEAD'));
+      expect(await server.call(chat, 'files_read', read)).toMatchObject({ ok: true, value: { total: 1, sites: [{ path: 'paired.ts' }] } });
+      writeFileSync(join(repo, 'client.ts'), 'db.write(c)');
+      await expect(call('files_read', args)).rejects.toThrow(/Stale owner cursor/);
     },
   },
   {

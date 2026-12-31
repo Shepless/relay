@@ -1,8 +1,10 @@
 import { GLOBAL_PROCEDURES } from './global';
 import { ENGINEERING_LIMITS, engineeringStandards, subsystemOwners } from '../engineering';
 import { limited } from '../environment';
-import { anyOf, array, boolean, discriminated, literal, nullable, object, oneOf, optional, refine, string } from '../schema';
+import { anyOf, array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string } from '../schema';
 import { attachmentNote, count, done, lifecycleState, limit, milestoneId, name, procedure, recordAttachment, recordPath, signOffDetail, sliceHold, sliceId, sliceOrMilestone, timestamp, toMilestone, toSlice, workKey } from './common';
+
+const ownerCursor = refine(name, value => /^[a-f0-9]{64}:[1-9]\d{0,14}$/.test(value) ? null : 'Invalid owner cursor');
 
 // Validate the saved definitions with the same limits as drafts, excluding server observations.
 const savedOwners = refine(limited(object({
@@ -157,9 +159,16 @@ export const ROADMAP_PROCEDURES = {
       object({ op: literal('saveStandards'), expectedRev: count, rows: engineeringStandards }),
       object({ op: literal('owners') }),
       object({ op: literal('draftOwners') }),
+      object({ op: literal('lookupOwner'), id: refine(name, id => id.length <= 64 ? null : 'Invalid owner ID'),
+        cursor: optional(ownerCursor), limit: optional(number({ integer: true, min: 1, max: 200 })) }),
     ),
     anyOf(
       GLOBAL_PROCEDURES['global.rules'].output,
+      object({
+        paths: limited(name, ENGINEERING_LIMITS.paths),
+        sites: limited(object({ path: name, pattern: name, line: limit, column: limit }), 200),
+        total: count, snapshot: name, nextCursor: nullable(ownerCursor),
+      }),
       object({ configured: boolean(), rev: count, base: nullable(name), rows: savedOwners }),
       refine(object({ hasCode: nullable(boolean()), rows: subsystemOwners, error: optional(name) }), draft =>
         (draft.hasCode === null) === (draft.error !== undefined) && (draft.hasCode || !draft.rows.length)

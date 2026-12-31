@@ -3,6 +3,7 @@ import { DIFF_LIMITS, normalizeProjectChecks, renderEngineeringStandards, type C
 import { EngineeringStandardsStore, OwnersStore, readProjectChecks, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
 import { probeGitHub, refused, repoOf, runCommand, type RunCommand } from '../git/github';
 import { syncOpenPrStates, type MergedPullRequests, type PrSync } from '../git/milestone-branch';
+import { lookupOwner } from '../guardrails/lookup';
 import { draftOwners } from '../guardrails/draft';
 import { currentBranch, gitStatus } from '../git/git';
 import { checkoutMismatch, validateTargetBranch } from '../git/target-branch';
@@ -55,6 +56,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   pipeline?: { syncPullRequests(alwaysFastForward: boolean): Promise<PrSync> } | ((merged: MergedPullRequests) => void)): SettingsProcedures {
   const standards = new EngineeringStandardsStore(conn, 'project');
   const owners = new OwnersStore(conn);
+  const lookupSignal = check?.signal ? { signal: check.signal } : {};
   const ownerTarget = async () => {
     if (repoDir === undefined) return null;
     const branch = releaseSettings().targetBranch;
@@ -119,6 +121,11 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   };
   return {
     'roadmap.rules': async (input) => {
+      if (input.op === 'lookupOwner') {
+        if (!repoDir) throw new Error('No repository available for owner lookup');
+        const { id, op: _op, ...page } = input;
+        return lookupOwner(repoDir, owners.read(), id, { ...page, ...lookupSignal });
+      }
       if (input.op === 'owners') {
         const saved = owners.read();
         return { ...saved, base: saved.base ?? await ownerTarget() };

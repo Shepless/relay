@@ -7,6 +7,8 @@ import { ItemPayloads, RoadmapStore, sweepOrphanBlobs, type BlobStore, type SqlC
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import type { RoadmapChange } from '../acp/stream';
+import { primarySource } from '../acp/chat-runner';
+import { ownerReadTool } from './owner-read';
 import { readGuide } from '../guardrails/guides';
 import type { Worktrees } from '../git/worktrees';
 import { cdpBrowserDriver } from '../visual-qa/cdp';
@@ -45,10 +47,10 @@ import { workerReadTool } from './worker-read';
 const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'pipeline.runWorkflow', 'pipeline.abTest', 'release.decide', 'release.cut', 'release.editNotes', 'release.setVersion', 'release.landMilestone', 'release.pullRequests',
   'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead',
   'chat.list', 'chat.item', 'chat.transcript', 'chat.itemBlob', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update',
-  'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete', 'files.cleanup', 'files.settings', 'git.diff', 'pipeline.dispatchHandoff',
+  'roadmap.rules', 'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete', 'files.cleanup', 'files.settings', 'git.diff', 'pipeline.dispatchHandoff',
   'architecture.get', 'architecture.act', 'roadmap.promote', 'roadmap.archiveSlice', 'git.workspace', 'work.get', 'work.act', 'external.items', 'external.react'] as const;
 type Procedures = Pick<RpcHandlerMap, (typeof PROCEDURES)[number]>;
-type FilesProcedure = 'files.list' | 'files.readDoc' | 'files.saveDoc' | 'files.cleanup' | 'files.settings';
+type FilesProcedure = 'roadmap.rules' | 'files.list' | 'files.readDoc' | 'files.saveDoc' | 'files.cleanup' | 'files.settings';
 /** An item for the turn in flight (`AcpSession.post`), shaped as an ACP `session/update`. */
 type Update = Readonly<Record<string, unknown>> & { readonly sessionUpdate: string };
 
@@ -216,7 +218,7 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
   const roadmap = roadmapTools(conn, places.blobs, places.recordsDir, now, (caller, change) => void places.post(caller.sessionId, change), () => places.snapshots().workflows, procedures);
   return {
     ...roadmap,
-    ...filesTools(procedures),
+    ...filesTools(procedures, places),
     /** Puts the questions to the owner as one card in the chat; the chat waits on them once the turn ends (`ChatRunner.idle`), not while Lead is still replying. */
     ask_user: (args, caller) => {
       const questions = questionsOf(args);
@@ -262,12 +264,20 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
  * Reading the project's files (and what a clean-up would delete) and writing its Living Docs, through the owner's own procedures. A doc saved by its path with a summary or
  * `alwaysInclude` left out keeps the doc's own, so an edit of its body never clears them (a path with no doc yet starts them empty).
  */
-function filesTools(procedures: Pick<Procedures, FilesProcedure>): ToolParts {
+function filesTools(procedures: Pick<Procedures, FilesProcedure>, places: LeadToolPlaces): ToolParts {
+  const scopedRead = ownerReadTool(places);
   return {
     files_read: {
       list: (args) => procedures['files.list'](input('files.list', args)),
       read_doc: (args) => procedures['files.readDoc'](input('files.readDoc', args)),
       guide: (args) => readGuide(text(args, 'name')),
+      owner_sites: (args, caller) => {
+        if (caller.role !== 'lead' || caller.dispatchId !== null || !primarySource(places.conn, caller.sessionId)) {
+          return scopedRead(args, caller);
+        }
+        const { ownerId, ...page } = args;
+        return procedures['roadmap.rules'](input('roadmap.rules', { ...page, op: 'lookupOwner', id: ownerId }));
+      },
       cleanup_preview: async () => {
         const [preview, { retentionDays }] = await Promise.all([procedures['files.cleanup']({ op: 'preview' }), procedures['files.settings']({ op: 'get' })]);
         return { ...preview, retentionDays };
