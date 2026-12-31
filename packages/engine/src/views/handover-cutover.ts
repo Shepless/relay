@@ -6,9 +6,9 @@ import type { RpcOutput } from '@relay-v3/contract';
 import { pairedSessionSql, type SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
 import { payloadOf, type ReadBlob, type stageHandover } from './chat-items';
-import { handoverHealth } from './handover-health';
+import { handoverReadiness } from './handover-health';
 import { snapshotRevision } from './handover-snapshot';
-import { moveLeadWork } from './handover-targets';
+import { LEAD_HISTORY, moveLeadWork, moveQuestions } from './handover-targets';
 
 export type HandoverReason = NonNullable<NonNullable<RpcOutput<'chat.item'>['chat']['handover']>['reason']>;
 
@@ -68,11 +68,11 @@ const PAIRING_LOCKED = `SELECT discarded_at IS NOT NULL AS discarded FROM worktr
   WHERE session_id = ? AND (discarded_at IS NOT NULL OR handed_off_at IS NOT NULL)`;
 const LOCKED = `SELECT phase FROM lead_handover WHERE source = ? AND (phase = 'committed' OR (phase = 'preparing' AND origin_turn_id IS NULL))`;
 
-const DEMOTE = `UPDATE sessions SET is_primary_lead = 0, state = 'closed', archived_at = ?1, ended_at = ?1, updated_at = ?1
+const DEMOTE = `UPDATE sessions SET agent_name = '${LEAD_HISTORY}', is_primary_lead = 0, state = 'closed', archived_at = ?1, ended_at = ?1, updated_at = ?1
   WHERE id = ?2 AND is_primary_lead = 1 AND ended_at IS NULL AND archived_at IS NULL`;
 const SUCCEED = `INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, speed, title, is_primary_lead, draft_text, draft_revision,
     state, created_at, updated_at)
-  SELECT ?1, agent_name, runner_kind, model_id, effort, speed, title, 1, draft_text, draft_revision, 'idle', ?2, ?2 FROM sessions WHERE id = ?3`;
+  SELECT ?1, 'Lead', runner_kind, model_id, effort, speed, title, 1, draft_text, draft_revision, ?4, ?2, ?2 FROM sessions WHERE id = ?3`;
 const TAKE_DRAFT = "UPDATE sessions SET draft_text = '', draft_revision = draft_revision + 1 WHERE id = ?";
 const ADD_BRIEF = `INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
   VALUES (?1, 'lead_handover', 1, 'lead_handover', ?2, ?3, ?3) RETURNING id`;
@@ -121,14 +121,15 @@ function sourceOf(conn: Reader, sessionId: string): Source {
   return source;
 }
 
-function assertStartable(conn: Reader, { sessionId, draftRevision, busy, readBlob, now }: Guards): void {
+function assertStartable(conn: Reader, { sessionId, draftRevision, busy, readBlob, now }: Guards): number[] {
   const source = sourceOf(conn, sessionId);
   const { child, moving } = conn.prepare(OUTSTANDING).get(sessionId) as { child: number; moving: number };
   if (busy() || child === 1 || source.stopped === 1 || source.failures >= PARKED_AFTER) throw new HandoverRefused('busy');
   if (moving === 1) throw new HandoverRefused('changed');
-  const { blockedBy } = handoverHealth(conn, readBlob, sessionId, now);
+  const { health: { blockedBy }, cards } = handoverReadiness(conn, readBlob, sessionId, now);
   if (blockedBy !== null) throw new HandoverRefused(blockedBy);
   if (source.draftRevision !== draftRevision) throw new HandoverRefused('draft_changed');
+  return cards;
 }
 
 /** What a handover is asked with, by the owner's window or by Lead. */
@@ -266,15 +267,16 @@ export interface Cutover extends Guards {
 }
 
 /** The swap itself, every write of it; runs inside the transaction. */
-function swap(conn: Conn, { sessionId: from, successorId: to, requestId, brief, sourceMode, now }: Cutover): void {
+function swap(conn: Conn, { sessionId: from, successorId: to, requestId, brief, sourceMode, now }: Cutover, cards: readonly number[]): void {
   const attempt = conn.prepare(ATTEMPT).get(from) as { startedAt: number };
   // The source goes first: there is only ever one primary.
   if (Number(conn.prepare(DEMOTE).run(now, from).changes) !== 1) throw new HandoverRefused('changed');
-  conn.prepare(SUCCEED).run(to, now, from);
+  conn.prepare(SUCCEED).run(to, now, from, cards.length ? 'needs_user' : 'idle');
   conn.prepare(TAKE_DRAFT).run(from);
   const { id } = conn.prepare(ADD_BRIEF).get(to, brief.payload, now) as { id: number };
   if (brief.blob) conn.prepare(ADD_BRIEF_BLOB).run(id, brief.blob.hash, brief.blob.sizeBytes);
   conn.changed('items', id);
+  if (cards.length) moveQuestions(conn, from, to, cards);
   moveLeadWork(conn, { from, to, since: attempt.startedAt });
   if (Number(conn.prepare(COMMIT).run(from, requestId, now, to, id, sourceMode).changes) !== 1) throw new HandoverRefused('cancelled');
   if ((conn.prepare(ONE_LEAD).get() as { n: number }).n !== 1) throw new Error('The handover did not leave one primary Lead chat');
@@ -294,10 +296,10 @@ export function commitHandover(conn: SqlConnection, cutover: Cutover): 'committe
     return conn.transaction(() => {
       const attempt = conn.prepare(ATTEMPT).get(cutover.sessionId) as { request: string; phase: string } | undefined;
       if (attempt?.request !== cutover.requestId || attempt.phase !== 'preparing') throw new HandoverRefused('cancelled');
-      assertStartable(conn, cutover);
+      const cards = assertStartable(conn, cutover);
       if (conversationMark(conn, cutover.sessionId) !== cutover.mark) throw new HandoverRefused('changed');
       if (snapshotRevision(conn, cutover.sessionId) !== cutover.revision) return 'stale';
-      swap(conn, cutover);
+      swap(conn, cutover, cards);
       return 'committed';
     });
   } finally {

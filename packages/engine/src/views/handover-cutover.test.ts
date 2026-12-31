@@ -1,4 +1,4 @@
-import { BlobStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, ItemPayloads, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -74,12 +74,15 @@ const all = (conn: SqlConnection, sql: string): unknown[] => conn.db.prepare(sql
 
 test('the commit swaps the chats and moves every live address, leaving history behind', () => {
   const p = project();
+  p.conn.db.exec(`CREATE TEMP TRIGGER watch_successor AFTER INSERT ON sessions BEGIN
+    INSERT INTO lead_watch (kind, work_key, session_id) VALUES ('review', 'rev', new.id);
+  END`);
   expect(commitHandover(p.conn, prepared(p, A, B, 'r1'))).toBe('committed');
 
-  expect(all(p.conn, `SELECT id, is_primary_lead AS lead, state, ended_at AS ended, archived_at AS archived, draft_text AS draft, draft_revision AS rev,
+  expect(all(p.conn, `SELECT id, agent_name AS agent, is_primary_lead AS lead, state, ended_at AS ended, archived_at AS archived, draft_text AS draft, draft_revision AS rev,
       runner_kind AS runner, model_id AS model, effort, speed, external_thread_id AS thread FROM sessions ORDER BY id`)).toEqual([
-    { id: A, lead: 0, state: 'closed', ended: 100, archived: 100, draft: '', rev: 4, runner: 'claude', model: 'opus', effort: 'high', speed: 'fast', thread: 'thread-a' },
-    { id: B, lead: 1, state: 'idle', ended: null, archived: null, draft: 'unsent', rev: 3, runner: 'claude', model: 'opus', effort: 'high', speed: 'fast', thread: null },
+    { id: A, agent: 'Lead history', lead: 0, state: 'closed', ended: 100, archived: 100, draft: '', rev: 4, runner: 'claude', model: 'opus', effort: 'high', speed: 'fast', thread: 'thread-a' },
+    { id: B, agent: 'Lead', lead: 1, state: 'idle', ended: null, archived: null, draft: 'unsent', rev: 3, runner: 'claude', model: 'opus', effort: 'high', speed: 'fast', thread: null },
   ]);
   expect(all(p.conn, `SELECT item_key AS key, ordinal FROM items WHERE session_id = '${B}' ORDER BY ordinal`)).toEqual([
     { key: 'lead_handover', ordinal: 1 }, { key: 'playbook:play', ordinal: 2 }, { key: 'abtest:trial', ordinal: 3 }, { key: 'architecture:rev', ordinal: 4 },
@@ -90,7 +93,9 @@ test('the commit swaps the chats and moves every live address, leaving history b
     .toEqual([{ id: 'gone', chat: A, at: 1 }, { id: 'live', chat: B, at: 1 }]);
   expect(all(p.conn, 'SELECT id, lead_session_id AS chat FROM runs ORDER BY id'))
     .toEqual([{ id: 'old', chat: A }, { id: 'play', chat: B }, { id: 'trial', chat: B }]);
-  expect(all(p.conn, 'SELECT DISTINCT session_id AS chat FROM lead_watch')).toEqual([{ chat: B }]);
+  expect(all(p.conn, 'SELECT kind, work_key, session_id AS chat FROM lead_watch ORDER BY kind')).toEqual([
+    { kind: 'landing', work_key: 'land', chat: B }, { kind: 'review', work_key: 'rev', chat: B },
+  ]);
   expect(all(p.conn, 'SELECT id, session_id AS chat, due_at AS due, fire_count AS fired FROM chat_reminders ORDER BY id'))
     .toEqual([{ id: 'off', chat: A, due: null, fired: 1 }, { id: 'on', chat: B, due: 99, fired: 2 }]);
   expect(all(p.conn, 'SELECT body, recipient_session_id AS chat FROM agent_mail ORDER BY id'))
@@ -128,10 +133,20 @@ test.each([
   ['a new message', 'changed', (p: Project) => p.conn.db.exec(
     `INSERT INTO items (session_id, item_key, ordinal, kind, created_at, updated_at) VALUES ('${A}', 'm', 9, 'assistant_message', 1, 1)`)],
   ['a saved draft', 'draft_changed', (p: Project) => p.conn.db.exec('UPDATE sessions SET draft_revision = 9')],
+  ['an answer awaiting execution alongside an open card', 'needs_owner', (p: Project) => p.conn.db.exec(
+    `INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+      VALUES ('${A}', 'question:pending', 6, 'question', '{"state":"answered","approval":{}}', 1, 1)`)],
+  ['a skipped blob approval awaiting execution alongside an open card', 'needs_owner', (p: Project) => {
+    const { id } = p.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, created_at, updated_at)
+      VALUES (?, 'question:pending', 8, 'question', 1, 1) RETURNING id`).get(A) as { id: number };
+    new ItemPayloads(p.conn, p.blobs, () => 10).write(id, JSON.stringify({ state: 'skipped', approval: { note: 'x'.repeat(9000) } }));
+  }],
   ['a queued turn', 'queued', (p: Project) => p.conn.db.exec(
     `INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES ('${A}', 2, 'system', 'queued', 1)`)],
 ])('%s stops the commit', (_what, reason, happen) => {
   const p = project();
+  p.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, 'question:ship', 7, 'question', '{"title":"Ship?","state":"open"}', 1, 1)`).run(A);
   const cutover = prepared(p, A, B, 'r1');
   happen(p);
   const before = dump(p.conn);
@@ -148,20 +163,57 @@ test('live facts that moved are reported stale, writing nothing', () => {
   expect(dump(p.conn)).toEqual(before);
 });
 
-test('a chain A to B to C keeps every link, and no linked chat can be deleted, reopened or written to', () => {
+test('a chain A to B to C keeps linked history read-only and lets the owner answer each transferred card once', () => {
   const p = project();
+  const reads = new ChatReads(p.conn, (hash) => p.blobs.read(hash));
+  p.conn.prepare("UPDATE sessions SET state = 'needs_user' WHERE id = ?").run(A);
+  const payloads = new ItemPayloads(p.conn, p.blobs, () => 10);
+  const add = p.conn.prepare(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, created_at, updated_at)
+    VALUES (?, 1, ?, ?, 'question', 1, 1) RETURNING id`);
+  const question = (add.get(A, 'question:choice', 5) as { id: number }).id;
+  const approval = (add.get(A, 'question:remove', 6) as { id: number }).id;
+  payloads.write(question, JSON.stringify({ title: 'Which view?', state: 'open' }));
+  const card = { title: 'Remove?', questionKind: 'approval', state: 'open', binding: { kind: 'slice', id: 'live' },
+    approval: { tool: 'slice', action: 'remove', args: { note: 'x'.repeat(9000) }, approveLabel: 'Remove' } };
+  const expectBlocked = () => {
+    expect(reads.item(A).chat.handover?.health?.blockedBy).toBe('needs_owner');
+    expect(() => reserveHandover(p.conn, { ...guards(p, A), requestId: 'blocked', previousRequestId: null }))
+      .toThrow(expect.objectContaining({ reason: 'needs_owner' }) as Error);
+  };
+  payloads.write(approval, JSON.stringify(card));
+  p.conn.db.exec("UPDATE runs SET state = 'awaiting_gate' WHERE id = 'play'");
+  expectBlocked();
+  p.conn.db.exec("UPDATE runs SET state = 'running' WHERE id = 'play'");
+  const hide = p.conn.prepare('UPDATE items SET hidden = ? WHERE id = ?');
+  hide.run(1, approval);
+  expectBlocked();
+  hide.run(0, approval);
+  expect(reads.item(A).chat.handover?.health?.blockedBy).toBeNull();
+  p.conn.prepare("INSERT INTO inbox_state (kind, entity_id, occurrence, snoozed_until) VALUES ('approval', ?, '10:2', 500)").run(String(approval));
   commitHandover(p.conn, prepared(p, A, B, 'r1'));
   commitHandover(p.conn, prepared(p, B, C, 'r2'));
 
   expect(all(p.conn, 'SELECT source, target FROM lead_handover ORDER BY source')).toEqual([{ source: A, target: B }, { source: B, target: C }]);
   expect(all(p.conn, `SELECT count(*) AS n FROM slices WHERE queued_by_session_id = '${C}'`)).toEqual([{ n: 1 }]);
   const writes = new ChatWrites(p.conn, new ChatQueue(p.conn, p.blobs, () => 1), () => 1);
+  expect(reads.item(C).chat.state).toBe('waiting');
   for (const chat of [A, B]) {
+    expect(reads.item(chat).chat).toMatchObject({ role: 'Lead history', done: true, isPrimaryLead: false });
     expect(() => assertDeletableChats(p.conn, [chat])).toThrow('kept as history');
     expect(() => writes.open({ kind: 'resume', sessionId: chat as never, mode: 'resume' })).toThrow('only be read');
     expect(() => writes.update({ set: 'archived', sessionId: chat as never, archived: false })).toThrow('only be read');
     expect(() => writes.send({ kind: 'message', sessionId: chat as never, text: 'late' })).toThrow('only be read');
   }
+  expect(all(p.conn, `SELECT id, session_id, turn_id, revision FROM items WHERE kind = 'question' ORDER BY ordinal`))
+    .toEqual([question, approval].map((id) => ({ id, session_id: C, turn_id: 1, revision: 2 })));
+  expect(all(p.conn, `SELECT snoozed_until FROM inbox_state AS s JOIN items AS i ON s.entity_id = CAST(i.id AS TEXT)
+    JOIN item_blobs AS b ON b.item_id = i.id WHERE s.occurrence = i.updated_at || ':' || i.revision`)).toEqual([{ snoozed_until: 500 }]);
+  expect(JSON.parse(payloads.read(approval) ?? 'null')).toEqual(card);
+  const answer = { kind: 'answer', sessionId: C as never, cardIds: [question, approval], answers: { 'Which view?': 'Work', 'Remove?': 'Remove' } } as const;
+  writes.send(answer);
+  expect(() => writes.send(answer)).toThrow('no longer open');
+  expect(all(p.conn, "SELECT state FROM turns WHERE source = 'answer'")).toEqual([{ state: 'queued' }]);
+  expect(JSON.parse(payloads.read(approval) ?? 'null')).toMatchObject({ state: 'answered', answer: 'Remove' });
 });
 
 test('a failed attempt never holds up deleting its chat', () => {

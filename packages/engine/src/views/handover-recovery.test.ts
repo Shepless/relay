@@ -94,9 +94,11 @@ test.each<[string, (engine: Engine) => void]>([
   ['while the addresses move', (engine) => killedInCommit(engine, 'BEFORE UPDATE ON agent_mail')],
 ])('a kill %s leaves the old chat as it was, with no orphan file, and its mail reaches it', async (_when, reach) => {
   const p = project();
+  p.engine.conn.prepare(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, 1, 'question:ship', 2, 'question', '{"title":"Ship?","state":"open","questionKind":"approval"}', 1, 1)`).run(SOURCE);
   reserve(p.engine);
   p.engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, parent_session_id, title, state, created_at, updated_at)
-    VALUES ('fork', 'Lead', 'claude', '${SOURCE}', 'Handover brief', 'open', 1, 1)`);
+    VALUES ('fork', 'Handover brief', 'claude', '${SOURCE}', 'Handover brief', 'open', 1, 1)`);
   const forkDir = makeSessionDir(sessionRuntimeRoot(p.root), 'relay-handover-');
   const halfWritten = join(p.root, 'blobs', 'half.tmp');
   reach(p.engine);
@@ -107,8 +109,10 @@ test.each<[string, (engine: Engine) => void]>([
   const engine = await p.restart(p.engine);
   await waitUntil(() => (unread(engine) as { n: number }).n === 0);
 
-  expect(one(engine, `SELECT is_primary_lead AS lead, ended_at AS ended, archived_at AS archived FROM sessions WHERE id = '${SOURCE}'`))
-    .toEqual({ lead: 1, ended: null, archived: null });
+  expect(one(engine, "SELECT session_id, payload_json ->> 'state' AS state FROM items WHERE kind = 'question'"))
+    .toEqual({ session_id: SOURCE, state: 'open' });
+  expect(one(engine, `SELECT agent_name, is_primary_lead AS lead, ended_at AS ended, archived_at AS archived FROM sessions WHERE id = '${SOURCE}'`))
+    .toEqual({ agent_name: 'Lead', lead: 1, ended: null, archived: null });
   expect(one(engine, 'SELECT phase, reason FROM lead_handover')).toEqual({ phase: 'failed', reason: 'interrupted' });
   expect(one(engine, `SELECT count(*) AS n FROM sessions WHERE id = '${NEXT}' OR (id = 'fork' AND ended_at IS NULL)`)).toEqual({ n: 0 });
   expect(engine.blobs.list()).toEqual([]);

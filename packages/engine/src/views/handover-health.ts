@@ -48,8 +48,9 @@ const QUIET = `SELECT
       OR (workflow_kind = 'delivery' AND CASE WHEN json_valid(pipeline_json) THEN json_extract(pipeline_json, '$.card.state') = 'running' ELSE 0 END)))
   AND NOT EXISTS (SELECT 1 FROM lead_background WHERE kind = 'review') AS quiet`;
 /** Question cards still open, or kept in \`blobs/\` and so to be read to tell. */
-const CARDS = `SELECT i.payload_json AS payload, b.hash AS hash FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id
-  WHERE i.session_id = ? AND ${OPEN_QUESTION}`;
+const CARDS = `SELECT i.id, i.hidden, i.payload_json AS payload, b.hash FROM items AS i INDEXED BY items_open_questions
+  LEFT JOIN item_blobs AS b ON b.item_id = i.id
+  WHERE i.session_id = ? AND ${OPEN_QUESTION} ORDER BY i.ordinal`;
 const DEFER = 'UPDATE sessions SET fresh_after = ?, snooze_compactions = ?, snooze_turns = ? WHERE id = ?';
 
 interface Chat {
@@ -72,30 +73,42 @@ function chatOf(conn: Pick<SqlConnection, 'prepare'>, sessionId: string): Chat {
   return chat;
 }
 
-/** Whether a card read in full still waits on the owner or on Relay acting on their answer. What cannot be read does. */
-function waits(readBlob: ReadBlob, { payload, hash }: { payload: string | null; hash: string | null }): boolean {
-  let card: Readonly<Record<string, unknown>>;
-  try {
-    const raw = hash === null ? payload : readBlob(hash);
-    if (raw === null) return true;
-    card = JSON.parse(raw) as Readonly<Record<string, unknown>>;
-    if (typeof card !== 'object' || card === null) return true;
-  } catch {
-    return true;
-  }
-  if ((card.state ?? 'open') === 'open') return true;
-  const { approval } = card;
-  return (card.state === 'answered' || card.state === 'skipped') && typeof approval === 'object' && approval !== null
-    && payloadOf(JSON.stringify(approval)).settledAt === undefined;
+interface Candidate {
+  readonly id: number;
+  readonly hidden: number;
+  readonly payload: string | null;
+  readonly hash: string | null;
 }
 
-function blockerOf(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, chatState: string): Blocker | null {
+function cardStatus(readBlob: ReadBlob, { payload, hash, hidden }: Candidate): 'transfer' | 'blocked' | 'settled' {
+  try {
+    const card = payloadOf(hash === null ? payload : readBlob(hash));
+    if ((card.state ?? 'open') === 'open') {
+      return !hidden && typeof card.title === 'string' && card.title.trim() ? 'transfer' : 'blocked';
+    }
+    const { approval } = card;
+    if ((card.state === 'answered' || card.state === 'skipped') && typeof approval === 'object' && approval !== null
+      && (!('settledAt' in approval) || approval.settledAt == null)) return 'blocked';
+    return 'settled';
+  } catch {
+    // An unreadable card must keep the original owner wait in place.
+    return 'blocked';
+  }
+}
+
+function readinessOf(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, chatState: string) {
+  const blocked = (blockedBy: Blocker) => ({ blockedBy, cards: [] });
   const found = conn.prepare(BLOCKERS).get(sessionId) as Record<'running' | 'queued' | 'unclaimed' | 'playbookGate' | 'sliceGate' | 'releaseGate', number>;
-  if (chatState === 'running' || found.running) return 'busy';
-  if (found.queued) return 'queued';
-  if (found.unclaimed || found.playbookGate || found.sliceGate || found.releaseGate) return 'needs_owner';
-  const cards = conn.prepare(CARDS).all(sessionId) as unknown as { payload: string | null; hash: string | null }[];
-  return cards.some((card) => waits(readBlob, card)) ? 'needs_owner' : null;
+  if (chatState === 'running' || found.running) return blocked('busy');
+  if (found.queued) return blocked('queued');
+  if (found.unclaimed || found.playbookGate || found.sliceGate || found.releaseGate) return blocked('needs_owner');
+  const cards: number[] = [];
+  for (const row of conn.prepare(CARDS).all(sessionId) as unknown as Candidate[]) {
+    const status = cardStatus(readBlob, row);
+    if (status === 'blocked') return blocked('needs_owner');
+    if (status === 'transfer') cards.push(row.id);
+  }
+  return { blockedBy: null, cards };
 }
 
 /** Put off until a day has passed and the chat has grown past what it was asked to wait for. -1: dismissed for good. */
@@ -108,21 +121,26 @@ function growthOf(conn: Pick<SqlConnection, 'prepare'>, sessionId: string, compa
 }
 
 /** How long chat `sessionId` has grown, whether a fresh one is worth suggesting at \`now\`, and what blocks a handover. */
-export function handoverHealth(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, now: number): HandoverHealth {
+export function handoverReadiness(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, now: number): { health: HandoverHealth; cards: number[] } {
   const chat = chatOf(conn, sessionId);
   const { compactions: manualCompactions, turns } = growthOf(
     conn, sessionId, Math.max(COMPACTIONS_CAP, chat.snoozeCompactions), Math.max(TURNS_CAP, chat.snoozeTurns),
   );
   const compactions = manualCompactions + chat.autoCompactions;
   const eligible = compactions >= ELIGIBLE_COMPACTIONS || turns >= ELIGIBLE_TURNS;
-  const blockedBy = blockerOf(conn, readBlob, sessionId, chat.state);
+  const { blockedBy, cards } = readinessOf(conn, readBlob, sessionId, chat.state);
   const quietProject = (conn.prepare(QUIET).get() as { quiet: number }).quiet === 1;
-  const suggest = eligible && blockedBy === null && !snoozed(chat, compactions, turns, now)
+  const suggest = eligible && blockedBy === null && cards.length === 0 && !snoozed(chat, compactions, turns, now)
     && (compactions >= INSISTENT_COMPACTIONS || quietProject);
-  return {
+  const health = {
     compactions, manualCompactions, autoCompactions: chat.autoCompactions, turns, createdAt: chat.createdAt,
     freshAfter: Math.max(0, chat.freshAfter), eligible, quietProject, suggest, blockedBy,
   };
+  return { health, cards };
+}
+
+export function handoverHealth(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, now: number): HandoverHealth {
+  return handoverReadiness(conn, readBlob, sessionId, now).health;
 }
 
 /** The owner's "Not now": no suggestion for a day, and then not before 3 more compactions or 120 more turns. */

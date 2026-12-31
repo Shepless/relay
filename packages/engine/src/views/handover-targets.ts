@@ -1,7 +1,9 @@
 // Everything that reports to, or is owned by, a Lead chat, moved to its successor in the cutover's transaction: live
 // work cards, builds, runs, landing and review watches, enabled reminders and unread mail. History stays where it was.
 // A partial index is only used by a query that spells its predicate exactly.
-import type { SqlConnection } from '@relay-v3/storage';
+import { QUESTION_CARDS, type SqlConnection } from '@relay-v3/storage';
+
+export const LEAD_HISTORY = 'Lead history';
 
 /** A chat's queued, running, held and unreleased completed slices (`owned_live_slices`). */
 const LIVE_SLICE = "(state IN ('queued', 'active', 'completed') OR hold_code IS NOT NULL)";
@@ -29,8 +31,16 @@ const COPY_CARD_BLOBS = `INSERT INTO item_blobs (item_id, hash, size_bytes)
   SELECT n.id, b.hash, b.size_bytes FROM items AS o JOIN item_blobs AS b ON b.item_id = o.id
     JOIN items AS n ON n.session_id = ?1 AND n.item_key = o.item_key
   WHERE o.session_id = ?2 AND o.item_key IN (SELECT value FROM json_each(?3))`;
+// Keep the item and its turn intact. The blob and Inbox occurrence both follow the original id.
+const MOVE_QUESTIONS = `WITH positions AS MATERIALIZED (
+    SELECT value AS id, (SELECT coalesce(max(ordinal), 0) FROM items WHERE session_id = ?1) + key + 1 AS ordinal
+    FROM json_each(?2))
+  UPDATE items SET session_id = ?1, ordinal = positions.ordinal FROM positions
+  WHERE items.id = positions.id AND items.session_id = ?3 RETURNING id`;
 const MOVE_SLICES = `UPDATE slices SET queued_by_session_id = ?1 WHERE queued_by_session_id = ?2 AND ${LIVE_SLICE} RETURNING id`;
 const MOVE_RUNS = 'UPDATE runs SET lead_session_id = ?1 WHERE id IN (SELECT value FROM json_each(?2)) RETURNING id';
+const DUPLICATE_WATCHES = `DELETE FROM lead_watch AS old WHERE session_id = ?1 AND EXISTS (
+  SELECT 1 FROM lead_watch AS dest WHERE dest.session_id = ?2 AND dest.kind = old.kind AND dest.work_key = old.work_key)`;
 const MOVE_WATCHES = 'UPDATE lead_watch SET session_id = ?1 WHERE session_id = ?2';
 const MOVE_REMINDERS = 'UPDATE chat_reminders SET session_id = ?1 WHERE session_id = ?2 AND enabled = 1 RETURNING id';
 const MOVE_MAIL = `UPDATE agent_mail SET recipient_session_id = ?1, wake_turn_id = NULL
@@ -53,6 +63,13 @@ function announce(conn: Conn, table: string, changed: readonly (string | number)
   for (const id of changed) conn.changed(table, id);
 }
 
+export function moveQuestions(conn: Conn, from: string, to: string, cards: readonly number[]): void {
+  const moved = ids(conn, MOVE_QUESTIONS, to, JSON.stringify(cards), from);
+  if (moved.length !== cards.length) throw new Error('The handover left an open card behind');
+  announce(conn, 'items', moved);
+  announce(conn, QUESTION_CARDS, moved);
+}
+
 function copyCards(conn: Conn, from: string, to: string, runs: readonly (string | number)[], since: number): void {
   const keys = JSON.stringify([
     ...runs.flatMap((id) => [`playbook:${id}`, `abtest:${id}`]),
@@ -73,6 +90,7 @@ export function moveLeadWork(conn: Conn, { from, to, since }: { readonly from: s
   copyCards(conn, from, to, runs, since);
   announce(conn, 'runs', ids(conn, MOVE_RUNS, to, JSON.stringify(runs)));
   announce(conn, 'slices', ids(conn, MOVE_SLICES, to, from));
+  conn.prepare(DUPLICATE_WATCHES).run(from, to);
   conn.prepare(MOVE_WATCHES).run(to, from);
   announce(conn, 'chat_reminders', ids(conn, MOVE_REMINDERS, to, from));
   conn.prepare(MOVE_MAIL).run(to, from);

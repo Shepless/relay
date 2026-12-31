@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { blobText, chatItem, chunkOf, ITEM_COLUMNS, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
 import { queuedMessages } from './chat-queue';
 import { handoverHealth, type HandoverHealth } from './handover-health';
+import { LEAD_HISTORY } from './handover-targets';
 
 type Conn = Pick<SqlConnection, 'prepare'>;
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
@@ -39,9 +40,9 @@ const paged = (select: string, where: string, cursor: string, tail: string): Pag
   before: `${select} WHERE ${where} AND ${cursor} < ? ${tail}`,
 });
 
-/** The Lead's chats are `lead` whatever the Lead agent is named (v2 and `ChatWrites` name it `Lead`). */
+/** Only the primary gets the Lead role, including when reading older handovers. */
 const SUMMARY_COLUMNS = `id AS sessionId, coalesce(nullif(title, ''), agent_name) AS title,
-  CASE WHEN is_primary_lead = 1 OR lower(agent_name) = 'lead' THEN 'lead' ELSE agent_name END AS role,
+  CASE WHEN is_primary_lead = 1 THEN 'lead' WHEN lower(trim(agent_name)) = 'lead' THEN '${LEAD_HISTORY}' ELSE agent_name END AS role,
   CASE WHEN state = 'closed' THEN 'closed' WHEN state = 'running' THEN 'running' WHEN state = 'needs_user' THEN 'waiting'
     ELSE 'idle' END AS state,
   ended_at IS NOT NULL AS done, NULL AS folder, updated_at AS updatedAt, last_notify_ordinal > last_read_ordinal AS unread,
@@ -167,7 +168,7 @@ const RUNNING = `SELECT s.id AS sessionId, s.agent_name AS agent, coalesce(nulli
   UNION ALL
   SELECT id, agent_name, coalesce(nullif(title, ''), agent_name), CASE WHEN parent_session_id IS NULL THEN 'chat' ELSE 'consult' END,
     'running', created_at, NULL FROM sessions
-  WHERE ended_at IS NULL AND +dispatch_id IS NULL AND is_primary_lead = 0 AND lower(agent_name) <> 'lead' AND state = 'running' AND ${NOT_PAIRED}
+  WHERE ended_at IS NULL AND +dispatch_id IS NULL AND is_primary_lead = 0 AND state = 'running' AND ${NOT_PAIRED}
   ORDER BY startedAt DESC, sessionId LIMIT ?`;
 
 /** A slice held for the owner (a gate wait among them), through `slices_held`: the one predicate the Inbox's sources share. */
