@@ -8,7 +8,7 @@ import { SessionRecords } from '../acp/records';
 import { scriptedAdapters, testRunner, workflow } from '../pipeline/fixture';
 import { writeMove } from '../pipeline/fsm';
 import { ChatReads } from '../views/chat-reads';
-import { LEAD_CHAT } from '../views/fixture';
+import { LEAD_CHAT, seedPrimaryLead } from '../views/fixture';
 import { approvalTools, executeApproval } from './approval-tools';
 import { composeTools } from './actions';
 import { settleQuestions } from './lead-tools';
@@ -35,12 +35,12 @@ afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, f
  * whose turn posts what the tools put up, as `ChatRunner.post` does; a host that answers each call; and the
  * pipeline's procedures, recorded.
  */
-function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
-  if (!dirs.includes(dir)) dirs.push(dir);
+function project(existingDir?: string) {
+  const dir = existingDir ?? mkdtempSync(join(tmpdir(), 'relay-approvals-'));
+  if (existingDir === undefined) dirs.push(dir);
   const conn = openProjectDatabase(join(dir, 'project.db'), now);
   const blobs = new BlobStore(join(dir, 'blobs'));
-  conn.prepare(`INSERT INTO sessions (id, agent_name, is_primary_lead, runner_kind, state, created_at, updated_at)
-    VALUES (?, 'Lead', 1, 'claude', 'open', 1, 1) ON CONFLICT (id) DO NOTHING`).run(LEAD_CHAT);
+  if (existingDir === undefined) seedPrimaryLead(conn, LEAD_CHAT, { state: 'open' });
   const records = new SessionRecords(conn, blobs, {
     sessionId: LEAD_CHAT, agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null,
   }, now);

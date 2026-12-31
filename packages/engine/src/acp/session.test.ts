@@ -735,8 +735,11 @@ test('a runner on a worker is refused what would not reach it or must not leave 
   };
   await expect(AcpSession.start({ ...base, agentName: '  LeAd  ' })).rejects.toThrow(/primary Lead/);
   expect(base.conn.prepare("SELECT id FROM sessions WHERE id = 'w1'").get()).toBeUndefined();
-  await expect(AcpSession.start({ ...base, caller: { ...base.caller, sessionId: 'lead' } })).rejects.toThrow(/different agent or dispatch/);
+  await expect(AcpSession.start({ ...base, caller: { ...base.caller, sessionId: 'lead' } })).rejects.toThrow('Cannot replace primary Lead');
   expect(base.conn.prepare("SELECT dispatch_id FROM sessions WHERE id = 'lead'").get()).toEqual({ dispatch_id: null });
+  base.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at)
+    VALUES ('saved', 'Coder', 'claude', 'open', 1, 1)`);
+  await expect(AcpSession.start({ ...base, caller: { ...base.caller, sessionId: 'saved' } })).rejects.toThrow(/different agent or dispatch/);
   for (const refused of [
     { permissions: 'none' as const },
     { toolBridge: 'cli' as const },
