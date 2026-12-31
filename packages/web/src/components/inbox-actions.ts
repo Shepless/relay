@@ -73,6 +73,24 @@ export function refreshedAlert(inbox: GlobalInbox, { projectId, item }: Reported
   return next.item.occurrence === item.occurrence ? 'waiting' : 'updated';
 }
 
+function reconcileAlerts(
+  alerts: ReadonlyMap<string, StaleAlert>,
+  inbox: GlobalInbox | null,
+  notify: (title: string, result: 'updated' | 'gone') => void,
+) {
+  let next: Map<string, StaleAlert> | undefined;
+  for (const [key, alert] of alerts) {
+    const result = inbox ? refreshedAlert(inbox, alert) : 'failed';
+    if (result === 'updated' || result === 'gone') {
+      (next ??= new Map(alerts)).delete(key);
+      notify(alert.item.title, result);
+    } else if (alert.state !== 'stale' && alert.state !== 'failed' && alert.state !== result) {
+      (next ??= new Map(alerts)).set(key, { ...alert, state: result });
+    }
+  }
+  return next;
+}
+
 /**
  * Each thing the owner can do with an Inbox item, in whichever project it belongs to. The item leaves the waiting list at once; a
  * refusal (it changed meanwhile) puts it back and is shown, and nothing is offered to undo.
@@ -87,16 +105,10 @@ export function useInboxActions() {
   useEffect(() => {
     if (!alerts.size || (connected && (inbox.status === 'loading' || inbox === readingFrom.current))) return;
     readingFrom.current = null;
-    let next: Map<string, StaleAlert> | undefined;
-    for (const [key, alert] of alerts) {
-      const result = connected && inbox.status === 'ready' ? refreshedAlert(inbox.value, alert) : 'failed';
-      if (result === 'updated' || result === 'gone') {
-        (next ??= new Map(alerts)).delete(key);
-        socket.pushToast({ tone: 'info', title: alert.item.title, body: refreshMessages[result] });
-      } else if (alert.state !== 'stale' && alert.state !== 'failed' && alert.state !== result) {
-        (next ??= new Map(alerts)).set(key, { ...alert, state: result });
-      }
-    }
+    const snapshot = connected && inbox.status === 'ready' ? inbox.value : null;
+    const next = reconcileAlerts(alerts, snapshot, (title, result) => {
+      socket.pushToast({ tone: 'info', title, body: refreshMessages[result] });
+    });
     if (next) setAlerts(next);
   }, [alerts, inbox, connected, socket]);
   const [error, setError] = useState<string | null>(null);

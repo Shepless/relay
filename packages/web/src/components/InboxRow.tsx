@@ -87,15 +87,20 @@ interface InboxListProps {
   readonly older: ReactNode;
 }
 
+function inboxProjects(rows: readonly InboxRowData[]) {
+  const projects = new Map<string, string>();
+  for (const row of rows) {
+    if (row.projectId !== null) projects.set(row.projectId, row.project ?? row.projectId);
+  }
+  return projects;
+}
+
 /** The drawer supplies all scopes at once. Keep the selection by identity so live changes replace the reading copy. */
 export function InboxList({ rows, actions, message, showScope, jumpOf, older }: InboxListProps) {
   const [scope, setScope] = useState('all');
   const [type, setType] = useState<typeof INBOX_FILTERS[number]>('All');
   const [selected, select] = useState<string | null>(null);
-  const projects = new Map<string, string>();
-  for (const row of rows) {
-    if (showScope && row.projectId !== null) projects.set(row.projectId, row.project ?? row.projectId);
-  }
+  const projects = inboxProjects(showScope ? rows : []);
   const current = scope === 'global' || projects.has(scope) ? scope : 'all';
   const visible = rows.filter(row =>
     (current === 'all' || current === (row.projectId ?? 'global')) && (type === 'All' || type === inboxType(row.item)));
@@ -154,7 +159,7 @@ export function InboxRow({ row, actions, state = TODO, message = false, onJump, 
     <FlatListRow data-item={rowId(row)}>
       <div className="relative flex min-w-0 flex-col gap-1 px-3 py-2 text-[13px]">
         {!back && <RowPress title={item.title} jumps={!!onJump} onPress={press} />}
-        {snoozed ? <SnoozedBody {...props} /> : <Mail {...props} back={back} compact={message || !!pullOfAlert(item)} />}
+        {snoozed ? <SnoozedBody {...props} /> : <Mail {...props} back={back} />}
         <Answering row={row} actions={actions} cardId={answering} />
       </div>
     </FlatListRow>
@@ -188,12 +193,23 @@ interface BodyProps extends PartProps {
 /** Lets a press on anything but a button reach the row underneath. */
 const THROUGH = 'pointer-events-none relative [&_button]:pointer-events-auto';
 
-function Mail(props: BodyProps & { back: (() => void) | undefined; compact: boolean }) {
-  const { row, actions, back, compact } = props;
-  const { item, evidence, url } = row;
-  const detail = detailOf(item, props.state);
-  const recovery = actions.recovery(row, item);
+function MailContent({ row, state, reading }: PartProps & { reading: boolean }) {
+  const { evidence } = row;
+  const detail = detailOf(row.item, state);
   const preview = evidence?.kind === 'github_ci' ? evidence.failedChecks[0]?.annotations[0]?.message : undefined;
+  return (
+    <>
+      {detail && <p className={cn('m-0 text-xs text-muted-foreground', reading ? 'whitespace-pre-wrap' : 'truncate')}>{detail}{!reading && preview && ' — ' + preview}</p>}
+      {reading && evidence && <div className="flex min-w-0 flex-col gap-4 py-3"><PullDetails evidence={evidence} /></div>}
+    </>
+  );
+}
+
+function Mail(props: BodyProps & { back: (() => void) | undefined }) {
+  const { row, actions, back } = props;
+  const { item, url } = row;
+  const compact = props.message || !!pullOfAlert(item);
+  const recovery = actions.recovery(row, item);
   return (
     <>
       <div className="flex min-w-0 items-center gap-1.5">
@@ -207,8 +223,7 @@ function Mail(props: BodyProps & { back: (() => void) | undefined; compact: bool
         {back && url && <GithubLink url={url}>{recovery ? 'Open on GitHub' : '#' + row.prNumber + ' on GitHub'}</GithubLink>}
       </div>
       {back && <Title {...props} clip={false} />}
-      {detail && <p className={cn('m-0 text-xs text-muted-foreground', back ? 'whitespace-pre-wrap' : 'truncate')}>{detail}{!back && preview && ' — ' + preview}</p>}
-      {back && evidence && <div className="flex min-w-0 flex-col gap-4 py-3"><PullDetails evidence={evidence} /></div>}
+      <MailContent {...props} reading={!!back} />
       {(back || !compact) && (
         <div className="relative flex min-w-0 flex-wrap items-center gap-1.5">
           <Buttons {...props} />
