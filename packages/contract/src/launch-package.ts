@@ -1,5 +1,6 @@
 // What a subscription's launch runs, read the same way by the host and the engine: the `npx`/`uvx` package it starts, the
 // program it names, and the provider it is really served as (a generic `acp` launch of Copilot's CLI speaks Copilot's dialect).
+import type { BuiltInRunner } from './pipeline';
 import type { LaunchConfig, Subscription } from './subscriptions';
 
 const NPM_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
@@ -7,6 +8,22 @@ const PYPI_NAME = /^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 
 /** The npm package GitHub's Copilot CLI ships as. */
 export const COPILOT_PACKAGE = '@github/copilot';
+
+/** Unpinned npm packages keyed by the ACP program they install. */
+export const BUILT_IN_ADAPTER_PACKAGES = {
+  'claude-agent-acp': '@agentclientprotocol/claude-agent-acp',
+  'codex-acp': '@agentclientprotocol/codex-acp',
+} as const;
+
+const adapterLaunch = (command: keyof typeof BUILT_IN_ADAPTER_PACKAGES) =>
+  ({ installed: [command], npx: BUILT_IN_ADAPTER_PACKAGES[command] } as const);
+
+/** Installed command and arguments, with an npm fallback when available. */
+export const BUILT_IN_RUNNER_LAUNCHES = {
+  claude: adapterLaunch('claude-agent-acp'),
+  codex: adapterLaunch('codex-acp'),
+  agy: { installed: ['agy', 'acp'], npx: null },
+} as const satisfies Record<BuiltInRunner, { installed: readonly [string, ...string[]]; npx: string | null }>;
 
 export interface PackageSpec {
   readonly kind: 'npm' | 'uvx';

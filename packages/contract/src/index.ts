@@ -15,7 +15,10 @@ export * from './work';
 export { ARCHITECTURE_EXCEPTIONS_LABEL, ARCHITECTURE_SEVERITY_LABELS, ARCHITECTURE_STATUS_LABELS, architectureKindLabel, OWNER_VOICE_RULE } from './voice';
 export { cleanPlainText } from './plain-text';
 export * from './subscriptions';
-export { COPILOT_PACKAGE, effectiveProviderKey, isValidPackageName, parsePackageSpec, programOf, type PackageSpec } from './launch-package';
+export {
+  BUILT_IN_ADAPTER_PACKAGES, BUILT_IN_RUNNER_LAUNCHES, COPILOT_PACKAGE,
+  effectiveProviderKey, isValidPackageName, parsePackageSpec, programOf, type PackageSpec,
+} from './launch-package';
 export * from './acp-options';
 export { companionImagesSchema, matchesWatchPath, MAX_COMPANION_IMAGES, validateCompanionImages, type CompanionImage, type DetectedCompanion } from './companions';
 export { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsForArea, type DeploymentTarget, type IntegrationConnection, type IntegrationModule } from './integrations';
