@@ -4,9 +4,10 @@ import { EngineeringStandardsStore, OwnersStore, readProjectChecks, writeProject
 import { probeGitHub, refused, repoOf, runCommand, type RunCommand } from '../git/github';
 import { syncOpenPrStates, type MergedPullRequests, type PrSync } from '../git/milestone-branch';
 import { lookupOwner } from '../guardrails/lookup';
+import { OwnerService } from '../guardrails/owners';
 import { draftOwners } from '../guardrails/draft';
 import { currentBranch, gitStatus } from '../git/git';
-import { checkoutMismatch, validateTargetBranch } from '../git/target-branch';
+import { checkoutMismatch, resolveTargetBranch, validateTargetBranch } from '../git/target-branch';
 import type { Worktrees } from '../git/worktrees';
 import { retentionDaysOf } from '../files/store';
 import { ProjectIntegrationsStore, UnreadableTargetError } from '../integrations/registry';
@@ -57,6 +58,12 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   const standards = new EngineeringStandardsStore(conn, 'project');
   const owners = new OwnersStore(conn);
   const lookupSignal = check?.signal ? { signal: check.signal } : {};
+  const saveOwners = async (proposal: Parameters<OwnerService['saveApproved']>[0]) => {
+    if (!repoDir) throw new Error('No repository available for owner approval');
+    const target = await resolveTargetBranch(conn, repoDir);
+    const service = new OwnerService({ repoDir, get mainBranch() { return target.mainBranch; } }, owners);
+    return service.saveApproved(proposal, check?.signal);
+  };
   const ownerTarget = async () => {
     if (repoDir === undefined) return null;
     const branch = releaseSettings().targetBranch;
@@ -126,6 +133,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         const { id, op: _op, ...page } = input;
         return lookupOwner(repoDir, owners.read(), id, { ...page, ...lookupSignal });
       }
+      if (input.op === 'saveOwners') return saveOwners(input);
       if (input.op === 'owners') {
         const saved = owners.read();
         return { ...saved, base: saved.base ?? await ownerTarget() };

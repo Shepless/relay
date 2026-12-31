@@ -1,9 +1,10 @@
 import { RPC_CATALOG, type CardBinding, type EngineToServer } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
+import { BlobStore, ItemPayloads, openProjectDatabase, OwnersStore, RoadmapStore } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
+import { commit, tempRepo } from '../git/fixture';
 import { SessionRecords } from '../acp/records';
 import { scriptedAdapters, testRunner, workflow } from '../pipeline/fixture';
 import { writeMove } from '../pipeline/fsm';
@@ -36,7 +37,7 @@ afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, f
  * whose turn posts what the tools put up, as `ChatRunner.post` does; a host that answers each call; and the
  * pipeline's procedures, recorded.
  */
-function project(existingDir?: string) {
+function project(existingDir?: string, repoDir?: string) {
   const dir = existingDir ?? mkdtempSync(join(tmpdir(), 'relay-approvals-'));
   if (existingDir === undefined) dirs.push(dir);
   const conn = openProjectDatabase(join(dir, 'project.db'), now);
@@ -56,7 +57,7 @@ function project(existingDir?: string) {
   let turnId = records.startTurn('user');
   let segment = 0;
   const places = {
-    conn, blobs, bridge, projectId: 'p1', snapshots: () => ({ workflows: null, config: null, quota: { subscriptions: [{ id: 'work', label: 'Work', options: [] } as never] } }), repoDir: join(dir, 'repo'), recordsDir: join(dir, 'records'), now,
+    conn, blobs, bridge, projectId: 'p1', snapshots: () => ({ workflows: null, config: null, quota: { subscriptions: [{ id: 'work', label: 'Work', options: [] } as never] } }), repoDir: repoDir ?? join(dir, 'repo'), recordsDir: join(dir, 'records'), now,
     pipeline: {
       'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide'), 'chat.end': record('chat.end'), 'git.workspace': () => Promise.resolve({ op: 'list' as const, workspaces: [] }), 'chat.inbox': (input: unknown) => (pipelineCalls.push({ name: 'chat.inbox', input }), Promise.resolve({})),
       'files.delete': (input: { paths: readonly string[] }) => (pipelineCalls.push({ name: 'files.delete', input }), Promise.resolve({ deleted: input.paths, detached: 1, freedBytes: 0 })),
@@ -210,6 +211,55 @@ test('each approval action refuses a missing target, else asks on an approval ca
   ]);
   expect(p.cards().find((card) => card.title.includes('Run `true`'))?.answer).toBe('Run command — `true` exited 0');
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
+});
+
+test('owner-approval-save preserves the previous list across a claimed interruption and accepts only a fresh, current approval', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  onTestFinished(cleanup);
+  const base = commit(repo, { 'src/io.ts': 'open(file)' });
+  const first = project(undefined, repo);
+  const row = { id: 'io', job: 'File access', paths: ['src/'], protectedPatterns: ['open('], pureRoots: [] };
+  const saved = new OwnersStore(first.conn).saveApproved(0, base, [row], new Map([[row.id, new Map([['open(', 0]])]]));
+  const clear = { action: 'save_owners', expectedRev: saved.rev, base, rows: [] };
+  const ask = async (p: ReturnType<typeof project>, rows: typeof row[] = []) => {
+    await p.tools.project?.({ ...clear, rows }, LEAD);
+    return p.cards().at(-1)!.title;
+  };
+  const title = await ask(first);
+  expect(title).toContain(base);
+  expect(title).toContain(JSON.stringify(row));
+  first.answer({ [title]: 'Cancel' });
+  expect((await executeApproval(first.places, LEAD_CHAT)).ran).toEqual([]);
+
+  first.answer({ [await ask(first)]: 'Approve Owner List' });
+  const write = ItemPayloads.prototype.write;
+  const crash = vi.spyOn(ItemPayloads.prototype, 'write').mockImplementationOnce(function (this: ItemPayloads, ...args) {
+    write.apply(this, args);
+    throw new Error('Interrupted after claim');
+  });
+  try {
+    await expect(executeApproval(first.places, LEAD_CHAT)).rejects.toThrow('Interrupted after claim');
+  } finally {
+    crash.mockRestore();
+    first.conn.db.close();
+  }
+
+  const restarted = project(first.dir, repo);
+  onTestFinished(() => restarted.conn.db.close());
+  const store = new OwnersStore(restarted.conn);
+  const run = () => executeApproval(restarted.places, LEAD_CHAT);
+  expect(restarted.cards().at(-1)?.answer).toContain('fresh proposal');
+  expect((await run()).ran).toEqual([]);
+  expect(store.read()).toEqual(saved);
+  const fresh = await ask(restarted);
+  const competing = await ask(restarted, [{ ...row, job: 'Other job' }]);
+  restarted.answer({ [fresh]: 'Approve Owner List' });
+  const [once, duplicate] = await Promise.all([run(), run()]);
+  expect(once.ran).toEqual([fresh]);
+  expect(duplicate.ran).toEqual([]);
+  restarted.answer({ [competing]: 'Approve Owner List' });
+  expect((await run()).note).toContain('failed: Owners or target changed');
+  expect(store.read()).toEqual({ configured: true, rev: 2, base, rows: [] });
 });
 
 test('project remove with data delete stays owner-card gated: nothing is removed until "Remove and delete files", never on Cancel', async () => {

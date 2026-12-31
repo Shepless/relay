@@ -124,6 +124,8 @@ interface Action {
   readonly does: string;
   readonly needs?: readonly string[];
   readonly takes?: readonly string[];
+  /** Narrow a shared field when its shape depends on the action. */
+  readonly narrow?: Fields;
 }
 
 /** A tool of several actions: every field any of them uses, and each action by its name. */
@@ -138,8 +140,8 @@ const ANY: JsonSchema = { type: ['object', 'array', 'string', 'integer', 'number
 /**
  * The input schema of `set`'s `allowed` actions: the `action` it is called with (each named with what it needs and
  * does), then only the fields those actions use; one `oneOf` alternative per action holds a call to that action's needs
- * and refuses the fields it neither needs nor takes. An alternative only names its fields (`ANY`): their types and
- * bounds are held once, by the top-level properties.
+ * and refuses the fields it neither needs nor takes. Shared types and bounds live in the top-level properties.
+ * An alternative can narrow a union to the shape its action uses.
  */
 function actionsSchema({ fields, actions }: ActionSet, allowed: readonly string[]): ObjectSchema {
   const chosen = allowed.map((name) => ({ name, does: actions[name]?.does ?? '', needs: actions[name]?.needs ?? [], takes: actions[name]?.takes ?? [] }));
@@ -149,7 +151,7 @@ function actionsSchema({ fields, actions }: ActionSet, allowed: readonly string[
   const shown = Object.fromEntries(Object.entries(fields).filter(([name]) => used.has(name)));
   const oneOf = chosen.map(({ name, needs, takes }): JsonSchema => ({
     type: 'object', description: `action "${name}"${withNeeds(needs)}`,
-    properties: { action: choice([name], `The action ${name}.`), ...Object.fromEntries([...needs, ...takes].map((field) => [field, ANY])) },
+    properties: { action: choice([name], `The action ${name}.`), ...Object.fromEntries([...needs, ...takes].map((field) => [field, actions[name]?.narrow?.[field] ?? ANY])) },
     required: ['action', ...needs], additionalProperties: false,
   }));
   return { ...obj({ action }, shown), oneOf };
@@ -334,6 +336,19 @@ const EXTERNAL_FIELDS: Fields = {
   reaction: choice(EXTERNAL_REACT_ACTIONS, 'What to start from the alert: a Quick task, a pairing workspace on the pull request\'s branch, or a turn of Lead\'s ("react").'),
 };
 const externalFields = (...names: readonly string[]): Fields => Object.fromEntries(names.map((field) => [field, EXTERNAL_FIELDS[field] as JsonSchema]));
+
+const standardRow = obj({ do: text('What to do.'), dont: text('What to avoid.') });
+const ownerRow = obj({
+  id: text('Stable owner ID. Keep it when editing.'), job: text('The job this subsystem owns.'),
+  paths: list(text('Relative file or folder. End folders with a slash.'), 'Owner paths.', ENGINEERING_LIMITS.paths),
+  protectedPatterns: list(text('Call or import.'), 'Protected uses.', ENGINEERING_LIMITS.patterns),
+  pureRoots: list(obj({
+    path: text('Relative folder ending in /.'),
+    forbiddenPatterns: list(text('Call or import.'), 'Forbidden uses.', ENGINEERING_LIMITS.patterns),
+  }), 'Folders with forbidden uses.', ENGINEERING_LIMITS.pureRoots),
+});
+const standardRows = { rows: list(standardRow, 'Ordered standards.', ENGINEERING_LIMITS.standards) };
+const ownerRows = { rows: list(ownerRow, 'Ordered owners.', ENGINEERING_LIMITS.owners) };
 
 const ACTION_SETS = {
   roadmap: {
@@ -563,9 +578,11 @@ const ACTION_SETS = {
         + 'a registry connection id or "none" for updateConnectionId, a whole number of days or "off" for file_retention_days, "on" or "off" for parallel_checks: separate subfolder checks side by side), '
         + 'or the fix\'s value or the note ("setup").'),
       setup: choice(SETUP_ACTS, 'What to do to the set-up items: list them, or act on one.'), setupItemId: choice(['check', 'release', 'docs'], 'The set-up item acted on.'),
-      expectedRev: int('Revision returned by host_standards or project_standards for the scope being saved.', 0),
-      rows: list(obj({ do: text('What to do.'), dont: text('What to avoid.') }),
-        `Ordered standards for the selected scope. Each cell takes one line of up to ${ENGINEERING_LIMITS.cell} characters. An empty list clears them.`, ENGINEERING_LIMITS.standards),
+      expectedRev: int('Revision returned by owners, host_standards or project_standards for the scope being saved.', 0),
+      base: text('Full target commit returned by owners.'),
+      rows: list({ type: 'object', oneOf: [standardRow, ownerRow] },
+        `Complete ordered replacement. For save_owners send definitions without counts. For standards send do/dont pairs of up to ${ENGINEERING_LIMITS.cell} characters per cell.`,
+        Math.max(ENGINEERING_LIMITS.standards, ENGINEERING_LIMITS.owners)),
       onboarding: choice(ONBOARDING_ACTS, 'What to do with the first-run onboarding.'),
       legacyMode: choice(LEGACY_RELAY_MODES, 'With "setLegacyMode": "keep" reads .relay/release.json again; "paused" or "migrated" skips it.'),
       machineSetup: { description: 'The command that prepares a computer to run this project\'s work, with the tools folders it puts on PATH and the systems it supports; null clears all of it together.', ...obj(
@@ -607,11 +624,12 @@ const ACTION_SETS = {
       set_setting: { does: 'Set one of the project\'s or the host\'s settings.', needs: ['setting', 'value'] },
       setup: { does: 'The project\'s set-up items: list them (the release item its recipe source and any problem), or act on one.', needs: ['setup'], takes: ['setupItemId', 'value'] },
       host_standards: { does: 'Read engineering standards for every project and their revision.' },
-      save_host_standards: { does: 'Replace engineering standards for every project at the revision read.', needs: ['expectedRev', 'rows'] },
+      save_host_standards: { does: 'Replace engineering standards for every project at the revision read.', needs: ['expectedRev', 'rows'], narrow: standardRows },
       owners: { does: 'Read this project’s Subsystem Owner List, revision, target commit and outside counts.' },
+      save_owners: { does: 'Ask the owner to approve the full Subsystem Owner List. The first list must have at least one row.', needs: ['expectedRev', 'base', 'rows'], narrow: ownerRows },
       draft_owners: { does: 'Scan committed code for proposed subsystem owners without using model tokens or saving changes.' },
       project_standards: { does: 'Read this project’s engineering standards and their revision.' },
-      save_project_standards: { does: 'Replace this project’s engineering standards at the revision read.', needs: ['expectedRev', 'rows'] },
+      save_project_standards: { does: 'Replace this project’s engineering standards at the revision read.', needs: ['expectedRev', 'rows'], narrow: standardRows },
       setup_commands: { does: 'Read the project\'s setup (machine setup, workspace setup, local files, and which connected computers fit its system requirement, or why none does), or change only the fields given.', takes: ['machineSetup', 'workspaceSetup', 'localFiles'] },
       onboarding: { does: 'First-run readiness (branch, checks, .env copying, Living Docs, any legacy .relay/ folder): read it ("status"), mark the onboarding done ("complete") or dismissed ("dismiss"), or set whether legacy .relay/ files are read ("setLegacyMode").', needs: ['onboarding'], takes: ['legacyMode'] },
       icon: { does: 'Set the project\'s icon from a file of its repository, detect one there, or clear it.', needs: ['iconAction'], takes: ['path'] },
@@ -1144,7 +1162,11 @@ function oneOfIssues(schema: JsonSchema, value: unknown, field: string, path: st
   const stray = Object.keys(given).filter((key) => Object.hasOwn(schema.properties ?? {}, key) && !Object.hasOwn(chosen.schema.properties ?? {}, key))
     .map((key) => `${at(path, key)}: not a field of action "${chosen.action}"`);
   const unmet = (chosen.schema.required ?? []).some((key) => given[key] === undefined);
-  return unmet ? [...stray, rule] : stray;
+  if (unmet) return [...stray, rule];
+  // The outer object already reports unknown fields. Preserve errors from narrower action fields too.
+  const narrowed = Object.entries(chosen.schema.properties ?? {}).flatMap(([key, constraint]) =>
+    key === 'action' || constraint === ANY || given[key] === undefined ? [] : issuesOf(constraint, given[key], at(path, key)));
+  return [...stray, ...narrowed];
 }
 
 /** The alternative of the action `value` names, in an action tool's `oneOf`; none for any other rule. */

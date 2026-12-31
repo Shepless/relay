@@ -2,7 +2,7 @@
 // chat (`questionKind: 'approval'`: the approve label and Cancel, nothing else); the chat waits on them once the turn ends.
 // The action runs later, at most once, and only when the owner's answer is exactly the approve label: the card is
 // claimed in `project.db` before it runs, so neither a second settle nor an engine restart runs it again.
-import { isId, RPC_CATALOG, type CardBinding, type MilestoneId, type RpcHandlerMap, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
+import { isId, RPC_CATALOG, type CardBinding, type MilestoneId, type RpcHandlerMap, type RunId, type SessionId, type SliceId, type SubsystemOwner } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
@@ -19,6 +19,7 @@ import { acceptancePlan, currentDecision, type ExpectedHold } from '../pipeline/
 import { RuntimeStore } from '../pipeline/runtime';
 import { ReleaseStore } from '../release/store';
 import { assertDeletableChats } from '../views/chat-writes';
+import { settingsHandlers } from '../views/settings-handlers';
 import { projectHandlers } from '../views/project-handlers';
 import type { Snapshots } from '../views/session';
 import { scopeOf } from './host-tools';
@@ -83,6 +84,8 @@ type CardTarget = Pick<PendingApproval, 'expectedHold' | 'gate' | 'retries' | 'r
 
 /** What an approval action words its card with, and the domain targets it binds the card to. */
 interface CardSpec extends Pick<PendingApproval, 'expectedHold' | 'bindings' | 'releaseId' | 'revision' | 'targetWorkflowId' | 'gate' | 'retries'> {
+  /** Keep the validated snapshot shown by an asynchronous card even if the caller changes its input. */
+  readonly args?: Args;
   readonly title: string;
   readonly approveLabel: string;
 }
@@ -553,6 +556,30 @@ function commandOutcome(command: string, { exitCode, stdout, stderr }: CommandRe
   return `\`${command}\` exited ${exitCode}${streams.length === 0 ? '' : `:\n${streams.join('\n')}`}`;
 }
 
+function ownerProposal(args: Args) {
+  const input = RPC_CATALOG['roadmap.rules'].input.parse({ ...args, op: 'saveOwners' });
+  if (input.op !== 'saveOwners') throw new Error('Expected an owner proposal');
+  return input;
+}
+
+function ownerChanges(rev: number, base: string, previous: readonly SubsystemOwner[], rows: readonly SubsystemOwner[]) {
+  // Protect literal paths and patterns from Markdown cleanup in the card heading.
+  const show = (row: SubsystemOwner) => '`' + JSON.stringify(row).replaceAll('`', '\\u0060') + '`';
+  const remaining = new Map(previous.map((row, i) => [row.id, { row, position: i + 1 }]));
+  const lines = [`Replace the Subsystem Owner List at revision ${rev} for commit ${base}?`];
+  if (!rows.length) lines.push('Remove all owners.');
+  rows.forEach((row, i) => {
+    const old = remaining.get(row.id);
+    remaining.delete(row.id);
+    lines.push(`${i + 1}. ${old ? '' : 'New '}${show(row)}`);
+    if (old && (old.position !== i + 1 || !isDeepStrictEqual(row, old.row))) {
+      lines.push(`Previously at ${old.position} · ${show(old.row)}`);
+    }
+  });
+  for (const { row } of remaining.values()) lines.push(`Remove ${show(row)}`);
+  return lines.join('\n');
+}
+
 /** Every approval and what it runs, keyed `tool.action` (or `tool` alone), over the places that own each target. */
 function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction>> {
   const { conn, bridge, projectId, pipeline } = places;
@@ -646,6 +673,23 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         return RELEASE_OUTCOME[decision];
       },
       runsAtOnce: (args) => releaseDecision(args) !== 'go',
+    },
+    'project.save_owners': {
+      async card(args) {
+        const { expectedRev, base, rows } = ownerProposal(args);
+        const current = await settingsHandlers(conn, places.repoDir)['roadmap.rules']({ op: 'owners' });
+        if (!('configured' in current) || current.rev !== expectedRev || current.base !== base) {
+          throw new Error('Owners or target changed. Reload before saving.');
+        }
+        if (!current.configured && !rows.length) throw new Error('Approve at least one initial owner');
+        const title = ownerChanges(expectedRev, base, current.rows.map(({ counts: _counts, ...row }) => row), rows);
+        return { title, approveLabel: 'Approve Owner List', args: { expectedRev, base, rows } };
+      },
+      async run(args) {
+        const saved = await settingsHandlers(conn, places.repoDir)['roadmap.rules'](ownerProposal(args));
+        if (!('configured' in saved)) throw new Error('Could not confirm the owner list save');
+        return `Saved the Subsystem Owner List at revision ${saved.rev}.`;
+      },
     },
     'project.remove': {
       card: ({ work, data }) => {
@@ -898,7 +942,7 @@ export function approvalTools(places: ApprovalPlaces): ToolParts {
       if (action.runsAtOnce?.(args) === true) return { done: await action.run(args, caller.sessionId) };
       const spec = action.card(args);
       if ('awaitingOwner' in spec) return spec;
-      return approvalCard(places, caller, { ...(spec instanceof Promise ? await spec : spec), key, args });
+      return approvalCard(places, caller, { key, args, ...(spec instanceof Promise ? await spec : spec) });
     };
     if (key.action === undefined) parts[key.tool] = handler;
     else parts[key.tool] = { ...(parts[key.tool] as Record<string, ToolHandler> | undefined), [key.action]: handler };
@@ -951,8 +995,17 @@ function claim(payloads: ItemPayloads, id: number, at: number, only?: ReadonlySe
   const { approval } = card;
   if (!approval || approval.settledAt !== undefined || (card.state !== 'answered' && card.state !== 'skipped')) return null;
   if (only && !(typeof card.answeredBy === 'number' && only.has(card.answeredBy))) return null;
-  payloads.write(id, JSON.stringify({ ...card, approval: { ...approval, settledAt: at } }));
-  return card.answer === approval.approveLabel ? approval : null;
+  const approved = card.state === 'answered' && card.answer === approval.approveLabel;
+  // A crash before the result is written must never leave a successful-looking save or replay the click.
+  const answer = approved ? claimAnswer(approval) : card.answer;
+  payloads.write(id, JSON.stringify({ ...card, answer, approval: { ...approval, settledAt: at } }));
+  return approved ? approval : null;
+}
+
+function claimAnswer(approval: PendingApproval) {
+  return keyOf(approval) === 'project.save_owners'
+    ? 'Save unconfirmed. Check the current owner list and ask Lead for a fresh proposal if needed.'
+    : approval.approveLabel;
 }
 
 /** What running an approved action did, or why it failed. */

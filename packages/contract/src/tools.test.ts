@@ -10,7 +10,7 @@ const LOOK_ONLY = ['ai_tools', 'architecture_read', 'chat_history', 'efficiency_
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
-  'chat delete', 'chat fix_checks', 'command_run', 'files cleanup', 'files delete', 'integration mcp_remove', 'integration remove', 'milestone release', 'milestone remove', 'project remove', 'project set_host_access',
+  'chat delete', 'chat fix_checks', 'command_run', 'files cleanup', 'files delete', 'integration mcp_remove', 'integration remove', 'milestone release', 'milestone remove', 'project remove', 'project save_owners', 'project set_host_access',
   'release decide', 'remote_workers approve_join', 'remote_workers pair', 'remote_workers setup_over_ssh', 'slice remove', 'slice_run settle', 'subscription remove', 'workflow remove', 'workflow settle_gate',
   'workspace discard', 'workspace hand_off',
 ];
@@ -74,6 +74,11 @@ test('removing a milestone, slice, file or project, and the other owner cards, n
     ...Object.entries(tool.actions ?? {}).filter(([, action]) => action.approval === 'owner').map(([action]) => `${name} ${action}`),
   ]);
   expect(cards.sort()).toEqual(OWNER_CARDS);
+  const proposal = { expectedRev: 0, base: 'a'.repeat(40), rows: [] };
+  for (const invalid of [{ approved: true }, { rows: [{ do: 'Reuse', dont: 'Duplicate' }] }, { counts: [] }, { base: undefined }, { expectedRev: -1 }]) {
+    expect(validateToolArgs('project', { action: 'save_owners', ...proposal, ...invalid })).not.toBeNull();
+    expect(RPC_CATALOG['roadmap.rules'].input.safeParse({ op: 'saveOwners', ...proposal, ...invalid }).ok).toBe(false);
+  }
 });
 
 test('every tool has an audience, and the registry imports only the contract\'s own modules', () => {

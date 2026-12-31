@@ -159,6 +159,8 @@ export const ROADMAP_PROCEDURES = {
       object({ op: literal('saveStandards'), expectedRev: count, rows: engineeringStandards }),
       object({ op: literal('owners') }),
       object({ op: literal('draftOwners') }),
+      object({ op: literal('saveOwners'), expectedRev: count, rows: subsystemOwners,
+        base: refine(name, value => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value) ? null : 'Expected a full target commit') }),
       object({ op: literal('lookupOwner'), id: refine(name, id => id.length <= 64 ? null : 'Invalid owner ID'),
         cursor: optional(ownerCursor), limit: optional(number({ integer: true, min: 1, max: 200 })) }),
     ),

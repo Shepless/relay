@@ -594,13 +594,20 @@ const PLAN: readonly Plan[] = [
       const proposal = output.parse(draft);
       expect(proposal).toMatchObject({ hasCode: true, rows: [{ paths: ['src/'], protectedPatterns: ['db.write('] }] });
       if (!('hasCode' in proposal)) throw new Error('Missing owner proposal');
-      const row = proposal.rows[0]!;
-      const saved = new OwnersStore(p.conn).saveApproved(0, base, proposal.rows,
-        new Map([[row.id, new Map([['db.write(', 2]])]]));
+      const pending = await p.call('project', { action: 'save_owners', expectedRev: 0, base, rows: proposal.rows });
+      expect(pending).toMatchObject({ awaitingOwner: true, card: expect.stringContaining(JSON.stringify(proposal.rows[0])) });
+      expect(await p.call('project', { action: 'owners' })).toEqual(before);
+      expect((await p.executeApproval()).note).toContain('Saved the Subsystem Owner List');
+      const saved = output.parse(await p.call('project', { action: 'owners' }));
+      expect(saved).toEqual({ configured: true, rev: 1, base, rows: [
+        { ...proposal.rows[0], counts: [{ pattern: 'db.write(', current: 0, ceiling: 0 }] },
+      ] });
+      await p.call('project', { action: 'save_owners', expectedRev: 1, base, rows: [] });
       sh(p.repo, 'checkout', '-qb', 'next');
       commit(p.repo, { 'src/store.ts': 'cache.put(value)\n' });
       sh(p.repo, 'checkout', '-q', 'main');
       p.conn.prepare("UPDATE project_settings SET target_branch = 'next'").run();
+      expect((await p.executeApproval()).note).toContain('failed: Owner target changed');
       expect(output.parse(await p.call('project', { action: 'draft_owners' }))).toMatchObject({
         hasCode: true, rows: [{ paths: ['src/'], protectedPatterns: ['cache.put('] }],
       });
