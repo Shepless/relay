@@ -123,6 +123,12 @@ export class TurnStream {
     return this.unrecovered === null ? null : `The AI provider returned an error and stopped before finishing its reply: ${this.unrecovered}`;
   }
 
+  /** Only the engine can request this write. Provider updates cannot consume the project receipt. */
+  inviteOwners(): boolean {
+    this.flush();
+    return this.records.inviteOwners(this.turnId);
+  }
+
   update(update: Update): void {
     const kind = String(update.sessionUpdate);
     if (kind.endsWith('_chunk')) return this.chunk(kind, update);

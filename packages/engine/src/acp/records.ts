@@ -7,6 +7,7 @@ import { estimateCost, type DispatchId, type RunnerDialect, type StoredTurnCostS
 import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { SQLInputValue } from 'node:sqlite';
 import { assertOtherAgent } from '../views/primary-lead';
+import { inviteOwners } from './invitation';
 import { USAGE_ROLE_JOINS, usageRoleSql, type UsageBucket } from './usage-sync';
 import { settleWakeClaims } from './wakes';
 
@@ -56,8 +57,9 @@ const SWITCH_BETWEEN = `SELECT 1 AS yes FROM items WHERE session_id = ?1 AND ite
 const COUNT_AUTO_COMPACTION = 'UPDATE sessions SET auto_compactions = auto_compactions + 1 WHERE id = ?';
 
 /** A new item takes the session's next ordinal; one seen before (by key) is revised in place. */
-const UPSERT_ITEM = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, created_at, updated_at)
-  VALUES (?, ?, ?, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?), ?, ?, ?)
+const INSERT_ITEM = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, created_at, updated_at)
+  VALUES (?, ?, ?, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?), ?, ?, ?)`;
+const UPSERT_ITEM = `${INSERT_ITEM}
   ON CONFLICT (session_id, item_key) DO UPDATE SET revision = revision + 1, updated_at = excluded.updated_at
   RETURNING id, revision`;
 
@@ -225,6 +227,18 @@ export class SessionRecords {
     if (this.conn.prepare(SWITCH_BETWEEN).get(sessionId, prior.since, at)) return;
     this.conn.prepare(COUNT_AUTO_COMPACTION).run(sessionId);
     this.conn.changed('sessions', sessionId);
+  }
+
+  inviteOwners(turnId: number): boolean {
+    const { sessionId } = this.who;
+    return inviteOwners(this.conn, sessionId, turnId, (question) => {
+      const at = this.now();
+      const key = `question:${turnId}:owners`;
+      // Insert only. A collision must never revise another card or replace its blob.
+      const id = Number(this.conn.prepare(INSERT_ITEM).run(sessionId, turnId, key, sessionId, question.sessionUpdate, at, at).lastInsertRowid);
+      this.payloads.writeWithin(id, JSON.stringify(question));
+      return id;
+    });
   }
 
   /** Writes item `key` of `turnId`; a revision of an item seen before merges onto what it held. */
