@@ -194,11 +194,21 @@ const preview = projectView('preview', {}, RPC_CATALOG['preview.status'].output)
 /** Served from `global.db` by the server, scoped by project: the workflows in effect for it (global defaults and its overrides). */
 const projectWorkflows = projectView('projectWorkflows', {}, RPC_CATALOG['global.workflows.list'].output);
 
+// No watched repo means tracking is off. A missing link or null state supplies no verdict.
+const pullSummary = projectView('pullSummary', {}, object({
+  repo: nullable(name), partial: boolean(),
+  pulls: array(object({
+    repo: name, prNumber: count, prKind: oneOf(['slice', 'milestone']), localId: name,
+    headSha: nullable(string()), state: nullable(oneOf(['OPEN', 'CLOSED', 'MERGED', 'GONE'])),
+    stale: boolean(), conflicting: nullable(boolean()), ciFailed: boolean(), reviewActivity: boolean(), evidenceRevision: name,
+  })),
+}));
+
 /** Which view a subscription asks for, with what it is scoped to. */
 const viewRef = discriminated(
   'name',
   source.ref, plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, inbox.ref, baseline.ref, releases.ref, quickTasks.ref, preview.ref,
-  projectWorkflows.ref, triggers.ref, worktrees.ref,
+  projectWorkflows.ref, pullSummary.ref, triggers.ref, worktrees.ref,
   all.ref, workflows.ref, subscriptions.ref, server.ref, host.ref, integrations.ref, hostInbox.ref,
 );
 
@@ -206,7 +216,7 @@ const viewRef = discriminated(
 const viewValue = discriminated(
   'name',
   source.value, plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, inbox.value, baseline.value, releases.value,
-  quickTasks.value, preview.value, projectWorkflows.value, triggers.value, worktrees.value,
+  quickTasks.value, preview.value, projectWorkflows.value, pullSummary.value, triggers.value, worktrees.value,
   all.value, workflows.value, subscriptions.value, server.value, host.value, integrations.value, hostInbox.value,
 );
 

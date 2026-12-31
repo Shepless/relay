@@ -1,5 +1,6 @@
 import { describeProblem, problem, ProblemError, type ProblemParams, type ProblemPayload, type ProblemReason } from '@relay-v3/contract';
 import type { EngineToServer, RpcInput, RpcName, RpcOutput, ServerToEngine, StreamDelta, ViewPatch } from '@relay-v3/contract';
+import type { GlobalStore, SqlConnection } from '@relay-v3/storage';
 
 type RpcError = Extract<EngineToServer, { type: 'rpc.error' }>['error'];
 type ViewRef = Extract<ServerToEngine, { type: 'view.sub' }>['view'];
@@ -53,6 +54,29 @@ export interface ProjectServices {
   readonly streams: {
     readonly [N in StreamName]?: (ref: Extract<StreamRef, { name: N }>, emit: (chunk: Chunk<N>) => void, fail: (error: unknown) => void) => () => void;
   };
+}
+
+type PullSummary = Extract<ViewValue, { name: 'pullSummary' }>;
+
+/** The linked window alone cannot distinguish an empty watch from a disabled one. */
+export function pullSummaryView(conn: SqlConnection, store: Pick<GlobalStore, 'githubPulls'>) {
+  return async (projectId: string): Promise<PullSummary> => {
+    const project = conn.prepare(`SELECT w.repo FROM projects p LEFT JOIN github_project_repos w ON w.project_id = p.id
+      WHERE p.id = ?`).get(projectId);
+    if (!project) throw new CodedError('notFound', `No project ${projectId}`);
+    const repo = project.repo as string | null;
+    if (repo === null) return { name: 'pullSummary', value: { repo, partial: false, pulls: [] } };
+    const page = store.githubPulls.linkedSummary(projectId);
+    // Storage validates the four states before returning them, but TypeScript widens the literals to string.
+    return { name: 'pullSummary', value: { repo, ...page } as PullSummary['value'] };
+  };
+}
+
+/** Observations are keyed by project#number, link and repository changes by project alone. */
+export function pullSummaryProject(table: string, entityId: string | number): string | undefined {
+  if (table === 'github_project_repos') return String(entityId);
+  if (table === 'github_pulls') return String(entityId).replace(/#\d+$/, '');
+  return undefined;
 }
 
 /** One subscriber: what it is sent, and how it is ended when what it follows fails. */

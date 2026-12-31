@@ -66,7 +66,7 @@ import { Handoffs } from './supervisor/handoffs';
 import { EngineSupervisor } from './supervisor/supervisor';
 import { Multiplexer } from './ws/multiplexer';
 import { acceptWebSocket } from './ws/socket';
-import type { ProjectServices } from './ws/project-served';
+import { pullSummaryProject, pullSummaryView, type ProjectServices } from './ws/project-served';
 import { PolledViewService } from './ws/server-view';
 import { createWorkerSignIns } from './worker/auth';
 import { createJobRelay } from './worker/jobs';
@@ -613,7 +613,11 @@ const previewServed = previewServices(previews, repeat);
 const serverView = new PolledViewService({ name: 'server', read: () => handlers['global.server.status']({}), intervalMs: 5_000, repeat });
 /** The host's version, update, local registry and preview hosts, read only while a tab follows it; its update check is the updater's 5-minute cached status. */
 const hostView = new PolledViewService({ name: 'host', read: async () => ({ ...(await hostInfo()), ...previews.hostNames(), machineName: machineNameOf() }), intervalMs: 300_000, repeat, retainWhenIdle: true });
-const served: ProjectServices = { ...previewServed, rpcs: { ...previewServed.rpcs, ...mcpBindingServices(mcpServers) }, views: { ...previewServed.views, ...workflowServices(store).views } };
+const served: ProjectServices = {
+  ...previewServed,
+  rpcs: { ...previewServed.rpcs, ...mcpBindingServices(mcpServers) },
+  views: { ...previewServed.views, ...workflowServices(store).views, pullSummary: pullSummaryView(conn, store) },
+};
 const mux = new Multiplexer({
   global: handlers,
   engines: supervisor,
@@ -682,7 +686,10 @@ const WEBHOOK_TABLES: ReadonlySet<string> = new Set(['github_project_repos', 'pr
 conn.onChange((change) => {
   const { table, entityId } = change;
   // removing a project takes its Inbox rows with it, by cascade; its other writes (each summary) leave the Inbox as it was
-  if (HOST_INBOX_TABLES.has(table) || (table === 'projects' && store.projects.get(String(entityId)) === undefined)) sweepInbox();
+  const removed = table === 'projects' && store.projects.get(String(entityId)) === undefined;
+  if (HOST_INBOX_TABLES.has(table) || removed) sweepInbox();
+  const pullProject = removed ? String(entityId) : pullSummaryProject(table, entityId);
+  if (pullProject !== undefined) mux.projectChanged('pullSummary', pullProject);
   // a preview's row is keyed by its project
   if (table === 'previews') return mux.projectChanged('preview', String(entityId));
   if (table === 'workers') {
