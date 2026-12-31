@@ -7,7 +7,7 @@ import { BlobStore, DomainEventsStore, openProjectDatabase } from '../index';
 import { withinBudget } from '../testing/budget';
 import { count } from './fixture';
 
-test('capture, claim, settlement and cleanup seek bounded pages across 10,000 old events', async ({ onTestFinished }) => {
+test('capture, claim, settlement and cleanup seek bounded pages across 100 pages of expired events', async ({ onTestFinished }) => {
   const dir = mkdtempSync(join(tmpdir(), 'event-scale-'));
   const { db } = openProjectDatabase(join(dir, 'project.db'));
   onTestFinished(() => {
@@ -17,7 +17,7 @@ test('capture, claim, settlement and cleanup seek bounded pages across 10,000 ol
   const blobs = new BlobStore(join(dir, 'blobs'));
   const now = 40 * 86_400_000;
   db.exec(`
-    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 10000)
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 10100)
     INSERT INTO domain_events(event_id, kind, schema_version, subject, occurrence, occurred_at, payload_json)
       SELECT i, 'release.shipped', 1, 'release', i, 1, '{}' FROM n;
     INSERT INTO event_deliveries(event_id, listener, destination, config_revision, state, terminal_at, due_at)
@@ -53,10 +53,14 @@ test('capture, claim, settlement and cleanup seek bounded pages across 10,000 ol
   expect(candidates).toEqual([]);
   expect(cursor?.sequence).toBe(100);
   expect((await budget(2, store => store.prune(now, cursor))).cursor?.sequence).toBe(200);
+  // A resume near the end of a shared timestamp must seek past the earlier pages.
+  const tail = await budget(2, store => store.prune(now, { occurredAt: 1, sequence: 10000 }));
+  expect(tail.cursor?.sequence).toBe(10100);
   expect(count(db, 'domain_events')).toBe(9901);
   expect(count(db, 'event_deliveries')).toBe(10100);
   const plan = [...plans].join('\n');
-  for (const index of ['domain_events_age', 'event_deliveries_listener_due', 'event_deliveries_due']) {
+  expect(plan).toMatch(/SEARCH domain_events USING (COVERING )?INDEX domain_events_age .*sequence>/);
+  for (const index of ['event_deliveries_listener_due', 'event_deliveries_due']) {
     expect(plan).toMatch(new RegExp(`SEARCH \\w+ USING (COVERING )?INDEX ${index}\\b`));
   }
   await expect(budget(1, store => store.due(listener, now).map(row => store.read(row.eventId))))

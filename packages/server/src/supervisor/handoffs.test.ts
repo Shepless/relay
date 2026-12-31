@@ -1,12 +1,13 @@
 import { serverToEngine, type ServerToEngine } from '@relay-v3/contract';
-import { openGlobalStore } from '@relay-v3/storage';
+import { GlobalStore, openGlobalStore } from '@relay-v3/storage';
+import { withinBudget } from '@relay-v3/storage/testing';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, test, vi } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import { Handoffs } from './handoffs';
 
-test('one stalled project and a pending pull do not block siblings, and stale replies cannot settle a new generation', async ({ onTestFinished }) => {
+function fixture() {
   vi.useFakeTimers({ now: 100 });
   const dir = mkdtempSync(join(tmpdir(), 'handoffs-'));
   const { store, conn } = openGlobalStore(join(dir, 'global.db'));
@@ -15,6 +16,11 @@ test('one stalled project and a pending pull do not block siblings, and stale re
     conn.db.close();
     rmSync(dir, { recursive: true, force: true });
   });
+  return { dir, store, conn };
+}
+
+test('one stalled project and a pending pull do not block siblings, and stale replies cannot settle a new generation', async () => {
+  const { dir, store } = fixture();
   const pending = store.pendingHandoffs;
   const repo = 'o/r';
   for (const id of ['a', 'b']) {
@@ -70,4 +76,53 @@ test('one stalled project and a pending pull do not block siblings, and stale re
   await vi.advanceTimersByTimeAsync(60_000);
   await service.sweep();
   expect(sent).toEqual([['a', pull(1)]]);
+});
+
+test('one sweep claims one page per queue from 100 pages and acknowledges by index', async () => {
+  const { conn, store, dir } = fixture();
+  store.projects.add({ id: 'a', name: 'a', path: join(dir, 'a'), position: 0 });
+  conn.db.exec(`
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 3200)
+    INSERT INTO pending_handoffs(project_id, occurred_at, detail, due_at)
+      SELECT 'a', 1, 'failed', iif(i = 1, 1, ${Number.MAX_SAFE_INTEGER}) FROM n;
+    INSERT INTO github_pulls(project_id, repo, pr_number, pr_kind, local_id, title, url, branch, sync_generation, sync_due_at)
+      SELECT project_id, 'o/r', sequence, 'slice', sequence, 'linked', 'u', 'b', 1, 1 FROM pending_handoffs;
+  `);
+  const sent: ServerToEngine[] = [];
+  const wake = vi.fn(() => Promise.resolve());
+  const plans: string[] = [];
+  const budget = (maxQueries: number, work: (service: Handoffs) => void | Promise<void>) =>
+    withinBudget(conn.db, { maxQueries }, db => {
+      const { pendingHandoffs } = new GlobalStore({
+        db, transaction: conn.transaction.bind(conn), changed: conn.changed.bind(conn),
+        prepare(sql) {
+          const plan = conn.db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(row => row.detail).join('\n');
+          expect(plan).not.toContain('TEMP B-TREE');
+          plans.push(plan);
+          return db.prepare(sql);
+        },
+      });
+      return work(new Handoffs({
+        pending: pendingHandoffs, diagnose: reason => { throw new Error(reason); },
+        engines: { wake, send: (_, message) => { sent.push(message); return true; } },
+      }));
+    });
+
+  await budget(3, service => service.sweep());
+  expect(wake).toHaveBeenCalledTimes(1);
+  const previews = sent.filter(message => message.type === 'handoff.previews');
+  expect(previews).toHaveLength(1);
+  const firstPage = Array.from({ length: 32 }, (_, i) => i + 1);
+  expect(previews[0]!.failures.map(row => row.sequence)).toEqual(firstPage);
+  const pulls = sent.filter(message => message.type === 'handoff.pull');
+  expect(pulls.map(row => row.prNumber).sort((a, b) => a - b)).toEqual(firstPage);
+  for (const index of ['pending_handoffs_due', 'pending_handoffs_project', 'github_pulls_sync_due']) {
+    expect(plans.join('\n')).toMatch(new RegExp(`SEARCH .* INDEX ${index}\\b`));
+  }
+  await budget(2, service => service.receiveHandoff('a', { type: 'handoff.previewsAck', through: 32 }));
+  await budget(1, service => service.receiveHandoff('a', {
+    type: 'handoff.pullAck', repo: 'o/r', prNumber: 1, generation: 1, outcome: 'reconciled',
+  }));
+  expect(store.pendingHandoffs.claimPreviews()?.failures[0]?.sequence).toBe(33);
+  expect(conn.prepare("SELECT sync_due_at FROM github_pulls WHERE project_id = 'a' AND pr_number = 1").get()?.sync_due_at).toBeNull();
 });
