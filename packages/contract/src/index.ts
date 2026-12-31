@@ -17,7 +17,7 @@ export * from './subscriptions';
 export { COPILOT_PACKAGE, effectiveProviderKey, isValidPackageName, parsePackageSpec, programOf, type PackageSpec } from './launch-package';
 export * from './acp-options';
 export { companionImagesSchema, matchesWatchPath, MAX_COMPANION_IMAGES, validateCompanionImages, type CompanionImage, type DetectedCompanion } from './companions';
-export { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsForArea, type DeploymentTarget, type IntegrationConnection } from './integrations';
+export { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsForArea, type DeploymentTarget, type IntegrationConnection, type IntegrationModule } from './integrations';
 export { ABTEST_MAX_SLICES, type AbTestArm, type AbTestCandidate, type AbTestCard, type AbTestTrial } from './abtest';
 export { SchemaError } from './schema';
 export { AI_DOC_FILES, type LegacyRelay, type LegacyRelayMode } from './rpc/project';

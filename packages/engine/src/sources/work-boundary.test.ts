@@ -1,10 +1,12 @@
 // The central policy test for the Work Source split: provider knowledge lives only in the catalog, the composition root,
 // storage and the adapters, and a brand-new source plugs in by registering a factory, with no change to the core.
-import { integrationsForArea, RPC_CATALOG, type Brief, type Detail, type Key, type WorkResult, type WorkSourceAdapter } from '@relay-v3/contract';
+import { INTEGRATION_CATALOG, integrationsForArea, type IntegrationModule, RPC_CATALOG, type Brief, type Detail, type Key, type WorkResult, type WorkSourceAdapter } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { basename, join, relative } from 'node:path';
+import ts from 'typescript';
 import { expect, test } from 'vitest';
+import { DEPLOYMENT_HANDLERS, ProjectIntegrationsStore } from '../integrations/registry';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { workflow } from '../pipeline/fixture';
 import type { ToolCaller } from '../tools/server';
@@ -12,23 +14,34 @@ import { workTools } from '../tools/work-tools';
 import { planSource, quickTasksSource } from '../views/plan';
 import type { Snapshots } from '../views/session';
 import { workHandlers } from './handlers';
+import { LocalWorkSource } from './local-work';
 import { WorkStarter } from './start';
 import { WorkService } from './work';
 
 const PACKAGES = join(__dirname, '..', '..', '..');
-/**
- * The only files that may name a provider or reach its adapter: the catalog and Lead's schema text, the default binding,
- * the wiring, the Relay Local adapter, and the storage that keeps Local items (its module, barrel and migrations).
- */
-const ALLOWED = [
-  'contract/src/integrations.ts', 'contract/src/tool-schemas.ts', 'engine/src/integrations/registry.ts', 'engine/src/main.ts',
-  'engine/src/sources/local-work.ts', 'storage/src/project/local-items.ts', 'storage/src/index.ts', 'storage/src/migrations/',
-];
-const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** Every Work provider's key, from the catalog, plus the Local adapter's module, class and storage. */
-const PROVIDER = new RegExp(
-  [...integrationsForArea('work').map((integration) => escape(integration.key)), String.raw`\blocal-work\b`, 'LocalWorkSource', String.raw`local[-_]items`, String.raw`LocalItems?\b`].join('|'),
-);
+const ADAPTER_IMPORTS = {
+  'engine/src/sources/local-work.ts': 'engine/src/main.ts',
+  'storage/src/project/local-items.ts': 'storage/src/index.ts',
+};
+const adapters = Object.keys(ADAPTER_IMPORTS);
+const adapterNames = adapters.map((path) => basename(path, '.ts'));
+const ALLOWED = new Set([
+  'contract/src/integrations.ts', 'contract/src/tool-schemas.ts', 'engine/src/integrations/registry.ts',
+  ...adapters, ...Object.values(ADAPTER_IMPORTS),
+]);
+const packagePath = (file: string) => relative(PACKAGES, file).replaceAll('\\', '/');
+
+// Shared service names are legitimate outside Work. Guard their adapter imports instead.
+const workOnly = integrationsForArea('work').filter(({ modules }) => modules.every(({ area }) => area === 'work'));
+
+function adapterImports(file: string, code: string): string[] {
+  if (!adapterNames.some((name) => code.includes(name))) return [];
+  return ts.preProcessFile(code, true, true).importedFiles.flatMap(({ fileName }) => {
+    const target = ts.resolveModuleName(fileName, file, { moduleResolution: ts.ModuleResolutionKind.Bundler }, ts.sys).resolvedModule;
+    const path = target && packagePath(target.resolvedFileName);
+    return path && adapters.includes(path) ? [path] : [];
+  });
+}
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -38,13 +51,34 @@ function sources(dir: string): string[] {
   });
 }
 
-test('no provider key, adapter import or Local storage appears outside the catalog, the wiring, storage and the adapters', () => {
-  expect(integrationsForArea('work').length).toBeGreaterThan(0);
-  const leaks = sources(PACKAGES)
-    .filter((file) => !ALLOWED.some((allowed) => relative(PACKAGES, file).replaceAll('\\', '/').startsWith(allowed)))
-    .filter((file) => PROVIDER.test(readFileSync(file, 'utf8')))
-    .map((file) => relative(PACKAGES, file).replaceAll('\\', '/'));
+test('Work adapters stay behind the registry and engine factories cover the declared capabilities', async ({ onTestFinished }) => {
+  const imports: string[][] = [];
+  const leaks: string[] = [];
+  for (const file of sources(PACKAGES)) {
+    const path = packagePath(file);
+    if (path.startsWith('storage/src/migrations/')) continue;
+    const code = readFileSync(file, 'utf8');
+    for (const adapter of adapterImports(file, code)) imports.push([adapter, path]);
+    if (!ALLOWED.has(path) && (/LocalWorkSource|local_items|LocalItems?\b/.test(code) || workOnly.some(({ key }) => code.includes(key)))) leaks.push(path);
+  }
+  expect(imports.sort()).toEqual(Object.entries(ADAPTER_IMPORTS).sort());
   expect(leaks).toEqual([]);
+
+  const providers = (capability: IntegrationModule['direct'][number]) => INTEGRATION_CATALOG
+    .filter(({ modules }) => modules.some(({ home, direct }) => home === 'engine' && direct.includes(capability)))
+    .map(({ key }) => key);
+  expect(providers('deploy.publish')).toEqual(Object.keys(DEPLOYMENT_HANDLERS));
+  const conn = openProjectDatabase(':memory:', () => 1);
+  onTestFinished(() => conn.db.close());
+  const factories = { 'relay-local': () => new LocalWorkSource(conn, () => 1) };
+  for (const capability of ['work.list', 'work.read', 'work.create', 'work.edit', 'work.start'] as const) {
+    expect(providers(capability)).toEqual(Object.keys(factories));
+  }
+  const bindings = new ProjectIntegrationsStore(conn);
+  const service = new WorkService(bindings, factories);
+  const { integrationKey } = bindings.areaBinding('work');
+  const saved = await service.create({ title: 'Local', body: '' });
+  expect(saved).toMatchObject({ ok: true, value: { row: { key: { source: integrationKey } } } });
 });
 
 const KEY: Key = { source: 'fourth', namespace: 'board', remoteId: 'F-1' };
@@ -65,8 +99,9 @@ class FixtureSource implements WorkSourceAdapter {
   }
 }
 
-test('a fourth source works end to end through the unchanged procedures, Lead tool, starter and views once it is registered', async () => {
+test('a fourth source works end to end through the unchanged procedures, Lead tool, starter and views once it is registered', async ({ onTestFinished }) => {
   const conn = openProjectDatabase(':memory:', () => 1);
+  onTestFinished(() => conn.db.close());
   const pipeline = new PipelineCoordinator({
     conn, mergeQueue: { on: () => undefined, resume: () => undefined }, worktrees: { removeForRun: async () => undefined }, settled: async () => undefined,
     snapshots: () => ({ workflows: { workflows: [workflow('quick')], catalog: [] } }) as unknown as Snapshots,

@@ -1,10 +1,9 @@
-// The integrations Relay knows and the Areas each one serves: one self-describing catalog every package and screen
-// renders from. Built-in integrations (`relay`, `local-docker`) and external ones (`docker-registry`) share the exact
-// same shape, so nothing anywhere special-cases a built-in. A new Area is one more optional key in `IntegrationAreas`:
-// no migration, no change to existing entries. Nothing here imports Node or the DOM.
+// Only selectable areas have project bindings. A module also names its runtime, including
+// internal services that never appear in a picker.
+import { DOMAIN_EVENT_KINDS, domainEventKindSchema, eventPolicy } from './event-policy';
 import { type CompanionImage } from './companions';
 import { name, timestamp } from './rpc/common';
-import { boolean, nullable, object, oneOf, optional, record, string, type Infer } from './schema';
+import { array, boolean, literal, refine, nullable, object, oneOf, optional, record, string, type Infer } from './schema';
 
 export const INTEGRATION_AREAS = ['deployment', 'preview', 'events', 'work'] as const;
 type IntegrationArea = (typeof INTEGRATION_AREAS)[number];
@@ -52,7 +51,26 @@ const integrationAreasSchema = object({
   work: optional(object(areaLabel)),
 });
 
-export const integrationDefinitionSchema = object({
+// Trigger and audit recipients are independent of the Lead scope of a completion.
+function subscriptions(prefix: 'trigger:' | 'audit:') {
+  return DOMAIN_EVENT_KINDS.filter((kind) => {
+    if (kind === 'slice.held' || kind === 'reminder.due') return false;
+    const policy = eventPolicy(kind === 'slice.completed' ? { kind, scope: 'batch' } : { kind });
+    return policy.subscribers.some((subscriber) => subscriber.startsWith(prefix));
+  });
+}
+
+const moduleSchema = object({
+  area: oneOf([...INTEGRATION_AREAS, 'code-hosting']),
+  recipient: optional(oneOf(['triggers', 'architecture'])),
+  home: oneOf(['engine', 'host']),
+  direct: array(oneOf(['deploy.publish', 'preview.start', 'preview.stop', 'work.list', 'work.read', 'work.create', 'work.edit', 'work.start'])),
+  inbound: array(object({ verified: literal(true), nudge: literal('refresh') })),
+  subscribes: array(domainEventKindSchema),
+});
+export type IntegrationModule = Infer<typeof moduleSchema>;
+
+const display = {
   key: oneOf(INTEGRATION_KEYS),
   name,
   logo: oneOf(INTEGRATION_LOGOS),
@@ -60,8 +78,10 @@ export const integrationDefinitionSchema = object({
   builtIn: boolean(),
   authMode: oneOf(INTEGRATION_AUTH_MODES),
   areas: integrationAreasSchema,
-});
-type IntegrationDefinition = Infer<typeof integrationDefinitionSchema>;
+};
+const modules = array(moduleSchema);
+const definition = object({ ...display, modules });
+type IntegrationDefinition = Infer<typeof definition>;
 
 /**
  * A stored connection to an external integration as every reader sees it: whether a secret is held and its masked
@@ -82,6 +102,9 @@ export const integrationConnectionSchema = object({
 });
 export type IntegrationConnection = Infer<typeof integrationConnectionSchema>;
 
+// Registry publishers resolve in the engine even when the host runs the Docker job.
+const publisher = { area: 'deployment', home: 'engine', direct: ['deploy.publish'], inbound: [], subscribes: [] } as const;
+
 export const INTEGRATION_CATALOG: readonly IntegrationDefinition[] = [
   {
     key: 'relay',
@@ -90,6 +113,11 @@ export const INTEGRATION_CATALOG: readonly IntegrationDefinition[] = [
     description: 'Roadmap, release tags and events inside Relay itself.',
     builtIn: true,
     authMode: 'none',
+    modules: [
+      publisher,
+      { area: 'events', recipient: 'triggers', home: 'engine', direct: [], inbound: [], subscribes: subscriptions('trigger:') },
+      { area: 'events', recipient: 'architecture', home: 'engine', direct: [], inbound: [], subscribes: subscriptions('audit:') },
+    ],
     areas: {
       deployment: { label: 'Git Tag / Shell Command', strategy: 'relay', authenticated: false },
       events: { label: 'Relay Internal Events' },
@@ -102,6 +130,10 @@ export const INTEGRATION_CATALOG: readonly IntegrationDefinition[] = [
     description: "Build, preview and push to this server's Docker and local registry.",
     builtIn: true,
     authMode: 'none',
+    modules: [
+      publisher,
+      { area: 'preview', home: 'host', direct: ['preview.start', 'preview.stop'], inbound: [], subscribes: [] },
+    ],
     areas: {
       deployment: { label: 'Local OCI Registry', strategy: 'oci_registry', authenticated: false },
       preview: { label: 'Local Docker Compose', adapter: 'web-compose' },
@@ -114,6 +146,7 @@ export const INTEGRATION_CATALOG: readonly IntegrationDefinition[] = [
     description: 'Push release images to Docker Hub, GHCR or any private registry.',
     builtIn: false,
     authMode: 'credentials',
+    modules: [publisher],
     areas: {
       deployment: { label: 'Docker / OCI Registry', strategy: 'oci_registry', authenticated: true },
     },
@@ -125,6 +158,10 @@ export const INTEGRATION_CATALOG: readonly IntegrationDefinition[] = [
     description: "Work and backlog kept inside Relay's own roadmap.",
     builtIn: true,
     authMode: 'none',
+    modules: [{
+      area: 'work', home: 'engine', direct: ['work.list', 'work.read', 'work.create', 'work.edit', 'work.start'],
+      inbound: [], subscribes: [],
+    }],
     areas: {
       work: { label: 'Relay Local Roadmap' },
     },
@@ -137,3 +174,22 @@ export const integrationByKey = (key: string): IntegrationDefinition | undefined
 /** The integrations that can serve `area`, in catalog order. */
 export const integrationsForArea = (area: IntegrationArea): readonly IntegrationDefinition[] =>
   INTEGRATION_CATALOG.filter((integration) => integration.areas[area] !== undefined);
+
+// A valid event name alone never grants a module permission to receive it.
+// Listings may carry display metadata alone. Only full definitions can be used for routing.
+const listing = object({ ...display, modules: optional(modules) });
+function declarationProblem({ key, areas, modules }: Infer<typeof listing>): string | null {
+  const expected = integrationByKey(key);
+  if (!expected || INTEGRATION_AREAS.some((area) => Boolean(areas[area]) !== Boolean(expected.areas[area]))) return 'unexpected selectable areas';
+  if (!modules) return null;
+  if (modules.length !== expected.modules.length || modules.some((module, index) => {
+    const declared = expected.modules[index]!;
+    return module.area !== declared.area || module.recipient !== declared.recipient || module.home !== declared.home
+      || module.direct.join() !== declared.direct.join() || module.subscribes.join() !== declared.subscribes.join()
+      || module.inbound.length !== declared.inbound.length;
+  })) return 'unexpected integration module';
+  return null;
+}
+
+export const integrationDefinitionSchema = refine(definition, declarationProblem);
+export const integrationListingSchema = refine(listing, declarationProblem);

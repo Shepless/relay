@@ -1,5 +1,5 @@
 import { companionImagesSchema, detectedCompanionSchema } from '../companions';
-import { DEPLOYMENT_KEYS, INTEGRATION_AREAS, INTEGRATION_KEYS, integrationConnectionSchema, integrationDefinitionSchema } from '../integrations';
+import { DEPLOYMENT_KEYS, INTEGRATION_AREAS, INTEGRATION_KEYS, integrationConnectionSchema, integrationListingSchema, integrationsForArea } from '../integrations';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string } from '../schema';
 import { MCP_AUTH_MODES, MCP_ROLE_SCOPES, mcpServerSchema } from '../mcp';
 import { count, name, procedure, timestamp } from './common';
@@ -9,7 +9,7 @@ const dockerRegistryConfig = object({ registry: name, username: name, scheme: op
 
 /** What the `integrations` system view shows: the integrations Relay knows, and the host's connections (never a secret). */
 export const integrationsListing = object({
-  catalog: array(integrationDefinitionSchema),
+  catalog: array(integrationListingSchema),
   connections: array(integrationConnectionSchema),
   mcpServers: array(mcpServerSchema),
 });
@@ -129,7 +129,10 @@ export const INTEGRATION_PROCEDURES = {
     discriminated(
       'op',
       object({ op: literal('get') }),
-      object({ op: literal('save'), binding: object({ area, ...deploymentTarget.shape, integrationKey: oneOf(INTEGRATION_KEYS) }) }),
+      object({ op: literal('save'), binding: refine(
+        object({ area, ...deploymentTarget.shape, integrationKey: oneOf(INTEGRATION_KEYS) }),
+        (binding) => integrationsForArea(binding.area).some(({ key }) => key === binding.integrationKey) ? null : 'integration does not serve this area',
+      ) }),
       object({ op: literal('reset'), area }),
     ),
     object({
