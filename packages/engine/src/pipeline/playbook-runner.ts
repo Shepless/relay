@@ -337,14 +337,21 @@ export class PlaybookRunner {
     if (!isId('run', runId)) throw new Error(`randomUUID gave a non-canonical id ${runId}`);
     const playbook: Playbook = { ...workflow, initiatedBy };
     const at = this.now();
-    this.conn.transaction(() => {
+    const insert = () => {
       const sessionId = chatOf();
       this.conn.prepare(ADD_RUN).run(runId, sessionId, trigger?.triggerId ?? null, objective, JSON.stringify(playbook), workflow.id, workflow.slug, at, at);
       trigger?.onInserted(runId, at);
       this.conn.changed('runs', runId);
       this.saveCard(this.freshCard({ runId, objective, playbook }), at);
-    });
-    this.drive(runId);
+    };
+    if (trigger && this.conn.db.isTransaction) {
+      // The dispatcher owns settlement. advance reloads the run, so rollback leaves nothing to drive.
+      insert();
+      queueMicrotask(() => this.drive(runId));
+    } else {
+      this.conn.transaction(insert);
+      this.drive(runId);
+    }
     return { runId };
   }
 

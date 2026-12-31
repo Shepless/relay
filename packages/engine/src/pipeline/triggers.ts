@@ -5,14 +5,12 @@
 // when it is back, never a backlog, and enabling or editing a trigger never fires a slot from before the edit. A trigger
 // is unread while its newest ended run ended after the owner last read its output (`last_read_at`); reading moves only
 // that watermark, never `updated_at`, so it never moves the cron cursor.
-import { isId, nextCronRun, parseCron, type RunId, type TriggerId, type TriggerRunStatus, type Workflow } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { TRIGGER_EVENT_KINDS, type TriggerEventKind, isId, nextCronRun, parseCron, type RunId, type TriggerId, type TriggerRunStatus, type Workflow } from '@relay-v3/contract';
 import { randomUUID } from 'node:crypto';
+import { triggerReceiver, type ProjectConnection } from '../events/listeners';
+import type { EventFacts } from '../views/triggers-view';
 import { OBJECTIVE_MAX_CHARS, type PlaybookRunner } from './playbook-runner';
 import { readTriggerRuns, runStatusOf, type TriggerRunItem } from './trigger-runs';
-
-const EVENT_KINDS = ['baseline_failed', 'preview_unhealthy', 'release_shipped'] as const;
-type TriggerEventKind = (typeof EVENT_KINDS)[number];
 
 /**
  * A trigger as it is listed: `nextFireAt` only for an enabled schedule, `lastRunStatus` that of the run it last started,
@@ -50,11 +48,8 @@ interface TriggerSave {
   readonly cooldownMs?: number;
 }
 
-/** The facts an event carries into the objective of the runs it starts (commit, command, version, ...). */
-type EventFacts = Readonly<Record<string, string | number | null>>;
-
 interface TriggerEngineOptions {
-  readonly conn: SqlConnection;
+  readonly conn: ProjectConnection;
   readonly playbooks: Pick<PlaybookRunner, 'runTriggered'>;
   /** The host's workflows, as it last sent them: a trigger starts one of kind `thinking`. */
   readonly workflows: () => readonly Workflow[] | undefined;
@@ -98,14 +93,20 @@ const COLUMNS = `t.id, t.name, t.workflow_slug AS workflowSlug, t.event_kind AS 
 const LIST = `SELECT ${COLUMNS} ORDER BY t.created_at, t.id`;
 const ONE = `SELECT ${COLUMNS} WHERE t.id = ?`;
 // Spelled as the partial indexes' predicates, so an event or a tick seeks only enabled triggers.
-const FOR_EVENT = `SELECT t.id FROM workflow_triggers t WHERE t.enabled = 1 AND t.event_kind IS NOT NULL AND t.event_kind = ? ORDER BY t.created_at, t.id`;
+const FOR_EVENT = `SELECT t.id AS destination, t.rowid AS configRevision FROM workflow_triggers t WHERE t.enabled = 1 AND t.event_kind IS NOT NULL AND t.event_kind = ? ORDER BY t.created_at, t.id`;
 const SCHEDULED = `SELECT ${COLUMNS} WHERE t.enabled = 1 AND t.cron_expr IS NOT NULL ORDER BY t.created_at, t.id`;
 const PREVIEW_WATCHED = "SELECT 1 AS yes FROM workflow_triggers WHERE enabled = 1 AND event_kind IS NOT NULL AND event_kind = 'preview_unhealthy' LIMIT 1";
 const INSERT = `INSERT INTO workflow_triggers (id, workflow_slug, event_kind, cron_expr, objective, enabled, cooldown_ms, created_at, updated_at, name)
   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)`;
+// A trigger's stable key is its UUID. Allocate a fresh row number only for a new configuration,
+// even when edits share a clock tick or restore an earlier value.
+const NEXT_REVISION = '(SELECT max(rowid) + 1 FROM workflow_triggers)';
 const UPDATE = `UPDATE workflow_triggers SET workflow_slug = ?2, event_kind = ?3, cron_expr = ?4, objective = ?5, enabled = ?6, cooldown_ms = ?7,
-  updated_at = ?8, name = ?9 WHERE id = ?1`;
-const TOGGLE = 'UPDATE workflow_triggers SET enabled = ?2, updated_at = ?3 WHERE id = ?1';
+  updated_at = ?8, name = ?9, rowid = CASE WHEN
+    (workflow_slug, event_kind, cron_expr, objective, enabled, cooldown_ms, name) IS (?2, ?3, ?4, ?5, ?6, ?7, ?9)
+    THEN rowid ELSE ${NEXT_REVISION} END WHERE id = ?1`;
+const TOGGLE = `UPDATE workflow_triggers SET enabled = ?2, updated_at = ?3,
+  rowid = CASE WHEN enabled = 0 AND ?2 = 1 THEN ${NEXT_REVISION} ELSE rowid END WHERE id = ?1`;
 const REMOVE = 'DELETE FROM workflow_triggers WHERE id = ?';
 const STAMP = 'UPDATE workflow_triggers SET last_fired_at = ?2, last_run_id = ?3, updated_at = ?2 WHERE id = ?1';
 // Read as of now, or as of its newest ended run should that be stamped later (clock skew): it reads clear either way, and
@@ -145,7 +146,7 @@ function firingOf(input: TriggerSave): { eventKind: TriggerEventKind | null; cro
   const eventKind = input.eventKind ?? null;
   const cronExpr = input.cronExpr?.trim() || null;
   if ((eventKind === null) === (cronExpr === null)) throw new Error('A trigger fires on exactly one of eventKind or cronExpr');
-  if (eventKind !== null && !(EVENT_KINDS as readonly string[]).includes(eventKind)) throw new Error(`Unknown event kind "${eventKind}"`);
+  if (eventKind !== null && !(TRIGGER_EVENT_KINDS as readonly string[]).includes(eventKind)) throw new Error(`Unknown event kind "${eventKind}"`);
   const parsed = cronExpr === null ? null : parseCron(cronExpr);
   if (parsed && !parsed.ok) throw new Error(`Invalid cron expression "${cronExpr ?? ''}": ${parsed.error}`);
   return { eventKind, cronExpr };
@@ -185,7 +186,7 @@ const intervalEvery = (tick: () => void, ms: number): (() => void) => {
 };
 
 export class TriggerEngine {
-  private readonly conn: SqlConnection;
+  private readonly conn: ProjectConnection;
   private readonly now: () => number;
   /** The last failure logged per trigger, so one that keeps failing the same way is logged once; bounded by the triggers. */
   private readonly logged = new Map<string, string>();
@@ -195,6 +196,7 @@ export class TriggerEngine {
   constructor(private readonly options: TriggerEngineOptions) {
     this.conn = options.conn;
     this.now = options.now ?? Date.now;
+    this.conn[triggerReceiver] = { receiver: this };
   }
 
   list(): TriggerItem[] {
@@ -253,10 +255,44 @@ export class TriggerEngine {
     return this.fire(this.row(triggerId), { trigger: 'manual test (Run now)', firedAt: isoOf(this.now()) }, true);
   }
 
-  /** Fires every enabled trigger on `kind` its guards let through, each with `facts` in its objective. */
+  targets(kind: TriggerEventKind) {
+    const rows = this.conn.prepare(FOR_EVENT).all(kind) as { destination: TriggerId; configRevision: number }[];
+    return rows.map(row => ({ ...row, listener: `trigger:${kind}` as const }));
+  }
+
+  revision(destination: string, kind: TriggerEventKind): number | null {
+    const row = this.conn.prepare('SELECT rowid FROM workflow_triggers WHERE id = ? AND enabled = 1 AND event_kind = ?').get(destination, kind);
+    return row ? Number(row.rowid) : null;
+  }
+
+  /** The dispatcher checks the revision again inside the same transaction as this start. */
+  accept(destination: string, kind: TriggerEventKind, facts: EventFacts): 'skipped' | 'delivered' {
+    if (this.closed) throw new Error('Trigger engine is draining');
+    const row = this.conn.prepare(ONE).get(destination) as Row | undefined;
+    if (!this.conn.db.isTransaction) throw new Error('Trigger acceptance requires a receipt transaction');
+    if (!row || row.eventKind !== kind || guardOf(row, this.now(), false)) return 'skipped';
+    this.launch(row, { event: kind, ...facts });
+    return 'delivered';
+  }
+
+  /** Bridge for the remaining callbacks until their producers capture facts in the source transaction. */
   onEvent(kind: TriggerEventKind, facts: EventFacts): void {
     if (this.closed) return;
-    for (const { id } of this.conn.prepare(FOR_EVENT).all(kind) as { id: TriggerId }[]) {
+    const store = this.conn[triggerReceiver]?.store;
+    if (store) {
+      const source = {
+        baseline_failed: { kind: 'baseline.failed', subject: String(facts.commit) },
+        preview_unhealthy: { kind: 'preview.unhealthy', subject: 'preview' },
+        release_shipped: { kind: 'release.shipped', subject: String(facts.releaseId) },
+      } as const;
+      const occurredAt = kind === 'preview_unhealthy' && typeof facts.at === 'string' ? Date.parse(facts.at) : this.now();
+      const occurrence = randomUUID();
+      const fact = { ...source[kind], occurrence, occurredAt, schemaVersion: 1, payload: facts };
+      store.withPrepared(fact, { expected: occurrence, current: () => this.closed ? null : fact.occurrence }, record =>
+        this.conn.transaction(() => record(this.targets(kind))));
+      return;
+    }
+    for (const { destination: id } of this.targets(kind)) {
       this.attempt(id, () => this.fire(this.row(id), { event: kind, ...facts }, false));
     }
   }
@@ -287,6 +323,7 @@ export class TriggerEngine {
 
   close(): void {
     this.closed = true;
+    if (this.conn[triggerReceiver]?.receiver === this) delete this.conn[triggerReceiver];
     this.cancel?.();
     this.cancel = null;
   }
@@ -304,14 +341,20 @@ export class TriggerEngine {
       throw new Skipped(why);
     };
     guard(row, this.now());
+    return this.launch(row, facts, at => {
+      const current = this.conn.prepare(ONE).get(row.id) as Row | undefined;
+      if (!current) throw new Skipped(`Trigger ${row.id} was removed`);
+      guard(current, at);
+    });
+  }
+
+  private launch(row: Row, facts: EventFacts, recheck?: (at: number) => void): { runId: RunId } {
     return this.options.playbooks.runTriggered({
       slug: row.workflowSlug,
       objective: withContext(row.objective, facts),
       triggerId: row.id,
       onInserted: (runId, at) => {
-        const current = this.conn.prepare(ONE).get(row.id) as Row | undefined;
-        if (!current) throw new Skipped(`Trigger ${row.id} was removed`);
-        guard(current, at);
+        recheck?.(at);
         this.conn.prepare(STAMP).run(row.id, at, runId);
         this.conn.changed('workflow_triggers', row.id);
       },

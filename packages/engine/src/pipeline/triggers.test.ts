@@ -1,11 +1,13 @@
 import type { RunId, TriggerId, Workflow } from '@relay-v3/contract';
-import { BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, DomainEventsStore, type SqlConnection } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { mockRunner } from '../acp/fixture';
+import { EventDispatcher } from '../events/dispatcher';
+import { listeners } from '../events/listeners';
 import { subscription } from '../routing/fixture';
 import { composeTools } from '../tools/actions';
 import { ToolServer } from '../tools/server';
@@ -34,7 +36,9 @@ const PROBE: Workflow = {
  */
 function harness() {
   const dir = mkdtempSync(join(tmpdir(), 'relay-triggers-'));
-  const conn = testProject();
+  const conn = testProject(join(dir, 'project.db'));
+  const blobs = new BlobStore(join(dir, 'blobs'));
+  const store = new DomainEventsStore(conn, blobs);
   conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 1, 'open', 1, 1)").run(LEAD);
   const clock = testClock(T0);
   const host = { workflows: [PROBE, { ...workflow('feature'), id: 'wf-feature' }] as Workflow[] };
@@ -44,13 +48,13 @@ function harness() {
   });
   const spawn = () => mockRunner(7, {
     notification: () => undefined,
-    request: (method) => (method === 'session/new' ? Promise.resolve({ sessionId: 't1' }) : method === 'session/prompt' ? new Promise(() => {}) : Promise.resolve({})),
+    request: (method) => (method === 'session/new' ? Promise.resolve({ sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] }) : method === 'session/prompt' ? new Promise(() => {}) : Promise.resolve({})),
   }).child;
   const worktrees = { project: { repoDir: dir }, buildFor: () => undefined, removeForRun: () => Promise.resolve() } as never;
   const started: { playbooks: PlaybookRunner; triggers: TriggerEngine }[] = [];
   const start = () => {
     const playbooks = new PlaybookRunner({
-      conn, blobs: new BlobStore(join(dir, 'blobs')), worktrees, spawn, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+      conn, blobs, worktrees, spawn, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
       snapshots, recordsDir: join(dir, 'records'), onMail: () => { throw new Error('a triggered run never mails Lead'); }, now: clock.now,
     });
     const triggers = new TriggerEngine({ conn, playbooks, workflows: () => host.workflows, recordsDir: join(dir, 'records'), now: clock.now, every: () => () => undefined });
@@ -67,7 +71,17 @@ function harness() {
     conn.db.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { conn, dir, clock, host, start, stop };
+  const dispatch = () => {
+    vi.useFakeTimers({ now: clock.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const dispatcher = new EventDispatcher(conn, blobs, listeners(conn, blobs));
+    dispatcher.start();
+    cleanups.push(async () => {
+      await dispatcher.drain();
+      vi.useRealTimers();
+    });
+    return dispatcher;
+  };
+  return { conn, dir, clock, host, start, stop, store, dispatch };
 }
 
 const runs = (conn: SqlConnection): { id: string; objective: string; chat: string | null; open: number }[] =>
@@ -104,14 +118,43 @@ test('save validates a trigger, list reports it with its next slot, and edits ke
   expect(triggers.list()).toEqual([]);
 });
 
-test('an event fires its enabled triggers once each, guarded by an open run and the cooldown, into Lead\'s chat with its facts', async () => {
-  const { conn, clock, start } = harness();
+test('triggers-via-outbox: a failed start retries independently while edits, removal and guards skip stale work', async () => {
+  const { conn, clock, start, host, store, dispatch } = harness();
   const { playbooks, triggers } = start();
-  const fired = triggers.save({ workflowSlug: 'pb', objective: 'Find why the baseline broke', eventKind: 'baseline_failed', cooldownMs: 10 * 60_000 });
+  const base = { workflowSlug: 'pb', objective: 'Investigate', eventKind: 'baseline_failed' } as const;
+  // Receipts tied on event and due time are claimed in destination order. Fail the first sibling.
+  const [a, b] = [triggers.save(base).triggerId, triggers.save(base).triggerId];
+  const [retry, healthy] = a < b ? [a, b] : [b, a];
+  const fired = triggers.save({ ...base, triggerId: healthy, objective: 'Find why the baseline broke', cooldownMs: 10 * 60_000 });
   const disabled = triggers.save({ workflowSlug: 'pb', objective: 'Off', eventKind: 'baseline_failed', enabled: false });
   triggers.save({ workflowSlug: 'pb', objective: 'Other event', eventKind: 'release_shipped' });
 
-  triggers.onEvent('baseline_failed', { commit: 'abc123', command: 'npm test', exitCode: 1 });
+  const edited = triggers.save(base).triggerId;
+  const removed = triggers.save(base).triggerId;
+  const toggled = triggers.save(base).triggerId;
+  const other = { ...PROBE, id: 'wf-other', slug: 'other' };
+  host.workflows.push(other);
+  triggers.save({ ...base, triggerId: retry, workflowSlug: other.slug });
+  host.workflows.pop();
+  const baseline = (commit: string) => conn.transaction(() => store.record({
+    kind: 'baseline.failed', subject: commit, occurrence: String(clock.now()), schemaVersion: 1, occurredAt: clock.now(),
+    payload: { commit, command: 'npm test', exitCode: 1 },
+  }, triggers.targets('baseline_failed')));
+  const event = baseline('abc123');
+  triggers.save({ ...base, triggerId: healthy, objective: fired.objective });
+  const state = (id: TriggerId, eventId = event) =>
+    conn.prepare('SELECT state, attempts FROM event_deliveries WHERE event_id = ? AND destination = ?').get(eventId, id);
+  triggers.save({ ...base, triggerId: edited, objective: 'Changed' });
+  triggers.save({ ...base, triggerId: edited });
+  triggers.remove(removed);
+  triggers.toggle(toggled, false);
+  triggers.toggle(toggled, true);
+  dispatch();
+  await vi.advanceTimersByTimeAsync(10);
+  expect([edited, removed, toggled].map(id => state(id)?.state)).toEqual(['skipped', 'skipped', 'skipped']);
+  expect(state(retry)).toEqual({ state: 'pending', attempts: 1 });
+  expect(stamp(conn, retry)).toEqual({ firedAt: null, runId: null });
+  expect(state(disabled.triggerId)).toBeUndefined();
   const [first] = runs(conn);
   expect(runs(conn)).toEqual([{ id: first!.id, chat: LEAD, open: 1,
     objective: 'Find why the baseline broke\n\n## Trigger Context\n\n- event: baseline_failed\n- commit: abc123\n- command: npm test\n- exitCode: 1' }]);
@@ -119,22 +162,33 @@ test('an event fires its enabled triggers once each, guarded by an open run and 
   expect(JSON.parse((conn.prepare('SELECT pipeline_json AS p FROM runs').get() as { p: string }).p)).toMatchObject({ initiatedBy: 'trigger' });
   expect(conn.prepare("SELECT count(*) AS n FROM items WHERE session_id = ? AND item_key = ?").get(LEAD, `playbook:${first!.id}`)).toEqual({ n: 1 });
 
-  // already running, then cooling down: neither starts a run
-  clock.add(60_000);
-  triggers.onEvent('baseline_failed', { commit: 'def456' });
+  host.workflows.push(other);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(state(retry)).toEqual({ state: 'delivered', attempts: 2 });
+  expect(state(fired.triggerId)).toEqual({ state: 'delivered', attempts: 1 });
+  expect(runs(conn)).toHaveLength(2);
+  for (const id of [edited, toggled, retry]) triggers.remove(id);
+
+  const next = async (minutes: number) => {
+    clock.set(T0 + minutes * 60_000);
+    vi.setSystemTime(clock.now());
+    const id = baseline('def456');
+    await vi.advanceTimersByTimeAsync(1);
+    return state(fired.triggerId, id);
+  };
+  expect(await next(1)).toMatchObject({ state: 'skipped' });
   await playbooks.stop(first!.id, 'owner');
-  clock.set(T0 + 5 * 60_000);
-  triggers.onEvent('baseline_failed', { commit: 'def456' });
-  expect(runs(conn)).toHaveLength(1);
+  expect(await next(5)).toMatchObject({ state: 'skipped' });
   expect(triggers.list().find((each) => each.triggerId === fired.triggerId)).toMatchObject({ lastRunId: first!.id, lastRunStatus: 'stopped' });
 
-  clock.set(T0 + 10 * 60_000);
-  triggers.onEvent('baseline_failed', { commit: 'def456' });
-  expect(runs(conn).map((run) => run.open)).toEqual([0, 1]);
+  expect(await next(10)).toMatchObject({ state: 'delivered' });
+  expect(runs(conn).map((run) => run.open)).toEqual([0, 1, 1]);
+  expect(triggers.revision(healthy, 'baseline_failed')).toBe(
+    conn.prepare('SELECT config_revision FROM event_deliveries WHERE event_id = ? AND destination = ?').get(event, healthy)?.config_revision);
 });
 
 test('test() bypasses enabled and cooldown but not an open run; a run that cannot start leaves no run and no stamp', async () => {
-  const { conn, host, start } = harness();
+  const { conn, host, start, dispatch } = harness();
   const { playbooks, triggers } = start();
   const trigger = triggers.save({ workflowSlug: 'pb', objective: 'Probe', eventKind: 'preview_unhealthy', enabled: false, cooldownMs: HOUR });
 
@@ -163,10 +217,15 @@ test('test() bypasses enabled and cooldown but not an open run; a run that canno
   host.workflows = [PROBE];
   expect(() => playbooks.runTriggered({ slug: 'pb', objective: 'Orphan?', triggerId: trigger.triggerId, onInserted: () => { throw new Error('refused'); } })).toThrow('refused');
   expect(runs(conn)).toHaveLength(2);
+
+  dispatch();
+  triggers.onEvent('preview_unhealthy', { detail: 'exited 137', at: new Date(T0).toISOString() });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(runs(conn)[2]?.objective).toContain('- event: preview_unhealthy\n- detail: exited 137\n- at: 2026-12-10T00:30:00.000Z');
 });
 
 test('a restart catches up a missed cron slot once, resumes the open run, and fires neither cron nor event twice', async () => {
-  const { conn, clock, start, stop } = harness();
+  const { conn, clock, start, stop, store, dispatch } = harness();
   const engine = start();
   const hourly = engine.triggers.save({ workflowSlug: 'pb', objective: 'Hourly sweep', cronExpr: '0 * * * *', cooldownMs: 0 });
   const onEvent = engine.triggers.save({ workflowSlug: 'pb', objective: 'Ship check', eventKind: 'release_shipped', cooldownMs: 0 });
@@ -180,8 +239,21 @@ test('a restart catches up a missed cron slot once, resumes the open run, and fi
   restarted.triggers.start();
   expect(runs(conn)).toHaveLength(1);
   expect(runs(conn)[0]!.objective).toContain('- dueAt: 2026-12-10T01:00:00.000Z\n- firedAt: 2026-12-10T03:30:00.000Z');
-  restarted.triggers.onEvent('release_shipped', { releaseId: 'rel-1', version: '1.2.0' });
-  expect(runs(conn)).toHaveLength(2);
+  const release = { kind: 'release.shipped', subject: 'rel-1', occurrence: 'ship', occurredAt: clock.now(),
+    schemaVersion: 1, payload: { milestoneIds: ['m1', 'm2'], version: '1.2.0' } } as const;
+  const record = (triggers: TriggerEngine) => conn.transaction(() => store.record(release, triggers.targets('release_shipped')));
+  record(restarted.triggers);
+  conn.db.exec(`CREATE TEMP TRIGGER fail_settle BEFORE UPDATE ON event_deliveries WHEN NEW.state = 'delivered'
+    BEGIN SELECT RAISE(ABORT, 'lost settlement'); END`);
+  const dispatcher = dispatch();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(runs(conn)).toHaveLength(1);
+  expect(stamp(conn, onEvent.triggerId)).toEqual({ firedAt: null, runId: null });
+  conn.db.exec('DROP TRIGGER fail_settle');
+  await vi.advanceTimersByTimeAsync(5000);
+  const shipped = runs(conn)[1]!;
+  expect(shipped.objective).toContain('- releaseId: rel-1\n- milestoneIds: m1,m2\n- version: 1.2.0');
+  await dispatcher.drain();
 
   // it crashes with both runs open: the restart resumes them and neither trigger fires again while they are
   await stop(restarted);
@@ -190,7 +262,11 @@ test('a restart catches up a missed cron slot once, resumes the open run, and fi
   const again = start();
   again.playbooks.resume();
   again.triggers.start();
-  again.triggers.onEvent('release_shipped', { releaseId: 'rel-1', version: '1.2.0' });
+  record(again.triggers);
+  dispatch();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(conn.prepare('SELECT state, attempts FROM event_deliveries').all()).toEqual([{ state: 'delivered', attempts: 2 }]);
+  expect(conn.prepare('SELECT id FROM step_dispatches WHERE run_id = ? AND ended_at IS NULL').get(shipped.id)).toBeDefined();
   expect(runs(conn).map((run) => run.open)).toEqual([1, 1]);
 
   // once its run ended, the schedule fires its next slot only once, however many ticks come

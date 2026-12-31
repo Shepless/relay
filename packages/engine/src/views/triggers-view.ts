@@ -16,7 +16,12 @@ interface Scheduled {
   architecture(): TriggersValue['architectureSchedule'];
   reminders(): TriggersValue['reminders'];
 }
-type EventFacts = Readonly<Record<string, string | number | null>>;
+export type EventFacts = Readonly<Record<string, string | number | null>>;
+export interface TriggerReceiver {
+  revision(destination: string, kind: TriggerEventKind): number | null;
+  accept(destination: string, kind: TriggerEventKind, facts: EventFacts): 'skipped' | 'delivered';
+}
+
 /** A trigger as the engine lists it: the contract's item, its schedule named `cronExpr`. */
 type TriggerItem = Omit<Listed, 'cron'> & { readonly cronExpr: string | null };
 
