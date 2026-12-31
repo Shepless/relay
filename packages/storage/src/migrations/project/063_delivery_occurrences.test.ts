@@ -20,18 +20,32 @@ test('migration-063-occurrences restores only open waves and orders repeated che
       ('sibling', 'Sibling', 6, 'completed', 'lead', 1, 1),
       ('quota', 'Quota', 7, 'active', NULL, 1, 1),
       ('blocked', 'Blocked', 8, 'queued', NULL, 1, 1),
-      ('indirect', 'Indirect', 9, 'queued', NULL, 1, 1);
+      ('indirect', 'Indirect', 9, 'queued', NULL, 1, 1),
+      ('old', 'Old', 10, 'planned', NULL, 1, 1),
+      ('bridge', 'Bridge', 11, 'queued', 'lead', 1, 1),
+      ('a', 'A', 12, 'completed', 'w', 1, 1),
+      ('b', 'B', 13, 'active', 'w', 1, 1),
+      ('c', 'C', 14, 'queued', 'w', 1, 1);
+    INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES ('c','b');
     INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES ('blocked','s2'), ('indirect','blocked');
     UPDATE slices SET hold_code = 'quota', hold_message = 'Limit', hold_since = 1 WHERE id = 'quota';
     INSERT INTO pipeline_events (slice_id, kind, to_state, at, data_json) VALUES
+      -- C stops moving at B's gate and rejoins B on resume without a queue event.
+      ('a','queued','queued',1,NULL), ('b','queued','queued',1,NULL), ('c','queued','queued',1,NULL),
+      ('a','complete','completed',1,NULL), ('b','gate','active',1,NULL), ('b','step','active',1,NULL),
+      ('old','queued','queued',1,NULL), ('old','hold','active',1,NULL),
       ('past','queued','queued',1,NULL), ('s1','queued','queued',1,NULL),
       ('blocked','queued','queued',1,NULL), ('indirect','queued','queued',1,NULL),
       ('past','complete','completed',1,NULL), ('s1','gate','active',1,'{"step":"review"}'),
-      ('lead','queued','queued',1,'{"batch":8}'), ('sibling','queued','queued',1,'{"batch":8}'),
+      -- The first bridge interval keeps the wave open until lead joins.
+      ('bridge','queued','queued',1,'{"batch":8}'), ('sibling','queued','queued',1,'{"batch":8}'),
+      ('sibling','complete','completed',1,NULL), ('lead','queued','queued',1,'{"batch":8}'),
+      ('bridge','unqueued','planned',1,NULL),
       ('s1','step','active',1,NULL), ('owner','queued','queued',1,NULL),
-      ('owner','complete','completed',1,NULL), ('sibling','complete','completed',1,NULL),
+      ('owner','complete','completed',1,NULL), ('old','put_back','planned',1,NULL),
       ('s1','hold','active',1,NULL), ('lead','hold','active',1,NULL),
       ('s1','carry_on','active',1,NULL), ('lead','carry_on','active',1,NULL),
+      ('bridge','queued','queued',1,'{"batch":8}'),
       ('quota','queued','queued',1,NULL), ('quota','hold','active',1,NULL), ('s1','gate','active',1,NULL);
     UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Review', hold_since = 1 WHERE id = 's1';
   `);
@@ -42,7 +56,7 @@ test('migration-063-occurrences restores only open waves and orders repeated che
   // Both origins have the same indistinguishable hold/carry_on history. Neither loses its finished sibling.
   expect(db.prepare(`SELECT group_concat(id, ',' ORDER BY id) AS members FROM slices
     WHERE batch_id IS NOT NULL GROUP BY batch_id ORDER BY members`).all()).toEqual([
-    { members: 'lead,sibling' }, { members: 'owner,quota,s1' },
+    { members: 'b,c' }, { members: 'bridge,lead,sibling' }, { members: 'owner,quota,s1' },
   ]);
   expect(db.prepare('SELECT 1 FROM domain_events').get()).toBeUndefined();
 

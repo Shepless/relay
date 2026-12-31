@@ -38,66 +38,72 @@ ALTER TABLE slices ADD COLUMN batch_id TEXT CHECK (batch_id <> '');
 CREATE INDEX slices_batch ON slices (batch_id) WHERE batch_id IS NOT NULL;
 CREATE INDEX slices_batch_origin ON slices (queued_by_session_id, batch_id) WHERE batch_id IS NOT NULL;
 
--- Propagate blockers through unfinished dependencies only. A quota wait recovers automatically.
-CREATE TEMP TABLE delivery_live (id TEXT PRIMARY KEY) STRICT;
-WITH RECURSIVE blocked(id) AS (
-  SELECT id FROM slices WHERE state = 'planned' OR (state IN ('queued','active') AND hold_code <> 'quota')
-  UNION
-  SELECT d.slice_id FROM blocked b JOIN slice_dependencies d ON d.depends_on_id = b.id
-    JOIN slices s ON s.id = d.slice_id WHERE s.state IN ('queued','active')
-)
-INSERT INTO delivery_live
-SELECT s.id FROM slices s LEFT JOIN milestones m ON m.id = s.milestone_id
-WHERE s.archived_at IS NULL AND m.archived_at IS NULL AND coalesce(s.hold_code, 'quota') = 'quota'
-  AND (s.state = 'active' OR (s.state = 'queued' AND s.id NOT IN blocked));
-
--- Reconstruct overlapping intervals from the last queue of each slice. The old batch tag was mutable
--- and absent on owner queues. Event order, unlike clock time, also separates a gate from its answer.
-WITH origins AS (
-  SELECT DISTINCT queued_by_session_id AS origin FROM slices WHERE id IN delivery_live
-), latest AS (
-  SELECT s.id, o.origin, max(e.id) AS queued
-  FROM origins o CROSS JOIN slices s ON s.queued_by_session_id IS o.origin
-    JOIN pipeline_events e ON e.slice_id = s.id AND e.kind = 'queued'
-    LEFT JOIN milestones m ON m.id = s.milestone_id
-  WHERE s.archived_at IS NULL AND m.archived_at IS NULL
-  GROUP BY s.id
+-- Keep every queue occurrence for overlap, but assign membership only from the latest.
+-- Before the first queue a prerequisite is planned. Imports without events use their stored state.
+WITH RECURSIVE events AS (
+  SELECT id AS seq, slice_id AS id, kind, to_state FROM pipeline_events WHERE kind <> 'released'
+  UNION ALL SELECT 0, id, NULL, 'planned' FROM slices
 ), history AS (
-  SELECT s.id, s.origin, e.id AS seq, e.kind, e.to_state,
-    lead(e.kind) OVER w AS following, lead(e.id) OVER w AS until_seq,
-    live.id IS NOT NULL AS moving
-  FROM latest s JOIN pipeline_events e ON e.slice_id = s.id AND e.id >= s.queued
-    LEFT JOIN delivery_live live ON live.id = s.id
-  WHERE e.kind <> 'released'
-  WINDOW w AS (PARTITION BY s.id ORDER BY e.id)
-), intervals AS (
-  SELECT *, CASE
-    WHEN following IS NULL THEN moving
-    WHEN kind IN ('gate','gate_refused','stopped','complete','put_back','unqueued') OR to_state IN ('planned','completed','released') THEN 0
-    -- Legacy hold + carry_on has no code distinguishing quota from no_model/no_reviewer.
-    -- Keep earlier finished siblings in both cases. An explicit gate still breaks the wave.
-    WHEN kind = 'hold' THEN following = 'carry_on'
-    ELSE 1 END AS running
-  FROM history
+  SELECT *, lead(kind) OVER w AS following, lead(seq, 1, 9223372036854775807) OVER w AS until_seq,
+    max(seq) FILTER (WHERE kind = 'queued') OVER w AS queued,
+    max(seq) FILTER (WHERE kind = 'queued') OVER (PARTITION BY id) AS latest
+  FROM events WINDOW w AS (PARTITION BY id ORDER BY seq)
+), intervals AS MATERIALIZED (
+  SELECT h.id, seq, until_seq, queued, latest,
+    CASE WHEN following IS NULL THEN s.state ELSE to_state END AS state,
+    CASE WHEN following IS NULL THEN coalesce(s.hold_code, 'quota') <> 'quota'
+      -- Legacy hold + carry_on cannot distinguish quota from no_model/no_reviewer.
+      -- Keep earlier finished siblings in both cases. An explicit gate still breaks the wave.
+      WHEN kind = 'hold' THEN following <> 'carry_on'
+      ELSE kind IN ('gate','gate_refused','stopped') END AS held
+  FROM history h JOIN slices s ON s.id = h.id
+), blocked(id, start, finish) AS (
+  SELECT id, seq, until_seq FROM intervals WHERE state = 'planned' OR held
+  UNION
+  -- Intersect each pause with unfinished dependents, even across queue origins.
+  SELECT i.id, max(b.start, i.seq), min(b.finish, i.until_seq)
+  FROM blocked b JOIN slice_dependencies d ON d.depends_on_id = b.id
+    JOIN intervals i ON i.id = d.slice_id AND i.state IN ('queued','active')
+  WHERE b.start < i.until_seq AND i.seq < b.finish
+), changes AS (
+  -- A dependent may have no event of its own when a prerequisite stops or resumes.
+  -- Apply all blocker changes at the same event together before testing movement.
+  SELECT id, seq, seq AS event, 0 AS delta FROM intervals
+  UNION ALL SELECT id, start, NULL, 1 FROM blocked
+  UNION ALL SELECT id, finish, NULL, -1 FROM blocked WHERE finish < 9223372036854775807
+), points AS (
+  SELECT id, seq, max(max(event)) OVER w AS event, sum(sum(delta)) OVER w AS blockers,
+    lead(seq, 1, 9223372036854775807) OVER w AS until_seq
+  FROM changes GROUP BY id, seq WINDOW w AS (PARTITION BY id ORDER BY seq)
+), participation AS (
+  -- Only Lead queues carried a batch tag. Its value was mutable, so use only its presence
+  -- for superseded queues. The latest queue has authoritative attribution on the slice.
+  SELECT p.id, p.seq, i.queued, i.latest,
+    CASE WHEN i.queued IS i.latest THEN s.queued_by_session_id
+      WHEN (CASE WHEN json_valid(q.data_json) THEN q.data_json ->> '$.batch' END) IS NOT NULL
+        THEN (SELECT id FROM sessions WHERE is_primary_lead = 1) END AS origin,
+    CASE WHEN NOT i.held AND (i.state = 'active' OR (i.state = 'queued' AND blockers = 0))
+      THEN p.until_seq END AS moving_until
+  FROM points p JOIN intervals i ON i.id = p.id AND i.seq = p.event
+    JOIN slices s ON s.id = p.id LEFT JOIN milestones m ON m.id = s.milestone_id
+    LEFT JOIN pipeline_events q ON q.id = i.queued
+  WHERE s.archived_at IS NULL AND m.archived_at IS NULL
 ), spans AS (
-  SELECT *, max(CASE WHEN running THEN coalesce(until_seq, 9223372036854775807) END)
-    OVER (PARTITION BY origin ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior_end
-  FROM intervals
-), waves AS (
-  SELECT *, max(seq) FILTER (WHERE running AND coalesce(prior_end, 0) < seq)
-    OVER (PARTITION BY origin ORDER BY seq) AS wave
-  FROM spans
+  SELECT *, max(moving_until) OVER (PARTITION BY origin ORDER BY seq
+    GROUPS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior_end
+  FROM participation WHERE queued IS NOT NULL
 ), open AS (
-  SELECT DISTINCT wave FROM waves WHERE following IS NULL AND moving
+  SELECT origin, max(seq) FILTER (WHERE moving_until IS NOT NULL AND coalesce(prior_end, 0) < seq) AS start
+  FROM spans GROUP BY origin HAVING max(moving_until) = 9223372036854775807
+), members AS (
+  SELECT id, spans.origin, latest FROM spans JOIN open ON spans.origin IS open.origin
+  WHERE queued = latest AND seq >= start AND (moving_until IS NOT NULL OR seq = queued)
+  UNION
+  -- Older imports can lack a queue record. Attach live work without inferring any past completions.
+  SELECT id, origin, latest FROM participation WHERE latest IS NULL AND moving_until = 9223372036854775807
+), batches AS (
+  SELECT id, coalesce('legacy-' || min(latest) OVER w, 'import-' || min(id) OVER w) AS batch
+  FROM members WINDOW w AS (PARTITION BY origin)
 )
-UPDATE slices SET batch_id = 'legacy-' || waves.wave
-FROM waves JOIN open USING (wave) WHERE slices.id = waves.id AND waves.following IS NULL;
--- Older imports can lack a queue record. Attach live work without inferring any past completions.
-WITH origins AS MATERIALIZED (
-  SELECT queued_by_session_id AS origin, coalesce(max(batch_id), 'import-' || min(id)) AS batch
-  FROM slices WHERE id IN delivery_live GROUP BY queued_by_session_id
-)
-UPDATE slices SET batch_id = origins.batch FROM origins
-WHERE queued_by_session_id IS origins.origin AND id IN delivery_live AND batch_id IS NULL;
-DROP TABLE delivery_live;
+UPDATE slices SET batch_id = batches.batch FROM batches WHERE slices.id = batches.id;
 `;
