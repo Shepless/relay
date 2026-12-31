@@ -7,7 +7,6 @@ import { DomainEventsStore, readProjectChecks, type BlobStore, type SqlConnectio
 import { rollupOf, type CheckResult, type ParallelRun, type RanCheck } from '../execution/check-execution';
 import { triggerReceiver, type ProjectConnection } from '../events/listeners';
 import { checkoutMismatch } from '../git/target-branch';
-import type { TriggerEngine } from './triggers';
 import { revParse } from '../git/git';
 import type { Worktrees } from '../git/worktrees';
 import type { Leased } from './containment';
@@ -203,10 +202,7 @@ async function checkOnce(conn: SqlConnection, repoDir: string, options: Reposito
     checkRunId: insertCheckRun(conn, options.blobs, { sliceId: options.sliceId ?? null, command: each.check.command, cwd: each.check.cwd, result: each.result, at }),
   })));
   if (after !== before) throw new Error('Main moved while the tests ran: run them again');
-  const failing = runs.filter(({ result }) => !result.passed);
-  const representative = failing[0] ?? runs.at(-1)!;
-  // A missing command cannot speak for the branch, even if it ran before a genuine failure.
-  const accepted = failing.length ? failing.find(({ result }) => result.classification !== 'did_not_run') : representative;
+  const { failing, representative, accepted } = selectResults(runs);
   if (accepted && start.checkoutMatchesTarget && end.checkoutMatchesTarget && current() === branch) {
     keepBaseline(conn, options.blobs, before, accepted, failing, at, { expected: branch, current });
   }
@@ -214,6 +210,18 @@ async function checkOnce(conn: SqlConnection, repoDir: string, options: Reposito
 }
 
 type RecordedCheck = RepositoryCheck['runs'][number];
+
+function selectResults(runs: RepositoryCheck['runs']) {
+  const failing = runs.filter(({ result }) => !result.passed);
+  const representative = failing[0] ?? runs.at(-1)!;
+  // A missing command cannot speak for the branch, even if it ran before a genuine failure.
+  const accepted = failing.length ? failing.find(({ result }) => result.classification !== 'did_not_run') : representative;
+  return { failing, representative, accepted };
+}
+
+type BaselineTriggers = {
+  targets(kind: 'baseline_failed'): Parameters<DomainEventsStore['record']>[1];
+};
 
 function keepBaseline(conn: ProjectConnection, blobs: BlobStore, commit: string, accepted: RecordedCheck,
   failing: readonly RecordedCheck[], at: number, source: { expected: string; current(): string }): void {
@@ -228,7 +236,8 @@ function keepBaseline(conn: ProjectConnection, blobs: BlobStore, commit: string,
   const events = new DomainEventsStore(conn, blobs);
   events.withPrepared(fact, source, record => conn.transaction(() => {
     conn.prepare(UPSERT_BASELINE).run(commit, accepted.checkRunId, outcome, JSON.stringify(failures), at);
-    const triggers = conn[triggerReceiver]?.receiver as TriggerEngine | undefined;
+    const receiver = conn[triggerReceiver]?.receiver;
+    const triggers = receiver as (typeof receiver & BaselineTriggers) | undefined;
     record(outcome === 'failed' && triggers ? triggers.targets('baseline_failed') : []);
     // Invalidate by the stable commit key. The legacy row-ID listener must not fire the same trigger again.
     conn.changed('baselines', commit);
