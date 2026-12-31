@@ -30,13 +30,13 @@ interface Pr {
   headRefOid: string; mergeable: string; title: string;
   commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: Run[] } } } }[] };
   reviews: { nodes: Item[] }; comments: { nodes: Item[] };
-  reviewThreads: { nodes: { comments: { nodes: Item[] } }[] };
+  reviewThreads: { nodes: { id: string; path: string; isResolved: boolean; comments: { nodes: Item[] } }[] };
 }
 type Repo = Record<'pr15247' | 'pr15422' | 'pr15453', Pr>;
 interface Issues { data: { search: { pageInfo: { hasNextPage: boolean }; nodes: (Authored & { __typename: string })[] } } }
 
 const fixture = <T>(name: string): T => JSON.parse(readFileSync(new URL(`./fixtures/github/${name}.json`, import.meta.url), 'utf8')) as T;
-const BATCH = fixture<{ data: { repository: Repo } }>('pr-status-batch');
+const BATCH = fixture<{ data: { repository: Repo }; errors: { path: string[] }[] }>('pr-status-batch');
 const DETAIL = fixture<{ data: { repository: { pullRequest: Pr } } }>('pr-detail');
 const ISSUES = fixture<Issues>('issue-search');
 const RATE_LIMITED = fixture<unknown>('rate-limited');
@@ -54,6 +54,14 @@ function batchWith(edit: (repo: Repo) => void): typeof BATCH {
 }
 const status = (raw: unknown) => new Map(value(parsePrStatusResponse(raw)).map((p) => [p.number, p]));
 
+function bothReads(pullRequest: unknown, number = 15247) {
+  const batch = status({ data: { repository: { [`pr${number}of1`]: pullRequest } } }).get(number)!;
+  const detail = value(parsePrDetailResponse({ data: { repository: { pullRequest } } }));
+  expect(detail.latestReview).toEqual(batch.latestReview);
+  expect(ciFingerprint(detail)).toBe(ciFingerprint(batch));
+  return { batch, detail };
+}
+
 describe('pull-request status', () => {
   it('parses a partial-error batch and fingerprints only definite failures on the head', () => {
     const prs = status(BATCH);
@@ -64,8 +72,21 @@ describe('pull-request status', () => {
     expect(ciFingerprint(prs.get(15422)!)).toBeNull(); // only SKIPPED runs
     expect(ciFingerprint(prs.get(15453)!)).toBeNull(); // statusCheckRollup: null
 
-    const stale = status(batchWith((r) => { r.pr15247.headRefOid = 'f'.repeat(40); }));
-    expect(ciFingerprint(stale.get(15247)!)).toBeNull();
+    expect(prs.get(15453)!.checks).toBe('NONE');
+    const stale = structuredClone(DETAIL).data.repository.pullRequest;
+    stale.headRefOid = 'f'.repeat(40);
+    Object.assign(stale.commits.nodes[0]!.commit.statusCheckRollup, { state: 'SUCCESS' });
+    const { batch, detail } = bothReads(stale);
+    for (const read of [batch, detail]) expect(read).toMatchObject({ checks: 'UNKNOWN', failedChecks: [] });
+  });
+
+  it('rejects partial errors and missing aliases instead of reporting a pull request gone', () => {
+    const partial = structuredClone(BATCH);
+    partial.errors[0]!.path.push('reviews');
+    expect(parsePrStatusResponse(partial)).toMatchObject({ ok: false, code: 'github_error' });
+    expect(parsePrDetailResponse({ ...DETAIL, errors: partial.errors })).toMatchObject({ ok: false, code: 'github_error' });
+    const repository = { pr15247of2: BATCH.data.repository.pr15247 };
+    expect(parsePrStatusResponse({ data: { repository } })).toMatchObject({ ok: false, code: 'github_error' });
   });
 
   it('counts timed-out and failed-to-start runs but never cancelled, pending or neutral ones', () => {
@@ -93,7 +114,7 @@ describe('pull-request status', () => {
     const raw = structuredClone(DETAIL);
     const earlier = raw.data.repository.pullRequest.reviews.nodes.find((n) => n.state === 'COMMENTED' && n.author?.login === 'tidy-dev')!;
     earlier.lastEditedAt = '2026-12-20T09:00:00Z';
-    expect(reviewFingerprint(status(raw).get(15247)!)).toBe(`${earlier.id}@2026-12-20T09:00:00Z`);
+    expect(reviewFingerprint(bothReads(raw.data.repository.pullRequest).batch)).toBe(`${earlier.id}@2026-12-20T09:00:00Z`);
   });
 
   it('dates a review by submission, not draft start, and skips pending drafts', () => {
@@ -128,8 +149,8 @@ describe('pull-request status', () => {
 
   it('builds a bounded batch query from integers only', () => {
     const query = prStatusQuery([1, 2]);
-    expect(query).toContain('pr2: pullRequest(number: 2)');
-    for (const field of ['reviews(last: 20)', 'body', 'comments(last: 20)', 'reviewThreads(last: 20)', 'isResolved', 'comments(last: 10)']) {
+    expect(query).toContain('pr2of2: pullRequest(number: 2)');
+    for (const field of ['isDraft', 'reviewDecision', 'statusCheckRollup { state', 'id isResolved isOutdated path line startLine originalLine originalStartLine', 'reviews(last: 20)', 'body', 'comments(last: 20)', 'reviewThreads(last: 20)', 'comments(last: 10)']) {
       expect(query).toContain(field);
       expect(GITHUB_PR_DETAIL_QUERY).toContain(field);
     }
@@ -141,7 +162,7 @@ describe('pull-request status', () => {
 
 describe('pull-request detail', () => {
   it('asks for the fields the detail parser reads', () => {
-    for (const field of ['submittedAt', 'annotations', 'isOutdated', 'startLine', 'originalLine', 'diffHunk', 'detailsUrl', 'authorAssociation']) expect(GITHUB_PR_DETAIL_QUERY).toContain(field);
+    for (const field of ['submittedAt', 'annotations', 'diffHunk', 'detailsUrl', 'authorAssociation']) expect(GITHUB_PR_DETAIL_QUERY).toContain(field);
   });
 
   it('keeps failing check annotations and orders review items by when they were shown', () => {
@@ -161,28 +182,41 @@ describe('pull-request detail', () => {
     expect(pr.items.find((i) => i.author.login === OWNER)!.author).toMatchObject({ kind: 'team', outsider: false });
   });
 
+  it('orders same-name failures by run ID even when GitHub returns the newest first', () => {
+    const pr = structuredClone(DETAIL).data.repository.pullRequest;
+    const contexts = pr.commits.nodes[0]!.commit.statusCheckRollup.contexts;
+    const duplicates = contexts.nodes.filter((run) => run.name === 'label-external');
+    for (const run of duplicates) run.conclusion = 'FAILURE';
+    contexts.nodes = duplicates.reverse();
+    const { batch } = bothReads(pr);
+    expect(batch.failedChecks.map((run) => run.runId)).toEqual([150195100840, 150195217391, 151840690373]);
+  });
+
   it('skips resolved threads and empty comment-only reviews, and carries thread position, hunk and review verdicts', () => {
-    const raw = structuredClone(DETAIL) as unknown as { data: { repository: { pullRequest: Record<string, unknown> } } };
-    const pr = raw.data.repository.pullRequest;
-    const comment = (id: string, body: string): Item => ({ id, body, author: { login: 'maint', __typename: 'User' }, authorAssociation: 'MEMBER', createdAt: '2026-01-01T00:00:00Z' });
-    const inline = { ...comment('C1', 'rename'), createdAt: '2027-01-01T00:00:00Z', diffHunk: '@@ -1 +1 @@\n-old\n+new<!-- x -->' };
-    const active: Item[] = [inline];
-    pr.reviewThreads = { nodes: [
-      { id: 'T1', isResolved: false, isOutdated: true, path: 'a.go', line: null, startLine: 3, originalLine: 7, comments: { nodes: active } },
-      { id: 'T2', isResolved: true, isOutdated: false, path: 'b.go', line: 2, startLine: null, originalLine: 2, comments: { nodes: [{ ...comment('C2', 'done'), lastEditedAt: '2027-03-01T00:00:00Z' }] } },
-    ] };
-    pr.reviews = { nodes: [{ ...comment('R1', ' <!-- hidden --> '), state: 'COMMENTED', submittedAt: '2027-04-01T00:00:00Z' }, { ...comment('R2', 'no'), state: 'CHANGES_REQUESTED' }] };
-    const fingerprint = () => reviewFingerprint(status(raw).get(15247)!);
-    expect(fingerprint()).toBe('C1@');
-    const owner = DETAIL.data.repository.pullRequest.reviewThreads.nodes[0]!.comments.nodes[1]!;
-    active.push({ ...owner, createdAt: '2027-01-02T00:00:00Z', lastEditedAt: '2027-02-01T00:00:00Z' });
-    const items = value(parsePrDetailResponse(raw)).items;
-    const reply = items.find((i) => i.kind === 'thread' && i.id === owner.id)!;
-    expect(fingerprint()).toBe(`${reply.id}@${reply.editedAt}`);
-    expect(items.find((i) => i.id === 'C2')).toBeUndefined();
-    expect(items.find((i) => i.id === 'R1')).toBeUndefined();
-    expect(items.find((i) => i.id === 'R2')).toMatchObject({ kind: 'review', verdict: 'CHANGES_REQUESTED' });
-    expect(items.find((i) => i.id === 'C1')!.thread).toEqual({ id: 'T1', line: 7, startLine: 3, outdated: true, diffHunk: '@@ -1 +1 @@\n-old\n+new' });
+    const pr = structuredClone(DETAIL).data.repository.pullRequest;
+    const active = pr.reviewThreads.nodes[0]!;
+    const resolved = pr.reviewThreads.nodes[1]!;
+    const inline = active.comments.nodes[0]!;
+    const reply = active.comments.nodes[1]!;
+    Object.assign(active, { isResolved: false, isOutdated: true, line: null, originalStartLine: 3, originalLine: 7 });
+    Object.assign(inline, { createdAt: '2027-01-01T00:00:00Z', diffHunk: '@@ -1 +1 @@\n-old\n+new<!-- x -->' });
+    const done = resolved.comments.nodes[0]!;
+    done.lastEditedAt = '2027-03-01T00:00:00Z';
+    const empty = pr.reviews.nodes.find((r) => r.state === 'COMMENTED' && !r.body)!;
+    empty.body = ' <!-- hidden --> ';
+    empty.submittedAt = '2027-04-01T00:00:00Z';
+    const verdict = pr.reviews.nodes.at(-1)!;
+    verdict.state = 'CHANGES_REQUESTED';
+    expect(reviewFingerprint(bothReads(pr).batch)).toBe(`${inline.id}@`);
+    reply.lastEditedAt = '2027-02-01T00:00:00Z';
+    const { batch, detail: { items } } = bothReads(pr);
+    const thread = { id: active.id, line: 7, startLine: 3, outdated: true };
+    expect(batch.latestReview).toMatchObject({ path: active.path, thread });
+    expect(reviewFingerprint(batch)).toBe(`${reply.id}@${reply.lastEditedAt}`);
+    expect(items.find((i) => i.id === done.id)).toBeUndefined();
+    expect(items.find((i) => i.id === empty.id)).toBeUndefined();
+    expect(items.find((i) => i.id === verdict.id)).toMatchObject({ kind: 'review', verdict: 'CHANGES_REQUESTED' });
+    expect(items.find((i) => i.id === reply.id)!.thread).toEqual({ ...thread, diffHunk: '@@ -1 +1 @@\n-old\n+new' });
   });
 
   it('cleans hidden text in bodies and titles', () => {
@@ -198,7 +232,7 @@ describe('pull-request detail', () => {
 });
 
 describe('open pull requests and fix safety', () => {
-  const REPO_PULLS = fixture<unknown>('repo-pulls');
+  const REPO_PULLS = fixture<{ data: { repository: { pullRequests: { nodes: { number: number }[] } } } }>('repo-pulls');
   const VIEWER_PULLS = fixture<{ data: { viewer: { pullRequests: { nodes: { isCrossRepository: boolean }[] } } } }>('viewer-pulls');
   const FORK = fixture<unknown>('pr-detail-fork');
   const LONG_THREAD = fixture<unknown>('pr-detail-long-thread');
@@ -212,6 +246,9 @@ describe('open pull requests and fix safety', () => {
     expect(page.pulls.map((p) => p.number)).toEqual([15453, 15422, 15247]);
     const by = (n: number) => page.pulls.find((p) => p.number === n)!;
     expect(by(15453)).toMatchObject({ fork: true, branch: MAIN, baseBranch: MAIN, checks: null, mine: false, author: { login: 'lingyicute', outsider: true } });
+    const draft = REPO_PULLS.data.repository.pullRequests.nodes.find((pr) => pr.number === 15422)!;
+    const { batch, detail } = bothReads({ ...BATCH.data.repository.pr15422, ...draft }, draft.number);
+    for (const read of [batch, detail]) expect(read).toMatchObject({ draft: true, checks: 'SUCCESS', reviewDecision: 'REVIEW_REQUIRED' });
     expect(by(15422)).toMatchObject({ fork: false, draft: true, conflicting: true, checks: 'SUCCESS', reviewDecision: 'REVIEW_REQUIRED', baseBranch: MAIN, mine: false, author: { kind: 'team' } });
     expect(by(15247)).toMatchObject({ mine: true, conflicting: false, checks: 'FAILURE', reviewDecision: 'APPROVED', baseBranch: 'bagtoad/ff-01-os-primitives' });
     expect(parseRepoPullsResponse({ data: { viewer: { login: 'x' }, repository: null } })).toMatchObject({ ok: false, code: 'github_error' });

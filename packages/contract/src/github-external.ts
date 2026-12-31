@@ -64,35 +64,37 @@ function bodyFailure(raw: unknown): GithubFailure | null {
 
 const AUTHOR = 'author { login __typename } authorAssociation';
 
-const REVIEWS = `reviews(last: 20) { nodes { id ${AUTHOR} state body createdAt submittedAt lastEditedAt } }`;
+function pullFields(detail: boolean): string {
+  const comment = `id createdAt lastEditedAt ${detail ? `${AUTHOR} body` : ''}`;
+  return `number state headRefOid mergeable isDraft reviewDecision
+    commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) { totalCount nodes {
+      __typename ... on CheckRun { name databaseId status conclusion ${detail ? `detailsUrl
+        annotations(first: 10) { nodes { path message annotationLevel location { start { line } } } }` : ''} }
+      ... on StatusContext { context state ${detail ? 'targetUrl' : ''} } } } } } } }
+    reviews(last: 20) { totalCount nodes { id ${AUTHOR} state body createdAt submittedAt lastEditedAt } }
+    comments(last: 20) { totalCount nodes { ${comment} } }
+    reviewThreads(last: 20) { totalCount nodes { id isResolved isOutdated path line startLine originalLine originalStartLine
+      comments(last: 10) { totalCount nodes { ${comment} ${detail ? 'diffHunk' : ''} } } } }`;
+}
 
-const PR_STATUS_FIELDS = `number state headRefOid mergeable
-  commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
-    __typename ... on CheckRun { name databaseId status conclusion } ... on StatusContext { context state } } } } } } }
-  ${REVIEWS}
-  comments(last: 20) { nodes { id createdAt lastEditedAt } }
-  reviewThreads(last: 20) { nodes { isResolved comments(last: 10) { nodes { id createdAt lastEditedAt } } } }`;
+const PR_STATUS_FIELDS = pullFields(false);
 
 /** One call for up to 20 pull requests; numbers are validated integers so nothing user-written reaches the query text. */
 export function prStatusQuery(numbers: readonly number[]): string {
   if (numbers.length < 1 || numbers.length > GITHUB_PR_BATCH_MAX || !numbers.every((n) => Number.isSafeInteger(n) && n > 0)) {
     throw new RangeError(`Ask for 1 to ${GITHUB_PR_BATCH_MAX} pull requests by number.`);
   }
-  const aliases = numbers.map((n) => `pr${n}: pullRequest(number: ${n}) { ${PR_STATUS_FIELDS} }`).join('\n');
+  // Echo the expected batch size in each alias so a dropped field cannot look like a deleted PR.
+  const unique = [...new Set(numbers)];
+  const aliases = unique.map((n) => `pr${n}of${unique.length}: pullRequest(number: ${n}) { ${PR_STATUS_FIELDS} }`).join('\n');
   return `query($owner: String!, $name: String!) { rateLimit { cost remaining resetAt } repository(owner: $owner, name: $name) { ${aliases} } }`;
 }
 
 export const GITHUB_PR_DETAIL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) { viewerPermission pullRequest(number: $number) {
-    number title state url headRefName headRefOid mergeable isDraft isCrossRepository baseRefName ${AUTHOR}
-    commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
-      __typename ... on CheckRun { name databaseId status conclusion detailsUrl
-        annotations(first: 10) { nodes { path message annotationLevel location { start { line } } } } }
-      ... on StatusContext { context state targetUrl } } } } } } }
-    ${REVIEWS}
-    reviewThreads(last: 20) { nodes { id isResolved isOutdated path line startLine originalLine comments(last: 10) { nodes { id ${AUTHOR} body diffHunk createdAt lastEditedAt } } } }
-    comments(last: 20) { nodes { id ${AUTHOR} body createdAt lastEditedAt } }
+    title url headRefName isCrossRepository baseRefName ${AUTHOR}
+    ${pullFields(true)}
   } } }`;
 
 export const GITHUB_ISSUES_QUERY = `query($q: String!, $first: Int!, $after: String) {
@@ -120,13 +122,22 @@ export function issueSearchString(repo: string, filter: GithubIssueFilter = {}):
 // ---------- pull-request status ----------
 
 interface GithubFailedCheck { name: string; runId: number | null }
-interface GithubReviewMark { id: string; at: string; editedAt: string | null }
+interface GithubReviewMark {
+  id: string; at: string; editedAt: string | null; kind: 'review' | 'thread' | 'comment';
+  path: string | null; thread: Omit<GithubThreadInfo, 'diffHunk'> | null;
+}
 export interface GithubPrStatus {
   number: number;
   state: 'OPEN' | 'CLOSED' | 'MERGED';
   headOid: string;
   /** `null` while GitHub is still working it out: keep the last known answer. */
   conflicting: boolean | null;
+  draft: boolean | null;
+  reviewDecision: string | null;
+  /** Only an explicit null rollup on the matching head means no checks. */
+  checks: 'UNKNOWN' | 'NONE' | 'SUCCESS' | 'PENDING' | 'EXPECTED' | 'ERROR' | 'FAILURE';
+  checksPartial: boolean;
+  activityPartial: boolean;
   failedChecks: GithubFailedCheck[];
   latestReview: GithubReviewMark | null;
 }
@@ -144,15 +155,28 @@ function failedContext(c: Json): { name: string; runId: number | null } | null {
   return c.__typename === 'StatusContext' && name && FAILED_STATES.has(str(c.state) ?? '') ? { name, runId: null } : null;
 }
 
-/** Contexts of the newest commit, only when that commit is the head: a rollup for another commit says nothing about it. */
-function headContexts(pr: Json, headOid: string): Json[] {
+function headRollup(pr: Json, headOid: string): unknown {
   const commit = obj(nodes(pr.commits)[0]?.commit);
-  return commit?.oid === headOid ? nodes(obj(commit.statusCheckRollup)?.contexts) : [];
+  return commit?.oid === headOid ? commit.statusCheckRollup : undefined;
 }
 
-function failedChecks(pr: Json, headOid: string): GithubFailedCheck[] {
-  return headContexts(pr, headOid).map(failedContext).filter((c): c is GithubFailedCheck => c !== null)
-    .sort((a, b) => a.name.localeCompare(b.name) || (a.runId ?? 0) - (b.runId ?? 0));
+function checkState(rollup: unknown): GithubPrStatus['checks'] {
+  if (rollup === null) return 'NONE';
+  const state = obj(rollup)?.state;
+  switch (state) {
+    case 'SUCCESS': case 'PENDING': case 'EXPECTED': case 'ERROR': case 'FAILURE': return state;
+    default: return 'UNKNOWN';
+  }
+}
+
+function partial(connection: unknown): boolean {
+  const count = num(obj(connection)?.totalCount);
+  const window = obj(connection)?.nodes;
+  return count !== null && count > (Array.isArray(window) ? window.length : 0);
+}
+
+function failureOrder(a: GithubFailedCheck, b: GithubFailedCheck): number {
+  return a.name.localeCompare(b.name) || (a.runId ?? 0) - (b.runId ?? 0);
 }
 
 const activity = (m: GithubReviewMark): string => (m.editedAt && m.editedAt > m.at ? m.editedAt : m.at);
@@ -164,17 +188,34 @@ const visibleReviews = (pr: Json): Json[] => nodes(pr.reviews).filter((n) =>
   n.state !== 'PENDING' && !(n.state === 'COMMENTED' && sanitizeGithubText(str(n.body) ?? '') === ''));
 const unresolvedThreads = (pr: Json): Json[] => nodes(pr.reviewThreads).filter((t) => t.isResolved !== true);
 
-function latestActivity(pr: Json): GithubReviewMark | null {
-  const candidates = [...visibleReviews(pr), ...nodes(pr.comments), ...unresolvedThreads(pr).flatMap((t) => nodes(t.comments))];
+function latestActivity(pr: Json, items?: GithubTextItem[]): Pick<GithubPrStatus, 'latestReview' | 'activityPartial'> {
+  let activityPartial = partial(pr.reviews) || partial(pr.comments) || partial(pr.reviewThreads);
   let best: GithubReviewMark | null = null;
-  for (const n of candidates) {
+  function consider(n: Json, kind: GithubReviewMark['kind'], path: string | null = null, thread: GithubReviewMark['thread'] = null, diffHunk = '') {
     const id = str(n.id);
     const at = shownAt(n);
-    if (!id || !at) continue;
-    const mark = { id, at, editedAt: str(n.lastEditedAt) };
+    if (!id || !at) return;
+    const mark = { id, at, editedAt: str(n.lastEditedAt), kind, path, thread };
     if (!best || activity(mark) > activity(best) || (activity(mark) === activity(best) && mark.id > best.id)) best = mark;
+    items?.push({
+      ...mark, author: githubAuthor(n as AuthoredNode), body: sanitizeGithubText(str(n.body) ?? ''),
+      verdict: kind === 'review' ? str(n.state) : null, thread: thread && { ...thread, diffHunk },
+    });
   }
-  return best;
+  for (const n of visibleReviews(pr)) consider(n, 'review');
+  for (const n of nodes(pr.comments)) consider(n, 'comment');
+  for (const t of unresolvedThreads(pr)) {
+    activityPartial ||= partial(t.comments);
+    const comments = nodes(t.comments);
+    const thread = {
+      id: str(t.id) ?? '', line: num(t.line) ?? num(t.originalLine),
+      startLine: num(t.startLine) ?? num(t.originalStartLine), outdated: t.isOutdated === true,
+    };
+    const path = sanitizeGithubText(str(t.path) ?? '') || null;
+    const diffHunk = sanitizeGithubText(str(comments[0]?.diffHunk) ?? '');
+    for (const n of comments) consider(n, 'thread', path, thread, diffHunk);
+  }
+  return { latestReview: best, activityPartial };
 }
 
 /** `null` while GitHub is still working it out. */
@@ -182,26 +223,46 @@ const conflictOf = (mergeable: string | null): boolean | null => (mergeable === 
 
 const PR_STATES = new Set(['OPEN', 'CLOSED', 'MERGED']);
 
-function prStatus(pr: Json | null): GithubPrStatus | null {
+function prStatus<T extends GithubFailedCheck>(pr: Json | null, readCheck: (c: Json) => T | null, items?: GithubTextItem[]) {
   const number = num(pr?.number);
   const headOid = str(pr?.headRefOid);
   const state = str(pr?.state) as GithubPrStatus['state'] | null;
   if (!pr || number === null || !headOid || !state || !PR_STATES.has(state)) return null; // deleted or inaccessible
-  const mergeable = str(pr.mergeable);
+  const rollup = headRollup(pr, headOid);
+  const contexts = obj(rollup)?.contexts;
   return {
-    number, state, headOid,
-    conflicting: conflictOf(mergeable),
-    failedChecks: failedChecks(pr, headOid),
-    latestReview: latestActivity(pr),
+    number, state, headOid, conflicting: conflictOf(str(pr.mergeable)),
+    draft: typeof pr.isDraft === 'boolean' ? pr.isDraft : null, reviewDecision: str(pr.reviewDecision),
+    checks: checkState(rollup), checksPartial: partial(contexts),
+    failedChecks: nodes(contexts).map(readCheck).filter((c): c is T => c !== null).sort(failureOrder),
+    ...latestActivity(pr, items),
   };
 }
+
+const incompletePull = (): GithubFailure => ({ ok: false, code: 'github_error', message: 'GitHub returned incomplete pull request data.' });
 
 export function parsePrStatusResponse(raw: unknown): GithubResult<GithubPrStatus[]> {
   const failure = bodyFailure(raw);
   if (failure) return failure;
   const repo = obj(obj(obj(raw)!.data)!.repository);
   if (!repo) return { ok: false, code: 'github_error', message: 'GitHub could not find that repository.' };
-  const value = Object.values(repo).map((pr) => prStatus(obj(pr))).filter((p): p is GithubPrStatus => p !== null);
+  // Only a NOT_FOUND at the exact null pull field proves absence. Nested errors can hide live activity.
+  for (const error of arr(obj(raw)?.errors)) {
+    const path = error.path;
+    if (error.type !== 'NOT_FOUND' || !Array.isArray(path) || path.length !== 2 ||
+      path[0] !== 'repository' || typeof path[1] !== 'string' || repo[path[1]] !== null) return incompletePull();
+  }
+  const entries = Object.entries(repo);
+  if (!entries.length || entries.length > GITHUB_PR_BATCH_MAX) return incompletePull();
+  const value: GithubPrStatus[] = [];
+  for (const [alias, node] of entries) {
+    const match = /^pr([1-9]\d*)(?:of(\d+))?$/.exec(alias);
+    if (!match || (match[2] && Number(match[2]) !== entries.length)) return incompletePull();
+    if (node === null) continue;
+    const status = prStatus(obj(node), failedContext);
+    if (!status || status.number !== Number(match[1])) return incompletePull();
+    value.push(status);
+  }
   return { ok: true, value: value.sort((a, b) => a.number - b.number) };
 }
 
@@ -227,37 +288,22 @@ export const conflictFingerprint = (pr: Pick<GithubPrStatus, 'headOid' | 'confli
 
 /** Where a review thread sits: the lines it covers (the original ones once outdated) and the code GitHub showed beside it. */
 interface GithubThreadInfo { id: string; line: number | null; startLine: number | null; outdated: boolean; diffHunk: string }
-interface GithubTextItem {
-  id: string; author: GithubAuthor; body: string; at: string; editedAt: string | null; kind: 'review' | 'thread' | 'comment'; path: string | null;
+interface GithubTextItem extends GithubReviewMark {
+  author: GithubAuthor; body: string;
   /** A review's verdict (`CHANGES_REQUESTED`, `APPROVED`, `COMMENTED`); null for other kinds. */
   verdict: string | null;
   /** Set on every comment of an unresolved review thread. */
   thread: GithubThreadInfo | null;
 }
-interface GithubCheckDetail { name: string; runId: number | null; url: string | null; annotations: { path: string; line: number | null; level: string; message: string }[] }
-export interface GithubPrDetail {
-  number: number; title: string; state: string; url: string | null; branch: string | null; headOid: string;
+interface GithubCheckDetail extends GithubFailedCheck { url: string | null; annotations: { path: string; line: number | null; level: string; message: string }[] }
+export interface GithubPrDetail extends GithubPrStatus {
+  title: string; url: string | null; branch: string | null;
   author: GithubAuthor;
   /** The signed-in user opened it. */
   mine: boolean;
   /** Missing facts read as the unsafe answer (`fork: true`, `canPush: false`, `baseBranch: null`) so a fix is never offered on a guess. */
   fork: boolean; baseBranch: string | null; canPush: boolean;
-  /** `null` while GitHub is still working it out. */
-  conflicting: boolean | null; failedChecks: GithubCheckDetail[]; items: GithubTextItem[];
-}
-
-function textItem(n: Json, kind: GithubTextItem['kind'], path: string | null, extra: Partial<Pick<GithubTextItem, 'verdict' | 'thread'>> = {}): GithubTextItem | null {
-  const id = str(n.id);
-  const at = shownAt(n);
-  if (!id || !at) return null;
-  return { id, author: githubAuthor(n as AuthoredNode), body: sanitizeGithubText(str(n.body) ?? ''), at, editedAt: str(n.lastEditedAt), kind, path, verdict: null, thread: null, ...extra };
-}
-
-function threadItems(t: Json): (GithubTextItem | null)[] {
-  const first = nodes(t.comments)[0];
-  const line = num(t.line) ?? num(t.originalLine);
-  const info: GithubThreadInfo = { id: str(t.id) ?? '', line, startLine: num(t.startLine), outdated: t.isOutdated === true, diffHunk: sanitizeGithubText(str(first?.diffHunk) ?? '') };
-  return nodes(t.comments).map((n) => textItem(n, 'thread', str(t.path), { thread: info }));
+  failedChecks: GithubCheckDetail[]; items: GithubTextItem[];
 }
 
 function checkDetail(c: Json): GithubCheckDetail | null {
@@ -279,22 +325,17 @@ export function parsePrDetailResponse(raw: unknown): GithubResult<GithubPrDetail
   const data = obj(obj(raw)!.data)!;
   const repository = obj(data.repository);
   const pr = obj(repository?.pullRequest);
-  const number = num(pr?.number);
-  const headOid = str(pr?.headRefOid);
-  if (!pr || number === null || !headOid) return { ok: false, code: 'github_error', message: 'GitHub could not find that pull request.' };
-  const checks = headContexts(pr, headOid).map(checkDetail).filter((c): c is GithubCheckDetail => c !== null);
-  const items = [
-    ...visibleReviews(pr).map((n) => textItem(n, 'review', null, { verdict: str(n.state) })),
-    ...unresolvedThreads(pr).flatMap(threadItems),
-    ...nodes(pr.comments).map((n) => textItem(n, 'comment', null)),
-  ].filter((x): x is GithubTextItem => x !== null).sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
-  const conflicting = conflictOf(str(pr.mergeable));
+  if (arr(obj(raw)?.errors).length) return incompletePull();
+  const items: GithubTextItem[] = [];
+  const status = prStatus(pr, checkDetail, items);
+  if (!pr || !status) return incompletePull();
+  items.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
   const author = githubAuthor(pr as AuthoredNode);
   const viewer = str(obj(data.viewer)?.login);
   return { ok: true, value: {
-    number, title: sanitizeGithubText(str(pr.title) ?? ''), state: str(pr.state) ?? 'OPEN', url: str(pr.url), branch: str(pr.headRefName), headOid,
+    ...status, title: sanitizeGithubText(str(pr.title) ?? ''), url: str(pr.url), branch: str(pr.headRefName),
     author, mine: isViewer(author.login, viewer), fork: pr.isCrossRepository !== false, baseBranch: str(pr.baseRefName),
-    canPush: canPushWith(str(repository?.viewerPermission)), conflicting, failedChecks: checks.sort((a, b) => a.name.localeCompare(b.name)), items,
+    canPush: canPushWith(str(repository?.viewerPermission)), items,
   } };
 }
 
@@ -361,13 +402,12 @@ interface GithubRepoPulls { viewer: string; canPush: boolean; pulls: GithubRepoP
 function repoPull(n: Json, viewer: string): GithubRepoPull | null {
   const [number, url, branch, baseBranch, headOid] = [num(n.number), str(n.url), str(n.headRefName), str(n.baseRefName), str(n.headRefOid)];
   if (number === null || !url || !branch || !baseBranch || !headOid) return null;
-  const commit = obj(nodes(n.commits)[0]?.commit);
   const author = githubAuthor(n as AuthoredNode);
   return {
     number, title: sanitizeGithubText(str(n.title) ?? ''), url, draft: n.isDraft === true, fork: n.isCrossRepository !== false, branch, baseBranch, headOid,
     conflicting: conflictOf(str(n.mergeable)), reviewDecision: str(n.reviewDecision),
     updatedAt: str(n.updatedAt) ?? '', author, mine: isViewer(author.login, viewer),
-    checks: commit?.oid === headOid ? str(obj(commit.statusCheckRollup)?.state) : null,
+    checks: str(obj(headRollup(n, headOid))?.state),
   };
 }
 
