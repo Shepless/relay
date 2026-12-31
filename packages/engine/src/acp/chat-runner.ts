@@ -14,7 +14,8 @@ import { dialectFor } from '../dialects/registry';
 import { addCompacting, compactPrompt, completeCompacted, discardCompacting, handoffBlob, handoffSummaryWithMeta, hasPendingSwitch, markSwitched, payloadOf, prepareHandoff, withHandOver, type HandoffSource } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
 import { assertChatOpenToChange, handoverPreamble } from '../views/handover-cutover';
-import type { PromptAssembler } from '../files/prompt';
+import { acknowledgeContext, forgetContext, warmContext, type ContextRevisions } from '../files/context';
+import { promptAssembler, type PromptAssembler } from '../files/prompt';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { settleQuestions } from '../tools/lead-tools';
 import { findReply, recordReply, replyPreview, replyText, type Reply } from '../views/chat-writes';
@@ -43,8 +44,8 @@ interface ChatRunnerOptions {
   readonly defaultRoute?: () => StepSlotConfig | null;
   /** Runs what chat `sessionId`'s settled approval cards titled in `only` approved, at most once each; answers a note of what ran for the next prompt, and which cards ran. */
   readonly executeApproval?: Parameters<typeof settleQuestions>[5];
-  /** A fresh thread's first prompt is made with the rules and the matched packs around its role. */
-  readonly assemble?: PromptAssembler;
+  /** Shared sources support both initial assembly and revision checks on resumed threads. */
+  readonly assemble?: PromptAssembler | Parameters<typeof promptAssembler>[1];
   /** Told once chat `sessionId` has no turn left to take, so mail kept meanwhile wakes it (`WakeScheduler.notify`). */
   readonly onIdle?: (sessionId: string) => void;
   /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
@@ -64,13 +65,14 @@ const PAIRING_STALLED = 'The agent showed no sign of life within the idle limit 
 /** The chat a taken turn runs in: its agent, route and conversation. */
 export interface ChatRoute { readonly agent: string; readonly primaryLead: number; readonly runner: string; readonly model: string | null; readonly effort: string | null; readonly thread: string | null }
 /** A chat's runner, the route and launch it was started on, when it started, and its earliest OAuth bearer expiry (or null). */
-interface Live { readonly acp: AcpSession; readonly route: string; readonly startedAt: number; readonly validUntil: number | null }
+interface Live { readonly acp: AcpSession; thread: string | null; readonly route: string; readonly startedAt: number; readonly validUntil: number | null }
 /** A chat's one turn in flight, when it settles, whether its prompt has been sent yet, and whether it compacts. */
 interface InFlight { readonly turnId: number; readonly done: Promise<void>; prompted: boolean; readonly compaction?: boolean }
 
 type Compacted = RpcOutput<'chat.compact'>;
+interface Frame { prompt: string; acknowledge?: (turnId: number, at: number) => void }
 /** A compaction ready to prompt: its runner, what it is sent and how it carries the chat on. */
-interface Compaction { readonly acp: AcpSession; readonly prompt: string; readonly source: HandoffSource }
+interface Compaction extends Frame { readonly acp: AcpSession; readonly source: HandoffSource }
 /** How long a cancelled turn may take to answer before its runner is ended anyway. */
 const STOP_GRACE_MS = 5_000;
 /** Upper bound on the safety margin before a runner's OAuth bearer expires. */
@@ -79,6 +81,7 @@ const CHAT = `SELECT agent_name AS agent, runner_kind AS runner, model_id AS mod
   (is_primary_lead = 1 AND parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL
     AND archived_at IS NULL AND state <> 'closed' AND NOT ${pairedSessionSql('sessions.id')}) AS primaryLead
   FROM sessions WHERE id = ?`;
+const SAVED_THREAD = 'SELECT external_thread_id FROM sessions WHERE id = ?';
 const TO_IDLE = "UPDATE sessions SET state = 'idle', updated_at = ? WHERE id = ? AND state = 'running'";
 const TO_NEEDS_USER = "UPDATE sessions SET state = 'needs_user', updated_at = ? WHERE id = ? AND state = 'running'";
 /** Open question or approval candidates for a chat (`payload_json IS NULL` is checked in `blobs/` outside the write lock). */
@@ -105,14 +108,34 @@ export function primarySource(conn: SqlConnection, sessionId: string): ChatRoute
   return chat && isLead(chat) ? chat : undefined;
 }
 
-/**
- * `prompt` as chat `sessionId` is sent it: a fresh thread (`fresh`) is first told its role, assembled with the rules and docs when it can be. Lead gets Relay's own
- * instructions; other chats still get their rules and docs.
- */
-function framed(sessionId: string, chat: ChatRoute, prompt: string, fresh: boolean, { assemble }: ChatRunnerOptions, onAssembled?: (attachedDocs: readonly string[]) => void): Promise<string> | string {
-  if (!fresh) return prompt;
+/** Capture the exact snapshot sent, even if an edit or a context drop lands before the reply. */
+async function framed(sessionId: string, chat: ChatRoute, prompt: string, fresh: boolean, { conn, assemble }: ChatRunnerOptions, onAssembled: (docs: readonly string[]) => void): Promise<Frame> {
+  const frame: Frame = { prompt };
   const instructions = isLead(chat) ? LEAD_INSTRUCTIONS : '';
-  return assemble ? assemble({ sessionId, instructions, task: prompt, ...(onAssembled ? { onAssembled } : {}) }) : [instructions, prompt].filter(Boolean).join('\n\n');
+  const input = { sessionId, instructions, task: prompt, onAssembled };
+  if (!assemble || typeof assemble === 'function') {
+    if (fresh) frame.prompt = assemble ? await assemble(input) : [instructions, prompt].filter(Boolean).join('\n\n');
+    return frame;
+  }
+  const capture = (revisions: ContextRevisions, compactions: number) => {
+    frame.acknowledge = (turnId, at) => acknowledgeContext(conn, sessionId, turnId, fresh ? null : chat.thread, { revisions, compactions }, at);
+  };
+  if (fresh) {
+    const onSnapshot = (revisions: ContextRevisions) => {
+      const count = conn.prepare('SELECT auto_compactions FROM sessions WHERE id = ?').get(sessionId)?.['auto_compactions'];
+      if (typeof count !== 'number') throw problem('chat_gone');
+      capture(revisions, count);
+    };
+    const readHost = async () => ({ ...await assemble.readHost(), onSnapshot });
+    frame.prompt = await promptAssembler(conn, { ...assemble, readHost })(input);
+  } else if (chat.thread !== null) {
+    const context = await warmContext(conn, sessionId, chat.thread, assemble.readHost);
+    if (context) {
+      capture(context.revisions, context.compactions);
+      frame.prompt = `${context.text}\n\n# Task\n\n${prompt}`;
+    }
+  }
+  return frame;
 }
 
 /** How a turn that ran on a new thread (`summary`: told the chat so far) or a resumed one (null) carried the chat on. */
@@ -316,15 +339,16 @@ export class ChatRunner {
     const docs: { attached: readonly string[] } = { attached: [] };
     const sent = await framed(sessionId, chat, prompt, fresh, this.options, (attached) => { docs.attached = attached; });
     if (!(await this.stillRunning(sessionId, turnId, acp))) return; // stopped or steered while its prompt was made
-    const end = stallOf(place, await acp.prompt(sent, 'owner', turnId));
-    await this.settleTurn(sessionId, turnId, acp, end, brief, handoffSource(turnId, summary, docs.attached));
+    if (fresh && sent.acknowledge) conn.transaction(() => forgetContext(conn, sessionId));
+    const end = stallOf(place, await acp.prompt(sent.prompt, 'owner', turnId));
+    await this.settleTurn(sessionId, turnId, acp, end, brief, handoffSource(turnId, summary, docs.attached), sent);
   }
 
   /** A thread told a handover brief is kept only once a turn on it finishes: else it goes, and a new one is told again. */
-  private async settleTurn(sessionId: string, turnId: number, acp: AcpSession, end: TurnEnd, brief: boolean, handoff: HandoffSource): Promise<void> {
+  private async settleTurn(sessionId: string, turnId: number, acp: AcpSession, end: TurnEnd, brief: boolean, handoff: HandoffSource, frame: Frame): Promise<void> {
     if (end.state === 'failed') return this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
     if (brief && (end.stopReason === 'cancelled' || !this.options.conn.prepare(TURN_DONE).get(turnId))) return this.retire(sessionId, acp);
-    this.ran(sessionId, turnId, acp, handoff);
+    this.ran(sessionId, turnId, acp, handoff, end.stopReason === 'cancelled' ? undefined : frame.acknowledge);
   }
 
   /**
@@ -337,15 +361,32 @@ export class ChatRunner {
     return { prompt: afterBrief(brief, withHandOver(summary?.text ?? '', body)), summary, brief: brief !== '' };
   }
 
+  private saveThread(sessionId: string, acp: AcpSession): void {
+    if (!acp.fresh) return;
+    acp.saveThread();
+    const live = this.live.get(sessionId);
+    if (live?.acp === acp) live.thread = this.savedThread(sessionId);
+  }
+
+  private savedThread(sessionId: string): string | null {
+    const thread = this.options.conn.prepare(SAVED_THREAD).get(sessionId)?.['external_thread_id'];
+    return typeof thread === 'string' ? thread : null;
+  }
+
   /**
    * An answered turn on `acp`: the conversation it ran on is kept (a thread opened new for it is saved), and the chat's pending moves have now run.
    * A long handoff's blob is written first, and only when a move will keep it, so the transaction does SQLite work alone.
    */
-  private ran(sessionId: string, turnId: number, acp: AcpSession, handoff: HandoffSource): void {
+  private ran(sessionId: string, turnId: number, acp: AcpSession, handoff: HandoffSource, acknowledge: Frame['acknowledge']): void {
     const { conn, blobs } = this.options;
-    acp.saveThread();
+    this.saveThread(sessionId, acp);
     const blob = hasPendingSwitch(conn, sessionId, turnId) ? handoffBlob(blobs, handoff) : null;
-    conn.transaction(() => conn.prepare(TURN_DONE).get(turnId) && markSwitched(conn, sessionId, turnId, this.now(), () => prepareHandoff(conn, sessionId, handoff, blob)));
+    conn.transaction(() => {
+      if (!conn.prepare(TURN_DONE).get(turnId)) return;
+      const at = this.now();
+      acknowledge?.(turnId, at);
+      markSwitched(conn, sessionId, turnId, at, () => prepareHandoff(conn, sessionId, handoff, blob));
+    });
   }
 
   /** Whether turn `turnId` still runs; stopped as it was taken, while its approval ran or its prompt was made, nothing is sent and its runner is ended as the stop would have. */
@@ -429,9 +470,10 @@ export class ChatRunner {
         if (!ready) return;
         const flight = this.inFlight.get(sessionId);
         if (flight?.turnId === turnId) flight.prompted = true;
+        if (ready.source.strategy === 'native_compact' || ready.acknowledge) conn.transaction(() => forgetContext(conn, sessionId));
         const end = stallOf(place, await ready.acp.prompt(ready.prompt, 'compact', turnId));
         if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
-        else if (end.state === 'done' && this.compacted(sessionId, turnId, ready)) unsaved = null;
+        else if (end.stopReason !== 'cancelled' && this.compacted(sessionId, turnId, ready)) unsaved = null;
       });
     } catch (error) {
       this.fail(sessionId, turnId, reasonOf(error), error instanceof LeaseError, true);
@@ -464,18 +506,22 @@ export class ChatRunner {
     fresh(next);
     let attachedDocs: readonly string[] = [];
     const task = afterBrief(handoverPreamble(conn, this.readBlob, sessionId), compactPrompt(summary.text, 'handoff', instructions));
-    const prompt = await framed(sessionId, chat, task, true, this.options, (docs) => { attachedDocs = docs; });
+    const frame = await framed(sessionId, chat, task, true, this.options, (docs) => { attachedDocs = docs; });
     if (!(await this.stillRunning(sessionId, turnId, next))) return null;
-    return { acp: next, prompt, source: { strategy: 'fresh_handoff', turnId, ...summary, attachedDocs } };
+    return { acp: next, ...frame, source: { strategy: 'fresh_handoff', turnId, ...summary, attachedDocs } };
   }
 
   /** Keeps an answered compaction: a hand-over's thread is saved and the divider records how the chat was carried on. False when the turn did not finish. */
-  private compacted(sessionId: string, turnId: number, { acp, source }: Compaction): boolean {
+  private compacted(sessionId: string, turnId: number, { acp, source, acknowledge }: Compaction): boolean {
     const { conn, blobs } = this.options;
     if (this.closed || this.retiring.has(sessionId) || !conn.prepare(TURN_DONE).get(turnId)) return false;
-    if (source.strategy === 'fresh_handoff') acp.saveThread();
+    if (source.strategy === 'fresh_handoff') this.saveThread(sessionId, acp);
     const blob = handoffBlob(blobs, source); // written before the transaction that keeps it
-    conn.transaction(() => completeCompacted(conn, turnId, this.now(), prepareHandoff(conn, sessionId, source, blob)));
+    conn.transaction(() => {
+      const at = this.now();
+      acknowledge?.(turnId, at);
+      completeCompacted(conn, turnId, at, prepareHandoff(conn, sessionId, source, blob));
+    });
     return true;
   }
 
@@ -536,7 +582,7 @@ export class ChatRunner {
       const cwd = place?.cwd ?? this.options.cwd;
       // The folder is keyed too, so a runner started in the project is never reused in a workspace, nor the other way round.
       const key = routeKey(route, runner, secretEnv, external.fingerprint, cwd, role);
-      if (live?.route === key && chat.thread !== null && isFresh(live, this.now())) return live.acp;
+      if (live && canReuse(live, key, chat.thread, this.now())) return live.acp;
       await this.retireLive(sessionId);
       const { conn, blobs, spawn, tools } = this.options;
       const startedAt = this.now();
@@ -546,7 +592,7 @@ export class ChatRunner {
         caller: { role, sessionId, dispatchId: null },
         ...listeners(this.options, place),
       }, starting.signal);
-      this.live.set(sessionId, { acp, route: key, startedAt, validUntil: external.validUntil });
+      this.live.set(sessionId, { acp, thread: acp.fresh ? null : this.savedThread(sessionId), route: key, startedAt, validUntil: external.validUntil });
       void acp.exited.then(() => { if (this.live.get(sessionId)?.acp === acp) this.live.delete(sessionId); });
       return acp;
     } finally { this.starting.delete(sessionId); }
@@ -598,7 +644,8 @@ function routeKey(route: StepSlotConfig, { launch, providerKey, toolBridge }: Ru
 }
 
 /** Whether a live runner's OAuth bearer is still outside its expiry safety margin (`min(10 min, lifetime / 2)`). */
-function isFresh(live: Live, now: number): boolean {
+function canReuse(live: Live, route: string, thread: string | null, now: number): boolean {
+  if (live.route !== route || thread === null || live.thread !== thread) return false;
   if (live.validUntil === null) return true;
   return live.validUntil - now > Math.min(BEARER_MARGIN_MAX_MS, (live.validUntil - live.startedAt) / 2);
 }

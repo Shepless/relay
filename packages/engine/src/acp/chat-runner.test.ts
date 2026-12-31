@@ -1,12 +1,12 @@
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type EngineToServer, type SessionId, type Subscription } from '@relay-v3/contract';
-import { EngineeringStandardsStore, migrate, openConnection, PROJECT_MIGRATIONS } from '@relay-v3/storage';
+import { EngineeringStandardsStore, OwnersStore, migrate, openConnection, PROJECT_MIGRATIONS } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { ChatRunner, defaultLeadRoute, ToolServer } from '../index';
+import type { promptAssembler } from '../files/prompt';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
-import { promptAssembler } from '../files/prompt';
 import { executeApproval } from '../tools/approval-tools';
 import { hostTools } from '../tools/host-tools';
 import { HostBridge } from '../tools/preview';
@@ -107,7 +107,7 @@ type Engine = ReturnType<typeof testEngine>;
  * A chat runner on `spawn` over an engine's database, as `main.ts` starts one (running
  * approved cards' commands in `repoDir` when given); `engine` is read once it runs.
  */
-function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], repoDir?: string, leases?: LeaseClient, recordsDir?: string, externalMcp?: ExternalMcp, now: () => number = () => 42): ChatRunner {
+function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], repoDir?: string, leases?: LeaseClient, assemble?: Parameters<typeof promptAssembler>[1], externalMcp?: ExternalMcp, now: () => number = () => 42): ChatRunner {
   const approvals = (dir: string) => ({
     conn, blobs, bridge: new HostBridge(() => undefined), projectId: 'p1', repoDir: dir, recordsDir: `${dir}/records`, pipeline: {} as never,
     post: () => false, snapshots: () => engine().session.snapshots,
@@ -116,7 +116,7 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
     ...(repoDir ? { executeApproval: (sessionId: string, only?: ReadonlySet<number>) => executeApproval(approvals(repoDir), sessionId, only) } : {}),
     ...(leases ? { leases } : {}),
     ...(externalMcp ? { externalMcp } : {}),
-    ...(recordsDir ? { assemble: promptAssembler(conn, { recordsDir, readHost: async () => ({ rev: 1, rows: [{ do: 'Be plain.', dont: 'Use jargon.' }] }) }) } : {}),
+    ...(assemble ? { assemble } : {}),
     conn, blobs, spawn, cwd: '/project', now, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
     secrets: () => engine().session.snapshots.secrets ?? {},
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
@@ -128,12 +128,14 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
 /** An engine whose chats run on `spawn`, with its primary Lead chat open on `model` (none: the host's default), running approved commands in `repoDir`. */
 async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', repoDir?: string, leases?: LeaseClient, recordsDir?: string, externalMcp?: ExternalMcp, now?: () => number, project?: Parameters<typeof testEngine>[4]) {
   let runner: ChatRunner | null = null;
-  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, repoDir, leases, recordsDir, externalMcp, now)), undefined, project);
+  const host = { rev: 1, rows: [{ do: 'Be plain.', dont: 'Use jargon.' }] };
+  const assemble = recordsDir ? { recordsDir, readHost: async () => host } : undefined;
+  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, repoDir, leases, assemble, externalMcp, now)), undefined, project);
   made.push(engine);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   if (model !== null) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
   const read = <T>(sql: string): T => engine.conn.prepare(sql).get(sessionId) as T;
-  return { ...engine, lead: sessionId as SessionId, runner: runner as unknown as ChatRunner, read };
+  return { ...engine, host, lead: sessionId as SessionId, runner: runner as unknown as ChatRunner, read };
 }
 
 const streamed = (sent: EngineToServer[]) =>
@@ -252,16 +254,24 @@ test('an agent chat reuses its live runner across turns and ACP permissions auto
   expect(live.calls).toHaveLength(1);
 });
 
-test('only the primary Lead gets Lead instructions, tools and side questions, while legacy chats retain standards and docs', async () => {
+test('warm-refresh-reinject — only the primary Lead gets Lead instructions, tools and side questions, while legacy chats retain standards and docs', async () => {
   const recordsDir = mkdtempSync(join(tmpdir(), 'relay-chat-docs-'));
   made.push({ remove: () => rmSync(recordsDir, { recursive: true, force: true }) });
   mkdirSync(join(recordsDir, 'docs'));
   for (const [name, always, body] of [['house', true, 'House notes.'], ['web', false, 'Web notes.']] as const) {
     writeFileSync(join(recordsDir, 'docs', `${name}.md`), `---\ntitle: ${name}\nsummary: ${name} guide.\nalwaysInclude: ${always}\n---\n\n${body}\n`);
   }
-  const live = runners(async () => ({ stopReason: 'end_turn' }));
+  const original = [{ do: 'v3 only.', dont: 'Support v2.' }];
+  const revised = [{ do: 'Reuse.', dont: 'Duplicate.' }];
+  const live = runners(async ({ text, update }) => {
+    if (text.endsWith('Edit during reply.')) standards.save(4, original);
+    if (text.endsWith('Replace thread.')) engine.conn.prepare("UPDATE sessions SET external_thread_id = 'other' WHERE id = ?").run(researcher);
+    if (text.endsWith('Drop.')) update(CAPTURED.claude.usageUpdate);
+    return { stopReason: text.endsWith('Cancel.') ? 'cancelled' : 'end_turn' };
+  });
   const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, recordsDir);
-  new EngineeringStandardsStore(engine.conn, 'project').save(0, [{ do: 'v3 only.', dont: 'Support v2.' }]);
+  const standards = new EngineeringStandardsStore(engine.conn, 'project');
+  standards.save(0, original);
   const send = async (sessionId: SessionId, text: string): Promise<string> => {
     await rpc(engine, 'chat.send', { kind: 'message', sessionId, text });
     await engine.runner.sent(sessionId);
@@ -293,6 +303,36 @@ test('only the primary Lead gets Lead instructions, tools and side questions, wh
   expect(first).not.toContain(LEAD_INSTRUCTIONS);
   expect(first).not.toContain('Web notes.');
   expect(await send(researcher, 'Again.')).toBe('Again.');
+
+  const turn = (text: string) => send(researcher, text);
+  new OwnersStore(engine.conn).saveApproved(0, 'main', [{
+    id: 'io', job: 'Read files', paths: ['src/io/'], protectedPatterns: ['read('], pureRoots: [],
+  }], new Map([['io', new Map([['read(', 17]])]]));
+  const refreshed = await turn('Owners.');
+  expect(refreshed).toContain('`Read files` — `src/io/`');
+  expect(refreshed).toContain('| v3 only. |');
+  expect(refreshed).not.toMatch(/House notes|docs\/web|# Doc:/);
+  standards.save(1, revised);
+  expect(await turn('Cancel.')).toContain('| Reuse. |');
+  expect(await turn('Retry.')).toContain('| Reuse. |');
+  standards.save(2, original);
+  expect(await turn('Revert.')).toContain('| v3 only. |');
+
+  standards.save(3, revised);
+  expect(await turn('Edit during reply.')).toContain('| Reuse. |');
+  expect(await turn('After edit.')).toContain('| v3 only. |');
+  engine.conn.prepare('UPDATE turns SET context_used = 350000 WHERE id = (SELECT max(id) FROM turns WHERE session_id = ?)').run(researcher);
+  standards.save(5, revised);
+  expect(await turn('Drop.')).toContain('| Reuse. |');
+  expect(await turn('After drop.')).toContain('`Read files`');
+  expect(await turn('Unchanged.')).toBe('Unchanged.');
+  engine.host.rev++;
+  engine.host.rows = [{ do: 'Explain.', dont: 'Guess.' }];
+  expect(await turn('Replace thread.')).toContain('| Explain. |');
+  expect(await turn('Replacement thread.')).toContain('| Explain. |');
+  expect(live.calls.at(-1)).toContain('session/load');
+  expect(engine.conn.prepare('SELECT pack_name FROM knowledge_deliveries WHERE session_id = ? ORDER BY pack_name').all(researcher))
+    .toEqual([{ pack_name: 'chat:engineering' }, { pack_name: 'docs/house.md' }]);
 });
 
 test('a legacy Lead that loses primary status also loses side questions and its warm runner’s tools', async () => {
@@ -696,13 +736,15 @@ test('a move shows pending until the next turn runs on the new route, which a ne
 
 test('compacting runs the runner\'s own /compact when advertised, else hands the chat to a fresh session on the same route, either resetting the context', async () => {
   const onPrompt = ({ text, update }: PromptTurn): Promise<unknown> => {
-    update(text === 'Hello' ? CAPTURED.claude.usageUpdate : CAPTURED.agy.usageUpdates[1]);
+    update(text.endsWith('Hello') ? CAPTURED.claude.usageUpdate : CAPTURED.agy.usageUpdates[1]);
     return Promise.resolve({ stopReason: 'end_turn' });
   };
   const compacted = { kind: 'model_switch', fromRunner: 'claude', fromModel: 'opus', toRunner: 'claude', toModel: 'opus', reason: 'compacted', status: 'switched' };
   for (const commands of [[CAPTURED.claude.compactCommand], []]) {
     const live = runners(onPrompt, undefined, false, commands);
-    const engine = await liveEngine(live.spawn);
+    const recordsDir = mkdtempSync(join(tmpdir(), 'relay-chat-compact-'));
+    made.push({ remove: () => rmSync(recordsDir, { recursive: true, force: true }) });
+    const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, recordsDir);
     const { lead } = engine;
     await engine.session.receive({ type: 'stream.sub', subId: 'c', stream: { name: 'chat', projectId: 'p1', sessionId: lead } });
     await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Hello' });
@@ -739,7 +781,12 @@ test('compacting runs the runner\'s own /compact when advertised, else hands the
       expect(live.prompts[1]).toContain('Keep in mind: keep the plan');
       expect(live.calls[1]?.slice(0, 2)).toEqual(['initialize', 'session/new']); // a fresh session, the old runner ended
       expect(live.ended).toEqual(new Set([1]));
+      expect(live.prompts[1]?.match(/# Engineering standards/g)).toHaveLength(1);
     }
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Continue' });
+    await engine.runner.sent(lead);
+    if (mode === 'native') expect(live.prompts[2]).toContain('| Be plain. |');
+    else expect(live.prompts[2]).toBe('Continue');
   }
 });
 

@@ -71,10 +71,11 @@ const send = (message: EngineToServer): void => {
 };
 // Agents' tools reach the host (previews, `global.db`, Docker) only over IPC, each call paired with its answer.
 const bridge = new HostBridge(send);
-const assemble = promptAssembler(conn, {
+const promptSources = {
   recordsDir,
   readHost: () => bridge.host('global.rules', { op: 'standards' }),
-});
+};
+const assemble = promptAssembler(conn, promptSources);
 const mcp = {
   get server(): ToolServer { return tools; },
   get url(): string { return loopback.url; },
@@ -110,7 +111,7 @@ const runner = new ChatRunner({
   defaultRoute: () => defaultLeadRoute(session.snapshots),
   // The owner's click on an approval card runs its action as their message is taken, and Lead is told how it went.
   executeApproval: (sessionId, only) => lead.executeApproval(sessionId, only),
-  assemble,
+  assemble: promptSources,
   leases,
   // A pairing workspace's agent is stopped after the build step's idle limit, as the project last set it.
   pairingIdleMs: () => pairingIdleLimit(session.snapshots.workflows?.workflows),
