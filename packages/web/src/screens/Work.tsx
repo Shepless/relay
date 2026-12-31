@@ -151,8 +151,10 @@ function useQuickOpened(projectId: string, opened: SliceId | null, planned: bool
   return quickPicked || (tasks ?? []).some((task) => task.sliceId === opened);
 }
 
-/** Where a phone's opened slice goes back to: the quick task list, or its milestone. */
-function phoneBack(quickOpened: boolean, projectId: string, plan: Plan | null, sliceMilestone: Plan['milestones'][number] | undefined, linked: MilestoneId | null) {
+/** Return to the list or milestone that opened the slice on a phone. */
+function phoneBack({ projectId, location }: WorkProps, quickOpened: boolean, plan: Plan | null, sliceMilestone: Plan['milestones'][number] | undefined) {
+  const { fromPulls, linked } = location;
+  if (fromPulls) return pullsBack(projectId);
   if (quickOpened) return { backLabel: 'Quick tasks', backTo: projectHref(projectId, 'work', { view: 'quick' }) };
   return phoneSliceBack(projectId, plan, sliceMilestone, linked);
 }
@@ -195,7 +197,7 @@ function RoadmapWork({ projectId, location }: WorkProps) {
   };
   // on a phone, `?slice=` takes precedence over milestone list/detail as the top pushed DrillPage
   if (phone && linkedSlice !== null) {
-    const back = fromPulls ? pullsBack(projectId) : phoneBack(quickOpened, projectId, data.plan, sliceEntry?.milestone, linked);
+    const back = phoneBack({ projectId, location }, quickOpened, data.plan, sliceEntry?.milestone);
     return (
       <>
         <SliceDetailPage projectId={projectId} sliceId={linkedSlice} {...sliceDetailOf(data.index, linkedSlice)} {...back} onClose={() => navigate(back.backTo)} onOpenSlice={open} />

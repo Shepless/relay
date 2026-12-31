@@ -2,7 +2,7 @@ import { HoldHints } from './HoldHints';
 import { isDone, sliceStatusOf, type Key, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { followLink, projectHref, settingsOverlayHref, useLocation, type AppLocation } from '../layouts/nav';
-import { useLastReady, useTransport, useView } from '../transport/react';
+import { type TypedViewEntry, useLastReady, useTransport, useView } from '../transport/react';
 import { messageOf } from '../transport/error';
 import { ConfirmModal } from '../ui/modal';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -11,7 +11,7 @@ import { Button } from './relay/Button';
 import { plainTitle } from './display-subject';
 import { Callout, Chip, Skeleton } from './relay/Extras';
 import { Textarea } from './relay/Form';
-import { Icon, type IconName } from './relay/Icon';
+import type { IconName } from './relay/Icon';
 import { DrillPage } from './relay/Mobile';
 import { FlatGroup } from './relay/Panel';
 import { SliceStatusIcon, StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
@@ -195,7 +195,7 @@ function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queueP
   const quick = useQuickPromotion(projectId, sliceId, planned, actions.fail);
   const { pr } = quick;
   const label = place ?? quick.label;
-  const failed = entry.status === 'error' && detail === null ? entry.message : firstError(item.error, actions.error, runs.error);
+  const failed = firstError(entry, detail, item.error, actions.error, runs.error);
   // a slice that moved on (put back, built) no longer offers the note it was asked for
   const note = putting && canPutBack(shown) ? (
     <NoteForm confirm="Put back" prompt="Why put it back" busy={actions.busy} onCancel={() => setPutting(false)}
@@ -301,7 +301,10 @@ function liveTranscriptOf(opened: TranscriptStep | null, detail: Detail | null, 
 }
 
 /** The first failure of the slice's reads and changes, said once. */
-const firstError = (...errors: readonly (string | null)[]): string | null => errors.find((error) => error !== null) ?? null;
+function firstError(entry: TypedViewEntry<'slice'>, detail: Detail | null, ...errors: readonly (string | null)[]) {
+  if (entry.status === 'error' && detail === null) return entry.message;
+  return errors.find((error) => error !== null) ?? null;
+}
 
 interface SliceContentProps {
   readonly projectId: string;
@@ -368,46 +371,68 @@ type Conversation = NonNullable<SavedPull['detail']>;
 export function PullSection({ projectId, link, parent }: {
   projectId: string; link: PullRequest | undefined; parent?: Milestone | undefined;
 }) {
-  const saved = link?.prUrl?.match(/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/([1-9]\d*)$/i);
-  const number = link?.prNumber ?? (saved ? Number(saved[1]) : link?.relatedPrNumber);
-  if (link && number != null && Number.isSafeInteger(number)) return <SelectedPull projectId={projectId} link={link} number={number} />;
+  if (link) {
+    const number = pullNumber(link);
+    if (number != null && Number.isSafeInteger(number)) return <SelectedPull projectId={projectId} link={link} number={number} />;
+  }
   const url = httpUrl(link?.prUrl ?? null);
   if (url) return <a className="touch-target text-primary" href={url} target="_blank" rel="noreferrer">Pull request</a>;
   if (parent?.prNumber == null) return null;
   return <a className="touch-target inline-flex items-center text-primary tabular-nums" href={projectHref(projectId, 'work', { milestone: parent.milestoneId })} onClick={followLink}>Milestone PR #{parent.prNumber}</a>;
 }
 
+function pullNumber(link: PullRequest) {
+  const saved = link.prUrl?.match(/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/([1-9]\d*)$/i);
+  return link.prNumber ?? (saved ? Number(saved[1]) : link.relatedPrNumber);
+}
+
 function SelectedPull({ projectId, link, number }: { projectId: string; link: PullRequest; number: number }) {
   const view = useView({ name: 'pullSummary', projectId });
   const summary = view.status === 'ready' ? view.value : null;
-  const row = summary?.pulls.find(pull => pull.prNumber === number);
   const repo = summary?.repo;
   const github = repo && `https://github.com/${repo}/pull/${number}`;
   const url = httpUrl(link.prUrl ?? github ?? null);
   const label = `${link.relatedPrNumber === number ? 'Related fix' : 'Pull request'} #${number}`;
   const terminal = link.prState === 'merged' ? 'Merged' : link.prState === 'closed' ? 'Closed' : null;
+
+  function renderStatus() {
+    if (view.status === 'loading') return <Skeleton className="h-10 w-full" />;
+    if (!summary) return 'Status unavailable';
+    if (!repo || !github) return terminal ?? 'Tracking off';
+    if (url?.toLowerCase() !== github.toLowerCase()) return 'Status unavailable';
+    const row = summary.pulls.find(pull => pull.prNumber === number);
+    return <PullRead key={JSON.stringify([projectId, github, row?.evidenceRevision])} projectId={projectId} repo={repo}
+      number={number} terminal={terminal} threads={row?.openThreads} partial={row?.threadsPartial === true} />;
+  }
+
   return (
     <FlatGroup label={label} icon="git-pull-request" actions={url && <a className="touch-target inline-flex items-center text-primary" href={url} target="_blank" rel="noreferrer">GitHub</a>}>
       <div className="flex min-w-0 flex-col gap-2 text-sm wrap-anywhere tabular-nums">
-        {view.status === 'loading' ? <Skeleton className="h-10 w-full" />
-          : !summary ? 'Status unavailable'
-          : !repo || !github ? terminal ?? 'Tracking off'
-          : url?.toLowerCase() !== github.toLowerCase() ? 'Status unavailable'
-          : <PullRead key={JSON.stringify([projectId, github, row?.evidenceRevision])} projectId={projectId} repo={repo} number={number} terminal={terminal} threads={row?.openThreads} partial={row?.threadsPartial === true} />}
+        {renderStatus()}
       </div>
     </FlatGroup>
   );
 }
 
-function PullRead({ projectId, repo, number, terminal, threads, partial }: {
-  projectId: string; repo: string; number: number; terminal: string | null; threads: number | null | undefined; partial: boolean;
+interface PullContextProps {
+  terminal: string | null;
+  threads: number | null | undefined;
+  partial: boolean;
+}
+
+function PullRead({ projectId, repo, number, ...context }: PullContextProps & {
+  projectId: string; repo: string; number: number;
 }) {
   const socket = useTransport();
   const { value, error } = useRead(() => socket.call('external.items', { op: 'pull_status', prNumber: number }, projectId));
-  if (error || value?.op === 'fault') return <p role="alert">{value?.op === 'fault' ? value.fault.message : error}</p>;
+  if (error) return <p role="alert">{error}</p>;
   if (!value) return <Skeleton className="h-10 w-full" />;
-  if (value.op !== 'pull_status' || value.prNumber !== number || value.status?.repo !== repo) return <p>{terminal ?? 'Status unknown'}</p>;
-  const status = value.status;
+  if (value.op === 'fault') return <p role="alert">{value.fault.message}</p>;
+  if (value.op !== 'pull_status' || value.prNumber !== number || value.status?.repo !== repo) return <p>{context.terminal ?? 'Status unknown'}</p>;
+  return <PullContent status={value.status} {...context} />;
+}
+
+function PullContent({ status, terminal, threads, partial }: PullContextProps & { status: SavedPull }) {
   const detail = status.detail;
   return <>
     {detail?.title && <strong>{plainTitle(detail.title)}</strong>}
@@ -417,14 +442,21 @@ function PullRead({ projectId, repo, number, terminal, threads, partial }: {
   </>;
 }
 
+function checkWords(status: SavedPull) {
+  return status.checks === 'NONE' ? 'No checks' : status.checks === 'FAILURE' ? 'Checks failed'
+    : status.checks === 'SUCCESS' ? 'Checks passed' : `Checks ${status.checks?.toLowerCase() ?? 'unknown'}`;
+}
+
+function partialEvidence({ checksPartial, activityPartial, detail }: SavedPull) {
+  return checksPartial || activityPartial || detail?.partial || detail?.activityPartial || detail?.checksPartial;
+}
+
 function pullWords(status: SavedPull, terminal: string | null) {
   const state = terminal ?? (status.state && { OPEN: 'Open', CLOSED: 'Closed', MERGED: 'Merged', GONE: 'Unavailable' }[status.state]) ?? 'Unknown';
-  const checks = status.checks === 'NONE' ? 'No checks' : status.checks === 'FAILURE' ? 'Checks failed'
-    : status.checks === 'SUCCESS' ? 'Checks passed' : `Checks ${status.checks?.toLowerCase() ?? 'unknown'}`;
   const review = status.review ? status.review.charAt(0).toUpperCase() + status.review.slice(1).toLowerCase().replaceAll('_', ' ') : 'Review unknown';
   const conflicts = !status.conflictCertain || status.conflicting == null ? 'Conflict unknown' : status.conflicting ? 'Conflict' : 'No conflicts';
-  return [status.stale && 'Stale', state, status.draft && 'Draft', checks, review, conflicts,
-    (status.checksPartial || status.activityPartial || status.detail?.partial || status.detail?.activityPartial || status.detail?.checksPartial) && 'Partial',
+  return [status.stale && 'Stale', state, status.draft && 'Draft', checkWords(status), review, conflicts,
+    partialEvidence(status) && 'Partial',
   ].filter(Boolean).join(' · ');
 }
 
