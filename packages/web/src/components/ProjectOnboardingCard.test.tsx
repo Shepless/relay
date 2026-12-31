@@ -22,7 +22,7 @@ const press = (label: string) => act(async () => button(label).click());
 
 afterEach(unmountPages);
 
-test('a fresh repository shows what is ready, says why a start failed, and a retry hands Lead the audit and completes onboarding', async () => {
+test('a fresh repository shows what is ready, says why a start failed, and a retry hands Lead the audit without approving owners', async () => {
   const deliver = vi.fn<(prompt: string) => Promise<void>>();
   let refuse: (error: Error) => void = () => undefined;
   deliver.mockReturnValueOnce(new Promise<void>((_, reject) => (refuse = reject))).mockResolvedValueOnce();
@@ -43,6 +43,8 @@ test('a fresh repository shows what is ready, says why a start failed, and a ret
   expect(deliver.mock.lastCall?.[0]).toMatch(/"external_read" "webhook"/);
   expect(deliver.mock.lastCall?.[0]).not.toMatch(/relay\.environment\.json|RELAY_TOOLS/);
   expect(deliver.mock.lastCall?.[0]).not.toContain('.relay/');
+  expect(deliver.mock.lastCall?.[0]).toMatch(/"owners".*"draft_owners".*exact proposed list.*approval.*"save_owners"/);
+  expect(wire.calls('roadmap.rules')).toEqual([]);
   expect(wire.calls('project.onboarding')).toEqual([{ op: 'get' }, { op: 'complete' }]);
   expect(document.querySelector('section')).toBeNull();
 });
@@ -50,19 +52,22 @@ test('a fresh repository shows what is ready, says why a start failed, and a ret
 test('a legacy .relay/ repository is flagged and briefed as a migration', async () => {
   const deliver = vi.fn<(prompt: string) => Promise<void>>().mockResolvedValue();
   const wire = renderOnWire(<Harness deliver={deliver} />);
-  await wire.answer('project.onboarding', readiness({ legacyRelay: LEGACY, migrationPending: true }));
+  await wire.answer('project.onboarding', readiness({ legacyRelay: LEGACY, migrationPending: true, hasCode: null }));
   expect(text()).toContain('Legacy .relay/needs review');
   await press('Start onboarding with Lead');
-  expect(deliver.mock.lastCall?.[0]).toMatch(/Migrate .*\.relay\/[\s\S]*rules\.md[\s\S]*House Rules[\s\S]*Living Docs[\s\S]*slice that removes \.relay\//);
+  expect(deliver.mock.lastCall?.[0]).toMatch(/Migrate .*\.relay\/[\s\S]*release settings[\s\S]*Living Docs[\s\S]*slice that removes \.relay\//);
+  expect(deliver.mock.lastCall?.[0]).toMatch(/"draft_owners".*Report scan errors.*approval.*"save_owners"/);
+  expect(deliver.mock.lastCall?.[0]).not.toMatch(/rules\.md|House Rules/);
 });
 
 test('a .relay/ folder the owner chose to ignore gets no legacy row and the fresh-repository brief', async () => {
   const deliver = vi.fn<(prompt: string) => Promise<void>>().mockResolvedValue();
   const wire = renderOnWire(<Harness deliver={deliver} />);
-  await wire.answer('project.onboarding', readiness({ legacyRelay: LEGACY }));
+  await wire.answer('project.onboarding', readiness({ legacyRelay: LEGACY, ownersConfigured: true }));
   expect(text()).not.toContain('.relay/');
   await press('Start onboarding with Lead');
   expect(deliver.mock.lastCall?.[0]).toContain('Onboard this repository');
+  expect(deliver.mock.lastCall?.[0]).not.toMatch(/Subsystem Owner List|draft_owners|save_owners/);
   expect(deliver.mock.lastCall?.[0]).not.toContain('.relay/');
 });
 

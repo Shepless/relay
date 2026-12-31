@@ -10,8 +10,28 @@ import { Icon } from './relay/Icon';
 
 type Readiness = RpcOutput<'project.onboarding'>;
 
+function ownerSetup({ ownersConfigured, hasCode }: Readiness) {
+  if (ownersConfigured) return null;
+  if (hasCode === false) return {
+    summary: 'The Subsystem Owner List can wait until you commit code.',
+    instruction: 'Defer the Subsystem Owner List until there is committed code. Leave owner setup pending.',
+  };
+  return {
+    summary: hasCode === null
+      ? 'Relay couldn’t check for code. Lead will retry before drafting the Subsystem Owner List.'
+      : 'Lead will draft a Subsystem Owner List for your approval.',
+    instruction: [
+      'Read the Subsystem Owner List, revision and target with "project" "owners". If still unconfigured, use "draft_owners".',
+      'Report scan errors. Defer owner setup on error, without committed code or with an empty draft.',
+      'Otherwise, show me the exact proposed list and request my approval through "save_owners". Leave owner setup pending unless I approve and the save succeeds.',
+    ].join(' '),
+  };
+}
+
 /** What Lead is asked to do, for a fresh repository or one with a legacy `.relay/` folder. */
 function onboardingPrompt(readiness: Readiness): string {
+  const setup = ownerSetup(readiness);
+  const owners = setup === null ? [] : [setup.instruction];
   if (!readiness.migrationPending) {
     return [
       'Onboard this repository into Relay.',
@@ -22,16 +42,18 @@ function onboardingPrompt(readiness: Readiness): string {
       '   c. Local files: list gitignored files a fresh checkout needs (such as .env) as Local files to copy.',
       '3. Checks: propose the commands that prove this project works, run each once with "tests_run", save the ones that pass with "project" "checks", and tell me about any that fail and why.',
       '4. Draft starter Living Docs from what the code actually does: architecture, conventions, and how to run and verify it.',
-      '5. Draft House Rules that every agent should follow, and ask me to approve them.',
+      '5. Draft project Engineering Standards as Do/Don’t pairs and ask me to approve them.',
       '6. Instant alerts: read "external_read" "webhook". If instant pull request alerts are not active, tell me the single fix needed (for example a public address, a Cloudflare Access bypass or repository admin rights) instead of trying several.',
+      ...owners,
     ].join('\n');
   }
   return [
     "Migrate this repository's legacy .relay/ folder to Relay v3. Relay is not reading it at the moment.",
-    '1. Audit .relay/ (rules.md, knowledge/, release.json and anything else in it) against the current code.',
-    '2. Modernize and import only what is still true: rules into House Rules, knowledge into Living Docs, release steps into the release settings. Tell me what you left out and why.',
+    '1. Audit .relay/ (the listed knowledge files and release settings) against the current code.',
+    '2. Modernize and import only what is still true: knowledge into Living Docs, release steps into the release settings. Tell me what you left out and why.',
     '3. Check the saved checks and preview setup, and tell me what is missing or wrong.',
     '4. Once everything worth keeping is imported, mark the legacy folder as migrated and propose a small slice that removes .relay/. Do not delete it yourself.',
+    ...owners,
   ].join('\n');
 }
 
@@ -83,7 +105,7 @@ export function useProjectOnboarding(projectId: string, empty: boolean, deliver:
     try {
       await deliver(onboardingPrompt(readiness));
       setReadiness(null);
-      // Lead has the brief whatever happens here, so a failure to record it is only reported.
+      // Completion records delivery of the brief. Only an approved save configures owners.
       await socket.call('project.onboarding', { op: 'complete' }, projectId).catch(fail);
     } catch (error) {
       setFailure({ title: 'Lead could not start.', message: messageOf(error) });
@@ -169,7 +191,8 @@ export function ProjectOnboardingCard({ card }: { readonly card: ReturnType<type
       <div className="min-w-0">
         <h2 id="project-onboarding" className="m-0 text-sm font-semibold wrap-anywhere">Finish setting up {name}</h2>
         <p className="m-0 mt-0.5 text-[13px] text-muted-foreground">
-          {readiness.migrationPending ? <>Lead reviews <code>.relay/</code>, drafts House rules and Living Docs, and proposes a slice that removes the old folder.</> : 'Lead reads the code and drafts Living Docs.'}
+          {readiness.migrationPending ? <>Lead reviews <code>.relay/</code>, drafts Living Docs, and proposes a slice that removes the old folder.</> : 'Lead reviews your project setup and drafts Living Docs.'}{' '}
+          {ownerSetup(readiness)?.summary}
         </p>
       </div>
       <ReadinessStrip readiness={readiness} />

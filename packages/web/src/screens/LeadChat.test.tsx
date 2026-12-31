@@ -1615,7 +1615,7 @@ test('interactive card drafts (multi-step ApprovalCard, PlaybookRunCard gate not
   expect(feedText()).toContain('Answered· 2 questions');
 });
 
-test('arriving from the wizard with ?onboard=1 sends the onboarding brief once, after a failed read is retried, then completes it and drops the card', async () => {
+test('arriving from the wizard with ?onboard=1 sends the onboarding brief once, after a failed read is retried, and defers owners on an empty repository', async () => {
   act(() => navigate(projectHref('p-a', 'lead', { onboard: '1' }), { replace: true }));
   const screen = renderLeadChat();
   const { root, sent, callOf, answer } = screen;
@@ -1623,12 +1623,14 @@ test('arriving from the wizard with ?onboard=1 sends the onboarding brief once, 
   await act(async () => void screen.say({ type: 'rpc.error', callId: callOf('project.onboarding')?.callId, error: { code: 'failed', message: 'The project is starting.' } }));
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
   await act(async () => textButton('Try again').click());
-  await answer('project.onboarding', { branch: 'main', ownersConfigured: false, hasCode: true, checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, migrationPending: false, pending: true, mode: 'paused', dismissedAt: null });
+  await answer('project.onboarding', { branch: 'main', ownersConfigured: false, hasCode: false, checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, migrationPending: false, pending: true, mode: 'paused', dismissedAt: null });
   expect(window.location.hash).toBe('#/p/p-a/lead');
-  expect(callOf('chat.send')?.call?.input).toMatchObject({ kind: 'message', sessionId: CHAT, text: expect.stringContaining('Onboard this repository') });
+  expect(callOf('chat.send')?.call?.input).toMatchObject({ kind: 'message', sessionId: CHAT, text: expect.stringMatching(/Onboard this repository[\s\S]*Defer the Subsystem Owner List until there is committed code/) });
+  expect(callOf('chat.send')?.call?.input).not.toMatchObject({ text: expect.stringMatching(/draft_owners|save_owners/) });
   expect(textButton('Starting…').disabled).toBe(true);
   await answer('chat.send', { ok: true });
   expect(callOf('project.onboarding')?.call?.input).toEqual({ op: 'complete' });
+  expect(callOf('roadmap.rules')).toBeUndefined();
   expect(maybeButton('Start onboarding with Lead')).toBeUndefined();
   expect(sent.filter((message) => message.call?.name === 'chat.send')).toHaveLength(1);
   act(() => root.unmount());
