@@ -1,4 +1,6 @@
 import { OwnersStore } from '@relay-v3/storage';
+import { symlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, onTestFinished, test } from 'vitest';
 import { commit, sh, tempRepo } from '../git/fixture';
 import { testProject } from '../pipeline/fixture';
@@ -47,6 +49,15 @@ test('debt-reconcile follows only the target and resumes at the last atomic low 
   expect(recovered).toMatchObject({ pending: false, gap: null,
     snapshot: { base: tip, rev: initial.rev, rows: [{ counts: [{ current: 3, ceiling: 0 }] }] } });
   expect(await reconcile()).toEqual(recovered);
+
+  const lastVerified = commit(repo, { 'db2/use': 'open()' });
+  symlinkSync(join(repo, 'shared.txt'), join(repo, 'absolute'));
+  const external = commit(repo, { 'db2/use': 'open(); open()' });
+  expect(await reconcile(async () => observed(2))).toMatchObject({
+    pending: false, gap: { from: lastVerified, to: external },
+    snapshot: { base: external, rows: [{ counts: [{ current: 2, ceiling: 0 }] }] },
+  });
+  expect((await reconcile()).gap).toBeNull();
 });
 
 test('a lost cursor requires a pinned rescan, rejects concurrent edits and reports the gap without raising lows', async () => {

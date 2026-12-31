@@ -61,7 +61,7 @@ function applyChange(rows: Snapshot['rows'], totals: Map<string, Map<string, num
 /**
  * Run outside checks, after publication or on recovery. Repeat while pending.
  * Only the configured local target proves a landing, including after PR sync.
- * Supply the approval scanner for a lost or rewritten cursor history.
+ * Supply the approval scanner for missing history or incomplete diffs.
  */
 export async function reconcileOwners(store: OwnersStore, project: Pick<GitProject, 'repoDir' | 'mainBranch'>,
   rescan: Rescan, signal: AbortSignal) {
@@ -74,19 +74,24 @@ export async function reconcileOwners(store: OwnersStore, project: Pick<GitProje
   if (!oid.test(target)) throw new Error('Invalid owner target');
   if (base === target) return { snapshot, pending: false, gap: null };
 
-  const commits = await landings(repoDir, base, target, stop);
-  if (!commits) {
+  const recoverGap = async (from: string) => {
+    signal.throwIfAborted();
     const scan = await rescan(target, rows, signal);
     signal.throwIfAborted();
-    return { snapshot: store.advance(rev, base, target, scan), pending: false, gap: { from: base, to: target } };
-  }
+    return { snapshot: store.advance(rev, from, target, scan), pending: false, gap: { from, to: target } };
+  };
+  const commits = await landings(repoDir, base, target, stop);
+  if (!commits) return recoverGap(base);
 
   const totals = new Map(rows.map(row => [row.id, new Map(row.counts.map(rule => [rule.pattern, rule.current]))]));
   let current = snapshot;
   let from = base;
   for (const commit of commits) {
     const input = await readGuardInput(repoDir, from, commit, signal);
-    if (!input.complete) throw new Error(input.reason);
+    if (!input.complete) {
+      if (input.reason === 'Git check timed out') throw new Error(input.reason);
+      return recoverGap(from);
+    }
     for (const change of input.changes) {
       signal.throwIfAborted();
       applyChange(rows, totals, change);
