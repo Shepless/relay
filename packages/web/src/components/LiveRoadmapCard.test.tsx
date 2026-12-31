@@ -145,26 +145,36 @@ test('a merging card says its live merge phase and "Project checks off"; sign-of
   const built = { name: 'build', type: 'agent', status: 'succeeded' } as const;
   const steps = [built, { name: 'merge', type: 'merge', status: 'running' } as const];
   await card.show('roadmapScope', { milestones: [], slices: [live(1, 1, { state: 'active', currentStep: 'merge', steps })] });
-  await card.show('workRail', {
+  const rail = (progress: Partial<ViewValue<'workRail'>['active'][number]>) => card.show('workRail', {
     active: [{
       sliceId: sid(1), milestoneId: mid(1), milestoneCode: 'M1', milestoneTitle: 'Milestone 1', title: 'Slice 1', state: 'active', hold: null, nextRetryAt: null,
       currentStep: 'merge', stepNames: ['build', 'merge'], stepTypes: { build: 'agent', merge: 'merge' }, workflowSlug: 'feature', queuedSeq: null, updatedAt: 0,
-      mergeActivity: { phase: 'batch_checking', count: 3 }, checksOff: true,
+      ...progress,
     }],
     queued: [], playbooks: [], gates: [],
   });
   const head = () => document.querySelector('[data-slot="card-head"]')?.textContent;
+  const mergeLabel = () => all('[aria-label]').map(each => each.getAttribute('aria-label')).find(label => /^(Check & deliver|Deliver) ·/.test(label ?? ''));
+  await rail({ mergeActivity: { phase: 'batch_checking', count: 3 } });
   expect(head()).toContain('Batch-checking 3 slices');
+  expect(mergeLabel()).toBe('Check & deliver · Batch-checking 3 slices');
+  expect(text()).not.toContain('Project checks off');
+
+  await rail({ checksOff: true, mergeActivity: { phase: 'rebasing' } });
   expect(text()).toContain('Project checks off');
+  expect(mergeLabel()).toBe('Deliver · Rebasing · Guardrails still apply');
 
-  const mergeLabel = () => all('[aria-label]').map(each => each.getAttribute('aria-label')).find(label => label?.startsWith('Deliver ·'));
-  expect(mergeLabel()).toBe('Deliver · Batch-checking 3 slices · Guardrails still apply');
-
-  const reason = 'migration: migrations/001.sql is an existing migration. Add a new migration instead.';
-  await card.show('roadmapScope', { milestones: [], slices: [live(1, 1, {
-    state: 'active', currentStep: 'merge', hold: { code: 'merge_failed', reason, since: 1 }, steps,
-  })] });
-  expect(mergeLabel()).toBe(`Deliver · Failed · ${reason}`);
+  const failed = async (reason: string, checksOff: boolean) => {
+    const hold = { code: 'merge_failed', reason, since: 1 } as const;
+    await rail({ hold, ...(checksOff ? { checksOff: true } : {}), stepOutcomes: { merge: 'failed' } });
+    await card.show('roadmapScope', { milestones: [], slices: [live(1, 1, {
+      state: 'active', currentStep: 'merge', hold, steps: [built, { name: 'merge', type: 'merge', status: 'failed' }],
+    })] });
+  };
+  await failed('The build fails a guardrail. Fix it on the slice’s branch, then retry the merge.', true);
+  expect(mergeLabel()).toMatch(/^Deliver · Failed · The build fails a guardrail/);
+  await failed('The build fails the project’s checks. Fix it on the slice’s branch, then retry the merge.', false);
+  expect(mergeLabel()).toMatch(/^Check & deliver · Failed · The build fails the project’s checks/);
 
   // The engine records the paused merge as a failed attempt; the card still paints it as waiting on the owner.
   const hold = { code: 'owner_requested', reason: 'Confirm these checks before merging: Empty state copy', since: 1 } as const;

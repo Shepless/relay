@@ -10,6 +10,7 @@ import { addOrigin, colleaguePush, commit, fakeGitHub, read, sh, tempRepo, testW
 import { runCommand, type RunCommand } from './github';
 import { liveAdapters, type LiveDeps } from '../pipeline/adapters';
 import { RemoteJobError, type RemoteJobs } from '../pipeline/remote-jobs';
+import { workRailSource } from '../views/work-rail';
 import type { LeaseClient } from '../views/session';
 import { PipelineCoordinator } from '../pipeline/coordinator';
 import type { StepAdapter, StepContext } from '../pipeline/runner';
@@ -306,11 +307,28 @@ test('merge-basis-recorded: a failing check records whether it ran on the build 
   expect(failureKinds()).toEqual([{ kind: 'tests_failed' }, { kind: 'tests_failed' }]);
 });
 
-test('checks-off-no-batch: a slice with checks off lands without a check and is never stacked into another slice\'s batch check', async () => {
+test('checks-off-no-batch: empty commands still enforce guardrails and disabled checks skip the batch', async () => {
   const conn = testProject();
-  setCheck(conn);
+  const migration = 'migrations/001_init.sql';
+  commit(repo.repo, { [migration]: 'original' });
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   const { queue, retested } = testQueue(conn, worktrees);
+  const paused = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
+  addSlice(conn, 'guard');
+  paused.start('guard', workflow('feature', { onFailure: 'pause_owner' }));
+  const build = await worktrees.createBuild(String(runtimeRow(conn, 'guard').run_id), 'relay/guard');
+  commit(build.path, { [migration]: 'edited' });
+  const rail = workRailSource(conn);
+  const live = firstSliceCommit(conn, () => rail.load().active.find(row => row.sliceId === 'guard' && row.checksOff));
+  expect(await paused.run('guard')).toEqual({ status: 'held' });
+  expect(live()).toMatchObject({ currentStep: 'merge', hold: null, checksOff: true });
+  expect(rail.load().active.find(row => row.sliceId === 'guard')).toMatchObject({
+    checksOff: true, hold: { code: 'merge_failed', reason: 'The build fails a guardrail. Fix it on the slice’s branch, then retry the merge.' },
+  });
+  expect(sliceRow(conn, 'guard').hold?.detail).toMatchObject({ lastError: expect.stringContaining(migration) });
+  expect(retested).toEqual([]);
+
+  setCheck(conn);
   const off = { ...FLOW, steps: FLOW.steps.map((step) => (step.step_type === 'merge' ? { ...step, checkBeforeMerge: false } : step)) };
   const { runner, go } = await lineUp(conn, worktrees, queue, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' } }, { flows: { s2: off } });
 
@@ -388,7 +406,7 @@ test('a re-test is kept as the merge dispatch\'s check run; a failing one is rep
 
   // The code's fault: kept with its exit code, kind and output, repaired on the rebased build and re-tested twice (never rerun blind), then held with the real error.
   expect(await runner.run('s2')).toEqual({ status: 'held' });
-  expect(sliceRow(conn, 's2').hold).toMatchObject({ code: 'merge_failed', detail: { files: [], lastError: expect.stringContaining('merge retest broke') } });
+  expect(sliceRow(conn, 's2').hold).toMatchObject({ code: 'merge_failed', reason: expect.stringContaining('the project’s checks'), detail: { files: [], lastError: expect.stringContaining('merge retest broke') } });
   // The check could not run (a missing tool): no retry can fix that, so the owner is asked at once.
   checkCommand('echo no such tool; exit 127');
   expect(await runner.run('s3')).toEqual({ status: 'held' });

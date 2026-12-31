@@ -46,8 +46,10 @@ function attemptOutcome(attempt: TrackAttempt | undefined): 'succeeded' | 'faile
 
 /** The enabled steps of a run's workflow snapshot; none when it holds no step list (a legacy or minimal snapshot). */
 function workflowStepsOf(pipeline: string | null): WorkflowStep[] {
-  const workflow = pipeline === null ? null : JSON.parse(pipeline) as Partial<Workflow> | null;
-  return workflow && Array.isArray(workflow.steps) ? enabledSteps({ steps: workflow.steps }) : [];
+  const workflow = pipeline === null ? null : JSON.parse(pipeline) as (Partial<Workflow> & { noProjectCommands?: number }) | null;
+  if (!workflow || !Array.isArray(workflow.steps)) return [];
+  const steps = enabledSteps({ steps: workflow.steps });
+  return workflow.noProjectCommands ? steps.map(step => step.step_type === 'merge' ? { ...step, checkBeforeMerge: false } : step) : steps;
 }
 
 /** Keep dispatched repairs in workflow order even after the runner returns to an earlier step. */

@@ -211,10 +211,11 @@ function repairRoute(failure: Failure): 'check' | 'rebased' | null {
 }
 
 /** How a merge check failure is told when no repair (more) is coming: what it ran on, and how many automatic repairs were spent. */
-function stillFailing(route: 'check' | 'rebased', spent: number): string {
-  const what = route === 'rebased'
-    ? 'The build fails the project’s checks once it’s brought up to date with the main branch.'
-    : 'The build fails the project’s checks.';
+function stillFailing(failure: Failure, route: 'check' | 'rebased', spent: number): string {
+  const guard = failure.step.step_type === 'merge' && failure.findings.length > 0;
+  const check = guard ? 'a guardrail' : 'the project’s checks';
+  const when = route === 'rebased' ? ' once it’s brought up to date with the main branch' : '';
+  const what = `The build fails ${check}${when}.`;
   const after = spent === 0 ? what : what.replace('fails', 'still fails').replace(/\.$/, ` after ${spent} automatic ${spent === 1 ? 'repair' : 'repairs'}.`);
   return `${after} Fix it on the slice’s branch, then retry the merge.`;
 }
@@ -231,10 +232,10 @@ function mergeRepair(failure: Failure): FailureAction | null {
   const { workflow } = failure;
   const repairer = workflow.onFailure === 'pause_owner' ? undefined : repairStep(workflow);
   const spent = route === 'check' ? failure.checkRepairs : failure.rebaseRepairsUsed ?? 0;
-  if (!repairer) return mergeFailed(failure, stillFailing(route, 0));
+  if (!repairer) return mergeFailed(failure, stillFailing(failure, route, 0));
   const budget = route === 'check' ? repairer.max_retries + 1 : MAX_REBASE_REPAIRS;
   // The raw test output rides in the hold's detail (`lastError`), never in the sentence.
-  if (spent >= budget) return mergeFailed(failure, stillFailing(route, spent));
+  if (spent >= budget) return mergeFailed(failure, stillFailing(failure, route, spent));
   return route === 'check'
     ? { kind: 'check_repair', step: mergeRepairStep(workflow, CHECK_REPAIR) ?? repairer }
     : { kind: 'post_rebase_repair', step: mergeRepairStep(workflow, POST_REBASE_REPAIR) ?? repairer };

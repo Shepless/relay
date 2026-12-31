@@ -6,6 +6,7 @@ import type { MergePhase } from '@relay-v3/contract';
 import { readProjectChecks, writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { checksSignOffHold, hasOpenCheck, unruledChecks } from '../pipeline/acceptance-gate';
 import { readSliceDelivery, type DeliveryTarget, type PrFixTarget, type SliceDelivery } from '../pipeline/delivery-target';
+import { checkGuardrails } from '../pipeline/project-check';
 import type { FailureKind } from '../pipeline/policy';
 import { RemoteJobError } from '../pipeline/remote-jobs';
 import { clearResolution, pendingResolution } from '../pipeline/resolve-conflict';
@@ -63,6 +64,9 @@ interface Lane {
 type Members = Parameters<typeof publishBatch>[2];
 
 const RELEASE = 'UPDATE pipeline_runtime SET merge_queue_seq = NULL WHERE slice_id = ?';
+// Snapshot the merge decision separately from the workflow switch. A retry reads the commands again.
+const SET_NO_COMMANDS = `UPDATE runs SET pipeline_json = json_set(pipeline_json, '$.noProjectCommands', ?1)
+  WHERE id = ?2 AND coalesce(json_extract(pipeline_json, '$.noProjectCommands'), 0) <> ?1`;
 /** Only an open dispatch: one a watchdog or stop already ended keeps the phase it ended in. */
 const SET_PHASE = "UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.mergePhase', ?) WHERE id = ? AND ended_at IS NULL";
 /** What the merge's check ran on: the build as built, or after rebasing onto newer work (and, for a batch, which slices). */
@@ -256,11 +260,23 @@ export class MergeQueue implements StepAdapter {
     return this.landBuild(context, build, build.branch);
   }
 
+  private checksOff(context: StepContext): boolean {
+    if (context.step.checkBeforeMerge === false) return true;
+    const { conn } = this.options;
+    return conn.transaction(() => {
+      const empty = readProjectChecks(conn).length === 0;
+      if (conn.prepare(SET_NO_COMMANDS).run(Number(empty), context.runId).changes) {
+        conn.changed('runs', context.runId);
+        conn.changed('slices', context.sliceId);
+      }
+      return empty;
+    });
+  }
+
   private async landBuild(context: StepContext, build: Worktree, branch: string): Promise<StepResult> {
     const { worktrees } = this.options;
+    const unchecked = this.checksOff(context);
     const tip = await this.testedTip(build, branch, context);
-    // Checks off, or no project check to run: nothing is checked, so nothing claims a pass.
-    const unchecked = context.step.checkBeforeMerge === false || readProjectChecks(this.options.conn).length === 0;
     if (tip === build.baseCommit) return rebuildNeeded(`${branch} has no commits over ${tip.slice(0, 12)}; an empty build is not merged`);
     const repo = worktrees.project.repoDir;
     const closed = await this.prFixClosed(context);
@@ -279,7 +295,18 @@ export class MergeQueue implements StepAdapter {
   private async landAsIs(context: StepContext, build: Worktree, lane: Lane, tip: string, unchecked: boolean): Promise<StepResult | null> {
     const repo = this.options.worktrees.project.repoDir;
     const ready = unchecked ? await isAncestor(repo, lane.base, tip) : await this.landsAsTested(context.runId, lane.base, tip);
-    return ready ? this.signedOff(context, tip) ?? this.finish(context, build, lane, tip, false, unchecked) : null;
+    if (!ready) return null;
+    const blocked = await this.guardCandidate(context, build, lane.base, tip, 'as_built');
+    return blocked ?? this.signedOff(context, tip) ?? this.finish(context, build, lane, tip, false, unchecked);
+  }
+
+  /** Merge findings carry only rule keys. Keep paths and other repository text in the dispatch error. */
+  private async guardCandidate(context: StepContext, build: Worktree, from: string, to: string, basis: 'as_built' | 'rebased'): Promise<StepResult | null> {
+    const result = await checkGuardrails(this.options.conn, build.path, { from, to, materialized: true, signal: context.signal });
+    if (result.passed) return null;
+    if (result.failureKind === 'did_not_run') return failed(result.summary, result.failureKind);
+    this.record(context, null, { basis });
+    return { ...failed(result.summary, result.failureKind), findings: [...new Set(result.findings.map(finding => finding.rule))] };
   }
 
   /**
@@ -463,7 +490,7 @@ export class MergeQueue implements StepAdapter {
    * Writes the live phase of a merge dispatch (and, with `check`, what its check runs on) so views follow it without
    * polling. A dispatch already ended (a watchdog's timeout, a stop) is left as it ended and the merge goes no further.
    */
-  private record({ dispatchId, signal }: StepContext, phase: MergePhase, check?: { basis: 'as_built' | 'rebased'; slices?: string[] }): void {
+  private record({ dispatchId, signal }: StepContext, phase: MergePhase | null, check?: { basis: 'as_built' | 'rebased'; slices?: string[] }): void {
     const { conn } = this.options;
     const open = conn.transaction(() => {
       if (Number(conn.prepare(SET_PHASE).run(phase, dispatchId).changes) === 0) return false;
@@ -471,7 +498,7 @@ export class MergeQueue implements StepAdapter {
       conn.changed('step_dispatches', dispatchId);
       return true;
     });
-    if (!open) endedBefore(signal, phase);
+    if (!open) endedBefore(signal, phase ?? 'guardrail result');
   }
 
   /** Stops the merge before its next outside write once its dispatch has ended or been aborted (a watchdog's timeout, a stop). */
@@ -479,10 +506,23 @@ export class MergeQueue implements StepAdapter {
     if (signal.aborted || !this.options.conn.prepare(DISPATCH_OPEN).get(dispatchId)) endedBefore(signal, next);
   }
 
+  private async guardDetached(context: StepContext, build: Worktree, branch: string, main: string, basis: 'as_built' | 'rebased'): Promise<StepResult | null> {
+    let passed = false;
+    try {
+      const tip = await revParse(build.path, 'HEAD');
+      const blocked = await this.guardCandidate(context, build, main, tip, basis);
+      passed = blocked === null;
+      return blocked;
+    } finally {
+      // A cancelled inspection must still put the original branch back.
+      if (!passed) await backToBranch(build.path, branch);
+    }
+  }
+
   /**
    * Rebases the build onto `main` when main has moved under it (a build main already holds is checked at its own tip,
-   * never rewritten), tests it and lands it if it passes; gives way on a conflict. With checks off it only rebases and
-   * lands. The check ran "as built" only when nothing was rebased now and no recovery's rebase awaits its confirmation.
+   * never rewritten), tests it and lands it if it passes; gives way on a conflict. With project checks off, guardrails still run.
+   * The check ran "as built" only when nothing was rebased now and no recovery's rebase awaits its confirmation.
    */
   private async landRebased(context: StepContext, build: Worktree, branch: string, lane: Lane, tip: string, unchecked: boolean): Promise<StepResult> {
     const { signal } = context;
@@ -497,8 +537,10 @@ export class MergeQueue implements StepAdapter {
       // Detached at the saved tip, so the branch keeps the tested commits until the check passes, as after a rebase.
       await runGit(build.path, ['checkout', '--detach', '--quiet', tip], signal);
     }
+    const basis = behind || rebasedBefore ? 'rebased' : 'as_built';
+    const blocked = await this.guardDetached(context, build, branch, main, basis);
+    if (blocked) return blocked;
     if (!unchecked) {
-      const basis = behind || rebasedBefore ? 'rebased' : 'as_built';
       this.record(context, basis === 'rebased' ? 'rechecking' : 'checking', { basis });
       const retest = await this.options.retest({ ...build, baseCommit: main }, context);
       if (!retest.passed) {
