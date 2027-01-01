@@ -506,7 +506,7 @@ const AUDIT_PROBLEMS = {
   }),
 } as const satisfies Record<string, SurfaceBuilder>;
 
-export type AuditReason = keyof typeof AUDIT_PROBLEMS;
+type AuditReason = keyof typeof AUDIT_PROBLEMS;
 export const AUDIT_REASONS = Object.keys(AUDIT_PROBLEMS) as [AuditReason, ...AuditReason[]];
 
 /** Architecture notices that aren't problem reasons. */

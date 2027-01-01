@@ -7,13 +7,12 @@ import {
   parseSurfaceDetails,
   problemToSurfaceCode,
   renderSurface,
-  type AuditReason,
   type ProblemReason,
   type SurfaceParams,
 } from './owner-surface';
 import { anyOf, number, object, oneOf, optional, record, string, type Infer } from './schema';
 
-export { AUDIT_REASONS, PROBLEM_REASONS, type AuditReason, type ProblemReason };
+export { AUDIT_REASONS, PROBLEM_REASONS, type ProblemReason };
 
 export type ProblemParams = SurfaceParams;
 

@@ -10,7 +10,6 @@ export {
   SURFACE_TONES,
   surfaceRefSchema,
   SURFACES,
-  type AuditReason,
   type ProblemReason,
   type RenderedSurface,
   type SurfaceAction,
