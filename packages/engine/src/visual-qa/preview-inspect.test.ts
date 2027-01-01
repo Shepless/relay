@@ -1,10 +1,11 @@
 // Preview inspection over a fake BrowserDriver: the snapshot with its errors, the screenshot kept under records/qa,
-// the host tool's HTTP fallback, and `preview.annotate` writing to the primary Lead chat.
+// the host tool's HTTP fallback, and `preview.annotate` writing to the workspace or primary Lead chat.
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { RpcHandlerMap } from '@relay-v3/contract';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import type { RpcHandlerMap, SessionId } from '@relay-v3/contract';
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest';
+import { testProject } from '../pipeline/fixture';
 import { hostTools } from '../tools/host-tools';
 import type { HostBridge } from '../tools/preview';
 import { previewHandlers } from '../views/preview-handlers';
@@ -14,6 +15,7 @@ import type { BrowserDriver, BrowserPage, PageSource, Viewport } from './types';
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
 const UPSTREAM = 'http://127.0.0.1:4321';
 const SESSION = '00000000-0000-4000-8000-000000000001';
+const WORKSPACE = '00000000-0000-4000-8000-000000000002' as SessionId;
 let records: string;
 beforeEach(() => void (records = mkdtempSync(join(tmpdir(), 'relay-inspect-'))));
 afterEach(() => rmSync(records, { recursive: true, force: true }));
@@ -84,42 +86,77 @@ const live = (type: string, bytes: Buffer) => `data:image/${type};base64,${bytes
 
 function annotateHarness(running = true) {
   const fake = fakeDriver();
+  const conn = testProject();
+  onTestFinished(() => conn.db.close());
+  conn.db.exec(`
+    INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at)
+      VALUES ('${WORKSPACE}', 'Pair', 'claude', 'Board', 'open', 1, 1);
+    INSERT INTO worktree_sessions (session_id, created_at) VALUES ('${WORKSPACE}', 1);
+    INSERT INTO worktrees (id, kind, path, branch, base_commit, state, created_at)
+      VALUES ('pair-${WORKSPACE}', 'build', '/board', 'pair/board', 'abc', 'ready', 1);
+  `);
   const sent: unknown[] = [];
+  const openChat = vi.fn(async () => ({ sessionId: SESSION as SessionId }));
   const chat: Pick<RpcHandlerMap, 'chat.open' | 'chat.send'> = {
-    'chat.open': async () => ({ sessionId: SESSION as never }),
+    'chat.open': openChat,
     'chat.send': async (input) => { sent.push(input); return { ok: true }; },
   };
-  const bridge = { preview: async () => ({ upstream: running ? UPSTREAM : null, surface: 'web' }) };
-  const handlers = previewHandlers({ bridge, chat, recordsDir: records, inspect: { driver: fake.driver, now: () => 5 } });
-  return { annotate: handlers['preview.annotate'], sent, opened: fake.open };
+  const bridge = { preview: vi.fn(async () => ({ upstream: running ? UPSTREAM : null, surface: 'web' })) };
+  const handlers = previewHandlers({ conn, bridge, chat, recordsDir: records, inspect: { driver: fake.driver, now: () => 5 } });
+  return { conn, openChat, bridge, annotate: handlers['preview.annotate'], sent, opened: fake.open };
 }
 
-test('a web annotation is sent to the primary Lead chat as Markdown with the owner\'s own live screenshot attached', async () => {
-  const { annotate, sent, opened } = annotateHarness();
+const destinations = [
+  { name: 'Primary Lead Chat', slot: {}, sessionId: SESSION },
+  { name: 'workspace chat', slot: { sessionId: WORKSPACE }, sessionId: WORKSPACE },
+];
+
+test.each(destinations)('web callouts reach $name with the owner’s live screenshot', async ({ slot, sessionId }) => {
+  const { annotate, sent, opened, openChat, bridge } = annotateHarness();
   const out = await annotate({
-    kind: 'web', route: '/board', viewport: { width: 1280, height: 800 }, target: 'feat/x', consoleErrors: ['boom'], screenshotDataUrl: live('png', PNG),
+    ...slot, kind: 'web', route: '/board', viewport: { width: 1280, height: 800 }, target: 'feat/x', consoleErrors: ['boom'], screenshotDataUrl: live('png', PNG),
     pins: [
       { n: 1, mode: 'element', category: 'layout', note: 'Too wide', selector: 'main > div', rect: { x: 1, y: 2, width: 3, height: 4 } },
       { n: 2, mode: 'box', category: 'copy', note: 'Typo', rect: { x: 5, y: 6, width: 100, height: 20 } },
     ],
   });
-  expect(out).toEqual({ sessionId: SESSION, screenshotPath: 'qa/annotate-5.png', messageSent: true });
+  expect(out).toEqual({ sessionId, screenshotPath: 'qa/annotate-5.png', messageSent: true });
   expect(existsSync(join(records, 'qa', 'annotate-5.png'))).toBe(true);
   expect(sent).toEqual([{
-    kind: 'message', sessionId: SESSION, attachments: [join(records, 'qa', 'annotate-5.png')],
+    kind: 'message', sessionId, attachments: [join(records, 'qa', 'annotate-5.png')],
     text: ['**Preview annotation** · `/board` · `1280×800` · branch `feat/x`', '', '1. **[Layout]** (`main > div`) — Too wide', '2. **[Copy]** (`100×20` box) — Typo', '', '**Console errors**', '- `boom`'].join('\n'),
   }]);
+  expect(bridge.preview).toHaveBeenCalledWith('upstream', slot);
+  expect(openChat).toHaveBeenCalledTimes(sessionId === SESSION ? 1 : 0);
   expect(opened).not.toHaveBeenCalled();
 });
 
-test('a console selection is sent as a fenced, colour-stripped block with no screenshot, and a web one needs a running page', async () => {
-  const { annotate, sent } = annotateHarness();
-  const out = await annotate({ kind: 'console', fromLine: 3, toLine: 4, lines: ['\u001B[31mError\u001B[0m: bad', 'at x'], tag: 'bug', note: 'Why?', command: 'npm test', exitCode: 1 });
-  expect(out).toEqual({ sessionId: SESSION, screenshotPath: null, messageSent: true });
+test.each(destinations)('console selections reach $name without colour codes or attachments', async ({ slot, sessionId }) => {
+  const { annotate, sent, openChat, bridge } = annotateHarness();
+  const out = await annotate({ ...slot, kind: 'console', fromLine: 3, toLine: 4, lines: ['\u001B[31mError\u001B[0m: bad', 'at x'], tag: 'bug', note: 'Why?', command: 'npm test', exitCode: 1 });
+  expect(out).toEqual({ sessionId, screenshotPath: null, messageSent: true });
   expect(sent).toEqual([{
-    kind: 'message', sessionId: SESSION, attachments: [],
+    kind: 'message', sessionId, attachments: [],
     text: '**Console annotation** · bug · lines 3–4 · command `npm test` · exit 1\n\nWhy?\n\n```\nError: bad\nat x\n```',
   }]);
+  if (sessionId === WORKSPACE) expect(bridge.preview).toHaveBeenCalledWith('upstream', slot);
+  expect(openChat).toHaveBeenCalledTimes(sessionId === SESSION ? 1 : 0);
+});
+
+test.each([
+  ['UPDATE worktree_sessions SET handed_off_at = 2', /handed off/],
+  ['UPDATE worktree_sessions SET discarded_at = 2', /discarded/],
+  ['UPDATE worktrees SET removed_at = 2', /no live pairing workspace/],
+] as const)('workspace annotations refuse %s without sending to Lead', async (change, reason) => {
+  const { conn, annotate, sent, openChat } = annotateHarness();
+  conn.db.exec(change);
+  await expect(annotate({ sessionId: WORKSPACE, kind: 'console', fromLine: 1, toLine: 1, lines: ['error'], tag: 'bug', note: '' })).rejects.toThrow(reason);
+  expect(sent).toEqual([]);
+  expect(openChat).not.toHaveBeenCalled();
+});
+
+test('web annotations need a running page and at least one pin', async () => {
+  const { annotate } = annotateHarness();
   const pin = { n: 1, mode: 'box', category: 'bug', note: '', rect: { x: 0, y: 0, width: 1, height: 1 } } as const;
   await expect(annotateHarness(false).annotate({ kind: 'web', route: '/', viewport: { width: 400, height: 400 }, pins: [pin] })).rejects.toThrow('not running');
   await expect(annotate({ kind: 'web', route: '/', viewport: { width: 400, height: 400 }, pins: [] })).rejects.toThrow('1 to 20');

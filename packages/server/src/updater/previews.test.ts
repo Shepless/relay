@@ -163,3 +163,21 @@ test('a managed worktree runs its own recipe; a forged registration outside the 
   }
   expect(seen.files).toBeUndefined();
 });
+
+test("a workspace slot is checked against its owning project, and a malformed slot or another slot's container is refused", async () => {
+  const slot = 'p-a:0efb884a-2222-4333-8444-555555555555';
+  const asked: string[] = [];
+  const docker = scriptedDocker((args) => (args[0] === 'inspect' ? JSON.stringify(LABELS[args.at(-1) ?? '']) : ''));
+  const previews = new Previews({ run: docker.run, projectPath: (id) => (asked.push(id), '/work/p-a'), worktreesRoot: () => '/relay/worktrees', host: 'h' });
+
+  await previews.stop(slot);
+  expect(docker.calls[0]).toBe('docker compose -p relay-preview-p-a-0efb884a-2222-4333-8444-555555555555 down');
+  await expect(previews.exec(slot, 'aaaaaaaaaaaa', 'ls')).rejects.toMatchObject({ status: 403 });
+  expect(new Set(asked)).toEqual(new Set(['p-a']));
+
+  const ran = docker.calls.length;
+  for (const bad of ['p-a:', 'p-a:x', `${slot}:x`, `../p-a${slot.slice(3)}`, slot.slice(3)]) {
+    await expect(previews.stop(bad), bad).rejects.toMatchObject({ status: 400 });
+  }
+  expect(docker.calls).toHaveLength(ran);
+});

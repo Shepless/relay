@@ -213,7 +213,7 @@ function recordsHandlers(
   chat: Pick<RpcHandlerMap, 'chat.open' | 'chat.send'>,
 ): Partial<RpcHandlerMap> {
   if (!recordsDir) return {};
-  return { ...filesHandlers({ conn, recordsDir, now, onDeleted }), ...(bridge ? previewHandlers({ bridge, chat, recordsDir }) : {}) };
+  return { ...filesHandlers({ conn, recordsDir, now, onDeleted }), ...(bridge ? previewHandlers({ conn, bridge, chat, recordsDir }) : {}) };
 }
 
 function previewHandoff({ conn, blobs, importPreviews, send }: EngineSessionOptions) {

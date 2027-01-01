@@ -1,9 +1,13 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { previewSlotKey, type SessionId } from '@relay-v3/contract';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, onTestFinished, test } from 'vitest';
 import { controlStore } from '../control/fixture';
+import type { RunCommand } from '../updater/commands';
+import { LocalComposeBackend } from './local-compose';
 import { PreviewManager } from './manager';
+import { WebComposeAdapter } from './web-compose';
 
 type Adapter = ConstructorParameters<typeof PreviewManager>[0]['adapters'][number];
 type Read = Awaited<ReturnType<Adapter['status']>>;
@@ -109,4 +113,99 @@ test('a targeted stop ends only the preview showing that worktree, and a start f
   listed = [main];
   await manager.control('p-1', { action: 'restart' });
   expect(folders).toEqual([work.path, work.path, main.path]);
+});
+
+const workspace = '0efb884a-2222-4333-8444-555555555555' as SessionId;
+const sibling = '0efb884a-2222-4333-8444-555555555556' as SessionId;
+
+/** A Docker that keeps what each `compose up` started, under its Compose project, until that project's `down`. */
+function composeHost(worktree: string) {
+  const running = new Map<string, { slot: string; file: string; port: number }>();
+  let port = 3000;
+  const after = (args: readonly string[], flag: string) => args.flatMap((arg, at) => (args[at - 1] === flag ? [arg] : []));
+  const answer = (cmd: string, args: readonly string[]): string => {
+    if (cmd === 'git') return `worktree ${worktree}\n`;
+    if (args[0] === 'ps') {
+      const up = running.get(after(args, '--filter')[0]!.replace('label=com.docker.compose.project=', ''));
+      return up ? JSON.stringify({ id: 'a'.repeat(12), state: 'running', status: 'Up', ports: `0.0.0.0:${up.port}->80/tcp`, service: 'web', preview: 'true', project: up.slot, primary: '' }) : '';
+    }
+    const name = after(args, '-p')[0]!;
+    if (args.includes('config')) return 'web\n';
+    if (args.includes('up')) {
+      const [file, override] = after(args, '-f');
+      const { services } = JSON.parse(readFileSync(override!, 'utf8')) as { services: { web: { labels: Record<string, string> } } };
+      running.set(name, { slot: services.web.labels['relay.preview.project']!, file: file!, port: ++port });
+    }
+    if (args.includes('down')) running.delete(name);
+    return '';
+  };
+  const run: RunCommand = async (cmd, args) => ({ code: 0, output: answer(cmd, args) });
+  return { run, running };
+}
+
+/** A manager on the production Compose backend, with only Docker and git scripted. */
+function workspaceHost() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'relay-slots-')));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const project = 'p-1';
+  const checkout = join(root, 'checkout');
+  const worktree = join(root, 'worktrees', project, 'pair');
+  for (const dir of [checkout, worktree]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'compose.yml'), 'services: {}\n');
+  }
+  const { run, running: containers } = composeHost(worktree);
+  const store = controlStore({ now: 1 });
+  store.projects.add({ id: project, name: 'A', path: checkout, position: 10 });
+  const backend = new LocalComposeBackend({
+    run,
+    projectPath: (id) => store.projects.get(id)?.path ?? null,
+    worktreesRoot: (id) => join(root, 'worktrees', id),
+    isReady: () => true,
+  });
+  const target = { branch: 'pair/x', path: worktree };
+  const manager = new PreviewManager({
+    store, adapters: [new WebComposeAdapter({ mode: 'local', backend })], targets: async () => [{ branch: 'main', path: checkout }, target],
+    headCommit: async () => null, domain: null, idleMs: 60_000, now: () => 1,
+  });
+  manager.configure(project, { kind: 'web-compose', composeFile: 'compose.yml' });
+  const upstream = (sessionId: SessionId) => manager.answer(project, {
+    type: 'preview.command', callId: 1, command: { tool: 'upstream', input: { sessionId } },
+  });
+  const stop = async (sessionId: SessionId) => {
+    const reply = await manager.answer(project, {
+      type: 'preview.command', callId: 2, command: { tool: 'control', input: { action: 'stop', sessionId } },
+    });
+    expect(reply.type).toBe('preview.answer');
+  };
+  const start = (sessionId?: SessionId) => manager.control(project, { action: 'start', ...(sessionId && { sessionId, target }) });
+  /** What Docker runs for a slot, by the Compose project it must be under. */
+  const container = (sessionId?: SessionId) => containers.get(`relay-preview-${project}${sessionId ? `-${sessionId}` : ''}`);
+  return { manager, project, checkout, worktree, start, stop, upstream, container };
+}
+
+test('workspace annotations see their own running page even when main is stopped, and never borrow main', async () => {
+  const { manager, project, start, stop, upstream, container } = workspaceHost();
+  await start(workspace);
+  expect((await manager.status(project)).state).toBe('stopped');
+  expect(await upstream(workspace)).toMatchObject({ answer: { output: { upstream: `http://127.0.0.1:${container(workspace)!.port}`, surface: 'web' } } });
+  await stop(workspace);
+  await start();
+  expect(await upstream(workspace)).toMatchObject({ answer: { output: { upstream: null, url: null } } });
+});
+
+test('workspace cleanup leaves main and a sibling running, including when the requested slot never started', async () => {
+  const { manager, project, checkout, worktree, start, stop, upstream, container } = workspaceHost();
+  await start();
+  await start(sibling);
+  await stop(workspace);
+  expect((await manager.status(project)).state).toBe('running');
+  await start(workspace);
+  expect(container()).toMatchObject({ slot: project, file: join(checkout, 'compose.yml') });
+  expect(container(workspace)).toMatchObject({ slot: previewSlotKey(project, workspace), file: join(worktree, 'compose.yml') });
+  await stop(workspace);
+  expect(container(workspace)).toBeUndefined();
+  expect(await upstream(workspace)).toMatchObject({ answer: { output: { upstream: null } } });
+  expect(await upstream(sibling)).toMatchObject({ answer: { output: { upstream: `http://127.0.0.1:${container(sibling)!.port}` } } });
+  expect((await manager.status(project)).state).toBe('running');
 });

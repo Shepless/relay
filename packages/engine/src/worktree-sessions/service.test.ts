@@ -19,7 +19,7 @@ afterEach(() => repo.cleanup());
 
 const SESSION = 'a0000000-0000-4000-8000-000000000001' as SessionId;
 
-async function setup(localFiles?: string[], stopped: string[] = []) {
+async function setup(localFiles?: string[], stopped: unknown[] = []) {
   const conn = testProject();
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${SESSION}', 'Pair', 'claude', 'Fix the header', 'open', 1, 1)`);
   if (localFiles) conn.transaction(() => writeSetup(conn, { localFiles }));
@@ -29,7 +29,7 @@ async function setup(localFiles?: string[], stopped: string[] = []) {
     conn, worktrees, now: () => 5, mergeQueue: idleMergeQueue(),
     snapshots: () => ({ workflows: { workflows: [workflow('quick')], catalog: [] }, quota: { subscriptions: [] } }) as unknown as Snapshots,
   } as unknown as CoordinatorOptions);
-  const service = new WorktreeSessionService(conn, worktrees, pipeline, async (folder) => void stopped.push(folder));
+  const service = new WorktreeSessionService(conn, worktrees, pipeline, async (command) => void stopped.push(command));
   const worktree = await service.start(SESSION);
   return { conn, service, worktree, worktrees, edit: (name = 'work.txt') => writeFileSync(join(worktree.path, name), 'x') };
 }
@@ -73,14 +73,14 @@ test('hand-off refuses an unfinished merge', async () => {
 });
 
 test('hand-off commits, queues and locks in one step, and a repeat after a lost answer reports the same slice', async () => {
-  const stopped: string[] = [];
+  const stopped: unknown[] = [];
   const { conn, service, worktree, edit } = await setup(['.env'], stopped);
   writeFileSync(join(worktree.path, '.gitignore'), '.env\n');
   writeFileSync(join(worktree.path, '.env'), 'SECRET=1');
   edit();
   const made = await service.handOff(SESSION);
   expect(made.alreadyHandedOff).toBe(false);
-  expect(stopped).toEqual([worktree.path]);
+  expect(stopped).toEqual([{ action: 'stop', sessionId: SESSION }]);
   expect(sh(worktree.path, 'status', '--porcelain')).toBe('');
   expect(sh(worktree.path, 'ls-files')).not.toContain('.env');
   // Pumped straight away: with no model to run it, the start holds it rather than leaving it waiting unseen.
@@ -142,14 +142,14 @@ test('a new pairing workspace is named for its milestone or readable title, is l
 });
 
 test('discard refuses during a reply, removes the workspace, and can be repeated', async () => {
-  const stopped: string[] = [];
-  const { conn, service, worktree } = await setup(undefined, stopped);
+  const stopped: unknown[] = [];
+  const { conn, service } = await setup(undefined, stopped);
   turn(conn, 'running');
   await expect(service.discard(SESSION)).rejects.toThrow(/reply is still running/);
   expect(stopped).toEqual([]);
   conn.db.exec('DELETE FROM turns');
   await service.discard(SESSION);
-  expect(stopped).toEqual([worktree.path]);
+  expect(stopped).toEqual([{ action: 'stop', sessionId: SESSION }]);
   await service.discard(SESSION);
   expect(conn.prepare('SELECT discarded_at AS at FROM worktree_sessions').get()).toEqual({ at: 1 });
   expect(() => sh(repo.repo, 'rev-parse', '--verify', 'refs/heads/pair/fix-the-header')).toThrow();

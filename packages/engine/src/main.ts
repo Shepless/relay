@@ -190,9 +190,9 @@ const pipeline = new PipelineCoordinator({
     deployment: async () => (await integrations.getDeployment(repoDir, process.env)).target, recordsDir, assemble, leases, remoteJobs, bridge, onAuthFailed, onTurnUsage, externalMcp: external,
   }),
 });
-// Pairing workspaces: the owner's and Lead's one way to start, hand off and discard them; a hand-off or discard stops the preview showing its folder.
-const worktreeSessions = new WorktreeSessionService(conn, worktrees, pipeline, async (folder) => {
-  await bridge.preview('control', { action: 'stop', onlyOn: folder });
+// Pairing workspaces: the owner's and Lead's one way to start, hand off and discard them; each workspace has its own preview.
+const worktreeSessions = new WorktreeSessionService(conn, worktrees, pipeline, async (command) => {
+  await bridge.preview('control', command);
 });
 // The backlog: the project's bound Work source, and the one place work is started from one of its items.
 const workStarter = new WorkStarter(conn, pipeline, () => session.snapshots.workflows ?? null, Date.now, worktreeSessions);

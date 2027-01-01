@@ -2,7 +2,7 @@
 // (and so of the sidecar). It runs any number of projects' previews at once, each on its own origin, with the adapter
 // and branch/worktree each was started with, stops the idle ones unless pinned, and answers the engines' forwarded
 // `preview_*` tool calls.
-import { isDnsLabel, PREVIEW_HOST_PREFIX, previewHostUrl, previewLabelsOf, withDetails, type EngineToServer, type PreviewAdapter, type PreviewAdapterKind, type PreviewConfig, type PreviewStart, type PreviewTarget, type RpcInput, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, isDnsLabel, PREVIEW_HOST_PREFIX, previewHostUrl, previewLabelsOf, previewSlotKey, withDetails, type EngineToServer, type PreviewAdapter, type PreviewAdapterKind, type PreviewConfig, type PreviewStart, type PreviewTarget, type RpcInput, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
 import { findListedPath, type GlobalStore } from '@relay-v3/storage';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -20,6 +20,7 @@ import { LoopbackProxyPool, localRelayOrigins } from './loopback-proxy';
 import { forward, forwardUpgrade, refuseUpgrade, relayOriginsOf } from './proxy';
 
 type Status = RpcOutput<'preview.status'>;
+type PreviewRow = NonNullable<ReturnType<GlobalStore['previews']['get']>>;
 type AdapterStatus = Awaited<ReturnType<PreviewAdapter['status']>>;
 type Command = Extract<EngineToServer, { type: 'preview.command' }>;
 type Reply = Extract<ServerToEngine, { type: 'preview.answer' | 'preview.error' }>;
@@ -122,6 +123,8 @@ export class PreviewManager {
   private readonly adapters = new Map<PreviewAdapterKind, ServedAdapter>();
   /** Each started preview's adapter and target. In memory: a server restart starts previews afresh with the defaults. */
   private readonly shown = new Map<string, Shown>();
+  /** Workspace runs share the project configuration but never write the project's preview row. */
+  private readonly workspaces = new Map<string, { row: PreviewRow }>();
   /** Each preview's latest visit, kept in memory between the throttled writes of `last_active_at`. */
   private readonly visited = new Map<string, number>();
   private readonly touchEveryMs: number;
@@ -245,14 +248,30 @@ export class PreviewManager {
 
   /** The preview's state now (`starting` while a start is under way, else what the adapter read), recorded when it changed. */
   private settle(projectId: string, read: AdapterStatus): { state: Status['state']; pinned: boolean; config: PreviewConfig | null } {
-    const row = this.options.store.previews.get(projectId);
+    const row = this.previewRow(projectId);
     const state = this.starting.has(projectId) ? 'starting' : read.state;
     if ((row?.state ?? 'stopped') !== state) this.save(projectId, { state, url: read.url ?? null }, failureOf(read));
     return { state, pinned: row?.pinned ?? false, config: row?.config ?? null };
   }
 
   async control(projectId: string, input: Control): Promise<void> {
-    this.row(projectId);
+    const row = this.row(projectId);
+    const key = previewSlotKey(projectId, input.sessionId);
+    if (input.sessionId === undefined || this.workspaces.has(key)) return this.controlSlot(key, input);
+    if (input.action === 'stop') return;
+    if (input.action !== 'start' && input.action !== 'restart' && input.action !== 'rebuild') {
+      throw new PreviewError('invalid', 'This workspace preview is not running');
+    }
+    const slot = { row: { projectId, config: row?.config ?? null, state: 'stopped', url: null, pinned: false, lastActiveAt: null } satisfies PreviewRow };
+    this.workspaces.set(key, slot);
+    try {
+      await this.controlSlot(key, input);
+    } finally {
+      if (this.workspaces.get(key) === slot && !this.shown.has(key)) this.forget(key);
+    }
+  }
+
+  private async controlSlot(projectId: string, input: Control): Promise<void> {
     if (input.action === 'openBrowser') return this.openBrowser(projectId);
     if (input.action === 'closeBrowser') return this.options.browser?.close(projectId);
     return this.controlPreview(projectId, input);
@@ -366,7 +385,7 @@ export class PreviewManager {
     const adapter = this.adapterOf(projectId);
     if (adapter.writeStdin === undefined) throw new PreviewError('invalid', `A ${adapter.kind} preview takes no input`);
     await adapter.writeStdin(projectId, data);
-    this.touch(projectId, this.options.store.previews.get(projectId)?.lastActiveAt ?? null);
+    this.touch(projectId, this.previewRow(projectId)?.lastActiveAt ?? null);
   }
 
   private nextTurn(projectId: string): void {
@@ -432,7 +451,7 @@ export class PreviewManager {
   }
 
   private async checkOne(projectId: string): Promise<void> {
-    if (this.options.store.previews.get(projectId)?.state !== 'running') return;
+    if (this.previewRow(projectId)?.state !== 'running') return;
     const writes = this.stateWrites.get(projectId) ?? 0;
     try {
       const adapter = this.adapterOf(projectId);
@@ -451,7 +470,7 @@ export class PreviewManager {
   /** Tells `onSourceChanged` when the running preview's `sourceUpdated` differs from what it was last told. */
   private async noticeSource(projectId: string): Promise<void> {
     const shown = this.shown.get(projectId);
-    const running = this.options.store.previews.get(projectId)?.state === 'running';
+    const running = this.previewRow(projectId)?.state === 'running';
     const moved = shown !== undefined && running && (await this.sourceMoved(projectId, shown, shown.adapter));
     if (moved === (this.sourceNoticed.get(projectId) ?? false)) return;
     this.sourceNoticed.set(projectId, moved);
@@ -460,6 +479,7 @@ export class PreviewManager {
 
   private async sweep(): Promise<string[]> {
     const idle = this.options.store.previews.idle(this.options.now() - this.options.idleMs);
+    for (const key of this.workspaces.keys()) if (this.isIdle(key)) idle.push(key);
     const stopped: string[] = [];
     for (const projectId of idle) {
       // an earlier stop took time: this one may have been pinned or visited since the query
@@ -476,7 +496,7 @@ export class PreviewManager {
 
   /** Whether the preview is running, unpinned and unvisited for the idle window, counting visits not yet written. */
   private isIdle(projectId: string): boolean {
-    const row = this.options.store.previews.get(projectId);
+    const row = this.previewRow(projectId);
     if (!row || row.pinned || !isActive(row.state)) return false;
     const lastActive = Math.max(row.lastActiveAt ?? -Infinity, this.visited.get(projectId) ?? -Infinity);
     return lastActive < this.options.now() - this.options.idleMs;
@@ -548,7 +568,7 @@ export class PreviewManager {
       // a stopped preview writes no `previews` row, so open tabs are told its address moved
       this.options.onSourceChanged?.(projectId);
     });
-    return this.options.store.previews.get(projectId)?.url ?? null;
+    return this.previewRow(projectId)?.url ?? null;
   }
 
   /** Runs `move`, which may change where previews are: a Preview Browser keeps the origin it was opened on (its proxy port, its host), so one that moved is closed, to be reopened where the preview now is. */
@@ -588,13 +608,24 @@ export class PreviewManager {
 
   /** Stops a removed project's preview, if any, and forgets everything held for it. */
   async removeProject(projectId: string): Promise<void> {
-    const row = this.options.store.previews.get(projectId);
+    for (const [key, workspace] of this.workspaces) {
+      if (workspace.row.projectId === projectId) await this.removeSlot(key);
+    }
+    await this.removeSlot(projectId);
+  }
+
+  private async removeSlot(projectId: string): Promise<void> {
+    const row = this.previewRow(projectId);
     if (this.shown.get(projectId)?.live === true || (row !== undefined && isActive(row.state))) {
       await this.stop(projectId).catch((error: unknown) => console.error(`relay-server: the preview of removed project ${projectId} could not be stopped:`, error));
     }
     this.loopback.release(projectId);
     await this.closeBrowser(projectId);
-    for (const held of [this.shown, this.visited, this.starting, this.lastStartedAt, this.turns, this.stateWrites, this.sourceNoticed]) held.delete(projectId);
+    this.forget(projectId);
+  }
+
+  private forget(projectId: string): void {
+    for (const held of [this.workspaces, this.shown, this.visited, this.starting, this.lastStartedAt, this.turns, this.stateWrites, this.sourceNoticed]) held.delete(projectId);
   }
 
   /** Closes every proxy port and its open sockets, and every Preview Browser, for the server's shutdown. */
@@ -618,7 +649,7 @@ export class PreviewManager {
   private async bindLoopback(projectId: string, adapter: PreviewAdapter): Promise<void> {
     if (!this.loopbackMode || !adapter.capabilities.httpProxy) return;
     // a service that pins a port keeps it, as does Relay itself
-    const reserved = new Set([this.network.relayPort, ...pinnedPorts(this.options.store.previews.get(projectId)?.config ?? null)]);
+    const reserved = new Set([this.network.relayPort, ...pinnedPorts(this.previewRow(projectId)?.config ?? null)]);
     try {
       await this.loopback.ensure(projectId, reserved);
     } catch (error) {
@@ -641,7 +672,7 @@ export class PreviewManager {
   /** The previews recorded as running: those this server started and those that outlived a restart of it (Compose). */
   private activeProjects(): string[] {
     const known = new Set([...this.shown.keys(), ...this.options.store.projects.list().map((project) => project.id)]);
-    return [...known].filter((projectId) => isActive(this.options.store.previews.get(projectId)?.state ?? 'stopped'));
+    return [...known].filter((projectId) => isActive(this.previewRow(projectId)?.state ?? 'stopped'));
   }
 
   /** Writes the new address of each running preview whose address changed, so open tabs reload it there. */
@@ -651,13 +682,23 @@ export class PreviewManager {
 
   /** Writes the running preview's address when it is no longer the one recorded. */
   private refreshUrl(projectId: string): void {
-    const row = this.options.store.previews.get(projectId);
+    const row = this.previewRow(projectId);
     if (row === undefined || !isActive(row.state)) return;
     const url = this.rowUrl(projectId, row, row.url);
     if (url !== row.url) this.save(projectId, { url });
   }
 
-  private async run(projectId: string, command: Command['command']): Promise<Answer> {
+  private async run(project: string, command: Command['command']): Promise<Answer> {
+    if (command.tool === 'control') {
+      await this.control(project, command.input);
+      return { tool: 'control', output: { ok: true } };
+    }
+    const projectId = previewSlotKey(project, command.input.sessionId);
+    if (command.input.sessionId !== undefined && !this.workspaces.has(projectId)) {
+      if (command.tool !== 'upstream') throw new PreviewError('invalid', 'This workspace preview is not running');
+      const { surface } = ADAPTER_CAPABILITIES[kindOf(this.row(project)?.config ?? null)];
+      return { tool: 'upstream', output: { upstream: null, url: null, surface, target: null } };
+    }
     const adapter = this.adapterOf(projectId);
     switch (command.tool) {
       case 'status':
@@ -675,9 +716,6 @@ export class PreviewManager {
       }
       case 'exec':
         return { tool: 'exec', output: await adapter.exec(projectId, command.input) };
-      case 'control':
-        await this.control(projectId, command.input);
-        return { tool: 'control', output: { ok: true } };
     }
   }
 
@@ -687,15 +725,22 @@ export class PreviewManager {
    * first when restarted, rebuilt or moved to another adapter.
    */
   private async start(projectId: string, options: StartOptions, mode: StartMode = 'start'): Promise<void> {
+    const slot = this.workspaces.get(projectId);
     const config = this.startable(projectId, options);
     const { adapter, target } = await this.chosen(projectId, options, config);
     const previous = this.shown.get(projectId);
+    if (slot !== this.workspaces.get(projectId)) return;
     // A stopped preview on another adapter has nothing left to stop (and its adapter may no longer be reachable).
     // a restart keeps the proxy port bound, so an open tab sees the "starting" page rather than a refused connection
     // (only to an adapter whose page is proxied: another has no use for the port)
-    if (mode !== 'start' || (previous?.live === true && previous.adapter !== adapter)) await this.stop(projectId, previous?.adapter ?? adapter, adapter.capabilities.httpProxy);
+    if (mode !== 'start' || (previous?.live === true && previous.adapter !== adapter)) await this.stop(projectId, previous?.adapter ?? adapter, adapter);
     const startedCommit = await this.commitOf(projectId, adapter, target);
     await this.bindLoopback(projectId, adapter);
+    // Hand-off can remove the workspace while its checkout or proxy port is being prepared.
+    if (slot !== this.workspaces.get(projectId)) {
+      if (!this.workspaces.has(projectId)) this.loopback.release(projectId);
+      return;
+    }
     const before = this.beforeStart(projectId);
     this.nextTurn(projectId);
     const number = ++this.startCount;
@@ -724,7 +769,7 @@ export class PreviewManager {
 
   /** What a refused start puts back: the preview as it stands now, once anything the start replaces is stopped. */
   private beforeStart(projectId: string): Before {
-    const row = this.options.store.previews.get(projectId);
+    const row = this.previewRow(projectId);
     return { shown: this.shown.get(projectId), lastActiveAt: row?.lastActiveAt ?? null, state: row?.state ?? 'stopped', url: row?.url ?? null };
   }
 
@@ -778,7 +823,8 @@ export class PreviewManager {
   }
 
   /** Stops the preview on `adapter`, by default the one it runs on; `restarting` keeps its proxy port, which the start that follows reuses. */
-  private async stop(projectId: string, adapter = this.adapterOf(projectId), restarting = false): Promise<void> {
+  private async stop(projectId: string, adapter = this.adapterOf(projectId), replacement?: ServedAdapter): Promise<void> {
+    const restarting = replacement?.capabilities.httpProxy === true;
     const shown = this.shown.get(projectId);
     // a start under way is stopped with it: its own outcome is no longer recorded
     this.starting.delete(projectId);
@@ -793,6 +839,7 @@ export class PreviewManager {
     if (shown) this.shown.set(projectId, { ...shown, live: false });
     this.sourceNoticed.delete(projectId);
     this.visited.delete(projectId);
+    if (!replacement && this.workspaces.has(projectId)) this.forget(projectId);
   }
 
   /**
@@ -802,7 +849,7 @@ export class PreviewManager {
    */
   private adapterOf(projectId: string): ServedAdapter {
     const shown = this.shown.get(projectId);
-    const row = this.options.store.previews.get(projectId);
+    const row = this.previewRow(projectId);
     if (shown?.live && (row?.state ?? 'stopped') !== 'stopped') return shown.adapter;
     return this.adapterOfKind(kindOf(row?.config ?? null));
   }
@@ -834,7 +881,7 @@ export class PreviewManager {
   }
 
   private folderOf(projectId: string): string {
-    const project = this.options.store.projects.get(projectId);
+    const project = this.options.store.projects.get(this.workspaces.get(projectId)?.row.projectId ?? projectId);
     if (!project) throw new PreviewError('notFound', `No project ${projectId}`);
     return project.path;
   }
@@ -874,7 +921,7 @@ export class PreviewManager {
 
   /** Where a started preview answers, and whether it opted into the Dev Bridge, counting this as a visit; else why it cannot be reached. */
   private async reach(projectId: string): Promise<{ upstream: string; devBridge: boolean } | { status: number; error: string; state: Status['state'] }> {
-    const row = this.options.store.previews.get(projectId);
+    const row = this.previewRow(projectId);
     if (!row || !isActive(row.state)) return notRunning(row?.state ?? 'stopped');
     let upstream: string | null;
     try {
@@ -974,10 +1021,14 @@ export class PreviewManager {
     this.save(projectId, { state: status.state, url: status.url ?? null }, failureOf(status));
   }
 
+  private previewRow(key: string): PreviewRow | undefined {
+    return this.workspaces.get(key)?.row ?? this.options.store.previews.get(key);
+  }
+
   /** The project's preview row; a project that does not exist is refused. */
   private row(projectId: string) {
     this.folderOf(projectId);
-    return this.options.store.previews.get(projectId);
+    return this.previewRow(projectId);
   }
 
   private countWrite(projectId: string): void {
@@ -997,13 +1048,18 @@ export class PreviewManager {
     failure: string | null = 'The preview failed',
   ): void {
     const fresh = { state: 'stopped', pinned: false, config: null, lastActiveAt: null } as const;
-    const before = this.options.store.previews.get(projectId);
+    const before = this.previewRow(projectId);
     const next = { ...fresh, ...before, ...change };
     const running = isActive(next.state);
     // a started preview always has an activity time, or idle auto-stop could never match it
     const lastActiveAt = next.lastActiveAt ?? (running ? this.options.now() : null);
     if (change.state !== undefined) this.countWrite(projectId);
     const url = this.rowUrl(projectId, next, change.url === undefined ? before?.url : change.url);
+    const workspace = this.workspaces.get(projectId);
+    if (workspace) {
+      workspace.row = { ...next, projectId: workspace.row.projectId, lastActiveAt, url };
+      return;
+    }
     const detail = this.options.store.previews.save({ ...next, projectId, lastActiveAt, url },
       change.state === 'failed' && failure !== null ? { occurredAt: this.options.now(), detail: failure } : null);
     if (detail !== undefined) this.options.onUnhealthy?.(projectId, detail);

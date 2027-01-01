@@ -1,6 +1,8 @@
-// Compose previews, run for the Relay server (which has no Docker socket). Every preview is its own Compose project,
-// `relay-preview-<id>`, and every container in it is labelled `relay.preview=true` and `relay.preview.project=<id>`;
-// `exec` and `restartService` reach a container only after Docker confirms both labels name the calling project.
+// Compose previews, run for the Relay server (which has no Docker socket). A preview is named by its slot: a project id
+// for the project's own preview, or `<project id>:<session id>` for one of its workspaces. Every slot is its own Compose
+// project, `relay-preview-<slot>`, and every container in it is labelled `relay.preview=true` and
+// `relay.preview.project=<slot>`; `exec` and `restartService` reach a container only after Docker confirms both labels
+// name the calling slot. Checkouts and worktrees are always those of the project that owns the slot.
 // Only `node:*` modules here.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -45,7 +47,13 @@ const CMD_MS = 30_000;
 const EXEC_MS = 120_000;
 const MAX_LOG_LINES = 2_000;
 
-const composeName = (projectId: string): string => `relay-preview-${projectId.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`;
+/** What follows the project id in a workspace's slot: `:` and a canonical session id. */
+const WORKSPACE_SUFFIX = /:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** The project that owns a slot. Anything but a well-formed workspace suffix stays in the id, for `checkoutOf` to refuse. */
+const ownerOf = (slot: string): string => slot.replace(WORKSPACE_SUFFIX, '');
+
+const composeName = (slot: string): string => `relay-preview-${slot.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`;
 
 /** One `docker ps` row, each label asked of Docker by name: a joined label string cannot be split safely. */
 const PS_FORMAT = `{${[
@@ -107,21 +115,21 @@ export class Previews {
    * unmodified, with a labels-only override that marks every service as this project's preview.
    * `rebuild` also recreates containers whose image did not change.
    */
-  async start(projectId: string, request: StartRequest): Promise<Preview> {
+  async start(slot: string, request: StartRequest): Promise<Preview> {
     if (typeof request.composeFile !== 'string') throw new Refusal(400, 'A Compose file is required');
     const primary = optional<string>(request.primaryService, 'string', 'primaryService');
     const folder = optional<string>(request.folder, 'string', 'folder');
     const rebuild = optional<boolean>(request.rebuild, 'boolean', 'rebuild') === true;
     if (primary !== undefined && !SERVICE.test(primary)) throw new Refusal(400, 'Malformed service name');
-    const checkout = folder === undefined ? checkoutOf(this.deps.projectPath, projectId) : await worktreeOf(this.deps.projectPath, this.deps.worktreesRoot, projectId, folder, this.deps.run);
+    const checkout = folder === undefined ? checkoutOf(this.deps.projectPath, ownerOf(slot)) : await worktreeOf(this.deps.projectPath, this.deps.worktreesRoot, ownerOf(slot), folder, this.deps.run);
     const compose = insideCheckout(checkout, request.composeFile);
-    const name = composeName(projectId);
+    const name = composeName(slot);
     const listed = await must(this.deps.run, 'docker', ['compose', '-p', name, '-f', compose, 'config', '--services'], CMD_MS);
     // The run's output carries Compose's stderr too (obsolete `version`, unset variables); only service-name lines are services
     const serviceNames = listed.split('\n').map((line) => line.trim()).filter((line) => SERVICE.test(line));
     if (primary !== undefined && !serviceNames.includes(primary)) throw new Refusal(400, `The recipe has no service ${primary}`);
     // Always set, so a recipe's own primary label can never steer `upstream()`; '' reads as unset there
-    const labels = { [LABEL]: 'true', [PROJECT_LABEL]: projectId, [PRIMARY_LABEL]: primary ?? '' };
+    const labels = { [LABEL]: 'true', [PROJECT_LABEL]: slot, [PRIMARY_LABEL]: primary ?? '' };
     const dir = mkdtempSync(join(tmpdir(), 'relay-preview-'));
     try {
       // Compose merges this override after the recipe, so its labels win; JSON is YAML, so no YAML writer is needed
@@ -132,62 +140,62 @@ export class Previews {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-    return this.status(projectId);
+    return this.status(slot);
   }
 
-  async stop(projectId: string): Promise<Preview> {
-    checkoutOf(this.deps.projectPath, projectId);
-    await must(this.deps.run, 'docker', ['compose', '-p', composeName(projectId), 'down'], UP_MS);
-    return this.status(projectId);
+  async stop(slot: string): Promise<Preview> {
+    checkoutOf(this.deps.projectPath, ownerOf(slot));
+    await must(this.deps.run, 'docker', ['compose', '-p', composeName(slot), 'down'], UP_MS);
+    return this.status(slot);
   }
 
-  async refresh(projectId: string): Promise<Preview> {
-    checkoutOf(this.deps.projectPath, projectId);
-    await must(this.deps.run, 'docker', ['compose', '-p', composeName(projectId), 'restart'], UP_MS);
-    return this.status(projectId);
+  async refresh(slot: string): Promise<Preview> {
+    checkoutOf(this.deps.projectPath, ownerOf(slot));
+    await must(this.deps.run, 'docker', ['compose', '-p', composeName(slot), 'restart'], UP_MS);
+    return this.status(slot);
   }
 
   /** Restarts one service, refused unless Docker's own labels prove every container of it is this project's preview. */
-  async restartService(projectId: string, service: unknown): Promise<Preview> {
-    checkoutOf(this.deps.projectPath, projectId);
+  async restartService(slot: string, service: unknown): Promise<Preview> {
+    checkoutOf(this.deps.projectPath, ownerOf(slot));
     if (typeof service !== 'string' || !SERVICE.test(service)) throw new Refusal(400, 'Malformed service name');
-    const rows = (await this.rows(projectId)).filter((row) => row.service === service);
+    const rows = (await this.rows(slot)).filter((row) => row.service === service);
     if (rows.length === 0) throw new Refusal(404, `The preview has no service ${service}`);
-    if (rows.some((row) => row.preview !== 'true' || row.project !== projectId)) throw new Refusal(403, `${service} is not this project's preview service`);
-    await must(this.deps.run, 'docker', ['compose', '-p', composeName(projectId), 'restart', service], UP_MS);
-    return this.status(projectId);
+    if (rows.some((row) => row.preview !== 'true' || row.project !== slot)) throw new Refusal(403, `${service} is not this project's preview service`);
+    await must(this.deps.run, 'docker', ['compose', '-p', composeName(slot), 'restart', service], UP_MS);
+    return this.status(slot);
   }
 
-  async status(projectId: string): Promise<Preview> {
-    checkoutOf(this.deps.projectPath, projectId);
-    const rows = await this.rows(projectId);
+  async status(slot: string): Promise<Preview> {
+    checkoutOf(this.deps.projectPath, ownerOf(slot));
+    const rows = await this.rows(slot);
     const containers = rows.map(containerOf);
     return { state: overall(containers), upstream: this.upstream(rows, containers), containers };
   }
 
-  private async rows(projectId: string): Promise<PsRow[]> {
-    const filter = `label=com.docker.compose.project=${composeName(projectId)}`;
+  private async rows(slot: string): Promise<PsRow[]> {
+    const filter = `label=com.docker.compose.project=${composeName(slot)}`;
     const listed = await must(this.deps.run, 'docker', ['ps', '-a', '--filter', filter, '--format', PS_FORMAT], CMD_MS);
     return listed.split('\n').filter(Boolean).map((line) => JSON.parse(line) as PsRow);
   }
 
-  async logs(projectId: string, service: string | null, lines: number): Promise<{ lines: string[] }> {
-    checkoutOf(this.deps.projectPath, projectId);
+  async logs(slot: string, service: string | null, lines: number): Promise<{ lines: string[] }> {
+    checkoutOf(this.deps.projectPath, ownerOf(slot));
     if (service !== null && !SERVICE.test(service)) throw new Refusal(400, 'Malformed service name');
     const tail = String(Math.min(Math.max(1, Math.trunc(lines) || 200), MAX_LOG_LINES));
-    const args = ['compose', '-p', composeName(projectId), 'logs', '--no-color', '--tail', tail, ...(service === null ? [] : [service])];
+    const args = ['compose', '-p', composeName(slot), 'logs', '--no-color', '--tail', tail, ...(service === null ? [] : [service])];
     return { lines: (await must(this.deps.run, 'docker', args, CMD_MS)).split('\n') };
   }
 
   /** Runs `command` in a container, refused unless Docker's own labels prove it is this project's preview. */
-  async exec(projectId: string, containerId: unknown, command: unknown): Promise<{ exitCode: number; output: string }> {
-    checkoutOf(this.deps.projectPath, projectId);
+  async exec(slot: string, containerId: unknown, command: unknown): Promise<{ exitCode: number; output: string }> {
+    checkoutOf(this.deps.projectPath, ownerOf(slot));
     if (typeof containerId !== 'string' || !CONTAINER_ID.test(containerId)) throw new Refusal(400, 'Malformed container id');
     if (typeof command !== 'string' || command.trim() === '') throw new Refusal(400, 'A command is required');
     const inspected = await this.deps.run('docker', ['inspect', '--type', 'container', '--format', '{{json .Config.Labels}}', containerId], CMD_MS);
     if (inspected.code !== 0) throw new Refusal(404, `No container ${containerId}`);
     const labels = (JSON.parse(inspected.output) ?? {}) as Record<string, unknown>;
-    if (labels[LABEL] !== 'true' || labels[PROJECT_LABEL] !== projectId) throw new Refusal(403, `${containerId} is not this project's preview container`);
+    if (labels[LABEL] !== 'true' || labels[PROJECT_LABEL] !== slot) throw new Refusal(403, `${containerId} is not this project's preview container`);
     const { code, output } = await this.deps.run('docker', ['exec', containerId, 'sh', '-c', command], EXEC_MS);
     return { exitCode: code, output };
   }

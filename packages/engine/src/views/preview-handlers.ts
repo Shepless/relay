@@ -1,7 +1,10 @@
 // `preview.annotate`: the owner's callouts over their running page (or a selection of a console preview's output),
-// written up as one Markdown message to the primary Lead chat. It is served here, not by the host, because the browser
+// written up as one Markdown message to the workspace or primary Lead chat. It is served here, not by the host, because the browser
 // that draws the callouts and the chat that receives them are the engine's alone; only the preview's address comes over the bridge.
 import { ANNOTATE_LIMITS, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import type { SqlConnection } from '@relay-v3/storage';
+import { pairingFolder } from '../acp/pairing-place';
+import { assertChatOpenToChange } from './handover-cutover';
 import { saveClientAnnotatedScreenshot, type InspectOptions } from '../visual-qa/preview-inspect';
 
 type Annotate = RpcInput<'preview.annotate'>;
@@ -14,8 +17,9 @@ interface Upstream {
 }
 
 interface PreviewPlaces {
+  readonly conn: Pick<SqlConnection, 'prepare'>;
   /** The host's preview commands: only `upstream` is asked here. */
-  readonly bridge: { preview(tool: 'upstream', input: Record<string, never>): Promise<unknown> };
+  readonly bridge: { preview(tool: 'upstream', input: Pick<Annotate, 'sessionId'>): Promise<unknown> };
   readonly chat: Pick<RpcHandlerMap, 'chat.open' | 'chat.send'>;
   readonly recordsDir: string;
   readonly inspect?: InspectOptions;
@@ -68,22 +72,29 @@ function checked(input: Annotate): void {
   }
 }
 
-export function previewHandlers({ bridge, chat, recordsDir, inspect }: PreviewPlaces): Pick<RpcHandlerMap, 'preview.annotate'> {
+export function previewHandlers({ conn, bridge, chat, recordsDir, inspect }: PreviewPlaces): Pick<RpcHandlerMap, 'preview.annotate'> {
   return {
     'preview.annotate': async (input): Promise<RpcOutput<'preview.annotate'>> => {
       checked(input);
+      const workspace = input.sessionId;
+      if (workspace !== undefined) {
+        assertChatOpenToChange(conn, workspace);
+        if (pairingFolder(conn, workspace) === null) throw new Error('This chat has no live pairing workspace');
+      }
+      const preview = workspace !== undefined || input.kind === 'web'
+        ? await bridge.preview('upstream', workspace === undefined ? {} : { sessionId: workspace }) as Upstream
+        : null;
       let text: string;
       let shot: { screenshotPath: string | null; absolutePath: string | null } = { screenshotPath: null, absolutePath: null };
       if (input.kind === 'web') {
-        const { upstream, surface } = (await bridge.preview('upstream', {})) as Upstream;
-        if (upstream === null || surface !== 'web') throw new Error('The preview is not running a web page to annotate');
+        if (preview?.surface !== 'web' || preview.upstream === null) throw new Error('The preview is not running a web page to annotate');
         // Never a headless capture: it would show the page logged out of whatever the owner's own session reached.
         const live = input.screenshotDataUrl === undefined ? null : await saveClientAnnotatedScreenshot(recordsDir, input.screenshotDataUrl, inspect);
         if (live !== null) shot = live;
         const missing = input.screenshotDataUrl === undefined ? NO_SHOT : BAD_SHOT;
         text = webMessage(input, branchOf(input.target), live === null ? missing : null);
       } else text = consoleMessage(input, branchOf(input.target));
-      const { sessionId } = await chat['chat.open']({ kind: 'lead' });
+      const sessionId = workspace ?? (await chat['chat.open']({ kind: 'lead' })).sessionId;
       await chat['chat.send']({ kind: 'message', sessionId, text, attachments: shot.absolutePath === null ? [] : [shot.absolutePath] });
       return { sessionId, screenshotPath: shot.screenshotPath, messageSent: true };
     },
