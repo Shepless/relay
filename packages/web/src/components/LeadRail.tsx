@@ -1,6 +1,6 @@
 import { describeSurface } from '../transport/error';
 import { type InboxCursor, type InboxItem, type RpcOutput, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
-import { lazy, Suspense, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref, settingsOverlayHref, useLocation } from '../layouts/nav';
@@ -16,7 +16,7 @@ import { projectPanel, titleOf } from './home/global-inbox-model';
 import { messageTargetOf } from './inbox-model';
 import type { RunningAgent } from './lead-chat-state';
 import { EmptyState } from './relay/Panel';
-import { Rail, Sheet } from './relay/Templates';
+import { ResizableSidePane, Sheet } from './relay/Templates';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { Button, IconButton } from './relay/Button';
 import { Icon } from './relay/Icon';
@@ -89,103 +89,25 @@ function DockedRail(props: LeadRailProps) {
     ]} />
   );
   const slot = useRightRailSlot();
-  const rail = <ResizableRail header={header} panel={tab === 'terminal' ? <Terminal projectId={props.projectId} /> : <Agents {...props} facts={facts} />} />;
+  const width = useSyncExternalStore(watchWidth, defaultWidth);
+  const rail = (
+    <ResizableSidePane storageKey="relay.leadRail.width" minWidth={400} maxWidth={720} defaultWidth={width}
+      ariaLabel="Lead panel" collapseLabel="Collapse inspector" expandLabel="Show inspector"
+      header={<div className="w-full [&_button]:gap-1 [&_button]:px-0.5">{header}</div>}>
+      <div className="chat-scroll flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
+        {tab === 'terminal' ? <Terminal projectId={props.projectId} /> : <Agents {...props} facts={facts} />}
+      </div>
+    </ResizableSidePane>
+  );
   // In the shell the rail takes the full-height column beside the top bar; standalone it stays inline.
   return slot === null ? rail : createPortal(rail, slot);
 }
 
-const WIDTH_KEY = 'relay.leadRail.width';
-const MIN_WIDTH = 400;
-const MAX_WIDTH = 720;
-const clampWidth = (width: number) => Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(width)));
-
-function initialWidth() {
-  try {
-    const stored = localStorage.getItem(WIDTH_KEY);
-    if (stored && /^\d+$/.test(stored) && Number.isSafeInteger(Number(stored))) return clampWidth(Number(stored));
-  } catch {
-    // Storage may be blocked by browser policy. Keep resizing available in memory.
-  }
-  return null;
-}
-
-// Numeric equivalent of clamp(400px, 28vw, 440px) for Rail, drag origins and aria-valuenow.
+// Numeric equivalent of clamp(400px, 28vw, 440px) for the unresized inspector.
 const defaultWidth = () => Math.min(440, Math.max(400, Math.round(window.innerWidth * 0.28)));
 function watchWidth(update: () => void) {
   window.addEventListener('resize', update);
   return () => window.removeEventListener('resize', update);
-}
-
-function ResizableRail({ header, panel }: { header: ReactNode; panel: ReactNode }) {
-  const [saved, setWidth] = useState(initialWidth);
-  const [collapsed, setCollapsed] = useState(false);
-  const responsive = useSyncExternalStore(watchWidth, defaultWidth);
-  const width = saved ?? responsive;
-  const drag = useRef<{ id: number; right: number; latest: number } | null>(null);
-  const commit = (next: number | null) => {
-    const value = next === null ? null : clampWidth(next);
-    setWidth(value);
-    try {
-      if (value === null) localStorage.removeItem(WIDTH_KEY);
-      else localStorage.setItem(WIDTH_KEY, String(value));
-    } catch {
-      // A denied write should not undo the user's resize.
-    }
-  };
-  const finish = (event: PointerEvent) => {
-    const capture = drag.current;
-    if (!capture || capture.id !== event.pointerId) return;
-    drag.current = null;
-    // React can batch the last move with pointerup before the new width renders.
-    commit(capture.latest);
-  };
-  const handle = (
-    <div role="separator" tabIndex={0} aria-label="Lead panel width" aria-orientation="vertical"
-      aria-valuemin={MIN_WIDTH} aria-valuemax={MAX_WIDTH} aria-valuenow={width} aria-valuetext={`${width} pixels`}
-      className="group absolute inset-y-0 -left-[5px] z-10 flex w-[9px] cursor-col-resize touch-none select-none items-center justify-center focus-visible:outline-none"
-      onDoubleClick={() => commit(null)}
-      onKeyDown={(event) => {
-        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-        event.preventDefault();
-        commit(width + (event.key === 'ArrowLeft' ? 8 : -8));
-      }}
-      onPointerDown={(event) => {
-        if (event.button !== 0 || drag.current) return;
-        event.currentTarget.setPointerCapture(event.pointerId);
-        drag.current = { id: event.pointerId, right: width + event.clientX, latest: width };
-      }}
-      onPointerMove={(event) => {
-        const capture = drag.current;
-        if (!capture || capture.id !== event.pointerId) return;
-        capture.latest = clampWidth(capture.right - event.clientX);
-        setWidth(capture.latest);
-      }}
-      onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}
-    >
-      <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 w-px group-hover:bg-foreground/20 group-active:bg-foreground/20" />
-      <span aria-hidden="true" className="pointer-events-none relative flex h-7 w-[7px] items-center justify-center rounded-full border border-edge bg-card group-focus-visible:ring-2 group-focus-visible:ring-primary">
-        <span className="h-3 w-[1.5px] rounded-full bg-muted-foreground group-hover:bg-foreground group-active:bg-foreground group-focus-visible:bg-foreground" />
-      </span>
-    </div>
-  );
-  if (collapsed) return (
-    <div className="flex h-13 items-center px-2">
-      <IconButton variant="toolbar" size="sm" icon="panel-right" label="Show inspector" onClick={() => setCollapsed(false)} />
-    </div>
-  );
-  const toolbar = (
-    <div className="flex w-full min-w-0 items-center gap-2 px-2.5">
-      <div className="flex min-w-0 flex-1 items-center [&_button]:gap-1 [&_button]:px-0.5">{header}</div>
-      <IconButton variant="toolbar" size="sm" icon="panel-right" label="Collapse inspector" onClick={() => setCollapsed(true)} />
-    </div>
-  );
-  return (
-    <div className="flex min-h-0 shrink-0 bg-background">
-      <Rail width="lead" side="right" resize={{ width, handle }} topBarAligned aria-label="Lead panel" header={toolbar}>
-        {panel}
-      </Rail>
-    </div>
-  );
 }
 
 interface LeadActivityProps extends LeadRailProps {

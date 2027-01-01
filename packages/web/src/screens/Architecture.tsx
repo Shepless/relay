@@ -115,7 +115,7 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
         title={TITLE}
         tabs={modes}
         actions={phone
-          ? <IconButton icon="settings" label="Manage modules" size="md" onClick={manageModules} />
+          ? <IconButton icon="settings" label="Manage modules" size="sm" onClick={manageModules} />
           : <Button size="sm" variant="ghost" icon="settings" onClick={manageModules}>Manage modules</Button>}
       />
       <Audit projectId={projectId} place={place} setParams={setParams} />

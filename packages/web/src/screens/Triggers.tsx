@@ -173,7 +173,7 @@ function TriggersTopHeader({ phone, listed, showDrill, onNew }: {
 }) {
   // On mobile, Level 2 and Level 3 render their own DrillPage TopBar headers.
   if (phone && listed && showDrill) return null;
-  return <PageHeader title="Triggers" actions={phone && listed ? <IconButton icon="plus" label="New trigger" size="md" onClick={onNew} /> : undefined} />;
+  return <PageHeader title="Triggers" actions={phone && listed ? <IconButton icon="plus" label="New trigger" size="sm" onClick={onNew} /> : undefined} />;
 }
 
 function ProjectTriggersScreen({ projectId, onRetry }: { readonly projectId: string; readonly onRetry: () => void }) {

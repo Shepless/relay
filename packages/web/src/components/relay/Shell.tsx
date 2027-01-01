@@ -143,9 +143,9 @@ interface TopBarProps {
 export function TopBar({ leading, children }: TopBarProps) {
   return (
     <header className={cn(
-      'flex h-[calc(--spacing(11)+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] md:h-13 md:pt-0 min-w-0 shrink-0 items-center gap-1.5 border-b border-border bg-background px-2 md:gap-4 md:pr-3 md:pl-5',
-      'has-[.top-fade-header]:absolute has-[.top-fade-header]:inset-x-0 has-[.top-fade-header]:top-0 has-[.top-fade-header]:z-20 has-[.top-fade-header]:h-(--header-height)',
-      'has-[.top-fade-header]:border-b-0 has-[.top-fade-header]:bg-transparent',
+      'header-surface gap-1.5 px-2.5 md:px-3.5',
+      'has-[.floating-header]:absolute has-[.floating-header]:inset-x-0 has-[.floating-header]:top-0 has-[.floating-header]:z-20',
+      leading && '[&>button:first-child]:size-8',
     )}>
       {leading}
       {children}
@@ -153,7 +153,13 @@ export function TopBar({ leading, children }: TopBarProps) {
   );
 }
 
+export function HeaderDivider() {
+  return <span aria-hidden="true" className="mx-0.5 hidden h-4 w-px shrink-0 bg-hairline md:block" />;
+}
+
 interface PageHeaderProps {
+  /** Parent page or link before the title on desktop. */
+  readonly breadcrumb?: ReactNode;
   /** Float the shared bar over a self-scrolling workspace. */
   readonly floating?: boolean;
   /** Screen name, or a custom node (chat switcher, mobile section picker). Omit when it repeats the context switcher. */
@@ -170,16 +176,19 @@ interface PageHeaderProps {
  * Fills the top bar's slot in a fixed order: title, tabs, spacer, meta, actions. Inside `AppShell` it portals into the
  * `HeaderSlotOutlet` on every breakpoint; with no outlet above it (a unit test, a standalone page) it lays out inline.
  */
-export function PageHeader({ title, tabs, meta, actions, floating }: PageHeaderProps) {
+export function PageHeader({ breadcrumb, title, tabs, meta, actions, floating }: PageHeaderProps) {
   const slot = useHeaderSlot();
+  const heading = typeof title === 'string' ? <h1 className="title m-0 truncate whitespace-nowrap max-md:text-base">{title}</h1> : title;
   const header = (
     <>
-      {floating && slot && (
-        <span aria-hidden className="pointer-events-none absolute inset-0 -z-10 bg-linear-to-b from-background via-background/80 to-transparent">
-          <span className="top-fade-header block h-full opacity-60" />
-        </span>
-      )}
-      {title != null ? typeof title === 'string' ? <h1 className="title m-0 truncate whitespace-nowrap max-md:text-base">{title}</h1> : title : null}
+      {floating && slot && <span hidden className="floating-header" />}
+      {breadcrumb != null ? (
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="hidden shrink-0 text-[13px] font-medium text-muted-foreground md:inline">{breadcrumb}</span>
+          <span aria-hidden="true" className="hidden text-muted-foreground/60 md:inline">/</span>
+          {heading}
+        </div>
+      ) : heading}
       {tabs}
       <span className="min-w-0 flex-1" />
       {meta ? <div className="small flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-muted-foreground">{meta}</div> : null}

@@ -558,10 +558,10 @@ function PhoneHeader(tools: Tools) {
       title={<PhoneLead status={status} busy={busy} control={control} />}
       actions={
         <ButtonGroup className="flex-nowrap gap-0.5">
-          {console ? <IconButton icon="rotate-ccw" label="Re-run" size="md" disabled={busy || status.config === null} onClick={() => control({ action: 'restart' })} /> : null}
-          {status.surface === 'web' ? <IconButton icon="message-square" label="Feedback" size="md" aria-pressed={annotating} disabled={!canAnnotate} title={canAnnotate ? 'Feedback' : 'Feedback (preview not running)'} className={cn(annotating && 'bg-tile text-primary')} onClick={onAnnotate} /> : null}
+          {console ? <IconButton icon="rotate-ccw" label="Re-run" size="sm" disabled={busy || status.config === null} onClick={() => control({ action: 'restart' })} /> : null}
+          {status.surface === 'web' ? <IconButton icon="message-square" label="Feedback" size="sm" aria-pressed={annotating} disabled={!canAnnotate} title={canAnnotate ? 'Feedback' : 'Feedback (preview not running)'} className={cn(annotating && 'bg-tile text-primary')} onClick={onAnnotate} /> : null}
           {showLogs ? <LogsButton phone errors={errors} onClick={onLogs} /> : null}
-          <IconButton icon="ellipsis" label="Preview controls" size="md" onClick={onControls} />
+          <IconButton icon="ellipsis" label="Preview controls" size="sm" onClick={onControls} />
         </ButtonGroup>
       }
     />
@@ -573,7 +573,7 @@ function LogsButton({ phone, errors, onClick }: { readonly phone: boolean; reado
   const label = errors > 0 ? `Logs, ${errors} console ${errors === 1 ? 'error' : 'errors'}` : 'Logs';
   const count = errors > 0 ? <span aria-hidden="true" className={cn('pointer-events-none absolute inline-grid h-4 min-w-4 place-items-center rounded-full bg-destructive px-1 text-[10px] leading-none font-semibold text-destructive-foreground tabular-nums', phone ? '-top-0.5 -right-0.5' : '-top-1 -right-1')}>{errors}</span> : null;
   return (
-    <Button variant="ghost" size={phone ? 'md' : 'sm'} aria-label={label} title="Logs" onClick={onClick} className={cn('relative shrink-0 p-0 text-muted-foreground hover:text-foreground', phone ? 'size-8' : 'size-7')}>
+    <Button variant="ghost" size="sm" aria-label={label} title="Logs" onClick={onClick} className="relative w-7 shrink-0 p-0 text-muted-foreground hover:text-foreground pointer-coarse:w-8">
       <Icon name="scroll-text" size={16} />
       {count}
     </Button>

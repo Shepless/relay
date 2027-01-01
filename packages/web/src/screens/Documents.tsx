@@ -11,7 +11,7 @@ import {
   type FileGroup, type GroupedFile, type GroupMode, type KindFilter, type ProjectFile,
 } from '../components/files-grouping';
 import { OpenedRecord } from '../components/records';
-import { Button, IconButton } from '../components/relay/Button';
+import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Chip, Skeleton } from '../components/relay/Extras';
 import { Checkbox, Input, Select, Switch } from '../components/relay/Form';
 import { Icon } from '../components/relay/Icon';
@@ -174,11 +174,11 @@ interface HeaderActionsProps {
 /** The page's actions: start a Living Doc, upload files, clean up. */
 const HeaderActions = ({ phone, canClean, onNewDoc, onUpload, onCleanUp }: HeaderActionsProps) => (phone ? (
   <>
-    <IconButton icon="plus" label="New doc" size="md" onClick={onNewDoc} />
+    <IconButton icon="plus" label="New doc" size="sm" onClick={onNewDoc} />
     <ActionMenu
       label="More document actions"
       variant="ghost"
-      size="md"
+      size="sm"
       items={[
         { id: 'upload', label: 'Upload', icon: 'upload', onSelect: onUpload },
         { id: 'cleanup', label: 'Clean up…', icon: 'eraser', disabled: !canClean, onSelect: onCleanUp },
@@ -186,11 +186,11 @@ const HeaderActions = ({ phone, canClean, onNewDoc, onUpload, onCleanUp }: Heade
     />
   </>
 ) : (
-  <>
-    <Button variant="primary" icon="plus" onClick={onNewDoc}>New doc</Button>
-    <Button icon="upload" onClick={onUpload}>Upload</Button>
-    <Button icon="eraser" disabled={!canClean} onClick={onCleanUp}>Clean up…</Button>
-  </>
+  <ButtonGroup className="shrink-0 flex-nowrap gap-1.5">
+    <Button size="sm" variant="primary" icon="plus" onClick={onNewDoc}>New doc</Button>
+    <Button size="sm" icon="upload" onClick={onUpload}>Upload</Button>
+    <Button size="sm" icon="eraser" disabled={!canClean} onClick={onCleanUp}>Clean up…</Button>
+  </ButtonGroup>
 ));
 
 function FileFilters({ phone, view, onFilters }: { readonly phone: boolean; readonly view: View; readonly onFilters: () => void }) {

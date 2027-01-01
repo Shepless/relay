@@ -7,9 +7,9 @@ import { pageRoot, unmountPages } from '../../transport/fake-wire';
 import { Modal } from '../../ui/modal';
 import { DrillPage, MobileBody } from './Mobile';
 import { FlatGroup, FlatList, FlatListRow, StatusRow } from './Panel';
-import { NavDrawer } from './Shell';
+import { HeaderDivider, NavDrawer, PageHeader, TopBar } from './Shell';
 import { TabViewport } from './Tabs';
-import { DetailHeader, MasterDetail, Rail, RailItem, Sheet } from './Templates';
+import { DetailHeader, MasterDetail, Rail, RailItem, ResizableSidePane, Sheet } from './Templates';
 
 const WORK_LOC: AppLocation = { kind: 'project', projectId: 'p1', screen: 'work', params: new URLSearchParams(), settings: null };
 
@@ -849,4 +849,39 @@ test('on a phone, Back dismisses the drawer, sheet or full-screen viewer on top,
   await back();
   expect(closed).toEqual(['viewer', 'sheet', 'drawer']);
   expect(window.location.hash).toBe('#/p/p1/work');
+});
+
+test('the top bar keeps the parent link and decorative divider outside the page heading', () => {
+  const root = pageRoot();
+  act(() => root.render(
+    <TopBar>
+      <PageHeader breadcrumb={<a href="#worktrees">Worktrees</a>} title="Project notes" actions={<HeaderDivider />} />
+    </TopBar>,
+  ));
+  const bar = document.querySelector('header')!;
+  expect(bar.querySelector('a')?.textContent).toBe('Worktrees');
+  expect(bar.querySelector('h1')?.textContent).toBe('Project notes');
+  expect(bar.textContent).toBe('Worktrees/Project notes');
+  expect(Array.from(bar.querySelectorAll('[aria-hidden="true"]'), node => node.textContent)).toEqual(['/', '']);
+});
+
+test('a resized side pane keeps its width through collapse and resets to the current default', () => {
+  const root = pageRoot();
+  const render = (width: number) => root.render(
+    <ResizableSidePane storageKey="test.notes" minWidth={200} maxWidth={500} defaultWidth={width}
+      ariaLabel="Notes" collapseLabel="Hide notes" expandLabel="Show notes" header="Notes">
+      Draft
+    </ResizableSidePane>,
+  );
+  const handle = () => document.querySelector('[role="separator"]')!;
+  act(() => render(320));
+  act(() => void handle().dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' })));
+  act(() => byLabel('Hide notes')!.click());
+  expect(document.querySelector('aside')).toBeNull();
+  act(() => render(360));
+  act(() => byLabel('Show notes')!.click());
+  expect(document.querySelector('aside')?.textContent).toContain('Draft');
+  expect(handle().getAttribute('aria-valuenow')).toBe('312');
+  act(() => void handle().dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+  expect(handle().getAttribute('aria-valuenow')).toBe('360');
 });

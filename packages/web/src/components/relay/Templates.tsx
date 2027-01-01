@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { useHeaderSlot, useMobileBack } from '../../layouts/header-slot';
 import { useBackDismiss, useDrillDirection, useDrillTargetKey } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
@@ -7,6 +7,7 @@ import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle, useSheetSwipe }
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { Button, IconButton } from './Button';
 import { DrillBar } from './Mobile';
+import { HeaderDivider } from './Shell';
 import { pressable } from './Panel';
 
 interface AppShellProps {
@@ -24,7 +25,7 @@ export function AppShell({ topBar, nav, aside, children, className }: AppShellPr
   return (
     <div className={cn('relative flex min-h-0 overflow-hidden bg-background text-foreground', className)}>
       {nav}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col has-[>header_.top-fade-header]:relative has-[>header_.top-fade-header]:[--header-height:--spacing(13)] has-[>header_.top-fade-header]:max-md:[--header-height:calc(--spacing(11)+env(safe-area-inset-top))]">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col has-[>header_.floating-header]:relative has-[>header_.floating-header]:[--header-height:--spacing(13)] has-[>header_.floating-header]:max-md:[--header-height:calc(--spacing(11)+env(safe-area-inset-top))]">
         {topBar}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</main>
       </div>
@@ -107,55 +108,39 @@ interface RailProps {
   readonly count?: number;
   /** One icon action at most. */
   readonly action?: ReactNode;
-  /** Replaces the label row, e.g. Tabs for LeadRail. */
-  readonly header?: ReactNode;
-  readonly width?: 'list' | 'lead';
-  readonly resize?: { width: number; handle: ReactNode };
-  readonly side?: 'left' | 'right';
-  /** The header row is the top bar's 52px, for a rail that sits beside it at full height. */
-  readonly topBarAligned?: boolean;
-  /** Names the landmark when `header` replaces the label; defaults to `label`. */
-  readonly 'aria-label'?: string;
   readonly children: ReactNode;
 }
 
-/** Master lists retain their 280px column when Lead opts into the wider inspector. */
 export function Rail(props: RailProps) {
-  const { resize, label, width, side, 'aria-label': ariaLabel, children } = props;
+  const { label, children } = props;
   const { phone, listboxRef } = useContext(MasterList) ?? {};
   useLayoutEffect(() => {
     if (listboxRef?.current) return watchTabStop(listboxRef.current);
   }, [listboxRef]);
-  const name = ariaLabel ?? label;
   const listbox = listboxRef && {
     role: 'listbox',
-    'aria-label': name,
+    'aria-label': label,
     onKeyDown: moveOption,
   };
   return (
-    <aside aria-label={name} style={resize && { width: resize.width }} className={cn(resize && 'relative', 'flex min-h-0 shrink-0 flex-col border-hairline', phone ? 'w-full' : width === 'lead' ? 'w-rail-lead' : 'w-rail-list', !phone && (side === 'right' ? 'border-l' : 'border-r'))}>
+    <aside aria-label={label} className={cn('flex min-h-0 shrink-0 flex-col', phone ? 'w-full' : 'w-rail-list border-r border-hairline')}>
       <RailHead {...props} />
       <div ref={listboxRef} {...listbox} className={cn('chat-scroll flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2', listboxRef && 'overflow-x-hidden')}>{children}</div>
-      {resize?.handle}
     </aside>
   );
 }
 
-function RailHead({ label, count, action, header, topBarAligned }: RailProps) {
+function RailHead({ label, count, action }: RailProps) {
   const list = useContext(MasterList);
   if (list?.header != null) {
     return <div className="flex min-h-11 shrink-0 flex-col justify-center gap-2 px-4 py-1 md:py-3">{list.header}</div>;
   }
   return (
-    <div className={cn('flex shrink-0 items-center gap-2', topBarAligned ? 'h-13 [&>[data-slot=toggle-group]]:h-full [&>[data-slot=toggle-group]]:rounded-none' : 'h-11 px-4', !list && !topBarAligned && 'border-b border-border')}>
-      {header ?? (
-        <>
-          <span className="relay-overline text-muted-foreground">{label}</span>
-          {count != null ? <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span> : null}
-          <span className="flex-1" />
-          {action}
-        </>
-      )}
+    <div className={cn('flex h-11 shrink-0 items-center gap-2 px-4', !list && 'border-b border-border')}>
+      <span className="relay-overline text-muted-foreground">{label}</span>
+      {count != null ? <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span> : null}
+      <span className="flex-1" />
+      {action}
     </div>
   );
 }
@@ -352,12 +337,105 @@ export function MasterDetail({ phoneDetail, drill, rail, railHeader, detailHeade
   );
 }
 
+interface ResizableSidePaneProps {
+  readonly storageKey: string;
+  readonly minWidth: number;
+  readonly maxWidth: number;
+  readonly defaultWidth: number;
+  readonly ariaLabel: string;
+  readonly collapseLabel: string;
+  readonly expandLabel: string;
+  readonly header: ReactNode;
+  readonly children: ReactNode;
+}
+
+function initialWidth(storageKey: string) {
+  try {
+    const stored = localStorage.getItem(storageKey);
+    if (stored && /^\d+$/.test(stored) && Number.isSafeInteger(Number(stored))) return Number(stored);
+  } catch {
+    // Storage may be blocked by browser policy. Keep resizing available in memory.
+  }
+  return null;
+}
+
+/** A full-height right pane. A reset follows the caller’s default as the viewport changes. */
+export function ResizableSidePane({ storageKey, minWidth, maxWidth, defaultWidth, ariaLabel, collapseLabel, expandLabel, header, children }: ResizableSidePaneProps) {
+  const [saved, setWidth] = useState(() => initialWidth(storageKey));
+  const [collapsed, setCollapsed] = useState(false);
+  const clampWidth = (value: number) => Math.max(minWidth, Math.min(maxWidth, Math.round(value)));
+  const width = clampWidth(saved ?? defaultWidth);
+  const drag = useRef<{ id: number; right: number; latest: number } | null>(null);
+  const commit = (next: number | null) => {
+    const value = next === null ? null : clampWidth(next);
+    setWidth(value);
+    try {
+      if (value === null) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, String(value));
+    } catch {
+      // A denied write should not undo the user's resize.
+    }
+  };
+  const finish = (event: PointerEvent) => {
+    const capture = drag.current;
+    if (!capture || capture.id !== event.pointerId) return;
+    drag.current = null;
+    // React can batch the last move with pointerup before the new width renders.
+    commit(capture.latest);
+  };
+  const handle = (
+    <div role="separator" tabIndex={0} aria-label={`${ariaLabel} width`} aria-orientation="vertical"
+      aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={width} aria-valuetext={`${width} pixels`}
+      className="group absolute inset-y-0 -left-[5px] z-10 flex w-[9px] cursor-col-resize touch-none select-none items-center justify-center focus-visible:outline-none"
+      onDoubleClick={() => commit(null)}
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        commit(width + (event.key === 'ArrowLeft' ? 8 : -8));
+      }}
+      onPointerDown={(event) => {
+        if (event.button !== 0 || drag.current) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drag.current = { id: event.pointerId, right: width + event.clientX, latest: width };
+      }}
+      onPointerMove={(event) => {
+        const capture = drag.current;
+        if (!capture || capture.id !== event.pointerId) return;
+        capture.latest = clampWidth(capture.right - event.clientX);
+        setWidth(capture.latest);
+      }}
+      onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}
+    >
+      <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 w-px group-hover:bg-foreground/20 group-active:bg-foreground/20" />
+      <span aria-hidden="true" className="pointer-events-none relative flex h-7 w-[7px] items-center justify-center rounded-full border border-edge bg-card group-focus-visible:ring-2 group-focus-visible:ring-primary">
+        <span className="h-3 w-[1.5px] rounded-full bg-muted-foreground group-hover:bg-foreground group-active:bg-foreground group-focus-visible:bg-foreground" />
+      </span>
+    </div>
+  );
+  if (collapsed) return (
+    <div className="header-surface self-start px-2">
+      <IconButton variant="toolbar" size="sm" icon="panel-right" label={expandLabel} onClick={() => setCollapsed(false)} />
+    </div>
+  );
+  return (
+    <aside aria-label={ariaLabel} style={{ width }} className="relative flex min-h-0 shrink-0 flex-col border-l border-hairline bg-background">
+      <div className="header-surface gap-2 px-2.5">
+        <div className="flex min-w-0 flex-1 items-center">{header}</div>
+        <HeaderDivider />
+        <IconButton variant="toolbar" size="sm" icon="panel-right" label={collapseLabel} onClick={() => setCollapsed(true)} />
+      </div>
+      {children}
+      {handle}
+    </aside>
+  );
+}
+
 interface WorkspaceSplitProps {
   /** The feed; capped at 768 and centred. */
   readonly children: ReactNode;
   /** Pinned under the feed (the composer). */
   readonly footer?: ReactNode;
-  /** A Rail side="right", docked at xl; a Sheet below. */
+  /** A ResizableSidePane, docked at xl; a Sheet below. */
   readonly inspector?: ReactNode;
   /** The children scroll themselves (a virtualized feed with a pinned search bar): they fill the pane, uncapped, with no scroller or padding here. */
   readonly selfScrolling?: boolean;
