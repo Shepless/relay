@@ -2,7 +2,7 @@
 import { CodeFileViewer } from '../code/CodeFileViewer';
 import * as stage from './PairStage';
 import { pendingLeadDraft } from '../lead-draft-handoff';
-import { ADAPTER_CAPABILITIES, type SessionId, type SliceId } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, DEFAULT_VERSION, EMPTY_CAPABILITIES, type SessionId, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../../transport/fake-wire';
@@ -38,7 +38,7 @@ async function open(hash: string, settings: object, ws = workspace()) {
   const screen = renderOnWire(<Work projectId="p1" />);
   await screen.show('worktrees', { workspaces: [ws] });
   await screen.answer('release.settings', { settings });
-  await screen.answer('chat.item', { chat: { sessionId: SESSION, title: ws.title, role: 'Coder', state: 'idle', done: false, folder: null, updatedAt: 1 }, options: {}, draftText: 'Saved idea' });
+  await screen.answer('chat.item', { chat: { sessionId: SESSION, title: ws.title, role: 'Coder', state: 'idle', done: false, folder: null, updatedAt: 1 }, options: { runner: 'claude', model: 'opus', effort: 'medium' }, draftText: 'Saved idea' });
   return screen;
 }
 
@@ -68,17 +68,105 @@ test('a new worktree opens its chat, gives it its copy, then sends the first mes
   expect(window.location.hash).toBe(`#/p/p1/work?view=worktrees&worktree=${SESSION}`);
 });
 
+const agentBox = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')!;
+function typeMessage(value: string) {
+  const box = agentBox();
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box, value);
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+async function submit(value: string) {
+  typeMessage(value);
+  await act(async () => void agentBox().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+}
+
+function sizeChatFeed() {
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100);
+  const viewport = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
+  onTestFinished(() => { height.mockRestore(); viewport.mockRestore(); });
+}
+
+async function conversation() {
+  sizeChatFeed();
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct' });
+  await screen.answer('git.workspace', DIFF);
+  await screen.stream('chat', {
+    items: [ASKED, { id: 2, ordinal: 2, turnId: 1, at: 2, streaming: false, kind: 'assistant_message', text: 'Updated.' }],
+    turnMeta: [{ ...TURN, turnId: 1, state: 'done', endedAt: 2, contextUsed: 500, contextSize: 1000, telemetryQuality: 'full' }], more: false,
+  });
+  return screen;
+}
+
+test('the workspace switches model and effort together, steers that provider and compacts its own context', async () => {
+  const screen = await conversation();
+  await screen.show('subscriptions', { subscriptions: [{
+    id: 'codex', label: 'ChatGPT Pro', providerKey: 'acp', status: 'ready', version: DEFAULT_VERSION, lastError: null, lastProbedAt: null,
+    launch: { command: 'codex', args: [], env: {} }, auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] },
+    capabilities: { ...EMPTY_CAPABILITIES, steer: true }, options: [], quotaWindows: [], models: [{ id: 'gpt-5.5', label: 'GPT-5.5' }],
+  }] });
+  await click(document.querySelector('[aria-label="Model and effort"]')!);
+  await click(button('GPT-5.5'));
+  await click(button('high'));
+  expect(screen.calls('chat.update')).toEqual([]);
+  await click(button('Switch'));
+  expect(screen.calls('chat.update')).toEqual([{ set: 'move', sessionId: SESSION, runner: 'codex', model: 'gpt-5.5', effort: 'high' }]);
+  await screen.answer('chat.update', { ok: true });
+  const turn = { ...TURN, turnId: 2, runner: 'codex', model: 'gpt-5.5' };
+  await screen.stream('chat', { turnMeta: [{ ...turn, state: 'running' }], more: false });
+  expect(text()).toContain('Steers ChatGPT Pro');
+  typeMessage('Keep the title');
+  await click(button('Steer'));
+  expect(screen.calls('chat.send')).toEqual([{ kind: 'steer', sessionId: SESSION, text: 'Keep the title' }]);
+  await screen.answer('chat.send', { ok: true });
+  await screen.stream('chat', { turnMeta: [{ ...turn, state: 'done', endedAt: 3 }], more: false });
+  await click(document.querySelector('[aria-label="Context 50% used"]')!);
+  await click(button('Compact'));
+  expect(screen.calls('chat.compact')).toEqual([{ sessionId: SESSION }]);
+  expect(text()).toContain('Compacting conversation…');
+  expect(screen.calls('chat.open')).toEqual([]);
+});
+
+test('workspace commands show status, ask a side question and compact without sending a Lead message', async () => {
+  const screen = await conversation();
+  typeMessage('/');
+  const menu = document.querySelector('[aria-label="Commands"]')!;
+  expect(menu.textContent).toContain('/btw');
+  expect(menu.textContent).not.toContain('/new');
+  await submit('/status');
+  expect(document.querySelector('section[aria-label="Status"]')).not.toBeNull();
+  await submit('/btw What changed?');
+  expect(screen.calls('chat.btw')).toEqual([{ sessionId: SESSION, question: 'What changed?' }]);
+  await screen.answer('chat.btw', { btwSessionId: '00000000-0000-4000-8000-000000000202' });
+  expect(document.querySelector('section[aria-label="Side question"]')?.textContent).toContain('What changed?');
+  await submit('/compact');
+  expect(screen.calls('chat.compact')).toEqual([{ sessionId: SESSION }]);
+  expect(screen.calls('chat.send')).toEqual([]);
+  expect(screen.calls('chat.open')).toEqual([]);
+});
+
+test('editing and retrying target the last workspace turn and preserve the draft', async () => {
+  const screen = await conversation();
+  await click(button('Edit'));
+  expect(agentBox().value).toBe(ASKED.text);
+  await submit('Update the title');
+  expect(screen.calls('chat.edit')).toEqual([{ sessionId: SESSION, turnId: 1, text: 'Update the title', attachments: [] }]);
+  await screen.answer('chat.edit', { turnId: 2 });
+  expect(agentBox().value).toBe('Saved idea');
+  await click(button('Retry'));
+  expect(screen.calls('chat.retry')).toEqual([{ sessionId: SESSION, turnId: 1 }]);
+  expect(screen.calls('chat.send')).toEqual([]);
+  expect(screen.calls('chat.open')).toEqual([]);
+});
+
 test('while the agent replies or waits for a slot, hand-off waits with its reason; send and stop reach the agent; then hand-off says where it lands and locks the session', async () => {
+  sizeChatFeed();
   const screen = await open(`#/p/p1/work?view=worktrees&worktree=${SESSION}`, { deliveryMode: 'pull_request', targetBranch: 'main' });
   await screen.answer('git.workspace', DIFF);
   await screen.stream('chat', { items: [ASKED], turnMeta: [{ ...TURN, turnId: 1, state: 'running' }], more: false });
   expect(button('Hand off')?.disabled).toBe(true);
   expect(text()).toContain('You can hand off when it finishes');
-  const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]') as HTMLTextAreaElement;
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box, 'Also the error copy');
-    box.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  typeMessage('Also the error copy');
   await click(document.querySelector('button[aria-label=Queue]')!);
   expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: 'Also the error copy' }]);
   await screen.answer('chat.send', { ok: true });
@@ -96,6 +184,8 @@ test('while the agent replies or waits for a slot, hand-off waits with its reaso
   expect(screen.calls('git.workspace')).toContainEqual({ op: 'handOff', sessionId: SESSION });
   await screen.show('worktrees', { workspaces: [workspace({ state: 'handed_off', sliceId: SLICE, handedOffAt: 2 })] });
   expect(text()).toContain('Read-only');
+  expect(document.querySelector('[aria-label="Model and effort"]')).toBeNull();
+  expect(text()).toContain(ASKED.text);
   expect(button('Hand off')).toBeUndefined();
   expect(document.querySelector('textarea[aria-label="Message the agent"]')).toBeNull();
   expect(document.querySelector('[aria-label="Hand-off progress"]')?.textContent).toContain('Locked');

@@ -666,6 +666,7 @@ export function useLeadRoute(
     route,
     /** The open chat's saved draft and context use; null until it is read. */
     item: opening.chat === opened ? opening.read : null,
+    retry: () => { if (opened !== null) read(opened); },
     update,
     change,
     /** Saves a filled-in route on the open chat before its first message, so it runs on what the picker showed. */

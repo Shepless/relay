@@ -71,11 +71,11 @@ function OpenSession({ projectId, workspace, onBack }: { readonly projectId: str
   return (
     <AgentScopeProvider kind="workspace" projectId={projectId} sessionId={sessionId}
       targetPath={changes.diff?.worktree?.path} draftToAgent={setDraft}>
-      <SessionHeader projectId={projectId} workspace={workspace} ticket={<TicketLink projectId={projectId} ticket={workspace.ticket} />} locked={locked} blocked={blocker !== null} onBack={onBack} onDialog={setDialog} />
+      <SessionHeader files={files} projectId={projectId} workspace={workspace} ticket={<TicketLink projectId={projectId} ticket={workspace.ticket} />} locked={locked} blocked={blocker !== null} onBack={onBack} onDialog={setDialog} />
       <div className="flex min-h-0 flex-1 flex-col">
         <SessionBanner projectId={projectId} workspace={workspace} landing={landing} blocker={blocker} files={files} />
         <PairStage showChat={draft !== null} files={files} changes={changes} locked={locked}
-          chat={visible => <PairChat visible={visible} draftText={draft} onDraftTaken={() => setDraft(null)} branch={workspace.branch} files={files} projectId={projectId} sessionId={sessionId} locked={locked} reply={reply} stream={stream} />} />
+          chat={visible => <PairChat visible={visible} draftText={draft} onDraftTaken={() => setDraft(null)} projectId={projectId} sessionId={sessionId} locked={locked} reply={reply} stream={stream} />} />
       </div>
       {dialog !== null && <SessionDialog dialog={dialog} projectId={projectId} workspace={workspace} target={landing.target} files={files} onClose={() => setDialog(null)} onBack={onBack} />}
     </AgentScopeProvider>
@@ -120,6 +120,7 @@ function SessionDialog({ dialog, projectId, workspace, target, files, onClose, o
 }
 
 interface HeaderProps {
+  readonly files: number | null;
   readonly projectId: string;
   readonly workspace: Workspace;
   /** The backlog item the worktree was started from, as its badge. */
@@ -130,17 +131,18 @@ interface HeaderProps {
   readonly onDialog: (dialog: Dialog) => void;
 }
 
-function SessionHeader({ projectId, workspace, ticket, locked, blocked, onBack, onDialog }: HeaderProps) {
+function SessionHeader({ files, projectId, workspace, ticket, locked, blocked, onBack, onDialog }: HeaderProps) {
   const compact = useMediaQuery(BELOW_DESKTOP);
   useMobileBack(compact ? { label: 'worktrees', onBack } : null);
   const title = workspaceTitle(workspace);
+  const details = files === null ? workspace.branch : `${workspace.branch} · ${files} ${files === 1 ? 'file' : 'files'}`;
   return (
     <PageHeader
       breadcrumb={<span className="flex items-center gap-1">
         {!compact && <IconButton size="sm" icon="arrow-left" label="Back to worktrees" onClick={onBack} />}
         <button type="button" className="cursor-pointer hover:text-foreground" onClick={onBack}>Worktrees</button>
       </span>}
-      title={<span className="flex min-w-0 items-center gap-1.5"><h1 title={title} className="title m-0 truncate">{title}</h1>{ticket}</span>}
+      title={<span className="flex min-w-0 items-center gap-1.5"><h1 title={`${title}\n${details}`} className="title m-0 truncate">{title}</h1>{ticket}</span>}
       meta={locked ? 'Read-only' : null}
       actions={locked ? null : (
         <ButtonGroup className="flex-nowrap gap-1.5">

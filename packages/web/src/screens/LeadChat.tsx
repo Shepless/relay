@@ -4,27 +4,20 @@ import { Skeleton } from '../components/relay/Extras';
 import { isId, recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow, type RenderedSurface } from '@relay-v3/contract';
 import { ShellInbox } from '../layouts/AppShell';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
-import { findAbTestRun, findPlaybookRun, type ChatItem, type ModelSwitchItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
+import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep } from '../components/chat-exchanges';
 import type { AbTestActions } from '../components/AbTestCard';
-import { AbTestPickerCard, type AbTestStart } from '../components/AbTestPickerCard';
+import { runWorkflow, useChatControls, useComposerChat, useSessionRoute } from '../components/chat-session-controller';
 import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver';
-import { BtwCard, useBtwAnswer, type BtwQuestion } from '../components/BtwCard';
 import { isHandingOver, useLeadHandover } from '../components/LeadHandover';
 import { ArchivedChatBar } from '../components/LeadHandoverCard';
-import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
+import { ChatFeed, type FeedJump, type RoadmapOpens } from '../components/ChatFeed';
 import type { ReleaseActions } from '../components/ChatReleaseCard';
 import { ChatSearchBar } from '../components/ChatSearchBar';
-import { Composer, QueuedBar, useQueueActions, useMentionSource, useRewound, useDraftSaver, useSentHistory, type EditingMessage } from '../components/Composer';
-import { withReferences, type Mention } from '../components/composer-trigger';
-import { ContextMeter, latestContext, type ThreadUsage } from '../components/ContextMeter';
-import { mergeThreadUsage } from '../components/thread-usage';
-import { attachmentKey, attachmentStore, cardDraftStore, DEFAULT_ROUTE, feedReads, saveRoute, streamFailure, useChatItems, useLeadRoute, handoverReference, useLeadThread, useMessagePosition, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
+import { Composer, QueuedBar, useQueueActions, useRewound } from '../components/Composer';
+import { attachmentKey, attachmentStore, cardDraftStore, DEFAULT_ROUTE, saveRoute, streamFailure, useChatItems, useLeadRoute, handoverReference, useLeadThread, useMessagePosition, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadActivity, LeadRail, LeadShortcuts, useLeadPanel } from '../components/LeadRail';
 import type { ArchitectureReviewActions } from '../components/ArchitectureReviewCard';
-import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
 import { liveStepOf, playbookGateInput, stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
-import type { SlashCommand } from '../components/slash-commands';
-import type { Playbook, SlashSource } from '../components/SlashCommandMenu';
 import { PlaybookSlideOver } from '../components/PlaybookSlideOver';
 import { ProjectOnboardingCard, useProjectOnboarding } from '../components/ProjectOnboardingCard';
 import { SliceSlideOver } from '../components/SliceSlideOver';
@@ -32,15 +25,12 @@ import { Button, IconButton } from '../components/relay/Button';
 import { EmptyState } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { WorkspaceSplit } from '../components/relay/Templates';
-import { StatusCard } from '../components/StatusCard';
-import { UsageCard } from '../components/UsageCard';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
-import { navigate, openSettings, projectHref, useLocation, workHref } from '../layouts/nav';
+import { navigate, projectHref, useLocation, workHref } from '../layouts/nav';
 import { usePendingLeadDraft } from '../components/lead-draft-handoff';
 import { usePendingDiffComments } from '../components/diff/lead-handoff';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
-import { uploadFile } from '../transport/uploads';
 import type { RelaySocket, ViewValue } from '../transport/ws';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { useReturnedText } from '../components/returned-text';
@@ -58,24 +48,21 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const { opened } = thread;
   const running = thread.summary?.state === 'running';
   const stream = useChatItems(socket, projectId, opened);
-  const { providers, onOpenChange } = useProviders(socket);
   const [error, setError] = useState<RenderedSurface | null>(null);
   const clearError = useCallback(() => setError(null), []);
   const fail = useCallback((failure: unknown) => setError(describeSurface(failure)), []);
-  // A chat counts as started unless it is known to be empty: until its catch-up arrives (or after its stream ended
-  // before it did) a pick waits for Switch, never applied by itself to a chat that may have history.
-  const started = opened !== null && (!stream.caughtUp || stream.items.length > 0);
   const { missing } = thread;
   const routeFailed = useCallback((failure: unknown) => {
     if (failure instanceof RpcFailure && failure.problem?.reason === 'chat_gone') missing();
     fail(failure);
   }, [missing, fail]);
-  const picked = useLeadRoute(socket, projectId, opened, started, providers, routeFailed);
+  const selection = useSessionRoute(socket, projectId, opened, stream, routeFailed);
+  const { picked } = selection;
   const { sessionFor, openedBySend } = useNewChat(socket, projectId, thread, picked);
   // the chat is locked while its handover is written, so a refused draft save then is expected: the text stays in the box
   const locked = isHandingOver(thread.summary);
-  const { draft, savedDraft, hydrated, history, context, statusContext, activeCompact, compactHeld, feed, threadUsage, compact, startCompact } = useComposerChat(socket, projectId, opened, picked, stream, fail, clearError, locked);
-  const editing = useEditing(opened, stream.turns);
+  const chat = useComposerChat(socket, projectId, opened, stream, selection, sessionFor, fail, clearError, locked);
+  const { draft, hydrated, history, activeCompact, feed, compact, actions, turnActions } = chat;
   const search = useChatSearch(socket, projectId, opened, stream.jumpToItem, fail);
   const messageJump = useMessageJump(opened, stream.caughtUp, thread.select, stream.jumpToItem, search, fail);
   useMessagePosition(projectId, 'lead', thread.known, (ordinal) => {
@@ -83,36 +70,9 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   });
   useWatchPresence(socket, projectId, thread, stream, fail);
 
-  // while Lead replies a message is queued, and taken once it is done; a steer interrupts the reply; an edit replaces the last message
-  const send = async (text: string, attachments: readonly string[], steer: boolean, mentions: readonly Mention[]) => {
-    setError(null);
-    const withFiles = attachments.length > 0 ? { attachments: [...attachments] } : {};
-    const withMentions = mentions.length > 0 ? { mentions: [...mentions] } : {};
-    // sending clears the chat's draft on the server, so one still waiting to be saved is dropped first; an edit leaves it
-    if (editing.shown === null) draft.drop();
-    try {
-      const sessionId = await sessionFor();
-      const edit = editing.shown;
-      if (edit === null) {
-        await socket.call('chat.send', { kind: steer ? 'steer' : 'message', sessionId, text, ...withFiles, ...withMentions }, projectId);
-        draft.sent(text);
-      } else await socket.call('chat.edit', { sessionId, turnId: edit.turnId, text, attachments: [...edit.attachments, ...attachments], ...withMentions }, projectId);
-      editing.cancel();
-      history.add(sessionId, text);
-    } catch (failure) {
-      fail(failure);
-      throw failure;
-    }
-  };
-
   const onboarding = useLeadOnboarding(socket, projectId, thread, stream, sessionFor, history.add, fail);
 
-  const stop = () => {
-    if (opened !== null) socket.call('chat.end', { how: 'stop', sessionId: opened }, projectId).catch(fail);
-  };
-
   const ready = stream.caughtUp || stream.ended !== null;
-  const actions = useChatActions(socket, projectId, opened, picked.update);
   const { archived, boxReady, handover, back } = useHandedOver(socket, projectId, thread, picked.item, hydrated, openedBySend);
   const attachmentScope = useMemo(
     () => ({ store: attachmentStore(socket), key: thread.known ? attachmentKey(projectId, opened) : null }),
@@ -124,7 +84,6 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   );
   const artifactActions = useArtifactActions(projectId);
   const releases = useReleaseActions(socket, projectId);
-  const turnActions = useTurnActions(socket, projectId, opened, editing, fail, clearError);
   const [rewound, setRewound] = useRewound();
   const giveBack = useReturnedText(socket, projectId, opened, boxReady, setRewound, fail);
   const queue = useQueueActions(socket, projectId, opened, fail, clearError, giveBack);
@@ -148,26 +107,13 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const shownRun = useShownRun(projectId);
   const abTest = useAbTestTrials(socket, projectId, stream.items);
   const architecture = useArchitectureReview(projectId, stream.items);
-  const mentionSource = useMentionSource(socket, projectId);
-  const cards = useComposerCards(socket, projectId, fail);
   const workflows = useProjectWorkflows(projectId);
-  const abTestPicker = useAbTestPicker(socket, projectId, sessionFor, cards.closeAbTest);
   const [typing, setTyping] = useState(false);
   const [away, setAway] = useState(false);
   const fresh = useLeadHandover({
     socket, projectId, thread, stream, compacting: activeCompact, hydrated, searching: search.shown, away, typing, flushDrafts: draft.flushDrafts, fail, clearError,
   });
-  const slash = useSlashSource(socket, projectId, opened, cards, workflows, {
-    // a command clears the box like a send, so a draft of it still waiting to be saved is dropped first
-    before: () => {
-      setError(null);
-      draft.drop();
-    },
-    sessionFor,
-    askHandover: fresh.ask,
-    compact: startCompact,
-    fail,
-  });
+  const controls = useChatControls(chat, running, { ...fresh, workflows });
   const rail = {
     projectId,
     leadChats: thread.leadChats,
@@ -189,51 +135,15 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
             <ArchivedOr archived={archived} onBack={back}>
               <ProjectOnboardingCard card={onboarding} />
               <Composer
-                running={running}
-                onSend={send}
-                onStop={stop}
-                upload={actions.upload}
+                {...controls}
                 attachmentScope={attachmentScope}
-                picker={<ModelPicker providers={providers} route={picked.route} switching={started} onChange={picked.change} onOpenChange={onOpenChange} />}
                 queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onRewind={queue.rewind} onSteerNow={queue.steerNow} />}
-                meter={<ContextMeter key={opened} context={context} activeCompact={activeCompact} running={running} onCompact={compact} threadUsage={threadUsage} onOpenUsage={openUsageBurn} handover={fresh.meter} />}
                 locked={locked}
                 onContent={setTyping}
-                chat={opened}
                 openedBySend={openedBySend}
-                savedDraft={savedDraft}
-                onDraft={draft.change}
-                transfer={draft.transfer}
-                history={history.messages}
-                editing={editing.shown}
-                onCancelEdit={editing.cancel}
                 rewound={rewound}
                 onUnsent={giveBack}
-                {...steeringOf(providers, picked.route.runner)}
-                mentionSource={mentionSource}
-                slash={slash}
-                onEscape={cards.close}
                 diffChips={{ chips: pendingDiff.chips, onRemove: pendingDiff.remove, onClear: pendingDiff.clear }}
-                cards={
-                  <>
-                    {fresh.card}
-                    <ComposerCards
-                      cards={cards}
-                      projectId={projectId}
-                      context={statusContext}
-                      threadUsage={threadUsage}
-                      running={running}
-                      providers={providers}
-                      route={picked.route}
-                      opened={opened}
-                      compact={compact}
-                      compacting={compactHeld}
-                      workflows={workflows}
-                      abTestPicker={abTestPicker}
-                      onProvidersOpen={onOpenChange}
-                    />
-                  </>
-                }
               />
             </ArchivedOr>
           </>
@@ -302,102 +212,6 @@ function useLeadOnboarding(
     remember(sessionId, text);
   };
   return useProjectOnboarding(projectId, empty, deliver, fail);
-}
-
-const ignore = (): void => undefined;
-
-/**
- * What the composer keeps of the open chat: its draft, saved as the owner types and given back once read; the messages they sent, for Up and
- * Down; its context use, from the latest turn that reported one (else as the chat was read); and Compact on it.
- */
-/** Whose tool a steer goes to (the chat's own route's), and whether it joins the reply rather than interrupting it. */
-function steeringOf(providers: readonly Provider[], runner: string): { readonly provider?: string; readonly canSteer: boolean } {
-  const active = providers.find((provider) => provider.runner === runner);
-  return active === undefined ? { canSteer: false } : { provider: active.label, canSteer: active.steer === true };
-}
-
-function useComposerChat(
-  socket: RelaySocket,
-  projectId: string,
-  opened: SessionId | null,
-  { item, route }: ReturnType<typeof useLeadRoute>,
-  stream: ReturnType<typeof useChatItems>,
-  fail: (failure: unknown) => void,
-  clearError: () => void,
-  locked: boolean,
-) {
-  const { turns, compacted } = stream;
-  const draft = useDraftSaver(socket, projectId, opened, locked ? ignore : fail, item);
-  const history = useSentHistory(socket, projectId, opened, fail);
-  const read = item === null ? null : item.context;
-  const context = useMemo(() => latestContext(turns, read, compacted), [turns, read, compacted]);
-  const readUsage = item === null ? undefined : item.threadUsage;
-  const threadUsage = useMemo(() => mergeThreadUsage(readUsage, turns), [turns, readUsage]);
-  const { activeCompact, feed, start: startCompact } = useCompaction(socket, projectId, opened, route, stream);
-  const compact = async () => {
-    if (opened === null) return;
-    clearError();
-    await startCompact(opened).catch(fail);
-  };
-  const savedDraft = item === null ? null : item.draftText;
-  // until the open chat's saved draft is read, text put in the box would replace it
-  return { draft, savedDraft, hydrated: opened === null || savedDraft !== null, history, context, statusContext: typeof context === 'string' ? null : context, activeCompact, compactHeld: activeCompact || locked, feed, threadUsage, compact, startCompact };
-}
-
-/** Whether the server's compaction past ordinal `since` is in: it may already have settled (or failed) by the time it is drawn. */
-function compactionArrived({ activeCompact, compacted, items }: ReturnType<typeof useChatItems>, since: number): boolean {
-  return activeCompact || (compacted?.ordinal ?? 0) > since || items.some((row) => row.kind === 'model_switch' && row.reason === 'compacted' && row.ordinal > since);
-}
-
-/**
- * Compacting the open chat, shown at once: a stand-in pending divider ends the feed until the server's own item arrives,
- * the call fails or the chat changes. A feed moved back is returned to its newest end, where the divider is.
- */
-function useCompaction(socket: RelaySocket, projectId: string, opened: SessionId | null, route: LeadRoute, stream: ReturnType<typeof useChatItems>) {
-  const { items, newest, hasGapAfter, showLatest } = stream;
-  const [pending, setPending] = useState<{ readonly chat: SessionId; readonly since: number; readonly item: ModelSwitchItem } | null>(null);
-  const arrived = pending !== null && compactionArrived(stream, pending.since);
-  if (pending !== null && (pending.chat !== opened || arrived)) setPending(null);
-  const waiting = pending !== null && pending.chat === opened && !arrived ? pending.item : null;
-  const feed = useMemo(() => (waiting === null || hasGapAfter ? items : [...items, waiting]), [items, waiting, hasGapAfter]);
-  const start = async (chat: SessionId): Promise<void> => {
-    if (waiting !== null) return;
-    const since = newest?.ordinal ?? 0;
-    const mine = {
-      chat,
-      since,
-      item: {
-        kind: 'model_switch', id: -1, ordinal: since + 1, turnId: null, at: Date.now(), streaming: true, reason: 'compacted', status: 'pending',
-        fromRunner: route.runner, fromModel: route.model, toRunner: route.runner, toModel: route.model,
-      } satisfies ModelSwitchItem,
-    };
-    setPending(mine);
-    showLatest();
-    try {
-      await socket.call('chat.compact', { sessionId: chat }, projectId);
-    } catch (failure) {
-      setPending((now) => (now === mine ? null : now));
-      throw failure;
-    }
-  };
-  return { activeCompact: stream.activeCompact || waiting !== null, feed, start };
-}
-
-/**
- * The owner's last message of chat `opened` being edited in the composer, until it is sent or cancelled, the chat changes
- * or its turn is replaced (retried), so a send never edits a turn the engine no longer takes.
- */
-function useEditing(opened: SessionId | null, turns: ReadonlyMap<number, TurnMeta>) {
-  const [editing, setEditing] = useState<(EditingMessage & { readonly chat: SessionId; readonly turnId: number }) | null>(null);
-  if (editing !== null && (editing.chat !== opened || turns.get(editing.turnId)?.replacedKind != null)) setEditing(null);
-  const start = useCallback(
-    (turnId: number, prompt: { readonly text: string; readonly attachments: readonly string[]; readonly mentions?: readonly Mention[] }) => {
-      if (opened !== null) setEditing({ chat: opened, turnId, text: prompt.text, attachments: prompt.attachments, mentions: prompt.mentions ?? [] });
-    },
-    [opened],
-  );
-  const cancel = useCallback(() => setEditing(null), []);
-  return { shown: editing?.chat === opened ? editing : null, start, cancel };
 }
 
 function subscribeVisibility(onChange: () => void): () => void {
@@ -584,27 +398,6 @@ function ChatAlert({ surface, onReconnect }: { readonly surface: RenderedSurface
   );
 }
 
-/** What the feed's cards do in this chat; the same object while the chat is the same, so rows are not redrawn. */
-function useChatActions(socket: RelaySocket, projectId: string, sessionId: SessionId | null, setRoute: (change: (route: LeadRoute) => LeadRoute) => void): ChatActions {
-  const upload = useCallback((file: File) => uploadFile(projectId, file), [projectId]);
-  return useMemo<ChatActions>(() => {
-    const open = (): SessionId => {
-      if (sessionId === null) throw ownProblem('This chat has not started yet');
-      return sessionId;
-    };
-    return {
-      ...feedReads(socket, projectId, sessionId),
-      upload,
-      answer: (answers, cardIds) => socket.call('chat.send', { kind: 'answer', sessionId: open(), answers: { ...answers }, ...(cardIds === undefined ? {} : { cardIds }) }, projectId),
-      release: (milestoneId) => socket.call('release.decide', { milestoneId, decision: 'go' }, projectId),
-      move: async (to) => {
-        await socket.call('chat.update', { set: 'move', sessionId: open(), runner: to.runner, model: to.model }, projectId);
-        setRoute((route) => ({ ...route, ...to }));
-      },
-    };
-  }, [socket, projectId, sessionId, upload, setRoute]);
-}
-
 /** What the feed's release cards do: decide, retry and set the version as the Releases screen does, and go to it; the same object while the project is the same. */
 function useReleaseActions(socket: RelaySocket, projectId: string): ReleaseActions {
   return useMemo<ReleaseActions>(
@@ -618,120 +411,10 @@ function useReleaseActions(socket: RelaySocket, projectId: string): ReleaseActio
   );
 }
 
-/**
- * The cards a command opens above the composer: one `/btw` answer (a new question stops the one still being answered),
- * the `/status` and `/usage` summaries and the `/abtest` picker, each until dismissed. Closing an answer still being written stops it; one finished is left
- * as it ended.
- */
-function useComposerCards(socket: RelaySocket, projectId: string, fail: (failure: unknown) => void) {
-  const [btw, setBtw] = useState<BtwQuestion | null>(null);
-  const [status, setStatus] = useState(false);
-  const [usage, setUsage] = useState(false);
-  // the picker is keyed by how often it was opened, so `/abtest` again starts it over with its new mentions
-  const [abTest, setAbTest] = useState<{ readonly opened: number; readonly mentioned: readonly SliceId[] } | null>(null);
-  const answer = useBtwAnswer(projectId, btw?.sessionId ?? null);
-  const stopBtw = () => {
-    if (btw !== null) socket.call('chat.end', { how: 'stop', sessionId: btw.sessionId }, projectId).catch(fail);
-  };
-  const closeBtw = () => {
-    if (answer.answering) stopBtw();
-    setBtw(null);
-  };
-  return {
-    btw,
-    answer,
-    status,
-    usage,
-    stopBtw,
-    closeBtw,
-    askBtw: async (sessionId: SessionId, question: string) => {
-      const { btwSessionId } = await socket.call('chat.btw', { sessionId, question }, projectId);
-      const next = { sessionId: btwSessionId, question, parent: sessionId };
-      if (answer.answering) stopBtw();
-      setBtw(next);
-    },
-    showStatus: () => setStatus(true),
-    closeStatus: () => setStatus(false),
-    showUsage: () => setUsage(true),
-    closeUsage: () => setUsage(false),
-    abTest,
-    openAbTest: (mentioned: readonly SliceId[]) => setAbTest((now) => ({ opened: (now?.opened ?? 0) + 1, mentioned })),
-    closeAbTest: () => setAbTest(null),
-    close: () => {
-      setStatus(false);
-      setUsage(false);
-      setAbTest(null);
-      closeBtw();
-    },
-  };
-}
-
-type ComposerCardsProps = Omit<ComponentProps<typeof StatusCard>, 'onDismiss' | 'onCompact'> & {
-  readonly cards: ReturnType<typeof useComposerCards>;
-  readonly opened: SessionId | null;
-  readonly compact: () => Promise<unknown>;
-  readonly threadUsage: ThreadUsage | undefined;
-  readonly workflows: readonly Workflow[] | null;
-  readonly abTestPicker: ReturnType<typeof useAbTestPicker>;
-  /** A model picker in a card was opened or closed. */
-  readonly onProvidersOpen: (open: boolean) => void;
-};
-
-const openUsageBurn = () => openSettings('subscriptions', 'usage');
-
-/** Above the composer: the `/btw` answer, the `/status` summary (with Quick Compact once a chat is open) and the `/abtest` picker, each while open. */
-function ComposerCards({ cards, opened, compact, threadUsage, workflows, abTestPicker, onProvidersOpen, ...status }: ComposerCardsProps) {
-  return (
-    <>
-      {cards.abTest !== null && (
-        <AbTestPickerCard
-          key={cards.abTest.opened}
-          workflows={workflows}
-          providers={status.providers}
-          onPickerOpenChange={onProvidersOpen}
-          mentioned={cards.abTest.mentioned}
-          loadCandidates={abTestPicker.loadCandidates}
-          onStart={abTestPicker.start}
-          onDismiss={cards.closeAbTest}
-        />
-      )}
-      {cards.btw !== null && <BtwCard key={cards.btw.sessionId} btw={cards.btw} answer={cards.answer} onRetry={cards.askBtw} onStop={cards.stopBtw} onDismiss={cards.closeBtw} />}
-      {cards.status && <StatusCard {...status} onCompact={opened === null ? null : compact} onDismiss={cards.closeStatus} />}
-      {cards.usage && <UsageCard threadUsage={threadUsage} onOpenUsage={openUsageBurn} onDismiss={cards.closeUsage} />}
-    </>
-  );
-}
-
 /** The workflows in effect for the project (the host's, with its own overrides and additions); null until read. */
 function useProjectWorkflows(projectId: string): readonly Workflow[] | null {
   const read = useLastReady(useView(useMemo(() => ({ name: 'projectWorkflows', projectId }) as const, [projectId])));
   return useMemo(() => read?.workflows.map(({ workflow }) => workflow) ?? null, [read]);
-}
-
-/** The thinking workflows as `/workflow` offers them. */
-const playbooksOf = (workflows: readonly Workflow[] | null): readonly Playbook[] | null =>
-  workflows?.flatMap((workflow) => {
-    if (workflow.kind !== 'thinking') return [];
-    const steps = workflow.steps.filter((step) => step.enabled);
-    return [{ slug: workflow.slug, title: workflow.title, kind: workflow.kind, steps: steps.length, description: steps.map((step) => step.step_name).join(' → ') }];
-  }) ?? null;
-
-/** What the `/abtest` picker reads and does in this project: the slices a workflow step can replay, and starting a replay into the chat (opening it, if new). */
-function useAbTestPicker(socket: RelaySocket, projectId: string, sessionFor: () => Promise<SessionId>, close: () => void) {
-  const loadCandidates = useCallback(
-    async (workflowSlug: string, stepName: AbTestStart['stepName']) => {
-      const answer = await socket.call('pipeline.abTest', { op: 'candidates', workflowSlug, stepName }, projectId);
-      if (answer.op !== 'candidates') throw ownProblem('Unexpected answer to the slices that can be replayed');
-      return answer.slices;
-    },
-    [socket, projectId],
-  );
-  const start = async (replay: AbTestStart) => {
-    const sessionId = await sessionFor();
-    await socket.call('pipeline.abTest', { op: 'start', ...replay, sessionId, initiatedBy: 'owner' }, projectId);
-    close();
-  };
-  return { loadCandidates, start };
 }
 
 // The notice is clipped. Read the named run even when it has fallen off the recent list.
@@ -759,76 +442,6 @@ async function originalPlaybook(socket: RelaySocket, projectId: string, runId: R
   } finally {
     socket.unsubscribeView(sub);
   }
-}
-
-async function runWorkflow(socket: RelaySocket, projectId: string, sessionFor: SlashRuns['sessionFor'], slug: string, objective: string) {
-  const sessionId = await sessionFor();
-  return socket.call('pipeline.runWorkflow', { slug, objective, sessionId, initiatedBy: 'owner' }, projectId);
-}
-
-interface SlashRuns {
-  readonly before: () => void;
-  readonly sessionFor: () => Promise<SessionId>;
-  readonly askHandover: () => void;
-  /** Compacts chat `sessionId`, showing its divider at once. */
-  readonly compact: (sessionId: SessionId) => Promise<void>;
-  readonly fail: (failure: unknown) => void;
-}
-
-/**
- * The `/` commands in this chat: a playbook run once on its brief into the chat (opening it, if new), the A/B test
- * picker, a side question, the status card, Compact, the Preview screen and a new chat. A failure is shown, and keeps the command in the box.
- */
-function useSlashSource(
-  socket: RelaySocket,
-  projectId: string,
-  opened: SessionId | null,
-  cards: ReturnType<typeof useComposerCards>,
-  workflows: readonly Workflow[] | null,
-  runs: SlashRuns,
-): SlashSource {
-  const playbooks = useMemo(() => playbooksOf(workflows), [workflows]);
-  const started = (what: string): SessionId => {
-    if (opened === null) throw ownProblem(`This chat has not started yet: ${what}`);
-    return opened;
-  };
-  const run = async (command: SlashCommand, mentions: readonly Mention[]): Promise<void> => {
-    runs.before();
-    try {
-      switch (command.name) {
-        case 'workflow': {
-          await runWorkflow(socket, projectId, runs.sessionFor, command.slug, withReferences(command.objective, mentions));
-          return;
-        }
-        case 'abtest':
-          cards.openAbTest(mentions.flatMap((mention) => (mention.kind === 'slice' ? [mention.sliceId] : [])));
-          return;
-        case 'btw': {
-          const sessionId = started('/btw asks about its conversation');
-          await cards.askBtw(sessionId, command.question);
-          return;
-        }
-        case 'compact':
-          await runs.compact(started('there is nothing to compact'));
-          return;
-        case 'status':
-          cards.showStatus();
-          return;
-        case 'usage':
-          cards.showUsage();
-          return;
-        case 'preview':
-          navigate(projectHref(projectId, 'preview'));
-          return;
-        case 'new':
-          runs.askHandover();
-      }
-    } catch (failure) {
-      runs.fail(failure);
-      throw failure;
-    }
-  };
-  return { playbooks, run };
 }
 
 /** Shared slice and Roadmap navigation for feed cards and the rail. */
@@ -895,7 +508,7 @@ function useArchitectureReview(projectId: string, items: readonly ChatItem[]): A
  * once the step moves on to another attempt's session (or its card leaves the items shown), it stays as it was opened, a
  * running attempt then read as failed, since only a failed one is retried.
  */
-function usePlaybookSteps(socket: RelaySocket, projectId: string, items: readonly ChatItem[], sessionFor: SlashRuns['sessionFor']) {
+function usePlaybookSteps(socket: RelaySocket, projectId: string, items: readonly ChatItem[], sessionFor: () => Promise<SessionId>) {
   const session = useRef(sessionFor);
   useEffect(() => { session.current = sessionFor; }, [sessionFor]);
   const [opened, setOpened] = useState<OpenedStep | null>(null);
@@ -960,30 +573,6 @@ function useAbTestTrials(socket: RelaySocket, projectId: string, items: readonly
   }, [opened, items]);
   const close = useCallback(() => setOpened(null), []);
   return { actions, watched, close };
-}
-
-/**
- * Retry and Edit on the open chat's newest exchange: Retry runs its turn again (leaving any edit, whose turn it replaces);
- * Edit puts its message in the composer.
- */
-function useTurnActions(
-  socket: RelaySocket,
-  projectId: string,
-  sessionId: SessionId | null,
-  editing: Pick<ReturnType<typeof useEditing>, 'start' | 'cancel'>,
-  fail: (failure: unknown) => void,
-  clearError: () => void,
-): TurnActions | null {
-  const { start, cancel } = editing;
-  return useMemo(() => {
-    if (sessionId === null) return null;
-    const retry = (turnId: number) => {
-      clearError();
-      cancel();
-      socket.call('chat.retry', { sessionId, turnId }, projectId).catch(fail);
-    };
-    return { retry, edit: start };
-  }, [socket, projectId, sessionId, start, cancel, fail, clearError]);
 }
 
 /** The open chat's search bar, while search is open. */

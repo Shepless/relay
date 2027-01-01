@@ -1399,6 +1399,7 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   expect(callOf('global.subscriptions.change')).toMatchObject({ call: { input: { op: 'refreshUsage', force: true } } });
   act(() => void document.querySelector('section[aria-label="Usage"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
   expect(document.querySelector('section[aria-label="Usage"]')).toBeNull();
+  expect(callOf('chat.open')).toBeUndefined();
   await press(type('/preview'));
   expect(window.location.hash).toBe('#/p/p-a/preview');
   window.location.hash = '';

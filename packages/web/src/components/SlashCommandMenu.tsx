@@ -23,6 +23,7 @@ export interface Playbook {
 
 /** What the `/` commands run on: the playbooks `/workflow` offers (null until read) and the screen that runs a command. */
 export interface SlashSource {
+  readonly supports?: (name: SlashCommandName) => boolean;
   readonly playbooks: readonly Playbook[] | null;
   /** Runs a command read from the box, with the roadmap items it still `@`-names; the box is cleared once it resolves, and kept if it fails. */
   readonly run: (command: SlashCommand, mentions: readonly Mention[]) => Promise<unknown>;
@@ -35,9 +36,9 @@ type Option =
 
 const NO_OPTIONS: readonly Option[] = [];
 
-function optionsOf(trigger: SlashTrigger | null, playbooks: readonly Playbook[] | null, running: boolean): readonly Option[] {
+function optionsOf(trigger: SlashTrigger | null, playbooks: readonly Playbook[] | null, running: boolean, supports: SlashSource['supports']): readonly Option[] {
   if (trigger === null) return NO_OPTIONS;
-  if (trigger.kind === 'command') return commandsMatching(trigger.query).map((spec) => ({ kind: 'command', spec, disabled: running && 'busy' in spec ? spec.busy : null }));
+  if (trigger.kind === 'command') return commandsMatching(trigger.query).filter(spec => supports?.(spec.name) !== false).map((spec) => ({ kind: 'command', spec, disabled: running && 'busy' in spec ? spec.busy : null }));
   const query = trigger.query.toLowerCase();
   return (playbooks ?? []).filter((playbook) => playbook.slug.startsWith(query) || playbook.title.toLowerCase().includes(query)).map((playbook) => ({ kind: 'playbook', playbook }));
 }
@@ -74,7 +75,8 @@ function menuAction(event: KeyboardEvent, trigger: SlashTrigger, options: readon
 
 /** The trigger under the caret, unless Escape closed the menu for it; a new trigger opens it again. */
 function useOpenTrigger(source: SlashSource | undefined, text: string, caret: number) {
-  const typed = source === undefined ? null : slashTrigger(text, caret);
+  const trigger = source === undefined ? null : slashTrigger(text, caret);
+  const typed = trigger?.kind === 'playbook' && source?.supports?.('workflow') === false ? null : trigger;
   const key = typed === null ? null : `${typed.kind}:${typed.kind === 'playbook' ? typed.from : 0}`;
   const [dismissed, setDismissed] = useState<string | null>(null);
   if (key === null && dismissed !== null) setDismissed(null);
@@ -93,7 +95,7 @@ const comboboxAria = (ids: ReturnType<typeof useMenuIds>, index: number) =>
 export function useSlashMenu(source: SlashSource | undefined, text: string, caret: number, running: boolean) {
   const { trigger, dismiss } = useOpenTrigger(source, text, caret);
   const playbooks = source?.playbooks ?? null;
-  const options = optionsOf(trigger, playbooks, running);
+  const options = optionsOf(trigger, playbooks, running, source?.supports);
   // the list as the keys see it: a new one (other rows, or a row enabled or disabled) starts on its first usable row
   const list = trigger === null ? '' : `${trigger.kind}:${trigger.query}:${running}:${options.length}`;
   const [active, setActive] = useState<{ readonly of: string; readonly index: number }>({ of: '', index: 0 });
