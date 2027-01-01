@@ -411,6 +411,35 @@
 }
 
 /*
+ * The message a jump landed on: a flared shadow and soft tint, laid over it and faded once. Only the layer's opacity
+ * moves. Reduced motion holds it still until ChatFeed removes it.
+ */
+@keyframes jump-pulse {
+  0% { opacity: 0; }
+  15% { opacity: 1; }
+  55% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.jump-pulse {
+  position: relative;
+}
+.jump-pulse::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 35%, transparent), 0 0 18px 3px color-mix(in srgb, var(--primary) 28%, transparent);
+  animation: jump-pulse 2s ease-out forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .jump-pulse::after {
+    animation: none;
+  }
+}
+
+/*
  * StepRunner right-edge dock swap (M1), S1StepTrack connector sweep and check spring (T1),
  * and ReturnArrow draw-in plus active-only dash drift (A2). No `var()` inside keyframes.
  */

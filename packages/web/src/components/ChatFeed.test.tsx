@@ -168,6 +168,22 @@ test('a jump centers the requested card or message inside a long exchange', ({ o
   act(() => root.unmount());
 });
 
+test('the jumped-to message stays highlighted only for its pulse, and again on a new jump', ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const items = [owner(1, 'Plan'), answer(2, 'Done.')];
+  const lit = () => document.querySelector('[data-highlighted]');
+  const root = render(items, undefined, undefined, { jump: { itemId: 2 } });
+  expect(lit()?.getAttribute('data-item-id')).toBe('2');
+  act(() => vi.advanceTimersByTime(1999));
+  expect(lit()).not.toBeNull();
+  act(() => vi.advanceTimersByTime(1));
+  expect(lit()).toBeNull();
+  render(items, undefined, root, { jump: { itemId: 2 } });
+  expect(lit()).not.toBeNull();
+  act(() => root.unmount());
+});
+
 test('card answers pair each question with its answer and files above the reply without Edit or Retry', () => {
   const prompt: ChatItem = {
     kind: 'user_message', ...base(1), source: 'owner', text: 'Answer: raw payload', attachments: [],

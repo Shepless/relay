@@ -120,7 +120,7 @@ interface FeedProps {
   readonly abTest?: AbTestActions | null;
   /** Cancelling a background Architecture review and opening Architecture from its card; without them, its card only shows the review. */
   readonly architecture?: ArchitectureReviewActions | null;
-  /** The message a search last went to: scrolled to the middle of the feed and ringed. */
+  /** The message a search or Inbox card last went to: scrolled to the middle of the feed and pulsed once. */
   readonly jump?: FeedJump | null;
   /** Each turn's roadmap changes as one live card, and slices opened live; without it, neither is drawn. */
   readonly roadmap?: RoadmapOpens | null;
@@ -461,16 +461,26 @@ function useJumpScroll(
     let frame = requestAnimationFrame(align);
     return () => cancelAnimationFrame(frame);
   }, [jump, itemId, index, leading, list, feed]);
+  // The pulse is lit from the moment a jump finds its message and goes out on its own; a new jump lights it again.
+  const pulse = useMemo(() => ({ jump, itemId }), [jump, itemId]);
+  const [faded, setFaded] = useState<typeof pulse | null>(null);
+  useEffect(() => {
+    if (pulse.itemId === null) return;
+    const timer = setTimeout(() => setFaded(pulse), JUMP_PULSE_MS);
+    return () => clearTimeout(timer);
+  }, [pulse]);
+  const lit = faded !== pulse;
   // Keep the selection with the feed so remounting a virtual row cannot undo a manual step change.
   const selected = useRef<FeedJump | null>(null);
   const target = useMemo(() => jump === null || itemId === null ? null : {
     itemId,
+    litId: lit ? itemId : null,
     claimStep() {
       if (selected.current === jump) return false;
       selected.current = jump;
       return true;
     },
-  }, [jump, itemId]);
+  }, [jump, itemId, lit]);
   return { index, target };
 }
 
@@ -677,7 +687,7 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
           onOpenAttachment={context.openAttachment}
           edited={edited}
           steered={prompt.steered === true}
-          highlighted={highlight?.itemId === prompt.id}
+          highlighted={highlight?.litId === prompt.id}
           onEdit={offers?.edit ?? null}
         />
       )}
@@ -826,7 +836,7 @@ function Prompt(props: PromptProps) {
       {annotation === null ? (
         <PromptBubble {...props} />
       ) : (
-        <AnnotationCard annotation={annotation} screenshot={docked} fileUrl={fileUrl} onOpenAttachment={onOpenAttachment} className={cn(highlighted && HIGHLIGHT)} />
+        <AnnotationCard annotation={annotation} screenshot={docked} fileUrl={fileUrl} onOpenAttachment={onOpenAttachment} className={cn(highlighted && cn('rounded-xl', HIGHLIGHT))} />
       )}
       {rest.length > 0 && <SentAttachments paths={rest} fileUrl={fileUrl} onOpen={onOpenAttachment} className="max-w-[85%] justify-end" />}
       {edited && <Badge>Edited</Badge>}
@@ -891,8 +901,9 @@ function MentionPill({ mention, label, roadmap }: { readonly mention: Mention; r
   );
 }
 
-/** The ring on the message a search went to. */
-const HIGHLIGHT = 'ring-2 ring-primary/60';
+/** The one-shot pulse on the message jumped to (`.jump-pulse` in tokens.css), and how long it stays lit. */
+const HIGHLIGHT = 'jump-pulse';
+const JUMP_PULSE_MS = 2000;
 
 /**
  * Breaks a long word (a URL, a path) anywhere rather than widening the feed. Only for plain text and cards: Markdown
@@ -942,7 +953,7 @@ function BackgroundEntry({ entry, context }: { readonly entry: Extract<ExchangeE
 
 /** One entry of an exchange; `live` only for the last entry of a live exchange, as the turn has moved past the others. */
 function Entry({ entry, live, highlight: target, inLiveCards, boundReleases, newestAnswer, context }: EntryProps) {
-  const highlight = target?.itemId ?? null;
+  const highlight = target?.litId ?? null;
   switch (entry.type) {
     case 'roadmap':
       return <RoadmapEntry readOnly={context.readOnly} items={entry.items} roadmap={context.roadmap} />;
@@ -1021,8 +1032,8 @@ function QuestionsEntry({ entry, target, context }: {
   readonly target: EntryProps['highlight'];
   readonly context: FeedContext;
 }) {
-  const highlight = target?.itemId ?? null;
-  const step = target === null ? -1 : entry.items.findIndex(item => item.id === highlight);
+  const highlight = target?.litId ?? null;
+  const step = target === null ? -1 : entry.items.findIndex(item => item.id === target.itemId);
   const stepJump = target && step >= 0 ? { step, claim: target.claimStep } : undefined;
   return (
     <CardFrame itemId={entry.items[step]?.id ?? entry.key} highlight={highlight}>
@@ -1033,7 +1044,7 @@ function QuestionsEntry({ entry, target, context }: {
 
 function AnswerFrame({ children, itemId, highlight }: { readonly children: ReactNode; readonly itemId: number; readonly highlight: number | null }) {
   const highlighted = itemId === highlight;
-  return <div data-item-id={itemId} data-highlighted={highlighted ? '' : undefined} className={cn('min-w-0 rounded-md break-words', highlighted && HIGHLIGHT)}>{children}</div>;
+  return <div data-item-id={itemId} data-highlighted={highlighted ? '' : undefined} className={cn('min-w-0 rounded-md break-words', highlighted && cn('-mx-2 -my-1.5 px-2 py-1.5', HIGHLIGHT))}>{children}</div>;
 }
 
 /**
