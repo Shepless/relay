@@ -1,12 +1,6 @@
-import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer } from 'vite';
 import { expect, test } from 'vitest';
+import { measureViewport } from '../../styles/measure-viewport';
 import { TooltipProvider } from '../../ui/tooltip';
 import { Banner } from './Extras';
 import { ToastRegion } from './ToastRegion';
@@ -43,32 +37,6 @@ test('390px viewport shows both multiline banners and both actionless urgent toa
       id: tone, title: tone, body: message, tone, at: 1,
     }))} onDismiss={() => undefined} />
   </TooltipProvider>);
-  const server = await createServer({
-    configFile: new URL('../../../vite.config.ts', import.meta.url).pathname,
-    server: { middlewareMode: true, ws: false, watch: null },
-    optimizeDeps: { noDiscovery: true },
-  });
-  const css = await server.transformRequest('/src/styles/tokens.css?direct').finally(() => server.close());
-  if (!css) throw new Error('Missing web styles');
-  const dir = await mkdtemp(join(tmpdir(), 'relay-mobile-'));
-  try {
-    const page = join(dir, 'test.html');
-    const phone = `<!doctype html><style>${css.code}</style>${content}<script>
-      parent.document.body.textContent = JSON.stringify((${measure.toString()})());
-    </script>`;
-    await writeFile(page, `<!doctype html><iframe width="390" height="844"></iframe>
-      <script>document.querySelector('iframe').srcdoc = ${JSON.stringify(phone).replaceAll('<', '\\u003c')}</script>`);
-    const { stdout } = await promisify(execFile)(process.env['CHROME_BIN'] ?? 'chromium', [
-      '--headless', '--disable-gpu', '--force-prefers-reduced-motion', '--dump-dom',
-      // Linux workers may lack sandbox support. This browser only loads the local test fixture.
-      ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
-      `--user-data-dir=${dir}`, pathToFileURL(page).href,
-    ], { timeout: 8000 });
-    expect(stdout).toContain(JSON.stringify({ width: 390, banners: [true, true], toasts: [true, true] }));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') context.skip('Set CHROME_BIN to run the phone viewport test');
-    throw error;
-  } finally {
-    await rm(dir, { recursive: true, force: true, maxRetries: 2 });
-  }
+  const output = await measureViewport(context, content, 390, 844, measure);
+  expect(output).toContain(JSON.stringify({ width: 390, banners: [true, true], toasts: [true, true] }));
 });

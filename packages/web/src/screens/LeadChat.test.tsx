@@ -7,6 +7,7 @@ import { setPendingLeadDraft } from '../components/lead-draft-handoff';
 import { inboxHref } from '../components/inbox-model';
 import { AppShell } from '../layouts/AppShell';
 import { navigate, parseHash, projectHref } from '../layouts/nav';
+import { measureViewport } from '../styles/measure-viewport';
 import type { FrameScheduler } from '../transport/raf-batcher';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
@@ -523,6 +524,20 @@ test('on a phone a playbook run in the Agents sheet closes it and opens the play
   feedPlaybook(screen);
   expect(playbookSheet()?.textContent).toContain('Find the best launch week');
   act(() => screen.root.unmount());
+});
+test('the collapsed inspector lines up with Search and Inbox on desktop', async (context) => {
+  screenWidth(true);
+  const screen = renderLeadChat(true);
+  try {
+    await openChat(screen);
+    act(() => button('Collapse inspector').click());
+    const output = await measureViewport(context, document.body.innerHTML, 1440, 900, () =>
+      ['Search this chat', 'Inbox', 'Show inspector'].map(label => {
+        const { top, height } = document.querySelector(`button[aria-label="${label}"]`)!.getBoundingClientRect();
+        return [top, height];
+      }));
+    expect(output).toContain(JSON.stringify([[12, 28], [12, 28], [12, 28]]));
+  } finally { act(() => screen.root.unmount()); }
 });
 test('desktop keeps one global Inbox beside Search when the rail collapses and reopens', async () => {
   screenWidth(true);

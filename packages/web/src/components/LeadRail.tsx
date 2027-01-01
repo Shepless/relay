@@ -169,7 +169,7 @@ function ResizableRail({ header, panel }: { header: ReactNode; panel: ReactNode 
     </div>
   );
   if (collapsed) return (
-    <div className="p-2">
+    <div className="flex h-13 items-center px-2">
       <IconButton variant="toolbar" size="sm" icon="panel-right" label="Show inspector" onClick={() => setCollapsed(false)} />
     </div>
   );
