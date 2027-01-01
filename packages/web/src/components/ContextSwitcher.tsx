@@ -182,7 +182,7 @@ function SearchSegment({ phone, disabled, onClick }: { readonly phone: boolean; 
         'flex shrink-0 cursor-pointer items-center gap-[5px] rounded-r-md text-muted-foreground transition-colors hover:bg-hairline hover:text-foreground',
         'touch-target disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-muted-foreground',
         FOCUS_INSET,
-        phone ? 'h-11 w-11 justify-center px-0' : 'h-8 px-[7px]',
+        phone ? 'h-9 w-11 justify-center px-0' : 'h-8 px-[7px]',
       )}
     >
       <Icon name="search" size={phone ? 16 : 14} />
@@ -233,7 +233,7 @@ export function ContextSwitcher({ choices, attention, projectId, title, onNaviga
           data-slot="context-switcher-strip"
           className={cn(
             'flex min-w-0 flex-1 items-stretch rounded-md bg-track ring-1 ring-inset ring-edge',
-            phone ? 'h-11' : 'h-8',
+            phone ? 'h-9' : 'h-8',
           )}
         >
           <PopoverTrigger asChild>
@@ -245,7 +245,7 @@ export function ContextSwitcher({ choices, attention, projectId, title, onNaviga
                 'flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-l-md pr-1.5 pl-[9px] text-left font-semibold text-foreground transition-colors hover:bg-hairline aria-expanded:bg-hairline',
                 'touch-target',
                 FOCUS_INSET,
-                phone ? 'h-11 text-[15px]' : 'h-8 text-sm',
+                phone ? 'h-9 text-[15px]' : 'h-8 text-sm',
               )}
             >
               <TriggerTile choices={choices} projectId={projectId} title={title} />

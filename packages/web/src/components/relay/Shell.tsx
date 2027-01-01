@@ -116,10 +116,10 @@ export function NavDrawer({ open, onOpenChange, header, groups, headings, active
       <SheetContent ref={swipe.contentRef} {...swipe.dragProps} side="left" aria-describedby={undefined} className={cn('flex-row gap-0 px-0 pt-0 touch-pan-y', SURFACE)}>
         <SheetTitle className="sr-only">Navigation</SheetTitle>
         <div data-slot="sheet-inner" className="flex min-w-0 flex-1 flex-col">
-          <div className="header-surface gap-1 px-2.5">
+          <div className="header-surface gap-1.5 px-2.5">
             <div className="min-w-0 flex-1">{header}</div>
             <SheetClose asChild>
-              <IconButton icon="x" label="Close navigation" size="md" className="h-11 w-11" />
+              <IconButton icon="x" label="Close navigation" className="size-9" />
             </SheetClose>
           </div>
           <nav aria-label="Navigation" className={PAGES}>
