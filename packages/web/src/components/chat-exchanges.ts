@@ -49,11 +49,13 @@ type NoticeItem = Of<'notice'>;
 
 /**
  * What a turn showed or kept, as the engine's `turn_artifact` notice carries it (JSON): a file shown at its line, a
- * Living Doc, report, design, Visual QA screenshot or upload kept in the records folder, or a knowledge proposal waiting for the owner.
+ * Living Doc, report, design, Visual QA screenshot or upload kept in the records folder, a Prototype Lead launched, or a
+ * knowledge proposal waiting for the owner.
  */
 export type TurnArtifact =
   | { readonly type: 'file'; readonly path: string; readonly line: number | null }
   | { readonly type: RecordType; readonly title: string; readonly path: string }
+  | { readonly type: 'prototype'; readonly sessionId: SessionId; readonly title: string; readonly branch: string }
   /** `answered`: how the owner answered it, as its notice's state says (kept on the server); null while it waits. */
   | { readonly type: 'proposal'; readonly id: string; readonly pack: string; readonly file: string; readonly summary: string; readonly answered: ProposalAnswer | null };
 
@@ -161,7 +163,12 @@ function artifactFrom(raw: Record<string, unknown>, state: string | null): TurnA
   const { type, path, title, line } = raw;
   if (type === 'file') return str(path) ? { type, path, line: typeof line === 'number' ? line : null } : null;
   if (isRecordType(type)) return str(path) && str(title) ? { type, title, path } : null;
+  if (type === 'prototype') return prototypeFrom(raw);
   return type === 'proposal' ? proposalFrom(raw, state) : null;
+}
+
+function prototypeFrom({ sessionId, title, branch }: Record<string, unknown>): TurnArtifact | null {
+  return str(sessionId) && isId('session', sessionId) && str(title) && str(branch) ? { type: 'prototype', sessionId, title, branch } : null;
 }
 
 /** A proposal notice's fields, answered as its notice's `state` says; null when its id, pack or file is missing. */

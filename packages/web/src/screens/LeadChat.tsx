@@ -6,7 +6,7 @@ import { ShellInbox } from '../layouts/AppShell';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep } from '../components/chat-exchanges';
 import type { AbTestActions } from '../components/AbTestCard';
-import { runWorkflow, useChatControls, useComposerChat, useSessionRoute } from '../components/chat-session-controller';
+import { runWorkflow, useChatControls, useChatReadCursor, useComposerChat, useSessionRoute } from '../components/chat-session-controller';
 import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver';
 import { isHandingOver, useLeadHandover } from '../components/LeadHandover';
 import { ArchivedChatBar } from '../components/LeadHandoverCard';
@@ -68,7 +68,8 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   useMessagePosition(projectId, 'lead', thread.known, (ordinal) => {
     if (opened !== null) messageJump.openMessage(opened, ordinal);
   });
-  useWatchPresence(socket, projectId, thread, stream, fail);
+  const inboxPanel = useLeadPanel(projectId).tab === 'inbox';
+  useChatReadCursor(socket, projectId, opened, stream, { visible: !inboxPanel, unread: thread.summary?.unread === true }, fail);
 
   const onboarding = useLeadOnboarding(socket, projectId, thread, stream, sessionFor, history.add, fail);
 
@@ -211,44 +212,6 @@ function useLeadOnboarding(
     remember(sessionId, text);
   };
   return useProjectOnboarding(projectId, empty, deliver, fail);
-}
-
-function subscribeVisibility(onChange: () => void): () => void {
-  document.addEventListener('visibilitychange', onChange);
-  return () => document.removeEventListener('visibilitychange', onChange);
-}
-const tabVisible = (): boolean => document.visibilityState === 'visible';
-const isOpen = (status: string): boolean => status === 'open';
-
-/**
- * Watch the open chat while this tab is visible and no Inbox sheet covers it.
- * An unread chat watched is marked read up to the newest item received, so a
- * reply still on its way stays unread; the server only ever moves it forward.
- */
-function useWatchPresence(
-  socket: RelaySocket,
-  projectId: string,
-  { opened, summary }: ReturnType<typeof useLeadThread>,
-  { caughtUp, newest }: ReturnType<typeof useChatItems>,
-  fail: (failure: unknown) => void,
-) {
-  const panel = useLeadPanel(projectId);
-  const unread = summary?.unread === true;
-  const received = caughtUp ? newest?.ordinal : undefined;
-  const tabShown = useSyncExternalStore(subscribeVisibility, tabVisible, () => true);
-  const visible = !useContext(ShellInbox).open && tabShown && panel.tab !== 'inbox';
-  const online = useStore(socket.connection, isOpen);
-  useEffect(() => {
-    socket.setWatching(visible ? projectId : null, visible ? opened : null);
-  }, [socket, projectId, opened, visible]);
-  useEffect(() => () => socket.setWatching(null, null), [socket]);
-  // offline, the read waits for the reconnect, which runs this again; a read lost to a dropped connection is no error to show
-  useEffect(() => {
-    if (!online || !visible || !unread || opened === null || received === undefined) return;
-    socket.call('chat.update', { set: 'read', sessionId: opened, upToOrdinal: received }, projectId).catch((failure: unknown) => {
-      if (socket.connection.get() === 'open') fail(failure);
-    });
-  }, [socket, projectId, opened, online, visible, unread, received, fail]);
 }
 
 /**
@@ -464,11 +427,12 @@ function useShownRun(projectId: string) {
   return { shown, open: setShown, close };
 }
 
-/** A turn card's reports and designs, opened from the project's records folder. */
+/** A turn card's reports and designs, opened from the project's records folder, and the Prototypes it launched. */
 function useArtifactActions(projectId: string): ArtifactActions {
   return useMemo<ArtifactActions>(
     () => ({
       recordUrl: (path) => recordUrlOf(projectId, path),
+      openPrototype: (sessionId) => navigate(projectHref(projectId, 'work', { view: 'worktrees', worktree: sessionId })),
     }),
     [projectId],
   );

@@ -62,7 +62,7 @@ function OpenSession({ projectId, workspace, onBack }: { readonly projectId: str
         {state === 'handed_to_lead' && <WithLead projectId={projectId} sessionId={sessionId} />}
         {state === 'handed_off' && <HandedOff projectId={projectId} workspace={workspace} files={files} />}
         <PairStage showChat={!locked && draft !== null} files={files} changes={changes} state={state}
-          chat={visible => <PairChat visible={visible} draftText={draft} onDraftTaken={() => setDraft(null)} projectId={projectId} sessionId={sessionId} locked={locked} reply={reply} stream={stream} />} />
+          chat={visible => <PairChat visible={visible} draftText={draft} onDraftTaken={() => setDraft(null)} projectId={projectId} sessionId={sessionId} locked={locked} unread={workspace.unread === true} reply={reply} stream={stream} />} />
       </div>
       {dialog !== null && <SessionDialog dialog={dialog} projectId={projectId} workspace={workspace} files={files} onClose={() => setDialog(null)} onBack={onBack} />}
     </AgentScopeProvider>

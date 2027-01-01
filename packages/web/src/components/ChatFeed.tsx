@@ -166,6 +166,7 @@ interface FeedContext {
   readonly openAttachment: (path: string) => void;
   /** The file route's URL for a kept record, used for live image thumbnails. */
   readonly recordUrl: ((path: string) => string) | undefined;
+  readonly openPrototype: ArtifactActions['openPrototype'] | undefined;
   /** Opens a kept report or design in the viewer; null without `artifactActions`. */
   readonly openRecord: ((path: string) => void) | null;
   readonly roadmap: RoadmapOpens | null;
@@ -262,9 +263,10 @@ export function ChatFeed(props: ChatFeedProps) {
   const openAttachment = useCallback((path: string) => setOpened({ path, url: attachmentUrl(path, fileUrl), line: null }), [fileUrl]);
   const recordUrl = props.artifactActions?.recordUrl;
   const openRecord = useMemo(() => (recordUrl === undefined ? null : (path: string) => setOpened({ path, url: recordUrl(path), line: null })), [recordUrl]);
+  const openPrototype = props.artifactActions?.openPrototype;
   const context = useMemo<FeedContext>(
-    () => ({ readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, architecture, releases: readOnly ? null : releaseActions, sendTargets }),
-    [readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, architecture, releaseActions, sendTargets],
+    () => ({ readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, openPrototype, roadmap, playbook, abTest, architecture, releases: readOnly ? null : releaseActions, sendTargets }),
+    [readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, openPrototype, roadmap, playbook, abTest, architecture, releaseActions, sendTargets],
   );
   const last = exchanges.at(-1);
   // Card answers are visible prompts, but only ordinary messages can be edited or retried.
@@ -955,6 +957,7 @@ function Entry({ entry, live, highlight: target, inLiveCards, boundReleases, new
             recordUrl={context.recordUrl}
             openFile={context.files.openFile}
             openRecord={context.openRecord}
+            openPrototype={context.openPrototype}
           />
         </CardFrame>
       );

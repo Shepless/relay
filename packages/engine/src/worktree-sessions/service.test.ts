@@ -191,11 +191,17 @@ test('the one workspace procedure and its view list, diff live, start, hand off 
   seedPrimaryLead(conn, LEAD, { title: 'Plan', state: 'open' });
   const { 'git.workspace': act } = worktreeHandlers(conn, service, { conn, repoDir: repo.repo, worktrees, signal: new AbortController().signal });
   const view = worktreesSource(conn);
-  const working = { sessionId: SESSION, title: 'Fix the header', state: 'working', branch: 'pair/fix-the-header', milestoneId: null, sliceId: null, createdAt: expect.any(Number), handedOffAt: null, lockedForLeadAt: null, discardedAt: null };
+  const working = { sessionId: SESSION, title: 'Fix the header', state: 'working', branch: 'pair/fix-the-header', milestoneId: null, sliceId: null, createdAt: expect.any(Number), handedOffAt: null, lockedForLeadAt: null, discardedAt: null, unread: false };
   let current = view.load();
   expect(current).toEqual({ workspaces: [working] });
   // A change to a conversation the view does not list leaves it alone.
   expect(view.update(current, new Map([['sessions', new Set(['b0000000-0000-4000-8000-00000000000b'])]]))).toBe(current);
+  // A recorded reply reads unread, and reading it clears that.
+  for (const [column, unread] of [['last_notify_ordinal', true], ['last_read_ordinal', false]] as const) {
+    conn.db.exec(`UPDATE sessions SET ${column} = 2 WHERE id = '${SESSION}'`);
+    current = view.update(current, new Map([['sessions', new Set([SESSION])]]));
+    expect(current).toEqual({ workspaces: [{ ...working, unread }] });
+  }
   const announced: [string, string | number][] = [];
   conn.onChange(({ table, entityId }) => void announced.push([table, entityId]));
   // Each write announces its row, and feeding the view only what was announced shows the new state.

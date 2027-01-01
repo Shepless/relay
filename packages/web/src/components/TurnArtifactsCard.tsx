@@ -1,15 +1,19 @@
-import { isImageRecordPath } from '@relay-v3/contract';
+import { isImageRecordPath, type SessionId } from '@relay-v3/contract';
 import type { TurnArtifact } from './chat-exchanges';
 import { plainTitle } from './display-subject';
 import { ArtifactRow, FileCard } from './FileCard';
 import { chatSurface } from './InlineCard';
 import { recordIcon } from './records';
+import { Badge } from './relay/Badge';
+import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 
 /** What a turn card's records do, given by the screen that knows the project. */
 export interface ArtifactActions {
   /** The file route's URL for a report or design kept in the project's records folder, by its path there. */
   readonly recordUrl: (path: string) => string;
+  /** Goes to a Prototype's worktree. */
+  readonly openPrototype?: (sessionId: SessionId) => void;
 }
 
 interface TurnArtifactsCardProps {
@@ -24,6 +28,7 @@ interface TurnArtifactsCardProps {
   readonly openFile: (path: string, line: number | null) => void;
   /** Opens a kept doc, report, design, screenshot or upload in the viewer; null where records cannot be opened. */
   readonly openRecord: ((path: string) => void) | null;
+  readonly openPrototype?: ArtifactActions['openPrototype'] | undefined;
 }
 
 function fileLabels(artifacts: readonly TurnArtifact[]): ReadonlyMap<string, string> {
@@ -54,7 +59,7 @@ function fileRowDetail(path: string): string {
  * One turn's files, reports, designs and proposals as one card: a lone file is its own File card (type, size, Open);
  * several are `Files`, and a turn that kept anything is `Saved & shared`, one full-width 2-line row each.
  */
-export function TurnArtifactsCard({ artifacts, ids, fileUrl, recordUrl, openFile, openRecord }: TurnArtifactsCardProps) {
+export function TurnArtifactsCard({ artifacts, ids, fileUrl, recordUrl, openFile, openRecord, openPrototype }: TurnArtifactsCardProps) {
   const [lone] = artifacts;
   if (artifacts.length === 1 && lone?.type === 'file') return <FileCard shown={lone.line === null ? lone.path : `${lone.path}:${lone.line}`} fileUrl={fileUrl} />;
   const onlyFiles = artifacts.every((artifact) => artifact.type === 'file');
@@ -76,14 +81,15 @@ export function TurnArtifactsCard({ artifacts, ids, fileUrl, recordUrl, openFile
           )}
           {isRecord(artifact) && <RecordRow artifact={artifact} recordUrl={recordUrl} openRecord={openRecord} />}
           {artifact.type === 'proposal' && <ProposalRow proposal={artifact} />}
+          {artifact.type === 'prototype' && <PrototypeRow prototype={artifact} openPrototype={openPrototype} />}
         </li>
       ))}
     </ul>
   );
 }
 
-type RecordArtifact = Exclude<TurnArtifact, { type: 'file' | 'proposal' }>;
-const isRecord = (artifact: TurnArtifact): artifact is RecordArtifact => artifact.type !== 'file' && artifact.type !== 'proposal';
+type RecordArtifact = Exclude<TurnArtifact, { type: 'file' | 'proposal' | 'prototype' }>;
+const isRecord = (artifact: TurnArtifact): artifact is RecordArtifact => artifact.type !== 'file' && artifact.type !== 'proposal' && artifact.type !== 'prototype';
 
 const RECORD_LABEL: Readonly<Record<RecordArtifact['type'], string>> = {
   doc: 'Living Doc',
@@ -111,6 +117,23 @@ export function RecordRow({ artifact, recordUrl, openRecord }: {
       detailHint={artifact.path}
       actionLabel={artifact.type === 'design' || artifact.type === 'screenshot' || isImage ? 'Preview' : 'Open'}
       onOpen={openRecord === null ? null : () => openRecord(artifact.path)}
+    />
+  );
+}
+
+/** A Prototype Lead launched: its title and branch, with a button to it. */
+function PrototypeRow({ prototype, openPrototype }: {
+  readonly prototype: Extract<TurnArtifact, { type: 'prototype' }>;
+  readonly openPrototype: ArtifactActions['openPrototype'] | undefined;
+}) {
+  const { sessionId, title, branch } = prototype;
+  return (
+    <ArtifactRow
+      icon="git-branch"
+      title={plainTitle(title) || branch}
+      detail={<Badge className="max-w-full" title={branch}><span className="truncate">{branch}</span></Badge>}
+      trailing={openPrototype === undefined ? null : <Button size="sm" onClick={() => openPrototype(sessionId)}>Open Prototype</Button>}
+      onOpen={null}
     />
   );
 }

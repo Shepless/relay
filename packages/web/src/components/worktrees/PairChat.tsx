@@ -2,7 +2,7 @@ import type { RenderedSurface, SessionId } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { describeSurface, ownProblem } from '../../transport/error';
 import { useTransport } from '../../transport/react';
-import { useChatControls, useComposerChat, useSessionRoute } from '../chat-session-controller';
+import { useChatControls, useChatReadCursor, useComposerChat, useSessionRoute } from '../chat-session-controller';
 import { ChatFeed, type FeedJump } from '../ChatFeed';
 import { attachmentKey, attachmentStore, feedReads, useChatItems, useMessagePosition } from '../lead-chat-state';
 import { OwnerSurface } from '../relay/OwnerSurface';
@@ -20,20 +20,22 @@ interface PairChatProps {
   readonly sessionId: SessionId;
   /** With Lead or handed off: the conversation is only read. */
   readonly locked: boolean;
+  /** The server has a reply the owner has not read. */
+  readonly unread: boolean;
   readonly reply: Reply;
   readonly stream: ReturnType<typeof useChatItems>;
 }
 
 /** The conversation of one pairing workspace: the shared feed and composer. */
 export function PairChat(props: PairChatProps) {
-  const { visible, locked, projectId, sessionId, stream, reply } = props;
+  const { visible, locked, projectId, sessionId, stream, reply, unread } = props;
   if (!locked) return <EditableChat {...props} />;
-  return visible ? <Conversation projectId={projectId} sessionId={sessionId} stream={stream} reply={reply} controller={null} /> : null;
+  return visible ? <Conversation projectId={projectId} sessionId={sessionId} stream={stream} reply={reply} unread={unread} controller={null} /> : null;
 }
 
 const releaseElsewhere = () => Promise.reject(ownProblem('Releases are made from Releases'));
 
-function EditableChat({ visible, draftText, onDraftTaken, projectId, sessionId, reply, stream }: PairChatProps) {
+function EditableChat({ visible, draftText, onDraftTaken, projectId, sessionId, unread, reply, stream }: PairChatProps) {
   const socket = useTransport();
   const [error, setError] = useState<RenderedSurface | null>(null);
   const fail = useCallback((failure: unknown) => setError(describeSurface(failure)), []);
@@ -58,7 +60,7 @@ function EditableChat({ visible, draftText, onDraftTaken, projectId, sessionId, 
   return (
     <div className={visible ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'hidden'}>
       {/* Preserve unsent edits while the phone shows Diff or Preview. */}
-      {visible && <Conversation projectId={projectId} sessionId={sessionId} stream={stream} reply={reply} controller={controller} />}
+      {visible && <Conversation projectId={projectId} sessionId={sessionId} stream={stream} reply={reply} unread={unread} controller={controller} />}
       {error && <OwnerSurface variant="inline" surface={error} {...(!hydrated && { onRetry: () => { clear(); selection.picked.retry(); } })} />}
       <div className="shrink-0 p-2.5 md:p-4">
         <span role="status" className="sr-only">{slotLine(reply)}</span>
@@ -74,7 +76,7 @@ function EditableChat({ visible, draftText, onDraftTaken, projectId, sessionId, 
   );
 }
 
-function Conversation({ projectId, sessionId, stream, reply, controller }: Pick<PairChatProps, 'projectId' | 'sessionId' | 'stream' | 'reply'> & {
+function Conversation({ projectId, sessionId, stream, reply, unread, controller }: Pick<PairChatProps, 'projectId' | 'sessionId' | 'stream' | 'reply' | 'unread'> & {
   readonly controller: Pick<ReturnType<typeof useComposerChat>, 'actions' | 'feed' | 'turnActions' | 'compact'> | null;
 }) {
   const socket = useTransport();
@@ -83,6 +85,10 @@ function Conversation({ projectId, sessionId, stream, reply, controller }: Pick<
   const feed = controller?.feed ?? stream.items;
   const [jump, setJump] = useState<FeedJump | null>(null);
   const [jumpError, setJumpError] = useState<RenderedSurface | null>(null);
+  const [readError, setReadError] = useState<RenderedSurface | null>(null);
+  const readFailed = useCallback((failure: unknown) => setReadError(describeSurface(failure)), []);
+  // mounted only while shown
+  useChatReadCursor(socket, projectId, sessionId, stream, { visible: true, unread }, readFailed);
   useMessagePosition(projectId, 'work', stream.caughtUp, (ordinal) => {
     setJumpError(null);
     setJump({ replyAt: ordinal });
@@ -101,6 +107,7 @@ function Conversation({ projectId, sessionId, stream, reply, controller }: Pick<
         )}
       </section>
       {jumpError && <OwnerSurface variant="inline" surface={jumpError} />}
+      {readError && <OwnerSurface variant="inline" surface={readError} />}
     </>
   );
 }

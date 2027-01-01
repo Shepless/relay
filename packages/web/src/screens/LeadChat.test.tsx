@@ -1090,6 +1090,18 @@ test('the open chat is watched while its tab is visible, told again after a reco
   act(() => screen.root.unmount());
   expect(watched(screen.sent).at(-1)).toBeNull();
 });
+test('a Prototype Lead launched shows a card with its title and branch that opens it', async () => {
+  const screen = renderLeadChat();
+  await openChat(screen, true);
+  const notice = (id: number, shown: object) => ({ id, ordinal: id, turnId: 1, at: 0, streaming: false, kind: 'notice', noticeKind: 'turn_artifact', state: null, text: JSON.stringify(shown) });
+  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 2, stream: { name: 'chat', chunk: { items: [item(1, 'user_message', 'Try it'), notice(2, { type: 'prototype', sessionId: FRESH, title: 'Faster sign-in', branch: 'pair/faster-sign-in' })], more: false } } });
+  screen.flush();
+  expect(feedText()).toContain('Faster sign-in');
+  expect(feedText()).toContain('pair/faster-sign-in');
+  act(() => textButton('Open Prototype').click());
+  expect(window.location.hash).toBe(projectHref('p-a', 'work', { view: 'worktrees', worktree: FRESH }));
+  act(() => screen.root.unmount());
+});
 test('only a visible connected chat is marked read, including after following a chat link', async () => {
   screenWidth(true);
   const screen = renderLeadChat();

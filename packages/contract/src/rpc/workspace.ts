@@ -15,6 +15,8 @@ const pairingWorkspace = object({
   createdAt: timestamp, handedOffAt: nullable(timestamp), lockedForLeadAt: nullable(timestamp), discardedAt: nullable(timestamp),
   /** The backlog item the conversation was started from (or, once handed off, its slice's); absent when none. */
   ticket: optional(workKey),
+  /** Whether the conversation has a reply past the owner's read cursor, as on a chat's summary. */
+  unread: optional(boolean()),
 });
 
 /** Every workspace still being worked in, and the newest few that were handed off or discarded, newest first. */

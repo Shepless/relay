@@ -49,7 +49,7 @@ interface ArtifactRowProps {
   readonly icon: IconName;
   readonly thumbUrl?: string | undefined;
   readonly title: string;
-  readonly detail: string;
+  readonly detail: ReactNode;
   readonly hint?: string | undefined;
   readonly detailHint?: string | undefined;
   readonly actionLabel?: 'Open' | 'Preview' | undefined;
@@ -68,7 +68,7 @@ export function ArtifactRow({ icon, thumbUrl, title, detail, hint, detailHint, a
         <span className="truncate text-[13px] leading-snug font-medium text-foreground" title={hint ?? title}>
           {title}
         </span>
-        <span className="caption truncate text-muted-foreground" title={detailHint ?? detail}>
+        <span className="caption truncate text-muted-foreground" title={detailHint ?? (typeof detail === 'string' ? detail : undefined)}>
           {detail}
         </span>
       </span>

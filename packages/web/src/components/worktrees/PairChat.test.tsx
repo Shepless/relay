@@ -75,3 +75,56 @@ test('a workspace chat lists thinking workflows and runs one into itself, but le
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Use /abtest in Lead Chat.');
   expect(document.querySelector('section[aria-label="A/B test"]')).toBeNull();
 });
+
+const workspaceRow = (unread: boolean) => ({ workspaces: [{ sessionId, title: 'Update sign-in', state: 'working', branch: 'pair/sign-in', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, lockedForLeadAt: null, discardedAt: null, unread }] });
+const replied = (id: number, turnId = 1) => ({ id, ordinal: id, turnId, at: 1, streaming: false, kind: 'assistant_message', text: 'Done.' });
+const turnMeta = (turnId: number, state: string) => ({ turnId, state, runner: 'claude', model: 'opus', effort: null, startedAt: 1, endedAt: state === 'done' ? 2 : null, activeMs: 0, waitMs: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, contextUsed: null, contextSize: null, telemetryQuality: null, replacedKind: null, supersedesTurnId: null });
+
+async function openPrototype(unread: boolean) {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  window.history.replaceState(null, '', `#/p/p1/work?view=worktrees&worktree=${sessionId}`);
+  const screen = renderOnWire(<Work projectId="p1" />);
+  const watch = vi.spyOn(screen.socket, 'setWatching');
+  await screen.show('worktrees', workspaceRow(unread));
+  return { screen, watch, reads: () => screen.calls('chat.update') };
+}
+
+test('an open Prototype chat is watched and its unread replies marked read only while it is visible', async ({ onTestFinished }) => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  onTestFinished(() => visibility.mockRestore());
+  const setTab = (state: DocumentVisibilityState) => act(() => { visibility.mockReturnValue(state); document.dispatchEvent(new Event('visibilitychange')); });
+  const { screen, watch, reads } = await openPrototype(true);
+  await screen.stream('chat', { items: [replied(2)], more: false });
+  expect(reads()).toEqual([]);
+  setTab('visible');
+  expect(watch).toHaveBeenLastCalledWith('p1', sessionId);
+  expect(reads()).toEqual([{ set: 'read', sessionId, upToOrdinal: 2 }]);
+  setTab('hidden');
+  expect(watch).toHaveBeenLastCalledWith(null, null);
+  await screen.stream('chat', { items: [replied(3)], more: false });
+  expect(reads()).toHaveLength(1);
+  setTab('visible');
+  expect(reads().at(-1)).toEqual({ set: 'read', sessionId, upToOrdinal: 3 });
+});
+
+test('a viewed Prototype reply is marked read once the server records it, after its turn has already finished', async () => {
+  const { screen, reads } = await openPrototype(false);
+  await screen.stream('chat', { items: [replied(2)], turnMeta: [turnMeta(1, 'running')], more: false });
+  await screen.stream('chat', { turnMeta: [turnMeta(1, 'done')], more: false });
+  expect(reads()).toEqual([]);
+  await screen.show('worktrees', workspaceRow(true));
+  expect(reads()).toEqual([{ set: 'read', sessionId, upToOrdinal: 2 }]);
+});
+
+test('a viewed Prototype reply is marked read while a queued follow-up waits and runs', async () => {
+  const { screen, reads } = await openPrototype(false);
+  const queued = [{ turnId: 2, text: 'Also the error copy', attachments: [], mentions: [], at: 2, steer: false }];
+  await screen.stream('chat', { items: [replied(2)], turnMeta: [turnMeta(1, 'done')], queued, more: false });
+  await screen.show('worktrees', workspaceRow(true));
+  expect(reads()).toEqual([{ set: 'read', sessionId, upToOrdinal: 2 }]);
+  await screen.show('worktrees', workspaceRow(false));
+  await screen.stream('chat', { items: [replied(4, 2)], turnMeta: [turnMeta(2, 'running')], queued: [], more: false });
+  expect(reads()).toHaveLength(1);
+  await screen.show('worktrees', workspaceRow(true));
+  expect(reads().at(-1)).toEqual({ set: 'read', sessionId, upToOrdinal: 4 });
+});

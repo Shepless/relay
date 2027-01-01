@@ -1,11 +1,13 @@
 import type { SessionId, SliceId, Workflow } from '@relay-v3/contract';
-import { useCallback, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import type { ModelSwitchItem, TurnMeta } from './chat-exchanges';
 import type { ChatActions, TurnActions } from './ChatFeed';
 import { type Composer, useDraftSaver, useSentHistory, useMentionSource, type EditingMessage } from './Composer';
 import { feedReads, useChatItems, useLeadRoute, useProviders } from './lead-chat-state';
+import { ShellInbox } from '../layouts/AppShell';
 import { navigate, openSettings, projectHref } from '../layouts/nav';
 import { useLastReady, useView } from '../transport/react';
+import { useStore } from '../transport/store';
 import type { RelaySocket } from '../transport/ws';
 import { ownProblem } from '../transport/error';
 import { AbTestPickerCard, type AbTestStart } from './AbTestPickerCard';
@@ -23,6 +25,43 @@ import { uploadFile } from '../transport/uploads';
 type Stream = ReturnType<typeof useChatItems>;
 type DraftProps = Pick<ComponentProps<typeof Composer>, 'savedDraft' | 'onDraft' | 'transfer'>;
 type Fail = (failure: unknown) => void;
+
+function subscribeVisibility(onChange: () => void): () => void {
+  document.addEventListener('visibilitychange', onChange);
+  return () => document.removeEventListener('visibilitychange', onChange);
+}
+const tabVisible = (): boolean => document.visibilityState === 'visible';
+const isOpen = (status: string): boolean => status === 'open';
+
+/**
+ * Watch chat `sessionId` while it is `visible`, this tab is shown and no Inbox sheet covers it, so it raises no alert.
+ * A watched chat that may be `unread` is marked read up to the newest item received, so a reply still on its way stays
+ * unread; the server only ever moves the cursor forward.
+ */
+export function useChatReadCursor(
+  socket: RelaySocket,
+  projectId: string,
+  sessionId: SessionId | null,
+  { caughtUp, newest }: Pick<Stream, 'caughtUp' | 'newest'>,
+  { visible, unread }: { readonly visible: boolean; readonly unread: boolean },
+  fail: Fail,
+) {
+  const received = caughtUp ? newest?.ordinal : undefined;
+  const tabShown = useSyncExternalStore(subscribeVisibility, tabVisible, () => true);
+  const watching = !useContext(ShellInbox).open && tabShown && visible;
+  const online = useStore(socket.connection, isOpen);
+  useEffect(() => {
+    socket.setWatching(watching ? projectId : null, watching ? sessionId : null);
+  }, [socket, projectId, sessionId, watching]);
+  useEffect(() => () => socket.setWatching(null, null), [socket]);
+  // offline, the read waits for the reconnect, which runs this again; a read lost to a dropped connection is no error to show
+  useEffect(() => {
+    if (!online || !watching || !unread || sessionId === null || received === undefined) return;
+    socket.call('chat.update', { set: 'read', sessionId, upToOrdinal: received }, projectId).catch((failure: unknown) => {
+      if (socket.connection.get() === 'open') fail(failure);
+    });
+  }, [socket, projectId, sessionId, online, watching, unread, received, fail]);
+}
 
 export function useSessionRoute(socket: RelaySocket, projectId: string, opened: SessionId | null, stream: Stream, fail: Fail): ReturnType<typeof useProviders> & { picked: ReturnType<typeof useLeadRoute>; started: boolean } {
   const { providers, onOpenChange } = useProviders(socket);
