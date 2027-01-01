@@ -225,6 +225,13 @@ function useFeedDrafts(draftScope: CardDraftScope | undefined) {
   return { draftStore, attachStore, chatKey, projectId: draftScope?.projectId, resolved, onResolve };
 }
 
+/** How a turn's artifact cards open: kept records in the feed's viewer, Prototypes in their own screen. */
+function useArtifactOpens(artifactActions: ChatFeedProps['artifactActions'], open: (file: OpenedFile) => void) {
+  const recordUrl = artifactActions?.recordUrl;
+  const openRecord = useMemo(() => (recordUrl === undefined ? null : (path: string) => open({ path, url: recordUrl(path), line: null })), [recordUrl, open]);
+  return { recordUrl, openRecord, openPrototype: artifactActions?.openPrototype };
+}
+
 /**
  * The chat as one row per exchange, virtualized: a 10,000-item thread draws only the exchanges in view, and follows the
  * end. Scrolled up, a "Scroll to latest" button floats above the composer, marked once anything new arrives.
@@ -261,9 +268,7 @@ export function ChatFeed(props: ChatFeedProps) {
   const { fileUrl } = actions;
   const files = useMemo<FileLinks>(() => ({ existing, openFile: (path, line) => setOpened({ path, url: fileUrl(path), line }) }), [existing, fileUrl]);
   const openAttachment = useCallback((path: string) => setOpened({ path, url: attachmentUrl(path, fileUrl), line: null }), [fileUrl]);
-  const recordUrl = props.artifactActions?.recordUrl;
-  const openRecord = useMemo(() => (recordUrl === undefined ? null : (path: string) => setOpened({ path, url: recordUrl(path), line: null })), [recordUrl]);
-  const openPrototype = props.artifactActions?.openPrototype;
+  const { recordUrl, openRecord, openPrototype } = useArtifactOpens(props.artifactActions, setOpened);
   const context = useMemo<FeedContext>(
     () => ({ readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, openPrototype, roadmap, playbook, abTest, architecture, releases: readOnly ? null : releaseActions, sendTargets }),
     [readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, openPrototype, roadmap, playbook, abTest, architecture, releaseActions, sendTargets],
