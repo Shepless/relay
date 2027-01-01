@@ -13,7 +13,7 @@ import { setPendingLeadDraft } from '../components/lead-draft-handoff';
 import { inboxHref } from '../components/inbox-model';
 import { AppShell } from '../layouts/AppShell';
 import { navigate, parseHash, projectHref } from '../layouts/nav';
-import { measureViewport } from '../styles/measure-viewport';
+import { measureViewport } from '../testing/measure-viewport';
 import type { FrameScheduler } from '../transport/raf-batcher';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';

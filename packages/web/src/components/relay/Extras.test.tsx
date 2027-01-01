@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { createServer } from 'vite';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test } from 'vitest';
-import { measureViewport } from '../../styles/measure-viewport';
+import { measureViewport } from '../../testing/measure-viewport';
 import { TooltipProvider } from '../../ui/tooltip';
 import { Banner } from './Extras';
 import { ToastRegion } from './ToastRegion';

@@ -7,7 +7,7 @@ import { pageRoot, unmountPages } from '../../transport/fake-wire';
 import { Modal } from '../../ui/modal';
 import { DrillPage, MobileBody } from './Mobile';
 import { FlatGroup, FlatList, FlatListRow, StatusRow } from './Panel';
-import { HeaderDivider, NavDrawer, PageHeader, TopBar } from './Shell';
+import { HeaderDivider, NavDrawer, NavRail, PageHeader, TopBar } from './Shell';
 import { TabViewport } from './Tabs';
 import { DetailHeader, MasterDetail, Rail, RailItem, ResizableSidePane, Sheet } from './Templates';
 
@@ -673,6 +673,12 @@ test('mobile bottom Sheet pulls to dismiss from non-header content only at scrol
   } finally {
     vi.useRealTimers();
   }
+});
+
+test('NavRail uses the shared header surface for the sidebar switcher', () => {
+  const root = pageRoot();
+  act(() => root.render(<NavRail header="Switch project" groups={[]} activeId="" />));
+  expect(document.querySelector('[data-desktop-sidebar] > .header-surface')?.textContent).toBe('Switch project');
 });
 
 test('mobile left NavDrawer swipes left from nav rows without selecting them, keeps taps, yields to vertical scroll, snaps back short, and dismisses past threshold or flick', () => {
