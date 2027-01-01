@@ -11,7 +11,7 @@ import { SliceStatusBadge, SliceStatusDot, StatusIcon, StatusDot, type StatusTon
 import { useDrilldown } from './efficiency/drilldown';
 import { StepNode } from './StepTrack';
 import { CheckCommand } from './efficiency/CheckTelemetry';
-import { OwnerSurface } from './relay/OwnerSurface';
+import { OwnerSurface, SurfaceDetails } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Icon, type IconName } from './relay/Icon';
 import { HostBadge, ModelBadge } from './relay/StepRunner';
@@ -224,9 +224,8 @@ function Overview({ projectId, detail, runs, status, branch, notice }: Pick<Slic
 function ProjectChecks({ projectId, detail }: { projectId: string; detail: Detail }) {
   const { sliceId } = detail;
   const { value, error, retry } = useDrilldown('efficiency.sliceWaterfall', { sliceId }, projectId);
-  // Slice evidence uses even ids for test runs and odd ids for reviews.
-  const outputs = new Map(detail.evidence.filter(item => item.kind === 'tests').map(item => [item.id / 2, item.text]));
-  const checks = value?.steps.flatMap(({ attempt, checkRuns, summary }) => checkRuns.map(check => ({ attempt, check, summary })));
+  const outputs = new Map(detail.evidence.filter(item => item.checkRunId !== undefined).map(item => [item.checkRunId, item]));
+  const checks = value?.steps.flatMap(({ attempt, checkRuns }) => checkRuns.map(check => ({ attempt, check })));
   return (
     <FlatGroup label="Project checks" className="max-md:-mx-4">
       {error ? <OwnerSurface variant="inline" failure={error} projectId={projectId} onRetry={retry} />
@@ -234,14 +233,14 @@ function ProjectChecks({ projectId, detail }: { projectId: string; detail: Detai
           : checks.length === 0 ? <div className="px-4 py-2 md:px-0"><EmptyState size="inline" description="No project checks yet." /></div>
             : (
               <FlatList aria-label="Project checks">
-                {checks.map(({ attempt, check, summary }) => <SliceRow key={check.checkRunId} className="min-h-9 flex-wrap gap-2 text-xs">
+                {checks.map(({ attempt, check }) => <SliceRow key={check.checkRunId} className="min-h-9 flex-wrap gap-2 text-xs">
                   <StepNode state={check.outcome === 'passed' ? 'done' : 'failed'} label={ownerLabel('checkOutcome', check.outcome)} />
                   <span className="min-w-0 flex-1" title={ownerLabel('checkPhase', check.phase)}>
                     <CheckCommand cwd={check.cwd} command={check.command} />
                   </span>
                   <span className="shrink-0 text-muted-foreground tabular-nums">Attempt {attempt} · {elapsed(check.durationMs)}</span>
                   {check.outcome !== 'passed' && check.outcome !== 'skipped' && (
-                    <CheckFailure projectId={projectId} title={value.title} check={check} summary={summary} output={outputs.get(check.checkRunId)} />
+                    <CheckFailure projectId={projectId} title={value.title} check={check} output={outputs.get(check.checkRunId)} />
                   )}
                 </SliceRow>)}
               </FlatList>
@@ -415,25 +414,16 @@ function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly check
 type CheckRun = RpcOutput<'efficiency.sliceWaterfall'>['steps'][number]['checkRuns'][number];
 
 /** A historical attempt can be investigated, but retrying the slice here could restart unrelated work. */
-function CheckFailure({ projectId, title, check, summary, output }: {
-  projectId: string; title: string; check: CheckRun; summary: string | null; output: string | undefined;
+function CheckFailure({ projectId, title, check, output }: {
+  projectId: string; title: string; check: CheckRun; output: Detail['evidence'][number] | undefined;
 }) {
-  const step = parseSurfaceDetails(summary ?? '');
-  const saved = parseSurfaceDetails(output ?? '');
   const surface = renderSurface({
-    code: 'hold.check_did_not_run',
-    highlights: saved.highlights.length ? saved.highlights : step.highlights,
-    detail: saved.details ?? (saved.sentence || step.details || step.sentence),
+    code: 'check.failed',
+    params: { outcome: ownerLabel('checkOutcome', check.outcome), phase: ownerLabel('checkPhase', check.phase) },
+    highlights: output?.highlights ?? [],
+    detail: output?.text ?? '',
   });
-  const { nextStep: _nextStep, ...attempt } = surface;
-  return <OwnerSurface variant="inline" className="w-full" projectId={projectId}
-    surface={{
-      ...attempt,
-      title: 'Project check',
-      badge: ownerLabel('checkOutcome', check.outcome),
-      body: ownerLabel('checkPhase', check.phase),
-      actions: surface.actions.filter(action => action.kind === 'ask_lead'),
-    }}
+  return <OwnerSurface variant="inline" className="w-full" projectId={projectId} surface={surface}
     leadDraft={['Please fix the failed check for “' + title + '”.', formatCheckLabel({ cwd: check.cwd ?? '.', command: check.command }), ...surface.highlights].filter(Boolean).join('\n')} />;
 }
 
@@ -451,8 +441,7 @@ function CheckReason({ text }: { text: string }) {
   const { summary, highlights, log } = checkReason(text);
   return <>
     {summary && <span className="text-xs text-muted-foreground wrap-anywhere">{inlineCode(summary)}</span>}
-    {highlights.length > 0 && <pre className="max-h-48 overflow-auto text-xs whitespace-pre-wrap wrap-anywhere">{highlights.join('\n')}</pre>}
-    {log && <Disclosure summary="Technical details"><pre className="max-h-64 overflow-auto text-xs whitespace-pre-wrap wrap-anywhere">{log}</pre></Disclosure>}
+    <SurfaceDetails highlights={highlights} details={log} />
   </>;
 }
 

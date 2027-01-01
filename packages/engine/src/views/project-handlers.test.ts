@@ -139,9 +139,9 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
     evidence: [
       { id: 7, checkId: null, kind: 'review', result: 'passed', text: 'review: approved', files: [], by: 'review', at: 25, current: true },
       { id: 5, checkId: null, kind: 'review', result: 'unknown', text: 'review: succeeded', files: [], by: 'review', at: 24, current: true },
-      { id: 4, checkId: null, kind: 'tests', result: 'failed', text: expect.stringMatching(/^game: npm test: exited 1, 2 passed, 1 failed\n[a-z]*\n(noise\n)+FAIL views\/chats\.test\.ts$/),
+      { id: 4, checkRunId: 2, highlights: ['FAIL views/chats.test.ts'], checkId: null, kind: 'tests', result: 'failed', text: expect.stringMatching(/^game: npm test: exited 1, 2 passed, 1 failed\n[a-z]*\n(noise\n)+FAIL views\/chats\.test\.ts$/),
         files: [], by: 'build', at: 16, current: true },
-      { id: 2, checkId: 'c1', kind: 'tests', result: 'passed', text: 'npm test: exit code unknown, counts unknown', files: [], by: 'build', at: 15, current: true },
+      { id: 2, checkRunId: 1, checkId: 'c1', kind: 'tests', result: 'passed', text: 'npm test: exit code unknown, counts unknown', files: [], by: 'build', at: 15, current: true },
     ],
     // The commit its steps left, until it lands.
     revisions: [{ n: 1, commit: 'b1d0c0de', at: 1, met: 1, total: 2, current: true, outcome: 'approved', outcomeText: null }],

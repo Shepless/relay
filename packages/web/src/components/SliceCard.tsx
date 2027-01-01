@@ -222,11 +222,11 @@ export function StuckBuild({ projectId, title, reason, detail }: {
     code: 'hold.escalation_exhausted',
     params: { step: stuck ? stepLabel(stuck.stepName) : 'current' },
     highlights: findings?.length ? findings : highlights,
-    detail: findings?.length ? '' : details ?? sentence,
+    detail: findings?.length ? findings.join('\n') : details ?? sentence,
   });
   return <OwnerSurface projectId={projectId}
     surface={{ ...surface, actions: surface.actions.filter(action => action.kind !== 'open_slice') }}
-    leadDraft={['Please fix the stuck build “' + plainTitle(title) + '”.', parseSurfaceDetails(reason).sentence, ...surface.highlights].join('\n')} />;
+    leadDraft={['Please fix the stuck build “' + plainTitle(title) + '”.', parseSurfaceDetails(reason).sentence, ...(findings?.length ? findings : surface.highlights)].join('\n')} />;
 }
 
 export function DecisionReply({ reason, detail, busy, resolve }: {

@@ -240,6 +240,13 @@ function SurfaceHighlights({ highlights }: { readonly highlights: readonly strin
   );
 }
 
+export function SurfaceDetails({ highlights, details }: Pick<RenderedSurface, 'highlights' | 'details'>) {
+  return <>
+    <SurfaceHighlights highlights={highlights} />
+    {details && <TechnicalDetails details={details} />}
+  </>;
+}
+
 function SurfaceBadge({ badge, tone }: { readonly badge: string; readonly tone: SurfaceTone }) {
   const style = TONE_STYLE[tone];
   return (
@@ -291,8 +298,7 @@ function SurfaceBody({
       {resolved.nextStep !== undefined && (
         <p className="small m-0 text-muted-foreground wrap-anywhere">{resolved.nextStep}</p>
       )}
-      <SurfaceHighlights highlights={resolved.highlights} />
-      {resolved.details !== null && <TechnicalDetails details={resolved.details} />}
+      <SurfaceDetails highlights={resolved.highlights} details={resolved.details} />
       <SurfaceActions
         actions={resolved.actions}
         dispatch={dispatcher.dispatch}

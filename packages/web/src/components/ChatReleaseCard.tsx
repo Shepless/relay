@@ -14,7 +14,7 @@ import { Icon } from './relay/Icon';
 import { ReleasePublishPlan } from './ReleasePublishPlan';
 import { ReleaseVersionPicker } from './ReleaseVersionPicker';
 import { WorkTypeLabel } from './relay/Status';
-import { NoteForm, ReleaseFailure, ReleaseStatus, releaseStatusOf, ReleaseNotices, StepElapsed, isPublishStep, latestShipped, milestoneName, pastPublishPoint, stepTrackOf, useReleaseAction, versionEditable, type Release } from './release-parts';
+import { NoteForm, ReleaseFailure, ReleaseStatus, releaseStatusOf, ReleaseNotices, StepElapsed, currentStage, stageOf, STAGES, latestShipped, milestoneName, pastPublishPoint, stepTrackOf, useReleaseAction, versionEditable, type Release } from './release-parts';
 
 /**
  * A release in Lead Chat: a milestone's or a train's. Given the project's release actions it follows the `releases` view itself, so it
@@ -142,23 +142,7 @@ function LiveReleaseCard({ releaseRef, title, stats = [], cardAt, settledAnswer,
   }
 }
 
-const STAGES = ['Verify', 'Draft', 'Approval', 'Publish'] as const;
 type Stage = typeof STAGES[number];
-
-function stageOf(step: Release['steps'][number]): Stage {
-  if (step.type === 'gate') return 'Approval';
-  if (isPublishStep(step)) return 'Publish';
-  return step.type === 'agent' ? 'Draft' : 'Verify';
-}
-
-function currentStage(release: Release): Stage {
-  if (release.state === 'awaiting_gate') return 'Approval';
-  if (release.publishPhase != null) return 'Publish';
-  const step = release.steps.find(({ status }) => status === 'running' || status === 'failed')
-    ?? release.steps.find(({ status }) => status === 'pending');
-  return step ? stageOf(step) : 'Verify';
-}
-
 const LIVE_WORD = { Verify: 'Verifying', Draft: 'Drafting', Approval: 'Preparing approval', Publish: 'Publishing' };
 
 function OpenRelease({ release, latest, actions, draftStore }: { readonly release: Release; readonly latest: string | null; readonly actions: ReleaseActions; readonly draftStore?: CardDraftStore | undefined }) {

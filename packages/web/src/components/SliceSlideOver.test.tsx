@@ -194,19 +194,22 @@ test('a gate needs a note to send back, and each owner hold resolves through its
 test('a stuck build shows findings instead of internal details and prepares a Lead draft', async () => {
   const screen = await open();
   const summary = { code: 'escalation_exhausted', stepName: 'review', attempts: 3, lastError: 'Saving failed' } as const;
-  const findings = ['Write lost', 'Missing error message'];
+  const findings = ['Write lost', 'Missing error message. '.repeat(15) + 'Restore the save button.'];
   const reason = 'The same check failed three times.';
   await screen.show(detail(held(summary.code, reason, { ...summary, findings })));
   const stuck = card('Build stuck')!;
   expect(stuck.textContent).not.toContain(summary.lastError);
   expect(stuck.textContent).not.toContain('Put back');
-  expect(Array.from(stuck.querySelectorAll('button'), button => button.textContent)).toEqual(['Ask Lead to fix']);
+  expect(stuck.textContent).not.toContain('Restore the save button.');
+  expect(stuck.textContent).toContain('Write lost');
   click('Ask Lead to fix');
   const draft = pendingLeadDraft('p1');
   setPendingLeadDraft('p1', null);
   for (const context of ['Gate cards', reason, ...findings]) expect(draft).toContain(context);
   expect(window.location.hash).toBe('#/p/p1/lead');
+  click('Technical details');
   for (const finding of findings) expect(stuck.textContent).toContain(finding);
+  click('Technical details');
   await screen.show(detail(held(summary.code, 'Build stuck', summary)));
   expect(card('Build stuck')?.textContent).not.toContain(summary.lastError);
   click('Technical details');
@@ -308,12 +311,33 @@ test('sign-off approves only the displayed checks and refreshes a stale decision
   click('Re-run checks');
   expect(screen.calls('pipeline.resolve').at(-1)).toMatchObject({ of: 'failure', settle: 'retry', expectedHold: expect.anything() });
 });
-test('failed commands show the matching saved output and prepare a Lead draft', async () => {
+test('failed acceptance reasons expand and copy their technical details', async () => {
   const screen = await open();
-  const output = 'game: npm test: exited 1, 2 passed, 1 failed\n' + 'noise\n'.repeat(20) + 'FAIL views/chats.test.ts';
-  await screen.show(detail({ evidence: [
-    { id: 4, checkId: null, kind: 'tests', result: 'failed', text: output, files: [], by: 'build', at: 16, current: true },
-  ] }));
+  const log = 'Comparison failed\nExpected 2, received 0';
+  const writeText = vi.fn(async (_text: string) => {});
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  await screen.show(detail({ checks: [{
+    checkId: 'gate-check', n: 1, status: 'not-met', ruledBy: 'review', ruledAt: 16, evidence: [],
+    reason: encodeSurfaceDetails('Check failed', log, ['FAIL filters']),
+  }] }));
+  tab('Checks');
+  const row = document.querySelector('[data-check="gate-check"]')!;
+  expect(row.textContent).toContain('FAIL filters');
+  expect(row.textContent).not.toContain(log);
+  click('Technical details');
+  expect(row.textContent).toContain(log);
+  await act(async () => row.querySelector<HTMLButtonElement>('[aria-label="Copy technical details"]')!.click());
+  expect(writeText).toHaveBeenCalledWith(log);
+});
+
+test('failed commands keep output and Lead drafts separate within a step', async () => {
+  const screen = await open();
+  const failures = ['FAIL views/chats.test.ts', 'FAIL views/cards.test.ts'];
+  const outputs = failures.map((line, i) => ['game', 'web'][i] + ': npm test: exited 1, 2 passed, 1 failed\n' + 'noise\n'.repeat(20) + line);
+  await screen.show(detail({ evidence: outputs.map((text, i) => ({
+    id: 20 + i, checkRunId: i + 2, checkId: null, kind: 'tests', result: 'failed', text,
+    highlights: [failures[i]!], files: [], by: 'build', at: 16, current: true,
+  })) }));
   tab('Checks');
   const check = { command: 'npm test', phase: 'initial', durationMs: 3, classification: null, leaseWaitMs: null, cpuMs: null, peakRssMb: null, peakProcs: null };
   await screen.answer('efficiency.sliceWaterfall', {
@@ -325,18 +349,26 @@ test('failed commands show the matching saved output and prepare a Lead draft', 
     steps: [{ dispatchId: 'd1', stepName: 'test', stepType: 'command', role: null, runner: null, model: null, effort: null,
       state: 'done', outcome: 'failed', verdict: null, failureKind: 'tests_failed', costUsd: null, costSource: 'unknown',
       inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0,
-      activeMs: 0, waitMs: 0, createdAt: 1, endedAt: 2, attempt: 1, summary: encodeSurfaceDetails('Tests failed', undefined, ['FAIL views/chats.test.ts']),
-      checkRuns: [{ ...check, checkRunId: 1, outcome: 'passed' }, { ...check, checkRunId: 2, cwd: 'game', outcome: 'failed' }] }],
+      activeMs: 0, waitMs: 0, createdAt: 1, endedAt: 2, attempt: 1, summary: encodeSurfaceDetails('Tests failed', undefined, failures),
+      checkRuns: [{ ...check, checkRunId: 1, outcome: 'passed' }, { ...check, checkRunId: 2, cwd: 'game', outcome: 'failed' },
+        { ...check, checkRunId: 3, cwd: 'web', outcome: 'failed' }] }],
   });
-  expect(buttons().filter(label => label === 'Ask Lead to fix')).toHaveLength(1);
-  const commands = document.querySelector('[aria-label="Project checks"]');
-  expect(commands?.textContent).toContain('FAIL views/chats.test.ts');
-  expect(commands?.textContent).not.toContain('noise');
-  click('Technical details');
-  expect(commands?.textContent).toContain(output);
-  click('Ask Lead to fix');
-  for (const word of ['Gate cards', 'npm test', 'game', 'FAIL views/chats.test.ts']) expect(pendingLeadDraft('p1')).toContain(word);
-  setPendingLeadDraft('p1', null);
+  const rows = document.querySelectorAll('[aria-label="Project checks"] [role="alert"]');
+  expect(rows).toHaveLength(2);
+  rows.forEach((row, i) => {
+    expect(row.textContent).toContain(failures[i]);
+    expect(row.textContent).not.toContain(failures[1 - i]);
+    expect(row.textContent).not.toContain('noise');
+    const actions = Array.from(row.querySelectorAll('button'));
+    expect(actions.map(action => action.textContent)).toEqual(['Technical details', 'Ask Lead to fix']);
+    act(() => actions[0]!.click());
+    expect(row.textContent).toContain(outputs[i]);
+    act(() => actions[1]!.click());
+    const draft = pendingLeadDraft('p1');
+    for (const word of ['Gate cards', 'npm test', i ? 'web' : 'game', failures[i]]) expect(draft).toContain(word);
+    expect(draft).not.toContain(failures[1 - i]);
+    setPendingLeadDraft('p1', null);
+  });
 });
 test('drawer-line: Overview lists attached records and only own records can be detached', async () => {
   const screen = await open();

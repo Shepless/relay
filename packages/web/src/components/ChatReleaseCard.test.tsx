@@ -83,6 +83,13 @@ test('a live release follows preparation, approval, publishing, retry and shipme
   await show([release({ state: 'held', lastError: 'Check failed', steps: [{ name: 'verify', type: 'command', status: 'failed' }] })]);
   expect(text()).toContain('Verify, failed');
   expect(buttons()).toEqual(expect.arrayContaining(['Ask Lead to fix', 'Try again', 'Dismiss']));
+  expect(text()).toContain('Dismiss cancels and removes this pending release');
+  await show([release({ state: 'held', steps: [
+    { name: 'verify', type: 'command', status: 'succeeded' },
+    { name: 'approval', type: 'gate', status: 'failed' },
+  ] })]);
+  expect(text()).toContain('Release couldn’t be prepared');
+  expect(text()).not.toContain('Release checks failed');
   await show([release({ state: 'held', lastError: 'docker push refused', publishPhase: 'push' })]);
   expect(document.querySelector('[role=alert]')?.textContent).toContain('Release couldn’t be published');
   expect(text()).toContain('Push, failed');
@@ -90,6 +97,7 @@ test('a live release follows preparation, approval, publishing, retry and shipme
   expect(actions.decide).toHaveBeenLastCalledWith('rel-1', 'retry', undefined);
   // past the point of no return (git tagged, images pushing) it can be retried but no longer dismissed
   expect(buttons()).not.toContain('Dismiss');
+  expect(text()).not.toContain('Dismiss cancels');
   await show([release({ state: 'held', lastError: 'docker build failed', publishPhase: 'build' })]);
   actions.decide.mockRejectedValueOnce(new Error('release is running'));
   await click('Dismiss');

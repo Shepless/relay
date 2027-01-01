@@ -76,13 +76,30 @@ export function milestoneName(release: Release): string {
   return code === null ? release.milestoneTitle : `${code} · ${release.milestoneTitle}`;
 }
 
+export const STAGES = ['Verify', 'Draft', 'Approval', 'Publish'] as const;
+type Stage = typeof STAGES[number];
+
+export function stageOf(step: Release['steps'][number]): Stage {
+  if (step.type === 'gate') return 'Approval';
+  if (isPublishStep(step)) return 'Publish';
+  return step.type === 'agent' ? 'Draft' : 'Verify';
+}
+
+export function currentStage(release: Release): Stage {
+  if (release.state === 'awaiting_gate') return 'Approval';
+  if (release.publishPhase != null) return 'Publish';
+  const step = release.steps.find(({ status }) => status === 'running' || status === 'failed')
+    ?? (release.state === 'held' ? undefined : release.steps.find(({ status }) => status === 'pending'));
+  return step ? stageOf(step) : 'Verify';
+}
+
 export function ReleaseFailure({ projectId, release, busy, retry, dismiss }: {
   projectId: string; release: Release; busy: boolean; retry: () => void; dismiss: () => void;
 }) {
-  const publishing = release.publishPhase != null || release.steps.some(step => isPublishStep(step) && step.status === 'failed');
+  const stage = currentStage(release);
   const { sentence, highlights, details } = parseSurfaceDetails(release.lastError ?? '');
   const surface = renderSurface({
-    code: publishing ? 'release.publish_failed' : 'release.verify_failed',
+    code: stage === 'Publish' ? 'release.publish_failed' : stage === 'Verify' ? 'release.verify_failed' : 'release.prepare_failed',
     highlights, detail: details ?? sentence,
   });
   const locked = pastPublishPoint(release);

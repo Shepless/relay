@@ -148,7 +148,7 @@ test('a read-only card follows its slice through the slot queue but offers no de
   });
   expect(text()).toContain('Missing validation');
   expect(text()).not.toContain(hold.reason);
-  expect(all('button').map(each => each.textContent)).toEqual(['Ask Lead to fix', 'Open slice']);
+  expect(all('button').map(each => each.textContent)).toEqual(['Technical details', 'Ask Lead to fix', 'Open slice']);
 });
 
 test('a merging card says its live merge phase and "Project checks off"; sign-off opens the slice without approving', async () => {

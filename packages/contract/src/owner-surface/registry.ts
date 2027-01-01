@@ -185,24 +185,27 @@ const HOLD_SURFACES = {
   }),
 } as const satisfies Readonly<Record<`hold.${HoldCode}`, SurfaceBuilder>>;
 
+const releaseFailure = (badge: string, title: string, body: string): SurfaceBuilder => () => ({
+  tone: 'destructive', badge, title, body,
+  nextStep: 'Dismiss cancels and removes this pending release. Its slices stay available for a future release.',
+  actions: [ASK_LEAD_ACT, act('retry', 'Try again'), DISMISS_ACT],
+});
+
 /** Releases, main-branch checks, playbooks, and scheduled triggers. */
 const WORKFLOW_SURFACES = {
-  'release.verify_failed': (): SurfaceTemplate => ({
+  'check.failed': (p): SurfaceTemplate => ({
     tone: 'destructive',
-    badge: 'Checks failed',
-    title: 'Release checks failed',
-    body: 'Checks didn’t pass for this release, so publishing was paused.',
-    nextStep: 'Ask Lead to fix the failure, try again, or dismiss this alert.',
-    actions: [ASK_LEAD_ACT, act('retry', 'Try again'), DISMISS_ACT],
+    badge: text(p, 'outcome', 'Failed'),
+    title: 'Project check',
+    body: text(p, 'phase', 'This check didn’t pass.'),
+    actions: [ASK_LEAD_ACT],
   }),
-  'release.publish_failed': (): SurfaceTemplate => ({
-    tone: 'destructive',
-    badge: 'Publish failed',
-    title: 'Release couldn’t be published',
-    body: 'Relay stopped before the release finished publishing.',
-    nextStep: 'Ask Lead to investigate, try again, or dismiss this alert.',
-    actions: [ASK_LEAD_ACT, act('retry', 'Try again'), DISMISS_ACT],
-  }),
+  'release.verify_failed': releaseFailure('Checks failed', 'Release checks failed',
+    'Checks didn’t pass for this release, so publishing was paused.'),
+  'release.prepare_failed': releaseFailure('Preparation failed', 'Release couldn’t be prepared',
+    'Relay stopped while preparing the release for approval.'),
+  'release.publish_failed': releaseFailure('Publish failed', 'Release couldn’t be published',
+    'Relay stopped before the release finished publishing.'),
   'release.probe_failed': (): SurfaceTemplate => ({
     tone: 'warning',
     badge: 'Registry check failed',

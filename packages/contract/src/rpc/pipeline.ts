@@ -89,6 +89,8 @@ const check = object({
 /** One piece of evidence recorded for a check (or the slice as a whole, without a check). */
 const evidence = object({
   id: count,
+  checkRunId: optional(count),
+  highlights: optional(array(string())),
   checkId: nullable(name),
   kind: oneOf(['tests', 'review', 'shown']),
   result: oneOf(['passed', 'failed', 'unknown']),

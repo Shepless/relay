@@ -2,6 +2,7 @@
 // through indexed, bounded reads.
 import { formatCheckLabel, ownerLabel, plainLabel, type DispatchId, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, readEffectiveAttachments, readReleaseSlices, readSliceWaterfall, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { extractHighlights, stripAnsi } from '../pipeline/log-excerpt';
 import { MOST_LOOK_CLOSELY, type LookClosely } from '../pipeline/dual-review';
 import { efficiencyReport } from '../efficiency/report';
 import { readySlice } from '../release/store';
@@ -13,7 +14,7 @@ import { carriedReplan, recoveryScopeWarnedSql, returnOrigin, trackVerdict } fro
 import { mergeProgressOf, mergeStepOf, projectTrack, ruledTrackStatus } from './track';
 
 type Target = RpcInput<'roadmap.item'>;
-/** Where a check run's output is kept; without it a failed check shows the failure its step recorded. */
+/** Where a check run's output is kept. */
 type Blobs = Pick<BlobStore, 'read'> | undefined;
 type SliceDetail = RpcOutput<'pipeline.slice'>;
 
@@ -207,9 +208,9 @@ const CHECKS = `SELECT a.check_key AS checkId, a.position AS n, a.met, a.proof, 
   LEFT JOIN check_runs AS c ON c.id = (SELECT max(id) FROM check_runs WHERE acceptance_check_id = a.id)
   LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id
   WHERE a.slice_id = ? ORDER BY a.position`;
-/** The slice's newest check runs (`check_runs_slice`), each with its check, the run it was part of, its kept output and its step's failure. */
-const TESTS = `SELECT c.id * 2 AS id, a.check_key AS checkId, c.outcome, c.command, c.cwd, c.exit_code AS exitCode, c.counts_known AS countsKnown,
-    c.passed, c.failed, c.created_at AS at, d.step_name AS step, d.run_id AS runId, c.output_hash AS outputHash, d.last_error AS failure
+/** The slice's newest check runs (`check_runs_slice`), each with its check, the run it was part of, its own saved output. */
+const TESTS = `SELECT c.id * 2 AS id, c.id AS checkRunId, a.check_key AS checkId, c.outcome, c.command, c.cwd, c.exit_code AS exitCode, c.counts_known AS countsKnown,
+    c.passed, c.failed, c.created_at AS at, d.step_name AS step, d.run_id AS runId, c.output_hash AS outputHash
   FROM check_runs AS c LEFT JOIN acceptance_checks AS a ON a.id = c.acceptance_check_id
   LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id WHERE c.slice_id = ? ORDER BY c.id DESC LIMIT ${EVIDENCE_PAGE}`;
 /** The slice's newest finished or ruled reviews, through `runs_slice` and the dispatch key; odd ids, never colliding with check runs' even ones. */
@@ -374,19 +375,16 @@ const VERDICT_RESULT: Readonly<Record<string, Result>> = {
   approve: 'passed', approve_with_fixes: 'passed', changes_needed: 'failed', needs_decision: 'failed',
 };
 
-type Test = { id: number; checkId: string | null; outcome: string; command: string; cwd: string; exitCode: number | null; countsKnown: number; passed: number;
-  failed: number; at: number; step: string | null; runId: string | null; outputHash: string | null; failure: string | null };
+type Test = { id: number; checkRunId: number; checkId: string | null; outcome: string; command: string; cwd: string; exitCode: number | null; countsKnown: number; passed: number;
+  failed: number; at: number; step: string | null; runId: string | null; outputHash: string | null };
 /** How much of a failed check's output its evidence shows: the end, where a failure is told. */
 const TAIL_CHARS = 2_000;
-/** The end of a check run's kept output (its blob is kept while the run references it); null when it kept none or no store is given. */
-const outputTail = (blobs: Blobs, hash: string | null): string | null => (blobs && hash !== null ? blobs.read(hash).trim().slice(-TAIL_CHARS) || null : null);
-
-/** A check run as it ended: its exit code, its counts only when they were read (never a made-up 0/0), then a failure's output tail. */
-function testText(row: Test, blobs: Blobs): string {
+function testOutput(row: Test, blobs: Blobs): Pick<Evidence, 'text' | 'highlights'> {
   const ended = `${formatCheckLabel(row)}: ${row.exitCode === null ? 'exit code unknown' : `exited ${row.exitCode}`}, ${
     row.countsKnown === 1 ? `${row.passed} passed, ${row.failed} failed` : 'counts unknown'}`;
-  const output = row.outcome === FAILED ? outputTail(blobs, row.outputHash) ?? row.failure : null;
-  return output ? `${ended}\n${output}` : ended;
+  if (row.outcome !== FAILED || !blobs || row.outputHash === null) return { text: ended };
+  const output = stripAnsi(blobs.read(row.outputHash)).trim();
+  return output ? { text: `${ended}\n${output.slice(-TAIL_CHARS)}`, highlights: extractHighlights(output) } : { text: ended };
 }
 
 /** A finding line as `verdict` writes it: an optional `[severity]`, a `file` with an optional `:line`, then what is wrong. */
@@ -415,7 +413,7 @@ function sliceEvidence(conn: Pick<SqlConnection, 'prepare'>, sliceId: string, la
     at: number; runId: string };
   const tests = (conn.prepare(TESTS).all(sliceId) as Test[]).map((row): Evidence => ({
     id: row.id, checkId: row.checkId, kind: 'tests', result: resultOf(row.outcome),
-    text: testText(row, blobs), files: [], by: row.step ?? 'tests', at: row.at,
+    checkRunId: row.checkRunId, ...testOutput(row, blobs), files: [], by: row.step ?? 'tests', at: row.at,
     current: row.runId !== null && row.runId === latest,
   }));
   const reviews = (conn.prepare(REVIEWS).all(sliceId) as Review[]).map((row): Evidence => {

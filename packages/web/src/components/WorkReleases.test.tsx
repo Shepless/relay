@@ -144,7 +144,7 @@ test('the gate goes, holds back with a note, or dismisses from the menu, and a f
   await click(button('Try again'));
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'milestone', milestoneId: M6 }]);
   await screen.answer('pipeline.retry', { ok: true });
-  await screen.show('releases', { releases: [release({ releaseId: 'rel-train', milestoneId: null, state: 'held', lastError: encodeSurfaceDetails('Check failed', 'Full test output', ['FAIL release.test.ts']) })] });
+  await screen.show('releases', { releases: [release({ releaseId: 'rel-train', milestoneId: null, state: 'held', steps: [{ name: 'verify', type: 'command', status: 'failed' }], lastError: encodeSurfaceDetails('Check failed', 'Full test output', ['FAIL release.test.ts']) })] });
   expect(document.body.textContent).toContain('Release checks failed');
   expect(document.body.textContent).toContain('FAIL release.test.ts');
   expect(button('Ask Lead to fix').disabled).toBe(false);
