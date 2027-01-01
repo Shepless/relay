@@ -57,6 +57,12 @@ interface Shown {
   readonly startedCommit: string | null;
 }
 
+/** Restarts and rebuilds always stop first. A normal start only replaces a live preview on another adapter. */
+function adapterToStop(previous: Shown | undefined, adapter: ServedAdapter, mode: StartMode): ServedAdapter | undefined {
+  if (mode !== 'start') return previous?.adapter ?? adapter;
+  return previous?.live && previous.adapter !== adapter ? previous.adapter : undefined;
+}
+
 /** A preview as it stood before a start began, to put back when the start is refused. */
 interface Before {
   readonly shown: Shown | undefined;
@@ -688,6 +694,12 @@ export class PreviewManager {
     if (url !== row.url) this.save(projectId, { url });
   }
 
+  private missingWorkspaceAnswer(project: string, tool: Command['command']['tool']): Answer {
+    if (tool !== 'upstream') throw new PreviewError('invalid', 'This workspace preview is not running');
+    const { surface } = ADAPTER_CAPABILITIES[kindOf(this.row(project)?.config ?? null)];
+    return { tool: 'upstream', output: { upstream: null, url: null, surface, target: null } };
+  }
+
   private async run(project: string, command: Command['command']): Promise<Answer> {
     if (command.tool === 'control') {
       await this.control(project, command.input);
@@ -695,9 +707,7 @@ export class PreviewManager {
     }
     const projectId = previewSlotKey(project, command.input.sessionId);
     if (command.input.sessionId !== undefined && !this.workspaces.has(projectId)) {
-      if (command.tool !== 'upstream') throw new PreviewError('invalid', 'This workspace preview is not running');
-      const { surface } = ADAPTER_CAPABILITIES[kindOf(this.row(project)?.config ?? null)];
-      return { tool: 'upstream', output: { upstream: null, url: null, surface, target: null } };
+      return this.missingWorkspaceAnswer(project, command.tool);
     }
     const adapter = this.adapterOf(projectId);
     switch (command.tool) {
@@ -728,12 +738,9 @@ export class PreviewManager {
     const slot = this.workspaces.get(projectId);
     const config = this.startable(projectId, options);
     const { adapter, target } = await this.chosen(projectId, options, config);
-    const previous = this.shown.get(projectId);
     if (slot !== this.workspaces.get(projectId)) return;
-    // A stopped preview on another adapter has nothing left to stop (and its adapter may no longer be reachable).
-    // a restart keeps the proxy port bound, so an open tab sees the "starting" page rather than a refused connection
-    // (only to an adapter whose page is proxied: another has no use for the port)
-    if (mode !== 'start' || (previous?.live === true && previous.adapter !== adapter)) await this.stop(projectId, previous?.adapter ?? adapter, adapter);
+    const previous = adapterToStop(this.shown.get(projectId), adapter, mode);
+    if (previous) await this.stop(projectId, previous, adapter);
     const startedCommit = await this.commitOf(projectId, adapter, target);
     await this.bindLoopback(projectId, adapter);
     // Hand-off can remove the workspace while its checkout or proxy port is being prepared.

@@ -72,29 +72,34 @@ function checked(input: Annotate): void {
   }
 }
 
+async function checkAnnotationPreview(conn: PreviewPlaces['conn'], bridge: PreviewPlaces['bridge'], input: Annotate): Promise<void> {
+  const { sessionId } = input;
+  if (sessionId !== undefined) {
+    assertChatOpenToChange(conn, sessionId);
+    if (pairingFolder(conn, sessionId) === null) throw new Error('This chat has no live pairing workspace');
+  } else if (input.kind === 'console') return;
+
+  const preview = await bridge.preview('upstream', sessionId === undefined ? {} : { sessionId }) as Upstream;
+  if (input.kind === 'web' && (preview?.surface !== 'web' || preview.upstream === null)) {
+    throw new Error('The preview is not running a web page to annotate');
+  }
+}
+
 export function previewHandlers({ conn, bridge, chat, recordsDir, inspect }: PreviewPlaces): Pick<RpcHandlerMap, 'preview.annotate'> {
   return {
     'preview.annotate': async (input): Promise<RpcOutput<'preview.annotate'>> => {
       checked(input);
-      const workspace = input.sessionId;
-      if (workspace !== undefined) {
-        assertChatOpenToChange(conn, workspace);
-        if (pairingFolder(conn, workspace) === null) throw new Error('This chat has no live pairing workspace');
-      }
-      const preview = workspace !== undefined || input.kind === 'web'
-        ? await bridge.preview('upstream', workspace === undefined ? {} : { sessionId: workspace }) as Upstream
-        : null;
+      await checkAnnotationPreview(conn, bridge, input);
       let text: string;
       let shot: { screenshotPath: string | null; absolutePath: string | null } = { screenshotPath: null, absolutePath: null };
       if (input.kind === 'web') {
-        if (preview?.surface !== 'web' || preview.upstream === null) throw new Error('The preview is not running a web page to annotate');
         // Never a headless capture: it would show the page logged out of whatever the owner's own session reached.
         const live = input.screenshotDataUrl === undefined ? null : await saveClientAnnotatedScreenshot(recordsDir, input.screenshotDataUrl, inspect);
         if (live !== null) shot = live;
         const missing = input.screenshotDataUrl === undefined ? NO_SHOT : BAD_SHOT;
         text = webMessage(input, branchOf(input.target), live === null ? missing : null);
       } else text = consoleMessage(input, branchOf(input.target));
-      const sessionId = workspace ?? (await chat['chat.open']({ kind: 'lead' })).sessionId;
+      const sessionId = input.sessionId ?? (await chat['chat.open']({ kind: 'lead' })).sessionId;
       await chat['chat.send']({ kind: 'message', sessionId, text, attachments: shot.absolutePath === null ? [] : [shot.absolutePath] });
       return { sessionId, screenshotPath: shot.screenshotPath, messageSent: true };
     },
