@@ -445,7 +445,7 @@ test('the open page is marked with the accent tint and icon colour', () => {
   expect(active.querySelector('svg')!.classList).toContain('text-primary');
 });
 
-test('unmissable-inbox-shell and project-attention-strip follow live waiting items and reopen at the requested scope', async () => {
+function renderProjectInbox() {
   setPhone(false);
   const projects = PARITY_VIEW.projects.map(({ projectId }) => ({
     projectId, engine: 'cold' as const, summary: { title: projectId, active: 0, queued: 0, releaseReady: 0, updatedAt: 1 },
@@ -459,20 +459,23 @@ test('unmissable-inbox-shell and project-attention-strip follow live waiting ite
       </AppShell>
     );
   }
-  const wire = renderOnWire(<Workspace />);
-  const strip = () => Array.from(document.querySelectorAll('button')).find(button => button.textContent?.includes('waiting in Relay v3'));
+  return renderOnWire(<Workspace />);
+}
+
+test('waiting items show a count in TopBar without a project banner below it', async () => {
+  const wire = renderProjectInbox();
+  await wire.show('globalInbox', PARITY_VIEW);
+  expect(buttonsByLabel('Inbox, 7 waiting', topBar())).toHaveLength(1);
+  expect(document.body.textContent).not.toContain('waiting in Relay v3');
+});
+
+test('the Inbox opens across projects and follows navigation and live updates', async () => {
+  const wire = renderProjectInbox();
   const dialog = () => document.querySelector('[role="dialog"]');
   const titles = () => Array.from(dialog()!.querySelectorAll('h4'), row => row.textContent);
   await wire.show('globalInbox', PARITY_VIEW);
-  expect(strip()?.textContent).toContain('4 waiting');
-  expect(buttonsByLabel('Inbox, 7 waiting', topBar())).toHaveLength(1);
-  clickButton(strip());
+  clickButton(buttonsByLabel('Inbox, 7 waiting', topBar())[0]);
   expect(dialog()?.getAttribute('data-side')).toBe('right');
-  expect(titles()).toEqual(['Preview stopped working', 'Which colour?', 'Checkout build', 'Nightly audit']);
-  act(() => {
-    buttonsByLabel('Close')[0]!.click();
-    buttonsByLabel('Inbox, 7 waiting', topBar())[0]!.click();
-  });
   expect(titles()).toHaveLength(7);
   const sliceId = '11111111-1111-4111-8111-111111111111';
   const project = PARITY_VIEW.projects[0]!;
@@ -509,7 +512,6 @@ test('unmissable-inbox-shell and project-attention-strip follow live waiting ite
   await wire.show('globalInbox', { projects: [PARITY_VIEW.projects[1]] });
   expect(titles()).toEqual(['Ship the plan?', 'Check the deploy']);
   clickButton(buttonsByLabel('Close')[0]);
-  expect(strip()).toBeUndefined();
   expect(buttonsByLabel('Inbox, 2 waiting', topBar())).toHaveLength(1);
 });
 

@@ -1026,7 +1026,7 @@ function ChatHeader({ onSearch, rail }: ChatHeaderProps) {
   return (
     <>
       <PageHeader
-        floating={!inbox.strip}
+        floating
         title={<h1 className="sr-only">Lead</h1>}
         actions={
           <div className="flex shrink-0 items-center gap-1.5">

@@ -1,5 +1,5 @@
 import { GlobalInboxPanel, useGlobalInbox, useInboxSlice } from '../components/home/GlobalInboxTile';
-import type { HomeInbox, HomeScope } from '../components/home/global-inbox-model';
+import type { HomeInbox } from '../components/home/global-inbox-model';
 import { OwnerSurface } from '../components/relay/OwnerSurface';
 import { Button } from '../components/relay/Button';
 import { createContext, useState, type ComponentProps, type ReactNode } from 'react';
@@ -89,7 +89,7 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
     : <NavRail {...sidebar} className="w-[var(--workspace-left)] border-r border-hairline" />;
 }
 
-export const ShellInbox = createContext({ open: false, strip: false, trigger: null as ReactNode });
+export const ShellInbox = createContext({ open: false, trigger: null as ReactNode });
 
 export function AppShell(props: AppShellProps) {
   return 'attention' in props && props.projectChoices
@@ -104,30 +104,29 @@ function placeInboxTrigger(location: AppLocation, trigger: ReactNode) {
 }
 
 function ConnectedShell(props: AppShellProps & { projectChoices: NonNullable<AppShellProps['projectChoices']> }) {
-  const { location, projectTitle, offline, projectChoices: choices } = props;
+  const { location, offline, projectChoices: choices } = props;
   const slice = useInboxSlice();
   const source = useGlobalInbox(choices.projects);
   const { all, entry } = source;
-  const [drawer, setDrawer] = useState<{ location: AppLocation; scope: HomeScope } | null>(null);
+  const [drawer, setDrawer] = useState<AppLocation | null>(null);
   // Also close on navigation outside the Inbox, including browser history.
-  if (drawer && drawer.location !== location) setDrawer(null);
+  if (drawer && drawer !== location) setDrawer(null);
   const [opening, setOpening] = useState(0);
-  const open = (scope: HomeScope) => {
+  const open = () => {
     setOpening(count => count + 1);
-    setDrawer({ location, scope });
+    setDrawer(location);
   };
   const outdated = offline || choices.error !== null || entry.status === 'error' || !!all?.stale.length;
-  const trigger = <InboxTrigger all={all} outdated={outdated} expanded={!!drawer} onOpen={() => open('all')} />;
+  const trigger = <InboxTrigger all={all} outdated={outdated} expanded={!!drawer} onOpen={open} />;
   const { leadTrigger, frameTrigger } = placeInboxTrigger(location, trigger);
-  const strip = projectAttentionStrip(all, location, projectTitle, open);
   return (
-    <ShellInbox.Provider value={{ open: !!drawer, strip: !!strip, trigger: leadTrigger }}>
-      <Frame {...props} trigger={frameTrigger} strip={strip} />
+    <ShellInbox.Provider value={{ open: !!drawer, trigger: leadTrigger }}>
+      <Frame {...props} trigger={frameTrigger} />
       <Sheet open={!!drawer} onOpenChange={shown => { if (!shown) setDrawer(null); }} title="Inbox" kind="inspector"
         className="max-md:h-[90dvh] md:w-[clamp(28rem,38vw,34rem)] md:max-w-none">
         <div className="min-w-0 px-4 pb-4 md:px-6">
           {choices.error && <OwnerSurface variant="inline" failure={choices.error} />}
-          <GlobalInboxPanel key={opening} projects={choices.projects ?? []} source={source} drawerScope={drawer?.scope ?? 'all'} onNavigate={() => setDrawer(null)}
+          <GlobalInboxPanel key={opening} projects={choices.projects ?? []} source={source} drawerScope="all" onNavigate={() => setDrawer(null)}
             onOpenSlice={(projectId, sliceId) => { setDrawer(null); slice.open(projectId, sliceId); }} />
         </div>
       </Sheet>
@@ -153,23 +152,7 @@ function InboxTrigger({ all, outdated, expanded, onOpen }: {
   );
 }
 
-function projectAttentionStrip(all: HomeInbox | null, location: AppLocation, projectTitle: AppShellProps['projectTitle'], open: (scope: HomeScope) => void) {
-  if (!all || location.kind !== 'project') return null;
-  const { projectId } = location;
-  const local = all.rows.filter(row => row.projectId === projectId);
-  const latest = local.reduce<typeof local[number] | undefined>((top, row) =>
-    !top || row.item.occurredAt > top.item.occurredAt ? row : top, undefined);
-  const waiting = local.length + (all.more.find(row => row.projectId === projectId)?.count ?? 0);
-  return waiting > 0 ? (
-    <Button variant="ghost" iconRight="chevron-right" onClick={() => open({ projectId })}
-      className="h-11 min-w-0 justify-start rounded-none border-b-hairline bg-primary/5 px-3 text-xs text-foreground hover:bg-primary/10 md:h-9 md:px-5">
-      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />
-      <span className="truncate">{waiting} waiting in {projectTitle ?? latest?.project ?? 'this project'} · {latest?.item.title ?? 'Open Inbox'}</span>
-    </Button>
-  ) : null;
-}
-
-function Frame({ children, offline = false, projectTitle = null, trigger, strip, ...props }: AppShellProps & { trigger?: ReactNode; strip?: ReactNode }) {
+function Frame({ children, offline = false, projectTitle = null, trigger, ...props }: AppShellProps & { trigger?: ReactNode }) {
   const { location } = props;
   const phone = useMediaQuery(BELOW_DESKTOP);
   const home = location.kind === 'home';
@@ -182,7 +165,7 @@ function Frame({ children, offline = false, projectTitle = null, trigger, strip,
         <ShellFrame
           className="min-w-0 flex-1"
           aside={<RightRailSlotOutlet />}
-          topBar={<><ShellTopBar {...props} trigger={trigger} offline={offline} phone={phone} drawerOpen={drawerOpen} onMenu={() => setDrawerOpen(true)} />{strip}</>}
+          topBar={<ShellTopBar {...props} trigger={trigger} offline={offline} phone={phone} drawerOpen={drawerOpen} onMenu={() => setDrawerOpen(true)} />}
         >
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto">{children}</div>
         </ShellFrame>
