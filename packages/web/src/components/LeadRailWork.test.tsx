@@ -90,6 +90,49 @@ test('active cards show the slice total without a View code action and keep the 
   expect(card.querySelector('[aria-label$="(7s)"]')).not.toBeNull();
 });
 
+test('a slice between steps keeps its total, from finished steps or else the run start', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(200_000);
+  const between = { currentStep: 'build', stepNames: ['plan', 'build', 'merge'], runStartedAt: 20_000 };
+  const active = [
+    railSlice(1, 'Timed', { ...between, stepDurationsMs: [60_000, 60_000, null] }),
+    railSlice(2, 'Untimed', { ...between, runStartedAt: 80_000, stepDurationsMs: [null, null, null], waitingFor: 'agent_slot' }),
+  ];
+  renderRail({ work: { ...WORK, active }, agents: [] });
+  const [timed, untimed] = texts('Active');
+  expect(timed).toContain('2m');
+  expect(untimed).toContain('2m');
+});
+
+test('a playbook card shows the time since its run started, and its live step time in the step tooltip', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(600_000);
+  const step = (name: string, status: string, startedAt: number, endedAt: number | null) =>
+    ({ name, type: 'agent', output: 'report', status, sessionId: null, artifacts: [], startedAt, endedAt });
+  const run = {
+    runId: '11111111-2222-4333-8444-555555555555', workflowSlug: 'research', title: 'Research', objective: 'Why?', state: 'running', error: null, createdAt: 0, updatedAt: 0,
+    steps: [step('research', 'succeeded', 0, 593_000), step('report', 'running', 593_000, null)],
+  };
+  renderRail({ work: { active: [], queued: [], playbooks: [run], gates: [] }, agents: [] });
+  const card = rows('Active')[0]!;
+  expect(card.textContent).toContain('10m');
+  expect(card.textContent).not.toContain('7s');
+  expect(card.querySelector('[aria-label$="(7s)"]')).not.toBeNull();
+});
+
+test('architecture review, A/B test and standalone agent cards show total time in the same format', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(600_000);
+  const architecture = { runId: 'run', state: 'reviewing', label: 'Checking', checkedAreas: 0, totalAreas: 5, checkedFiles: 0, totalFiles: 20, startedAt: 0, sessionId: null };
+  renderRail({ work: { active: [], queued: [], playbooks: [], gates: [], architecture, abTests: [{ ...AB_TEST, currentSessionId: null, sessionIds: [] }] }, agents: [AGENT] });
+  const cards = Array.from(section('Active')?.querySelectorAll('[data-presence]') ?? [], (each) => each.textContent);
+  expect(cards).toHaveLength(3);
+  for (const card of cards) {
+    expect(card).toContain('10m');
+    expect(card).not.toContain('10:00');
+  }
+});
+
 test('rail slice, playbook-less agent cards keep one-line titles with the full title in a tooltip', () => {
   const long = 'A very long slice title that would otherwise wrap onto a second line in the rail';
   renderRail({ ...BUSY, work: { ...WORK, active: [railSlice(9, long, { currentStep: 'build' })] } });

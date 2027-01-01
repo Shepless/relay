@@ -9,7 +9,6 @@ import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
 import { RAIL_ENTER_MOTION, RAIL_EXIT_MS, RailGroup } from './lead-rail-parts';
 import { LaneList, laneStepOf, playbookStepMs, prototypeLabel, spent, stepAgentOf, TRACK_STATE } from './PlaybookRunCard';
 import { reviewTitle } from './ArchitectureReviewCard';
-import { formatElapsed } from './update-splash-state';
 import { Progress } from './relay/Form';
 import type { RunningAgent } from './lead-chat-state';
 import { CardError, useCardAction } from './InlineCard';
@@ -129,8 +128,11 @@ function sliceTiming(slice: WorkRailSlice, now: number | undefined) {
   const active = slice.currentStep ? slice.stepNames?.indexOf(slice.currentStep) : undefined;
   let total = elapsedMs;
   slice.stepDurationsMs?.forEach((ms, index) => {
-    if (ms !== null && index !== active) total = (total ?? 0) + ms;
+    // The live step's own time replaces its last attempt's; between steps that attempt still counts.
+    if (ms !== null && (index !== active || elapsedMs === undefined)) total = (total ?? 0) + ms;
   });
+  // With no step timed yet, the run's own age is the total.
+  if (total === undefined && now !== undefined && slice.runStartedAt !== undefined) total = now - slice.runStartedAt;
   return { elapsedMs, totalMs: total };
 }
 
@@ -199,10 +201,9 @@ function playbookActions({ projectId, run, active, onOpenAgent }: PlaybookAction
 /** A playbook run as a rail card, opening its inspector. */
 function PlaybookRow({ projectId, run, now, onOpenPlaybook, onOpenAgent }: { readonly projectId: string; readonly run: RailPlaybook; readonly now: number; readonly onOpenPlaybook: (runId: RunId) => void; readonly onOpenAgent: (agent: RunningAgent) => void }) {
   const active = run.steps.find(step => step.status === 'running');
-  const since = active?.startedAt ?? run.createdAt;
   const showSteps = run.steps.length > 1;
   return (
-    <ItemCard singleLine kind="playbook" title={displaySubject(run.objective, run.title, 140)} cue={duration(now - since)}
+    <ItemCard singleLine kind="playbook" title={displaySubject(run.objective, run.title, 140)} cue={duration(now - run.createdAt)}
       indicator={showSteps ? null : <StepNode state="active" label="Running" />}
       onClick={() => onOpenPlaybook(run.runId)}
       actions={playbookActions({ projectId, run, active, onOpenAgent })}>
@@ -231,7 +232,7 @@ function ArchitectureRow({ review, now, onOpenAgent, projectId }: ArchitectureRo
   const { sessionId, startedAt } = review;
   const inspect = sessionId === null ? null : () => onOpenAgent({ sessionId, agent: 'Architecture', title, kind: 'worker', state: 'running', startedAt, endedAt: null });
   return (
-    <ItemCard kind="architecture" singleLine title={title} cue={formatElapsed(now - startedAt)} indicator={<StepNode state={review.state === 'paused' ? 'needs_user' : 'active'} label={review.state === 'paused' ? 'Paused' : 'Running'} />}
+    <ItemCard kind="architecture" singleLine title={title} cue={duration(now - startedAt)} indicator={<StepNode state={review.state === 'paused' ? 'needs_user' : 'active'} label={review.state === 'paused' ? 'Paused' : 'Running'} />}
       onClick={inspect ?? onOpenArchitecture}
       actions={<div className="flex flex-wrap items-center gap-1">
         <Button size="sm" variant="ghost" onClick={onOpenArchitecture}>Open Architecture</Button>
@@ -269,7 +270,7 @@ function AbTestRow({ test, now, onOpenAgent, projectId }: AbTestRowProps) {
   const [passed, failed] = test.stepName === 'review' ? ['with verdict', 'without'] : ['passed', 'failed'];
   const trial = `Trial ${Math.min(completedTrials + 1, totalTrials)} of ${totalTrials}`;
   return (
-    <ItemCard kind="abtest" singleLine title={title} cue={formatElapsed(now - startedAt)} indicator={<Icon name="flask-conical" size={14} />}
+    <ItemCard kind="abtest" singleLine title={title} cue={duration(now - startedAt)} indicator={<Icon name="flask-conical" size={14} />}
       onClick={inspect}
       actions={<div className="flex flex-wrap items-center gap-1">
         <Button size="sm" variant="ghost" icon="square" loading={action.pending} onClick={() => action.run(onStop)}>Stop</Button>
