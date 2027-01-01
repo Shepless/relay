@@ -371,6 +371,17 @@ test.each(['stopped', 'running'])('a %s workspace lets the server resolve a diff
   await screen.answer('preview.control', { ok: true });
 });
 
+test('the Preview tab explains a missing folder and an unsupported preview in Prototype terms', async () => {
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`);
+  await click(button('Preview'));
+  await screen.show('preview', webPreview);
+  expect(document.querySelector('aside')?.textContent).toContain('Waiting for the prototype folder');
+  await screen.show('preview', { ...webPreview, capabilities: { ...webPreview.capabilities, worktrees: false } });
+  expect(document.querySelector('aside')?.textContent).toContain('Prototype preview unavailable');
+  expect(document.querySelector('aside')?.textContent).not.toMatch(/work(tree|space)/i);
+  expect(screen.calls('preview.control')).toEqual([]);
+});
+
 test('a successful console run keeps its output and can run again in the same workspace', async () => {
   const screen = await openPreview(consolePreview);
   expect(screen.calls('preview.control')).toEqual([]);
@@ -395,7 +406,7 @@ test('first-run setup asks the workspace agent directly', async () => {
   const navigate = watchNavigation();
   const screen = await openPreview({ ...webPreview, state: 'stopped', url: null, target: null });
   await click(button('Ask agent to configure'));
-  expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: expect.stringContaining('set up Preview') }]);
+  expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: 'Please find how to run this prototype and help set up Preview for it.' }]);
   await screen.answer('chat.send', { ok: true });
   expectIsolated(screen, navigate);
 });
@@ -414,7 +425,7 @@ test.each(['web', 'console'])('%s feedback goes to the active workspace', async 
     await screen.stream('previewLog', { lines: ['retrying'] });
     await click(document.querySelector('[role="log"] > div')!);
   }
-  await click(button('Send to workspace'));
+  await click(button('Send to prototype'));
   const selection = kind === 'web' ? { pins: [{ n: 1 }] } : { lines: ['retrying'] };
   expect(screen.calls('preview.annotate')).toMatchObject([{ kind, sessionId: SESSION, target: target.branch, ...selection }]);
   await screen.answer('preview.annotate', { sessionId: SESSION, screenshotPath: null, messageSent: true });

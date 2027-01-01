@@ -62,7 +62,7 @@ export function FeedbackPill({ session, sender }: ChromeProps) {
         )
       ) : null}
       <Button variant="primary" size="sm" icon="send" disabled={sender.sending} loading={sender.sending} onClick={sender.send}>
-        {session.sessionId ? 'Send to workspace' : 'Send to Lead'}
+        {session.sessionId ? 'Send to prototype' : 'Send to Lead'}
       </Button>
       <IconButton icon="x" label="Exit feedback" size="sm" onClick={onExit} />
     </div>

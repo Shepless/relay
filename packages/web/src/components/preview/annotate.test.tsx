@@ -425,10 +425,10 @@ test('workspace feedback and logs follow the isolated worktree preview', async (
   click(control('Annotate'));
   drag([0, 0], [50, 40]);
   click(control('Done'));
-  click(control('Send to workspace'));
+  click(control('Send to prototype'));
   expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({ kind: 'web', sessionId, target: target.branch, pins: [{ n: 1 }] });
   await screen.answer('preview.annotate');
-  expect(document.body.textContent).toContain('Feedback sent to this workspace');
+  expect(document.body.textContent).toContain('Feedback sent to this prototype');
   press(el('[aria-label="More preview actions"]'), 'Enter');
   click(Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((item) => item.textContent === 'Logs') as HTMLElement);
   expect(screen.sent.findLast((entry) => entry.type === 'stream.sub')).toMatchObject({ stream: { name: 'previewLog', sessionId } });

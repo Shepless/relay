@@ -91,8 +91,8 @@ function ProjectPreview({ onRetry, ...props }: PreviewProps & { readonly onRetry
     return message === null ? <div role="status" aria-label="Reading the preview"><Skeleton className="shimmer h-8" /></div> : <OwnerSurface failure={message} onRetry={retry} />;
   }
   if (sessionId === undefined) return <PreviewScreen {...props} status={status} target={null} />;
-  if (!isFirstRun(status) && !status.capabilities.worktrees) return <EmptyState size="panel" icon="eye" title="Workspace preview unavailable" description="This preview cannot run worktrees." />;
-  if (!targetPath) return <EmptyState size="panel" icon="eye" title="Waiting for the worktree folder" description="Preview will start when the folder is ready." />;
+  if (!isFirstRun(status) && !status.capabilities.worktrees) return <EmptyState size="panel" icon="eye" title="Prototype preview unavailable" description="This preview cannot run prototypes." />;
+  if (!targetPath) return <EmptyState size="panel" icon="eye" title="Waiting for the prototype folder" description="Preview will start when the folder is ready." />;
   // Git may list a different spelling. Only the server can resolve filesystem aliases.
   const target = status.targets.find((entry, index) => index > 0 && entry.path === targetPath) ?? { path: targetPath, branch: null };
   return <PreviewScreen {...props} status={status} target={target} />;
@@ -318,7 +318,7 @@ function PreviewScreen({ projectId, status, target, toolbar }: PreviewProps & { 
     <>
       {embedded ? !isFirstRun(status) && <WorkspaceHeader tools={tools} toolbar={toolbar} /> :
         <PreviewHeader {...tools} mode={mode} onMode={setMode} route={bridge.route} />}
-      {sent && <div role="status" className="small flex items-center justify-between px-3">Feedback sent to this workspace<IconButton size="sm" label="Dismiss confirmation" icon="x" onClick={() => setSent(false)} /></div>}
+      {sent && <div role="status" className="small flex items-center justify-between px-3">Feedback sent to this prototype<IconButton size="sm" label="Dismiss confirmation" icon="x" onClick={() => setSent(false)} /></div>}
       <CanvasPage>
         <div className="relative flex h-full min-w-0 flex-col">
           <NoticeToasts projectId={projectId} onOpenLogs={tools.onLogs} control={control} error={error} notice={notice} onDismissError={clearError} onDismissNotice={clearNotice} />

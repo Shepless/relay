@@ -170,7 +170,7 @@ function SendBar({ projectId, onSent, phone, selection, log, context, bottom, on
       .catch((failure: unknown) => setError(describeSurface(failure)))
       .finally(() => setSending(false));
   };
-  const recipient = sessionId ? 'workspace' : 'Lead';
+  const recipient = sessionId ? 'prototype' : 'Lead';
   const range = <Badge variant="outline" className="shrink-0 rounded-full border-raised-edge tabular-nums">{count === 1 ? `Line ${selection.from}` : `Lines ${selection.from}–${selection.to}`}</Badge>;
   const clear = <IconButton icon="x" label="Clear selection" size="sm" onClick={() => onSelect(null)} />;
   const noteInput = (

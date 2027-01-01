@@ -92,7 +92,7 @@ function WorkspaceSetup({ projectId }: { readonly projectId: string }) {
     <Centered>
       <p>Preview needs to be set up for this project.</p>
       <Button size="md" icon="message-square" loading={agent.phase === 'sending'}
-        onClick={() => agent.ask('Please find how to run this worktree and help set up Preview for it.')}>Ask agent to configure</Button>
+        onClick={() => agent.ask('Please find how to run this prototype and help set up Preview for it.')}>Ask agent to configure</Button>
       <LeadNote projectId={projectId} ask={agent} />
     </Centered>
   );
