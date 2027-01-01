@@ -208,11 +208,14 @@ const CHECKS = `SELECT a.check_key AS checkId, a.position AS n, a.met, a.proof, 
   LEFT JOIN check_runs AS c ON c.id = (SELECT max(id) FROM check_runs WHERE acceptance_check_id = a.id)
   LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id
   WHERE a.slice_id = ? ORDER BY a.position`;
-/** The slice's newest check runs (`check_runs_slice`), each with its check, the run it was part of, its own saved output. */
-const TESTS = `SELECT c.id * 2 AS id, c.id AS checkRunId, a.check_key AS checkId, c.outcome, c.command, c.cwd, c.exit_code AS exitCode, c.counts_known AS countsKnown,
+/** Check runs, each with its check, the run it was part of, its own saved output. */
+const TESTS_SELECT = `SELECT c.id * 2 AS id, c.id AS checkRunId, a.check_key AS checkId, c.outcome, c.command, c.cwd, c.exit_code AS exitCode, c.counts_known AS countsKnown,
     c.passed, c.failed, c.created_at AS at, d.step_name AS step, d.run_id AS runId, c.output_hash AS outputHash
   FROM check_runs AS c LEFT JOIN acceptance_checks AS a ON a.id = c.acceptance_check_id
-  LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id WHERE c.slice_id = ? ORDER BY c.id DESC LIMIT ${EVIDENCE_PAGE}`;
+  LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id`;
+/** The slice's newest check runs (`check_runs_slice`), and the ones of it named by id. */
+const TESTS = `${TESTS_SELECT} WHERE c.slice_id = ? ORDER BY c.id DESC LIMIT ${EVIDENCE_PAGE}`;
+const TESTS_NAMED = `${TESTS_SELECT} WHERE c.slice_id = ? AND c.id IN (SELECT value FROM json_each(?)) ORDER BY c.id DESC`;
 /** The slice's newest finished or ruled reviews, through `runs_slice` and the dispatch key; odd ids, never colliding with check runs' even ones. */
 const REVIEWS = `SELECT d.rowid * 2 + 1 AS id, d.verdict, d.outcome, d.step_name AS step, d.summary, d.findings_json AS findings,
     json_extract(d.config_json, '$.lookClosely') AS looks, coalesce(d.ended_at, d.updated_at) AS at, d.run_id AS runId
@@ -317,7 +320,7 @@ function latestTrack(
 
 /** Where one slice stands: its latest run's steps, its checks with their rulings, its newest evidence and revisions, its ticked tasks and
  * a page of its events. A fixed number of statements, each through an index, each bounded. */
-function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, limit = EVENT_PAGE }: RpcInput<'pipeline.slice'>, blobs: Blobs): SliceDetail | null {
+function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, checkRunIds, before, limit = EVENT_PAGE }: RpcInput<'pipeline.slice'>, blobs: Blobs): SliceDetail | null {
   const row = conn.prepare(SLICE).get(sliceId) as SliceRow | undefined;
   if (!row) return null;
   const run = conn.prepare(LATEST_RUN).get(sliceId) as LatestRun | undefined;
@@ -340,7 +343,7 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, li
     ...mergeProgress(conn, row, run),
     steps,
     ...(lanes.length === 0 ? {} : { lanes }),
-    checks, evidence: sliceEvidence(conn, sliceId, latest, blobs), revisions: sliceRevisions(conn, sliceId, checks),
+    checks, evidence: sliceEvidence(conn, sliceId, latest, blobs, checkRunIds), revisions: sliceRevisions(conn, sliceId, checks),
     tasksDone: tasks.map((task) => task.position), ...(attachments.length === 0 ? {} : { attachments }),
     events: events.slice(0, limit).map((event) => ({ at: event.at, kind: event.kind, detail: eventDetail(event) })), more: events.length > limit,
   };
@@ -407,15 +410,17 @@ function lookCloselyField(looks: string | null, findings: readonly string[] | nu
   return items.length > 0 ? { lookClosely: items } : {};
 }
 
-/** The slice's newest check runs and reviews, newest first; those of its latest run are current. */
-function sliceEvidence(conn: Pick<SqlConnection, 'prepare'>, sliceId: string, latest: string | null, blobs: Blobs): Evidence[] {
+/** The slice's newest check runs and reviews, or only the check runs named, newest first; those of its latest run are current. */
+function sliceEvidence(conn: Pick<SqlConnection, 'prepare'>, sliceId: string, latest: string | null, blobs: Blobs, checkRunIds?: readonly number[]): Evidence[] {
   type Review = { id: number; verdict: string | null; outcome: string | null; step: string; summary: string | null; findings: string | null; looks: string | null;
     at: number; runId: string };
-  const tests = (conn.prepare(TESTS).all(sliceId) as Test[]).map((row): Evidence => ({
+  const rows = checkRunIds === undefined ? conn.prepare(TESTS).all(sliceId) : conn.prepare(TESTS_NAMED).all(sliceId, JSON.stringify(checkRunIds));
+  const tests = (rows as Test[]).map((row): Evidence => ({
     id: row.id, checkId: row.checkId, kind: 'tests', result: resultOf(row.outcome),
     checkRunId: row.checkRunId, ...testOutput(row, blobs), files: [], by: row.step ?? 'tests', at: row.at,
     current: row.runId !== null && row.runId === latest,
   }));
+  if (checkRunIds !== undefined) return tests;
   const reviews = (conn.prepare(REVIEWS).all(sliceId) as Review[]).map((row): Evidence => {
     const findings = row.findings === null ? null : JSON.parse(row.findings) as string[];
     return {

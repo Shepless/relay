@@ -1,6 +1,6 @@
 import { ABTEST_APPLY_TARGETS, ABTEST_STEPS, abTestCandidate, abTestCard, abTestStart } from '../abtest';
 import { MERGE_PHASES } from '../pipeline';
-import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, string } from '../schema';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, refine, string } from '../schema';
 import {
   count,
   dispatchId,
@@ -85,6 +85,10 @@ const check = object({
   ruledBy: name,
   ruledAt: timestamp,
 });
+
+/** The most check runs one `pipeline.slice` read can name. */
+export const CHECK_RUNS_MAX = 50;
+const checkRunIds = refine(array(count), (ids) => (ids.length >= 1 && ids.length <= CHECK_RUNS_MAX ? null : `expected 1 to ${CHECK_RUNS_MAX} check runs`));
 
 /** One piece of evidence recorded for a check (or the slice as a whole, without a check). */
 const evidence = object({
@@ -199,9 +203,10 @@ export const PIPELINE_PROCEDURES = {
       detail: optional(nullable(string())),
     }),
   ),
-  /** One slice as it is being built: why it is held, its workflow and steps, checks, evidence, revisions and ticked tasks, and a window of its events (`before` an event's time). */
+  /** One slice as it is being built: why it is held, its workflow and steps, checks, evidence, revisions and ticked tasks, and a window of its events (`before` an event's time).
+   * `evidence` is its newest check runs and reviews or, with `checkRunIds`, exactly those check runs of the slice, however old. */
   'pipeline.slice': procedure(
-    object({ sliceId, ...page }),
+    object({ sliceId, checkRunIds: optional(checkRunIds), ...page }),
     object({
       sliceId,
       state: lifecycleState,

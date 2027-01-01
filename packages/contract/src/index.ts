@@ -29,7 +29,7 @@ export type { ProjectSetupInput } from './rpc/global';
 export { ANNOTATE_LIMITS } from './rpc/preview';
 export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 export { CARD_BINDING_KINDS, RELEASE_OUTCOMES, type CardBinding, type QuestionDetailBlock, type ReleaseOutcome } from './rpc/chat';
-export type { DispatchHandoffKind } from './rpc/pipeline';
+export { CHECK_RUNS_MAX, type DispatchHandoffKind } from './rpc/pipeline';
 export { TINTS, normalizeTint, PROJECT_ICON_MIMES } from './rpc/global';
 export { DIFF_LIMITS } from './rpc/git';
 export { INBOX_HEAD_CAP, INBOX_HEAD_HIGH_CAP } from './rpc/inbox';

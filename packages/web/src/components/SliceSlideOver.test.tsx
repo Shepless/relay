@@ -330,6 +330,20 @@ test('failed acceptance reasons expand and copy their technical details', async 
   expect(writeText).toHaveBeenCalledWith(log);
 });
 
+/** One step's waterfall answer holding `runs`. */
+const waterfall = (runs: readonly { readonly checkRunId: number; readonly outcome: string; readonly cwd?: string }[], summary: string | null = null): RpcOutput<'efficiency.sliceWaterfall'> => ({
+  sliceId: SLICE, title: 'Gate cards', sliceKind: 'feature', state: 'active', hold: null, releaseId: null, runId: null,
+  runs: [], events: [], truncated: false,
+  summary: { deliveryMs: null, queueWaitMs: null, holdWaitMs: null, llmActiveMs: 0, checkDurationMs: 6, checkLeaseWaitMs: 0,
+    costUsd: null, reportedCostUsd: 0, estimatedCostUsd: 0, costSource: 'unknown', inputTokens: 0, outputTokens: 0,
+    cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, cacheHitRate: null },
+  steps: [{ dispatchId: 'd1', stepName: 'test', stepType: 'command', role: null, runner: null, model: null, effort: null,
+    state: 'done', outcome: 'failed', verdict: null, failureKind: 'tests_failed', costUsd: null, costSource: 'unknown',
+    inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0,
+    activeMs: 0, waitMs: 0, createdAt: 1, endedAt: 2, attempt: 1, summary,
+    checkRuns: runs.map(run => ({ command: 'npm test', phase: 'initial', durationMs: 3, classification: null, leaseWaitMs: null, cpuMs: null, peakRssMb: null, peakProcs: null, ...run })) }],
+});
+
 test('failed commands keep output and Lead drafts separate within a step', async () => {
   const screen = await open();
   const failures = ['FAIL views/chats.test.ts', 'FAIL views/cards.test.ts'];
@@ -339,20 +353,10 @@ test('failed commands keep output and Lead drafts separate within a step', async
     highlights: [failures[i]!], files: [], by: 'build', at: 16, current: true,
   })) }));
   tab('Checks');
-  const check = { command: 'npm test', phase: 'initial', durationMs: 3, classification: null, leaseWaitMs: null, cpuMs: null, peakRssMb: null, peakProcs: null };
-  await screen.answer('efficiency.sliceWaterfall', {
-    sliceId: SLICE, title: 'Gate cards', sliceKind: 'feature', state: 'active', hold: null, releaseId: null, runId: null,
-    runs: [], events: [], truncated: false,
-    summary: { deliveryMs: null, queueWaitMs: null, holdWaitMs: null, llmActiveMs: 0, checkDurationMs: 6, checkLeaseWaitMs: 0,
-      costUsd: null, reportedCostUsd: 0, estimatedCostUsd: 0, costSource: 'unknown', inputTokens: 0, outputTokens: 0,
-      cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, cacheHitRate: null },
-    steps: [{ dispatchId: 'd1', stepName: 'test', stepType: 'command', role: null, runner: null, model: null, effort: null,
-      state: 'done', outcome: 'failed', verdict: null, failureKind: 'tests_failed', costUsd: null, costSource: 'unknown',
-      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0,
-      activeMs: 0, waitMs: 0, createdAt: 1, endedAt: 2, attempt: 1, summary: encodeSurfaceDetails('Tests failed', undefined, failures),
-      checkRuns: [{ ...check, checkRunId: 1, outcome: 'passed' }, { ...check, checkRunId: 2, cwd: 'game', outcome: 'failed' },
-        { ...check, checkRunId: 3, cwd: 'web', outcome: 'failed' }] }],
-  });
+  await screen.answer('efficiency.sliceWaterfall', waterfall([
+    { checkRunId: 1, outcome: 'passed' }, { checkRunId: 2, cwd: 'game', outcome: 'failed' }, { checkRunId: 3, cwd: 'web', outcome: 'failed' },
+  ], encodeSurfaceDetails('Tests failed', undefined, failures)));
+  expect(screen.calls('pipeline.slice')).toEqual([]); // every output is already in the slice's evidence
   const rows = document.querySelectorAll('[aria-label="Project checks"] [role="alert"]');
   expect(rows).toHaveLength(2);
   rows.forEach((row, i) => {
@@ -369,6 +373,38 @@ test('failed commands keep output and Lead drafts separate within a step', async
     expect(draft).not.toContain(failures[1 - i]);
     setPendingLeadDraft('p1', null);
   });
+});
+
+test('failed commands older than the newest evidence read their output in bounded batches', async () => {
+  const screen = await open();
+  const output = (id: number): Detail['evidence'][number] => ({
+    id: id * 2, checkRunId: id, checkId: null, kind: 'tests', result: 'failed', text: `npm test: exited 1\nnoise ${id}\nFAIL old-${id}.test.ts`,
+    highlights: [`FAIL old-${id}.test.ts`], files: [], by: 'build', at: 16, current: true,
+  });
+  await screen.show(detail({ evidence: [output(60)] }));
+  tab('Checks');
+  const ids = Array.from({ length: 60 }, (_, i) => i + 1);
+  await screen.answer('efficiency.sliceWaterfall', waterfall(ids.map(checkRunId => ({ checkRunId, outcome: 'failed' }))));
+  const alerts = () => Array.from(document.querySelectorAll('[aria-label="Project checks"] [role="alert"]'));
+  expect(alerts()).toHaveLength(1); // the rest wait for their output, so no draft goes out without it
+  expect(screen.calls('pipeline.slice')).toEqual([{ sliceId: SLICE, limit: 1, checkRunIds: ids.slice(0, 50) }]);
+  await screen.answer('pipeline.slice', detail({ evidence: ids.slice(0, 50).map(output) }));
+  expect(screen.calls('pipeline.slice')[1]).toEqual({ sliceId: SLICE, limit: 1, checkRunIds: ids.slice(50, 59) });
+  const first = alerts()[0]!;
+  expect(first.textContent).toContain('FAIL old-1.test.ts');
+  const [details, askLead] = Array.from(first.querySelectorAll('button'));
+  act(() => details!.click());
+  expect(first.textContent).toContain('noise 1');
+  act(() => askLead!.click());
+  expect(pendingLeadDraft('p1')).toContain('FAIL old-1.test.ts');
+  setPendingLeadDraft('p1', null);
+
+  await screen.fail('pipeline.slice', 'engine stopped');
+  const retry = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Project checks"] button')).find(each => /^(Retry|Try again)$/.test(each.textContent ?? ''));
+  act(() => retry!.click());
+  await screen.answer('pipeline.slice', detail({ evidence: ids.slice(50, 59).map(output) }));
+  expect(screen.calls('pipeline.slice')).toHaveLength(3);
+  expect(alerts().map(row => /old-\d+/.exec(row.textContent ?? '')?.[0])).toEqual(ids.map(id => `old-${id}`));
 });
 test('drawer-line: Overview lists attached records and only own records can be detached', async () => {
   const screen = await open();

@@ -175,6 +175,23 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
   await expect(rpc(engine, 'roadmap.item', { target: 'slice', sliceId: SPARE })).rejects.toThrow(`No slice ${SPARE}`);
 });
 
+test('pipeline.slice reads named check runs of the slice beyond its newest evidence', async () => {
+  const engine = engineOf();
+  engine.conn.db.exec(SEED);
+  seedFailedCheck(engine);
+  const add = engine.conn.prepare(`INSERT INTO check_runs (id, slice_id, dispatch_id, command, outcome, created_at) VALUES (?, ?, 'd1', 'npm test', 'passed', ?)`);
+  for (let id = 3; id <= 60; id += 1) add.run(id, SLICE, 20 + id);
+  add.run(61, SPARE, 90);
+  const newest = await rpc(engine, 'pipeline.slice', { sliceId: SLICE });
+  expect(newest.evidence).toHaveLength(50);
+  expect(newest.evidence.some((item) => item.checkRunId === 2)).toBe(false);
+  const named = await rpc(engine, 'pipeline.slice', { sliceId: SLICE, checkRunIds: [1, 2, 61] });
+  expect(named.evidence.map((item) => item.checkRunId)).toEqual([2, 1]); // never another slice's
+  expect(named.evidence[0]).toMatchObject({ result: 'failed', highlights: ['FAIL views/chats.test.ts'], text: expect.stringContaining('noise') });
+  const { input } = RPC_CATALOG['pipeline.slice'];
+  for (const size of [0, 51]) expect(input.safeParse({ sliceId: SLICE, checkRunIds: Array.from({ length: size }, (_, i) => i + 1) }).ok).toBe(false);
+});
+
 test('efficiency drill-downs answer one release\'s slices and one slice\'s waterfall, and an unknown release or slice is a clean not-found error', async () => {
   const engine = engineOf();
   engine.conn.db.exec(`${SEED}
@@ -674,6 +691,7 @@ test('the slice and releases views read within a fixed number of indexed stateme
   const allowScans = { json_each: 'walks only the changed ids' };
   const source = (db: typeof conn.db) => sliceSource({ prepare: (sql) => db.prepare(sql) }, SLICE, blobs);
   const current = await withinBudget(conn.db, { maxQueries: 12 }, (db) => source(db).load());
+  await withinBudget(conn.db, { maxQueries: 12, allowScans }, (db) => projectHandlers(plainConnection(db), () => 1)['pipeline.slice']({ sliceId: SLICE, checkRunIds: [1] }));
   // A change that touches the slice: up to three probes, then the one reload (which reads the effective attachments too).
   const touching: Changes = new Map<string, ReadonlySet<string | number>>([['runs', new Set([RUN])], ['step_dispatches', new Set(['d1'])], ['check_runs', new Set([1])]]);
   await withinBudget(conn.db, { maxQueries: 15, allowScans }, (db) => source(db).update(current, touching));

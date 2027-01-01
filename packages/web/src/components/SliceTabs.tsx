@@ -1,5 +1,7 @@
-import { formatCheckLabel, parseSurfaceDetails, renderSurface, ownerLabel, readPlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
-import { useMemo, type ReactNode } from 'react';
+import { CHECK_RUNS_MAX, formatCheckLabel, parseSurfaceDetails, renderSurface, ownerLabel, readPlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { messageOf } from '../transport/error';
+import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
 import { displaySubject, plainTitle } from './display-subject';
 import { ChatMarkdown } from './ChatMarkdown';
@@ -221,11 +223,49 @@ function Overview({ projectId, detail, runs, status, branch, notice }: Pick<Slic
   </>;
 }
 
+type CheckOutput = Detail['evidence'][number];
+
+/**
+ * The saved output of each failed check in `failed`: from the slice's newest evidence, else read by check run, one bounded
+ * batch after another. An output is undefined until it is read, and null when it could not be.
+ */
+function useCheckOutputs(projectId: string, { sliceId, evidence }: Detail, failed: readonly number[]) {
+  const socket = useTransport();
+  const [attempt, setAttempt] = useState(0);
+  const [loaded, setLoaded] = useState<ReadonlyMap<number, CheckOutput | null>>(new Map());
+  const [failure, setFailure] = useState<{ readonly key: string; readonly message: string } | null>(null);
+  const recent = new Map(evidence.map(item => [item.checkRunId, item]));
+  const missing = failed.filter(id => !recent.has(id) && !loaded.has(id)).slice(0, CHECK_RUNS_MAX);
+  const key = JSON.stringify([attempt, sliceId, missing]);
+  useEffect(() => {
+    const [, wanted, checkRunIds] = JSON.parse(key) as [number, SliceId, number[]];
+    if (checkRunIds.length === 0) return;
+    let live = true;
+    socket.call('pipeline.slice', { sliceId: wanted, checkRunIds, limit: 1 }, projectId).then(
+      (read) => {
+        if (!live) return;
+        const found = new Map(read.evidence.map(item => [item.checkRunId, item]));
+        setLoaded(now => new Map([...now, ...checkRunIds.map(id => [id, found.get(id) ?? null] as const)]));
+      },
+      (error: unknown) => live && setFailure({ key, message: messageOf(error) }),
+    );
+    return () => void (live = false);
+  }, [socket, projectId, key]);
+  const error = failure?.key === key ? failure.message : null;
+  return {
+    outputOf: (id: number): CheckOutput | null | undefined => recent.get(id) ?? loaded.get(id) ?? (error === null && !loaded.has(id) ? undefined : null),
+    error,
+    retry: () => setAttempt(now => now + 1),
+  };
+}
+
+const checkFailed = ({ outcome }: CheckRun) => outcome !== 'passed' && outcome !== 'skipped';
+
 function ProjectChecks({ projectId, detail }: { projectId: string; detail: Detail }) {
   const { sliceId } = detail;
   const { value, error, retry } = useDrilldown('efficiency.sliceWaterfall', { sliceId }, projectId);
-  const outputs = new Map(detail.evidence.filter(item => item.checkRunId !== undefined).map(item => [item.checkRunId, item]));
   const checks = value?.steps.flatMap(({ attempt, checkRuns }) => checkRuns.map(check => ({ attempt, check })));
+  const outputs = useCheckOutputs(projectId, detail, checks?.flatMap(({ check }) => checkFailed(check) ? [check.checkRunId] : []) ?? []);
   return (
     <FlatGroup label="Project checks" className="max-md:-mx-4">
       {error ? <OwnerSurface variant="inline" failure={error} projectId={projectId} onRetry={retry} />
@@ -239,12 +279,13 @@ function ProjectChecks({ projectId, detail }: { projectId: string; detail: Detai
                     <CheckCommand cwd={check.cwd} command={check.command} />
                   </span>
                   <span className="shrink-0 text-muted-foreground tabular-nums">Attempt {attempt} · {elapsed(check.durationMs)}</span>
-                  {check.outcome !== 'passed' && check.outcome !== 'skipped' && (
-                    <CheckFailure projectId={projectId} title={value.title} check={check} output={outputs.get(check.checkRunId)} />
+                  {checkFailed(check) && (
+                    <CheckFailure projectId={projectId} title={value.title} check={check} output={outputs.outputOf(check.checkRunId)} />
                   )}
                 </SliceRow>)}
               </FlatList>
             )}
+      {outputs.error !== null && <OwnerSurface variant="inline" failure={outputs.error} projectId={projectId} onRetry={outputs.retry} />}
       {value?.truncated && <p className="px-4 py-2 text-xs text-muted-foreground md:px-0">Showing checks from the first {value.steps.length} steps.</p>}
     </FlatGroup>
   );
@@ -415,8 +456,9 @@ type CheckRun = RpcOutput<'efficiency.sliceWaterfall'>['steps'][number]['checkRu
 
 /** A historical attempt can be investigated, but retrying the slice here could restart unrelated work. */
 function CheckFailure({ projectId, title, check, output }: {
-  projectId: string; title: string; check: CheckRun; output: Detail['evidence'][number] | undefined;
+  projectId: string; title: string; check: CheckRun; output: CheckOutput | null | undefined;
 }) {
+  if (output === undefined) return <Skeleton className="shimmer h-11 w-full" />;
   const surface = renderSurface({
     code: 'check.failed',
     params: { outcome: ownerLabel('checkOutcome', check.outcome), phase: ownerLabel('checkPhase', check.phase) },
