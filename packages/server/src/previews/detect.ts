@@ -152,7 +152,8 @@ const HOT_RELOADS = /\b(vite(?!\s+(build|preview))|(next|astro|nuxt) dev|ng serv
 const BUILDS_FIRST = /\bbuild\b[^&;]*(&&|;)/;
 
 /** The script to serve with: a development one, else one that hot reloads, else a plain one; building first, without hot reload after, only when nothing else serves. */
-function serveScript(scripts: Readonly<Record<string, unknown>>): string | undefined {
+function serveScript(packageScripts: unknown): string | undefined {
+  const scripts: Readonly<Record<string, unknown>> = Object.fromEntries(Object.entries(packageScripts ?? {}));
   const text = (name: string): string => String(scripts[name]);
   const hot = (name: string): boolean => name in scripts && HOT_RELOADS.test(text(name));
   const direct = (name: string): boolean => hot(name) || (name in scripts && !BUILDS_FIRST.test(text(name)));
@@ -192,7 +193,7 @@ async function detectNode(folder: Folder): Promise<Found[]> {
   const rule: NodeRule = NODE_RULES.find((each) => each.deps.some((dep) => deps.has(dep))) ?? (folder.bun ? FALLBACKS.bun : FALLBACKS.node);
   const item = (command: string, role: Role, detail: string, icon: Icon = rule.icon, framework = rule.framework): Found[] =>
     [found(folder, 'package.json', { name, framework, stackIcon: icon, command, port: role === 'console' ? null : 'auto', role, detail }, { runnable: rule.shown !== false })];
-  const script = serveScript(Object.fromEntries(Object.entries(pkg.scripts ?? {})));
+  const script = serveScript(pkg.scripts);
   const bin = binOf(pkg.bin);
   const cli = (): Found[] => item(`${folder.bun ? 'bun' : 'node'} ${bin}`, 'console', 'bin in package.json', 'terminal', 'CLI');
   if (rule.command !== undefined) return item(rule.command, rule.role, 'Expo web preview on $PORT');
