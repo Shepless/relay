@@ -59,14 +59,15 @@ function ToastCard({ toast, onDismiss, onNavigate }: ToastCardProps) {
     };
   }, [paused, toast.id, onDismiss]);
 
+  const urgent = toast.tone === 'error' || toast.tone === 'warning';
   const icon = TONE_ICON[toast.tone];
   const href = hashOf(toast.url);
   const content = (
     <>
       <Icon name={icon.name} size={16} className={cn('mt-0.5 shrink-0', icon.className)} />
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[13px] leading-[18px] font-medium text-foreground">{toast.title}</p>
-        {toast.body !== '' && <p className="mt-0.5 line-clamp-2 text-xs leading-[17px] text-muted-foreground">{toast.body}</p>}
+        <p className={cn('text-[13px] leading-[18px] font-medium text-foreground', urgent ? 'break-words' : 'truncate')}>{toast.title}</p>
+        {toast.body !== '' && <p className={cn('mt-0.5 text-xs leading-[17px] text-muted-foreground', urgent ? 'break-words' : 'line-clamp-2')}>{toast.body}</p>}
       </div>
     </>
   );
@@ -94,7 +95,7 @@ function ToastCard({ toast, onDismiss, onNavigate }: ToastCardProps) {
         syncPaused();
       }}
       className={cn(
-        toast.action === undefined ? 'hidden md:flex' : 'flex',
+        toast.action === undefined && !urgent ? 'hidden md:flex' : 'flex',
         'pointer-events-auto w-full items-start gap-2.5 rounded-md border border-raised-edge bg-composer p-3 shadow-window',
         'motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-150',
       )}
@@ -144,7 +145,7 @@ interface ToastRegionProps {
 }
 
 /**
- * Raycast Native bottom-right floating notification stack. Phones show only toasts with an action (Undo). Shows up to 4 newest toasts, supports
+ * Raycast Native bottom-right floating notification stack. Phones show action (Undo), warning, and error toasts. Shows up to 4 newest toasts, supports
  * click-to-navigate on in-app hash routes, pauses auto-dismiss while hovered or focused, and respects reduced motion.
  */
 export function ToastRegion({ toasts, onDismiss, onNavigate = navigate }: ToastRegionProps) {

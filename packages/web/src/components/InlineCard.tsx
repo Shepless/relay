@@ -45,6 +45,8 @@ interface StripProps {
   readonly summary: string;
   readonly children: ReactNode;
   readonly success: boolean;
+  /** Keeps failed cards expanded with destructive styling instead of hiding behind a muted clock icon. */
+  readonly failed?: boolean;
 }
 
 export function InlineCard(props: InlineCardProps | StripProps) {
@@ -54,7 +56,15 @@ export function InlineCard(props: InlineCardProps | StripProps) {
     <div data-slot="card" className="min-w-0 [overflow-wrap:anywhere]">
       <div className={cn(chatSurface, 'shrink-0 overflow-hidden')}>
         <div className="flex min-w-0 flex-col text-[13px]">
-          <div data-slot="card-head" data-tone={tone} className={cn('flex min-w-0 flex-wrap items-center gap-2 border-b border-edge px-3 py-2', tone === 'warning' && 'border-warning/25 bg-warning/10')}>
+          <div
+            data-slot="card-head"
+            data-tone={tone}
+            className={cn(
+              'flex min-w-0 flex-wrap items-center gap-2 border-b border-edge px-3 py-2',
+              tone === 'warning' && 'border-warning/25 bg-warning/10',
+              tone === 'destructive' && 'border-destructive/25 bg-destructive/10',
+            )}
+          >
             <span className="caption shrink-0 text-muted-foreground [&>svg]:size-4">{icon}</span>
             {badge}
           </div>
@@ -72,16 +82,49 @@ export function InlineCard(props: InlineCardProps | StripProps) {
   );
 }
 
-function SettledStrip({ label, summary, children, success }: StripProps) {
+const STRIP_STYLES = {
+  failed: {
+    card: 'border-destructive/35 text-foreground',
+    summary: 'border-b border-destructive/25 bg-destructive/10 text-destructive',
+    icon: 'shrink-0 text-destructive',
+    label: 'text-destructive',
+    text: 'min-w-0 break-words text-foreground',
+    body: 'pt-2.5',
+  },
+  normal: {
+    card: 'text-muted-foreground',
+    summary: '',
+    icon: undefined,
+    label: 'text-foreground',
+    text: 'truncate',
+    body: '',
+  },
+} as const;
+
+function SettledStrip({ label, summary, children, success, failed = false }: StripProps) {
+  const [open, setOpen] = useState(failed);
+  const [wasFailed, setWasFailed] = useState(failed);
+  if (failed !== wasFailed) {
+    setWasFailed(failed);
+    if (failed) setOpen(true);
+  }
+  const style = failed ? STRIP_STYLES.failed : STRIP_STYLES.normal;
+  const icon = success ? 'check' : failed ? 'octagon-x' : 'clock';
   return (
-    <details data-slot="card" className={cn(chatSurface, 'group text-[13px] text-muted-foreground')}>
-      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 py-1.5 md:min-h-8">
-        <Icon name={success ? 'check' : 'clock'} />
-        <strong className="shrink-0 font-semibold text-foreground">{label}</strong>
-        <span className="truncate">· {summary}</span>
-        <Icon name="chevron-right" className="ml-auto group-open:rotate-90" />
+    <details
+      data-slot="card"
+      data-failed={failed ? 'true' : undefined}
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      className={cn(chatSurface, 'group text-[13px]', style.card)}
+    >
+      <summary className={cn('flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 py-1.5 md:min-h-8', style.summary)}>
+        <Icon name={icon} className={style.icon} />
+        <strong className={cn('shrink-0 font-semibold', style.label)}>{label}</strong>
+        <span className={style.text}>· {summary}</span>
+        <Icon name="chevron-right" className="ml-auto shrink-0 group-open:rotate-90" />
       </summary>
-      <div data-slot="settled" className="px-3 pb-2.5 [overflow-wrap:anywhere]">{children}</div>
+      <div data-slot="settled" className={cn('px-3 pb-2.5 [overflow-wrap:anywhere]', style.body)}>{children}</div>
     </details>
   );
 }

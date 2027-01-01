@@ -1,4 +1,13 @@
-import { ProblemError, describeProblem, type ProblemPayload, type ProblemReason } from '@relay-v3/contract';
+import {
+  ProblemError,
+  describeProblem,
+  parseSurfaceDetails,
+  problemToSurfaceCode,
+  renderSurface,
+  type ProblemPayload,
+  type ProblemReason,
+  type RenderedSurface,
+} from '@relay-v3/contract';
 import { RpcFailure } from './rpc';
 
 /** The sentence for a failure that names no reason, by its category. */
@@ -26,6 +35,31 @@ export function describeFailure(failure: unknown): FailureNote {
   const code = failure instanceof RpcFailure ? failure.code : 'failed';
   const found = describeProblem(reason ?? BY_CODE[code], params, detail ?? (raw === '' ? undefined : raw));
   return { message: `${found.title}. ${found.body}`, ...(found.nextStep === undefined ? {} : { nextStep: found.nextStep }), ...(found.details === undefined ? {} : { details: found.details }) };
+}
+
+function surfaceDetailParts(rawDetail: string | undefined): { readonly highlights?: readonly string[]; readonly detail?: string } {
+  if (rawDetail === undefined) return {};
+  const parsed = parseSurfaceDetails(rawDetail);
+  const hasHighlights = parsed.highlights.length > 0;
+  const fallback = hasHighlights ? (parsed.sentence.trim() || undefined) : rawDetail;
+  const detail = parsed.details ?? fallback;
+  return {
+    ...(hasHighlights ? { highlights: parsed.highlights } : {}),
+    ...(detail === undefined ? {} : { detail }),
+  };
+}
+
+/** Renders any failure into the canonical `RenderedSurface` shape, extracting encoded highlights and keeping raw text in `details`. */
+export function describeSurface(failure: unknown): RenderedSurface {
+  const raw = rawTextOf(failure);
+  const { reason, params, detail } = problemOf(failure);
+  const code = failure instanceof RpcFailure ? failure.code : 'failed';
+  const parts = surfaceDetailParts(detail ?? (raw || undefined));
+  return renderSurface({
+    code: problemToSurfaceCode(reason ?? BY_CODE[code]),
+    ...(params === undefined ? {} : { params }),
+    ...parts,
+  });
 }
 
 const problemOf = (failure: unknown): Partial<ProblemPayload> =>

@@ -1,6 +1,6 @@
-import { problem } from '@relay-v3/contract';
+import { encodeSurfaceDetails, problem } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { describeFailure, messageOf } from './error';
+import { describeFailure, describeSurface, messageOf } from './error';
 import { RpcFailure } from './rpc';
 
 test('a failure is worded by its reason, else its category, and raw text stays in the details', () => {
@@ -21,4 +21,23 @@ test('a failure is worded by its reason, else its category, and raw text stays i
   expect(messageOf(new TypeError('Failed to fetch'))).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
   expect(messageOf(problem('file_exists', { file: 'notes.md' }))).toBe('That file is already here. notes.md is already in this project.');
   expect(describeFailure({ weird: true }).message).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
+});
+
+test('describeSurface returns a RenderedSurface with extracted highlights and technical details kept out of body', () => {
+  const encoded = encodeSurfaceDetails(
+    'Project checks stopped',
+    'Command exited 1\nFull stack here',
+    ['FAIL src/a.test.ts', 'Expected 1 to equal 2'],
+  );
+  const surface = describeSurface(new RpcFailure('failed', 'EACCES', { reason: 'project_slow', detail: encoded }));
+  expect(surface.code).toBe('problem.project_slow');
+  expect(surface.title).toBe('This project took too long to answer');
+  expect(surface.body).not.toContain('Command exited');
+  expect(surface.highlights).toEqual(['FAIL src/a.test.ts', 'Expected 1 to equal 2']);
+  expect(surface.details).toBe('Command exited 1\nFull stack here');
+
+  const fallback = describeSurface(new TypeError('Failed to fetch'));
+  expect(fallback.code).toBe('problem.something_went_wrong');
+  expect(fallback.highlights).toEqual([]);
+  expect(fallback.details).toBe('Failed to fetch');
 });

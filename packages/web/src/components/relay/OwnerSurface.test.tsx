@@ -1,0 +1,170 @@
+// @vitest-environment jsdom
+import { renderSurface, type SurfaceAction, type SurfaceActionKind } from '@relay-v3/contract';
+import { act } from 'react';
+import { afterEach, expect, test, vi } from 'vitest';
+import { projectHref } from '../../layouts/nav';
+import { pageRoot, unmountPages } from '../../transport/fake-wire';
+import { RpcFailure } from '../../transport/rpc';
+import { pendingLeadDraft, setPendingLeadDraft } from '../lead-draft-handoff';
+import { OwnerSurface, useSurfaceAction } from './OwnerSurface';
+
+afterEach(() => {
+  unmountPages();
+  setPendingLeadDraft('p1', null);
+  window.location.hash = '#/home';
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const buttonNamed = (label: string) =>
+  Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((btn) => btn.textContent?.includes(label));
+
+test('renders plain copy, highlights, and collapsible copyable technical details across all 4 variants', async () => {
+  const writeText = vi.fn(() => Promise.resolve());
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  const surface = renderSurface({
+    code: 'hold.check_did_not_run',
+    highlights: ['FAIL src/app.test.ts', 'Expected true to be false'],
+    detail: 'Command exited with code 1\n/abs/path/to/repo/log.txt',
+  });
+
+  for (const variant of ['card', 'banner', 'inline', 'toast'] as const) {
+    act(() => {
+      pageRoot().render(
+        <OwnerSurface variant={variant} surface={surface} projectId="p1" onRetry={vi.fn()} onDismiss={vi.fn()} />,
+      );
+    });
+    const root = document.querySelector<HTMLElement>('[data-slot="owner-surface"]')!;
+    expect(root.dataset['variant']).toBe(variant);
+    expect(root.dataset['tone']).toBe('destructive');
+    expect(root.getAttribute('role')).toBe('alert');
+    expect(root.textContent).toContain(surface.title);
+    expect(root.textContent).toContain(surface.body);
+    if (surface.nextStep) expect(root.textContent).toContain(surface.nextStep);
+
+    const highlights = root.querySelector<HTMLElement>('[data-slot="surface-highlights"]')!;
+    expect(highlights.className).toContain('whitespace-pre-wrap');
+    expect(highlights.textContent).toBe('FAIL src/app.test.ts\nExpected true to be false');
+
+    // Technical details stay collapsed until opened.
+    expect(root.textContent).not.toContain('/abs/path/to/repo/log.txt');
+    act(() => buttonNamed('Technical details')?.click());
+    const pre = root.querySelector<HTMLElement>('[data-slot="collapsible-content"] pre')!;
+    expect(pre.className).toContain('whitespace-pre-wrap');
+    expect(pre.className).toContain('wrap-anywhere');
+    expect(pre.className).toContain('max-h-64');
+    expect(pre.className).toContain('overflow-auto');
+    expect(pre.textContent).toContain('/abs/path/to/repo/log.txt');
+
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Copy technical details"]')?.click();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledWith('Command exited with code 1\n/abs/path/to/repo/log.txt');
+    expect(buttonNamed('Copied')).toBeDefined();
+    unmountPages();
+  }
+});
+
+test('renders unknown failures via describeSurface without leaking raw text into title or body', () => {
+  act(() => {
+    pageRoot().render(
+      <OwnerSurface
+        failure={new RpcFailure('failed', 'EACCES /secret/project.db', { reason: 'project_slow' })}
+      />,
+    );
+  });
+  const root = document.querySelector<HTMLElement>('[data-slot="owner-surface"]')!;
+  expect(root.textContent).toContain('This project took too long to answer');
+  expect(root.textContent).not.toContain('EACCES');
+  act(() => buttonNamed('Technical details')?.click());
+  expect(root.textContent).toContain('EACCES /secret/project.db');
+});
+
+test('useSurfaceAction dispatches navigation, Lead draft handoff, settings overlays, and callbacks', async () => {
+  const callbacks = {
+    onRetry: vi.fn(),
+    onResume: vi.fn(),
+    onRunAgain: vi.fn(),
+    onApprove: vi.fn(),
+    onRequestChanges: vi.fn(),
+    onDismiss: vi.fn(),
+  };
+  let dispatch!: (action: SurfaceAction) => void;
+  function Harness() {
+    const actions = useSurfaceAction({
+      projectId: 'p1',
+      sliceId: 's1',
+      releaseId: 'r1',
+      playbookId: 'pb1',
+      chatId: 'c1',
+      previewTarget: 'apps/web',
+      surface: { title: 'Checks failed', body: 'Two tests broke.', highlights: ['FAIL a.test.ts'] },
+      ...callbacks,
+    });
+    dispatch = actions.dispatch;
+    return null;
+  }
+  act(() => {
+    pageRoot().render(<Harness />);
+  });
+
+  const cases: readonly { readonly kind: SurfaceActionKind; readonly target?: string; readonly expectHash?: string; readonly cb?: keyof typeof callbacks }[] = [
+    { kind: 'ask_lead', expectHash: projectHref('p1', 'lead') },
+    { kind: 'open_slice', expectHash: projectHref('p1', 'work', { slice: 's1' }) },
+    { kind: 'open_release', expectHash: projectHref('p1', 'releases', { release: 'r1' }) },
+    { kind: 'open_playbook', expectHash: projectHref('p1', 'lead', { run: 'pb1' }) },
+    { kind: 'open_checks', expectHash: projectHref('p1', 'work', { panel: 'checks' }) },
+    { kind: 'open_preview', expectHash: projectHref('p1', 'preview', { target: 'apps/web' }) },
+    { kind: 'open_logs', expectHash: projectHref('p1', 'preview', { target: 'apps/web', panel: 'logs' }) },
+    { kind: 'open_chat', expectHash: projectHref('p1', 'lead', { chat: 'c1' }) },
+    { kind: 'open_subscriptions', expectHash: '#/home?settings=subscriptions' },
+    { kind: 'edit_workflow', expectHash: '#/home?settings=workflows' },
+    { kind: 'change_audit_model', expectHash: '#/home?settings=general.lead' },
+    { kind: 'open_project_settings', target: 'setup', expectHash: projectHref('p1', 'settings', { tab: 'setup' }) },
+    { kind: 'open_project_settings', target: 'connections', expectHash: '#/home?settings=subscriptions.registries' },
+    { kind: 'configure_preview', expectHash: projectHref('p1', 'preview', { target: 'apps/web', configure: '1' }) },
+    { kind: 'retry', cb: 'onRetry' },
+    { kind: 'resume', cb: 'onResume' },
+    { kind: 'run_again', cb: 'onRunAgain' },
+    { kind: 'approve', cb: 'onApprove' },
+    { kind: 'request_changes', cb: 'onRequestChanges' },
+    { kind: 'dismiss', cb: 'onDismiss' },
+  ];
+
+  const resetToHome = () => {
+    window.history.replaceState(null, '', '#/home');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  };
+
+  for (const entry of cases) {
+    resetToHome();
+    act(() => dispatch({ kind: entry.kind, label: entry.kind, ...(entry.target ? { target: entry.target } : {}) }));
+    if (entry.expectHash !== undefined) expect(window.location.hash, entry.kind).toBe(entry.expectHash);
+    if (entry.kind === 'ask_lead') {
+      expect(pendingLeadDraft('p1')).toContain('Checks failed');
+      expect(pendingLeadDraft('p1')).toContain('FAIL a.test.ts');
+    }
+    if (entry.cb !== undefined) expect(callbacks[entry.cb], entry.kind).toHaveBeenCalledTimes(1);
+  }
+});
+
+test('shows a plain error message when an async surface action rejects and handles missing clipboard', async () => {
+  Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+  const surface = renderSurface({ code: 'audit.failed', detail: 'boom' });
+  const onRetry = vi.fn(() => Promise.reject(new RpcFailure('failed', 'ECONNRESET', { reason: 'project_restarting' })));
+
+  act(() => {
+    pageRoot().render(<OwnerSurface surface={surface} projectId="p1" onRetry={onRetry} />);
+  });
+  await act(async () => {
+    buttonNamed('Try again')?.click();
+    await Promise.resolve();
+  });
+  expect(onRetry).toHaveBeenCalledTimes(1);
+  expect(document.querySelector('[data-slot="surface-actions"]')?.parentElement?.textContent).toContain('This project is restarting');
+
+  act(() => buttonNamed('Technical details')?.click());
+  act(() => document.querySelector<HTMLButtonElement>('button[aria-label="Copy technical details"]')?.click());
+  expect(buttonNamed('Copy failed')).toBeDefined();
+});
