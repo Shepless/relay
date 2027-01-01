@@ -457,6 +457,7 @@ const previews = new PreviewManager({
   // typed here: `mux` is built from this manager, so its type cannot be inferred into this initializer
   annotate: (projectId, input): Promise<RpcOutput<'preview.annotate'>> => mux.callEngine(projectId, 'preview.annotate', input),
   // a merge into a running preview's checkout writes no `previews` row, so open tabs are told here
+  onConfigChanged: (projectId) => mux.previewConfigChanged(projectId),
   onSourceChanged: (projectId) => mux.projectChanged('preview', projectId),
   // `hostView` is built below; this runs only on a later request or setting change
   onHostsChanged: () => hostView.changed(),

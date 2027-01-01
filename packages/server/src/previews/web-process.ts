@@ -83,8 +83,8 @@ export class WebProcessAdapter implements PreviewAdapter {
   constructor(private readonly ipv6GraceMs: number = IPV6_GRACE_MS) {}
 
   /** Where the project's entry service answers, or null when it is not running. */
-  async upstream(projectId: string): Promise<string | null> {
-    const run = this.processes.get(projectId);
+  async upstream(slotKey: string): Promise<string | null> {
+    const run = this.processes.get(slotKey);
     const entry = run?.services.find((service) => service.name === run.entry);
     return run && !run.halted && entry && entry.exit === undefined ? upstreamOf(entry) : null;
   }
@@ -94,28 +94,28 @@ export class WebProcessAdapter implements PreviewAdapter {
    * exited, or `START_MS` passes. A config that cannot run is refused before the running preview is touched; services
    * stopped or replaced while they start are no failure.
    */
-  async start(projectId: string, request: PreviewStart): Promise<Status> {
+  async start(slotKey: string, request: PreviewStart): Promise<Status> {
     const planned = plan(request);
-    const run = await this.lanes.run(projectId, async () => {
-      await this.halt(projectId);
+    const run = await this.lanes.run(slotKey, async () => {
+      await this.halt(slotKey);
       const launched = await launch(planned, request);
-      this.processes.set(projectId, launched);
+      this.processes.set(slotKey, launched);
       return launched;
     });
     await waitReady(run, run.services, this.ipv6GraceMs);
     const crashed = run.services.find((service) => crashedIn(run, service));
     if (crashed) throw await abandon(run, crashed);
-    return this.status(projectId);
+    return this.status(slotKey);
   }
 
-  async stop(projectId: string): Promise<Status> {
-    await this.lanes.run(projectId, () => this.halt(projectId));
+  async stop(slotKey: string): Promise<Status> {
+    await this.lanes.run(slotKey, () => this.halt(slotKey));
     return { state: 'stopped', services: [] };
   }
 
   /** Each service's state, and the preview's: failed when one failed, starting while one does, running once all do. */
-  async status(projectId: string): Promise<Status> {
-    const run = this.processes.get(projectId);
+  async status(slotKey: string): Promise<Status> {
+    const run = this.processes.get(slotKey);
     if (!run) return { state: 'stopped', services: [] };
     const rows = await Promise.all(run.services.map(async (service) => ({ service, state: await stateOf(run, service) })));
     const failed = rows.find((row) => row.state === 'failed');
@@ -137,18 +137,18 @@ export class WebProcessAdapter implements PreviewAdapter {
   }
 
   /** A plain process cannot reload in place: the services are restarted with what they were started with. */
-  async refresh(projectId: string): Promise<Status> {
-    return this.start(projectId, this.live(projectId).request);
+  async refresh(slotKey: string): Promise<Status> {
+    return this.start(slotKey, this.live(slotKey).request);
   }
 
   /** Restarts one service in place, on its own port, and leaves the others as they are. */
-  async restartService(projectId: string, name: string): Promise<Status> {
-    const run = this.live(projectId);
-    const spawned = await this.lanes.run(projectId, async () => {
+  async restartService(slotKey: string, name: string): Promise<Status> {
+    const run = this.live(slotKey);
+    const spawned = await this.lanes.run(slotKey, async () => {
       const index = run.services.findIndex((service) => service.name === name);
       const previous = run.services[index];
       if (previous === undefined) throw new PreviewError('notFound', `The preview has no service ${name}`);
-      if (this.processes.get(projectId) !== run || run.halted) throw new PreviewError('conflict', 'The preview changed while the service was restarting');
+      if (this.processes.get(slotKey) !== run || run.halted) throw new PreviewError('conflict', 'The preview changed while the service was restarting');
       await endService(previous);
       const next = spawnService(run, previous, { port: previous.port, ipv6Taken: await listening(previous.port, '::1') }, previous.logs);
       run.services[index] = next;
@@ -156,26 +156,26 @@ export class WebProcessAdapter implements PreviewAdapter {
     });
     await waitReady(run, [spawned], this.ipv6GraceMs);
     if (crashedIn(run, spawned)) throw new PreviewError('failed', ...failureOf(spawned));
-    return this.status(projectId);
+    return this.status(slotKey);
   }
 
   /** The service's lines, or the merged lines of all of them (each tagged with its service) when none is named. */
-  async logs(projectId: string, query: LogsQuery): Promise<{ lines: string[] }> {
-    const run = this.processes.get(projectId);
+  async logs(slotKey: string, query: LogsQuery): Promise<{ lines: string[] }> {
+    const run = this.processes.get(slotKey);
     if (!run) return { lines: [] };
     const ring = query.service === undefined ? run.merged : run.services.find((service) => service.name === query.service)?.logs;
     if (!ring) throw new PreviewError('notFound', `The preview has no service ${query.service}`);
     return { lines: ring.tail(query.lines ?? LOG_LINES) };
   }
 
-  async clearLogs(projectId: string): Promise<void> {
-    const run = this.processes.get(projectId);
+  async clearLogs(slotKey: string): Promise<void> {
+    const run = this.processes.get(slotKey);
     run?.merged.clear();
     for (const service of run?.services ?? []) service.logs.clear();
   }
 
-  async snapshot(projectId: string, request: { path?: string }): Promise<{ url: string; snapshot: string }> {
-    return snapshotPage(await this.upstream(projectId), request.path);
+  async snapshot(slotKey: string, request: { path?: string }): Promise<{ url: string; snapshot: string }> {
+    return snapshotPage(await this.upstream(slotKey), request.path);
   }
 
   /** Refused: a local process has no container to confine a command to, and the server never runs an agent's command itself. */
@@ -185,23 +185,23 @@ export class WebProcessAdapter implements PreviewAdapter {
 
   /** Stops every process this adapter started or is starting, as the server shuts down, so none outlives it. */
   async stopAll(): Promise<void> {
-    await stopEach([...this.processes.keys(), ...this.lanes.busy()], (projectId) => this.stop(projectId));
+    await stopEach([...this.processes.keys(), ...this.lanes.busy()], (slotKey) => this.stop(slotKey));
   }
 
   /** The project's preview that can still be acted on: one that is not running, or was abandoned after a failed start, cannot. */
-  private live(projectId: string): Run {
-    const run = this.processes.get(projectId);
+  private live(slotKey: string): Run {
+    const run = this.processes.get(slotKey);
     if (!run) throw new PreviewError('conflict', 'The preview is not running');
     if (run.halted) throw new PreviewError('conflict', 'The preview failed to start; start it again');
     return run;
   }
 
   /** Ends the project's services, if any; only that same run is forgotten. Called only inside the project's lane. */
-  private async halt(projectId: string): Promise<void> {
-    const run = this.processes.get(projectId);
+  private async halt(slotKey: string): Promise<void> {
+    const run = this.processes.get(slotKey);
     if (!run) return;
     await endAll(run);
-    if (this.processes.get(projectId) === run) this.processes.delete(projectId);
+    if (this.processes.get(slotKey) === run) this.processes.delete(slotKey);
   }
 }
 

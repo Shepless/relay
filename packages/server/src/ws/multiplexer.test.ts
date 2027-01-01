@@ -284,7 +284,7 @@ function previewHost() {
     stop: async (projectId: string) => (states.set(projectId, 'stopped'), shown(projectId)),
     status: shown,
     refresh: shown,
-    logs: async () => ({ lines: [...logs] }),
+    logs: async (key: string) => ({ lines: key === 'p-a' ? [...logs] : ['workspace'] }),
     snapshot: async () => ({ url: '/', snapshot: '' }),
     exec: async () => ({ exitCode: 0, output: '' }),
     upstream: async () => null,
@@ -298,6 +298,8 @@ function previewHost() {
     domain: null,
     idleMs: 60_000,
     now: () => 1_000,
+    onConfigChanged: (id): void => served.mux.previewConfigChanged(id),
+    onSourceChanged: (key): void => served.mux.projectChanged('preview', key),
   });
   const ticks = new Set<() => void>();
   const served = host(previewServices(manager, (_ms, run) => (ticks.add(run), () => void ticks.delete(run))));
@@ -602,4 +604,33 @@ test('the global Inbox is served with every engine asleep, and one timer brings 
   timer.arm();
   expect(vi.getTimerCount()).toBe(0);
   vi.useRealTimers();
+});
+
+test('a stopped workspace receives the first saved recipe without resubscribing', async () => {
+  const { tab, settle } = previewHost();
+  const a = tab();
+  a.say({ type: 'view.sub', subId: 'work', view: { name: 'preview', projectId: 'p-a', sessionId: SESSION } });
+  await settle();
+  expect(a.got[0]).toMatchObject({ view: { value: { config: null } } });
+  a.say({ type: 'rpc.call', callId: 1, projectId: 'p-a', call: { name: 'preview.configure', input: { config: DEV, startNew: false } } });
+  await settle();
+  expect(a.got.filter((item) => item['subId'] === 'work').at(-1)).toMatchObject({ rev: 1, view: { value: { state: 'stopped', config: DEV } } });
+});
+
+test('workspace pins, status and log subscriptions stay separate from the main preview', async () => {
+  const { tab, settle } = previewHost();
+  const a = tab();
+  const slot = { projectId: 'p-a', sessionId: SESSION };
+  a.say({ type: 'view.sub', subId: 'main', view: { name: 'preview', projectId: 'p-a' } });
+  a.say({ type: 'view.sub', subId: 'work', view: { name: 'preview', ...slot } });
+  await settle();
+  a.got.length = 0;
+  a.say({ type: 'rpc.call', callId: 1, projectId: 'p-a', call: { name: 'preview.control', input: { action: 'pin', pinned: true, sessionId: SESSION } } });
+  await settle();
+  a.say({ type: 'rpc.call', callId: 2, projectId: 'p-a', call: { name: 'preview.status', input: { sessionId: SESSION } } });
+  a.say({ type: 'stream.sub', subId: 'log', stream: { name: 'previewLog', ...slot } });
+  await settle();
+  expect(a.got.filter((item) => item['type'] === 'view.patch')).toMatchObject([{ subId: 'work', rev: 1, view: { value: { pinned: true } } }]);
+  expect(answerOf(a.got, 2)).toMatchObject({ answer: { output: { pinned: true } } });
+  expect(a.got.find((item) => item['subId'] === 'log')).toMatchObject({ stream: { chunk: { lines: ['workspace'] } } });
 });

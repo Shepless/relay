@@ -92,102 +92,102 @@ export class WebComposeAdapter implements PreviewAdapter {
   }
 
   /** Where the project's running preview answers, or null when it is not running. */
-  async upstream(projectId: string): Promise<string | null> {
-    if (this.upstreams.has(projectId)) return this.upstreams.get(projectId) ?? null;
-    await this.status(projectId);
-    return this.upstreams.get(projectId) ?? null;
+  async upstream(slotKey: string): Promise<string | null> {
+    if (this.upstreams.has(slotKey)) return this.upstreams.get(slotKey) ?? null;
+    await this.status(slotKey);
+    return this.upstreams.get(slotKey) ?? null;
   }
 
   /**
    * Asks the sidecar to start the config's Compose file, which it alone reads and vets inside the project's checkout, or
    * inside the worktree `folder` when a branch other than the project's own is shown (the sidecar checks it is one).
    */
-  async start(projectId: string, { config, folder, target, rebuild }: PreviewStart): Promise<Status> {
+  async start(slotKey: string, { config, folder, target, rebuild }: PreviewStart): Promise<Status> {
     if (config.kind !== 'web-compose') throw new PreviewError('invalid', `A web-compose preview cannot run a ${config.kind} config`);
     const body = { composeFile: config.composeFile, primaryService: config.primaryService, ...(target === null ? {} : { folder }), rebuild: rebuild === true };
-    return this.shown(projectId, await (this.local ? this.local.start(projectId, body) : this.call('POST', projectId, '/start', this.timeouts.lifecycleMs, body)));
+    return this.shown(slotKey, await (this.local ? this.local.start(slotKey, body) : this.call('POST', slotKey, '/start', this.timeouts.lifecycleMs, body)));
   }
 
   /** Restarts one service, only once that service is proved to be this project's preview container. */
-  async restartService(projectId: string, service: string): Promise<Status> {
-    const found = await this.container(projectId, service);
-    const answer = this.local ? await this.local.restartService(projectId, found.service) : await this.call('POST', projectId, '/restart-service', this.timeouts.lifecycleMs, { service: found.service });
-    return this.shown(projectId, answer);
+  async restartService(slotKey: string, service: string): Promise<Status> {
+    const found = await this.container(slotKey, service);
+    const answer = this.local ? await this.local.restartService(slotKey, found.service) : await this.call('POST', slotKey, '/restart-service', this.timeouts.lifecycleMs, { service: found.service });
+    return this.shown(slotKey, answer);
   }
 
-  async stop(projectId: string): Promise<Status> {
-    return this.shown(projectId, await (this.local ? this.local.stop(projectId) : this.call('POST', projectId, '/stop', this.timeouts.lifecycleMs)));
+  async stop(slotKey: string): Promise<Status> {
+    return this.shown(slotKey, await (this.local ? this.local.stop(slotKey) : this.call('POST', slotKey, '/stop', this.timeouts.lifecycleMs)));
   }
 
   /**
    * The preview as the sidecar reports it. A sidecar with no preview routes (v2's `relay-updater` answers them 404) has
    * no preview of this project running: it is `stopped`, with no services.
    */
-  async status(projectId: string): Promise<Status> {
+  async status(slotKey: string): Promise<Status> {
     try {
-      return this.shown(projectId, await this.read(projectId));
+      return this.shown(slotKey, await this.read(slotKey));
     } catch (error) {
       if (!(error instanceof PreviewError && error.code === 'notFound')) throw error;
-      this.upstreams.delete(projectId);
+      this.upstreams.delete(slotKey);
       return { state: 'stopped', services: [] };
     }
   }
 
-  async refresh(projectId: string): Promise<Status> {
-    return this.shown(projectId, await (this.local ? this.local.refresh(projectId) : this.call('POST', projectId, '/refresh', this.timeouts.lifecycleMs)));
+  async refresh(slotKey: string): Promise<Status> {
+    return this.shown(slotKey, await (this.local ? this.local.refresh(slotKey) : this.call('POST', slotKey, '/refresh', this.timeouts.lifecycleMs)));
   }
 
-  async logs(projectId: string, query: LogsQuery): Promise<{ lines: string[] }> {
-    const service = query.service === undefined ? undefined : (await this.container(projectId, query.service)).service;
-    if (this.local) return this.local.logs(projectId, service ?? null, query.lines ?? 200);
+  async logs(slotKey: string, query: LogsQuery): Promise<{ lines: string[] }> {
+    const service = query.service === undefined ? undefined : (await this.container(slotKey, query.service)).service;
+    if (this.local) return this.local.logs(slotKey, service ?? null, query.lines ?? 200);
     const params = new URLSearchParams();
     if (service !== undefined) params.set('service', service);
     if (query.lines !== undefined) params.set('lines', String(query.lines));
-    const answer = await this.call('GET', projectId, `/logs?${params}`, this.timeouts.readMs);
+    const answer = await this.call('GET', slotKey, `/logs?${params}`, this.timeouts.readMs);
     const lines = (answer as { lines?: unknown } | null)?.lines;
     if (!Array.isArray(lines) || !lines.every((line) => typeof line === 'string')) throw sidecarBroke('logs');
     return { lines };
   }
 
-  async snapshot(projectId: string, request: SnapshotRequest): Promise<{ url: string; snapshot: string }> {
-    return snapshotPage(await this.upstream(projectId), request.path);
+  async snapshot(slotKey: string, request: SnapshotRequest): Promise<{ url: string; snapshot: string }> {
+    return snapshotPage(await this.upstream(slotKey), request.path);
   }
 
   /** Runs `command` in the service's container, only once that container is proved to be this project's preview. */
-  async exec(projectId: string, request: ExecRequest): Promise<{ exitCode: number; output: string }> {
-    const container = await this.container(projectId, request.service);
-    const answer = (await (this.local ? this.local.exec(projectId, container.id, request.command) : this.call('POST', projectId, '/exec', this.timeouts.execMs, { containerId: container.id, command: request.command }))) as { exitCode?: unknown; output?: unknown } | null;
+  async exec(slotKey: string, request: ExecRequest): Promise<{ exitCode: number; output: string }> {
+    const container = await this.container(slotKey, request.service);
+    const answer = (await (this.local ? this.local.exec(slotKey, container.id, request.command) : this.call('POST', slotKey, '/exec', this.timeouts.execMs, { containerId: container.id, command: request.command }))) as { exitCode?: unknown; output?: unknown } | null;
     if (!Number.isInteger(answer?.exitCode) || typeof answer?.output !== 'string') throw sidecarBroke('exec');
     return { exitCode: answer.exitCode as number, output: answer.output };
   }
 
   /** The service's container, refused unless it is a preview container of this very project. */
-  private async container(projectId: string, service: string): Promise<SidecarContainer> {
-    const preview = parsePreview(await this.read(projectId));
+  private async container(slotKey: string, service: string): Promise<SidecarContainer> {
+    const preview = parsePreview(await this.read(slotKey));
     const found = preview.containers.find((container) => container.service === service);
     if (!found) throw new PreviewError('notFound', `The preview has no service ${service}`);
     if (!found.preview) throw new PreviewError('invalid', `${service} is not a preview container`);
-    if (found.project !== projectId) throw new PreviewError('invalid', `${service} belongs to another project's preview`);
+    if (found.project !== slotKey) throw new PreviewError('invalid', `${service} belongs to another project's preview`);
     return found;
   }
 
-  private read(projectId: string): Promise<unknown> {
-    return this.local ? this.local.status(projectId) : this.call('GET', projectId, '', this.timeouts.readMs);
+  private read(slotKey: string): Promise<unknown> {
+    return this.local ? this.local.status(slotKey) : this.call('GET', slotKey, '', this.timeouts.readMs);
   }
 
   /** The sidecar's answer as the preview's status, with only this project's own preview containers as its services. */
-  private shown(projectId: string, answer: unknown): Status {
+  private shown(slotKey: string, answer: unknown): Status {
     const preview = parsePreview(answer);
-    if (preview.state === 'running' && preview.upstream !== null) this.upstreams.set(projectId, preview.upstream);
-    else this.upstreams.delete(projectId);
+    if (preview.state === 'running' && preview.upstream !== null) this.upstreams.set(slotKey, preview.upstream);
+    else this.upstreams.delete(slotKey);
     const services = preview.containers
-      .filter((container) => container.preview && container.project === projectId)
+      .filter((container) => container.preview && container.project === slotKey)
       .map((container) => ({ name: container.service, state: container.state }));
     return { state: preview.state, services };
   }
 
-  private async call(method: 'GET' | 'POST', projectId: string, path: string, timeoutMs: number, body?: object): Promise<unknown> {
-    const url = `${this.baseUrl}/previews/${encodeURIComponent(projectId)}${path}`;
+  private async call(method: 'GET' | 'POST', slotKey: string, path: string, timeoutMs: number, body?: object): Promise<unknown> {
+    const url = `${this.baseUrl}/previews/${encodeURIComponent(slotKey)}${path}`;
     const headers: Record<string, string> = { 'x-docker-token': this.sidecar?.token ?? '' };
     if (body) headers['content-type'] = 'application/json';
     let answer: Response;

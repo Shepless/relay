@@ -147,6 +147,10 @@ export class Multiplexer {
     this.scope.changed(view, projectId);
   }
 
+  previewConfigChanged(projectId: string): void {
+    this.scope.previewConfigChanged(projectId);
+  }
+
   /** A committed change to what a server-served project view shows for every project: each followed copy is re-read. */
   projectChangedAll(view: Parameters<ProjectScope['changedAll']>[0]): void {
     this.scope.changedAll(view);

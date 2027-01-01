@@ -1,4 +1,4 @@
-import { serverToEngine, type EngineToServer, type RunId, type ServerToEngine } from '@relay-v3/contract';
+import { serverToEngine, type EngineToServer, type RunId, type SessionId, type ServerToEngine } from '@relay-v3/contract';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { Handoffs } from './handoffs';
@@ -133,7 +133,10 @@ test('checked by type alone, a relayed frame is passed on as it came, while a ho
   engine('p-a').say(deepBad as unknown as EngineToServer);
   engine('p-a').say({ type: 'host.call', callId: 'c-1', call: { name: 'global.server.act', input: { action: 'update' } } } as unknown as EngineToServer);
 
-  expect(route.mock.calls).toEqual([['p-a', deepBad]]);
+  const sessionId = '0efb884a-2222-4333-8444-555555555555' as SessionId;
+  const preview = { type: 'preview.command', callId: 1, command: { tool: 'upstream', input: { sessionId } } } as const;
+  engine('p-a').say(preview);
+  expect(route.mock.calls).toEqual([['p-a', deepBad], ['p-a', preview]]);
   expect(refused).toHaveBeenCalledWith(expect.stringContaining('refused a message from the engine of p-a'), expect.anything());
   refused.mockRestore();
 });

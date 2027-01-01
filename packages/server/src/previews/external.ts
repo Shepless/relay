@@ -38,27 +38,27 @@ export class ExternalAdapter implements PreviewAdapter {
   }
 
   /** Shows the configured integration (and address). */
-  async start(projectId: string, { config }: PreviewStart): Promise<Status> {
+  async start(slotKey: string, { config }: PreviewStart): Promise<Status> {
     if (config.kind !== 'external') throw new PreviewError('invalid', `An external preview cannot run a ${config.kind} config`);
     this.validate(config);
-    this.shown.set(projectId, config);
-    return this.status(projectId);
+    this.shown.set(slotKey, config);
+    return this.status(slotKey);
   }
 
-  async stop(projectId: string): Promise<Status> {
-    this.shown.delete(projectId);
-    return this.status(projectId);
+  async stop(slotKey: string): Promise<Status> {
+    this.shown.delete(slotKey);
+    return this.status(slotKey);
   }
 
-  async status(projectId: string): Promise<Status> {
-    const config = this.shown.get(projectId);
+  async status(slotKey: string): Promise<Status> {
+    const config = this.shown.get(slotKey);
     if (!config) return { state: 'stopped', services: [] };
     return { state: 'running', url: config.url ?? null, services: [{ name: config.integrationKey, state: 'running' }] };
   }
 
-  async refresh(projectId: string): Promise<Status> {
-    if (!this.shown.has(projectId)) throw new PreviewError('conflict', 'The external preview is not shown');
-    return this.status(projectId);
+  async refresh(slotKey: string): Promise<Status> {
+    if (!this.shown.has(slotKey)) throw new PreviewError('conflict', 'The external preview is not shown');
+    return this.status(slotKey);
   }
 
   /** An external page has no output of ours to read. */

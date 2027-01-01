@@ -4,7 +4,8 @@
 // `relay.preview.project=<slot>`; `exec` and `restartService` reach a container only after Docker confirms both labels
 // name the calling slot. Checkouts and worktrees are always those of the project that owns the slot.
 // Only `node:*` modules here.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { must, type RunCommand } from './commands';
@@ -53,7 +54,11 @@ const WORKSPACE_SUFFIX = /:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 /** The project that owns a slot. Anything but a well-formed workspace suffix stays in the id, for `checkoutOf` to refuse. */
 const ownerOf = (slot: string): string => slot.replace(WORKSPACE_SUFFIX, '');
 
-const composeName = (slot: string): string => `relay-preview-${slot.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`;
+function composeName(slot: string): string {
+  const name = `relay-preview-${slot.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`;
+  if (!slot.includes(':') || (name.length <= 63 && !name.includes('_'))) return name;
+  return 'relay-workspace-' + createHash('sha256').update(slot).digest('hex').slice(0, 40);
+}
 
 /** One `docker ps` row, each label asked of Docker by name: a joined label string cannot be split safely. */
 const PS_FORMAT = `{${[
@@ -112,7 +117,7 @@ export class Previews {
 
   /**
    * Starts a Compose recipe (a file inside the checkout, or inside `folder`, one of the project's git worktrees)
-   * unmodified, with a labels-only override that marks every service as this project's preview.
+   * with preview labels and, for workspaces, Docker-assigned host ports.
    * `rebuild` also recreates containers whose image did not change.
    */
   async start(slot: string, request: StartRequest): Promise<Preview> {
@@ -124,17 +129,36 @@ export class Previews {
     const checkout = folder === undefined ? checkoutOf(this.deps.projectPath, ownerOf(slot)) : await worktreeOf(this.deps.projectPath, this.deps.worktreesRoot, ownerOf(slot), folder, this.deps.run);
     const compose = insideCheckout(checkout, request.composeFile);
     const name = composeName(slot);
-    const listed = await must(this.deps.run, 'docker', ['compose', '-p', name, '-f', compose, 'config', '--services'], CMD_MS);
-    // The run's output carries Compose's stderr too (obsolete `version`, unset variables); only service-name lines are services
-    const serviceNames = listed.split('\n').map((line) => line.trim()).filter((line) => SERVICE.test(line));
-    if (primary !== undefined && !serviceNames.includes(primary)) throw new Refusal(400, `The recipe has no service ${primary}`);
-    // Always set, so a recipe's own primary label can never steer `upstream()`; '' reads as unset there
+    const config = ['compose', '-p', name, '-f', compose, 'config'];
     const labels = { [LABEL]: 'true', [PROJECT_LABEL]: slot, [PRIMARY_LABEL]: primary ?? '' };
     const dir = mkdtempSync(join(tmpdir(), 'relay-preview-'));
     try {
-      // Compose merges this override after the recipe, so its labels win; JSON is YAML, so no YAML writer is needed
-      const override = join(dir, 'labels.json');
-      writeFileSync(override, JSON.stringify({ services: Object.fromEntries(serviceNames.map((service) => [service, { labels }])) }));
+      const workspace = slot.includes(':');
+      let serviceNames: string[];
+      let override: string;
+      if (workspace) {
+        // Compose resolves variables, short syntax and port ranges. Keep stderr warnings out of the JSON.
+        const file = join(dir, 'config.json');
+        await must(this.deps.run, 'docker', [...config, '--format', 'json', '--output', file], CMD_MS);
+        if (statSync(file).size > 4 * 1024 * 1024) throw new Refusal(400, 'The resolved Compose configuration exceeds 4 MiB');
+        type Service = { ports?: Record<string, unknown>[] };
+        const { services } = JSON.parse(readFileSync(file, 'utf8')) as { services: Record<string, Service> };
+        serviceNames = Object.keys(services);
+        // Ordinary Compose list merging keeps the original published port alongside the new one.
+        const entries = Object.entries(services).map(([service, spec]) => {
+          const ports = spec.ports?.map(({ published: _published, ...port }) => port);
+          return `  ${JSON.stringify(service)}:\n    labels: ${JSON.stringify(labels)}` +
+            (ports?.length ? `\n    ports: !override ${JSON.stringify(ports)}` : '');
+        });
+        override = join(dir, 'workspace.yml');
+        writeFileSync(override, 'services:\n' + entries.join('\n'));
+      } else {
+        const listed = await must(this.deps.run, 'docker', [...config, '--services'], CMD_MS);
+        serviceNames = listed.split('\n').map((line) => line.trim()).filter((line) => SERVICE.test(line));
+        override = join(dir, 'labels.json');
+        writeFileSync(override, JSON.stringify({ services: Object.fromEntries(serviceNames.map((service) => [service, { labels }])) }));
+      }
+      if (primary !== undefined && !serviceNames.includes(primary)) throw new Refusal(400, `The recipe has no service ${primary}`);
       const files = serviceNames.length > 0 ? ['-f', compose, '-f', override] : ['-f', compose];
       await must(this.deps.run, 'docker', ['compose', '-p', name, ...files, 'up', '-d', '--build', ...(rebuild ? ['--force-recreate'] : [])], UP_MS);
     } finally {

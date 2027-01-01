@@ -17,7 +17,7 @@ type Repeat = (ms: number, run: () => void) => () => void;
 export function previewServices(manager: PreviewManager, repeat: Repeat): ProjectServices {
   return {
     rpcs: {
-      'preview.status': (projectId) => manager.status(projectId),
+      'preview.status': (projectId, input) => manager.status(projectId, input.sessionId),
       'preview.logs': (projectId, input) => manager.logs(projectId, input),
       'preview.control': async (projectId, input) => {
         await manager.control(projectId, input);
@@ -34,8 +34,8 @@ export function previewServices(manager: PreviewManager, repeat: Repeat): Projec
       preview: async (projectId) => ({ name: 'preview', value: await manager.status(projectId) }),
     },
     streams: {
-      previewLog: ({ projectId, service }, emit, fail) =>
-        followLogs(() => manager.logs(projectId, service === undefined ? { lines: LOG_TAIL } : { service, lines: LOG_TAIL }).then(({ lines }) => lines), emit, fail, (run) => repeat(LOG_POLL_MS, run)),
+      previewLog: ({ projectId, name: _name, ...query }, emit, fail) =>
+        followLogs(() => manager.logs(projectId, { ...query, lines: LOG_TAIL }).then(({ lines }) => lines), emit, fail, (run) => repeat(LOG_POLL_MS, run)),
     },
   };
 }

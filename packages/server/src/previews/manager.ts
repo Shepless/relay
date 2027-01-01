@@ -2,7 +2,7 @@
 // (and so of the sidecar). It runs any number of projects' previews at once, each on its own origin, with the adapter
 // and branch/worktree each was started with, stops the idle ones unless pinned, and answers the engines' forwarded
 // `preview_*` tool calls.
-import { ADAPTER_CAPABILITIES, isDnsLabel, PREVIEW_HOST_PREFIX, previewHostUrl, previewLabelsOf, previewSlotKey, withDetails, type EngineToServer, type PreviewAdapter, type PreviewAdapterKind, type PreviewConfig, type PreviewStart, type PreviewTarget, type RpcInput, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, isDnsLabel, PREVIEW_HOST_PREFIX, previewHostUrl, parsePreviewHostLabel, previewSlotKey, workspacePreviewHostUrl, isId, type SessionId, withDetails, type EngineToServer, type PreviewAdapter, type PreviewAdapterKind, type PreviewConfig, type PreviewStart, type PreviewTarget, type RpcInput, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
 import { findListedPath, type GlobalStore } from '@relay-v3/storage';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -20,7 +20,19 @@ import { LoopbackProxyPool, localRelayOrigins } from './loopback-proxy';
 import { forward, forwardUpgrade, refuseUpgrade, relayOriginsOf } from './proxy';
 
 type Status = RpcOutput<'preview.status'>;
-type PreviewRow = NonNullable<ReturnType<GlobalStore['previews']['get']>>;
+type Activity = Pick<Status, 'state' | 'url' | 'pinned'> & { lastActiveAt: number | null };
+
+// Project IDs never contain a colon. Only the full validated session ID identifies a workspace.
+function slotOf(key: string): { projectId: string; sessionId?: SessionId } {
+  const split = key.indexOf(':');
+  if (split < 0) return { projectId: key };
+  const sessionId = key.slice(split + 1);
+  if (!isId('session', sessionId)) throw new PreviewError('invalid', 'Invalid workspace session');
+  return { projectId: key.slice(0, split), sessionId };
+}
+
+const hostIndexKey = (projectId: string, sessionId: string): string => previewSlotKey(projectId, sessionId.slice(0, 8));
+
 type AdapterStatus = Awaited<ReturnType<PreviewAdapter['status']>>;
 type Command = Extract<EngineToServer, { type: 'preview.command' }>;
 type Reply = Extract<ServerToEngine, { type: 'preview.answer' | 'preview.error' }>;
@@ -104,8 +116,9 @@ interface PreviewManagerOptions {
   readonly annotate?: Annotate;
   /** The host's Preview Browser, when it can have one: opened on a running web preview, closed with it, and the source of an annotation's screenshot. */
   readonly browser?: PreviewBrowserManager;
-  /** Told when the health check finds a running preview's checkout moved off (or back to) the commit it was started at, so open tabs re-read its status. */
-  readonly onSourceChanged?: (projectId: string) => void;
+  /** Invalidates a slot's view for changes without a database event, including source and workspace changes. */
+  readonly onSourceChanged?: (slotKey: string) => void;
+  readonly onConfigChanged?: (projectId: string) => void;
   /** Told when `previewDomain` or `relayHost` changes. */
   readonly onHostsChanged?: () => void;
 }
@@ -127,10 +140,12 @@ export class PreviewManager {
   /** The loopback proxy ports, one per running web preview while previews are served on them. */
   private readonly loopback: LoopbackProxyPool;
   private readonly adapters = new Map<PreviewAdapterKind, ServedAdapter>();
-  /** Each started preview's adapter and target. In memory: a server restart starts previews afresh with the defaults. */
+  /** The main slot's activity lives in global.db. Workspace activity lasts only for this server session. */
+  private readonly workspaces = new Map<string, Activity>();
+  /** Index only live slots by the short session on their wildcard host. A collision disables that host. */
+  private readonly byHost = new Map<string, Set<string>>();
+  /** Each started preview's adapter and target. */
   private readonly shown = new Map<string, Shown>();
-  /** Workspace runs share the project configuration but never write the project's preview row. */
-  private readonly workspaces = new Map<string, { row: PreviewRow }>();
   /** Each preview's latest visit, kept in memory between the throttled writes of `last_active_at`. */
   private readonly visited = new Map<string, number>();
   private readonly touchEveryMs: number;
@@ -193,7 +208,8 @@ export class PreviewManager {
    * under way the preview is `starting` whatever the adapter says, and a read that a start, stop or refresh overtook is
    * made again rather than recorded.
    */
-  async status(projectId: string): Promise<Status> {
+  async status(project: string, sessionId?: SessionId): Promise<Status> {
+    const projectId = previewSlotKey(project, sessionId);
     this.row(projectId);
     const writes = this.stateWrites.get(projectId) ?? 0;
     const adapter = this.adapterOf(projectId);
@@ -254,21 +270,21 @@ export class PreviewManager {
 
   /** The preview's state now (`starting` while a start is under way, else what the adapter read), recorded when it changed. */
   private settle(projectId: string, read: AdapterStatus): { state: Status['state']; pinned: boolean; config: PreviewConfig | null } {
-    const row = this.previewRow(projectId);
+    const row = this.activity(projectId);
     const state = this.starting.has(projectId) ? 'starting' : read.state;
     if ((row?.state ?? 'stopped') !== state) this.save(projectId, { state, url: read.url ?? null }, failureOf(read));
     return { state, pinned: row?.pinned ?? false, config: row?.config ?? null };
   }
 
   async control(projectId: string, input: Control): Promise<void> {
-    const row = this.row(projectId);
+    this.row(projectId);
     const key = previewSlotKey(projectId, input.sessionId);
-    if (input.sessionId === undefined || this.workspaces.has(key)) return this.controlSlot(key, input);
+    if (input.sessionId === undefined || input.action === 'pin' || this.workspaces.has(key)) return this.controlSlot(key, input);
     if (input.action === 'stop') return;
     if (input.action !== 'start' && input.action !== 'restart' && input.action !== 'rebuild') {
       throw new PreviewError('invalid', 'This workspace preview is not running');
     }
-    const slot = { row: { projectId, config: row?.config ?? null, state: 'stopped', url: null, pinned: false, lastActiveAt: null } satisfies PreviewRow };
+    const slot: Activity = { state: 'stopped', url: null, pinned: false, lastActiveAt: null };
     this.workspaces.set(key, slot);
     try {
       await this.controlSlot(key, input);
@@ -391,7 +407,7 @@ export class PreviewManager {
     const adapter = this.adapterOf(projectId);
     if (adapter.writeStdin === undefined) throw new PreviewError('invalid', `A ${adapter.kind} preview takes no input`);
     await adapter.writeStdin(projectId, data);
-    this.touch(projectId, this.previewRow(projectId)?.lastActiveAt ?? null);
+    this.touch(projectId, this.activity(projectId)?.lastActiveAt ?? null);
   }
 
   private nextTurn(projectId: string): void {
@@ -406,7 +422,8 @@ export class PreviewManager {
   }
 
   /** The latest lines of the preview's logs, from the adapter it runs with. */
-  logs(projectId: string, query: RpcInput<'preview.logs'>): Promise<RpcOutput<'preview.logs'>> {
+  logs(project: string, query: RpcInput<'preview.logs'>): Promise<RpcOutput<'preview.logs'>> {
+    const projectId = previewSlotKey(project, query.sessionId);
     this.row(projectId);
     return this.adapterOf(projectId).logs(projectId, query);
   }
@@ -426,6 +443,7 @@ export class PreviewManager {
       shown.adapter.stop(projectId).catch((error: unknown) => console.error(`relay-server: the old preview of ${projectId} could not be cleared:`, error));
     }
     this.save(projectId, { config });
+    this.options.onConfigChanged?.(projectId);
   }
 
   /** What the project's checkout runs and the config that would run it, read from its manifests; nothing is saved. */
@@ -457,7 +475,7 @@ export class PreviewManager {
   }
 
   private async checkOne(projectId: string): Promise<void> {
-    if (this.previewRow(projectId)?.state !== 'running') return;
+    if (this.activity(projectId)?.state !== 'running') return;
     const writes = this.stateWrites.get(projectId) ?? 0;
     try {
       const adapter = this.adapterOf(projectId);
@@ -476,7 +494,7 @@ export class PreviewManager {
   /** Tells `onSourceChanged` when the running preview's `sourceUpdated` differs from what it was last told. */
   private async noticeSource(projectId: string): Promise<void> {
     const shown = this.shown.get(projectId);
-    const running = this.previewRow(projectId)?.state === 'running';
+    const running = this.activity(projectId)?.state === 'running';
     const moved = shown !== undefined && running && (await this.sourceMoved(projectId, shown, shown.adapter));
     if (moved === (this.sourceNoticed.get(projectId) ?? false)) return;
     this.sourceNoticed.set(projectId, moved);
@@ -485,7 +503,15 @@ export class PreviewManager {
 
   private async sweep(): Promise<string[]> {
     const idle = this.options.store.previews.idle(this.options.now() - this.options.idleMs);
-    for (const key of this.workspaces.keys()) if (this.isIdle(key)) idle.push(key);
+    for (const [key, activity] of this.workspaces) {
+      if (activity.pinned) continue;
+      if (activity.state !== 'stopped' || this.shown.get(key)?.live) idle.push(key);
+      else if ((activity.lastActiveAt ?? 0) < this.options.now() - this.options.idleMs) {
+        // Keep stopped targets available for a quick restart, then retire their in-memory state.
+        this.forget(key);
+        this.options.onSourceChanged?.(key);
+      }
+    }
     const stopped: string[] = [];
     for (const projectId of idle) {
       // an earlier stop took time: this one may have been pinned or visited since the query
@@ -502,8 +528,9 @@ export class PreviewManager {
 
   /** Whether the preview is running, unpinned and unvisited for the idle window, counting visits not yet written. */
   private isIdle(projectId: string): boolean {
-    const row = this.previewRow(projectId);
-    if (!row || row.pinned || !isActive(row.state)) return false;
+    const workspace = this.workspaces.get(projectId);
+    const row = workspace ?? this.options.store.previews.get(projectId);
+    if (!row || row.pinned || (!workspace && !isActive(row.state))) return false;
     const lastActive = Math.max(row.lastActiveAt ?? -Infinity, this.visited.get(projectId) ?? -Infinity);
     return lastActive < this.options.now() - this.options.idleMs;
   }
@@ -520,8 +547,8 @@ export class PreviewManager {
   /** The server's request handler with previews in front: a `preview-<project>.<domain>` host is proxied, any other goes to `next`. */
   serve(next: (req: IncomingMessage, res: ServerResponse) => Promise<void>) {
     return (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-      const projectId = this.projectOfHost(req.headers.host);
-      if (projectId !== null) return this.proxy(projectId, req, res, req.url ?? '/', '', relayOriginsOf(req, this.relayHosts));
+      const slotKey = this.slotOfHost(req.headers.host);
+      if (slotKey !== null) return this.proxy(slotKey, req, res, req.url ?? '/', '', relayOriginsOf(req, this.relayHosts));
       this.noteRelayHost(req.headers.host);
       return next(req, res);
     };
@@ -529,20 +556,22 @@ export class PreviewManager {
 
   /** Whether `host` is a `preview-<label>.<domain>` host, whose every path belongs to the (private) preview app. */
   isPreviewHost(host: string | undefined): boolean {
-    return this.projectOfHost(host) !== null;
+    return this.slotOfHost(host) !== null;
   }
 
   /** The `/preview/:id/*` route: the path fallback for a host without a preview domain. */
-  readonly pathRoute = (ctx: RouteContext): Promise<void> =>
-    this.proxy(ctx.id, ctx.req, ctx.res, pathRouteOf(ctx.req.url ?? '/')?.path ?? '/', `${PATH_PREFIX}${encodeURIComponent(ctx.id)}`, relayOriginsOf(ctx.req, null));
+  readonly pathRoute = async (ctx: RouteContext): Promise<void> => {
+    const route = pathRouteOf(ctx.req.url ?? '/');
+    if (!route || slotOf(route.slotKey).projectId !== ctx.id) return json(ctx.res, 404, { error: 'Preview not found' });
+    return this.proxy(route.slotKey, ctx.req, ctx.res, route.path, mountOf(route.slotKey), relayOriginsOf(ctx.req, null));
+  };
 
-  /** Upgrades for previews: matched before the server's own `/ws`, since an app behind a preview host has its own sockets. */
   readonly upgrades: PreviewUpgrade = {
     match: (req) => this.upgradeOf(req) !== null,
     handle: async (req, socket, head) => {
       const route = this.upgradeOf(req);
       if (route === null) return refuseUpgrade(socket, 404);
-      return this.upgradeTo(route.projectId, req, socket, head, route.path);
+      return this.upgradeTo(route.slotKey, req, socket, head, route.path);
     },
   };
 
@@ -574,7 +603,7 @@ export class PreviewManager {
       // a stopped preview writes no `previews` row, so open tabs are told its address moved
       this.options.onSourceChanged?.(projectId);
     });
-    return this.previewRow(projectId)?.url ?? null;
+    return this.activity(projectId)?.url ?? null;
   }
 
   /** Runs `move`, which may change where previews are: a Preview Browser keeps the origin it was opened on (its proxy port, its host), so one that moved is closed, to be reopened where the preview now is. */
@@ -608,20 +637,20 @@ export class PreviewManager {
   /** The origin each project's open (or opening) Preview Browser was pointed at, as the current network says. */
   private browserOrigins(): Map<string, string> {
     const { browser } = this.options;
-    const open = browser === undefined ? [] : this.activeProjects().filter((projectId) => ['open', 'launching'].includes(browser.status(projectId).state));
+    const open = browser === undefined ? [] : this.activeSlots().filter((projectId) => ['open', 'launching'].includes(browser.status(projectId).state));
     return new Map(open.map((projectId) => [projectId, originOf(this.browserUrlOf(projectId))]));
   }
 
   /** Stops a removed project's preview, if any, and forgets everything held for it. */
   async removeProject(projectId: string): Promise<void> {
-    for (const [key, workspace] of this.workspaces) {
-      if (workspace.row.projectId === projectId) await this.removeSlot(key);
+    for (const key of this.workspaces.keys()) {
+      if (slotOf(key).projectId === projectId) await this.removeSlot(key);
     }
     await this.removeSlot(projectId);
   }
 
   private async removeSlot(projectId: string): Promise<void> {
-    const row = this.previewRow(projectId);
+    const row = this.activity(projectId);
     if (this.shown.get(projectId)?.live === true || (row !== undefined && isActive(row.state))) {
       await this.stop(projectId).catch((error: unknown) => console.error(`relay-server: the preview of removed project ${projectId} could not be stopped:`, error));
     }
@@ -631,11 +660,19 @@ export class PreviewManager {
   }
 
   private forget(projectId: string): void {
+    this.indexWorkspace(projectId, false);
     for (const held of [this.workspaces, this.shown, this.visited, this.starting, this.lastStartedAt, this.turns, this.stateWrites, this.sourceNoticed]) held.delete(projectId);
   }
 
-  /** Closes every proxy port and its open sockets, and every Preview Browser, for the server's shutdown. */
+  /** Detached workspace stacks have no persisted activity for the next server to sweep. */
   async closeAll(): Promise<void> {
+    for (const [key, activity] of this.workspaces) {
+      const shown = this.shown.get(key);
+      if (!shown?.live && activity.state === 'stopped') continue;
+      const adapter = shown?.adapter ?? this.adapterOf(key);
+      if (adapter.kind !== 'web-compose') continue;
+      await this.stop(key, adapter).catch((error: unknown) => console.error(`relay-server: could not stop workspace preview ${key}:`, error));
+    }
     await Promise.all([this.loopback.closeAll(), this.options.browser?.closeAll()]);
   }
 
@@ -655,7 +692,7 @@ export class PreviewManager {
   private async bindLoopback(projectId: string, adapter: PreviewAdapter): Promise<void> {
     if (!this.loopbackMode || !adapter.capabilities.httpProxy) return;
     // a service that pins a port keeps it, as does Relay itself
-    const reserved = new Set([this.network.relayPort, ...pinnedPorts(this.previewRow(projectId)?.config ?? null)]);
+    const reserved = new Set([this.network.relayPort, ...pinnedPorts(this.activity(projectId)?.config ?? null)]);
     try {
       await this.loopback.ensure(projectId, reserved);
     } catch (error) {
@@ -672,23 +709,25 @@ export class PreviewManager {
   /** Gives every preview this server started (and that still runs) its proxy port, after the host moved to serving them there. */
   private async bindRunning(): Promise<void> {
     await this.loopback.vacatePort(this.network.relayPort);
-    await Promise.all(this.activeProjects().map((projectId) => this.syncLoopback(projectId, this.adapterOf(projectId), 'running')));
+    await Promise.all(this.activeSlots().map((projectId) => this.syncLoopback(projectId, this.adapterOf(projectId), 'running')));
   }
 
   /** The previews recorded as running: those this server started and those that outlived a restart of it (Compose). */
-  private activeProjects(): string[] {
-    const known = new Set([...this.shown.keys(), ...this.options.store.projects.list().map((project) => project.id)]);
-    return [...known].filter((projectId) => isActive(this.previewRow(projectId)?.state ?? 'stopped'));
+  private activeSlots(): string[] {
+    const active = this.options.store.projects.list().map((project) => project.id)
+      .filter((id) => isActive(this.options.store.previews.get(id)?.state ?? 'stopped'));
+    for (const [key, activity] of this.workspaces) if (isActive(activity.state)) active.push(key);
+    return active;
   }
 
   /** Writes the new address of each running preview whose address changed, so open tabs reload it there. */
   private refreshUrls(): void {
-    for (const projectId of this.activeProjects()) this.refreshUrl(projectId);
+    for (const projectId of this.activeSlots()) this.refreshUrl(projectId);
   }
 
   /** Writes the running preview's address when it is no longer the one recorded. */
   private refreshUrl(projectId: string): void {
-    const row = this.previewRow(projectId);
+    const row = this.activity(projectId);
     if (row === undefined || !isActive(row.state)) return;
     const url = this.rowUrl(projectId, row, row.url);
     if (url !== row.url) this.save(projectId, { url });
@@ -700,32 +739,32 @@ export class PreviewManager {
     return { tool: 'upstream', output: { upstream: null, url: null, surface, target: null } };
   }
 
-  private async run(project: string, command: Command['command']): Promise<Answer> {
-    if (command.tool === 'control') {
-      await this.control(project, command.input);
-      return { tool: 'control', output: { ok: true } };
+  private async run(projectId: string, command: Command['command']): Promise<Answer> {
+    const key = previewSlotKey(projectId, command.input.sessionId);
+    if (command.input.sessionId !== undefined && !this.workspaces.has(key) && ['snapshot', 'upstream', 'exec'].includes(command.tool)) {
+      return this.missingWorkspaceAnswer(projectId, command.tool);
     }
-    const projectId = previewSlotKey(project, command.input.sessionId);
-    if (command.input.sessionId !== undefined && !this.workspaces.has(projectId)) {
-      return this.missingWorkspaceAnswer(project, command.tool);
-    }
-    const adapter = this.adapterOf(projectId);
     switch (command.tool) {
       case 'status':
-        return { tool: 'status', output: await this.status(projectId) };
+        return { tool: 'status', output: await this.status(key) };
       case 'logs':
         return { tool: 'logs', output: await this.logs(projectId, command.input) };
       case 'snapshot': {
-        const page = await adapter.snapshot(projectId, command.input);
-        return { tool: 'snapshot', output: { ...page, url: this.urlOf(projectId).replace(/\/$/, '') + page.url } };
+        this.folderOf(key);
+        const page = await this.adapterOf(key).snapshot(key, command.input);
+        return { tool: 'snapshot', output: { ...page, url: this.urlOf(key).replace(/\/$/, '') + page.url } };
       }
       case 'upstream': {
-        const status = await this.status(projectId);
-        const upstream = status.state === 'running' ? await adapter.upstream(projectId) : null;
+        const status = await this.status(key);
+        const upstream = status.state === 'running' ? await this.adapterOf(key).upstream(key) : null;
         return { tool: 'upstream', output: { upstream, url: upstream === null ? null : status.url, surface: status.surface, target: status.target } };
       }
       case 'exec':
-        return { tool: 'exec', output: await adapter.exec(projectId, command.input) };
+        this.folderOf(key);
+        return { tool: 'exec', output: await this.adapterOf(key).exec(key, command.input) };
+      case 'control':
+        await this.control(projectId, command.input);
+        return { tool: 'control', output: { ok: true } };
     }
   }
 
@@ -776,7 +815,7 @@ export class PreviewManager {
 
   /** What a refused start puts back: the preview as it stands now, once anything the start replaces is stopped. */
   private beforeStart(projectId: string): Before {
-    const row = this.previewRow(projectId);
+    const row = this.activity(projectId);
     return { shown: this.shown.get(projectId), lastActiveAt: row?.lastActiveAt ?? null, state: row?.state ?? 'stopped', url: row?.url ?? null };
   }
 
@@ -814,6 +853,10 @@ export class PreviewManager {
     const config = this.row(projectId)?.config;
     if (!config) throw new PreviewError('invalid', 'Nothing is configured to run for this project');
     if (options.args !== undefined && config.kind !== 'console') throw new PreviewError('invalid', 'Only a console preview runs with arguments');
+    // A numeric port is reserved for the main checkout. Workspace services receive their own $PORT.
+    if (options.sessionId && config.kind === 'web-process') {
+      return { ...config, services: config.services.map((service) => ({ ...service, port: 'auto' as const })) };
+    }
     return config;
   }
 
@@ -856,7 +899,7 @@ export class PreviewManager {
    */
   private adapterOf(projectId: string): ServedAdapter {
     const shown = this.shown.get(projectId);
-    const row = this.previewRow(projectId);
+    const row = this.activity(projectId);
     if (shown?.live && (row?.state ?? 'stopped') !== 'stopped') return shown.adapter;
     return this.adapterOfKind(kindOf(row?.config ?? null));
   }
@@ -888,7 +931,7 @@ export class PreviewManager {
   }
 
   private folderOf(projectId: string): string {
-    const project = this.options.store.projects.get(this.workspaces.get(projectId)?.row.projectId ?? projectId);
+    const project = this.options.store.projects.get(slotOf(projectId).projectId);
     if (!project) throw new PreviewError('notFound', `No project ${projectId}`);
     return project.path;
   }
@@ -906,15 +949,19 @@ export class PreviewManager {
   private annotated(projectId: string, req: IncomingMessage, res: ServerResponse, devBridge: boolean): Promise<void> {
     const { annotate } = this.options;
     if (!devBridge || annotate === undefined) return Promise.resolve(json(res, 404, { error: 'Not found' }));
-    return serveAnnotate(projectId, req, res, annotate, this.annotations, this.enricher());
+    const slot = slotOf(projectId);
+    return serveAnnotate(slot.projectId, req, res, (_, input) => {
+      const { sessionId: _ignored, ...annotation } = input;
+      return annotate(slot.projectId, slot.sessionId ? { ...annotation, sessionId: slot.sessionId } : annotation);
+    }, this.annotations, this.enricher(projectId));
   }
 
   /** What an annotation gains from the Preview Browser: the tab that sent it, by its nonce, adds its screenshot and errors; none without a browser. */
-  private enricher(): Enrich | undefined {
+  private enricher(slotKey: string): Enrich | undefined {
     const { browser } = this.options;
     if (browser === undefined) return undefined;
-    return async (projectId, input, nonce) => {
-      const capture = nonce === undefined ? null : await browser.captureForAnnotation(projectId, nonce);
+    return async (_, input, nonce) => {
+      const capture = nonce === undefined ? null : await browser.captureForAnnotation(slotKey, nonce);
       return capture === null ? input : annotationWithCapture(input, capture);
     };
   }
@@ -922,13 +969,13 @@ export class PreviewManager {
   /** Answers a preview that cannot be shown: a browser's page request gets the placeholder page, anything else the JSON error. */
   private refuse(projectId: string, req: IncomingMessage, res: ServerResponse, { status, error, state }: { status: number; error: string; state: Status['state'] }): void {
     if (!wantsHtml(req.method, req.headers.accept)) return json(res, status, { error });
-    const page = placeholderPage({ name: this.options.store.projects.get(projectId)?.name ?? null, state, message: error });
+    const page = placeholderPage({ name: this.options.store.projects.get(slotOf(projectId).projectId)?.name ?? null, state, message: error });
     res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(page);
   }
 
   /** Where a started preview answers, and whether it opted into the Dev Bridge, counting this as a visit; else why it cannot be reached. */
   private async reach(projectId: string): Promise<{ upstream: string; devBridge: boolean } | { status: number; error: string; state: Status['state'] }> {
-    const row = this.previewRow(projectId);
+    const row = this.activity(projectId);
     if (!row || !isActive(row.state)) return notRunning(row?.state ?? 'stopped');
     let upstream: string | null;
     try {
@@ -950,15 +997,18 @@ export class PreviewManager {
   }
 
   /** The project a `preview-<label>.<domain>` host is for: the one whose slug is the label, else the one the label names by ID (also one not registered, so it is told it is not running). */
-  private projectOfHost(host: string | undefined): string | null {
+  private slotOfHost(host: string | undefined): string | null {
     if (this.hostSuffix === null || host === undefined) return null;
     const name = host.toLowerCase().replace(/:\d+$/, '');
     if (!name.endsWith(this.hostSuffix)) return null;
     const label = name.slice(0, -this.hostSuffix.length);
     const slug = label.slice(PREVIEW_HOST_PREFIX.length);
     if (!label.startsWith(PREVIEW_HOST_PREFIX) || slug === '' || !isDnsLabel(label)) return null;
-    const bySlug = [...this.labels()].find(([, own]) => own === slug);
-    return bySlug?.[0] ?? slug;
+    const match = parsePreviewHostLabel(label, this.options.store.projects.list());
+    if (!match) return slug;
+    if (!match.shortSession) return match.projectId;
+    const matches = this.byHost.get(previewSlotKey(match.projectId, match.shortSession));
+    return matches?.size === 1 ? matches.values().next().value! : slug;
   }
 
   /** Notes `host` as one Relay's own pages are served at when it is the domain or one label under it, never a preview's. */
@@ -977,18 +1027,28 @@ export class PreviewManager {
     return name.endsWith(suffix) && !label.startsWith(PREVIEW_HOST_PREFIX) && isDnsLabel(label);
   }
 
-  /** Every registered project's slug label, by project ID. */
-  private labels(): Map<string, string> {
-    return previewLabelsOf(this.options.store.projects.list());
+  private indexWorkspace(key: string, active: boolean): void {
+    const { projectId, sessionId } = slotOf(key);
+    if (!sessionId) return;
+    const prefix = hostIndexKey(projectId, sessionId);
+    const slots = this.byHost.get(prefix) ?? new Set<string>();
+    if (active === slots.has(key)) return;
+    if (active) slots.add(key);
+    else slots.delete(key);
+    if (slots.size) this.byHost.set(prefix, slots);
+    else this.byHost.delete(prefix);
+    // Other slots' advertised URLs change when a collision appears or clears.
+    if (slots.size === (active ? 2 : 1)) {
+      for (const other of slots) if (other !== key) this.options.onSourceChanged?.(other);
+    }
   }
 
   /** The project and path an upgrade is for: its preview host's, else the one named in a `/preview/<project>/…` path. */
-  private upgradeOf(req: IncomingMessage): { projectId: string; path: string } | null {
+  private upgradeOf(req: IncomingMessage): { slotKey: string; path: string } | null {
     const url = req.url ?? '/';
-    const projectId = this.projectOfHost(req.headers.host);
-    if (projectId !== null) return { projectId, path: url };
-    const route = pathRouteOf(url);
-    return route === null || route.projectId === '' ? null : route;
+    const slotKey = this.slotOfHost(req.headers.host);
+    if (slotKey !== null) return { slotKey, path: url };
+    return pathRouteOf(url);
   }
 
   /**
@@ -997,13 +1057,22 @@ export class PreviewManager {
    */
   private urlOf(projectId: string): string {
     if (this.hostSuffix !== null) {
-      const hosted = previewHostUrl(this.options.store.projects.list(), projectId, this.hostSuffix.slice(1));
+      const slot = slotOf(projectId);
+      const projects = this.options.store.projects.list();
+      const domain = this.hostSuffix.slice(1);
+      const hosted = slot.sessionId
+        ? workspacePreviewHostUrl(projects, slot.projectId, slot.sessionId, domain)
+        : previewHostUrl(projects, slot.projectId, domain);
+      if (slot.sessionId) {
+        const matches = this.byHost.get(hostIndexKey(slot.projectId, slot.sessionId));
+        if (matches && (matches.size > 1 || !matches.has(projectId))) return mountOf(projectId) + '/';
+      }
       if (hosted !== null) return hosted;
     } else {
       const port = this.loopback.portOf(projectId);
       if (port !== null) return `http://127.0.0.1:${port}/`;
     }
-    return `${PATH_PREFIX}${encodeURIComponent(projectId)}/`;
+    return `${mountOf(projectId)}/`;
   }
 
   /** Where the Preview Browser (on this machine) opens the preview: its loopback proxy port, else its path on Relay's own loopback address, else its host under the domain. */
@@ -1014,7 +1083,7 @@ export class PreviewManager {
     const hosted = this.network.previewDomain === null ? null : this.urlOf(projectId);
     if (hosted !== null && /^https?:\/\//.test(hosted)) return hosted;
     const host = this.network.bindHost === '::1' ? '[::1]' : '127.0.0.1';
-    return `http://${host}:${this.network.relayPort}${PATH_PREFIX}${encodeURIComponent(projectId)}/`;
+    return `http://${host}:${this.network.relayPort}${mountOf(projectId)}/`;
   }
 
   /** Where the preview is shown: its own origin when the adapter's page is proxied, else the address the adapter reports (if any). */
@@ -1028,14 +1097,19 @@ export class PreviewManager {
     this.save(projectId, { state: status.state, url: status.url ?? null }, failureOf(status));
   }
 
-  private previewRow(key: string): PreviewRow | undefined {
-    return this.workspaces.get(key)?.row ?? this.options.store.previews.get(key);
+  // Only the main preview persists activity. All slots use the project's current saved recipe.
+  private activity(key: string) {
+    const { projectId, sessionId } = slotOf(key);
+    const main = this.options.store.previews.get(projectId);
+    if (!sessionId) return main;
+    const activity = this.workspaces.get(key) ?? { state: 'stopped' as const, pinned: false, lastActiveAt: null, url: null };
+    return { ...activity, config: main?.config ?? null };
   }
 
   /** The project's preview row; a project that does not exist is refused. */
   private row(projectId: string) {
     this.folderOf(projectId);
-    return this.previewRow(projectId);
+    return this.activity(projectId);
   }
 
   private countWrite(projectId: string): void {
@@ -1048,6 +1122,15 @@ export class PreviewManager {
     return this.addressOf(this.shown.get(projectId)?.adapter ?? this.adapters.get(kindOf(next.config)), projectId, reported);
   }
 
+  private saveWorkspace(key: string, activity: Activity, change: Partial<Activity>): void {
+    const before = this.workspaces.get(key);
+    if (!isActive(activity.state)) activity.lastActiveAt = this.options.now();
+    const urlChanged = before?.url !== activity.url;
+    if (before) Object.assign(before, activity);
+    else this.workspaces.set(key, activity);
+    if (change.state !== undefined || change.pinned !== undefined || urlChanged) this.options.onSourceChanged?.(key);
+  }
+
   /** Writes the change to the preview's row; `failure` is why, when the change turns a starting or running preview `failed`. */
   private save(
     projectId: string,
@@ -1055,16 +1138,18 @@ export class PreviewManager {
     failure: string | null = 'The preview failed',
   ): void {
     const fresh = { state: 'stopped', pinned: false, config: null, lastActiveAt: null } as const;
-    const before = this.previewRow(projectId);
+    const before = this.activity(projectId);
     const next = { ...fresh, ...before, ...change };
     const running = isActive(next.state);
     // a started preview always has an activity time, or idle auto-stop could never match it
     const lastActiveAt = next.lastActiveAt ?? (running ? this.options.now() : null);
-    if (change.state !== undefined) this.countWrite(projectId);
+    if (change.state !== undefined) {
+      this.countWrite(projectId);
+      this.indexWorkspace(projectId, running);
+    }
     const url = this.rowUrl(projectId, next, change.url === undefined ? before?.url : change.url);
-    const workspace = this.workspaces.get(projectId);
-    if (workspace) {
-      workspace.row = { ...next, projectId: workspace.row.projectId, lastActiveAt, url };
+    if (slotOf(projectId).sessionId) {
+      this.saveWorkspace(projectId, { state: next.state, pinned: next.pinned, lastActiveAt, url }, change);
       return;
     }
     const detail = this.options.store.previews.save({ ...next, projectId, lastActiveAt, url },
@@ -1103,18 +1188,30 @@ function startedAtOf(status: AdapterStatus, shown: Shown | undefined, adapter: S
   return shown?.adapter === adapter && shown.live && state !== 'stopped' && state !== 'starting' ? shown.startedAt : undefined;
 }
 
+function mountOf(key: string): string {
+  const { projectId, sessionId } = slotOf(key);
+  return PATH_PREFIX + encodeURIComponent(projectId) + (sessionId ? '/w/' + sessionId : '');
+}
+
 /**
  * The project named in a `/preview/<project>/<path>` URL and the path inside it, or null for a URL outside the prefix
  * or with a malformed name. Only the pathname is searched for the name's end, so a `/` in the query is never taken for it.
  */
-function pathRouteOf(url: string): { projectId: string; path: string } | null {
+function pathRouteOf(url: string): { slotKey: string; path: string } | null {
   if (!url.startsWith(PATH_PREFIX)) return null;
   const query = url.indexOf('?');
   const pathname = query === -1 ? url : url.slice(0, query);
   const rest = pathname.indexOf('/', PATH_PREFIX.length);
-  if (rest === -1) return { projectId: '', path: `/${url.slice(pathname.length)}` };
+  if (rest === -1) return null;
   try {
-    return { projectId: decodeURIComponent(url.slice(PATH_PREFIX.length, rest)), path: url.slice(rest) };
+    const projectId = decodeURIComponent(url.slice(PATH_PREFIX.length, rest));
+    if (!projectId || projectId.includes(':')) return null;
+    const suffix = pathname.slice(rest);
+    if (!suffix.startsWith('/w/')) return { slotKey: projectId, path: url.slice(rest) };
+    const end = suffix.indexOf('/', 3);
+    const sessionId = suffix.slice(3, end < 0 ? undefined : end);
+    if (!isId('session', sessionId)) return { slotKey: projectId, path: url.slice(rest) };
+    return { slotKey: previewSlotKey(projectId, sessionId), path: end < 0 ? '/' + url.slice(pathname.length) : url.slice(rest + end) };
   } catch {
     return null;
   }

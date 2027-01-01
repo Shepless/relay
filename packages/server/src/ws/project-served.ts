@@ -1,4 +1,4 @@
-import { describeProblem, problem, ProblemError, type ProblemParams, type ProblemPayload, type ProblemReason } from '@relay-v3/contract';
+import { previewSlotKey, describeProblem, problem, ProblemError, type ProblemParams, type ProblemPayload, type ProblemReason } from '@relay-v3/contract';
 import type { EngineToServer, RpcInput, RpcName, RpcOutput, ServerToEngine, StreamDelta, ViewPatch } from '@relay-v3/contract';
 import type { GlobalStore, SqlConnection } from '@relay-v3/storage';
 
@@ -43,7 +43,7 @@ export function replyErrorOf(error: unknown): RpcError {
 
 /**
  * What the server serves itself for one project, without waking (or even needing) its engine: procedures, views and
- * streams of something the server owns. A view here is keyed by its project alone. A new server-owned capability adds
+ * streams of something the server owns. Preview views include the workspace in their key. A new server-owned capability adds
  * entries here, not a branch in the multiplexer.
  */
 export interface ProjectServices {
@@ -87,6 +87,7 @@ interface Follower<T> {
 
 /** One followed project view: its followers, the last value sent and its revision, and whether a re-read is under way. */
 interface Served {
+  readonly projectId: string;
   readonly followers: Set<Follower<ViewValue>>;
   rev: number;
   json: string | null;
@@ -119,12 +120,13 @@ export class ProjectScope {
 
   /** Follows a served view: the current value is sent at once when known, else once read; returns what unfollows. */
   followView(ref: ProjectViewRef, follower: Follower<ViewValue>): () => void {
-    const key = keyOf(ref.name, ref.projectId);
+    const scope = ref.name === 'preview' ? previewSlotKey(ref.projectId, ref.sessionId) : ref.projectId;
+    const key = keyOf(ref.name, scope);
     let entry = this.served.get(key);
-    if (!entry) this.served.set(key, (entry = { followers: new Set(), rev: 0, json: null, value: null, reading: false, again: false }));
+    if (!entry) this.served.set(key, (entry = { projectId: ref.projectId, followers: new Set(), rev: 0, json: null, value: null, reading: false, again: false }));
     entry.followers.add(follower);
     if (entry.value !== null) follower.send(entry.rev, entry.value);
-    else if (!entry.reading) void this.read(key, ref.name, ref.projectId, entry);
+    else if (!entry.reading) void this.read(key, ref.name, scope, entry);
     const followed = entry;
     return () => {
       followed.followers.delete(follower);
@@ -150,6 +152,16 @@ export class ProjectScope {
     if (!entry) return;
     if (entry.reading) entry.again = true;
     else void this.read(key, name, projectId, entry);
+  }
+
+  /** The database event updates the main view. The same recipe also backs every followed workspace. */
+  previewConfigChanged(projectId: string): void {
+    const prefix = keyOf('preview', '');
+    for (const [key, entry] of this.served) {
+      if (entry.projectId !== projectId || !key.startsWith(prefix)) continue;
+      const slot = key.slice(prefix.length);
+      if (slot !== projectId) this.changed('preview', slot);
+    }
   }
 
   /** What a served view shows changed for every project: each followed project's copy is re-read. */

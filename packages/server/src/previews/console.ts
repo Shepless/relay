@@ -52,24 +52,24 @@ export class ConsoleAdapter implements PreviewAdapter {
    * Runs the config's command (with `request.args`, else the config's) in `folder`, replacing any program the project
    * had. A config that cannot run is refused before the running program is touched.
    */
-  async start(projectId: string, request: PreviewStart): Promise<Status> {
+  async start(slotKey: string, request: PreviewStart): Promise<Status> {
     const planned = plan(request);
-    await this.lanes.run(projectId, async () => {
-      await this.halt(projectId);
-      this.runs.set(projectId, await this.launch(projectId, planned, request));
+    await this.lanes.run(slotKey, async () => {
+      await this.halt(slotKey);
+      this.runs.set(slotKey, await this.launch(slotKey, planned, request));
     });
-    return this.status(projectId);
+    return this.status(slotKey);
   }
 
-  async stop(projectId: string): Promise<Status> {
-    await this.lanes.run(projectId, () => this.halt(projectId));
-    return this.status(projectId);
+  async stop(slotKey: string): Promise<Status> {
+    await this.lanes.run(slotKey, () => this.halt(slotKey));
+    return this.status(slotKey);
   }
 
   /** The program's state and, once it failed, why; the code it last ended with of itself is kept over runs. */
-  async status(projectId: string): Promise<Status> {
-    const lastExitCode = this.lastExits.get(projectId) ?? null;
-    const run = this.runs.get(projectId);
+  async status(slotKey: string): Promise<Status> {
+    const lastExitCode = this.lastExits.get(slotKey) ?? null;
+    const run = this.runs.get(slotKey);
     if (!run) return { state: 'stopped', services: [], lastExitCode };
     const state = stateOf(run);
     const lastError = state === 'failed' ? failureOf(run) : null;
@@ -83,30 +83,30 @@ export class ConsoleAdapter implements PreviewAdapter {
   }
 
   /** Runs the program again with what it was started with. */
-  async refresh(projectId: string): Promise<Status> {
-    const run = this.runs.get(projectId);
+  async refresh(slotKey: string): Promise<Status> {
+    const run = this.runs.get(slotKey);
     if (!run) throw new PreviewError('conflict', 'The console is not running');
-    return this.start(projectId, run.request);
+    return this.start(slotKey, run.request);
   }
 
   /** The program's latest output lines; none once it is stopped. */
-  async logs(projectId: string, query: LogsQuery): Promise<{ lines: string[] }> {
-    const run = this.runs.get(projectId);
+  async logs(slotKey: string, query: LogsQuery): Promise<{ lines: string[] }> {
+    const run = this.runs.get(slotKey);
     if (!run) return { lines: [] };
     if (query.service !== undefined && query.service !== run.config.name) throw new PreviewError('notFound', `The preview has no service ${query.service}`);
     return { lines: run.logs.tail(query.lines ?? LOG_LINES) };
   }
 
-  async clearLogs(projectId: string): Promise<void> {
-    const run = this.runs.get(projectId);
+  async clearLogs(slotKey: string): Promise<void> {
+    const run = this.runs.get(slotKey);
     run?.logs.clear();
     run?.errors.clear();
   }
 
   /** Writes `data` and a newline (unless it ends with one) to the running program's standard input. */
-  async writeStdin(projectId: string, data: string): Promise<void> {
+  async writeStdin(slotKey: string, data: string): Promise<void> {
     if (Buffer.byteLength(data, 'utf8') > STDIN_MAX_BYTES) throw new PreviewError('invalid', `At most ${STDIN_MAX_BYTES} bytes can be written at once`);
-    const run = this.runs.get(projectId);
+    const run = this.runs.get(slotKey);
     const stdin = run?.child.stdin;
     if (!run || run.stopping || run.exit !== undefined || !stdin || stdin.destroyed || !stdin.writable) throw new PreviewError('conflict', 'Console process is not running');
     // a program that stopped reading fills the pipe: refuse rather than queue input without bound
@@ -124,11 +124,11 @@ export class ConsoleAdapter implements PreviewAdapter {
 
   /** Stops every program this adapter started or is starting, as the server shuts down, so none outlives it. */
   async stopAll(): Promise<void> {
-    await stopEach([...this.runs.keys(), ...this.lanes.busy()], (projectId) => this.stop(projectId));
+    await stopEach([...this.runs.keys(), ...this.lanes.busy()], (slotKey) => this.stop(slotKey));
   }
 
   /** Spawns the program as its own process group, resolving once it has started; one that cannot start fails the start. */
-  private async launch(projectId: string, { config, cwd, command }: Planned, request: PreviewStart): Promise<Run> {
+  private async launch(slotKey: string, { config, cwd, command }: Planned, request: PreviewStart): Promise<Run> {
     const child = spawn(command, {
       cwd,
       shell: true,
@@ -142,7 +142,7 @@ export class ConsoleAdapter implements PreviewAdapter {
     const run: Run = { config, request, child, startedAt: Date.now(), logs: new Ring(LOG_LINES), errors: new Ring(ERROR_LINES), exited: exitOf(child), exit: undefined, stopping: false };
     void run.exited.then((exit) => {
       run.exit = exit;
-      if (!run.stopping && exit.code !== null) this.lastExits.set(projectId, exit.code);
+      if (!run.stopping && exit.code !== null) this.lastExits.set(slotKey, exit.code);
     });
     collectLines(child, (line, stream) => {
       run.logs.push(line);
@@ -157,12 +157,12 @@ export class ConsoleAdapter implements PreviewAdapter {
   }
 
   /** Ends the project's program, if any, and its whole process group; only that same run is forgotten. Called only inside the lane. */
-  private async halt(projectId: string): Promise<void> {
-    const run = this.runs.get(projectId);
+  private async halt(slotKey: string): Promise<void> {
+    const run = this.runs.get(slotKey);
     if (!run) return;
     if (run.exit === undefined) run.stopping = true;
     await endGroup(run.child, run.exited);
-    if (this.runs.get(projectId) === run) this.runs.delete(projectId);
+    if (this.runs.get(slotKey) === run) this.runs.delete(slotKey);
   }
 }
 

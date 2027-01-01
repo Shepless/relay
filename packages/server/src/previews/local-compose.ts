@@ -44,35 +44,35 @@ export class LocalComposeBackend {
     });
   }
 
-  async start(projectId: string, request: StartRequest): Promise<Preview> {
+  async start(slotKey: string, request: StartRequest): Promise<Preview> {
     if (!(await this.options.isReady())) {
       throw new PreviewError('failed', ...problemArgs('docker_not_running', undefined, 'Docker with Compose is not available on this host: check that `docker compose` works.'));
     }
-    return this.guard(() => this.previews.start(projectId, request));
+    return this.guard(() => this.previews.start(slotKey, request));
   }
 
-  stop(projectId: string): Promise<Preview> {
-    return this.guard(() => this.previews.stop(projectId));
+  stop(slotKey: string): Promise<Preview> {
+    return this.guard(() => this.previews.stop(slotKey));
   }
 
-  refresh(projectId: string): Promise<Preview> {
-    return this.guard(() => this.previews.refresh(projectId));
+  refresh(slotKey: string): Promise<Preview> {
+    return this.guard(() => this.previews.refresh(slotKey));
   }
 
-  restartService(projectId: string, service: string): Promise<Preview> {
-    return this.guard(() => this.previews.restartService(projectId, service));
+  restartService(slotKey: string, service: string): Promise<Preview> {
+    return this.guard(() => this.previews.restartService(slotKey, service));
   }
 
-  status(projectId: string): Promise<Preview> {
-    return this.guard(() => this.previews.status(projectId));
+  status(slotKey: string): Promise<Preview> {
+    return this.guard(() => this.previews.status(slotKey));
   }
 
-  logs(projectId: string, service: string | null, lines: number): Promise<{ lines: string[] }> {
-    return this.guard(() => this.previews.logs(projectId, service, lines));
+  logs(slotKey: string, service: string | null, lines: number): Promise<{ lines: string[] }> {
+    return this.guard(() => this.previews.logs(slotKey, service, lines));
   }
 
-  exec(projectId: string, containerId: string, command: string): Promise<{ exitCode: number; output: string }> {
-    return this.guard(() => this.previews.exec(projectId, containerId, command));
+  exec(slotKey: string, containerId: string, command: string): Promise<{ exitCode: number; output: string }> {
+    return this.guard(() => this.previews.exec(slotKey, containerId, command));
   }
 
   /** Refusals keep their meaning; any other failure (Docker missing or erroring) is a `failed` preview call. */

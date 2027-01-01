@@ -61,15 +61,15 @@ export class Ring {
 export class Lanes {
   private readonly tails = new Map<string, Promise<void>>();
 
-  run<T>(projectId: string, work: () => Promise<T>): Promise<T> {
-    const turn = (this.tails.get(projectId) ?? Promise.resolve()).then(work);
+  run<T>(slotKey: string, work: () => Promise<T>): Promise<T> {
+    const turn = (this.tails.get(slotKey) ?? Promise.resolve()).then(work);
     const settled = turn.then(
       () => undefined,
       () => undefined,
     );
-    this.tails.set(projectId, settled);
+    this.tails.set(slotKey, settled);
     void settled.then(() => {
-      if (this.tails.get(projectId) === settled) this.tails.delete(projectId);
+      if (this.tails.get(slotKey) === settled) this.tails.delete(slotKey);
     });
     return turn;
   }
@@ -81,7 +81,7 @@ export class Lanes {
 }
 
 /** Stops each project with `stop`, all of them even when some fail, then reports the failures together. */
-export async function stopEach(projects: Iterable<string>, stop: (projectId: string) => Promise<unknown>): Promise<void> {
+export async function stopEach(projects: Iterable<string>, stop: (slotKey: string) => Promise<unknown>): Promise<void> {
   const results = await Promise.allSettled([...new Set(projects)].map(stop));
   const failed = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
   if (failed.length > 0) throw new AggregateError(failed, 'Some previews could not be stopped');

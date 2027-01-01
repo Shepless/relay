@@ -1,10 +1,15 @@
 import { previewSlotKey, type SessionId } from '@relay-v3/contract';
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer, request } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, onTestFinished, test } from 'vitest';
 import { controlStore } from '../control/fixture';
 import type { RunCommand } from '../updater/commands';
+import { scriptedDocker } from '../updater/fixture';
+import { APP, IDLE_MS, TOKEN, previewHost, saveRecipe, visit } from './fixture';
 import { LocalComposeBackend } from './local-compose';
 import { PreviewManager } from './manager';
 import { WebComposeAdapter } from './web-compose';
@@ -130,11 +135,16 @@ function composeHost(worktree: string) {
       return up ? JSON.stringify({ id: 'a'.repeat(12), state: 'running', status: 'Up', ports: `0.0.0.0:${up.port}->80/tcp`, service: 'web', preview: 'true', project: up.slot, primary: '' }) : '';
     }
     const name = after(args, '-p')[0]!;
+    if (args.includes('--output')) {
+      writeFileSync(args.at(-1)!, JSON.stringify({ services: { web: {} } }));
+      return '';
+    }
     if (args.includes('config')) return 'web\n';
     if (args.includes('up')) {
       const [file, override] = after(args, '-f');
-      const { services } = JSON.parse(readFileSync(override!, 'utf8')) as { services: { web: { labels: Record<string, string> } } };
-      running.set(name, { slot: services.web.labels['relay.preview.project']!, file: file!, port: ++port });
+      const source = readFileSync(override!, 'utf8');
+      const labels = override!.endsWith('.yml') ? JSON.parse(/labels: (.+)/.exec(source)![1]!) : JSON.parse(source).services.web.labels;
+      running.set(name, { slot: labels['relay.preview.project']!, file: file!, port: ++port });
     }
     if (args.includes('down')) running.delete(name);
     return '';
@@ -144,7 +154,7 @@ function composeHost(worktree: string) {
 }
 
 /** A manager on the production Compose backend, with only Docker and git scripted. */
-function workspaceHost() {
+function composeWorkspaceHost() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'relay-slots-')));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const project = 'p-1';
@@ -185,7 +195,7 @@ function workspaceHost() {
 }
 
 test('workspace annotations see their own running page even when main is stopped, and never borrow main', async () => {
-  const { manager, project, start, stop, upstream, container } = workspaceHost();
+  const { manager, project, start, stop, upstream, container } = composeWorkspaceHost();
   await start(workspace);
   expect((await manager.status(project)).state).toBe('stopped');
   expect(await upstream(workspace)).toMatchObject({ answer: { output: { upstream: `http://127.0.0.1:${container(workspace)!.port}`, surface: 'web' } } });
@@ -195,7 +205,7 @@ test('workspace annotations see their own running page even when main is stopped
 });
 
 test('workspace cleanup leaves main and a sibling running, including when the requested slot never started', async () => {
-  const { manager, project, checkout, worktree, start, stop, upstream, container } = workspaceHost();
+  const { manager, project, checkout, worktree, start, stop, upstream, container } = composeWorkspaceHost();
   await start();
   await start(sibling);
   await stop(workspace);
@@ -208,4 +218,213 @@ test('workspace cleanup leaves main and a sibling running, including when the re
   expect(await upstream(workspace)).toMatchObject({ answer: { output: { upstream: null } } });
   expect(await upstream(sibling)).toMatchObject({ answer: { output: { upstream: `http://127.0.0.1:${container(sibling)!.port}` } } });
   expect((await manager.status(project)).state).toBe('running');
+});
+
+const sessionId = workspace;
+const workspaceKey = previewSlotKey('p-a', sessionId);
+const workspaceHost = 'preview-a-0efb884a.example.test';
+const mount = `/preview/p-a/w/${sessionId}`;
+
+test('refresh, stop and idle cleanup release only the workspace child and loopback listener', async () => {
+  const { manager, worktrees, clock, store, close } = await previewHost();
+  const root = mkdtempSync(join(tmpdir(), 'relay-slots-'));
+  onTestFinished(async () => {
+    await manager.closeAll();
+    await close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const main = { branch: 'main-copy', path: join(root, 'main') };
+  const work = { branch: 'feature', path: join(root, 'work') };
+  for (const target of [main, work]) mkdirSync(target.path);
+  worktrees.set('/projects/a', [{ branch: 'main', path: '/projects/a' }, main, work]);
+  saveRecipe(manager, 'p-a', APP);
+  await manager.setNetwork({ listenMode: 'local', previewDomain: null, relayPort: 4170 });
+  await manager.control('p-a', { action: 'start', target: main });
+  await manager.control('p-a', { action: 'pin', pinned: true });
+  const original = store.previews.get('p-a')!;
+  const page = await (await fetch(original.url!)).text();
+  expect(page).toContain('cwd ' + main.path);
+  const start = () => manager.control('p-a', { action: 'start', sessionId, target: work });
+  await start();
+  const slot = await manager.status('p-a', sessionId);
+  expect(slot).toMatchObject({ state: 'running', target: work, pinned: false });
+  expect(slot.url).not.toBe(original.url);
+  expect(await (await fetch(slot.url!)).text()).toContain('cwd ' + work.path);
+  await manager.control('p-a', { action: 'refresh', sessionId });
+  await manager.control('p-a', { action: 'stop', sessionId });
+  await expect(fetch(slot.url!)).rejects.toThrow();
+  await start();
+  const active = await manager.status('p-a', sessionId);
+  clock.now += IDLE_MS + 1;
+  expect(await manager.stopIdle()).toEqual([workspaceKey]);
+  await expect(fetch(active.url!)).rejects.toThrow();
+  await expect(fetch('http://127.0.0.1:' + active.services[0]!.port)).rejects.toThrow();
+  expect(store.previews.get('p-a')).toEqual(original);
+  expect(await (await fetch(original.url!)).text()).toBe(page);
+});
+
+test('workspace host, mount and engine tools reach only the workspace, even with ambiguous short IDs', async () => {
+  const { manager, sidecar, url, close } = await previewHost();
+  onTestFinished(close);
+  sidecar.upstreams.set(workspaceKey, sidecar.upstreams.get('p-b')!);
+  await manager.control('p-a', { action: 'start' });
+  await manager.control('p-a', { action: 'start', sessionId });
+  expect(await visit(url, '/page', 'preview-a.example.test')).toMatch(/^A /);
+  expect(await visit(url, '/page', workspaceHost)).toMatch(/^B \/page /);
+  expect(await visit(url, mount + '/page?q=1', 'relay.example.test')).toMatch(/^B \/page\?q=1 /);
+  expect(await manager.answer('p-a', { type: 'preview.command', callId: 1, command: { tool: 'snapshot', input: { sessionId } } }))
+    .toMatchObject({ answer: { output: { url: 'https://' + workspaceHost + '/', snapshot: expect.stringMatching(/^B /) } } });
+  expect(await manager.answer('p-a', { type: 'preview.command', callId: 2, command: { tool: 'upstream', input: { sessionId } } }))
+    .toMatchObject({ answer: { output: { upstream: sidecar.upstreams.get(workspaceKey) } } });
+  await manager.control('p-a', { action: 'start', sessionId: (sessionId.slice(0, -1) + '6') as SessionId });
+  expect(await visit(url, '/', workspaceHost)).toContain('not running');
+  expect((await manager.status('p-a', sessionId)).url).toBe(mount + '/');
+  expect(await visit(url, mount + '/', 'relay.example.test')).toMatch(/^B /);
+});
+
+test('workspace HTTP and WebSocket requests preserve the path and strip sign-in headers on both routes', async () => {
+  const { manager, sidecar, close, url: http } = await previewHost();
+  const app = createServer((req, res) => res.end(JSON.stringify([req.url, req.headers.cookie, req.headers['cf-access-jwt-assertion']])));
+  const relay = createServer();
+  const seen: string[] = [];
+  app.on('upgrade', (req, socket) => {
+    seen.push([req.url, req.headers.cookie, req.headers['cf-access-jwt-assertion']].join('|'));
+    socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  });
+  relay.on('upgrade', (req, socket, head) => void manager.upgrades.handle(req, socket, head));
+  onTestFinished(async () => {
+    app.close();
+    relay.close();
+    await close();
+  });
+  const listen = async (server: typeof app) => {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  };
+  sidecar.upstreams.set(workspaceKey, await listen(app));
+  sidecar.upstreams.set('p-a', sidecar.upstreams.get(workspaceKey)!);
+  await manager.control('p-a', { action: 'start' });
+  const url = await listen(relay);
+  await manager.control('p-a', { action: 'start', sessionId });
+  for (const [host, prefix, path] of [
+    [workspaceHost, '', '/page'],
+    ['relay.example.test', mount, '/page'],
+    ['relay.example.test', '/preview/p-a', '/w/settings?q=/page'],
+  ] as const) {
+    const headers = { host, cookie: 'relay_session=x; theme=dark', 'cf-access-jwt-assertion': 'secret' };
+    const page = await new Promise<string>((resolve, reject) => {
+      request(http + prefix + path, { headers }, (res) => {
+        let body = '';
+        res.on('data', (chunk) => { body += chunk; });
+        res.on('end', () => resolve(body));
+      }).on('error', reject).end();
+    });
+    expect(JSON.parse(page)).toEqual([path, 'theme=dark', null]);
+    await new Promise<void>((resolve, reject) => {
+      const req = request(url + prefix + path, { headers: { ...headers, connection: 'Upgrade', upgrade: 'websocket' } });
+      req.on('upgrade', (_, socket) => { socket.destroy(); resolve(); });
+      req.on('response', (res) => { res.resume(); reject(new Error(String(res.statusCode))); });
+      req.on('error', reject);
+      req.end();
+    });
+  }
+  expect(seen).toEqual(['/page|theme=dark|', '/page|theme=dark|', '/w/settings?q=/page|theme=dark|']);
+});
+
+test('standalone annotations use the workspace in the route even if the body names another session', async () => {
+  const notes: string[] = [];
+  const { manager, sidecar, url, close } = await previewHost(undefined, undefined, async (projectId, input) => {
+    notes.push(previewSlotKey(projectId, input.sessionId));
+    return { sessionId, screenshotPath: null, messageSent: true };
+  });
+  onTestFinished(close);
+  sidecar.upstreams.set(workspaceKey, sidecar.upstreams.get('p-b')!);
+  manager.configure('p-a', { kind: 'web-compose', composeFile: 'compose.yml', devBridge: true });
+  await manager.control('p-a', { action: 'start', sessionId });
+  const result = await fetch(url + mount + '/__relay_dev_bridge/annotate', {
+    method: 'POST',
+    headers: { origin: url, 'x-relay-bridge': '1', 'content-type': 'application/json' },
+    body: JSON.stringify({ kind: 'web', sessionId: sessionId.slice(0, -1) + '6', route: '/', viewport: { width: 800, height: 600 }, pins: [] }),
+  });
+  expect(result.status).toBe(200);
+  expect(notes).toEqual([workspaceKey]);
+});
+
+test('local Compose uses the registered checkout and distinct bounded names for workspace containers', async () => {
+  const docker = scriptedDocker();
+  const project = 'p-long-project-id';
+  const backend = new LocalComposeBackend({
+    projectPath: (id) => id === project ? '/repo' : null,
+    worktreesRoot: () => '/worktrees',
+    run: docker.run,
+    isReady: () => true,
+  });
+  for (const key of [project, previewSlotKey(project, sessionId), previewSlotKey(project, sibling)]) await backend.stop(key);
+  const names = docker.calls.flatMap((cmd) => cmd.endsWith(' down') ? [cmd.split(' ')[3]!] : []);
+  expect(new Set(names).size).toBe(3);
+  for (const name of names) expect(name).toMatch(/^[a-z0-9-]{1,63}$/);
+});
+
+
+test('shutdown removes detached workspace stacks while the main stack survives a restart', async () => {
+  const { manager, store, sidecar, close } = await previewHost();
+  onTestFinished(close);
+  await manager.control('p-a', { action: 'start' });
+  await manager.control('p-a', { action: 'start', sessionId });
+  await manager.closeAll();
+
+  const restarted = new PreviewManager({
+    store, adapters: [new WebComposeAdapter({ baseUrl: sidecar.url, token: TOKEN })],
+    targets: async () => [], headCommit: async () => null, domain: 'example.test', idleMs: IDLE_MS, now: () => 1,
+  });
+  expect((await restarted.status('p-a')).state).toBe('running');
+  expect((await restarted.status('p-a', sessionId)).state).toBe('stopped');
+});
+
+test('Compose keeps the fixed main port and publishes the same container port independently for a workspace', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-compose-'));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const listen = async (body: string) => {
+    const app = createServer((_, res) => res.end(body));
+    onTestFinished(() => { app.close(); });
+    app.listen(0, '127.0.0.1');
+    await once(app, 'listening');
+    return (app.address() as AddressInfo).port;
+  };
+  const fixed = await listen('main');
+  const dynamic = await listen('workspace');
+  const composeFile = 'compose.yml';
+  writeFileSync(join(root, composeFile), `services:\n  web:\n    image: nginx\n    ports: ["${fixed}:80"]\n`);
+  const ports = new Map<string, number>();
+  const docker = scriptedDocker((args) => {
+    const name = args[2]!;
+    if (args.includes('--services')) return 'web';
+    if (args.includes('--output')) {
+      // Normalized short mapping from docker compose config --format json.
+      const port = { mode: 'ingress', target: 80, published: String(fixed), protocol: 'tcp' };
+      writeFileSync(args.at(-1)!, JSON.stringify({ services: { web: { ports: [port] } } }));
+    }
+    if (args.includes('up')) {
+      const override = readFileSync(args[args.lastIndexOf('-f') + 1]!, 'utf8');
+      const replacement = /ports: !override (.+)/.exec(override);
+      const port = replacement ? JSON.parse(replacement[1]!)[0] : { target: 80, published: fixed };
+      expect(port.target).toBe(80);
+      const published = Number(port.published ?? dynamic);
+      if ([...ports.values()].includes(published)) return { code: 1, output: 'port is already allocated' };
+      ports.set(name, published);
+    }
+    if (args[0] === 'ps') {
+      const published = ports.get(args[3]!.split('=').at(-1)!);
+      return JSON.stringify({ service: 'web', state: 'running', ports: `0.0.0.0:${published}->80/tcp` });
+    }
+    return '';
+  });
+  const backend = new LocalComposeBackend({
+    projectPath: (id) => id === 'p-a' ? root : null, worktreesRoot: () => root, run: docker.run, isReady: () => true,
+  });
+  const main = await backend.start('p-a', { composeFile });
+  const work = await backend.start(workspaceKey, { composeFile });
+  expect(await (await fetch(work.upstream!)).text()).toBe('workspace');
+  expect(await (await fetch(main.upstream!)).text()).toBe('main');
 });
