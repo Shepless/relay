@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+import { execFile } from 'node:child_process';
+import * as fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { createServer } from 'vite';
 import { DEFAULT_VERSION, DEFAULT_WORKFLOW_TEMPLATES, EMPTY_CAPABILITIES, type SessionId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -531,7 +537,8 @@ test('the collapsed inspector lines up with Search and Inbox on desktop', async 
   try {
     await openChat(screen);
     act(() => button('Collapse inspector').click());
-    const output = await measureViewport(context, document.body.innerHTML, 1440, 900, () =>
+    const output = await measureViewport({ createServer, fs, run: promisify(execFile), tempDir: tmpdir(), pathToFileURL },
+      context, document.body.innerHTML, 1440, 900, () =>
       ['Search this chat', 'Inbox', 'Show inspector'].map(label => {
         const { top, height } = document.querySelector(`button[aria-label="${label}"]`)!.getBoundingClientRect();
         return [top, height];

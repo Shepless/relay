@@ -1,3 +1,9 @@
+import { execFile } from 'node:child_process';
+import * as fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { createServer } from 'vite';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test } from 'vitest';
 import { measureViewport } from '../../styles/measure-viewport';
@@ -37,6 +43,7 @@ test('390px viewport shows both multiline banners and both actionless urgent toa
       id: tone, title: tone, body: message, tone, at: 1,
     }))} onDismiss={() => undefined} />
   </TooltipProvider>);
-  const output = await measureViewport(context, content, 390, 844, measure);
+  const output = await measureViewport({ createServer, fs, run: promisify(execFile), tempDir: tmpdir(), pathToFileURL },
+    context, content, 390, 844, measure);
   expect(output).toContain(JSON.stringify({ width: 390, banners: [true, true], toasts: [true, true] }));
 });
