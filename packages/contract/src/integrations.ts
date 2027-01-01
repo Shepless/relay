@@ -54,7 +54,7 @@ const integrationAreasSchema = object({
 // Trigger and audit recipients are independent of the Lead scope of a completion.
 function subscriptions(prefix: 'trigger:' | 'audit:') {
   return DOMAIN_EVENT_KINDS.filter((kind) => {
-    if (kind === 'slice.held' || kind === 'reminder.due') return false;
+    if (kind === 'slice.held' || kind === 'reminder.due' || kind === 'playbook.completed' || kind === 'playbook.failed') return false;
     const policy = eventPolicy(kind === 'slice.completed' ? { kind, scope: 'batch' } : { kind });
     return policy.subscribers.some((subscriber) => subscriber.startsWith(prefix));
   });

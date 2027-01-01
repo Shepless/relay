@@ -34,7 +34,7 @@ export const WORKSPACE_PROCEDURES = {
       object({ op: literal('list') }),
       object({ op: literal('start'), sessionId, milestoneId: optional(milestoneId), sliceId: optional(sliceId) }),
       object({ op: literal('diff'), sessionId, path: optional(name), fullFile: optional(boolean()) }),
-      object({ op: literal('handOff'), sessionId, title: optional(name), intent: optional(name) }),
+      object({ op: literal('handOff'), sessionId, title: optional(name), intent: optional(name), mode: optional(oneOf(['review', 'quick'])) }),
       object({ op: literal('discard'), sessionId }),
     ),
     discriminated(

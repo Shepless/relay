@@ -81,8 +81,12 @@ const catalog = {
   'auth.expired': route('auth', 'subscriptions', { inbox: inbox('sign_in') }),
   'worker.join_requested': route('worker', 'workers', { inbox: inbox('approval', 'worker_join') }),
   'playbook.gate_waiting': route('playbook', 'workflows', { inbox: inbox('approval', 'playbook', 'unfolded') }),
-  'playbook.completed': route('playbook', 'workflows', { clears: 'gate', summary: 'playbook' }),
-  'playbook.failed': route('playbook', 'workflows', { clears: 'gate', summary: 'playbook', inbox: inbox('failed_run', 'playbook') }),
+  'playbook.completed': scoped(oneOf(['lead', 'conversation']), (scope) => scope === 'lead'
+    ? route('playbook', 'workflows', { clears: 'gate', summary: 'playbook' })
+    : route('playbook', 'workflows', { clears: 'gate', listeners: ['conversation'] })),
+  'playbook.failed': scoped(oneOf(['lead', 'conversation']), (scope) => scope === 'lead'
+    ? route('playbook', 'workflows', { clears: 'gate', summary: 'playbook', inbox: inbox('failed_run', 'playbook') })
+    : route('playbook', 'workflows', { clears: 'gate', listeners: ['conversation'], inbox: inbox('failed_run', 'playbook') })),
   'playbook.stopped': route('playbook', 'workflows', { clears: 'gate' }),
   'abtest.completed': scorecard,
   'abtest.failed': scorecard,

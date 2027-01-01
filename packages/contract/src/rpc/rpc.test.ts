@@ -539,6 +539,11 @@ test('architecture.act rejects retired legacy ops and enforces configure invaria
   expect(input.safeParse({ op: 'configure', expectedRev: 0, enabled: true, afterMilestone: true }).ok).toBe(true);
 });
 
+test('git.workspace handOff takes an optional review or quick mode, and refuses any other', () => {
+  const handOff = (mode?: string) => RPC_CATALOG['git.workspace'].input.safeParse({ op: 'handOff', sessionId: SESSION, ...(mode === undefined ? {} : { mode }) }).ok;
+  expect([handOff(), handOff('review'), handOff('quick'), handOff('force')]).toEqual([true, true, true, false]);
+});
+
 test('git.diff accepts a milestone target and lists milestone worktrees, and the source view names one', () => {
   const { input, output } = RPC_CATALOG['git.diff'];
   const milestoneId = '00000000-0000-4000-8000-000000000001';

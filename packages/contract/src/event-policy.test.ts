@@ -22,7 +22,7 @@ test('every fact has exactly its live context, Inbox eligibility, resolution, pe
     expect(inbox && [inbox.type, inbox.wire, inbox.eligibility].join('/'), label).toBe(card);
     // A listener must never schedule its own output, even through a second subscription.
     if (rule.source === 'architecture' || rule.source === 'playbook') {
-      expect(rule.subscribers.every(listener => listener === 'lead'), label).toBe(true);
+      expect(rule.subscribers.every(listener => listener === 'lead' || listener === 'conversation'), label).toBe(true);
     }
     if (inbox) {
       const expected = INBOX_TYPES[inbox.type];
@@ -57,8 +57,10 @@ test('every fact has exactly its live context, Inbox eligibility, resolution, pe
   check('auth.expired', 'auth', 'subscriptions', 'sign_in/sign_in/open');
   check('worker.join_requested', 'worker', 'workers', 'approval/worker_join/open');
   check('playbook.gate_waiting', 'playbook', 'workflows', 'approval/playbook/unfolded');
-  check('playbook.completed', 'playbook', 'workflows', null, 'playbook', ['lead'], 'gate');
-  check('playbook.failed', 'playbook', 'workflows', 'failed_run/playbook/open', 'playbook', ['lead'], 'gate');
+  check({ kind: 'playbook.completed', scope: 'lead' }, 'playbook', 'workflows', null, 'playbook', ['lead'], 'gate');
+  check({ kind: 'playbook.completed', scope: 'conversation' }, 'playbook', 'workflows', null, null, ['conversation'], 'gate');
+  check({ kind: 'playbook.failed', scope: 'lead' }, 'playbook', 'workflows', 'failed_run/playbook/open', 'playbook', ['lead'], 'gate');
+  check({ kind: 'playbook.failed', scope: 'conversation' }, 'playbook', 'workflows', 'failed_run/playbook/open', null, ['conversation'], 'gate');
   check('playbook.stopped', 'playbook', 'workflows', null, null, [], 'gate');
   for (const kind of ['abtest.completed', 'abtest.failed'] as const) check(kind, 'abtest', 'workflows', null, 'scorecard', ['lead']);
   check('abtest.stopped', 'abtest', 'workflows');

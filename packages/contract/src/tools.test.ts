@@ -120,8 +120,8 @@ test('files_read lists by kind and reads a doc by path; files saves a doc from a
   expect(issues('files_read', { action: 'guide', name: 'unknown' })).toEqual(['name: expected one of testing, boundaries, performance, hygiene, got "unknown"']);
   expect(issues('files_read', { action: 'cleanup_preview' })).toBeNull();
   expect(issues('project', { action: 'set_setting', setting: 'file_retention_days', value: 'off' })).toBeNull();
-  // a worker may read and write docs; the clean-up (preview and card) is Lead's
-  expect(roleSchema('files_read', { role: 'chat' }).properties?.action?.enum).toEqual(['list', 'read_doc', 'owner_sites']);
+  // every role reads the guides; a worker may also write docs; the clean-up (preview and card) is Lead's
+  expect(roleSchema('files_read', { role: 'chat' }).properties?.action?.enum).toEqual(['list', 'read_doc', 'guide', 'owner_sites']);
   expect(roleSchema('files_read', { role: 'worker' }).properties?.action?.enum).toEqual(['list', 'read_doc', 'guide', 'owner_sites']);
   expect(roleSchema('files_read', { role: 'lead' }).properties?.action?.enum).toEqual(['list', 'read_doc', 'guide', 'owner_sites', 'cleanup_preview']);
   expect(roleSchema('files', { role: 'worker' }).properties?.action?.enum).toEqual(['save_doc']);
@@ -181,6 +181,20 @@ test('reminder is lazy-loaded for lead and chat, non-open-world, and validates s
   expect(issues('reminder', { action: 'cancel' })?.[0]).toContain('action "cancel" with reminderId');
   expect(mcpInstructions({ role: 'lead' })).toContain('`reminder`');
   expect(mcpInstructions({ role: 'chat' })).toContain('`reminder`');
+});
+
+test('a chat runs, stops and settles playbooks and reads them and its runs, while workflow editing, A/B tests and triggers are Lead\'s alone', () => {
+  expect(roleSchema('workflow', { role: 'chat' }).properties?.action?.enum).toEqual(['run', 'stop', 'settle_gate']);
+  expect(roleSchema('workflow', { role: 'lead' }).properties?.action?.enum).toEqual(actionsOf('workflow'));
+  for (const name of ['workflow', 'ai_tools', 'worker_read']) {
+    expect([authorizeTool(name, { role: 'chat' }).ok, authorizeTool(name, { role: 'worker' }).ok], name).toEqual([true, false]);
+  }
+});
+
+test('workspace hand_off takes an optional review or quick mode', () => {
+  const handOff = (mode?: string) => issues('workspace', { action: 'hand_off', sessionId: '00000000-0000-4000-8000-000000000001', mode });
+  expect([handOff(), handOff('review'), handOff('quick')]).toEqual([null, null, null]);
+  expect(handOff('force')?.join()).toContain('mode: expected one of review, quick');
 });
 
 test('workflow run takes an optional one-off model held to the step model\'s fields', () => {
@@ -375,7 +389,7 @@ test('an engine may call only the allowed host procedures over host.call; runnin
 test('each role\'s MCP instructions fit 4,096 chars, open with a standalone first 512, and only the role\'s core tools load eagerly', () => {
   const core = {
     lead: ['ai_tools', 'ask_user', 'relay_health', 'roadmap', 'slice', 'slice_run', 'worker_read'],
-    chat: ['ask_user', 'relay_health', 'roadmap', 'slice', 'slice_run'],
+    chat: ['ai_tools', 'ask_user', 'relay_health', 'roadmap', 'slice', 'slice_run', 'worker_read'],
     worker: ['artifact', 'task_done', 'verdict'],
   } as const;
   for (const role of ['lead', 'chat', 'worker'] as const) {

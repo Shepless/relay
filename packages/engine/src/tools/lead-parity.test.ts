@@ -199,6 +199,7 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
   'chat.list#includeDone': 'chat list leaves out chats marked done.',
   'chat.end#how=close': 'Closing a chat.',
   'chat.end#how=close.sessionId': 'Closing a chat.',
+  'git.workspace#op=handOff.mode': 'The hand-off card does not carry the review or quick choice to the engine yet.',
 };
 
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */
@@ -1174,6 +1175,22 @@ test('every mapped Lead tool, run as Lead runs it, reaches each RPC it maps on a
   }).toEqual({ unsent: [], sentButExcepted: [], exceptedButNotOffered: [] });
 });
 
+test('a chat reads the practice guides and runs, stops and settles playbooks, and is refused every workflow admin action', async () => {
+  const { server } = leadParity();
+  const chat = server.grant({ role: 'chat', sessionId: CHAT, dispatchId: null });
+  expect(await server.call(chat, 'files_read', { action: 'guide', name: 'testing' })).toEqual({ ok: true, value: readGuide('testing') });
+  expect(await server.call(chat, 'workflow', { action: 'run', slug: 'research', objective: 'Why is the build slow?' })).toMatchObject({ ok: true });
+  expect(await server.call(chat, 'workflow', { action: 'stop', runId: PLAYBOOK_RUN })).toMatchObject({ ok: true });
+  // the seeded run has no open wait: refused for that, not for the role
+  const settled = await server.call(chat, 'workflow', { action: 'settle_gate', runId: PLAYBOOK_RUN, approve: true });
+  expect(settled.ok ? '' : settled.error).not.toContain('action: expected one of');
+  const actions = TOOL_REGISTRY.workflow!.inputSchema.properties.action!.enum as readonly string[];
+  for (const action of actions.filter((each) => !['run', 'stop', 'settle_gate'].includes(each))) {
+    const refused = await server.call(chat, 'workflow', { action });
+    expect(refused.ok ? '' : refused.error, action).toContain('action: expected one of run, stop, settle_gate');
+  }
+});
+
 const WORKER_TOOLS = Object.entries(TOOL_REGISTRY).filter(([, tool]) => tool.audiences.includes('worker')).map(([name]) => name).sort();
 const [BUILD, REVIEW] = ['00000000-0000-4000-8000-0000000000b1', '00000000-0000-4000-8000-0000000000b2'];
 const SLICE_RUN = '00000000-0000-4000-8000-0000000000c1';
@@ -1215,8 +1232,6 @@ test('every worker tool is live in the assembled ToolServer, the verdict only on
     expect(await parity.call('files_read', args)).toBe(body);
     expect(await build('files_read', args)).toEqual({ ok: true, value: body });
   }
-  const chat = parity.server.grant({ role: 'chat', sessionId: WORKER, dispatchId: null });
-  expect(await parity.server.call(chat, 'files_read', { action: 'guide', name: 'testing' })).toMatchObject({ ok: false, error: expect.stringContaining('action') });
   const listing = (dispatchId: string) =>
     parity.server.list(parity.server.grant({ role: 'worker', sessionId: WORKER, dispatchId: dispatchId as never })) ?? [];
   const listed = (dispatchId: string): string[] => listing(dispatchId).map((tool) => tool.name).sort();

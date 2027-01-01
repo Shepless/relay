@@ -118,13 +118,13 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   // An agent's own: questions, artifacts and chats
   ask_user: change(ANY),
   artifact: change(ANY, [], OUTSIDE, { show_file: { audiences: CHAT } }),
-  files_read: look(ANY, ['files.list', 'files.readDoc', 'files.cleanup', 'files.settings', 'roadmap.rules'], { guide: { audiences: ['lead', 'worker'] }, cleanup_preview: LEAD_ONLY }),
+  files_read: look(ANY, ['files.list', 'files.readDoc', 'files.cleanup', 'files.settings', 'roadmap.rules'], { guide: { audiences: ANY }, cleanup_preview: LEAD_ONLY }),
   files: destroy(ANY, ['files.saveDoc', 'files.delete', 'files.cleanup'], {}, { delete: LEAD_CARD, cleanup: LEAD_CARD }),
   chat_history: { ...look(CHAT, ['chat.transcript', 'chat.search']), leadFields: ['previousSessionId'] },
   reminder: destroy(CHAT, ['triggers.cancelReminder', 'triggers.clearSentReminders']),
   chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.update', 'chat.inbox'], {}, { delete: OWNER, fix_checks: OWNER }),
   // Step dispatches of slices, playbooks, A/B tests and releases
-  worker_read: look(LEAD, ['pipeline.runs', 'pipeline.dispatchHandoff']),
+  worker_read: look(CHAT, ['pipeline.runs', 'pipeline.dispatchHandoff']),
   // The running product: only `exec` is a worker's
   preview_read: look(ANY, ['preview.status', 'preview.logs', 'preview.detect']),
   preview: destroy(ANY, ['preview.control', 'preview.configure'], OUTSIDE,
@@ -132,8 +132,13 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   recipe: change(LEAD, ['preview.configure'], SAME),
   // Settings, set-up and the host's AI tools
   project: destroy(LEAD, ['global.settings.set', 'global.rules', 'release.settings', 'files.settings', 'roadmap.rules', 'pipeline.tests', 'global.projects.remove', 'global.projects.setIcon', 'global.projects.rename', 'global.host.access', 'project.onboarding', 'project.setup'], {}, { remove: OWNER, save_owners: OWNER, set_host_access: OWNER }),
-  ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get', 'global.usage.summary']),
-  workflow: destroy(LEAD, ['global.workflows.change', 'pipeline.runWorkflow', 'pipeline.stop', 'pipeline.resolve', 'pipeline.abTest', 'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead'], {}, { remove: OWNER, settle_gate: OWNER }),
+  ai_tools: look(CHAT, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get', 'global.usage.summary']),
+  workflow: destroy(CHAT, ['global.workflows.change', 'pipeline.runWorkflow', 'pipeline.stop', 'pipeline.resolve', 'pipeline.abTest', 'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead'], {}, {
+    save: LEAD_ONLY, reset: LEAD_ONLY, remove: LEAD_CARD, settle_gate: OWNER,
+    abtest_candidates: LEAD_ONLY, abtest_start: LEAD_ONLY, abtest_status: LEAD_ONLY, abtest_apply: LEAD_ONLY,
+    list_triggers: LEAD_ONLY, save_trigger: LEAD_ONLY, remove_trigger: LEAD_ONLY, toggle_trigger: LEAD_ONLY,
+    test_trigger: LEAD_ONLY, trigger_runs: LEAD_ONLY, mark_trigger_read: LEAD_ONLY,
+  }),
   subscription: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn', 'global.subscriptions.probe'], OUTSIDE, { remove: OWNER }),
   integration: destroy(LEAD, ['integrations.connections', 'integrations.bindings', 'integrations.mcp', 'integrations.mcpBindings'], OUTSIDE, { remove: OWNER, mcp_remove: OWNER }),
   command_run: card(LEAD, [], true, OUTSIDE),
@@ -284,6 +289,8 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
     `Relay tools for this chat. ${RELAY_WORDS} Read the roadmap with \`roadmap\`. Ask the owner with \`ask_user\`. `
       + 'Never edit project files yourself: for one small change, skip the `slice` plan: use `slice_run` "quick".',
     ...CHAT_DETAIL,
+    'For thinking work such as research, run a playbook with `workflow`; list playbooks with `ai_tools` and inspect your own runs with `worker_read`. '
+      + 'Read the engineering guides with `files_read`.',
   ].join('\n\n'),
   worker: [
     'Relay tools for your step. Tick each of your slice plan\'s tasks with `task_done` as you finish it. On a review, give your verdict with `verdict`. '

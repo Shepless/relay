@@ -844,7 +844,7 @@ export class PlaybookRunner {
     const left = handoffOf(done, this.options.recordsDir, settled.steps.flatMap(step => step.artifacts));
     const events = new DomainEventsStore(this.conn, this.options.blobs);
     events.withPrepared({
-      kind: `playbook.${state}`, subject: runId, occurrence: runId, occurredAt: at, schemaVersion: 1,
+      kind: `playbook.${state}`, scope: 'lead', subject: runId, occurrence: runId, occurredAt: at, schemaVersion: 1,
       payload: { summary: left ? `${head}\n\n${left}` : head },
     }, { expected: runId, current: () => endedId }, record => commit(() => record([leadTarget])));
   }
