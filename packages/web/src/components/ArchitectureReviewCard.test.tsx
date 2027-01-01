@@ -73,6 +73,7 @@ test('paused and failed cards show their status and error message', () => {
     error: 'Resume to continue.',
   });
   expect(paused.host.textContent).toContain('Paused');
+  expect(paused.host.textContent).not.toContain('You stopped');
 
   const failed = render({
     runId: 'run-4',
@@ -86,5 +87,5 @@ test('paused and failed cards show their status and error message', () => {
     endedAt: 2_000,
     error: 'Model unavailable.',
   });
-  expect(failed.host.textContent).toContain('Failed');
+  expect(failed.host.textContent).toContain('Architecture check couldn’t finish');
 });

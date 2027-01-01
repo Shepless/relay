@@ -145,7 +145,7 @@ test.each([[false], [true]])('first run (phone: %s): detects the stack, then Aut
   if (!phone) expect(find('header button[disabled]').textContent).toBe('Start');
   await act(async () => screen.say({ type: 'rpc.error', callId: screen.calls('preview.detect').at(-1)?.callId, error: { code: 'failed', message: 'scan failed' } }));
   expect(textOf('[aria-label="Detected stack"] [role="alert"]')).toContain('Something went wrong on Relay’s side.');
-  click(control('Retry'));
+  click(control('Try again'));
   expect(screen.calls('preview.detect')).toHaveLength(2);
   await screen.answer('preview.detect', DETECTION);
   click(control('Auto-detect'));
@@ -170,21 +170,20 @@ test('a running preview whose source moved on offers inline Update in the header
   expect(find('header').textContent).not.toContain('Update');
   act(() => screen.root.unmount());
 });
-test('Failed: the callout names the failure with its log tail, Ask Lead to fix goes to Lead chat, Restart and Open logs act', async () => {
+test('failed previews offer recovery and keep command output under technical details', async () => {
   const screen = renderPreview(true);
   screen.show(web('failed', { lastExitCode: 2, lastError: 'boom' }), 1);
-  expect(textOf('main section')).toEqual(expect.stringContaining('Preview exited with code 2'));
-  click(control('Ask Lead to fix'));
-  await screen.answer('chat.open', { sessionId: SESSION });
-  expect(screen.calls('chat.send').at(-1)?.call?.input).toEqual({ kind: 'message', sessionId: SESSION, text: expect.stringContaining('boom') });
-  // a failure Relay can explain leads with the explanation; the raw output is folded away
-  screen.show(web('failed', { lastExitCode: 127, lastError: withDetails('The run command didn’t work.', 'exited with 127: sh: vitee: not found') }), 2);
-  expect(textOf('main section')).toEqual(expect.stringContaining('The run command didn’t work.'));
-  expect(textOf('main section')).not.toEqual(expect.stringContaining('code 127'));
-  expect(find('main section details pre').textContent).toBe('exited with 127: sh: vitee: not found');
-  click(control('Restart'));
+  expect(textOf('main section')).toContain('Preview stopped running');
+  expect(textOf('main section')).not.toContain('boom');
+  click(within(find('main section'), 'Restart'));
   expect(screen.calls('preview.control').at(-1)?.call?.input).toEqual({ action: 'restart' });
+  await screen.answer('preview.control', { ok: true });
+  screen.show(web('failed', { lastExitCode: 127, lastError: withDetails('The run command didn’t work.', 'exited with 127: sh: vitee: not found') }), 2);
+  expect(textOf('main section')).toContain('Configure');
+  click(control('Technical details'));
+  expect(find('main section pre').textContent).toContain('exited with 127: sh: vitee: not found');
   click(control('Open logs'));
+  expect(screen.sent.findLast(message => message.type === 'stream.sub')?.stream).toMatchObject({ name: 'previewLog', projectId: 'p-a' });
   act(() => screen.root.unmount());
 });
 
@@ -236,7 +235,8 @@ test('desktop Console: ANSI lines, Shift-click range to a floating send bar, ann
   expect([document.querySelector('[role="log"]'), textOf('main [role="status"]')]).toEqual([null, expect.stringContaining('Starting preview')]);
   expect(find('main [role="status"] .lucide-loader-circle').getAttribute('class')).toContain('motion-safe:animate-spin');
   screen.show(consoleStatus('failed', { lastExitCode: 0, services: [], lastError: '\x1b[31mspawn npm ENOENT\x1b[0m' }), 4);
-  expect([document.querySelector('[role="log"]'), textOf('main section'), find('main section pre').textContent]).toEqual([null, expect.stringContaining('Preview failed to start'), 'spawn npm ENOENT']);
+  click(control('Technical details'));
+  expect([document.querySelector('[role="log"]'), textOf('main section'), find('main section pre').textContent]).toEqual([null, expect.stringContaining('Preview stopped running'), 'spawn npm ENOENT']);
   expect(textOf('main section')).not.toContain('code 0');
   screen.show(consoleStatus('stopped', { lastExitCode: 0, services: [] }), 5);
   act(() => screen.root.unmount());
@@ -346,8 +346,8 @@ test('target switching, Keep running, start/stop/restart/reload call preview.con
   screen.show(web('starting', { target: FEATURE }), 4);
   expect(control('Stop').hasAttribute('disabled')).toBe(false);
   await act(async () => screen.say({ type: 'rpc.error', callId: screen.calls('preview.control').at(-1)?.callId, error: { code: 'failed', message: 'port in use' } }));
-  expect(textOf('main [role="alert"]')).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
-  click(control('Dismiss error'));
+  expect(textOf('main [role="alert"]')).toContain('Something went wrong on Relay’s side.');
+  click(control('Dismiss notification'));
   expect(document.querySelector('main [role="alert"]')).toBeNull();
   expect(screen.sent.some((message) => message.type === 'stream.sub')).toBe(false);
   click(control('Logs'));

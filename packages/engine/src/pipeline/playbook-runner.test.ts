@@ -827,3 +827,10 @@ test('a stop while the models wait for a slot interrupts the whole round; a clea
   expect(lanesOf(stopped.conn, second).map((each) => (each as { outcome: string }).outcome)).toEqual(['interrupted', 'interrupted', 'interrupted']);
   expect(stopped.prompts).toEqual([]);
 });
+
+test.each(['invalid_api_key', 'login required'])('a model rejecting authentication records the recovery cause for %s', async error => {
+  const h = harness([playbook([step('work', 'agent')])], { work: [{ error }] });
+  const { runId } = h.start().run({ slug: 'pb', objective: 'Try', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(ended(h.conn, runId));
+  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'failed', cause: 'auth' });
+});

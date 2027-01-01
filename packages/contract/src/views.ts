@@ -6,8 +6,8 @@ import { integrationsListing } from './rpc/integrations';
 import { prState, savedPullRequest, slicePullRequest } from './rpc/roadmap';
 import { pairingWorkspaces } from './rpc/workspace';
 import { ABTEST_STEPS } from './abtest';
-import { MERGE_PHASES, STEP_OUTPUT_KINDS } from './pipeline';
-import { count, keptRecord, lifecycleState, milestoneId, name, parallelLane, runId, sessionId, signOffDetail, sliceHold, sliceId, stepSlotConfig, timestamp, workKey } from './rpc/common';
+import { PLAYBOOK_FAILURE_CAUSES, MERGE_PHASES, STEP_OUTPUT_KINDS } from './pipeline';
+import { count, keptRecord, lifecycleState, milestoneId, name, parallelLane, runId, sessionId, signOffDetail, sliceHold, sliceId, stepSlotConfig, timestamp, triggerId, workKey } from './rpc/common';
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string, type Infer, type Schema } from './schema';
 
 /**
@@ -138,6 +138,8 @@ const workRailPlaybookStep = object({
 });
 /** One Thinking Playbook run on Lead Chat's rail: its objective, its state and its steps, as its chat card draws them. */
 const workRailPlaybook = object({
+  /** Absent for ordinary runs, null when the originating trigger was removed. */
+  triggerId: optional(nullable(triggerId)), cause: optional(oneOf(PLAYBOOK_FAILURE_CAUSES)),
   runId, workflowSlug: name, title: string(), objective: string(), state: oneOf(['running', 'awaiting_gate', 'completed', 'failed', 'stopped']),
   error: nullable(string()), createdAt: timestamp, updatedAt: timestamp, steps: array(workRailPlaybookStep),
 });

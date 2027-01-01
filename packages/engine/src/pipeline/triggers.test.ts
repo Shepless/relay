@@ -12,9 +12,11 @@ import { subscription } from '../routing/fixture';
 import { composeTools } from '../tools/actions';
 import { ToolServer } from '../tools/server';
 import { plainConnection, testClock, testProject, workflow } from './fixture';
+import { waitUntil } from './assembled.fixture';
 import { PlaybookRunner } from './playbook-runner';
 import { reconcileAfterRestart } from './runtime';
 import { TriggerEngine } from './triggers';
+import { workRailSource } from '../views/work-rail';
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -30,25 +32,25 @@ const PROBE: Workflow = {
 };
 
 /**
- * A project with Lead's chat whose playbook runs never finish their one step (the runner never answers its prompt),
- * so a fired run stays open until stopped. `start` builds the engine's runner and trigger engine, as an engine
+ * A project with Lead's chat (unless `noLead`) whose playbook runs never finish their one step (the runner never answers its prompt),
+ * so a fired run stays open until stopped, unless `host.prompt` is set to answer it. `start` builds the engine's runner and trigger engine, as an engine
  * (re)started on the project does; `workflows` is what the host sent.
  */
-function harness() {
+function harness({ noLead = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-triggers-'));
   const conn = testProject(join(dir, 'project.db'));
   const blobs = new BlobStore(join(dir, 'blobs'));
   const store = new DomainEventsStore(conn, blobs);
-  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 1, 'open', 1, 1)").run(LEAD);
+  if (!noLead) conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 1, 'open', 1, 1)").run(LEAD);
   const clock = testClock(T0);
-  const host = { workflows: [PROBE, { ...workflow('feature'), id: 'wf-feature' }] as Workflow[] };
+  const host = { workflows: [PROBE, { ...workflow('feature'), id: 'wf-feature' }] as Workflow[], prompt: (): Promise<unknown> => new Promise(() => {}) };
   const server = new ToolServer(composeTools({}));
   const snapshots = () => ({
     workflows: { workflows: host.workflows, catalog: [{ ...OPUS, available: true }] }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null,
   });
   const spawn = () => mockRunner(7, {
     notification: () => undefined,
-    request: (method) => (method === 'session/new' ? Promise.resolve({ sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] }) : method === 'session/prompt' ? new Promise(() => {}) : Promise.resolve({})),
+    request: (method) => (method === 'session/new' ? Promise.resolve({ sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] }) : method === 'session/prompt' ? host.prompt() : Promise.resolve({})),
   }).child;
   const worktrees = { project: { repoDir: dir }, buildFor: () => undefined, removeForRun: () => Promise.resolve() } as never;
   const started: { playbooks: PlaybookRunner; triggers: TriggerEngine }[] = [];
@@ -381,6 +383,23 @@ test('runs() reads a bounded history in at most 4 queries, whole without a chat 
 
   expect((await triggers.runs(triggerId, 2)).map((run) => run.runId)).toEqual(['run-escape', 'run-failed']);
   await expect(triggers.runs(triggerId, 21)).rejects.toThrow('limit must be a whole number from 1 to 20');
+});
+
+test('a scheduled run whose model is rejected with no Lead chat open keeps its cause for the trigger history and the work rail', async () => {
+  const { conn, clock, host, start } = harness({ noLead: true });
+  host.prompt = () => Promise.reject(new Error('login required'));
+  const { triggers } = start();
+  const { triggerId } = triggers.save({ workflowSlug: 'pb', objective: 'Sweep', cronExpr: '0 * * * *' });
+  clock.add(HOUR);
+  triggers.start();
+  await waitUntil(() => runs(conn)[0]?.open === 0);
+
+  expect(runs(conn)).toMatchObject([{ chat: null }]);
+  const [failed] = await triggers.runs(triggerId);
+  expect(failed).toMatchObject({ state: 'failed', cause: 'auth' });
+  const rail = workRailSource(conn, undefined, failed!.runId).load();
+  expect(rail.run).toMatchObject({ triggerId, state: 'failed', cause: 'auth' });
+  expect(rail.playbooks).toMatchObject([{ triggerId, cause: 'auth' }]);
 });
 
 test('a run parked at its gate reads awaiting_gate, with its gate step waiting and the steps around it pending or succeeded', async () => {

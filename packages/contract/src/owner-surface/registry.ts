@@ -1,4 +1,5 @@
 import { anyOf, array, boolean, nullable, number, object, oneOf, optional, record, string, type Infer } from '../schema';
+import type { PlaybookFailureCause } from '../pipeline';
 import type { HoldCode } from '../slice-status';
 import { cleanHighlights } from './format';
 
@@ -66,8 +67,7 @@ const act = (kind: SurfaceActionKind, label: string, options?: { readonly primar
  * What stopped a reply or playbook step, read from `params.cause` by `chat.turn_failed` (`auth`) and `playbook.failed`
  * (both): `auth` is a rejected sign-in, `routing` is no usable model. Without it, the surface offers its usual recovery.
  */
-type StopCause = 'auth' | 'routing';
-const stoppedBy = (params: SurfaceParams, cause: StopCause): boolean => params['cause'] === cause;
+const stoppedBy = (params: SurfaceParams, cause: PlaybookFailureCause): boolean => params['cause'] === cause;
 
 const RELOAD = 'Reload the page and try again.';
 const RETRY = 'Try again in a moment.';
@@ -514,6 +514,14 @@ export const AUDIT_REASONS = Object.keys(AUDIT_PROBLEMS) as [AuditReason, ...Aud
 
 /** Architecture notices that aren't problem reasons. */
 const AUDIT_EXTRA_SURFACES = {
+  'audit.paused': (): SurfaceTemplate => ({
+    tone: 'info',
+    badge: 'Paused',
+    title: 'Review paused',
+    body: 'The review paused before it finished.',
+    nextStep: 'Check the current review in System Architecture.',
+    actions: [RESUME_PRIMARY],
+  }),
   'audit.failed': (): SurfaceTemplate => ({
     tone: 'destructive',
     badge: 'Check failed',

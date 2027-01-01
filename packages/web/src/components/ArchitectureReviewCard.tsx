@@ -1,3 +1,8 @@
+import type { RenderedSurface } from '@relay-v3/contract';
+import { AuditRecovery, recoveryMessage } from './architecture/AuditSummary';
+import { auditActions } from './architecture/use-audit';
+import type { ComponentProps } from 'react';
+import { OwnerSurface } from './relay/OwnerSurface';
 import type { ArchitectureReview } from './chat-exchanges';
 import { CardActions, CardStatus, InlineCard } from './InlineCard';
 import { Button } from './relay/Button';
@@ -10,15 +15,17 @@ import { formatElapsed } from './update-splash-state';
 /** What an Architecture review card does, given by the screen that knows the project; without them it only shows the review. */
 export interface ArchitectureReviewActions {
   readonly open: () => void;
+  readonly recovery?: ComponentProps<typeof AuditRecovery>;
+  readonly projectId?: string;
+  readonly failure?: RenderedSurface | null;
+  readonly refresh?: () => void;
 }
 
 export const reviewTitle = (): string => 'System Architecture review';
 
-const STATE: Readonly<Record<ArchitectureReview['state'], { readonly tone: StatusTone; readonly word: string }>> = {
+const STATE: Readonly<Record<Exclude<ArchitectureReview['state'], 'paused' | 'failed'>, { readonly tone: StatusTone; readonly word: string }>> = {
   running: { tone: 'building', word: 'Running' },
-  paused: { tone: 'planned', word: 'Paused' },
   completed: { tone: 'completed', word: 'Completed' },
-  failed: { tone: 'failed', word: 'Failed' },
   cancelled: { tone: 'archived', word: 'Stopped' },
 };
 
@@ -61,18 +68,44 @@ function RunningReview({ review, actions }: { readonly review: ArchitectureRevie
   );
 }
 
+function liveRecovery(review: ArchitectureReview, recovery: ArchitectureReviewActions['recovery']) {
+  const current = recovery?.head.progress;
+  return current?.runId === review.runId && current.state === review.state ? recovery : undefined;
+}
+
+function StoppedReview({ review, actions }: { review: ArchitectureReview; actions: ArchitectureReviewActions | null }) {
+  const recovery = liveRecovery(review, actions?.recovery);
+  return <div className="flex min-w-0 flex-col gap-2">
+    {actions?.failure && <OwnerSurface variant="inline" surface={actions.failure} onRetry={actions.refresh}
+      {...(actions.projectId && { projectId: actions.projectId })}
+      {...(recovery && auditActions(recovery.head, recovery.pending, recovery.onWrite))} />}
+    {recovery ? <AuditRecovery {...recovery} /> : <ReviewHistory review={review} projectId={actions?.projectId} />}
+    {actions && <CardActions><OpenArchitecture onOpen={actions.open} /></CardActions>}
+  </div>;
+}
+
+function ReviewHistory({ review, projectId }: { review: ArchitectureReview; projectId: string | undefined }) {
+  // Revision-bound actions are available only for the matching live review.
+  const { surface } = recoveryMessage({ ...review, ...(review.error && { message: review.error }) });
+  const actions = surface.actions.filter(({ kind }) => kind !== 'resume' && kind !== 'retry' && kind !== 'run_again');
+  return <>
+    <Model review={review} />
+    <OwnerSurface surface={{ ...surface, actions }} {...(projectId && { projectId })} />
+  </>;
+}
+
 /** The live card of a background System Architecture review in the chat that asked for it. */
 export function ArchitectureReviewCard({ review, actions }: { readonly review: ArchitectureReview; readonly actions: ArchitectureReviewActions | null }) {
   const { state } = review;
   if (state === 'running') return <RunningReview review={review} actions={actions} />;
+  if (state === 'paused' || state === 'failed') return <StoppedReview review={review} actions={actions} />;
   const elapsed = review.endedAt === null ? '' : ` · ${formatElapsed(review.endedAt - review.startedAt)}`;
   const stats = review.stats ? statsLine(review.stats) : '';
   return (
-    <InlineCard label={STATE[state].word} success={state === 'completed'} failed={state === 'failed'} summary={reviewTitle() + elapsed}>
+    <InlineCard label={STATE[state].word} success={state === 'completed'} summary={reviewTitle() + elapsed}>
       <div className="flex min-w-0 flex-col gap-2">
         <Model review={review} />
         {stats !== '' && <p className="small break-words tabular-nums">{stats}</p>}
-        {review.error !== undefined && <p className={state === 'failed' ? 'small break-words text-destructive' : 'small break-words'}>{review.error}</p>}
         {actions !== null && <CardActions><OpenArchitecture onOpen={actions.open} /></CardActions>}
       </div>
     </InlineCard>

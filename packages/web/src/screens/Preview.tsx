@@ -1,3 +1,4 @@
+import { OwnerSurface } from '../components/relay/OwnerSurface';
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useAnnotation, type AnnotateSession, type Annotation } from '../components/preview/useAnnotation';
 import { ConfigureSheet } from '../components/preview/ConfigureSheet';
@@ -15,7 +16,6 @@ import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
 import { Icon, Spinner, type IconName } from '../components/relay/Icon';
 import { ActionMenu } from '../components/relay/Menu';
-import { EmptyState } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot } from '../components/relay/Status';
 import { CanvasPage } from '../components/relay/Templates';
@@ -23,7 +23,7 @@ import { ViewportSwitch, type ViewportMode } from '../components/relay/ViewportS
 import { cn } from '../ui/cn';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { ExitPresence } from '../ui/presence';
 
@@ -50,7 +50,7 @@ function usePreviewControl(projectId: string) {
   const socket = useTransport();
   const [pending, setPending] = useState<readonly Pending[]>([]);
   const [counts, setCounts] = useState({ reloads: 0, clears: 0 });
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ surface: ReturnType<typeof describeSurface>; input: Control } | null>(null);
   const control = useCallback(
     (input: Control) => {
       const call: Pending = { action: input.action };
@@ -59,7 +59,7 @@ function usePreviewControl(projectId: string) {
       socket
         .call('preview.control', input, projectId)
         .then(() => setCounts((now) => (RELOADS.has(input.action) ? { ...now, reloads: now.reloads + 1 } : input.action === 'clearLogs' ? { ...now, clears: now.clears + 1 } : now)))
-        .catch((failure: unknown) => setError(messageOf(failure)))
+        .catch((failure: unknown) => setError({ surface: describeSurface(failure), input }))
         .finally(() => setPending((now) => now.filter((each) => each !== call)));
     },
     [socket, projectId],
@@ -278,7 +278,7 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
       <PreviewHeader {...tools} mode={mode} onMode={setMode} route={bridge.route} />
       <CanvasPage>
         <div className="relative flex h-full min-w-0 flex-col">
-          <NoticeToasts error={error} notice={notice} onDismissError={clearError} onDismissNotice={clearNotice} />
+          <NoticeToasts projectId={projectId} control={control} error={error} notice={notice} onDismissError={clearError} onDismissNotice={clearNotice} />
           <div className="min-h-0 min-w-0 flex-1">
             <Canvas {...tools} projectId={projectId} mode={mode} frame={frame} logKey={logKey} frameKey={pageKey} annotate={annotate} fullscreenStage={fullscreenStage} />
           </div>
@@ -292,17 +292,12 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
 }
 
 /** Transient control error and `?target=` notice, floated in the corner so the canvas never shifts. */
-function NoticeToasts({ error, notice, onDismissError, onDismissNotice }: { readonly error: string | null; readonly notice: string | null; readonly onDismissError: () => void; readonly onDismissNotice: () => void }) {
+function NoticeToasts({ projectId, control, error, notice, onDismissError, onDismissNotice }: { readonly projectId: string; readonly control: Tools['control']; readonly error: ReturnType<typeof usePreviewControl>['error']; readonly notice: string | null; readonly onDismissError: () => void; readonly onDismissNotice: () => void }) {
   if (error === null && notice === null) return null;
   return (
     <div className="pointer-events-none absolute top-3 right-3 left-3 z-20 flex flex-col items-end gap-2 md:left-auto md:w-80">
-      {error !== null ? (
-        <div role="alert" className="small pointer-events-auto flex w-full items-start gap-2.5 rounded-lg border border-raised-edge bg-card/95 py-2 pr-1.5 pl-3 text-foreground shadow-glass backdrop-blur-md">
-          <Icon name="triangle-alert" size={16} className="mt-0.5 shrink-0 text-destructive" />
-          <p className="m-0 min-w-0 flex-1 wrap-anywhere">{error}</p>
-          <IconButton icon="x" label="Dismiss error" size="sm" className="-mt-0.5 size-6 shrink-0" onClick={onDismissError} />
-        </div>
-      ) : null}
+      {error && <OwnerSurface variant="toast" projectId={projectId} surface={error.surface}
+        onRetry={() => control(error.input)} onDismiss={onDismissError} />}
       {notice !== null ? (
         <div role="status" className="small pointer-events-auto flex w-full items-start gap-2.5 rounded-lg border border-raised-edge bg-card/95 py-2 pr-1.5 pl-3 text-foreground shadow-glass backdrop-blur-md">
           <Icon name="circle-alert" size={16} className="mt-0.5 shrink-0 text-info" />
@@ -337,9 +332,9 @@ const exitCodeOf = (status: Status): number | null => (status.state === 'running
 
 /** What the canvas shows, from the preview's state and surface alone. */
 function Canvas(props: CanvasProps) {
-  const { status, projectId, phone, busy, control, onLogs, onConfigure } = props;
+  const { status, projectId, phone, busy, control, onConfigure } = props;
   if (isFirstRun(status)) return <FirstRun projectId={projectId} busy={busy} onConfigure={onConfigure} />;
-  if (status.state === 'failed') return <Failed projectId={projectId} status={status} phone={phone} busy={busy} onRestart={() => control({ action: 'restart' })} onLogs={onLogs} />;
+  if (status.state === 'failed') return <Failed projectId={projectId} status={status} busy={busy} onRestart={() => control({ action: 'restart' })} />;
   if (status.state === 'starting') return <Starting status={status} />;
   if (status.surface === 'console' && hasOutput(status)) {
     const context = { command: commandOf(status), target: status.target?.branch ?? null, exitCode: exitCodeOf(status) };
@@ -365,7 +360,7 @@ function Unready({ message, onRetry }: { readonly message: string | null; readon
         <PageHeader title="Preview" />
         <CanvasPage>
           <div className="grid h-full place-items-center">
-            <EmptyState tone="error" icon="triangle-alert" title="The preview could not be read" description={message} action={<Button icon="rotate-cw" onClick={onRetry}>Try again</Button>} />
+            <OwnerSurface failure={message} onRetry={onRetry} />
           </div>
         </CanvasPage>
       </>

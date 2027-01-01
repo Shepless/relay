@@ -1,5 +1,6 @@
+import { OwnerSurface } from '../relay/OwnerSurface';
 // Beside the map: what the owner selected, the evidence behind it, and the issues that touch it.
-import type { ArchitectureAuditWriteInput, AuditConcern, AuditEdge, AuditFact, AuditHead, AuditIssueDetail, AuditIssueRow, AuditModule } from '@relay-v3/contract';
+import type { RenderedSurface, ArchitectureAuditWriteInput, AuditConcern, AuditEdge, AuditFact, AuditHead, AuditIssueDetail, AuditIssueRow, AuditModule } from '@relay-v3/contract';
 import type { ReactNode } from 'react';
 import { Button } from '../relay/Button';
 import { SegmentedControl } from '../relay/SegmentedControl';
@@ -20,8 +21,8 @@ interface Shared {
 
 const plural = (count: number, one: string) => `${count.toLocaleString()} ${count === 1 ? one : `${one}s`}`;
 
-function Failed({ error, retry }: { readonly error: string; readonly retry: () => void }) {
-  return <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive">{error}<Button size="sm" onClick={retry}>Try again</Button></div>;
+function Failed({ error, retry, source }: { readonly source: AuditSource; readonly error: RenderedSurface; readonly retry: () => void }) {
+  return <OwnerSurface variant="inline" surface={error} projectId={source.projectId} {...source.recovery} onRetry={retry} />;
 }
 
 function AuditList<O extends ListOp>({ title, source, read, empty, children }: {
@@ -36,7 +37,7 @@ function AuditList<O extends ListOp>({ title, source, read, empty, children }: {
     <h3 className="font-semibold tabular-nums">{title}{total !== null && ` (${total.toLocaleString()})`}</h3>
     {total === 0 && <p className="text-xs text-muted-foreground">{empty}</p>}
     <ul className="space-y-2">{items.map((item) => <li key={item.id}>{children(item)}</li>)}</ul>
-    {error && <Failed error={error} retry={retry} />}
+    {error && <Failed source={source} error={error} retry={retry} />}
     {more && total !== null && <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums text-muted-foreground">
       Showing {items.length.toLocaleString()} of {total.toLocaleString()}
       <Button size="sm" loading={busy} onClick={more}>Show more</Button>
@@ -134,7 +135,7 @@ function ConcernPart({ concern }: { readonly concern: AuditConcern }) {
 
 function Selection({ about, ...shared }: Shared & { readonly about: AuditRef; readonly names: ReadonlyMap<string, string>; readonly onScope: (id: string | null) => void }) {
   const { data, error, retry } = useAuditItem<'entity'>(shared.source, { op: 'entity', snapshot: shared.source.snapshot, ref: about });
-  if (error) return <Failed error={error} retry={retry} />;
+  if (error) return <Failed source={shared.source} error={error} retry={retry} />;
   if (!data) return <p role="status" className="text-xs text-muted-foreground">Loading…</p>;
   switch (data.ref.type) {
     case 'module': return <ModulePart {...shared} module={data.value as AuditModule} />;
@@ -193,7 +194,7 @@ function OpenIssue({ issue, head, onOpenIssue, ...actions }: InspectorProps & { 
     <div className="border-b border-hairline px-4 py-2">
       <Button size="sm" variant="ghost" icon="arrow-left" onClick={() => onOpenIssue(null)}>Back to issues</Button>
     </div>
-    {issue.error && <div className="p-4 text-sm"><Failed error={issue.error} retry={issue.retry} /></div>}
+    {issue.error && <div className="p-4 text-sm"><Failed source={actions.source} error={issue.error} retry={issue.retry} /></div>}
     {!issue.data && !issue.error && <p role="status" className="p-4 text-sm text-muted-foreground">Loading issue…</p>}
     {issue.data && <FindingDetail issue={issue.data} head={head} pending={actions.pending} onOpenFile={actions.onOpenFile}
       onEvidence={(cursor) => void issue.moreEvidence(cursor)} onAskLead={actions.onAskLead} onProtect={actions.onProtect} onWrite={actions.onWrite} />}

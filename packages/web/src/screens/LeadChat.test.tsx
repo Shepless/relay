@@ -1944,3 +1944,90 @@ test('a message that fails to send once an archived chat is open goes back to th
   await screen.readCurrent('older');
   expect(screen.drafts()).toEqual([{ set: 'draft', sessionId: CHAT, text: 'Unsent\nolder' }]);
 });
+
+test('failed replies keep logs folded and retry the failed turn or open subscriptions', async () => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  const error = { kind: 'notice', id: 3, ordinal: 3, turnId: 1, at: 0, streaming: false, noticeKind: 'error', state: 'failed' };
+  streamChunk(screen, 3, [{ ...error, text: 'internal failure' }], [{ ...turnMeta(1), state: 'failed' }]);
+  expect(feedText()).toContain('Reply failed');
+  expect(feedText()).not.toContain('internal failure');
+  act(() => textButton('Try again').click());
+  expect(screen.callOf('chat.retry')?.call?.input).toEqual({ sessionId: CHAT, turnId: 1 });
+  streamChunk(screen, 4, [{ ...error, id: 4, ordinal: 4, text: 'Lead couldn’t finish that reply. The AI model for this chat isn’t signed in.' }]);
+  expect(feedText()).toContain('Open Subscriptions');
+  act(() => screen.root.unmount());
+});
+
+test('Run again reads the whole original objective even when the chat card was clipped', async () => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  const objective = 'Check readiness. '.repeat(30) + 'See @release.md';
+  const run = { runId: PLAYBOOK_RUN, workflowSlug: 'research', title: 'Research', objective, state: 'failed', steps: [], error: null };
+  streamChunk(screen, 3, [{
+    kind: 'notice', id: 3, ordinal: 3, turnId: 1, at: 0, streaming: false, noticeKind: 'playbook_run', state: 'failed',
+    text: JSON.stringify({ ...run, objective: objective.slice(0, 397) + '…', initiatedBy: 'owner' }),
+  }]);
+  await act(async () => textButton('Run again').click());
+  const sub = screen.sent.findLast(message => message.view?.name === 'workRail')!;
+  expect(sub.view).toMatchObject({ runId: PLAYBOOK_RUN });
+  await act(async () => {
+    screen.say({ type: 'view.patch', subId: sub.subId, rev: 1, view: { name: 'workRail', value: {
+      active: [], queued: [], playbooks: [], gates: [], run: { ...run, createdAt: 0, updatedAt: 0 },
+    } } });
+  });
+  expect(screen.callOf('pipeline.runWorkflow')?.call?.input).toEqual({ slug: 'research', objective, sessionId: CHAT, initiatedBy: 'owner' });
+  act(() => screen.root.unmount());
+});
+
+test.each([true, false])('scheduled retries use the trigger guard with another live run = %s', async live => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  const triggerId = 'ab123456-abcd-4123-8123-123456789abc';
+  streamChunk(screen, 3, [{
+    kind: 'notice', id: 3, ordinal: 3, turnId: null, at: 0, streaming: false, noticeKind: 'playbook_run', state: 'failed',
+    text: JSON.stringify({ runId: PLAYBOOK_RUN, workflowSlug: 'research', title: 'Research', objective: 'Check readiness',
+      initiatedBy: 'trigger', triggerId, state: 'failed', steps: [], error: null }),
+  }]);
+  await act(async () => textButton('Run again').click());
+  const call = screen.callOf('triggers.test');
+  expect(call?.call?.input).toEqual({ triggerId });
+  if (live) {
+    await act(async () => void screen.say({ type: 'rpc.error', callId: call?.callId, error: {
+      code: 'failed', message: `Trigger ${triggerId} already has run ${FRESH} going`,
+    } }));
+    expect(feedText()).toContain('Relay couldn’t do that');
+  } else await screen.answer('triggers.test', { runId: FRESH });
+  expect(screen.callOf('pipeline.runWorkflow')).toBeUndefined();
+  act(() => screen.root.unmount());
+});
+
+test('retrying failed compaction compacts the chat again', async () => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  streamChunk(screen, 3, [
+    { ...compacting(3, 2), streaming: false },
+    { kind: 'notice', id: 4, ordinal: 4, turnId: 2, at: 0, streaming: false, noticeKind: 'error', state: 'failed', text: 'Compaction failed' },
+  ], [{ ...turnMeta(2), state: 'failed' }]);
+  await act(async () => textButton('Try again').click());
+  expect(screen.callOf('chat.compact')?.call?.input).toEqual({ sessionId: CHAT });
+  expect(screen.callOf('chat.retry')).toBeUndefined();
+  act(() => screen.root.unmount());
+});
+
+test('a review keeps the selected model and shows the structured branch error when the live read fails', async () => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  streamChunk(screen, 3, [{
+    kind: 'notice', id: 3, ordinal: 3, turnId: null, at: 0, streaming: false, noticeKind: 'architecture_review', state: 'paused',
+    text: JSON.stringify({ runId: 'review-1', state: 'paused', startedAt: 1, reason: 'model_unavailable', model: 'Review model' }),
+  }]);
+  expect(feedText()).toContain('Review model isn’t signed in or ready');
+  await act(async () => void screen.say({ type: 'rpc.error', callId: screen.callOf('architecture.get')?.callId, error: {
+    code: 'failed', message: 'git failure', reason: 'target_unavailable', params: { branch: 'release' },
+  } }));
+  expect(feedText()).toContain('Couldn’t open release');
+  expect(textButton('Project settings').disabled).toBe(false);
+  expect(feedText()).toContain('Review model isn’t signed in or ready');
+  act(() => screen.root.unmount());
+});

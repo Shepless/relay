@@ -8,7 +8,7 @@ import { GateBar, StopBar } from './PlaybookGateBar';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { S1StepTrack } from './StepTrack';
 import { stepLabel } from './roadmap-card-model';
-import { STEP_WORD, TRACK_STATE, RUN_STYLE, LaneList, laneStepOf, liveStepOf, stepAgentOf, type PlaybookActions } from './PlaybookRunCard';
+import { RunFailure, workflowName, STEP_WORD, TRACK_STATE, RUN_STYLE, LaneList, laneStepOf, liveStepOf, stepAgentOf, type PlaybookActions } from './PlaybookRunCard';
 import { ChatMarkdown } from './ChatMarkdown';
 import { plainTitle, playbookObjective } from './display-subject';
 import { Skeleton } from './relay/Extras';
@@ -29,7 +29,7 @@ type Dispatch = NonNullable<RpcOutput<'pipeline.runs'>['runs'][number]['steps']>
 interface PlaybookSlideOverProps {
   readonly projectId: string;
   readonly runId: RunId | null;
-  readonly actions: Pick<PlaybookActions, 'stop' | 'resolveGate'>;
+  readonly actions: Pick<PlaybookActions, 'stop' | 'resolveGate' | 'runAgain'>;
   readonly onClose: () => void;
 }
 
@@ -74,7 +74,7 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
           ) : (
             <>
               <div hidden={tab !== 'Overview'}>
-                <Overview objective={body} run={run} details={details} actions={actions} draftStore={drafts} draftKey={gateKey} />
+                <Overview projectId={projectId} objective={body} run={run} details={details} actions={actions} draftStore={drafts} draftKey={gateKey} />
               </div>
               {tab === 'Artifacts' && <Artifacts run={run} projectId={projectId} />}
               {tab === 'Transcript' && <Transcript projectId={projectId} run={run} details={details} onOpenStep={setOpenedStep} />}
@@ -149,10 +149,6 @@ function useWatchedStep(run: Run | null, openedStep: Step | null, title: string)
   }, [openedStep, run, title]);
 }
 
-function workflowName(run: Run) {
-  return plainTitle(run.title) || stepLabel(run.workflowSlug);
-}
-
 function RunMetadata({ run, title }: { readonly run: Run; readonly title: string }) {
   const style = RUN_STYLE[run.state];
   const workflow = workflowName(run);
@@ -188,16 +184,18 @@ function stepTime(step: Step, now: number) {
   return duration((step.endedAt ?? now) - step.startedAt);
 }
 
-function Overview({ run, details, objective, actions, draftStore, draftKey }: RunPanelProps & {
+function Overview({ projectId, run, details, objective, actions, draftStore, draftKey }: RunPanelProps & {
+  readonly projectId: string;
   readonly objective: string;
   readonly actions: PlaybookSlideOverProps['actions'];
   readonly draftStore: ReturnType<typeof cardDraftStore>;
   readonly draftKey: string;
 }) {
   const now = useNow(run.state === 'running');
+  const runAgain = actions.runAgain;
   // A revision can leave the previous dispatch's summary on a reset step or gate.
   const summary = run.steps.findLast((step) =>
-    step.type !== 'gate' && (step.status === 'succeeded' || step.status === 'failed' || step.status === 'stopped') && step.summary?.trim(),
+    step.type !== 'gate' && (step.status === 'succeeded' || step.status === 'stopped') && step.summary?.trim(),
   )?.summary;
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -206,7 +204,8 @@ function Overview({ run, details, objective, actions, draftStore, draftKey }: Ru
       }))} />}
       {run.state === 'awaiting_gate' && <GateBar runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} draftStore={draftStore} draftKey={draftKey} />}
       <RunFacts run={run} details={details} now={now} />
-      {run.error !== null && <p role="alert" className="small wrap-anywhere text-destructive">{run.error}</p>}
+      {run.state === 'failed' && <RunFailure scheduled={run.triggerId !== undefined} run={run} title={workflowName(run)} projectId={projectId}
+        onRunAgain={runAgain && (() => runAgain(run))} />}
       {summary && <section><h3 className="mb-2 font-semibold">Summary</h3><p className="line-clamp-4 wrap-anywhere text-muted-foreground">{plainTitle(summary)}</p></section>}
       <Objective objective={objective} />
     </div>
@@ -311,14 +310,14 @@ function StepItem({ step, projectId, dispatch, number, now, onOpen, onOpenStep }
     <TimelineRow name={step.name} status={step.status} label={STEP_WORD[step.status]}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <StepGlyph name={step.name} />
-        <span className="small min-w-0 wrap-anywhere font-medium">{number}. {plainTitle(step.name)}</span>
+        <span className="small min-w-0 wrap-anywhere font-medium">{number}. {stepLabel(plainTitle(step.name))}</span>
         {step.model !== undefined && <ModelPill model={step.model} runner={step.runner} />}
         {step.startedAt !== null && <span className="caption text-muted-foreground">{stepTime(step, now)}</span>}
-        {onOpen !== null && <TranscriptButton name={step.name} onOpen={onOpen} />}
+        {onOpen !== null && <TranscriptButton name={stepLabel(step.name)} onOpen={onOpen} />}
       </div>
       {step.lanes !== undefined && <LaneList name={step.name} lanes={step.lanes} onOpen={(lane) => onOpenStep(laneStepOf(step, lane))} />}
       {dispatch !== undefined && <StepDispatchDetails projectId={projectId} dispatch={dispatch} />}
-      {step.summary !== undefined && step.summary !== '' && <p className="small break-words text-muted-foreground">{plainTitle(step.summary)}</p>}
+      {step.status !== 'failed' && step.summary !== undefined && step.summary !== '' && <p className="small break-words text-muted-foreground">{plainTitle(step.summary)}</p>}
       {step.gateNote !== undefined && <p className="caption break-words text-muted-foreground">Your note: {step.gateNote}</p>}
     </TimelineRow>
   );

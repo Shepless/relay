@@ -1,6 +1,7 @@
+import { OwnerSurface } from '../relay/OwnerSurface';
 import type { PreviewAdapterKind } from '@relay-v3/contract';
 import { useEffect, useRef, useState } from 'react';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import type { ViewValue } from '../../transport/ws';
 import { cn } from '../../ui/cn';
@@ -79,7 +80,7 @@ export function ConfigureSheet({ projectId, status, onClose }: ConfigureSheetPro
   const socket = useTransport();
   const [draft, setDraft] = useState<Draft>(() => draftOf(status.config));
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ surface: ReturnType<typeof describeSurface>; startNew: boolean } | null>(null);
   // a Save & Restart can resolve after the sheet closed; its onClose must not then close whichever sheet opened since
   const alive = useRef(true);
   useEffect(() => {
@@ -104,7 +105,7 @@ export function ConfigureSheet({ projectId, status, onClose }: ConfigureSheetPro
       })
       .catch((failure: unknown) => {
         if (!alive.current) return;
-        setError(messageOf(failure));
+        setError({ surface: describeSurface(failure), startNew });
         setSaving(false);
       });
   };
@@ -127,7 +128,7 @@ export function ConfigureSheet({ projectId, status, onClose }: ConfigureSheetPro
         <SurfaceGrid kind={draft.kind} externalAvailable={status.externalAvailable === true} onPick={(kind) => patch({ kind })} />
         <Editor draft={draft} onPatch={patch} />
         {'problem' in built && !portBlocked ? <p className="small text-muted-foreground">{built.problem}</p> : null}
-        {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
+        {error !== null && <OwnerSurface variant="inline" projectId={projectId} surface={error.surface} onDismiss={() => setError(null)} onRetry={invalid || saving ? undefined : () => save(error.startNew)} />}
       </div>
     </Sheet>
   );

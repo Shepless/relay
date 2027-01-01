@@ -1,20 +1,21 @@
+import { OwnerSurface } from '../components/relay/OwnerSurface';
 import { projectDisplayName } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LAUNCHER_GRID, LauncherCard, LauncherCardSkeleton, LauncherColumn, LinkButton } from '../components/preview/LauncherCard';
 import { isLive, type Status } from '../components/preview/preview-state';
-import { Button, IconButton } from '../components/relay/Button';
+import { Button } from '../components/relay/Button';
 import { Callout } from '../components/relay/Extras';
 import { EmptyState } from '../components/relay/Panel';
 import { StatusDot } from '../components/relay/Status';
 import { duration, useNow } from '../components/SliceStepTrack';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { RelayLogo } from '../ui/relay-logo';
 
 const PROJECTS_VIEW = { name: 'projects' } as const;
 
-type Action = 'start' | 'stop';
+type Action = 'start' | 'stop' | 'restart';
 type Project = ViewValue<'projects'>['projects'][number];
 
 interface ControlRequest {
@@ -26,7 +27,7 @@ interface ControlRequest {
 }
 
 interface Failure extends ControlRequest {
-  readonly message: string;
+  readonly surface: ReturnType<typeof describeSurface>;
 }
 
 /** Whether `status` still shows the run a finished Stop ended: the preview view follows the answer, so it can lag behind it. */
@@ -64,7 +65,7 @@ function useLauncherControl() {
         })
         .catch((error: unknown) => {
           // a start the owner has since stopped is no longer news
-          if (latest.current.get(projectId) === turn) setFailure({ ...request, message: messageOf(error) });
+          if (latest.current.get(projectId) === turn) setFailure({ ...request, surface: describeSurface(error) });
         })
         .finally(() => setPending((now) => new Set([...now].filter((each) => each !== key))));
     },
@@ -179,24 +180,12 @@ interface FailureAlertProps {
 
 /** A refused Start or Stop, kept in view while scrolling so it is seen from the last card on a phone. */
 function FailureAlert({ failure, offline, onRetry, onDismiss }: FailureAlertProps) {
-  const { message, ...request } = failure;
-  const { title, action } = request;
-  return (
-    <div role="alert" className="sticky top-3 z-10 mb-4">
-      <Callout
-        tone="destructive"
-        icon="circle-alert"
-        title={`Couldn’t ${action} ${title}`}
-        description={message}
-        actions={
-          <>
-            <Button icon="rotate-cw" disabled={offline} aria-label={`Try again: ${action} ${title}`} onClick={() => onRetry(request)}>Try again</Button>
-            <IconButton icon="x" label="Dismiss" onClick={onDismiss} />
-          </>
-        }
-      />
-    </div>
-  );
+  const { surface, ...request } = failure;
+  return <div className="sticky top-3 z-10 mb-4">
+    <strong>{request.title}</strong>
+    <OwnerSurface variant="toast" projectId={request.projectId} surface={surface}
+      onRetry={offline ? undefined : () => onRetry(request)} onDismiss={onDismiss} />
+  </div>;
 }
 
 interface PreviewLauncherProps {
@@ -230,7 +219,7 @@ export function PreviewLauncher({ relayHref, offline }: PreviewLauncherProps) {
           {failure !== null ? <FailureAlert failure={failure} offline={offline} onRetry={control} onDismiss={dismiss} /> : null}
           {projects === null ? (
             view.status === 'error' ? (
-              <EmptyState tone="error" icon="circle-alert" title="Couldn’t load projects" description={view.message} action={<Button icon="rotate-cw" onClick={retry}>Try again</Button>} />
+              <OwnerSurface failure={view.message} onRetry={retry} />
             ) : (
               <div className={LAUNCHER_GRID} role="status" aria-busy="true" aria-label="Loading previews">
                 <LauncherCardSkeleton />
@@ -246,7 +235,7 @@ export function PreviewLauncher({ relayHref, offline }: PreviewLauncherProps) {
                   key={project.projectId}
                   project={project}
                   offline={offline}
-                  starting={pending.has(`${project.projectId}:start`)}
+                  starting={pending.has(`${project.projectId}:start`) || pending.has(`${project.projectId}:restart`)}
                   stopping={pending.has(`${project.projectId}:stop`)}
                   stopped={stopped.get(project.projectId)}
                   control={control}

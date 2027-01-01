@@ -2,7 +2,7 @@
 // steps, the records they kept, what it cost and the head of its final report. Read in at most four statements whatever
 // the limit, and whole from `runs` + `step_dispatches` when the run's card in Lead's chat is gone (or never was: no Lead
 // chat was open). The card, when there is one, adds the records it saw kept and the run's error as it drew it.
-import { enabledSteps, playbookCardKey, TRIGGER_RUNS_MAX, type CostSource, type RunId, type SessionId, type TriggerId, type TriggerRunStatus, type Workflow } from '@relay-v3/contract';
+import { enabledSteps, playbookCardKey, TRIGGER_RUNS_MAX, type CostSource, type PlaybookFailureCause, type RunId, type SessionId, type TriggerId, type TriggerRunStatus, type Workflow } from '@relay-v3/contract';
 import { costSourceOf, type SqlConnection } from '@relay-v3/storage';
 import { open } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
@@ -36,6 +36,7 @@ export interface TriggerRunItem {
   readonly costSource: CostSource;
   readonly unread: boolean;
   readonly steps: readonly TriggerRunStep[];
+  readonly cause?: PlaybookFailureCause;
   readonly error: string | null;
   /** The last report its steps kept, in step order (the final synthesis), under the records' `reports/`. */
   readonly reportPath: string | null;
@@ -49,6 +50,7 @@ interface RunRow {
   readonly leadSessionId: string | null;
   readonly state: string;
   readonly pipelineJson: string;
+  readonly cause: PlaybookFailureCause | null;
   readonly createdAt: number;
   readonly endedAt: number | null;
 }
@@ -75,7 +77,7 @@ const REPORT_PREVIEW_MAX_BYTES = 16_384;
 const ENDED = new Set<string>(['completed', 'failed', 'stopped']);
 
 const TRIGGER = 'SELECT last_read_at AS lastReadAt FROM workflow_triggers WHERE id = ?';
-const RUNS = `SELECT id AS runId, lead_session_id AS leadSessionId, state, pipeline_json AS pipelineJson, created_at AS createdAt, ended_at AS endedAt
+const RUNS = `SELECT id AS runId, lead_session_id AS leadSessionId, state, pipeline_json AS pipelineJson, json_extract(pipeline_json, '$.cause') AS cause, created_at AS createdAt, ended_at AS endedAt
   FROM runs WHERE trigger_id = ? ORDER BY created_at DESC LIMIT ?`;
 // Oldest attempt first, so the last row of a step is its latest attempt.
 const DISPATCHES = `SELECT sd.run_id AS runId, sd.step_name AS stepName, sd.step_type AS stepType, sd.outcome, sd.summary, sd.last_error AS lastError,
@@ -191,7 +193,7 @@ export async function readTriggerRuns(conn: SqlConnection, triggerId: TriggerId,
     const { endedAt } = run;
     return {
       runId: run.runId, state, createdAt: run.createdAt, endedAt, durationMs: endedAt === null ? null : Math.max(0, endedAt - run.createdAt),
-      ...costOf(own), unread: endedAt !== null && endedAt > (trigger.lastReadAt ?? 0), steps, error: errorOf(state, own, card), reportPath,
+      ...costOf(own), unread: endedAt !== null && endedAt > (trigger.lastReadAt ?? 0), steps, ...(run.cause && { cause: run.cause }), error: errorOf(state, own, card), reportPath,
       ...await previewOf(recordsDir, reportPath),
     };
   }));

@@ -15,7 +15,7 @@ import { ChatMarkdown, replyFilePaths, type FileLinks } from './ChatMarkdown';
 import { ChatReleaseCard, UnlessNamed, type ReleaseActions } from './ChatReleaseCard';
 import { AbTestCard, type AbTestActions } from './AbTestCard';
 import { ArchitectureReviewCard, type ArchitectureReviewActions } from './ArchitectureReviewCard';
-import { ActivityDivider, WorkGroup } from './ChatWork';
+import { ActivityDivider, TurnRetry, WorkGroup } from './ChatWork';
 import { CopyButton } from './CodeBlock';
 import { useFileMeta } from './FileCard';
 import { FileViewerModal } from './FileViewerModal';
@@ -109,6 +109,7 @@ interface FeedProps {
   readonly author?: string;
   /** Retry and Edit on the newest exchange; without them, neither is offered. */
   readonly turnActions?: TurnActions | null;
+  readonly retryCompact?: () => void;
   /** Opening kept reports and designs, and answering proposals, from a turn's card; without them, neither is offered. */
   readonly artifactActions?: ArtifactActions | null;
   /** Stopping a playbook run and opening its steps' transcripts from its card; without them, its card only shows the run. */
@@ -272,6 +273,15 @@ export function ChatFeed(props: ChatFeedProps) {
     () => (turnActions === null || !atLive || actionableAt < 0 ? null : offersFor(exchanges.slice(actionableAt), turns, running, turnActions)),
     [exchanges, actionableAt, turns, running, turnActions, atLive],
   );
+  const retryTurn = useMemo(() => {
+    if (!atLive || running || readOnly) return null;
+    const id = items.findLast(item => item.turnId !== null)?.turnId;
+    if (id != null && props.retryCompact && turns.get(id)?.state === 'failed' &&
+        items.some(item => item.turnId === id && item.kind === 'model_switch' && item.reason === 'compacted')) {
+      return { id, retry: props.retryCompact };
+    }
+    return offers?.retry ? { id: offers.turnId, retry: offers.retry } : null;
+  }, [atLive, running, readOnly, items, props.retryCompact, turns, offers]);
   const feed = useRef<HTMLDivElement>(null);
   const jumped = useJumpScroll(jump, exchanges, rows.length - exchanges.length, atLive, list, feed);
   return (
@@ -292,7 +302,7 @@ export function ChatFeed(props: ChatFeedProps) {
             {exchange === null ? (
               brief !== null && <BriefRow key={brief.itemId} handover={brief} onOpenChat={props.onOpenChat} ready={exchanges.length === 0 && !running} />
             ) : (
-              <ExchangeView
+              <TurnRetry value={retryTurn}><ExchangeView
                 exchange={exchange}
                 turns={turns}
                 live={exchange.streaming || (running && atLive && exchange === last)}
@@ -300,7 +310,7 @@ export function ChatFeed(props: ChatFeedProps) {
                 highlight={exchange === exchanges[jumped.index] ? jumped.target : null}
                 isNewest={exchange === newestExchange}
                 context={context}
-              />
+              /></TurnRetry>
             )}
           </div>
         )}
@@ -527,6 +537,7 @@ function ScrollToLatest({ unread, onClick }: { readonly unread: boolean; readonl
 
 /** What the newest exchange offers, on its current turn: Retry on its finished reply and Edit on its message. */
 interface Offers {
+  readonly turnId: number;
   readonly retry: (() => void) | null;
   readonly edit: (() => void) | null;
 }
@@ -544,7 +555,7 @@ function offersFor(exchanges: readonly Exchange[], turns: ReadonlyMap<number, Tu
   const turnId = currentTurn(exchanges.flatMap((exchange) => exchange.items), prompt.turnId, turns);
   const meta = turns.get(turnId);
   if (meta?.replacedKind != null) return null;
-  return { retry: finished(meta) ? () => actions.retry(turnId) : null, edit: () => actions.edit(turnId, prompt) };
+  return { turnId, retry: finished(meta) ? () => actions.retry(turnId) : null, edit: () => actions.edit(turnId, prompt) };
 }
 
 /**

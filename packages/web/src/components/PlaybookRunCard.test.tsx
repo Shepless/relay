@@ -21,9 +21,9 @@ const STEP_SESSION = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
 const step = (name: string, status: string, more: Record<string, unknown> = {}) => ({ name, type: 'agent', output: 'report', status, artifacts: [], sessionId: null, startedAt: null, endedAt: null, ...more });
 
 /** The engine's `playbook_run` notice (item 1), as `PlaybookRunner.saveCard` writes it. */
-const notice = (state: string, steps: readonly object[], error: string | null = null, initiatedBy = 'owner', objective = 'Why is the build slow?'): ChatItem => ({
+const notice = (state: string, steps: readonly object[], error: string | null = null, initiatedBy = 'owner', objective = 'Why is the build slow?', cause?: string): ChatItem => ({
   kind: 'notice', id: 1, ordinal: 1, turnId: null, at: 1_796_637_600_000, streaming: false, noticeKind: 'playbook_run', state,
-  text: JSON.stringify({ runId: RUN, workflowSlug: 'investigate', title: 'Investigate', objective, initiatedBy, state, steps, error }),
+  text: JSON.stringify({ runId: RUN, workflowSlug: 'investigate', title: 'Investigate', objective, initiatedBy, state, steps, error, cause }),
 });
 const settle = () => act(async () => { await Promise.resolve(); });
 const card = () => document.querySelector<HTMLElement>('[data-slot="card"]');
@@ -54,7 +54,7 @@ test('a running playbook shows its routed model, effort and elapsed time, opens 
   expect(text('[aria-current="step"]')).toBe('Investigate');
   await act(async () => card()?.querySelector('summary')?.click());
   expect(button('draft')).toBeUndefined();
-  await act(async () => button('Open investigate transcript')?.click());
+  await act(async () => button('Open Investigate transcript')?.click());
   expect(openStep).toHaveBeenCalledWith(expect.objectContaining({ runId: RUN, title: 'Investigate' }), expect.objectContaining({ name: 'investigate', sessionId: STEP_SESSION }));
   // Stop asks the engine, and says why when it cannot
   await act(async () => button('Stop')?.click());
@@ -103,7 +103,7 @@ test('a run parked at its gate asks the owner: approve or stop with an optional 
   await act(async () => button('Approve')?.click());
   expect(resolveGate).toHaveBeenLastCalledWith(RUN, true, 'Skip the cache');
   await settle();
-  expect(text('[role="alert"]')).toBe('Run is not waiting at a gate');
+  expect(text('[role="alert"]')).toContain('Try again');
   expect(button('Approve')?.disabled).toBe(false);
   // controls are disabled while an answer is out
   let answer: () => void = () => undefined;
@@ -128,16 +128,16 @@ test('a gate with a step before it offers to revise that step: it needs a note, 
   const actions: PlaybookActions = { stop: vi.fn(), resolveGate, openStep: vi.fn() };
   const render = mount();
   await render([notice('awaiting_gate', [step('investigate', 'succeeded'), step('approve', 'waiting', { type: 'gate' })])], actions);
-  await act(async () => button('Revise')?.click());
+  await act(async () => button('Request changes')?.click());
   expect(resolveGate).not.toHaveBeenCalled();
-  expect(text('[role="alert"]')).toBe('Say what investigate should change, then redo it.');
+  expect(text('[role="alert"]')).toBe('Say what Investigate should change, then redo it.');
   // typing clears the prompt, and the note goes as feedback with revise on
   await type(card()!.querySelector('textarea')!, 'Check the cache too');
   expect(text('[role="alert"]')).toBeUndefined();
-  await act(async () => button('Revise')?.click());
+  await act(async () => button('Request changes')?.click());
   expect(resolveGate).toHaveBeenCalledExactlyOnceWith(RUN, false, 'Check the cache too', true);
   await render([notice('awaiting_gate', [step('approve', 'waiting', { type: 'gate' })])], actions);
-  expect(button('Revise')).toBeUndefined();
+  expect(button('Request changes')).toBeUndefined();
   expect(button('Approve')).toBeDefined();
 });
 test('a single-step running playbook formats its model and effort via ModelBadge with raw slug tooltip', async () => {
@@ -167,12 +167,35 @@ test('a running multi-model step lists its lanes on the card, says how many mode
   const lane = (n: number, model: string) => ({ lane: n, state: 'running', sessionId: STEP_SESSION, runner: 'claude', model });
   const lanes = [lane(0, 'opus-5'), lane(1, 'sonnet-5'), lane(2, 'gpt-5.4')];
   await mount()([notice('running', [step('investigate', 'running', { startedAt: 5, lanes }), step('synthesize', 'pending')])], { stop: vi.fn(), resolveGate: vi.fn(), openStep });
-  expect(card()?.querySelectorAll('ul[aria-label="investigate models"] li')).toHaveLength(3);
+  expect(card()?.querySelectorAll('ul[aria-label="Investigate models"] li')).toHaveLength(3);
   expect(card()?.querySelector('summary')?.textContent).toContain('3 models');
   await act(async () => card()?.querySelector('summary')?.click());
   // Open details do not list the running step's lanes a second time
-  expect(card()?.querySelectorAll('ul[aria-label="investigate models"]')).toHaveLength(1);
+  expect(card()?.querySelectorAll('ul[aria-label="Investigate models"]')).toHaveLength(1);
   expect(card()?.querySelector('details ol')?.textContent).toMatch(/InvestigateRunning.*SynthesizePending/);
   await act(async () => button('Open opus-5 transcript')?.click());
   expect(openStep).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ model: 'opus-5' }));
+});
+
+test('a failed step stays visible with logs tucked away and routing recovery when no model is ready', async () => {
+  const render = mount();
+  const steps = [step('review_changes', 'failed')];
+  await render([notice('failed', steps, 'internal log')]);
+  const alert = () => document.querySelector('[role="alert"]')?.textContent;
+  expect(alert()).toContain('Investigate stopped on Review changes');
+  expect(alert()).toContain('Ask Lead to fix');
+  expect(alert()).not.toContain('internal log');
+  await render([notice('failed', steps, 'Stopped', 'owner', undefined, 'routing')]);
+  expect(alert()).toContain('Open Subscriptions');
+  expect(alert()).toContain('Run again');
+});
+
+test('command logs cannot select account recovery, but a rejected model can', async () => {
+  const render = mount();
+  await render([notice('failed', [step('test', 'failed', { type: 'command' })], '401 Unauthorized')]);
+  expect(document.body.textContent).toContain('Ask Lead to fix');
+  expect(document.body.textContent).not.toContain('Open Subscriptions');
+  await render([notice('failed', [step('review', 'failed')], 'invalid_api_key', 'owner', undefined, 'auth')]);
+  expect(document.body.textContent).toContain('Open Subscriptions');
+  expect(document.body.textContent).not.toContain('Ask Lead to fix');
 });

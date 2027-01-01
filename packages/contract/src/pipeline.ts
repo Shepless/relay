@@ -19,6 +19,9 @@ export function isValidRunnerId(value: unknown): value is RunnerKind {
 export const EFFORTS = ['default', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export const SPEEDS = ['standard', 'fast'] as const;
 
+export const PLAYBOOK_FAILURE_CAUSES = ['auth', 'routing'] as const;
+export type PlaybookFailureCause = (typeof PLAYBOOK_FAILURE_CAUSES)[number];
+
 /** What a workflow step does. Flat rows, no scripting: the engine's table runner gives each type its meaning. */
 export const STEP_TYPES = ['agent', 'command', 'review', 'repair', 'gate', 'merge'] as const;
 type StepType = (typeof STEP_TYPES)[number];

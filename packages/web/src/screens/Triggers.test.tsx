@@ -200,20 +200,37 @@ test('desktop drills a run inline via MasterDetail while keeping the rail docked
   expect(output().querySelectorAll('[role="list"][aria-label="Saved artifacts"] [role="listitem"] button')).toHaveLength(2);
   click('Stop');
   expect(screen.calls('pipeline.stop')).toEqual([{ input: { target: 'run', runId: RUN }, projectId: 'p1' }]);
-  click('Open research transcript', output());
-  expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((dialog) => dialog.textContent?.includes('Research · research'))).toBe(true);
+  click('Open Research transcript', output());
+  expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((dialog) => dialog.textContent?.includes('Research · Research'))).toBe(true);
   // Pop back to Level 2
   click('Back to Research');
   expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${EVENT_ID}`);
   expect(document.querySelector('article[aria-label="Run output"]')).toBeNull();
-  // Drill into failed run and check Callout error
+  // Drill into failed run and check recovery
   await press(flatRows('Run history')[1]);
   expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${EVENT_ID}&run=${OLD_RUN}`);
-  expect(output().querySelector('[role="alert"]')?.textContent).toBe('Runner hit its usage window');
+  expect(output().querySelector('[role="alert"]')?.textContent).toContain('Ask Lead to fix');
+  expect(output().textContent).not.toContain('Runner hit its usage window');
+  click('Technical details', output());
+  expect(output().textContent).toContain('Runner hit its usage window');
+  expect(button('Run again', output()).disabled).toBe(true);
   // Unchanged trigger view does not re-read markRead or runs
   await screen.show('triggers', { triggers: [{ ...EVENT }], unreadCount: 1, ...NONE });
   expect(screen.calls('triggers.markRead')).toHaveLength(1);
   expect(screen.calls('triggers.runs')).toHaveLength(1);
+  await screen.show('triggers', { triggers: [{ ...EVENT, lastRunStatus: 'completed' }], unreadCount: 0, ...NONE });
+  await screen.answer('triggers.runs', { runs: [run(RUN, {}), FAILED] });
+  click('Run again', output());
+  expect(screen.calls('triggers.test').at(-1)?.input).toEqual({ triggerId: EVENT_ID });
+});
+
+test('a failed run with a sign-in cause offers Open Subscriptions in its detail', async () => {
+  window.location.hash = `#/p/p1/triggers?trigger=${EVENT_ID}&run=${OLD_RUN}`;
+  const screen = render();
+  await screen.show('projectWorkflows', WORKFLOWS);
+  await screen.show('triggers', { triggers: [{ ...EVENT, lastRunStatus: 'failed' }], unreadCount: 0, ...NONE });
+  await screen.answer('triggers.runs', { runs: [{ ...FAILED, cause: 'auth' }] });
+  expect(output().querySelector('[role="alert"]')?.textContent).toContain('Open Subscriptions');
 });
 
 test('desktop run links keep Back available while loading, on read failure and after retry outside recent history', async () => {
@@ -224,7 +241,7 @@ test('desktop run links keep Back available while loading, on read failure and a
   expect(button('Back to Research').disabled).toBe(false);
   await screen.fail('triggers.runs', 'Read failed');
   expect(button('Back to Research').disabled).toBe(false);
-  click('Retry');
+  click('Try again');
   expect(screen.calls('triggers.runs')).toHaveLength(2);
   await screen.answer('triggers.runs', { runs: [COMPLETED] });
   expect(document.querySelector('[data-empty-state]')).not.toBeNull();
@@ -245,7 +262,7 @@ test('a run parked at its gate approves or redoes via GateControl inside Callout
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(note, 'Go ahead');
     note.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  click('Approve & continue', output());
+  click('Approve', output());
   expect(screen.calls('pipeline.resolve')).toEqual([{ input: { of: 'playbookGate', runId: RUN, approve: true, note: 'Go ahead' }, projectId: 'p1' }]);
   expect(button('Stop', output()).disabled).toBe(true);
 });
@@ -261,7 +278,7 @@ test('Redo at a parked gate sends the step before it back with the note, through
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(note, 'Dig deeper');
     note.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  click('Redo research', output());
+  click('Request changes', output());
   expect(screen.calls('pipeline.resolve')).toEqual([{ input: { of: 'playbookGate', runId: RUN, approve: false, note: 'Dig deeper', revise: true }, projectId: 'p1' }]);
 });
 
@@ -285,16 +302,16 @@ test('an open drilled run is read again after Stop or an answered gate, and when
   await screen.answer('pipeline.stop', { ok: true });
   expect(screen.calls('triggers.runs')).toHaveLength(3);
   await screen.answer('triggers.runs', { runs: [run(RUN, { state: 'awaiting_gate', steps: [step({ name: 'research', status: 'succeeded' }), step({ name: 'approve', type: 'gate', status: 'waiting', sessionId: null })] })] });
-  click('Approve & continue', output());
+  click('Approve', output());
   await screen.answer('pipeline.resolve', { ok: true });
   expect(screen.calls('triggers.runs')).toHaveLength(4);
 });
 
-test('a failed read renders EmptyState tone=error with Retry, and an empty project offers starters that open the sheet prefilled', async () => {
+test('a failed read offers another attempt, and an empty project offers starters that open the sheet prefilled', async () => {
   const screen = render();
   await screen.end('triggers');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Could not read triggers');
-  click('Retry');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Try again');
+  click('Try again');
   expect(screen.subs('triggers')).toBe(2);
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [], unreadCount: 0, ...NONE });

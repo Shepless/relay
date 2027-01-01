@@ -1,4 +1,4 @@
-import { isId, recordTitleOf, type AbTestCard, type AbTestTrial, type RpcOutput, type RunId, type SessionId } from '@relay-v3/contract';
+import { PLAYBOOK_FAILURE_CAUSES, type PlaybookFailureCause, type TriggerId, AUDIT_REASONS, type AuditProgress, isId, recordTitleOf, type AbTestCard, type AbTestTrial, type RpcOutput, type RunId, type SessionId } from '@relay-v3/contract';
 
 /** One structured item of a chat, as `chat.transcript` and the `chat` stream give it. */
 export type ChatItem = NonNullable<RpcOutput<'chat.transcript'>['items']>[number];
@@ -94,6 +94,8 @@ export interface PlaybookLane {
 
 /** A playbook run, as the engine's `playbook_run` notice carries it (JSON in its text). */
 export interface PlaybookRun {
+  readonly cause?: PlaybookFailureCause;
+  readonly triggerId?: TriggerId;
   readonly runId: RunId;
   readonly workflowSlug: string;
   readonly title: string;
@@ -108,6 +110,7 @@ export interface PlaybookRun {
 
 /** A background System Architecture review, as the engine's `architecture_review` notice carries it (JSON in its text). */
 export interface ArchitectureReview {
+  readonly reason?: AuditProgress['reason'];
   readonly runId: string;
   readonly state: 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
   readonly label: string;
@@ -189,10 +192,20 @@ function playbookRunOf(item: NoticeItem): PlaybookRun | null {
   return run;
 }
 
-function playbookFrom({ runId, workflowSlug, title, objective, initiatedBy, state, steps, error }: Record<string, unknown>): PlaybookRun | null {
-  if (!str(runId) || !isId('run', runId) || !str(workflowSlug) || typeof state !== 'string' || !RUN_STATES.has(state) || !Array.isArray(steps)) return null;
+function playbookOriginOf(initiatedBy: unknown, triggerId: unknown): Pick<PlaybookRun, 'initiatedBy' | 'triggerId'> {
   return {
-    runId, workflowSlug, title: str(title) ? title : workflowSlug, objective: typeof objective === 'string' ? objective : '', initiatedBy: initiatedBy === 'owner' || initiatedBy === 'trigger' ? initiatedBy : 'lead',
+    initiatedBy: initiatedBy === 'owner' || initiatedBy === 'trigger' ? initiatedBy : 'lead',
+    ...(str(triggerId) && isId('trigger', triggerId) && { triggerId }),
+  };
+}
+
+function playbookFrom({ cause, triggerId, runId, workflowSlug, title, objective, initiatedBy, state, steps, error }: Record<string, unknown>): PlaybookRun | null {
+  if (!str(runId) || !isId('run', runId) || !str(workflowSlug) || typeof state !== 'string' || !RUN_STATES.has(state) || !Array.isArray(steps)) return null;
+  const failure = PLAYBOOK_FAILURE_CAUSES.find(value => value === cause);
+  return {
+    ...(failure && { cause: failure }),
+    ...playbookOriginOf(initiatedBy, triggerId),
+    runId, workflowSlug, title: str(title) ? title : workflowSlug, objective: typeof objective === 'string' ? objective : '',
     state: state as PlaybookRun['state'], steps: steps.flatMap(playbookStepFrom), error: str(error) ? error : null,
   };
 }
@@ -319,9 +332,10 @@ function reviewProgressOf({ endedAt, label, checkedAreas, totalAreas, checkedFil
   };
 }
 
-function reviewResultOf({ issues, boundaryBreaks, uncoveredFolders, error }: Record<string, unknown>): Pick<ArchitectureReview, 'stats' | 'error'> {
+function reviewResultOf({ reason, issues, boundaryBreaks, uncoveredFolders, error }: Record<string, unknown>): Pick<ArchitectureReview, 'stats' | 'error' | 'reason'> {
   const hasCounts = typeof issues === 'number' || typeof boundaryBreaks === 'number' || typeof uncoveredFolders === 'number';
   return {
+    reason: AUDIT_REASONS.find(value => value === reason) ?? null,
     ...(hasCounts ? {
       stats: {
         issues: typeof issues === 'number' ? issues : null,

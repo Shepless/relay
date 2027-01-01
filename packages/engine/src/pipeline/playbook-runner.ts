@@ -10,8 +10,9 @@
 // overnight wait and the engine may hibernate; the owner's answer (`resolveGate`) or a stop is what moves it on. The owner may
 // also send the step before the gate back (`revise`): that step's succeeded dispatch becomes `outcome = 'revised'`, the gate
 // keeps their note as a `revised` dispatch of its own, and the redo is handed both, so a restart in the redo resumes the same way.
-import { enabledSteps, encodeSurfaceDetails, isId, parseSurfaceDetails, ownerLabel, renderSurface, routeLabel, withoutRepeatedSlots, withDetails, type DispatchHandoffKind, isModelStepType, playbookCardKey, stepOutputOf, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { enabledSteps, encodeSurfaceDetails, isId, parseSurfaceDetails, ownerLabel, renderSurface, routeLabel, withoutRepeatedSlots, withDetails, type PlaybookFailureCause, type DispatchHandoffKind, isModelStepType, playbookCardKey, stepOutputOf, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { DomainEventsStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { isAcpAuthError } from '../execution/agent-launch';
 import { stripAnsi } from './log-excerpt';
 import { liveLeadChatSql } from '../acp/usage-sync';
 import { randomUUID } from 'node:crypto';
@@ -84,6 +85,8 @@ export interface PlaybookCard {
   readonly title: string;
   readonly objective: string;
   readonly initiatedBy: Starter;
+  readonly triggerId?: TriggerId;
+  readonly cause?: PlaybookFailureCause;
   readonly state: 'running' | 'awaiting_gate' | RunState;
   readonly steps: readonly CardStep[];
   readonly error: string | null;
@@ -120,7 +123,7 @@ interface Driven {
 }
 
 /** How one dispatch ended, the records it kept, and whether another attempt could do better (`final`: no model can run it now). */
-interface Ran { readonly result: StepResult; readonly artifacts: readonly Artifact[]; readonly final?: true }
+interface Ran { readonly cause?: PlaybookFailureCause; readonly result: StepResult; readonly artifacts: readonly Artifact[]; readonly final?: true }
 
 /** At most this much of what the steps before left is handed to a step (and mailed to Lead at the end). */
 const HANDOFF_MAX_BYTES = 24 * 1024;
@@ -153,7 +156,10 @@ const OPEN_RUNS = `SELECT id FROM runs WHERE ended_at IS NULL AND state <> 'awai
   ORDER BY created_at`;
 const PARK_RUN = "UPDATE runs SET state = 'awaiting_gate', updated_at = ? WHERE id = ? AND ended_at IS NULL AND state <> 'awaiting_gate'";
 const UNPARK_RUN = "UPDATE runs SET state = 'active', updated_at = ? WHERE id = ? AND ended_at IS NULL AND state = 'awaiting_gate'";
-const END_RUN = 'UPDATE runs SET state = ?1, updated_at = ?2, ended_at = ?2 WHERE id = ?3 AND ended_at IS NULL RETURNING id';
+/** The typed cause is kept on the run itself: a run may have no chat card to read it from. */
+const END_RUN = `UPDATE runs SET state = ?1, updated_at = ?2, ended_at = ?2,
+    pipeline_json = CASE WHEN ?4 IS NULL THEN pipeline_json ELSE json_set(pipeline_json, '$.cause', ?4) END
+  WHERE id = ?3 AND ended_at IS NULL RETURNING id`;
 /** What owner revisions left, in order: a step's output they sent back, and the gate dispatch holding their note. */
 const REVISED_STEPS = `SELECT step_name AS step, summary, runner_kind AS runner, model_id AS model,
     json_extract(config_json, '$.round') AS round, json_extract(config_json, '$.lane') AS lane
@@ -352,7 +358,7 @@ export class PlaybookRunner {
       this.conn.prepare(ADD_RUN).run(runId, sessionId, trigger?.triggerId ?? null, objective, JSON.stringify(playbook), workflow.id, workflow.slug, at, at);
       trigger?.onInserted(runId, at);
       this.conn.changed('runs', runId);
-      this.saveCard(this.freshCard({ runId, objective, playbook }), at);
+      this.saveCard({ ...this.freshCard({ runId, objective, playbook }), ...(trigger && { triggerId: trigger.triggerId }) }, at);
     };
     if (trigger && this.conn.db.isTransaction) {
       // The dispatcher owns settlement. advance reloads the run, so rollback leaves nothing to drive.
@@ -458,7 +464,7 @@ export class PlaybookRunner {
       }
       if (outcome.kind === 'failed') {
         card = { ...card, steps: card.steps.map(each => each.name === step.step_name ? { ...each, artifacts: outcome.artifacts } : each) };
-        this.finish(run, this.withLanes(card), 'failed', outcome.reason, done);
+        this.finish(run, { ...this.withLanes(card), ...(outcome.cause && { cause: outcome.cause }) }, 'failed', outcome.reason, done);
         return await this.discardCopy(runId);
       }
       done.push(...outcome.handed);
@@ -577,20 +583,22 @@ export class PlaybookRunner {
    */
   private async runStep(
     run: Run, step: WorkflowStep, prior: readonly Handed[], driven: Driven, onSession: OnStepSession,
-  ): Promise<'interrupted' | { kind: 'failed'; reason: string; artifacts: readonly Artifact[] } | { kind: 'succeeded'; handed: Handed[]; artifacts: readonly Artifact[] }> {
+  ): Promise<'interrupted' | { kind: 'failed'; reason: string; cause: PlaybookFailureCause | undefined; artifacts: readonly Artifact[] } | { kind: 'succeeded'; handed: Handed[]; artifacts: readonly Artifact[] }> {
     const tried: StepSlotConfig[] = [];
     const artifacts: Artifact[] = [];
     let reason = 'Step failed';
+    let cause: PlaybookFailureCause | undefined;
     for (let attempt = 0; attempt <= step.max_retries; attempt += 1) {
       const ended = await this.attempt(run, step, prior, driven, onSession, tried, attempt === 0 ? laneCount(step) : 1);
       if (ended === 'interrupted') return ended;
       for (const each of ended.artifacts) keep(artifacts, each);
       if (ended.kind === 'succeeded') return { ...ended, artifacts };
       reason = ended.reason;
+      cause = ended.cause;
       if (ended.final) break;
       tried.push(...ended.routes);
     }
-    return { kind: 'failed', reason, artifacts };
+    return { kind: 'failed', reason, cause, artifacts };
   }
 
   /**
@@ -600,7 +608,7 @@ export class PlaybookRunner {
    */
   private async attempt(
     run: Run, step: WorkflowStep, prior: readonly Handed[], driven: Driven, onSession: OnStepSession, tried: readonly StepSlotConfig[], width: number,
-  ): Promise<'interrupted' | { kind: 'succeeded'; handed: Handed[]; artifacts: readonly Artifact[] } | { kind: 'failed'; reason: string; artifacts: readonly Artifact[]; final: boolean; routes: StepSlotConfig[] }> {
+  ): Promise<'interrupted' | { kind: 'succeeded'; handed: Handed[]; artifacts: readonly Artifact[] } | { kind: 'failed'; reason: string; cause: PlaybookFailureCause | undefined; artifacts: readonly Artifact[]; final: boolean; routes: StepSlotConfig[] }> {
     const round = width > 1 ? randomUUID() : null;
     const at = this.now();
     const opened = this.conn.transaction(() => Array.from({ length: width }, (_, lane) => this.store.openDispatch(run.runId, step, at, round === null ? undefined : { round, lane, firstTry: true })));
@@ -650,7 +658,8 @@ export class PlaybookRunner {
     }
     const reason = round === null ? lanes[0]!.result.summary ?? title
       : withDetails(title, lanes.map(({ result }) => parseSurfaceDetails(result.summary ?? '').details).join('\n\n'));
-    return { kind: 'failed', reason, artifacts, final: lanes.every((each) => each.final), routes: lanes.flatMap(({ result }) => result.route ?? []) };
+    const cause = lanes.find(lane => lane.cause)?.cause;
+    return { kind: 'failed', reason, cause, artifacts, final: lanes.every((each) => each.final), routes: lanes.flatMap(({ result }) => result.route ?? []) };
   }
 
   /** A `command` step: the project check, in the run's copy or the repository, under a `test` lease. */
@@ -667,13 +676,13 @@ export class PlaybookRunner {
   ): Promise<Ran> {
     const snap = this.options.snapshots();
     const availability = availabilityOf(snap, this.now());
-    if (!availability) return { ...failed('The host has not said yet which models it can run'), final: true };
+    if (!availability) return { ...failed('The host has not said yet which models it can run'), cause: 'routing', final: true };
     const routed = routeStep({ workflowSlug: run.playbook.slug, step, tried: [...tried, ...(lane?.peers ?? [])] }, availability);
     if (routed.kind === 'hold') {
       const stepLabel = ownerLabel('step', step.step_name);
       return {
         ...failed(withDetails(`No model can run ${stepLabel} now: ${routed.hold.reason}`, `Hold code: ${routed.hold.code}`)),
-        final: true,
+        cause: 'routing', final: true,
       };
     }
     const { route } = routed;
@@ -701,13 +710,19 @@ export class PlaybookRunner {
     const sessionId = randomUUID();
     const live: { acp: AcpSession | null; artifacts: Artifact[] } = { acp: null, artifacts: [] };
     this.sessions.set(sessionId, live);
+    // ACP can identify an auth rejection by RPC code even when its message is opaque.
+    let rejected = false;
+    const authCause = (error: unknown) => rejected || isAcpAuthError(error) ? { cause: 'auth' as const } : {};
     try {
       const external = await externalFor(this.options.externalMcp, 'playbook');
       const acp = await AcpSession.start({
         conn, blobs, spawn: this.options.spawn, tools: this.options.tools, toolBridge: launch.toolBridge, route, now: this.now, cwd, env: launch.launch.env, externalMcp: external.servers,
         dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
         caller: { role: 'worker', sessionId, dispatchId }, ...(run.playbook.usesWorktree && budget ? { budget } : {}),
-        ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
+        onAuthFailed: (runner, reason) => {
+          rejected = true;
+          this.options.onAuthFailed?.(runner, reason);
+        },
         ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),
       }, signal);
       live.acp = acp;
@@ -717,13 +732,13 @@ export class PlaybookRunner {
         recordDispatchHandoff(conn, blobs, dispatchId, { ...this.handoffClass(run, step, prior), text: task });
         const end = await acp.prompt(await promptOf(this.options, { sessionId, instructions: agent.instructions, task }), 'step');
         const usage = turnUsage(conn, dispatchId, end.usage);
-        if (end.state === 'failed') return { result: { outcome: 'failed', route, usage, summary: end.stopReason ?? 'The runner failed' }, artifacts: live.artifacts };
+        if (end.state === 'failed') return { ...authCause(end.stopReason), result: { outcome: 'failed', route, usage, summary: end.stopReason ?? 'The runner failed' }, artifacts: live.artifacts };
         const said = lastWords(new ChatReads(conn, (hash) => blobs.read(hash)), sessionId);
         const output = await this.output(run, step, dispatchId, said, live.artifacts, lane);
         return { result: { ...output, route, usage }, artifacts: live.artifacts };
       });
     } catch (error) {
-      return { ...failed(reasonOf(error), route), artifacts: live.artifacts };
+      return { ...failed(reasonOf(error), route), ...authCause(error), artifacts: live.artifacts };
     } finally {
       this.sessions.delete(sessionId);
     }
@@ -816,7 +831,7 @@ export class PlaybookRunner {
     const { runId } = run;
     let endedId: string | null = null;
     const commit = (publish?: () => void) => this.conn.transaction(() => {
-      const row = this.conn.prepare(END_RUN).get(state, at, runId);
+      const row = this.conn.prepare(END_RUN).get(state, at, runId, settled.cause ?? null);
       if (!row) return;
       endedId = String(row.id);
       this.conn.changed('runs', runId);

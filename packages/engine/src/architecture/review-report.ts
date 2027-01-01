@@ -21,6 +21,7 @@ interface AuditReviewCard {
   readonly endedAt: number | null;
   readonly runner: string | null;
   readonly model: string | null;
+  readonly reason: AuditProgress['reason'];
   readonly error?: string;
   readonly issues: number | null;
   readonly boundaryBreaks: number | null;
@@ -59,7 +60,8 @@ function cardFromProgress(
     startedAt: progress.startedAt,
     endedAt,
     runner: progress.route?.runner ?? null,
-    model: progress.route?.model ?? null,
+    reason: progress.reason,
+    model: progress.model ?? progress.route?.model ?? null,
     ...(progress.message ? { error: progress.message } : {}),
     issues: counts.issues,
     boundaryBreaks: counts.boundaryBreaks,
@@ -130,7 +132,7 @@ export function settleInterruptedReviews(conn: SqlConnection, continues: string 
     for (const { sessionId, card: text } of conn.prepare(RUNNING_CARDS).all() as { sessionId: string; card: string }[]) {
       const card = JSON.parse(text) as AuditReviewCard;
       if (card.runId === continues) continue;
-      saveReviewCard(conn, sessionId, { ...card, state: 'paused', label: 'Interrupted', endedAt: at,
+      saveReviewCard(conn, sessionId, { ...card, state: 'paused', reason: 'interrupted', label: 'Interrupted', endedAt: at,
         error: 'The engine restarted while this review ran. Resume to continue.' }, at);
     }
     conn.prepare("DELETE FROM lead_background WHERE kind = 'review' AND work_key IS NOT ?").run(continues);

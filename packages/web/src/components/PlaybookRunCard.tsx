@@ -1,6 +1,7 @@
-import type { RpcOutput, RunId } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { parseSurfaceDetails, renderSurface, type RpcOutput, type RunId, type TriggerId } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { CardDraftStore } from './card-draft-store';
 import { formatElapsed } from './update-splash-state';
 import { stepLabel } from './roadmap-card-model';
@@ -24,9 +25,11 @@ export const playbookGateInput = (runId: RunId, approve: boolean, note?: string,
 
 /** What a playbook card does, given by the screen that knows the project; a feed without them only shows the run. */
 export interface PlaybookActions {
+  readonly projectId?: string;
+  readonly runAgain?: (run: { runId: RunId; triggerId?: TriggerId | null }) => Promise<unknown>;
   /** Stops the run (`pipeline.stop` `run`). */
   readonly stop: (runId: RunId) => Promise<unknown>;
-  /** Answers the human gate the run waits at (`pipeline.resolve` `playbookGate`): approve to carry on (the note steers the steps after it), redo the step before the gate, or stop the run. */
+  /** Answers the approval request (`pipeline.resolve` `playbookGate`): approve to carry on (the note steers the steps after it), redo the step before the gate, or stop the run. */
   readonly resolveGate: ResolveGate;
   /** Opens a step's transcript (a step that has a session). */
   readonly openStep: (run: PlaybookRun, step: PlaybookStep) => void;
@@ -39,7 +42,7 @@ interface PlaybookRunCardProps {
   readonly recordUrl?: ((path: string) => string) | undefined;
   /** Opens a kept report, design or screenshot in the viewer; null where records cannot be opened. */
   readonly openRecord: ((path: string) => void) | null;
-  /** Persists the human-gate note across chat switches, navigation, and virtualized unmounts. */
+  /** Persists the approval note across chat switches, navigation, and virtualized unmounts. */
   readonly draftStore?: CardDraftStore;
   readonly draftKey?: string;
 }
@@ -147,9 +150,45 @@ function OpenAgent({ onOpen }: { readonly onOpen: () => void }) {
   return <Button size="sm" variant="ghost" onClick={onOpen}>Open agent →</Button>;
 }
 
+export function RunFailure({ run, title, projectId, onRunAgain, scheduled = false }: {
+  run: Pick<PlaybookRun, 'error' | 'steps' | 'cause'>;
+  title: string;
+  projectId: string | undefined;
+  onRunAgain: (() => unknown) | undefined;
+  scheduled?: boolean;
+}) {
+  const { sentence, details, highlights } = parseSurfaceDetails(run.error ?? '');
+  const detail = details ?? sentence;
+  const failed = run.steps.find(step => step.status === 'failed');
+  const { cause } = run;
+  return <OwnerSurface
+    {...(projectId && { projectId })}
+    surface={{
+      code: scheduled && !cause ? 'trigger.failed' : 'playbook.failed',
+      params: { trigger: title, playbook: title, ...(failed && { step: stepLabel(failed.name) }), ...(cause && { cause }) },
+      highlights, detail,
+    }}
+    onRunAgain={onRunAgain}
+  />;
+}
+
+function FailedPlaybook({ title, ...props }: PlaybookRunCardProps & { title: string }) {
+  const { run, actions } = props;
+  const runAgain = actions?.runAgain;
+  return <div className="flex min-w-0 flex-col gap-2">
+    <RunFailure run={run} title={title} projectId={actions?.projectId} scheduled={run.initiatedBy === 'trigger'}
+      onRunAgain={runAgain && (() => runAgain(run))} />
+    <RunDetails {...props} />
+  </div>;
+}
+
+function attachmentCount(count: number) {
+  return count ? ` · ${count} attachment${count === 1 ? '' : 's'}` : '';
+}
+
 export function PlaybookRunCard(props: PlaybookRunCardProps) {
   const { run, actions, draftStore, draftKey } = props;
-  const title = plainTitle(run.title) || run.workflowSlug;
+  const title = workflowName(run);
   const waiting = run.state === 'awaiting_gate';
   const gateKey = draftKey ?? `gate:${run.runId}`;
   useEffect(() => {
@@ -157,10 +196,11 @@ export function PlaybookRunCard(props: PlaybookRunCardProps) {
   }, [waiting, draftStore, gateKey]);
   const style = RUN_STYLE[run.state];
   const count = run.steps.reduce((total, step) => total + step.artifacts.length, 0);
-  const attachments = count ? ` · ${count} attachment${count === 1 ? '' : 's'}` : '';
+  const attachments = attachmentCount(count);
+  if (run.state === 'failed') return <FailedPlaybook {...props} title={title} />;
   if (!waiting && run.state !== 'running') {
     return (
-      <InlineCard label={style.word} success={style.tone === 'completed'} failed={run.state === 'failed'} summary={title + attachments}>
+      <InlineCard label={style.word} success={style.tone === 'completed'} summary={title + attachments}>
         <RunDetails {...props} />
       </InlineCard>
     );
@@ -197,7 +237,7 @@ function ActiveLanes({ run, actions }: { readonly run: PlaybookRun; readonly act
 function RunRoute({ run, attachments }: { run: PlaybookRun; attachments: string }) {
   const active = run.steps.find((step) => step.status === 'running');
   if (active?.lanes !== undefined && active.lanes.length > 1) return <span className="truncate">{active.lanes.length} models{attachments}</span>;
-  if (!active?.model) return <span className="truncate">{run.workflowSlug}{attachments}</span>;
+  if (!active?.model) return <span className="truncate">{stepLabel(run.workflowSlug)}{attachments}</span>;
   return (
     <span className="inline-flex min-w-0 items-center gap-1">
       <StepRunner stepType={active.type} model={active.model} runner={active.runner} effort={active.effort} size={14} className="inline-flex min-w-0 items-center gap-1" />
@@ -206,7 +246,11 @@ function RunRoute({ run, attachments }: { run: PlaybookRun; attachments: string 
   );
 }
 
-const objectiveOf = (run: PlaybookRun) => plainTitle(remainingMarkdown(run.objective, plainTitle(run.title) || run.workflowSlug));
+export function workflowName(run: Pick<PlaybookRun, 'title' | 'workflowSlug'>) {
+  return run.title === run.workflowSlug ? stepLabel(run.workflowSlug) : plainTitle(run.title) || stepLabel(run.workflowSlug);
+}
+
+const objectiveOf = (run: PlaybookRun) => plainTitle(remainingMarkdown(run.objective, workflowName(run)));
 
 /** What a step kept: the owner's note at its gate, and its artifacts. */
 function StepKept({ step, recordUrl, openRecord }: { readonly step: PlaybookStep; readonly recordUrl: PlaybookRunCardProps['recordUrl']; readonly openRecord: PlaybookRunCardProps['openRecord'] }) {
@@ -243,7 +287,6 @@ function RunDetails({ run, actions, recordUrl, openRecord, track = false }: Play
           </li>
         ))}
       </ol>
-      {run.error !== null && <p className="small break-words text-destructive">{run.error}</p>}
     </div>
   );
 }
@@ -276,13 +319,13 @@ export function liveStepOf<S extends LiveStepShape>(steps: readonly S[] | undefi
 /** The models a step ran side by side, one row each; a lane with a session opens its own transcript. */
 export function LaneList({ name, lanes, onOpen }: { readonly name: string; readonly lanes: readonly PlaybookLane[]; readonly onOpen: ((lane: PlaybookLane) => void) | null }) {
   return (
-    <ul aria-label={`${name} models`} className="flex min-w-0 flex-col gap-0.5 pl-4">
+    <ul aria-label={`${stepLabel(name)} models`} className="flex min-w-0 flex-col gap-0.5 pl-4">
       {lanes.map((lane) => (
         <li key={lane.lane} className="flex min-h-7 min-w-0 items-center gap-2">
           {lane.model === undefined ? <span className="small">Model {lane.lane + 1}</span> : <ModelBadge model={lane.model} runner={lane.runner} size={14} className="inline-flex min-w-0 items-center gap-1 text-xs" />}
           <span className="caption text-muted-foreground">{LANE_WORD[lane.state]}</span>
           {onOpen !== null && lane.sessionId !== null && (
-            <Button size="sm" variant="ghost" className="ml-auto shrink-0 px-1 text-xs text-primary" iconRight="arrow-right" aria-label={`Open ${lane.model ?? `model ${lane.lane + 1}`} transcript for ${name}`} onClick={() => onOpen(lane)}>Transcript</Button>
+            <Button size="sm" variant="ghost" className="ml-auto shrink-0 px-1 text-xs text-primary" iconRight="arrow-right" aria-label={`Open ${lane.model ?? `model ${lane.lane + 1}`} transcript for ${stepLabel(name)}`} onClick={() => onOpen(lane)}>Transcript</Button>
           )}
         </li>
       ))}
@@ -298,7 +341,7 @@ export function StepRow({ step, onOpen, quiet = false }: { readonly step: Playbo
   const body = (
     <>
       {hushed ? <span className="size-4 shrink-0" /> : <StepNode state={TRACK_STATE[step.status]} label={STEP_WORD[step.status]} />}
-      <span className="small min-w-0 flex-1 truncate" title={step.name}>
+      <span className="small min-w-0 flex-1 truncate" title={stepLabel(step.name)}>
         {stepLabel(step.name)}
       </span>
       <span className="caption shrink-0 text-muted-foreground">{STEP_WORD[step.status]}</span>
@@ -306,7 +349,7 @@ export function StepRow({ step, onOpen, quiet = false }: { readonly step: Playbo
   );
   if (onOpen === null) return <div className={ROW}>{body}</div>;
   return (
-    <Button variant="ghost" className={`${ROW} h-auto cursor-pointer justify-start font-normal`} onClick={onOpen} aria-label={`Open ${step.name} transcript`}>
+    <Button variant="ghost" className={`${ROW} h-auto cursor-pointer justify-start font-normal`} onClick={onOpen} aria-label={`Open ${stepLabel(step.name)} transcript`}>
       {body}
       <Icon name="chevron-right" className="text-muted-foreground" />
     </Button>
@@ -316,7 +359,7 @@ export function StepRow({ step, onOpen, quiet = false }: { readonly step: Playbo
 /** One ask at a time: busy while it is out, and why it failed if it did. The card itself shows the outcome once the engine rewrites it. */
 export function useAsk() {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ surface: ReturnType<typeof describeSurface>; retry: () => void } | null>(null);
   const ask = (send: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
@@ -324,7 +367,7 @@ export function useAsk() {
       () => setBusy(false),
       (failure: unknown) => {
         setBusy(false);
-        setError(messageOf(failure));
+        setError({ surface: describeSurface(failure), retry: () => ask(send) });
       },
     );
   };
@@ -340,7 +383,7 @@ function StopRun({ runId, stop, lead }: { readonly runId: RunId; readonly stop: 
       <Button size="sm" icon="square" disabled={busy} onClick={() => ask(() => stop(runId))}>
         {busy ? 'Stopping…' : 'Stop'}
       </Button>
-      {error !== null && <span className="small min-w-0 break-words text-destructive">{error}</span>}
+      {error !== null && <OwnerSurface variant="inline" surface={error.surface} onRetry={error.retry} />}
     </CardActions>
   );
 }
@@ -348,7 +391,8 @@ function StopRun({ runId, stop, lead }: { readonly runId: RunId; readonly stop: 
 /** The step an owner can send back at the gate the run waits at: the last non-gate step before it, as the engine picks it; null when none precedes it. */
 const redoStepOf = (steps: readonly { readonly name: string; readonly type: string; readonly status: string }[]): string | null => {
   const gateAt = steps.findIndex((step) => step.type === 'gate' && step.status === 'waiting');
-  return gateAt < 0 ? null : (steps.slice(0, gateAt).findLast((step) => step.type !== 'gate')?.name ?? null);
+  const previous = gateAt < 0 ? null : steps.slice(0, gateAt).findLast(step => step.type !== 'gate');
+  return previous ? stepLabel(previous.name) : null;
 };
 
 function useGateNote(runId: RunId, draftStore: CardDraftStore | undefined, draftKey: string | undefined) {
@@ -361,11 +405,12 @@ function useGateNote(runId: RunId, draftStore: CardDraftStore | undefined, draft
   return { note, setNote: (value: string) => store.setGateNote(key, value) };
 }
 
-/**
- * What a run parked at its human gate asks of the owner: a note, then Approve & continue (the note steers the steps after the
- * gate), Redo the step before it (the note is the feedback, so it is required) or Stop. All are disabled while one answer is
- * out; a refused answer says why and can be sent again.
- */
+function approvalSurface(canRevise: boolean) {
+  const gate = renderSurface({ code: 'playbook.awaiting_gate' });
+  return canRevise ? gate : { ...gate, actions: gate.actions.filter(action => action.kind !== 'request_changes') };
+}
+
+/** Approval can steer later steps. Requesting changes requires feedback for the previous step. */
 export function GateControl({
   runId,
   steps,
@@ -395,30 +440,28 @@ export function GateControl({
     setNeedsNote(false);
     ask(() => resolveGate(runId, false, kept, true));
   };
-  const problem = needsNote && redoStep !== null ? `Say what ${redoStep} should change, then redo it.` : error;
+  const problem = needsNote && redoStep !== null ? `Say what ${redoStep} should change, then redo it.` : null;
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <Textarea
         className={compact ? 'min-h-10' : undefined}
         aria-label="Note for the next steps"
-        placeholder={redoStep === null ? 'Optional: steer the steps after this gate' : `Optional to approve; required to redo ${redoStep}`}
+        placeholder={redoStep === null ? 'Optional note for the next steps' : `Optional to approve. Required to redo ${redoStep}.`}
         value={note}
         disabled={busy}
         onChange={(event) => { setNote(event.target.value); setNeedsNote(false); }}
       />
+      <OwnerSurface variant="inline"
+        surface={approvalSurface(redoStep !== null)}
+        onApprove={busy ? undefined : () => answer(true)}
+        onRequestChanges={busy ? undefined : redo}
+      />
       <CardActions>
-        <Button variant="primary" size="sm" icon="check" disabled={busy} onClick={() => answer(true)}>
-          {compact ? 'Approve' : 'Approve & continue'}
-        </Button>
-        {redoStep !== null && (
-          <Button size="sm" icon="rotate-ccw" disabled={busy} onClick={redo}>
-            {compact ? 'Revise' : `Redo ${redoStep}`}
-          </Button>
-        )}
         <Button variant="ghost" className="text-destructive" size="sm" icon="square" disabled={busy} onClick={() => answer(false)}>
           Stop
         </Button>
       </CardActions>
+      {error && <OwnerSurface variant="inline" surface={error.surface} onRetry={error.retry} />}
       {problem !== null && <p role="alert" className="small break-words text-destructive">{problem}</p>}
     </div>
   );
@@ -435,5 +478,5 @@ const STEP_AGENT_STATE: Readonly<Record<PlaybookStep['status'], RunningAgent['st
 export function stepAgentOf(title: string, step: PlaybookStep): RunningAgent | null {
   if (step.sessionId === null) return null;
   const state = STEP_AGENT_STATE[step.status];
-  return { sessionId: step.sessionId, agent: step.name, title: `${title} · ${step.name}`, kind: 'worker', state, startedAt: step.startedAt ?? 0, endedAt: state === 'running' ? null : step.endedAt };
+  return { sessionId: step.sessionId, agent: step.name, title: `${title} · ${stepLabel(step.name)}`, kind: 'worker', state, startedAt: step.startedAt ?? 0, endedAt: state === 'running' ? null : step.endedAt };
 }

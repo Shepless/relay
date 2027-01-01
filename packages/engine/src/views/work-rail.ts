@@ -125,7 +125,7 @@ const LOAD = `SELECT * FROM (SELECT 0 AS arm, ${COLUMNS}, ${LIVE_COLUMNS} ${FROM
 const PROBE = `SELECT 1 FROM slices AS s WHERE s.id IN (SELECT value FROM json_each(?))
   AND (s.state IN ('active', 'queued') OR (s.state = 'planned' AND s.hold_code IS NOT NULL)) LIMIT 1`;
 
-const PLAYBOOK_COLUMNS = `r.id AS runId, r.objective, r.pipeline_json AS pipeline, r.state, r.ended_at AS endedAt, r.created_at AS createdAt,
+const PLAYBOOK_COLUMNS = `r.id AS runId, r.trigger_id AS triggerId, r.objective, r.pipeline_json AS pipeline, json_extract(r.pipeline_json, '$.cause') AS cause, r.state, r.ended_at AS endedAt, r.created_at AS createdAt,
     r.updated_at AS updatedAt, i.id AS itemId, i.payload_json AS payload`;
 /** A run's progress card in the chat it was started from, by that chat's `(session_id, item_key)` key; none once the chat is gone. */
 const PLAYBOOK_FROM = `FROM runs AS r %INDEX% LEFT JOIN items AS i ON i.session_id = r.lead_session_id AND i.item_key = 'playbook:' || r.id`;
@@ -192,8 +192,10 @@ interface GateRow extends RailGate {
 interface PlaybookRow {
   readonly arm: 0 | 1;
   readonly runId: RailPlaybook['runId'];
+  readonly triggerId: NonNullable<RailPlaybook['triggerId']> | null;
   readonly objective: string;
   readonly pipeline: string;
+  readonly cause: RailPlaybook['cause'] | null;
   readonly state: string;
   readonly endedAt: number | null;
   readonly createdAt: number;
@@ -327,14 +329,19 @@ function attemptMeta(round: readonly DispatchRow[]): Pick<RailStep, 'runner' | '
   };
 }
 
+function triggerOf(row: PlaybookRow, source: { initiatedBy?: string }) {
+  return row.triggerId || source.initiatedBy === 'trigger' ? { triggerId: row.triggerId } : {};
+}
+
 /**
  * The playbook a run's chat card draws: its own fields, each step as the card has it. The objective is the run's own, whole:
  * the card may have clipped it.
  */
 function playbookFromCard(row: PlaybookRow, text: string, dispatches: readonly DispatchRow[]): RailPlaybook {
-  const card = JSON.parse(text) as RailPlaybook;
+  const card = JSON.parse(text) as RailPlaybook & { initiatedBy?: string };
   const { runId, workflowSlug, title, state, error, steps } = card;
   return {
+    ...(row.cause && { cause: row.cause }), ...triggerOf(row, card),
     runId, workflowSlug, title, objective: row.objective, state, error, createdAt: row.createdAt, updatedAt: row.updatedAt,
     steps: steps.map(({ name, type, output, status, sessionId, artifacts, startedAt, endedAt, gateNote }) => (
       { name, type, output, status, sessionId, artifacts, startedAt, endedAt, ...(gateNote === undefined ? {} : { gateNote }),
@@ -348,7 +355,7 @@ function playbookFromCard(row: PlaybookRow, text: string, dispatches: readonly D
  * attempt sent back by the owner).
  */
 function playbookFromRun(row: PlaybookRow, dispatches: readonly DispatchRow[]): RailPlaybook {
-  const workflow = JSON.parse(row.pipeline) as Workflow;
+  const workflow = JSON.parse(row.pipeline) as Workflow & { initiatedBy?: string };
   const open = row.endedAt === null;
   const steps = enabledSteps(workflow);
   const parked = parkedStepName(row, steps.map((step) => step.step_name), dispatches);
@@ -363,7 +370,8 @@ function playbookFromRun(row: PlaybookRow, dispatches: readonly DispatchRow[]): 
   });
   const state = open ? (row.state === 'awaiting_gate' ? 'awaiting_gate' : 'running') : (row.state as RailPlaybook['state']);
   const error = state === 'failed' ? dispatches.findLast((each) => each.outcome === 'failed')?.summary ?? null : null;
-  return { runId: row.runId, workflowSlug: workflow.slug, title: workflow.title, objective: row.objective, state, error, createdAt: row.createdAt, updatedAt: row.updatedAt, steps: shown };
+  return { ...(row.cause && { cause: row.cause }), ...triggerOf(row, workflow),
+    runId: row.runId, workflowSlug: workflow.slug, title: workflow.title, objective: row.objective, state, error, createdAt: row.createdAt, updatedAt: row.updatedAt, steps: shown };
 }
 
 /** Open runs first, each group newest started first. */

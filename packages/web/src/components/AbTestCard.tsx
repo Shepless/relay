@@ -1,3 +1,5 @@
+import { parseSurfaceDetails } from '@relay-v3/contract';
+import { OwnerSurface, TechnicalDetails } from './relay/OwnerSurface';
 import type { AbTestArm, AbTestCard as AbTestRun, AbTestTrial, CostSource, RpcInput, RunId } from '@relay-v3/contract';
 import { useState } from 'react';
 import { controlSummary } from './abtest-scorecard';
@@ -77,12 +79,19 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
         {run.trials.map((trial) => (
           <li key={trial.sliceId} className="min-w-0">
             <TrialRow trial={trial} step={run.stepName} onOpen={actions !== null && typeof trial.challenger?.sessionId === 'string' ? () => actions.openTrial(run, trial) : null} />
+            {trial.challenger?.error && <TechnicalDetails details={trial.challenger.error} />}
           </li>
         ))}
       </ol>
-      {run.error !== null && <p className="small break-words text-destructive">{run.error}</p>}
     </>
   );
+  if (run.state === 'failed' && decided === null) {
+    return <div className="flex min-w-0 flex-col gap-2">
+      {heading}
+      <FailedTest run={run} actions={actions} onDismiss={() => setApplied('keep')} />
+      {run.trials.length > 0 && details}
+    </div>;
+  }
   if (decided !== null) {
     const kept = decided === 'keep';
     const summary = kept ? workflowTitle : decided === 'project' ? 'Challenger for this project' : 'Challenger globally';
@@ -105,6 +114,21 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
       {actions && <RunActions runId={run.runId} running={running} actions={actions} onApplied={setApplied} />}
     </InlineCard>
   );
+}
+
+function FailedTest({ run, actions, onDismiss }: {
+  run: AbTestRun;
+  actions: AbTestActions | null;
+  onDismiss: () => void;
+}) {
+  const action = useCardAction();
+  const { sentence, details, highlights } = parseSurfaceDetails(run.error ?? '');
+  const detail = details ?? sentence;
+  return <>
+    <OwnerSurface surface={{ code: 'abtest.failed', detail, highlights }}
+      onDismiss={actions && !action.pending ? () => action.run(() => actions.apply(run.runId, 'keep'), onDismiss) : undefined} />
+    <CardError error={action.error} />
+  </>;
 }
 
 /** Stop while the run goes; once it ended, where the Challenger goes. One action at a time, and why it failed if it did. */
@@ -220,7 +244,6 @@ function TrialRow({ trial, step, onOpen }: { readonly trial: AbTestTrial; readon
             {done && <span>Challenger {armWord(trial.challenger, step)}</span>}
           </span>
         )}
-        {typeof trial.challenger?.error === 'string' && <span className="caption line-clamp-2 break-words text-destructive">{trial.challenger.error}</span>}
       </span>
     </>
   );

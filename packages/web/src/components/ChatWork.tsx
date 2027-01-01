@@ -1,4 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { parseSurfaceDetails, renderSurface } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
 import { RelayLoader } from '../ui/relay-logo';
@@ -188,8 +190,27 @@ function ToolState({ state }: { readonly state: string }) {
   return null;
 }
 
+export const TurnRetry = createContext<{ id: number; retry: () => void } | null>(null);
+
+export function TurnFailure({ text, onRetry }: { text: string; onRetry: (() => unknown) | undefined }) {
+  const { sentence, details, highlights } = parseSurfaceDetails(text);
+  // Persisted notices contain the registry sentence, without the original cause field.
+  const auth = renderSurface({ code: 'chat.turn_failed', params: { cause: 'auth' } });
+  const busy = renderSurface({ code: 'problem.chat_busy' });
+  const compact = renderSurface({ code: 'problem.chat_compact_failed' });
+  const surface = [auth, busy, compact].find(candidate => sentence.startsWith(candidate.title) && sentence.includes(candidate.body))
+    ?? renderSurface({ code: 'chat.turn_failed' });
+  return <OwnerSurface variant="inline" surface={{ ...surface, highlights, details: details ?? (sentence.startsWith(surface.title) ? null : sentence) }}
+    onRetry={onRetry} />;
+}
+
 /** Something that happened in the chat: mail that woke Lead reads as an envelope strip, anything else as a quiet divider. */
 export function ActivityDivider({ item }: { readonly item: ActivityItem }) {
+  const retry = useContext(TurnRetry);
+  if (item.kind === 'notice' && item.noticeKind === 'error') {
+    const { turnId } = item;
+    return <TurnFailure text={item.text} onRetry={retry?.id === turnId ? retry.retry : undefined} />;
+  }
   const wake = wakeOf(item);
   return wake === null ? <NoticeDivider item={item} /> : <WakeStrip messages={wake} at={item.at} />;
 }

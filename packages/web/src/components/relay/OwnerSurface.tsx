@@ -207,7 +207,7 @@ export function useSurfaceAction(options: UseSurfaceActionOptions = {}) {
   return { dispatch, canRun, pending, error };
 }
 
-function TechnicalDetails({ details }: { readonly details: string }) {
+export function TechnicalDetails({ details }: { readonly details: string }) {
   return (
     <Collapsible data-slot="surface-details" className="min-w-0">
       <div className="flex flex-wrap items-center gap-2">

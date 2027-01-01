@@ -128,3 +128,25 @@ test('the engine rewrites an ended card with its decision, and it reads as settl
   expect(settled()).toContain('Control kept');
   expect(buttons().filter((each) => each.textContent?.includes('Apply'))).toHaveLength(0);
 });
+
+test('a failed comparison offers dismissal only and keeps the current model', async () => {
+  const actions = handlers();
+  await mount()([notice({ state: 'failed', error: 'model stopped' })], actions);
+  const alert = document.querySelector('[role="alert"]')!;
+  expect(alert.textContent).toContain('A/B test couldn’t finish');
+  expect(document.body.textContent).not.toContain('Apply');
+  await act(async () => Array.from(alert.querySelectorAll('button')).find(b => b.textContent === 'Dismiss')!.click());
+  expect(actions.apply).toHaveBeenCalledWith(RUN, 'keep');
+});
+
+test('a mixed comparison keeps the failed challenger’s details beside its trial without a transcript', async () => {
+  await mount()([notice({ state: 'completed', trials: [
+    trial(SLICE_A, 'M37/05', 'completed', { control: arm(), challenger: arm() }),
+    trial(SLICE_B, 'M37/06', 'failed', { control: arm(), challenger: arm({ error: 'Runner disconnected', sessionId: null }) }),
+  ] })], handlers());
+  const rows = document.querySelectorAll('ol[aria-label="Trials"] li');
+  expect(rows[0]?.textContent).not.toContain('Technical details');
+  expect(rows[1]?.textContent).not.toContain('Runner disconnected');
+  act(() => rows[1]!.querySelector('button')!.click());
+  expect(rows[1]?.textContent).toContain('Runner disconnected');
+});

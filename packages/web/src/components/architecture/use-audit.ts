@@ -1,8 +1,8 @@
 // Reads of the published System Architecture map: the head, one item, or one paged list. Each keeps what it last
 // showed until the answer for the same question arrives, and drops answers to questions no longer asked.
-import type { ArchitectureAuditReadInput, ArchitectureAuditReadOutput, ArchitectureAuditWriteInput, AuditHead } from '@relay-v3/contract';
+import type { RenderedSurface, ArchitectureAuditReadInput, ArchitectureAuditReadOutput, ArchitectureAuditWriteInput, AuditHead } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { RpcFailure } from '../../transport/rpc';
 
@@ -22,12 +22,22 @@ export interface AuditSource {
   readonly snapshot: string;
   readonly revision: string;
   readonly onStale: () => void;
+  readonly recovery: ReturnType<typeof auditActions>;
+}
+
+export function auditActions(head: AuditHead, pending: boolean | undefined, write: (action: ArchitectureAuditWriteInput) => void) {
+  const p = head.progress;
+  const available = head.enabled && !pending && !isRunning(head);
+  return {
+    onResume: available && p?.canResume ? () => write({ op: 'resume', runId: p.runId, expectedRev: p.rev }) : undefined,
+    onRunAgain: available ? () => write({ op: 'run', expectedRev: head.configRev }) : undefined,
+  };
 }
 
 export function useAuditHead(projectId: string, active: boolean) {
   const socket = useTransport();
   const [head, setHead] = useState<AuditHead | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const [pending, setPending] = useState(false);
   const [writes, setWrites] = useState(0);
 
@@ -37,7 +47,7 @@ export function useAuditHead(projectId: string, active: boolean) {
       setHead(reply.head);
       setError(null);
     } catch (failure) {
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     }
   }, [socket, projectId]);
 
@@ -59,7 +69,7 @@ export function useAuditHead(projectId: string, active: boolean) {
       setError(null);
     } catch (failure) {
       await refresh();
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     } finally {
       setWrites((count) => count + 1);
       setPending(false);
@@ -67,7 +77,7 @@ export function useAuditHead(projectId: string, active: boolean) {
   }, [socket, projectId, refresh]);
 
   const source: AuditSource | null = head && {
-    projectId, snapshot: head.snapshot, onStale: refresh,
+    projectId, snapshot: head.snapshot, onStale: refresh, recovery: auditActions(head, pending, write),
     revision: [head.snapshot, head.counts.issues, head.needsRecheck, writes].join(':'),
   };
   return { head, error, pending, refresh, write, source };
@@ -76,7 +86,7 @@ export function useAuditHead(projectId: string, active: boolean) {
 interface Held<T> {
   readonly question: string;
   readonly data: T | null;
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
 }
 
 /** Answers `input`, null while there is nothing to ask. `more` reads the page after the one held and joins it on. */
@@ -100,7 +110,7 @@ function useAudit<D>(source: AuditSource, input: ArchitectureAuditReadInput | nu
       if (turn === latest.current) onAnswer(reply.data as D);
     } catch (failure) {
       if (turn !== latest.current) return;
-      setHeld((old) => ({ question, data: old?.question === question ? old.data : null, error: messageOf(failure) }));
+      setHeld((old) => ({ question, data: old?.question === question ? old.data : null, error: describeSurface(failure) }));
       if (failure instanceof RpcFailure && failure.problem?.reason === 'stale_snapshot') onStale();
     } finally {
       if (turn === latest.current) setBusy(false);
@@ -142,7 +152,7 @@ export function useAuditIssue(source: AuditSource, id: string | null) {
   const socket = useTransport();
   const { projectId, snapshot } = source;
   const issue = useAudit<Data<'detail'>>(source, id === null ? null : { op: 'detail', snapshot, id });
-  const [extra, setExtra] = useState<{ of: Data<'detail'>; where: Data<'detail'>['where']; error: string | null } | null>(null);
+  const [extra, setExtra] = useState<{ of: Data<'detail'>; where: Data<'detail'>['where']; error: RenderedSurface | null } | null>(null);
   const mine = extra !== null && extra.of === issue.data ? extra : null;
   const moreEvidence = async (cursor: string) => {
     const of = issue.data;
@@ -153,7 +163,7 @@ export function useAuditIssue(source: AuditSource, id: string | null) {
       const next = reply.data as Data<'evidence'>;
       setExtra({ of, where: { ...next, items: [...where.items, ...next.items] }, error: null });
     } catch (failure) {
-      setExtra({ of, where, error: messageOf(failure) });
+      setExtra({ of, where, error: describeSurface(failure) });
     }
   };
   return { ...issue, data: issue.data && mine ? { ...issue.data, where: mine.where } : issue.data, error: issue.error ?? mine?.error ?? null, moreEvidence };

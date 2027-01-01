@@ -1,21 +1,19 @@
-import { splitDetails, type RpcOutput } from '@relay-v3/contract';
+import { OwnerSurface } from '../relay/OwnerSurface';
+import { parseSurfaceDetails, renderSurface, type RpcOutput } from '@relay-v3/contract';
 import { useEffect, useState, type ReactNode } from 'react';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import type { ViewValue } from '../../transport/ws';
 import { stripAnsi } from '../ansi';
 import { LeadNote, useAskLead } from '../ask-lead';
 import { BrandIcon } from '../relay/BrandIcon';
 import { Button } from '../relay/Button';
-import { Callout, Skeleton } from '../relay/Extras';
+import { Skeleton } from '../relay/Extras';
 import { EmptyState, IconTile } from '../relay/Panel';
 import { StatusIcon, type StatusTone } from '../relay/Status';
 
 type Status = ViewValue<'preview'>;
 type Detection = RpcOutput<'preview.detect'>;
-
-/** The most of a failure's output sent to Lead: its tail is where the cause is. */
-const TAIL_CHARS = 2_000;
 
 /** A centred, bounded column for the pre-run states, so a card reads the same at 390 px and on an ultrawide screen. */
 function Centered({ children }: { readonly children: ReactNode }) {
@@ -28,7 +26,7 @@ function Centered({ children }: { readonly children: ReactNode }) {
 
 const ROLE_LABEL: Readonly<Record<Detection['items'][number]['role'], string>> = { http_entry: 'HTTP entry', process: 'Process', compose: 'Compose', console: 'Console' };
 
-type Found = { readonly phase: 'loading' } | { readonly phase: 'error'; readonly message: string } | { readonly phase: 'ready'; readonly detection: Detection };
+type Found = { readonly phase: 'loading' } | { readonly phase: 'error'; readonly surface: ReturnType<typeof describeSurface> } | { readonly phase: 'ready'; readonly detection: Detection };
 
 /** What the checkout's manifests say it runs: read once on mount, again on Retry. */
 function useDetection(projectId: string): { readonly found: Found; readonly retry: () => void } {
@@ -41,7 +39,7 @@ function useDetection(projectId: string): { readonly found: Found; readonly retr
     socket
       .call('preview.detect', {}, projectId)
       .then((detection) => current && setFound({ phase: 'ready', detection }))
-      .catch((failure: unknown) => current && setFound({ phase: 'error', message: messageOf(failure) }));
+      .catch((failure: unknown) => current && setFound({ phase: 'error', surface: describeSurface(failure) }));
     return () => {
       current = false;
     };
@@ -74,12 +72,7 @@ function StackBody({ found, retry }: { readonly found: Found; readonly retry: ()
     );
   }
   if (found.phase === 'error') {
-    return (
-      <div role="alert" className="flex flex-col items-start gap-2 p-4">
-        <span className="small text-destructive">{found.message}</span>
-        <Button size="sm" icon="rotate-cw" onClick={retry}>Retry</Button>
-      </div>
-    );
+    return <OwnerSurface variant="inline" surface={found.surface} onRetry={retry} />;
   }
   if (found.detection.items.length === 0) return <p className="small p-4 text-muted-foreground">Nothing was recognised in this checkout.</p>;
   return <ul className="m-0 flex list-none flex-col divide-y divide-hairline p-0">{found.detection.items.map((item) => <DetectedRow key={item.id} item={item} />)}</ul>;
@@ -97,7 +90,7 @@ export function FirstRun({ projectId, busy, onConfigure }: FirstRunProps) {
   const { found, retry } = useDetection(projectId);
   const lead = useAskLead(projectId);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ReturnType<typeof describeSurface> | null>(null);
   const detection = found.phase === 'ready' ? found.detection : null;
   const autoDetect = () => {
     if (detection?.suggested == null) return;
@@ -105,7 +98,7 @@ export function FirstRun({ projectId, busy, onConfigure }: FirstRunProps) {
     setError(null);
     socket
       .call('preview.configure', { config: detection.suggested, startNew: true }, projectId)
-      .catch((failure: unknown) => setError(messageOf(failure)))
+      .catch((failure: unknown) => setError(describeSurface(failure)))
       .finally(() => setSaving(false));
   };
   const askLead = () => lead.ask(`Please set up Preview for this project: find how it runs and save the preview configuration.${detection === null || detection.items.length === 0 ? '' : `\n\nRelay detected: ${detection.items.map((item) => `${item.name} (${item.framework}, ${item.command})`).join('; ')}.`}`);
@@ -123,7 +116,7 @@ export function FirstRun({ projectId, busy, onConfigure }: FirstRunProps) {
           <Button size="md" icon="sliders-horizontal" onClick={onConfigure}>Configure manually</Button>
         </footer>
       </section>
-      {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" surface={error} projectId={projectId} onRetry={autoDetect} onDismiss={() => setError(null)} />}
       <LeadNote projectId={projectId} ask={lead} />
     </Centered>
   );
@@ -168,75 +161,34 @@ export function Starting({ status }: { readonly status: Status }) {
   );
 }
 
-interface Failure {
-  readonly title: string;
-  readonly description: string;
-  /** The raw output behind it. */
-  readonly tail: string | null;
-  /** The description already says why, so the raw output stays folded away. */
-  readonly explained: boolean;
-}
-
-const NOT_RUNNING = 'The product is not running.';
-
-/** Names what failed by how it ended: a 0 exit code is a previous run's clean exit, never the cause of a failed start. */
-function endingOf(name: string | undefined, code: number | null): string {
-  if (code === null || code === 0) return name === undefined ? 'Preview failed to start' : `${name} failed`;
-  return `${name ?? 'Preview'} exited with code ${code}`;
-}
-
-/** What went wrong in a failed start: Relay's own explanation when it has one, else the service that failed and its exit code. */
-function failureOf(status: Status): Failure {
-  const service = status.services.find((each) => each.state === 'failed');
-  // the processes run with colour on: their codes are noise on screen and in Lead's chat
-  const raw = service?.detail ?? status.lastError ?? null;
-  const tail = raw === null ? null : stripAnsi(raw);
-  const { sentence, details } = splitDetails(tail ?? '');
-  if (details !== null) return { title: endingOf(service?.name, null), description: sentence, tail: details, explained: true };
-  return { title: endingOf(service?.name, service?.exitCode ?? status.lastExitCode ?? null), description: NOT_RUNNING, tail, explained: false };
-}
-
 interface FailedProps {
   readonly projectId: string;
   readonly status: Status;
-  readonly phone: boolean;
   readonly busy: boolean;
   readonly onRestart: () => void;
-  readonly onLogs: () => void;
 }
 
-/** A failed start: why, and the three things to do about it. */
-export function Failed({ projectId, status, phone, busy, onRestart, onLogs }: FailedProps) {
-  const lead = useAskLead(projectId);
-  const { title, description, tail, explained } = failureOf(status);
-  const output = tail === null ? null : <pre className="code max-h-48 overflow-auto rounded-md bg-background p-3 whitespace-pre-wrap break-words text-muted-foreground">{tail}</pre>;
-  const askFix = () => lead.ask(`The preview failed: ${title}.${explained ? ` ${description}` : ''}${tail === null ? '' : `\n\nLast output:\n${tail.slice(-TAIL_CHARS)}`}\n\nPlease find the cause and fix it.`);
-  return (
-    <Centered>
-      <Callout
-        tone="destructive"
-        icon="triangle-alert"
-        title={title}
-        description={description}
-        stacked={phone}
-        actions={
-          <>
-            <Button variant="primary" size="md" icon="sparkles" loading={lead.phase === 'sending'} onClick={askFix}>Ask Lead to fix</Button>
-            <Button size="md" icon="rotate-ccw" disabled={busy} onClick={onRestart}>Restart</Button>
-            <Button size="md" icon="scroll-text" onClick={onLogs}>Open logs</Button>
-          </>
-        }
-      >
-        {explained ? (
-          <details className="small min-w-0 text-muted-foreground">
-            <summary className="mb-1 cursor-pointer">Technical details</summary>
-            {output}
-          </details>
-        ) : output}
-      </Callout>
-      <LeadNote projectId={projectId} ask={lead} />
-    </Centered>
-  );
+/** Web services store the registry sentence with their logs. Console runs can supply just an exit code. */
+function previewCode(configured: boolean, exit: number | null | undefined, sentence: string) {
+  const setup = !configured || exit === 126 || exit === 127 ||
+    (['problem.preview_command_missing', 'problem.preview_ipv6_only', 'problem.preview_compose_failed', 'problem.preview_folder_unusable'] as const)
+      .some(code => sentence.startsWith(renderSurface({ code }).title));
+  const killed = [130, 137, 143].includes(exit ?? 0) || sentence.startsWith(renderSurface({ code: 'problem.preview_service_killed' }).title);
+  return setup ? 'preview.config_error' : killed ? 'preview.killed' : 'preview.crashed';
+}
+
+export function PreviewFailure({ projectId, status, busy, onRestart }: FailedProps) {
+  const service = status.services.find(each => each.state === 'failed');
+  const exit = service?.exitCode ?? status.lastExitCode;
+  const raw = stripAnsi(status.lastError || service?.detail || '');
+  const { sentence, details, highlights } = parseSurfaceDetails(raw);
+  const code = previewCode(status.config !== null, exit, sentence);
+  const detail = [exit ? `Exit code ${exit}` : '', details ?? sentence].filter(Boolean).join('\n');
+  return <OwnerSurface projectId={projectId} surface={{ code, highlights, detail }} onRetry={busy ? undefined : onRestart} />;
+}
+
+export function Failed(props: FailedProps) {
+  return <Centered><PreviewFailure {...props} /></Centered>;
 }
 
 /** A configured preview that is not running. */

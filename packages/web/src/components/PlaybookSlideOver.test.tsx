@@ -89,16 +89,16 @@ test('a kept record opens in the viewer from its row, and a step that ran opens 
   await act(async () => button(/Launch research/).click());
   expect(fetched).toEqual([recordUrlOf('p1', REPORT.path)]);
   act(() => button('Transcript').click());
-  act(() => button('Open research transcript').click());
+  act(() => button('Open Research transcript').click());
   const sheets = Array.from(document.querySelectorAll('[role="dialog"] h2'), (each) => each.textContent);
-  expect(sheets).toEqual(['Find the best launch week.', 'Find the best launch week. · research']);
+  expect(sheets).toEqual(['Find the best launch week.', 'Find the best launch week. · Research']);
 });
-test('the human gate keeps a draft across tabs, requires feedback to revise and yields to Stop on a single running step', async () => {
+test('the approval form keeps a draft across tabs, requires feedback to revise and yields to Stop on a single running step', async () => {
   const screen = open();
   screen.show(run('awaiting_gate'));
   expect(button('Stop')).toBeDefined();
-  act(() => button('Revise').click());
-  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('Say what research should change, then redo it.');
+  act(() => button('Request changes').click());
+  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('Say what Research should change, then redo it.');
   expect(screen.actions.resolveGate).not.toHaveBeenCalled();
   const note = dialog()!.querySelector('textarea')!;
   act(() => {
@@ -108,7 +108,7 @@ test('the human gate keeps a draft across tabs, requires feedback to revise and 
   act(() => button('Artifacts').click());
   expect(dialog()?.querySelector('textarea')?.closest('[hidden]')).not.toBeNull();
   act(() => button('Overview').click());
-  await act(async () => button('Revise').click());
+  await act(async () => button('Request changes').click());
   expect(screen.actions.resolveGate).toHaveBeenLastCalledWith(RUN, false, 'Try week 14', true);
   await act(async () => button('Approve').click());
   expect(screen.actions.resolveGate).toHaveBeenLastCalledWith(RUN, true, 'Try week 14');
@@ -129,11 +129,11 @@ test('a step that ran several models lists each lane and opens that lane\'s own 
   const done = run('completed');
   screen.show({ ...done, steps: [{ ...done.steps[0]!, lanes: [lane(0, SESSION, 'opus-5'), lane(1, OTHER, 'sonnet-5')] }] });
   act(() => button('Transcript').click());
-  expect(button('Open research transcript')).toBeUndefined(); // the step row defers to its lanes
-  const rows = Array.from(dialog()!.querySelectorAll('ul[aria-label="research models"] li'), (each) => each.textContent);
+  expect(button('Open Research transcript')).toBeUndefined(); // the step row defers to its lanes
+  const rows = Array.from(dialog()!.querySelectorAll('ul[aria-label="Research models"] li'), (each) => each.textContent);
   expect(rows).toEqual(['Opus 5SucceededTranscript', 'Sonnet 5SucceededTranscript']);
   const before = screen.sent.length;
-  act(() => button('Open sonnet-5 transcript for research').click());
+  act(() => button('Open sonnet-5 transcript for Research').click());
   const opened = JSON.stringify(screen.sent.slice(before));
   expect(opened).toContain(OTHER);
   expect(opened).not.toContain(SESSION);

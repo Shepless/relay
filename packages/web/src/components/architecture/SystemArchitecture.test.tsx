@@ -3,6 +3,7 @@ import type { AuditCitation, AuditConcern, AuditEdge, AuditHead, AuditIssueDetai
 import { act, useState, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
+import { ArchitectureReviewCard } from '../ArchitectureReviewCard';
 import { AuditSummary } from './AuditSummary';
 import { ConcernStrip } from './ConcernStrip';
 import { FindingDetail } from './FindingDetail';
@@ -309,4 +310,46 @@ test('marking a fix requires a reason and a complete commit ID', () => {
   click('Confirm fix');
   expect(finding.onWrite).toHaveBeenCalledWith({ op: 'resolve', id, expected: { snapshot, status: 'open', rev: 3 },
     reason: 'Use one rounding rule', fixRef: other });
+});
+
+test.each([
+  ['isolation_unavailable', 'Sonnet or Opus'],
+  ['model_unavailable', 'Open Subscriptions'],
+] as const)('explains %s for the selected model before a route is available', (reason, guidance) => {
+  const el = render(<AuditSummary head={{ ...head, progress: { ...progress, reason, route: null, model: 'Review model' } }}
+    onWrite={vi.fn()} onSelect={vi.fn()} onDismiss={vi.fn()} />);
+  expect(el.textContent).toContain('Review model');
+  expect(el.textContent).toContain(guidance);
+  expect(el.textContent).toContain('Change model');
+  expect(el.textContent).toContain('Resume');
+});
+
+test('a failed check can be restarted with the current configuration', () => {
+  const onWrite = vi.fn();
+  const el = render(<AuditSummary head={{ ...head, progress: { ...progress, state: 'failed', canResume: false, reason: null } }}
+    projectId="p1" onWrite={onWrite} onSelect={vi.fn()} onDismiss={vi.fn()} />);
+  expect(el.textContent).toContain('Ask Lead to fix');
+  click('Try again');
+  expect(onWrite).toHaveBeenCalledWith({ op: 'run', expectedRev: head.configRev });
+});
+
+test('a model pause keeps its explanation while the head loads and resumes only with the live revision', () => {
+  const onWrite = vi.fn();
+  const paused = { ...progress, state: 'paused', reason: 'model_unavailable', model: 'Review model', route: null } as const;
+  const review = { ...paused, label: 'Paused', endedAt: null };
+  function Card() {
+    const [loaded, setLoaded] = useState(false);
+    return <ArchitectureReviewCard review={review} actions={{
+      open: () => setLoaded(true),
+      ...(loaded && { recovery: { head: { ...head, progress: paused }, onWrite } }),
+    }} />;
+  }
+  const el = render(<Card />);
+  const button = (label: string) => Array.from(el.querySelectorAll('button')).find(b => b.textContent === label);
+  expect(el.textContent).toContain('Review model isn’t signed in or ready');
+  expect(button('Resume')).toBeUndefined();
+  act(() => button('Open Architecture')!.click());
+  expect(el.textContent).toContain('Review model isn’t signed in or ready');
+  act(() => button('Resume')!.click());
+  expect(onWrite).toHaveBeenCalledWith({ op: 'resume', runId, expectedRev: progress.rev });
 });

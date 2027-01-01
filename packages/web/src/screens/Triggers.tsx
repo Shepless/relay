@@ -1,8 +1,8 @@
+import { OwnerSurface } from '../components/relay/OwnerSurface';
 import type { RunId, TriggerId } from '@relay-v3/contract';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   firesText,
-  isTriggerLive,
   lastRunTone,
   TriggerDeleteModal,
   TriggerDetailHeader,
@@ -17,7 +17,7 @@ import {
 import { AUDIT_TITLE, AuditDetail, auditText, REMINDERS_TITLE, RemindersDetail, remindersText, type AuditSchedule, type Reminder } from '../components/ScheduledDetails';
 import { TriggerSheet, useThinkingWorkflows, type Trigger, type TriggerPrefill, type TriggerSave } from '../components/TriggerSheet';
 import { Button, IconButton } from '../components/relay/Button';
-import { Banner, Skeleton } from '../components/relay/Extras';
+import { Skeleton } from '../components/relay/Extras';
 import { Switch } from '../components/relay/Form';
 import { Row, Text } from '../components/relay/Layout';
 import { DrillPage, MobileBody } from '../components/relay/Mobile';
@@ -26,7 +26,7 @@ import { PageHeader } from '../components/relay/Shell';
 import { StatusDot, type StatusTone } from '../components/relay/Status';
 import { DetailHeader, MasterDetail, Rail, RailItem } from '../components/relay/Templates';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { ExitPresence } from '../ui/presence';
@@ -78,9 +78,9 @@ type Sheet = { readonly editing: Trigger | null; readonly prefill: TriggerPrefil
 function useTriggerChanges(projectId: string) {
   const socket = useTransport();
   const [toggling, setToggling] = useState<TriggerId | null>(null);
-  const [toggleError, setToggleError] = useState<string | null>(null);
+  const [toggleError, setToggleError] = useState<{ surface: ReturnType<typeof describeSurface>; retry: () => void } | null>(null);
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<ReturnType<typeof describeSurface> | null>(null);
   const toggle = (trigger: Trigger, enabled: boolean) => {
     setToggling(trigger.triggerId);
     setToggleError(null);
@@ -88,7 +88,7 @@ function useTriggerChanges(projectId: string) {
       () => setToggling(null),
       (failure: unknown) => {
         setToggling(null);
-        setToggleError(`Not changed: ${messageOf(failure)}`);
+        setToggleError({ surface: describeSurface(failure), retry: () => toggle(trigger, enabled) });
       },
     );
   };
@@ -99,7 +99,7 @@ function useTriggerChanges(projectId: string) {
     try {
       return (await socket.call('triggers.save', trigger, projectId)).triggerId;
     } catch (failure) {
-      setSaveError(`Not saved: ${messageOf(failure)}`);
+      setSaveError(describeSurface(failure));
       return null;
     } finally {
       setSaving(false);
@@ -212,7 +212,7 @@ function ProjectTriggersScreen({ projectId, onRetry }: { readonly projectId: str
   return (
     <>
       <TriggersTopHeader phone={phone} listed={listed} showDrill={selection.shown !== undefined || selection.builtin !== undefined} onNew={onNew} />
-      {changes.toggleError !== null && <Banner icon="circle-alert"><span role="alert" className="text-destructive">{changes.toggleError}</span></Banner>}
+      {changes.toggleError !== null && <OwnerSurface variant="banner" projectId={projectId} surface={changes.toggleError.surface} onRetry={changes.toggleError.retry} />}
       {body}
       <SheetHost sheets={sheets} workflows={workflows} changes={changes} />
     </>
@@ -289,8 +289,8 @@ function SelectedTriggerBrowser({ onNew, projectId, listing, selection, phone, w
   const wfTitle = workflowTitle(trigger.workflowSlug);
   const history = useTriggerRuns(projectId, trigger);
   const read = useMarkRead(projectId, trigger);
-  const actions = useTriggerActions(projectId, trigger, history.reload);
-  const live = isTriggerLive(trigger, history.runs);
+  const actions = useTriggerActions(projectId, trigger, history);
+  const { live } = actions;
   const onOpenRun = (runId: RunId) => selection.openRun(trigger.triggerId, runId);
   const onCloseRun = () => selection.closeRun(trigger.triggerId);
   const edit = () => onEdit(trigger);
@@ -299,6 +299,7 @@ function SelectedTriggerBrowser({ onNew, projectId, listing, selection, phone, w
     if (selection.selectedRunId !== null) {
       return (
         <TriggerRunDetail
+          actions={actions}
           projectId={projectId}
           triggerTitle={title}
           runId={selection.selectedRunId}
@@ -340,7 +341,7 @@ function SelectedTriggerBrowser({ onNew, projectId, listing, selection, phone, w
     />
   );
   const drill = selection.selectedRunId === null ? undefined : (
-    <TriggerRunDetail key={selection.selectedRunId} projectId={projectId} triggerTitle={title} runId={selection.selectedRunId} history={history} phone={false} onBack={onCloseRun} />
+    <TriggerRunDetail actions={actions} key={selection.selectedRunId} projectId={projectId} triggerTitle={title} runId={selection.selectedRunId} history={history} phone={false} onBack={onCloseRun} />
   );
   return (
     <>
@@ -433,13 +434,7 @@ function MobileTriggerList({ listing, workflowTitle, changes, selection, lastMob
 function ReadFailure({ message, onRetry }: { readonly message: string; readonly onRetry: () => void }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <EmptyState
-        tone="error"
-        icon="circle-alert"
-        title="Could not read triggers"
-        description={message}
-        action={<Button onClick={onRetry}>Retry</Button>}
-      />
+      <OwnerSurface failure={message} onRetry={onRetry} />
     </div>
   );
 }

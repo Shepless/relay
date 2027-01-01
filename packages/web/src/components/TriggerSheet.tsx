@@ -1,4 +1,5 @@
-import { isValidCron, parseCron, TRIGGER_EVENT_KINDS, type RpcInput, type RpcOutput, type TriggerEventKind } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { isValidCron, parseCron, TRIGGER_EVENT_KINDS, type RenderedSurface, type RpcInput, type RpcOutput, type TriggerEventKind } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group';
@@ -207,7 +208,7 @@ interface TriggerSheetProps {
   /** The thinking workflows a trigger may start. */
   readonly workflows: readonly Workflows[];
   readonly busy: boolean;
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
   readonly onSave: (trigger: TriggerSave) => void;
   readonly onClose: () => void;
 }
@@ -240,7 +241,7 @@ export function TriggerSheet({ editing, prefill = null, workflows, busy, error, 
           <Textarea rows={4} placeholder="What the workflow should look into" value={form.objective} onChange={(event) => form.setObjective(event.currentTarget.value)} />
         </Field>
         <CooldownField value={form.cooldown} onChange={form.setCooldown} />
-        {error !== null && <p role="alert" className="small m-0 break-words text-destructive">{error}</p>}
+        {error !== null && <OwnerSurface variant="inline" surface={error} onRetry={form.valid && !busy ? () => onSave(form.toSave()) : undefined} />}
       </div>
     </Sheet>
   );

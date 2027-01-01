@@ -1,6 +1,7 @@
-import type { ArchitectureAuditWriteInput, AuditHead } from '@relay-v3/contract';
+import { OwnerSurface } from '../relay/OwnerSurface';
+import { renderSurface, type ArchitectureAuditWriteInput, type AuditHead, type AuditProgress } from '@relay-v3/contract';
 import { Button } from '../relay/Button';
-import { isRunning } from './use-audit';
+import { auditActions, isRunning } from './use-audit';
 
 const metrics = [
   ['issues', 'Issues', 'Design problems to fix'],
@@ -10,6 +11,7 @@ const metrics = [
 type Metric = keyof AuditHead['counts'];
 
 interface Props {
+  projectId?: string;
   head: AuditHead;
   selected?: Metric | null;
   onSelect: (metric: Metric) => void;
@@ -20,13 +22,41 @@ interface Props {
 
 const states = {
   queued: 'Waiting to start', scanning: 'Mapping files', planning: 'Planning checks', reviewing: 'Checking code',
-  pausing: 'Pausing', paused: 'Paused partway', failed: 'Check failed', complete: 'Check complete', superseded: 'Earlier check',
+  pausing: 'Pausing', complete: 'Check complete', superseded: 'Earlier check',
 };
 
-function Progress({ head, pending, onWrite }: Props) {
+export function recoveryMessage(p: Pick<AuditProgress, 'checkedAreas' | 'totalAreas'> &
+  Partial<Pick<AuditProgress, 'reason' | 'model' | 'route' | 'message'>> & { state: string }, branch?: string) {
+  const model = p.model ?? p.route?.model;
+  const surface = renderSurface({
+    code: p.reason ? `audit.${p.reason}` : p.state === 'failed' ? 'audit.failed' : 'audit.paused',
+    params: { ...(branch && { branch }), checked: p.checkedAreas, ...(p.totalAreas !== null && { total: p.totalAreas }), ...(model && { model }) },
+    ...(p.message && { detail: p.message }),
+  });
+  const progress = `Checked ${p.checkedAreas}${p.totalAreas !== null ? ' of ' + p.totalAreas : ''} areas`;
+  return { surface, progress };
+}
+
+export function AuditRecovery({ head, projectId, pending, onWrite }: Pick<Props, 'head' | 'projectId' | 'pending' | 'onWrite'>) {
   const p = head.progress;
   if (!p) return null;
-  const control = (op: 'pause' | 'resume' | 'cancel') => {
+  const { onResume: resume, onRunAgain: rerun } = auditActions(head, pending, onWrite);
+  const { surface, progress } = recoveryMessage(p, head.branch);
+  return <>
+    {surface.title !== progress && <p>{progress}</p>}
+    <OwnerSurface variant="banner" {...(projectId && { projectId })} surface={surface}
+      onResume={resume} onRetry={p.canResume ? resume : rerun} onRunAgain={rerun}
+    />
+    {p.canResume && p.mayHaveSpent && <p>Retrying interrupted work may use more model credits.</p>}
+  </>;
+}
+
+function Progress(props: Props) {
+  const { head, pending, onWrite } = props;
+  const p = head.progress;
+  if (!p) return null;
+  if (p.state === 'paused' || p.state === 'failed') return <AuditRecovery {...props} />;
+  const control = (op: 'pause' | 'cancel') => {
     onWrite({ op, runId: p.runId, expectedRev: p.rev });
   };
   return <div className="flex flex-wrap items-center gap-2 rounded-md bg-card px-3 py-2">
@@ -34,13 +64,11 @@ function Progress({ head, pending, onWrite }: Props) {
       {states[p.state]}
       {p.commitSha && ' · ' + p.commitSha.slice(0, 7)} · Checked {p.checkedAreas}{p.totalAreas !== null && ' of ' + p.totalAreas} areas
       {p.message && <p>{p.message}</p>}
-      {p.canResume && p.mayHaveSpent && <p>Retrying interrupted work may use more model credits.</p>}
     </div>
     {isRunning(head) && <>
       <Button disabled={pending || p.state === 'pausing'} onClick={() => control('pause')}>Pause</Button>
       <Button disabled={pending} onClick={() => control('cancel')}>Cancel</Button>
     </>}
-    {p.canResume && <Button variant="primary" disabled={pending || !head.enabled} onClick={() => control('resume')}>Resume</Button>}
   </div>;
 }
 
@@ -61,10 +89,8 @@ function Heading({ head, pending, onWrite }: Props) {
 
 export function AuditSummary(props: Props) {
   const { head, selected, onSelect, onDismiss } = props;
-  return <section className="space-y-2 px-4 py-3 text-xs wrap-anywhere md:text-sm">
-    {head.upgradeNotice && <div className="flex items-center justify-between gap-2 rounded-md bg-secondary p-2">
-      {head.upgradeNotice}<Button variant="ghost" onClick={onDismiss}>Dismiss</Button>
-    </div>}
+  return <section className="min-h-0 overflow-y-auto space-y-2 px-4 py-3 text-xs wrap-anywhere md:text-sm">
+    {head.upgradeNotice && <OwnerSurface variant="inline" surface={{ code: 'audit.schedule_retired' }} onDismiss={onDismiss} />}
     <Heading {...props} />
     {!head.mapRunId && <p>See which modules depend on each other. Opening this screen and enabling it cost nothing. Running a check uses your model allowance.</p>}
     <div className="grid grid-cols-3 divide-x divide-hairline">

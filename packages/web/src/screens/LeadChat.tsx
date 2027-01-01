@@ -1,3 +1,4 @@
+import { useAuditHead } from '../components/architecture/use-audit';
 import { Skeleton } from '../components/relay/Extras';
 import { isId, recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { ShellInbox } from '../layouts/AppShell';
@@ -40,7 +41,7 @@ import { usePendingDiffComments } from '../components/diff/lead-handoff';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
-import type { RelaySocket } from '../transport/ws';
+import type { RelaySocket, ViewValue } from '../transport/ws';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { useReturnedText, type RewoundMessage } from '../components/returned-text';
 import { RpcFailure } from '../transport/rpc';
@@ -143,10 +144,10 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     setRewound({ text });
   }, [thread.known, boxReady, pendingDraft.draft, pendingDraft.consume, slice.close, setRewound]);
   const agent = useWatchedAgent(thread.runningAgents);
-  const playbook = usePlaybookSteps(socket, projectId, stream.items);
+  const playbook = usePlaybookSteps(socket, projectId, stream.items, sessionFor);
   const shownRun = useShownRun(projectId);
   const abTest = useAbTestTrials(socket, projectId, stream.items);
-  const architecture = useArchitectureReview(socket, projectId);
+  const architecture = useArchitectureReview(projectId, stream.items);
   const mentionSource = useMentionSource(socket, projectId);
   const cards = useComposerCards(socket, projectId, fail);
   const workflows = useProjectWorkflows(projectId);
@@ -243,7 +244,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         {!ready || feed.length === 0 ? (
           <LeadEmpty loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={feed} turns={stream.turns} running={running} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} architecture={architecture} jump={messageJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} onAwayChange={setAway} draftScope={draftScope} readOnly={archived} handover={handover} onOpenChat={thread.select} />
+          <ChatFeed retryCompact={compact} key={opened} items={feed} turns={stream.turns} running={running} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} architecture={architecture} jump={messageJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} onAwayChange={setAway} draftScope={draftScope} readOnly={archived} handover={handover} onOpenChat={thread.select} />
         )}
       </WorkspaceSplit>
       {fresh.dialog}
@@ -653,7 +654,9 @@ function useComposerCards(socket: RelaySocket, projectId: string, fail: (failure
     usage,
     stopBtw,
     closeBtw,
-    openBtw: (next: BtwQuestion) => {
+    askBtw: async (sessionId: SessionId, question: string) => {
+      const { btwSessionId } = await socket.call('chat.btw', { sessionId, question }, projectId);
+      const next = { sessionId: btwSessionId, question, parent: sessionId };
       if (answer.answering) stopBtw();
       setBtw(next);
     },
@@ -702,7 +705,7 @@ function ComposerCards({ cards, opened, compact, threadUsage, workflows, abTestP
           onDismiss={cards.closeAbTest}
         />
       )}
-      {cards.btw !== null && <BtwCard key={cards.btw.sessionId} btw={cards.btw} answer={cards.answer} onStop={cards.stopBtw} onDismiss={cards.closeBtw} />}
+      {cards.btw !== null && <BtwCard key={cards.btw.sessionId} btw={cards.btw} answer={cards.answer} onRetry={cards.askBtw} onStop={cards.stopBtw} onDismiss={cards.closeBtw} />}
       {cards.status && <StatusCard {...status} onCompact={opened === null ? null : compact} onDismiss={cards.closeStatus} />}
       {cards.usage && <UsageCard threadUsage={threadUsage} onOpenUsage={openUsageBurn} onDismiss={cards.closeUsage} />}
     </>
@@ -741,6 +744,38 @@ function useAbTestPicker(socket: RelaySocket, projectId: string, sessionFor: () 
   return { loadCandidates, start };
 }
 
+// The notice is clipped. Read the named run even when it has fallen off the recent list.
+async function originalPlaybook(socket: RelaySocket, projectId: string, runId: RunId) {
+  const sub = socket.subscribeView({ name: 'workRail', projectId, runId });
+  try {
+    return await new Promise<NonNullable<ViewValue<'workRail'>['run']>>((resolve, reject) => {
+      const read = () => {
+        const entry = socket.views.get()[sub];
+        if (!entry || entry.status === 'loading') return;
+        clearTimeout(timer);
+        unsubscribe();
+        if (entry.status === 'error') return reject(new Error(entry.message));
+        const { run } = entry.value as ViewValue<'workRail'>;
+        if (run?.runId !== runId) return reject(new Error('The original run is no longer available.'));
+        resolve(run);
+      };
+      const unsubscribe = socket.views.subscribe(read);
+      const timer = setTimeout(() => {
+        unsubscribe();
+        reject(new Error('Loading the original run took too long.'));
+      }, 15_000);
+      read();
+    });
+  } finally {
+    socket.unsubscribeView(sub);
+  }
+}
+
+async function runWorkflow(socket: RelaySocket, projectId: string, sessionFor: SlashRuns['sessionFor'], slug: string, objective: string) {
+  const sessionId = await sessionFor();
+  return socket.call('pipeline.runWorkflow', { slug, objective, sessionId, initiatedBy: 'owner' }, projectId);
+}
+
 interface SlashRuns {
   readonly before: () => void;
   readonly sessionFor: () => Promise<SessionId>;
@@ -772,8 +807,7 @@ function useSlashSource(
     try {
       switch (command.name) {
         case 'workflow': {
-          const sessionId = await runs.sessionFor();
-          await socket.call('pipeline.runWorkflow', { slug: command.slug, objective: withReferences(command.objective, mentions), sessionId, initiatedBy: 'owner' }, projectId);
+          await runWorkflow(socket, projectId, runs.sessionFor, command.slug, withReferences(command.objective, mentions));
           return;
         }
         case 'abtest':
@@ -781,8 +815,7 @@ function useSlashSource(
           return;
         case 'btw': {
           const sessionId = started('/btw asks about its conversation');
-          const { btwSessionId } = await socket.call('chat.btw', { sessionId, question: command.question }, projectId);
-          cards.openBtw({ sessionId: btwSessionId, question: command.question });
+          await cards.askBtw(sessionId, command.question);
           return;
         }
         case 'compact':
@@ -860,12 +893,18 @@ interface OpenedStep {
 }
 
 /** What a chat's Architecture review card can do. */
-function useArchitectureReview(_socket: RelaySocket, projectId: string): ArchitectureReviewActions {
+function useArchitectureReview(projectId: string, items: readonly ChatItem[]): ArchitectureReviewActions {
+  const latest = items.findLast(item => item.kind === 'notice' && item.noticeKind === 'architecture_review');
+  const active = latest?.kind === 'notice' && (latest.state === 'paused' || latest.state === 'failed');
+  const { head, pending, write, error, refresh } = useAuditHead(projectId, active);
   return useMemo(
     () => ({
       open: () => navigate(projectHref(projectId, 'architecture', { mode: 'architecture' })),
+      projectId,
+      ...(active && { failure: error, refresh }),
+      ...(active && head && { recovery: { projectId, head, pending, onWrite: write } }),
     }),
-    [projectId],
+    [projectId, active, head, pending, write, error, refresh],
   );
 }
 
@@ -874,12 +913,23 @@ function useArchitectureReview(_socket: RelaySocket, projectId: string): Archite
  * once the step moves on to another attempt's session (or its card leaves the items shown), it stays as it was opened, a
  * running attempt then read as failed, since only a failed one is retried.
  */
-function usePlaybookSteps(socket: RelaySocket, projectId: string, items: readonly ChatItem[]) {
+function usePlaybookSteps(socket: RelaySocket, projectId: string, items: readonly ChatItem[], sessionFor: SlashRuns['sessionFor']) {
+  const session = useRef(sessionFor);
+  useEffect(() => { session.current = sessionFor; }, [sessionFor]);
   const [opened, setOpened] = useState<OpenedStep | null>(null);
   const actions = useMemo<PlaybookActions>(
     () => ({
       stop: (runId) => socket.call('pipeline.stop', { target: 'run', runId }, projectId),
       resolveGate: (runId, approve, note, revise) => socket.call('pipeline.resolve', playbookGateInput(runId, approve, note, revise), projectId),
+      projectId,
+      runAgain: async ({ runId, triggerId }) => {
+        const sessionForRun = session.current;
+        const original = triggerId === undefined ? await originalPlaybook(socket, projectId, runId) : null;
+        const origin = original ? original.triggerId : triggerId;
+        if (origin) return socket.call('triggers.test', { triggerId: origin }, projectId);
+        if (!original || origin === null) throw new Error('The original trigger is no longer available.');
+        return runWorkflow(socket, projectId, sessionForRun, original.workflowSlug, original.objective);
+      },
       openStep: (run: PlaybookRun, step) => setOpened({ runId: run.runId, title: run.title, step }),
     }),
     [socket, projectId],

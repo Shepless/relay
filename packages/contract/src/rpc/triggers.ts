@@ -1,3 +1,4 @@
+import { PLAYBOOK_FAILURE_CAUSES } from '../pipeline';
 import { COST_SOURCES } from '../pricing';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
 import { count, done, keptRecord, name, none, parallelLane, procedure, runId, sessionId, timestamp, triggerId } from './common';
@@ -97,7 +98,7 @@ const triggerRun = object({
   costSource: oneOf(COST_SOURCES),
   unread: boolean(),
   steps: array(runStep),
-  error: nullable(string()),
+  error: nullable(string()), cause: optional(oneOf(PLAYBOOK_FAILURE_CAUSES)),
   reportPath: nullable(string()),
   reportMarkdown: nullable(string()),
   reportTruncated: boolean(),

@@ -1,4 +1,5 @@
-import type { AuditConcern, AuditHead, AuditIssueDetail } from '@relay-v3/contract';
+import { OwnerSurface } from '../components/relay/OwnerSurface';
+import type { RenderedSurface, AuditConcern, AuditHead, AuditIssueDetail } from '@relay-v3/contract';
 import { useCallback, useMemo, useState } from 'react';
 import { AuditInspector, type AuditRef, type AuditView, type IssueStatus } from '../components/architecture/AuditInspector';
 import { AuditSummary } from '../components/architecture/AuditSummary';
@@ -125,11 +126,12 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
 function Audit({ projectId, place, setParams }: { readonly projectId: string; readonly place: Place; readonly setParams: (updates: Updates) => void }) {
   const audit = useAuditHead(projectId, true);
   const [noticeDismissed, setNoticeDismissed] = useState(false);
-  if (!audit.head || !audit.source) return <Opening error={audit.error} retry={() => void audit.refresh()} />;
+  if (!audit.head || !audit.source) return <Opening projectId={projectId} error={audit.error} retry={() => void audit.refresh()} />;
   const head = noticeDismissed ? { ...audit.head, upgradeNotice: null } : audit.head;
   return (
     <CanvasPage>
       <AuditSummary
+        projectId={projectId}
         head={head}
         selected={metricOf(place)}
         onSelect={(metric) => setParams({ ...UNSELECTED, status: null, show: VIEWS[metric] })}
@@ -137,11 +139,7 @@ function Audit({ projectId, place, setParams }: { readonly projectId: string; re
         onDismiss={() => setNoticeDismissed(true)}
         pending={audit.pending}
       />
-      {audit.error && (
-        <p role="alert" className="mx-4 my-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {audit.error}
-        </p>
-      )}
+      {audit.error && <OwnerSurface variant="banner" surface={audit.error} {...audit.source.recovery} projectId={projectId} onRetry={audit.refresh} />}
       {head.enabled && head.mapRunId
         ? <AuditMap source={audit.source} head={head} pending={audit.pending} onWrite={(action) => void audit.write(action)} place={place} setParams={setParams} />
         : <NoMap enabled={head.enabled} />}
@@ -149,7 +147,7 @@ function Audit({ projectId, place, setParams }: { readonly projectId: string; re
   );
 }
 
-function Opening({ error, retry }: { readonly error: string | null; readonly retry: () => void }) {
+function Opening({ projectId, error, retry }: { readonly projectId: string; readonly error: RenderedSurface | null; readonly retry: () => void }) {
   return (
     <Page>
       {error === null ? (
@@ -160,7 +158,7 @@ function Opening({ error, retry }: { readonly error: string | null; readonly ret
           <Skeleton className="h-72 w-full" />
         </div>
       ) : (
-        <EmptyState icon="triangle-alert" title="Could not load architecture" description={error} action={<Button onClick={retry}>Retry</Button>} />
+        <OwnerSurface surface={error} projectId={projectId} onRetry={retry} />
       )}
     </Page>
   );
@@ -216,7 +214,7 @@ function AuditMap({ source, head, pending, onWrite, place, setParams }: MapProps
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <Concerns list={concerns} selected={concern} onSelect={(id) => select(id === null ? null : { type: 'concern', id })} />
+      <Concerns source={source} list={concerns} selected={concern} onSelect={(id) => select(id === null ? null : { type: 'concern', id })} />
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {scopeId && <ScopeBar source={source} scopeId={scopeId} onScope={openScope} />}
@@ -232,7 +230,7 @@ function AuditMap({ source, head, pending, onWrite, place, setParams }: MapProps
               onFocus={(id) => (id ? select({ type: 'module', id }, { focus: id }) : setParams({ focus: null }))}
               onPort={({ atId, direction }) => select({ type: 'module', id: atId }, { show: direction })}
             />
-          ) : <MapPending error={map.error} retry={map.retry} onReset={() => setParams({ scope: null, focus: null })} />}
+          ) : <MapPending source={source} error={map.error} retry={map.retry} onReset={() => setParams({ scope: null, focus: null })} />}
         </div>
         <aside aria-label="Details" className="min-w-0 border-t border-hairline bg-card lg:w-96 lg:shrink-0 lg:overflow-y-auto lg:border-t-0 lg:border-l">
           <AuditInspector
@@ -261,7 +259,8 @@ function AuditMap({ source, head, pending, onWrite, place, setParams }: MapProps
   );
 }
 
-function Concerns({ list, selected, onSelect }: {
+function Concerns({ source, list, selected, onSelect }: {
+  readonly source: AuditSource;
   readonly list: ReturnType<typeof useAuditList<'concerns'>>;
   readonly selected: AuditConcern | null;
   readonly onSelect: (id: string | null) => void;
@@ -269,14 +268,14 @@ function Concerns({ list, selected, onSelect }: {
   return (
     <>
       <ConcernStrip concerns={list.items} selectedId={selected?.id ?? null} onSelect={(next) => onSelect(next?.id ?? null)} {...(list.more ? { onMore: list.more } : {})} />
-      {list.error && <p role="alert" className="px-4 py-2 text-xs text-destructive">{list.error}</p>}
+      {list.error && <OwnerSurface variant="inline" surface={list.error} projectId={source.projectId} {...source.recovery} onRetry={list.retry} />}
     </>
   );
 }
 
-function MapPending({ error, retry, onReset }: { readonly error: string | null; readonly retry: () => void; readonly onReset: () => void }) {
+function MapPending({ source, error, retry, onReset }: { readonly source: AuditSource; readonly error: RenderedSurface | null; readonly retry: () => void; readonly onReset: () => void }) {
   if (error === null) return <div aria-busy="true" className="p-4"><span role="status" className="sr-only">Loading map…</span><Skeleton className="h-72 w-full" /></div>;
-  return <div role="alert" className="flex flex-wrap items-center gap-2 p-4 text-sm">{error}<Button onClick={retry}>Try again</Button><Button onClick={onReset}>Show the whole map</Button></div>;
+  return <div className="flex flex-wrap items-center gap-2 p-4 text-sm"><OwnerSurface variant="inline" surface={error} projectId={source.projectId} {...source.recovery} onRetry={retry} /><Button onClick={onReset}>Show the whole map</Button></div>;
 }
 
 /** Where the owner is when the map shows the inside of one module. */

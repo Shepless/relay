@@ -1,4 +1,5 @@
-import { splitDetails } from '@relay-v3/contract';
+import { OwnerSurface } from '../relay/OwnerSurface';
+import { PreviewFailure } from './PreviewStates';
 import type { PreviewAdapterKind } from '@relay-v3/contract';
 import { useId, type ComponentProps, type ReactNode } from 'react';
 import { projectHref } from '../../layouts/nav';
@@ -116,10 +117,6 @@ function servicesOf({ config, services }: Status): string | null {
 
 /** What the card says beside the kind of preview: its activity and pin, or why it failed. */
 function Detail({ status, stopping, offline }: { readonly status: Status; readonly stopping: boolean; readonly offline: boolean }) {
-  if (status.state === 'failed') {
-    const why = (status.lastError == null ? null : splitDetails(status.lastError).sentence) ?? (status.lastExitCode == null ? 'The preview failed' : `Exited with code ${status.lastExitCode}`);
-    return <span className="min-w-0 wrap-anywhere text-destructive">{why}</span>;
-  }
   const activity = activityOf(status, stopping, offline);
   if (activity === null && !status.pinned) return null;
   return (
@@ -139,7 +136,7 @@ interface ActionsProps {
   readonly starting: boolean;
   readonly stopping: boolean;
   readonly offline: boolean;
-  readonly onControl: (action: 'start' | 'stop') => void;
+  readonly onControl: (action: 'start' | 'stop' | 'restart') => void;
 }
 
 function OpenAction({ projectId, title, status, stopping, offline }: ActionsProps) {
@@ -195,7 +192,10 @@ export function LauncherCard({ iconUrl, status, error, onRetry, ...actions }: La
         {status ? <StatusLine status={status} stopping={stopping} offline={offline} /> : error === null ? <Skeleton className="h-2.5 w-16" /> : <span className="text-muted-foreground">Unavailable</span>}
         <span className="col-span-2 col-start-2 min-h-[18px] truncate font-mono text-xs leading-[18px] text-muted-foreground">{status ? addressLabel(status) : null}</span>
       </div>
-      <div className={FOOT}>
+      {status?.state === 'failed' ? (
+        <PreviewFailure projectId={actions.projectId} status={status} busy={offline || stopping || actions.starting}
+          onRestart={() => actions.onControl('restart')} />
+      ) : <div className={FOOT}>
         {status ? (
           <>
             <div className={META}>
@@ -205,12 +205,9 @@ export function LauncherCard({ iconUrl, status, error, onRetry, ...actions }: La
             <div className="flex gap-2 @min-[420px]:shrink-0"><Actions {...actions} status={status} /></div>
           </>
         ) : error === null ? <FootSkeleton /> : (
-          <>
-            <div className={META}><span className="wrap-anywhere text-destructive">{error}</span></div>
-            <div className="flex gap-2"><Button icon="rotate-cw" className={ACTION} aria-label={`Try again: ${title}`} onClick={onRetry}>Try again</Button></div>
-          </>
+          <OwnerSurface variant="inline" projectId={actions.projectId} failure={error} onRetry={onRetry} />
         )}
-      </div>
+      </div>}
     </article>
   );
 }

@@ -1,3 +1,4 @@
+import { TurnFailure } from './ChatWork';
 import type { SessionId } from '@relay-v3/contract';
 import { useMemo, type ReactNode } from 'react';
 import { useTransport } from '../transport/react';
@@ -12,6 +13,7 @@ import { IconButton } from './relay/Button';
 
 /** A `/btw` side question asked of Lead: its hidden one-shot session (`chat.btw`) and what was asked. */
 export interface BtwQuestion {
+  readonly parent: SessionId;
   readonly sessionId: SessionId;
   readonly question: string;
 }
@@ -54,6 +56,7 @@ interface BtwCardProps {
   readonly answer: BtwAnswer;
   /** Stops the answer being written (`chat.end` on its session). */
   readonly onStop: () => void;
+  readonly onRetry: (parent: SessionId, question: string) => Promise<void>;
   /** Closes the card, stopping an answer still being written. */
   readonly onDismiss: () => void;
 }
@@ -62,7 +65,7 @@ interface BtwCardProps {
  * Above the composer: Lead's answer to a `/btw` side question, streamed live from its own hidden session and never
  * added to the chat's own context. Dashed so it reads as an aside; folds, and closes with Dismiss or Escape.
  */
-export function BtwCard({ btw, answer, onStop, onDismiss }: BtwCardProps) {
+export function BtwCard({ btw, answer, onStop, onRetry, onDismiss }: BtwCardProps) {
   return (
     <section
       aria-label="Side question"
@@ -100,9 +103,7 @@ export function BtwCard({ btw, answer, onStop, onDismiss }: BtwCardProps) {
               </p>
             ) : null}
             {answer.failure !== null && (
-              <p role="alert" className="caption text-destructive">
-                {answer.failure}
-              </p>
+              <TurnFailure text={answer.failure} onRetry={() => onRetry(btw.parent, btw.question)} />
             )}
           </div>
           <p className="caption text-muted-foreground">Not added to this thread’s context</p>

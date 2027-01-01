@@ -79,8 +79,12 @@ test('each state reads its status, detail and the controls that apply', () => {
   expect(card('idle').textContent).toContain('Local dev server');
   expect(card('idle').textContent).toContain('preview-x.example.test');
   expect(button('Start idle').disabled).toBe(false);
-  expect(card('broken').textContent).toContain('Port 4170 exited with code 1');
-  expect(button('Start broken').disabled).toBe(false);
+  expect(card('broken').textContent).not.toContain('Port 4170 exited with code 1');
+  const recovery = (label: string) => Array.from(card('broken').querySelectorAll('button')).find(b => b.textContent === label)!;
+  act(() => recovery('Restart').click());
+  expect(app.controls().at(-1)).toMatchObject({ projectId: 'broken', call: { input: { action: 'restart' } } });
+  act(() => recovery('Open logs').click());
+  expect(window.location.hash).toBe('#/p/broken/preview?sheet=logs');
   expect(card('hosted').textContent).toContain('External');
   expect(button('Open hosted preview in a new tab').getAttribute('href')).toBe('https://handbook.example.com/');
   expect(card('cli').textContent).toContain('npm run cli');
@@ -99,8 +103,8 @@ test('Start and Stop call preview.control for the project, show as pending, and 
   expect(app.controls().at(-1)).toMatchObject({ projectId: 'idle', call: { input: { action: 'start' } } });
   expect(button('Start idle').getAttribute('aria-busy')).toBe('true');
   await act(async () => app.say({ type: 'rpc.error', callId: app.controls().at(-1)?.callId, error: { code: 'failed', message: 'Port 5173 is already in use.' } }));
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t start idleRelay couldn’t do that. Something went wrong on Relay’s side.');
-  act(() => button('Dismiss').click());
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
+  act(() => button('Dismiss notification').click());
   expect(document.querySelector('[role="alert"]')).toBeNull();
 
   act(() => button('Stop up').click());
