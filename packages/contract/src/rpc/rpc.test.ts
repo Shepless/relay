@@ -544,6 +544,19 @@ test('git.workspace handOff takes an optional review or quick mode, and refuses 
   expect([handOff(), handOff('review'), handOff('quick'), handOff('force')]).toEqual([true, true, true, false]);
 });
 
+test('git.workspace starts with or without a conversation, and hands a prototype to Lead and back', () => {
+  const { input, output } = RPC_CATALOG['git.workspace'];
+  for (const request of [
+    { op: 'start' }, { op: 'start', sessionId: SESSION }, { op: 'start', title: 'Map', prompt: 'Try a map view' },
+    { op: 'handToLead', sessionId: SESSION }, { op: 'handToLead', sessionId: SESSION, note: 'Ready' }, { op: 'unlock', sessionId: SESSION },
+  ]) expect(input.parse(request)).toEqual(request);
+  for (const request of [{ op: 'start', prompt: '' }, { op: 'handToLead' }, { op: 'unlock' }]) expect(input.safeParse(request).ok).toBe(false);
+  for (const answer of [
+    { op: 'start', sessionId: SESSION, path: '/w/p', branch: null }, { op: 'handToLead', lockedAt: 1 }, { op: 'unlock' },
+    { op: 'list', workspaces: [{ sessionId: SESSION, title: 'Map', state: 'handed_to_lead', branch: 'pair/x', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, lockedForLeadAt: 2, discardedAt: null }] },
+  ]) expect(output.parse(answer)).toEqual(answer);
+});
+
 test('git.diff accepts a milestone target and lists milestone worktrees, and the source view names one', () => {
   const { input, output } = RPC_CATALOG['git.diff'];
   const milestoneId = '00000000-0000-4000-8000-000000000001';

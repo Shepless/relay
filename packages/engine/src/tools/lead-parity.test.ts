@@ -199,6 +199,8 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
   'chat.list#includeDone': 'chat list leaves out chats marked done.',
   'chat.end#how=close': 'Closing a chat.',
   'chat.end#how=close.sessionId': 'Closing a chat.',
+  ...Object.fromEntries(['handToLead', 'handToLead.sessionId', 'handToLead.note', 'unlock', 'unlock.sessionId']
+    .map((field) => [`git.workspace#op=${field}`, 'The owner hands a prototype to Lead and unlocks it from its own window.'])),
 };
 
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */
@@ -263,7 +265,7 @@ const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
   'chat.item': { chat: { sessionId: LEAD, handover: { phase: 'idle', incoming: { from: CHAT, itemId: 7, capturedAt: 1, sourceMode: 'fork' } } }, draftRevision: 0 },
   'chat.transcript': { items: [{ id: 7, kind: 'lead_handover', text: 'The brief' }] },
   // the one procedure answers a list for each call: a card only reads the list, and every other answer is unread here
-  'git.workspace': { op: 'list', workspaces: [{ sessionId: CHAT, title: 'Pairing', state: 'working', branch: `pair/${CHAT}`, milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, discardedAt: null }] }, 'chat.inbox': {},
+  'git.workspace': { op: 'list', workspaces: [{ sessionId: CHAT, title: 'Pairing', state: 'working', branch: `pair/${CHAT}`, milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, lockedForLeadAt: null, discardedAt: null }] }, 'chat.inbox': {},
   // one procedure answers each op: a fault is a valid answer to every call, so the tool's reply is what each call proves
   'work.get': { op: 'fault', fault: { code: 'offline', message: 'No network' } }, 'work.act': { op: 'fault', fault: { code: 'conflict', message: 'Changed' } },
   'external.items': { op: 'fault', fault: { code: 'unsupported', message: 'Not yet' } }, 'external.react': { op: 'fault', fault: { code: 'unsupported', message: 'Not yet' } },
@@ -575,7 +577,7 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'workspace',
     calls: () => [
-      ...acts('list', {}), ...acts('start', { sessionId: CHAT, milestoneId: M1, sliceId: S1 }),
+      ...acts('list', {}), ...acts('start', { sessionId: CHAT, milestoneId: M1, sliceId: S1 }, { title: 'Map', prompt: 'Try a map view' }),
       ...acts('diff', { sessionId: CHAT }, { sessionId: CHAT, path: 'a.ts', fullFile: true }),
       ...acts('hand_off', { sessionId: CHAT, title: 'Pair work', intent: 'Finish the pairing', mode: 'review' }), ...acts('discard', { sessionId: CHAT }),
     ],

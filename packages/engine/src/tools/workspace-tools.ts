@@ -12,6 +12,7 @@ export async function workingWorkspaceTitle(procedures: Procedures, args: Args):
   const answer = await procedures['git.workspace']({ op: 'list' });
   const found = answer.op === 'list' ? answer.workspaces.find((each) => each.sessionId === sessionId) : undefined;
   if (!found) throw new Error('This chat has no pairing workspace');
+  if (found.state === 'handed_to_lead') throw new Error('This chat’s workspace is locked while Lead reviews it');
   if (found.state !== 'working') throw new Error(`This chat’s workspace was already ${found.state === 'handed_off' ? 'handed off' : 'discarded'}`);
   return found.title;
 }
@@ -21,10 +22,14 @@ export function workspaceTools(procedures: Procedures): ToolParts {
     workspace: {
       list: () => procedures['git.workspace']({ op: 'list' }),
       start: (args) => {
+        const sessionId = optionalId(args, 'sessionId', 'session');
+        const title = optionalText(args, 'title');
+        const prompt = optionalText(args, 'prompt');
         const milestoneId = optionalId(args, 'milestoneId', 'milestone');
         const sliceId = optionalId(args, 'sliceId', 'slice');
         return procedures['git.workspace']({
-          op: 'start', sessionId: idOf(args, 'sessionId', 'session'),
+          op: 'start', ...(sessionId === undefined ? {} : { sessionId }),
+          ...(title === undefined ? {} : { title }), ...(prompt === undefined ? {} : { prompt }),
           ...(milestoneId === undefined ? {} : { milestoneId }), ...(sliceId === undefined ? {} : { sliceId }),
         });
       },

@@ -197,6 +197,13 @@ test('workspace hand_off takes an optional review or quick mode', () => {
   expect(handOff('force')?.join()).toContain('mode: expected one of review, quick');
 });
 
+test('workspace start launches a new prototype from a title and prompt, and only Lead is told how', () => {
+  expect(issues('workspace', { action: 'start', title: 'Map', prompt: 'Try a map view' })).toBeNull();
+  expect(mcpInstructions({ role: 'lead' })).toMatch(/`workspace` "start"[^]*title and starter prompt/);
+  expect(mcpInstructions({ role: 'chat' })).toContain('In a prototype, edit files');
+  expect(mcpInstructions({ role: 'chat' })).not.toContain('Never edit project files');
+});
+
 test('workflow run takes an optional one-off model held to the step model\'s fields', () => {
   expect(issues('workflow', { action: 'run', slug: 'r', objective: 'Go', model: { runner: 'codex', model: 'gpt-5', effort: 'high' } })).toBeNull();
   expect(issues('workflow', { action: 'run', slug: 'r', objective: 'Go', model: { runner: 'codex', model: 'gpt-5', effort: 'ultra' } })).toEqual(['model.effort: expected one of default, low, medium, high, xhigh, max, got "ultra"']);

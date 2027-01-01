@@ -114,7 +114,7 @@ const pullRow = (number: number) => ({
 
 test('the desktop Worktrees rail item tracks open worktrees and opens the list', async () => {
   const screen = await render();
-  const workspace = { sessionId: id(201), title: 'Update sign-in', state: 'working', branch: 'pair/sign-in', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, discardedAt: null };
+  const workspace = { sessionId: id(201), title: 'Update sign-in', state: 'working', branch: 'pair/sign-in', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, lockedForLeadAt: null, discardedAt: null };
   await screen.show('worktrees', { workspaces: [workspace] });
   expect(railItem('Worktrees').textContent).toContain('1 open');
   await screen.show('worktrees', { workspaces: [{ ...workspace, state: 'discarded', discardedAt: 2 }] });

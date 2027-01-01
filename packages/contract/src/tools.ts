@@ -282,12 +282,12 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
     'Diagnose freely with read-only shell commands (git log, ls, ps, grep, sqlite3 SELECTs, curl of a health check). Have the owner run any other '
       + 'command with `command_run`. `relay_health` reads and repairs Relay\'s own health; `worker_read` inspects the steps of slices, playbooks, A/B tests and releases.',
     ...CHAT_DETAIL,
-    'Stop, revert or settle a slice with `slice_run`; reach other chats with `chat`. Settings, set-up and engineering standards: `project`; System Architecture changes and reviews: `architecture`; how the product runs: `recipe`; the host\'s AI set-up: '
+    'Stop, revert or settle a slice with `slice_run`; reach other chats with `chat`. Launch a Prototype with `workspace` "start", giving a title and starter prompt. Settings, set-up and engineering standards: `project`; System Architecture changes and reviews: `architecture`; how the product runs: `recipe`; the host\'s AI set-up: '
       + '`workflow` and `subscription`; the host\'s integrations and how the project releases: `integration`; remote worker machines: `remote_workers`. Removals and other owner cards only take effect on the owner\'s click.',
   ].join('\n\n'),
   chat: [
     `Relay tools for this chat. ${RELAY_WORDS} Read the roadmap with \`roadmap\`. Ask the owner with \`ask_user\`. `
-      + 'Never edit project files yourself: for one small change, skip the `slice` plan: use `slice_run` "quick".',
+      + 'In a prototype, edit files on its own branch. Anywhere else, leave project files alone: for one small change, use `slice_run` "quick".',
     ...CHAT_DETAIL,
     'For thinking work such as research, run a playbook with `workflow`; list playbooks with `ai_tools` and inspect your own runs with `worker_read`. '
       + 'Read the engineering guides with `files_read`.',

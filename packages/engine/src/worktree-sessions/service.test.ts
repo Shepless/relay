@@ -191,7 +191,7 @@ test('the one workspace procedure and its view list, diff live, start, hand off 
   seedPrimaryLead(conn, LEAD, { title: 'Plan', state: 'open' });
   const { 'git.workspace': act } = worktreeHandlers(conn, service, { conn, repoDir: repo.repo, worktrees, signal: new AbortController().signal });
   const view = worktreesSource(conn);
-  const working = { sessionId: SESSION, title: 'Fix the header', state: 'working', branch: 'pair/fix-the-header', milestoneId: null, sliceId: null, createdAt: expect.any(Number), handedOffAt: null, discardedAt: null };
+  const working = { sessionId: SESSION, title: 'Fix the header', state: 'working', branch: 'pair/fix-the-header', milestoneId: null, sliceId: null, createdAt: expect.any(Number), handedOffAt: null, lockedForLeadAt: null, discardedAt: null };
   let current = view.load();
   expect(current).toEqual({ workspaces: [working] });
   // A change to a conversation the view does not list leaves it alone.

@@ -901,18 +901,19 @@ const ACTION_SETS = {
   },
   workspace: {
     fields: {
-      sessionId: text('The pairing conversation whose workspace this is.'),
+      sessionId: text('The pairing conversation whose workspace this is; leave it out of "start" to open a new one.'),
       milestoneId: text('The milestone the workspace is started for ("start").'),
       sliceId: text('The slice the workspace is started for ("start").'),
       path: text('Only this file\'s changes ("diff"), a path relative to the workspace.'),
       fullFile: bool('With path: include the unchanged context too ("diff").'),
-      title: text('The title the slice is given ("hand_off"); default is the conversation\'s title.'),
+      title: text('The title of a new prototype ("start"), or the title the slice is given ("hand_off", default the conversation\'s title).'),
+      prompt: text('The first message a new prototype is started with ("start").'),
       intent: text('What the slice is for ("hand_off"); default is the conversation\'s title.'),
       mode: choice(['review', 'quick'], 'How the handed-off changes land ("hand_off"): reviewed, or quick-merged.'),
     },
     actions: {
       list: { does: 'Every pairing workspace being worked in, and the newest few handed off or discarded, with their branch and state.' },
-      start: { does: 'Open the pairing workspace of a conversation, on its own branch from the target branch.', needs: ['sessionId'], takes: ['milestoneId', 'sliceId'] },
+      start: { does: 'Open the pairing workspace of a conversation, or a new prototype with a title and starter prompt, on its own branch from the target branch.', takes: ['sessionId', 'milestoneId', 'sliceId', 'title', 'prompt'] },
       diff: { does: 'Read what a workspace has changed so far, committed or not, as parsed hunks (a path reads one file in full).', needs: ['sessionId'], takes: ['path', 'fullFile'] },
       hand_off: { does: 'Ask the owner to hand a workspace to review and merge: its changes are committed and queued as a slice, and the conversation becomes read-only. Refused unless nothing is running or waiting in it.', needs: ['sessionId'], takes: ['title', 'intent', 'mode'] },
       discard: { does: 'Ask the owner to throw a workspace away with everything not handed off (refused once handed off).', needs: ['sessionId'] },

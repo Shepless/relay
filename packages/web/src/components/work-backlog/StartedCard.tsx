@@ -36,6 +36,7 @@ const SHOWN: Readonly<Record<Kind['kind'], { readonly label: string; readonly ic
 
 const WORKSPACE_STATE: Readonly<Record<Workspace['state'], { readonly word: string; readonly tone: StatusTone }>> = {
   working: { word: 'Working', tone: 'building' },
+  handed_to_lead: { word: 'With Lead', tone: 'review' },
   handed_off: { word: 'Handed off', tone: 'review' },
   discarded: { word: 'Discarded', tone: 'archived' },
 };

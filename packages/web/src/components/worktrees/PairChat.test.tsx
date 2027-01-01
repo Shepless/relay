@@ -28,7 +28,7 @@ test.for([
   const link = `${path}&at=4`;
   window.history.replaceState(null, '', fromDiff ? path : link);
   const screen = renderOnWire(<Work projectId="p1" />);
-  await screen.show('worktrees', { workspaces: [{ sessionId, title: 'Update sign-in', state: 'working', branch: 'pair/sign-in', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, discardedAt: null }] });
+  await screen.show('worktrees', { workspaces: [{ sessionId, title: 'Update sign-in', state: 'working', branch: 'pair/sign-in', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, lockedForLeadAt: null, discardedAt: null }] });
   await screen.stream('chat', { items: [], more: false, hasMoreBefore: true });
   if (fromDiff) {
     const diff = Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Diff');

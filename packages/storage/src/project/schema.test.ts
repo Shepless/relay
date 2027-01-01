@@ -99,6 +99,7 @@ test('project.db migrates once, idempotently, into strict tables and one FTS5 in
     { version: 65, name: 'engineering_guardrails' },
     { version: 66, name: 'retire_prose' },
     { version: 67, name: 'system_audit' },
+    { version: 68, name: 'prototype_lead_lock' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);

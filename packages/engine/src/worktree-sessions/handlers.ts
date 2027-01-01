@@ -1,6 +1,6 @@
 // The `git.workspace` procedure and the `worktrees` view: pairing workspaces listed from `project.db`, their live diff read
 // from the checkout, and start, hand-off and discard answered by `WorktreeSessionService`, which holds every safety rule.
-import { isId, type RpcHandlerMap, type RpcOutput } from '@relay-v3/contract';
+import { isId, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { linkedKeyColumn, linkedKeyOf, type SqlConnection } from '@relay-v3/storage';
 import { isDeepStrictEqual } from 'node:util';
 import { readPairDiff, type DiffPlaces } from '../git/diff';
@@ -8,8 +8,10 @@ import type { ViewSource } from '../views/hub';
 import type { WorktreeSessionService } from './service';
 
 type Workspaces = Extract<RpcOutput<'git.workspace'>, { op: 'list' }>['workspaces'];
+type StartInput = Extract<RpcInput<'git.workspace'>, { op: 'start' }>;
+type StartOutput = Extract<RpcOutput<'git.workspace'>, { op: 'start' }>;
 type Listing = { readonly workspaces: Workspaces };
-type Row = Omit<Workspaces[number], 'state' | 'ticket'> & { readonly ticketJson: string | null };
+type Row = Omit<Workspaces[number], 'state' | 'ticket' | 'lockedForLeadAt'> & { readonly ticketJson: string | null };
 
 /** Finished workspaces listed beside the ones being worked in. */
 const FINISHED_LISTED = 20;
@@ -28,7 +30,7 @@ function listWorkspaces(conn: Pick<SqlConnection, 'prepare'>): Listing {
   return {
     workspaces: rows.map(({ ticketJson, ...row }) => {
       const ticket = linkedKeyOf(ticketJson);
-      return { ...row, state: stateOf(row), ...(ticket === undefined ? {} : { ticket }) };
+      return { ...row, lockedForLeadAt: null, state: stateOf(row), ...(ticket === undefined ? {} : { ticket }) };
     }),
   };
 }
@@ -47,19 +49,24 @@ export function worktreesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSourc
   };
 }
 
+async function startWorkspace(service: WorktreeSessionService, input: StartInput): Promise<StartOutput> {
+  const { sessionId, title, prompt, milestoneId, sliceId } = input;
+  if (sessionId === undefined || title !== undefined || prompt !== undefined) throw new Error('Starting a new prototype with a title or prompt is not available yet');
+  const { path, branch } = await service.start(sessionId, {
+    ...(milestoneId === undefined ? {} : { milestoneId }),
+    ...(sliceId === undefined ? {} : { sliceId }),
+  });
+  return { op: 'start', sessionId, path, branch };
+}
+
 export function worktreeHandlers(conn: Pick<SqlConnection, 'prepare'>, service: WorktreeSessionService, places: DiffPlaces): Pick<RpcHandlerMap, 'git.workspace'> {
   return {
     'git.workspace': async (input) => {
       switch (input.op) {
         case 'list':
           return { op: 'list', ...listWorkspaces(conn) };
-        case 'start': {
-          const { path, branch } = await service.start(input.sessionId, {
-            ...(input.milestoneId === undefined ? {} : { milestoneId: input.milestoneId }),
-            ...(input.sliceId === undefined ? {} : { sliceId: input.sliceId }),
-          });
-          return { op: 'start', path, branch };
-        }
+        case 'start':
+          return startWorkspace(service, input);
         case 'diff':
           return { op: 'diff', diff: await readPairDiff(places, service.liveWorkspace(input.sessionId), input.path, input.fullFile) };
         case 'handOff': {
@@ -74,6 +81,9 @@ export function worktreeHandlers(conn: Pick<SqlConnection, 'prepare'>, service: 
         case 'discard':
           await service.discard(input.sessionId);
           return { op: 'discard' };
+        case 'handToLead':
+        case 'unlock':
+          throw new Error('Locking a prototype for Lead is not available yet');
       }
     },
   };
