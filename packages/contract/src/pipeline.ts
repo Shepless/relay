@@ -484,3 +484,43 @@ export function workflowProblemDetails(workflow: WorkflowDefinition): WorkflowPr
 export function workflowProblems(workflow: WorkflowDefinition): string[] {
   return workflowProblemDetails(workflow).map((found) => found.message);
 }
+
+/** What places a dispatch in a step's parallel rounds: `roundKey` ties the lanes that ran side by side, `laneIndex` is its 0-based slot. */
+interface RoundDispatch {
+  readonly runId: string;
+  readonly stepName: string;
+  readonly dispatchId: string;
+  readonly roundKey?: string | null;
+  readonly laneIndex?: number | null;
+}
+
+/** A dispatch's 1-based round of its step, and, only where that round ran side by side, its 1-based lane and the round's lane count. */
+export interface ParallelDispatchMeta {
+  readonly round: number;
+  readonly lane?: number;
+  readonly laneCount?: number;
+}
+
+/**
+ * The one place rounds and lanes are numbered; never guess them from attempt counters. Takes every dispatch of each run's
+ * step, oldest first (a later window would number its rounds from 1), and answers them in the same order. An untagged
+ * dispatch is a round of its own, so its round is its attempt; a crashed lane's fallback shares its round and lane.
+ */
+export function annotateParallelDispatches<T extends RoundDispatch>(dispatches: readonly T[]): (T & ParallelDispatchMeta)[] {
+  const steps = new Map<string, Map<string, { readonly round: number; readonly lanes: Set<number> }>>();
+  const placed = dispatches.map((dispatch) => {
+    const step = JSON.stringify([dispatch.runId, dispatch.stepName]);
+    const rounds = steps.get(step) ?? new Map<string, { readonly round: number; readonly lanes: Set<number> }>();
+    steps.set(step, rounds);
+    const key = dispatch.roundKey ?? dispatch.dispatchId;
+    const round = rounds.get(key) ?? { round: rounds.size + 1, lanes: new Set<number>() };
+    rounds.set(key, round);
+    if (dispatch.roundKey != null && dispatch.laneIndex != null) round.lanes.add(dispatch.laneIndex);
+    return { dispatch, round };
+  });
+  return placed.map(({ dispatch, round: { round, lanes } }) => ({
+    ...dispatch,
+    round,
+    ...(lanes.size > 1 && dispatch.laneIndex != null ? { lane: dispatch.laneIndex + 1, laneCount: lanes.size } : {}),
+  }));
+}

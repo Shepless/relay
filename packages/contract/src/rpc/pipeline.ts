@@ -1,5 +1,5 @@
 import { ABTEST_APPLY_TARGETS, ABTEST_STEPS, abTestCandidate, abTestCard, abTestStart } from '../abtest';
-import { MERGE_PHASES } from '../pipeline';
+import { MERGE_PHASES, REVIEW_VERDICTS } from '../pipeline';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, refine, string } from '../schema';
 import {
   count,
@@ -49,6 +49,12 @@ const stepFields = {
   model: optional(nullable(string())),
   summary: optional(nullable(string())),
   attempt: optional(count),
+  /** The step's 1-based parallel round, and where that round ran side by side its 1-based lane and lane count (`annotateParallelDispatches`). */
+  round: optional(count),
+  lane: optional(count),
+  laneCount: optional(count),
+  /** A review's ruling on this dispatch; null when it gave none. */
+  verdict: optional(nullable(oneOf(REVIEW_VERDICTS))),
   /** The attempt's reasoning effort and what it spent; `partialTelemetry` when some of its turns reported no usage. */
   effort: optional(nullable(string())),
   inputTokens: optional(count),

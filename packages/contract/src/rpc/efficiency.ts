@@ -282,6 +282,10 @@ const waterfallStep = object({
   stepType: name,
   role: nullable(name),
   attempt: count,
+  /** As a run history step's (`annotateParallelDispatches`). */
+  round: optional(count),
+  lane: optional(count),
+  laneCount: optional(count),
   runner: nullable(name),
   model: nullable(name),
   effort: nullable(name),

@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import {
   allowedStepOutputs,
+  annotateParallelDispatches,
   BUILT_IN_WORKFLOW_SLUGS,
   DEFAULT_WORKFLOW_TEMPLATES,
   isModelStepType,
@@ -250,4 +251,30 @@ test('a step may never take one of the engine\'s reserved recovery names, and pr
     { code: 'brief_too_long', step: 'investigate', max: 4000 },
   ]);
   expect(workflowProblemDetails({ ...research, onFailure: 'repair_only' }).find((found) => found.code === 'repair_required')).toMatchObject({ policy: 'repair_only' });
+});
+
+/** Dispatches of one run, oldest first: `[stepName, roundKey, laneIndex]`; `placed` answers each as `[round, lane, laneCount]`. */
+const placed = (...rows: [string, string | null, number | null][]) =>
+  annotateParallelDispatches(rows.map(([stepName, roundKey, laneIndex], i) => ({ runId: 'run', stepName, dispatchId: `d${i}`, roundKey, laneIndex })))
+    .map(({ round, lane, laneCount }) => (lane === undefined ? [round] : [round, lane, laneCount]));
+
+test('single-model attempts and untagged legacy rows number rounds as attempts, without lanes', () => {
+  expect(placed(['build', null, null], ['review', null, null], ['build', null, null], ['review', null, null], ['build', null, null]))
+    .toEqual([[1], [1], [2], [2], [3]]);
+});
+
+test('parallel rounds number by logical round and lanes by slot, across re-reviews, fallbacks and interleaved steps', () => {
+  expect(placed(['review', 'a', 0], ['review', 'a', 1])).toEqual([[1, 1, 2], [1, 2, 2]]);
+  expect(placed(
+    ['review', 'a', 0], ['review', 'a', 1], ['review', 'a', 2], ['review', 'a', 1], // lane 2 crashed: its fallback keeps the slot
+    ['repair', null, null], ['review', 'b', 2], // one dissenter re-reviews
+    ['repair', null, null], ['review', 'c', 0], ['review', 'c', 2],
+  )).toEqual([[1, 1, 3], [1, 2, 3], [1, 3, 3], [1, 2, 3], [1], [2], [2], [3, 1, 2], [3, 3, 2]]);
+  // A lone lane that fell back is still no parallel round.
+  expect(placed(['review', 'a', 0], ['review', 'a', 0])).toEqual([[1], [1]]);
+});
+
+test('each run numbers its own rounds', () => {
+  const rows = ['one', 'two'].map((runId) => ({ runId, stepName: 'build', dispatchId: runId }));
+  expect(annotateParallelDispatches(rows).map((row) => row.round)).toEqual([1, 1]);
 });

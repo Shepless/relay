@@ -228,7 +228,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
         costSource: 'unknown', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, cacheHitRate: null,
       },
       steps: [{
-        dispatchId: 'd1', stepName: 'test', stepType: 'command', role: null, attempt: 1, runner: null, model: null, effort: null, state: 'done', outcome: 'succeeded', verdict: null,
+        dispatchId: 'd1', stepName: 'test', stepType: 'command', role: null, attempt: 1, round: 1, lane: 2, laneCount: 2, runner: null, model: null, effort: null, state: 'done', outcome: 'succeeded', verdict: null,
         failureKind: null, summary: null, costUsd: null, costSource: 'unknown', inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0,
         activeMs: 0, waitMs: 0, createdAt: 1, endedAt: 2,
         checkRuns: [{ checkRunId: 1, command: 'npm test', outcome: 'passed', classification: null, phase: 'merge_retest', durationMs: 3, leaseWaitMs: null, cpuMs: null, peakRssMb: null, peakProcs: null }],

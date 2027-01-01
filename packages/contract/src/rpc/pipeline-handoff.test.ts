@@ -19,3 +19,10 @@ test('pipeline.dispatchHandoff answers a step\'s text, with no kind for one from
   expect(output.parse({ dispatchId: DISPATCH, kind: null, tokens: 0, text: '', fromStep: null }).kind).toBeNull();
   expect(() => output.parse({ dispatchId: DISPATCH, kind: 'plan', tokens: 1, text: 'x' })).toThrow();
 });
+
+test('a run step carries its round, lane and review verdict, each optional', () => {
+  const placed = { round: 2, lane: 1, laneCount: 2, verdict: 'changes_needed' };
+  expect(runs({ ...STEP, ...placed })).toMatchObject(placed);
+  expect(runs({ ...STEP, verdict: null })).toMatchObject({ verdict: null });
+  expect(() => runs({ ...STEP, verdict: 'maybe' })).toThrow();
+});
