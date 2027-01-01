@@ -214,7 +214,7 @@ function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
   const compact = useMediaQuery(BELOW_SM);
   const { releaseId, sliceId } = useDrillParams();
   const scrollingRef = useRef(false);
-  const refresh = <IconButton icon="refresh-cw" label="Refresh" variant="outline" size="md" disabled={loaded.status === 'loading'} onClick={reload} />;
+  const refresh = <IconButton icon="refresh-cw" label="Refresh" variant="outline" size="sm" disabled={loaded.status === 'loading'} onClick={reload} />;
 
   const handleJump = useCallback((id: SectionId) => {
     setActiveSection(id);
