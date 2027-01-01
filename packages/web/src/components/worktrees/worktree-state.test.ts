@@ -55,3 +55,23 @@ test('a new workspace takes the typed name, else a short plain first sentence of
   const long = deriveWorkspaceTitle('Rework the release list so that every entry is sorted by date and grouped by month');
   expect(long).toBe('Rework the release list so that every entry is sorted…');
 });
+
+test.each([
+  '1. Fix the login page\n2. Add tests',
+  '1) Fix the login page',
+  '- Fix the login page\n- Add tests',
+  '* **Fix** the login page',
+  '- [ ] Fix the login page',
+  '## 1. Fix the login page',
+  '**1. Fix the login page**',
+  '**1.** Fix the login page',
+  '1.\nFix the login page',
+])('a prompt written as a list is named after its first item, without the marker: %j', (prompt) => {
+  expect(deriveWorkspaceTitle(prompt)).toBe('Fix the login page');
+});
+
+test('numbers and dashes that are not list markers stay in the derived title', () => {
+  expect(deriveWorkspaceTitle('2.5 second delay on sign-in')).toBe('2.5 second delay on sign-in');
+  expect(deriveWorkspaceTitle('**Fix** the login page')).toBe('Fix the login page');
+  expect(deriveWorkspaceTitle('--verbose prints nothing')).toBe('--verbose prints nothing');
+});

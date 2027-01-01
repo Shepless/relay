@@ -14,10 +14,13 @@ export function workspaceTitle(workspace: Workspace): string {
 /** The longest title the engine keeps (`chat-writes.ts`), so a typed name is never cut without being seen. */
 export const NAME_MAX = 120;
 const DERIVED_MAX = 56;
+/** List markers opening a line, also inside a heading, quote or bold text: the stop in `1.` would otherwise end the first sentence. */
+const LIST_MARKER = /^([ \t>#*_]*)(?:(?:[-*+]|\d+[.)]|\*\*\d+[.)]\*\*)(?:[ \t]+|$)(?:\[[ xX]\][ \t]+)?)+/gm;
 
 /** The owner's name for a new workspace, or a short plain one from the first sentence of what they asked for. */
 export function deriveWorkspaceTitle(prompt: string, explicitName = ''): string {
-  return explicitName.trim() || displaySubject(prompt, 'New worktree', DERIVED_MAX).replace(/(?<!\.)\.$/, '') || 'New worktree';
+  const subject = displaySubject(prompt.replace(LIST_MARKER, '$1'), 'New worktree', DERIVED_MAX);
+  return explicitName.trim() || subject.replace(/(?<!\.)\.$/, '') || 'New worktree';
 }
 
 type Settings = RpcOutput<'release.settings'>;
