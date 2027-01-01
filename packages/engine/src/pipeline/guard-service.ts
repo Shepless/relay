@@ -4,7 +4,7 @@ import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { scheduler } from 'node:timers/promises';
 import { runGitBytes } from '../git/git';
-import { readGuardInput } from '../git/guard-input';
+import { visitGuardChanges } from '../git/guard-input';
 import { createGuardrailEvaluator } from '../guardrails/evaluate';
 
 interface Candidate {
@@ -84,8 +84,6 @@ export async function checkGuardrails(conn: SqlConnection, repoDir: string, cand
     const at = now();
     const { rows, rev } = new OwnersStore(conn).read();
     const basis = { from, to, ownerRev: rev, utcDay: new Date(at).toISOString().slice(0, 10) };
-    const input = await readGuardInput(repoDir, from, to, stop);
-    if (!input.complete) throw new Error(input.reason);
     const modes = await ownerModes(repoDir, candidate, rows, stop);
     function checkDeadline() {
       stop.throwIfAborted();
@@ -95,11 +93,12 @@ export async function checkGuardrails(conn: SqlConnection, repoDir: string, cand
     const { checkChange, findings } = createGuardrailEvaluator(rows, modes, at);
     checkDeadline();
     // Keep each file's token context intact and service queued stops even after the last file.
-    for (const change of input.changes) {
+    const input = await visitGuardChanges(repoDir, from, to, stop, async change => {
       checkChange(change);
       await scheduler.yield();
       checkDeadline();
-    }
+    });
+    if (!input.complete) throw new Error(input.reason);
     const first = findings[0];
     if (!first) return { passed: true, basis } as const;
     return {

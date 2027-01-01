@@ -2,14 +2,13 @@ import { DIFF_LIMITS, type SubsystemOwner } from '@relay-v3/contract';
 import type { OwnersStore } from '@relay-v3/storage';
 import { setImmediate } from 'node:timers/promises';
 import { gitRecords, gitTest, runGit, type GitProject } from '../git/git';
-import { readGuardInput } from '../git/guard-input';
+import { visitGuardChanges, type GuardChange as Change } from '../git/guard-input';
 import { matchSource } from './match';
 import { rulesFor } from './rules';
 
 type Snapshot = ReturnType<OwnersStore['read']>;
 type Rescan = (target: string, owners: readonly SubsystemOwner[], signal: AbortSignal) =>
   Promise<Parameters<OwnersStore['advance']>[3]>;
-type Change = Extract<Awaited<ReturnType<typeof readGuardInput>>, { complete: true }>['changes'][number];
 
 const git = '--no-replace-objects';
 const batchSize = 16;
@@ -42,7 +41,7 @@ function applyChange(rows: Snapshot['rows'], totals: Map<string, Map<string, num
   if (!patterns.length) return;
   const delta = new Map<string, number>();
   function add(side: Change['after'], sign: number) {
-    if (!side?.mode.startsWith('100')) return;
+    if (!side?.mode.startsWith('100') || side.skipped) return;
     if (!side.bytes) throw new Error('Missing target file');
     if (side.bytes.includes(0)) return;
     for (const { pattern } of matchSource(path, side.bytes.toString('utf8'), patterns).occurrences) {
@@ -88,15 +87,15 @@ export async function reconcileOwners(store: OwnersStore, project: Pick<GitProje
   let current = snapshot;
   let from = base;
   for (const commit of commits) {
-    const input = await readGuardInput(repoDir, from, commit, signal);
-    if (!input.complete) {
-      if (input.reason === 'Git check timed out') throw new Error(input.reason);
-      return recoverGap(from);
-    }
-    for (const change of input.changes) {
+    // Totals are only persisted below, after the whole commit was read.
+    const input = await visitGuardChanges(repoDir, from, commit, signal, async change => {
       signal.throwIfAborted();
       applyChange(rows, totals, change);
       await setImmediate();
+    });
+    if (!input.complete) {
+      if (input.reason === 'Git check timed out') throw new Error(input.reason);
+      return recoverGap(from);
     }
     // Each step persists its own low and restart point, even if the next step fails.
     signal.throwIfAborted();

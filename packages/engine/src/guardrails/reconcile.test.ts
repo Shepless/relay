@@ -74,6 +74,16 @@ test('adding and removing calls in tests, fixtures and reserved paths leaves out
   }
 });
 
+test('owner counts stay exact when one landing spans several chunks and holds a large asset', async () => {
+  const { repo, reconcile } = setup();
+  const filler = 'value();\n'.repeat(200_000);
+  const files = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`src/${i}.ts`, `// ${i}\n${filler}`]));
+  const tip = commit(repo, { ...files, 'asset.bin': '\0'.repeat(3 * 1024 * 1024), 'db2/use': 'open()' });
+  expect(await reconcile()).toMatchObject({
+    gap: null, snapshot: { base: tip, rows: [{ counts: [{ current: 1, ceiling: 1 }] }] },
+  });
+});
+
 test('a lost cursor requires a pinned rescan, rejects concurrent edits and reports the gap without raising lows', async () => {
   const { repo, store, initial, reconcile } = setup();
   const cleaned = commit(repo, { 'db2/use': '' });

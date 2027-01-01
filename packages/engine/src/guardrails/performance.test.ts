@@ -98,8 +98,8 @@ async function measure({ repo, conn, scale, store, rev }: ReturnType<typeof work
   console.info('Guardrails (ms)', { platform: process.platform, scale, size, p50, p95, max, lag99, peak });
   expect(lag.count).toBeGreaterThan(0);
   expect(lag99).toBeLessThan(25);
-  // Three history queries plus diff, cat-file and owner tree per check, then diff and cat-file per landing.
-  expect(peak).toBeLessThanOrEqual(3 + 5 * size);
+  // Three history queries plus diff, two cat-files and owner tree per check, then diff and two cat-files per landing.
+  expect(peak).toBeLessThanOrEqual(3 + 7 * size);
   // The lag is only Relay's own when nothing else loads the host, so this file runs alone (BENCH_TESTS).
   // Wall-clock ceilings are generous; peak and p50 ratios enforce scaling.
   expect(p95).toBeLessThanOrEqual(1_000 * size);

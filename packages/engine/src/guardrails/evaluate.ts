@@ -1,9 +1,9 @@
 import type { SubsystemOwner } from '@relay-v3/contract';
-import type { readGuardInput } from '../git/guard-input';
+import type { GuardChange } from '../git/guard-input';
 import { matchSource } from './match';
 import { rulesFor, type Rules } from './rules';
 
-type Input = Extract<Awaited<ReturnType<typeof readGuardInput>>, { complete: true }>;
+type Input = { changes: readonly GuardChange[] };
 type Source = ReturnType<typeof matchSource>;
 type Hit = Source['occurrences'][number];
 type Finding =
@@ -37,8 +37,8 @@ function migration(path: string) {
   return root >= 0 && parts.slice(root + 1).some(part => /^v?\d+(?:[._-]|$)/i.test(part));
 }
 
-function text(side: Input['changes'][number]['after']) {
-  if (!side || !regular(side.mode)) return '';
+function text(side: GuardChange['after']) {
+  if (!side || !regular(side.mode) || side.skipped) return '';
   if (!side.bytes) throw new Error('Missing guardrail input');
   return side.bytes.includes(0) ? '' : side.bytes.toString('utf8');
 }
@@ -183,7 +183,7 @@ function traceMatches(directions: Uint8Array, width: number, radius: number, i: 
   }
 }
 
-function checkOccurrences(next: Source, before: Input['changes'][number]['before'],
+function checkOccurrences(next: Source, before: GuardChange['before'],
   { outside, pure }: ReturnType<typeof rulesFor>, report: (finding: Finding) => void) {
   const { path } = next;
   const previous = before && next.occurrences.some(hit => outside.has(hit.pattern))
@@ -219,7 +219,7 @@ export function createGuardrailEvaluator(owners: readonly SubsystemOwner[],
       if (!present(path, modes)) report({ rule: 'owner', path, job: owner.job });
     }
   }
-  function checkChange({ path, before, after }: Input['changes'][number]) {
+  function checkChange({ path, before, after }: GuardChange) {
     // --no-renames exposes a rename away as a deletion, including binary entries.
     if (before && migration(path)) report({ rule: 'migration', path });
     const source = text(after);

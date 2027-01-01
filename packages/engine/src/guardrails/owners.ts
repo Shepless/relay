@@ -10,7 +10,7 @@ type Proposal = { expectedRev: number; base: string; rows: readonly SubsystemOwn
 type Impact = { id: string; pattern: string; path: string; line: number; column: number };
 
 function missingPaths(rows: readonly SubsystemOwner[], modes: ReadonlyMap<string, string>) {
-  return evaluateGuardrails({ complete: true, changes: [] }, rows, modes, 0)
+  return evaluateGuardrails({ changes: [] }, rows, modes, 0)
     .filter(item => item.rule === 'owner').map(({ job, path }) => ({ job, path }));
 }
 

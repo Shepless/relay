@@ -1,18 +1,23 @@
 import { DIFF_LIMITS } from '@relay-v3/contract';
 import { setImmediate } from 'node:timers/promises';
 import { TextDecoder } from 'node:util';
-import { runGitBytes } from './git';
+import { gitBlobHasNul, runGitBytes } from './git';
 
 const MAX_FIELD_BYTES = 4096;
-const MAX_BATCH_BYTES = 8 * 1024 * 1024;
+const MAX_LISTING_BYTES = 8 * 1024 * 1024;
 const MAX_BLOB_BYTES = 2 * 1024 * 1024;
+/** File contents held at once. Both sides of any one change always fit. */
+const CHUNK_BYTES = 2 * MAX_BLOB_BYTES;
+/** Text formats that hold no source code, so an oversized one needs no source scan. Binary files are detected by content. */
+const NON_CODE = /\.(?:csv|geojson|json|jsonl|lock|log|map|md|ndjson|po|snap|svg|tsv|txt|xml|ya?ml)$/i;
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const GIT_OPTIONS = ['--no-replace-objects', '--no-optional-locks'];
 
 type Entry = { mode: string; oid: string };
-type Side = Entry & { bytes: Buffer | null };
-type Change = { path: string; status: string; before: Side | null; after: Side | null };
-type GuardInput = { complete: true; changes: Change[] } | { complete: false; reason: string };
+/** `skipped` marks a file too large to scan: its path and mode are still checked. */
+type Side = Entry & { bytes: Buffer | null; skipped?: true };
+export type GuardChange = { path: string; status: string; before: Side | null; after: Side | null };
+type RawChange = { path: string; status: string; before: Entry | null; after: Entry | null };
 
 function checkPath(path: string): void {
   if (/^[a-z]:/i.test(path) || path.includes('\\') || path.includes('\0') ||
@@ -29,7 +34,7 @@ function entry(mode: string, oid: string): Entry | null {
 }
 
 async function parseDiff(raw: Buffer, stop: AbortSignal) {
-  const changes = [];
+  const changes: RawChange[] = [];
   const ids = new Set<string>();
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   let offset = 0;
@@ -61,7 +66,23 @@ async function parseDiff(raw: Buffer, stop: AbortSignal) {
   return { changes, ids };
 }
 
-function parseBatch(batch: Buffer, ids: Set<string>): Map<string, Buffer> {
+async function readSizes(cwd: string, ids: Set<string>, stop: AbortSignal): Promise<Map<string, number>> {
+  const sizes = new Map<string, number>();
+  if (!ids.size) return sizes;
+  const raw = await runGitBytes(cwd, [...GIT_OPTIONS, 'cat-file', '--batch-check'], stop, MAX_LISTING_BYTES,
+    [...ids].join('\n') + '\n');
+  const lines = raw.toString('latin1').split('\n');
+  if (lines.pop() !== '' || lines.length !== ids.size) throw new Error('Incomplete Git object listing');
+  let index = 0;
+  for (const oid of ids) {
+    const header = /^([a-f0-9]+) blob (\d+)$/.exec(lines[index++]!);
+    if (!header || header[1] !== oid) throw new Error('Unexpected or missing Git object');
+    sizes.set(oid, Number(header[2]));
+  }
+  return sizes;
+}
+
+function parseBatch(batch: Buffer, ids: Iterable<string>): Map<string, Buffer> {
   const blobs = new Map<string, Buffer>();
   let offset = 0;
   for (const oid of ids) {
@@ -69,15 +90,57 @@ function parseBatch(batch: Buffer, ids: Set<string>): Map<string, Buffer> {
     if (end < 0 || end - offset > 100) throw new Error('Missing Git object header');
     const header = /^([a-f0-9]+) blob (\d+)$/.exec(batch.toString('latin1', offset, end));
     if (!header || header[1] !== oid) throw new Error('Unexpected or missing Git object');
-    const size = Number(header[2]);
-    if (size > MAX_BLOB_BYTES) throw new Error(`A changed file exceeds the check limit of ${MAX_BLOB_BYTES} bytes`);
-    offset = end + 1 + size;
+    offset = end + 1 + Number(header[2]);
     if (batch[offset] !== 10) throw new Error('Truncated Git object');
     blobs.set(oid, batch.subarray(end + 1, offset));
     offset++;
   }
   if (offset !== batch.length) throw new Error('Unexpected trailing Git data');
   return blobs;
+}
+
+const byteLimit = (mode: string) => mode === '120000' ? MAX_FIELD_BYTES : MAX_BLOB_BYTES;
+
+/** Refuse, before reading any contents, a resulting link or source file that is too large to inspect. */
+async function checkSizes(cwd: string, changes: RawChange[], sizes: Map<string, number>, stop: AbortSignal) {
+  for (const { path, after } of changes) {
+    if (!after || after.mode === '160000' || sizes.get(after.oid)! <= byteLimit(after.mode)) continue;
+    if (after.mode === '120000') throw new Error('Unsafe symbolic link size');
+    if (NON_CODE.test(path) || await gitBlobHasNul(cwd, after.oid, stop)) continue;
+    throw new Error(`Source file ${JSON.stringify(path)} exceeds the check limit of ${MAX_BLOB_BYTES} bytes`);
+  }
+}
+
+/** Yield the changes with their contents, holding at most CHUNK_BYTES of blobs at a time. */
+async function* loadChanges(cwd: string, changes: RawChange[], sizes: Map<string, number>, stop: AbortSignal) {
+  // A gitlink names a commit in another repository, and an oversized blob is never loaded.
+  const loadable = (side: Entry) => side.mode !== '160000' && sizes.get(side.oid)! <= byteLimit(side.mode);
+  for (let start = 0, end = 0; start < changes.length; start = end) {
+    const ids = new Set<string>();
+    let bytes = 0;
+    for (; end < changes.length; end++) {
+      const { before, after } = changes[end]!;
+      const added = new Set([before, after].filter(side => side !== null).filter(loadable).map(side => side.oid).filter(oid => !ids.has(oid)));
+      const size = [...added].reduce((sum, oid) => sum + sizes.get(oid)!, 0);
+      if (end > start && bytes + size > CHUNK_BYTES) break;
+      bytes += size;
+      for (const oid of added) ids.add(oid);
+    }
+    // Each object adds a short header line and a newline to Git's output.
+    const blobs = ids.size ? parseBatch(await runGitBytes(cwd, [...GIT_OPTIONS, 'cat-file', '--batch'], stop,
+      bytes + ids.size * 128, [...ids].join('\n') + '\n'), ids) : new Map<string, Buffer>();
+    function materialize(side: Entry | null): Side | null {
+      if (!side) return null;
+      if (side.mode === '160000') return { ...side, bytes: null };
+      if (!loadable(side)) return { ...side, bytes: null, skipped: true };
+      const content = blobs.get(side.oid);
+      if (!content) throw new Error('Missing Git blob');
+      return { ...side, bytes: content };
+    }
+    for (const change of changes.slice(start, end)) {
+      yield { ...change, before: materialize(change.before), after: materialize(change.after) };
+    }
+  }
 }
 
 /** A tree entry proves its parent directories are real. Check each additional component
@@ -100,7 +163,8 @@ function* linkComponents(path: string, bytes: Buffer | null, decoder: TextDecode
   }
 }
 
-async function checkLinks(cwd: string, tree: string, changes: Change[], stop: AbortSignal): Promise<void> {
+async function checkLinks(cwd: string, tree: string, changes: RawChange[], targets: Map<string, Buffer>,
+  stop: AbortSignal): Promise<void> {
   const regular = new Set(changes.filter(c => c.after?.mode.startsWith('100')).map(c => c.path));
   const paths = new Set<string>();
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -110,7 +174,7 @@ async function checkLinks(cwd: string, tree: string, changes: Change[], stop: Ab
     if (after?.mode !== '120000') continue;
     if (++links % 128 === 0) await setImmediate();
     stop.throwIfAborted();
-    for (const component of linkComponents(path, after.bytes, decoder)) {
+    for (const component of linkComponents(path, targets.get(path) ?? null, decoder)) {
       if (regular.has(component) || paths.has(component)) continue;
       argumentBytes += Buffer.byteLength(component) + 1;
       if (argumentBytes > 96 * 1024 || paths.size >= DIFF_LIMITS.maxPaths) throw new Error('Too many link components');
@@ -125,7 +189,7 @@ async function checkTreeComponents(cwd: string, tree: string, paths: Set<string>
 
   // Inspect the pinned tree only. Indirect links and submodule contents are unverified.
   const raw = await runGitBytes(cwd, [...GIT_OPTIONS, '--literal-pathspecs', 'ls-tree', '--full-tree', '-z',
-    tree, '--', ...paths], stop, MAX_BATCH_BYTES);
+    tree, '--', ...paths], stop, MAX_LISTING_BYTES);
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   for (let offset = 0; offset < raw.length;) {
     const end = raw.indexOf(0, offset);
@@ -139,41 +203,42 @@ async function checkTreeComponents(cwd: string, tree: string, paths: Set<string>
   }
 }
 
-/** Compare immutable trees. Disabling rename detection keeps both paths visible to migration and ownership checks. */
-export async function readGuardInput(cwd: string, from: string, to: string, signal: AbortSignal): Promise<GuardInput> {
+/**
+ * Compare immutable trees, passing each change to `visit` with its contents. Disabling rename detection keeps both
+ * paths visible to migration and ownership checks. Only a complete result vouches for what was visited: links are
+ * checked last. Errors thrown by `visit` propagate.
+ */
+export async function visitGuardChanges(cwd: string, from: string, to: string, signal: AbortSignal,
+  visit: (change: GuardChange) => void | Promise<void>): Promise<{ complete: true } | { complete: false; reason: string }> {
   signal.throwIfAborted();
   const deadline = AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs);
   const stop = AbortSignal.any([signal, deadline]);
+  let visitFailure: { error: unknown } | undefined;
   try {
     if (!OBJECT_ID.test(from) || !OBJECT_ID.test(to)) throw new Error('Expected pinned Git object IDs');
     const raw = await runGitBytes(cwd, [...GIT_OPTIONS, 'diff', '--raw', '-z', '--no-abbrev', '--no-renames',
       '--no-textconv', '--no-relative', '--ignore-submodules=none', from, to, '--'], stop, DIFF_LIMITS.maxTotalBytes);
     const { changes, ids } = await parseDiff(raw, stop);
-    const blobs = ids.size ? parseBatch(await runGitBytes(cwd, [...GIT_OPTIONS, 'cat-file', '--batch'], stop,
-      MAX_BATCH_BYTES, [...ids].join('\n') + '\n'), ids) : new Map<string, Buffer>();
-
-    // Bound downstream work even when thousands of paths share one blob.
-    let remaining = MAX_BATCH_BYTES;
-    function materialize(side: Entry | null): Side | null {
-      if (!side) return null;
-      if (side.mode === '160000') return { ...side, bytes: null };
-      const bytes = blobs.get(side.oid);
-      if (!bytes) throw new Error('Missing Git blob');
-      remaining -= bytes.length;
-      if (remaining < 0) throw new Error('Changed files exceed the check budget');
-      return { ...side, bytes };
-    }
-    const result: Change[] = [];
-    for (const change of changes) {
-      if (result.length && result.length % 128 === 0) await setImmediate();
+    const sizes = await readSizes(cwd, ids, stop);
+    await checkSizes(cwd, changes, sizes, stop);
+    const targets = new Map<string, Buffer>();
+    for await (const change of loadChanges(cwd, changes, sizes, stop)) {
       stop.throwIfAborted();
-      result.push({ ...change, before: materialize(change.before), after: materialize(change.after) });
+      // Copied so a link target never keeps its whole chunk in memory.
+      if (change.after?.mode === '120000') targets.set(change.path, Buffer.from(change.after.bytes!));
+      try {
+        await visit(change);
+      } catch (error) {
+        visitFailure = { error };
+        throw error;
+      }
     }
-    await checkLinks(cwd, to, result, stop);
+    await checkLinks(cwd, to, changes, targets, stop);
     stop.throwIfAborted();
-    return { complete: true, changes: result };
+    return { complete: true };
   } catch (error) {
     signal.throwIfAborted();
+    if (visitFailure) throw visitFailure.error;
     return { complete: false, reason: deadline.aborted ? 'Git check timed out' : String(error) };
   }
 }

@@ -320,6 +320,14 @@ async function* offlineStream(cwd: string, args: string[], signal: AbortSignal, 
   }
 }
 
+/** Whether a blob is binary, streamed so that its size never matters to memory. */
+export async function gitBlobHasNul(cwd: string, oid: string, signal: AbortSignal): Promise<boolean> {
+  for await (const chunk of offlineStream(cwd, ['cat-file', 'blob', oid], signal)) {
+    if (chunk.includes(0)) return true;
+  }
+  return false;
+}
+
 async function* recordPages(stream: AsyncIterable<Buffer>) {
   let tail: Buffer = Buffer.alloc(0);
   let rows: string[] = [];

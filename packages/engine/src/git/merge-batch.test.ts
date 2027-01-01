@@ -140,7 +140,7 @@ test.each(['intermediate', 'final', 'oversized'])('batch-merge-guard splits on a
     [{ [migration]: 'original' }], [], ...(position === 'intermediate' ? [[{ c: 'clean' }]] : []),
   );
   sh(builds[1]!.path, 'merge', '--ff-only', 'relay/s1');
-  commit(builds[1]!.path, position === 'oversized' ? { 'large.txt': 'x'.repeat(3 * 1024 * 1024) } : { [migration]: 'edited' });
+  commit(builds[1]!.path, position === 'oversized' ? { 'large.ts': 'x'.repeat(3 * 1024 * 1024) } : { [migration]: 'edited' });
   conn.db.exec("INSERT INTO project_checks (position, command) VALUES (0, 'true')");
   const main = commit(repo.repo, { moved: 'ahead' });
   const retest = vi.fn(async () => ({ passed: true, summary: 'passed' }));

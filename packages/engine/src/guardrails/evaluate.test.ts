@@ -2,9 +2,9 @@ import type { SubsystemOwner } from '@relay-v3/contract';
 import { chmodSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { commit, tempRepo } from '../git/fixture';
-import { readGuardInput } from '../git/guard-input';
-import { evaluateGuardrails } from './evaluate';
+import { commit, guardInput, tempRepo } from '../git/fixture';
+import { visitGuardChanges } from '../git/guard-input';
+import { createGuardrailEvaluator, evaluateGuardrails } from './evaluate';
 
 const midnight = Date.UTC(2028, 1, 29);
 const owner: SubsystemOwner = {
@@ -17,7 +17,7 @@ const tree = new Map([['src', '040000'], ['src/db', '040000'], ['setup', '100755
 
 function check(before: string, after: string, path = 'src/db2/run', now = midnight) {
   const file = (text: string) => ({ mode: '100644', oid: '', bytes: Buffer.from(text) });
-  return evaluateGuardrails({ complete: true, changes: [
+  return evaluateGuardrails({ changes: [
     { path, before: file(before), after: file(after), status: 'M' },
   ] }, [owner], tree, now);
 }
@@ -48,8 +48,8 @@ test('five-rule-eval keeps only surviving outside spans, including repeated call
   const changes = ['one', 'two'].map(path => ({
     path, before: null, status: 'A', after: { mode: '100644', oid: '', bytes: Buffer.from('connect(a);'.repeat(9)) },
   }));
-  expect(evaluateGuardrails({ complete: true, changes: changes.slice(0, 1) }, owners, tree, midnight)).toHaveLength(576);
-  expect(() => evaluateGuardrails({ complete: true, changes }, owners, tree, midnight))
+  expect(evaluateGuardrails({ changes: changes.slice(0, 1) }, owners, tree, midnight)).toHaveLength(576);
+  expect(() => evaluateGuardrails({ changes }, owners, tree, midnight))
     .toThrow('Guardrail findings exceed');
 });
 
@@ -72,7 +72,7 @@ test('one site reaches both rule types once per owner, including overlapping pur
   const rows = [{ ...owner, paths: ['setup'], pureRoots }];
   const after = { mode: '100644', oid: '', bytes: Buffer.from('connect()') };
   const rules = (path: string) => evaluateGuardrails({
-    complete: true, changes: [{ path, status: 'A', before: null, after }],
+    changes: [{ path, status: 'A', before: null, after }],
   }, rows, tree, midnight).map(hit => hit.rule);
   expect(rules('src/db/run')).toEqual(['outside', 'pure']);
   expect(rules('src/db/fixtures/run')).toEqual(['pure']);
@@ -80,7 +80,7 @@ test('one site reaches both rule types once per owner, including overlapping pur
 });
 
 test('each owner needs its exact committed type and real parents even without changes', () => {
-  expect(evaluateGuardrails({ complete: true, changes: [] }, [{ ...owner, paths: ['missing.test.ts'] }], tree, midnight))
+  expect(evaluateGuardrails({ changes: [] }, [{ ...owner, paths: ['missing.test.ts'] }], tree, midnight))
     .toEqual([{ rule: 'owner', job: owner.job, path: 'missing.test.ts' }]);
   for (const [path, mode] of [['setup', null], ['setup', '040000'], ['src/db', '100644'],
     ['src/db', '120000'], ['src', '120000'], ['src', '160000']] as const) {
@@ -88,7 +88,7 @@ test('each owner needs its exact committed type and real parents even without ch
     if (mode) modes.set(path, mode);
     else modes.delete(path);
     modes.set('Setup', '100644');
-    expect(evaluateGuardrails({ complete: true, changes: [] }, [owner], modes, midnight))
+    expect(evaluateGuardrails({ changes: [] }, [owner], modes, midnight))
       .toEqual([{ rule: 'owner', job: owner.job, path: path === 'setup' ? path : 'src/db/' }]);
   }
 });
@@ -124,7 +124,28 @@ test('destination migrations are immutable before text filtering, even without o
   unlinkSync(join(repo, paths[5]!));
   symlinkSync('../shared.txt', join(repo, paths[5]!));
   const candidate = commit(repo, { [paths[0]!]: 'edited', 'docs/001_example': '', 'migrations/index': '', 'migrations/007_new': 'new' });
-  const input = await readGuardInput(repo, destination, candidate, new AbortController().signal);
+  const input = await guardInput(repo, destination, candidate);
   if (!input.complete) throw new Error(input.reason);
   expect(evaluateGuardrails(input, [], new Map(), midnight)).toEqual(paths.sort().map(path => ({ rule: 'migration', path })));
+});
+
+test('a diff over 8 MiB is inspected in chunks, with violations in the last file still caught', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  onTestFinished(cleanup);
+  const from = commit(repo, { 'z/migrations/001_init': 'original' });
+  const filler = 'value();\n'.repeat(200_000);
+  const large = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`src/db/${i}.ts`, `// ${i}\n${filler}`]));
+  const to = commit(repo, { ...large, 'z/migrations/001_init': 'edited',
+    'z/shim.ts': '// compat: remove 2028-02-29', 'src/db/z.ts': 'import "node:fs"' });
+  const { checkChange, findings } = createGuardrailEvaluator([owner], tree, midnight);
+  let bytes = 0;
+  const result = await visitGuardChanges(repo, from, to, new AbortController().signal, change => {
+    bytes += change.after?.bytes?.length ?? 0;
+    checkChange(change);
+  });
+  expect(result).toEqual({ complete: true });
+  expect(bytes).toBeGreaterThan(9 * 1024 * 1024);
+  expect(findings.map(({ rule, path }) => [rule, path])).toEqual([
+    ['pure', 'src/db/z.ts'], ['migration', 'z/migrations/001_init'], ['shim', 'z/shim.ts'],
+  ]);
 });

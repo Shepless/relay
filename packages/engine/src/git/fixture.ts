@@ -5,11 +5,19 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Worktrees } from '../index';
+import { visitGuardChanges, type GuardChange } from './guard-input';
 import type { WorkspaceOptions } from '../execution/setup-runner';
 import { runCommand, type RunCommand } from './github';
 
 
 export const sh = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+/** Every change a guardrail check is shown, collected for a test to look at. */
+export async function guardInput(repo: string, from: string, to: string, signal: AbortSignal = new AbortController().signal) {
+  const changes: GuardChange[] = [];
+  const result = await visitGuardChanges(repo, from, to, signal, (change) => { changes.push(change); });
+  return result.complete ? { ...result, changes } : result;
+}
 
 /** Writes `files` in `dir` and commits them there. */
 export function commit(dir: string, files: Record<string, string>, message = 'change'): string {
