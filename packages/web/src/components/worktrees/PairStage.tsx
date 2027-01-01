@@ -14,6 +14,7 @@ import type { Diff } from '../diff/diff-state';
 import { OwnerSurface } from '../relay/OwnerSurface';
 import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
+import { Icon } from '../relay/Icon';
 import type { Workspace } from './worktree-state';
 
 /** The workspace's live diff: read when opened and again whenever `signal` changes (the chat moved), never while a read is in flight. */
@@ -86,7 +87,7 @@ function useSelectedPane(phone: boolean, showChat: boolean) {
   const [pane, setPane] = useState<Pane>('chat');
   const { params, settings } = useLocation();
   if (phone && pane !== 'chat' && (showChat || (!settings && params.has('at')))) setPane('chat');
-  const selected = !phone && pane === 'chat' ? 'diff' : pane;
+  const selected = !phone && pane === 'chat' ? 'preview' : pane;
   return [selected, setPane] as const;
 }
 
@@ -94,8 +95,12 @@ export function PairStage({ showChat, state, files, changes, chat }: StageProps)
   const phone = useMediaQuery(BELOW_MD);
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const [selected, setPane] = useSelectedPane(phone, showChat);
-  const items = [{ value: 'chat', label: 'Chat' }, { value: 'diff', label: 'Diff', count: files ?? '' }, { value: 'preview', label: 'Preview' }];
-  const tabs = <SegmentedControl aria-label="Show" size={phone ? 'touch' : 'slim'} block={phone}
+  const items = [
+    { value: 'chat', label: <><Icon name="message-square" />Chat</> },
+    { value: 'preview', label: <><Icon name="eye" />Preview</> },
+    { value: 'diff', label: <><Icon name="file-diff" />Diff</>, count: files ?? '' },
+  ];
+  const tabs = <SegmentedControl aria-label="Show" size={phone ? 'touch' : 'slim'} block
     items={phone ? items : items.slice(1)} value={selected} onValueChange={(value) => setPane(value as Pane)} />;
   const stage = <StageContent selected={selected} changes={changes} state={state} toolbar={toolbar} />;
   if (phone) return (
@@ -105,7 +110,7 @@ export function PairStage({ showChat, state, files, changes, chat }: StageProps)
       {selected !== 'chat' && stage}
     </>
   );
-  return <DesktopStage tabs={tabs} setToolbar={setToolbar} chat={chat(true)}>{stage}</DesktopStage>;
+  return <DesktopStage tabs={tabs} setToolbar={setToolbar} showChat={showChat} chat={chat}>{stage}</DesktopStage>;
 }
 
 function StageContent({ selected, changes, state, toolbar }: Omit<StageProps, 'chat' | 'files' | 'showChat'> & {
@@ -118,23 +123,28 @@ function StageContent({ selected, changes, state, toolbar }: Omit<StageProps, 'c
   return <PreviewPane toolbar={toolbar} />;
 }
 
-function DesktopStage({ chat, tabs, setToolbar, children }: {
-  readonly chat: ReactNode;
+function DesktopStage({ chat, showChat, tabs, setToolbar, children }: {
+  readonly chat: StageProps['chat'];
+  /** Something was drafted for the agent, so the chat has to be on screen. */
+  readonly showChat: boolean;
   readonly tabs: ReactNode;
   readonly setToolbar: (element: HTMLDivElement | null) => void;
   readonly children: ReactNode;
 }) {
   const slot = useRightRailSlot();
+  const [expanded, setExpanded] = useState(false);
+  if (expanded && showChat) setExpanded(false);
   const width = useSyncExternalStore(watchViewport, () => window.innerWidth);
   // Reserve room for the chat header after the navigation rail takes its share.
   const available = slot?.parentElement?.clientWidth || width;
-  const maxWidth = Math.max(340, Math.min(Math.floor(width * 0.74), available - 420));
+  const maxWidth = Math.max(340, Math.min(Math.floor(width * 0.8), available - 320));
   const rail = (
     <ResizableSidePane storageKey="relay.workspace.width" minWidth={340} maxWidth={maxWidth} defaultWidth={width * 0.4375}
       ariaLabel="Changes and preview" collapseLabel="Collapse panel" expandLabel="Show panel"
-      header={<div className="@container flex w-full items-center justify-between gap-1 [&_[role=radiogroup]_button]:px-2">{tabs}<div ref={setToolbar} /></div>}>
+      expanded={expanded} onToggleExpand={() => setExpanded(!expanded)}
+      header={<div className="@container flex w-full items-center gap-1"><div className="min-w-0 flex-1 [&_button]:gap-1 [&_button]:px-0.5">{tabs}</div><div ref={setToolbar} /></div>}>
       {children}
     </ResizableSidePane>
   );
-  return <div className="flex min-h-0 flex-1">{chat}{slot ? createPortal(rail, slot) : rail}</div>;
+  return <div className="flex min-h-0 flex-1">{chat(!expanded)}{slot ? createPortal(rail, slot) : rail}</div>;
 }

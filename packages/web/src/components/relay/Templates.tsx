@@ -25,7 +25,8 @@ export function AppShell({ topBar, nav, aside, children, className }: AppShellPr
   return (
     <div className={cn('relative flex min-h-0 overflow-hidden bg-background text-foreground', className)}>
       {nav}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col has-[>header_.floating-header]:relative has-[>header_.floating-header]:[--header-height:--spacing(13)] has-[>header_.floating-header]:max-md:[--header-height:calc(--spacing(11)+env(safe-area-inset-top))]">
+      {/* An expanded side pane in `aside` takes the page's place; the page stays mounted. */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col has-[~*_[data-pane-expanded]]:hidden has-[>header_.floating-header]:relative has-[>header_.floating-header]:[--header-height:--spacing(13)] has-[>header_.floating-header]:max-md:[--header-height:calc(--spacing(11)+env(safe-area-inset-top))]">
         {topBar}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</main>
       </div>
@@ -347,6 +348,9 @@ interface ResizableSidePaneProps {
   readonly expandLabel: string;
   readonly header: ReactNode;
   readonly children: ReactNode;
+  /** Fills the room there is instead of the resized width. The toggle shows when `onToggleExpand` is given. */
+  readonly expanded?: boolean;
+  readonly onToggleExpand?: () => void;
 }
 
 function initialWidth(storageKey: string) {
@@ -360,7 +364,7 @@ function initialWidth(storageKey: string) {
 }
 
 /** A full-height right pane. A reset follows the caller’s default as the viewport changes. */
-export function ResizableSidePane({ storageKey, minWidth, maxWidth, defaultWidth, ariaLabel, collapseLabel, expandLabel, header, children }: ResizableSidePaneProps) {
+export function ResizableSidePane({ storageKey, minWidth, maxWidth, defaultWidth, ariaLabel, collapseLabel, expandLabel, header, children, expanded = false, onToggleExpand }: ResizableSidePaneProps) {
   const [saved, setWidth] = useState(() => initialWidth(storageKey));
   const [collapsed, setCollapsed] = useState(false);
   const clampWidth = (value: number) => Math.max(minWidth, Math.min(maxWidth, Math.round(value)));
@@ -418,14 +422,16 @@ export function ResizableSidePane({ storageKey, minWidth, maxWidth, defaultWidth
     </div>
   );
   return (
-    <aside aria-label={ariaLabel} style={{ width }} className="relative flex min-h-0 shrink-0 flex-col border-l border-hairline bg-background">
+    <aside aria-label={ariaLabel} data-pane-expanded={expanded || undefined} style={expanded ? undefined : { width }}
+      className={cn('relative flex min-h-0 flex-col border-l border-hairline bg-background', expanded ? 'min-w-0 flex-1' : 'shrink-0')}>
       <div className="header-surface gap-2 px-2.5">
         <div className="flex min-w-0 flex-1 items-center">{header}</div>
         <HeaderDivider />
-        <IconButton variant="toolbar" size="sm" icon="panel-right" label={collapseLabel} onClick={() => setCollapsed(true)} />
+        {onToggleExpand && <IconButton variant="toolbar" size="sm" icon={expanded ? 'minimize-2' : 'maximize-2'} label={expanded ? 'Restore split view' : 'Expand panel'} onClick={onToggleExpand} />}
+        <IconButton variant="toolbar" size="sm" icon="panel-right" label={collapseLabel} onClick={() => { if (expanded) onToggleExpand?.(); setCollapsed(true); }} />
       </div>
       {children}
-      {handle}
+      {!expanded && handle}
     </aside>
   );
 }

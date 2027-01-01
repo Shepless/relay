@@ -453,3 +453,59 @@ test('the file viewer hands the line and checkout to the workspace composer', as
     panel.mockRestore();
   }
 });
+
+const byLabel = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+const tabNames = () => Array.from(document.querySelectorAll('aside [role=radio]'), (tab) => tab.textContent);
+
+test('prototype-pane-tabs: the desktop panel opens on Preview, with full-width icon tabs and Diff second', async () => {
+  const screen = await open(workspaceHash);
+  await screen.answer('git.workspace', DIFF);
+  expect(tabNames()).toEqual(['Preview', 'Diff3']);
+  expect(document.querySelectorAll('aside [role=radio] svg')).toHaveLength(2);
+  expect(button('Preview')?.getAttribute('aria-checked')).toBe('true');
+  expect(byLabel('Show')?.className).toContain('w-full');
+});
+
+test('prototype-pane-expand: Expand hides the chat and fills the width, and Restore brings the split back with the draft', async () => {
+  const screen = await openPreview(webPreview);
+  const frame = document.querySelector('iframe');
+  typeMessage('Half an idea');
+  await click(byLabel('Expand panel')!);
+  const pane = document.querySelector<HTMLElement>('aside')!;
+  expect(pane.hasAttribute('data-pane-expanded')).toBe(true);
+  expect(pane.style.width).toBe('');
+  expect(pane.querySelector('[role=separator]')).toBeNull();
+  expect(agentBox().closest('.hidden')).not.toBeNull();
+  await click(byLabel('Restore split view')!);
+  expect(pane.hasAttribute('data-pane-expanded')).toBe(false);
+  expect(pane.querySelector('[role=separator]')).not.toBeNull();
+  expect(agentBox().closest('.hidden')).toBeNull();
+  expect(agentBox().value).toBe('Half an idea');
+  expect(document.querySelector('iframe')).toBe(frame);
+  expect(screen.calls('chat.send')).toEqual([]);
+
+  // collapsing an expanded panel gives the chat back
+  await click(byLabel('Expand panel')!);
+  await click(byLabel('Collapse panel')!);
+  expect(agentBox().closest('.hidden')).toBeNull();
+});
+
+test('prototype-pane-expand: asking the agent to fix from the expanded panel returns to the chat', async () => {
+  await openPreview({ ...consolePreview, state: 'failed', lastExitCode: 2 });
+  await click(byLabel('Expand panel')!);
+  await click(button('Ask agent to fix'));
+  expect(document.querySelector('aside')?.hasAttribute('data-pane-expanded')).toBe(false);
+  expect(agentBox().closest('.hidden')).toBeNull();
+  expect(agentBox().value).toContain('Please help with: Preview stopped running');
+});
+
+test('prototype-pane-wider-drag: the divider goes to 80% of the window while leaving the chat 320px', async () => {
+  const width = window.innerWidth;
+  onTestFinished(() => { window.innerWidth = width; });
+  const max = () => document.querySelector('aside [role=separator]')?.getAttribute('aria-valuemax');
+  window.innerWidth = 2000;
+  await open(workspaceHash);
+  expect(max()).toBe('1600');
+  act(() => { window.innerWidth = 1000; window.dispatchEvent(new Event('resize')); });
+  expect(max()).toBe('680');
+});

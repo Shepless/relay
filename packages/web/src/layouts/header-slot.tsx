@@ -77,7 +77,7 @@ export function useMobileBack(back: MobileBackAction | null): void {
 /** A full-height column after the top bar and page: a screen's right rail portals here so it spans the viewport. Zero width while empty. */
 export function RightRailSlotOutlet() {
   const { setRightRail } = useContext(SlotContext);
-  return <div ref={setRightRail} className="flex min-h-0 shrink-0" />;
+  return <div ref={setRightRail} className="flex min-h-0 shrink-0 has-[[data-pane-expanded]]:min-w-0 has-[[data-pane-expanded]]:flex-1" />;
 }
 
 /** Where a right rail portals into: the outlet's element, or null outside `AppShell` (the rail then renders inline). */

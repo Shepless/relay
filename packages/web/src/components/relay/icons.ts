@@ -1,7 +1,7 @@
 import {
   Activity, AppWindow, Archive, ArrowDown, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowRightLeft, ArrowUp, ArrowUpRight, AtSign, Ban, BookOpen, Bot, Brain, Bug, Check, CheckCheck, ChevronDown,
   ChevronLeft, ChevronRight, ChevronUp, ChevronsUpDown, CircleAlert, CircleCheck, CircleDashed, CirclePause, CirclePlay, ClipboardList, Clock, Code, Code2, Compass, Container,
-  Copy, Download, Ellipsis, Eraser, ExternalLink, Eye, EyeOff, File, FileArchive, FileCode, FilePen, FileText, Film, Flag, FlaskConical, FlaskConicalOff, Folder, Gauge,
+  Copy, Download, Ellipsis, Eraser, ExternalLink, Eye, EyeOff, File, FileArchive, FileCode, FileDiff, FilePen, FileText, Film, Flag, FlaskConical, FlaskConicalOff, Folder, Gauge,
   GitBranch, GitMerge, GitPullRequest, Globe, GripVertical, Hand, House, Image, Inbox, KeyRound, Layers, LayoutTemplate, Lightbulb, ListFilter, ListTree, ListX, LoaderCircle, Mail, Menu,
   MessageCircleQuestion, MessageSquare, MessagesSquare, Minimize2, Minus, Monitor, MonitorOff, MonitorPlay, Music, OctagonX, Package, PackageCheck, Palette,
   PanelRight, Paperclip, PenLine, Pin, Play, Plug, Plus, RefreshCw, Rocket, RotateCcw, RotateCw, Scale, Scan, ScrollText, Search, Server,
@@ -65,6 +65,7 @@ export const ICONS = {
   'file': File,
   'file-archive': FileArchive,
   'file-code': FileCode,
+  'file-diff': FileDiff,
   'file-pen': FilePen,
   'file-text': FileText,
   'film': Film,
