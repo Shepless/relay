@@ -32,6 +32,30 @@ function* moduleSpecifiers(sf) {
 const propertyName = (node) => (ts.isPropertyAccessExpression(node) ? node.name.text
   : ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : null);
 
+const SCOPED_COMPONENT = /^packages\/web\/src\/components\/(?:(?:preview|diff|code)\/|(?:relay\/OwnerSurface|ask-lead)\.tsx$)/;
+const HANDOFF = 'enqueueLeadDraftHandoff';
+
+const referenceName = node => ts.isIdentifier(node) ? node.text : propertyName(node);
+
+function bypassesAgentScope(node) {
+  if (ts.isImportSpecifier(node)) return (node.propertyName ?? node.name).text === HANDOFF;
+  if (!ts.isCallExpression(node)) return false;
+  const callee = ts.skipOuterExpressions(node.expression);
+  if (referenceName(callee) === HANDOFF) return true;
+
+  // Both the wire RPC and direct chat.open syntax must defer recipient selection to agent-scope.
+  const [first, second] = node.arguments;
+  let input;
+  if (first && ts.isStringLiteralLike(first) && first.text === 'chat.open') input = second;
+  else if (propertyName(callee) === 'open' && referenceName(callee.expression) === 'chat') input = first;
+  const options = input && ts.skipOuterExpressions(input);
+  return options && ts.isObjectLiteralExpression(options) && options.properties.some(prop => {
+    if (!ts.isPropertyAssignment(prop) || prop.name.text !== 'kind') return false;
+    const value = ts.skipOuterExpressions(prop.initializer);
+    return ts.isStringLiteralLike(value) && value.text === 'lead';
+  });
+}
+
 const LOG_PRODUCER = /^packages\/engine\/src\/(?:pipeline\/(?:adapters|playbook-runner|fsm)|release\/runner|views\/inbox-(?:waits|results))\.ts$/;
 
 function rawLog(node) {
@@ -57,7 +81,7 @@ function rawKind(node) {
   if (name === 'lastError' || name === 'error' || (name === 'reason' && statusOf(unparen(node.expression)))) return 'raw';
   if (!ts.isCallExpression(node)) return null;
   const callee = unparen(node.expression);
-  const fn = ts.isIdentifier(callee) ? callee.text : propertyName(callee);
+  const fn = referenceName(callee);
   return fn === 'rawTextOf' || fn === 'messageOf' ? 'flattened' : null;
 }
 
@@ -202,7 +226,9 @@ export function boundaryViolations(rel, code, program) {
   }
   const rawDisplay = pkg === 'web' && rel.endsWith('.tsx') && rel !== 'packages/web/src/components/relay/OwnerSurface.tsx' ? surfaceBindings(checked && program.getTypeChecker()) : null;
   const producer = LOG_PRODUCER.test(rel);
+  const scoped = SCOPED_COMPONENT.test(rel) && !isTest(rel);
   const visit = (node) => {
+    if (scoped && bypassesAgentScope(node)) report(node, 'agent-scope');
     const rule = producer && rawLog(node) ? 'engine-raw-log' : syntaxViolation(node, rel, rawDisplay);
     if (rule) report(node, rule);
     ts.forEachChild(node, visit);

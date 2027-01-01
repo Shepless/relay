@@ -293,6 +293,31 @@ test('the syntax guards forbid legacy hold members everywhere, direct slice stat
   assert.deepEqual(boundaryViolations('packages/web/src/fixture.ts', rawAllowed), []);
 });
 
+test('agent-scope keeps shared components from opening or drafting to Primary Lead Chat', () => {
+  const root = 'packages/web/src/components/';
+  const bypass = [
+    "import { enqueueLeadDraftHandoff as draft } from '../lead-draft-handoff';",
+    'enqueueLeadDraftHandoff(projectId, text);',
+    "handoff['enqueueLeadDraftHandoff'](projectId, text);",
+    "socket.call('chat.open', { kind: 'lead' }, projectId);",
+    "client.chat.open({ 'kind': 'lead' as const });",
+  ].join('\n');
+  const valid = [
+    "import { useAgentScope } from '../agent-scope';",
+    'useAgentScope().draftToAgent(text);',
+    "socket.call('chat.open', { kind: 'agent', agent: PAIRING_AGENT }, projectId);",
+    "socket.call('preview.annotate', { sessionId }, projectId);",
+    "// chat.open({ kind: 'lead' })",
+  ].join('\n');
+  for (const file of ['preview/nested/view.tsx', 'diff/actions.ts', 'code/view.tsx', 'relay/OwnerSurface.tsx', 'ask-lead.tsx']) {
+    assert.deepEqual(boundaryViolations(root + file, bypass), [1, 2, 3, 4, 5].map(line => `${line}:agent-scope`), file);
+    assert.deepEqual(boundaryViolations(root + file, valid), [], file);
+  }
+  for (const file of ['agent-scope.tsx', 'preview/view.test.tsx', 'code-editor/view.tsx']) {
+    assert.deepEqual(boundaryViolations(root + file, bypass), [], file);
+  }
+});
+
 test('web error text must reach OwnerSurface before display', () => {
   const path = 'packages/web/src/screens/Example.tsx';
   const bad = [

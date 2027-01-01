@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { CodeFileViewer } from '../code/CodeFileViewer';
-import { AgentScopeProvider } from '../agent-scope';
+import * as stage from './PairStage';
 import { pendingLeadDraft } from '../lead-draft-handoff';
 import { ADAPTER_CAPABILITIES, type SessionId, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
@@ -148,17 +148,35 @@ test('the workspace restores its draft and sends a pasted screenshot with the me
   expect(box.value).toBe('Saved idea');
 });
 
-test('the desktop panel opens the workspace frame, reloads it and collapses', async () => {
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct' });
+const workspaceHash = `#/p/p1/work?worktree=${SESSION}`;
+const target = { path: '/w/pair', branch: workspace().branch };
+const webPreview = {
+  state: 'running', url: 'http://pair.preview.test/', pinned: false, services: [], surface: 'web', adapter: 'web-process',
+  capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities, config: null, target, targets: [{ path: '/main', branch: 'main' }, target],
+};
+const consolePreview = {
+  state: 'stopped', url: null, pinned: false, services: [{ name: 'job', state: 'stopped' }], lastExitCode: 0,
+  surface: 'console', adapter: 'console', capabilities: ADAPTER_CAPABILITIES.console.capabilities,
+  config: { kind: 'console', name: 'job', command: 'npm test' }, target, targets: webPreview.targets,
+};
+
+async function openPreview(status: object) {
+  const screen = await open(workspaceHash, { deliveryMode: 'direct' });
   await screen.answer('git.workspace', DIFF);
   await click(button('Preview'));
-  const target = { path: '/w/pair', branch: workspace().branch };
-  const url = 'http://pair.preview.test/';
-  await screen.show('preview', {
-    state: 'running', url, pinned: false, services: [], surface: 'web', adapter: 'web-process',
-    capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities, config: null, target, targets: [{ path: '/main', branch: 'main' }, target],
-  });
-  expect(document.querySelector('iframe')?.src).toBe(url);
+  await screen.show('preview', status);
+  return screen;
+}
+
+function expectIsolated(screen: ReturnType<typeof renderOnWire>) {
+  expect(screen.calls('chat.open')).toEqual([]);
+  expect(pendingLeadDraft('p1')).toBeNull();
+  expect(window.location.hash).toBe(workspaceHash);
+}
+
+test('the desktop panel opens the workspace frame, reloads it and collapses', async () => {
+  const screen = await openPreview(webPreview);
+  expect(document.querySelector('iframe')?.src).toBe(webPreview.url);
   await click(document.querySelector('aside [aria-label="Reload"]')!);
   expect(screen.calls('preview.control')).toEqual([{ action: 'refresh', sessionId: SESSION }]);
   await click(document.querySelector('[aria-label="Collapse panel"]')!);
@@ -194,15 +212,7 @@ test.each(['stopped', 'running'])('a %s workspace lets the server resolve a diff
 });
 
 test('a successful console run keeps its output and can run again in the same workspace', async () => {
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct' });
-  await screen.answer('git.workspace', DIFF);
-  await click(button('Preview'));
-  const target = { path: '/w/pair', branch: workspace().branch };
-  await screen.show('preview', {
-    state: 'stopped', url: null, pinned: false, services: [{ name: 'job', state: 'stopped' }], lastExitCode: 0,
-    surface: 'console', adapter: 'console', capabilities: ADAPTER_CAPABILITIES.console.capabilities,
-    config: { kind: 'console', name: 'job', command: 'npm test' }, target, targets: [{ path: '/main', branch: 'main' }, target],
-  });
+  const screen = await openPreview(consolePreview);
   expect(screen.calls('preview.control')).toEqual([]);
   await click(document.querySelector('aside [aria-label="Re-run"]')!);
   expect(screen.calls('preview.control')).toEqual([{ action: 'restart', sessionId: SESSION, target }]);
@@ -211,33 +221,60 @@ test('a successful console run keeps its output and can run again in the same wo
 
 test('on a phone, fixing a preview failure returns to Chat and appends to the workspace draft', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
-  const hash = `#/p/p1/work?worktree=${SESSION}`;
-  const screen = await open(hash, { deliveryMode: 'direct' });
-  await screen.answer('git.workspace', DIFF);
-  await click(button('Preview'));
-  await screen.show('preview', {
-    state: 'failed', url: null, pinned: false, services: [], lastExitCode: 2,
-    surface: 'console', adapter: 'console', capabilities: ADAPTER_CAPABILITIES.console.capabilities,
-    config: { kind: 'console', name: 'job', command: 'npm test' }, target: DIFF.diff.worktree, targets: [DIFF.diff.worktree],
-  });
+  const screen = await openPreview({ ...consolePreview, state: 'failed', lastExitCode: 2 });
   await click(button('Ask agent to fix'));
   expect(button('Chat')?.getAttribute('aria-checked')).toBe('true');
   expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')?.value)
     .toContain('Saved idea\nPlease help with: Preview stopped running');
-  expect(window.location.hash).toBe(hash);
-  expect(pendingLeadDraft('p1')).toBeNull();
   expect(screen.calls('chat.send')).toEqual([]);
+  expectIsolated(screen);
+});
+
+test('first-run setup asks the workspace agent directly', async () => {
+  const screen = await openPreview({ ...webPreview, state: 'stopped', url: null, target: null });
+  await click(button('Ask agent to configure'));
+  expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: expect.stringContaining('set up Preview') }]);
+  await screen.answer('chat.send', { ok: true });
+  expectIsolated(screen);
+});
+
+test.each(['web', 'console'])('%s feedback goes to the active workspace', async kind => {
+  const screen = await openPreview(kind === 'web' ? webPreview : consolePreview);
+  if (kind === 'web') {
+    await click(document.querySelector('[aria-label="Annotate"]')!);
+    const capture = document.querySelector('[data-annotate-capture]')!;
+    for (const [type, x] of [['pointerdown', 0], ['pointermove', 50], ['pointerup', 50]] as const) {
+      act(() => void capture.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: x })));
+    }
+    await click(button('Done'));
+  } else {
+    await screen.stream('previewLog', { lines: ['retrying'] });
+    await click(document.querySelector('[role="log"] > div')!);
+  }
+  await click(button('Send to workspace'));
+  const selection = kind === 'web' ? { pins: [{ n: 1 }] } : { lines: ['retrying'] };
+  expect(screen.calls('preview.annotate')).toMatchObject([{ kind, sessionId: SESSION, target: target.branch, ...selection }]);
+  await screen.answer('preview.annotate', { sessionId: SESSION, screenshotPath: null, messageSent: true });
+  expectIsolated(screen);
 });
 
 test('the file viewer hands the line and checkout to the workspace composer', async () => {
-  const drafts: string[] = [];
-  renderOnWire(
-    <AgentScopeProvider kind="workspace" projectId="p1" sessionId={SESSION} targetPath="/w/pair" draftToAgent={text => drafts.push(text)}>
-      <CodeFileViewer path="src/page.ts" line={7} checkout="pair" projectId="p1" preview={false} phone={false}
-        revision={{ ...DIFF.diff, source: 'worktree', commits: [], paths: ['src/page.ts'] }} loadFullFile={async () => undefined} />
-    </AgentScopeProvider>,
-  );
-  await click(button('Ask agent'));
-  expect(drafts).toEqual(['About `src/page.ts:7` in pair: ']);
-  expect(pendingLeadDraft('p1')).toBeNull();
+  // The diff panel has no file viewer entry point. Mount it beside the real panel under WorktreeSession.
+  const { PairStage } = stage;
+  const panel = vi.spyOn(stage, 'PairStage').mockImplementation(props => <>
+    <PairStage {...props} />
+    {props.changes.diff && <CodeFileViewer path="src/page.ts" line={7} checkout="pair" projectId="p1" preview={false} phone={false}
+      revision={props.changes.diff} loadFullFile={async () => undefined} />}
+  </>);
+  try {
+    const screen = await open(workspaceHash, { deliveryMode: 'direct' });
+    await screen.answer('git.workspace', DIFF);
+    await click(button('Ask agent'));
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')?.value)
+      .toContain('Saved idea\nAbout `src/page.ts:7` in pair: ');
+    expect(screen.calls('chat.send')).toEqual([]);
+    expectIsolated(screen);
+  } finally {
+    panel.mockRestore();
+  }
 });
