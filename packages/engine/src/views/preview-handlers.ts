@@ -3,6 +3,7 @@
 // that draws the callouts and the chat that receives them are the engine's alone; only the preview's address comes over the bridge.
 import { ANNOTATE_LIMITS, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
+import { AnnotationMessage } from './chat-writes';
 import { pairingFolder } from '../acp/pairing-place';
 import { assertChatOpenToChange } from './handover-cutover';
 import { saveClientAnnotatedScreenshot, type InspectOptions } from '../visual-qa/preview-inspect';
@@ -100,7 +101,7 @@ export function previewHandlers({ conn, bridge, chat, recordsDir, inspect }: Pre
         text = webMessage(input, branchOf(input.target), live === null ? missing : null);
       } else text = consoleMessage(input, branchOf(input.target));
       const sessionId = input.sessionId ?? (await chat['chat.open']({ kind: 'lead' })).sessionId;
-      await chat['chat.send']({ kind: 'message', sessionId, text, attachments: shot.absolutePath === null ? [] : [shot.absolutePath] });
+      await chat['chat.send'](new AnnotationMessage(sessionId, text, shot.absolutePath === null ? [] : [shot.absolutePath]));
       return { sessionId, screenshotPath: shot.screenshotPath, messageSent: true };
     },
   };

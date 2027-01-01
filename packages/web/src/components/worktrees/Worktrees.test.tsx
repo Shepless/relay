@@ -161,3 +161,47 @@ test('the desktop panel opens the workspace frame, reloads it and collapses', as
   await click(document.querySelector('[aria-label="Collapse panel"]')!);
   expect(document.querySelector('[aria-label="Show panel"]')).not.toBeNull();
 });
+
+test('Enter confirms an input method candidate before a separate Enter sends the draft', async () => {
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct' });
+  await screen.answer('git.workspace', DIFF);
+  const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')!;
+  const enter = (isComposing: boolean) => act(() => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing })));
+  await enter(true);
+  expect(screen.calls('chat.send')).toEqual([]);
+  expect(box.value).toBe('Saved idea');
+  await enter(false);
+  expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: 'Saved idea' }]);
+  await screen.answer('chat.send', { ok: true });
+  expect(box.value).toBe('');
+});
+
+test.each(['stopped', 'running'])('a %s workspace lets the server resolve a different Git path spelling', async (state) => {
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct' });
+  await screen.answer('git.workspace', DIFF);
+  await click(button('Preview'));
+  const target = { path: '/real/w/pair', branch: workspace().branch };
+  await screen.show('preview', {
+    state, url: state === 'running' ? 'http://pair.preview.test/' : null, pinned: false, services: [], surface: 'web', adapter: 'web-process',
+    capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities, config: { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev', port: 'auto', entry: true }], devBridge: true },
+    target: state === 'running' ? target : null, targets: [{ path: '/main', branch: 'main' }, target],
+  });
+  expect(screen.calls('preview.control')).toEqual([{ action: 'start', sessionId: SESSION, target: DIFF.diff.worktree }]);
+  await screen.answer('preview.control', { ok: true });
+});
+
+test('a successful console run keeps its output and can run again in the same workspace', async () => {
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct' });
+  await screen.answer('git.workspace', DIFF);
+  await click(button('Preview'));
+  const target = { path: '/w/pair', branch: workspace().branch };
+  await screen.show('preview', {
+    state: 'stopped', url: null, pinned: false, services: [{ name: 'job', state: 'stopped' }], lastExitCode: 0,
+    surface: 'console', adapter: 'console', capabilities: ADAPTER_CAPABILITIES.console.capabilities,
+    config: { kind: 'console', name: 'job', command: 'npm test' }, target, targets: [{ path: '/main', branch: 'main' }, target],
+  });
+  expect(screen.calls('preview.control')).toEqual([]);
+  await click(document.querySelector('aside [aria-label="Re-run"]')!);
+  expect(screen.calls('preview.control')).toEqual([{ action: 'restart', sessionId: SESSION, target }]);
+  await screen.answer('preview.control', { ok: true });
+});

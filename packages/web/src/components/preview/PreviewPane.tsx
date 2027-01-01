@@ -90,16 +90,17 @@ function ProjectPreview({ onRetry, ...props }: PreviewProps & { readonly onRetry
     return message === null ? <div role="status" aria-label="Reading the preview"><Skeleton className="shimmer h-8" /></div> : <OwnerSurface failure={message} onRetry={retry} />;
   }
   if (sessionId === undefined) return <PreviewScreen {...props} status={status} target={null} />;
-  const target = status.targets.find((entry, index) => index > 0 && entry.path === targetPath);
-  const problem = workspaceProblem(status, target);
+  const problem = workspaceProblem(status);
   if (problem) return <EmptyState size="panel" icon="eye" title="Workspace preview unavailable" description={problem} />;
-  return <PreviewScreen {...props} status={status} target={target ?? null} />;
+  // Git may list a different spelling. Only the server can resolve filesystem aliases.
+  const target = status.targets.find((entry, index) => index > 0 && entry.path === targetPath) ?? { path: targetPath, branch: null };
+  return <PreviewScreen {...props} status={status} target={target} />;
 }
 
-function workspaceProblem(status: Status, target: Status['target'] | undefined) {
+function workspaceProblem(status: Status) {
   if (isFirstRun(status)) return 'Set up Preview for this project first.';
   if (!status.capabilities.worktrees) return 'This preview cannot run worktrees.';
-  return target ? null : 'This worktree is no longer available.';
+  return null;
 }
 
 /** What the header, toolbar and menus share: the preview's status, how it lays out and how it is controlled. */
@@ -286,8 +287,9 @@ function PreviewScreen({ projectId, status, target, sessionId, toolbar }: Previe
   useEffect(() => {
     if (!embedded || started.current) return;
     started.current = true;
-    if (status.state === 'stopped' && !(status.surface === 'console' && hasOutput(status))) control({ action: 'start' });
-    else if (isLive(status.state) && status.target?.path !== target?.path) control({ action: 'restart' });
+    const needsStart = status.state === 'stopped' && !(status.surface === 'console' && hasOutput(status));
+    const checkTarget = isLive(status.state) && status.target?.path !== target?.path;
+    if (needsStart || checkTarget) control({ action: 'start' });
   }, [embedded, status, control, target]);
   const { notice, clearNotice } = useTargetLink(projectId, status, embedded, control);
   // Each sheet mounts only while open: the log follows the project only that long, the form starts from what is saved.
@@ -340,8 +342,14 @@ function WorkspaceHeader({ tools, toolbar, route }: { readonly tools: Tools; rea
       {status.surface === 'web' && <Button variant="toolbar" size="sm" icon="pen-line" aria-label="Annotate" aria-pressed={annotating} disabled={!canAnnotate} onClick={onAnnotate}>
         <span className="@max-[22rem]:sr-only">Annotate</span>
       </Button>}
-      <IconButton variant="toolbar" icon="rotate-ccw" label="Reload" size="sm" disabled={busy || status.state !== 'running'} onClick={() => control({ action: 'refresh' })} />
-      <OpenLink url={url} />
+      {status.surface === 'console' ? (
+        <RerunButton {...tools} variant="toolbar" />
+      ) : (
+        <>
+          <IconButton variant="toolbar" icon="rotate-ccw" label="Reload" size="sm" disabled={busy || status.state !== 'running'} onClick={() => control({ action: 'refresh' })} />
+          <OpenLink url={url} />
+        </>
+      )}
       <LogsButton phone={phone} errors={errors} onClick={onLogs} />
     </div>
   );
@@ -618,6 +626,10 @@ function PhoneLead({ status, busy, control }: Pick<Tools, 'status' | 'busy' | 'c
   );
 }
 
+function RerunButton({ status, busy, control, variant = 'ghost' }: Pick<Tools, 'status' | 'busy' | 'control'> & { variant?: 'ghost' | 'toolbar' }) {
+  return <IconButton variant={variant} icon="rotate-ccw" label="Re-run" size="sm" disabled={busy || status.config === null} onClick={() => control({ action: 'restart' })} />;
+}
+
 function PhoneHeader(tools: Tools) {
   const { status, errors, onLogs, control, busy, onControls, canAnnotate, annotating, onAnnotate } = tools;
   const console = status.surface === 'console';
@@ -627,7 +639,7 @@ function PhoneHeader(tools: Tools) {
       title={<PhoneLead status={status} busy={busy} control={control} />}
       actions={
         <ButtonGroup className="flex-nowrap gap-0.5">
-          {console ? <IconButton icon="rotate-ccw" label="Re-run" size="sm" disabled={busy || status.config === null} onClick={() => control({ action: 'restart' })} /> : null}
+          {console ? <RerunButton {...tools} /> : null}
           {status.surface === 'web' ? <IconButton icon="message-square" label="Feedback" size="sm" aria-pressed={annotating} disabled={!canAnnotate} title={canAnnotate ? 'Feedback' : 'Feedback (preview not running)'} className={cn(annotating && 'bg-tile text-primary')} onClick={onAnnotate} /> : null}
           {showLogs ? <LogsButton phone errors={errors} onClick={onLogs} /> : null}
           <IconButton icon="ellipsis" label="Preview controls" size="sm" onClick={onControls} />

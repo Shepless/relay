@@ -270,6 +270,12 @@ export function wakeDelivery(conn: Conn, queue: ChatQueue, runner: { sent(sessio
   };
 }
 
+/** Internal chat message written from Preview, outside the composer. */
+export class AnnotationMessage {
+  readonly kind = 'message';
+  constructor(readonly sessionId: SessionId, readonly text: string, readonly attachments: string[]) {}
+}
+
 export class ChatWrites {
   constructor(
     private readonly conn: SqlConnection,
@@ -335,7 +341,7 @@ export class ChatWrites {
     const title = input.text.split('\n').map((line) => line.trim()).find((line) => line !== '')?.slice(0, TITLE_CHARS);
     this.conn.transaction(() => {
       this.append(input.sessionId, stored, input.kind === 'steer');
-      this.conn.prepare(CLEAR_DRAFT).run(input.sessionId);
+      if (!(input instanceof AnnotationMessage)) this.conn.prepare(CLEAR_DRAFT).run(input.sessionId);
       if (title !== undefined) this.conn.prepare(AUTO_TITLE).run(title, input.sessionId); // `append` has announced the chat
     });
   }

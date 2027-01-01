@@ -340,6 +340,7 @@ export function Composer({ recipient = 'Lead', placeholder, running, onSend, onS
               onSelect={(event) => caret.move(event.currentTarget.selectionStart)}
               onScroll={(event) => mentions.setScrollTop(event.currentTarget.scrollTop)}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
                 if (commands.onKey(event, pickCommand) || mentions.onKey(event, change) || recall.onKey(event)) return;
                 if (event.key === 'Escape') onEscape?.();
                 if (event.key !== 'Enter' || event.shiftKey) return;

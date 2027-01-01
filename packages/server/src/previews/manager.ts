@@ -778,7 +778,14 @@ export class PreviewManager {
     const config = this.startable(projectId, options);
     const { adapter, target } = await this.chosen(projectId, options, config);
     if (slot !== this.workspaces.get(projectId)) return;
-    const previous = adapterToStop(this.shown.get(projectId), adapter, mode);
+    const shown = this.shown.get(projectId);
+    // Opening a workspace asks for its checkout even when Git spells the path differently.
+    // Compare only after resolving it, so reopening the same live run leaves it intact.
+    if (slot && mode === 'start' && options.target && isActive(slot.state)) {
+      if (shown?.adapter === adapter && shown.target?.path === target?.path) return;
+      mode = 'restart';
+    }
+    const previous = adapterToStop(shown, adapter, mode);
     if (previous) await this.stop(projectId, previous, adapter);
     const startedCommit = await this.commitOf(projectId, adapter, target);
     await this.bindLoopback(projectId, adapter);
@@ -866,6 +873,7 @@ export class PreviewManager {
     const adapter = this.adapterOfKind(config.kind);
     const moving = previous !== undefined && previous.adapter !== adapter;
     const target = options.target === undefined ? (moving ? null : await this.lastTarget(projectId, previous?.target ?? null)) : await this.targetOf(projectId, options.target);
+    if (options.sessionId && options.target && target === null) throw new PreviewError('invalid', 'Choose a worktree other than the main checkout');
     if (target !== null && !adapter.capabilities.worktrees) {
       throw new PreviewError('invalid', `A ${adapter.kind} preview runs the project's own checkout, not another branch or worktree`);
     }
