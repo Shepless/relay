@@ -143,7 +143,24 @@ const NODE_RULES: readonly NodeRule[] = [
   { icon: 'tailwind', framework: 'Tailwind CSS', deps: ['tailwindcss'], role: 'process' },
   { icon: 'typescript', framework: 'TypeScript', deps: ['typescript'], role: 'process' },
 ];
-const SERVE_SCRIPTS = ['dev', 'start', 'serve'] as const;
+/** Scripts named for development, then the ones that may serve either way. */
+const DEV_SCRIPTS = ['dev', 'start:dev'] as const;
+const SERVE_SCRIPTS = ['start', 'serve'] as const;
+/** What a script that reloads on change runs. */
+const HOT_RELOADS = /\b(vite(?!\s+(build|preview))|(next|astro|nuxt) dev|ng serve|tsx watch|nodemon|nest start\b[^&|;]*--watch|node\b[^&|;]*--watch|uvicorn\b[^&|;]*--reload|webpack(-dev-server| serve)|react-scripts start)(?![\w.-])/;
+/** A script with a build step before what it serves. */
+const BUILDS_FIRST = /\bbuild\b[^&;]*(&&|;)/;
+
+/** The script to serve with: a development one, else one that hot reloads, else a plain one; building first, without hot reload after, only when nothing else serves. */
+function serveScript(scripts: Readonly<Record<string, unknown>>): string | undefined {
+  const text = (name: string): string => String(scripts[name]);
+  const hot = (name: string): boolean => name in scripts && HOT_RELOADS.test(text(name));
+  const direct = (name: string): boolean => hot(name) || (name in scripts && !BUILDS_FIRST.test(text(name)));
+  return DEV_SCRIPTS.find(direct)
+    ?? ['watch', ...SERVE_SCRIPTS].find(hot)
+    ?? SERVE_SCRIPTS.find(direct)
+    ?? [...DEV_SCRIPTS, ...SERVE_SCRIPTS].find((name) => name in scripts);
+}
 
 const stringKeys = (value: unknown): string[] => (typeof value === 'object' && value !== null ? Object.keys(value) : []);
 
@@ -175,7 +192,7 @@ async function detectNode(folder: Folder): Promise<Found[]> {
   const rule: NodeRule = NODE_RULES.find((each) => each.deps.some((dep) => deps.has(dep))) ?? (folder.bun ? FALLBACKS.bun : FALLBACKS.node);
   const item = (command: string, role: Role, detail: string, icon: Icon = rule.icon, framework = rule.framework): Found[] =>
     [found(folder, 'package.json', { name, framework, stackIcon: icon, command, port: role === 'console' ? null : 'auto', role, detail }, { runnable: rule.shown !== false })];
-  const script = SERVE_SCRIPTS.find((each) => scripts.has(each));
+  const script = serveScript(Object.fromEntries(Object.entries(pkg.scripts ?? {})));
   const bin = binOf(pkg.bin);
   const cli = (): Found[] => item(`${folder.bun ? 'bun' : 'node'} ${bin}`, 'console', 'bin in package.json', 'terminal', 'CLI');
   if (rule.command !== undefined) return item(rule.command, rule.role, 'Expo web preview on $PORT');
@@ -265,7 +282,7 @@ async function detectPython(folder: Folder): Promise<Found[]> {
   if (folder.files.has('manage.py')) return python('Django', 'django', 'python manage.py runserver 127.0.0.1:$PORT', 'http_entry');
   if (has(text, 'fastapi')) {
     const module = !folder.files.has('main.py') && folder.dirs.has('app') ? 'app.main:app' : 'main:app';
-    return python('FastAPI', 'fastapi', `python -m uvicorn ${module} --host 127.0.0.1 --port $PORT`, 'http_entry');
+    return python('FastAPI', 'fastapi', `python -m uvicorn ${module} --host 127.0.0.1 --port $PORT --reload`, 'http_entry');
   }
   if (has(text, 'flask')) return python('Flask', 'flask', 'python -m flask run --host 127.0.0.1 --port $PORT', 'http_entry');
   return entry === undefined ? [] : python('Python', 'python', `python ${entry}`, 'console');

@@ -335,8 +335,7 @@ test('the Dev Bridge counts only messages from the frame itself at the preview o
   post({ type: 'network', status: 200 });
   expect(find('header').textContent).toContain('/billing');
   expect(control('Logs, 2 console errors').textContent).toContain('2');
-  click(control('Reload'));
-  await screen.answer('preview.control', { ok: true });
+  click(control('Reload page'));
   expect(find('header').textContent).not.toContain('/billing');
   post({ type: 'error', message: 'bad' });
   screen.show(web('running', { url: 'http://p-a.preview.test/', startedAt: 99 }), 2);
@@ -350,7 +349,7 @@ test('the Dev Bridge counts only messages from the frame itself at the preview o
   screen.show(web('running', { url: 'http://p-a.preview.test/', startedAt: 99 }), 4);
   act(() => screen.root.unmount());
 });
-test('target switching, Keep running, start/stop/restart/reload call preview.control; the sheet streams previewLog', async () => {
+test('target switching, Keep running, start/stop/restart call preview.control; the sheet streams previewLog', async () => {
   const screen = renderPreview();
   expect(screen.sent.find((entry) => entry.view)?.view).toEqual({ name: 'preview', projectId: 'p-a' });
   screen.show(web('stopped'), 1);
@@ -370,14 +369,13 @@ test('target switching, Keep running, start/stop/restart/reload call preview.con
   click(menu('Keep running'));
   expect(controls().at(-1)).toEqual({ action: 'pin', pinned: true });
   await screen.answer('preview.control', { ok: true });
-  for (const [run, action] of [[() => click(menu('Restart')), 'restart'], [() => click(control('Reload')), 'refresh'], [() => click(control('Stop')), 'stop']] as const) {
+  for (const [run, action] of [[() => click(menu('Restart')), 'restart'], [() => click(control('Stop')), 'stop']] as const) {
     const shown = find('iframe');
     run();
     expect(controls().at(-1)).toEqual({ action });
     await screen.answer('preview.control', { ok: true });
-    // Only refresh increments reloads immediately; restart waits for server status.startedAt so it never double-remounts.
-    if (action === 'refresh') expect(find('iframe')).not.toBe(shown);
-    else expect(find('iframe')).toBe(shown);
+    // A restart waits for the server's status.startedAt so the frame never remounts twice.
+    expect(find('iframe')).toBe(shown);
   }
   screen.show(web('stopped', { target: FEATURE }), 3);
   click(control('Start'));
@@ -484,8 +482,13 @@ test('MobileControlsSheet at 390px: branch, address, services, actions, Keep run
   click(control('Keep running'));
   expect(controls().at(-1)).toEqual({ action: 'pin', pinned: true });
   await screen.answer('preview.control', { ok: true });
-  click(control('Reload'));
-  expect(controls().at(-1)).toEqual({ action: 'refresh' });
+  const sent = controls().length;
+  click(control('Reload page'));
+  expect(controls()).toHaveLength(sent);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  click(control('Preview controls'));
+  click(control('Restart preview'));
+  expect(controls().at(-1)).toEqual({ action: 'restart' });
   await screen.answer('preview.control', { ok: true });
   click(control('Stop'));
   expect(controls().at(-1)).toEqual({ action: 'stop' });
@@ -509,7 +512,7 @@ test('MobileControlsSheet at 390px: branch, address, services, actions, Keep run
   click(control('Configure'));
   act(() => screen.root.unmount());
 });
-test('web-process: start and restart do not double-remount the iframe or previewLog stream; refresh remounts even when startedAt is unchanged', async () => {
+test('start and restart remount the page and log once; Reload page remounts only the page and sends no control call', async () => {
   const screen = renderPreview();
   const logSubs = () => screen.sent.filter((message) => message.type === 'stream.sub').length;
   screen.show(web('running', { startedAt: 100 }), 1);
@@ -536,11 +539,11 @@ test('web-process: start and restart do not double-remount the iframe or preview
   screen.show(web('running', { startedAt: 300 }), 5);
   const frame3 = find('iframe');
   expect(logSubs()).toBe(4);
-  // Refresh: increments reloads so iframe and previewLog remount even though startedAt stays 300.
-  click(control('Reload'));
-  await screen.answer('preview.control', { ok: true });
+  const calls = screen.calls('preview.control').length;
+  click(control('Reload page'));
   expect(find('iframe')).not.toBe(frame3);
-  expect(logSubs()).toBe(5);
+  expect(logSubs()).toBe(4);
+  expect(screen.calls('preview.control')).toHaveLength(calls);
   act(() => screen.root.unmount());
 });
 test('web-compose: restart, rebuild and start without startedAt reset LogsSheet, Dev Bridge state and annotate session without double-remounting', async () => {
@@ -591,11 +594,10 @@ test('web-compose: restart, rebuild and start without startedAt reset LogsSheet,
   screen.show(compose('running'), 8);
   const frame4 = find('iframe');
   expect(logSubs()).toBe(4);
-  // Refresh: increments reloads so iframe and previewLog remount even without a state transition or startedAt.
-  click(control('Reload'));
-  await screen.answer('preview.control', { ok: true });
+  // Reload page needs no state transition or startedAt.
+  click(control('Reload page'));
   expect(find('iframe')).not.toBe(frame4);
-  expect(logSubs()).toBe(5);
+  expect(logSubs()).toBe(4);
   act(() => screen.root.unmount());
 });
 const within = (root: HTMLElement, label: string) => {
@@ -613,7 +615,7 @@ test('Fullscreen fills the window around the same frame, keeps the page tools an
   expect(stage.getAttribute('aria-label')).toBe('Fullscreen preview');
   expect(find('iframe')).toBe(frame);
   const names = Array.from(stage.querySelectorAll('button, a')).map((each) => each.getAttribute('aria-label') ?? each.textContent.trim());
-  for (const label of ['Reload', 'Feedback', 'Logs', 'Open in new tab', 'Exit fullscreen']) expect(names).toContain(label);
+  for (const label of ['Reload page', 'Feedback', 'Logs', 'Open in new tab', 'Exit fullscreen']) expect(names).toContain(label);
   expect(stage.querySelector('[role="radiogroup"], [role="group"]')).not.toBeNull();
   // annotating works from the bar and Escape leaves fullscreen first, not the annotate session
   click(within(stage, 'Feedback'));
@@ -624,8 +626,7 @@ test('Fullscreen fills the window around the same frame, keeps the page tools an
   expect(find('iframe')).toBe(frame);
   // in-place Reload keeps fullscreen open, whereas stopping or failing clears fullscreen so a later restart does not snap back
   click(menu('Fullscreen'));
-  click(within(find('[role="dialog"]'), 'Reload'));
-  await screen.answer('preview.control', { ok: true });
+  click(within(find('[role="dialog"]'), 'Reload page'));
   expect(find('[role="dialog"]').getAttribute('aria-label')).toBe('Fullscreen preview');
   screen.show(web('stopped'), 2);
   expect(document.querySelector('[role="dialog"]')).toBeNull();

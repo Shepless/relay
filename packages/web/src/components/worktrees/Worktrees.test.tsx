@@ -304,10 +304,14 @@ function expectIsolated(screen: ReturnType<typeof renderOnWire>, navigate: Retur
 }
 
 test('the desktop panel opens the workspace frame, reloads it and collapses', async () => {
-  const screen = await openPreview(webPreview);
+  const screen = await openPreview({ ...webPreview, config: { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev', port: 'auto' }] } });
   expect(document.querySelector('iframe')?.src).toBe(webPreview.url);
-  await click(document.querySelector('aside [aria-label="Reload"]')!);
-  expect(screen.calls('preview.control')).toEqual([{ action: 'refresh', sessionId: SESSION }]);
+  const frame = document.querySelector('iframe');
+  await click(document.querySelector('aside [aria-label="Reload page"]')!);
+  expect(document.querySelector('iframe')).not.toBe(frame);
+  expect(screen.calls('preview.control')).toEqual([]);
+  await click(document.querySelector('aside [aria-label="Restart preview"]')!);
+  expect(screen.calls('preview.control')).toEqual([{ action: 'restart', sessionId: SESSION, target }]);
   await click(document.querySelector('[aria-label="Collapse panel"]')!);
   expect(document.querySelector('[aria-label="Show panel"]')).not.toBeNull();
 });

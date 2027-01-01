@@ -43,23 +43,20 @@ export function PreviewPane(props: Partial<PreviewProps>) {
   return <ProjectPreview key={`${projectId}#${sessionId ?? ''}#${targetPath ?? ''}#${attempt}`} {...props} projectId={projectId} onRetry={() => setAttempt((count) => count + 1)} />;
 }
 
-/** Control actions that renew the page without necessarily changing `status.startedAt` (e.g. Compose/external refresh). */
-const RELOADS: ReadonlySet<Control['action']> = new Set(['refresh']);
-
 /** One control call in flight; several may overlap, so each is removed by its own entry when it settles. */
 interface Pending {
   readonly action: Control['action'];
 }
 
 /**
- * The preview's control calls: what is in flight (calls may overlap), the last failure, how many times the page shown
- * was renewed by a refresh, and how many times the output was cleared.
+ * The preview's control calls: what is in flight (calls may overlap), the last failure, and how many times the output
+ * was cleared.
  */
 function usePreviewControl(projectId: string, target: Status['target']) {
   const { sessionId } = useAgentScope(projectId);
   const socket = useTransport();
   const [pending, setPending] = useState<readonly Pending[]>([]);
-  const [counts, setCounts] = useState({ reloads: 0, clears: 0 });
+  const [clears, setClears] = useState(0);
   const [error, setError] = useState<{ surface: ReturnType<typeof describeSurface>; input: Control } | null>(null);
   const control = useCallback(
     (input: Control) => {
@@ -71,14 +68,14 @@ function usePreviewControl(projectId: string, target: Status['target']) {
           ...input, sessionId,
           ...((input.action === 'start' || input.action === 'restart') && target ? { target } : {}),
         }, projectId)
-        .then(() => setCounts((now) => (RELOADS.has(input.action) ? { ...now, reloads: now.reloads + 1 } : input.action === 'clearLogs' ? { ...now, clears: now.clears + 1 } : now)))
+        .then(() => setClears((now) => (input.action === 'clearLogs' ? now + 1 : now)))
         .catch((failure: unknown) => setError({ surface: describeSurface(failure), input }))
         .finally(() => setPending((now) => now.filter((each) => each !== call)));
     },
     [socket, projectId, sessionId, target],
   );
   const clearError = useCallback(() => setError(null), []);
-  return { control, busy: pending.length > 0, stopping: pending.some((each) => each.action === 'stop'), ...counts, error, clearError };
+  return { control, busy: pending.length > 0, stopping: pending.some((each) => each.action === 'stop'), clears, error, clearError };
 }
 
 function ProjectPreview({ onRetry, ...props }: PreviewProps & { readonly onRetry: () => void }) {
@@ -109,6 +106,8 @@ interface Tools {
   readonly busy: boolean;
   readonly stopping: boolean;
   readonly control: (input: Control) => void;
+  /** Loads the page shown again; the preview itself keeps running. */
+  readonly onReload: () => void;
   readonly onLogs: () => void;
   readonly onConfigure: () => void;
   /** Opens the phone's controls sheet. */
@@ -282,7 +281,9 @@ function PreviewScreen({ projectId, status, target, toolbar }: PreviewProps & { 
   const [sent, setSent] = useState(false);
   const phone = useMediaQuery(BELOW_MD);
   const [mode, setMode] = useState<ViewportMode>('desktop');
-  const { control, busy, stopping, reloads, clears, error, clearError } = usePreviewControl(projectId, target);
+  const { control, busy, stopping, clears, error, clearError } = usePreviewControl(projectId, target);
+  const [reloads, setReloads] = useState(0);
+  const onReload = useCallback(() => setReloads((now) => now + 1), []);
   useEffect(() => {
     if (!embedded || started.current || isFirstRun(status)) return;
     started.current = true;
@@ -302,14 +303,14 @@ function PreviewScreen({ projectId, status, target, toolbar }: PreviewProps & { 
   const frame = useRef<HTMLIFrameElement>(null);
   const fallbackRun = useFallbackRun(status);
   // `startedAt` renews the page and output on a restart made elsewhere too (Lead Chat, another tab); `fallbackRun` covers previews that omit it
-  const run = `${reloads}#${status.startedAt ?? `local-${fallbackRun}`}`;
-  const pageKey = `${targetKey(status)}#${run}#${status.url ?? ''}`;
+  const run = status.startedAt ?? `local-${fallbackRun}`;
+  const pageKey = `${targetKey(status)}#${run}#${reloads}#${status.url ?? ''}`;
   const logKey = `${projectId}#${run}#${clears}`;
   const annotation = useAnnotation();
   const bridge = useBridgeReport(frame, status, pageKey, annotation.addPick, annotation.placePoint);
   const { session: annotate, ...annotateTools } = useAnnotateSession(projectId, status, pageKey, phone, annotation, bridge);
   const { exit: exitFullscreen, ...fullscreenTools } = useFullscreen(phone, annotateTools.canAnnotate);
-  const tools: Tools = { projectId, status, phone, busy, stopping, control, onLogs: () => setSheet('logs'), onConfigure: () => setSheet('configure'), onControls: () => setSheet('controls'), errors: bridge.errors, ...annotateTools, ...fullscreenTools };
+  const tools: Tools = { projectId, status, phone, busy, stopping, control, onReload, onLogs: () => setSheet('logs'), onConfigure: () => setSheet('configure'), onControls: () => setSheet('controls'), errors: bridge.errors, ...annotateTools, ...fullscreenTools };
   const onSent = () => setSent(true);
   const feedback = annotate && embedded ? { ...annotate, sessionId, onSent } : annotate;
   const fullscreenStage = tools.fullscreen ? { bar: <FullscreenBar {...tools} mode={mode} onMode={setMode} route={bridge.route} onExit={exitFullscreen} />, onExit: exitFullscreen } : null;
@@ -328,13 +329,13 @@ function PreviewScreen({ projectId, status, target, toolbar }: PreviewProps & { 
       </CanvasPage>
       <ExitPresence value={sheet === 'logs' || null}>{() => <LogsSheet key={logKey} projectId={projectId} services={status.services} browser={bridge.entries} count={bridge.errors} branch={status.target?.branch ?? null} onClose={() => setSheet(null)} />}</ExitPresence>
       <ExitPresence value={sheet === 'configure' || null}>{() => <ConfigureSheet projectId={projectId} status={status} onClose={() => setSheet(null)} />}</ExitPresence>
-      <ExitPresence value={sheet === 'controls' || null}>{() => <MobileControlsSheet projectId={projectId} status={status} busy={busy} stopping={stopping} control={control} onLogs={tools.onLogs} onConfigure={tools.onConfigure} onClose={() => setSheet(null)} />}</ExitPresence>
+      <ExitPresence value={sheet === 'controls' || null}>{() => <MobileControlsSheet projectId={projectId} status={status} busy={busy} stopping={stopping} control={control} onReload={onReload} onLogs={tools.onLogs} onConfigure={tools.onConfigure} onClose={() => setSheet(null)} />}</ExitPresence>
     </>
   );
 }
 
 function WorkspaceHeader({ tools, toolbar, route }: { readonly tools: Tools; readonly toolbar: HTMLElement | null | undefined; readonly route: string | null }) {
-  const { status, busy, control, canAnnotate, annotating, onAnnotate, phone, errors, onLogs } = tools;
+  const { status, busy, control, onReload, canAnnotate, annotating, onAnnotate, phone, errors, onLogs } = tools;
   const url = openableUrl(status.url);
   const actions = (
     <div className="flex items-center gap-1">
@@ -345,7 +346,8 @@ function WorkspaceHeader({ tools, toolbar, route }: { readonly tools: Tools; rea
         <RerunButton {...tools} variant="toolbar" />
       ) : (
         <>
-          <IconButton variant="toolbar" icon="rotate-ccw" label="Reload" size="sm" disabled={busy || status.state !== 'running'} onClick={() => control({ action: 'refresh' })} />
+          <IconButton variant="toolbar" icon="refresh-cw" label="Reload page" size="sm" disabled={status.state !== 'running'} onClick={onReload} />
+          <IconButton variant="toolbar" icon="rotate-ccw" label="Restart preview" size="sm" disabled={busy || status.config === null} onClick={() => control({ action: 'restart' })} />
           <OpenLink url={url} />
         </>
       )}
@@ -506,7 +508,7 @@ function UpdatePill({ busy, phone, onRestart }: { readonly busy: boolean; readon
 }
 
 /** Unified rounded pill: globe + host + live Dev Bridge route + inline Update mini-pill + Reload + Open in new tab. */
-function AddressPill({ status, busy, route, control }: Pick<Tools, 'status' | 'busy' | 'control'> & { readonly route: string | null }) {
+function AddressPill({ status, busy, route, control, onReload }: Pick<Tools, 'status' | 'busy' | 'control' | 'onReload'> & { readonly route: string | null }) {
   const url = openableUrl(status.url);
   const fullUrl = url === null ? undefined : route === null ? url : `${url.replace(/\/$/, '')}${route}`;
   const updated = status.sourceUpdated === true && status.state === 'running';
@@ -524,7 +526,7 @@ function AddressPill({ status, busy, route, control }: Pick<Tools, 'status' | 'b
         )}
       </span>
       {updated ? <UpdatePill busy={busy} onRestart={() => control({ action: 'restart' })} /> : null}
-      <IconButton icon="refresh-cw" label="Reload" size="sm" disabled={busy || status.state !== 'running'} className="touch-target size-6 rounded-full pointer-coarse:size-6" onClick={() => control({ action: 'refresh' })} />
+      <IconButton icon="refresh-cw" label="Reload page" size="sm" disabled={status.state !== 'running'} className="touch-target size-6 rounded-full pointer-coarse:size-6" onClick={onReload} />
       <OpenLink url={url} />
     </div>
   );
@@ -572,7 +574,7 @@ function PreviewHeader(props: HeaderProps) {
   return <DesktopHeader {...props} />;
 }
 
-function DesktopLead({ route, ...tools }: Pick<HeaderProps, 'projectId' | 'status' | 'busy' | 'control' | 'route'>) {
+function DesktopLead({ route, ...tools }: Pick<HeaderProps, 'projectId' | 'status' | 'busy' | 'control' | 'onReload' | 'route'>) {
   const { status, busy, control } = tools;
   const firstRun = isFirstRun(status);
   const word = wordOf(status);
@@ -582,7 +584,7 @@ function DesktopLead({ route, ...tools }: Pick<HeaderProps, 'projectId' | 'statu
       <StatusDot tone={toneOf(status)} label={word} />
       {firstRun ? <span className="small shrink-0 whitespace-nowrap text-muted-foreground">{word}</span> : null}
       {!firstRun && status.capabilities.worktrees ? <TargetPicker projectId={tools.projectId} status={status} busy={busy} control={control} /> : null}
-      {firstRun ? null : status.surface === 'console' ? <CommandPill status={status} /> : <AddressPill status={status} busy={busy} route={route} control={control} />}
+      {firstRun ? null : status.surface === 'console' ? <CommandPill status={status} /> : <AddressPill status={status} busy={busy} route={route} control={control} onReload={tools.onReload} />}
     </div>
   );
 }
@@ -680,7 +682,7 @@ function FullscreenBar({ mode, onMode, route, onExit, ...tools }: HeaderProps & 
   return (
     <>
       <ViewportSwitch value={mode} onValueChange={onMode} />
-      <AddressPill status={tools.status} busy={tools.busy} route={route} control={tools.control} />
+      <AddressPill status={tools.status} busy={tools.busy} route={route} control={tools.control} onReload={tools.onReload} />
       <FeedbackButton tools={tools} disabled={false} />
       <LogsButton phone={false} errors={tools.errors} onClick={tools.onLogs} />
       <FullscreenBrowserButton status={tools.status} busy={tools.busy} control={tools.control} />
@@ -722,7 +724,7 @@ function MoreActions({ status, busy, control, canAnnotate, onFullscreen, onConfi
     { id: 'pin', label: 'Keep running', icon: 'pin', disabled: busy || status.config === null, ...(status.pinned ? { trailing: <Icon name="check" size={14} className="text-primary" /> } : {}), onSelect: () => control({ action: 'pin', pinned: !status.pinned }) },
     'separator',
     // a finished one-shot run can be run again, so Restart needs only a saved config
-    { id: 'restart', label: status.surface === 'console' ? 'Re-run' : 'Restart', icon: 'rotate-ccw', disabled: busy || status.config === null, onSelect: () => control({ action: 'restart' }) },
+    { id: 'restart', label: status.surface === 'console' ? 'Re-run' : 'Restart preview', icon: 'rotate-ccw', disabled: busy || status.config === null, onSelect: () => control({ action: 'restart' }) },
     ...(status.adapter === 'web-compose' ? [{ id: 'rebuild', label: 'Rebuild', icon: 'wrench' as const, disabled: busy, trailing: <span className="text-xs text-muted-foreground">Compose</span>, onSelect: () => control({ action: 'rebuild' }) }] : []),
     ...(browserStateOf(status) === 'open' ? [{ id: 'closeBrowser', label: 'Close Preview Browser', icon: 'x' as const, disabled: busy, onSelect: () => control({ action: 'closeBrowser' }) }] : []),
     'separator',

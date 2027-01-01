@@ -60,6 +60,24 @@ test('dev servers that ignore $PORT are told it, with the package manager the lo
   ]);
 });
 
+test.each([
+  [{ start: 'npm run build && node dist', 'start:dev': 'nest start --watch' }, 'start:dev'],
+  [{ build: 'tsc', start: 'npm run build && node dist', watch: 'tsx watch src/server.ts' }, 'watch'],
+  [{ start: 'node server.js', serve: 'nodemon server.js' }, 'serve'],
+  [{ dev: 'npm run build && node dist', start: 'vite' }, 'start'],
+  [{ start: 'node server.js', watch: 'tsc --watch' }, 'start'],
+  [{ start: 'npm run build && node dist' }, 'start'],
+  [{ dev: 'npm run build:css && next dev', start: 'next start' }, 'dev'],
+  [{ dev: 'pnpm run build:packages && vite', start: 'node dist/server.js' }, 'dev'],
+  [{ dev: 'rm -rf build && tsx watch src/index.ts', start: 'node build/index.js' }, 'dev'],
+  [{ dev: 'tsc --build && nodemon dist/x.js', start: 'node dist/x.js' }, 'dev'],
+  [{ 'start:dev': 'npm run build:libs && nest start --watch', start: 'node dist/main' }, 'start:dev'],
+  [{ dev: 'vite build --config vite.config.ts && node dist', start: 'node server.js' }, 'start'],
+])('a hot-reloading script wins over building and starting: %o runs %s', async (scripts, script) => {
+  const { items } = await scan({ 'package.json': pkg({ dependencies: { express: '5' }, scripts }) });
+  expect(items[0]?.command).toBe(`npm run ${script}`);
+});
+
 test('a Compose file suggests web-compose with its first published app service, and names the data stores beside it', async () => {
   const found = await scan({
     'docker-compose.yml': [
@@ -97,7 +115,7 @@ test('Python projects are told apart by framework, each with a command that serv
   });
   expect(brief(found.items)).toEqual([
     { stackIcon: 'django', role: 'http_entry', command: 'python manage.py runserver 127.0.0.1:$PORT' },
-    { stackIcon: 'fastapi', role: 'http_entry', command: 'python -m uvicorn app.main:app --host 127.0.0.1 --port $PORT' },
+    { stackIcon: 'fastapi', role: 'http_entry', command: 'python -m uvicorn app.main:app --host 127.0.0.1 --port $PORT --reload' },
     { stackIcon: 'flask', role: 'http_entry', command: 'python -m flask run --host 127.0.0.1 --port $PORT' },
   ]);
 });

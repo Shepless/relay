@@ -362,3 +362,9 @@ test('a preview whose address cannot be read is explained without the raw text b
   expect(page).toContain('Docker couldn’t start this preview');
   expect(page).not.toMatch(/Technical details|relay-docker/);
 });
+
+test('a service that came up stays running when its page stops answering, and its startup steps agree', async () => {
+  const stalls = `${NODE} "let n = 0; require('http').createServer((q, s) => { if (n++ === 0) s.end('up'); }).listen(process.env.PORT, '127.0.0.1')"`;
+  await adapter.start('stalls', run(services({ name: 'web', command: stalls })));
+  expect(await adapter.status('stalls')).toMatchObject({ state: 'running', services: [{ state: 'running' }], steps: [{ state: 'done' }, { label: 'web listening', state: 'done' }] });
+});

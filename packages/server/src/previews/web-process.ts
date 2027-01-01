@@ -286,11 +286,13 @@ async function isReady(run: Run, service: Service): Promise<boolean> {
   return typeof service.config.port === 'number' ? listening(service.port) : true;
 }
 
+/** Readiness is a startup fact: once up, a live child stays running however slowly its page answers. */
 async function stateOf(run: Run, service: Service): Promise<RunState> {
   if (service.exit !== undefined) return crashedIn(run, service) ? 'failed' : 'stopped';
+  if (service.readyMs !== undefined) return 'running';
   if (!(await isReady(run, service))) return service.ipv6Only ? 'failed' : 'starting';
   service.ipv6Only = false;
-  service.readyMs ??= Date.now() - service.startedAt;
+  service.readyMs = Date.now() - service.startedAt;
   return 'running';
 }
 

@@ -14,6 +14,7 @@ interface MobileControlsSheetProps {
   readonly busy: boolean;
   readonly stopping: boolean;
   readonly control: (input: Control) => void;
+  readonly onReload: () => void;
   readonly onLogs: () => void;
   readonly onConfigure: () => void;
   readonly onClose: () => void;
@@ -114,7 +115,7 @@ function BrowserAction({ status, busy, control }: Pick<MobileControlsSheetProps,
   return <Button size="md" icon="app-window" disabled={busy || status.state !== 'running'} onClick={() => control({ action: 'openBrowser' })}>Browser</Button>;
 }
 
-function Actions({ status, busy, control, onLogs }: Pick<MobileControlsSheetProps, 'status' | 'busy' | 'control' | 'onLogs'>) {
+function Actions({ status, busy, control, onReload, onLogs, onClose }: Pick<MobileControlsSheetProps, 'status' | 'busy' | 'control' | 'onReload' | 'onLogs' | 'onClose'>) {
   const rerunnable = busy || status.config === null;
   return (
     <div className="grid grid-cols-2 gap-2">
@@ -125,8 +126,8 @@ function Actions({ status, busy, control, onLogs }: Pick<MobileControlsSheetProp
         </>
       ) : (
         <>
-          <Button size="md" icon="refresh-cw" disabled={busy || status.state !== 'running'} onClick={() => control({ action: 'refresh' })}>Reload</Button>
-          <Button size="md" icon="rotate-ccw" disabled={rerunnable} onClick={() => control({ action: 'restart' })}>Restart</Button>
+          <Button size="md" icon="refresh-cw" disabled={status.state !== 'running'} onClick={() => { onReload(); onClose(); }}>Reload page</Button>
+          <Button size="md" icon="rotate-ccw" disabled={rerunnable} onClick={() => control({ action: 'restart' })}>Restart preview</Button>
         </>
       )}
       <Button size="md" icon="scroll-text" onClick={onLogs}>Logs</Button>

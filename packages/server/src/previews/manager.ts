@@ -140,6 +140,9 @@ const MAX_RELAY_HOSTS = 8;
 const DEFAULT_RELAY_PORT = 4170;
 /** How many previews a health check reads at once, so one slow adapter does not hold up the other projects'. */
 const CHECK_CONCURRENCY = 4;
+/** How often, and at most how many times (10 minutes), a preview left `starting` by its adapter is read again; the sweep's health check covers it after that. */
+const READY_POLL_MS = 2_000;
+const READY_POLLS_MAX = 300;
 /** The adapter kind a config runs on; with none saved yet, a plain local `web-process`, so such a project never asks the sidecar. */
 const kindOf = (config: PreviewConfig | null): PreviewAdapterKind => config?.kind ?? 'web-process';
 
@@ -167,6 +170,8 @@ export class PreviewManager {
   private readonly turns = new Map<string, number>();
   /** How many state writes each preview has had, so a status read begun before one never records over it. */
   private readonly stateWrites = new Map<string, number>();
+  /** The next readiness read of each preview its adapter left `starting`. */
+  private readonly readyPolls = new Map<string, NodeJS.Timeout>();
   /** The idle sweep under way, so sweeps never overlap. */
   private sweeping: Promise<string[]> | null = null;
   /** The health check under way, so checks never overlap. */
@@ -467,8 +472,8 @@ export class PreviewManager {
   }
 
   /**
-   * Reads the state of each preview this server started that is recorded as running, so one that crashed with no tab
-   * on the Preview screen is recorded as `failed` within a sweep.
+   * Reads the state of each preview this server started that is recorded as starting or running, so one that came up or
+   * crashed with no tab on the Preview screen is recorded within a sweep.
    */
   checkActive(): Promise<void> {
     this.checking ??= this.check().finally(() => (this.checking = null));
@@ -484,7 +489,7 @@ export class PreviewManager {
   }
 
   private async checkOne(projectId: string): Promise<void> {
-    if (this.activity(projectId)?.state !== 'running') return;
+    if (!isActive(this.activity(projectId)?.state ?? 'stopped')) return;
     const writes = this.stateWrites.get(projectId) ?? 0;
     try {
       const adapter = this.adapterOf(projectId);
@@ -498,6 +503,26 @@ export class PreviewManager {
     } catch (error) {
       console.error(`relay-server: the preview of ${projectId} could not be checked:`, error);
     }
+  }
+
+  /** Reads a `starting` preview again until it settles, telling `onSourceChanged` when it does. */
+  private awaitReady(projectId: string, left = READY_POLLS_MAX): void {
+    this.cancelReadyPoll(projectId);
+    const poll = async (): Promise<void> => {
+      await this.checkOne(projectId);
+      // a stop, a newer start or shutdown cancelled this poll while it read
+      if (this.readyPolls.get(projectId) !== timer) return;
+      this.readyPolls.delete(projectId);
+      if (this.activity(projectId)?.state !== 'starting') this.options.onSourceChanged?.(projectId);
+      else if (left > 1) this.awaitReady(projectId, left - 1);
+    };
+    const timer = setTimeout(() => void poll(), READY_POLL_MS).unref();
+    this.readyPolls.set(projectId, timer);
+  }
+
+  private cancelReadyPoll(projectId: string): void {
+    clearTimeout(this.readyPolls.get(projectId));
+    this.readyPolls.delete(projectId);
   }
 
   /** Tells `onSourceChanged` when the running preview's `sourceUpdated` differs from what it was last told. */
@@ -669,12 +694,14 @@ export class PreviewManager {
   }
 
   private forget(projectId: string): void {
+    this.cancelReadyPoll(projectId);
     this.indexWorkspace(projectId, false);
     for (const held of [this.workspaces, this.shown, this.visited, this.starting, this.lastStartedAt, this.turns, this.stateWrites, this.sourceNoticed]) held.delete(projectId);
   }
 
   /** Detached workspace stacks have no persisted activity for the next server to sweep. */
   async closeAll(): Promise<void> {
+    for (const projectId of [...this.readyPolls.keys()]) this.cancelReadyPoll(projectId);
     for (const [key, activity] of this.workspaces) {
       const shown = this.shown.get(key);
       if (!shown?.live && activity.state === 'stopped') continue;
@@ -801,6 +828,7 @@ export class PreviewManager {
       return;
     }
     const before = this.beforeStart(projectId);
+    this.cancelReadyPoll(projectId);
     this.nextTurn(projectId);
     const number = ++this.startCount;
     const now = this.options.now();
@@ -853,6 +881,7 @@ export class PreviewManager {
       else this.shown.delete(projectId);
       if (!isActive(before.state)) this.loopback.release(projectId);
       this.save(projectId, { state: before.state, url: before.url, lastActiveAt: before.lastActiveAt }, null);
+      if (before.state === 'starting') this.awaitReady(projectId);
       return;
     }
     this.loopback.release(projectId);
@@ -892,6 +921,7 @@ export class PreviewManager {
     const shown = this.shown.get(projectId);
     // a start under way is stopped with it: its own outcome is no longer recorded
     this.starting.delete(projectId);
+    this.cancelReadyPoll(projectId);
     this.nextTurn(projectId);
     // a restart keeps the browser: it reopens on the same origin, and the owner stays logged in
     const closing = restarting ? undefined : this.closeBrowser(projectId);
@@ -1109,6 +1139,7 @@ export class PreviewManager {
   private record(projectId: string, status: AdapterStatus, keepPort = false): void {
     if (!isActive(status.state) && !keepPort) this.loopback.release(projectId);
     this.save(projectId, { state: status.state, url: status.url ?? null }, failureOf(status));
+    if (status.state === 'starting') this.awaitReady(projectId);
   }
 
   // Only the main preview persists activity. All slots use the project's current saved recipe.

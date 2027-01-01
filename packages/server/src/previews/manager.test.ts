@@ -5,7 +5,7 @@ import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, onTestFinished, test } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import { controlStore } from '../control/fixture';
 import type { RunCommand } from '../updater/commands';
 import { scriptedDocker } from '../updater/fixture';
@@ -19,6 +19,56 @@ type Read = Awaited<ReturnType<Adapter['status']>>;
 
 const running: Read = { state: 'running', services: [] };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+/** A manager over a console adapter whose start is still coming up; `state` is what its next read says. */
+async function comingUp() {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  const store = controlStore({ now: 1 });
+  store.projects.add({ id: 'p-1', name: 'A', path: '/projects/coming-up', position: 10 });
+  const read = { state: 'starting' as Read['state'] };
+  const changed: string[] = [];
+  const adapter = {
+    kind: 'console', surface: 'console', capabilities: { httpProxy: false, worktrees: false },
+    start: async () => ({ state: 'starting', services: [] }),
+    status: async () => ({ state: read.state, services: [] }),
+    stop: async () => ({ state: 'stopped', services: [] }),
+  } as unknown as Adapter;
+  const manager = new PreviewManager({
+    store, adapters: [adapter], targets: async () => [], headCommit: async () => null, domain: null, idleMs: 60_000, now: () => 1,
+    onSourceChanged: (key) => changed.push(key),
+  });
+  manager.configure('p-1', { kind: 'console', name: 'job', command: 'node' });
+  await manager.control('p-1', { action: 'start' });
+  return { manager, store, read, changed };
+}
+
+test.each(['running', 'failed'] as const)('a preview still starting after its start answered is read until it is %s', async (settled) => {
+  const { store, read, changed } = await comingUp();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(store.previews.get('p-1')?.state).toBe('starting');
+  expect(changed).toEqual([]);
+  read.state = settled;
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(store.previews.get('p-1')?.state).toBe(settled);
+  expect(changed).toEqual(['p-1']);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('the readiness poll ends on stop, on shutdown and at its ceiling; the health check still reads a starting preview', async () => {
+  const { manager, store, read } = await comingUp();
+  await manager.control('p-1', { action: 'stop' });
+  expect(vi.getTimerCount()).toBe(0);
+  await manager.control('p-1', { action: 'start' });
+  await manager.closeAll();
+  expect(vi.getTimerCount()).toBe(0);
+  await manager.control('p-1', { action: 'start' });
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(vi.getTimerCount()).toBe(0);
+  read.state = 'running';
+  await manager.checkActive();
+  expect(store.previews.get('p-1')?.state).toBe('running');
+});
 
 test('a health check reads four previews at once, so a stalled one holds up no other, and never overlaps itself', async () => {
   const store = controlStore({ now: 1 });
