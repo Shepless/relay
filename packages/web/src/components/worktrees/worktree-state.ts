@@ -1,6 +1,6 @@
 import { sliceStatusOf, type RpcOutput } from '@relay-v3/contract';
 import type { ViewValue } from '../../transport/ws';
-import { plainTitle } from '../display-subject';
+import { displaySubject, plainTitle } from '../display-subject';
 import type { QuickTask } from '../quick-task-state';
 
 /** The built-in coding agent a pairing conversation talks to. */
@@ -9,6 +9,15 @@ export const PAIRING_AGENT = 'Coder';
 export type Workspace = ViewValue<'worktrees'>['workspaces'][number];
 export function workspaceTitle(workspace: Workspace): string {
   return plainTitle(workspace.title) || workspace.branch;
+}
+
+/** The longest title the engine keeps (`chat-writes.ts`), so a typed name is never cut without being seen. */
+export const NAME_MAX = 120;
+const DERIVED_MAX = 56;
+
+/** The owner's name for a new workspace, or a short plain one from the first sentence of what they asked for. */
+export function deriveWorkspaceTitle(prompt: string, explicitName = ''): string {
+  return explicitName.trim() || displaySubject(prompt, 'New worktree', DERIVED_MAX).replace(/(?<!\.)\.$/, '') || 'New worktree';
 }
 
 type Settings = RpcOutput<'release.settings'>;

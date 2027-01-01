@@ -1,17 +1,20 @@
 import { AgentScopeProvider } from '../agent-scope';
-import type { SessionId } from '@relay-v3/contract';
-import { useEffect, useState, type ReactNode } from 'react';
+import type { RenderedSurface, SessionId } from '@relay-v3/contract';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useMobileBack } from '../../layouts/header-slot';
 import { useCopyPath } from '../FileViewerModal';
 import { openableUrl } from '../preview/preview-state';
 import { ActionMenu } from '../relay/Menu';
 import { OwnerSurface } from '../relay/OwnerSurface';
 import { useTransport, useLastReady, useView } from '../../transport/react';
+import { describeSurface } from '../../transport/error';
+import { Modal } from '../../ui/modal';
 import { BELOW_DESKTOP, useMediaQuery } from '../../ui/use-media-query';
 import { useQuickTasks } from '../QuickTaskSection';
 import { useChatItems } from '../lead-chat-state';
 import { Button, ButtonGroup, IconButton } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
+import { Input } from '../relay/Form';
 import { EmptyState } from '../relay/Panel';
 import { PageHeader } from '../relay/Shell';
 import { StatusDot } from '../relay/Status';
@@ -19,7 +22,7 @@ import { TicketLink } from '../TicketLink';
 import { PairChat } from './PairChat';
 import { PairStage, useWorkspaceDiff } from './PairStage';
 import { DiscardConfirm, HandOffModal } from './WorktreeActions';
-import { handOffBlocker, handOffWords, progressOf, replyOf, targetOf, workspaceStateOf, workspaceTitle, type HandOffTarget, type Workspace } from './worktree-state';
+import { handOffBlocker, handOffWords, NAME_MAX, progressOf, replyOf, targetOf, workspaceStateOf, workspaceTitle, type HandOffTarget, type Workspace } from './worktree-state';
 
 /** Where hand-off lands, or (while it is null) why not yet: still reading the delivery settings, or why they could not be read. */
 type TargetRead = { readonly target: HandOffTarget; readonly problem: null } | { readonly target: null; readonly problem: string; readonly failure?: unknown };
@@ -82,7 +85,7 @@ function OpenSession({ projectId, workspace, onBack }: { readonly projectId: str
   );
 }
 
-type Dialog = 'handOff' | 'discard';
+type Dialog = 'rename' | 'handOff' | 'discard';
 const bannerLine = 'small border-b border-hairline px-4 py-1.5 text-muted-foreground';
 
 interface BannerProps {
@@ -111,12 +114,44 @@ interface DialogProps {
   readonly onBack: () => void;
 }
 
-/** Hand-off opens only once where it lands and what it sends are known; discard says what it deletes. */
+/** Rename saves a new title; hand-off opens only once where it lands and what it sends are known; discard says what it deletes. */
 function SessionDialog({ dialog, projectId, workspace, target, files, onClose, onBack }: DialogProps) {
   const { sessionId } = workspace;
+  if (dialog === 'rename') return <RenameModal projectId={projectId} workspace={workspace} onClose={onClose} />;
   if (dialog === 'discard') return <DiscardConfirm projectId={projectId} sessionId={sessionId} files={files ?? 0} onClose={onClose} onDone={onBack} />;
   if (target === null || files === null) return null;
   return <HandOffModal projectId={projectId} sessionId={sessionId} target={target} facts={{ branch: workspace.branch, files }} onClose={onClose} onDone={onClose} />;
+}
+
+/** The new title reaches the header and the list through the `worktrees` view. */
+function RenameModal({ projectId, workspace, onClose }: Pick<DialogProps, 'projectId' | 'workspace' | 'onClose'>) {
+  const socket = useTransport();
+  const [name, setName] = useState(() => workspaceTitle(workspace));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<RenderedSurface | null>(null);
+  const title = name.trim();
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    if (title === '' || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await socket.call('chat.update', { set: 'title', sessionId: workspace.sessionId, title }, projectId);
+      onClose();
+    } catch (failure) {
+      setError(describeSurface(failure));
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal size="dialog" open onOpenChange={(next) => !next && !busy && onClose()} title="Rename worktree" description="Give this worktree a short name. Its branch stays the same.">
+      <form className="flex flex-col gap-3 p-4" onSubmit={(event) => void save(event)}>
+        <Input autoFocus aria-label="Name" maxLength={NAME_MAX} value={name} readOnly={busy} onChange={(event) => setName(event.target.value)} />
+        {error !== null && <OwnerSurface variant="inline" surface={error} />}
+        <Button type="submit" variant="primary" className="self-end" loading={busy} disabled={title === ''}>Rename</Button>
+      </form>
+    </Modal>
+  );
 }
 
 interface HeaderProps {
@@ -147,19 +182,20 @@ function SessionHeader({ files, projectId, workspace, ticket, locked, blocked, o
       actions={locked ? null : (
         <ButtonGroup className="flex-nowrap gap-1.5">
           <Button size="sm" variant="primary" className="rounded-full" disabled={blocked} onClick={() => onDialog('handOff')}>Hand off</Button>
-          <WorkspaceMenu projectId={projectId} workspace={workspace} onDiscard={() => onDialog('discard')} />
+          <WorkspaceMenu projectId={projectId} workspace={workspace} onRename={() => onDialog('rename')} onDiscard={() => onDialog('discard')} />
         </ButtonGroup>
       )}
     />
   );
 }
 
-function WorkspaceMenu({ projectId, workspace, onDiscard }: Pick<HeaderProps, 'projectId' | 'workspace'> & { readonly onDiscard: () => void }) {
+function WorkspaceMenu({ projectId, workspace, onRename, onDiscard }: Pick<HeaderProps, 'projectId' | 'workspace'> & { readonly onRename: () => void; readonly onDiscard: () => void }) {
   const status = useLastReady(useView({ name: 'preview', projectId, sessionId: workspace.sessionId }));
   const url = openableUrl(status?.url ?? null);
   const branch = useCopyPath(workspace.branch);
   return (
     <ActionMenu size="sm" className="rounded-full bg-edge" label="Worktree actions" items={[
+      { id: 'rename', label: 'Rename worktree', onSelect: onRename },
       { id: 'copy', label: 'Copy branch', icon: branch.icon, trailing: branch.said === 'Copy failed' ? branch.said : null, onSelect: branch.copy },
       { id: 'open', label: 'Open preview in new tab', icon: 'external-link', disabled: url === null, onSelect: () => url && window.open(url, '_blank', 'noopener,noreferrer') },
       'separator',

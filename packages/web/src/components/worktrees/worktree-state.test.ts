@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import type { QuickTask } from '../quick-task-state';
-import { groupWorkspaces, handOffBlocker, handOffWords, progressOf, replyOf, slotLine, targetOf } from './worktree-state';
+import { deriveWorkspaceTitle, groupWorkspaces, handOffBlocker, handOffWords, progressOf, replyOf, slotLine, targetOf } from './worktree-state';
 
 const turns = (...states: ('running' | 'done' | 'stopped')[]) => new Map(states.map((state, index) => [index + 1, { state }] as const));
 // a message waiting for a chat slot streams only in `queued` (the engine sends no turnMeta for a turn with no items)
@@ -47,4 +47,11 @@ test('a pull-request hand-off reads opened, with its link, until the pull reques
   const ws = { sessionId: 's', state: 'handed_off', sliceId: 'x' } as never;
   expect(groupWorkspaces([ws], [task({ sliceId: 'x' as never, state: 'completed', prState: 'open' })]).merged).toHaveLength(0);
   expect(groupWorkspaces([ws], [task({ sliceId: 'x' as never, state: 'completed', prState: 'merged' })]).merged).toHaveLength(1);
+});
+
+test('a new workspace takes the typed name, else a short plain first sentence of the prompt cut on a word', () => {
+  expect(deriveWorkspaceTitle('## Fix the sign-in page', '  Sign-in  ')).toBe('Sign-in');
+  expect(deriveWorkspaceTitle('\n## **Fix** the [sign-in](https://x.dev) `page`.\n\nThen much more detail.', ' ')).toBe('Fix the sign-in page');
+  const long = deriveWorkspaceTitle('Rework the release list so that every entry is sorted by date and grouped by month');
+  expect(long).toBe('Rework the release list so that every entry is sorted…');
 });

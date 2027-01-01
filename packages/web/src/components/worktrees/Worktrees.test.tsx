@@ -42,7 +42,7 @@ async function open(hash: string, settings: object, ws = workspace()) {
   return screen;
 }
 
-test('a new worktree opens its chat, gives it its copy, then sends the first message, and a retry resumes where it failed', async () => {
+test('a new worktree opens its chat, gives it its copy, names it, then sends the first message, and a retry resumes where it failed', async () => {
   window.history.replaceState(null, '', '#/p/p1/work?view=worktrees');
   const screen = renderOnWire(<Work projectId="p1" />);
   await screen.show('worktrees', { workspaces: [] });
@@ -53,6 +53,7 @@ test('a new worktree opens its chat, gives it its copy, then sends the first mes
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(field, 'Sort releases by date');
     field.dispatchEvent(new Event('input', { bubbles: true }));
   });
+  typeName('Release order');
   await click(button('Start worktree'));
   await screen.answer('chat.open', { sessionId: SESSION });
   await screen.fail('git.workspace', 'No room');
@@ -63,10 +64,38 @@ test('a new worktree opens its chat, gives it its copy, then sends the first mes
   await click(button('Start worktree'));
   expect(screen.calls('chat.open')).toHaveLength(1);
   await screen.answer('git.workspace', { op: 'start', path: '/w/pair', branch: `pair/${SESSION}` });
+  expect(screen.calls('chat.update')).toEqual([{ set: 'title', sessionId: SESSION, title: 'Release order' }]);
+  expect(screen.calls('chat.send')).toEqual([]);
+  await screen.answer('chat.update', { ok: true });
   expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: 'Sort releases by date' }]);
   await screen.answer('chat.send', { ok: true });
   expect(window.location.hash).toBe(`#/p/p1/work?view=worktrees&worktree=${SESSION}`);
 });
+
+test('renaming an active workspace from its header saves the title, which the header and list then show', async () => {
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct' });
+  await screen.answer('git.workspace', DIFF);
+  act(() => void document.querySelector('[aria-label="Worktree actions"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  await click(Array.from(document.querySelectorAll('[role=menuitem]')).find((item) => item.textContent === 'Rename worktree'));
+  typeName('  Sign-in polish ');
+  await click(button('Rename'));
+  expect(screen.calls('chat.update')).toEqual([{ set: 'title', sessionId: SESSION, title: 'Sign-in polish' }]);
+  await screen.answer('chat.update', { ok: true });
+  expect(document.querySelector('[role=dialog]')).toBeNull();
+  await screen.show('worktrees', { workspaces: [workspace({ title: 'Sign-in polish' })] });
+  expect(document.querySelector('h1')?.textContent).toBe('Sign-in polish');
+  await click(button('Worktrees'));
+  await screen.show('quickTasks', { tasks: [] });
+  expect(text()).toContain('Sign-in polish');
+});
+
+function typeName(value: string) {
+  const field = document.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
 
 const agentBox = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')!;
 function typeMessage(value: string) {
