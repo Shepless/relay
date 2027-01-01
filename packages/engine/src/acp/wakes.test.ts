@@ -204,9 +204,13 @@ test('a database closed under an in-flight delivery, with the scheduler never cl
 });
 
 async function settle(ready?: () => boolean, rounds = 200): Promise<void> {
-  const limit = ready ? 10_000 : rounds;
-  for (let round = 0; round < limit && !ready?.(); round += 1) await new Promise(setImmediate);
-  if (ready && !ready()) throw new Error('Runner did not settle');
+  if (!ready) {
+    for (let round = 0; round < rounds; round += 1) await new Promise(setImmediate);
+    return;
+  }
+  await vi.waitFor(() => {
+    if (!ready()) throw new Error('Runner did not settle');
+  }, { timeout: 5_000, interval: 5 });
 }
 
 /** A runner in memory whose every prompt is recorded; while `held`, a turn ends only once `release` is called. */
