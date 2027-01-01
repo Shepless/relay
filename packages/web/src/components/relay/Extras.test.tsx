@@ -60,6 +60,8 @@ test('390px viewport shows both multiline banners and both actionless urgent toa
       <script>document.querySelector('iframe').srcdoc = ${JSON.stringify(phone).replaceAll('<', '\\u003c')}</script>`);
     const { stdout } = await promisify(execFile)(process.env['CHROME_BIN'] ?? 'chromium', [
       '--headless', '--disable-gpu', '--force-prefers-reduced-motion', '--dump-dom',
+      // Linux workers may lack sandbox support. This browser only loads the local test fixture.
+      ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
       `--user-data-dir=${dir}`, pathToFileURL(page).href,
     ], { timeout: 8000 });
     expect(stdout).toContain(JSON.stringify({ width: 390, banners: [true, true], toasts: [true, true] }));
