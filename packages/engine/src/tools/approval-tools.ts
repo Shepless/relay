@@ -1054,48 +1054,6 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         return out.op === 'resume' ? `resumed (${out.result.state})` : 'resumed';
       },
     },
-    'architecture.ignore': {
-      card: (args) => {
-        const expected = args.expected as { rev: number; snapshot: string; status: string };
-        return {
-          title: 'Ignore this System Architecture issue?',
-          detail: note(`Reason: ${String(args.reason)}\nExpires on: ${String(args.expiresOn)} (UTC)\nIssue revision: ${expected.rev}`),
-          approveLabel: 'Ignore issue',
-        };
-      },
-      run: async (args) => {
-        const out = await pipeline['architecture.act'](RPC_CATALOG['architecture.act'].input.parse({ op: 'ignore', ...args }));
-        return out.op === 'ignore' ? `ignored until ${String(args.expiresOn)}` : 'ignored';
-      },
-    },
-    'architecture.resolve': {
-      card: (args) => {
-        const expected = args.expected as { rev: number; snapshot: string; status: string };
-        return {
-          title: 'Mark this System Architecture issue resolved?',
-          detail: note(`Reason: ${String(args.reason)}\nFix commit: ${String(args.fixRef)}\nIssue revision: ${expected.rev}`),
-          approveLabel: 'Mark resolved',
-        };
-      },
-      run: async (args) => {
-        const out = await pipeline['architecture.act'](RPC_CATALOG['architecture.act'].input.parse({ op: 'resolve', ...args }));
-        return out.op === 'resolve' ? `resolved at ${String(args.fixRef).slice(0, 7)}` : 'resolved';
-      },
-    },
-    'architecture.reopen': {
-      card: (args) => {
-        const expected = args.expected as { rev: number; snapshot: string; status: string };
-        return {
-          title: 'Reopen this System Architecture issue?',
-          detail: note(`Current status: ${expected.status}\nIssue revision: ${expected.rev}`),
-          approveLabel: 'Reopen issue',
-        };
-      },
-      run: async (args) => {
-        const out = await pipeline['architecture.act'](RPC_CATALOG['architecture.act'].input.parse({ op: 'reopen', ...args }));
-        return out.op === 'reopen' ? 'reopened' : 'reopened';
-      },
-    },
   };
 }
 

@@ -81,6 +81,8 @@ export {
   encodeSurfaceDetails, parseSurfaceDetails, problemToSurfaceCode, renderedSurfaceSchema, renderSurface, SURFACE_ACTION_KINDS, SURFACE_CODES, SURFACE_TONES,
   surfaceRefSchema, SURFACES, type RenderedSurface, type SurfaceAction, type SurfaceActionKind, type SurfaceCode, type SurfaceRef, type SurfaceTone,
 } from './owner-surface';
+export * from './architecture-lexicon';
+export * from './archify';
 export * from './architecture-audit';
 export * from './github-external';
 export * from './github-webhooks';

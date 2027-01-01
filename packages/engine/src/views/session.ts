@@ -775,7 +775,7 @@ export class EngineSession {
   private movesWakeHint(table: string): boolean {
     const { triggers, reminders, architecture } = this.options;
     return (table === 'workflow_triggers' && !!triggers) || (table === 'chat_reminders' && !!reminders)
-      || ((table === 'project_settings' || table === 'architecture_run_records') && !!architecture);
+      || ((table === 'project_settings' || table === 'architecture_stage2_runs') && !!architecture);
   }
 
   private closeSchedulers(): void {

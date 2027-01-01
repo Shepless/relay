@@ -67,6 +67,7 @@ import engineeringGuardrails from './065_engineering_guardrails';
 import retireProse from './066_retire_prose';
 import systemAudit from './067_system_audit';
 import prototypeLeadLock from './068_prototype_lead_lock';
+import architectureV2 from './069_architecture_v2';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -138,4 +139,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 66, name: 'retire_prose', sql: retireProse },
   { version: 67, name: 'system_audit', sql: systemAudit },
   { version: 68, name: 'prototype_lead_lock', sql: prototypeLeadLock },
+  { version: 69, name: 'architecture_v2', sql: architectureV2 },
 ];

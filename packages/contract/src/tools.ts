@@ -159,9 +159,6 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   architecture: change(LEAD, ['architecture.act'], {}, {
     configure: OWNER,
     resume: OWNER,
-    ignore: OWNER,
-    resolve: OWNER,
-    reopen: OWNER,
   }),
   // A worker's own
   verdict: change(WORKER, [], SAME),

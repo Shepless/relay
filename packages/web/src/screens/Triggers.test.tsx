@@ -409,9 +409,9 @@ test('the System Architecture review toggles milestone mode, runs a check and li
         { id: 'core', label: 'Logic / Core', order: 1, moduleCount: 0 },
         { id: 'data', label: 'Storage / Data', order: 2, moduleCount: 0 },
         { id: 'external', label: 'Infrastructure / External', order: 3, moduleCount: 0 },
-        { id: 'unknown', label: 'Unclassified', order: 4, moduleCount: 0 },
+        { id: 'shared', label: 'Contracts & Shared', order: 4, moduleCount: 0 },
       ],
-      rootId: null, moduleCount: 0, edgeCount: 0, concernCount: 0,
+      moduleCount: 0, edgeCount: 0, concernCount: 0,
     },
   });
   expect(heading()).toBe('System Architecture Review');

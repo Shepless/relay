@@ -24,11 +24,13 @@ const DESCRIPTIVE: ReadonlySet<string> = new Set(['title', 'holdReason', 'blocke
 
 /** The stored review's identity, without reading it: enough to tell that the facts told from it moved. */
 const ARCH_SETTINGS = 'SELECT architecture_enabled AS enabled FROM project_settings WHERE id = 1';
-// Only what is published. A run's progress moves many times a minute and is not part of what is handed over.
-const ARCH_CONTROL = "SELECT revision, body->>'current' AS current, body->>'completed' AS completed FROM architecture_run_records WHERE generation='@' AND family='control' AND scope='' AND id='head'";
-const ARCH_PUBLISHED = "SELECT body FROM architecture_run_records WHERE generation=? AND family='header' AND scope='' AND id='published'";
-const ARCH_OPEN_ISSUES = `SELECT count(*) AS n FROM architecture_issues WHERE available_at <= ?`;
-const ARCH_ISSUE_REV = 'SELECT count(*) AS total, coalesce(sum(rev), 0) AS revs FROM architecture_issues';
+// Only what is published. Live unit progress moves many times a minute and is not part of what is handed over.
+const ARCH_RUN = 'SELECT run_id AS runId, commit_sha AS commitSha, state, updated_at AS updatedAt FROM architecture_stage2_runs WHERE id = 1';
+const ARCH_OPEN_ISSUES = `SELECT count(*) AS n FROM architecture_finding_enrichments AS f
+  LEFT JOIN architecture_finding_decisions AS d ON d.finding_id = f.finding_id
+  WHERE f.suppressed_as_expected = 0
+    AND (d.status IS NULL OR d.status <> 'ignored' OR (d.expires_at IS NOT NULL AND d.expires_at <= ?))`;
+const ARCH_ISSUE_REV = 'SELECT count(*) AS total, coalesce(max(updated_at), 0) AS latest FROM architecture_finding_decisions';
 const RECORD_REVISION = 'SELECT path, mtime_ms AS mtimeMs FROM saved_record WHERE kind = ? ORDER BY mtime_ms DESC, path LIMIT 3';
 
 function isArchitectureEnabled(conn: Reader): boolean {
@@ -191,21 +193,23 @@ function observedOf(conn: Reader, sessionId: string): Row[] {
 /** Stored facts only: no scan, Git or model. Uses injected `now` for effective ignore expiry. */
 function architectureOf(conn: Reader, now: number): Row {
   if (!isArchitectureEnabled(conn)) return { status: 'off' };
-  const map = publishedMap(conn);
-  if (!map?.current) return { status: 'never scanned' };
-  const row = conn.prepare(ARCH_PUBLISHED).get(map.current) as { body: string } | undefined;
-  const { commitSha, scannedAt } = row ? JSON.parse(row.body) as { commitSha: string; scannedAt: number } : { commitSha: null, scannedAt: null };
+  const run = publishedMap(conn);
+  if (!run?.commitSha) return { status: 'never scanned' };
   return said({
-    status: map.completed === map.current ? 'reviewed' : 'mapped, review not finished',
-    mapRunId: map.current,
-    commit: commitSha,
-    scannedAt,
+    status: run.state === 'complete' ? 'reviewed' : 'mapped, review not finished',
+    mapRunId: run.runId,
+    commit: run.commitSha,
+    scannedAt: run.updatedAt,
     openIssues: openIssuesAt(conn, now),
   });
 }
 
-const publishedMap = (conn: Reader) => conn.prepare(ARCH_CONTROL).get() as { revision: number; current: string | null; completed: string | null } | undefined;
-/** An ignored issue counts again from the moment its time runs out. */
+const publishedMap = (conn: Reader) => conn.prepare(ARCH_RUN).get() as { runId: string | null; commitSha: string | null; state: string; updatedAt: number } | undefined;
+const publishedRevisionKey = (conn: Reader) => {
+  const run = publishedMap(conn);
+  return run?.commitSha ? { runId: run.runId, commitSha: run.commitSha, completed: run.state === 'complete' } : null;
+};
+/** An ignored finding counts again from the moment its expiry runs out. */
 const openIssuesAt = (conn: Reader, now: number) => Number((conn.prepare(ARCH_OPEN_ISSUES).get(now) as { n: number }).n);
 
 async function recordsOf(conn: SqlConnection, recordsDir: string, kind: 'report' | 'design'): Promise<Row[]> {
@@ -257,7 +261,7 @@ export function snapshotRevision(conn: Reader, sessionId: string, now: number): 
   return JSON.stringify([
     storedFacts(conn, sessionId),
     isArchitectureEnabled(conn),
-    publishedMap(conn) ?? null,
+    publishedRevisionKey(conn),
     conn.prepare(ARCH_ISSUE_REV).get(),
     openIssuesAt(conn, now),
     conn.prepare(RECORD_REVISION).all('report'), conn.prepare(RECORD_REVISION).all('design'),

@@ -1,10 +1,16 @@
-import type { AuditIssueDetail } from '@relay-v3/contract';
 import { useSyncExternalStore } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
 import { draftHandoff } from './draft-handoff';
 
 /** What an Architecture issue proposes to protect: the module, and the list it was checked against. */
-export type OwnerDraft = NonNullable<AuditIssueDetail['proposal']>;
+export interface OwnerDraft {
+  readonly ownerId: string | null;
+  readonly job: string;
+  readonly path: string;
+  readonly pattern: string | null;
+  readonly base: string;
+  readonly ownersRev: number;
+}
 
 function parse(stored: unknown): OwnerDraft | null {
   const draft = stored as Partial<OwnerDraft> | null | undefined;

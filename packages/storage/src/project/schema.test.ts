@@ -14,7 +14,7 @@ const TABLES = [
   ...['runs', 'step_dispatches', 'pipeline_runtime', 'pipeline_events', 'domain_events', 'event_deliveries'],
   ...['sessions', 'primary_lead_required', 'turns', 'items', 'item_blobs', 'agent_mail'],
   ...['worktrees', 'check_runs', 'file_changes', 'releases'],
-  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations', 'project_checks', 'chat_reminders', 'architecture_run_records', 'architecture_issues'],
+  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations', 'project_checks', 'chat_reminders', 'architecture_run_records', 'architecture_issues', 'architecture_finding_decisions', 'architecture_stage2_runs', 'architecture_module_roles', 'architecture_concerns', 'architecture_finding_enrichments', 'architecture_stage2_checkpoints'],
   ...['lead_background', 'lead_watch', 'record_index_state', 'saved_record', 'lead_handover', 'inbox_state', 'worktree_sessions', 'local_items', 'work_links', 'external_links'],
 ];
 
@@ -100,6 +100,7 @@ test('project.db migrates once, idempotently, into strict tables and one FTS5 in
     { version: 66, name: 'retire_prose' },
     { version: 67, name: 'system_audit' },
     { version: 68, name: 'prototype_lead_lock' },
+    { version: 69, name: 'architecture_v2' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);

@@ -268,7 +268,7 @@ test('accepting a review tells the host when to wake this project', async () => 
     made.push({ remove: () => session.drain() });
     await vi.advanceTimersByTimeAsync(300);
     due = 9;
-    conn.transaction(() => conn.changed('architecture_run_records', 'run-1'));
+    conn.transaction(() => conn.changed('architecture_stage2_runs', 'run-1'));
     await vi.advanceTimersByTimeAsync(300);
     expect(sent.findLast(message => message.type === 'sync.triggers')).toMatchObject({ nextScheduleAt: 9 });
   } finally {

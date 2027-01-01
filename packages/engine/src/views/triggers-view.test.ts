@@ -29,9 +29,9 @@ function engine({ beforeStart, open = openProjectDatabase }: { open?: typeof ope
   const blobs = new BlobStore(join(dir, 'blobs'));
   beforeStart?.(conn);
   const architecture = new ArchitectureService({
-    conn, blobs, projectDir: dir, repoDir: dir, recordsDir: join(dir, 'records'), readHost: async () => ({ rev: 0, rows: [] }),
+    conn, blobs, projectDir: dir, repoDir: dir, recordsDir: join(dir, 'records'),
     snapshots: () => ({ config: null, workflows: null, quota: null }),
-    strictLease: async (work) => work({ leaseId: 'l1', budget: undefined, waitMs: 0 }),
+    strictLease: async (work) => work(),
     now: () => T0,
   });
   const sent: EngineToServer[] = [];

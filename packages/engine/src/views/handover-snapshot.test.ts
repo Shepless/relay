@@ -1,10 +1,9 @@
-import type { AuditProgress } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { AuditStore } from '../architecture/audit-store';
+import { ArchifyStore } from '../architecture/archify-store';
 import { testProject } from '../pipeline/fixture';
 import { handoverEnvelope, handoverSnapshot, HandoverTooLargeError, snapshotRevision } from './handover-snapshot';
 
@@ -86,42 +85,36 @@ test('runs, the chat\'s undecided tests, background work, reminders, unread mail
   expect(facts.latestDesigns).toEqual([]);
 });
 
-test('Architecture facts come from the published map, and running progress never makes a handover stale', async () => {
+test('Architecture facts come from the canonical run store, and live progress never makes a handover stale', async () => {
   const p = project();
   const health = async (now?: number) => (await p.snapshot(now)).architecture;
   expect(await health()).toEqual({ status: 'off' });
   p.conn.db.exec('UPDATE project_settings SET architecture_enabled = 1');
   expect(await health()).toEqual({ status: 'never scanned' });
 
-  const store = new AuditStore(p.conn, 'project');
+  const store = new ArchifyStore(p.conn);
   const commitSha = 'a'.repeat(40);
-  const coverage = { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 } as const;
-  const run = (runId: string, state: AuditProgress['state']): AuditProgress => ({
-    runId, rev: 1, source: 'manual', state, startedAt: 40, commitSha: 'b'.repeat(40), checkedAreas: 0, totalAreas: null, checkedFiles: 0, totalFiles: null,
-    completedChunks: 0, remainingChunks: null, starts: 0, inputBytes: 0, outputBytes: 0, interval: { deadline: null, inputRemaining: 0, outputRemaining: 0 },
-    usage: null, route: null, reason: null, message: null, canResume: false, mayHaveSpent: false,
-  });
-  store.begin('first', 'digest');
-  store.checkpoint(run('first', 'scanning'), null);
+  store.saveRunProgress(null, { state: 'running', runId: 'first', phase: 'modules', done: 0, total: 4, failed: 0, error: null, startedAt: 40, currentItem: null }, 40);
   expect(await health()).toEqual({ status: 'never scanned' });
-  const summary = store.read({ op: 'summary' }, 1);
-  store.publish('first', 'digest', summary, { branch: 'main', ownersRev: 0, commitSha, scannedAt: 5, boundaryBreaks: 0, uncoveredFolders: 0,
-    coverage: { inventory: coverage, references: coverage, rules: coverage, folders: coverage, docs: coverage, history: coverage } });
+
+  store.saveRunProgress(commitSha, { state: 'running', runId: 'first', phase: 'modules', done: 1, total: 4, failed: 0, error: null, startedAt: 40, currentItem: 'pkg' }, 5);
   expect(await health()).toMatchObject({ status: 'mapped, review not finished', mapRunId: 'first', commit: commitSha, scannedAt: 5, openIssues: 0 });
-  store.amend('first', { state: 'complete' });
-  expect(await health()).toMatchObject({ status: 'reviewed' });
 
-  // A later run is pinned to another commit. What is handed over still describes the map that can be read.
-  const before = snapshotRevision(p.conn, 'lead', 1);
-  store.begin('second', 'digest');
-  store.checkpoint(run('second', 'scanning'), null);
-  store.amend('second', { state: 'planning', checkedFiles: 9, totalFiles: 9 });
-  expect(await health()).toMatchObject({ status: 'reviewed', mapRunId: 'first', commit: commitSha, scannedAt: 5 });
-  expect(snapshotRevision(p.conn, 'lead', 1)).toBe(before);
+  // Live unit progress while running does not change the handover revision.
+  const beforeProgress = snapshotRevision(p.conn, 'lead', 1);
+  store.saveRunProgress(commitSha, { state: 'running', runId: 'first', phase: 'concerns', done: 3, total: 4, failed: 0, error: null, startedAt: 40, currentItem: 'auth' }, 6);
+  expect(snapshotRevision(p.conn, 'lead', 1)).toBe(beforeProgress);
 
-  // An ignored issue is open again at its expiry, not a moment later.
-  p.conn.db.exec(`INSERT INTO architecture_issues (id, kind, responsibility, anchor, rev, material_digest, first_seen, last_seen, last_verified_run, verified_sha, proof, decision, reason, expires_at, actor, decided_at)
-    VALUES ('${'c'.repeat(64)}', 'Duplicate logic', 'Reports', '${'d'.repeat(64)}', 1, '${'e'.repeat(64)}', 1, 1, 'first', '${commitSha}', '{}', 'ignored', 'Later', 100, 'owner', 1)`);
+  store.saveRunProgress(commitSha, { state: 'complete', runId: 'first', phase: null, done: 4, total: 4, failed: 0, error: null, startedAt: 40, currentItem: null }, 10);
+  expect(await health()).toMatchObject({ status: 'reviewed', mapRunId: 'first', commit: commitSha });
+
+  // An ignored finding counts as open again at its expiry timestamp, not a moment earlier.
+  store.saveSmellBatch(commitSha, 'first', 'smells:1', [{
+    findingId: 'F-1', category: 'duplicate', severity: 'warning', title: 'Duplicate helper',
+    summary: 'Repeated logic.', whyItMatters: null, howToFix: 'Share it.', verify: null,
+    provenance: 'static+ai', boxIds: ['packages/a'], edgeIds: [], where: [{ file: 'a.ts', line: 1 }], suppressedAsExpected: false,
+  }], 10);
+  store.saveDecision('F-1', 'ignored', 'Later', 100, 10);
   expect(await health(99)).toMatchObject({ openIssues: 0 });
   expect(await health(100)).toMatchObject({ openIssues: 1 });
   expect(snapshotRevision(p.conn, 'lead', 99)).not.toBe(snapshotRevision(p.conn, 'lead', 100));

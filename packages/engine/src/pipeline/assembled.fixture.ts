@@ -5,7 +5,7 @@
 import { vi, type TestContext } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { ArchitectureService } from '../architecture/service';
-import { AuditStore } from '../architecture/audit-store';
+import { ArchifyStore } from '../architecture/archify-store';
 import { EventDispatcher } from '../events/dispatcher';
 import { listeners } from '../events/listeners';
 import type { Listeners } from '../events/subscription';
@@ -82,7 +82,7 @@ export const openRuns = (conn: SqlConnection, at: number) => ({
 });
 
 /** The context window `model` reported in an earlier turn; a review cannot size a request without one. */
-export function knownWindow(conn: SqlConnection, runner = 'claude', model = 'opus', size = 200_000): void {
+function knownWindow(conn: SqlConnection, runner = 'claude', model = 'opus', size = 200_000): void {
   conn.db.prepare(`INSERT OR IGNORE INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at)
     VALUES ('window-seed', 'Seed', 'claude', 'opus', 'closed', 1, 1)`).run();
   conn.db.prepare(`INSERT INTO turns (session_id, ordinal, source, state, runner_kind, model_id, context_size, created_at)
@@ -104,8 +104,8 @@ export async function dispatchPending(conn: ReturnType<typeof openProjectDatabas
 }
 
 export function scheduledAudit(conn: ReturnType<typeof openProjectDatabase>, root: string, repoDir: string, blobs: BlobStore) {
-  const store = new AuditStore(conn, 'test-key');
-  store.configure({ op: 'configure', expectedRev: store.settings().configRev, enabled: true, afterMilestone: true }, 12);
+  const store = new ArchifyStore(conn);
+  store.configure({ op: 'configure', expectedRev: store.readSettings().configRev, enabled: true, afterMilestone: true }, 12);
   knownWindow(conn);
   return auditEngine(conn, root, repoDir, blobs);
 }
@@ -113,8 +113,7 @@ export function scheduledAudit(conn: ReturnType<typeof openProjectDatabase>, roo
 function auditEngine(conn: ReturnType<typeof openProjectDatabase>, root: string, repoDir: string, blobs: BlobStore) {
   const architecture = new ArchitectureService({
     conn, projectDir: root, repoDir, blobs, recordsDir: join(root, 'records'), snapshots: architectSnapshots,
-    readHost: async () => ({ rev: 0, rows: [] }),
-    strictLease: async (work) => work({ leaseId: 'l1', budget: undefined, waitMs: 0 }),
+    strictLease: async (work) => work(),
   });
   const routes = listeners(conn, blobs, architecture);
   return { architecture, routes };
@@ -445,7 +444,7 @@ async function runAuditChild(
   if (typeof accept !== 'function') throw new Error('Expected audit admission');
   if (boundary === 'before acceptance') return stop();
   conn.onChange(({ table }) => {
-    if (table === 'architecture_run_records') stop();
+    if (table === 'architecture_stage2_runs') stop();
   });
   conn.transaction(() => events.settle(claim, at, accept()));
 }

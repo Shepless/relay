@@ -1,6 +1,7 @@
 import { renderEngineeringStandards, type EngineeringStandard } from '@relay-v3/contract';
 import { CREDENTIAL_NAMES, scrub, scrubFormats } from '../worker/log-ring';
-import { isSourceExtension } from './polyglot';
+
+const sourceExtension = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|kts|rb|cs|php|swift|scala|dart|c|cc|cpp|h|hpp|vue|svelte|astro)$/i;
 
 type Area = { id: string; kind: 'module' | 'concern' | 'doc' | 'prior'; candidateIds: readonly string[] };
 
@@ -64,7 +65,7 @@ const shell = /\.(?:sh|bash|zsh)$/i;
 const yaml = /\.ya?ml$/i;
 // Files the scanner does not read, where unquoted text is never a string value.
 const otherCode = /\.(?:sql|graphql|gql|proto|prisma|tf|s?css|less|gradle|groovy|psm?1|jsonc?)$/i;
-const isCode = (path: string) => !shell.test(path) && (isSourceExtension(path) || otherCode.test(path));
+const isCode = (path: string) => !shell.test(path) && (sourceExtension.test(path) || otherCode.test(path));
 // In prose, "Password: at least 8 characters" describes a value instead of setting one.
 const prose = /\.(?:mdx?|rst|txt|adoc)$/i;
 
@@ -158,7 +159,7 @@ export function sourceLines(source: Span): Span[] {
 }
 
 type Operation = { id: string; spans: readonly Span[]; context?: Span };
-export type QuestionIdentity = {
+type QuestionIdentity = {
   responsibilityId: string; anchorId: string; subject?: { type: 'module' | 'concern'; id: string };
 };
 type Question = QuestionIdentity & { id: string; required: readonly Span[]; contrary: readonly Span[]; operations: readonly Operation[] };
@@ -205,7 +206,7 @@ function fits(value: unknown, budget: { remaining: number }): boolean {
   return true;
 }
 
-export function safePayload(value: unknown, secrets: readonly string[]): boolean {
+function safePayload(value: unknown, secrets: readonly string[]): boolean {
   if (typeof value === 'string') return safeEvidence(value, secrets);
   if (Array.isArray(value)) return value.every(item => safePayload(item, secrets));
   if (value && typeof value === 'object') return Object.values(value).every(item => safePayload(item, secrets));

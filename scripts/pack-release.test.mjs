@@ -3,11 +3,9 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { Worker } from 'node:worker_threads';
-import { build } from 'esbuild';
 import { once } from 'node:events';
 import { packRelease, releaseVersion, REQUIRED_RELEASE_FILES } from './pack-release.mjs';
 
@@ -88,55 +86,78 @@ test('packs a checksummed tarball that runs from a clean directory without node_
   assert.equal(manifest.dependencies, undefined);
   assert.equal(execFileSync('node', [join(clean, 'dist', 'relay-cli.mjs'), '--version'], { encoding: 'utf8' }).trim(), 'v9.9.9');
 
-  const worker = new Worker(join(clean, 'dist', 'relay-audit-scan.mjs'), { resourceLimits: { maxOldGenerationSizeMb: 256 } });
+  const helpers = join(clean, 'dist', 'archify-helpers', 'modules', 'code-analysis');
+  const installed = new URL('../node_modules/archify-repository/archify/modules/code-analysis/', import.meta.url);
+  for (const file of ['config/defaults.json', 'extract/go/extract.go', 'extract/rust/Cargo.toml', 'extract/rust/Cargo.lock',
+    'extract/rust/src/main.rs', 'extract/java/SourceBindings.java', 'extract/cpp/extract.py']) {
+    assert.deepEqual(readFileSync(join(helpers, file)), readFileSync(new URL(file, installed)), file);
+  }
+  // Stands in for the Go toolchain, which not every machine has: it answers only when handed the packed helper.
+  const goTool = join(work, 'go-tool.mjs');
+  writeFileSync(goTool, `#!${process.execPath}
+import { readFileSync } from 'node:fs';
+const [command, script] = process.argv.slice(2);
+if (command === 'mod') console.log(JSON.stringify({ Module: { Path: 'example.test/app' }, Go: '1.22' }));
+else {
+  if (script !== ${JSON.stringify(join(helpers, 'extract', 'go', 'extract.go'))} || !readFileSync(script, 'utf8').includes('package main')) process.exit(3);
+  const selected = Object.keys(JSON.parse(readFileSync(0, 'utf8')).sources).sort();
+  console.log(JSON.stringify({
+    version: 'go1.22', build: { goos: 'linux', goarch: 'amd64', tags: [], cgo: false, tests: true, goWork: 'not-loaded', replace: 'not-loaded', releaseTags: [], toolTags: [], toolchain: 'go1.22', goFlags: 'not-loaded', languageVersion: '1.22', moduleParser: 'go-mod-edit-json' }, selected, excluded: [], packages: [], typing: {}, standardLibrary: { mode: 'disabled', packages: [], projectCommands: false, sourceFilesAnalyzed: false },
+    functions: [], calls: [], interfaceImplementations: [], parse_errors: [],
+    imports: [{ from: 'cmd/api/main.go', specifier: 'example.test/app/internal/store', to: 'internal/store/store.go', resolved: true, line: 3, kind: 'static' }],
+  }));
+}
+`);
+  chmodSync(goTool, 0o755);
+
+  const worker = new Worker(join(clean, 'dist', 'relay-audit-scan.mjs'), {
+    resourceLimits: { maxOldGenerationSizeMb: 512 }, env: { ...process.env, ARCHIFY_GO: goTool },
+  });
   const send = async request => {
-    const reply = once(worker, 'message', { signal: AbortSignal.timeout(5000) });
+    const reply = once(worker, 'message', { signal: AbortSignal.timeout(15000) });
     worker.postMessage(request);
     return (await reply)[0];
   };
   try {
-    assert.equal(await send({ kind: 'paths', paths: ['main.ts', 'lib.ts'] }), null);
-    assert.equal((await send({ kind: 'index', owners: [] }))[0].kind, 'part');
-    assert.equal(await send(null), null);
-    const files = [{ path: 'main.ts', oid: 'a'.repeat(40), bytes: Buffer.from('import "./lib"') }];
-    const rows = await send({ kind: 'source', files });
-    assert.equal(rows.find(row => row.kind === 'site').site.targetPath, 'lib.ts');
+    const layoutReply = await send({
+      mode: 'layout',
+      ir: {
+        schema_version: 2,
+        meta: { title: 'Test', locale: 'en' },
+        layout: { mode: 'auto' },
+        components: [{ id: 'a', type: 'backend', label: 'A' }, { id: 'b', type: 'database', label: 'B' }],
+        connections: [{ id: 'a->b', from: 'a', to: 'b', label: '1' }],
+      },
+    });
+    assert.equal(layoutReply.ok, true);
+    assert.equal(layoutReply.layout.boxes.length, 2);
+
+    const repo = mkdtempSync(join(work, 'scan-'));
+    const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    mkdirSync(join(repo, 'src'), { recursive: true });
+    writeFileSync(join(repo, 'src', 'lib.ts'), 'export const value = 1;\n');
+    writeFileSync(join(repo, 'src', 'main.ts'), 'import { value } from "./lib";\nexport const run = () => value;\n');
+    mkdirSync(join(repo, 'cmd', 'api'), { recursive: true });
+    mkdirSync(join(repo, 'internal', 'store'), { recursive: true });
+    writeFileSync(join(repo, 'go.mod'), 'module example.test/app\n\ngo 1.22\n');
+    writeFileSync(join(repo, 'cmd', 'api', 'main.go'), 'package main\n\nimport "example.test/app/internal/store"\n\nfunc main() { store.Open() }\n');
+    writeFileSync(join(repo, 'internal', 'store', 'store.go'), 'package store\n\nfunc Open() {}\n');
+    git('add', '.');
+    git('-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'test');
+    const pin = git('rev-parse', 'HEAD');
+
+    const scanReply = await send({ mode: 'scan', repoDir: repo, commitSha: pin, owners: [] });
+    assert.equal(scanReply.ok, true);
+    assert.equal(scanReply.scan.commitSha, pin);
+    assert.deepEqual(scanReply.scan.unreadLanguages ?? [], []);
+    assert.deepEqual(scanReply.scan.language.split(', ').sort(), ['go', 'ts']);
+    const { fileModules, edges } = scanReply.scan.moduleGraph;
+    assert.ok(fileModules['src/main.ts']);
+    assert.ok(edges.some(edge => edge.from === fileModules['cmd/api/main.go'] && edge.to === fileModules['internal/store/store.go']));
+    assert.ok(scanReply.precompiledLayouts['']);
     assert.equal(await send(null), null);
   } finally {
     await worker.terminate();
-  }
-
-  // Run the scanner against the extracted worker. Abort on the first source
-  // page, while the worker still needs an acknowledgement to finish.
-  const scanner = join(work, 'inventory.mjs');
-  await build({ entryPoints: ['packages/engine/src/architecture/inventory.ts'], outfile: scanner,
-    platform: 'node', format: 'esm', bundle: true });
-  const { scanInventory } = await import(scanner);
-  const repo = mkdtempSync(join(work, 'abort-'));
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  git('init', '-q');
-  writeFileSync(join(repo, 'main.ts'), 'read();\n'.repeat(1024));
-  git('add', 'main.ts');
-  git('-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'test');
-  const controller = new AbortController();
-  let active;
-  let exited = false;
-  function observe(thread) {
-    active = thread;
-    thread.once('exit', () => { exited = true; });
-    thread.on('message', rows => {
-      if (rows?.some(row => row.kind === 'operation')) controller.abort();
-    });
-  }
-  process.once('worker', observe);
-  try {
-    await assert.rejects(scanInventory({ repo, pin: git('rev-parse', 'HEAD'), owners: [],
-      workerUrl: pathToFileURL(join(clean, 'dist', 'relay-audit-scan.mjs')),
-      signal: controller.signal }), { name: 'AbortError' });
-    assert.equal(exited, true);
-    assert.equal(active.threadId, -1);
-  } finally {
-    process.off('worker', observe);
-    await active?.terminate();
   }
 });

@@ -33,6 +33,7 @@
     "@types/node": "^22.13.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
+    "archify-repository": "github:tt-a1i/archify#faace4a9443c8550326b4b101224db7cfcfc6c0c",
     "esbuild": "^0.28.2",
     "jsdom": "^29.1.1",
     "knip": "^6.53.0",

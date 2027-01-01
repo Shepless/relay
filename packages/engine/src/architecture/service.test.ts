@@ -1,240 +1,342 @@
 import { RPC_CATALOG } from '@relay-v3/contract';
-import { DomainEventsStore } from '@relay-v3/storage';
-import { expect, test, vi } from 'vitest';
+import { BlobStore, DomainEventsStore, openProjectDatabase } from '@relay-v3/storage';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test, vi } from 'vitest';
 import { listeners } from '../events/listeners';
-import { commit } from '../git/fixture';
-import { dispatchPending, knownWindow } from '../pipeline/assembled.fixture';
-import { readAuditSchedule } from './audit-store';
-import { architectureHandlers } from './service';
-import { auditBench, careful, owner, reviewing } from './service.fixture';
+import { dispatchPending } from '../pipeline/assembled.fixture';
+import { compileArchitectureIr } from './archify-layout-compiler';
+import type { ExplainModelCall } from './archify-model';
+import { readAuditSchedule } from './archify-store';
+import { runArchifyStaticScan } from './archify-worker';
+import { ArchitectureService, architectureHandlers, type ArchitectureServiceOptions } from './service';
 
-const { fixture } = auditBench();
+const owner = { actor: 'owner', trusted: true } as const;
+const dirs: string[] = [];
+const cleanups: (() => Promise<void> | void)[] = [];
 
-test('summary works while disabled and configure enforces revision and invariant checks', async () => {
-  const { service, conn } = fixture();
+afterEach(async () => {
+  for (const done of cleanups.splice(0).reverse()) await done();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+type ScanRunner = NonNullable<ArchitectureServiceOptions['scanRunner']>;
+
+const scanNow: ScanRunner = async (input) => {
+  const res = runArchifyStaticScan(input);
+  return { scan: res.scan, precompiledLayouts: res.precompiledLayouts };
+};
+
+function makeService(callModel?: ExplainModelCall, scanRunner: ScanRunner = scanNow) {
+  const root = mkdtempSync(join(tmpdir(), 'relay-arch-svc-'));
+  dirs.push(root);
+  const repoDir = join(root, 'repo');
+  const projectDir = join(root, 'project');
+  mkdirSync(join(repoDir, 'packages', 'core', 'src'), { recursive: true });
+  mkdirSync(join(repoDir, 'packages', 'storage', 'src'), { recursive: true });
+  mkdirSync(projectDir, { recursive: true });
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ name: 'svc', type: 'module' }));
+  writeFileSync(join(repoDir, 'packages', 'storage', 'src', 'db.ts'), 'export const readDb = () => 1;\n');
+  writeFileSync(join(repoDir, 'packages', 'core', 'src', 'api.ts'), "import { readDb } from '../../storage/src/db';\nexport const run = () => readDb();\n");
+
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('add', '.');
+  git('-c', 'user.name=T', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init');
+  const pin = git('rev-parse', 'HEAD');
+
+  let clock = 1_000_000;
+  const conn = openProjectDatabase(join(projectDir, 'project.db'));
+  const blobs = new BlobStore(join(projectDir, 'blobs'));
+  const service = new ArchitectureService({
+    conn,
+    blobs,
+    projectDir,
+    repoDir,
+    now: () => clock,
+    snapshots: () => ({ config: null, workflows: null, quota: null }),
+    ...(callModel ? { callModel } : {}),
+    scanRunner,
+    layoutRunner: async (ir) => compileArchitectureIr(ir),
+  });
+  cleanups.push(async () => {
+    await service.close();
+    conn.db.close();
+  });
+  return { conn, blobs, repoDir, projectDir, pin, service, advance: (ms: number) => { clock += ms; } };
+}
+
+type Conn = ReturnType<typeof makeService>['conn'];
+
+const openReviews = (conn: Conn) =>
+  conn.prepare("SELECT work_key AS runId FROM lead_background WHERE kind = 'review'").all().map((row) => (row as { runId: string }).runId);
+
+const cardOf = (conn: Conn, runId: string) => {
+  const row = conn.prepare('SELECT payload_json AS payload FROM items WHERE item_key = ?').get(`architecture:${runId}`) as { payload: string };
+  const payload = JSON.parse(row.payload) as { state: string; text: string };
+  return { state: payload.state, ...(JSON.parse(payload.text) as { error?: string }) };
+};
+
+const openLead = (conn: Conn) =>
+  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 1, 'idle', 1, 1)").run();
+
+const answerEverything = () => vi.fn<ExplainModelCall>(async (prompt) => ({
+  ok: true,
+  text: JSON.stringify(prompt.includes('Summarize each software module')
+    ? { modules: [{ id: 'packages-core-src', plainRole: 'API layer.', subsystem: 'Core', cohesion: 'clean', concerns: [], mixedFinding: null }] }
+    : { findings: [] }),
+}));
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+/** A scan that waits until the test lets it go on. */
+function heldScan() {
+  const gate = deferred();
+  const started = deferred();
+  const run = vi.fn<ScanRunner>(async (input) => {
+    started.resolve();
+    await gate.promise;
+    return scanNow(input);
+  });
+  return { run, started: started.promise, release: () => gate.resolve() };
+}
+
+const turnOn = async (service: ArchitectureService) =>
+  (await service.act({ op: 'configure', expectedRev: 0, enabled: true, afterMilestone: false }, owner)).head.configRev;
+
+const startRun = async (service: ArchitectureService, expectedRev: number) => {
+  const reply = await service.act({ op: 'run', expectedRev }, owner);
+  if (reply.op !== 'run') throw new Error('expected a run');
+  return reply.result;
+};
+
+test('a scan that fails settles its review as failed with the real reason and keeps the last good map beside it', async () => {
+  let broken = false;
+  const callModel = answerEverything();
+  const { conn, service } = makeService(callModel, async (input) => {
+    if (broken) throw new Error('The disk is full.');
+    return scanNow(input);
+  });
+  openLead(conn);
+  const rev = await turnOn(service);
+  await service.act({ op: 'scan_static' }, owner);
+  broken = true;
+  const { runId } = await startRun(service, rev);
+  await service.waitForIdle();
+
+  expect(callModel).not.toHaveBeenCalled();
+  expect(service.head().progress).toMatchObject({ runId, state: 'failed', message: 'The disk is full.', canResume: true });
+  expect(service.railState()).toBeNull();
+  expect(cardOf(conn, runId)).toMatchObject({ state: 'failed', error: 'The disk is full.' });
+  expect(openReviews(conn)).toEqual([]);
+  const map = await service.get({ op: 'diagram' });
+  expect(map.op === 'diagram' && map.data).toMatchObject({ status: 'ready', error: 'The disk is full.' });
+
+  // Resuming a review that never got its map scans again, as the same review.
+  broken = false;
+  const { rev: expectedRev } = service.head().progress!;
+  await service.act({ op: 'resume', runId, expectedRev }, owner);
+  await service.waitForIdle();
+  expect(service.head().progress).toMatchObject({ runId, state: 'complete' });
+  expect(cardOf(conn, runId).state).toBe('completed');
+  const healed = await service.get({ op: 'diagram' });
+  expect(healed.op === 'diagram' && healed.data.error).toBeNull();
+});
+
+test('a review joins a map scan already under way instead of giving up', async () => {
+  const scan = heldScan();
+  const { service } = makeService(answerEverything(), scan.run);
+  const rev = await turnOn(service);
+  const mapping = service.act({ op: 'scan_static' }, owner);
+  await scan.started;
+  const first = await startRun(service, rev);
+  expect(await startRun(service, rev)).toEqual({ runId: first.runId, state: 'scanning', joined: true });
+  scan.release();
+  await mapping;
+  await service.waitForIdle();
+  expect(scan.run).toHaveBeenCalledTimes(1);
+  expect(service.head().progress).toMatchObject({ runId: first.runId, state: 'complete' });
+});
+
+test.each(['pause', 'cancel', 'configure'] as const)('%s during the scan stops the review before any AI call, and it can be resumed', async (op) => {
+  const scan = heldScan();
+  const callModel = answerEverything();
+  const { conn, service } = makeService(callModel, scan.run);
+  openLead(conn);
+  let rev = await turnOn(service);
+  const { runId } = await startRun(service, rev);
+  await scan.started;
+  const progress = service.head().progress!;
+  expect(progress).toMatchObject({ runId, state: 'scanning' });
+  expect(service.railState()).toMatchObject({ runId, state: 'scanning' });
+
+  if (op === 'configure') rev = (await service.act({ op, expectedRev: rev, enabled: false, afterMilestone: false }, owner)).head.configRev;
+  else {
+    for (const stale of [{ runId: 'another', expectedRev: progress.rev }, { runId, expectedRev: progress.rev + 1 }]) {
+      await expect(service.act({ op, ...stale }, owner)).rejects.toThrow('stale_run');
+    }
+    const reply = await service.act({ op, runId, expectedRev: progress.rev }, owner);
+    expect(reply).toMatchObject({ result: { runId, state: 'paused' } });
+  }
+  expect(service.head().progress).toMatchObject({ runId, state: 'paused', canResume: true });
+  expect(service.railState()).toBeNull();
+  expect(cardOf(conn, runId).state).toBe('paused');
+  expect(openReviews(conn)).toEqual([]);
+
+  scan.release();
+  await service.waitForIdle();
+  expect(callModel).not.toHaveBeenCalled();
+  expect(service.head().progress).toMatchObject({ runId, state: 'paused' });
+
+  if (op === 'configure') await service.act({ op, expectedRev: rev, enabled: true, afterMilestone: false }, owner);
+  await service.act({ op: 'resume_enrich' }, owner);
+  await service.waitForIdle();
+  expect(service.head().progress).toMatchObject({ runId, state: 'complete' });
+  expect(cardOf(conn, runId).state).toBe('completed');
+});
+
+test('a review paused during its AI part resumes under its own id without repeating what it finished', async () => {
+  const asked = deferred();
+  let hold = true;
+  const callModel = vi.fn<ExplainModelCall>((_prompt, signal) => {
+    if (!hold) return answerEverything()(_prompt, signal);
+    asked.resolve();
+    return new Promise((resolve) => signal?.addEventListener('abort', () => resolve({ ok: false, reason: 'error', message: 'stopped' }), { once: true }));
+  });
+  const { conn, service } = makeService(callModel);
+  openLead(conn);
+  const { runId } = await startRun(service, await turnOn(service));
+  await asked.promise;
+  const { rev, startedAt } = service.head().progress!;
+  await service.act({ op: 'pause', runId, expectedRev: rev }, owner);
+  hold = false;
+  // Resumed at once, while the stopped call is still winding down.
+  const resumed = await service.act({ op: 'resume', runId, expectedRev: service.head().progress!.rev }, owner);
+  expect(resumed).toMatchObject({ result: { runId, state: 'reviewing', joined: false } });
+  await service.waitForIdle();
+  expect(service.head().progress).toMatchObject({ runId, state: 'complete', startedAt });
+  expect(cardOf(conn, runId).state).toBe('completed');
+  expect(openReviews(conn)).toEqual([]);
+});
+
+test('the summary counts every module in its real layer', async () => {
+  const { service } = makeService();
+  await turnOn(service);
+  await service.act({ op: 'scan_static' }, owner);
+  const reply = await service.get({ op: 'summary' });
+  if (reply.op !== 'summary') throw new Error('expected a summary');
+  const { layers, moduleCount } = reply.data;
+  expect(moduleCount).toBe(2);
+  expect(layers.reduce((sum, layer) => sum + layer.moduleCount, 0)).toBe(moduleCount);
+  expect(layers.find((layer) => layer.id === 'data')?.moduleCount).toBe(1);
+});
+
+test('disabled project serves summary/diagram safely, enforces configure revisions, and blocks scan/run/explain', async () => {
+  const { conn, service } = makeService();
   const handlers = architectureHandlers(service);
+
   const initial = await handlers['architecture.get']({ op: 'summary' });
   expect(RPC_CATALOG['architecture.get'].output.parse(initial)).toEqual(initial);
   expect(initial.head).toMatchObject({ enabled: false, afterMilestone: false, commitSha: null, scannedAt: null });
   expect(readAuditSchedule(conn)).toBeNull();
-  await expect(service.act({ op: 'configure', expectedRev: 0, enabled: false, afterMilestone: true }, owner)).rejects.toThrow();
-  await expect(service.act({ op: 'configure', expectedRev: 0, enabled: true, afterMilestone: true }, { actor: 'worker', trusted: false })).rejects.toThrow('forbidden');
+
+  // Disabled gating: no free scan, no full AI run, no explain while Architecture is off!
+  await expect(service.act({ op: 'scan_static' }, owner)).rejects.toThrow('disabled');
+  await expect(service.act({ op: 'run', expectedRev: 0 }, owner)).rejects.toThrow('disabled');
+  await expect(service.act({ op: 'resume_enrich' }, owner)).rejects.toThrow('disabled');
+  await expect(service.act({ op: 'explain', question: 'How does this work?' }, owner)).rejects.toThrow('disabled');
+
+  // Untrusted caller rejected
+  await expect(service.act({ op: 'configure', expectedRev: 0, enabled: true, afterMilestone: false }, { actor: 'worker', trusted: false })).rejects.toThrow('forbidden');
+  await expect(service.act({ op: 'explain', question: 'Hi' }, { actor: 'worker', trusted: false })).rejects.toThrow('forbidden');
+
+  // Configure updates revision and schedule cleanly
   const saved = await service.act({ op: 'configure', expectedRev: 0, enabled: true, afterMilestone: true }, owner);
   expect(saved.head).toMatchObject({ enabled: true, afterMilestone: true });
   expect(readAuditSchedule(conn)).toMatchObject({ afterMilestone: true, active: true, lastCompleteRunId: null });
   await expect(service.act({ op: 'configure', expectedRev: 0, enabled: false, afterMilestone: false }, owner)).rejects.toThrow('stale_config');
 });
 
-test('a run scans the saved commit, publishes a readable map with real facts, and says why the review cannot go on', async () => {
-  const f = fixture();
-  const { service, conn } = f;
+test('scan_static spends zero AI tokens, while run executes Stage-1 + Stage-2 and updates Lead Chat card', async () => {
+  const modelSpy = vi.fn<ExplainModelCall>(async (prompt) => {
+    if (prompt.includes('Summarize each software module')) {
+      return {
+        ok: true,
+        text: JSON.stringify({
+          modules: [{ id: 'packages-core-src', plainRole: 'Handles API calls.', subsystem: 'Core', cohesion: 'clean', concerns: [], mixedFinding: null }],
+        }),
+      };
+    }
+    return { ok: true, text: JSON.stringify({ findings: [] }) };
+  });
+
+  const { conn, pin, service } = makeService(modelSpy);
   conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 1, 'idle', 1, 1)").run();
-  const rev = await f.enable();
+
+  const cfg = await service.act({ op: 'configure', expectedRev: 0, enabled: true, afterMilestone: false }, owner);
+  const rev = cfg.head.configRev;
+
+  // Free static scan never touches the AI model
+  const staticRes = await service.act({ op: 'scan_static' }, owner);
+  expect(staticRes.op === 'scan_static' && staticRes.result.status).toBe('ready');
+  expect(modelSpy).not.toHaveBeenCalled();
+
+  // Explicit Rescan / Run executes unified Stage-1 + Stage-2 and updates Lead Chat review card
+  const runRes = await service.act({ op: 'run', expectedRev: rev }, owner);
+  expect(runRes.op).toBe('run');
+  const runId = runRes.op === 'run' ? runRes.result.runId : '';
+  await service.waitForIdle();
+
+  expect(modelSpy).toHaveBeenCalled();
+  expect(service.head()).toMatchObject({ commitSha: pin, lastCompleteRunId: runId, progress: { runId, state: 'complete' } });
+  expect(service.railState()).toBeNull();
+  expect(readAuditSchedule(conn)?.lastCompleteRunId).toBeTruthy();
+
+  const card = conn.prepare('SELECT payload_json AS payload FROM items WHERE item_key = ?').get(`architecture:${runId}`) as { payload: string } | undefined;
+  expect(card).toBeTruthy();
+  expect(JSON.parse(card!.payload)).toMatchObject({ noticeKind: 'architecture_review', state: 'completed' });
+  expect(openReviews(conn)).toEqual([]);
+});
+
+test('recover pauses interrupted runs and milestone.target_reached runs only when afterMilestone is enabled', async () => {
+  const modelSpy = vi.fn<ExplainModelCall>(async (prompt) => {
+    if (prompt.includes('Summarize each software module')) {
+      return { ok: true, text: JSON.stringify({ modules: [{ id: 'packages-core-src', plainRole: 'API layer.', subsystem: 'Core', cohesion: 'clean', concerns: [], mixedFinding: null }] }) };
+    }
+    return { ok: true, text: JSON.stringify({ findings: [] }) };
+  });
+  const { conn, blobs, service } = makeService(modelSpy);
+
+  // Seed an interrupted in-flight Stage-2 run -> recover() settles it to paused
+  conn.prepare(
+    `INSERT INTO architecture_stage2_runs (id, run_id, commit_sha, state, phase, done, total, failed, error, started_at, current_item, phases_json, updated_at)
+     VALUES (1, 'interrupted-1', 'abc', 'running', 'modules', 1, 4, 0, NULL, 100, 'core', NULL, 200)`,
+  ).run();
+  service.recover();
+  const row = conn.prepare('SELECT state, error FROM architecture_stage2_runs WHERE id = 1').get() as { state: string; error: string };
+  expect(row.state).toBe('paused');
+  expect(row.error).toContain('restarted');
+  // The service reads the settled state too, not the one it was built over.
+  expect(service.head().progress).toMatchObject({ runId: 'interrupted-1', state: 'paused', reason: 'interrupted', canResume: true });
+  expect(service.railState()).toBeNull();
+
+  // Enable afterMilestone and fire milestone.target_reached for main -> runs unified review!
   service.start();
-  const { runId, joined } = await f.run(rev);
-  expect(joined).toBe(false);
-  // No model is approved here, so the free part finishes and the paid part asks for one.
-  await f.until('paused');
-  expect(f.progress()).toMatchObject({ runId, reason: 'model_unavailable', canResume: true, mayHaveSpent: false, starts: 0, commitSha: f.pin });
-  const head = service.head();
-  expect(head).toMatchObject({ mapRunId: runId, commitSha: f.pin, scannedAt: 1_000_000, lastCompleteRunId: null,
-    counts: { issues: 0, boundaryBreaks: null, uncoveredFolders: null },
-    coverage: { inventory: { state: 'complete', unresolved: 0 }, references: { state: 'complete' }, rules: { state: 'unknown' } } });
-  const { snapshot } = head;
-  const map = await service.get({ op: 'map', snapshot, scopeId: null, focusId: null });
-  if (map.op !== 'map') throw new Error('unexpected op');
-  expect(map.data.nodes.map(n => n.label)).toEqual(expect.arrayContaining(['API', 'Core', 'Jobs']));
-  expect(map.data.edges.length).toBeGreaterThan(0);
-  const arrow = map.data.edges[0]!;
-  const members = await service.get({ op: 'edges', snapshot, bundleId: arrow.id, projection: 'direct' });
-  expect(members.op === 'edges' && members.data.total).toBe(arrow.memberCount);
-  const facts = await service.get({ op: 'facts', snapshot, group: 'reference' });
-  if (facts.op !== 'facts') throw new Error('unexpected op');
-  expect(facts.data.items.flatMap(i => i.where.items)[0]).toMatchObject({ source: 'git', commitSha: f.pin, snippet: expect.stringMatching(/ledger|total/) });
-  // The chat that started it sees the same outcome, and nothing is left counting as background work.
-  const card = conn.prepare("SELECT payload_json AS payload FROM items WHERE item_key = ?").get('architecture:' + runId) as { payload: string };
-  expect(JSON.parse(card.payload)).toMatchObject({ state: 'paused' });
-  expect(conn.prepare('SELECT * FROM lead_background').all()).toEqual([]);
-  expect([service.railState(), service.nextScheduleAt()]).toEqual([null, null]);
-
-  // The same commit is resumed, not paid for again. A newer commit gets its own map.
-  expect(await f.run(rev)).toEqual({ runId, state: 'paused', joined: true });
-  const moved = commit(f.repo, { 'core/extra.ts': 'export const extra = 1;' });
-  const next = await f.run(rev);
-  expect(next).toMatchObject({ joined: false });
-  await f.until('paused');
-  expect(service.head()).toMatchObject({ mapRunId: next.runId, commitSha: moved });
-});
-
-test('approved owners add real boundary counts, and arrows inside a folder open their own references', async () => {
-  const f = fixture();
-  f.conn.db.exec(`UPDATE project_settings SET owners_configured = 1, owners_rev = 1, owners_base = '${f.pin}';
-    INSERT INTO code_owners (position, id, job, paths_json, protected_json, pure_roots_json)
-    VALUES (0, 'ledger', 'Ledger', '["core/"]', '[{"pattern":"store.save(","current":2,"ceiling":2}]', '[]')`);
-  const rev = await f.enable();
-  f.service.start();
-  await f.run(rev);
-  await f.until('paused');
-  const head = f.service.head();
-  expect(head.counts).toMatchObject({ boundaryBreaks: 2, uncoveredFolders: 2 });
-  expect(head.coverage.rules).toMatchObject({ state: 'complete', checked: 1 });
-  const breaks = await f.service.get({ op: 'edges', snapshot: head.snapshot, violation: 'bypass', projection: 'direct' });
-  expect(breaks.op === 'edges' && breaks.data.items.reduce((n, e) => n + e.siteCount, 0)).toBe(2);
-  const open = await f.service.get({ op: 'modules', snapshot: head.snapshot, uncovered: true });
-  expect(open.op === 'modules' && open.data.total).toBe(2);
-});
-
-test('a full review saves verified issues, finishes once, and reuses its answers when nothing changed', async () => {
-  const { options, prompts } = reviewing();
-  const f = fixture(options);
-  knownWindow(f.conn);
-  const rev = await f.enable();
-  f.service.start();
-  const { runId } = await f.run(rev);
-  await f.until('complete');
-  const paid = prompts.length;
-  expect(paid).toBeGreaterThan(0);
-  const head = f.service.head();
-  expect(head).toMatchObject({ mapRunId: runId, lastCompleteRunId: runId, counts: { issues: 1 }, needsRecheck: 0 });
-  expect(head.progress).toMatchObject({ checkedAreas: head.progress!.totalAreas, remainingChunks: 0, starts: paid, route: { runner: 'claude', model: 'opus' } });
-  expect(f.conn.prepare("SELECT count(*) AS n FROM domain_events WHERE kind = 'architecture.audit_ready'").get()).toEqual({ n: 1 });
-  expect(f.conn.prepare("SELECT body FROM agent_mail").all()).toEqual([{ body: expect.stringContaining('1 open issues') }]);
-  const issues = await f.service.get({ op: 'issues', snapshot: head.snapshot });
-  if (issues.op !== 'issues') throw new Error('unexpected op');
-  const [issue] = issues.data.items;
-  const detail = await f.service.get({ op: 'detail', snapshot: head.snapshot, id: issue!.id });
-  expect(detail.op === 'detail' && detail.data).toMatchObject({ kind: 'Duplicate logic', status: 'open', where: { total: 2 }, moduleIds: { total: 2 }, concernIds: { total: 1 } });
-  const concerns = await f.service.get({ op: 'concerns', snapshot: head.snapshot });
-  expect(concerns.op === 'concerns' && concerns.data.items.find(c => c.state === 'split')).toMatchObject({ overlay: { issueCount: 1 } });
-  const modules = await f.service.get({ op: 'modules', snapshot: head.snapshot });
-  expect(modules.op === 'modules' && modules.data.items.find(m => m.label === 'API')).toMatchObject({ role: 'Does one job for the project.', roleSource: 'review', overlay: { issueCount: 1 } });
-
-  // The owner's choice survives the next review, which has nothing new to ask.
-  const expected = { rev: issue!.rev, snapshot: head.snapshot, status: 'open' as const };
-  await f.service.act({ op: 'ignore', id: issue!.id, expected, reason: 'Planned for later', expiresOn: '2099-01-01' }, owner);
-  expect(f.service.head().counts.issues).toBe(0);
-  commit(f.repo, { 'README.md': 'Unrelated words' });
-  const again = await f.run(rev);
-  await f.until('complete');
-  expect(f.service.head()).toMatchObject({ mapRunId: again.runId, counts: { issues: 0 } });
-  expect(prompts).toHaveLength(paid);
-});
-
-test('pause and stop reach paused with fresh signals each time, and Resume continues from there', async () => {
-  let release = () => {};
-  let open = false;
-  const { options } = reviewing();
-  const f = fixture({ ...options, strictLease: async (work, signal) => {
-    // A full slot queue: only leaving it, or a slot, ends the wait.
-    if (!open) await new Promise<void>((resolve, reject) => {
-      release = resolve;
-      const leave = () => reject(new Error('left the queue'));
-      if (signal?.aborted) leave();
-      else signal?.addEventListener('abort', leave, { once: true });
-    });
-    return work({ leaseId: 'lease-1', budget: undefined, waitMs: 0, lost: new AbortController().signal });
-  } });
-  knownWindow(f.conn);
-  const rev = await f.enable();
-  f.service.start();
-  const { runId } = await f.run(rev);
-  await f.until('reviewing');
-  expect(f.service.railState()).toMatchObject({ runId, state: 'reviewing' });
-  expect(await f.run(rev)).toMatchObject({ runId, joined: true });
-  for (const op of ['pause', 'cancel', 'pause'] as const) {
-    const held = await f.service.act({ op, runId, expectedRev: f.progress().rev }, owner);
-    expect('result' in held && held.result).toMatchObject({ state: 'pausing' });
-    await f.until('paused');
-    expect(f.progress()).toMatchObject({ canResume: true, mayHaveSpent: false, starts: 0 });
-    expect([null, 'stopped']).toContain(f.progress().reason);
-    await expect(f.service.act({ op: 'resume', runId, expectedRev: 0 }, owner)).rejects.toThrow('stale_run');
-    await f.service.act({ op: 'resume', runId, expectedRev: f.progress().rev }, owner);
-    await f.until('reviewing');
-  }
-  open = true;
-  release();
-  await f.until('complete');
-});
-
-test('closing waits for the run, keeps free work queued, and the next start finishes it', async () => {
-  const f = fixture();
-  const rev = await f.enable();
-  const { runId } = await f.run(rev);
-  // Accepted before the host was ready: nothing runs yet, but the engine asks to stay awake for it.
-  expect([f.progress().state, f.service.nextScheduleAt()]).toEqual(['queued', 1_000_000]);
-  f.service.start();
-  await f.until('scanning');
-  await f.service.close();
-  expect(f.progress()).toMatchObject({ runId, state: 'queued' });
-  await expect(f.service.act({ op: 'run', expectedRev: rev }, owner)).rejects.toThrow('stale_run');
-  const next = f.create();
-  next.recover();
-  next.start();
-  await f.until('paused', next);
-  expect(next.head()).toMatchObject({ mapRunId: runId, commitSha: f.pin });
-  await next.close();
-});
-
-test('a request cut off by a crash is never repeated until the owner agrees', async () => {
-  let hang = true;
-  const { options, prompts } = reviewing(prompt => hang ? new Promise<never>(() => {}) : careful(prompt));
-  const f = fixture(options);
-  knownWindow(f.conn);
-  const rev = await f.enable();
-  f.service.start();
-  const { runId } = await f.run(rev);
-  await vi.waitFor(() => expect(prompts).toHaveLength(1), { timeout: 5_000 });
-  await f.service.close();
-  expect(f.progress()).toMatchObject({ state: 'paused', reason: 'interrupted', mayHaveSpent: true, canResume: true });
-  hang = false;
-  const next = f.create();
-  next.recover();
-  next.start();
-  expect(next.nextScheduleAt()).toBeNull();
-  expect(prompts).toHaveLength(1);
-  await next.act({ op: 'resume', runId, expectedRev: next.head().progress!.rev }, owner);
-  await f.until('complete', next);
-  expect(prompts[1]).toBe(prompts[0]);
-  await next.close();
-});
-
-test('a branch that cannot be read fails with a reason, and the next run starts clean', async () => {
-  const f = fixture();
-  f.conn.prepare("UPDATE project_settings SET target_branch = 'gone' WHERE id = 1").run();
-  vi.spyOn(console, 'error').mockImplementation(() => {});
-  const rev = await f.enable();
-  f.service.start();
-  await f.run(rev);
-  await f.until('failed');
-  expect(f.progress()).toMatchObject({ reason: 'target_unavailable', canResume: false });
-  f.conn.prepare("UPDATE project_settings SET target_branch = 'main' WHERE id = 1").run();
-  await f.run(rev);
-  await f.until('paused');
-  expect(f.service.head().commitSha).toBe(f.pin);
-});
-
-test('a finished milestone queues one run inside the real dispatcher transaction, only for the target branch', async () => {
-  const f = fixture();
-  const store = new DomainEventsStore(f.conn, f.blobs);
-  const routes = listeners(f.conn, f.blobs, f.service);
-  // The payload that `pipeline/fsm` and `git/milestone-branch` record.
-  const reached = async (occurrence: string, target: string) => {
-    const configRevision = f.service.head().configRev;
-    f.conn.transaction(() => store.record({ kind: 'milestone.target_reached', subject: 'm1', occurrence, occurredAt: 1, schemaVersion: 1, payload: { target } } as never,
-      [{ listener: 'audit:milestone_completed', destination: 'architecture', configRevision }] as never));
-    await dispatchPending(f.conn, f.blobs, routes);
-    return f.conn.prepare("SELECT state FROM event_deliveries WHERE listener = 'audit:milestone_completed' ORDER BY rowid DESC LIMIT 1").get();
-  };
-  expect(f.service.auditSubscription('milestone_completed').revision('architecture')).toBeNull();
-  await f.enable(true);
-  expect(await reached('1', 'other')).toEqual({ state: 'skipped' });
-  expect(f.service.railState()).toBeNull();
-  expect(await reached('2', 'main')).toEqual({ state: 'delivered' });
-  const { runId } = f.progress();
-  expect(f.progress()).toMatchObject({ state: 'queued', source: 'milestone' });
-  expect(await reached('3', 'main')).toEqual({ state: 'delivered' });
-  expect(f.progress().runId).toBe(runId);
-  f.service.start();
-  await f.until('paused');
-  expect(f.service.head().mapRunId).toBe(runId);
+  const cfg = await service.act({ op: 'configure', expectedRev: 0, enabled: true, afterMilestone: true }, owner);
+  const events = new DomainEventsStore(conn, blobs);
+  conn.transaction(() => {
+    events.record(
+      { kind: 'milestone.target_reached', subject: 'm1', occurrence: 'm1:1', occurredAt: 1_000_005, schemaVersion: 1, payload: { milestoneId: 'm1', target: 'main' } },
+      [{ listener: 'audit:milestone_completed', destination: 'architecture', configRevision: cfg.head.configRev }],
+    );
+  });
+  await dispatchPending(conn, blobs, listeners(conn, blobs, service));
+  await service.waitForIdle();
+  expect(modelSpy).toHaveBeenCalled();
 });

@@ -315,3 +315,172 @@ export function EmptyState({ size = 'page', icon, title, description, action, to
     </div>
   );
 }
+
+interface PanelHeaderProps {
+  readonly title?: ReactNode;
+  readonly count?: number | string | undefined;
+  readonly leading?: ReactNode;
+  readonly actions?: ReactNode;
+  readonly className?: string | undefined;
+}
+
+/** Calm sticky header bar shared by docked `SidePanel`s and elevated `SurfacePanel`s. */
+export function PanelHeader({ title, count, leading, actions, className }: PanelHeaderProps) {
+  return (
+    <div className={cn('flex min-h-11 shrink-0 items-center gap-2 border-b border-edge bg-background/95 px-4 py-2 backdrop-blur-sm', className)}>
+      {leading}
+      {title != null && (
+        <h3 className="m-0 min-w-0 truncate text-[13px] leading-5 font-semibold tracking-tight text-foreground">
+          {title}
+        </h3>
+      )}
+      {count != null && (
+        <span className="shrink-0 text-xs font-medium tabular-nums text-muted-foreground">{count}</span>
+      )}
+      {actions != null && <div className="ml-auto flex shrink-0 items-center gap-1.5">{actions}</div>}
+    </div>
+  );
+}
+
+interface SidePanelProps {
+  readonly 'aria-label': string;
+  readonly side?: 'left' | 'right';
+  readonly header?: ReactNode;
+  readonly footer?: ReactNode;
+  /** Flush lets a `FlatList` control its own horizontal gutter inside the panel. */
+  readonly flush?: boolean;
+  readonly className?: string | undefined;
+  readonly bodyClassName?: string | undefined;
+  readonly children: ReactNode;
+}
+
+/**
+ * Reusable matte docked workspace panel (`bg-background` separated by a 1px `--hairline`).
+ * Designed for inspectors, walkthroughs, and detail sidebars beside canvases or lists.
+ */
+export function SidePanel({
+  'aria-label': ariaLabel,
+  side = 'right',
+  header,
+  footer,
+  flush = false,
+  className,
+  bodyClassName,
+  children,
+}: SidePanelProps) {
+  return (
+    <aside
+      aria-label={ariaLabel}
+      className={cn(
+        'flex min-h-0 flex-col bg-background',
+        side === 'right' ? 'border-hairline lg:border-l' : 'border-hairline lg:border-r',
+        className,
+      )}
+    >
+      {header}
+      <div className={cn('chat-scroll min-h-0 flex-1 overflow-y-auto', flush ? 'px-2 py-2' : 'px-4 py-3', bodyClassName)}>
+        {children}
+      </div>
+      {footer ? <div className="shrink-0 border-t border-edge bg-background px-4 py-2.5">{footer}</div> : null}
+    </aside>
+  );
+}
+
+interface SurfacePanelProps {
+  readonly 'aria-label'?: string | undefined;
+  readonly header?: ReactNode;
+  readonly flush?: boolean;
+  readonly className?: string | undefined;
+  readonly bodyClassName?: string | undefined;
+  readonly children: ReactNode;
+}
+
+/**
+ * Reusable elevated matte panel (`rounded-lg border border-edge bg-card/85`) for summary cards,
+ * diagram stages, and structured data surfaces without heavy nested borders.
+ */
+export function SurfacePanel({
+  'aria-label': ariaLabel,
+  header,
+  flush = false,
+  className,
+  bodyClassName,
+  children,
+}: SurfacePanelProps) {
+  return (
+    <section
+      aria-label={ariaLabel}
+      className={cn('flex min-w-0 flex-col overflow-hidden rounded-lg border border-edge bg-card/85', className)}
+    >
+      {header}
+      <div className={cn('min-h-0 min-w-0', !flush && 'px-4 py-3', bodyClassName)}>
+        {children}
+      </div>
+    </section>
+  );
+}
+
+interface PanelSectionProps {
+  readonly title: string;
+  readonly count?: number | string | undefined;
+  readonly meta?: ReactNode;
+  /** `plain` sits frameless on the panel ground; `inset` frames grouped code, metadata or forms cleanly. */
+  readonly variant?: 'plain' | 'inset';
+  readonly className?: string | undefined;
+  readonly children: ReactNode;
+}
+
+/** Standard section heading + content rhythm inside any `SidePanel`, `SurfacePanel`, or `Sheet`. */
+export function PanelSection({ title, count, meta, variant = 'plain', className, children }: PanelSectionProps) {
+  return (
+    <section aria-label={title} className={cn('space-y-2', className)}>
+      <div className="flex items-center gap-2">
+        <h4 className="m-0 min-w-0 truncate relay-overline text-muted-foreground">{title}</h4>
+        {count != null && <span className="shrink-0 text-xs font-medium tabular-nums text-muted-foreground">{count}</span>}
+        {meta != null && <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{meta}</span>}
+      </div>
+      {variant === 'inset' ? (
+        <div className="rounded-md border border-edge bg-card/65 p-3">{children}</div>
+      ) : (
+        children
+      )}
+    </section>
+  );
+}
+
+interface PanelToolbarProps {
+  readonly 'aria-label'?: string | undefined;
+  readonly role?: 'toolbar' | undefined;
+  readonly className?: string | undefined;
+  readonly children: ReactNode;
+}
+
+/** Unified calm single-row workspace bar (`bg-background` with a crisp `1px border-edge`). */
+export function PanelToolbar({ 'aria-label': ariaLabel, role, className, children }: PanelToolbarProps) {
+  return (
+    <div
+      role={role}
+      aria-label={ariaLabel}
+      className={cn('flex shrink-0 flex-wrap items-center gap-2 border-b border-edge bg-background px-4 py-2', className)}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** Centred, bounded column for full-canvas empty, scanning, and error states (consistent from 390px to ultrawide). */
+export function CenteredPanel({
+  width = 'md',
+  children,
+}: {
+  readonly width?: 'md' | 'lg';
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="grid min-h-0 flex-1 place-items-start overflow-auto p-4 md:place-items-center md:p-6">
+      <div className={cn('flex w-full flex-col gap-3', width === 'lg' ? 'max-w-xl' : 'max-w-md')}>
+        {children}
+      </div>
+    </div>
+  );
+}

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { AuditStore } from '../architecture/audit-store';
+import { ArchifyStore } from '../architecture/archify-store';
 import { architectureHandlers } from '../architecture/service';
 import { commit, tempRepo } from '../git/fixture';
 import { SessionRecords } from '../acp/records';
@@ -682,16 +682,11 @@ test('a click whose result was lost to a crash reads as unconfirmed after a rest
 
 test('each System Architecture card changes nothing until approved, then sends exactly what the owner saw, with its revision', async () => {
   const p = project();
-  const id = 'a'.repeat(64);
-  const expected = { rev: 3, snapshot: 'b'.repeat(64), status: 'open' };
-  const fixRef = 'c'.repeat(40);
-  const store = new AuditStore(p.conn, 'p1');
-  let issueRev = expected.rev;
+  const store = new ArchifyStore(p.conn);
   const sent: { op: string }[] = [];
   const act = vi.fn(async (input: ArchitectureAuditWriteInput) => {
     sent.push(input);
     if (input.op === 'configure') return { op: input.op, result: { configRev: store.configure(input, now()) } };
-    if ('expected' in input && input.expected.rev !== issueRev) throw new Error('stale_issue');
     return { op: input.op, result: { state: 'queued' } };
   });
   const service = { act, get: vi.fn() } as unknown as Parameters<typeof architectureHandlers>[0];
@@ -699,9 +694,6 @@ test('each System Architecture card changes nothing until approved, then sends e
   const cases = [
     { action: 'configure', args: { expectedRev: 0, enabled: true, afterMilestone: true }, approve: 'Save settings', outcome: 'saved (revision 42)' },
     { action: 'resume', args: { runId: 'run-1', expectedRev: 5 }, approve: 'Resume review', outcome: 'resumed (queued)' },
-    { action: 'ignore', args: { id, expected, reason: 'Planned rewrite', expiresOn: '2027-02-01' }, approve: 'Ignore issue', outcome: 'ignored until 2027-02-01' },
-    { action: 'resolve', args: { id, expected, reason: 'Fixed', fixRef }, approve: 'Mark resolved', outcome: 'resolved at ccccccc' },
-    { action: 'reopen', args: { id, expected: { ...expected, status: 'ignored' } }, approve: 'Reopen issue', outcome: 'reopened' },
   ];
   const ask = async ({ action, args }: { readonly action: string; readonly args: object }) =>
     ((await p.tools.architecture?.({ action, ...args }, LEAD)) as { card: string }).card;
@@ -715,19 +707,13 @@ test('each System Architecture card changes nothing until approved, then sends e
     expect(sent.slice(before)).toEqual([{ op: each.action, ...each.args }]);
     expect(p.cards().at(-1)?.answer).toBe(`${each.approve} — ${each.outcome}`);
   }
-  expect(store.settings()).toMatchObject({ enabled: true, afterMilestone: true, configRev: 42 });
+  expect(store.readSettings()).toMatchObject({ enabled: true, afterMilestone: true, configRev: 42 });
 
-  // Approved after someone else changed the settings or the issue: refused in plain words, nothing overwritten.
-  issueRev += 1;
-  for (const [stale, answer] of [
-    [{ action: 'configure', args: { expectedRev: 0, enabled: false, afterMilestone: false } }, 'Turn off — failed: Settings have changed.'],
-    [cases[2]!, 'Ignore issue — failed: This issue has changed.'],
-  ] as const) {
-    p.answer({ [await ask(stale)]: answer.split(' — ')[0]! });
-    await executeApproval(p.places, LEAD_CHAT);
-    expect(p.cards().at(-1)?.answer).toContain(answer);
-  }
-  expect(store.settings()).toMatchObject({ enabled: true, configRev: 42 });
+  // Approved after someone else changed the settings: refused in plain words, nothing overwritten.
+  p.answer({ [await ask({ action: 'configure', args: { expectedRev: 0, enabled: false, afterMilestone: false } })]: 'Turn off' });
+  await executeApproval(p.places, LEAD_CHAT);
+  expect(p.cards().at(-1)?.answer).toContain('Turn off — failed: Settings have changed.');
+  expect(store.readSettings()).toMatchObject({ enabled: true, configRev: 42 });
 });
 
 test('only the exact approve answer runs, once: Cancel, an unanswered card or other words run nothing, and settling again runs nothing', async () => {

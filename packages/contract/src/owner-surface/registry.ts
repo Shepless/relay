@@ -537,6 +537,28 @@ const AUDIT_EXTRA_SURFACES = {
     body: 'Reviews now start manually or after a milestone.',
     actions: [DISMISS_PRIMARY],
   }),
+  'audit.static_scanning': (): SurfaceTemplate => ({
+    tone: 'info',
+    badge: 'Scanning',
+    title: 'Mapping codebase structure',
+    body: 'Reading the pinned branch to map modules, dependencies, and complex functions locally (no AI tokens).',
+    actions: [],
+  }),
+  'audit.static_empty': (): SurfaceTemplate => ({
+    tone: 'info',
+    badge: 'Ready to scan',
+    title: 'No architecture map yet',
+    body: 'Build a local map of packages and dependencies, or run a full AI review.',
+    actions: [act('run_again', 'Scan codebase', { primary: true })],
+  }),
+  'audit.static_failed': (): SurfaceTemplate => ({
+    tone: 'warning',
+    badge: 'Scan failed',
+    title: 'Could not scan this codebase',
+    body: 'Static analysis could not complete on this repository.',
+    nextStep: 'Try scanning again, or ask Lead to check the project setup.',
+    actions: [RETRY_ACT, ASK_LEAD_SECONDARY],
+  }),
 } as const satisfies Record<string, SurfaceBuilder>;
 
 /** Previews, chat, approvals, and A/B tests. */

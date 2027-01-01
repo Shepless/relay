@@ -96,10 +96,10 @@ function saveReviewCard(conn: SqlConnection, sessionId: string, card: AuditRevie
 const leadChat = (conn: SqlConnection) => conn.prepare(liveLeadChatSql).get()?.id as string | undefined;
 
 /** Keep a started review on record until it ends. The Lead chat follows the ones the owner starts. */
-export function openReview(conn: SqlConnection, progress: AuditProgress, watched: boolean, at: number): void {
-  conn.prepare(OPEN_REVIEW).run(progress.runId, at);
+export function openReview(conn: SqlConnection, runId: string, watched: boolean, at: number): void {
+  conn.prepare(OPEN_REVIEW).run(runId, at);
   const lead = watched ? leadChat(conn) : undefined;
-  if (lead) conn.prepare(WATCH_REVIEW).run(progress.runId, lead);
+  if (lead) conn.prepare(WATCH_REVIEW).run(runId, lead);
 }
 
 /** Show how a review stands in the chats that follow it. When it ends, stop following it and, if it finished, report it once.

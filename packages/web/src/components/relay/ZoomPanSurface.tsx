@@ -47,17 +47,42 @@ function localPoint(element: HTMLElement, event: { clientX: number; clientY: num
   return { x: event.clientX - rect.left, y: event.clientY - rect.top };
 }
 
+function fittedView(viewW: number, viewH: number, boxW: number, boxH: number, padding: number, originX: number, originY: number): View | null {
+  if (viewW <= 0 || viewH <= 0 || boxW <= 0 || boxH <= 0) return null;
+  const availW = Math.max(120, viewW - padding * 2);
+  const availH = Math.max(120, viewH - padding * 2);
+  const zoom = clampZoom(Math.min(1, availW / boxW, availH / boxH));
+  return {
+    zoom,
+    pan: {
+      x: Math.round((viewW - boxW * zoom) / 2 - originX * zoom),
+      y: Math.round((viewH - boxH * zoom) / 2 - originY * zoom),
+    },
+  };
+}
+
 export function useZoomPan() {
   const [view, setView] = useState(initial);
   const surface = useRef<HTMLDivElement | null>(null);
   const pointers = useRef(new Map<number, Point>());
   const pinchStart = useRef<{ view: View; a: Point; b: Point } | null>(null);
+  const [surfaceSize, setSurfaceSize] = useState<{ readonly width: number; readonly height: number }>({ width: 0, height: 0 });
+  const userMoved = useRef(false);
 
   const ref = useCallback((element: HTMLDivElement | null) => {
     if (!element) return;
     surface.current = element;
+    const syncSize = () => setSurfaceSize((prev) => (
+      prev.width === element.clientWidth && prev.height === element.clientHeight
+        ? prev
+        : { width: element.clientWidth, height: element.clientHeight }
+    ));
+    syncSize();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncSize);
+    observer?.observe(element);
     const wheel = (event: WheelEvent) => {
       event.preventDefault();
+      userMoved.current = true;
       const anchor = localPoint(element, event);
       const { deltaMode, deltaY } = event;
       const factor = wheelZoomFactor(deltaY, deltaMode);
@@ -65,6 +90,7 @@ export function useZoomPan() {
     };
     element.addEventListener('wheel', wheel, { passive: false });
     return () => {
+      observer?.disconnect();
       element.removeEventListener('wheel', wheel);
       pointers.current.clear();
       pinchStart.current = null;
@@ -75,6 +101,7 @@ export function useZoomPan() {
   function scale(factor: number) {
     const element = surface.current;
     if (!element) return;
+    userMoved.current = true;
     const center = { x: element.clientWidth / 2, y: element.clientHeight / 2 };
     setView(current => zoomAroundPoint(current, current.zoom * factor, center));
   }
@@ -91,6 +118,7 @@ export function useZoomPan() {
     const active = pointers.current;
     const previous = active.get(event.pointerId);
     if (!previous) return;
+    userMoved.current = true;
     const next = localPoint(event.currentTarget, event);
     active.set(event.pointerId, next);
     const start = pinchStart.current;
@@ -110,9 +138,21 @@ export function useZoomPan() {
     if (target.hasPointerCapture?.(event.pointerId)) target.releasePointerCapture(event.pointerId);
   }
 
+  const fitToBox = useCallback((boxWidth: number, boxHeight: number, padding = 24, originX = 0, originY = 0, force = true) => {
+    const element = surface.current;
+    if (!element || (!force && userMoved.current)) return;
+    const next = fittedView(element.clientWidth, element.clientHeight, boxWidth, boxHeight, padding, originX, originY);
+    if (!next) return;
+    if (force) userMoved.current = false;
+    setView(next);
+  }, []);
+
   return {
     ...view,
-    reset: () => setView(initial),
+    surfaceSize,
+    setView,
+    reset: () => { userMoved.current = false; setView(initial); },
+    fitToBox,
     zoomIn: () => scale(1.25),
     zoomOut: () => scale(1 / 1.25),
     surfaceProps: { ref, onPointerDown, onPointerMove, onPointerUp: finish, onPointerCancel: finish, onLostPointerCapture: finish },

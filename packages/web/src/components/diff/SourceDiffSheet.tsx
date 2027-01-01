@@ -26,6 +26,7 @@ export function useLoadFullFile(projectId: string, ref: DiffRef) {
 
 interface SheetProps {
   path: string;
+  line?: number | undefined;
   projectId: string | null;
   loadFullFile: (path: string) => Promise<DiffFileData | undefined>;
   onClose: () => void;
@@ -52,7 +53,7 @@ export function useDiffFile(path: string, loadFullFile: SheetProps['loadFullFile
   return { loaded, fallback };
 }
 
-export function SourceDiffSheet({ path, projectId, loadFullFile, onClose }: SheetProps) {
+export function SourceDiffSheet({ path, line, projectId, loadFullFile, onClose }: SheetProps) {
   const { loaded, fallback } = useDiffFile(path, loadFullFile);
   const split = path.lastIndexOf('/') + 1;
   const name = path.slice(split);
@@ -61,7 +62,7 @@ export function SourceDiffSheet({ path, projectId, loadFullFile, onClose }: Shee
       onOpenChange={open => !open && onClose()} title={<><span className="mr-2 inline-block align-middle"><FileIcon name={name} /></span>{name}</>} wrapTitle
       breadcrumb={<span className="wrap-anywhere">{path.slice(0, split)}</span>}
       badges={loaded && hasChanges(loaded) && <DiffStat {...loaded} />}>
-      {loaded ? <ChangedFilesList files={[loaded]} projectId={projectId} /> : fallback}
+      {loaded ? <ChangedFilesList files={[loaded]} line={line} projectId={projectId} /> : fallback}
     </Sheet>
   );
 }

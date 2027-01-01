@@ -299,7 +299,7 @@ const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
       },
       progress: null,
     },
-    data: { layers: [], rootId: null, moduleCount: 0, edgeCount: 0, concernCount: 0 },
+    data: { layers: [], moduleCount: 0, edgeCount: 0, concernCount: 0 },
   },
   'architecture.act': {
     op: 'configure',
@@ -1009,27 +1009,12 @@ const PLAN: readonly Plan[] = [
   },
   {
     tool: 'architecture_read',
-    calls: () => {
-      const snapshot = 'a'.repeat(64);
-      const id = 'b'.repeat(64);
-      return [
-        {},
-        { op: 'summary' },
-        { op: 'map', snapshot, cursor: 'c', limit: 10, scopeId: null, focusId: null },
-        { op: 'modules', snapshot, cursor: 'c', limit: 10, parentId: null, uncovered: true },
-        { op: 'edges', snapshot, cursor: 'c', limit: 10, moduleId: id, direction: 'out', violation: 'bypass', bundleId: id, scopeId: null, projection: 'direct' },
-        { op: 'concerns', snapshot, cursor: 'c', limit: 10 },
-        { op: 'entity', snapshot, ref: { type: 'module', id } },
-        { op: 'links', snapshot, cursor: 'c', limit: 10, ref: { type: 'module', id }, relation: 'paths' },
-        { op: 'issueIds', snapshot, cursor: 'c', limit: 10, ref: { type: 'module', id } },
-        { op: 'facts', snapshot, cursor: 'c', limit: 10, group: 'bypass', ref: { type: 'module', id } },
-        { op: 'issues', snapshot, cursor: 'c', limit: 10, ref: { type: 'module', id }, status: 'open' },
-        { op: 'detail', snapshot, id },
-        { op: 'affected', snapshot, cursor: 'c', limit: 10, id, type: 'module' },
-        { op: 'evidence', snapshot, cursor: 'c', limit: 10, subject: 'issue', id },
-        { op: 'areas', snapshot, cursor: 'c', limit: 10, runId: 'run-1', state: 'running' },
-      ];
-    },
+    calls: () => [
+      {},
+      { op: 'summary' },
+      { op: 'diagram', scopeId: null, focusId: null, drift: false },
+      { op: 'findings', cursor: '0', limit: 10, scopeId: null, status: 'open', category: 'all', targetKind: 'box', targetId: 'packages/engine' },
+    ],
   },
   {
     tool: 'architecture',
@@ -1039,9 +1024,17 @@ const PLAN: readonly Plan[] = [
       { action: 'pause', runId: 'run-1', expectedRev: 1 },
       { action: 'resume', runId: 'run-1', expectedRev: 2 },
       { action: 'cancel', runId: 'run-1', expectedRev: 3 },
-      { action: 'ignore', id: 'b'.repeat(64), expected: { rev: 1, snapshot: 'a'.repeat(64), status: 'open' }, reason: 'Deferred', expiresOn: '2027-02-01' },
-      { action: 'resolve', id: 'b'.repeat(64), expected: { rev: 1, snapshot: 'a'.repeat(64), status: 'open' }, reason: 'Fixed', fixRef: 'c'.repeat(40) },
-      { action: 'reopen', id: 'b'.repeat(64), expected: { rev: 2, snapshot: 'a'.repeat(64), status: 'ignored' } },
+      { action: 'scan_static' },
+      { action: 'pause_enrich' },
+      { action: 'resume_enrich' },
+      { action: 'ignore_finding', findingId: 'COMP-1', reason: 'Planned refactor', expiresOn: '2028-02-01' },
+      { action: 'reopen_finding', findingId: 'COMP-1' },
+      {
+        action: 'explain',
+        question: 'How do layers connect?',
+        target: { kind: 'box', id: 'packages/engine' },
+        history: [{ question: 'Overview?', conclusion: 'Five packages.', files: ['packages/engine/src/index.ts'] }],
+      },
     ],
   },
   {

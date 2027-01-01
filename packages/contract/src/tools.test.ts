@@ -8,7 +8,7 @@ const LOOK_ONLY = ['ai_tools', 'architecture_read', 'chat_history', 'efficiency_
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
-  'architecture configure', 'architecture ignore', 'architecture reopen', 'architecture resolve', 'architecture resume',
+  'architecture configure', 'architecture resume',
   'chat delete', 'chat fix_checks', 'command_run', 'files cleanup', 'files delete', 'integration mcp_remove', 'integration remove', 'milestone release', 'milestone remove', 'project remove', 'project save_owners', 'project set_host_access',
   'release decide', 'remote_workers approve_join', 'remote_workers pair', 'remote_workers setup_over_ssh', 'slice remove', 'slice_run settle', 'subscription remove', 'workflow remove', 'workflow settle_gate',
   'workspace discard', 'workspace hand_off',
@@ -322,22 +322,18 @@ test('the GitHub tools take every action the screens offer, with the same bounds
   ] as const) expect(validateToolArgs(name, args), `${name} ${JSON.stringify(args)}`).not.toBeNull();
 });
 
-test('both Architecture tools mirror the System Architecture audit operations and require owner approval for settings and issue decisions', () => {
-  const snapshot = 'a'.repeat(64);
-  const id = 'b'.repeat(64);
-  const fixRef = 'c'.repeat(40);
+test('both Architecture tools mirror the System Architecture audit operations and refuse the retired ones', () => {
   expect(validateToolArgs('architecture_read', {})).toBeNull();
-  expect(validateToolArgs('architecture_read', { op: 'map', snapshot, limit: 10 })).toBeNull();
-  expect(validateToolArgs('architecture_read', { op: 'detail', snapshot, id })).toBeNull();
-  expect(validateToolArgs('architecture_read', { op: 'map', snapshot, limit: 51 })).toContain('limit: expected 50 or less');
+  expect(validateToolArgs('architecture_read', { op: 'findings', limit: 10 })).toBeNull();
+  expect(validateToolArgs('architecture_read', { op: 'findings', limit: 51 })).toContain('limit: expected 50 or less');
+  expect(validateToolArgs('architecture_read', { op: 'map' })).not.toBeNull();
   expect(validateToolArgs('architecture', { action: 'configure', expectedRev: 0, enabled: true, afterMilestone: false })).toBeNull();
   expect(validateToolArgs('architecture', { action: 'run', expectedRev: 0 })).toBeNull();
   expect(validateToolArgs('architecture', { action: 'pause', runId: 'r1', expectedRev: 1 })).toBeNull();
   expect(validateToolArgs('architecture', { action: 'resume', runId: 'r1', expectedRev: 1 })).toBeNull();
   expect(validateToolArgs('architecture', { action: 'cancel', runId: 'r1', expectedRev: 1 })).toBeNull();
-  expect(validateToolArgs('architecture', { action: 'ignore', id, expected: { rev: 1, snapshot, status: 'open' }, reason: 'Later', expiresOn: '2027-01-15' })).toBeNull();
-  expect(validateToolArgs('architecture', { action: 'resolve', id, expected: { rev: 1, snapshot, status: 'open' }, reason: 'Fixed', fixRef })).toBeNull();
-  expect(validateToolArgs('architecture', { action: 'reopen', id, expected: { rev: 2, snapshot, status: 'ignored' } })).toBeNull();
+  expect(validateToolArgs('architecture', { action: 'ignore_finding', findingId: 'F-1', reason: 'Later', expiresOn: '2027-01-15' })).toBeNull();
+  for (const action of ['ignore', 'resolve', 'reopen']) expect(validateToolArgs('architecture', { action }), action).not.toBeNull();
   expect(validateToolArgs('architecture', { action: 'scan' })).not.toBeNull();
   expect(authorizeTool('architecture', { role: 'chat' }).ok).toBe(false);
   expect(authorizeTool('architecture', { role: 'worker' }).ok).toBe(false);

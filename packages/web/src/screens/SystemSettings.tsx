@@ -276,20 +276,16 @@ function HostStandards() {
   );
 }
 
-/** The model settings, in the order shown; an override that can be cleared names what applies while it is unset. */
-const DEFAULT_MODEL = { field: 'leadDefault', label: 'Default model', hint: 'Lead chat, and any model below you haven’t chosen' } as const;
-const ARCHITECTURE_MODELS = [
-  { field: 'architectureModel', label: 'Architecture review model', unset: 'Same as Default model', hint: 'Checks the System Map, shared concerns, and code areas in isolated passes' },
-] as const;
+/** The host-wide default model setting. Architecture's model picker lives directly on the Architecture screen. */
+const DEFAULT_MODEL = { field: 'leadDefault', label: 'Default model', hint: 'Lead chat, and any model you haven’t chosen separately' } as const;
 
 function ModelRow({ state, providers, onOpenChange, setting }: {
   readonly state: SettingsState;
   readonly providers: ReturnType<typeof useProviders>['providers'];
   readonly onOpenChange: (open: boolean) => void;
-  readonly setting: typeof DEFAULT_MODEL | (typeof ARCHITECTURE_MODELS)[number];
+  readonly setting: typeof DEFAULT_MODEL;
 }) {
   const { field, label } = setting;
-  const unset = 'unset' in setting ? setting.unset : undefined;
   const slot = state.settings?.[field];
   const route: LeadRoute = slot == null ? DEFAULT_ROUTE : { runner: slot.runner, model: slot.model, effort: slot.effort ?? DEFAULT_ROUTE.effort };
   const choose = (next: LeadRoute) => {
@@ -305,10 +301,7 @@ function ModelRow({ state, providers, onOpenChange, setting }: {
       label={label}
       description={described(setting.hint, errorFor(state, field))}
       control={state.settings === null ? <Pending /> : (
-        <>
-          <ModelPicker providers={providers} route={route} onChange={choose} onOpenChange={onOpenChange} {...(unset === undefined ? {} : { placeholder: unset })} />
-          {unset !== undefined && <IconButton icon="rotate-ccw" label={`Reset ${label} to ${unset}`} disabled={slot == null} onClick={() => state.save({ [field]: null })} />}
-        </>
+        <ModelPicker providers={providers} route={route} onChange={choose} onOpenChange={onOpenChange} />
       )}
     />
   );
@@ -318,21 +311,17 @@ function LeadPanel({ state }: { readonly state: SettingsState }) {
   const socket = useTransport();
   const { providers, onOpenChange } = useProviders(socket);
   const watermark = state.settings?.spillWatermarkPercent;
-  const row = (setting: Parameters<typeof ModelRow>[0]['setting']) => <ModelRow key={setting.field} state={state} providers={providers} onOpenChange={onOpenChange} setting={setting} />;
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <FlatGroup label="Defaults" className="pt-0 first:pt-0 max-md:-mx-4">
         <div className="flex min-w-0 flex-col px-4 md:px-0">
-          {row(DEFAULT_MODEL)}
+          <ModelRow state={state} providers={providers} onOpenChange={onOpenChange} setting={DEFAULT_MODEL} />
           <FlatSettingRow
             label="Spill watermark"
             description={described('Usage percent at which work moves to another subscription', errorFor(state, 'spillWatermarkPercent'))}
             control={watermark === undefined ? <Pending /> : <Watermark saved={watermark} onCommit={(percent) => state.save({ spillWatermarkPercent: percent })} />}
           />
         </div>
-      </FlatGroup>
-      <FlatGroup label="Architecture" className="max-md:-mx-4">
-        <div className="flex min-w-0 flex-col px-4 md:px-0">{ARCHITECTURE_MODELS.map(row)}</div>
       </FlatGroup>
     </div>
   );

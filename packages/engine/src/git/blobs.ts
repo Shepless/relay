@@ -42,58 +42,6 @@ function parseEntry(record: string, modesOnly: boolean): TreeEntry {
   return { path, mode, oid, size: blobSize(length) };
 }
 
-/** Persist the cursor with the accepted entries. A retry skips only acknowledged records at this pin. */
-export async function* treePages(repo: string, pin: string, signal: AbortSignal, resume?: { pin: string; count: number }) {
-  if (!objectId.test(pin) || (resume && (resume.pin !== pin || !Number.isSafeInteger(resume.count) || resume.count < 0))) {
-    throw new Error('Invalid pinned tree cursor');
-  }
-  const skip = resume?.count ?? 0;
-  let count = 0;
-  for await (const records of offlineGit.tree(repo, pin, signal)) {
-    const start = Math.max(0, skip - count);
-    count += records.length;
-    if (start >= records.length) continue;
-    yield { entries: records.slice(start).map(row => parseEntry(row, false)), cursor: { pin, count } };
-  }
-  if (count < skip) throw new Error('Incomplete pinned tree before checkpoint');
-}
-
-// Tracks one file's frame, whose header and body can each span several chunks.
-function blobFrame({ oid, size }: BlobEntry) {
-  const expected = oid + ' blob ' + size + '\n';
-  let header = '';
-  let left = size + 1;
-  return (chunk: Buffer) => {
-    const start = Math.min(expected.length - header.length, chunk.length);
-    header += chunk.toString('latin1', 0, start);
-    if (!expected.startsWith(header)) throw new Error('Missing or invalid Git blob');
-    const frame = chunk.subarray(start, start + left);
-    left -= frame.length;
-    if (!left && frame.at(-1) !== 10) throw new Error('Unexpected Git blob size');
-    return { bytes: left ? frame : frame.subarray(0, -1), last: !left, rest: chunk.subarray(start + frame.length) };
-  };
-}
-
-/** Streams bodies of any size from one Git process. Every file ends with exactly one `last` chunk. */
-export async function* blobChunks(repo: string, files: readonly BlobEntry[], signal: AbortSignal) {
-  if (files.some(file => !objectId.test(file.oid))) throw new Error('Expected a pinned blob');
-  const pending = files.values();
-  let file = pending.next().value;
-  let read = file && blobFrame(file);
-  for await (let rest of offlineGit.objects(repo, files.map(({ oid }) => oid + '\n').join(''), signal)) {
-    while (rest.length) {
-      if (!file || !read) throw new Error('Unexpected trailing Git data');
-      const { bytes, last, rest: next } = read(rest);
-      rest = next;
-      if (bytes.length || last) yield { file, bytes, last };
-      if (!last) continue;
-      file = pending.next().value;
-      read = file && blobFrame(file);
-    }
-  }
-  if (file) throw new Error('Truncated Git blob');
-}
-
 /** A prefix with one extra entry lets the caller distinguish sampling from a complete scan. */
 export async function listTree(repo: string, base: string, signal: AbortSignal, limit: number,
   options: { includeTrees?: boolean; modePaths?: string[] } = {}) {

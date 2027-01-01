@@ -1,7 +1,7 @@
 // The live triggers view and procedures share the engine’s trigger and schedule data.
 import type { RpcHandlerMap, RpcOutput, RunId, SessionId, TriggerEventKind, TriggerId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
-import { readAuditSchedule } from '../architecture/audit-store';
+import { readAuditSchedule } from '../architecture/archify-store';
 import type { ReminderEngine } from '../pipeline/reminders';
 import type { Changes, ViewSource } from './hub';
 
@@ -78,7 +78,7 @@ const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.str
  */
 export function triggersSource(triggers: Pick<Triggers, 'list'>, scheduled: Scheduled): ViewSource<TriggersValue> {
   return {
-    tables: new Set(['workflow_triggers', 'runs', 'chat_reminders', 'sessions', 'project_settings', 'architecture_run_records']),
+    tables: new Set(['workflow_triggers', 'runs', 'chat_reminders', 'sessions', 'project_settings', 'architecture_stage2_runs']),
     load: () => listed(triggers, scheduled),
     update(current: TriggersValue, changes: Changes): TriggersValue {
       let next = current;
@@ -91,7 +91,7 @@ export function triggersSource(triggers: Pick<Triggers, 'list'>, scheduled: Sche
         const reminders = scheduled.reminders();
         if (!same(reminders, current.reminders)) next = { ...next, reminders };
       }
-      if (changes.has('project_settings') || changes.has('architecture_run_records')) {
+      if (changes.has('project_settings') || changes.has('architecture_stage2_runs')) {
         const architectureSchedule = scheduled.architecture();
         if (!same(architectureSchedule, current.architectureSchedule)) next = { ...next, architectureSchedule };
       }

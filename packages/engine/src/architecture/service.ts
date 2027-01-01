@@ -1,5 +1,4 @@
-// The one coordinator of System Architecture: it accepts runs, launches them one at a time, keeps their controls and
-// answers reads from the published map. Scanning, planning and reviewing live in `audit-run`.
+// Single canonical owner of System Architecture: settings, pinned static scans, AI reviews, Q&A explainers, and Lead cards.
 import {
   architectureAuditReadInput,
   architectureAuditReadOutputFor,
@@ -7,6 +6,7 @@ import {
   architectureAuditWriteOutput,
   AUDIT_REASONS,
   problem,
+  type ArchifyStage2Progress,
   type ArchitectureAuditReadInput,
   type ArchitectureAuditReadOutput,
   type ArchitectureAuditWriteInput,
@@ -18,15 +18,16 @@ import {
 } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { createHash, randomUUID } from 'node:crypto';
-import { setImmediate as yieldTurn } from 'node:timers/promises';
 import type { AuditEvent } from '../events/listeners';
 import type { Subscription } from '../events/subscription';
-import { branchTip } from '../git/git';
-import { runAudit, type AuditRunOptions } from './audit-run';
-import { AuditStore } from './audit-store';
+import { architectureRoute } from '../routing/router';
+import { ArchifyAdapter, type ArchifyAdapterOptions } from './archify-adapter';
+import { createEngineExplainModel, type EngineExplainModelOptions, type ExplainModelCall } from './archify-model';
+import { ArchifyStore } from './archify-store';
 import { openReview, settleInterruptedReviews, showReview } from './review-report';
-import { REVIEW_INTERVAL } from './reviewer';
 
+const REVIEW_BUDGET = { seconds: 300, inputBytes: 1024 * 1024, outputBytes: 256 * 1024 } as const;
+const NEW_INTERVAL = { deadline: null, inputRemaining: REVIEW_BUDGET.inputBytes, outputRemaining: REVIEW_BUDGET.outputBytes };
 const UNKNOWN_COVERAGE = { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 } as const;
 const EMPTY_COVERAGE = {
   inventory: UNKNOWN_COVERAGE,
@@ -36,27 +37,24 @@ const EMPTY_COVERAGE = {
   docs: UNKNOWN_COVERAGE,
   history: UNKNOWN_COVERAGE,
 } as const;
-const NEW_INTERVAL = { deadline: null, inputRemaining: REVIEW_INTERVAL.inputBytes, outputRemaining: REVIEW_INTERVAL.outputBytes };
 
 type ArchitectureHandlers = Pick<RpcHandlerMap, 'architecture.get' | 'architecture.act'>;
-type Resting = 'paused' | 'complete' | 'failed' | 'superseded';
-/** Finished, or waiting for the owner. */
-const resting = (state: AuditProgress['state']): state is Resting => ['paused', 'complete', 'failed', 'superseded'].includes(state);
-type RunResult = { runId: string; state: AuditProgress['state']; joined: boolean };
-type Decision = Extract<ArchitectureAuditWriteInput, { op: 'ignore' | 'resolve' | 'reopen' }>;
 
 interface AuditCaller {
   readonly actor: string;
   readonly trusted: boolean;
 }
 
-export interface ArchitectureServiceOptions extends Omit<AuditRunOptions, 'store' | 'now' | 'saved' | 'closing'> {
+export interface ArchitectureServiceOptions
+  extends Pick<EngineExplainModelOptions, 'conn' | 'blobs' | 'projectDir' | 'snapshots' | 'strictLease' | 'spawn' | 'onTurnUsage' | 'onAuthFailed'> {
+  readonly repoDir: string;
+  readonly recordsDir?: string;
   readonly projectKey?: string;
   readonly now?: () => number;
-}
-
-function projectKeyOf(repoDir: string, explicit?: string): string {
-  return explicit ?? createHash('sha256').update(repoDir).digest('hex');
+  readonly workerUrl?: URL;
+  readonly callModel?: ExplainModelCall;
+  readonly scanRunner?: ArchifyAdapterOptions['scanRunner'];
+  readonly layoutRunner?: ArchifyAdapterOptions['layoutRunner'];
 }
 
 function readTargetBranch(conn: Pick<SqlConnection, 'prepare'>): string {
@@ -75,351 +73,489 @@ function readOwnersMeta(conn: Pick<SqlConnection, 'prepare'>): { ownersConfigure
   };
 }
 
-type PublishedMap = ReturnType<AuditStore['head']>['published'];
+function collectSecrets(snapshots: EngineExplainModelOptions['snapshots']): string[] {
+  const map = snapshots().secrets;
+  if (!map) return [];
+  const out: string[] = [];
+  for (const group of Object.values(map)) {
+    for (const val of Object.values(group)) {
+      if (typeof val === 'string' && val.length >= 6) out.push(val);
+    }
+  }
+  return out;
+}
 
-const publishedFacts = (published: PublishedMap) => ({
-  commitSha: published?.commitSha ?? null,
-  scannedAt: published?.scannedAt ?? null,
-  coverage: published?.coverage ?? structuredClone(EMPTY_COVERAGE),
-});
+function mapStage2State(state: ArchifyStage2Progress['state'], scanning: boolean): AuditProgress['state'] {
+  if (state === 'running') return scanning ? 'scanning' : 'reviewing';
+  if (state === 'paused') return 'paused';
+  return state === 'complete' ? 'complete' : 'failed';
+}
 
-const breakdown = (issues: number | null, published: PublishedMap): AuditHead['counts'] => ({
-  issues, boundaryBreaks: published?.boundaryBreaks ?? null, uncoveredFolders: published?.uncoveredFolders ?? null,
-});
+function mapStage2Reason(state: AuditProgress['state'], error: string | null): AuditProgress['reason'] {
+  if (state === 'paused' && error?.includes('restarted')) return 'interrupted';
+  return state === 'failed' ? 'interrupted' : null;
+}
+
+function mapStage2ToAuditProgress(
+  p: ArchifyStage2Progress,
+  scanning: boolean,
+  commitSha: string | null,
+  route: { readonly runner: string; readonly model: string } | null,
+  rev: number,
+  now: number,
+): AuditProgress | null {
+  if (p.state === 'idle' || !p.runId) return null;
+  const state = mapStage2State(p.state, scanning);
+  const total = p.total > 0 ? p.total : null;
+  return {
+    runId: p.runId,
+    rev,
+    source: 'manual',
+    state,
+    startedAt: p.startedAt ?? now,
+    commitSha,
+    checkedAreas: p.done,
+    totalAreas: total,
+    checkedFiles: p.done,
+    totalFiles: total,
+    completedChunks: p.done,
+    remainingChunks: Math.max(0, p.total - p.done),
+    starts: 1,
+    inputBytes: 0,
+    outputBytes: 0,
+    interval: NEW_INTERVAL,
+    usage: null,
+    route: route ? { runner: route.runner, model: route.model } : null,
+    reason: mapStage2Reason(state, p.error),
+    message: p.error,
+    canResume: state === 'paused' || state === 'failed',
+    mayHaveSpent: p.done > 0 || state === 'failed',
+  };
+}
+
+/** The one review under way, from its scan to its last AI call. */
+interface ActiveReview {
+  readonly runId: string;
+  /** Aborted by pause, cancel, turning Architecture off, or closing. Nothing after the scan starts once it is. */
+  readonly stop: AbortController;
+  phase: 'scanning' | 'reviewing';
+}
+
+interface QueuedReview {
+  readonly runId: string;
+  readonly source: AuditProgress['source'];
+  readonly startedAt: number;
+}
+
+interface StartedReview {
+  readonly runId: string;
+  readonly state: AuditProgress['state'];
+  readonly joined: boolean;
+}
 
 export class ArchitectureService {
-  private readonly store: AuditStore;
+  private readonly store: ArchifyStore;
+  private readonly archify: ArchifyAdapter;
   private readonly now: () => number;
-  /** The run in progress, with its own stop signals so ending one never affects the next. */
-  private active: { readonly runId: string; readonly stop: AbortController; readonly pause: AbortController; done: Promise<void> } | null = null;
+  private readonly projectKey: string;
+  private review: ActiveReview | null = null;
+  private progressRev = 1;
+  private activeTask: Promise<void> | null = null;
   private started = false;
+  /** A milestone review waiting for the engine to start or for the review under way to end. */
+  private queuedRun: QueuedReview | null = null;
   private closing = false;
 
   constructor(private readonly options: ArchitectureServiceOptions) {
     this.now = options.now ?? Date.now;
-    this.store = new AuditStore(options.conn, projectKeyOf(options.repoDir, options.projectKey));
+    this.projectKey = options.projectKey ?? createHash('sha256').update(options.repoDir).digest('hex');
+    this.store = new ArchifyStore(options.conn);
+    const callModel = options.callModel ?? createEngineExplainModel({
+      conn: options.conn,
+      blobs: options.blobs,
+      projectDir: options.projectDir,
+      snapshots: options.snapshots,
+      now: this.now,
+      ...(options.strictLease ? { strictLease: options.strictLease } : {}),
+      ...(options.spawn ? { spawn: options.spawn } : {}),
+      ...(options.onTurnUsage ? { onTurnUsage: options.onTurnUsage } : {}),
+      ...(options.onAuthFailed ? { onAuthFailed: options.onAuthFailed } : {}),
+    });
+
+    this.archify = new ArchifyAdapter({
+      conn: options.conn,
+      store: this.store,
+      projectDir: options.projectDir,
+      repoDir: options.repoDir,
+      now: this.now,
+      callModel,
+      readSecrets: () => collectSecrets(options.snapshots),
+      onProgress: (p) => this.syncReviewCard(p),
+      ...(options.workerUrl ? { workerUrl: options.workerUrl } : {}),
+      ...(options.scanRunner ? { scanRunner: options.scanRunner } : {}),
+      ...(options.layoutRunner ? { layoutRunner: options.layoutRunner } : {}),
+    });
   }
 
-  /** The map facts come from the published run. Only `progress` describes the run under way. */
+  private currentRoute(): { readonly runner: string; readonly model: string } | null {
+    const route = architectureRoute(this.options.snapshots());
+    return route ? { runner: route.runner, model: route.model } : null;
+  }
+
+  /** The review under way, unless it has been told to stop. */
+  private running(): ActiveReview | null {
+    return this.review && !this.review.stop.signal.aborted ? this.review : null;
+  }
+
+  private progressOf(p: ArchifyStage2Progress, commitSha: string | null, asOf: number): AuditProgress | null {
+    return mapStage2ToAuditProgress(p, this.running()?.phase === 'scanning', commitSha, this.currentRoute(), this.progressRev, asOf);
+  }
+
+  private syncReviewCard(p: ArchifyStage2Progress): void {
+    const asOf = this.now();
+    const { conn, blobs } = this.options;
+    const { commitSha, scannedAt, ...counts } = this.archify.summaryCounts(asOf);
+    const progress = this.progressOf(p, commitSha, asOf);
+    if (!progress) return;
+    const known = scannedAt === null ? { issues: null, boundaryBreaks: null, uncoveredFolders: null } : counts;
+    const show = () => showReview(conn, progress, () => known, asOf, blobs);
+    // A milestone queues its review inside the transaction that delivers the event.
+    if (conn.db.isTransaction) show();
+    else conn.transaction(show);
+  }
+
   head(asOf = this.now()): AuditHead {
-    const { published, ...raw } = this.store.head(asOf);
-    const settings = this.store.settings();
+    const settings = this.store.readSettings();
     const owners = readOwnersMeta(this.options.conn);
     const branch = readTargetBranch(this.options.conn);
-    // A changed branch or owner list is certain. A newer commit is only known once the branch has been read again.
-    const stale = published && (published.branch !== branch || published.ownersRev !== owners.ownersRev) ? true : null;
+    const summary = this.archify.summaryCounts(asOf);
+    const stage2 = this.archify.progress();
+    const progress = this.progressOf(stage2, summary.commitSha, asOf);
+    const snapshot = createHash('sha256')
+      .update(`${this.projectKey}:${summary.commitSha ?? 'none'}:${summary.scannedAt ?? 0}`)
+      .digest('hex');
+
     return {
-      snapshot: raw.snapshot,
-      rev: raw.rev,
+      snapshot,
+      rev: settings.configRev,
       asOf,
-      nextExpiry: raw.nextExpiry,
+      nextExpiry: null,
       enabled: settings.enabled,
       afterMilestone: settings.afterMilestone,
       configRev: settings.configRev,
       upgradeNotice: settings.upgradeNotice,
-      budget: { ...REVIEW_INTERVAL },
+      budget: { ...REVIEW_BUDGET },
       branch,
-      ...publishedFacts(published),
+      commitSha: summary.commitSha,
+      scannedAt: summary.scannedAt,
+      coverage: structuredClone(EMPTY_COVERAGE),
       currentTarget: null,
-      stale,
-      mapRunId: raw.current,
-      lastCompleteRunId: raw.completed ?? null,
+      stale: null,
+      mapRunId: summary.scannedAt !== null ? (stage2.runId ?? `scan-${summary.scannedAt}`) : null,
+      lastCompleteRunId: stage2.state === 'complete' ? stage2.runId : null,
       ownersConfigured: owners.ownersConfigured,
       ownersRev: owners.ownersRev,
       ownerBase: owners.ownerBase,
-      counts: breakdown(raw.current || raw.issues > 0 ? raw.issues : null, published),
-      needsRecheck: raw.needsRecheck,
-      progress: raw.progress,
+      counts: summary.scannedAt !== null
+        ? { issues: summary.issues, boundaryBreaks: summary.boundaryBreaks, uncoveredFolders: summary.uncoveredFolders }
+        : { issues: null, boundaryBreaks: null, uncoveredFolders: null },
+      needsRecheck: 0,
+      progress,
     };
   }
 
-  /** Handles all 14 read operations of `architecture.get` using seek-indexed paging. */
   async get(rawInput: ArchitectureAuditReadInput): Promise<ArchitectureAuditReadOutput> {
     const input = architectureAuditReadInput.parse(rawInput);
     const asOf = this.now();
-    const head = this.head(asOf);
-    const data = this.store.read(input, asOf);
-    const reply = { op: input.op, head, data } as ArchitectureAuditReadOutput;
-    return architectureAuditReadOutputFor(input).parse(reply);
+    const data = await this.readData(input, asOf);
+    const head = this.head(this.now());
+    return architectureAuditReadOutputFor(input).parse({ op: input.op, head, data } as ArchitectureAuditReadOutput);
   }
 
-  /** Handles all 8 write operations of `architecture.act`. Mutating calls require a trusted caller. */
+  private async readData(input: ArchitectureAuditReadInput, asOf: number): Promise<ArchitectureAuditReadOutput['data']> {
+    if (input.op === 'diagram') return this.archify.diagram(input.scopeId ?? null, input.focusId ?? null, asOf, Boolean(input.drift));
+    if (input.op === 'findings') return this.archify.findings(input, asOf);
+    return this.archify.mapSummary(asOf);
+  }
+
   async act(rawInput: ArchitectureAuditWriteInput, caller: AuditCaller): Promise<ArchitectureAuditWriteOutput> {
-    const input = this.admit(rawInput, caller);
-    const asOf = this.now();
-    switch (input.op) {
-      case 'configure': {
-        const configRev = this.store.configure(input, asOf);
-        if (input.enabled) this.launch();
-        else this.active?.pause.abort();
-        return architectureAuditWriteOutput.parse({ op: 'configure', head: this.head(asOf), result: { configRev } });
-      }
-      case 'run': {
-        const tip = await this.tip();
-        const result = this.options.conn.transaction(() => this.enqueueWithinTx(input.expectedRev, 'manual', asOf, tip));
-        this.launch();
-        return architectureAuditWriteOutput.parse({ op: 'run', head: this.head(asOf), result });
-      }
-      case 'pause':
-      case 'cancel': {
-        const result = this.controlRun(input.op, input.runId, input.expectedRev);
-        return architectureAuditWriteOutput.parse({ op: input.op, head: this.head(asOf), result });
-      }
-      case 'resume': {
-        const result = this.resumeRun(input.runId, input.expectedRev, asOf);
-        return architectureAuditWriteOutput.parse({ op: 'resume', head: this.head(asOf), result });
-      }
-      case 'ignore':
-      case 'resolve':
-      case 'reopen': {
-        const issue = this.decide(input, caller.actor, asOf);
-        return architectureAuditWriteOutput.parse({ op: input.op, head: this.head(asOf), result: { issue } });
-      }
-    }
-  }
-
-  private admit(rawInput: ArchitectureAuditWriteInput, caller: AuditCaller): ArchitectureAuditWriteInput {
     if (!caller.trusted) throw new Error('forbidden');
     if (this.closing) throw new Error('stale_run');
-    return architectureAuditWriteInput.parse(rawInput);
-  }
+    const input = architectureAuditWriteInput.parse(rawInput);
+    const asOf = this.now();
 
-  /** The newest commit of the target branch, or null when it cannot be read. The run itself reports why. */
-  private tip(): Promise<string | null> {
-    return branchTip(this.options.repoDir, readTargetBranch(this.options.conn)).catch(() => null);
-  }
-
-  /** Links first, then the decision and the map badges together. One issue's links are the only unbounded part. */
-  private decide(input: Decision, actor: string, asOf: number) {
-    return this.options.conn.transaction(() => {
-      const store = this.store.withinTransaction();
-      while (!store.foldChunk());
-      const chunk = `@links:decision-${randomUUID()}`;
-      while (!store.prepareLinks(chunk, input));
-      const issue = store.decide(input, actor, asOf, chunk);
-      while (!store.foldChunk());
-      return issue;
-    });
-  }
-
-  /** The one way a run is accepted. The caller owns the transaction, because an event is settled in the same one. */
-  private enqueueWithinTx(expectedConfigRev: number, source: AuditProgress['source'], asOf: number, tip: string | null): RunResult {
-    const { conn, blobs } = this.options;
-    const store = this.store.withinTransaction();
-    const settings = store.settings();
-    if (!settings.enabled) throw new Error('disabled');
-    if (settings.configRev !== expectedConfigRev) throw new Error('stale_config');
-    const { progress: before, staging, current } = store.run();
-    if (before && this.joins(before, tip, current)) {
-      // The run under way already pinned an older commit, so the newer one gets its own run afterwards.
-      if (source === 'milestone' && !resting(before.state) && before.commitSha && before.commitSha !== tip) store.setFollowUp(true);
-      return { runId: before.runId, state: before.state, joined: true };
+    if (input.op === 'configure') {
+      const configRev = this.store.configure(input, asOf);
+      if (!input.enabled) this.stopReview();
+      return architectureAuditWriteOutput.parse({ op: 'configure', head: this.head(asOf), result: { configRev } });
     }
-    if (before?.state === 'paused') showReview(conn, store.amend(before.runId, { state: 'superseded', canResume: false }), () => this.counts(asOf), asOf, blobs);
-    if (staging) store.discard(staging);
-    const runId = `audit-${randomUUID()}`;
-    const progress: AuditProgress = {
-      runId, rev: 1, source, state: 'queued', startedAt: asOf, commitSha: null, checkedAreas: 0, totalAreas: null, checkedFiles: 0, totalFiles: null,
-      completedChunks: 0, remainingChunks: null, starts: 0, inputBytes: 0, outputBytes: 0, interval: NEW_INTERVAL,
-      usage: null, route: null, reason: null, message: null, canResume: false, mayHaveSpent: false,
-    };
-    store.begin(runId, 'queued');
-    store.checkpoint(progress, null);
-    store.setUnconfirmed(null);
-    store.setFollowUp(false);
-    openReview(conn, progress, source === 'manual', asOf);
-    showReview(conn, progress, () => this.counts(asOf), asOf, blobs);
-    return { runId, state: progress.state, joined: false };
+
+    if (input.op === 'ignore_finding') {
+      const result = this.archify.ignoreFinding(input.findingId, input.reason, input.expiresOn, asOf);
+      return architectureAuditWriteOutput.parse({ op: 'ignore_finding', head: this.head(asOf), result });
+    }
+    if (input.op === 'reopen_finding') {
+      const result = this.archify.reopenFinding(input.findingId, asOf);
+      return architectureAuditWriteOutput.parse({ op: 'reopen_finding', head: this.head(asOf), result });
+    }
+
+    return this.actGated(input, asOf);
   }
 
-  /** One run at a time: a request joins the run under way, or the paused one that still answers it. */
-  private joins(before: AuditProgress, tip: string | null, current: string | null) {
-    return !resting(before.state) || (before.state === 'paused' && before.canResume && this.sameInput(before, tip, current));
-  }
-
-  /** A paused run still answers for this commit and owner list, so it is resumed instead of paid for again. */
-  private sameInput(paused: AuditProgress, tip: string | null, current: string | null) {
-    if (paused.commitSha && paused.commitSha !== tip) return false;
-    const { published } = this.store.withinTransaction().head(this.now());
-    return paused.runId !== current || published?.ownersRev === readOwnersMeta(this.options.conn).ownersRev;
-  }
-
-  private counts(asOf: number) {
-    const { published, issues } = this.store.withinTransaction().head(asOf);
-    return breakdown(issues, published);
-  }
-
-  /** Save-time hook: refresh the cards, and start the follow-up once a finished run leaves the way clear. */
-  private saved(progress: AuditProgress) {
-    const at = this.now();
-    showReview(this.options.conn, progress, () => this.counts(at), at, this.options.blobs);
-    // A run the owner stopped stays theirs to resume. One that ended by itself makes way for the newer commit.
-    if (!resting(progress.state) || progress.reason === 'stopped' || (progress.state === 'paused' && !progress.reason)) return;
-    const store = this.store.withinTransaction();
-    const settings = store.settings();
-    if (!store.run().followUp || !settings.enabled || !settings.afterMilestone) return;
-    this.enqueueWithinTx(settings.configRev, 'milestone', at, null);
-  }
-
-  private control(runId: string, expectedRev: number): AuditProgress {
-    const { progress } = this.store.run();
-    if (!progress || progress.runId !== runId || progress.rev !== expectedRev) throw new Error('stale_run');
+  /** A control that names a review acts only on the one on record, as the caller last saw it. */
+  private requireCurrent(input: { readonly runId: string; readonly expectedRev: number }): AuditProgress {
+    const { progress } = this.head(this.now());
+    if (progress?.runId !== input.runId || progress.rev !== input.expectedRev) throw new Error('stale_run');
     return progress;
   }
 
-  private controlRun(op: 'pause' | 'cancel', runId: string, expectedRev: number): RunResult {
-    const { conn } = this.options;
-    const before = this.control(runId, expectedRev);
-    if (before.state === 'complete' || before.state === 'failed' || before.state === 'superseded') throw new Error('stale_run');
-    const rev = before.rev + 1;
-    const reason = op === 'cancel' ? 'stopped' as const : null;
-    if (this.active?.runId === runId) {
-      const next = this.store.amend(runId, { rev, state: 'pausing' });
-      // Pause lets the open request finish. Stop ends it now.
-      this.active[op === 'pause' ? 'pause' : 'stop'].abort();
-      return { runId, state: next.state, joined: false };
+  private async actRunControl(
+    input: Extract<ArchitectureAuditWriteInput, { op: 'pause_enrich' | 'resume_enrich' | 'pause' | 'cancel' | 'resume' }>,
+  ): Promise<ArchitectureAuditWriteOutput> {
+    if (input.op === 'pause_enrich') {
+      this.stopReview();
+      return architectureAuditWriteOutput.parse({ op: input.op, head: this.head(this.now()), result: this.archify.progress() });
     }
-    const next = conn.transaction(() => {
-      const paused = this.store.withinTransaction().amend(runId, { rev, state: 'paused', reason, canResume: true });
-      this.saved(paused);
-      return paused;
-    });
-    return { runId, state: next.state, joined: false };
-  }
-
-  /** The owner's agreement to continue: a fresh allowance and, if a request was cut off, permission to repeat that one. */
-  private resumeRun(runId: string, expectedRev: number, asOf: number): RunResult {
-    const { conn, blobs } = this.options;
-    const before = this.control(runId, expectedRev);
-    if (before.state !== 'paused' || !before.canResume) throw new Error('stale_run');
-    if (!this.store.settings().enabled) throw new Error('disabled');
-    conn.transaction(() => {
-      const store = this.store.withinTransaction();
-      const next = store.amend(runId, { rev: before.rev + 1, state: 'queued', reason: null, message: null, canResume: false, interval: NEW_INTERVAL });
-      openReview(conn, next, true, asOf);
-      showReview(conn, next, () => this.counts(asOf), asOf, blobs);
-    });
-    this.launch();
-    return { runId, state: 'queued', joined: false };
-  }
-
-  /** Start the committed queued run, if there is one and nothing else is running. */
-  private launch(): void {
-    if (this.active || !this.started || this.closing) return;
-    const { progress } = this.store.run();
-    if (progress?.state !== 'queued' || !this.store.settings().enabled) return;
-    const active = { runId: progress.runId, stop: new AbortController(), pause: new AbortController(), done: Promise.resolve() };
-    this.active = active;
-    active.done = this.execute(active).then(() => true, (error: unknown) => {
-      console.error('relay-engine: System Architecture run failed to settle:', error);
-      return false;
-    }).then(settled => {
-      this.active = null;
-      if (settled) this.launch();
+    if (input.op === 'resume_enrich') {
+      await this.resumeReview();
+      return architectureAuditWriteOutput.parse({ op: input.op, head: this.head(this.now()), result: this.archify.progress() });
+    }
+    const current = this.requireCurrent(input);
+    if (input.op === 'resume') {
+      if (!current.canResume && !this.running()) throw new Error('stale_run');
+      const result = await this.resumeReview();
+      return architectureAuditWriteOutput.parse({ op: input.op, head: this.head(this.now()), result });
+    }
+    this.stopReview();
+    return architectureAuditWriteOutput.parse({
+      op: input.op, head: this.head(this.now()), result: { runId: input.runId, state: 'paused', joined: false },
     });
   }
 
-  private async execute({ runId, stop, pause }: NonNullable<ArchitectureService['active']>) {
-    await runAudit({ ...this.options, store: this.store, now: this.now, closing: () => this.closing, saved: progress => this.saved(progress) },
-      runId, stop.signal, pause.signal);
-    // Remove replaced maps a page at a time, so the database can answer other work in between.
-    for (let old = this.store.stale(); old && !this.closing; old = this.store.stale()) {
-      while (!this.closing && Number(this.store.prune(old)) > 0) await yieldTurn();
+  private async actEnabledWork(
+    input: Extract<ArchitectureAuditWriteInput, { op: 'scan_static' | 'run' | 'explain' }>,
+    configRev: number,
+    asOf: number,
+  ): Promise<ArchitectureAuditWriteOutput> {
+    if (input.op === 'scan_static') {
+      const result = await this.archify.scanStatic(readTargetBranch(this.options.conn));
+      return architectureAuditWriteOutput.parse({ op: 'scan_static', head: this.head(this.now()), result });
+    }
+    if (input.op === 'run') {
+      if (configRev !== input.expectedRev) throw new Error('stale_config');
+      const result = this.launchFullRun('manual', asOf);
+      return architectureAuditWriteOutput.parse({ op: 'run', head: this.head(this.now()), result });
+    }
+    const result = await this.archify.explain({
+      question: input.question,
+      target: input.target ?? null,
+      ...(input.history?.length ? { history: input.history } : {}),
+    }, asOf);
+    return architectureAuditWriteOutput.parse({ op: 'explain', head: this.head(this.now()), result });
+  }
+
+  private async actGated(
+    input: Exclude<ArchitectureAuditWriteInput, { op: 'configure' | 'ignore_finding' | 'reopen_finding' }>,
+    asOf: number,
+  ): Promise<ArchitectureAuditWriteOutput> {
+    const settings = this.store.readSettings();
+    const allowWhileOff = input.op === 'pause' || input.op === 'cancel' || input.op === 'pause_enrich';
+    if (!settings.enabled && !allowWhileOff) throw new Error('disabled');
+    if (input.op === 'scan_static' || input.op === 'run' || input.op === 'explain') {
+      return this.actEnabledWork(input, settings.configRev, asOf);
+    }
+    return this.actRunControl(input);
+  }
+
+  /** Starts a whole new review in the background, or joins the one already under way or waiting. */
+  private launchFullRun(source: AuditProgress['source'], startedAt: number, runId = `audit-${randomUUID()}`): StartedReview {
+    const running = this.running();
+    if (running) return { runId: running.runId, state: running.phase, joined: true };
+    if (this.queuedRun) return { runId: this.queuedRun.runId, state: 'queued', joined: true };
+    return this.startReview({ runId, startedAt, scan: true, watched: source === 'manual' });
+  }
+
+  /** Continues a stopped or failed review under its own id, or starts one when there is nothing to continue. */
+  private async resumeReview(): Promise<StartedReview> {
+    // One that was just stopped may still be winding down.
+    if (!this.running()) await this.waitForIdle();
+    const running = this.running();
+    if (running) return { runId: running.runId, state: running.phase, joined: true };
+    if (this.closing) throw new Error('stale_run');
+    if (!this.store.readSettings().enabled) throw new Error('disabled');
+    const last = this.archify.progress();
+    const resumable = last.runId !== null && last.state !== 'complete' && last.state !== 'idle';
+    return this.startReview({
+      runId: resumable ? last.runId : `audit-${randomUUID()}`,
+      startedAt: (resumable ? last.startedAt : null) ?? this.now(),
+      // A review stopped before its AI part has no units yet, so it still needs its scan.
+      scan: !this.archify.loadScan() || (resumable && last.total === 0),
+      watched: true,
+    });
+  }
+
+  private startReview(input: { readonly runId: string; readonly startedAt: number; readonly scan: boolean; readonly watched: boolean }): StartedReview {
+    const { runId, startedAt, scan, watched } = input;
+    const review: ActiveReview = { runId, stop: new AbortController(), phase: scan ? 'scanning' : 'reviewing' };
+    const previous = this.activeTask;
+    this.review = review;
+    this.progressRev += 1;
+    this.options.conn.transaction(() => {
+      openReview(this.options.conn, runId, watched, this.now());
+      this.archify.beginRun(runId, startedAt);
+    });
+    const task = this.runReview(review, scan, previous).finally(() => {
+      if (this.review === review) this.review = null;
+      if (this.activeTask === task) this.activeTask = null;
+      this.startQueued();
+    });
+    this.activeTask = task;
+    return { runId, state: review.phase, joined: false };
+  }
+
+  /** Scans, then reviews. Anything that goes wrong is saved on the review, so this never rejects. */
+  private async runReview(review: ActiveReview, scan: boolean, previous: Promise<void> | null): Promise<void> {
+    const { runId, stop: { signal } } = review;
+    try {
+      await previous;
+      if (scan) await this.archify.scanForReview(readTargetBranch(this.options.conn), signal);
+      if (signal.aborted) return;
+      // Settings can also change outside this service, so they are read again right before any AI call.
+      if (!this.store.readSettings().enabled) {
+        this.stopReview();
+        return;
+      }
+      review.phase = 'reviewing';
+      this.archify.startEnrich(runId, scan);
+      await this.archify.waitForIdle();
+    } catch (error) {
+      if (!signal.aborted) this.archify.failRun(runId, error instanceof Error ? error.message : String(error));
     }
   }
 
-  /** Subscribes only to `milestone.target_reached` (`audit:milestone_completed`). */
+  /** Stops the review under way, scan included, drops a waiting one, and saves the progress so far as paused. */
+  private stopReview(): void {
+    this.queuedRun = null;
+    this.progressRev += 1;
+    this.review?.stop.abort();
+    this.archify.pauseEnrich();
+  }
+
+  /** Subscribes to `milestone.target_reached` so milestones automatically run a unified Architecture review when enabled. */
   auditSubscription(_event: AuditEvent): Subscription {
     return {
       revision: (destination) => {
         if (destination !== 'architecture') return null;
-        const settings = this.store.settings();
+        const settings = this.store.readSettings();
         return settings.enabled && settings.afterMilestone ? settings.configRev : null;
       },
       prepare: async ({ fact, signal }) => {
         const { target } = fact.payload;
         if (typeof target !== 'string' || !target.trim()) return 'dead';
-        const tip = await this.tip();
         return () => {
           if (signal.aborted || this.closing) return 'skipped';
-          const settings = this.store.settings();
+          const settings = this.store.readSettings();
           if (!settings.enabled || !settings.afterMilestone) return 'skipped';
           if (target.trim() !== readTargetBranch(this.options.conn)) return 'skipped';
-          this.enqueueWithinTx(settings.configRev, 'milestone', this.now(), tip);
-          // The dispatcher commits after this returns. A run must never start from work that could still be rolled back.
-          queueMicrotask(() => this.launch());
+          // One already waiting will scan the newest code when it starts, so it covers this milestone too.
+          if (this.queuedRun) return 'delivered';
+          const queued = { runId: `audit-${randomUUID()}`, source: 'milestone', startedAt: this.now() } as const;
+          this.queuedRun = queued;
+          if (!this.running()) this.archify.beginRun(queued.runId, queued.startedAt);
+          queueMicrotask(() => this.startQueued());
           return 'delivered';
         };
       },
     };
   }
 
-  /** Settles what a stopped engine left behind. Free work continues by itself. Work that may have cost something asks first. */
   recover(): void {
-    const { conn } = this.options;
-    const { progress } = this.store.run();
-    const queued = conn.transaction(() => {
-      const store = this.store.withinTransaction();
-      const cut = store.settleAttempt();
-      if (!progress || resting(progress.state)) return null;
-      if (!cut && progress.state !== 'pausing') return store.amend(progress.runId, { state: 'queued' }).runId;
-      store.amend(progress.runId, {
-        rev: progress.rev + 1, state: 'paused', reason: cut ? 'interrupted' : 'stopped', canResume: true, mayHaveSpent: progress.mayHaveSpent || !!cut,
-        message: 'The engine restarted while this review ran. Resume to continue.',
-      });
-      return null;
-    });
-    settleInterruptedReviews(conn, queued, this.now());
+    const now = this.now();
+    this.archify.recover(now);
+    settleInterruptedReviews(this.options.conn, null, now);
   }
 
-  /** Called once the host has sent its settings and models. Starts a queued run, and does nothing when there is none. */
   start(): void {
     this.started = true;
-    this.launch();
+    this.startQueued();
   }
 
-  /** Live progress for Lead Chat's work rail, or null when nothing is running. */
-  railState(): NonNullable<Extract<ViewPatch['view'], { name: 'workRail' }>['value']['architecture']> | null {
-    const { progress } = this.store.run();
-    if (!progress) return null;
-    const { state } = progress;
-    if (resting(state)) return null;
-    const label = progress.totalAreas === null ? 'Finding areas…' : `Checking ${progress.checkedAreas} of ${progress.totalAreas} areas`;
+  private startQueued(): void {
+    const queued = this.queuedRun;
+    if (!queued || !this.started || this.closing || this.running()) return;
+    this.queuedRun = null;
+    this.launchFullRun(queued.source, queued.startedAt, queued.runId);
+  }
+
+  private railEntry(
+    state: 'queued' | 'scanning' | 'reviewing',
+    runId: string,
+    label: string,
+    done: number,
+    total: number | null,
+    startedAt: number,
+  ): NonNullable<Extract<ViewPatch['view'], { name: 'workRail' }>['value']['architecture']> {
+    const route = this.currentRoute();
     return {
-      runId: progress.runId,
+      runId,
       state,
       label,
-      checkedAreas: progress.checkedAreas,
-      totalAreas: progress.totalAreas,
-      checkedFiles: progress.checkedFiles,
-      totalFiles: progress.totalFiles,
-      startedAt: progress.startedAt,
+      checkedAreas: done,
+      totalAreas: total,
+      checkedFiles: done,
+      totalFiles: total,
+      startedAt,
       sessionId: null,
-      ...(progress.route ? { runner: progress.route.runner, model: progress.route.model } : {}),
+      ...(route ? { runner: route.runner, model: route.model } : {}),
     };
   }
 
-  /** Due now while accepted work still has to run, so a sleeping engine is woken for it. There is no timed schedule. */
-  nextScheduleAt(): number | null {
-    const { progress } = this.store.run();
-    if (!progress || resting(progress.state) || progress.state === 'pausing' || !this.store.settings().enabled) return null;
-    return this.now();
+  railState(): NonNullable<Extract<ViewPatch['view'], { name: 'workRail' }>['value']['architecture']> | null {
+    const review = this.running();
+    if (!review) return this.idleRailState();
+    if (review.phase === 'scanning') return this.scanningRailEntry(review.runId, this.archify.progress().startedAt);
+    const p = this.archify.progress();
+    const label = p.total > 0 ? `Reviewing ${p.done} of ${p.total} architecture units` : 'Reviewing architecture…';
+    return this.railEntry('reviewing', review.runId, label, p.done, p.total > 0 ? p.total : null, p.startedAt ?? this.now());
   }
 
-  /** Stops new runs and ends the one under way. Call before other writers drain, then `close()` once they have. */
+  /** The rail with no review under way: a queued one, else a scan on its own. */
+  private idleRailState() {
+    if (this.queuedRun) {
+      return this.railEntry('queued', this.queuedRun.runId, 'Waiting to start…', 0, null, this.queuedRun.startedAt);
+    }
+    return this.archify.isScanning() ? this.scanningRailEntry('architecture', null) : null;
+  }
+
+  private scanningRailEntry(runId: string, startedAt: number | null | undefined) {
+    return this.railEntry('scanning', runId, 'Scanning repository structure…', 0, null, startedAt ?? this.now());
+  }
+
+  nextScheduleAt(): number | null {
+    if (!this.store.readSettings().enabled) return null;
+    return this.queuedRun || this.running() || this.archify.isScanning() ? this.now() : null;
+  }
+
+  /** Waits for the review under way and any that starts as it ends. */
+  async waitForIdle(): Promise<void> {
+    while (this.activeTask) await this.activeTask;
+    await this.archify.waitForIdle();
+  }
+
   fence(): void {
     this.closing = true;
-    this.active?.stop.abort();
+    this.stopReview();
+    this.archify.stopAll();
   }
 
-  /** Waits until the run under way has saved where it stopped, so the database can close. */
   async close(): Promise<void> {
-    this.fence();
-    await this.active?.done;
+    this.closing = true;
+    this.review?.stop.abort();
+    await this.archify.close();
+    await this.waitForIdle();
   }
 }
 
-/** Refusals travel by reason, so a screen or Lead can say what changed and what to do next. */
 function inOwnersWords(error: unknown): never {
   const reason = AUDIT_REASONS.find((each) => error instanceof Error && error.message === each);
   throw reason === undefined ? error : problem(reason);

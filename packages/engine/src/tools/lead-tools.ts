@@ -333,6 +333,12 @@ function architectureTools(procedures: Pick<Procedures, 'architecture.get' | 'ar
       run: (args) => procedures['architecture.act'](input('architecture.act', { op: 'run', ...args })),
       pause: (args) => procedures['architecture.act'](input('architecture.act', { op: 'pause', ...args })),
       cancel: (args) => procedures['architecture.act'](input('architecture.act', { op: 'cancel', ...args })),
+      scan_static: () => procedures['architecture.act'](input('architecture.act', { op: 'scan_static' })),
+      pause_enrich: () => procedures['architecture.act'](input('architecture.act', { op: 'pause_enrich' })),
+      resume_enrich: () => procedures['architecture.act'](input('architecture.act', { op: 'resume_enrich' })),
+      ignore_finding: (args) => procedures['architecture.act'](input('architecture.act', { op: 'ignore_finding', ...args })),
+      reopen_finding: (args) => procedures['architecture.act'](input('architecture.act', { op: 'reopen_finding', ...args })),
+      explain: (args) => procedures['architecture.act'](input('architecture.act', { op: 'explain', ...args })),
     },
   };
 }

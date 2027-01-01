@@ -159,9 +159,9 @@ const worktrees = new Worktrees(conn, {
   lease: leasedBy(leases, 'test'),
 });
 const architecture = new ArchitectureService({
-  conn, blobs, projectDir, repoDir, recordsDir, readHost: promptSources.readHost, spawn: spawnRunner, onAuthFailed, onTurnUsage,
+  conn, blobs, projectDir, repoDir, recordsDir, spawn: spawnRunner, onAuthFailed, onTurnUsage,
   snapshots: () => session.snapshots,
-  // An audit's isolated review passes stop as soon as their slot is no longer certainly held.
+  // Architecture AI turns run under the shared strict agent concurrency lease.
   strictLease: (work, signal) => withLease(leases, 'agent', randomUUID(), work, signal, { strict: true }),
   now: Date.now,
 });

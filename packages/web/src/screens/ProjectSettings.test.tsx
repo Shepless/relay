@@ -152,7 +152,7 @@ test('Work source recovers an unavailable binding, saves at once and shows filte
 test('General turns System Architecture and milestone reviews on and off at the revision it last read', async () => {
   const screen = renderSettings();
   const unknown = { state: 'unknown', checked: 0, total: null, unresolved: 0, excluded: 0 };
-  const layers = [['interface', 'UI / Interface'], ['core', 'Logic / Core'], ['data', 'Storage / Data'], ['external', 'Infrastructure / External'], ['unknown', 'Unclassified']]
+  const layers = [['interface', 'UI / Interface'], ['core', 'Logic / Core'], ['data', 'Storage / Data'], ['external', 'Infrastructure / External'], ['shared', 'Contracts & Shared']]
     .map(([id, label], order) => ({ id, label, order, moduleCount: 0 }));
   const head = (enabled: boolean, afterMilestone: boolean, configRev: number) => ({
     snapshot: 'a'.repeat(64), rev: 0, asOf: 1, nextExpiry: null, enabled, afterMilestone, configRev, upgradeNotice: null,
@@ -162,7 +162,7 @@ test('General turns System Architecture and milestone reviews on and off at the 
     coverage: { inventory: unknown, references: unknown, rules: unknown, folders: unknown, docs: unknown, history: unknown }, progress: null,
   });
   const summary = (...args: Parameters<typeof head>) => screen.answer('architecture.get', {
-    op: 'summary', head: head(...args), data: { layers, rootId: null, moduleCount: 0, edgeCount: 0, concernCount: 0 },
+    op: 'summary', head: head(...args), data: { layers, moduleCount: 0, edgeCount: 0, concernCount: 0 },
   });
   const saved = async (...args: Parameters<typeof head>) => {
     await screen.answer('architecture.act', { op: 'configure', head: head(...args), result: { configRev: args[2] } });
