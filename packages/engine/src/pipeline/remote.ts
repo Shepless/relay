@@ -114,41 +114,60 @@ async function sharedBase(dir: string, held: string | undefined, tip: string, si
 
 const projectOf = ({ projectId }: Pick<CheckJobs, 'projectId'>): { projectId?: string } => (projectId ? { projectId } : {});
 
+interface CheckPack {
+  readonly jobId: JobId;
+  readonly dir: string;
+  readonly inputCommit: string;
+  /** The commit the worker is known to hold. */
+  readonly held: string | undefined;
+  readonly parallel: boolean;
+  readonly signal: AbortSignal;
+}
+
+/** Packs a check's files for the worker; answers the commit its bundle builds on, undefined when it carries the whole history. */
+async function packCheck(
+  remote: CheckJobs, conn: SqlConnection, { rootDir, idleTimeoutMs, changedFiles }: Options, { jobId, dir, inputCommit, held, parallel, signal }: CheckPack,
+): Promise<string | undefined> {
+  try {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const setup = readSetup(conn);
+    const base = await sharedBase(rootDir, held, inputCommit, signal);
+    await createBundle(rootDir, { file: join(dir, WORKER_CHECK_FILES.bundle), ref: JOB_REF(jobId), tip: inputCommit, base }, signal);
+    const staged = await packFiles(remote.repoDir, setup.localFiles, join(dir, WORKER_CHECK_FILES.staged), signal);
+    const input: WorkerCheckInput = {
+      parallel, ...projectOf(remote), setup, staged,
+      ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }), ...(changedFiles ? { changedFiles } : {}),
+    };
+    await writeFile(join(dir, WORKER_CHECK_FILES.input), JSON.stringify(input), { mode: 0o600 });
+    return base;
+  } catch (error) {
+    signal.throwIfAborted();
+    throw new RemoteJobError(`The build could not be sent to a worker: ${error instanceof Error ? error.message : String(error)}`, false, { cause: error });
+  }
+}
+
+/** The worker is still there but may no longer hold the base (it restarted, say), so it is sent everything, once. */
+const mayLackBase = (error: unknown, base: string | undefined): boolean => base !== undefined && error instanceof RemoteJobError && !error.lost;
+
 async function dispatch(
   remote: CheckJobs, conn: SqlConnection, runId: string, options: Options, grant: LeaseGrant,
 ): Promise<{ ran: RanCheck[]; collision: ReturnType<NonNullable<Options['parallel']>> | undefined }> {
   const { workerId, leaseId, lost } = grant;
   if (!workerId || !leaseId || !lost || !isId('run', runId)) throw new Error('Invalid remote placement');
-  const { rootDir, checks, timeoutMs, idleTimeoutMs, changedFiles, onOutput } = options;
+  const { rootDir, checks, timeoutMs, onOutput } = options;
   const signal = AbortSignal.any([options.signal, lost]);
   const jobId = randomUUID() as JobId;
   const dir = join(remote.jobsDir, jobId);
   const parallel = options.parallel?.();
   const key = `${workerId} ${runId}`;
-  let base: string | undefined;
   try {
     const inputCommit = await revParse(rootDir, 'HEAD');
-    try {
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      const setup = readSetup(conn);
-      base = await sharedBase(rootDir, heldCommits.get(remote)?.get(key), inputCommit, signal);
-      await createBundle(rootDir, { file: join(dir, WORKER_CHECK_FILES.bundle), ref: JOB_REF(jobId), tip: inputCommit, base }, signal);
-      const staged = await packFiles(remote.repoDir, setup.localFiles, join(dir, WORKER_CHECK_FILES.staged), signal);
-      const input: WorkerCheckInput = {
-        parallel: parallel !== undefined, ...projectOf(remote), setup, staged,
-        ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }), ...(changedFiles ? { changedFiles } : {}),
-      };
-      await writeFile(join(dir, WORKER_CHECK_FILES.input), JSON.stringify(input), { mode: 0o600 });
-    } catch (error) {
-      signal.throwIfAborted();
-      throw new RemoteJobError(`The build could not be sent to a worker: ${error instanceof Error ? error.message : String(error)}`, false, { cause: error });
-    }
+    const base = await packCheck(remote, conn, options, { jobId, dir, inputCommit, held: heldCommits.get(remote)?.get(key), parallel: parallel !== undefined, signal });
     try {
       await remote.run({ leaseId, signal, onOutput, start: { type: 'job.start', jobId, runId, inputCommit, work: { kind: 'check', checks, timeoutMs } } });
     } catch (error) {
       noteHeld(remote, key, undefined);
-      // the worker may no longer hold the base (it restarted, say): send it everything, once
-      if (base === undefined || signal.aborted || !(error instanceof RemoteJobError) || error.lost) throw error;
+      if (signal.aborted || !mayLackBase(error, base)) throw error;
       return await dispatch(remote, conn, runId, options, grant);
     }
     noteHeld(remote, key, inputCommit);
