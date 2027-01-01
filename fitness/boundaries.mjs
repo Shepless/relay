@@ -377,7 +377,10 @@ const grants = {
     'storage/migrator/work#TURNS', 'engine/views/chat-queue#steerNow', 'engine/views/chat-writes#SUPERSEDE',
   ],
   keepMail: ['engine/events/lead#leadListener', 'engine/pipeline/mail#conversationListener'],
-  captureMail: ['engine/pipeline/outcomes#recordOutcome', 'engine/architecture/review-report#report', 'engine/pipeline/reminders#capture'],
+  captureMail: [
+    'engine/pipeline/outcomes#recordOutcome', 'engine/architecture/review-report#report', 'engine/pipeline/reminders#capture',
+    'engine/pipeline/playbook-runner#finish',
+  ],
   wakeDelivery: ['engine/main#scheduler'],
   claimWakeMail: ['engine/views/chat-queue#append'],
   append: ['engine/views/chat-writes#wakeDelivery', 'engine/views/chat-writes#append', 'engine/acp/btw-runner#ask'],

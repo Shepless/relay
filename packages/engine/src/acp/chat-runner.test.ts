@@ -12,6 +12,7 @@ import { composeTools } from '../tools/actions';
 import { approvalTools, executeApproval } from '../tools/approval-tools';
 import { hostTools } from '../tools/host-tools';
 import { HostBridge } from '../tools/preview';
+import type { ToolHandler } from '../tools/server';
 import { ChatQueue } from '../views/chat-queue';
 import { wakeDelivery } from '../views/chat-writes';
 import { rpc, testEngine } from '../views/fixture';
@@ -1177,8 +1178,8 @@ test('updating snapshot.secrets retires and respawns a live chat runner without 
     conn: engine.conn, bridge: new HostBridge(() => undefined), projectId: 'p1', recordsDir: join(engine.dir, 'records'),
     snapshots: () => engine.session.snapshots, pipeline: {} as never, triggers: {} as never,
   });
-  const aiTools = tools.ai_tools as (args: Readonly<Record<string, unknown>>) => Promise<Record<string, unknown>>;
-  const out = await aiTools({ include: ['subscriptions', 'workflows', 'secrets'] });
+  const aiTools = tools.ai_tools as ToolHandler;
+  const out = await aiTools({ include: ['subscriptions', 'workflows', 'secrets'] }, { role: 'lead', sessionId: lead, dispatchId: null }) as Record<string, unknown>;
   expect(out.secrets).toBeUndefined();
   expect(JSON.stringify(out)).not.toContain('sk-secret-v2');
 });
