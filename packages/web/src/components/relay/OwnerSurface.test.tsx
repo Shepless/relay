@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { ADAPTER_CAPABILITIES, renderSurface, type SurfaceAction, type SurfaceActionKind } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, encodeSurfaceDetails, renderSurface, type SurfaceAction, type SurfaceActionKind } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { Preview } from '../../screens/Preview';
@@ -189,4 +189,36 @@ test.each([
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain(title);
   expect(wire.calls('preview.control')).toEqual([]);
   expect(window.location.hash).toBe(projectHref('p1', 'preview'));
+});
+
+test('Ask Lead on a rejected restart hands off the new failure, while the original keeps its own draft', async () => {
+  const rejection = new RpcFailure('failed', 'restart failed', {
+    reason: 'preview_command_missing',
+    params: { service: 'web' },
+    detail: encodeSurfaceDetails('The web service stopped.', 'sh: 1: vite: not found', ['vite: not found']),
+  });
+  act(() => {
+    pageRoot().render(
+      <OwnerSurface
+        surface={{ code: 'preview.crashed' }}
+        projectId="p1"
+        leadDraft="Original crash draft"
+        onRetry={() => Promise.reject(rejection)}
+      />,
+    );
+  });
+  await act(async () => {
+    buttonNamed('Restart')!.click();
+    await Promise.resolve();
+  });
+  const askLeadIn = (root: ParentNode) =>
+    Array.from(root.querySelectorAll<HTMLButtonElement>('[data-slot="surface-actions"] button')).find((btn) => btn.textContent?.startsWith('Ask Lead'))!;
+
+  act(() => askLeadIn(document.querySelector('[data-variant="inline"]')!).click());
+  expect(pendingLeadDraft('p1')).toBe(
+    'Please help with: The run command didn’t work\nRelay couldn’t run the command for “web”.\n\nvite: not found',
+  );
+
+  act(() => askLeadIn(document).click());
+  expect(pendingLeadDraft('p1')).toBe('Original crash draft');
 });

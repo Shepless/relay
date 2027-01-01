@@ -194,9 +194,12 @@ export function useSurfaceAction(options: UseSurfaceActionOptions = {}) {
     );
   }, []);
 
-  const dispatch = useCallback((action: SurfaceAction) => {
+  /** `rejected` is the follow-up failure whose own action was clicked; the caller's Lead draft only describes the original surface. */
+  const dispatch = useCallback((action: SurfaceAction, rejected?: RenderedSurface) => {
     setError(null);
-    ACTION_DISPATCH[action.kind](action, { options: latestRef.current, runAsync });
+    const current = latestRef.current;
+    const scoped = rejected ? { ...current, surface: rejected, leadDraft: undefined } : current;
+    ACTION_DISPATCH[action.kind](action, { options: scoped, runAsync });
   }, [runAsync]);
 
   const canRun = useCallback((action: SurfaceAction) => ACTION_READY[action.kind](action, options), [options]);
@@ -438,6 +441,7 @@ export function OwnerSurface(props: OwnerSurfaceProps) {
     onRequestChanges,
     onDismiss,
   });
+  const rejected = dispatcher.error;
   const Frame = VARIANT_FRAMES[variant];
   return (
     <Frame
@@ -445,12 +449,17 @@ export function OwnerSurface(props: OwnerSurfaceProps) {
       style={style}
       body={<>
         <SurfaceBody resolved={resolved} dispatcher={dispatcher} />
-        {dispatcher.error && (
+        {rejected && (
           <InlineFrame
-            resolved={dispatcher.error}
-            style={TONE_STYLE[dispatcher.error.tone]}
+            resolved={rejected}
+            style={TONE_STYLE[rejected.tone]}
             className="mt-2"
-            body={<SurfaceBody resolved={dispatcher.error} dispatcher={dispatcher} />}
+            body={(
+              <SurfaceBody
+                resolved={rejected}
+                dispatcher={{ ...dispatcher, dispatch: (action) => dispatcher.dispatch(action, rejected) }}
+              />
+            )}
           />
         )}
       </>}
