@@ -160,6 +160,7 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'roadmap.item#target=milestone.milestoneId': 'roadmap milestone reads a milestone straight from project.db, above.',
   'pipeline.slice#before': 'The slice panel\'s lazy scroll of its events: roadmap slice reads the newest window.',
   'pipeline.slice#limit': 'The slice panel\'s lazy scroll of its events: roadmap slice reads the newest window.',
+  'pipeline.slice#checkRunIds': 'The slice panel\'s read of older failed checks: roadmap slice reads the newest evidence, and worker_read reads the newest check runs of any step with the end of their output.',
   'chat.update#set=done': 'The chat rail\'s own done mark; Lead archives a chat it is finished with.',
   'chat.update#set=done.sessionId': 'The chat rail\'s own done mark, above.',
   'chat.update#set=done.done': 'The chat rail\'s own done mark, above.',

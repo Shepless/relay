@@ -1,6 +1,5 @@
 import { CHECK_RUNS_MAX, formatCheckLabel, parseSurfaceDetails, renderSurface, ownerLabel, readPlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
 import { displaySubject, plainTitle } from './display-subject';
@@ -233,7 +232,7 @@ function useCheckOutputs(projectId: string, { sliceId, evidence }: Detail, faile
   const socket = useTransport();
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<ReadonlyMap<number, CheckOutput | null>>(new Map());
-  const [failure, setFailure] = useState<{ readonly key: string; readonly message: string } | null>(null);
+  const [failure, setFailure] = useState<{ readonly key: string; readonly cause: unknown } | null>(null);
   const recent = new Map(evidence.map(item => [item.checkRunId, item]));
   const missing = failed.filter(id => !recent.has(id) && !loaded.has(id)).slice(0, CHECK_RUNS_MAX);
   const key = JSON.stringify([attempt, sliceId, missing]);
@@ -247,11 +246,11 @@ function useCheckOutputs(projectId: string, { sliceId, evidence }: Detail, faile
         const found = new Map(read.evidence.map(item => [item.checkRunId, item]));
         setLoaded(now => new Map([...now, ...checkRunIds.map(id => [id, found.get(id) ?? null] as const)]));
       },
-      (error: unknown) => live && setFailure({ key, message: messageOf(error) }),
+      (cause: unknown) => live && setFailure({ key, cause }),
     );
     return () => void (live = false);
   }, [socket, projectId, key]);
-  const error = failure?.key === key ? failure.message : null;
+  const error = failure?.key === key ? failure.cause : null;
   return {
     outputOf: (id: number): CheckOutput | null | undefined => recent.get(id) ?? loaded.get(id) ?? (error === null && !loaded.has(id) ? undefined : null),
     error,
