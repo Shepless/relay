@@ -49,6 +49,20 @@ test('all nine built-in workflows validate, and only the delivery ones merge', (
   }
   // an optional step ships disabled, so a toggle keeps its models
   expect(step(feature, 'human_gate').enabled).toBe(false);
+  // built-in review steps enforce clear Engineering Standards violations introduced in the diff as blocking findings
+  for (const workflow of [feature, DEFAULT_WORKFLOW_TEMPLATES.bugfix]) {
+    const brief = step(workflow, 'review').brief ?? '';
+    expect(brief).toMatch(/Engineering Standards violations introduced in the diff/);
+    for (const clause of [
+      'duplicated helpers or components',
+      'leaked I/O or wall clocks in pure code',
+      'silent caps or truncation',
+      'invented jargon in user-facing copy',
+      'brittle style or mock test assertions',
+      'a clear Engineering Standards violation introduced in the diff',
+    ]) expect(brief).toContain(clause);
+    expect(brief).toMatch(/"must"/);
+  }
   // a delivery workflow checks inside its merge step, so no built-in one carries a command step
   expect(Object.values(DEFAULT_WORKFLOW_TEMPLATES).filter((each) => each.kind === 'delivery').flatMap((each) => each.steps.filter((s) => s.step_type === 'command'))).toEqual([]);
   expect(workflowProblems({ ...feature, steps: [...without(feature, 'merge'), step(release, 'verify'), step(feature, 'merge')] })).toEqual(['A delivery workflow checks at its merge step.']);

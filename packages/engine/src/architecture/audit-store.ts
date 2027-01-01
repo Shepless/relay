@@ -78,7 +78,7 @@ const links = '@links';
 // A staged issue is listed under the same two totals that the issue table keeps.
 const allIssues = 'issues';
 const verifiedIn = (run: string) => 'verified:' + run;
-// A saved answer shares its range row with the evidence plan. A longer one is asked again instead of reused.
+// Keeps a finished range within its row. A longer answer is asked again instead of reused.
 const answerLimit = 8 * 1024;
 const pendingMessage = 'Finish indexing the published chunk first';
 const sameAttempt = (a: Marker, b: Marker) => a.runId === b.runId && a.areaId === b.areaId &&
@@ -668,8 +668,9 @@ export class AuditStore {
     const { areaId, rangeId, attempt, digest } = state.marker;
     const children = childrenOf(result);
     const answer = result.answer && Buffer.byteLength(JSON.stringify(result.answer)) <= answerLimit ? result.answer : null;
+    // A finished range never asks again. Its plan makes room for the answer, because one row cannot always hold both.
     if (!this.conn.prepare(`UPDATE ${records} SET state='done',
-      body=json_set(body,'$.outcome',?,'$.children',json(?),'$.answer',?) WHERE generation=? AND family='range'
+      body=json_object('marker',body->'$.marker','outcome',?,'children',json(?),'answer',?) WHERE generation=? AND family='range'
       AND scope=? AND id=? AND revision=? AND state='running'`)
       .run(result.outcome, JSON.stringify(children.map(c => c.id)), answer, run, areaId, rangeId, attempt).changes)
       throw new Error('stale_run');

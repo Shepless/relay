@@ -1,117 +1,14 @@
-import { RPC_CATALOG, type AuditProgress } from '@relay-v3/contract';
-import { BlobStore, DomainEventsStore, openProjectDatabase } from '@relay-v3/storage';
-import { build } from 'esbuild';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest';
-import { CAPTURED, mockRunner } from '../acp/fixture';
-import * as dialects from '../dialects/registry';
+import { RPC_CATALOG } from '@relay-v3/contract';
+import { DomainEventsStore } from '@relay-v3/storage';
+import { expect, test, vi } from 'vitest';
 import { listeners } from '../events/listeners';
-import { commit, tempRepo } from '../git/fixture';
+import { commit } from '../git/fixture';
 import { dispatchPending, knownWindow } from '../pipeline/assembled.fixture';
-import { host, OPUS } from '../routing/fixture';
 import { readAuditSchedule } from './audit-store';
-import { ArchitectureService, architectureHandlers, type ArchitectureServiceOptions } from './service';
+import { architectureHandlers } from './service';
+import { auditBench, careful, owner, reviewing } from './service.fixture';
 
-const owner = { actor: 'owner', trusted: true };
-const cleanups: (() => Promise<void> | void)[] = [];
-afterEach(async () => {
-  vi.restoreAllMocks();
-  while (cleanups.length) await cleanups.pop()!();
-});
-
-const bundle = mkdtempSync(join(tmpdir(), 'relay-arch-worker-'));
-const workerUrl = pathToFileURL(join(bundle, 'scan.mjs'));
-beforeAll(() => build({ entryPoints: ['packages/engine/src/architecture/scan-worker.ts'], outfile: join(bundle, 'scan.mjs'), bundle: true, platform: 'node', format: 'esm' }));
-afterAll(() => rmSync(bundle, { recursive: true, force: true }));
-
-const FILES = {
-  'core/ledger.ts': 'export function total() { return 1; }',
-  'api/orders.ts': 'import { total } from "../core/ledger"; import * as store from "vault"; total(); store.save("order", 1);',
-  'jobs/report.ts': 'import { total } from "../core/ledger"; import * as store from "vault"; total(); store.save("report", 2);',
-};
-
-function fixture(options: Partial<ArchitectureServiceOptions> = {}) {
-  const { root, repo, cleanup } = tempRepo();
-  const conn = openProjectDatabase(join(root, 'project.db'), () => 1);
-  const blobs = new BlobStore(join(root, 'blobs'));
-  const pin = commit(repo, FILES);
-  let now = 1_000_000;
-  const create = () => new ArchitectureService({
-    conn, blobs, projectDir: root, repoDir: repo, recordsDir: join(root, 'records'), readHost: async () => ({ rev: 0, rows: [] }), workerUrl,
-    snapshots: () => ({ config: null, workflows: null, quota: null }),
-    strictLease: async (work) => work({ leaseId: 'lease-1', budget: undefined, waitMs: 0, lost: new AbortController().signal }),
-    now: () => now, ...options,
-  });
-  const service = create();
-  cleanups.push(async () => {
-    await service.close();
-    conn.db.close();
-    cleanup();
-  });
-  const progress = (of = service) => of.head().progress!;
-  const until = (state: AuditProgress['state'], of = service) => vi.waitFor(() => expect(`${progress(of).state} ${progress(of).reason ?? ''}`).toMatch(state), { timeout: 5_000, interval: 10 });
-  const enable = async (afterMilestone = false) => (await service.act({ op: 'configure', expectedRev: 0, enabled: true, afterMilestone }, owner)).head.configRev;
-  const run = async (rev: number) => {
-    const reply = await service.act({ op: 'run', expectedRev: rev }, owner);
-    if (reply.op !== 'run') throw new Error('unexpected op');
-    return reply.result;
-  };
-  return { root, repo, conn, blobs, pin, service, create, progress, until, enable, run, advance: (ms: number) => { now += ms; } };
-}
-
-type Asked = { areaId: string; rangeId: string; questions: { id: string; subject?: { type: string; id: string }; responsibilityId: string; anchorId: string;
-  decisions: { witnessId: string; operationId: string; condition: string; outcome: string; delegateId: string | null }[];
-  required: { id: string }[]; operations: { id: string }[] }[] };
-
-/** Answers each request the way a careful model would: two different ways to save are one real issue, all else is clear. */
-function careful(prompt: string) {
-  const { areaId, rangeId, questions } = JSON.parse(prompt) as Asked;
-  return JSON.stringify({ areaId, rangeId, complete: true, results: questions.map(q => {
-    const own = q.decisions.filter(d => !d.delegateId);
-    const conflict = q.subject?.type === 'concern' && own.length > 1 && own.every(d => d.operationId === own[0]!.operationId);
-    const witnessIds = [...q.required, ...q.operations].map(w => w.id);
-    return { questionId: q.id, outcome: conflict ? 'issue' : 'clear', witnessIds, contraryIds: [], decisions: [],
-      ...(q.subject && { annotation: q.subject.type === 'module' ? { subject: q.subject, label: 'Part', role: 'Does one job for the project.', layerId: 'core', witnessIds: [q.required[0]!.id] } : null }),
-      claims: conflict ? [{ kind: 'Duplicate logic', responsibilityId: q.responsibilityId, anchorId: q.anchorId, witnessIds, contraryIds: [],
-        title: 'Two parts save records differently', problem: 'Orders and reports are saved in different ways, so one can be lost.',
-        howToFix: 'Move saving into one shared place.', verify: 'Save an order and a report and check both.', canonicalHome: 'Record saving',
-        preserve: 'Keep both kinds of record.', counterEvidence: 'Both reach the same store.' }] : [] };
-  }) });
-}
-
-/** A reviewer that is allowed to run, answering through the real isolated session. */
-function reviewing(answer: (prompt: string) => string | Promise<never> = careful) {
-  const agentInfo = { name: '@agentclientprotocol/claude-agent-acp', title: 'Claude Agent', version: '0.113.0' };
-  const availability = host([OPUS]);
-  const subscriptions = availability.subscriptions.map(s => ({ ...s, launch: { ...s.launch, command: 'claude-agent-acp' } }));
-  const claude = dialects.dialectFor('claude');
-  vi.spyOn(dialects, 'dialectFor').mockReturnValue({ ...claude, isolatedNoTools: {
-    command: 'claude-agent-acp', agentName: agentInfo.name, version: agentInfo.version, authKeys: [], meta: { disableBuiltInTools: true },
-  } });
-  const prompts: string[] = [];
-  const options: Partial<ArchitectureServiceOptions> = {
-    snapshots: () => ({ workflows: availability, quota: { subscriptions }, config: { settings: { leadDefault: OPUS, architectureModel: OPUS } } }),
-    spawn: () => {
-      const runner = mockRunner(12345, {
-        notification: () => undefined,
-        async request(method, params) {
-          if (method === 'initialize') return { agentInfo };
-          if (method === 'session/new') return { sessionId: 'private-thread', configOptions: [{ id: 'model', category: 'model' }] };
-          if (method !== 'session/prompt') return {};
-          const prompt = (params as { prompt: [{ text: string }] }).prompt[0].text;
-          prompts.push(prompt);
-          runner.peer.notify('session/update', { sessionId: 'private-thread', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: await answer(prompt) } } });
-          return CAPTURED.claude.promptResult;
-        },
-      });
-      return runner.child;
-    },
-  };
-  return { options, prompts };
-}
+const { fixture } = auditBench();
 
 test('summary works while disabled and configure enforces revision and invariant checks', async () => {
   const { service, conn } = fixture();

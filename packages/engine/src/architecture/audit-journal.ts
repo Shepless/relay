@@ -129,7 +129,9 @@ export class ReviewJournal implements Journal<ReviewResult> {
       }
       const row = store.nextRange(runId);
       if (!row) return null;
-      const plan = row.value as unknown as RangePlan;
+      // An interrupted attempt leaves its marker on the row. It is not evidence, so the same request keeps the same digest.
+      const { marker: _marker, ...value } = row.value;
+      const plan = value as unknown as RangePlan;
       const current = this.current = await this.load(row, plan);
       const route = architectureRoute(this.options.sources());
       const [packet] = packets(current.root, { host: this.options.standards.host, project: this.options.standards.project, task: TASK,
@@ -223,7 +225,7 @@ export class ReviewJournal implements Journal<ReviewResult> {
     const current = this.current!;
     if (!reply.complete) {
       const children = this.children(current);
-      this.conclude(digest, { outcome: 'split', children }, [], interval, !!attempt);
+      this.conclude(digest, { outcome: 'split', children, answer }, [], interval, !!attempt);
       return children.length;
     }
     const findings = [...reply.findings.values()];
@@ -268,7 +270,7 @@ export class ReviewJournal implements Journal<ReviewResult> {
   }
 
   /** Save one finished range with its findings, its area and the counts, or nothing at all. */
-  private conclude(digest: string, result: { outcome: 'clear' | 'uncertain' | 'issue'; answer?: string } | { outcome: 'split'; children: ReturnType<ReviewJournal['children']> },
+  private conclude(digest: string, result: { outcome: 'clear' | 'uncertain' | 'issue'; answer?: string } | { outcome: 'split'; answer?: string; children: ReturnType<ReviewJournal['children']> },
     findings: Finding[], interval: AuditProgress['interval'] | null, paid = false) {
     const { runId, now, saved } = this.options;
     const { row } = this.current!;

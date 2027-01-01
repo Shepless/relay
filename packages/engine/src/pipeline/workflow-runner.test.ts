@@ -2,9 +2,10 @@ import {
   BUILT_IN_WORKFLOW_SLUGS, canTransition, FAILURE_POLICIES, LIFECYCLE_STATES, REVIEW_VERDICTS, STEP_TYPES, type Workflow, type WorkflowStep,
 } from '@relay-v3/contract';
 import { BlobStore, writeSetup, type SqlConnection } from '@relay-v3/storage';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, onTestFinished, test } from 'vitest';
 import { mockRunner } from '../acp/fixture';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { MergeQueue } from '../git/merge-queue';
@@ -1134,6 +1135,9 @@ describe('dual parallel review', () => {
 
   test('a lane whose runnerLaunch fails stamps its route before returning so its peer picks a different slot', async () => {
     const conn = testProject();
+    // The live review prompt is larger than an inline payload, so it needs a blob folder it can write to.
+    const blobDir = mkdtempSync(join(tmpdir(), 'relay-blobs-'));
+    onTestFinished(() => rmSync(blobDir, { recursive: true, force: true }));
     const clock = testClock();
     const { adapters } = scriptedAdapters();
     const flow = workflow('feature', { usesWorktree: false }, { review: { models: [A, B, C], parallelModels: 2 } });
@@ -1142,7 +1146,7 @@ describe('dual parallel review', () => {
     const agySub = { ...subscription('agy', 0), launch: { command: 'agy', args: [], env: {} } };
     const claudeSub = { ...subscription('claude', 0), launch: { command: 'claude', args: [], env: {} } };
     const live = liveAdapters({
-      conn, blobs: new BlobStore('/nonexistent/relay-blobs'), now: clock.now,
+      conn, blobs: new BlobStore(blobDir), now: clock.now,
       deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
       worktrees: { project: { repoDir: '/nonexistent' }, toolsEnv: async () => ({}) } as unknown as Worktrees,
       tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
