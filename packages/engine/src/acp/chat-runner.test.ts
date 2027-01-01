@@ -1035,6 +1035,7 @@ test('a prototype chat is told its sandbox role, not Lead\'s', async () => {
   const h = await pairingEngine(() => Promise.resolve({ stopReason: 'end_turn' }));
   await h.send();
   expect(h.live.framings.at(-1)).toContain(PROTOTYPE_INSTRUCTIONS);
+  expect(h.live.framings.at(-1)).toContain('ask with `ask_user`, giving 2–4 plain choices');
   expect(h.live.framings.at(-1)).not.toContain(LEAD_INSTRUCTIONS);
 });
 

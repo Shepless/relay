@@ -81,6 +81,7 @@ const BEARER_MARGIN_MAX_MS = 600_000;
 /** What a prototype chat is told in place of Lead's role. */
 export const PROTOTYPE_INSTRUCTIONS = `You own this Prototype: an isolated branch in this folder, where you edit the project's files yourself.
 Follow the Engineering Standards. Before a substantial change, think it through with a thinking workflow such as Architecture Audit.
+When you need a product, design or architecture decision from the owner, ask with \`ask_user\`, giving 2–4 plain choices. Never write numbered menus such as [1]/[2] in your reply.
 Keep the changes clean and focused, ready for Lead to review.`;
 const PAIRED = `SELECT ${pairedSessionSql('?')} AS paired`;
 const OPEN_OWNER_CHAT = `parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL
