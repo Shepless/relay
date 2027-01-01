@@ -89,7 +89,7 @@ function Conversation({ projectId, sessionId, stream, reply, unread, controller 
   const readFailed = useCallback((failure: unknown) => setReadError(describeSurface(failure)), []);
   // mounted only while shown
   useChatReadCursor(socket, projectId, sessionId, stream, { visible: true, unread }, readFailed);
-  useMessagePosition(projectId, 'work', stream.caughtUp, (ordinal) => {
+  useMessagePosition(projectId, 'prototypes', stream.caughtUp, (ordinal) => {
     setJumpError(null);
     setJump({ replyAt: ordinal });
     stream.jumpToItem(ordinal).catch((failure: unknown) => setJumpError(describeSurface(failure)));

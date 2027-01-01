@@ -1,6 +1,6 @@
 import { type RenderedSurface, GITHUB_ALERT_KINDS, inboxSenderOf, type SliceId, type GlobalInbox, type InboxItem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { navigate, openSettings, projectHref } from '../layouts/nav';
+import { navigate, openSettings, projectHref, prototypeHref } from '../layouts/nav';
 import { plainTitle } from './display-subject';
 import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
 import { useTransport, useView } from '../transport/react';
@@ -42,7 +42,7 @@ type Started = Extract<RpcOutput<'external.react'>, { op: 'started' }>['started'
 function reactionHref(projectId: string, action: ReactAction, { sliceId, sessionId }: Started): string | null {
   if (action === 'quick') return sliceId === null ? null : projectHref(projectId, 'work', { slice: sliceId });
   if (sessionId === null) return null;
-  return action === 'worktree' ? projectHref(projectId, 'work', { view: 'worktrees', worktree: sessionId }) : projectHref(projectId, 'lead', { chat: sessionId });
+  return action === 'worktree' ? prototypeHref(projectId, sessionId) : projectHref(projectId, 'lead', { chat: sessionId });
 }
 
 const isAlertKind = (kind: string): kind is AlertKind => (GITHUB_ALERT_KINDS as readonly string[]).includes(kind);

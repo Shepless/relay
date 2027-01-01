@@ -7,7 +7,7 @@ import { act } from 'react';
 import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../../transport/fake-wire';
 import * as nav from '../../layouts/nav';
-import { Work } from '../../screens/Work';
+import { Prototypes } from '../../screens/Prototypes';
 
 beforeAll(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
@@ -35,7 +35,7 @@ const text = () => document.body.textContent ?? '';
 
 async function open(hash: string, ws = workspace()) {
   window.history.replaceState(null, '', hash);
-  const screen = renderOnWire(<Work projectId="p1" />);
+  const screen = renderOnWire(<Prototypes projectId="p1" />);
   await screen.show('worktrees', { workspaces: [ws] });
   await screen.answer('chat.item', { chat: { sessionId: SESSION, title: ws.title, role: 'Coder', state: 'idle', done: false, folder: null, updatedAt: 1 }, options: { runner: 'claude', model: 'opus', effort: 'medium' }, draftText: 'Saved idea' });
   return screen;
@@ -50,8 +50,8 @@ function typeArea(label: string, value: string) {
 }
 
 test('atomic-new-prototype-modal: a new prototype is one start call, which can be retried, and opens the chat it returns', async () => {
-  window.history.replaceState(null, '', '#/p/p1/work?view=worktrees');
-  const screen = renderOnWire(<Work projectId="p1" />);
+  window.history.replaceState(null, '', '#/p/p1/prototypes');
+  const screen = renderOnWire(<Prototypes projectId="p1" />);
   await screen.show('worktrees', { workspaces: [] });
   await screen.show('quickTasks', { tasks: [] });
   expect(document.querySelector('h1')?.textContent).toBe('Prototypes');
@@ -66,11 +66,11 @@ test('atomic-new-prototype-modal: a new prototype is one start call, which can b
   expect(screen.calls('git.workspace')).toEqual([start, start]);
   await screen.answer('git.workspace', { op: 'start', sessionId: SESSION, path: '/w/pair', branch: `pair/${SESSION}` });
   expect([...screen.calls('chat.open'), ...screen.calls('chat.update'), ...screen.calls('chat.send')]).toEqual([]);
-  expect(window.location.hash).toBe(`#/p/p1/work?view=worktrees&worktree=${SESSION}`);
+  expect(window.location.hash).toBe(`#/p/p1/prototypes?prototype=${SESSION}`);
 });
 
 test('renaming an active workspace from its header saves the title, which the header and list then show', async () => {
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`);
+  const screen = await open(`#/p/p1/prototypes?prototype=${SESSION}`);
   await screen.answer('git.workspace', DIFF);
   act(() => void document.querySelector('[aria-label="Prototype actions"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   await click(Array.from(document.querySelectorAll('[role=menuitem]')).find((item) => item.textContent === 'Rename prototype'));
@@ -115,7 +115,7 @@ function sizeChatFeed() {
 
 async function conversation() {
   sizeChatFeed();
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`);
+  const screen = await open(`#/p/p1/prototypes?prototype=${SESSION}`);
   await screen.answer('git.workspace', DIFF);
   await screen.stream('chat', {
     items: [ASKED, { id: 2, ordinal: 2, turnId: 1, at: 2, streaming: false, kind: 'assistant_message', text: 'Updated.' }],
@@ -187,7 +187,7 @@ test('editing and retrying target the last workspace turn and preserve the draft
 
 test('hand-to-lead-and-unlock-ui: handing over waits for a quiet agent, locks the chat, and Unlock restores editing', async () => {
   sizeChatFeed();
-  const screen = await open(`#/p/p1/work?view=worktrees&worktree=${SESSION}`);
+  const screen = await open(`#/p/p1/prototypes?prototype=${SESSION}`);
   await screen.answer('git.workspace', DIFF);
   await screen.stream('chat', { items: [ASKED], turnMeta: [{ ...TURN, turnId: 1, state: 'running' }], more: false });
   expect(button('Hand over to Lead')?.disabled).toBe(true);
@@ -249,7 +249,7 @@ const TICKET = { source: 'relay-local', namespace: '', remoteId: 'LOCAL-12' };
 const ticketBadge = () => document.querySelector<HTMLAnchorElement>('a[aria-label="Backlog item LOCAL-12"]');
 
 test('discarding a prototype goes back to the list, and its ticket badge leads to the backlog item; one with Lead is badged there', async () => {
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, workspace({ ticket: TICKET, title: '## **Better** `sign-in`' }));
+  const screen = await open(`#/p/p1/prototypes?prototype=${SESSION}`, workspace({ ticket: TICKET, title: '## **Better** `sign-in`' }));
   await screen.answer('git.workspace', DIFF);
   expect(ticketBadge()?.closest('[data-slot="page-header"], header')).not.toBeNull();
   expect(document.querySelector('h1')?.textContent).toBe('Better sign-in');
@@ -259,15 +259,13 @@ test('discarding a prototype goes back to the list, and its ticket badge leads t
   await click(Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.includes('Discard prototype')).at(-1));
   await screen.answer('git.workspace', { op: 'discard' });
   expect(screen.calls('git.workspace')).toContainEqual({ op: 'discard', sessionId: SESSION });
-  expect(window.location.hash).toBe('#/p/p1/work?view=worktrees');
+  expect(window.location.hash).toBe('#/p/p1/prototypes');
   // the list row carries the same badge; pressing it opens the backlog item, not the worktree
   await screen.show('quickTasks', { tasks: [] });
   await screen.show('worktrees', { workspaces: [workspace({ ticket: TICKET, state: 'handed_to_lead', lockedForLeadAt: 2 })] });
   expect(document.querySelector('[aria-label="Open prototypes"]')?.textContent).toContain('With Lead');
   await click(ticketBadge() ?? undefined);
   expect(window.location.hash).toBe('#/p/p1/work?item=LOCAL-12&itemSource=relay-local');
-  act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
-  expect(screen.calls('work.get')).toEqual([{ op: 'read', key: TICKET }]);
 });
 
 test('the workspace restores its draft and sends a pasted screenshot with the message', async () => {
@@ -276,7 +274,7 @@ test('the workspace restores its draft and sends a pasted screenshot with the me
     static override createObjectURL() { return 'blob:screen'; }
     static override revokeObjectURL() {}
   });
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`);
+  const screen = await open(`#/p/p1/prototypes?prototype=${SESSION}`);
   await screen.answer('git.workspace', DIFF);
   const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')!;
   expect(box.value).toBe('Saved idea');
@@ -291,7 +289,7 @@ test('the workspace restores its draft and sends a pasted screenshot with the me
   expect(box.value).toBe('Saved idea');
 });
 
-const workspaceHash = `#/p/p1/work?worktree=${SESSION}`;
+const workspaceHash = `#/p/p1/prototypes?prototype=${SESSION}`;
 const target = { path: '/w/pair', branch: workspace().branch };
 const webPreview = {
   state: 'running', url: 'http://pair.preview.test/', pinned: false, services: [], surface: 'web', adapter: 'web-process',
@@ -344,7 +342,7 @@ test('the desktop panel opens the workspace frame, reloads it and collapses', as
 });
 
 test('Enter confirms an input method candidate before a separate Enter sends the draft', async () => {
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`);
+  const screen = await open(`#/p/p1/prototypes?prototype=${SESSION}`);
   await screen.answer('git.workspace', DIFF);
   const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')!;
   const enter = (isComposing: boolean) => act(() => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing })));
@@ -358,7 +356,7 @@ test('Enter confirms an input method candidate before a separate Enter sends the
 });
 
 test.each(['stopped', 'running'])('a %s workspace lets the server resolve a different Git path spelling', async (state) => {
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`);
+  const screen = await open(`#/p/p1/prototypes?prototype=${SESSION}`);
   await screen.answer('git.workspace', DIFF);
   await click(button('Preview'));
   const target = { path: '/real/w/pair', branch: workspace().branch };
@@ -372,7 +370,7 @@ test.each(['stopped', 'running'])('a %s workspace lets the server resolve a diff
 });
 
 test('the Preview tab explains a missing folder and an unsupported preview in Prototype terms', async () => {
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`);
+  const screen = await open(`#/p/p1/prototypes?prototype=${SESSION}`);
   await click(button('Preview'));
   await screen.show('preview', webPreview);
   expect(document.querySelector('aside')?.textContent).toContain('Waiting for the prototype folder');

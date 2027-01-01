@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
-import { closeSettings, followLink, homeHref, navDepthOf, navigate, openSettings, parseHash, projectHref, seedProjectHierarchy, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useBackDismiss, useDrillDirection, useDrillTargetKey, useLocation, workHref, type AppLocation } from './nav';
+import { closeSettings, followLink, homeHref, navDepthOf, navigate, openSettings, parseHash, prototypeHref, projectHref, seedProjectHierarchy, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useBackDismiss, useDrillDirection, useDrillTargetKey, useLocation, workHref, type AppLocation } from './nav';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -32,6 +32,16 @@ test('canonical hashes parse to their place with no canonical rewrite', () => {
   expect(plain(parseHash('#/home?add=1'))).toEqual({ kind: 'home', params: 'add=1', settings: null });
   expect(plain(parseHash('#/p/p1/work?tab=board'))).toEqual({ kind: 'project', projectId: 'p1', screen: 'work', params: 'tab=board', settings: null });
   expect(plain(parseHash('#/p/a%2Fb/documents'))).toEqual({ kind: 'project', projectId: 'a/b', screen: 'documents', params: '', settings: null });
+});
+
+test('prototype-links-and-redirects: old Work prototype links open the Prototypes page, keeping what they named', () => {
+  expect(prototypeHref('p1')).toBe('#/p/p1/prototypes');
+  expect(prototypeHref('p1', 'c1', { at: '23' })).toBe('#/p/p1/prototypes?prototype=c1&at=23');
+  expect(canonical('#/p/p1/work?view=worktrees')).toBe('#/p/p1/prototypes');
+  expect(canonical('#/p/p1/work?view=worktrees&worktree=c1&at=23')).toBe('#/p/p1/prototypes?at=23&prototype=c1');
+  expect(canonical('#/p/p1/work?worktree=c1&settings=server')).toBe('#/p/p1/prototypes?prototype=c1&settings=server');
+  expect(plain(parseHash('#/work?view=worktrees&worktree=c1'))).toEqual({ kind: 'legacyProject', screen: 'prototypes', params: 'prototype=c1', settings: null });
+  expect(canonical('#/p/p1/work?view=quick')).toBeUndefined();
 });
 
 test('?settings=<section>[.<tab>] is an overlay on the page, which never sees it among its own parameters', () => {

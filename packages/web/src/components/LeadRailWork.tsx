@@ -1,4 +1,4 @@
-import { navigate, projectHref } from '../layouts/nav';
+import { navigate, projectHref, prototypeHref } from '../layouts/nav';
 import { displaySubject, plainTitle } from './display-subject';
 import { isInFlight, mergeActivityLabel, needsOwner, sliceStatusOf, type RunId, type SessionId, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { Children, isValidElement, useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
@@ -7,7 +7,7 @@ import { useLastReady, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
 import { RAIL_ENTER_MOTION, RAIL_EXIT_MS, RailGroup } from './lead-rail-parts';
-import { LaneList, laneStepOf, playbookStepMs, prototypeHref, prototypeLabel, spent, stepAgentOf, TRACK_STATE } from './PlaybookRunCard';
+import { LaneList, laneStepOf, playbookStepMs, prototypeLabel, spent, stepAgentOf, TRACK_STATE } from './PlaybookRunCard';
 import { reviewTitle } from './ArchitectureReviewCard';
 import { formatElapsed } from './update-splash-state';
 import { Progress } from './relay/Form';
@@ -188,7 +188,7 @@ function playbookActions({ projectId, run, active, onOpenAgent }: PlaybookAction
   return (
     <>
       <Button size="sm" variant="outline" icon="git-branch" className="max-w-full" title="Open Prototype"
-        onClick={() => navigate(prototypeHref(projectId, prototype))}>
+        onClick={() => navigate(prototypeHref(projectId, prototype.sessionId))}>
         <span className="truncate">{prototypeLabel(prototype)}</span>
       </Button>
       {lanes}

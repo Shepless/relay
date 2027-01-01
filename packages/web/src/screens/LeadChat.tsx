@@ -26,7 +26,7 @@ import { EmptyState } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { WorkspaceSplit } from '../components/relay/Templates';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
-import { navigate, projectHref, useLocation, workHref } from '../layouts/nav';
+import { navigate, projectHref, prototypeHref, useLocation, workHref } from '../layouts/nav';
 import { usePendingLeadDraft } from '../components/lead-draft-handoff';
 import { usePendingDiffComments } from '../components/diff/lead-handoff';
 import { useTransport } from '../transport/react';
@@ -431,7 +431,7 @@ function useArtifactActions(projectId: string): ArtifactActions {
   return useMemo<ArtifactActions>(
     () => ({
       recordUrl: (path) => recordUrlOf(projectId, path),
-      openPrototype: (sessionId) => navigate(projectHref(projectId, 'work', { view: 'worktrees', worktree: sessionId })),
+      openPrototype: (sessionId) => navigate(prototypeHref(projectId, sessionId)),
     }),
     [projectId],
   );

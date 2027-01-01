@@ -1,7 +1,7 @@
 import {
   GITHUB_ALERT_KINDS, inboxDestination, inboxGroupOf, type InboxCursor, type InboxItem,
 } from '@relay-v3/contract';
-import { currentLocation, homeHref, projectHref, settingsOverlayHref, type SettingsSection } from '../layouts/nav';
+import { currentLocation, homeHref, projectHref, prototypeHref, settingsOverlayHref, type SettingsSection } from '../layouts/nav';
 
 /** 9:00 AM on the next calendar day in the owner's own time zone; `Date` settles month ends and clock changes. */
 export function tomorrow9am(now: number): number {
@@ -48,7 +48,7 @@ export function inboxHref(projectId: string | null, item: InboxLink): string {
       const at = target ? String(target.ordinal) : undefined;
       return to.to === 'chat'
         ? projectHref(projectId, 'lead', { chat: to.sessionId, at })
-        : projectHref(projectId, 'work', { view: 'worktrees', worktree: to.sessionId, at });
+        : prototypeHref(projectId, to.sessionId, { at });
     }
     case 'slice': return projectHref(projectId, 'work', { slice: to.sliceId });
     case 'run': return projectHref(projectId, 'lead', { run: to.runId });

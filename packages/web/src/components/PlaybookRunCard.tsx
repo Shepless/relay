@@ -1,7 +1,6 @@
 import { OwnerSurface } from './relay/OwnerSurface';
 import { parseSurfaceDetails, renderSurface, type RpcOutput, type RunId, type TriggerId } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { projectHref } from '../layouts/nav';
 import { describeSurface } from '../transport/error';
 import type { ViewValue } from '../transport/ws';
 import { CardDraftStore } from './card-draft-store';
@@ -322,7 +321,6 @@ export function liveStepOf<S extends LiveStepShape>(steps: readonly S[] | undefi
 
 type PlaybookPrototype = NonNullable<ViewValue<'workRail'>['playbooks'][number]['prototype']>;
 export const prototypeLabel = (prototype: PlaybookPrototype) => plainTitle(prototype.title) || prototype.branch || 'Prototype';
-export const prototypeHref = (projectId: string, { sessionId }: PlaybookPrototype) => projectHref(projectId, 'work', { view: 'worktrees', worktree: sessionId });
 
 /** The models a step ran side by side, one row each; a lane with a session opens its own transcript. */
 export function LaneList({ name, lanes, onOpen }: { readonly name: string; readonly lanes: readonly PlaybookLane[]; readonly onOpen: ((lane: PlaybookLane) => void) | null }) {

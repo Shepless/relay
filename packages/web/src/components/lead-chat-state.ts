@@ -583,7 +583,7 @@ export function useLeadThread(projectId: string) {
 }
 
 /** Consume a message link only once its chat has been selected. */
-export function useMessagePosition(projectId: string, screen: 'lead' | 'work', ready: boolean, jump: (ordinal: number) => void) {
+export function useMessagePosition(projectId: string, screen: 'lead' | 'prototypes', ready: boolean, jump: (ordinal: number) => void) {
   const { params, settings } = useLocation();
   useEffect(() => {
     if (!ready || settings || !params.has('at')) return;

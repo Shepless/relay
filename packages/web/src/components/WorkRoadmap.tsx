@@ -21,7 +21,6 @@ import { TicketLink } from './TicketLink';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { cleared, matchingEntries, SliceFilters, type WorkFilter } from './WorkFilters';
-import { WorktreesRailItem } from './worktrees/WorktreeEntry';
 import { Parallelism, shownWaves, WaveCue, WaveGroups } from './WorkWaves';
 import { PullContext, pullIndex, sliceDetailOf, type Entry, type Milestone, type Plan, type PlanIndex } from './work-index';
 
@@ -77,7 +76,6 @@ interface WorkRoadmapProps {
   readonly backLabel?: string;
   /** Quick tasks beside the milestones: whether their list, or one opened from it, is what shows, and the moves to it and back off it. */
   readonly quick?: { readonly picked: boolean; readonly onPick: () => void; readonly onLeave: () => void };
-  readonly onWorktrees?: () => void;
   /** Desktop: opens the Pull requests page from the rail. No count, so opening Work costs no GitHub call. */
   readonly onPulls?: () => void;
   /** Phone: what sits above the milestone list. */
@@ -180,18 +178,16 @@ interface MilestoneRailProps {
   readonly highlighted: ReadonlySet<MilestoneId>;
   readonly onChoose: (milestoneId: MilestoneId) => void;
   readonly quick: { readonly selected: boolean; readonly onPick: () => void } | undefined;
-  readonly onWorktrees: WorkRoadmapProps['onWorktrees'];
   readonly onPulls: (() => void) | undefined;
 }
 
-/** Quick tasks, Prototypes and Pull requests, then the milestones with their progress. */
-function MilestoneRail({ projectId, milestones, selected, highlighted, onChoose, quick, onWorktrees, onPulls }: MilestoneRailProps) {
+/** Quick tasks and Pull requests, then the milestones with their progress. */
+function MilestoneRail({ projectId, milestones, selected, highlighted, onChoose, quick, onPulls }: MilestoneRailProps) {
   return (
     <Rail label="Milestones" count={milestones.length}>
       {quick !== undefined && (
         <>
           <QuickTaskRailItem projectId={projectId} selected={quick.selected} onClick={quick.onPick} />
-          {onWorktrees !== undefined && <WorktreesRailItem projectId={projectId} onClick={onWorktrees} />}
           {onPulls !== undefined && (
             <RailItem selected={false} onClick={onPulls}>
               <span className="flex min-w-0 flex-1 items-center gap-2 rounded-md p-1"><Icon name="git-pull-request" size={14} className="text-muted-foreground" /><span className="label min-w-0 flex-1 truncate">Pull requests</span></span>
@@ -258,7 +254,7 @@ function DesktopRoadmap(props: DesktopProps) {
   };
   const rail = (
     <MilestoneRail projectId={projectId} milestones={plan.milestones} selected={showQuick ? undefined : milestone?.milestoneId} highlighted={highlightMilestoneIds} onChoose={choose}
-      quick={offered && { selected: showQuick, onPick: offered.onPick }} onWorktrees={props.onWorktrees} onPulls={props.onPulls} />
+      quick={offered && { selected: showQuick, onPick: offered.onPick }} onPulls={props.onPulls} />
   );
   const layout = { railHeader, rail };
   if (showQuick) return <QuickPane layout={layout} projectId={projectId} index={index} opened={opened} onOpen={onOpen} onCloseSlice={onCloseSlice} />;

@@ -15,6 +15,7 @@ interface NavItem<Id extends string> {
 /** The chosen project's workspace, in the sidebar's order. */
 export const PROJECT_NAV = [
   { id: 'lead', label: 'Lead' },
+  { id: 'prototypes', label: 'Prototypes' },
   { id: 'work', label: 'Work' },
   { id: 'architecture', label: 'Code' },
   { id: 'releases', label: 'Releases' },
@@ -96,12 +97,25 @@ const previewsHref = (): string => '#/previews';
 export const projectHref = (projectId: string, screen: ProjectScreen, params?: Readonly<Record<string, string | undefined>>): string =>
   withQuery(projectPath(projectId, screen), paramsOf(params));
 
+/** The Prototypes page, opened on one prototype when `sessionId` names it. */
+export const prototypeHref = (projectId: string, sessionId?: string, extra?: Readonly<Record<string, string | undefined>>): string =>
+  projectHref(projectId, 'prototypes', { prototype: sessionId, ...extra });
+
 /** A screen name as written, its alias resolved; `#/…/work?tab=releases` is the old spelling of Releases. */
 function screenOf(name: string, params: URLSearchParams): { readonly screen: ProjectScreen; readonly params: URLSearchParams } | null {
   if (name === 'work' && params.get('tab') === 'releases') {
     const rest = new URLSearchParams(params);
     rest.delete('tab');
     return { screen: 'releases', params: rest };
+  }
+  // Prototypes used to live inside Work; old bookmarks and delivered notifications still say so.
+  if (name === 'work' && (params.get('view') === 'worktrees' || params.has('worktree'))) {
+    const rest = new URLSearchParams(params);
+    const opened = rest.get('worktree');
+    rest.delete('view');
+    rest.delete('worktree');
+    if (opened !== null) rest.set('prototype', opened);
+    return { screen: 'prototypes', params: rest };
   }
   // The retired Inbox page, still in bookmarks, is Lead's Inbox panel.
   if (name === 'inbox') {

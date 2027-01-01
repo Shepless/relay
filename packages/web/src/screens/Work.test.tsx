@@ -112,15 +112,14 @@ const pullRow = (number: number) => ({
   ownership: 'none', ownedBy: null, local: false, blocked: null, blockedReason: null,
 } as const);
 
-test('rename-to-prototypes: the desktop Prototypes rail item tracks open prototypes and opens the list', async () => {
+test('work-screen-clean: Work lists no Prototypes and offers no way to start one', async () => {
   const screen = await render();
-  const workspace = { sessionId: id(201), title: 'Update sign-in', state: 'working', branch: 'pair/sign-in', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, lockedForLeadAt: null, discardedAt: null };
-  await screen.show('worktrees', { workspaces: [workspace] });
-  expect(railItem('Prototypes').textContent).toContain('1 open');
-  await screen.show('worktrees', { workspaces: [{ ...workspace, state: 'discarded', discardedAt: 2 }] });
-  expect(railItem('Prototypes').textContent).toContain('None open');
-  await click(railItem('Prototypes'));
-  expect(window.location.hash).toBe('#/p/p1/work?view=worktrees');
+  expect(railItem('Quick tasks')).toBeDefined();
+  expect(railItem('Prototypes')).toBeUndefined();
+  expect(document.body.textContent).not.toMatch(/prototype/i);
+  await click(button('Quick task'));
+  expect(window.location.hash).toBe('#/p/p1/work?view=quick');
+  expect(screen.calls('git.workspace')).toEqual([]);
 });
 
 test('work-pulls-navigation: page through teammates, own once and return from linked work on a phone', async () => {

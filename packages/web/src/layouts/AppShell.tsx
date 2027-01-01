@@ -41,7 +41,7 @@ type NavItem = ComponentProps<typeof NavRail>['groups'][number][number];
 
 /** The sidebar's groups, each ruled off from the next: building the software, its supporting pages, then its settings. */
 const PROJECT_NAV_GROUPS: readonly (readonly ProjectScreen[])[] = [
-  ['lead', 'work', 'architecture', 'releases', 'preview'],
+  ['lead', 'prototypes', 'work', 'architecture', 'releases', 'preview'],
   ['documents', 'triggers', 'efficiency'],
   ['settings'],
 ];

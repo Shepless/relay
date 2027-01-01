@@ -423,7 +423,7 @@ test('ContextSwitcher supports ArrowDown/ArrowUp/Home/End navigation, disables S
 
 /** The sidebar's rows in order, with each divider as `---`. */
 const navRows = () => Array.from(document.querySelectorAll('nav button, nav hr')).map((el) => (el.tagName === 'HR' ? '---' : el.textContent));
-const BEFORE_CODE = ['Lead', 'Work'];
+const BEFORE_CODE = ['Lead', 'Prototypes', 'Work'];
 const AFTER_CODE = ['Releases', 'Preview', '---', 'Documents', 'Triggers', 'Efficiency', '---', 'Project settings'];
 
 test('sidebar and drawer group the project pages between dividers, with Code in every project', () => {
@@ -434,6 +434,13 @@ test('sidebar and drawer group the project pages between dividers, with Code in 
   unmountPages();
   openProjectDrawer();
   expect(navRows()).toEqual([...BEFORE_CODE, 'Code', ...AFTER_CODE]);
+});
+
+test('top-level-prototypes-nav: the sidebar opens the Prototypes page in one click', async () => {
+  setPhone(false);
+  renderShell(<div />);
+  clickButton(Array.from(document.querySelectorAll('button')).find((each) => each.textContent === 'Prototypes'));
+  await act(() => vi.waitFor(() => expect(window.location.hash).toBe('#/p/p1/prototypes')));
 });
 
 test('the open page is marked with the accent tint and icon colour', () => {

@@ -2,7 +2,7 @@ import { OwnerSurface } from './relay/OwnerSurface';
 import type { RpcInput, RpcOutput, SessionId, RenderedSurface } from '@relay-v3/contract';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { navigate, projectHref } from '../layouts/nav';
+import { navigate, projectHref, prototypeHref } from '../layouts/nav';
 import { describeSurface, ownProblem } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { PAIRING_AGENT } from './worktrees/worktree-state';
@@ -37,7 +37,7 @@ const KIND_ICON: Readonly<Record<string, IconName>> = { pair: 'git-branch', pair
 /** Where a started item's work lives, so the card can open it. */
 function linkedHref(projectId: string, started: Started): string | null {
   if (started.sliceId !== null) return projectHref(projectId, 'work', { slice: started.sliceId });
-  if (started.sessionId !== null) return projectHref(projectId, 'work', { view: 'worktrees', worktree: started.sessionId });
+  if (started.sessionId !== null) return prototypeHref(projectId, started.sessionId);
   return started.milestoneId === null ? null : projectHref(projectId, 'work', { milestone: started.milestoneId });
 }
 

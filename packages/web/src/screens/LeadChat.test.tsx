@@ -1099,7 +1099,7 @@ test('a Prototype Lead launched shows a card with its title and branch that open
   expect(feedText()).toContain('Faster sign-in');
   expect(feedText()).toContain('pair/faster-sign-in');
   act(() => textButton('Open Prototype').click());
-  expect(window.location.hash).toBe(projectHref('p-a', 'work', { view: 'worktrees', worktree: FRESH }));
+  expect(window.location.hash).toBe(projectHref('p-a', 'prototypes', { prototype: FRESH }));
   act(() => screen.root.unmount());
 });
 test('only a visible connected chat is marked read, including after following a chat link', async () => {

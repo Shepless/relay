@@ -177,7 +177,7 @@ test('a run started in a Prototype carries a badge that opens it, not the run', 
   };
   renderRail({ work: { active: [], queued: [], playbooks: [run], gates: [] }, agents: [] });
   act(() => link('Dark mode').click());
-  expect(window.location.hash).toBe('#/p/p1/work?view=worktrees&worktree=44444444-3333-4444-8555-666666666666');
+  expect(window.location.hash).toBe('#/p/p1/prototypes?prototype=44444444-3333-4444-8555-666666666666');
 });
 
 test('a review with unknown totals shows no percentage', () => {

@@ -25,6 +25,7 @@ import { TooltipProvider } from './ui/tooltip';
 const Home = lazyScreen(() => import('./screens/Home').then((module) => module.Home));
 const LeadChat = lazyScreen(() => import('./screens/LeadChat').then((module) => module.LeadChat));
 const Work = lazyScreen(() => import('./screens/Work').then((module) => module.Work));
+const Prototypes = lazyScreen(() => import('./screens/Prototypes').then((module) => module.Prototypes));
 const Releases = lazyScreen(() => import('./screens/Releases').then((module) => module.Releases));
 const Preview = lazyScreen(() => import('./screens/Preview').then((module) => module.Preview));
 const Subscriptions = lazyScreen(() => import('./screens/Subscriptions').then((module) => module.Subscriptions));
@@ -39,7 +40,7 @@ const Triggers = lazyScreen(() => import('./screens/Triggers').then((module) => 
 const Efficiency = lazyScreen(() => import('./screens/Efficiency').then((module) => module.Efficiency));
 const PreviewLauncher = lazyScreen(() => import('./screens/PreviewLauncher').then((module) => module.PreviewLauncher));
 /** Preload order: the pages an owner opens most come first. */
-const SCREENS = [Home, LeadChat, Work, Releases, Preview, Documents, Architecture, Triggers, Efficiency, ProjectSettings, SystemSettings, Subscriptions, Integrations, Workers, Workflows, PreviewLauncher];
+const SCREENS = [Home, LeadChat, Prototypes, Work, Releases, Preview, Documents, Architecture, Triggers, Efficiency, ProjectSettings, SystemSettings, Subscriptions, Integrations, Workers, Workflows, PreviewLauncher];
 
 // Module-scoped so its identity is stable: the sign-out effect depends on it and must not re-run on every render.
 const reloadPage = () => window.location.reload();
@@ -364,6 +365,7 @@ interface ProjectPageProps {
 /** Each project screen, given the project the location names. */
 const PROJECT_PAGES: Record<ProjectScreen, (props: ProjectPageProps) => ReactNode> = {
   lead: ({ projectId }) => <LeadChat projectId={projectId} />,
+  prototypes: ({ projectId }) => <Prototypes projectId={projectId} />,
   work: ({ projectId }) => <Work projectId={projectId} />,
   releases: ({ projectId }) => <Releases projectId={projectId} />,
   preview: ({ projectId }) => <Preview projectId={projectId} />,

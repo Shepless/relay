@@ -1,7 +1,7 @@
 import { OwnerSurface } from './relay/OwnerSurface';
 import { recordUrlOf, type RpcOutput, type RunId, type RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { followLink } from '../layouts/nav';
+import { followLink, prototypeHref } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { AgentTranscriptSlideOver, useNow } from './AgentTranscriptSlideOver';
@@ -10,7 +10,7 @@ import { GateBar, StopBar } from './PlaybookGateBar';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { S1StepTrack } from './StepTrack';
 import { stepLabel } from './roadmap-card-model';
-import { RunFailure, workflowName, STEP_WORD, TRACK_STATE, RUN_STYLE, LaneList, laneStepOf, liveStepOf, prototypeHref, prototypeLabel, stepAgentOf, type PlaybookActions } from './PlaybookRunCard';
+import { RunFailure, workflowName, STEP_WORD, TRACK_STATE, RUN_STYLE, LaneList, laneStepOf, liveStepOf, prototypeLabel, stepAgentOf, type PlaybookActions } from './PlaybookRunCard';
 import { ChatMarkdown } from './ChatMarkdown';
 import { plainTitle, playbookObjective } from './display-subject';
 import { Skeleton } from './relay/Extras';
@@ -236,7 +236,7 @@ function RunFacts({ projectId, run, details, now, onOpenStep, onClose }: RunPane
         <>
           <dt>Prototype</dt>
           <dd>
-            <a href={prototypeHref(projectId, prototype)} onClick={(event) => { followLink(event); if (event.defaultPrevented) onClose(); }} className="inline-flex min-w-0 items-center gap-1 text-primary hover:underline">
+            <a href={prototypeHref(projectId, prototype.sessionId)} onClick={(event) => { followLink(event); if (event.defaultPrevented) onClose(); }} className="inline-flex min-w-0 items-center gap-1 text-primary hover:underline">
               <Icon name="git-branch" size={14} />{prototypeLabel(prototype)}
             </a>
           </dd>

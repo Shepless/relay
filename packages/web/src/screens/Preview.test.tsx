@@ -191,7 +191,7 @@ test('a running preview whose source moved on offers inline Update in the header
   act(() => screen.root.unmount());
 });
 test('a rejected workspace start opens the workspace log from the toast without navigating', async () => {
-  const route = `#/p/p-a/work?worktree=${SESSION}`;
+  const route = `#/p/p-a/prototypes?prototype=${SESSION}`;
   window.history.replaceState(null, '', route);
   const screen = renderPreview(false, SESSION as SessionId);
   screen.show(web('stopped'), 1);

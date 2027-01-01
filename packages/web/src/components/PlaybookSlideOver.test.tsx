@@ -146,7 +146,7 @@ test('a Prototype run links to its Prototype from Overview and closes the sheet'
   screen.show(run('completed', { prototype: { sessionId: '44444444-3333-4444-8555-666666666666', title: 'Dark mode', branch: 'pair/dark-mode' } }));
   const anchor = Array.from(dialog()!.querySelectorAll('a')).find((each) => each.textContent === 'Dark mode')!;
   act(() => anchor.click());
-  expect(window.location.hash).toBe('#/p/p1/work?view=worktrees&worktree=44444444-3333-4444-8555-666666666666');
+  expect(window.location.hash).toBe('#/p/p1/prototypes?prototype=44444444-3333-4444-8555-666666666666');
   expect(screen.closed()).toBe(1);
 });
 const DISPATCH = '77777777-7777-4777-8777-777777777777';

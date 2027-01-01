@@ -1,7 +1,7 @@
 // The work an issue was already started into, with where it stands now. A link names its work only by ids, so what kind of
 // work it is comes from which id is set, and its status from that kind's own live view (only that one is read).
 import { sliceStatusOf, type MilestoneId, type SessionId, type SliceId } from '@relay-v3/contract';
-import { navigate, projectHref } from '../../layouts/nav';
+import { navigate, projectHref, prototypeHref } from '../../layouts/nav';
 import { useLastReady, useView } from '../../transport/react';
 import { useQuickTasks } from '../QuickTaskSection';
 import { workspaceStateOf, type Workspace } from '../worktrees/worktree-state';
@@ -43,7 +43,7 @@ const WORKSPACE_STATE: Readonly<Record<Workspace['state'], { readonly word: stri
 
 const hrefOf = (projectId: string, work: Kind): string =>
   work.kind === 'milestone' ? projectHref(projectId, 'work', { milestone: work.id })
-    : work.kind === 'worktree' ? projectHref(projectId, 'work', { view: 'worktrees', worktree: work.id })
+    : work.kind === 'worktree' ? prototypeHref(projectId, work.id)
       : projectHref(projectId, 'work', { slice: work.id });
 
 const Loading = () => <span role="status" aria-label="Loading status" aria-busy="true"><Skeleton className="h-5 w-16" /></span>;

@@ -4,7 +4,7 @@ import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../../transport/fake-wire';
 import { navigate } from '../../layouts/nav';
-import { Work } from '../../screens/Work';
+import { Prototypes } from '../../screens/Prototypes';
 import { BELOW_MD } from '../../ui/use-media-query';
 
 const sessionId = '00000000-0000-4000-8000-000000000201' as SessionId;
@@ -24,10 +24,10 @@ test.for([
   const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100);
   const viewport = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
   onTestFinished(() => { height.mockRestore(); viewport.mockRestore(); });
-  const path = `#/p/p1/work?view=worktrees&worktree=${sessionId}`;
+  const path = `#/p/p1/prototypes?prototype=${sessionId}`;
   const link = `${path}&at=4`;
   window.history.replaceState(null, '', fromDiff ? path : link);
-  const screen = renderOnWire(<Work projectId="p1" />);
+  const screen = renderOnWire(<Prototypes projectId="p1" />);
   await screen.show('worktrees', { workspaces: [{ sessionId, title: 'Update sign-in', state: 'working', branch: 'pair/sign-in', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, lockedForLeadAt: null, discardedAt: null }] });
   await screen.stream('chat', { items: [], more: false, hasMoreBefore: true });
   if (fromDiff) {
@@ -45,8 +45,8 @@ test.for([
 
 test('a workspace chat lists thinking workflows and runs one into itself, but leaves /abtest to Lead Chat', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  window.history.replaceState(null, '', `#/p/p1/work?view=worktrees&worktree=${sessionId}`);
-  const screen = renderOnWire(<Work projectId="p1" />);
+  window.history.replaceState(null, '', `#/p/p1/prototypes?prototype=${sessionId}`);
+  const screen = renderOnWire(<Prototypes projectId="p1" />);
   await screen.show('worktrees', { workspaces: [{ sessionId, title: 'Update sign-in', state: 'working', branch: 'pair/sign-in', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, lockedForLeadAt: null, discardedAt: null }] });
   await screen.answer('chat.item', { chat: { sessionId, title: 'Update sign-in', role: 'pair', state: 'idle', done: false, folder: null, updatedAt: 0 }, options: { runner: 'claude', model: 'opus', effort: 'medium' } });
   await screen.stream('chat', { items: [], more: false });
@@ -82,8 +82,8 @@ const turnMeta = (turnId: number, state: string) => ({ turnId, state, runner: 'c
 
 async function openPrototype(unread: boolean) {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  window.history.replaceState(null, '', `#/p/p1/work?view=worktrees&worktree=${sessionId}`);
-  const screen = renderOnWire(<Work projectId="p1" />);
+  window.history.replaceState(null, '', `#/p/p1/prototypes?prototype=${sessionId}`);
+  const screen = renderOnWire(<Prototypes projectId="p1" />);
   const watch = vi.spyOn(screen.socket, 'setWatching');
   await screen.show('worktrees', workspaceRow(unread));
   return { screen, watch, reads: () => screen.calls('chat.update') };
