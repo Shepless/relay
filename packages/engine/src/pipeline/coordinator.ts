@@ -128,12 +128,13 @@ const ON_USAGE = "SELECT id, hold_detail_json AS detail, coalesce(workflow_slug,
 /** Slices the host's workflows may free: held for lack of a model or reviewer, their slots can change under them. */
 const ON_MODEL = "SELECT id, hold_detail_json AS detail, coalesce(workflow_slug, slice_kind) AS slug FROM slices WHERE hold_code IN ('no_model', 'no_reviewer')";
 /**
- * The latest finished non-interrupted dispatch of a step in the run: its `rowid`, `outcome` and `verdict`.
- * A dual review's lanes can end in one instant: the one marked `$.merged` carries the round's ruling.
+ * The ruling of a step's newest finished non-interrupted dispatch or dual-review round: its `rowid`, `outcome` and `verdict`.
+ * A round is as new as its highest attempt, and its dispatch marked `$.merged` rules it, whichever lane ended last.
  */
 const LAST_STEP_DISPATCH = `SELECT rowid, outcome, verdict FROM step_dispatches
   WHERE run_id = ? AND step_name = ? AND ended_at IS NOT NULL AND outcome IS NOT 'interrupted'
-  ORDER BY ended_at DESC, coalesce(json_extract(config_json, '$.merged'), 0) DESC, rowid DESC LIMIT 1`;
+  ORDER BY max(attempt) OVER (PARTITION BY coalesce(json_extract(config_json, '$.round'), id)) DESC,
+    coalesce(json_extract(config_json, '$.merged'), 0) DESC, ended_at DESC, rowid DESC LIMIT 1`;
 const LAST_PASSING_REPAIR = `SELECT max(rowid) AS rowid FROM step_dispatches WHERE run_id = ? AND step_name = ? AND outcome = 'succeeded'`;
 const STOP_RUN = "UPDATE runs SET state = 'stopped', updated_at = ?1, ended_at = ?1 WHERE id = ?2 AND ended_at IS NULL";
 const FORGET_RUNTIME = 'DELETE FROM pipeline_runtime WHERE slice_id = ?';

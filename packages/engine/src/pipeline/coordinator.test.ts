@@ -817,6 +817,26 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.calls.slice(held)).toEqual(['merge']);
   });
 
+  test('retrying an exhausted dual review repairs what the round ruled, even when its approving lane ended later', async () => {
+    const e = await engine(project({ s1: 'dual-reviewing' }), { review: Array<'changes_needed'>(20).fill('changes_needed') });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'escalation_exhausted');
+    expect(sliceRow(e.conn, ids.s1).step).toBe('review');
+    // The last round as two lanes leave it: lane 1 carries the merged `changes_needed`, lane 2 approves and ends afterwards.
+    const peer = e.conn.prepare(`UPDATE step_dispatches SET verdict = 'approve', ended_at = ended_at + 1000
+      WHERE step_name = 'review' AND json_extract(config_json, '$.merged') IS NULL
+        AND json_extract(config_json, '$.round') = (SELECT json_extract(config_json, '$.round') FROM step_dispatches
+          WHERE step_name = 'review' ORDER BY attempt DESC LIMIT 1)`).run();
+    expect(peer.changes).toBe(1);
+    const held = e.calls.length;
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => e.calls.length > held);
+    expect(e.calls[held]).toBe('repair');
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
+  });
+
   test.each(['repair', 'review'])('retrying an exhausted review starts with %s depending on repeated findings', async (first) => {
     const e = await engine(project({ s1: 'reviewing' }), { review: Array<'changes_needed'>(20).fill('changes_needed') });
     if (first === 'review') e.conn.db.exec(`CREATE TRIGGER same_finding AFTER INSERT ON step_dispatches WHEN NEW.step_name = 'review'
