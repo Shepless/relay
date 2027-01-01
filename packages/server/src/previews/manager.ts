@@ -69,6 +69,15 @@ interface Shown {
   readonly startedCommit: string | null;
 }
 
+/** Reopening an active workspace keeps the same run when Git resolves both paths to the same checkout. */
+function effectiveStartMode(
+  mode: StartMode, slot: Activity | undefined, options: StartOptions, shown: Shown | undefined,
+  { adapter, target }: Pick<Shown, 'adapter' | 'target'>,
+): StartMode | null {
+  if (!slot || mode !== 'start' || !options.target || !isActive(slot.state)) return mode;
+  return shown?.adapter === adapter && shown.target?.path === target?.path ? null : 'restart';
+}
+
 /** Restarts and rebuilds always stop first. A normal start only replaces a live preview on another adapter. */
 function adapterToStop(previous: Shown | undefined, adapter: ServedAdapter, mode: StartMode): ServedAdapter | undefined {
   if (mode !== 'start') return previous?.adapter ?? adapter;
@@ -773,18 +782,15 @@ export class PreviewManager {
    * adapter starts on its own checkout). Everything is checked before the running preview is touched; it is stopped
    * first when restarted, rebuilt or moved to another adapter.
    */
-  private async start(projectId: string, options: StartOptions, mode: StartMode = 'start'): Promise<void> {
+  private async start(projectId: string, options: StartOptions, requested: StartMode = 'start'): Promise<void> {
     const slot = this.workspaces.get(projectId);
     const config = this.startable(projectId, options);
-    const { adapter, target } = await this.chosen(projectId, options, config);
+    const chosen = await this.chosen(projectId, options, config);
     if (slot !== this.workspaces.get(projectId)) return;
     const shown = this.shown.get(projectId);
-    // Opening a workspace asks for its checkout even when Git spells the path differently.
-    // Compare only after resolving it, so reopening the same live run leaves it intact.
-    if (slot && mode === 'start' && options.target && isActive(slot.state)) {
-      if (shown?.adapter === adapter && shown.target?.path === target?.path) return;
-      mode = 'restart';
-    }
+    const mode = effectiveStartMode(requested, slot, options, shown, chosen);
+    if (mode === null) return;
+    const { adapter, target } = chosen;
     const previous = adapterToStop(shown, adapter, mode);
     if (previous) await this.stop(projectId, previous, adapter);
     const startedCommit = await this.commitOf(projectId, adapter, target);
