@@ -1,6 +1,5 @@
 // Delivery → Releases: how a release is published (the project's `deployment` binding, typed fields saved through the tab's
 // Save bar) and when Relay cuts one (the `release.settings` policy, saved at once).
-import { messageOf } from '../transport/error';
 import { validateCompanionImages, type CompanionImage, type DetectedCompanion, type IntegrationConnection, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useMemo, useRef, useState } from 'react';
 import { openSettings } from '../layouts/nav';
@@ -9,11 +8,11 @@ import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, Sele
 import { ConnectionStatus } from './McpCard';
 import { PipelineCompanionsEditor } from './PipelineCompanionsEditor';
 import { Badge } from './relay/Badge';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Input, Switch } from './relay/Form';
 import { Icon } from './relay/Icon';
-import { EmptyState } from './relay/Panel';
 import { dockerHint, ghHint, useHostTools } from './host-tools';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { filled, useDraft, useRemote, type Remote } from './SettingsPanel';
@@ -141,14 +140,8 @@ export function PipelinePublishStage({ projectId, target, policy, ready, busy, s
   if (value === null) {
     return (
       <SettingGroup title="Releases">
-        {bindings.error === null ? <Skeleton className="my-2.5 h-24 w-full" /> : (
-          <EmptyState
-            size="panel"
-            tone="error"
-            icon="circle-alert"
-            description={bindings.error}
-            action={<Button size="sm" icon="rotate-cw" onClick={() => void bindings.run(read, 'Could not read')}>Try again</Button>}
-          />
+        {bindings.failed === null ? <Skeleton className="my-2.5 h-24 w-full" /> : (
+          <OwnerSurface failure={bindings.failed.failure} onRetry={() => void bindings.run(read, 'Could not read')} />
         )}
       </SettingGroup>
     );
@@ -217,7 +210,7 @@ function Publisher({ projectId, deployment, bindings, target, policy, ready, bus
       <GitHubReleaseRow draft={draft} busy={bindings.busy} onToggle={toggleRelease} />
       {draft.kind === 'docker' && <CompanionStage draft={draft} onChange={setDraft} suggested={deployment.suggestedCompanions ?? NONE} connected={draft.registry !== LOCAL && !missing} />}
       {draft.kind !== 'external' && <PolicyRow policy={policy} target={target} disabled={busy || !ready} set={set} />}
-      <Problems problem={problem} edited={dirty} error={bindings.error} />
+      <Problems problem={problem} edited={dirty} failed={bindings.failed} />
     </SettingGroup>
   );
 }
@@ -269,7 +262,7 @@ function CompanionStage({ draft, onChange, suggested, connected }: {
 }
 
 type Test = RpcOutput<'integrations.connections'>['testResult'];
-type Outcome = { readonly kind: 'testing' } | { readonly kind: 'done'; readonly result: NonNullable<Test> } | { readonly kind: 'failed'; readonly message: string };
+type Outcome = { readonly kind: 'testing' } | { readonly kind: 'done'; readonly result: NonNullable<Test> } | { readonly kind: 'failed'; readonly failure: unknown };
 
 /** Checks the saved connection can push every repository this project's releases would, each answered on its own line. `companions` are the images as Save would store them, or null while the list cannot be saved. */
 function RegistryAccessTest({ registry, image, companions }: { readonly registry: string; readonly image: string; readonly companions: readonly string[] | null }) {
@@ -283,8 +276,8 @@ function RegistryAccessTest({ registry, image, companions }: { readonly registry
     const settle = (outcome: Outcome) => id === seq.current && setRun({ key, outcome });
     setRun({ key, outcome: { kind: 'testing' } });
     socket.call('integrations.connections', { op: 'test', id: registry, image, ...(companions !== null && companions.length > 0 ? { images: companions } : {}) }).then(
-      ({ testResult }) => settle(testResult === undefined ? { kind: 'failed', message: 'The registry sent no answer.' } : { kind: 'done', result: testResult }),
-      (failure: unknown) => settle({ kind: 'failed', message: messageOf(failure) }),
+      ({ testResult }) => settle(testResult === undefined ? { kind: 'failed', failure: 'The registry sent no answer.' } : { kind: 'done', result: testResult }),
+      (failure: unknown) => settle({ kind: 'failed', failure }),
     );
   };
   // an answer belongs to the images it was asked about: once they change it is no longer shown
@@ -301,17 +294,17 @@ function RegistryAccessTest({ registry, image, companions }: { readonly registry
 
 function TestOutcome({ outcome }: { readonly outcome: Outcome | null }) {
   if (outcome === null || outcome.kind === 'testing') return null;
-  if (outcome.kind === 'failed') return <p role="alert" className="small break-words text-destructive">{outcome.message}</p>;
+  if (outcome.kind === 'failed') return <OwnerSurface variant="inline" prefix="Registry test failed" failure={outcome.failure} />;
   const { result } = outcome;
   const repositories = result.repositories ?? [];
   return (
     <ul aria-label="Registry access" className="flex w-full min-w-0 flex-col gap-1.5">
-      {repositories.length === 0 && <li className="small text-muted-foreground">{result.message}</li>}
+      {repositories.length === 0 && <li className="small text-muted-foreground">{result.ok ? result.message : <OwnerSurface variant="inline" failure={result.message} />}</li>}
       {repositories.map((each) => (
         <li key={each.image} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <ConnectionStatus tone={each.ok ? 'completed' : 'failed'} label={each.ok ? 'Can push' : 'Cannot push'} />
           <span className="font-mono text-xs [overflow-wrap:anywhere]">{each.image}</span>
-          {!each.ok && <span className="small min-w-0 [overflow-wrap:anywhere] text-muted-foreground">{each.message}</span>}
+          {!each.ok && <OwnerSurface variant="inline" failure={each.message} />}
         </li>
       ))}
     </ul>
@@ -319,12 +312,12 @@ function TestOutcome({ outcome }: { readonly outcome: Outcome | null }) {
 }
 
 /** Why the target cannot ship as it stands, and, until the owner edits it, why it cannot be saved; then a refused save. */
-function Problems({ problem, edited, error }: { readonly problem: string | null; readonly edited: boolean; readonly error: string | null }) {
+function Problems({ problem, edited, failed }: { readonly problem: string | null; readonly edited: boolean; readonly failed: Remote<Bindings>['failed'] }) {
   return (
     <>
       {problem !== null && <p role="alert" className="small border-t border-edge py-2.5 text-destructive">{problem}</p>}
       {problem !== null && !edited && <p className="border-t border-edge py-2.5 text-xs text-muted-foreground">Edit the publisher to fix this before saving.</p>}
-      {error !== null && <p role="alert" className="small border-t border-edge py-2.5 text-destructive">{error}</p>}
+      {failed && <OwnerSurface variant="inline" {...failed} />}
     </>
   );
 }

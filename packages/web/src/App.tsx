@@ -5,7 +5,7 @@ import { FirstRunWizard } from './components/FirstRunWizard';
 import { attentionByProject } from './components/home/global-inbox-model';
 import { QuickSwitcher } from './components/QuickSwitcher';
 import { Button } from './components/relay/Button';
-import { ErrorNote } from './components/relay/ErrorNote';
+import { OwnerSurface } from './components/relay/OwnerSurface';
 import { Skeleton } from './components/relay/Extras';
 import { EmptyState } from './components/relay/Panel';
 import { ToastRegion } from './components/relay/ToastRegion';
@@ -70,7 +70,7 @@ export class CrashBoundary extends Component<{ readonly reload: () => void; read
       <main className="flex min-h-dvh min-w-0 flex-col bg-background">
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center">
           <span className="title">Relay hit a problem</span>
-          <div className="max-w-90"><ErrorNote failure={this.state.crash.error} /></div>
+          <div className="max-w-90"><OwnerSurface variant="inline" failure={this.state.crash.error} /></div>
           <Button variant="primary" size="sm" icon="rotate-cw" onClick={this.props.reload}>Reload</Button>
         </div>
       </main>

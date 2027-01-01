@@ -1,10 +1,11 @@
-import { GITHUB_WEBHOOK_PROBLEMS, githubWebhookNotice, githubWebhookUrl, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { type RenderedSurface, GITHUB_WEBHOOK_PROBLEMS, githubWebhookNotice, githubWebhookUrl, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
 import { ConfirmModal } from '../ui/modal';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { ChoiceCards } from './relay/ChoiceCards';
 import { Callout, Skeleton } from './relay/Extras';
@@ -21,10 +22,18 @@ type Webhooks = Access['webhooks'];
 type Change = Extract<RpcInput<'global.host.access'>, { op: 'set' }>;
 type Reach = 'local' | 'network';
 type Method = 'token' | 'cloudflare';
-/** The Test certs button's state: nothing asked, asking, or the answer — each about the team domain it was asked for. */
-type CertTest = { readonly state: 'idle' } | { readonly state: 'busy'; readonly domain: string } | { readonly state: 'done'; readonly domain: string; readonly ok: boolean; readonly keyCount: number | undefined; readonly url: string; readonly error: string | undefined };
-/** The Test route button's state: nothing asked, asking, or the answer — each about the preview domain it was asked for. */
-type RouteTest = { readonly state: 'idle' } | { readonly state: 'busy'; readonly domain: string } | { readonly state: 'done'; readonly domain: string; readonly ok: boolean; readonly url: string; readonly error: string | undefined };
+
+type DomainTest =
+  | { readonly state: 'idle' }
+  | { readonly state: 'busy'; readonly domain: string }
+  | { readonly state: 'done'; readonly domain: string; readonly keyCount?: number | undefined }
+  | { readonly state: 'failed'; readonly domain: string; readonly surface: RenderedSurface };
+
+function domainResult(domain: string, result: RpcOutput<'global.host.access'>['certTest' | 'previewRouteTest']): DomainTest {
+  if (!result) return { state: 'idle' };
+  if (result.ok) return { state: 'done', domain, keyCount: 'keyCount' in result ? result.keyCount : undefined };
+  return { state: 'failed', domain, surface: describeSurface([result.url, result.error].filter(Boolean).join(' — ')) };
+}
 
 interface Form {
   readonly reach: Reach;
@@ -129,27 +138,26 @@ function AccessLoading() {
 /** Who can reach this host and how they sign in, read and applied live (`global.host.access`); no dotfile or restart. */
 export function HostAccessPanel() {
   const socket = useTransport();
-  const remote = useRemote(() => socket.call('global.host.access', { op: 'get' }));
+  const read = () => socket.call('global.host.access', { op: 'get' });
+  const remote = useRemote(read);
   const access = remote.value?.access ?? null;
   const saved = useMemo(() => (access === null ? null : formOf(access)), [access]);
   if (access === null || saved === null) {
-    if (remote.error !== null) {
+    if (remote.failed !== null) {
       return (
-        <div role="alert">
-          <Callout tone="destructive" icon="circle-alert" title="Couldn't read access settings" description={remote.error} />
-        </div>
+        <OwnerSurface prefix="Couldn’t read access settings" failure={remote.failed.failure} onRetry={() => remote.run(read)} />
       );
     }
     return <AccessLoading />;
   }
-  return <AccessForm access={access} saved={saved} saving={remote.busy} error={remote.error} onApply={(change) => remote.run(() => socket.call('global.host.access', change))} onRotate={() => remote.run(() => socket.call('global.host.access', { op: 'rotateToken' }), 'Rotate failed')} />;
+  return <AccessForm access={access} saved={saved} saving={remote.busy} error={remote.failed && describeSurface(remote.failed.failure)} onApply={(change) => remote.run(() => socket.call('global.host.access', change))} onRotate={() => remote.run(() => socket.call('global.host.access', { op: 'rotateToken' }), 'Rotate failed')} />;
 }
 
 interface AccessFormProps {
   readonly access: Access;
   readonly saved: Form;
   readonly saving: boolean;
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
   readonly onApply: (change: Change) => Promise<boolean>;
   readonly onRotate: () => Promise<boolean>;
 }
@@ -213,7 +221,7 @@ function EnvNotice({ vars }: { readonly vars: readonly string[] }) {
 interface AccessFooterProps {
   readonly dirty: boolean;
   readonly saving: boolean;
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
   readonly problem: string | null;
   readonly onDiscard: () => void;
   readonly onSave: () => void;
@@ -224,7 +232,7 @@ function AccessFooter({ dirty, saving, error, problem, onDiscard, onSave }: Acce
   const hint = problem ?? 'Applies at once — Relay rebinds its listener, no restart needed.';
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-hairline pt-3">
-      {error !== null ? <span role="alert" className="small min-w-0 flex-1 text-destructive">{error}</span> : <span className="small min-w-0 flex-1 text-muted-foreground">{hint}</span>}
+      {error !== null ? <OwnerSurface prefix="Not saved" variant="inline" surface={error} /> : <span className="small min-w-0 flex-1 text-muted-foreground">{hint}</span>}
       <div className="flex shrink-0 items-center gap-2">
         <Button size="sm" variant="ghost" disabled={!dirty || saving} onClick={onDiscard}>Discard</Button>
         <Button size="sm" variant="primary" loading={saving} disabled={!dirty || problem !== null} onClick={onSave}>Save &amp; apply</Button>
@@ -292,25 +300,25 @@ function LocalPreviewGroup({ access }: { readonly access: Access }) {
 }
 
 /** The route test for `domain`: a result speaks only for the domain it was asked about, so editing the domain hides it. */
-function useRouteTest(domain: string): readonly [RouteTest, () => void] {
+function useRouteTest(domain: string): readonly [DomainTest, () => void] {
   const socket = useTransport();
-  const [asked, setTest] = useState<RouteTest>({ state: 'idle' });
+  const [asked, setTest] = useState<DomainTest>({ state: 'idle' });
   const run = () => {
     setTest({ state: 'busy', domain });
     socket.call('global.host.access', { op: 'testPreviewRoute', domain }).then(
-      ({ previewRouteTest }) => setTest(previewRouteTest === undefined ? { state: 'idle' } : { state: 'done', domain, ok: previewRouteTest.ok, url: previewRouteTest.url, error: previewRouteTest.error }),
-      (cause: unknown) => setTest({ state: 'done', domain, ok: false, url: '', error: messageOf(cause) }),
+      ({ previewRouteTest }) => setTest(domainResult(domain, previewRouteTest)),
+      (cause: unknown) => setTest({ state: 'failed', domain, surface: describeSurface(cause) }),
     );
   };
   return [asked.state !== 'idle' && asked.domain === domain ? asked : { state: 'idle' }, run];
 }
 
-function RouteTestStatus({ test }: { readonly test: RouteTest }) {
+function RouteTestStatus({ test }: { readonly test: DomainTest }) {
   if (test.state === 'busy') return <span role="status" className="inline-flex items-center gap-1.5 text-xs text-info"><Spinner size={14} />Checking wildcard route…</span>;
-  if (test.state !== 'done') return null;
-  return test.ok
+  if (test.state === 'idle') return null;
+  return test.state === 'done'
     ? <span role="status" className="inline-flex items-center gap-1.5 text-xs text-foreground"><StatusIcon tone="completed" size={14} />Verified · wildcard route reached this server</span>
-    : <div role="alert" className="w-full"><Callout tone="destructive" icon="x" title="Wildcard route check failed" description={<><code className="break-all">{test.url}</code> — {test.error ?? 'did not reach Relay'}</>} /></div>;
+    : <OwnerSurface variant="inline" prefix="Wildcard route check failed" surface={test.surface} />;
 }
 
 /** The wildcard preview domain: a one-click guess from the address bar, the URL previews will open at, and a route test. */
@@ -345,16 +353,16 @@ function PreviewDomainGroup({ readOnly, form, onChange }: { readonly readOnly: b
 function TokenRow({ access, saving, onRotate }: { readonly access: Access; readonly saving: boolean; readonly onRotate: () => Promise<boolean> }) {
   const socket = useTransport();
   const [asking, setAsking] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<RenderedSurface | null>(null);
   const copy = () => {
     setFailure(null);
     socket.call('global.host.access', { op: 'revealToken' }).then(
       ({ token }) => {
         if (token === undefined) return undefined;
-        if (navigator.clipboard === undefined) throw new Error('No clipboard outside a secure context');
+        if (navigator.clipboard === undefined) throw new Error('Open Relay over HTTPS to copy to the clipboard.');
         return navigator.clipboard.writeText(token);
       },
-    ).catch((cause: unknown) => setFailure(`Copy failed: ${messageOf(cause)}`));
+    ).catch((cause: unknown) => setFailure(describeSurface(cause)));
   };
   const sessions = access.activeSessionCount;
   return (
@@ -366,7 +374,7 @@ function TokenRow({ access, saving, onRotate }: { readonly access: Access; reado
         <Button size="sm" variant="danger" icon="rotate-cw" disabled={saving || access.tokenHint === null || access.authMode !== 'token'} onClick={() => setAsking(true)}>Rotate &amp; sign out all</Button>
       </div>
       <span className="small text-muted-foreground">Paste this once in each remote browser. Rotating ends every session immediately.</span>
-      {failure !== null && <span role="alert" className="small text-destructive">{failure}</span>}
+      {failure !== null && <OwnerSurface variant="inline" prefix="Couldn’t copy the token" surface={failure} />}
       <span className="small flex items-start gap-2 text-muted-foreground"><Icon name="circle-alert" size={14} className="mt-0.5 shrink-0" /><span><code>localhost</code> stays reachable without a token on this machine, so you can never lock yourself out.</span></span>
       <ConfirmModal
         open={asking}
@@ -382,15 +390,15 @@ function TokenRow({ access, saving, onRotate }: { readonly access: Access; reado
 
 function CloudflareRows({ form, locked, onChange }: { readonly form: Form; readonly locked: boolean; readonly onChange: (patch: Partial<Form>) => void }) {
   const socket = useTransport();
-  const [asked, setTest] = useState<CertTest>({ state: 'idle' });
+  const [asked, setTest] = useState<DomainTest>({ state: 'idle' });
   const domain = form.teamDomain.trim();
   // A result speaks only for the domain it was asked about; editing Team domain hides it.
-  const test: CertTest = asked.state !== 'idle' && asked.domain === domain ? asked : { state: 'idle' };
+  const test: DomainTest = asked.state !== 'idle' && asked.domain === domain ? asked : { state: 'idle' };
   const run = () => {
     setTest({ state: 'busy', domain });
     socket.call('global.host.access', { op: 'testCloudflareCerts', teamDomain: domain }).then(
-      ({ certTest }) => setTest(certTest === undefined ? { state: 'idle' } : { state: 'done', domain, ok: certTest.ok, keyCount: certTest.keyCount, url: certTest.url, error: certTest.error }),
-      (cause: unknown) => setTest({ state: 'done', domain, ok: false, keyCount: undefined, url: '', error: messageOf(cause) }),
+      ({ certTest }) => setTest(domainResult(domain, certTest)),
+      (cause: unknown) => setTest({ state: 'failed', domain, surface: describeSurface(cause) }),
     );
   };
   const field = (label: string, key: 'teamDomain' | 'audience' | 'emails', code: boolean, hint?: string) => (
@@ -408,15 +416,15 @@ function CloudflareRows({ form, locked, onChange }: { readonly form: Form; reado
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" icon="shield" disabled={domain === '' || test.state === 'busy'} onClick={run}>Test certs</Button>
         {test.state === 'busy' && <span role="status" className="inline-flex items-center gap-1.5 text-xs text-info"><Spinner size={14} />Fetching certs…</span>}
-        {test.state === 'done' && test.ok && (
+        {test.state === 'done' && (
           <span role="status" className="inline-flex items-center gap-1.5 text-xs text-foreground">
             <StatusIcon tone="completed" size={14} />
             Verified · {test.keyCount ?? 0} public signing {test.keyCount === 1 ? 'key' : 'keys'} found
           </span>
         )}
       </div>
-      {test.state === 'done' && !test.ok && (
-        <div role="alert"><Callout tone="destructive" icon="x" title="Couldn't read signing keys" description={<><code>{test.url}</code> {test.error ?? 'did not answer'}. Check the team domain spelling.</>} /></div>
+      {test.state === 'failed' && (
+        <OwnerSurface variant="inline" prefix="Couldn't read signing keys" surface={test.surface} />
       )}
       <span className="small text-muted-foreground">Relay only reads Cloudflare&apos;s public <code>/cdn-cgi/access/certs</code> URL — no Cloudflare API key is needed.</span>
     </div>
@@ -474,20 +482,20 @@ function InstantAlertsGroup({ access, form, onChange }: { readonly access: Acces
   const [webhooks, apply, stalled, restart] = useLiveWebhooks(access);
   const [checking, setChecking] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<RenderedSurface | null>(null);
   const typed = publicUrlCheck(form.publicUrl).value;
   const url = webhooks.url ?? (typed === null ? null : githubWebhookUrl(typed));
   const copy = (text: string) => {
     setFailure(null);
-    if (navigator.clipboard === undefined) { setFailure('Copy failed: No clipboard outside a secure context'); return; }
-    navigator.clipboard.writeText(text).then(() => setCopied(text), (cause: unknown) => setFailure(`Copy failed: ${messageOf(cause)}`));
+    if (navigator.clipboard === undefined) { setFailure(describeSurface('Open Relay over HTTPS to copy to the clipboard.')); return; }
+    navigator.clipboard.writeText(text).then(() => setCopied(text), (cause: unknown) => setFailure(describeSurface(cause)));
   };
   const recheck = () => {
     setChecking(true);
     setFailure(null);
     socket.call('global.host.access', { op: 'recheckWebhooks' }).then(
       (output) => { apply(output); restart(); },
-      (cause: unknown) => setFailure(`Check failed: ${messageOf(cause)}`),
+      (cause: unknown) => setFailure(describeSurface(cause)),
     ).finally(() => setChecking(false));
   };
   const copiedUrl = url !== null && copied === url;
@@ -503,7 +511,7 @@ function InstantAlertsGroup({ access, form, onChange }: { readonly access: Acces
             <Button size="sm" icon={copiedUrl ? 'check' : 'copy'} disabled={url === null} onClick={() => url !== null && copy(url)}>{copiedUrl ? 'Copied' : 'Copy'}</Button>
           </div>
           <WebhookWarning webhooks={webhooks} stalled={stalled} checking={checking} copied={copied} onRecheck={recheck} onCopy={copy} />
-          {failure !== null && <span role="alert" className="small text-destructive">{failure}</span>}
+          {failure !== null && <OwnerSurface variant="inline" surface={failure} />}
           <WebhookSummary webhooks={webhooks} problems={problems.length} checking={checking} onRecheck={recheck} />
         </div>
         {problems.length > 0 && <AttentionRows rows={problems} busy={checking} onRetry={recheck} />}
@@ -667,7 +675,7 @@ function ConnectedRepos() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [page, setPage] = useState<{ readonly query: string; readonly total: number; readonly repos: readonly ConnectedRow[] } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const seq = useRef(0);
   const load = useCallback((text: string, offset: number) => {
     const id = ++seq.current;
@@ -677,7 +685,7 @@ function ConnectedRepos() {
         if (id !== seq.current || connectedWebhooks === undefined) return;
         setPage((previous) => ({ query: text, total: connectedWebhooks.total, repos: offset === 0 || previous === null ? connectedWebhooks.repos : [...previous.repos, ...connectedWebhooks.repos] }));
       },
-      (cause: unknown) => { if (id === seq.current) setError(messageOf(cause)); },
+      (cause: unknown) => { if (id === seq.current) setError(describeSurface(cause)); },
     );
   }, [socket]);
   useEffect(() => {
@@ -693,7 +701,7 @@ function ConnectedRepos() {
       </CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col gap-2 pt-2">
         <Input icon="search" aria-label="Filter connected repositories" placeholder="Filter repositories" className="w-full md:w-80" value={query} onChange={(event) => setQuery(event.target.value)} />
-        {error !== null && <span role="alert" className="small text-destructive">{error}</span>}
+        {error !== null && <OwnerSurface variant="inline" surface={error} />}
         {page === null && error === null && <Skeleton className="h-8 w-full" />}
         <FlatList aria-label="Connected repositories">{shown.map((row) => <ConnectedRepoRow key={row.repo} row={row} />)}</FlatList>
         {page !== null && <ConnectedFooter shown={shown.length} total={page.total} onMore={() => load(page.query, shown.length)} />}

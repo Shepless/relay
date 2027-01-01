@@ -1,9 +1,10 @@
-import { isValidRunnerId, launchConfigProblems, type AcpCapabilities, type LaunchConfig, type RegistryAgent, type RpcInput, type RpcOutput, type Subscription, type ToolBridge } from '@relay-v3/contract';
+import { type RenderedSurface, isValidRunnerId, launchConfigProblems, type AcpCapabilities, type LaunchConfig, type RegistryAgent, type RpcInput, type RpcOutput, type Subscription, type ToolBridge } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button, IconButton } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Field, Input, Textarea } from './relay/Form';
@@ -22,12 +23,12 @@ const ACP = 'acp';
 function useChange(onDone: () => void) {
   const socket = useTransport();
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const send = (change: Change) => {
     setPending(true);
     setError(null);
     socket.call('global.subscriptions.change', change).then(onDone, (failure: unknown) => {
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
       setPending(false);
     });
   };
@@ -80,7 +81,7 @@ export function AddSubscriptionSheet({ taken, onClose }: { readonly taken: Reado
       <Column gap={4} className="px-4 py-4 md:px-6">
         <Text variant="small" muted as="p">From a preset, the ACP Registry, or a command of your own.</Text>
         <SegmentedControl block aria-label="Add from" items={ADD_TABS} value={tab} onValueChange={(next) => setTab(next as AddTab)} />
-        {change.error !== null && <div role="alert"><Text variant="small" as="p" className="wrap-anywhere text-destructive">{change.error}</Text></div>}
+        {change.error !== null && <OwnerSurface variant="inline" surface={change.error} />}
         {custom ? <LaunchFields form={form} formId={CUSTOM_FORM} showId onSubmit={() => change.send({ op: 'add', providerKey: ACP, ...form.value })} /> : <CatalogList tab={tab} taken={taken} change={change} />}
       </Column>
     </Sheet>
@@ -91,11 +92,11 @@ export function AddSubscriptionSheet({ taken, onClose }: { readonly taken: Reado
 function useCatalog() {
   const socket = useTransport();
   const [catalog, setCatalog] = useState<Catalog | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const read = useCallback(
     (refresh: boolean) => {
       setError(null);
-      socket.call('global.subscriptions.registry', refresh ? { refresh } : {}).then(setCatalog, (failure: unknown) => setError(messageOf(failure)));
+      socket.call('global.subscriptions.registry', refresh ? { refresh } : {}).then(setCatalog, (failure: unknown) => setError(describeSurface(failure)));
     },
     [socket],
   );
@@ -151,14 +152,7 @@ function CatalogList({ tab, taken, change }: { readonly tab: 'presets' | 'regist
   }, [catalog, tab, taken, filter]);
   if (error !== null) {
     return (
-      <EmptyState
-        tone="error"
-        size="panel"
-        icon="circle-alert"
-        title="Couldn't load catalog"
-        description={error}
-        action={<Button size="sm" icon="refresh-cw" onClick={refresh}>Try again</Button>}
-      />
+      <OwnerSurface prefix="Couldn't load catalog" surface={error} onRetry={refresh} />
     );
   }
   if (entries === null) {
@@ -294,7 +288,7 @@ export function EditSubscriptionSheet({ subscription, onClose }: { readonly subs
           <BrandIcon name={brandOfProvider(subscription.providerKey)} size={20} />
           <Text variant="small" muted truncate>{subscription.id} · its name and how its tool starts</Text>
         </Row>
-        {change.error !== null && <div role="alert"><Text variant="small" as="p" className="wrap-anywhere text-destructive">{change.error}</Text></div>}
+        {change.error !== null && <OwnerSurface variant="inline" surface={change.error} />}
         <LaunchFields form={form} formId={EDIT_FORM} onSubmit={() => change.send({ op: 'edit', id: subscription.id, label: form.value.label, launch: form.value.launch, toolBridge })} />
         <ToolBridgeControl value={toolBridge} onChange={setToolBridge} />
         <SubscriptionSummary subscription={subscription} />

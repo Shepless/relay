@@ -2,8 +2,8 @@ import type { MilestoneId, SliceAttachment, SliceId } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
-import { Button } from '../relay/Button';
-import { Callout, Skeleton } from '../relay/Extras';
+import { OwnerSurface } from '../relay/OwnerSurface';
+import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
 import { ChangedFilesList } from './ChangedFilesList';
 import { SourceDiffSheet, useLoadFullFile, type DiffRef } from './SourceDiffSheet';
@@ -90,15 +90,13 @@ export function SliceChangesTab({ sliceId, ...props }: SliceChangesTabProps) {
 function ChangesView({ changes, ...rest }: ChangesViewProps) {
   if (changes.diff === null) {
     return changes.error === null ? <Loading /> : (
-      <div role="alert"><EmptyState size="panel" title="Couldn't read the diff" description={changes.error} action={<Button size="sm" onClick={changes.retry}>Try again</Button>} /></div>
+      <OwnerSurface variant="inline" prefix="Couldn't read the diff" failure={changes.error} onRetry={changes.retry} />
     );
   }
   return (
     <>
       {changes.error !== null && (
-        <div role="alert">
-          <Callout tone="destructive" icon="octagon-x" title="Couldn't refresh the diff" description={changes.error} actions={<Button size="sm" onClick={changes.retry}>Try again</Button>} />
-        </div>
+        <OwnerSurface variant="inline" prefix="Couldn't refresh the diff" failure={changes.error} onRetry={changes.retry} />
       )}
       {changes.diff.files.length === 0 ? <NoChanges target={rest.diffRef.target} /> : <Changes {...rest} diff={changes.diff} />}
     </>

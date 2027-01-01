@@ -6,6 +6,7 @@ import { formatAccountParts, formatQuotaWindow, resetNote } from './format-token
 import { Badge, PlanBadge } from './relay/Badge';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Progress } from './relay/Form';
 import { Icon } from './relay/Icon';
@@ -353,7 +354,7 @@ function RowDetails({
         <Text variant="caption" muted>Work that would use it spills to another subscription.</Text>
       )}
       {lastError !== null && (
-        <Text variant="caption" className="wrap-anywhere text-destructive">{lastError}</Text>
+        <OwnerSurface variant="inline" prefix="Couldn’t check this subscription" failure={lastError} />
       )}
       {modelsOpen && <ModelsList subscription={subscription} id={modelsListId} />}
       {auth.signedIn && (
@@ -373,11 +374,9 @@ function RowDetails({
           ))}
         </ul>
       )}
-      {version.note !== null && (
-        <Text variant="caption" className={version.note.bad ? 'wrap-anywhere text-destructive' : 'wrap-anywhere text-muted-foreground'}>
-          {version.note.text}
-        </Text>
-      )}
+      {version.note && (version.note.bad
+        ? <OwnerSurface variant="inline" prefix="Update failed" failure={version.note.text} />
+        : <Text variant="caption" className="wrap-anywhere text-muted-foreground">{version.note.text}</Text>)}
     </div>
   );
 }

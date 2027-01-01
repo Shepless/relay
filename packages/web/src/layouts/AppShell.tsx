@@ -1,5 +1,6 @@
 import { GlobalInboxPanel, useGlobalInbox, useInboxSlice } from '../components/home/GlobalInboxTile';
 import type { HomeInbox, HomeScope } from '../components/home/global-inbox-model';
+import { OwnerSurface } from '../components/relay/OwnerSurface';
 import { Button } from '../components/relay/Button';
 import { createContext, useState, type ComponentProps, type ReactNode } from 'react';
 import { HomeCommandBar, HomePhoneHeader } from '../components/home/HomeCommandBar';
@@ -125,7 +126,7 @@ function ConnectedShell(props: AppShellProps & { projectChoices: NonNullable<App
       <Sheet open={!!drawer} onOpenChange={shown => { if (!shown) setDrawer(null); }} title="Inbox" kind="inspector"
         className="max-md:h-[90dvh] md:w-[clamp(28rem,38vw,34rem)] md:max-w-none">
         <div className="min-w-0 px-4 pb-4 md:px-6">
-          {choices.error && <p role="alert">{choices.error}</p>}
+          {choices.error && <OwnerSurface variant="inline" failure={choices.error} />}
           <GlobalInboxPanel key={opening} projects={choices.projects ?? []} source={source} drawerScope={drawer?.scope ?? 'all'} onNavigate={() => setDrawer(null)}
             onOpenSlice={(projectId, sliceId) => { setDrawer(null); slice.open(projectId, sliceId); }} />
         </div>

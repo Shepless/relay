@@ -1,12 +1,13 @@
+import type { RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import type { RepositoryInspection } from './FolderInspectionCallout';
 
 export type CloneState =
   | { readonly status: 'idle' }
   | { readonly status: 'cloning' }
-  | { readonly status: 'failed'; readonly message: string }
+  | { readonly status: 'failed'; readonly surface: RenderedSurface }
   | { readonly status: 'cloned'; readonly inspection: RepositoryInspection };
 
 interface CloneRequest {
@@ -45,12 +46,12 @@ export function useStagedClone() {
     socket.call('global.projects.browse', { op: 'clone', ...request }).then(
       ({ inspection }) => {
         if (run.current !== mine) return void (inspection !== undefined && remove(inspection.path));
-        if (inspection === undefined) return setState({ status: 'failed', message: 'Relay could not inspect the cloned repository' });
+        if (inspection === undefined) return setState({ status: 'failed', surface: describeSurface('Relay could not inspect the cloned repository') });
         staged.current = inspection.path;
         setState({ status: 'cloned', inspection });
         onCloned();
       },
-      (error: unknown) => run.current === mine && setState({ status: 'failed', message: messageOf(error) }),
+      (error: unknown) => run.current === mine && setState({ status: 'failed', surface: describeSurface(error) }),
     );
   };
   /** Stops tracking the clone while it is being added; the returned function takes it back if that fails. */

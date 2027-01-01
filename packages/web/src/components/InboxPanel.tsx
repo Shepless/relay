@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { moveKey, useReportedRows, type InboxActions, type InboxMove } from './inbox-actions';
 import { InboxList, InboxRow, type InboxRowData, type InboxRowState } from './InboxRow';
-import { Button } from './relay/Button';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Skeleton } from './relay/Extras';
 import { EmptyState, FlatList } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
@@ -86,8 +86,8 @@ export function InboxPanel({ actions, loading = false, error = null, onRetry, ol
         <Tabs view={view} onView={setView} count={count} />
         {beside}
       </div>
-      {actions.error !== null && <p role="alert" className="caption text-destructive wrap-anywhere">{actions.error}</p>}
-      {error !== null && <Failed error={error} loading={loading} onRetry={onRetry} />}
+      {actions.error !== null && <OwnerSurface variant="inline" surface={actions.error} />}
+      {error !== null && <OwnerSurface variant="banner" prefix={loading ? 'Couldn’t load the Inbox' : 'The Inbox may be out of date'} failure={error} onRetry={onRetry} />}
       {content()}
     </div>
   );
@@ -110,15 +110,6 @@ function Tabs({ view, onView, count }: TabsProps) {
       value={view}
       onValueChange={(next) => onView(next as InboxView)}
     />
-  );
-}
-
-function Failed({ error, loading, onRetry }: { readonly error: string; readonly loading: boolean; readonly onRetry: (() => void) | undefined }) {
-  return (
-    <div role="alert" className="flex min-w-0 flex-wrap items-center gap-3">
-      <p className="caption min-w-0 flex-1 text-destructive wrap-anywhere">{loading ? 'Couldn’t load the Inbox.' : 'Couldn’t update the Inbox, so this may be out of date.'} {error}</p>
-      {onRetry && <Button size="sm" variant="outline" icon="rotate-cw" onClick={onRetry}>Retry</Button>}
-    </div>
   );
 }
 

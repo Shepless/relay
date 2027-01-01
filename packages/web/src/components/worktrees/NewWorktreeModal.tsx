@@ -1,8 +1,9 @@
-import type { SessionId } from '@relay-v3/contract';
+import type { RenderedSurface, SessionId } from '@relay-v3/contract';
 import { useRef, useState } from 'react';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { Modal } from '../../ui/modal';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { Button } from '../relay/Button';
 import { Textarea } from '../relay/Form';
 import { PAIRING_AGENT } from './worktree-state';
@@ -23,7 +24,7 @@ export function NewWorktreeModal({ projectId, open, onClose, onStarted }: NewWor
   const socket = useTransport();
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const progress = useRef<{ sessionId: SessionId | null; workspace: boolean }>({ sessionId: null, workspace: false });
   const start = async () => {
     const intent = text.trim();
@@ -42,7 +43,7 @@ export function NewWorktreeModal({ projectId, open, onClose, onStarted }: NewWor
       setText('');
       onStarted(done.sessionId);
     } catch (failure) {
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     }
     setBusy(false);
   };
@@ -52,7 +53,7 @@ export function NewWorktreeModal({ projectId, open, onClose, onStarted }: NewWor
       <div className="flex flex-col gap-3 p-4">
         <Textarea autoFocus rows={4} aria-label="What do you want to work on?" placeholder="What do you want to work on?" value={text} readOnly={busy} onChange={(event) => setText(event.target.value)} />
         <p className="small text-muted-foreground">Relay makes a separate copy and names the branch for you.</p>
-        {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
+        {error !== null && <OwnerSurface variant="inline" surface={error} />}
       </div>
     </Modal>
   );

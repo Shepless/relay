@@ -3,7 +3,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { Button, IconButton } from '../relay/Button';
-import { ErrorNote } from '../relay/ErrorNote';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { Skeleton, Callout } from '../relay/Extras';
 import { Input, Switch } from '../relay/Form';
 import { EmptyState, FlatGroup, FlatList, FlatListRow } from '../relay/Panel';
@@ -209,7 +209,7 @@ export function ProjectSetupTab({ projectId }: { readonly projectId: string }): 
   const failed = setup.failed ?? tests.failed;
   if (setup.value === null || tests.value === null) {
     return failed !== null
-      ? <ErrorNote {...failed} />
+      ? <OwnerSurface variant="inline" {...failed} />
       : <div role="status" aria-busy="true" aria-label="Loading setup" className="flex flex-col gap-3"><Skeleton className="h-9 w-full" /><Skeleton className="h-24 w-full" /></div>;
   }
   const value = tests.value;
@@ -219,7 +219,7 @@ export function ProjectSetupTab({ projectId }: { readonly projectId: string }): 
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <Loaded projectId={projectId} setup={setup} tests={tests} running={running} busy={tests.busy} onRun={runAll} onParallel={setParallel} />
-      {failed !== null && <ErrorNote {...failed} />}
+      {failed !== null && <OwnerSurface variant="inline" {...failed} />}
     </div>
   );
 }

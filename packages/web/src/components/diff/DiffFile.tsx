@@ -1,6 +1,8 @@
+import type { RenderedSurface } from '@relay-v3/contract';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import type { Syntax } from './highlight';
 import { useCallback, useEffect, useState } from 'react';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 import { Button } from '../relay/Button';
 import { DiffRow } from './DiffRow';
 import { covers, lineAnchor, type DiffFileData, type DiffLineData, type Side } from './diff-state';
@@ -132,16 +134,16 @@ export function Hunks({ syntax, id, file, controls, compact = false, onLine, loo
 /** A cut file: why it is cut, and a button that reads it alone (once; the larger bounds may still cut it). */
 export function Truncated({ file, loaded, load }: { readonly file: DiffFileData; readonly loaded: boolean; readonly load: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const read = () => {
     setBusy(true);
     setError(null);
-    load().catch((failure: unknown) => setError(messageOf(failure))).finally(() => setBusy(false));
+    load().catch((failure: unknown) => setError(describeSurface(failure))).finally(() => setBusy(false));
   };
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-hairline px-3 py-2 text-xs text-muted-foreground">
       <span className="flex-1">{loaded ? 'Even read alone, this file is too large to show in full.' : REASON[file.truncatedReason ?? 'file_too_large']}</span>
-      {error !== null && <span role="alert" className="text-destructive">{error}</span>}
+      {error !== null && <OwnerSurface variant="inline" surface={error} />}
       {!loaded && <Button size="sm" loading={busy} onClick={read}>Load full file</Button>}
     </div>
   );

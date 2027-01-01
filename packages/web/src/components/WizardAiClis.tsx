@@ -1,10 +1,11 @@
-import { isValidRunnerId, type RegistryAgent, type RpcOutput, type Subscription } from '@relay-v3/contract';
+import { type RenderedSurface, problem, isValidRunnerId, type RegistryAgent, type RpcOutput, type Subscription } from '@relay-v3/contract';
 import { useEffect, useState, type ReactNode } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Select } from './relay/Form';
 import { Column, Text } from './relay/Layout';
@@ -91,7 +92,9 @@ export function ToolRow({ leading, label, optional, hint, tool, onSignIn, signIn
             <span className="truncate text-[13px] leading-[18px] font-medium text-foreground">{label}</span>
             {optional && <span className="shrink-0 text-xs font-normal text-muted-foreground">Optional</span>}
           </span>
-          <span className="truncate text-xs leading-[18px] tabular-nums text-muted-foreground">{toolDetail(tool, hint)}</span>
+          {tool.state === 'not_running' && tool.detail
+            ? <OwnerSurface variant="inline" failure={tool.detail} />
+            : <span className="truncate text-xs leading-[18px] tabular-nums text-muted-foreground">{toolDetail(tool, hint)}</span>}
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
           <ToolStatus tone={tone} word={word} />
@@ -134,7 +137,7 @@ function useAuth(recheck: () => void) {
   const socket = useTransport();
   const subscriptions = useLastReady(useView(SUBSCRIPTIONS_VIEW))?.subscriptions ?? null;
   const [auth, setAuth] = useState<AuthTarget | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   // An exact id wins over a provider key: a Registry agent without a valid runner id is stored under id `acp`, which other ACP subscriptions share as provider key.
   const live = (match: string) => subscriptions?.find((subscription) => subscription.id === match) ?? subscriptions?.find((subscription) => subscription.providerKey === match);
   const target = auth === null ? undefined : (live(auth.match) ?? auth.snapshot);
@@ -151,7 +154,7 @@ function useAuth(recheck: () => void) {
     if (live(key) !== undefined) return;
     socket.call('global.subscriptions.change', { op: 'add', label, providerKey: key }).catch((failure: unknown) => {
       setAuth(null);
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     });
   };
   const close = () => {
@@ -206,7 +209,7 @@ function useChoices(capabilities: Capabilities, subscriptions: readonly Subscrip
 function useConnect(onResult: Props['onResult'], signIn: ReturnType<typeof useAuth>) {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const run = (work: () => Promise<void>, done: () => void) => {
     setBusy(true);
     setError(null);
@@ -217,7 +220,7 @@ function useConnect(onResult: Props['onResult'], signIn: ReturnType<typeof useAu
       },
       (failure: unknown) => {
         setBusy(false);
-        setError(messageOf(failure));
+        setError(describeSurface(failure));
       },
     );
   };
@@ -225,7 +228,7 @@ function useConnect(onResult: Props['onResult'], signIn: ReturnType<typeof useAu
     const environment = await socket.call('global.host.environment', { op: 'installCli', clis: [cli.key] });
     onResult(environment.capabilities);
     const failure = (environment.installResults ?? []).find((result) => !result.ok);
-    if (failure !== undefined) throw new Error(`${cli.label}: ${failure.error ?? 'install failed'}`);
+    if (failure !== undefined) throw problem('tool_install_failed', { tool: cli.label }, failure.error ?? '');
     if (environment.capabilities[cli.key]?.state === 'needs_auth') signIn.openBuiltIn(cli.key, cli.label);
   };
   const addAgent = async (picked: RegistryAgent) => {
@@ -310,7 +313,7 @@ export function WizardAiClis({ capabilities, onResult, recheck }: Props) {
       )}
       {loading && <Text variant="small" muted>Loading more AI CLIs…</Text>}
       {native && <Text variant="small" muted>{builtIn.label} is installed from its own site, then Check again.</Text>}
-      {connect.error !== null && <Text variant="small" className="text-destructive">{connect.error}</Text>}
+      {connect.error !== null && <OwnerSurface variant="inline" surface={connect.error} />}
       <ExitPresence value={signIn.target ?? null}>{(target) => <SubscriptionAuthSheet key={target.id} subscription={target} onClose={signIn.close} />}</ExitPresence>
     </Column>
   );

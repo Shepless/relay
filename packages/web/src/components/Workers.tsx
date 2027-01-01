@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { PairWorker } from './PairWorker';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button, ButtonGroup } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { EmptyState, FlatGroup } from './relay/Panel';
@@ -19,8 +20,8 @@ export function Workers() {
   const addButton = <Button size="sm" icon="plus" disabled={state === null} onClick={() => setPairing(({ round }) => ({ open: true, round: round + 1 }))}>Add worker</Button>;
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {failure !== null && <p role="alert" className="small px-4 py-2 text-destructive md:px-6">{failure}</p>}
-      {state !== null && loadError !== null && <p role="alert" className="small px-4 py-2 text-destructive md:px-6">Could not refresh: {loadError}</p>}
+      {failure !== null && <OwnerSurface variant="banner" prefix="Not saved" surface={failure} />}
+      {state !== null && loadError !== null && <OwnerSurface variant="banner" prefix="Couldn’t refresh machines" surface={loadError} onRetry={refresh} />}
       {state === null ? <Loading error={loadError} onRetry={() => void refresh()} /> : <Fleet state={state} addButton={addButton} onChange={change} onState={show} />}
       <PairWorker key={pairing.round} open={pairing.open} onClose={() => setPairing((current) => ({ ...current, open: false }))} state={state} onState={show} />
     </div>
@@ -56,9 +57,9 @@ function Fleet({ state, addButton, onChange, onState }: { readonly state: State;
   );
 }
 
-function Loading({ error, onRetry }: { readonly error: string | null; readonly onRetry: () => void }) {
+function Loading({ error, onRetry }: { readonly error: ReturnType<typeof useWorkers>['loadError']; readonly onRetry: () => void }) {
   if (error === null) return <div aria-busy="true" className="flex flex-col gap-3 p-4 md:p-6"><Skeleton className="h-10 w-full rounded-lg" /><Skeleton className="h-40 w-full rounded-lg" /></div>;
-  return <EmptyState tone="error" size="panel" icon="circle-alert" title="Couldn’t load your machines" description={error} action={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Try again</Button>} />;
+  return <OwnerSurface prefix="Couldn’t load your machines" surface={error} onRetry={onRetry} />;
 }
 
 /** Machines waiting for the owner; the check code is compared with the one the machine shows. */

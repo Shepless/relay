@@ -50,7 +50,7 @@ test('each way of adding a machine sends its own call and shows what came back',
   });
   expect(named('Setup progress').textContent).toBe('Connect over SSH');
   expect(named('Relay SSH public key').textContent).toBe('ssh-ed25519 AAAAC3Nza relay-server');
-  expect(document.body.textContent).toContain('Permission denied');
+  expect(document.body.textContent).toContain('Couldn’t set up this worker');
   expect(button('Try again')).toBeDefined();
 
   await click(button('Manual install'));

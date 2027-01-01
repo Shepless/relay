@@ -300,7 +300,7 @@ function SurfaceBody({
       )}
       <SurfaceDetails highlights={resolved.highlights} details={resolved.details} />
       <SurfaceActions
-        actions={resolved.actions}
+        actions={resolved.code === 'problem.something_went_wrong' ? resolved.actions.filter(dispatcher.canRun) : resolved.actions}
         dispatch={dispatcher.dispatch}
         canRun={dispatcher.canRun}
         pending={dispatcher.pending}
@@ -406,6 +406,7 @@ type OwnerSurfaceProps = (
   | { readonly failure: unknown; readonly surface?: never }
 ) & SurfaceActionHandlers & {
   readonly variant?: SurfaceVariant;
+  readonly prefix?: string;
   readonly projectId?: string;
   readonly className?: string;
 };
@@ -429,7 +430,11 @@ export function OwnerSurface(props: OwnerSurfaceProps) {
     onRequestChanges,
     onDismiss,
   } = props;
-  const resolved = resolveSurface(props);
+  const surface = resolveSurface(props);
+  const resolved = props.prefix ? {
+    ...surface,
+    title: surface.code === 'problem.something_went_wrong' ? props.prefix : `${props.prefix}: ${surface.title}`,
+  } : surface;
   const style = TONE_STYLE[resolved.tone];
   const dispatcher = useSurfaceAction({
     surface: resolved,

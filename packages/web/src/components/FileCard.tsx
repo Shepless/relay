@@ -4,6 +4,7 @@ import { cn } from '../ui/cn';
 import { formatBytes } from './files-grouping';
 import { fileKindOf, FileViewerModal, KIND_ICON, type FileKind, type FileMeta } from './FileViewerModal';
 import { chatSurface } from './InlineCard';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Icon, Spinner, type IconName } from './relay/Icon';
 import { IconTile } from './relay/Panel';
 
@@ -158,9 +159,7 @@ export function FileCard({ shown, fileUrl }: { readonly shown: string; readonly 
       />
       {nested && <span id={pathId} hidden>{path}</span>}
       {state.status === 'failed' && (
-        <p role="alert" className="border-t border-hairline px-3 py-2 text-xs text-destructive [overflow-wrap:anywhere]">
-          {state.error}
-        </p>
+        <OwnerSurface variant="inline" failure={state.error} />
       )}
       {state.status === 'ready' && <FileViewerModal open={open} onOpenChange={setOpen} path={path} url={url} meta={state.meta} line={line} />}
     </div>

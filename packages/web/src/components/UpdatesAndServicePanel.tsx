@@ -1,7 +1,8 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import type { RenderedSurface, RpcOutput } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { cn } from '../ui/cn';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Callout } from './relay/Extras';
 import { Icon, Spinner } from './relay/Icon';
@@ -28,6 +29,10 @@ const HAIRLINE_ROWS = 'flex flex-col divide-y divide-hairline md:-mx-4';
 
 const version = (value: string): string => `v${value.replace(/^v/, '')}`;
 
+export type ServiceOutcome =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly text: string; readonly surface: RenderedSurface };
+
 interface UpdatesAndServicePanelProps {
   /** Null until the server's view has answered; the registry picker still shows. */
   readonly status: Pick<Status, 'version' | 'updateAvailable' | 'installMode' | 'service' | 'updateInfo'> | null;
@@ -38,7 +43,7 @@ interface UpdatesAndServicePanelProps {
   readonly onCheck: () => void;
   readonly onUpdate: () => void;
   /** How the last Check now or Update ended, said here beside the buttons that asked. */
-  readonly outcome: { readonly ok: boolean; readonly text: string } | null;
+  readonly outcome: ServiceOutcome | null;
   /** The registry connection picker; only an install that pulls an image (Docker, or one that cannot tell) shows it. */
   readonly registry: ReactNode;
 }
@@ -92,13 +97,10 @@ export function UpdatesAndServicePanel({ status, busy, disabled, onCheck, onUpda
   );
 }
 
-function OutcomeLine({ outcome }: { readonly outcome: UpdatesAndServicePanelProps['outcome'] }) {
+export function OutcomeLine({ outcome }: { readonly outcome: ServiceOutcome | null }) {
   if (outcome === null) return null;
-  return (
-    <p role={outcome.ok ? 'status' : 'alert'} className={cn('text-xs', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>
-      {outcome.text}
-    </p>
-  );
+  return outcome.ok ? <p role="status" className="text-sm text-muted-foreground">{outcome.text}</p>
+    : <OwnerSurface variant="inline" prefix={outcome.text} surface={outcome.surface} />;
 }
 
 interface VersionRowProps {
@@ -143,15 +145,15 @@ function UpdateBanner({ status, updating, disabled, onUpdate }: { readonly statu
 }
 
 function UpdateAvailable({ target, current, brew, notesUrl, disabled, onUpdate }: { readonly target: string; readonly current: string; readonly brew: boolean; readonly notesUrl: string | null; readonly disabled: boolean; readonly onUpdate: () => void }) {
-  const [copyFailure, setCopyFailure] = useState<string | null>(null);
+  const [copyFailure, setCopyFailure] = useState<RenderedSurface | null>(null);
   const copy = () => {
     setCopyFailure(null);
     Promise.resolve()
       .then(() => {
-        if (navigator.clipboard === undefined) throw new Error('No clipboard outside a secure context');
+        if (navigator.clipboard === undefined) throw new Error('Open Relay over HTTPS to copy to the clipboard.');
         return navigator.clipboard.writeText(BREW_UPGRADE);
       })
-      .catch((cause: unknown) => setCopyFailure(`Copy failed: ${messageOf(cause)}`));
+      .catch((cause: unknown) => setCopyFailure(describeSurface(cause)));
   };
   return (
     <div className="min-w-0">
@@ -167,7 +169,7 @@ function UpdateAvailable({ target, current, brew, notesUrl, disabled, onUpdate }
           : <Button size="sm" variant="primary" disabled={disabled} onClick={onUpdate}>Update now</Button>}
         aside={!brew && notesUrl !== null ? <a href={notesUrl} target="_blank" rel="noreferrer" className="small inline-flex items-center gap-1 text-primary hover:underline">Release notes<Icon name="external-link" size={12} /></a> : undefined}
       />
-      {copyFailure !== null && <span role="alert" className="mt-2 block text-xs text-destructive">{copyFailure}</span>}
+      {copyFailure !== null && <OwnerSurface variant="inline" prefix="Couldn’t copy the command" surface={copyFailure} />}
     </div>
   );
 }

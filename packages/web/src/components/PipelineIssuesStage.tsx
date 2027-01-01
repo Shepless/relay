@@ -11,7 +11,7 @@ import { Icon } from './relay/Icon';
 import { Skeleton, TextLink } from './relay/Extras';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { Input, Switch } from './relay/Form';
-import { ErrorNote } from './relay/ErrorNote';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { ghHint, useHostTools } from './host-tools';
 import { useDraft, useRemote } from './SettingsPanel';
 import { SettingRow } from './settings/SettingRow';
@@ -107,7 +107,7 @@ function InstantAlerts({ projectId }: { readonly projectId: string }) {
   const [removing, setRemoving] = useState(false);
   const hook = remote.value;
   if (hook === null) {
-    return remote.failed === null ? <Skeleton className="my-2.5 h-9 w-full" /> : <ErrorNote {...remote.failed} />;
+    return remote.failed === null ? <Skeleton className="my-2.5 h-9 w-full" /> : <OwnerSurface variant="inline" {...remote.failed} />;
   }
   if (hook.state === 'off') return null;
   const busy = remote.busy;
@@ -139,7 +139,7 @@ function InstantAlerts({ projectId }: { readonly projectId: string }) {
   return (
     <>
       <SettingRow label="Instant alerts" hint={hint}>{controls}</SettingRow>
-      {remote.failed !== null && <ErrorNote {...remote.failed} />}
+      {remote.failed !== null && <OwnerSurface variant="inline" {...remote.failed} />}
       <ConfirmModal
         open={removing}
         title={`Remove the webhook from ${repo}?`}
@@ -160,7 +160,7 @@ export function WorkSourceFailure({ state }: { readonly state: GithubSettingsSta
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       {binding.value?.problem
         ? <p role="alert" className="small wrap-anywhere text-warning">{binding.value.problem}</p>
-        : state.remote.failed && <ErrorNote {...state.remote.failed} />}
+        : state.remote.failed && <OwnerSurface variant="inline" {...state.remote.failed} />}
       <Button size="sm" disabled={state.remote.busy} onClick={() => void state.retry()}>Try again</Button>
     </div>
   );
@@ -191,7 +191,7 @@ export function WorkSourceRows({ state, repo, report }: { readonly state: Github
         ]} onValueChange={(next) => (next === 'local' || next === 'github') && void save({ workSource: next })} />
       </SettingRow>
       {settings?.workSource === 'github' && <IssueFilters settings={settings} save={save} report={report} />}
-      {settings === null ? <WorkSourceFailure state={state} /> : remote.failed && <ErrorNote {...remote.failed} />}
+      {settings === null ? <WorkSourceFailure state={state} /> : remote.failed && <OwnerSurface variant="inline" {...remote.failed} />}
     </>
   );
 }

@@ -118,7 +118,7 @@ test('a failed install shows its reason inline', async () => {
   pick('GitHub Copilot');
   click('Install & connect');
   await app.answer('global.host.environment', environment(2, null, NONE, { installResults: [{ cli: 'copilot', ok: false, error: 'npm exploded' }] }));
-  expect(text()).toContain('GitHub Copilot: npm exploded');
+  expect(text()).toContain('Couldn’t install GitHub Copilot');
 });
 test('a Registry agent is added, probed and opens the sign-in sheet when it needs one', async () => {
   const app = await ready();
@@ -159,7 +159,7 @@ test('a folder that is not a repository shows the reason and keeps Add & continu
   click('Continue');
   await act(async () => void vi.advanceTimersByTime(300));
   await app.answer('global.projects.browse', { path: '/home/me/nowhere', entries: [] });
-  expect(text()).toContain('No git repository at ~/nowhere.');
+  expect(text()).toContain('The folder isn’t a Git project Relay can use.');
   expect(button('Add & continue').disabled).toBe(true);
 });
 const found = (branch: string | null) => ({ path: '/home/me/app', entries: [], inspection: { path: '/home/me/app', name: 'app', branch, branches: ['main'], envFiles: [], legacyRelay: null } });

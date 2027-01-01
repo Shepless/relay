@@ -1,11 +1,11 @@
 import type { FormEvent, Ref } from 'react';
-import { Button } from './relay/Button';
-import { Callout, TextLink } from './relay/Extras';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { TextLink } from './relay/Extras';
 import { Field, Input } from './relay/Form';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { StatusIcon } from './relay/Status';
 import { StepHeading } from './AddProjectStepStart';
-import type { FolderProblem } from './FolderInspectionCallout';
+import { FolderInspectionCallout, type FolderProblem } from './FolderInspectionCallout';
 import { FolderPicker, joinPath } from './FolderPicker';
 import type { CloneState } from './useStagedClone';
 
@@ -52,10 +52,10 @@ export function LocateStep({ headingRef, formId, onSubmit, draft, onChange, proj
               <Input code placeholder="~/Development/my-app" value={draft.folder} invalid={folderProblem !== null} onChange={(event) => onChange({ folder: event.target.value })} />
             </Field>
             {folderProblem !== null && (
-              <p role="alert" className="m-0 text-xs leading-[18px] text-destructive wrap-anywhere">
-                {folderProblem.message}
+              <>
+                <FolderInspectionCallout inspection={folderProblem} />
                 {folderProblem.notRepository && <> Choose a folder that contains .git, or <TextLink onClick={onStartBlank}>start blank</TextLink> instead.</>}
-              </p>
+              </>
             )}
           </div>
         ) : (
@@ -97,8 +97,6 @@ function CloneFeedback({ clone, folder, canRetry, onRetry }: { readonly clone: C
   }
   if (clone.status !== 'failed') return null;
   return (
-    <div role="alert">
-      <Callout tone="destructive" icon="circle-alert" title="Could not clone this repository" description={clone.message} actions={<Button icon="rotate-cw" disabled={!canRetry} onClick={onRetry}>Try again</Button>} />
-    </div>
+    <OwnerSurface variant="inline" prefix="Could not clone this repository" surface={clone.surface} onRetry={canRetry ? onRetry : undefined} />
   );
 }

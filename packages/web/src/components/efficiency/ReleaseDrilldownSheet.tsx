@@ -1,10 +1,9 @@
 import { isId, sliceStatusOf, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { cn } from '../../ui/cn';
-import { Button } from '../relay/Button';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { Skeleton } from '../relay/Extras';
 import { Icon } from '../relay/Icon';
 import { DrillPage } from '../relay/Mobile';
-import { EmptyState } from '../relay/Panel';
 import { SliceStatusIcon } from '../relay/Status';
 import { DetailHeader, Page } from '../relay/Templates';
 import { useDrilldown } from './drilldown';
@@ -165,13 +164,7 @@ function DesktopRailBody({ read, release, orderedSlices, selectedSliceId, onSele
 }) {
   if (read.error !== null) {
     return (
-      <EmptyState
-        tone="error"
-        icon="circle-alert"
-        title="Couldn't read this release"
-        description={read.error}
-        action={<Button variant="primary" onClick={read.retry}>Try again</Button>}
-      />
+      <OwnerSurface prefix="Couldn't read this release" failure={read.error} onRetry={read.retry} />
     );
   }
   if (release === null) return <RailSkeleton />;
@@ -209,13 +202,7 @@ function PhoneReleaseBody({ read, release, orderedSlices, onSelectSlice }: {
 }) {
   if (read.error !== null) {
     return (
-      <EmptyState
-        tone="error"
-        icon="circle-alert"
-        title="Couldn't read this release"
-        description={read.error}
-        action={<Button variant="primary" onClick={read.retry}>Try again</Button>}
-      />
+      <OwnerSurface prefix="Couldn't read this release" failure={read.error} onRetry={read.retry} />
     );
   }
   if (release === null) return <div className="px-4 pt-2"><RailSkeleton /></div>;

@@ -103,11 +103,11 @@ test('General says why the settings could not be read and reads them again on Re
   await screen.fail('global.settings.get', 'host down');
   const alert = document.querySelector('[role="alert"]');
   expect(alert?.textContent).toContain("Couldn't read settings");
-  expect(alert?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(alert?.textContent).toContain('Something went wrong on Relay’s side.');
   expect(document.querySelector('[aria-busy="true"]')).toBeNull(); // the theme controls work without the settings
   expect(radios('Highlight')).toHaveLength(6);
   expect(chrome() ?? '').toBe('');
-  click('Retry');
+  click('Try again');
   expect(document.querySelector('[role="alert"]')).toBeNull();
   expect(screen.calls('global.settings.get')).toHaveLength(2);
   await screen.answer('global.settings.get', { settings: SETTINGS });
@@ -156,7 +156,7 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
   await screen.fail('global.settings.set', 'too high', 2);
   await screen.fail('global.settings.set', 'no runner', 0);
   expect(percent.value).toBe('40');
-  expect(alerts(region('Defaults'))).toEqual(['Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.', 'Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.']);
+  expect(alerts(region('Defaults'))).toEqual([expect.stringContaining('Not saved'), expect.stringContaining('Not saved')]);
   screen.showTab('notifications'); // the failed saves stay with the settings, which live above the tabs
   expect(chrome()).toBe('Not saved');
   const groups = () => ['Decisions & approvals', 'Releases', 'Blocked work', 'System & access', 'Reminders'].map((group) =>
@@ -180,7 +180,7 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
   expect(button('Question').disabled).toBe(true); // alerts off: the types wait
   await screen.fail('global.settings.set', 'disk full');
   expect(button('Send alerts').getAttribute('aria-checked')).toBe('true');
-  expect(alerts(region('Delivery'))).toEqual(['Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.']);
+  expect(alerts(region('Delivery'))).toEqual([expect.stringContaining('Not saved')]);
 });
 
 test('the Architecture model says what applies while unset, saves and resets a pick, and rolls a failed one back', async () => {
@@ -202,7 +202,7 @@ test('the Architecture model says what applies while unset, saves and resets a p
   expect(pills()).toEqual(unset);
   await screen.fail('global.settings.set', 'offline');
   expect(pills()[0]).toContain('Opus');
-  expect(alerts(architecture())).toEqual(['Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.']);
+  expect(alerts(architecture())).toEqual([expect.stringContaining('Not saved')]);
 });
 
 test('a new effort keeps the saved speed of the same model, and another model does not inherit it', async () => {
@@ -300,7 +300,7 @@ test('Server & Updates takes a backup at once, with its button busy and every Up
   click('Restart server', dialog() as HTMLElement);
   expect(screen.calls('global.server.act')).toEqual([{ action: 'backup' }, { action: 'dockerPrune' }, { action: 'update' }, { action: 'restart' }]);
   await screen.fail('global.server.act', 'updater offline');
-  expect(region('Upkeep')?.querySelector('[role="alert"]')?.textContent).toBe('Restart failed: Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(region('Upkeep')?.querySelector('[role="alert"]')?.textContent).toContain('Restart failed');
 });
 test('an Upkeep action keeps running while its tab is away, and its outcome is there on return', async () => {
   const screen = renderSettings('server', 'upkeep');
@@ -327,7 +327,7 @@ test('the governor\'s partition is tuned in place: a count or Auto saves, re-ask
   await screen.answer('global.settings.set', { ok: true }, 0);
   await screen.fail('global.settings.set', 'refused', 1);
   expect(field('Test slots').value).toBe('3');
-  expect(alerts(region('Resource governor'))).toEqual(['Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.']);
+  expect(alerts(region('Resource governor'))).toEqual([expect.stringContaining('Not saved')]);
 
   const parallel = field('Max parallel slices (per project)');
   expect([parallel.value, parallel.placeholder]).toEqual(['', 'Auto (5)']);
@@ -335,13 +335,13 @@ test('the governor\'s partition is tuned in place: a count or Auto saves, re-ask
   act(() => void parallel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   expect(screen.calls('global.settings.set').at(-1)).toEqual({ changes: { governorMaxParallelSlices: 10 } });
 });
-test('an unreachable server renders a retryable error EmptyState, and Resources renders lease meters, Project load rows without a table, and Media tools', async () => {
+test('an unreachable server renders a retryable error, and Resources renders lease meters, Project load rows without a table, and Media tools', async () => {
   const hostScreen = renderSettings('server', 'resources');
   await hostScreen.endView('server', 'socket closed');
   const alert = document.querySelector('[role="alert"]');
   expect(alert?.textContent).toContain('Host status unavailable');
   const beforeRetry = hostScreen.subscriptions('server').length;
-  click('Retry', alert as HTMLElement);
+  click('Try again', alert as HTMLElement);
   expect(hostScreen.subscriptions('server')).toHaveLength(beforeRetry + 1);
   await hostScreen.show('server', {
     version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,

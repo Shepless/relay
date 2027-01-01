@@ -11,6 +11,7 @@ import { Recommendations } from '../components/efficiency/Recommendations';
 import { ReleaseDrilldownSheet } from '../components/efficiency/ReleaseDrilldownSheet';
 import { ReleaseTrendsSection } from '../components/efficiency/ReleaseTrendsSection';
 import { SliceWaterfallSheet } from '../components/efficiency/SliceWaterfallSheet';
+import { OwnerSurface } from '../components/relay/OwnerSurface';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
 import { EmptyState } from '../components/relay/Panel';
@@ -262,13 +263,7 @@ function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
       <Page gap={6}>
         {loaded.status === 'loading' && <Loading />}
         {loaded.status === 'failed' && (
-          <EmptyState
-            tone="error"
-            icon="circle-alert"
-            title="Couldn't read the efficiency report"
-            description={loaded.error}
-            action={<Button variant="primary" onClick={reload}>Try again</Button>}
-          />
+          <OwnerSurface prefix="Couldn't read the efficiency report" failure={loaded.error} onRetry={reload} />
         )}
         {empty && (
           <EmptyState

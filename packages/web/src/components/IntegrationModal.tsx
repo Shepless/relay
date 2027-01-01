@@ -1,10 +1,11 @@
-import { INTEGRATION_CATALOG, type IntegrationConnection, type RpcInput } from '@relay-v3/contract';
+import { type RenderedSurface, INTEGRATION_CATALOG, type IntegrationConnection, type RpcInput } from '@relay-v3/contract';
 import { useEffect, useRef, useState } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
 import { BrandIcon } from './relay/BrandIcon';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button, IconButton } from './relay/Button';
 import { Field, Input, Select } from './relay/Form';
 import { Icon, Spinner } from './relay/Icon';
@@ -18,7 +19,7 @@ const ADDABLE = INTEGRATION_CATALOG.filter((definition) => !definition.builtIn);
 /** The integration an add starts on. */
 const FIRST_ADDABLE = ADDABLE[0]?.key;
 
-type Outcome = { readonly kind: 'testing' } | { readonly kind: 'passed' | 'failed'; readonly message: string };
+type Outcome = { readonly kind: 'testing' } | { readonly kind: 'passed'; readonly message: string } | { readonly kind: 'failed'; readonly failure: unknown };
 
 
 interface IntegrationModalProps {
@@ -64,7 +65,7 @@ function saveInputOf(connection: IntegrationConnection | null, { config, label, 
 
 /** What a test answered, as the modal says it. */
 const outcomeOf = (result: { readonly ok: boolean; readonly message: string } | undefined): Outcome =>
-  result === undefined ? { kind: 'failed', message: 'The server gave no result' } : { kind: result.ok ? 'passed' : 'failed', message: result.message };
+  result?.ok ? { kind: 'passed', message: result.message } : { kind: 'failed', failure: result?.message ?? '' };
 
 /** The stored token's masked hint; null when none is stored. */
 const savedHintOf = (connection: IntegrationConnection | null): string | null => (connection?.hasSecret === true ? (connection.secretHint ?? '') : null);
@@ -76,7 +77,7 @@ const savedHintOf = (connection: IntegrationConnection | null): string | null =>
 function useSave(connection: IntegrationConnection | null, onClose: () => void) {
   const socket = useTransport();
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<RenderedSurface | null>(null);
   // a save answering after the modal closed must not close the next one opened
   const open = useRef(true);
   useEffect(() => {
@@ -96,7 +97,7 @@ function useSave(connection: IntegrationConnection | null, onClose: () => void) 
       (failure: unknown) => {
         if (!open.current) return;
         setSaving(false);
-        setSaveError(`Not saved: ${messageOf(failure)}`);
+        setSaveError(describeSurface(failure));
       },
     );
   };
@@ -137,7 +138,7 @@ export function IntegrationModal({ connection, focusToken = false, onClose }: In
     setOutcome({ kind: 'testing' });
     socket.call('integrations.connections', testInputOf(connection, draft)).then(
       ({ testResult }) => settle(outcomeOf(testResult)),
-      (failure: unknown) => settle({ kind: 'failed', message: messageOf(failure) }),
+      (failure: unknown) => settle({ kind: 'failed', failure }),
     );
   };
   const title = connection === null ? 'Add integration' : `Edit ${connection.label}`;
@@ -156,7 +157,7 @@ export function IntegrationModal({ connection, focusToken = false, onClose }: In
         </Field>
         <TokenField token={token} saved={savedHintOf(connection)} cleared={clearToken} autoFocus={focusToken} onChange={typeToken} onClear={edit(setClearToken)} />
         <TestOutcome outcome={outcome} host={draft.config.registry} />
-        {saveError !== null && <div role="alert"><Text variant="small" as="p" className="break-words text-destructive">{saveError}</Text></div>}
+        {saveError !== null && <OwnerSurface variant="inline" prefix="Not saved" surface={saveError} />}
       </Column>
       <Footer draft={draft} adding={connection === null} testing={outcome?.kind === 'testing'} saving={saving} onTest={test} onCancel={onClose} onSave={() => save(draft, outcome?.kind === 'passed')} />
     </Modal>
@@ -264,12 +265,13 @@ function TokenField({ token, saved, cleared, autoFocus, onChange, onClear }: Tok
 /** What the last Test said, inline; before any test, what Test does. */
 function TestOutcome({ outcome, host }: { readonly outcome: Outcome | null; readonly host: string }) {
   if (outcome === null) return <Text variant="small" muted as="p">Test checks the host, username and token against the registry without saving.</Text>;
-  const tone = { testing: 'bg-secondary text-muted-foreground', passed: 'bg-success/12 text-success', failed: 'bg-destructive/12 text-destructive' }[outcome.kind];
+  if (outcome.kind === 'failed') return <OwnerSurface variant="inline" prefix="Connection test failed" failure={outcome.failure} />;
+  const tone = { testing: 'bg-secondary text-muted-foreground', passed: 'bg-success/12 text-success' }[outcome.kind];
   return (
-    <p role={outcome.kind === 'failed' ? 'alert' : 'status'} aria-live="polite" className={cn('small m-0 flex items-start gap-2 rounded-md px-2.5 py-2 break-words', tone)}>
+    <p role="status" aria-live="polite" className={cn('small m-0 flex items-start gap-2 rounded-md px-2.5 py-2 break-words', tone)}>
       {outcome.kind === 'testing'
         ? <Spinner size={14} className="mt-0.5" />
-        : <Icon name={outcome.kind === 'passed' ? 'circle-check' : 'circle-alert'} size={14} className="mt-0.5" />}
+        : <Icon name="circle-check" size={14} className="mt-0.5" />}
       <span className="min-w-0">{outcome.kind === 'testing' ? `Contacting ${host}…` : outcome.message}</span>
     </p>
   );

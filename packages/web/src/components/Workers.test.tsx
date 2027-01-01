@@ -138,7 +138,7 @@ test('the fleet header counts machines and jobs, and its attention button jumps 
   await click(button('Update'));
   expect(document.querySelector('[role="alert"]')).toBeNull();
   await screen.answer({ ...STATE, workers: [worker('00000000-0000-4000-8000-000000000002', 'stale', { capabilities: capabilitiesBehind })], updateResult: { workerId: '00000000-0000-4000-8000-000000000002', ok: false, error: 'disk full' } });
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Update failed: disk full');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Update failed');
 
   await act(async () => vi.advanceTimersByTimeAsync(5000));
   await screen.answer({ ...STATE, workers: [worker('00000000-0000-4000-8000-000000000003', 'flaky', { reliability: { overruledSlices: 3, lastSeenAt: 1 } })] });
@@ -231,7 +231,7 @@ test('a missing AI tool is installed from the card where Relay can, and offers s
   expect(screen.inputs().at(-1)).toEqual({ op: 'installTool', workerId: BOX, tool: 'claude' });
   expect((named('Install Codex on box') as HTMLButtonElement).disabled).toBe(true);
   await screen.answer({ ...reporting([]), installResult: { workerId: BOX, tool: 'claude', ok: false, error: 'npm failed' } });
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('npm failed');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t install Claude');
 
   await click(named('Install Claude on box'));
   expect(document.querySelector('[role="alert"]')).toBeNull();
@@ -272,7 +272,10 @@ test('everything missing is installed with one click where the worker can, showi
     ...reporting(all.slice(0, -1)),
     provisionResult: { workerId: BOX, ok: false, results: [{ tool: 'git', status: 'already_ready', error: null }, { tool: 'agy', status: 'failed', error: 'download refused' }] },
   });
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Could not install Gemini: download refused');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t install Gemini');
+  expect(detail('box').textContent).not.toContain('download refused');
+  await click(button('Technical details'));
+  expect(detail('box').textContent).toContain('download refused');
   expect(detail('box').textContent).not.toContain('Installing tools…');
 
   await click(button('Install all missing'));
@@ -455,7 +458,7 @@ test('leftover admin rights show only when a machine has them, the main computer
   await click(button('Remove admin rights'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'dropAdmin', workerId: BOX });
   await screen.answer({ ...reporting('relay_rule'), adminResult: { workerId: BOX, ok: false, error: 'sudo refused', admin: 'relay_rule' } });
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('sudo refused');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t remove admin rights');
   await click(button('Remove admin rights'));
   await screen.answer({ ...reporting('none'), adminResult: { workerId: BOX, ok: true, error: null, admin: 'none' } });
   expect(named('Admin rights')).toBeNull();

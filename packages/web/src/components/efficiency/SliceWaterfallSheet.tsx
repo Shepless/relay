@@ -5,11 +5,11 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../ui/co
 import { AgentTranscriptSlideOver } from '../AgentTranscriptSlideOver';
 import { compactTokens } from '../format-tokens';
 import { Badge } from '../relay/Badge';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { Select } from '../relay/Form';
 import { DrillPage } from '../relay/Mobile';
-import { EmptyState } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { SliceStatusBadge, WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
 import { DetailHeader, Page } from '../relay/Templates';
@@ -374,13 +374,7 @@ function SliceBody({ read, runId, onChooseRun, onTranscript, embedded }: {
 }) {
   if (read.error !== null) {
     return (
-      <EmptyState
-        tone="error"
-        icon="circle-alert"
-        title="Couldn't read this slice"
-        description={read.error}
-        action={<Button variant="primary" onClick={read.retry}>Try again</Button>}
-      />
+      <OwnerSurface prefix="Couldn't read this slice" failure={read.error} onRetry={read.retry} />
     );
   }
   if (read.value === null) return <WaterfallSkeleton embedded={embedded} />;

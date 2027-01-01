@@ -6,6 +6,7 @@ import { GITHUB_REACTIONS, moveKey, pullOfAlert, refreshMessages, type InboxActi
 import { answersInline, InlineAnswer, inlineCardIdOf } from './inbox-item-parts';
 import { backAt, inboxKey, INBOX_FILTERS, inboxType } from './inbox-model';
 import { Monogram } from './relay/Badge';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button, IconButton } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { Select } from './relay/Form';
@@ -296,9 +297,10 @@ function Reactions({ row, actions }: { readonly row: InboxRowData; readonly acti
   const recovery = actions.recovery(row, row.item);
   if (recovery) {
     const { state, message, refresh } = recovery;
+    if (state === 'failed') return <OwnerSurface variant="inline" prefix="Couldn’t refresh the Inbox" surface={{ code: 'problem.relay_unreachable' }} onRetry={refresh} />;
     return (
       <>
-        <p role={state === 'failed' ? 'alert' : 'status'} className="basis-full">{state === 'stale' ? message : refreshMessages[state]}</p>
+        <p role="status" className="basis-full">{state === 'stale' ? message : refreshMessages[state]}</p>
         <Button size="sm" icon="rotate-cw" loading={state === 'reading'} onClick={refresh}>Refresh</Button>
       </>
     );

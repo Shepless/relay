@@ -1,5 +1,6 @@
+import type { RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import type { Change, State } from './model';
 
@@ -12,12 +13,12 @@ const SETUP_POLL_MS = 1000;
 export function useWorkers() {
   const socket = useTransport();
   const [state, setState] = useState<State | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<RenderedSurface | null>(null);
+  const [failure, setFailure] = useState<RenderedSurface | null>(null);
   const refresh = useCallback(
     () => socket.call('global.workers', { op: 'list' }).then(
       (next) => { setState(next); setLoadError(null); },
-      (error: unknown) => setLoadError(messageOf(error)),
+      (error: unknown) => setLoadError(describeSurface(error)),
     ),
     [socket],
   );
@@ -35,7 +36,7 @@ export function useWorkers() {
   const change = useCallback(
     (input: Change) => {
       setFailure(null);
-      void socket.call('global.workers', input).then(setState, (error: unknown) => setFailure(`Not saved: ${messageOf(error)}`));
+      void socket.call('global.workers', input).then(setState, (error: unknown) => setFailure(describeSurface(error)));
     },
     [socket],
   );

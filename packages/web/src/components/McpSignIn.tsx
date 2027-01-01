@@ -1,7 +1,8 @@
-import type { McpServer } from '@relay-v3/contract';
+import type { RenderedSurface, McpServer } from '@relay-v3/contract';
 import { useState } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Input } from './relay/Form';
 import { Column, Row, Text } from './relay/Layout';
@@ -16,7 +17,7 @@ export const oauthFailed = (server: McpServer) => server.authMode === 'oauth' &&
 export function SignIn({ server }: { readonly server: McpServer }) {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const [blockedUrl, setBlockedUrl] = useState<string | null>(null);
   const [pasted, setPasted] = useState('');
   const reconnect = oauthFailed(server);
@@ -35,7 +36,7 @@ export function SignIn({ server }: { readonly server: McpServer }) {
       },
     ).catch((failure: unknown) => {
       tab?.close();
-      setError(`Sign-in failed: ${messageOf(failure)}`);
+      setError(describeSurface(failure));
     }).finally(() => setBusy(false));
   };
   const finish = () => {
@@ -43,7 +44,7 @@ export function SignIn({ server }: { readonly server: McpServer }) {
     setError(null);
     socket.call('integrations.mcp', { op: 'oauthFinish', id: server.id, callbackUrl: pasted.trim() })
       .then(() => { setBlockedUrl(null); setPasted(''); })
-      .catch((failure: unknown) => setError(`Sign-in failed: ${messageOf(failure)}`))
+      .catch((failure: unknown) => setError(describeSurface(failure)))
       .finally(() => setBusy(false));
   };
   return (
@@ -58,7 +59,7 @@ export function SignIn({ server }: { readonly server: McpServer }) {
           </Row>
         </Column>
       )}
-      {error !== null && <Text variant="small" as="p" className="w-full break-words text-destructive"><span role="alert">{error}</span></Text>}
+      {error !== null && <OwnerSurface variant="inline" prefix="Sign-in failed" surface={error} />}
     </>
   );
 }

@@ -6,14 +6,12 @@ import { ConnectionStatus } from './McpCard';
 import { InstantAlertsRow, PrAlertsRow, useGithubSettings } from './PipelineIssuesStage';
 import { PipelinePreviewStage } from './PipelinePreviewStage';
 import { PipelinePublishStage } from './PipelinePublishStage';
-import { Button } from './relay/Button';
 import { Callout, Skeleton } from './relay/Extras';
 import { Input, Switch } from './relay/Form';
-import { EmptyState } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { ghHint, useHostTools } from './host-tools';
 import { filled, useDraft, useRemote } from './SettingsPanel';
-import { ErrorNote } from './relay/ErrorNote';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { SaveBar } from './settings/SaveBar';
 import { SettingGroup } from './settings/SettingGroup';
 import { SettingRow } from './settings/SettingRow';
@@ -47,10 +45,10 @@ export function ProjectPipelinePanel({ projectId }: { readonly projectId: string
   return (
     <>
       <SettingGroup title="Code" actions={saved ? <span role="status" className="text-xs text-muted-foreground">Saved</span> : null}>
-        {answer === null ? <ReadingRow error={remote.error} onRetry={() => void remote.run(read, 'Could not read')} /> : (
+        {answer === null ? <ReadingRow failed={remote.failed} onRetry={() => void remote.run(read, 'Could not read')} /> : (
           <CodeAndPrs projectId={projectId} answer={answer} target={target} busy={remote.busy} set={set} alerts={github} report={bar.report} />
         )}
-        {answer !== null && remote.failed !== null && <ErrorNote {...remote.failed} />}
+        {answer !== null && remote.failed !== null && <OwnerSurface variant="inline" {...remote.failed} />}
       </SettingGroup>
       <PipelinePublishStage projectId={projectId} target={target} policy={answer?.settings.releasePolicy ?? 'manual'} ready={answer !== null} busy={remote.busy} set={set} report={bar.report} />
       <PipelinePreviewStage projectId={projectId} report={bar.report} />
@@ -60,16 +58,10 @@ export function ProjectPipelinePanel({ projectId }: { readonly projectId: string
 }
 
 /** The release settings before they are read: a skeleton, or why they could not be and a way to retry. */
-function ReadingRow({ error, onRetry }: { readonly error: string | null; readonly onRetry: () => void }) {
-  if (error === null) return <Skeleton className="my-2.5 h-24 w-full" />;
+function ReadingRow({ failed, onRetry }: { readonly failed: ReturnType<typeof useRemote>['failed']; readonly onRetry: () => void }) {
+  if (failed === null) return <Skeleton className="my-2.5 h-24 w-full" />;
   return (
-    <EmptyState
-      size="panel"
-      tone="error"
-      icon="circle-alert"
-      description={error}
-      action={<Button size="sm" icon="rotate-cw" onClick={onRetry}>Try again</Button>}
-    />
+    <OwnerSurface {...failed} onRetry={onRetry} />
   );
 }
 

@@ -1,8 +1,9 @@
-import type { SessionId } from '@relay-v3/contract';
+import type { RenderedSurface, SessionId } from '@relay-v3/contract';
 import { useState } from 'react';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { Modal, ConfirmModal } from '../../ui/modal';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { Button } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { handOffWords, type HandOffTarget } from './worktree-state';
@@ -26,7 +27,7 @@ export function HandOffModal({ projectId, sessionId, facts, target, onClose, onD
   const socket = useTransport();
   const words = handOffWords(target);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const handOff = async () => {
     setBusy(true);
     setError(null);
@@ -34,7 +35,7 @@ export function HandOffModal({ projectId, sessionId, facts, target, onClose, onD
       await socket.call('git.workspace', { op: 'handOff', sessionId }, projectId);
       onDone();
     } catch (failure) {
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
       setBusy(false);
     }
   };
@@ -55,7 +56,7 @@ export function HandOffModal({ projectId, sessionId, facts, target, onClose, onD
             <li key={title} className="flex gap-2 text-sm"><span className="tabular-nums text-muted-foreground">{index + 1}.</span><span><b className="font-medium">{title}</b><span className="block text-muted-foreground">{note}</span></span></li>
           ))}
         </ol>
-        {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
+        {error !== null && <OwnerSurface variant="inline" surface={error} />}
       </div>
     </Modal>
   );
@@ -72,19 +73,19 @@ interface DiscardProps {
 /** Asks before throwing a worktree away: its branch and changes go, main is untouched. */
 export function DiscardConfirm({ projectId, sessionId, files, onClose, onDone }: DiscardProps) {
   const socket = useTransport();
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const discard = async () => {
     setError(null);
     try {
       await socket.call('git.workspace', { op: 'discard', sessionId }, projectId);
       onDone();
     } catch (failure) {
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     }
   };
   const lost = files > 0 ? `This deletes the branch and its changes to ${files} ${files === 1 ? 'file' : 'files'}. ` : 'This deletes the branch. ';
   return (
     <ConfirmModal open title="Discard this worktree?" action="Discard worktree" onCancel={onClose} onConfirm={() => void discard()}
-      message={<><p>{lost}You can&apos;t undo it. Main isn&apos;t affected.</p>{error !== null && <p role="alert" className="small mt-2 text-destructive">{error}</p>}</>} />
+      message={<><p>{lost}You can&apos;t undo it. Main isn&apos;t affected.</p>{error !== null && <OwnerSurface variant="inline" surface={error} />}</>} />
   );
 }

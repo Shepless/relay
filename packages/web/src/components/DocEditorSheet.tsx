@@ -1,17 +1,17 @@
-import { isId } from '@relay-v3/contract';
+import { type RenderedSurface, isId } from '@relay-v3/contract';
 import { useState } from 'react';
 import { useMediaQuery, BELOW_MD } from '../ui/use-media-query';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { ConfirmModal } from '../ui/modal';
 import { ChatMarkdown } from './ChatMarkdown';
 import { AttachFilesDialog, DeleteFilesDialog } from './FileAttachDialog';
 import type { ProjectFile } from './files-grouping';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Chip, Skeleton } from './relay/Extras';
 import { Field, Input, Switch, Textarea } from './relay/Form';
 import { Text } from './relay/Layout';
-import { EmptyState } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { Sheet } from './relay/Templates';
 import { useRemote } from './SettingsPanel';
@@ -65,17 +65,10 @@ function ExistingDoc({ projectId, file, onClose, onChanged }: DocEditorSheetProp
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className={DOC_CHROME} title={<Text variant="code" truncate>{file.name}</Text>}>
       <div className="flex flex-col gap-3 p-4 md:px-6">
-        {doc.error === null
+        {doc.failed === null
           ? <div role="status" aria-label="Reading the doc" className="flex flex-col gap-2"><Skeleton className="h-8" /><Skeleton className="h-8" /><Skeleton className="h-40" /></div>
           : (
-            <EmptyState
-              size="panel"
-              tone="error"
-              icon="circle-alert"
-              title="Couldn't load doc"
-              description={doc.error}
-              action={<Button size="sm" icon="rotate-cw" onClick={() => void doc.run(read, 'Could not read')}>Retry</Button>}
-            />
+            <OwnerSurface prefix="Couldn't load doc" failure={doc.failed.failure} onRetry={() => void doc.run(read, 'Could not read')} />
           )}
       </div>
     </Sheet>
@@ -93,7 +86,7 @@ function DocForm({ projectId, file, initial, onClose, onChanged }: DocFormProps)
   const phone = useMediaQuery(BELOW_MD);
   const [draft, setDraft] = useState(initial);
   const [asking, setAsking] = useState<Asking>(null);
-  const [saving, setSaving] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
+  const [saving, setSaving] = useState<{ readonly busy: boolean; readonly error: RenderedSurface | null }>({ busy: false, error: null });
   const change = (fields: Partial<DocFields>) => setDraft((now) => ({ ...now, ...fields }));
   const dirty = (Object.keys(initial) as (keyof DocFields)[]).some((key) => draft[key] !== initial[key]);
   const requestClose = () => (dirty ? setAsking('discard') : onClose());
@@ -102,7 +95,7 @@ function DocForm({ projectId, file, initial, onClose, onChanged }: DocFormProps)
     setSaving({ busy: true, error: null });
     socket.call('files.saveDoc', { ...(file === null ? {} : { path: file.path }), title: draft.title.trim(), summary: draft.summary.trim(), alwaysInclude: draft.alwaysInclude, body: draft.body }, projectId).then(
       () => { onChanged(); onClose(); },
-      (error: unknown) => setSaving({ busy: false, error: `Not saved: ${messageOf(error)}` }),
+      (error: unknown) => setSaving({ busy: false, error: describeSurface(error) }),
     );
   };
 
@@ -137,7 +130,7 @@ function DocForm({ projectId, file, initial, onClose, onChanged }: DocFormProps)
           </div>
           <Attached projectId={projectId} file={file} onChanged={onChanged} onAttach={() => setAsking('attach')} />
           <BodyField body={draft.body} onChange={(body) => change({ body })} />
-          {saving.error !== null && <p role="alert" className="small m-0 break-words text-destructive">{saving.error}</p>}
+          {saving.error !== null && <OwnerSurface variant="inline" prefix="Not saved" surface={saving.error} />}
         </div>
       </Sheet>
       <DocDialogs asking={asking} projectId={projectId} file={file} onClose={onClose} onChanged={onChanged} onDone={() => setAsking(null)} />
@@ -203,16 +196,16 @@ interface AttachedProps {
 function Attached({ projectId, file, onChanged, onAttach }: AttachedProps) {
   const socket = useTransport();
   const [detaching, setDetaching] = useState<ReadonlySet<string>>(new Set());
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const detach = (path: string, each: Attachment) => {
     const label = each.code ?? each.title;
     const target = each.target === 'milestone' && isId('milestone', each.id) ? { target: 'milestone', milestoneId: each.id } as const
       : each.target === 'slice' && isId('slice', each.id) ? { target: 'slice', sliceId: each.id } as const : null;
-    if (target === null) return setError(`Couldn't detach ${label}: it is not a milestone or slice of this project.`);
+    if (target === null) return setError(describeSurface(`Couldn't detach ${label}: it is not a milestone or slice of this project.`));
     setError(null);
     setDetaching((now) => new Set(now).add(each.id));
     socket.call('roadmap.detach', { ...target, path }, projectId)
-      .then(onChanged, (failure: unknown) => setError(`Couldn't detach ${label}: ${messageOf(failure)}`))
+      .then(onChanged, (failure: unknown) => setError(describeSurface(failure)))
       .finally(() => setDetaching((now) => { const next = new Set(now); next.delete(each.id); return next; }));
   };
   return (
@@ -233,7 +226,7 @@ function Attached({ projectId, file, onChanged, onAttach }: AttachedProps) {
           <Button size="sm" variant="ghost" icon="paperclip" onClick={onAttach}>Attach to…</Button>
         </div>
       )}
-      {error !== null && <p role="alert" className="small m-0 break-words text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" prefix="Couldn’t detach the document" surface={error} />}
     </div>
   );
 }

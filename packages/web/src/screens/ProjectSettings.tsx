@@ -18,7 +18,7 @@ import { Page } from '../components/relay/Templates';
 import { Skeleton } from '../components/relay/Extras';
 import { Text } from '../components/relay/Layout';
 import { useDraft, useRemote } from '../components/SettingsPanel';
-import { ErrorNote } from '../components/relay/ErrorNote';
+import { OwnerSurface } from '../components/relay/OwnerSurface';
 import { ProjectSetupTab } from '../components/settings/ProjectSetupTab';
 import { SaveBar } from '../components/settings/SaveBar';
 import { SettingGroup } from '../components/settings/SettingGroup';
@@ -163,7 +163,7 @@ function ArchitectureGroup({ projectId }: { readonly projectId: string }) {
           <Switch aria-label="Review after milestones" checked={head.afterMilestone} disabled={architecture.busy} onCheckedChange={(afterMilestone) => save(true, afterMilestone)} />
         </SettingRow>
       )}
-      {architecture.failed !== null && <ErrorNote {...architecture.failed} />}
+      {architecture.failed !== null && <OwnerSurface variant="inline" {...architecture.failed} />}
     </SettingGroup>
   );
 }
@@ -178,7 +178,7 @@ function FilesGroup({ projectId }: { readonly projectId: string }) {
           ? (retention.busy ? <Skeleton className="h-8 w-36" /> : null)
           : <RetentionSelect projectId={projectId} days={retention.value.retentionDays} offLabel="Off" onSaved={(retentionDays) => void retention.run(() => Promise.resolve({ retentionDays }))} />}
       </SettingRow>
-      {retention.failed !== null && <ErrorNote {...retention.failed} />}
+      {retention.failed !== null && <OwnerSurface variant="inline" {...retention.failed} />}
     </SettingGroup>
   );
 }
@@ -340,7 +340,7 @@ function Backups({ projectId }: { readonly projectId: string }) {
             ))}
           </div>
         )}
-        {backups.failed !== null && <ErrorNote {...backups.failed} />}
+        {backups.failed !== null && <OwnerSurface variant="inline" {...backups.failed} />}
       </SettingGroup>
       <ConfirmModal
         open={restoring !== null}
@@ -391,7 +391,7 @@ function ProjectStandards({ projectId }: { readonly projectId: string }) {
 
   return (
     <>
-      {failed && <div><ErrorNote {...failed} /><Button size="sm" onClick={retry}>Retry</Button></div>}
+      {failed && <div><OwnerSurface variant="inline" {...failed} /><Button size="sm" onClick={retry}>Retry</Button></div>}
       {host.value && project.value ? (
         <StandardsEditor inherited={host.value.rows} saved={project.value} disabled={!online} onSave={async input => {
           try {
@@ -421,7 +421,7 @@ function ProjectOwners({ projectId }: { readonly projectId: string }) {
   const { draft: handoff, clear } = useOwnerDraft(projectId, useLocation().params.get('protect'));
 
   return <>
-    {owners.failed && <div><ErrorNote {...owners.failed} /><Button size="sm" onClick={reload}>Retry</Button></div>}
+    {owners.failed && <div><OwnerSurface variant="inline" {...owners.failed} /><Button size="sm" onClick={reload}>Retry</Button></div>}
     {owners.value ? <OwnerList saved={owners.value} disabled={!online} handoff={handoff} onHandoffDone={clear}
       onDraft={async () => {
         const result = await call({ op: 'draftOwners' });

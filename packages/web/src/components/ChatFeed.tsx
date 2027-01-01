@@ -27,6 +27,7 @@ import { ReplyFooter } from './ReplyFooter';
 import { SendToProjectButton, useSendTargets, type SendTargets } from './SendToProject';
 import { PlaybookRunCard, type PlaybookActions } from './PlaybookRunCard';
 import { Badge } from './relay/Badge';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { IconButton, Button } from './relay/Button';
 import { Icon, Spinner, type IconName } from './relay/Icon';
 import { StatusDot } from './relay/Status';
@@ -381,12 +382,12 @@ function OpenedFileViewer({ file, onClose }: { readonly file: OpenedFile; readon
   const state = useFileMeta(url);
   if (state.status === 'failed') {
     return (
-      <p role="alert" className="caption mx-auto w-full max-w-[44rem] px-4 pb-2 text-destructive md:px-6">
-        {file.path}: {state.error}{' '}
+      <div className="caption mx-auto w-full max-w-[44rem] px-4 pb-2 md:px-6">
+        <OwnerSurface variant="inline" failure={state.error} />
         <button type="button" onClick={onClose} className="underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-primary">
           Dismiss
         </button>
-      </p>
+      </div>
     );
   }
   if (state.status === 'loading') return null;

@@ -1,11 +1,12 @@
 import {
-  EFFORTS, INBOX_GROUP_LABELS, INBOX_GROUPS, INBOX_TYPES, type InboxAlertKey, type InboxGroup, type RpcInput, type RpcOutput,
+  type RenderedSurface, EFFORTS, INBOX_GROUP_LABELS, INBOX_GROUPS, INBOX_TYPES, type InboxAlertKey, type InboxGroup, type RpcInput, type RpcOutput,
 } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_ROUTE, useProviders } from '../components/lead-chat-state';
 import { HostAccessPanel } from '../components/HostAccessPanel';
-import { UpdatesAndServicePanel } from '../components/UpdatesAndServicePanel';
+import { OutcomeLine, UpdatesAndServicePanel, type ServiceOutcome } from '../components/UpdatesAndServicePanel';
 import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
+import { OwnerSurface } from '../components/relay/OwnerSurface';
 import { Button, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
 import { Input, Progress, Select, Switch } from '../components/relay/Form';
@@ -24,7 +25,7 @@ import { cn } from '../ui/cn';
 import { ConfirmModal } from '../ui/modal';
 import { Slider } from '../ui/slider';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 
 type Settings = RpcOutput<'global.settings.get'>['settings'];
 type Changes = RpcInput<'global.settings.set'>['changes'];
@@ -101,21 +102,14 @@ function SavedStatus({ settings }: { readonly settings: SettingsState }) {
   );
 }
 
-function SettingsLoadError({ message, onRetry }: { readonly message: string; readonly onRetry: () => void }) {
+function SettingsLoadError({ message, onRetry }: { readonly message: RenderedSurface; readonly onRetry: () => void }) {
   return (
-    <EmptyState
-      tone="error"
-      size="panel"
-      icon="circle-alert"
-      title="Couldn't read settings"
-      description={message}
-      action={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>}
-    />
+    <OwnerSurface prefix="Couldn't read settings" surface={message} onRetry={onRetry} />
   );
 }
 
 /** A row's description: why its last save failed, else its hint. */
-const described = (hint: string | undefined, error: string | null): ReactNode => (error === null ? hint : <span role="alert" className="text-destructive">{error}</span>);
+const described = (hint: string | undefined, error: RenderedSurface | null): ReactNode => (error === null ? hint : <OwnerSurface prefix="Not saved" variant="inline" surface={error} />);
 
 /** A grey bar where a control will be once its value is read. */
 const Pending = () => <Skeleton className="h-6 w-32" />;
@@ -163,13 +157,13 @@ function FlatSettingRow({ icon, label, description, control, inline, className }
           <span className="flex w-5 shrink-0 justify-center text-muted-foreground"><Icon name={icon} size={16} /></span>
           <div className="flex min-w-0 flex-1 flex-col">
             <span className="label">{label}</span>
-            {description ? <span className="small text-muted-foreground">{description}</span> : null}
+            {description ? <div className="small text-muted-foreground">{description}</div> : null}
           </div>
         </div>
       ) : (
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="label">{label}</span>
-          {description ? <span className="small text-muted-foreground">{description}</span> : null}
+          {description ? <div className="small text-muted-foreground">{description}</div> : null}
         </div>
       )}
       <div className={cn('flex min-w-0 items-center gap-2 md:shrink-0', icon && !inline && 'max-md:pl-8', inline && 'shrink-0')}>{control}</div>
@@ -194,9 +188,9 @@ const Reading = ({ rows = 2 }: { readonly rows?: number }) => (
 
 interface SettingsState {
   readonly settings: Settings | null;
-  readonly loadError: string | null;
+  readonly loadError: RenderedSurface | null;
   /** Each field whose last save failed, and why; its row says so. */
-  readonly failures: Readonly<Partial<Record<keyof Changes, string | undefined>>>;
+  readonly failures: Readonly<Partial<Record<keyof Changes, RenderedSurface | undefined>>>;
   /** Settles once the save is confirmed or rolled back (never rejects: a failure shows on its row). */
   readonly save: (changes: Changes) => Promise<void>;
   /** Reads the settings again after a failed read. */
@@ -210,7 +204,7 @@ interface SettingsState {
 function useSettings(): SettingsState {
   const socket = useTransport();
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<RenderedSurface | null>(null);
   const [failures, setFailures] = useState<SettingsState['failures']>({});
   const [attempt, setAttempt] = useState(0);
   /** What the server is known to hold: its answer to `get`, then each field's newest confirmed save. */
@@ -220,7 +214,7 @@ function useSettings(): SettingsState {
   useEffect(() => {
     let live = true;
     const loaded = (answer: Settings) => live && setSettings((confirmed.current = answer));
-    socket.call('global.settings.get', {}).then((answer) => loaded(answer.settings), (error: unknown) => live && setLoadError(messageOf(error)));
+    socket.call('global.settings.get', {}).then((answer) => loaded(answer.settings), (error: unknown) => live && setLoadError(describeSurface(error)));
     return () => void (live = false);
   }, [socket, attempt]);
   const retry = useCallback(() => {
@@ -241,7 +235,7 @@ function useSettings(): SettingsState {
       }).then(() => {
         if (seq <= (confirmedSeq.current[field] ?? 0) || confirmed.current === null) return;
         [confirmedSeq.current[field], confirmed.current] = [seq, { ...confirmed.current, ...changes }];
-      }, (error: unknown) => void (latest() && setFailures((current) => ({ ...current, [field]: `Not saved: ${messageOf(error)}` }))));
+      }, (error: unknown) => void (latest() && setFailures((current) => ({ ...current, [field]: describeSurface(error) }))));
     },
     [socket],
   );
@@ -267,7 +261,7 @@ function HostStandards() {
   const reload = () => void run(read, 'Could not read');
   return (
     <>
-      {failed && <SettingsLoadError message={messageOf(failed.failure)} onRetry={reload} />}
+      {failed && <SettingsLoadError message={describeSurface(failed.failure)} onRetry={reload} />}
       {value ? (
         <StandardsEditor saved={value} onSave={async (input) => {
           try {
@@ -396,7 +390,7 @@ function Notifications({ settings: state }: { readonly settings: SettingsState }
           <FlatSettingRow label="This browser" control={<BrowserPush />} />
         </div>
       </FlatGroup>
-      {eventsError !== null && <p role="alert" className="text-sm text-destructive">{eventsError}</p>}
+      {eventsError !== null && <OwnerSurface variant="inline" surface={eventsError} />}
       {state.settings === null ? (state.loadError === null && <Reading rows={4} />) : (
         <>
           {INBOX_GROUPS.map((group) => <AlertGroup key={group} group={group} state={state} />)}
@@ -474,7 +468,7 @@ async function pushRegistration(): Promise<ServiceWorkerRegistration | null> {
 function BrowserPush() {
   const [state, setState] = useState<PushState>({ kind: 'checking' });
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const [subjectWarning, setSubjectWarning] = useState(false);
   useEffect(() => {
     let live = true;
@@ -491,7 +485,7 @@ function BrowserPush() {
     })().catch((failure: unknown) => {
       if (!live) return;
       setState({ kind: 'unavailable' });
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     });
     return () => void (live = false);
   }, []);
@@ -499,7 +493,7 @@ function BrowserPush() {
     setBusy(true);
     setError(null);
     work()
-      .then((next) => next !== null && setState(next), (failure: unknown) => setError(messageOf(failure)))
+      .then((next) => next !== null && setState(next), (failure: unknown) => setError(describeSurface(failure)))
       .finally(() => setBusy(false));
   };
   const subscribe = () =>
@@ -547,7 +541,7 @@ function BrowserPush() {
         </>
       )}
       {error !== null && (
-        <p role="alert" className="basis-full text-sm text-destructive">{error}</p>
+        <OwnerSurface variant="inline" surface={error} />
       )}
       {subjectWarning && (
         <div role="note" className="mt-1 flex basis-full items-start gap-2.5 rounded-md bg-warning/10 px-3 py-2.5 text-xs leading-[18px]">
@@ -574,11 +568,7 @@ function useServerStatus(): { readonly status: ServerStatus | 'loading' | 'unrea
 
 const isUpdateAction = (action: ServerAction | null): action is 'checkUpdates' | 'update' => action === 'checkUpdates' || action === 'update';
 
-interface ActionOutcome {
-  readonly action: ServerAction;
-  readonly ok: boolean;
-  readonly text: string;
-}
+type ActionOutcome = ServiceOutcome & { readonly action: ServerAction };
 
 interface ServerActions {
   readonly confirming: keyof typeof CONFIRM | null;
@@ -607,7 +597,7 @@ function useServerActions(): ServerActions {
       .call('global.server.act', { action })
       .then(
         () => setOutcome({ action, ok: true, text: OUTCOME[action].done }),
-        (error: unknown) => setOutcome({ action, ok: false, text: `${OUTCOME[action].name} failed: ${messageOf(error)}` }),
+        (error: unknown) => setOutcome({ action, ok: false, text: `${OUTCOME[action].name} failed`, surface: describeSurface(error) }),
       )
       .finally(() => setBusy(null));
   };
@@ -636,14 +626,7 @@ function Server({ tab, settings }: { readonly tab: string; readonly settings: Se
 
 function HostUnreachable({ onRetry }: { readonly onRetry: () => void }) {
   return (
-    <EmptyState
-      tone="error"
-      size="page"
-      icon="circle-alert"
-      title="Host status unavailable"
-      description="Could not read live status from the server."
-      action={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>}
-    />
+    <OwnerSurface prefix="Host status unavailable" surface={{ code: 'problem.relay_unreachable' }} onRetry={onRetry} />
   );
 }
 
@@ -663,7 +646,7 @@ function Resources({ status, settings, onRetry }: { readonly status: ServerStatu
 
 /** Backup, Docker clean-up and restart; the buttons stack at full width on a phone. */
 function UpkeepPanel({ idle, busy, outcome, onBackup, onAsk }: {
-  readonly idle: boolean; readonly busy: ServerAction | null; readonly outcome: { readonly ok: boolean; readonly text: string } | null;
+  readonly idle: boolean; readonly busy: ServerAction | null; readonly outcome: ActionOutcome | null;
   readonly onBackup: () => void; readonly onAsk: (action: keyof typeof CONFIRM) => void;
 }) {
   const phone = useMediaQuery(BELOW_MD);
@@ -674,9 +657,7 @@ function UpkeepPanel({ idle, busy, outcome, onBackup, onAsk }: {
       <FlatSettingRow icon="rotate-cw" label="Restart" description="Relay goes offline for a moment" control={<Button size="sm" block={phone} variant="danger" disabled={!idle} onClick={() => onAsk('restart')}>Restart server</Button>} />
       {outcome !== null && (
         <div className="border-t border-hairline py-2.5">
-          <p role={outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('text-sm', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>
-            {outcome.text}
-          </p>
+          <OutcomeLine outcome={outcome} />
         </div>
       )}
     </section>

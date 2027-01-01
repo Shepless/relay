@@ -50,7 +50,7 @@ export function ReleasePublishPlan({ projectId, release }: { readonly projectId:
   return (
     <>
       <PublishImages release={release} actions={actions} />
-      {actions.error !== null && <p role="alert" className="small text-destructive">{actions.error}</p>}
+      {actions.error !== null && <OwnerSurface variant="inline" failure={actions.error} />}
     </>
   );
 }

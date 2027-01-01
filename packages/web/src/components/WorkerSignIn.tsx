@@ -1,13 +1,13 @@
 // A worker's AI tools: installing a missing one, whether each is signed in there, and the sheet that signs one in with the same steps a
 // subscription on this computer uses. The sign-in runs on the worker, which keeps its own credential.
-import { AI_TOOL_LABELS, compareSemver, parseSemver, providerAuthSpec, WORKER_RUNNABLE_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerAiTool, type WorkerInstallableAiTool } from '@relay-v3/contract';
+import { type RenderedSurface, renderSurface, AI_TOOL_LABELS, compareSemver, parseSemver, providerAuthSpec, WORKER_RUNNABLE_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerAiTool, type WorkerInstallableAiTool } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { openSettings } from '../layouts/nav';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button, IconButton } from './relay/Button';
 import { Switch } from './relay/Form';
-import { Callout } from './relay/Extras';
 import { Column } from './relay/Layout';
 import { StatusIcon, type StatusTone } from './relay/Status';
 import { Sheet } from './relay/Templates';
@@ -35,16 +35,15 @@ const isInstallable = (tool: WorkerAiTool): tool is WorkerInstallableAiTool => (
 function useInstallTool(worker: Worker, onState: (state: State) => void) {
   const socket = useTransport();
   const [installing, setInstalling] = useState<WorkerInstallableAiTool | null>(null);
-  const [installError, setInstallError] = useState<string | null>(null);
+  const [installError, setInstallError] = useState<RenderedSurface | null>(null);
   const install = (tool: WorkerInstallableAiTool): void => {
     setInstalling(tool);
     setInstallError(null);
-    const failed = (reason: string) => setInstallError(`Could not install ${AI_TOOL_LABELS[tool]}: ${reason}`);
     socket.call('global.workers', { op: 'installTool', workerId: worker.id, tool })
       .then((state) => {
         onState(state);
-        if (state.installResult?.ok === false) failed(state.installResult.error ?? 'the worker gave no reason');
-      }, (failure: unknown) => failed(messageOf(failure)))
+        if (state.installResult?.ok === false) setInstallError(renderSurface({ code: 'problem.tool_install_failed', params: { tool: AI_TOOL_LABELS[tool] }, detail: state.installResult.error ?? '' }));
+      }, (failure: unknown) => setInstallError(describeSurface(failure)))
       .finally(() => setInstalling(null));
   };
   return { installing, installError, install };
@@ -54,12 +53,12 @@ function useInstallTool(worker: Worker, onState: (state: State) => void) {
 function useSignOut(worker: Worker, onState: (state: State) => void) {
   const socket = useTransport();
   const [signingOut, setSigningOut] = useState<WorkerAiTool | null>(null);
-  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const [signOutError, setSignOutError] = useState<RenderedSurface | null>(null);
   const signOut = (tool: WorkerAiTool): void => {
     setSigningOut(tool);
     setSignOutError(null);
     socket.call('global.workers', { op: 'signOut', workerId: worker.id, tool })
-      .then(onState, (failure: unknown) => setSignOutError(`Could not sign out of ${AI_TOOL_LABELS[tool]}: ${messageOf(failure)}`))
+      .then(onState, (failure: unknown) => setSignOutError(describeSurface(failure)))
       .finally(() => setSigningOut(null));
   };
   return { signingOut, signOutError, signOut };
@@ -115,8 +114,8 @@ export function WorkerAiTools({ worker, availableVersions, provisioning, onState
           {controls(tool)}
         </div>
       ))}
-      {installError !== null && <p role="alert" className="small wrap-anywhere text-destructive">{installError}</p>}
-      {signOutError !== null && <p role="alert" className="small wrap-anywhere text-destructive">{signOutError}</p>}
+      {installError !== null && <OwnerSurface variant="inline" surface={installError} />}
+      {signOutError !== null && <OwnerSurface variant="inline" surface={signOutError} />}
       {open !== null && <WorkerSignInSheet worker={worker} tool={open} onState={onState} onClose={() => setOpen(null)} />}
     </div>
   );
@@ -174,7 +173,7 @@ function WorkerSignInSheet({ worker, tool, onState, onClose }: {
   const socket = useTransport();
   // a start or a code is answered only once the worker has got somewhere, and can be cancelled until then
   const [unanswered, setUnanswered] = useState<readonly SignInInput['op'][]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const [code, setCode] = useState('');
   const flow = worker.signIns.find((each) => each.tool === tool)?.flow ?? null;
   const active = isActiveAuthFlow(flow);
@@ -187,7 +186,7 @@ function WorkerSignInSheet({ worker, tool, onState, onClose }: {
   const send = (input: SignInInput): void => {
     setUnanswered((ops) => [...ops, input.op]);
     setError(null);
-    socket.call('global.workers', input).then(onState, (failure: unknown) => setError(messageOf(failure))).finally(() => setUnanswered((ops) => ops.filter((op) => op !== input.op)));
+    socket.call('global.workers', input).then(onState, (failure: unknown) => setError(describeSurface(failure))).finally(() => setUnanswered((ops) => ops.filter((op) => op !== input.op)));
   };
   const cancel = () => send({ op: 'signInCancel', workerId: worker.id, tool });
   const submit = () => {
@@ -237,9 +236,7 @@ function WorkerSignInSheet({ worker, tool, onState, onClose }: {
     <Sheet open kind="form" title={`Sign in to ${subject.label}`} breadcrumb={`Workers · ${worker.name}`} onOpenChange={(next) => !next && onClose()} footer={footer()}>
       <Column gap={4} className="px-4 py-4 md:px-6">
         {error !== null && (
-          <div role="alert">
-            <Callout tone="destructive" icon="octagon-x" title="Request failed" description={error} />
-          </div>
+          <OwnerSurface variant="inline" prefix="Request failed" surface={error} />
         )}
         {body()}
       </Column>
@@ -258,13 +255,13 @@ export function LocalAiTools({ capabilities, subscriptions, ignoredTools, machin
 }) {
   const socket = useTransport();
   const [pending, setPending] = useState<WorkerAiTool | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const signOut = (tool: WorkerAiTool): void => {
     setPending(tool);
     setError(null);
     Promise.all(subscriptions.filter((each) => each.providerKey === tool).map((each) => socket.call('global.subscriptions.signIn', { op: 'logout', id: each.id })))
       .then(() => socket.call('global.workers', { op: 'reprobeLocal' }))
-      .then(onState, (failure: unknown) => setError(`Could not sign out of ${AI_TOOL_LABELS[tool]}: ${messageOf(failure)}`))
+      .then(onState, (failure: unknown) => setError(describeSurface(failure)))
       .finally(() => setPending(null));
   };
   return (
@@ -282,7 +279,7 @@ export function LocalAiTools({ capabilities, subscriptions, ignoredTools, machin
           </LocalToolRow>
         );
       })}
-      {error !== null && <p role="alert" className="small wrap-anywhere text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" surface={error} />}
     </div>
   );
 }

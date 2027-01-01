@@ -1,7 +1,8 @@
-import type { RpcInput, Subscription } from '@relay-v3/contract';
+import type { RenderedSurface, RpcInput, Subscription } from '@relay-v3/contract';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { OwnerSurface } from '../components/relay/OwnerSurface';
 import { Button, IconButton } from '../components/relay/Button';
-import { Banner, Skeleton } from '../components/relay/Extras';
+import { Skeleton } from '../components/relay/Extras';
 import { UsageBurnPanel } from '../components/UsageBurnPanel';
 import { useLocation } from '../layouts/nav';
 import { SettingsModalChrome } from '../layouts/SettingsModal';
@@ -10,7 +11,7 @@ import { EmptyState, FlatGroup, FlatList, FlatListRow } from '../components/rela
 import { SubscriptionAuthSheet, type AuthSheetTab } from '../components/SubscriptionAuthSheet';
 import { SubscriptionCard, type SubscriptionAction } from '../components/SubscriptionCard';
 import { AddSubscriptionSheet, EditSubscriptionSheet } from '../components/SubscriptionDrawers';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -27,12 +28,12 @@ const ALL = '*';
 function useSubscriptionCalls() {
   const socket = useTransport();
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const run = useCallback((key: string, call: () => Promise<unknown>) => {
     setBusy((now) => new Set(now).add(key));
     setError(null);
     call()
-      .catch((failure: unknown) => setError(messageOf(failure)))
+      .catch((failure: unknown) => setError(describeSurface(failure)))
       .finally(() =>
         setBusy((now) => {
           const next = new Set(now);
@@ -116,7 +117,7 @@ export function Subscriptions({ tab }: SubscriptionsProps) {
     <>
       <SettingsModalChrome tabActions={actions} tabCounts={counts} />
       <div className="flex flex-col gap-4">
-        {error !== null && <Banner icon="circle-alert"><span role="alert" className="text-destructive">{error}</span></Banner>}
+        {error !== null && <OwnerSurface variant="banner" surface={error} />}
         {open === 'usage' ? <UsageBurnPanel /> : (
           <SubscriptionList subscriptions={subscriptions} failure={entry.status === 'error' ? entry.message : null} onRetry={retry} onAdd={add} render={(subscription) => (
             <SubscriptionCard key={subscription.id} subscription={subscription} busy={busy.has(subscription.id)} onAction={act(subscription)} />
@@ -159,14 +160,7 @@ interface SubscriptionListProps {
 function SubscriptionList({ subscriptions, failure, onRetry, onAdd, render }: SubscriptionListProps) {
   if (subscriptions === null && failure !== null) {
     return (
-      <EmptyState
-        tone="error"
-        size="page"
-        icon="circle-alert"
-        title="Couldn't read subscriptions"
-        description={failure}
-        action={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>}
-      />
+      <OwnerSurface prefix="Couldn't read subscriptions" failure={failure} onRetry={onRetry} />
     );
   }
   if (subscriptions === null) {

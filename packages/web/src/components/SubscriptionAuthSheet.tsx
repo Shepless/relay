@@ -1,5 +1,5 @@
 import {
-  isAllowedAuthUrl,
+  type RenderedSurface, isAllowedAuthUrl,
   providerAuthSpec,
   subscriptionSecretKeyProblems,
   type RpcInput,
@@ -11,8 +11,9 @@ import {
 } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Callout } from './relay/Extras';
 import { Field, Input, Select } from './relay/Form';
@@ -127,7 +128,7 @@ function FlowStatusBadge({ flow }: { readonly flow: SubscriptionAuthFlow | null 
 function useAuthCalls(subscription: Subscription) {
   const socket = useTransport();
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [fallbackFlow, setFallbackFlow] = useState<SubscriptionAuthFlow | null>(null);
   const viewFlow = subscription.auth.authFlow ?? null;
@@ -143,13 +144,13 @@ function useAuthCalls(subscription: Subscription) {
       const output = await socket.call('global.subscriptions.signIn', input);
       if (output.flow !== null) setFallbackFlow(output.flow);
       if (output.status === 'failed' && output.flow === null) {
-        setError(output.message);
+        setError(describeSurface(output.message));
       } else if (input.op === 'setSecret' || input.op === 'clearSecret') {
         setStatusNote(output.message);
       }
       return output;
     } catch (failure: unknown) {
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
       return null;
     } finally {
       setPending(false);
@@ -162,7 +163,7 @@ function useAuthCalls(subscription: Subscription) {
     try {
       await socket.call('global.subscriptions.probe', { id: subscription.id, force: true });
     } catch (failure: unknown) {
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     } finally {
       setPending(false);
     }
@@ -237,9 +238,7 @@ export function SubscriptionAuthSheet({ subscription, initialTab, onClose }: Sub
           />
         )}
         {calls.error !== null && (
-          <div role="alert">
-            <Callout tone="destructive" icon="octagon-x" title="Request failed" description={calls.error} />
-          </div>
+          <OwnerSurface variant="inline" surface={calls.error} />
         )}
         {tab === 'interactive' ? (
           <InteractiveBody
@@ -436,15 +435,10 @@ function TerminalFlowCallout({ subscription, flow, onSwitchToSecret }: { readonl
   }
   const deviceDisabled = isDeviceCodeDisabledError(subscription.providerKey, flow.message);
   return (
-    <div role="alert">
-      <Callout
-        tone="destructive"
-        icon="octagon-x"
-        title={deviceDisabled ? 'Enable device code login in ChatGPT security settings' : 'Sign-in failed'}
-        description={flow.message ?? 'Authentication did not complete.'}
-        actions={deviceDisabled && onSwitchToSecret !== undefined ? <Button variant="primary" size="sm" onClick={onSwitchToSecret}>Switch to OpenAI API Key</Button> : undefined}
-      />
-    </div>
+    <>
+      <OwnerSurface variant="inline" prefix={deviceDisabled ? 'Enable device code login in ChatGPT security settings' : 'Sign-in failed'} failure={flow.message ?? ''} />
+      {deviceDisabled && onSwitchToSecret && <Button variant="primary" size="sm" onClick={onSwitchToSecret}>Switch to OpenAI API Key</Button>}
+    </>
   );
 }
 

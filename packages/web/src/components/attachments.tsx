@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Dr
 import { cn } from '../ui/cn';
 import { heirOf } from './draft-transfer';
 import { fileKindOf, type FileKind } from './FileViewerModal';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { IconButton } from './relay/Button';
 import { Icon, Spinner, type IconName } from './relay/Icon';
 
@@ -219,14 +220,15 @@ export function AttachmentChips({ attachments, className, showUploadSpinner = tr
   return (
     <div className={cn('flex flex-wrap gap-1.5', className)}>
       {attachments.files.map((file) => (
-        <span key={file.key} title={file.error ?? undefined} className={cn('caption inline-flex max-w-full items-center gap-1.5 rounded-md p-1', file.error === null ? 'bg-secondary text-foreground' : 'bg-destructive/12 text-destructive')}>
+        <div key={file.key} className={cn('caption inline-flex max-w-full items-center gap-1.5 rounded-md p-1', file.error === null ? 'bg-secondary text-foreground' : 'bg-destructive/12 text-destructive')}>
           <ChipPreview file={file} showSpinner={showUploadSpinner && isUploading(file)} />
           {!showUploadSpinner && isUploading(file) && (
             <span role="status" aria-label={`Uploading ${file.name}`} className="shrink-0 text-muted-foreground">Uploading</span>
           )}
           <span className="truncate">{file.name}</span>
+          {file.error && <OwnerSurface variant="inline" prefix="Upload failed" failure={file.error} />}
           <IconButton icon="x" size="sm" label={`Remove ${file.name}`} onClick={() => attachments.remove(file.key)} />
-        </span>
+        </div>
       ))}
     </div>
   );

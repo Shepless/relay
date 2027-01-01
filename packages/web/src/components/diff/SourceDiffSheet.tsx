@@ -1,15 +1,15 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { useTransport } from '../../transport/react';
 import { useCallback, useEffect, useState } from 'react';
-import { Button } from '../relay/Button';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { Skeleton } from '../relay/Extras';
 import { ChangedFilesList } from './ChangedFilesList';
 import { FileIcon } from './file-icons';
 import { Sheet } from '../relay/Templates';
 import { DiffStat, hasChanges } from './DiffFile';
-import type { DiffFileData } from './diff-state';
+import type { Diff, DiffFileData } from './diff-state';
 
-/** What a diff reads: one slice's changes, one release's, a milestone worktree's, or the project working tree. Callers keep it stable (memoised). */
+/** What a diff reads: one slice's changes, one release's, a milestone worktree's, or the project files. Callers keep it stable (memoised). */
 export type DiffRef =
   | { readonly target: 'slice'; readonly sliceId: SliceId }
   | { readonly target: 'release'; readonly releaseId: string }
@@ -31,30 +31,37 @@ interface SheetProps {
   onClose: () => void;
 }
 
-export function SourceDiffSheet({ path, projectId, loadFullFile, onClose }: SheetProps) {
+export function useDiffFile(path: string, loadFullFile: SheetProps['loadFullFile'], revision?: Diff) {
   const [attempt, setAttempt] = useState(0);
-  const [file, setFile] = useState<DiffFileData | 'loading' | 'error'>('loading');
+  const [file, setFile] = useState<DiffFileData | 'loading' | { failure: unknown }>('loading');
   useEffect(() => {
     let active = true;
     loadFullFile(path).then(
-      result => { if (active) setFile(result ?? 'error'); },
-      () => { if (active) setFile('error'); },
+      result => { if (active) setFile(result ?? { failure: path }); },
+      (failure: unknown) => { if (active) setFile({ failure }); },
     );
     return () => { active = false; };
-  }, [loadFullFile, path, attempt]);
+  }, [loadFullFile, path, revision, attempt]);
+  const retry = () => {
+    setFile('loading');
+    setAttempt(value => value + 1);
+  };
+  const loaded = file === 'loading' || 'failure' in file ? null : file;
+  const fallback = file === 'loading' ? <div role="status" aria-label="Reading file"><Skeleton className="h-24" /></div>
+    : 'failure' in file ? <OwnerSurface variant="inline" prefix="Couldn’t load this file" failure={file.failure} onRetry={retry} /> : null;
+  return { loaded, fallback };
+}
+
+export function SourceDiffSheet({ path, projectId, loadFullFile, onClose }: SheetProps) {
+  const { loaded, fallback } = useDiffFile(path, loadFullFile);
   const split = path.lastIndexOf('/') + 1;
   const name = path.slice(split);
   return (
     <Sheet open kind="inspector" className="max-md:h-[90dvh] md:w-[50vw] md:min-w-[520px] md:max-w-[960px]"
       onOpenChange={open => !open && onClose()} title={<><span className="mr-2 inline-block align-middle"><FileIcon name={name} /></span>{name}</>} wrapTitle
       breadcrumb={<span className="wrap-anywhere">{path.slice(0, split)}</span>}
-      badges={typeof file !== 'string' && hasChanges(file) && <DiffStat {...file} />}>
-      {file === 'loading' ? <div role="status" aria-label="Reading file"><Skeleton className="h-24" /></div>
-        : file === 'error' ? <div className="p-3" role="alert">Couldn’t load this file. <Button onClick={() => {
-          setFile('loading');
-          setAttempt(value => value + 1);
-        }}>Retry</Button></div>
-        : <ChangedFilesList files={[file]} projectId={projectId} />}
+      badges={loaded && hasChanges(loaded) && <DiffStat {...loaded} />}>
+      {loaded ? <ChangedFilesList files={[loaded]} projectId={projectId} /> : fallback}
     </Sheet>
   );
 }

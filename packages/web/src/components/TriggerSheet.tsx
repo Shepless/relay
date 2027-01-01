@@ -1,9 +1,9 @@
-import { OwnerSurface } from './relay/OwnerSurface';
 import { isValidCron, parseCron, TRIGGER_EVENT_KINDS, type RenderedSurface, type RpcInput, type RpcOutput, type TriggerEventKind } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Field, Input, Select, Textarea } from './relay/Form';
 import { SegmentedControl } from './relay/SegmentedControl';
@@ -118,7 +118,7 @@ function SchedulePreview({ cron, custom }: { readonly cron: string | null; reado
   const runs = useMemo(() => (cron === null ? [] : nextCronRuns(cron, Date.now(), 3)), [cron]);
   if (cron === null) return <span role="alert" className="text-destructive">Pick at least one day</span>;
   if (cron === '') return <>Minute hour day-of-month month day-of-week, in UTC</>;
-  if (parsed?.ok !== true) return <span role="alert" className="text-destructive">{parsed?.error}</span>;
+  if (parsed?.ok !== true) return <OwnerSurface variant="inline" prefix="Check the schedule" failure={parsed?.error} />;
   return (
     <span role="status" className="flex flex-col gap-0.5">
       <span>{describeCron(cron)}{!custom && <> · <code className="font-mono">{cron}</code></>}</span>
@@ -156,7 +156,7 @@ function CronField({ schedule, onChange }: { readonly schedule: VisualSchedule; 
           <Field label="Cron expression">
             <Input placeholder="0 9 * * 1" code invalid={cron !== '' && !isValidCron(cron ?? '')} value={schedule.custom} onChange={(event) => change({ custom: event.currentTarget.value })} />
           </Field>
-          <p className="small m-0 break-words text-muted-foreground"><SchedulePreview cron={cron} custom /></p>
+          <div className="small m-0 break-words text-muted-foreground"><SchedulePreview cron={cron} custom /></div>
         </>
       ) : (
         <>
@@ -165,7 +165,7 @@ function CronField({ schedule, onChange }: { readonly schedule: VisualSchedule; 
             {cadence !== 'hourly' && <NumberField label="Hour (UTC)" value={schedule.hour} min={0} max={23} onChange={(hour) => change({ hour })} />}
             <NumberField label={cadence === 'hourly' ? 'Minute past the hour' : 'Minute'} value={schedule.minute} min={0} max={59} onChange={(minute) => change({ minute })} />
           </div>
-          <p className="small m-0 break-words text-muted-foreground"><SchedulePreview cron={cron} custom={false} /></p>
+          <div className="small m-0 break-words text-muted-foreground"><SchedulePreview cron={cron} custom={false} /></div>
         </>
       )}
     </div>

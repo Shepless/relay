@@ -5,6 +5,7 @@ import { ConfirmModal } from '../../ui/modal';
 import { WorkerLogs } from '../WorkerLogs';
 import { LocalAiTools, WorkerAiTools } from '../WorkerSignIn';
 import { ago } from '../work-index';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { Button, ButtonGroup } from '../relay/Button';
 import { Callout, Chip } from '../relay/Extras';
 import { StatusIcon } from '../relay/Status';
@@ -72,7 +73,7 @@ function MachineActions({ machine, onChange, onState }: Omit<DetailProps, 'state
           </>
         )}
       </ButtonGroup>
-      {reprobe.error !== null && <p role="alert" className="small wrap-anywhere text-destructive">{reprobe.error}</p>}
+      {reprobe.error !== null && <OwnerSurface variant="inline" prefix="Couldn’t check tools" surface={reprobe.error} />}
       {logsOpen && worker !== null && <WorkerLogs workerId={worker.id} name={machine.name} onClose={() => setLogsOpen(false)} />}
       {worker !== null && (
         <ConfirmModal

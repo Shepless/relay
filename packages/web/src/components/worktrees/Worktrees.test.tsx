@@ -50,7 +50,10 @@ test('a new worktree opens its chat, gives it its copy, then sends the first mes
   await click(button('Start worktree'));
   await screen.answer('chat.open', { sessionId: SESSION });
   await screen.fail('git.workspace', 'No room');
-  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  const alert = document.querySelector('[role="alert"]');
+  expect(alert?.textContent).not.toContain('No room');
+  await click(button('Technical details'));
+  expect(alert?.querySelector('pre')?.textContent).toBe('No room');
   await click(button('Start worktree'));
   expect(screen.calls('chat.open')).toHaveLength(1);
   await screen.answer('git.workspace', { op: 'start', path: '/w/pair', branch: `pair/${SESSION}` });

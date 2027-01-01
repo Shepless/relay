@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, type ReactElement, typ
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Skeleton } from './relay/Extras';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { OpenedRecord, recordIcon } from './records';
@@ -302,7 +303,7 @@ function AttachRecordPopover({ projectId, target, attachments, list, targetLabel
               <span className="caption self-end text-muted-foreground">{`${note.length} / ${NOTE_MAX}`}</span>
             </div>
           )}
-          {sending.error !== null && <p role="alert" className="text-destructive">{sending.error}</p>}
+          {sending.error !== null && <OwnerSurface variant="inline" failure={sending.error} />}
         </div>
         <div className="flex justify-end gap-1.5 border-t border-border px-3 py-2">
           <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>

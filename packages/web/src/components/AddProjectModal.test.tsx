@@ -124,11 +124,11 @@ test('a folder that is not a repository is said under the field and cannot be co
   type(field('Folder'), '/work/plain');
   await settle();
   await wire.fail('global.projects.browse', 'connection lost');
-  expect(alert()).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(alert()).toContain('Something went wrong on Relay’s side.');
   type(field('Folder'), '/work/plain/');
   await settle();
   await wire.fail('global.projects.browse', 'No git repository at /work/plain/.', 'notFound');
-  expect(alert()).toContain('Not available in this version. This version of Relay can’t do that yet.');
+  expect(alert()).toContain('The folder isn’t a Git project Relay can use.');
   expect(button('Continue').disabled).toBe(true);
   click('start blank');
   expect(heading()).toBe('Name your project');
@@ -141,7 +141,7 @@ test('a typed repository that is already a project is refused under the field', 
   type(field('Folder'), '~/dev/shop');
   await settle();
   await wire.answer('global.projects.browse', { ...inspected(), alreadyAdded: true });
-  expect(alert()).toBe('/home/me/dev/shop is already a project.');
+  expect(alert()).toContain('This folder is already a project');
   expect(button('Continue').disabled).toBe(true);
 });
 
@@ -181,7 +181,7 @@ test('a clean repository is reviewed with its defaults, and the chosen setup is 
   const revealed: unknown[] = [];
   Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { revealed.push(this.textContent); };
   await wire.fail('global.projects.add', '/home/me/dev/shop is already a project (shop)');
-  expect(alert()).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(alert()).toContain('Something went wrong on Relay’s side.');
   expect(revealed).toEqual([alert()]);
   click('Add & start onboarding');
   await wire.answer('global.projects.add', { projectId: 'p2', said: null });
@@ -221,7 +221,7 @@ test('Clone & inspect retries a failure, reviews the clone, adds it as a folder,
   expect(button('Cloning…').disabled).toBe(true);
   expect(radio('Local folder').disabled).toBe(true);
   await wire.fail('global.projects.browse', 'Authentication failed');
-  expect(alert()).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(alert()).toContain('Something went wrong on Relay’s side.');
   click('Try again');
   expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'clone', url: 'git@github.com:acme/shop.git', folder: 'shop' });
   await wire.answer('global.projects.browse', inspected());

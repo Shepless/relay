@@ -5,6 +5,7 @@ import type { ViewValue } from '../transport/ws';
 import { cn } from '../ui/cn';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { AttentionCount, ProjectIconImage, type Attention } from './relay/Badge';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
 import { StatusDot } from './relay/Status';
@@ -104,13 +105,7 @@ interface ProjectListProps {
 function ProjectList({ choices, attention, projectId, phone, onPick }: ProjectListProps) {
   if (choices?.error) {
     return (
-      <div role="alert" className="grid grid-cols-[20px_minmax(0,1fr)] gap-x-2.5 px-2 py-[7px] text-muted-foreground">
-        <Icon name="circle-alert" size={16} className="mt-0.5 text-destructive" />
-        <div className="min-w-0">
-          <p className="font-medium text-foreground">Couldn&apos;t load projects</p>
-          <p className="text-xs break-words">{choices.error}</p>
-        </div>
-      </div>
+      <OwnerSurface variant="inline" prefix="Couldn't load projects" failure={choices.error} />
     );
   }
   if (!choices?.projects) {

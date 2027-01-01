@@ -5,6 +5,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { CardAction } from './BtwCard';
 import { BlockFrame } from './CodeBlock';
 import { DEFAULT_ROUTE } from './lead-chat-state';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Icon, Spinner } from './relay/Icon';
 import { SegmentedControl } from './relay/SegmentedControl';
@@ -215,9 +216,7 @@ function Slices({ read, step, ticked, full, onToggle }: SlicesProps) {
   }
   if (read.error !== null || read.slices === null) {
     return (
-      <p role="alert" className="caption break-words text-destructive">
-        {read.error}
-      </p>
+      <OwnerSurface variant="inline" failure={read.error} />
     );
   }
   if (read.slices.length === 0) return <p className="caption text-muted-foreground">No finished slice has landed through this workflow’s {step} step yet.</p>;

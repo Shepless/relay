@@ -195,7 +195,7 @@ test('the picker filters by name, greys out attached records, and attaches the c
   await act(() => attach().click());
   expect(screen.calls('roadmap.attach')).toEqual([{ target: 'slice', sliceId: SLICE, path: 'docs/arch.md', note: 'Concept B' }]);
   await screen.fail('roadmap.attach', 'record not found');
-  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   await act(() => attach().click());
   await screen.answer('roadmap.attach');
   expect(document.querySelector('[role="dialog"]')).toBeNull();

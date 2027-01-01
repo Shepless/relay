@@ -1,10 +1,10 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import { type RenderedSurface, renderSurface, type RpcOutput } from '@relay-v3/contract';
 import { useEffect, useState } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface, rawTextOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { RpcFailure } from '../transport/rpc';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Callout } from './relay/Extras';
-import { Text } from './relay/Layout';
 
 const INSPECT_DELAY_MS = 300;
 
@@ -21,17 +21,22 @@ export type FolderInspection =
 /** Why the folder cannot be added; `notRepository` when it simply holds no git repository. */
 export interface FolderProblem {
   readonly status: 'error';
-  readonly message: string;
+  readonly surface: RenderedSurface;
   readonly notRepository: boolean;
+  readonly alreadyAdded?: boolean;
 }
 
 function inspectionOf({ inspection, alreadyAdded }: RpcOutput<'global.projects.browse'>, asked: string): FolderInspection {
-  if (inspection === undefined) return { status: 'error', message: `No git repository at ${asked}.`, notRepository: true };
-  if (alreadyAdded === true) return { status: 'error', message: `${inspection.path} is already a project.`, notRepository: false };
+  if (inspection === undefined) return { status: 'error', surface: renderSurface({ code: 'problem.git_cannot_open', detail: asked }), notRepository: true };
+  if (alreadyAdded === true) return { status: 'error', alreadyAdded: true, surface: describeSurface(inspection.path), notRepository: false };
   return { status: 'found', ...inspection };
 }
 
-const problemOf = (error: unknown): FolderProblem => ({ status: 'error', message: messageOf(error), notRepository: error instanceof RpcFailure && error.code === 'notFound' });
+function problemOf(error: unknown): FolderProblem {
+  const notRepository = error instanceof RpcFailure && error.code === 'notFound';
+  const surface = notRepository ? renderSurface({ code: 'problem.git_cannot_open', detail: error.problem?.detail ?? rawTextOf(error) }) : describeSurface(error);
+  return { status: 'error', surface, notRepository };
+}
 
 /** What `global.projects.browse` finds at `path`, asked 300 ms after the owner stops typing; idle while `active` is false. */
 export function useFolderInspection(path: string, active: boolean): FolderInspection {
@@ -58,7 +63,7 @@ export function useFolderInspection(path: string, active: boolean): FolderInspec
 
 /** What inspecting a folder found: the repository, or why it is not one. Nothing while idle or checking. */
 export function FolderInspectionCallout({ inspection }: { readonly inspection: FolderInspection }) {
-  if (inspection.status === 'error') return <Text variant="small" className="text-destructive">{inspection.message}</Text>;
+  if (inspection.status === 'error') return <OwnerSurface variant="inline" prefix={inspection.alreadyAdded ? 'This folder is already a project' : 'Couldn’t use this folder'} surface={inspection.surface} />;
   if (inspection.status !== 'found') return null;
   return <Callout tone="neutral" icon="circle-check" title={`Found ${inspection.name}`} description={`Branch ${inspection.branch ?? 'unknown'}`} />;
 }

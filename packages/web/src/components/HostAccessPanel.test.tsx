@@ -46,7 +46,7 @@ test('this machine only needs no sign-in; choosing Network offers the token, and
   press('Save & apply');
   expect(screen.calls().at(-1)).toEqual({ op: 'set', listenMode: 'network', authMode: 'token', previewDomain: 'relay.example' });
   await screen.fail('port busy');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Not saved');
   press('Discard');
   expect(radio('This machine only').getAttribute('aria-checked')).toBe('true');
 });
@@ -77,7 +77,7 @@ test('Copy says so when there is no clipboard, and Rotate waits until token sign
   expect(button('Rotate & sign out all').disabled).toBe(true);
   press('Copy');
   await screen.answer({ access: access(), token: 'rly_secret' });
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Copy failed: No clipboard outside a secure context');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t copy the token');
 });
 test('Cloudflare Access fails closed without a team domain and audience, tests certs, and reports verified or the error', async () => {
   const screen = render();
@@ -154,7 +154,9 @@ test('network mode offers the parent domain in one click, shows the example URL,
   press('Test route');
   await screen.answer({ access: access(), previewRouteTest: { ok: false, url: 'https://preview-relay-check.other.example/__relay_preview_ping', error: 'redirected' } });
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Wildcard route check failed');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('redirected');
+  expect(document.querySelector('[role="alert"]')?.textContent).not.toContain('redirected');
+  press('Technical details');
+  expect(document.querySelector('[role="alert"] pre')?.textContent).toContain('redirected');
   type('Preview domain', 'other.example.org');
   expect(document.querySelector('[role="alert"]')).toBeNull();
 });
@@ -165,7 +167,7 @@ test('a route test that cannot be asked reports why, and an environment-set doma
   expect(button('Use shepless.uk')).toBeUndefined();
   press('Test route');
   await screen.fail('host unreachable');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
 });
 test('the suggested preview domain is the parent, never an address, a private name or a public suffix', () => {
   const cases: ReadonlyArray<readonly [string, string | null]> = [

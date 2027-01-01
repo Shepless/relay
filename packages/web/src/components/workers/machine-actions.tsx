@@ -1,7 +1,8 @@
-import { toolLabel, type RpcInput } from '@relay-v3/contract';
+import { type RenderedSurface, renderSurface, toolLabel, type RpcInput } from '@relay-v3/contract';
 import { useState } from 'react';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { Button } from '../relay/Button';
 import { Callout } from '../relay/Extras';
 import { SectionLabel } from './SectionLabel';
@@ -11,11 +12,11 @@ import { canUpdate, type Machine, type State } from './model';
 export function useProvision(input: RpcInput<'global.workers'>, provisioning: boolean, onState: (state: State) => void) {
   const socket = useTransport();
   const [asking, setAsking] = useState(false);
-  const [errors, setErrors] = useState<readonly string[]>([]);
+  const [errors, setErrors] = useState<readonly RenderedSurface[]>([]);
   const run = (): void => {
     setAsking(true);
     setErrors([]);
-    const failed = (reason: string) => setErrors([`Could not install tools: ${reason}`]);
+    const failed = (reason: unknown) => setErrors([describeSurface(reason)]);
     void socket.call('global.workers', input)
       .then((state) => {
         onState(state);
@@ -23,10 +24,10 @@ export function useProvision(input: RpcInput<'global.workers'>, provisioning: bo
         if (!result) return;
         const reasons = result.results
           .filter((each) => each.status === 'failed')
-          .map((each) => `Could not install ${toolLabel(each.tool)}: ${each.error ?? 'the worker gave no reason'}`);
+          .map((each) => renderSurface({ code: 'problem.tool_install_failed', params: { tool: toolLabel(each.tool) }, detail: each.error ?? '' }));
         if (reasons.length > 0) setErrors(reasons);
         else if (!result.ok) failed('the worker gave no reason');
-      }, (failure: unknown) => failed(messageOf(failure)))
+      }, failed)
       .finally(() => setAsking(false));
   };
   return { busy: asking || provisioning, errors, run };
@@ -44,8 +45,8 @@ export function InstallMissing({ offered, provision }: { readonly offered: boole
         </div>
       )}
       {errors.length > 0 && (
-        <div role="alert" className="flex min-w-0 flex-col gap-1">
-          {errors.map((error) => <p key={error} className="small wrap-anywhere text-destructive">{error}</p>)}
+        <div className="flex min-w-0 flex-col gap-1">
+          {errors.map((error) => <OwnerSurface key={error.title} variant="inline" surface={error} />)}
         </div>
       )}
     </>
@@ -56,12 +57,12 @@ export function InstallMissing({ offered, provision }: { readonly offered: boole
 export function useReprobe(input: RpcInput<'global.workers'>, onState: (state: State) => void) {
   const socket = useTransport();
   const [probing, setProbing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const run = (): void => {
     setProbing(true);
     setError(null);
     void socket.call('global.workers', input)
-      .then(onState, (failure: unknown) => setError(`Could not check tools again: ${messageOf(failure)}`))
+      .then(onState, (failure: unknown) => setError(describeSurface(failure)))
       .finally(() => setProbing(false));
   };
   return { probing, error, run };
@@ -71,7 +72,7 @@ export function useReprobe(input: RpcInput<'global.workers'>, onState: (state: S
 export function UpdateCallout({ machine, serverVersion, onState }: { readonly machine: Machine; readonly serverVersion: string; readonly onState: (state: State) => void }) {
   const socket = useTransport();
   const [updating, setUpdating] = useState(false);
-  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateError, setUpdateError] = useState<RenderedSurface | null>(null);
   const update = () => {
     if (machine.workerId === null) return;
     setUpdating(true);
@@ -79,8 +80,8 @@ export function UpdateCallout({ machine, serverVersion, onState }: { readonly ma
     void socket.call('global.workers', { op: 'update', workerId: machine.workerId })
       .then((state) => {
         onState(state);
-        if (state.updateResult?.ok === false) setUpdateError(`Update failed: ${state.updateResult.error ?? 'the worker gave no reason'}`);
-      }, (error: unknown) => setUpdateError(`Update failed: ${messageOf(error)}`))
+        if (state.updateResult?.ok === false) setUpdateError(describeSurface(state.updateResult.error ?? ''));
+      }, (error: unknown) => setUpdateError(describeSurface(error)))
       .finally(() => setUpdating(false));
   };
   const updatable = canUpdate(machine, serverVersion);
@@ -96,7 +97,7 @@ export function UpdateCallout({ machine, serverVersion, onState }: { readonly ma
           actions={<Button size="sm" icon="download" loading={updating} onClick={update}>Update</Button>}
         />
       )}
-      {updateError !== null && <p role="alert" className="small wrap-anywhere text-destructive">{updateError}</p>}
+      {updateError !== null && <OwnerSurface variant="inline" prefix="Update failed" surface={updateError} />}
     </div>
   );
 }
@@ -108,7 +109,7 @@ export function UpdateCallout({ machine, serverVersion, onState }: { readonly ma
 export function AdminRights({ machine, onState }: { readonly machine: Machine; readonly onState: (state: State) => void }) {
   const socket = useTransport();
   const [removing, setRemoving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const admin = machine.capabilities?.admin;
   if (admin !== 'relay_rule' && admin !== 'other') return null;
   const { workerId } = machine;
@@ -118,8 +119,8 @@ export function AdminRights({ machine, onState }: { readonly machine: Machine; r
     void socket.call('global.workers', { op: 'dropAdmin', workerId: id })
       .then((state) => {
         onState(state);
-        if (state.adminResult?.ok === false) setError(`Could not remove admin rights: ${state.adminResult.error ?? 'the worker gave no reason'}`);
-      }, (failure: unknown) => setError(`Could not remove admin rights: ${messageOf(failure)}`))
+        if (state.adminResult?.ok === false) setError(describeSurface(state.adminResult.error ?? ''));
+      }, (failure: unknown) => setError(describeSurface(failure)))
       .finally(() => setRemoving(false));
   };
   return (
@@ -135,7 +136,7 @@ export function AdminRights({ machine, onState }: { readonly machine: Machine; r
       ) : (
         <p className="small text-muted-foreground">This machine has administrator rights from its own setup, not Relay’s. To remove them, change them on the machine itself.</p>
       )}
-      {error !== null && <p role="alert" className="small wrap-anywhere text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" prefix="Couldn’t remove admin rights" surface={error} />}
     </section>
   );
 }

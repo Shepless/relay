@@ -1,10 +1,11 @@
-import type { RpcInput } from '@relay-v3/contract';
+import type { RenderedSurface, RpcInput } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type FormEvent, type Ref } from 'react';
 import { homeHref, navigate, projectHref, useLocation } from '../layouts/nav';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { LocateStep, type LocateDraft } from './AddProjectStepLocate';
 import { defaultChoices, ReviewStep, setupOf, startsOnboarding, type ReviewChoices } from './AddProjectStepReview';
@@ -40,13 +41,13 @@ export function AddProjectModal() {
 function useAddProject(onClose: () => void) {
   const socket = useTransport();
   const [adding, setAdding] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<RenderedSurface | null>(null);
   const add = (request: RpcInput<'global.projects.add'>, onFailed?: () => void, onboard = false) => {
     setAdding(true);
     setFailure(null);
-    const failed = (message: string) => {
+    const failed = (cause: unknown) => {
       onFailed?.();
-      setFailure(message);
+      setFailure(describeSurface(cause));
       setAdding(false);
     };
     socket.call('global.projects.add', request).then(
@@ -57,7 +58,7 @@ function useAddProject(onClose: () => void) {
         // the Lead chat starts onboarding by itself when the owner asked for it here
         navigate(projectHref(projectId, 'lead', onboard ? { onboard: '1' } : undefined));
       },
-      (error: unknown) => failed(messageOf(error)),
+      failed,
     );
   };
   return { adding, failure, add, clearFailure: () => setFailure(null) };
@@ -219,12 +220,12 @@ function StepBody({ wizard, headingRef, onBrowse }: { readonly wizard: Wizard; r
           headingRef={headingRef}
           name={folderOf(wizard.locate.folder)}
           review={found === null || choices === null ? null : { found, choices }}
-          problem={local.status === 'error' ? local.message : null}
+          problem={local.status === 'error' ? local : null}
           disabled={adder.adding}
           onChange={wizard.change}
         />
       )}
-      {adder.failure !== null && <p ref={reveal} role="alert" className="m-0 px-4 pb-3 text-xs leading-[18px] text-destructive wrap-anywhere">{adder.failure}</p>}
+      {adder.failure !== null && <div ref={reveal} className="px-4 pb-3"><OwnerSurface variant="inline" prefix="Couldn’t add the project" surface={adder.failure} /></div>}
     </form>
   );
 }

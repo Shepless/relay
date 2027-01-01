@@ -1,3 +1,4 @@
+import { FolderInspectionCallout, type FolderProblem } from './FolderInspectionCallout';
 import type { LegacyRelay, ProjectSetupInput } from '@relay-v3/contract';
 import type { ReactNode, Ref } from 'react';
 import { Badge } from './relay/Badge';
@@ -50,7 +51,7 @@ interface ReviewStepProps {
   /** The repository and the choices made for it; null while it is being read or once that failed. */
   readonly review: { readonly found: RepositoryInspection; readonly choices: ReviewChoices } | null;
   /** Why the folder could not be read. */
-  readonly problem: string | null;
+  readonly problem: FolderProblem | null;
   readonly onChange: (change: Partial<ReviewChoices>) => void;
   readonly disabled: boolean;
 }
@@ -71,7 +72,7 @@ export function ReviewStep(props: ReviewStepProps) {
       </div>
       {review !== null && <ReviewFields {...review} disabled={disabled} onChange={onChange} />}
       {review === null && problem === null && <ReviewSkeleton />}
-      {review === null && problem !== null && <p role="alert" className="m-0 text-[13px] text-destructive wrap-anywhere">{problem}</p>}
+      {review === null && problem !== null && <FolderInspectionCallout inspection={problem} />}
     </div>
   );
 }

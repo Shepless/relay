@@ -1,8 +1,9 @@
-import type { IntegrationConnection, McpServer } from '@relay-v3/contract';
+import type { RenderedSurface, IntegrationConnection, McpServer } from '@relay-v3/contract';
 import { useEffect, useState, type ReactNode } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { Modal } from '../ui/modal';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { Column, Row, Text } from './relay/Layout';
@@ -18,13 +19,13 @@ interface ShellProps {
 /** The confirm every removable integration shares: what goes, what depends on it, and the one RPC that removes it. */
 function RemoveShell({ title, description, warning, remove, onClose }: ShellProps) {
   const [removing, setRemoving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const confirm = () => {
     setRemoving(true);
     setError(null);
     remove().then(onClose, (failure: unknown) => {
       setRemoving(false);
-      setError(`Not removed: ${messageOf(failure)}`);
+      setError(describeSurface(failure));
     });
   };
   return (
@@ -35,7 +36,7 @@ function RemoveShell({ title, description, warning, remove, onClose }: ShellProp
           <Icon name="triangle-alert" size={14} className="mt-0.5 shrink-0" />
           <span>{warning}</span>
         </p>
-        {error !== null && <div role="alert"><Text variant="small" as="p" className="break-words text-destructive">{error}</Text></div>}
+        {error !== null && <OwnerSurface variant="inline" prefix="Not removed" surface={error} />}
       </Column>
       <Row justify="end" className="border-t border-border px-4 py-3">
         <Button variant="ghost" autoFocus onClick={onClose}>Cancel</Button>

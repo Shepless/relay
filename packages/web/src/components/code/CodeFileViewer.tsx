@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useDiffFile } from '../diff/SourceDiffSheet';
+import { useMemo, useState } from 'react';
 import { enqueueLeadDraftHandoff } from '../lead-draft-handoff';
 import { ChangedFilesList } from '../diff/ChangedFilesList';
 import { DiffStat, hasChanges } from '../diff/DiffFile';
@@ -6,7 +7,6 @@ import type { Diff, DiffFileData } from '../diff/diff-state';
 import { FileIcon } from '../diff/file-icons';
 import { useCopyPath } from '../FileViewerModal';
 import { Button, IconButton } from '../relay/Button';
-import { Skeleton } from '../relay/Extras';
 import { SegmentedControl } from '../relay/SegmentedControl';
 
 interface CodeFileViewerProps {
@@ -32,24 +32,6 @@ function rawOf(file: DiffFileData): DiffFileData {
   };
 }
 
-function useFile(path: string, loadFullFile: CodeFileViewerProps['loadFullFile'], revision: Diff) {
-  const [attempt, setAttempt] = useState(0);
-  const [file, setFile] = useState<DiffFileData | 'loading' | 'error'>('loading');
-  useEffect(() => {
-    let active = true;
-    loadFullFile(path).then(
-      result => { if (active) setFile(result ?? 'error'); },
-      () => { if (active) setFile('error'); },
-    );
-    return () => { active = false; };
-  }, [loadFullFile, path, revision, attempt]);
-  const retry = () => {
-    setFile('loading');
-    setAttempt(value => value + 1);
-  };
-  return { file, retry };
-}
-
 function FileActions({ projectId, path, line, checkout, phone }: Pick<CodeFileViewerProps, 'projectId' | 'path' | 'line' | 'checkout' | 'phone'>) {
   const { said, icon, copy, reset } = useCopyPath(path);
   const askLead = () => enqueueLeadDraftHandoff(projectId,
@@ -66,9 +48,8 @@ function FileActions({ projectId, path, line, checkout, phone }: Pick<CodeFileVi
 
 /** One file of a checkout, full height: raw or as a diff, with its path to copy or to hand to Lead. Key it by path and line. */
 export function CodeFileViewer({ path, line, projectId, preview, checkout, revision, loadFullFile, phone }: CodeFileViewerProps) {
-  const { file, retry } = useFile(path, loadFullFile, revision);
+  const { loaded, fallback } = useDiffFile(path, loadFullFile, revision);
   const [mode, setMode] = useState(line === undefined ? 'diff' : 'raw');
-  const loaded = typeof file === 'string' ? null : file;
   const changed = loaded !== null && hasChanges(loaded);
   const comparable = changed && loaded.status !== 'added' && loaded.status !== 'deleted';
   const shown = useMemo(() => (loaded && comparable && mode === 'raw' ? rawOf(loaded) : loaded), [loaded, comparable, mode]);
@@ -90,8 +71,7 @@ export function CodeFileViewer({ path, line, projectId, preview, checkout, revis
       </header>
       <div className="min-h-0 flex-1">
         {shown ? <ChangedFilesList files={[shown]} line={line} projectId={preview ? projectId : null} />
-          : file === 'error' ? <div className="p-4 text-[13px]" role="alert">Couldn’t load this file. <Button onClick={retry}>Retry</Button></div>
-            : <div className="p-4" role="status" aria-label="Reading file"><Skeleton className="h-24" /></div>}
+          : fallback}
       </div>
     </div>
   );

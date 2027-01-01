@@ -293,6 +293,47 @@ test('the syntax guards forbid legacy hold members everywhere, direct slice stat
   assert.deepEqual(boundaryViolations('packages/web/src/fixture.ts', rawAllowed), []);
 });
 
+test('web error text must reach OwnerSurface before display', () => {
+  const path = 'packages/web/src/screens/Example.tsx';
+  const bad = [
+    '<p>{row.lastError ?? fallback}</p>',
+    '<Banner error={row.error} />',
+    '<p>{status.reason}</p>',
+    '<Banner description={row?.["error"]} />',
+    '<span>{ready ? task.status.reason : null}</span>',
+    '<div title={rawTextOf(problem)} />',
+    '<p>{messageOf(problem)}</p>',
+    '<OwnerSurface failure={messageOf(problem)} />',
+  ];
+  for (const jsx of bad) assert.deepEqual(boundaryViolations(path, jsx), ['1:web-raw-surface'], jsx);
+  const good = [
+    '<>{row.error && <OwnerSurface failure={row.error} />}</>',
+    '<OwnerSurface surface={describeSurface(item.lastError)} />',
+    '<p>{status.reason ? "Waiting" : "Ready"}</p>',
+    '<button onClick={() => log(rawTextOf(problem))}>Copy</button>',
+    '<OwnerSurface surface={action.error} />',
+  ];
+  for (const jsx of good) assert.deepEqual(boundaryViolations(path, jsx), [], jsx);
+  for (const file of ['components/relay/OwnerSurface.tsx', 'transport/view.tsx', 'Example.test.tsx']) {
+    assert.deepEqual(boundaryViolations('packages/web/src/' + file, bad[0]), []);
+  }
+});
+
+test('engine messages keep log paths and standard error out of visible text', () => {
+  const bad = [
+    'const reason = `Failed. Full log: ${path}`;',
+    'const title = "Full log: " + path;',
+    'const subtitle = `Failed: ${result.stderr}`;',
+    'const notice = "Failed: " + stderr;',
+  ];
+  for (const producer of ['pipeline/adapters', 'pipeline/playbook-runner', 'release/runner', 'views/inbox-waits', 'views/inbox-results', 'pipeline/fsm']) {
+    const path = 'packages/engine/src/' + producer + '.ts';
+    for (const code of bad) assert.deepEqual(boundaryViolations(path, code), ['1:engine-raw-log'], path + code);
+    assert.deepEqual(boundaryViolations(path, '// Full log: path\nconst ref = { detail: result.stderr };'), []);
+  }
+  assert.deepEqual(boundaryViolations('packages/engine/src/pipeline/adapters.test.ts', bad[0]), []);
+});
+
 test('every package source file keeps the boundary rules', () => {
   const found = [...repoSources].flatMap(([path, code]) => boundaryViolations(path, code).map((v) => `${path}:${v}`));
   assert.deepEqual(found, []);

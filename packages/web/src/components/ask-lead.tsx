@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { projectHref } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -29,7 +30,7 @@ export function useAskLead(projectId: string) {
 
 /** What asking Lead did: sent (with the way to its chat) or why not. */
 export function LeadNote({ projectId, ask }: { readonly projectId: string; readonly ask: Ask }) {
-  if (ask.error !== null) return <p role="alert" className="small text-destructive">{ask.error}</p>;
+  if (ask.error !== null) return <OwnerSurface variant="inline" failure={ask.error} />;
   if (ask.phase !== 'sent') return null;
   return (
     <p role="status" className="small text-muted-foreground">

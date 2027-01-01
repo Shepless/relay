@@ -210,7 +210,7 @@ test('stale-alert-refresh retries only the saved read and never repeats the reac
   expect(wire.views()).toEqual(['projects', 'globalInbox', 'globalInbox']);
   await wire.failView('globalInbox', 'Unavailable');
   expect(card(title)!.querySelector('[role="alert"]')).toBeTruthy();
-  await press(title, 'Refresh');
+  await press(title, 'Try again');
   await show(first, second);
   expect(card(title)!.textContent).toContain('Waiting for the next GitHub check');
   await press(title, 'Inbox');

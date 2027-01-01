@@ -1,11 +1,11 @@
-import { GITHUB_ALERT_KINDS, inboxSenderOf, type SliceId, type GlobalInbox, type InboxItem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { type RenderedSurface, GITHUB_ALERT_KINDS, inboxSenderOf, type SliceId, type GlobalInbox, type InboxItem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { navigate, openSettings, projectHref } from '../layouts/nav';
 import { plainTitle } from './display-subject';
 import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
 import { useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { RpcFailure } from '../transport/rpc';
 import { backAt, inboxHref, inboxRefOf, tomorrow9am } from './inbox-model';
 
@@ -59,7 +59,7 @@ export const moveKey = ({ projectId }: InboxTarget, { kind, entityId, occurrence
 
 export const refreshMessages = {
   reading: 'Reading the Inbox…', waiting: 'Waiting for the next GitHub check.',
-  updated: 'This alert has been updated.', gone: 'This alert is no longer in the Inbox.', failed: 'Couldn’t refresh the Inbox. Try again.',
+  updated: 'This alert has been updated.', gone: 'This alert is no longer in the Inbox.',
 };
 
 interface StaleAlert extends ReportedRow {
@@ -113,7 +113,7 @@ export function useInboxActions(onNavigate?: () => void, onOpenSlice?: (projectI
     });
     if (next) setAlerts(next);
   }, [alerts, inbox, connected, socket]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   /** The reaction being sent, as `<item>:<action>`, so its button shows busy and a second press waits. */
   const [reacting, setReacting] = useState<string | null>(null);
   const [moves, setMoves] = useState<ReadonlyMap<string, InboxMove>>(new Map());
@@ -144,7 +144,7 @@ export function useInboxActions(onNavigate?: () => void, onOpenSlice?: (projectI
     if (moved) move(moved.key, moved.to);
     call().then(then, (failure: unknown) => {
       if (moved) move(moved.key, null);
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     });
   };
   const snoozing = (target: InboxTarget, item: InboxItem, until?: number) => {
@@ -220,18 +220,18 @@ export function useInboxActions(onNavigate?: () => void, onOpenSlice?: (projectI
     socket.call('external.react', { ...pull, requestId: key, fingerprint: item.occurrence, action, includeOutsiderCommentIds: [] }, projectId).then(
       (answer) => {
         if (answer.op === 'fault') {
-          if (answer.fault.code !== 'conflict') return setError(answer.fault.message);
+          if (answer.fault.code !== 'conflict') return setError(describeSurface(answer.fault.message));
           return setAlerts(now => new Map(now).set(moveKey(target, item), { projectId, item, state: 'stale', message: answer.fault.message }));
         }
         move(moveKey(target, item), GONE);
         dismissing(target, item, 'archive').catch((failure: unknown) => {
           // a conflict means the alert was already cleared (a newer occurrence, or dismissed elsewhere): nothing is lost
-          if (!(failure instanceof RpcFailure && failure.code === 'conflict')) setError(messageOf(failure));
+          if (!(failure instanceof RpcFailure && failure.code === 'conflict')) setError(describeSurface(failure));
         });
         const href = reactionHref(projectId, action, answer.started);
         if (href !== null) openDestination(href);
       },
-      (failure: unknown) => setError(messageOf(failure)),
+      (failure: unknown) => setError(describeSurface(failure)),
     ).finally(() => setReacting(null));
   };
   return {

@@ -292,14 +292,14 @@ test('a view that cannot be read says so with a Retry that subscribes again, and
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn\'t read subscriptions');
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   expect(screen.subscribed()).toBe(1);
-  click(document, 'Retry');
+  click(document, 'Try again');
   expect(screen.subscribed()).toBe(2);
 });
 test('Retry still subscribes again when another reader (Lead Chat) shares the view', () => {
   const screen = renderSubscriptions({ otherReader: true });
   screen.fail('The host did not answer');
   expect(screen.subscribed()).toBe(1);
-  click(document, 'Retry');
+  click(document, 'Try again');
   expect(screen.subscribed()).toBe(2);
 });
 test('the old tab name `subscriptions` opens Accounts, and `usage` opens Usage & burn, when a screen is given its tab', () => {
@@ -392,4 +392,13 @@ test('model count and ⋯ menu toggle an inline model catalog with formatted lab
   act(() => void buttonIn(document, 'Empty Signed In actions').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).map((item) => item.textContent ?? '');
   expect(items.some((text) => text === 'View models' || text === 'Hide models')).toBe(false);
+});
+
+test('a saved subscription failure keeps the provider output in technical details', () => {
+  const screen = renderSubscriptions();
+  screen.show([subscription('work', 'OpenCode Work', { status: 'error', lastError: 'ENOENT /opt/tool' })]);
+  const row = card('OpenCode Work');
+  expect(row.textContent).not.toContain('/opt/tool');
+  click(row, 'Technical details');
+  expect(row.querySelector('pre')?.textContent).toBe('ENOENT /opt/tool');
 });

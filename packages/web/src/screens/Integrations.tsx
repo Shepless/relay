@@ -1,4 +1,4 @@
-import { INTEGRATION_CATALOG, integrationByKey, type IntegrationConnection, type McpServer } from '@relay-v3/contract';
+import { type RenderedSurface, INTEGRATION_CATALOG, integrationByKey, type IntegrationConnection, type McpServer } from '@relay-v3/contract';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { IntegrationModal } from '../components/IntegrationModal';
 import { IntegrationRemoveDialog, McpRemoveDialog } from '../components/IntegrationRemoveDialog';
@@ -6,8 +6,9 @@ import { AddConnectionSheet } from '../components/AddConnectionSheet';
 import { CONNECTION_TILE_DIVIDER, ConnectionStatus, McpCard } from '../components/McpCard';
 import { McpServerSheet } from '../components/McpServerSheet';
 import { BrandIcon } from '../components/relay/BrandIcon';
+import { OwnerSurface } from '../components/relay/OwnerSurface';
 import { Button, IconButton } from '../components/relay/Button';
-import { Banner, Skeleton } from '../components/relay/Extras';
+import { Skeleton } from '../components/relay/Extras';
 import { Icon } from '../components/relay/Icon';
 import { Column, Text } from '../components/relay/Layout';
 import { ActionMenu } from '../components/relay/Menu';
@@ -17,7 +18,7 @@ import { ghHint, useHostTools } from '../components/host-tools';
 import { ago } from '../components/work-index';
 import { SettingsModalChrome } from '../layouts/SettingsModal';
 import { useLocation } from '../layouts/nav';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -133,14 +134,7 @@ function EditOverlays({ editing, removing, removingServer, editingServer, onClos
 
 function ReadFailure({ message, onRetry }: { readonly message: string; readonly onRetry: () => void }) {
   return (
-    <EmptyState
-      size="page"
-      tone="error"
-      icon="circle-alert"
-      title="Couldn’t load connections"
-      description={message}
-      action={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>}
-    />
+    <OwnerSurface prefix="Couldn’t load connections" failure={message} onRetry={onRetry} />
   );
 }
 
@@ -179,13 +173,13 @@ interface RegistriesTabProps {
 function RegistriesTab({ connections, onAdd, onEdit, onRemove }: RegistriesTabProps) {
   const socket = useTransport();
   const [testing, setTesting] = useState<ReadonlySet<string>>(new Set());
-  const [testError, setTestError] = useState<string | null>(null);
+  const [testError, setTestError] = useState<RenderedSurface | null>(null);
   // a saved connection's test records its outcome on the connection, which the view then pushes
   const test = useCallback((id: string) => {
     setTesting((now) => new Set(now).add(id));
     setTestError(null);
     socket.call('integrations.connections', { op: 'test', id })
-      .catch((failure: unknown) => setTestError(`Test failed: ${messageOf(failure)}`))
+      .catch((failure: unknown) => setTestError(describeSurface(failure)))
       .finally(() => setTesting((now) => {
         const next = new Set(now);
         next.delete(id);
@@ -195,7 +189,7 @@ function RegistriesTab({ connections, onAdd, onEdit, onRemove }: RegistriesTabPr
   if (connections.length === 0) {
     return (
       <>
-        {testError !== null && <Banner icon="circle-alert"><span role="alert" className="text-destructive">{testError}</span></Banner>}
+        {testError !== null && <OwnerSurface variant="banner" surface={testError} />}
         <EmptyState
           size="page"
           icon="package"
@@ -208,7 +202,7 @@ function RegistriesTab({ connections, onAdd, onEdit, onRemove }: RegistriesTabPr
   }
   return (
     <>
-      {testError !== null && <Banner icon="circle-alert"><span role="alert" className="text-destructive">{testError}</span></Banner>}
+      {testError !== null && <OwnerSurface variant="banner" surface={testError} />}
       <FlatGroup label="Container registries" count={connections.length} className="max-md:-mx-4">
         <FlatList aria-label="Container registries">
           {connections.map((connection) => (
@@ -338,15 +332,16 @@ function ConnectionRow({ connection, testing, onTest, onEdit, onRemove }: Connec
 function ConnectionNote({ connection, tested }: { readonly connection: IntegrationConnection; readonly tested: string | null }) {
   if (connection.status === 'error') {
     return (
-      <Text variant="small" as="p" className="wrap-anywhere text-destructive">
-        {[connection.lastError ?? 'The last test failed', tested].filter(Boolean).join(' · ')}
-      </Text>
+      <>
+        <OwnerSurface variant="inline" prefix="Connection test failed" failure={connection.lastError ?? ''} />
+        {tested && <Text variant="small" muted>Tested {tested}</Text>}
+      </>
     );
   }
   if (connection.status === 'needs_secret') {
     return (
       <Text variant="small" muted as="p">
-        {connection.lastError ?? 'Enter the access token here yourself so it never reaches the chat.'}
+        Enter the access token here yourself so it never reaches the chat.
       </Text>
     );
   }

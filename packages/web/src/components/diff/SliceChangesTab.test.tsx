@@ -92,7 +92,7 @@ test('the tab says it is loading, why a diff could not be read (with a retry), a
   mount({ diff: null });
   const retry = vi.fn();
   mount({ diff: null, error: 'Worktree gone', retry });
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Worktree gone');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('read the diff');
   click('Try again');
   expect(retry).toHaveBeenCalledOnce();
   mount({ diff: diffOf([]) });
@@ -295,7 +295,7 @@ test('release mode loads the release diff, opens SourceDiffSheet, comments on li
 test('a failed refresh keeps the changes shown, with the error and a retry above them', () => {
   const retry = vi.fn();
   mount({ error: 'Worktree gone', retry });
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Worktree gone');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('refresh the diff');
   expect(text()).toContain('second();');
   click('Try again');
   expect(retry).toHaveBeenCalledOnce();

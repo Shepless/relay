@@ -4,7 +4,7 @@ import { messageOf } from '../transport/error';
 
 export const filled = (text: string | undefined): boolean => (text ?? '').trim() !== '';
 
-/** A refusal as it was thrown, with what was being done; `<ErrorNote {...failed} />` words it and folds the raw text away. */
+/** A refusal as it was thrown, with what was being done; `<OwnerSurface variant="inline" {...failed} />` words it and folds the raw text away. */
 interface RemoteFailure {
   readonly prefix: string;
   readonly failure: unknown;

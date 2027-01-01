@@ -5,6 +5,7 @@ import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { ChangeBadge, DiffStat } from '../diff/DiffFile';
 import type { Diff, DiffFileData } from '../diff/diff-state';
 import { FileIcon } from '../diff/file-icons';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { Input } from '../relay/Form';
@@ -95,8 +96,8 @@ interface ListStateProps extends Pick<SourceValue, 'source' | 'refresh'> {
 }
 
 function ListState({ source, refresh, fileOpen = false }: ListStateProps) {
-  if (source === 'loading') return <div role="status" aria-label="Reading working tree" className="p-2.5"><Skeleton className="h-24" /></div>;
-  if (source === 'error' && !fileOpen) return <div role="alert" className="p-3 text-[13px]">Couldn’t read the working tree. <Button onClick={refresh}>Retry</Button></div>;
+  if (source === 'loading') return <div role="status" aria-label="Reading project files" className="p-2.5"><Skeleton className="h-24" /></div>;
+  if (source === 'error' && !fileOpen) return <OwnerSurface variant="inline" surface={{ code: 'problem.files_unreadable' }} onRetry={refresh} />;
   return null;
 }
 

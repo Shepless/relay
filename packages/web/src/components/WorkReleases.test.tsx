@@ -131,7 +131,7 @@ test('the gate goes, holds back with a note, or dismisses from the menu, and a f
   await click(menuItem('Dismiss 3.6.0') as Element);
   expect(button('Release 3.6.0').disabled).toBe(true);
   await screen.fail('release.decide', 'already dismissed');
-  expect([document.querySelector('[role="alert"]')?.textContent, button('Release 3.6.0').disabled]).toEqual(['Relay couldn’t do that. Something went wrong on Relay’s side.', false]);
+  expect([document.querySelector('[role="alert"]')?.textContent, button('Release 3.6.0').disabled]).toEqual([expect.stringContaining('Something went wrong on Relay’s side.'), false]);
   await click(button('Release 3.6.0'));
   expect(screen.calls('release.decide')).toEqual([
     { milestoneId: M6, decision: 'go' },
@@ -176,7 +176,7 @@ test('a train ready to cut auto-selects when nothing is prepared, lists its slic
   expect(button('Custom').disabled).toBe(true);
   expect(screen.calls('release.cut')).toEqual([{ title: 'v3.6.0' }]);
   await screen.fail('release.cut', 'a release is already open');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   await click(button('Patch v3.5.1'));
   await click(button('Major v4.0.0'));
   await click(button('Custom'));
@@ -231,7 +231,7 @@ test('Overview hosts the notes editor, contributing milestones and icon-only SHA
   await tab('Slices');
   expect(button('Release 3.6.0').disabled).toBe(true);
   await screen.fail('release.editNotes', 'release already published');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   expect(button('Release 3.6.0').disabled).toBe(false);
   await tab('Overview');
   expect(button('Save notes').disabled).toBe(false);

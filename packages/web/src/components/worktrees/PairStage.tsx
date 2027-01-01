@@ -1,10 +1,11 @@
-import type { SessionId } from '@relay-v3/contract';
+import type { RenderedSurface, SessionId } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { navigate, projectHref } from '../../layouts/nav';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { ChangedFilesList } from '../diff/ChangedFilesList';
 import type { Diff } from '../diff/diff-state';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
@@ -12,7 +13,7 @@ import { EmptyState } from '../relay/Panel';
 /** The workspace's live diff: read when opened and again whenever `signal` changes (the chat moved), never while a read is in flight. */
 export function useWorkspaceDiff(projectId: string, sessionId: SessionId, signal: string, enabled: boolean) {
   const socket = useTransport();
-  const [state, setState] = useState<{ diff: Diff | null; error: string | null }>({ diff: null, error: null });
+  const [state, setState] = useState<{ diff: Diff | null; error: RenderedSurface | null }>({ diff: null, error: null });
   const reading = useRef(false);
   const again = useRef(false);
   const read = useCallback(async () => {
@@ -22,7 +23,7 @@ export function useWorkspaceDiff(projectId: string, sessionId: SessionId, signal
       const answer = await socket.call('git.workspace', { op: 'diff', sessionId }, projectId);
       if (answer.op === 'diff') setState({ diff: answer.diff, error: null });
     } catch (failure) {
-      setState((now) => ({ ...now, error: messageOf(failure) }));
+      setState((now) => ({ ...now, error: describeSurface(failure) }));
     }
     reading.current = false;
     if (again.current) { again.current = false; void read(); }
@@ -42,14 +43,14 @@ export function PairDiff({ changes, locked }: { readonly changes: WorkspaceDiff;
         {['w-1/2', 'w-3/5', 'w-1/3'].map((width) => <Skeleton key={width} className={`shimmer h-4 ${width}`} />)}
       </div>
     ) : (
-      <div role="alert"><EmptyState size="panel" tone="error" title="Couldn't read the changes" description={error} action={<Button size="sm" onClick={() => void retry()}>Try again</Button>} /></div>
+      <OwnerSurface variant="inline" prefix="Couldn’t read the changes" surface={error} onRetry={retry} />
     );
   }
   if (diff.files.length === 0) return <EmptyState size="panel" icon="file-pen" title="No changes yet" description="Edits show up here as the agent makes them." />;
   return (
     <div className="flex min-w-0 flex-col gap-2 p-3">
       <p role="status" className="small text-muted-foreground">{locked ? 'Sent for review' : 'Updating as the agent works.'}</p>
-      {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" prefix="Couldn’t read the changes" surface={error} onRetry={retry} />}
       <ChangedFilesList files={diff.files} />
     </div>
   );

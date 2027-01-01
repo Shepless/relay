@@ -1,10 +1,11 @@
-import type { SessionId } from '@relay-v3/contract';
+import type { RenderedSurface, SessionId } from '@relay-v3/contract';
 import { useCallback, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { uploadFile } from '../../transport/uploads';
 import { ChatFeed, type ChatActions, type FeedJump } from '../ChatFeed';
 import { feedReads, useChatItems, useMessagePosition } from '../lead-chat-state';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
@@ -32,11 +33,11 @@ export function PairChat({ projectId, sessionId, locked, reply, stream }: PairCh
     move: () => Promise.reject(new Error('The tool is fixed for a worktree')),
   }), [socket, projectId, sessionId, reads]);
   const [jump, setJump] = useState<FeedJump | null>(null);
-  const [jumpError, setJumpError] = useState<string | null>(null);
+  const [jumpError, setJumpError] = useState<RenderedSurface | null>(null);
   useMessagePosition(projectId, 'work', stream.caughtUp, (ordinal) => {
     setJumpError(null);
     setJump({ replyAt: ordinal });
-    stream.jumpToItem(ordinal).catch((failure: unknown) => setJumpError(messageOf(failure)));
+    stream.jumpToItem(ordinal).catch((failure: unknown) => setJumpError(describeSurface(failure)));
   });
   const empty = stream.caughtUp && stream.items.length === 0;
   return (
@@ -50,7 +51,7 @@ export function PairChat({ projectId, sessionId, locked, reply, stream }: PairCh
           <ChatFeed key={sessionId} items={stream.items} turns={stream.turns} running={reply !== 'idle'} author="Agent" actions={actions} history={stream} jump={jump} />
         )}
       </div>
-      {jumpError && <p role="alert" className="small text-destructive">{jumpError}</p>}
+      {jumpError && <OwnerSurface variant="inline" surface={jumpError} />}
       {!locked && <PairComposer projectId={projectId} sessionId={sessionId} reply={reply} />}
     </section>
   );
@@ -65,7 +66,7 @@ const FeedSkeleton = () => (
 function PairComposer({ projectId, sessionId, reply }: { readonly projectId: string; readonly sessionId: SessionId; readonly reply: Reply }) {
   const socket = useTransport();
   const [text, setText] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const [sending, setSending] = useState(false);
   const working = reply !== 'idle';
   const send = useCallback(async (event?: FormEvent) => {
@@ -78,11 +79,11 @@ function PairComposer({ projectId, sessionId, reply }: { readonly projectId: str
       await socket.call('chat.send', { kind: 'message', sessionId, text: message }, projectId);
       setText('');
     } catch (failure) {
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     }
     setSending(false);
   }, [socket, projectId, sessionId, text, sending]);
-  const stop = () => socket.call('chat.end', { how: 'stop', sessionId }, projectId).catch((failure: unknown) => setError(messageOf(failure)));
+  const stop = () => socket.call('chat.end', { how: 'stop', sessionId }, projectId).catch((failure: unknown) => setError(describeSurface(failure)));
   const onKey = (event: KeyboardEvent) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
@@ -94,7 +95,7 @@ function PairComposer({ projectId, sessionId, reply }: { readonly projectId: str
       <p role="status" className="small text-muted-foreground">{slotLine(reply)}</p>
       <Textarea rows={2} aria-label={working ? 'Queue a message for the agent' : 'Message the agent'} placeholder={working ? 'Queue a message…' : 'Ask for a change…'}
         value={text} onChange={(event) => setText(event.target.value)} onKeyDown={onKey} />
-      {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" surface={error} />}
       <div className="flex justify-end gap-2">
         {working && <Button onClick={() => void stop()}>Stop</Button>}
         <Button type="submit" variant="primary" loading={sending} disabled={text.trim() === ''}>{working ? 'Queue' : 'Send'}</Button>

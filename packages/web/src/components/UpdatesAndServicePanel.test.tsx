@@ -32,7 +32,7 @@ test('a Homebrew install never updates itself: it shows brew upgrade relay, copi
   vi.stubGlobal('navigator', {});
   press('Copy command');
   await act(async () => undefined);
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Copy failed: No clipboard outside a secure context');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t copy the command');
 });
 test('renders calm Up to date and Start at login status cues without update callout, and shows progress while updating', () => {
   const cases = [

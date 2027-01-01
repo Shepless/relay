@@ -97,7 +97,7 @@ test('it says when there is nothing to load, replay or start, shows why a start 
   unmountPages();
   renderCard({ loadCandidates: () => Promise.reject(new Error('The engine is asleep')) });
   await settle();
-  expect(card().querySelector('[role="alert"]')?.textContent).toBe('The engine is asleep');
+  expect(card().querySelector('[role="alert"]')?.textContent).toContain('Technical details');
   expect(start().disabled).toBe(true);
   unmountPages();
   const refused = vi.fn(() => Promise.reject(new Error('No enabled review step')));

@@ -5,6 +5,7 @@ import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
 import { Input } from '../ui/input';
 import { plainTitle } from './display-subject';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { FlatGroup, FlatList, FlatListRow, StatusRow } from './relay/Panel';
@@ -160,7 +161,7 @@ function TrainCutControls({ cut, embedded }: { readonly cut: TrainCut; readonly 
           onChange={(event) => cut.setCustom(event.target.value)}
         />
       )}
-      {cut.error !== null && <p role="alert" className="small text-destructive">{cut.error}</p>}
+      {cut.error !== null && <OwnerSurface variant="inline" failure={cut.error} />}
       {embedded && (
         <p className="text-xs text-muted-foreground">
           Relay writes release notes and verifies in a clean worktree, then waits for your approval before publishing.

@@ -32,6 +32,48 @@ function* moduleSpecifiers(sf) {
 const propertyName = (node) => (ts.isPropertyAccessExpression(node) ? node.name.text
   : ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : null);
 
+const LOG_PRODUCER = /^packages\/engine\/src\/(?:pipeline\/(?:adapters|playbook-runner|fsm)|release\/runner|views\/inbox-(?:waits|results))\.ts$/;
+
+function rawLog(node) {
+  if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) return /full\s+log\s*:/i.test(node.text);
+  if (!ts.isIdentifier(node) || node.text !== 'stderr') return false;
+  const value = ts.isPropertyAccessExpression(node.parent) ? node.parent : node;
+  return ts.isTemplateSpan(value.parent) || (ts.isBinaryExpression(value.parent) && value.parent.operatorToken.kind === ts.SyntaxKind.PlusToken);
+}
+
+// Follow values to JSX, ignoring guards, event callbacks and data passed to another controller.
+function renderedInJsx(node) {
+  for (let child = node, parent = node.parent; parent; child = parent, parent = parent.parent) {
+    if (ts.isJsxExpression(parent)) {
+      const attr = parent.parent;
+      if (!ts.isJsxAttribute(attr)) return true;
+      if (ts.isCallExpression(node)) return true;
+      const tag = attr.parent.parent.tagName.getText();
+      if (tag === 'OwnerSurface' && ['failure', 'surface'].includes(attr.name.text)) return false;
+      if (attr.name.text === 'error' && /(?:Banner|Alert|Callout|EmptyState|Text|Notice)$/.test(tag)) return true;
+      return /^(children|title|description|message|body|text|label|aria-label|alt|value|hint|subtitle|placeholder|content|prefix|detail|tooltip|summary)$/.test(attr.name.text);
+    }
+    if (ts.isFunctionLike(parent) || ts.isStatement(parent) || ts.isPrefixUnaryExpression(parent)) return false;
+    if (ts.isConditionalExpression(parent) && parent.condition === child) return false;
+    if (ts.isBinaryExpression(parent) && (COMPARISONS.has(parent.operatorToken.kind)
+      || (parent.left === child && parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken))) return false;
+    if (ts.isCallExpression(parent) && ['describeSurface', 'parseSurfaceDetails', 'renderSurface'].includes(parent.expression.getText())) return false;
+  }
+  return false;
+}
+
+function rawSurfaceValue(node, name) {
+  if (name === 'lastError' || name === 'error') return true;
+  if (name === 'reason') {
+    const base = unparen(node.expression);
+    return ts.isIdentifier(base) ? base.text === 'status' : propertyName(base) === 'status';
+  }
+  if (!ts.isCallExpression(node)) return false;
+  const callee = unparen(node.expression);
+  const fn = ts.isIdentifier(callee) ? callee.text : propertyName(callee);
+  return fn === 'rawTextOf' || fn === 'messageOf';
+}
+
 /** The rule name for a node in a package source file, or null. `rel` is the repo-relative posix path. */
 function syntaxViolation(node, rel) {
   const web = rel.startsWith('packages/web/src/');
@@ -48,6 +90,7 @@ function syntaxViolation(node, rel) {
     if (ts.isStringLiteralLike(literal) && SLICE_ONLY_STATES.has(literal.text) && ts.isPropertyAccessExpression(state) && state.name.text === 'state') return 'web-slice-status';
   }
   if (isTest(rel) || rel.startsWith('packages/web/src/transport/')) return null;
+  if (rel !== 'packages/web/src/components/relay/OwnerSurface.tsx' && rawSurfaceValue(node, name) && renderedInJsx(node)) return 'web-raw-surface';
   const isMessage = ts.isPropertyAccessExpression(node) && node.name.text === 'message';
   if (isMessage && ts.isIdentifier(node.expression) && ERROR_NAMES.has(node.expression.text)) return 'web-raw-error';
   if (isMessage && ts.isAsExpression(unparen(node.expression))) return 'web-raw-error';
@@ -76,8 +119,9 @@ export function boundaryViolations(rel, code) {
     const targetEntry = screenEntry(target);
     if (entry && targetEntry && targetEntry !== entry && !/\.test(\.[^.]+)?$/.test(target)) report(node, 'screen-imports-screen');
   }
+  const producer = LOG_PRODUCER.test(rel);
   const visit = (node) => {
-    const rule = syntaxViolation(node, rel);
+    const rule = producer && rawLog(node) ? 'engine-raw-log' : syntaxViolation(node, rel);
     if (rule) report(node, rule);
     ts.forEachChild(node, visit);
   };

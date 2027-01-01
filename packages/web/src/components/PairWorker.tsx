@@ -1,8 +1,9 @@
-import { isLoopbackUrl, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { type RenderedSurface, isLoopbackUrl, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { Modal } from '../ui/modal';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Field, Input } from './relay/Form';
 import { SegmentedControl } from './relay/SegmentedControl';
@@ -24,11 +25,11 @@ const STEP_TONE: Readonly<Record<Setup['steps'][number]['status'], StatusTone>> 
 };
 
 /** A value to paste on the other machine, with its Copy button. */
-function Copyable({ label, value, onFailure }: { readonly label: string; readonly value: string; readonly onFailure: (message: string) => void }) {
+function Copyable({ label, value, onFailure }: { readonly label: string; readonly value: string; readonly onFailure: (message: RenderedSurface) => void }) {
   const [copied, setCopied] = useState(false);
   const copy = () => {
-    const written = navigator.clipboard === undefined ? Promise.reject(new Error('No clipboard outside a secure context')) : navigator.clipboard.writeText(value);
-    written.then(() => setCopied(true), (error: unknown) => onFailure(`Copy failed: ${messageOf(error)}`));
+    const written = navigator.clipboard === undefined ? Promise.reject(new Error('Open Relay over HTTPS to copy to the clipboard.')) : navigator.clipboard.writeText(value);
+    written.then(() => setCopied(true), (error: unknown) => onFailure(describeSurface(error)));
   };
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
@@ -84,7 +85,7 @@ export function PairWorker({ open, onClose, state, onState }: {
   const [name, setName] = useState('');
   const [serverUrl, setServerUrl] = useState(() => window.location.origin);
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<RenderedSurface | null>(null);
 
   const send: Send = (change, then) => {
     setBusy(true);
@@ -96,7 +97,7 @@ export function PairWorker({ open, onClose, state, onState }: {
           onState(next);
           then?.(next);
         },
-        (error: unknown) => setFailure(messageOf(error)),
+        (error: unknown) => setFailure(describeSurface(error)),
       )
       .finally(() => setBusy(false));
   };
@@ -109,7 +110,7 @@ export function PairWorker({ open, onClose, state, onState }: {
         <SegmentedControl aria-label="How to add the machine" size="sm" block items={MODES} value={mode} onValueChange={(next) => { setMode(next as Mode); setFailure(null); }} />
         {mode === 'ssh' && <SshMode {...shared} />}
         {mode === 'manual' && <ManualMode {...shared} />}
-        {failure !== null && <p role="alert" className="small text-destructive">{failure}</p>}
+        {failure !== null && <OwnerSurface variant="inline" surface={failure} />}
       </div>
     </Modal>
   );
@@ -121,13 +122,13 @@ interface ModeProps {
   readonly send: Send;
   readonly busy: boolean;
   readonly onClose: () => void;
-  readonly onFailure: (message: string) => void;
+  readonly onFailure: (message: RenderedSurface) => void;
 }
 
 const given = ({ name }: Fields) => (name.trim() === '' ? {} : { name: name.trim() });
 
 /** Relay's own SSH key, to authorize on a new machine (or paste when creating a cloud server) before setting it up. */
-function RelayKey({ state, onFailure }: { readonly state: State | null; readonly onFailure: (message: string) => void }) {
+function RelayKey({ state, onFailure }: { readonly state: State | null; readonly onFailure: (message: RenderedSurface) => void }) {
   const publicKey = state?.sshPublicKey;
   if (publicKey == null) return null;
   return (
@@ -183,7 +184,7 @@ function Progress({ setup }: { readonly setup: Setup }) {
       </ul>
       {setup.status === 'ready' && <p className="small">The worker is online. It is listed in the Workers tab. Expand its card there to sign in to Claude, Codex, or Gemini before it can take work.</p>}
       {setup.status === 'running' && <p className="small text-muted-foreground">Setup keeps going if you close this.</p>}
-      {setup.error !== null && <p role="alert" className="small wrap-anywhere text-destructive">{setup.error}</p>}
+      {setup.error !== null && <OwnerSurface variant="inline" prefix="Couldn’t set up this worker" failure={setup.error} />}
     </div>
   );
 }

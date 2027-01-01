@@ -745,8 +745,6 @@ function useReleaseCalls(projectId: string, release: Release, gate: Store<Gate>)
 
 type Calls = ReturnType<typeof useReleaseCalls>;
 
-const Failure = ({ message }: { readonly message: string }) => <p role="alert" className="small text-destructive">{message}</p>;
-
 const hasDecisions = (release: Release) => release.state === 'awaiting_gate';
 
 function MoreActions({ calls, size, drawer, version }: {
@@ -786,7 +784,7 @@ function Feedback({ calls }: { readonly calls: Calls }) {
           draft={{ value: calls.draft, onChange: calls.setDraft }} onCancel={() => calls.setDraft(null)}
           onSend={(note) => calls.decide('notYet', note)} />
       )}
-      {calls.error !== null && !calls.image && calls.action !== 'version' && <Failure message={calls.error} />}
+      {calls.error !== null && !calls.image && calls.action !== 'version' && <OwnerSurface variant="inline" failure={calls.error} />}
     </>
   );
 }

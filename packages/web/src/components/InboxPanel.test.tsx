@@ -200,3 +200,19 @@ test('a snoozed item is back under Needs you once the server lists the same occu
   expect(tabs()).toEqual(['Needs you2', 'Snoozed']);
   expect(titles()).toEqual(['Any day?', 'Weekly']);
 });
+
+test('a failed Inbox refresh keeps the last rows and folds the reason while offering another read', async () => {
+  const retry = vi.fn();
+  function RefreshFailed() {
+    return <InboxPanel actions={useInboxActions()} rows={ROWS} snoozed={[]} error="ECONNRESET" onRetry={retry} />;
+  }
+  renderOnWire(<RefreshFailed />);
+  expect(titles()).toEqual(['Any day?', 'Weekly']);
+  const alert = document.querySelector('[role="alert"]');
+  expect(alert?.textContent).toContain('The Inbox may be out of date');
+  expect(alert?.textContent).not.toContain('ECONNRESET');
+  await press('Technical details');
+  expect(alert?.querySelector('pre')?.textContent).toBe('ECONNRESET');
+  await press('Try again');
+  expect(retry).toHaveBeenCalledOnce();
+});

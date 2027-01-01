@@ -5,6 +5,7 @@ import { formatQuotaWindow, resetNote } from '../format-tokens';
 import { PlanBadge } from '../relay/Badge';
 import { BrandIcon } from '../relay/BrandIcon';
 import { brandOfProvider } from '../relay/brands';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { Skeleton, TextLink } from '../relay/Extras';
 import { Icon } from '../relay/Icon';
 import { HomeTile, meterTone, TileLink, TileMeter, type MeterTone } from './HomeTile';
@@ -23,10 +24,7 @@ export function SubscriptionsTile({ subscriptions, error }: SubscriptionsTilePro
     <HomeTile title="Subscriptions" count={subscriptions?.length} actions={<TileLink onClick={openSubscriptions}>Manage</TileLink>}>
       {subscriptions === undefined ? (
         error === null ? <SubscriptionsSkeleton /> : (
-          <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
-            <Icon name="circle-alert" size={14} />
-            <span className="min-w-0 wrap-anywhere">{error}</span>
-          </div>
+          <OwnerSurface variant="inline" failure={error} />
         )
       ) : subscriptions.length === 0 ? (
         <span className="text-[13px] text-muted-foreground">No subscriptions configured</span>
@@ -66,10 +64,7 @@ function SubscriptionBody({ subscription, now }: { readonly subscription: Subscr
   }
   if (subscription.status === 'error') {
     return (
-      <div className={NOTE}>
-        <Icon name="circle-alert" size={14} className="text-destructive" />
-        <span className="min-w-0 wrap-anywhere">{subscription.lastError ?? 'Couldn’t read usage. Relay will try again.'}</span>
-      </div>
+      <OwnerSurface variant="inline" prefix="Couldn’t read usage" failure={subscription.lastError ?? ''} />
     );
   }
   const windows = quotaWindowsFor(providerKey, quotaWindows);

@@ -105,7 +105,7 @@ test('auto-push-ui-setting: Auto-push is on by default and saves the toggle at o
 test('a failed release.settings read offers another try, and without a status gh reads as not connected', async () => {
   const screen = render();
   await screen.fail('release.settings', 'engine asleep');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Could not read: Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Could not read');
   act(() => button('Try again').click());
   await screen.answer('release.settings', { settings: {} });
   expect([radio('Merge method', 'Pull request').disabled, document.body.textContent]).toEqual([true, expect.stringContaining('gh not connected')]);
@@ -319,13 +319,17 @@ test('Test registry access checks the primary and every companion repository and
     ] },
   });
   expect(Array.from(document.querySelectorAll('[aria-label="Registry access"] li')).map((row) => row.textContent)).toEqual([
-    'Can pushme/app', 'Cannot pushme/app-updaterdenied: requested access to the resource is denied',
+    'Can pushme/app', expect.stringContaining('Cannot pushme/app-updater'),
   ]);
+  const refusal = document.querySelector('[aria-label="Registry access"] [role="alert"]');
+  expect(refusal?.textContent).not.toContain('denied:');
+  click(button('Technical details'));
+  expect(refusal?.querySelector('pre')?.textContent).toBe('denied: requested access to the resource is denied');
   type('Image', 'me/other');
   expect(document.querySelector('[aria-label="Registry access"]')).toBeNull();
   click(button('Test registry access'));
   await screen.fail('integrations.connections', 'registry unreachable');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Registry test failed');
 });
 
 const HOOK = { repo: 'o/r', state: 'verified', instant: true, problem: null, detail: null, webhookUrl: 'https://h/api/webhooks/github', bypassPath: '/api/webhooks/github', hookId: 1, lastDeliveryAt: 1, lastSyncAt: 1, lastResponseCode: 200, sharedProjects: 2 };

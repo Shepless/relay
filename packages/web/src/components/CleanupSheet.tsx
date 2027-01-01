@@ -1,16 +1,16 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import type { RenderedSurface, RpcOutput } from '@relay-v3/contract';
 import { CLEANUP_BUCKETS } from '@relay-v3/contract';
 import { useState } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { formatBytes } from './files-grouping';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Checkbox, Select } from './relay/Form';
 import { Icon } from './relay/Icon';
-import { EmptyState } from './relay/Panel';
 import { Sheet } from './relay/Templates';
 import { useRemote } from './SettingsPanel';
 
@@ -47,7 +47,7 @@ export function RetentionSelect({ projectId, days, onSaved, offLabel = 'Never' }
   readonly offLabel?: string;
 }) {
   const socket = useTransport();
-  const [saving, setSaving] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
+  const [saving, setSaving] = useState<{ readonly busy: boolean; readonly error: RenderedSurface | null }>({ busy: false, error: null });
   const windows: readonly number[] = days === null || WINDOWS.some((each) => each === days) ? WINDOWS : [...WINDOWS, days].sort((a, b) => a - b);
   const options = [{ value: NEVER, label: offLabel }, ...windows.map((each) => ({ value: String(each), label: `${each} days` }))];
   const choose = (next: string) => {
@@ -55,13 +55,13 @@ export function RetentionSelect({ projectId, days, onSaved, offLabel = 'Never' }
     setSaving({ busy: true, error: null });
     socket.call('files.settings', { op: 'set', retentionDays }, projectId).then(
       (saved) => { setSaving({ busy: false, error: null }); onSaved(saved.retentionDays); },
-      (error: unknown) => setSaving({ busy: false, error: `Not saved: ${messageOf(error)}` }),
+      (error: unknown) => setSaving({ busy: false, error: describeSurface(error) }),
     );
   };
   return (
     <div className="flex w-full min-w-0 flex-col items-stretch gap-1 md:w-auto md:items-end">
       <Select aria-label="Auto-clean after" size="md" className="w-full md:w-36" disabled={saving.busy} value={days === null ? NEVER : String(days)} options={options} onValueChange={choose} />
-      {saving.error !== null && <p role="alert" className="small m-0 break-words text-destructive">{saving.error}</p>}
+      {saving.error !== null && <OwnerSurface variant="inline" prefix="Not saved" surface={saving.error} />}
     </div>
   );
 }
@@ -83,17 +83,10 @@ export function CleanupSheet({ projectId, onClose, onCleaned }: CleanupSheetProp
   return (
     <Sheet open onOpenChange={close} kind="form" title="Clean up files" footer={<Button size="md" onClick={onClose}>Cancel</Button>}>
       <div className="flex flex-col gap-3 p-4">
-        {preview.error === null
+        {preview.failed === null
           ? <div role="status" aria-label="Counting files" className="flex flex-col gap-2"><Skeleton className="h-10" /><Skeleton className="h-10" /><Skeleton className="h-10" /></div>
           : (
-            <EmptyState
-              size="panel"
-              tone="error"
-              icon="circle-alert"
-              title="Couldn't preview cleanup"
-              description={preview.error}
-              action={<Button size="sm" icon="rotate-cw" onClick={() => void preview.run(read, 'Could not read')}>Retry</Button>}
-            />
+            <OwnerSurface prefix="Couldn't preview cleanup" failure={preview.failed.failure} onRetry={() => void preview.run(read, 'Could not read')} />
           )}
       </div>
     </Sheet>
@@ -105,7 +98,7 @@ function CleanupForm({ projectId, preview, onClose, onCleaned }: CleanupSheetPro
   const phone = useMediaQuery(BELOW_MD);
   const [picked, setPicked] = useState<ReadonlySet<Bucket>>(() => new Set(DEFAULT_BUCKETS.filter((bucket) => preview.buckets[bucket].count > 0)));
   const [retention, setRetention] = useState(preview.retentionDays);
-  const [running, setRunning] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
+  const [running, setRunning] = useState<{ readonly busy: boolean; readonly error: RenderedSurface | null }>({ busy: false, error: null });
   const chosen = CLEANUP_BUCKETS.filter((bucket) => picked.has(bucket));
   const files = chosen.reduce((sum, bucket) => sum + preview.buckets[bucket].count, 0);
   const bytes = chosen.reduce((sum, bucket) => sum + preview.buckets[bucket].bytes, 0);
@@ -115,7 +108,7 @@ function CleanupForm({ projectId, preview, onClose, onCleaned }: CleanupSheetPro
     setRunning({ busy: true, error: null });
     socket.call('files.cleanup', { op: 'run', buckets: chosen }, projectId).then(
       () => { onCleaned(); onClose(); },
-      (error: unknown) => setRunning({ busy: false, error: `Not deleted: ${messageOf(error)}` }),
+      (error: unknown) => setRunning({ busy: false, error: describeSurface(error) }),
     );
   };
 
@@ -169,7 +162,7 @@ function CleanupForm({ projectId, preview, onClose, onCleaned }: CleanupSheetPro
           </div>
           <RetentionSelect projectId={projectId} days={retention} onSaved={setRetention} />
         </div>
-        {running.error !== null && <p role="alert" className="small m-0 break-words text-destructive">{running.error}</p>}
+        {running.error !== null && <OwnerSurface variant="inline" prefix="Not deleted" surface={running.error} />}
       </div>
     </Sheet>
   );

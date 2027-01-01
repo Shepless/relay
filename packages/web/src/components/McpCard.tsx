@@ -1,10 +1,11 @@
-import { mcpCardStatus, mcpIsLarge, type McpServer } from '@relay-v3/contract';
+import { type RenderedSurface, mcpCardStatus, mcpIsLarge, type McpServer } from '@relay-v3/contract';
 import { useState } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { MCP_PRESETS, presetServers } from './mcp-presets';
 import { oauthFailed, SignIn } from './McpSignIn';
 import { BrandIcon } from './relay/BrandIcon';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { Column, Text } from './relay/Layout';
@@ -78,7 +79,7 @@ export function McpCard({ server, onEdit, onRemove }: CardProps) {
   const status = mcpCardStatus(server);
   const badge = STATUS[status];
   const [testing, setTesting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   // a saved server's test records its outcome on the server, which the view then pushes
   const socket = useTransport();
   const runTest = () => {
@@ -89,9 +90,9 @@ export function McpCard({ server, onEdit, onRemove }: CardProps) {
         if (testResult === undefined || testResult.ok) return;
         // some failures (probe cap, OAuth not signed in) are answered but not recorded on the server, so the row must say them
         const saved = servers.find((each) => each.id === server.id);
-        if (saved?.status !== 'error' || saved.lastError !== testResult.message) setError(`Test failed: ${testResult.message}`);
+        if (saved?.status !== 'error' || saved.lastError !== testResult.message) setError(describeSurface(testResult.message));
       })
-      .catch((failure: unknown) => setError(`Test failed: ${messageOf(failure)}`))
+      .catch((failure: unknown) => setError(describeSurface(failure)))
       .finally(() => setTesting(false));
   };
   const savedError = status === 'error' ? (oauthFailed(server) ? (server.oauth?.lastError ?? server.lastError) : server.lastError) : null;
@@ -130,12 +131,8 @@ export function McpCard({ server, onEdit, onRemove }: CardProps) {
             <span className="truncate">{`${entry.key} · ${entry.hint}`}</span>
           </span>
         )}
-        {savedError !== null && (
-          <Text variant="small" as="p" className="wrap-anywhere text-destructive">{savedError}</Text>
-        )}
-        {error !== null && (
-          <Text variant="small" as="p" className="wrap-anywhere text-destructive"><span role="alert">{error}</span></Text>
-        )}
+        {error ? <OwnerSurface variant="inline" prefix="Test failed" surface={error} />
+          : savedError !== null && <OwnerSurface variant="inline" failure={savedError} />}
       </Column>
       <div className="contents md:flex md:shrink-0 md:items-start md:gap-1">
         <div className="col-span-2 col-start-2 flex flex-wrap items-center gap-1.5 md:col-auto md:max-w-sm md:justify-end">

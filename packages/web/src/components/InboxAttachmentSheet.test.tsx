@@ -38,7 +38,7 @@ test('a saved record that cannot be read says why instead of closing silently', 
   open({ kind: 'report', label: 'View report', path: 'reports/costs.md' });
   await act(async () => undefined);
   expect(head).toHaveBeenCalledWith('/api/file/p1@records/reports/costs.md', expect.objectContaining({ method: 'HEAD' }));
-  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain('no longer there');
+  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain('Couldn’t open the attachment');
 });
 
 const FILES: Readonly<Record<string, { readonly type: string; readonly body: string }>> = {

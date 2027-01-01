@@ -1,7 +1,7 @@
-import { mcpCardStatus, type IntegrationConnection, type McpServer, type RpcOutput } from '@relay-v3/contract';
+import { type RenderedSurface, mcpCardStatus, type IntegrationConnection, type McpServer, type RpcOutput } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { homeHref, navigate, projectHref } from '../layouts/nav';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
 import { RelayLogo } from '../ui/relay-logo';
@@ -13,8 +13,9 @@ import { IntegrationModal } from './IntegrationModal';
 import { McpServerSheet } from './McpServerSheet';
 import { MCP_PRESETS, presetServers, type McpPreset } from './mcp-presets';
 import { BrandIcon } from './relay/BrandIcon';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button, IconButton } from './relay/Button';
-import { Callout, Skeleton } from './relay/Extras';
+import { Skeleton } from './relay/Extras';
 import { Field, Input } from './relay/Form';
 import { Column, Row, Text } from './relay/Layout';
 import { FlatGroup, FlatList, FlatListRow, IconTile } from './relay/Panel';
@@ -76,7 +77,7 @@ export function FirstRunWizard({ initialPath, projectsDir, dockerInstalled, onCl
   const phone = useMediaQuery(BELOW_MD);
   const [step, setStep] = useState<Step>(1);
   const [addedProjectId, setAddedProjectId] = useState<string | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<RenderedSurface | null>(null);
   // A ref, not state: a double-click lands before any re-render, so only a ref sees the first call in flight.
   const dismissing = useRef(false);
   // Dismissal is persisted before leaving, so a reload never brings the wizard back.
@@ -91,7 +92,7 @@ export function FirstRunWizard({ initialPath, projectsDir, dockerInstalled, onCl
       },
       (error: unknown) => {
         dismissing.current = false;
-        setFailure(messageOf(error));
+        setFailure(describeSurface(error));
       },
     );
   };
@@ -115,7 +116,7 @@ export function FirstRunWizard({ initialPath, projectsDir, dockerInstalled, onCl
         </div>
         {failure !== null && (
           <div className="px-4 pt-4 md:px-6">
-            <Callout tone="attention" icon="triangle-alert" title="Relay could not save your choice" description={failure} />
+            <OwnerSurface variant="inline" prefix="Relay could not save your choice" surface={failure} />
           </div>
         )}
         {step === 1 && <MachineStep onNext={() => setStep(2)} />}
@@ -177,7 +178,7 @@ function BackButton({ onBack }: { readonly onBack: () => void }) {
   );
 }
 
-type Probe = { readonly capabilities: Capabilities } | { readonly error: string } | null;
+type Probe = { readonly capabilities: Capabilities } | { readonly error: RenderedSurface } | null;
 
 /** The host scan. The first round reuses the scan the server warmed at boot; a later round forces a fresh one. Every round adds the AI CLIs it finds as subscriptions. */
 function useProbe() {
@@ -189,7 +190,7 @@ function useProbe() {
     setProbe(null);
     socket.call('global.host.environment', { op: 'probe', refresh: round > 0, autoAdd: true }).then(
       ({ capabilities }) => current && setProbe({ capabilities }),
-      (error: unknown) => current && setProbe({ error: messageOf(error) }),
+      (error: unknown) => current && setProbe({ error: describeSurface(error) }),
     );
     return () => {
       current = false;
@@ -256,13 +257,7 @@ function MachineStep({ onNext }: { readonly onNext: () => void }) {
         {probe === null && <MachineShimmer />}
         {capabilities !== null && <Summary tools={tools} onRecheck={recheck} />}
         {probe !== null && 'error' in probe && (
-          <Callout
-            tone="destructive"
-            icon="circle-alert"
-            title="Relay could not check this machine"
-            description={probe.error}
-            actions={<Button size="sm" onClick={() => recheck()}>Check again</Button>}
-          />
+          <OwnerSurface variant="inline" prefix="Relay could not check this machine" surface={probe.error} onRetry={recheck} />
         )}
         {capabilities !== null && (
           <>
@@ -357,7 +352,7 @@ function ProjectStep({ initialPath, projectsDir, onBack, onSkip, onAdded }: Proj
   const [folder, setFolder] = useState(initialPath ?? '');
   const [url, setUrl] = useState('');
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<RenderedSurface | null>(null);
   const inspection = useFolderInspection(folder, source === 'folder');
   const cloneFolder = folderOf(url);
   const found = inspection.status === 'found' ? inspection.path : null;
@@ -370,11 +365,11 @@ function ProjectStep({ initialPath, projectsDir, onBack, onSkip, onAdded }: Proj
     socket.call('global.projects.add', request).then(
       ({ projectId, said }) => {
         if (projectId !== null) return onAdded(projectId);
-        setFailure(said ?? 'Relay could not add this project');
+        setFailure(describeSurface(said ?? ''));
         setBusy(false);
       },
       (error: unknown) => {
-        setFailure(messageOf(error));
+        setFailure(describeSurface(error));
         setBusy(false);
       },
     );
@@ -392,7 +387,7 @@ function ProjectStep({ initialPath, projectsDir, onBack, onSkip, onAdded }: Proj
         ) : (
           <CloneFields url={url} cloneFolder={cloneFolder} projectsDir={projectsDir} onUrl={setUrl} />
         )}
-        {failure !== null && <Callout tone="attention" icon="triangle-alert" title="Relay could not add this project" description={failure} />}
+        {failure !== null && <OwnerSurface variant="inline" prefix="Relay could not add this project" surface={failure} />}
       </StepBody>
       <Footer>
         <BackButton onBack={onBack} />

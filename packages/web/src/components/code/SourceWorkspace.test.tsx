@@ -152,11 +152,11 @@ test('a phone link to a file shows the source loading, then its error, and Retry
   onPhone();
   const wire = renderOnWire(<SourceWorkspace projectId="p" path={file.path} line={2} />);
   const pane = () => query('[aria-label="File"]')!;
-  expect(pane().querySelector('[aria-label="Reading working tree"]')).not.toBeNull();
+  expect(pane().querySelector('[aria-label="Reading project files"]')).not.toBeNull();
   await wire.show('source', unavailable);
   expect(pane().querySelector('[role="alert"]')).not.toBeNull();
   expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
-  await press('Retry');
+  await press('Try again');
   await wire.show('source', dirty);
   expect(pane().querySelector('h2')!.textContent).toBe('file.ts');
 });
@@ -167,7 +167,7 @@ test('a file picked by hand stays open through a failed read and its Retry', asy
   await openFile();
   await wire.show('source', unavailable);
   expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
-  await press('Retry');
+  await press('Try again');
   await wire.show('source', dirty);
   expect(query('[aria-label="File"] h2')!.textContent).toBe('file.ts');
 });
@@ -199,7 +199,7 @@ test('only a slice with a live build is offered, and a failed read of it retries
   const reads = () => wire.views().filter((name) => name === 'source').length;
   await wire.show('source', { ...unavailable, worktrees });
   const before = reads();
-  await press('Retry');
+  await press('Try again');
   expect(reads()).toBe(before + 1);
   await wire.show('source', { ...clean, worktree: { path: '/build', branch: 'relay/build' }, worktrees });
   expect(query('[aria-label="Branch / Worktree: M127-2"]')).not.toBeNull();

@@ -204,7 +204,7 @@ test('SecretBox tab lists masked hints, clears secrets, clears local input on su
   fillInput('1-Year Setup Token', 'sk-ant-oat01-bad');
   clickButton('Save & verify');
   await sheet.answer('global.subscriptions.signIn', { status: 'failed', flow: null, command: null, message: 'Saved CLAUDE_CODE_OAUTH_TOKEN, but Claude Code is still not signed in.' });
-  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('Saved CLAUDE_CODE_OAUTH_TOKEN, but Claude Code is still not signed in.');
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('Technical details');
   expect(dialog().textContent).not.toContain('Credentials updated');
   // Submit new secret and verify local input is cleared immediately
   const secretInput = fillInput('1-Year Setup Token', 'sk-ant-oat01-supersecret');

@@ -7,6 +7,7 @@ import { Modal } from '../ui/modal';
 import { formatBytes, type ProjectFile } from './files-grouping';
 import { MENTION_SEARCH_MS } from './MentionPicker';
 import type { Mention } from './composer-trigger';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Input } from './relay/Form';
@@ -73,7 +74,7 @@ export function AttachFilesDialog({ projectId, paths, onClose, onAttached }: Att
         <Input icon="search" aria-label="Find a milestone or slice" placeholder="Milestone or slice, e.g. M72 or a title word" value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
         <Candidates found={found} chosen={chosen} onChoose={setChosen} />
         <Input aria-label="Note" placeholder="Optional note, e.g. Concept 3C" maxLength={ATTACHMENT_NOTE_MAX_CHARS} value={note} onChange={(event) => setNote(event.currentTarget.value)} />
-        {sending.error !== null && <p role="alert" className="text-destructive">{sending.error}</p>}
+        {sending.error !== null && <OwnerSurface variant="inline" failure={sending.error} />}
       </div>
       <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
         <Button disabled={sending.busy} onClick={onClose}>Cancel</Button>
@@ -137,7 +138,7 @@ export function DeleteFilesDialog({ projectId, files, onClose, onDeleted }: Dele
             {`${detaching} ${detaching === 1 ? 'attachment' : 'attachments'} on milestones and slices will be detached.`}
           </p>
         )}
-        {state.error !== null && <p role="alert" className="text-destructive">{state.error}</p>}
+        {state.error !== null && <OwnerSurface variant="inline" failure={state.error} />}
       </div>
       <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
         <Button autoFocus disabled={state.busy} onClick={onClose}>Cancel</Button>

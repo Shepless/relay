@@ -2,6 +2,7 @@ import { sliceStatusOf, type RpcOutput, type SliceId } from '@relay-v3/contract'
 import { useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { FlatGroup, FlatList, FlatListRow, StatusRow } from './relay/Panel';
@@ -194,7 +195,7 @@ const isVerifying = (release: Release): boolean => (release.state === 'pending' 
 function PullRequests({ pulls }: { readonly pulls: Pulls }) {
   return (
     <>
-      {pulls.error !== null && <p className="text-xs text-muted-foreground">{pulls.error}</p>}
+      {pulls.error !== null && <OwnerSurface variant="inline" failure={pulls.error} />}
       {pulls.open.length > 0 && (
         <DetailSection title="Open pull requests">
           <ul aria-label="Open pull requests" className="flex flex-col gap-1">

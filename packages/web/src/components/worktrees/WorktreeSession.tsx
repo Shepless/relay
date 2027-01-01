@@ -1,7 +1,7 @@
 import type { SessionId } from '@relay-v3/contract';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useLocation } from '../../layouts/nav';
-import { messageOf } from '../../transport/error';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { useTransport, useLastReady, useView } from '../../transport/react';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { useQuickTasks } from '../QuickTaskSection';
@@ -19,7 +19,7 @@ import { DiscardConfirm, HandOffModal } from './WorktreeActions';
 import { handOffBlocker, handOffWords, progressOf, replyOf, targetOf, workspaceStateOf, type HandOffTarget, type Workspace } from './worktree-state';
 
 /** Where hand-off lands, or (while it is null) why not yet: still reading the delivery settings, or why they could not be read. */
-type TargetRead = { readonly target: HandOffTarget; readonly problem: null } | { readonly target: null; readonly problem: string };
+type TargetRead = { readonly target: HandOffTarget; readonly problem: null } | { readonly target: null; readonly problem: string; readonly failure?: unknown };
 
 /** Where hand-off lands, read once from the project's delivery settings. */
 function useHandOffTarget(projectId: string, milestoneId: string | null): TargetRead {
@@ -29,7 +29,7 @@ function useHandOffTarget(projectId: string, milestoneId: string | null): Target
     let live = true;
     socket.call('release.settings', { op: 'get' }, projectId).then(
       (settings) => live && setRead({ target: targetOf(settings, milestoneId), problem: null }),
-      (failure: unknown) => live && setRead({ target: null, problem: `Couldn't read where this lands: ${messageOf(failure)}` }),
+      (failure: unknown) => live && setRead({ target: null, problem: 'Couldn’t read the delivery settings', failure }),
     );
     return () => void (live = false);
   }, [socket, projectId, milestoneId]);
@@ -93,6 +93,7 @@ interface BannerProps {
 
 /** Above the panes: why hand-off waits while the session is open; once handed off, its progress. */
 function SessionBanner({ projectId, workspace, landing, blocker, files }: BannerProps) {
+  if ('failure' in landing) return <OwnerSurface variant="banner" prefix={landing.problem} failure={landing.failure} />;
   if (workspaceStateOf(workspace) !== 'handed_off') return blocker === null ? null : <p role="status" className={bannerLine}>{blocker}</p>;
   if (landing.target === null) return <p role="status" className={bannerLine}>{landing.problem}</p>;
   return <HandedOff projectId={projectId} workspace={workspace} target={landing.target} files={files} />;

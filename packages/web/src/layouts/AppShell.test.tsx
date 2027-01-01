@@ -418,7 +418,7 @@ test('ContextSwitcher supports ArrowDown/ArrowUp/Home/End navigation, disables S
   const errorMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Projects"]')!;
   const alert = errorMenu.querySelector('[role="alert"]');
   expect(alert?.textContent).toContain("Couldn't load projects");
-  expect(alert?.textContent).toContain('Server unreachable');
+  expect(alert?.textContent).not.toContain('Server unreachable');
 });
 
 /** The sidebar's rows in order, with each divider as `---`. */

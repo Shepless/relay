@@ -1,11 +1,12 @@
-import { mcpNameProblem, mcpSlugOf, mcpUrlProblem, type McpRoleScope, type McpServer, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { type RenderedSurface, mcpNameProblem, mcpSlugOf, mcpUrlProblem, type McpRoleScope, type McpServer, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useState } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { entriesOf, entryRowsOf, EntryRows, type EntryRow } from './McpEntryRows';
 import { SignIn } from './McpSignIn';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button, IconButton } from './relay/Button';
 import { Callout } from './relay/Extras';
 import { Field, Input } from './relay/Form';
@@ -111,7 +112,7 @@ function configOf(draft: Draft): McpConfig {
 const connectionProblem = (draft: Draft): string | null =>
   draft.transport === 'http' ? (draft.url.trim() === '' ? 'an endpoint URL is required' : mcpUrlProblem(draft.url.trim())) : draft.command.trim() === '' ? 'a command is required' : null;
 
-type TestState = { readonly phase: 'idle' } | { readonly phase: 'running' } | { readonly phase: 'done'; readonly result: TestResult } | { readonly phase: 'failed'; readonly message: string };
+type TestState = { readonly phase: 'idle' } | { readonly phase: 'running' } | { readonly phase: 'done'; readonly result: TestResult } | { readonly phase: 'failed'; readonly surface: RenderedSurface };
 
 interface SheetProps {
   /** The stored server when editing, null when adding. */
@@ -130,7 +131,7 @@ function useSave(server: McpServer | null, draft: Draft, onClose: () => void) {
   const [savedId, setSavedId] = useState<string | null>(null);
   const id = server?.id ?? savedId;
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
 
   const save = (thenSignIn: boolean) => {
     // the tab opens in the click so popup blockers allow it; the sign-in page must not be able to script this one (see opener below)
@@ -159,7 +160,7 @@ function useSave(server: McpServer | null, draft: Draft, onClose: () => void) {
       })
       .catch((failure: unknown) => {
         tab?.close();
-        setError(messageOf(failure));
+        setError(describeSurface(failure));
       })
       .finally(() => setSaving(false));
   };
@@ -185,7 +186,7 @@ export function McpServerSheet({ server, preset, onBack, onClose }: SheetProps) 
     setTest({ phase: 'running' });
     socket.call('integrations.mcp', { op: 'test', ...(id !== null && { id }), config: configOf(draft) })
       .then(({ testResult }) => setTest(testResult === undefined ? { phase: 'idle' } : { phase: 'done', result: testResult }))
-      .catch((failure: unknown) => setTest({ phase: 'failed', message: messageOf(failure) }));
+      .catch((failure: unknown) => setTest({ phase: 'failed', surface: describeSurface(failure) }));
   };
   const switchToOAuth = () => {
     set({ authMode: 'oauth' });
@@ -212,7 +213,7 @@ export function McpServerSheet({ server, preset, onBack, onClose }: SheetProps) 
     <Sheet open kind="form" {...heading} onOpenChange={(open) => { if (!open) onClose(); }} footer={footer}>
       <Column gap={4} className="px-4 py-4 md:px-6">
         {shownPreset !== undefined && <PresetNotice preset={shownPreset} onBack={onBack} />}
-        {error !== null && <div role="alert"><Callout tone="destructive" icon="octagon-x" title="Could not save" description={error} /></div>}
+        {error !== null && <OwnerSurface variant="inline" prefix="Could not save" surface={error} />}
         <NameField name={draft.name} problem={nameProblem} onChange={(name) => set({ name })} />
         <Column gap={2}>
           <Text variant="small" muted>Transport</Text>
@@ -313,25 +314,27 @@ function HttpFields({ draft, problem, server, phone, authHint, set }: FieldsProp
 function oauthLine(server: McpServer | null): string {
   if (server?.authMode !== 'oauth' || server.oauth === null) return 'Not signed in';
   if (server.oauth.status === 'connected') return server.oauth.expiresAt === null ? 'Signed in' : `Signed in · expires in ${duration(server.oauth.expiresAt - Date.now())}`;
-  return `Sign-in needed${server.oauth.lastError === null ? '' : `: ${server.oauth.lastError}`}`;
+  return 'Sign-in needed';
 }
 
 function OAuthStatus({ server }: { readonly server: McpServer | null }) {
   const socket = useTransport();
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const saved = server?.authMode === 'oauth' ? server : null;
+  const oauth = saved?.oauth;
   const disconnect = () => {
     if (saved === null) return;
     setError(null);
-    socket.call('integrations.mcp', { op: 'oauthDisconnect', id: saved.id }).catch((failure: unknown) => setError(messageOf(failure)));
+    socket.call('integrations.mcp', { op: 'oauthDisconnect', id: saved.id }).catch((failure: unknown) => setError(describeSurface(failure)));
   };
   return (
     <Column gap={2}>
       <Text variant="small" as="p">{oauthLine(server)}</Text>
+      {oauth?.lastError && oauth.status !== 'connected' && <OwnerSurface variant="inline" failure={oauth.lastError} />}
       {saved === null
         ? <Text variant="small" muted as="p">Save to sign in — you will be sent to the server's sign-in page.</Text>
         : <Row gap={2} wrap><SignIn server={saved} />{saved.oauth !== null && <Button size="sm" variant="ghost" onClick={disconnect}>Disconnect</Button>}</Row>}
-      {error !== null && <Text variant="small" as="p" className="break-words text-destructive"><span role="alert">{error}</span></Text>}
+      {error !== null && <OwnerSurface variant="inline" surface={error} />}
     </Column>
   );
 }
@@ -400,7 +403,7 @@ function TestPanel({ state, onSwitchToOAuth }: { readonly state: TestState; read
   const [showTools, setShowTools] = useState(false);
   if (state.phase === 'idle') return <Text variant="small" muted as="p">Test the connection to discover its tools before saving.</Text>;
   if (state.phase === 'running') return <div role="status"><Callout tone="neutral" icon="refresh-cw" title="Connecting… listing tools" /></div>;
-  if (state.phase === 'failed') return <div role="alert"><Callout tone="destructive" icon="octagon-x" title="Couldn’t connect" description={state.message} /></div>;
+  if (state.phase === 'failed') return <OwnerSurface variant="inline" prefix="Couldn’t connect" surface={state.surface} />;
   const { result } = state;
   if (!result.ok) return <TestFailure message={result.message} onSwitchToOAuth={result.authRequired ? onSwitchToOAuth : null} />;
   const count = result.toolCount ?? result.toolNames.length;
@@ -416,16 +419,9 @@ function TestPanel({ state, onSwitchToOAuth }: { readonly state: TestState; read
 /** A failed probe; a 401 from an HTTP server not yet on OAuth offers the switch. */
 function TestFailure({ message, onSwitchToOAuth }: { readonly message: string; readonly onSwitchToOAuth: (() => void) | null }) {
   return (
-    <div role="alert">
-      <Callout
-        tone="destructive"
-        icon="octagon-x"
-        title="Couldn’t connect"
-        description={message}
-        {...(onSwitchToOAuth !== null && { actions: <Button size="sm" onClick={onSwitchToOAuth}>Switch to OAuth</Button> })}
-      >
-        {onSwitchToOAuth !== null && <Text variant="small" as="p">This server offers OAuth sign-in</Text>}
-      </Callout>
-    </div>
+    <Column gap={2}>
+      <OwnerSurface variant="inline" prefix="Couldn’t connect" failure={message} />
+      {onSwitchToOAuth !== null && <Button size="sm" onClick={onSwitchToOAuth}>Switch to OAuth</Button>}
+    </Column>
   );
 }

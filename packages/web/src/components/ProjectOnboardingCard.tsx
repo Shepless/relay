@@ -1,10 +1,11 @@
 // The first-run card above the composer of an empty Lead chat: what is ready, and one click that hands the rest to Lead.
-import type { RpcOutput } from '@relay-v3/contract';
+import type { RenderedSurface, RpcOutput } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 
@@ -61,7 +62,7 @@ function onboardingPrompt(readiness: Readiness): string {
 function useReadiness(projectId: string, empty: boolean) {
   const socket = useTransport();
   const [readiness, setReadiness] = useState<Readiness | null>(null);
-  const [unread, setUnread] = useState<string | null>(null);
+  const [unread, setUnread] = useState<RenderedSurface | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!empty) return undefined;
@@ -69,7 +70,7 @@ function useReadiness(projectId: string, empty: boolean) {
     setUnread(null);
     socket.call('project.onboarding', { op: 'get' }, projectId).then(
       (read) => live && setReadiness(read),
-      (error: unknown) => live && setUnread(messageOf(error)),
+      (error: unknown) => live && setUnread(describeSurface(error)),
     );
     return () => {
       live = false;
@@ -94,7 +95,7 @@ export function useProjectOnboarding(projectId: string, empty: boolean, deliver:
   const name = useProjectName(projectId);
   const { readiness, setReadiness, unread, retry } = useReadiness(projectId, empty);
   const [starting, setStarting] = useState(false);
-  const [failure, setFailure] = useState<{ readonly title: string; readonly message: string } | null>(null);
+  const [failure, setFailure] = useState<{ readonly title: string; readonly surface: RenderedSurface } | null>(null);
   const busy = useRef(false);
 
   const start = async () => {
@@ -108,7 +109,7 @@ export function useProjectOnboarding(projectId: string, empty: boolean, deliver:
       // Completion records delivery of the brief. Only an approved save configures owners.
       await socket.call('project.onboarding', { op: 'complete' }, projectId).catch(fail);
     } catch (error) {
-      setFailure({ title: 'Lead could not start.', message: messageOf(error) });
+      setFailure({ title: 'Lead could not start', surface: describeSurface(error) });
     } finally {
       busy.current = false;
       setStarting(false);
@@ -117,7 +118,7 @@ export function useProjectOnboarding(projectId: string, empty: boolean, deliver:
 
   const dismiss = () => {
     setFailure(null);
-    socket.call('project.onboarding', { op: 'dismiss' }, projectId).then(setReadiness, (error: unknown) => setFailure({ title: 'Could not dismiss.', message: messageOf(error) }));
+    socket.call('project.onboarding', { op: 'dismiss' }, projectId).then(setReadiness, (error: unknown) => setFailure({ title: 'Could not dismiss', surface: describeSurface(error) }));
   };
 
   useEffect(() => {
@@ -132,15 +133,6 @@ export function useProjectOnboarding(projectId: string, empty: boolean, deliver:
   // a first send opens the chat, which reads as not empty until it has caught up: the card stays through that
   if (readiness?.pending !== true || !(empty || starting)) return null;
   return { name, readiness, starting, failure, start: () => void start(), dismiss };
-}
-
-function Failure({ title, message }: { readonly title: string; readonly message: string }) {
-  return (
-    <p role="alert" className="m-0 flex gap-2 text-[13px] text-destructive">
-      <Icon name="circle-alert" size={14} className="mt-0.5" />
-      <span className="min-w-0 wrap-anywhere">{title} <span className="text-muted-foreground">{message}</span></span>
-    </p>
-  );
 }
 
 function Fact({ done, label, value, className }: { readonly done: boolean; readonly label: ReactNode; readonly value: string; readonly className?: string }) {
@@ -159,7 +151,7 @@ function ReadinessStrip({ readiness }: { readonly readiness: Readiness }) {
     <ul aria-label="Setup status" className="m-0 flex list-none flex-wrap gap-x-[18px] gap-y-1.5 p-0 text-xs tabular-nums max-md:grid max-md:grid-cols-2 max-md:gap-x-3 max-md:gap-y-2">
       <Fact done={branch !== null} label="Branch" value={branch ?? 'unknown'} />
       <Fact done={checksCount > 0} label="Checks" value={checksCount > 0 ? `${checksCount} saved` : 'none yet'} />
-      <Fact done={worktreeEnv} label={<>Worktree <code>.env</code></>} value={worktreeEnv ? 'on' : 'off'} />
+      <Fact done={worktreeEnv} label={<>Workspace <code>.env</code></>} value={worktreeEnv ? 'on' : 'off'} />
       <Fact done={livingDocsCount > 0} label="Living Docs" value={livingDocsCount > 0 ? `${livingDocsCount} saved` : 'none yet'} />
       {readiness.migrationPending && (
         <li className="col-span-full flex items-center gap-1.5 whitespace-nowrap">
@@ -180,8 +172,7 @@ export function ProjectOnboardingCard({ card }: { readonly card: ReturnType<type
   if (card.readiness === null) {
     return (
       <section aria-label="Project setup" className={CARD}>
-        <Failure title="Could not read this project's setup." message={card.unread} />
-        <div className="flex"><Button className="max-md:flex-1" onClick={card.retry}>Try again</Button></div>
+        <OwnerSurface variant="inline" prefix="Could not read project setup" surface={card.unread} onRetry={card.retry} />
       </section>
     );
   }
@@ -196,7 +187,7 @@ export function ProjectOnboardingCard({ card }: { readonly card: ReturnType<type
         </p>
       </div>
       <ReadinessStrip readiness={readiness} />
-      {failure !== null && <Failure {...failure} />}
+      {failure !== null && <OwnerSurface variant="inline" prefix={failure.title} surface={failure.surface} />}
       <div className="flex gap-2">
         <Button variant="primary" className="max-md:flex-1" loading={starting} onClick={start}>
           {starting ? 'Starting…' : failure === null ? 'Start onboarding with Lead' : 'Try again'}
