@@ -4,7 +4,8 @@
 // progress is one notice card (`playbook:<runId>`) in the chat that owns the run (`runs.lead_session_id`: the one it was started
 // from, until a handover moves it), written whole in one statement on each change. The owner is read at every write and never held
 // across an await, so ongoing work follows a handover. Everything a restart needs is in `project.db`: a restarted engine resumes each open run at its first step not yet
-// succeeded. Its copy is removed whenever it stops being driven, and every success or failure goes through the outbox to Primary Lead.
+// succeeded. A step works where the owning chat does (`session-context.ts`): its workspace, else the repository. Its copy is removed
+// whenever it stops being driven, and every success or failure goes through the outbox to the owning chat, else Primary Lead.
 // A triggered run has its card in the project's Lead chat when one is open. A `gate` step
 // parks the run (`runs.state = 'awaiting_gate'`) with no dispatch open and no lease held, so the watchdog never reaps an
 // overnight wait and the engine may hibernate; the owner's answer (`resolveGate`) or a stop is what moves it on. The owner may
@@ -29,12 +30,13 @@ import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
 import { availabilityOf, briefOf, lastWords, OUTPUT_DONE, promptOf, runCheck, turnUsage } from './adapters';
-import { leadTarget } from './mail';
+import { captureMail, conversationListener, leadTarget } from './mail';
 import { saveNoticeCard } from './notice-card';
 import { doneSteps, laneLabel, parkedGate, type Handed, type ParkedGate } from './parked-gate';
 import { lanesOf, roundOf, type LaneDetail } from './playbook-steps';
 import { toEnd, type StepResult } from './runner';
 import { recordDispatchHandoff, RuntimeStore } from './runtime';
+import { resolveSessionExecutionContext } from './session-context';
 import { stepIdentity } from './step-prompts';
 
 type StopActor = 'owner' | 'lead' | 'relay';
@@ -142,6 +144,7 @@ const CARD_TEXT_BYTES = 400;
 const RUNNABLE = new Set<WorkflowStep['step_type']>(['agent', 'review', 'command', 'gate']);
 const STOP_REASON: Record<StopActor, string> = { owner: 'Stopped by the owner', lead: 'Stopped by Lead', relay: 'Stopped by Relay' };
 const DRAINED = 'The engine stopped while this step ran';
+const WORKSPACE_GONE = 'The workspace this workflow was started in was discarded or removed, so its next step did not run';
 const CODE_DONE = 'Leave your work in this folder, then end your reply saying what you did.';
 
 const OPEN_CHAT = 'SELECT 1 AS yes FROM sessions WHERE id = ? AND ended_at IS NULL';
@@ -452,6 +455,10 @@ export class PlaybookRunner {
         this.driving.delete(runId);
         this.enterGate(run, card, step);
         return;
+      }
+      if (this.lostWorkspace(run)) {
+        this.finish(run, card, 'failed', WORKSPACE_GONE, done);
+        return await this.discardCopy(runId);
       }
       mark(step.step_name, { status: 'running', startedAt: this.now(), endedAt: null, runner: null, model: null, effort: null });
       const outcome = await this.runStep(run, step, done, driven, (sessionId, route) => {
@@ -807,10 +814,27 @@ export class PlaybookRunner {
     return history.length === 0 ? '' : revisionsOf(history);
   }
 
-  /** Where the run's steps work: its own copy when its workflow uses one (made the first time a step needs it), else the repository. */
-  private cwdOf(run: Run): Promise<string> {
+  /** Where the run works and who hears of it, as the chat that owns it stands now. */
+  private contextOf(runId: string) {
+    return resolveSessionExecutionContext(this.conn, this.options.worktrees, this.sessionOf(runId));
+  }
+
+  /** Whether the run works in its chat's workspace and that workspace is gone; a run with its own copy never does. */
+  private lostWorkspace(run: Run): boolean {
+    return !run.playbook.usesWorktree && this.contextOf(run.runId).missingWorkspace;
+  }
+
+  /**
+   * Where the run's steps work: its own copy when its workflow uses one (made the first time a step needs it), else the
+   * owning chat's folder. Throws when that chat's workspace is gone.
+   */
+  private async cwdOf(run: Run): Promise<string> {
     const { worktrees } = this.options;
-    if (!run.playbook.usesWorktree) return Promise.resolve(worktrees.project.repoDir);
+    if (!run.playbook.usesWorktree) {
+      const { workingDir, missingWorkspace } = this.contextOf(run.runId);
+      if (missingWorkspace) throw new Error(WORKSPACE_GONE);
+      return workingDir;
+    }
     // Side-by-side models ask at once: they share the one copy being made rather than each making one.
     let copy = this.copies.get(run.runId);
     if (!copy) {
@@ -842,10 +866,17 @@ export class PlaybookRunner {
 
     const head = `Playbook "${run.playbook.title}" (run ${runId}) ${state}${settled.error === null ? '.' : `: ${parseSurfaceDetails(settled.error).sentence}`}`;
     const left = handoffOf(done, this.options.recordsDir, settled.steps.flatMap(step => step.artifacts));
+    const summary = left ? `${head}\n\n${left}` : head;
+    const { kind, sessionId } = this.contextOf(runId);
+    // A chat that can no longer be woken must not swallow the outcome: Lead hears it instead.
+    if (kind === 'conversation' && conversationListener(this.conn).revision(sessionId!) !== null) {
+      return commit(() => captureMail(this.conn, { kind: `playbook.${state}`, scope: 'conversation' }, runId,
+        { eventKey: runId, to: sessionId!, body: summary, at }, this.options.blobs));
+    }
     const events = new DomainEventsStore(this.conn, this.options.blobs);
     events.withPrepared({
       kind: `playbook.${state}`, scope: 'lead', subject: runId, occurrence: runId, occurredAt: at, schemaVersion: 1,
-      payload: { summary: left ? `${head}\n\n${left}` : head },
+      payload: { summary },
     }, { expected: runId, current: () => endedId }, record => commit(() => record([leadTarget])));
   }
 

@@ -116,7 +116,7 @@ function lead(repoDir?: string, previewStatus: unknown = STATUS) {
     if (!outcome.ok) throw new Error(outcome.error);
     return { value: outcome.value, sent: sent.slice(from).map((m) => (m.type === 'host.call' ? m.call : m.type === 'preview.command' ? m.command : m)) };
   };
-  return { conn, call, sent, procedures, snapshots };
+  return { conn, call, sent, procedures, snapshots, server };
 }
 
 test('HostBridge pairs preview and host answers with their calls by callId, in any order, and close refuses what waits and what comes after', async () => {
@@ -418,6 +418,24 @@ test('workflow run starts a playbook from Lead\'s own chat as Lead\'s, and stop 
     { name: 'pipeline.runWorkflow', input: { slug: 'research', objective: 'Again', sessionId: LEAD_CHAT, initiatedBy: 'lead', model } },
     { name: 'pipeline.stop', input: { target: 'run', runId: RUN, actor: 'lead' } },
   ]);
+});
+
+test('another chat stops only its own playbook runs, and reads workflows and subscriptions but no host settings or usage', async () => {
+  const { conn, server, procedures, sent } = lead();
+  const chat = '00000000-0000-4000-8000-0000000000dd';
+  const token = server.grant({ role: 'chat', sessionId: chat, dispatchId: null });
+  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Chat', 'claude', 0, 'open', 1, 1)").run(chat);
+  conn.prepare("INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES (?, 'x', '{}', 'active', 'thinking', 1, 1)").run(RUN);
+  expect(await server.call(token, 'workflow', { action: 'stop', runId: RUN })).toMatchObject({ ok: false, error: expect.stringContaining('it started') });
+  expect(procedures).toEqual([]);
+  conn.prepare('UPDATE runs SET lead_session_id = ?').run(chat);
+  expect(await server.call(token, 'workflow', { action: 'stop', runId: RUN })).toMatchObject({ ok: true });
+
+  expect(await server.call(token, 'ai_tools', {})).toMatchObject({ ok: true });
+  for (const part of ['settings', 'usage', 'presets', 'registry']) {
+    expect(await server.call(token, 'ai_tools', { include: ['workflows', part] })).toMatchObject({ ok: false, error: expect.stringContaining('only read workflows and subscriptions') });
+  }
+  expect(sent).toEqual([]);
 });
 
 const TRIGGER = '00000000-0000-4000-8000-0000000000f1';

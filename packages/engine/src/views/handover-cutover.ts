@@ -3,7 +3,7 @@
 // source chat; a `preparing` row with an `origin_turn_id` is only an intent, waiting for that turn to end, and locks
 // nothing. No model or process is touched here.
 import type { RpcOutput } from '@relay-v3/contract';
-import { pairedSessionSql, type SqlConnection } from '@relay-v3/storage';
+import { pairedSessionSql, pairingLockedSql, type SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
 import { payloadOf, type ReadBlob, type stageHandover } from './chat-items';
 import { handoverReadiness } from './handover-health';
@@ -63,9 +63,9 @@ const INTENT_READY = `SELECT 1 AS yes FROM lead_handover AS h JOIN turns AS t ON
   WHERE h.source = ?1 AND t.state = 'done' AND coalesce(t.stop_reason, '') <> 'cancelled'
     AND NOT EXISTS (SELECT 1 FROM turns WHERE session_id = ?1 AND state IN ('queued', 'running'))`;
 const BEGIN_INTENT = "UPDATE lead_handover SET origin_turn_id = NULL WHERE source = ? AND request = ? AND phase = 'preparing'";
-/** A pairing conversation stops taking edits for good once its workspace is thrown away or handed to review and merge (`handed_off_at` is stamped as its slice first leaves `planned`). */
+/** Which of the two ways a read-only pairing conversation ended. */
 const PAIRING_LOCKED = `SELECT discarded_at IS NOT NULL AS discarded FROM worktree_sessions
-  WHERE session_id = ? AND (discarded_at IS NOT NULL OR handed_off_at IS NOT NULL)`;
+  WHERE session_id = ? AND ${pairingLockedSql('worktree_sessions.session_id')}`;
 const LOCKED = `SELECT phase FROM lead_handover WHERE source = ? AND (phase = 'committed' OR (phase = 'preparing' AND origin_turn_id IS NULL))`;
 
 const DEMOTE = `UPDATE sessions SET agent_name = '${LEAD_HISTORY}', is_primary_lead = 0, state = 'closed', archived_at = ?1, ended_at = ?1, updated_at = ?1

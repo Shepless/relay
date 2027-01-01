@@ -706,3 +706,32 @@ test('a sharp context fall between turns counts one automatic compaction, unless
     VALUES ('lead', 'model_switch:1', 1, 'model_switch', '{}', ?1, ?1)`).run((at += 1));
   expect(turn(40_000)).toBe(1); // a manual compaction or move is already recorded
 });
+
+test('a chat other than Lead is woken by a report only under a whole conversation delivery key', async () => {
+  const { conn, scheduler, prompts, settle } = harness();
+  conn.db.exec("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('side', 'Chat', 'claude', 'idle', 1, 1)");
+  const add = conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at, event_key) VALUES ('side', 'report', ?, 1, ?)");
+  add.run('Cut key', 'conversation:abc');
+  add.run('Lead key', `lead:${'a'.repeat(64)}`);
+  add.run('Playbook done', `conversation:${'b'.repeat(64)}`);
+  scheduler.notify('side');
+  await settle();
+  expect(prompts).toEqual([expect.stringMatching(/1 new message:[\s\S]*Playbook done/)]);
+});
+
+test.each(['discarded_at', 'handed_off_at'])('mail already addressed to a pairing chat does not wake it once %s is set', async (locked) => {
+  const { conn, scheduler, prompts, settle } = harness();
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('pair', 'Chat', 'claude', 'idle', 1, 1);
+    INSERT INTO worktree_sessions (session_id, created_at) VALUES ('pair', 1)`);
+  const add = conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at, event_key) VALUES ('pair', 'report', ?, 1, ?)");
+  add.run('Before', `conversation:${'a'.repeat(64)}`);
+  scheduler.notify('pair');
+  await settle();
+  expect(prompts).toHaveLength(1);
+
+  add.run('After', `conversation:${'b'.repeat(64)}`);
+  conn.prepare(`UPDATE worktree_sessions SET ${locked} = 2`).run();
+  scheduler.notify('pair');
+  await settle();
+  expect(prompts).toHaveLength(1);
+});

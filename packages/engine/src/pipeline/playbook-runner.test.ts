@@ -1,11 +1,14 @@
 import { parseSurfaceDetails, type ResolvedMcpServer, type Subscription, type TriggerId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, DomainEventsStore, type SqlConnection } from '@relay-v3/storage';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { externalMcp, type ExternalMcp } from '../acp/external-mcp';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
+import { WakeScheduler } from '../acp/wakes';
+import { EventDispatcher } from '../events/dispatcher';
+import { listeners } from '../events/listeners';
 import { subscription } from '../routing/fixture';
 import { composeTools } from '../tools/actions';
 import { keepRecord } from '../tools/records';
@@ -16,6 +19,7 @@ import type { LeaseClient } from '../views/session';
 import { waitUntil } from './assembled.fixture';
 import { PipelineCoordinator } from './coordinator';
 import { idleMergeQueue, scriptedAdapters, testProject, workflow } from './fixture';
+import { conversationListener } from './mail';
 import { PlaybookRunner } from './playbook-runner';
 import { reconcileAfterRestart } from './runtime';
 
@@ -53,6 +57,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
   if (!host.noLead) conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 1, 'open', 1, 1)").run(LEAD);
   const prompts: { step: string; text: string }[] = [];
   const mcpServers: { name: string }[][] = [];
+  const cwds: string[] = [];
   const [created, removed] = [[] as string[], [] as string[]];
   const blobs = new BlobStore(join(dir, 'blobs'));
   const events = new DomainEventsStore(conn, blobs);
@@ -95,6 +100,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
       request: async (method, params) => {
         if (method === 'session/new') {
           mcpServers.push((params as { mcpServers: { name: string }[] }).mcpServers);
+          cwds.push((params as { cwd: string }).cwd);
           token = toolTokenOf((params as { mcpServers: { env: { name: string; value: string }[] }[] }).mcpServers[0]?.env);
           return { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] };
         }
@@ -144,7 +150,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
     conn.db.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { conn, dir, prompts, mcpServers, outcome, quiet, created, removed, start, snapshots };
+  return { conn, dir, prompts, mcpServers, cwds, blobs, outcome, quiet, created, removed, start, snapshots };
 }
 
 test('a playbook step starts with every external MCP server enabled for playbooks: those scoped to Lead and playbooks beside those for all agents', async () => {
@@ -833,4 +839,89 @@ test.each(['invalid_api_key', 'login required'])('a model rejecting authenticati
   const { runId } = h.start().run({ slug: 'pb', objective: 'Try', sessionId: LEAD as never, initiatedBy: 'owner' });
   await waitUntil(ended(h.conn, runId));
   expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'failed', cause: 'auth' });
+});
+
+const PAIR = '00000000-0000-4000-8000-0000000000dd';
+/** A chat with its own workspace folder under the project's. */
+function pairedChat(h: ReturnType<typeof harness>): string {
+  const folder = join(h.dir, 'workspace');
+  mkdirSync(folder);
+  h.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Chat', 'claude', 0, 'open', 1, 1)").run(PAIR);
+  h.conn.prepare('INSERT INTO worktree_sessions (session_id, created_at) VALUES (?, 1)').run(PAIR);
+  h.conn.prepare("INSERT INTO worktrees (id, kind, path, branch, base_commit, state, created_at) VALUES (?, 'build', ?, 'pair/x', 'abc', 'ready', 1)").run(`pair-${PAIR}`, folder);
+  return folder;
+}
+
+/** Delivers outcomes as the engine does, listing each chat woken and with what. */
+function wakesOf(h: ReturnType<typeof harness>): { sessionId: string; prompt: string }[] {
+  const dispatcher = new EventDispatcher(h.conn, h.blobs, new Map(listeners(h.conn, h.blobs)).set('conversation', conversationListener(h.conn)));
+  const woken: { sessionId: string; prompt: string }[] = [];
+  const wakes = new WakeScheduler(h.conn, {
+    busy: () => false,
+    deliver: (sessionId, prompt, mailIds) => {
+      woken.push({ sessionId, prompt });
+      h.conn.prepare('UPDATE agent_mail SET read_at = 1 WHERE id IN (SELECT value FROM json_each(?))').run(JSON.stringify(mailIds));
+      return Promise.resolve('delivered');
+    },
+  }, h.blobs);
+  cleanups.push(async () => { await dispatcher.drain(); wakes.close(); });
+  dispatcher.start();
+  return woken;
+}
+
+test('a run works in the folder of the chat that started it, and its completion or failure wakes that chat instead of Lead', async () => {
+  const h = harness([playbook([step('think', 'agent', { output: 'none' })])], { think: [{ say: 'Found it.' }, { error: 'Boom' }, { say: 'For Lead.' }] });
+  const folder = pairedChat(h);
+  const woken = wakesOf(h);
+  const runner = h.start();
+  const run = async (sessionId: string): Promise<void> => {
+    const { runId } = runner.run({ slug: 'pb', objective: 'Look', sessionId: sessionId as never, initiatedBy: 'lead' });
+    await waitUntil(ended(h.conn, runId));
+  };
+
+  await run(PAIR);
+  await waitUntil(() => woken.length === 1);
+  await run(PAIR);
+  await waitUntil(() => woken.length === 2);
+  await run(LEAD);
+  await waitUntil(() => woken.length === 3);
+
+  expect(h.cwds).toEqual([folder, folder, h.dir]);
+  expect(woken.map((each) => each.sessionId)).toEqual([PAIR, PAIR, LEAD]);
+  expect(woken[0]!.prompt).toMatch(/\[report from Relay\] Playbook "Probe" \(run [^)]+\) completed\.[\s\S]*Found it\./);
+  expect(woken[1]!.prompt).toMatch(/\[report from Relay\] Playbook "Probe" \(run [^)]+\) failed/);
+});
+
+const loseWorkspace = {
+  discarded: (h: ReturnType<typeof harness>) => { h.conn.prepare('UPDATE worktree_sessions SET discarded_at = 2').run(); },
+  'removed from disk': (_h: ReturnType<typeof harness>, folder: string) => { rmSync(folder, { recursive: true }); },
+};
+// A discarded chat is read-only, so Lead hears the reason; one that only lost its folder still hears it itself.
+test.each([['discarded', LEAD], ['removed from disk', PAIR]] as const)('a run whose chat workspace is %s fails with the reason and never runs in the repository', async (how, hears) => {
+  const h = harness([playbook([step('think', 'agent')])], {});
+  loseWorkspace[how](h, pairedChat(h));
+  const woken = wakesOf(h);
+
+  const { runId } = h.start().run({ slug: 'pb', objective: 'Look', sessionId: PAIR as never, initiatedBy: 'lead' });
+  await waitUntil(ended(h.conn, runId));
+  await waitUntil(() => woken.length === 1);
+
+  expect(runRow(h.conn, runId)).toMatchObject({ state: 'failed' });
+  expect([h.cwds, h.prompts]).toEqual([[], []]);
+  expect(woken).toEqual([{ sessionId: hears, prompt: expect.stringContaining('workspace this workflow was started in was discarded or removed') }]);
+  expect(h.conn.prepare('SELECT DISTINCT recipient_session_id AS chat FROM agent_mail').all()).toEqual([{ chat: hears }]);
+});
+
+test('a run whose chat was handed off to review wakes Lead with its findings, never the read-only chat', async () => {
+  const h = harness([playbook([step('think', 'agent', { output: 'none' })])], { think: [{ say: 'Found it.' }] });
+  pairedChat(h);
+  h.conn.prepare('UPDATE worktree_sessions SET handed_off_at = 2').run();
+  const woken = wakesOf(h);
+
+  const { runId } = h.start().run({ slug: 'pb', objective: 'Look', sessionId: PAIR as never, initiatedBy: 'lead' });
+  await waitUntil(ended(h.conn, runId));
+  await waitUntil(() => woken.length === 1);
+
+  expect(woken).toEqual([{ sessionId: LEAD, prompt: expect.stringContaining('Found it.') }]);
+  expect(h.conn.prepare('SELECT DISTINCT recipient_session_id AS chat FROM agent_mail').all()).toEqual([{ chat: LEAD }]);
 });

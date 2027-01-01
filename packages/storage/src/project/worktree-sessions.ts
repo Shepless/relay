@@ -9,6 +9,13 @@ export function pairedSessionSql(sessionColumn: string): string {
   return `EXISTS (SELECT 1 FROM worktree_sessions AS w WHERE w.session_id = ${sessionColumn})`;
 }
 
+/** True when the chat in `sessionColumn` is a pairing conversation that is read-only for good: its workspace was thrown away or handed to review and merge
+ * (`handed_off_at` is stamped as its slice first leaves `planned`). Nobody may write to it, and no mail may wake it. */
+export function pairingLockedSql(sessionColumn: string): string {
+  return `EXISTS (SELECT 1 FROM worktree_sessions AS locked WHERE locked.session_id = ${sessionColumn}
+    AND (locked.discarded_at IS NOT NULL OR locked.handed_off_at IS NOT NULL))`;
+}
+
 const DISCARD = 'UPDATE worktree_sessions SET discarded_at = ? WHERE session_id = ? AND discarded_at IS NULL';
 const DISCARDED = 'SELECT 1 FROM worktree_sessions WHERE session_id = ? AND discarded_at IS NOT NULL';
 

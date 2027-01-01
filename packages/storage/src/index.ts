@@ -17,7 +17,7 @@ export { readProjectChecks, writeProjectChecks } from './project/checks';
 export { readLegacyRelay } from './project/legacy-relay';
 export { createLocalItem, editLocalItem, listOpenLocalItems, readLocalItem, type LocalItem } from './project/local-items';
 export { insertWorkLink, linkedKeyColumn, linkedKeyOf, linkForOwner, linkForRequest, moveLinkToPlan, type WorkItemKey, type WorkLink, type WorkLinkOwner } from './project/work-links';
-export { discardWorktreeSession, isWorktreeSessionDiscarded, pairedSessionSql, registerWorktreeSession } from './project/worktree-sessions';
+export { discardWorktreeSession, isWorktreeSessionDiscarded, pairedSessionSql, pairingLockedSql, registerWorktreeSession } from './project/worktree-sessions';
 export { readOnboarding, readsLegacyRelay, writeOnboarding, writeProjectSetup, type ProjectSetup } from './project/onboarding';
 export { convertLegacyRecipe } from './project/legacy-recipe';
 export { markLegacySetupImported, readLegacySetupState, readSetup, writeSetup } from './project/setup';

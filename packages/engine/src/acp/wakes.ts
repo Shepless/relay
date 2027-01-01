@@ -8,8 +8,8 @@
 // A delivery claims its exact mail rows for the turn that carries them (`agent_mail.wake_turn_id`), in the transaction
 // that queues that turn. Only that turn finishing cleanly marks them read, in the transaction that finishes it; a turn
 // that ends any other way releases them, so they stay unread. The claim's writes all live here.
-import { LEAD_MAIL_PREFIX } from '../pipeline/mail';
-import type { BlobStore, openProjectDatabase, SqlConnection } from '@relay-v3/storage';
+import { CONVERSATION_MAIL_PREFIX, LEAD_MAIL_PREFIX } from '../pipeline/mail';
+import { pairingLockedSql, type BlobStore, type openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
 
 /** How the scheduler reaches a session: whether a turn is running, and running one turn with the mail as its prompt. */
 interface WakeTarget {
@@ -29,17 +29,23 @@ const MAIL_PER_WAKE = 50;
 const RECOVERY_PAGE = 100;
 
 // Migration 062 enforces the primary flag's identity, including pairing and ancestry.
-// Only a scoped reminder may wake another chat. Old report keys never confer authority.
+// Only mail scoped to a chat (a reminder, or the outcome of a playbook it owns) may wake another chat. Old report keys never confer authority.
+// A discarded or handed-off pairing chat is read-only: woken, its agent would run in the repository or the branch under review.
 const WAKEABLE = `s.stopped_by_owner = 0 AND s.wake_failures < ${WAKE_FAILURE_LIMIT}
   AND s.parent_session_id IS NULL AND s.dispatch_id IS NULL AND s.state <> 'closed'
   AND s.ended_at IS NULL AND s.archived_at IS NULL
+  AND NOT ${pairingLockedSql('s.id')}
   AND NOT EXISTS (SELECT 1 FROM lead_handover AS h WHERE h.source = s.id AND h.phase = 'preparing')`;
+/** An event-keyed delivery: its prefix, then the event's 64-hex digest. */
+const keyed = (prefix: string) => `length(m.event_key) = ${prefix.length + 64}
+    AND substr(m.event_key, ${prefix.length + 1}) NOT GLOB '*[^0-9a-f]*'`;
 const ELIGIBLE = `m.read_at IS NULL AND m.wake_turn_id IS NULL AND
   CASE WHEN m.event_key GLOB '${LEAD_MAIL_PREFIX}*' THEN
-    length(m.event_key) = ${LEAD_MAIL_PREFIX.length + 64}
-    AND substr(m.event_key, ${LEAD_MAIL_PREFIX.length + 1}) NOT GLOB '*[^0-9a-f]*'
+    ${keyed(LEAD_MAIL_PREFIX)}
     AND s.is_primary_lead = 1 AND m.kind IN ('report', 'reminder')
-  WHEN m.event_key GLOB 'conversation:*' THEN m.kind = 'reminder' AND s.is_primary_lead = 0
+  WHEN m.event_key GLOB '${CONVERSATION_MAIL_PREFIX}*' THEN
+    ${keyed(CONVERSATION_MAIL_PREFIX)}
+    AND s.is_primary_lead = 0 AND m.kind IN ('report', 'reminder')
   ELSE m.kind = 'reminder' AND (m.event_key IS NULL OR m.event_key GLOB 'direct:*') END`;
 const UNREAD_CHATS = `SELECT m.recipient_session_id AS id FROM agent_mail AS m INDEXED BY agent_mail_unread
   JOIN sessions AS s ON s.id = m.recipient_session_id

@@ -1175,8 +1175,10 @@ test('every mapped Lead tool, run as Lead runs it, reaches each RPC it maps on a
 });
 
 test('a chat reads the practice guides and runs, stops and settles playbooks, and is refused every workflow admin action', async () => {
-  const { server } = leadParity();
+  const { server, conn } = leadParity();
   const chat = server.grant({ role: 'chat', sessionId: CHAT, dispatchId: null });
+  // a chat stops only a run it owns
+  conn.prepare('UPDATE runs SET lead_session_id = ? WHERE id = ?').run(CHAT, PLAYBOOK_RUN);
   expect(await server.call(chat, 'files_read', { action: 'guide', name: 'testing' })).toEqual({ ok: true, value: readGuide('testing') });
   expect(await server.call(chat, 'workflow', { action: 'run', slug: 'research', objective: 'Why is the build slow?' })).toMatchObject({ ok: true });
   expect(await server.call(chat, 'workflow', { action: 'stop', runId: PLAYBOOK_RUN })).toMatchObject({ ok: true });

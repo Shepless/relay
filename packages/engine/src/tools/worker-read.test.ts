@@ -144,3 +144,15 @@ test('worker_read lists every lane of a run, and refuses a run id given with a d
   await expect(read({}, lead)).rejects.toThrow('dispatchId is needed');
   await expect(read({ runId: '00000000-0000-4000-8000-0000000000f2' }, lead)).rejects.toThrow('That run has no dispatches');
 });
+
+test('another chat reads only the playbook runs it owns, never another chat\'s or a slice run\'s', async () => {
+  const { conn, read } = setup();
+  const chat: ToolCaller = { role: 'chat', sessionId: OTHER_CHAT, dispatchId: null };
+  conn.db.exec(`UPDATE runs SET workflow_kind = 'thinking' WHERE id = '${FAN_RUN}'`);
+  expect(await read({ runId: FAN_RUN }, chat)).toMatchObject({ runId: FAN_RUN });
+  expect(await read({ dispatchId: LANE_A }, chat)).toMatchObject({ runId: FAN_RUN });
+  for (const args of [{ dispatchId: BUILD_D }, { dispatchId: WORKER_D }]) {
+    await expect(read(args, chat)).rejects.toThrow('runs it started');
+  }
+  await expect(read({ runId: FAN_RUN }, { ...chat, sessionId: LEAD })).rejects.toThrow('runs it started');
+});

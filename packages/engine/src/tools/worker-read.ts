@@ -1,9 +1,10 @@
 // Lead's read-only look at any step dispatch of this project: a coordinated worker of its own or of another chat, or a
-// pipeline slice / release step. It reads only `project.db` (and the blobs its rows name), each part through an index:
+// pipeline slice / release step. Any other chat reads only the playbook runs it owns. It reads only `project.db` (and the blobs its rows name), each part through an index:
 // the dispatch by its key, its session through `sessions_dispatch`, its transcript through `(session_id, ordinal)`, and its
 // newest check runs through `check_runs_dispatch`. Nothing here writes: stopping and messaging stay with a worker's owner.
 import type { DispatchId, RpcHandlerMap } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { ownsPlaybookRun } from '../pipeline/session-context';
 import { ChatReads } from '../views/chat-reads';
 import { limitOf, transcriptPage } from './paging';
 import { idOf, optionalId, type Args } from './pipeline-tools';
@@ -106,13 +107,25 @@ function readRun(conn: Pick<SqlConnection, 'prepare'>, runId: string) {
   };
 }
 
-/** `worker_read`: read-only, any dispatch of this project, whoever started it. */
+const RUN_OF = 'SELECT run_id AS runId FROM step_dispatches WHERE id = ?';
+
+/** `worker_read`: read-only; Lead reads any dispatch of this project, whoever started it, another chat only its own playbooks'. */
 export function workerReadTool({ conn, blobs, pipeline }: { readonly conn: SqlConnection; readonly blobs: BlobStore; readonly pipeline: WorkerReadPlaces['pipeline'] }): ToolHandler {
   const reads = new ChatReads(conn, (hash) => blobs.read(hash));
-  return async (args) => {
+  return async (args, caller) => {
+    const mustOwn = (id: string | undefined): void => {
+      if (caller.role !== 'lead' && (id === undefined || !ownsPlaybookRun(conn, id, caller.sessionId))) {
+        throw new Error('This chat can only read workflow runs it started');
+      }
+    };
     const runId = optionalId(args, 'runId', 'run');
-    if (runId === undefined) return readDispatch({ conn, blobs, reads, pipeline }, idOf(args, 'dispatchId', 'dispatch'), args);
+    if (runId === undefined) {
+      const dispatchId = idOf(args, 'dispatchId', 'dispatch');
+      mustOwn((conn.prepare(RUN_OF).get(dispatchId) as { runId: string } | undefined)?.runId);
+      return readDispatch({ conn, blobs, reads, pipeline }, dispatchId, args);
+    }
     if (args.dispatchId !== undefined) throw new Error('give either dispatchId or runId, not both');
+    mustOwn(runId);
     return readRun(conn, runId);
   };
 }

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { eventPolicy, type DomainEvent } from '@relay-v3/contract';
-import { BlobStore, DomainEventsStore, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, DomainEventsStore, pairingLockedSql, type SqlConnection } from '@relay-v3/storage';
 import { saveNoticeCard } from './notice-card';
 import type { Subscription } from '../events/subscription';
 
@@ -11,6 +11,7 @@ const ADD_MAIL = `INSERT INTO agent_mail (run_id, recipient_session_id, kind, bo
 
 export const REMINDER_NOTICE_PREFIX = 'reminder:';
 export const LEAD_MAIL_PREFIX = 'lead:';
+export const CONVERSATION_MAIL_PREFIX = 'conversation:';
 export const leadTarget = { listener: 'lead', destination: 'primary', configRevision: 1 } as const;
 
 interface Mail {
@@ -21,14 +22,17 @@ interface Mail {
 }
 
 type Summary = NonNullable<ReturnType<typeof eventPolicy>['summary']>;
+type MailKind = 'report' | 'reminder';
+/** A conversation's mail says what it is; Lead's follows from its summary route. */
+type Route = { route: Summary } | { route: 'conversation'; kind: MailKind };
 type Routed = Mail & { route: Summary };
-type Pending = Pick<Mail, 'eventKey' | 'to'> & { route: Summary | 'conversation'; pending: string };
+type Pending = Pick<Mail, 'eventKey' | 'to'> & Route & { pending: string };
 type History = Mail & { kind: 'report'; runId: string | null; from: null };
 type Blobs = Pick<BlobStore, 'put'> | undefined;
 
 const conversationRevision = 1;
-const mailKind = (route: Summary | 'conversation') => route === 'conversation' || route === 'reminder' ? 'reminder' : 'report';
-const deliveryKey = (eventId: string, scoped: boolean) => (scoped ? 'conversation:' : LEAD_MAIL_PREFIX) + eventId;
+const conversationKind = (event: string): MailKind => event === 'reminder.due' ? 'reminder' : 'report';
+const deliveryKey = (eventId: string, scoped: boolean) => (scoped ? CONVERSATION_MAIL_PREFIX : LEAD_MAIL_PREFIX) + eventId;
 const pendingKey = (eventId: string, digest: string) => `pending:${eventId}:${digest}`;
 
 function insert(conn: SqlConnection, mail: Mail, key: string, kind: 'report' | 'reminder', runId: string | null, blobs: Blobs): number | null {
@@ -60,7 +64,7 @@ export function keepMail(conn: SqlConnection, mail: Routed | Pending | History, 
   }
   const scoped = mail.route === 'conversation';
   if (!/^[a-f0-9]{64}$/.test(mail.eventKey)) throw new Error('Invalid mail event key');
-  const kind = mailKind(mail.route);
+  const kind = mail.route === 'conversation' ? mail.kind : mail.route === 'reminder' ? 'reminder' : 'report';
   const key = deliveryKey(mail.eventKey, scoped);
   if ('pending' in mail) return promotePending(conn, mail, key, kind);
   const id = insert(conn, mail, key, kind, null, blobs);
@@ -79,12 +83,13 @@ export function captureMail(conn: SqlConnection, event: DomainEvent, subject: st
   const target = scoped ? { listener: 'conversation', destination: mail.to, configRevision: conversationRevision } as const : leadTarget;
   // record() only uses inline metadata, even for callers without a file store.
   const store = new DomainEventsStore(conn, blobs instanceof BlobStore ? blobs : new BlobStore(tmpdir(), 0));
+  const kind = scoped ? conversationKind(event.kind) : route === 'reminder' ? 'reminder' : 'report';
   const pendingMail = createHash('sha256').update(mail.body).digest('hex');
   const eventId = store.record({
     ...event, subject, occurrence: mail.eventKey, occurredAt: mail.at, schemaVersion: 1, payload: { pendingMail },
   }, [target]);
   if (conn.prepare('SELECT 1 FROM agent_mail WHERE event_key = ?').get(deliveryKey(eventId, scoped))) return null;
-  const id = insert(conn, mail, pendingKey(eventId, pendingMail), mailKind(route), null, blobs);
+  const id = insert(conn, mail, pendingKey(eventId, pendingMail), kind, null, blobs);
   if (id !== null) {
     if (event.kind === 'reminder.due') announceReminder(conn, mail, id);
     conn.changed('agent_mail', id);
@@ -131,16 +136,17 @@ export function restoreReminderNotices(conn: SqlConnection): void {
 
 export function conversationListener(conn: SqlConnection): Subscription {
   const eligible = conn.prepare(`SELECT 1 FROM sessions WHERE id = ? AND is_primary_lead = 0
-    AND parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND state <> 'closed'`);
+    AND parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND state <> 'closed'
+    AND NOT ${pairingLockedSql('sessions.id')}`);
   return {
     revision: id => eligible.get(id) ? conversationRevision : null,
     async prepare({ eventId, destination, fact, signal }) {
       const pending = fact.payload.pendingMail;
-      if (fact.kind !== 'reminder.due' || fact.scope !== 'conversation' ||
+      if (!['reminder.due', 'playbook.completed', 'playbook.failed'].includes(fact.kind) || !('scope' in fact) || fact.scope !== 'conversation' ||
         typeof pending !== 'string' || !/^[a-f0-9]{64}$/.test(pending)) return 'dead';
       return () => {
         if (signal.aborted) return 'skipped';
-        keepMail(conn, { route: 'conversation', eventKey: eventId, to: destination, pending });
+        keepMail(conn, { route: 'conversation', kind: conversationKind(fact.kind), eventKey: eventId, to: destination, pending });
         return 'delivered';
       };
     },

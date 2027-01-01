@@ -8,6 +8,7 @@ import { capturePreviewScreenshot, inspectPreviewSnapshot, type InspectViewport 
 import { onboardingHandlers } from '../views/onboarding-handlers';
 import { setupHandlers } from '../views/setup-handlers';
 import { connectedMachines } from '../pipeline/machine-need';
+import { ownsPlaybookRun } from '../pipeline/session-context';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { Snapshots } from '../views/session';
 import type { HostBridge, HostInput } from './preview';
@@ -290,8 +291,11 @@ export function hostTools(places: HostToolPlaces): ToolParts {
      * The host's subscriptions and workflows as it last pushed them; what a subscription can be added from, and the
      * host's live settings and host-wide token usage (neither pushed to engines), only when asked.
      */
-    ai_tools: async (args) => {
+    ai_tools: async (args, caller) => {
       const include = (args.include as readonly string[] | undefined) ?? ['subscriptions', 'workflows'];
+      if (caller.role !== 'lead' && include.some((part) => part !== 'subscriptions' && part !== 'workflows')) {
+        throw new Error('This chat can only read workflows and subscriptions: ask Lead for anything else');
+      }
       const fromHost = include.includes('presets') || include.includes('registry') ? await bridge.host('global.subscriptions.registry', {}) : null;
       const hostSettings = include.includes('settings') ? await bridge.host('global.settings.get', {}) : null;
       const usage = include.includes('usage') ? await bridge.host('global.usage.summary', RPC_CATALOG['global.usage.summary'].input.parse(defined({ days: args.usageDays }))) : null;
@@ -312,7 +316,11 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       run: (args, caller) => places.pipeline['pipeline.runWorkflow'](RPC_CATALOG['pipeline.runWorkflow'].input.parse({
         slug: text(args, 'slug'), objective: text(args, 'objective'), sessionId: caller.sessionId, initiatedBy: 'lead', model: args.model,
       })),
-      stop: (args) => places.pipeline['pipeline.stop'](RPC_CATALOG['pipeline.stop'].input.parse({ target: 'run', runId: text(args, 'runId'), actor: 'lead' })),
+      stop: (args, caller) => {
+        const runId = text(args, 'runId');
+        if (caller.role !== 'lead' && !ownsPlaybookRun(conn, runId, caller.sessionId)) throw new Error('This chat can only stop workflow runs it started');
+        return places.pipeline['pipeline.stop'](RPC_CATALOG['pipeline.stop'].input.parse({ target: 'run', runId, actor: 'lead' }));
+      },
       ...abTestActions(places.pipeline['pipeline.abTest']),
       ...triggerActions(places.triggers),
     },
