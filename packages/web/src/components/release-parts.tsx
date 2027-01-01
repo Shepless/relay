@@ -22,7 +22,7 @@ export type Release = RpcOutput<'release.list'>['releases'][number];
 export const pastPublishPoint = (release: Release): boolean => release.publishPhase === 'git' || release.publishPhase === 'push';
 
 /** Whether a step is the one that publishes. */
-export const isPublishStep = (step: Release['steps'][number]): boolean => step.name === 'publish' || step.type === 'publish';
+const isPublishStep = (step: Release['steps'][number]): boolean => step.name === 'publish' || step.type === 'publish';
 
 /** Notes stay the owner's to change while the release is safe to refresh (not running, released, or at git/push). */
 export const editableBeforePublish = (release: Release): boolean =>

@@ -217,16 +217,17 @@ export function StuckBuild({ projectId, title, reason, detail }: {
 }) {
   const stuck = detail?.code === 'escalation_exhausted' ? detail : null;
   const { sentence, highlights, details } = parseSurfaceDetails(stuck?.lastError || reason);
-  const findings = stuck?.findings;
+  const findings = stuck?.findings ?? [];
   const surface = renderSurface({
     code: 'hold.escalation_exhausted',
     params: { step: stuck ? stepLabel(stuck.stepName) : 'current' },
-    highlights: findings?.length ? findings : highlights,
-    detail: findings?.length ? findings.join('\n') : details ?? sentence,
+    ...(findings.length
+      ? { highlights: findings, detail: findings.join('\n') }
+      : { highlights, detail: details ?? sentence }),
   });
   return <OwnerSurface projectId={projectId}
     surface={{ ...surface, actions: surface.actions.filter(action => action.kind !== 'open_slice') }}
-    leadDraft={['Please fix the stuck build “' + plainTitle(title) + '”.', parseSurfaceDetails(reason).sentence, ...(findings?.length ? findings : surface.highlights)].join('\n')} />;
+    leadDraft={['Please fix the stuck build “' + plainTitle(title) + '”.', parseSurfaceDetails(reason).sentence, ...(findings.length ? findings : surface.highlights)].join('\n')} />;
 }
 
 export function DecisionReply({ reason, detail, busy, resolve }: {

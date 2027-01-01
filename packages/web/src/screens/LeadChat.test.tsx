@@ -1361,8 +1361,9 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   const running = { sliceId: SLICE, milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'M6', title: 'Composer', state: 'active', hold: null, nextRetryAt: null, currentStep: 'build', workflowSlug: 'feature', queuedSeq: null, updatedAt: 0 };
   say({ type: 'view.patch', subId: subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [running], queued: [], playbooks: [], gates: [] } } });
   say({ type: 'view.patch', subId: subOf('baseline'), rev: 1, view: { name: 'baseline', value: { standing: 'failing', checkedAt: null } } });
-  expect(status()?.textContent).toContain('1 running · 0 need you · 0 queued');
-  for (const word of ['Main branch checks', 'Ask Lead to fix', 'Run checks again']) expect(status()?.textContent).toContain(word);
+  const snapshot = status()?.textContent;
+  expect(snapshot).toContain('1 running · 0 need you · 0 queued');
+  for (const word of ['Main branch checks', 'Ask Lead to fix', 'Run checks again']) expect(snapshot).toContain(word);
   expect(sent.filter((message) => message.call !== undefined)).toHaveLength(calls);
   act(() => textButton('Quick Compact').click());
   expect(callOf('chat.compact')?.call?.input).toEqual({ sessionId: CHAT });

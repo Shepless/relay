@@ -14,10 +14,10 @@ import { NewWorkMenu, WorktreesEntry } from '../components/worktrees/WorktreeEnt
 import { WorktreesPage } from '../components/worktrees/WorktreesPage';
 import { PullsEntry, PullsPage } from '../components/work-pulls/PullsPage';
 import { MasterDetail, Rail, Sheet } from '../components/relay/Templates';
-import { useMainCheckFailure } from '../components/StatusCard';
+import { mainCheckAge, useMainCheckFailure } from '../components/StatusCard';
 import { SliceDetailPage } from '../components/SliceSlideOver';
 import { ticketOfParams } from '../components/TicketLink';
-import { ago, indexOf, sliceDetailOf, type Plan } from '../components/work-index';
+import { indexOf, sliceDetailOf, type Plan } from '../components/work-index';
 import { PhoneWorkHeader, WorkScope, NO_FILTER, typesOf, type WorkFilter } from '../components/WorkFilters';
 import { BacklogSection } from '../components/work-backlog/BacklogSection';
 import { IssueDetailPane } from '../components/work-backlog/IssueDetailPane';
@@ -394,7 +394,7 @@ function MainTests({ projectId, ...panel }: ChecksPanelProps & { readonly projec
   const retry = useRetryView(ref);
   const baseline = useLastReady(entry);
   const standing = baseline?.standing;
-  const checked = baseline?.checkedAt == null ? null : ago(baseline.checkedAt);
+  const checked = mainCheckAge(baseline);
   const failure = useMainCheckFailure(projectId, baseline);
   if (entry.status !== 'error' && failure) return (
     <ChecksPanel {...panel} failing>

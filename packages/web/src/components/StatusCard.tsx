@@ -14,6 +14,10 @@ import { ago } from './work-index';
 
 type MainChecks = RpcOutput<'pipeline.baseline'>;
 
+export function mainCheckAge(baseline: MainChecks | null) {
+  return baseline?.checkedAt == null ? null : ago(baseline.checkedAt);
+}
+
 /** Keep a run in progress when the checks popover closes and reopens. */
 export function useMainCheckFailure(projectId: string, baseline: MainChecks | null) {
   const socket = useTransport();
@@ -64,6 +68,18 @@ const BASELINE: Readonly<Record<'passing' | 'failing' | 'unknown', { readonly to
   failing: { tone: 'failed', word: 'Main failing' },
   unknown: { tone: 'planned', word: 'Not checked yet' },
 };
+
+function MainCheckStatus({ baseline }: { baseline: MainChecks | null }) {
+  if (baseline === null) return <span className="text-muted-foreground">Loading…</span>;
+  const { tone, word } = BASELINE[baseline.standing];
+  const checked = mainCheckAge(baseline);
+  return (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <StatusIcon tone={tone} size={14} />
+      <span className="truncate">{word}{checked !== null && ` · checked ${checked}`}</span>
+    </span>
+  );
+}
 
 /**
  * Above the composer, from `/status`: the chat's context, the project's live work, how main's tests stand and the
@@ -122,17 +138,7 @@ export function StatusCard({ projectId, context, running, compacting, providers,
           )}
         </Row>
         <Row term="Main branch checks">
-          {baseline === null ? (
-            <span className="text-muted-foreground">Loading…</span>
-          ) : (
-            <span className="flex min-w-0 items-center gap-1.5">
-              <StatusIcon tone={BASELINE[baseline.standing].tone} size={14} />
-              <span className="truncate">
-                {BASELINE[baseline.standing].word}
-                {baseline.checkedAt !== null && ` · checked ${ago(baseline.checkedAt)}`}
-              </span>
-            </span>
-          )}
+          <MainCheckStatus baseline={baseline} />
         </Row>
         <Row term="Subscription">
           <span className="min-w-0 truncate">

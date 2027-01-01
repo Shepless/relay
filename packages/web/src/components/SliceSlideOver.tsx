@@ -639,18 +639,18 @@ function holdOf({ tab, shown, projectId, actions, changes, title }: Pick<SliceCo
   if (shown.status.kind === 'retrying') return <Callout tone="attention" icon="rotate-ccw" title="Retry scheduled"
     description="Relay will retry automatically. Choose Retry to start now." />;
   if (!('code' in shown.status)) return null;
-  return <PausedBuild projectId={projectId} title={title} actions={actions} changes={changes} detail={shown.detail} status={shown.status} />;
+  return <PausedBuild projectId={projectId} title={title} actions={actions} worktree={changes.diff?.worktree ?? null} detail={shown.detail} status={shown.status} />;
 }
 
 type HeldStatus = Extract<SliceStatus, { code: string }>;
 
-function PausedBuild({ detail, status, projectId, title, changes, actions }: {
-  detail: Detail; status: HeldStatus; projectId: string; title: string; changes: SliceDiff; actions: Actions;
+function PausedBuild({ detail, status, projectId, title, worktree, actions }: {
+  detail: Detail; status: HeldStatus; projectId: string; title: string; worktree: { readonly path: string } | null; actions: Actions;
 }) {
   const { code } = status;
   const found = detail.holdDetail?.code === code ? detail.holdDetail : null;
   const reason = status.reason;
-  if (code === 'waiting_owner') return <GateCard projectId={projectId} attachments={detail.attachments} worktree={changes.diff?.worktree ?? null} actions={actions} />;
+  if (code === 'waiting_owner') return <GateCard projectId={projectId} attachments={detail.attachments} worktree={worktree} actions={actions} />;
   if (code === 'needs_decision') return (
     <div role="region" aria-label={status.label}>
       <DecisionReply key={found?.code === code ? found.dispatchId : reason} reason={reason} detail={found} busy={actions.busy} resolve={actions.resolve} />
