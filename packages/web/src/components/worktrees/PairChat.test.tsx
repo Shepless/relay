@@ -47,7 +47,7 @@ test('a workspace chat lists thinking workflows and runs one into itself, but le
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   window.history.replaceState(null, '', `#/p/p1/work?view=worktrees&worktree=${sessionId}`);
   const screen = renderOnWire(<Work projectId="p1" />);
-  await screen.show('worktrees', { workspaces: [{ sessionId, title: 'Update sign-in', state: 'working', branch: 'pair/sign-in', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, discardedAt: null }] });
+  await screen.show('worktrees', { workspaces: [{ sessionId, title: 'Update sign-in', state: 'working', branch: 'pair/sign-in', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, lockedForLeadAt: null, discardedAt: null }] });
   await screen.answer('chat.item', { chat: { sessionId, title: 'Update sign-in', role: 'pair', state: 'idle', done: false, folder: null, updatedAt: 0 }, options: { runner: 'claude', model: 'opus', effort: 'medium' } });
   await screen.stream('chat', { items: [], more: false });
   const workflows = [DEFAULT_WORKFLOW_TEMPLATES.feature, DEFAULT_WORKFLOW_TEMPLATES.research].map((template) => ({ workflow: { id: `w-${template.slug}`, ...template }, scope: 'global', overridden: false }));
