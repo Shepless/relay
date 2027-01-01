@@ -1,4 +1,4 @@
-// Runs one project setup command (machine or workspace) as its own process group, stopped at a timeout or once the caller
+// Runs one project setup command (machine or workspace) as its own process group, stopped once it goes silent or once the caller
 // aborts, and says why it failed in words for the owner. The same on this computer and a remote worker.
 import { runCommand } from '../pipeline/run-command';
 
@@ -12,7 +12,10 @@ export class SetupError extends Error {
   }
 }
 
-const SETUP_TIMEOUT_MS = 15 * 60_000;
+/** A cold install may take long and keeps printing: only this much silence means it is stuck. */
+const SETUP_IDLE_MS = 15 * 60_000;
+/** The safety stop for a setup that prints forever. */
+export const SETUP_CEILING_MS = 2 * 60 * 60_000;
 const TAIL_CHARS = 4000;
 const NO_SPACE = /no space left on device/i;
 
@@ -24,6 +27,7 @@ export interface SetupCommandOptions {
   /** Which failure a command that does not pass is reported as. */
   readonly failure: 'machine_setup_failed' | 'workspace_setup_failed';
   readonly signal?: AbortSignal | undefined;
+  readonly idleTimeoutMs?: number | undefined;
   readonly timeoutMs?: number | undefined;
   readonly onOutput?: (() => void) | undefined;
   readonly onLaunch?: ((pid: number | undefined) => () => void) | undefined;
@@ -33,7 +37,7 @@ export interface SetupCommandOptions {
 export async function runSetupCommand(options: SetupCommandOptions): Promise<void> {
   const { command, cwd, env, failure, signal, onOutput, onLaunch } = options;
   const result = await runCommand({
-    command, cwd, signal, timeoutMs: options.timeoutMs ?? SETUP_TIMEOUT_MS,
+    command, cwd, signal, idleTimeoutMs: options.idleTimeoutMs ?? SETUP_IDLE_MS, timeoutMs: options.timeoutMs ?? SETUP_CEILING_MS,
     // CI mode is for checks: an install under it refuses to update a lockfile, which a setup may need to.
     env: { ...env, CI: process.env.CI },
     ...(onOutput ? { onOutput: () => onOutput() } : {}),

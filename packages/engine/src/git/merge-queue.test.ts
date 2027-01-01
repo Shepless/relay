@@ -118,7 +118,9 @@ test('the merge queue keeps FIFO order across a crash, holds a conflict, release
   expect(runtimeRow(after, 's2')).toMatchObject({ conflict_resolutions: 3 });
   expect(after.prepare('SELECT count(*) AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL').get()).toEqual({ n: 0 });
   expect([read(repo.repo, 'shared.txt'), read(repo.repo, 's3.txt')]).toEqual(['one\nONE\nthree\n', 'three']);
-  for (const timer of timers) expect(timer).not.toHaveBeenCalled();
+  // Nothing polls: the only timers are the silence and safety limits of the git calls, minutes long.
+  expect(timers[0]).not.toHaveBeenCalled();
+  expect(timers[1]!.mock.calls.filter(([, ms]) => (ms ?? 0) < 60_000)).toEqual([]);
   expect(events).toContainEqual({ type: 'branch.moved', branch: 'main' });
   expect(events).toContainEqual(expect.objectContaining({ type: 'worktree.changed' }));
   after.db.close();

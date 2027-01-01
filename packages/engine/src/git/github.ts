@@ -1,8 +1,8 @@
 // The GitHub probe beside `runGit`: whether the repository's `origin` is on GitHub, the GitHub CLI is signed in, and
 // which pull requests are open. Every call goes out through one injectable `RunCommand`, so tests replay captured output.
 import { RPC_CATALOG, type RpcOutput } from '@relay-v3/contract';
-import { execFile } from 'node:child_process';
-import { runGit } from './git';
+import { progressDeadline } from '@relay-v3/storage/progress-deadline';
+import { collectProcess, runGitWhileProgressing, type ProgressLimits } from './git';
 
 type PullRequests = RpcOutput<'release.pullRequests'>;
 
@@ -10,8 +10,8 @@ type PullRequests = RpcOutput<'release.pullRequests'>;
 const OPEN_LIMIT = 50;
 /** How many recent pull requests a sync reads, in any state. */
 const SYNC_LIMIT = 100;
-/** How long one `git` or `gh` call may take: `gh` goes to the network, which may never answer. */
-const COMMAND_TIMEOUT_MS = 20_000;
+/** `git` and `gh` go to the network, which may never answer: silence stops them, a large push or listing does not. */
+const NETWORK_LIMITS: ProgressLimits = { idleMs: 120_000, ceilingMs: 60 * 60_000 };
 
 /** What one command printed, or why it failed in words the owner can act on. */
 type CommandResult = { readonly ok: true; readonly stdout: string } | { readonly ok: false; readonly reason: string };
@@ -21,29 +21,39 @@ type CommandResult = { readonly ok: true; readonly stdout: string } | { readonly
  */
 export type RunCommand = (command: 'git' | 'gh', args: readonly string[], cwd: string, input?: string) => Promise<CommandResult>;
 
-/** Runs `gh args` in `cwd`, never through a shell, never prompting, and never for longer than the timeout. */
-const runGh = (args: readonly string[], cwd: string, input = ''): Promise<CommandResult> => new Promise((done) => {
+/** Runs `gh args` in `cwd`, never through a shell, never prompting, and stopped only once it goes silent. */
+const runGh = async (args: readonly string[], cwd: string, input: string, limits: ProgressLimits): Promise<CommandResult> => {
+  const deadline = progressDeadline(limits.idleMs, limits.ceilingMs);
   const env = { ...process.env, GH_PROMPT_DISABLED: '1' };
-  const child = execFile('gh', [...args], { cwd, env, encoding: 'utf8', timeout: COMMAND_TIMEOUT_MS }, (error, stdout, stderr) => {
-    if (!error) return done({ ok: true, stdout });
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return done({ ok: false, reason: 'gh is not installed' });
-    if (error.killed) return done({ ok: false, reason: `gh ${args[0]} did not answer within ${COMMAND_TIMEOUT_MS / 1000} seconds` });
-    done({ ok: false, reason: stderr.trim() || error.message });
-  });
-  // An EPIPE (gh exited before reading) surfaces through the callback's error, so it is only swallowed here.
-  child.stdin?.on('error', () => undefined);
-  child.stdin?.end(input);
-});
+  try {
+    const { code, stdout, stderr } = await collectProcess('gh', args, { cwd, env, input, signal: deadline.signal, heard: deadline.heard });
+    if (code === 0) return { ok: true, stdout: stdout.toString('utf8') };
+    return { ok: false, reason: stderr.trim() || `gh ${args[0]} exited ${code}` };
+  } catch (error) {
+    if (deadline.signal.aborted) return { ok: false, reason: `gh ${args[0]} was stopped: ${(deadline.signal.reason as Error).message}` };
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ok: false, reason: 'gh is not installed' };
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  } finally {
+    deadline.end();
+  }
+};
+
+/** Without a terminal git reports no progress unless asked, and a long transfer would look silent. */
+const withProgress = (args: readonly string[]): readonly string[] =>
+  args[0] === 'push' || args[0] === 'fetch' ? [args[0], '--progress', ...args.slice(1)] : args;
 
 /** `git args` through the engine's one git runner, its failure as a reason rather than a throw. */
-const runGitCommand = (args: readonly string[], cwd: string): Promise<CommandResult> =>
-  runGit(cwd, args, AbortSignal.timeout(COMMAND_TIMEOUT_MS)).then(
+const runGitCommand = (args: readonly string[], cwd: string, limits: ProgressLimits): Promise<CommandResult> =>
+  runGitWhileProgressing(cwd, withProgress(args), limits).then(
     (stdout): CommandResult => ({ ok: true, stdout }),
     (error: unknown): CommandResult => ({ ok: false, reason: error instanceof Error ? error.message : String(error) }),
   );
 
-/** Runs `command args` in `cwd`: `git` through `runGit`, `gh` on its own. */
-export const runCommand: RunCommand = (command, args, cwd, input) => (command === 'git' ? runGitCommand(args, cwd) : runGh(args, cwd, input));
+/** A `RunCommand` that runs `git` and `gh` for real, each stopped by `limits`. */
+export const commandRunner = (limits: ProgressLimits): RunCommand => (command, args, cwd, input = '') =>
+  command === 'git' ? runGitCommand(args, cwd, limits) : runGh(args, cwd, input, limits);
+
+export const runCommand: RunCommand = commandRunner(NETWORK_LIMITS);
 
 const NO_REMOTE = 'The repository has no GitHub remote named origin';
 

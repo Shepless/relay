@@ -4,7 +4,7 @@
 // `project.db`, so a crash keeps the order; nothing polls.
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { DIFF_LIMITS, encodeSurfaceDetails, parseSurfaceDetails, problem, withDetails, type MergePhase } from '@relay-v3/contract';
+import { encodeSurfaceDetails, parseSurfaceDetails, problem, withDetails, type MergePhase } from '@relay-v3/contract';
 import { readProjectChecks, writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { checksSignOffHold, hasOpenCheck, unruledChecks } from '../pipeline/acceptance-gate';
 import { readSliceDelivery, type DeliveryTarget, type PrFixTarget, type SliceDelivery } from '../pipeline/delivery-target';
@@ -553,7 +553,7 @@ export class MergeQueue implements StepAdapter {
 
   private async restoreDetached(build: Worktree, branch: string): Promise<void> {
     if (build.runId && this.options.worktrees.buildFor(build.runId) && await currentBranch(build.path) !== `refs/heads/${branch}`) {
-      await backToBranch(build.path, branch, AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs));
+      await backToBranch(build.path, branch);
     }
   }
 
@@ -594,7 +594,7 @@ export class MergeQueue implements StepAdapter {
       this.assertOpen(context, 'landing');
       if (detached) {
         await runGit(build.path, ['update-ref', ref, to, original], signal);
-        await backToBranch(build.path, branch, AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs));
+        await backToBranch(build.path, branch);
         worktrees.events.emit({ type: 'branch.moved', branch });
         await runGit(build.path, ['update-ref', '-d', UNTESTED_REF(runId)], signal);
         if (retested) {

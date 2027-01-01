@@ -8,7 +8,7 @@ import { expect, test } from 'vitest';
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const IMPORT = /(?:^|\n)\s*(?:import|export)\s([^'";]*?\sfrom\s)?['"]([^'"]+)['"]|\bimport\(\s*['"]([^'"]+)['"]/g;
 /** Packages that are pure, or reach only the machine the code runs on; `@relay-v3/storage` itself opens the databases. */
-const PACKAGES = /^(node:(?!sqlite)|@relay-v3\/contract$|@relay-v3\/storage\/cdp$)/;
+const PACKAGES = /^(node:(?!sqlite)|@relay-v3\/contract$|@relay-v3\/storage\/(cdp|progress-deadline)$)/;
 /** Engine folders that hold records, screens or serving. */
 const MAIN_ONLY = /^(views|server|recipes|tools)\//;
 const DATABASE_NAMES = /\b(SqlConnection|RecipeStore)\b/;

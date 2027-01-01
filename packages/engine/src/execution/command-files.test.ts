@@ -1,4 +1,3 @@
-import { SETUP_LIMITS } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { namedFiles } from './command-files';
 
@@ -9,7 +8,7 @@ test('finds quoted, assigned and plain repo paths; ignores words that are not tr
   expect(namedFiles(command, tracked)).toEqual(['scripts/install.sh', 'tools/pins.txt']);
 });
 
-test('refuses a command naming more files than the key may hold', () => {
-  const many = Array.from({ length: SETUP_LIMITS.keyFiles + 1 }, (_, i) => `f${i}`);
-  expect(() => namedFiles(many.join(' '), new Set(many))).toThrow(/at most 16/);
+test('names every tracked file the command does, however many', () => {
+  const many = Array.from({ length: 40 }, (_, i) => `f${i}`);
+  expect(namedFiles(many.join(' '), new Set(many))).toEqual([...many].sort());
 });

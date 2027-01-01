@@ -113,6 +113,23 @@ test('listFolder flags git repositories without running git, and sorts repositor
   expect((await listFolder(join(base, 'zeta'))).isGitRepo).toBe(true);
 });
 
+test('a clone is stopped once git goes silent, not for taking long while it reports progress', async () => {
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  const script = (body: string): void => writeFileSync(join(bin, 'git'), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  process.env['PATH'] = `${bin}:${process.env['PATH']}`;
+  const url = 'https://example.test/o/r.git';
+
+  // Like the real git, which reports the download only when asked for progress and not also told to be quiet.
+  script(`case " $* " in *' --quiet '*|*' -q '*) say=: ;; *' --progress '*) say=printf ;; *) say=: ;; esac
+for i in 1 2 3 4 5 6; do $say 'Receiving objects: %s0%%\\r' $i >&2; sleep 0.15; done`);
+  await cloneRepository({ url, projectsRoot: root, folder: 'slow' }, 600);
+
+  script('exec sleep 30');
+  await expect(cloneRepository({ url, projectsRoot: root, folder: 'hung' }, 600)).rejects.toThrow('Cloning timed out');
+  expect(readdirSync(root)).toEqual(['slow']);
+});
+
 // Captured from Node 22 and git 2.43 on Linux (LC_ALL=C), verbatim.
 const CAPTURED_CLONE_FAILURES: readonly [string, string, string?][] = [
   ["fatal: repository 'https://github.com/relay-nope/missing.git/' not found", 'repository_not_found'],
@@ -131,6 +148,19 @@ test.each(CAPTURED_CLONE_FAILURES)('a failed clone that git reports as "%s" is e
   expect(error).toMatchObject({ name: 'ProblemError', payload: { reason, detail: stderr, ...(branch && { params: { branch } }) } });
   expect((error as Error).message).not.toMatch(/fatal|exit|git@/);
   expect(readdirSync(root)).toEqual([]);
+});
+
+test('a clone that breaks off mid-download shows git\'s error in the details, without the progress before it', async () => {
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  // Captured from git 2.39.5 (LC_ALL=C) with the sending side cut off; repeated progress states left out.
+  const printed = "Cloning into 'c2'...\nremote: Enumerating objects: 53, done.        \nremote: Counting objects:  98% (52/53)        \rremote: Counting objects: 100% (53/53), done.        \n"
+    + 'remote: Compressing objects: 100% (3/3), done.        \nReceiving objects:   1% (1/53)\rReceiving objects:   3% (2/53)\r';
+  const failure = 'fetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF\nfatal: fetch-pack: invalid index-pack output';
+  writeFileSync(join(dir, 'stderr.txt'), `${printed}${failure}\n`);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncat '${join(dir, 'stderr.txt')}' >&2\nexit 128\n`, { mode: 0o755 });
+  process.env['PATH'] = `${bin}:${process.env['PATH']}`;
+  await expect(cloneRepository({ url: 'https://example.test/o/r.git', projectsRoot: root })).rejects.toMatchObject({ payload: { reason: 'something_went_wrong', detail: failure } });
 });
 
 test('a missing, unreadable or non-repository folder is explained in plain English, and a missing git is told apart from a missing folder', async () => {

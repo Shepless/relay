@@ -6,6 +6,7 @@
 // (`…/worktrees/{build,look}/<id>`) or whose `.git` is a file is run with an explicit `--git-dir`/`--work-tree` only
 // once that file is proven to point at a worktree git itself made, owned by this user, whose back-link names this very
 // folder. A planted `.git` folder, missing `.git`, or replaced `.git` pointing anywhere else is refused.
+import { progressDeadline } from '@relay-v3/storage/progress-deadline';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
@@ -43,6 +44,15 @@ const SAFE_GIT_CONFIG: readonly (readonly [string, string])[] = [
   ['protocol.ext.allow', 'never'],
   ['diff.external', ''],
 ];
+
+/** How long a call that reports progress may stay silent, and may run at all. */
+export interface ProgressLimits {
+  readonly idleMs: number;
+  readonly ceilingMs: number;
+}
+
+/** A restore writes as much as the tree differs: only silence means it is stuck. */
+const RESTORE_LIMITS: ProgressLimits = { idleMs: 120_000, ceilingMs: 30 * 60_000 };
 
 const SAFE_ARGS = SAFE_GIT_CONFIG.flatMap(([key, value]) => ['-c', `${key}=${value}`]);
 
@@ -156,19 +166,28 @@ async function gitCommand(cwd: string, args: readonly string[], offline = false)
   return { argv: [...SAFE_ARGS, ...location, ...(offline ? OFFLINE_ARGS : []), ...withNoExtDiff(args)], env };
 }
 
+interface ProcessRun {
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly input?: string | undefined;
+  readonly signal?: AbortSignal | undefined;
+  /** The most bytes either stream may hold; past it the run is an error, never silently cut. */
+  readonly limit?: number | undefined;
+  /** Called on every chunk the process prints. */
+  readonly heard?: (() => void) | undefined;
+}
+
 /**
- * Runs `git args` in `cwd`, never through a shell, never prompting for credentials. `signal` stops git and every helper
- * it started (`index-pack`, a filter), which signalling git alone would leave running; it rejects with the signal's
- * reason only once they are gone, so the caller may use the folder again.
+ * Runs `program argv`, never through a shell, and keeps its output. `signal` stops it and every helper it started
+ * (`index-pack`, a filter), which signalling it alone would leave running; it rejects with the signal's reason only
+ * once they are gone, so the caller may use the folder again.
  */
-async function execBytes(
-  cwd: string, args: readonly string[], signal?: AbortSignal, input?: string, limit = MAX_OUTPUT_BYTES, offline = false,
+export function collectProcess(
+  program: string, argv: readonly string[], { cwd, env, input, signal, limit = MAX_OUTPUT_BYTES, heard }: ProcessRun,
 ): Promise<{ code: number; stdout: Buffer; stderr: string }> {
-  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > MAX_OUTPUT_BYTES) throw new Error('Invalid Git output limit');
-  const { argv, env } = await gitCommand(cwd, args, offline);
   signal?.throwIfAborted();
   return new Promise((done, reject) => {
-    const child = spawn('git', argv, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(program, argv, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     const group = new ProcessGroup(child.pid);
     let error: Error | undefined;
     const fail = (cause: Error): void => {
@@ -180,26 +199,61 @@ async function execBytes(
       const chunks: Buffer[] = [];
       let bytes = 0;
       stream.on('error', fail).on('data', (chunk: Buffer) => {
+        heard?.();
         bytes += chunk.length;
-        if (bytes > limit) return fail(new Error(`Git output exceeds ${limit} bytes`));
+        if (bytes > limit) return fail(new Error(`${program} output exceeds ${limit} bytes`));
         chunks.push(chunk);
       });
       return () => Buffer.concat(chunks, bytes);
     };
     const stdout = collect(child.stdout);
     const stderr = collect(child.stderr);
-    const onAbort = (): void => fail(new Error('Git command interrupted'));
+    const onAbort = (): void => fail(new Error(`${program} was interrupted`));
     signal?.addEventListener('abort', onAbort, { once: true });
     child.once('error', fail);
     child.once('close', (code, killedBy) => {
       signal?.removeEventListener('abort', onAbort);
       if (error) return void group.ended().then(() => reject(signal?.aborted ? signal.reason : error));
-      if (code === null) return reject(new Error(`git ${args.join(' ')} was killed by ${killedBy}`));
+      if (code === null) return reject(new Error(`${program} ${argv.join(' ')} was killed by ${killedBy}`));
       done({ code, stdout: stdout(), stderr: stderr().toString('utf8') });
     });
-    // A git that exits before reading it all closes the pipe: its exit status already says why.
+    // A process that exits before reading it all closes the pipe: its exit status already says why.
     child.stdin.on('error', () => undefined).end(input);
   });
+}
+
+/** Runs `git args` in `cwd` through `collectProcess`, never prompting for credentials. */
+async function execBytes(
+  cwd: string, args: readonly string[], signal?: AbortSignal, input?: string, limit = MAX_OUTPUT_BYTES, offline = false,
+  heard?: () => void,
+): Promise<{ code: number; stdout: Buffer; stderr: string }> {
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > MAX_OUTPUT_BYTES) throw new Error('Invalid Git output limit');
+  const { argv, env } = await gitCommand(cwd, args, offline);
+  return collectProcess('git', argv, { cwd, env, input, signal, limit, heard });
+}
+
+/** What git prints on stderr only to show it is working. */
+const PROGRESS_LINE = /^(remote: )?((Enumerating|Counting|Compressing|Writing|Receiving|Resolving|Unpacking|Updating) [\w ]+:|Delta compression|Total \d+)/;
+
+/**
+ * Like `runGit`, but stopped only once git goes silent (or passes the ceiling), never for being slow. Pass `--progress`
+ * in `args` where git would otherwise stay quiet without a terminal.
+ */
+export async function runGitWhileProgressing(cwd: string, args: readonly string[], limits: ProgressLimits, signal?: AbortSignal): Promise<string> {
+  const deadline = progressDeadline(limits.idleMs, limits.ceilingMs);
+  const stop = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+  try {
+    const result = await execBytes(cwd, args, stop, undefined, MAX_OUTPUT_BYTES, false, deadline.heard);
+    if (result.code === 0) return result.stdout.toString('utf8');
+    const said = result.stderr.split('\n').map((line) => line.split('\r').filter(Boolean).at(-1) ?? '')
+      .filter((line) => !PROGRESS_LINE.test(line)).join('\n');
+    throw failure(args, { code: result.code, stderr: said });
+  } catch (error) {
+    if (signal?.aborted || !deadline.signal.aborted) throw error;
+    throw new Error(`git ${args.join(' ')} was stopped: ${(deadline.signal.reason as Error).message}`);
+  } finally {
+    deadline.end();
+  }
 }
 
 async function exec(cwd: string, args: readonly string[], signal?: AbortSignal, input?: string): Promise<GitExit> {
@@ -288,11 +342,10 @@ export function gitRecords(cwd: string, args: readonly string[], signal: AbortSi
 // Async iteration keeps Git backpressured while a consumer commits a page.
 async function* offlineStream(cwd: string, args: string[], signal: AbortSignal, input = '') {
   const { argv, env } = await gitCommand(cwd, args, true);
-  const timeout = new AbortController();
-  const stop = AbortSignal.any([signal, timeout.signal, AbortSignal.timeout(600_000)]);
-  stop.throwIfAborted();
+  signal.throwIfAborted();
+  const deadline = progressDeadline(30_000, 600_000);
+  const stop = AbortSignal.any([signal, deadline.signal]);
   const child = spawn('git', argv, { cwd, env, signal: stop, killSignal: 'SIGKILL' });
-  const idle = setTimeout(() => timeout.abort(new Error('Git stopped producing data')), 30_000);
   let stderr = '';
   let error: Error | undefined;
   const fail = (cause: Error) => { error ??= cause; child.kill('SIGKILL'); };
@@ -306,15 +359,18 @@ async function* offlineStream(cwd: string, args: string[], signal: AbortSignal, 
   try {
     for await (const chunk of child.stdout) {
       stop.throwIfAborted();
-      idle.refresh();
+      // The consumer's time is not git's silence: it is held back while we are, and counted again once asked for more.
+      deadline.pause();
       yield chunk as Buffer;
+      stop.throwIfAborted();
+      deadline.heard();
     }
     const code = await closed;
     stop.throwIfAborted();
     if (error) throw error;
     if (code !== 0) throw failure(args, { code, stderr });
   } finally {
-    clearTimeout(idle);
+    deadline.end();
     if (child.exitCode === null) child.kill('SIGKILL');
     await closed;
   }
@@ -417,13 +473,13 @@ export async function currentBranch(cwd: string, signal?: AbortSignal): Promise<
 /**
  * Drops a rebase in progress, checks `branch` out again exactly and removes untracked files; ignored installs stay.
  * Pass `signal` only where a stop may cut it short: the recovery after an aborted landing, or of a crashed one found on
- * restart, must still run.
+ * restart, must still run. A slow checkout is never cut off; only a silent one is.
  */
 export async function backToBranch(cwd: string, branch: string, signal?: AbortSignal): Promise<void> {
   const rebaseDir = (await runGit(cwd, ['rev-parse', '--git-path', 'rebase-merge'], signal)).trim();
   if (existsSync(resolve(cwd, rebaseDir))) await runGit(cwd, ['rebase', '--quit'], signal);
-  await runGit(cwd, ['checkout', '--force', '--quiet', branch], signal);
-  await runGit(cwd, ['clean', '-fd', '--quiet'], signal);
+  await runGitWhileProgressing(cwd, ['checkout', '--force', '--progress', branch], RESTORE_LIMITS, signal);
+  await runGitWhileProgressing(cwd, ['clean', '-fd'], RESTORE_LIMITS, signal);
 }
 
 /** The commit `ref` names in `cwd`. */

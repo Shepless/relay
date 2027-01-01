@@ -1,6 +1,6 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { commit, read, sh, tempRepo } from './fixture';
 import { backToBranch, currentBranch, gitTest, offlineGit, runGit } from './git';
 
@@ -65,4 +65,21 @@ test('offline listing ignores object replacements and preserves cancellation rea
   expect(await offlineGit.records(repo, args, AbortSignal.timeout(5000), 10)).toEqual(['shared.txt']);
   const reason = new Error('cancelled');
   await expect(offlineGit.records(repo, args, AbortSignal.abort(reason), 10)).rejects.toBe(reason);
+});
+
+test('a slow consumer of streamed git output is not mistaken for git going silent', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  onTestFinished(() => {
+    vi.useRealTimers();
+    cleanup();
+  });
+  commit(repo, { 'big.bin': 'x'.repeat(4 * 1_048_576) });
+  const oid = sh(repo, 'rev-parse', 'HEAD:big.bin');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  let bytes = 0;
+  for await (const chunk of offlineGit.objects(repo, `${oid}\n`, new AbortController().signal)) {
+    if (bytes === 0) vi.advanceTimersByTime(120_000);
+    bytes += chunk.length;
+  }
+  expect(bytes).toBeGreaterThan(4 * 1_048_576);
 });

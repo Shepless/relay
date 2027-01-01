@@ -4,17 +4,18 @@
 // run in place and sees only `TOOLS_DIR`. A folder counts as ready only once its marker (`<key>.ready`, published by atomic
 // rename) exists: a failed or stopped build never leaves one. Each project keeps at most 4 folders, dropping ones unused for 14 days.
 import { createHash } from 'node:crypto';
-import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { chmod, lstat, mkdir, readdir, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { SETUP_ENV, SETUP_LIMITS } from '@relay-v3/contract';
+import { SETUP_ENV } from '@relay-v3/contract';
 import { runGit } from '../git/git';
 import { namedFiles } from './command-files';
-import { runSetupCommand, SetupError } from './setup-command';
+import { runSetupCommand, SETUP_CEILING_MS, SetupError } from './setup-command';
 
 const FORMAT_VERSION = '2';
 const UNUSED_MAX_AGE_MS = 14 * 24 * 3_600_000;
-/** An unmarked folder this old cannot be another process's live build (setup is stopped at 15 minutes). */
-const REMNANT_MAX_AGE_MS = 60 * 60_000;
+/** An unmarked folder this old cannot be another process's live build: every setup is stopped before it. */
+const REMNANT_MAX_AGE_MS = SETUP_CEILING_MS + 60 * 60_000;
 const MAX_FOLDERS = 4;
 const READY_SUFFIX = '.ready';
 
@@ -43,17 +44,15 @@ const building = new Map<string, Promise<void>>();
 
 const isNoSpace = (error: unknown): boolean => (error as NodeJS.ErrnoException | undefined)?.code === 'ENOSPC';
 
-/** Reads a named file: a regular file inside the checkout and within the size limit, else the machine setup is refused. */
-async function readNamed(checkoutDir: string, path: string): Promise<Buffer | null> {
+/** A named file to hash: a regular file inside the checkout, else null, or a refusal when it points outside it. */
+async function namedFile(checkoutDir: string, path: string): Promise<{ path: string; size: number } | null> {
   const refuse = (why: string): SetupError => new SetupError('machine_setup_failed', `${path}, named in the machine setup command, ${why}.`);
   const real = await realpath(join(checkoutDir, path)).catch(() => null);
   if (real === null) return null; // tracked but deleted in this checkout: not a file the command can use
   const inside = relative(await realpath(checkoutDir), real);
   if (inside.startsWith('..') || isAbsolute(inside)) throw refuse('points outside the project');
   const info = await stat(real);
-  if (!info.isFile()) return null;
-  if (info.size > SETUP_LIMITS.keyFileBytes) throw refuse(`is larger than ${SETUP_LIMITS.keyFileBytes} bytes`);
-  return readFile(real);
+  return info.isFile() ? { path: real, size: info.size } : null;
 }
 
 async function keyOf(checkoutDir: string, command: string, platform: string, arch: string): Promise<string> {
@@ -65,8 +64,12 @@ async function keyOf(checkoutDir: string, command: string, platform: string, arc
   };
   for (const part of [FORMAT_VERSION, command, platform, arch]) add(part);
   for (const path of namedFiles(command, tracked)) {
-    const content = await readNamed(checkoutDir, path);
-    if (content !== null) { add(path); add(content); }
+    const file = await namedFile(checkoutDir, path);
+    if (file === null) continue;
+    add(path);
+    // Framed like `add`, but streamed: a lockfile's size never matters to memory.
+    hash.update(`${file.size}:`);
+    for await (const chunk of createReadStream(file.path)) hash.update(chunk as Buffer);
   }
   return hash.digest('hex');
 }

@@ -1,6 +1,7 @@
 // The project folders the control plane makes, reads and checks: plain fs and git, run asynchronously so a slow disk
 // never stalls the server's event loop.
-import { execFile } from 'node:child_process';
+import { progressDeadline } from '@relay-v3/storage/progress-deadline';
+import { execFile, spawn } from 'node:child_process';
 import { access, lstat, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, sep } from 'node:path';
@@ -174,7 +175,11 @@ async function fallback(path: string, key: string, value: string): Promise<strin
   return ['-c', `${key}=${value}`];
 }
 
-const CLONE_TIMEOUT_MS = 300_000;
+/** A clone is stopped once git reports nothing this long; a large repository that keeps transferring is not. */
+const CLONE_IDLE_MS = 5 * 60_000;
+const CLONE_CEILING_MS = 4 * 60 * 60_000;
+/** How much of the end of git's stderr is kept: its error comes last. */
+const STDERR_CHARS = 8192;
 /** Only these remotes are cloned: never `file://`, `ext::`, a local path or anything git would read as an option. */
 const CLONE_URL = /^(?:https:\/\/[^\s/@]+(?::[^\s/@]*@|@)?[^\s/@]*\/\S+|ssh:\/\/\S+\/\S+|git@[\w.-]+:\S+)$/;
 /** Host git config the clone runs with, over anything the host sets: no hook, fsmonitor or `ext::` command ever runs. */
@@ -185,6 +190,9 @@ const BRANCH_NAME = /^[A-Za-z0-9_][\w./-]*$/;
 /** The URL with any `user:password@` removed, so git's messages can be shown without leaking a token. */
 const redact = (text: string): string => text.replace(/(\w+:\/\/)[^/\s@]+@/g, '$1');
 
+/** What a clone prints on its way (its greeting and the finished progress lines), which explains no failure. */
+const CLONE_CHATTER = /^(?:Cloning into '.*'\.\.\.|(?:remote: )?(?:(?:Enumerating|Counting|Compressing|Receiving) objects|Resolving deltas|Updating files|Filtering content): .*|remote: Total \d+ .*)(?:\n|$)/gm;
+
 /** The folder a clone lands in when the owner names none: the URL's last path segment without `.git`. */
 function defaultFolder(url: string): string {
   return url.replace(/\/+$/, '').split(/[/:]/).at(-1)?.replace(/\.git$/, '') ?? '';
@@ -192,8 +200,9 @@ function defaultFolder(url: string): string {
 
 function cloneFailure(error: unknown, branch: string | undefined): Error {
   const failure = error as { stderr?: unknown; killed?: unknown; message?: unknown };
-  if (failure.killed === true) return new Error(`Cloning timed out after ${CLONE_TIMEOUT_MS / 60_000} minutes: check the address and the network, then try again`);
-  const detail = redact(typeof failure.stderr === 'string' && failure.stderr.trim() !== '' ? failure.stderr.trim() : String(failure.message));
+  if (failure.killed === true) return new Error(`Cloning timed out (${String(failure.message)}): check the address and the network, then try again`);
+  const printed = typeof failure.stderr === 'string' ? failure.stderr.replace(CLONE_CHATTER, '').trim() : '';
+  const detail = redact(printed || String(failure.message));
   if (errnoOf(error) === 'ENOENT') return problem('git_missing', undefined, detail);
   if (/Authentication failed|could not read Username|Permission denied|Host key verification failed|terminal prompts disabled/i.test(detail)) return problem('repository_needs_sign_in', undefined, detail);
   // the branch the owner typed, not the address, is what git could not find
@@ -211,12 +220,44 @@ function validateClone(url: string, folder: string | undefined, branch: string |
   return name;
 }
 
+/** `git clone`, its whole process group stopped once it goes silent. Rejects with what git printed last. */
+function gitClone(args: readonly string[], cwd: string, env: NodeJS.ProcessEnv, idleMs: number): Promise<void> {
+  const deadline = progressDeadline(idleMs, CLONE_CEILING_MS);
+  return new Promise<void>((done, reject) => {
+    const child = spawn('git', args, { cwd, env, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    let failed: Error | undefined;
+    child.once('error', (error) => { failed = error; });
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      deadline.heard();
+      // Progress redraws one line with carriage returns: only its last state is kept.
+      stderr = (stderr + chunk).replace(/[^\r\n]*\r(?!\n)/g, '').slice(-STDERR_CHARS);
+    });
+    const kill = (): void => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // ESRCH: the group has already exited.
+      }
+    };
+    deadline.signal.addEventListener('abort', kill, { once: true });
+    child.once('close', (code) => {
+      if (failed) return reject(failed);
+      if (deadline.signal.aborted) return reject(Object.assign(new Error((deadline.signal.reason as Error).message), { killed: true }));
+      if (code === 0) return done();
+      reject(Object.assign(new Error(`git clone exited ${code}`), { stderr }));
+    });
+  }).finally(() => deadline.end());
+}
+
 /**
  * Clones `url` into `projectsRoot/<folder>` (the URL's own name when no folder is given) and returns the real path.
  * Only https, ssh and `git@` remotes are accepted, the folder must be a single new name inside the root, and git
- * never prompts and gives up after 5 minutes; whatever a failed clone leaves behind is removed.
+ * never prompts and gives up only when it stops making progress; whatever a failed clone leaves behind is removed.
  */
-export async function cloneRepository(request: { url: string; projectsRoot: string; folder?: string | undefined; branch?: string | undefined }): Promise<string> {
+export async function cloneRepository(
+  request: { url: string; projectsRoot: string; folder?: string | undefined; branch?: string | undefined }, idleMs = CLONE_IDLE_MS,
+): Promise<string> {
   const { url, projectsRoot, branch } = request;
   const folder = validateClone(url, request.folder, branch);
   const root = await mkdir(absolute(projectsRoot), { recursive: true }).then(() => realpath(projectsRoot)).catch((error: unknown) => {
@@ -232,10 +273,11 @@ export async function cloneRepository(request: { url: string; projectsRoot: stri
   });
   const sshCommand = `${process.env['GIT_SSH_COMMAND']?.trim() || 'ssh'} -o BatchMode=yes`;
   try {
-    await run('git', [...SAFE_CLONE_CONFIG, 'clone', '--quiet', ...(branch === undefined ? [] : ['--branch', branch]), '--', url, destination], {
-      cwd: root, timeout: CLONE_TIMEOUT_MS, killSignal: 'SIGKILL', encoding: 'utf8',
-      env: { ...withoutHostSecrets(process.env), GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand },
-    });
+    // Never `--quiet`: even with `--progress` it silences the whole download, which would then look stalled.
+    await gitClone(
+      [...SAFE_CLONE_CONFIG, 'clone', '--progress', ...(branch === undefined ? [] : ['--branch', branch]), '--', url, destination],
+      root, { ...withoutHostSecrets(process.env), GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand }, idleMs,
+    );
   } catch (error) {
     await rm(destination, { recursive: true, force: true });
     throw cloneFailure(error, branch);

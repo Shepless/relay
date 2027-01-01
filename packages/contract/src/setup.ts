@@ -3,7 +3,7 @@ import { nullable, object, refine, string, type Infer } from './schema';
 
 /** The variables Relay gives a setup command or check; nothing else is promised. */
 export const SETUP_ENV = { projectRoot: 'PROJECT_ROOT', workspacePath: 'WORKSPACE_PATH', toolsDir: 'TOOLS_DIR' } as const;
-export const SETUP_LIMITS = { command: 4000, toolPaths: 16, localFiles: 64, pathLength: 260, keyFiles: 16, keyFileBytes: 1_048_576 } as const;
+export const SETUP_LIMITS = { command: 4000, toolPaths: 16, localFiles: 64, pathLength: 260 } as const;
 
 const command = refine(string(), (value) => {
   if (value.includes('\0')) return 'a command may not contain NUL';

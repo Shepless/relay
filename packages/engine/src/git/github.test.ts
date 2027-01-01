@@ -1,6 +1,9 @@
-import { expect, test } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test, vi } from 'vitest';
 import { addOrigin, colleaguePush, commit, sh, tempRepo } from './fixture';
-import { enableAutoMerge, listPullRequestsForSync, probeGitHub, pushBranch, pushLeaseFor, repoOf, runCommand, upsertPullRequest, type RunCommand } from './github';
+import { commandRunner, enableAutoMerge, listPullRequestsForSync, probeGitHub, pushBranch, pushLeaseFor, repoOf, runCommand, upsertPullRequest, type RunCommand } from './github';
 
 type Call = { command: string; args: readonly string[]; input: string | undefined };
 type Reply = { ok: true; stdout: string } | { ok: false; reason: string };
@@ -144,4 +147,29 @@ test('listPullRequestsForSync reads tracked pull requests older than the list by
     },
   });
   expect(calls.slice(1).map((call) => call.args.slice(0, 3))).toEqual([['pr', 'view', '3'], ['pr', 'view', '4'], ['pr', 'view', '5']]);
+});
+
+test('gh and git push are stopped for silence, never for being slow or printing a lot', async ({ onTestFinished }) => {
+  const bin = mkdtempSync(join(tmpdir(), 'fake-bin-'));
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+    rmSync(bin, { recursive: true, force: true });
+  });
+  const script = `#!/bin/sh
+case "$*" in
+  *big*) head -c 3000000 /dev/zero | tr '\\0' x ;;
+  *slow*) for i in 1 2 3 4 5 6; do echo $i; sleep 0.15; done ;;
+  *) exec sleep 30 ;;
+esac
+`;
+  for (const name of ['gh', 'git']) writeFileSync(join(bin, name), script, { mode: 0o755 });
+  vi.stubEnv('PATH', `${bin}:${process.env['PATH']}`);
+  const run = commandRunner({ idleMs: 600, ceilingMs: 30_000 });
+
+  const big = await run('gh', ['big'], bin);
+  expect(big.ok && big.stdout.length).toBe(3_000_000);
+  expect(await run('gh', ['slow'], bin)).toEqual({ ok: true, stdout: '1\n2\n3\n4\n5\n6\n' });
+  expect(await run('git', ['push', 'slow'], bin)).toMatchObject({ ok: true });
+  expect(await run('gh', ['hang'], bin)).toEqual({ ok: false, reason: 'gh hang was stopped: no progress for 0.6 seconds' });
+  expect(await run('git', ['fetch', 'hang'], bin)).toEqual({ ok: false, reason: expect.stringContaining('was stopped: no progress') });
 });

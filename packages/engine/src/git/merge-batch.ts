@@ -1,7 +1,6 @@
 // Landing several waiting slices at once: the ones queued behind the merge queue's head, on its lane, are stacked onto it
 // in the head's own build worktree (whose installs and caches are warm), so one check covers them all and the branch moves
 // once. The stack is detached, so no branch moves until then. Git refs alone say what a crash interrupted: no table does.
-import { DIFF_LIMITS } from '@relay-v3/contract';
 import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { hasOpenCheck } from '../pipeline/acceptance-gate';
 import { readSliceDelivery, type SliceDelivery } from '../pipeline/delivery-target';
@@ -184,10 +183,10 @@ export async function stackBatch(
       }
     }
   } catch (error) {
-    await backToBranch(path, branch, AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs));
+    await backToBranch(path, branch);
     throw error;
   }
-  await backToBranch(path, branch, AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs));
+  await backToBranch(path, branch);
   signal.throwIfAborted();
   return null;
 }

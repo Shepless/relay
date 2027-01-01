@@ -7,7 +7,7 @@ import { addSlice, runtimeRow, scriptedAdapters, testProject, testRunner, workfl
 import { addOrigin, colleaguePush, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
 import type { RunCommand } from './github';
 import { MergeQueue } from './merge-queue';
-import { ensureMilestoneBranch, fastForwardBranch, landMilestoneBranch, pushIfConfigured, syncOpenPrStates } from './milestone-branch';
+import { ensureMilestoneBranch, fastForwardBranch, landMilestoneBranch, pushIfConfigured, serializePublication, syncOpenPrStates } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
 
 let repo: ReturnType<typeof tempRepo>;
@@ -214,6 +214,24 @@ test('landing refuses, keeping what landed on the branch meanwhile, when the bra
   };
   expect(await landMilestoneBranch(racing, 'm1', 'direct', never)).toMatchObject({ ok: false, reason: expect.stringContaining('moved to') });
   expect([sh(repo.repo, 'rev-parse', BRANCH), sh(moved.preview, 'symbolic-ref', 'HEAD')]).toEqual([slice, `refs/heads/${BRANCH}`]);
+});
+
+test('milestone-lock-narrow: other merges take the lock and can move the branch while the landing re-tests', async () => {
+  const moved = await milestone(fakeGitHub(() => undefined).run);
+  commit(repo.repo, { 'other.txt': 'o' }, 'someone else');
+  let slice = '';
+  const retest = async () => {
+    // Would never resolve if the landing still held the lock.
+    await serializePublication(moved.conn, async () => {
+      const from = sh(repo.repo, 'rev-parse', BRANCH);
+      slice = sh(repo.repo, 'commit-tree', `${BRANCH}^{tree}`, '-p', BRANCH, '-m', 'late slice');
+      expect(await fastForwardBranch(repo.repo, BRANCH, from, slice, moved.preview)).toBeNull();
+    });
+    return { passed: true, summary: 'passed' };
+  };
+  expect(await landMilestoneBranch({ ...moved.deps, retest }, 'm1', 'direct', never)).toMatchObject({ ok: false, reason: expect.stringContaining('moved to') });
+  expect([sh(repo.repo, 'rev-parse', BRANCH), sh(moved.preview, 'symbolic-ref', 'HEAD'), sh(moved.preview, 'status', '--porcelain')])
+    .toEqual([slice, `refs/heads/${BRANCH}`, '']);
 });
 
 test('a conflicting milestone branch is refused and left as it was', async () => {

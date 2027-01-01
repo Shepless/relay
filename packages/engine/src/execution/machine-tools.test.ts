@@ -2,7 +2,6 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SETUP_LIMITS } from '@relay-v3/contract';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { prepareMachineTools } from './machine-tools';
 import { SetupError } from './setup-command';
@@ -64,17 +63,24 @@ describe('prepareMachineTools', () => {
     expect(await readdir(toolsRoot)).toEqual([]);
   });
 
-  test('refuses a named file that points outside the project or is over the size limit', async () => {
+  test('hashes a lockfile over 1 MiB to its last byte', async () => {
+    const lock = 'x'.repeat(3 * 1_048_576);
+    await write('pnpm-lock.yaml', lock);
+    execFileSync('git', ['add', '-A'], { cwd: checkout });
+    const command = `${COMMAND} pnpm-lock.yaml`;
+    const first = await prepareMachineTools(checkout, command, options());
+    await write('pnpm-lock.yaml', `${lock.slice(1)}y`);
+    expect((await prepareMachineTools(checkout, command, options())).key).not.toBe(first.key);
+  });
+
+  test('refuses a named file that points outside the project', async () => {
     await writeFile(join(checkout, '..', 'outside.sh'), 'echo outside');
     await symlink(join(checkout, '..', 'outside.sh'), join(checkout, 'link.sh'));
-    await write('big.sh', 'x'.repeat(SETUP_LIMITS.keyFileBytes + 1));
     execFileSync('git', ['add', '-A'], { cwd: checkout });
-    for (const [command, why] of [['sh link.sh', 'points outside the project'], ['sh big.sh', 'is larger than']] as const) {
-      const error = await prepareMachineTools(checkout, command, options()).catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(SetupError);
-      expect((error as SetupError).code).toBe('machine_setup_failed');
-      expect((error as SetupError).message).toContain(why);
-    }
+    const error = await prepareMachineTools(checkout, 'sh link.sh', options()).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SetupError);
+    expect((error as SetupError).code).toBe('machine_setup_failed');
+    expect((error as SetupError).message).toContain('points outside the project');
   });
 
   test('keeps at most four folders and drops ones unused for 14 days (injected clock)', async () => {
