@@ -252,7 +252,8 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   expect(worker?.filter((name) => chatOnly.includes(name))).toEqual([]);
   const chat = tools.list(tools.grant({ role: 'chat', sessionId: 'c', dispatchId: null }))?.map((tool) => tool.name);
   expect(chat?.filter((name) => TOOL_REGISTRY[name]?.audiences.includes('chat') !== true)).toEqual([]);
-  expect(chat).toEqual(expect.not.arrayContaining(['worker_read', 'command_run']));
+  expect(chat).toEqual(expect.arrayContaining(['workflow', 'ai_tools', 'worker_read']));
+  expect(chat?.filter((name) => ['command_run', 'chat', 'project'].includes(name))).toEqual([]);
   // The tools M6/16e, M6/16f and M68 retired are in no session's list (TOOL_SCHEMAS is keyed by the registry's names).
   for (const list of [names, chat, worker]) expect(list?.filter((name) => RETIRED_TOOLS.includes(name))).toEqual([]);
 });
