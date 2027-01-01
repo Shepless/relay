@@ -103,9 +103,6 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
         const name = /# Step\n\nDo step "([^"]+)"/.exec(text)?.[1] ?? 'review';
         prompts.push({ step: name, text });
         const turn = queues.get(name)?.shift() ?? {};
-        if (turn.error) throw new Error(turn.error);
-        if (turn.hang) return new Promise(() => {});
-        if (turn.wait) await turn.wait;
         await act(token, turn, (say) => runner.peer.notify('session/update', { sessionId: 't1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: say } } }));
         return { stopReason: 'end_turn' };
       },
@@ -114,6 +111,9 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
   };
   /** Does what a step's turn says through Relay's tools, then says its text. */
   const act = async (token: string, turn: Turn, say: (text: string) => void): Promise<void> => {
+    if (turn.error) throw new Error(turn.error);
+    if (turn.hang) return new Promise(() => {});
+    if (turn.wait) await turn.wait;
     if (turn.report) await server.call(token, 'artifact', { action: 'write_report', title: turn.report, markdown: `# ${turn.report}` });
     if (turn.design) await server.call(token, 'artifact', { action: 'save_design', title: 'Mock', html: '<p>Mock</p>' });
     for (let round = 0; round < (turn.qa ?? 0); round++) {
