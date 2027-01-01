@@ -29,7 +29,7 @@ import type { ArtifactActions } from '../components/TurnArtifactsCard';
 import { navigate, projectHref, useLocation, workHref } from '../layouts/nav';
 import { usePendingLeadDraft } from '../components/lead-draft-handoff';
 import { usePendingDiffComments } from '../components/diff/lead-handoff';
-import { useLastReady, useTransport, useView } from '../transport/react';
+import { useTransport } from '../transport/react';
 import { useStore } from '../transport/store';
 import type { RelaySocket, ViewValue } from '../transport/ws';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
