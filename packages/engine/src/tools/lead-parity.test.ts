@@ -98,12 +98,18 @@ const inboxTriage = Object.fromEntries(Object.entries({ markRead: ['.read', '.up
  * below does not call. Like the lists above, it only ever shrinks: a key some call does send fails here.
  */
 const ICON_UPLOAD = 'Lead gives an icon by its repository path (op set); uploading bytes is the owner\'s window picking a local file.';
+const WORKSPACE_PREVIEW = 'The workspace window selects its own preview by session. Lead uses the project preview.';
 const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'pipeline.resolve#of=gate': 'An owner gate waits on the owner\'s own approval: Lead approving it would void the gate. Lead settles failures (slice_run settle).',
   'pipeline.resolve#of=gate.sliceId': 'The owner\'s gate approval, above.',
   'pipeline.resolve#of=gate.approve': 'The owner\'s gate approval, above.',
   'pipeline.resolve#of=gate.note': 'The owner\'s gate approval, above.',
   'pipeline.resolve#of=gate.revise': 'The owner\'s gate approval, above.',
+  'preview.status#sessionId': WORKSPACE_PREVIEW,
+  'preview.logs#sessionId': WORKSPACE_PREVIEW,
+  ...Object.fromEntries([
+    'start', 'stop', 'restart', 'rebuild', 'refresh', 'restartService', 'pin', 'stdin', 'clearLogs', 'openBrowser', 'closeBrowser',
+  ].map((action) => [`preview.control#action=${action}.sessionId`, WORKSPACE_PREVIEW])),
   'preview.control#action=stop.onlyOn': 'Only a pairing workspace\'s hand-off or discard stops the preview of its own folder; Lead stops the preview outright (preview stop).',
   'pipeline.tests#op=run': 'tests_run runs the project checks on the repository or a slice copy directly.',
   'chat.send#kind=answer': 'Answers to a question card are the owner\'s: an agent never answers for them.',
