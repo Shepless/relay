@@ -112,14 +112,14 @@ const pullRow = (number: number) => ({
   ownership: 'none', ownedBy: null, local: false, blocked: null, blockedReason: null,
 } as const);
 
-test('the desktop Worktrees rail item tracks open worktrees and opens the list', async () => {
+test('rename-to-prototypes: the desktop Prototypes rail item tracks open prototypes and opens the list', async () => {
   const screen = await render();
   const workspace = { sessionId: id(201), title: 'Update sign-in', state: 'working', branch: 'pair/sign-in', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, lockedForLeadAt: null, discardedAt: null };
   await screen.show('worktrees', { workspaces: [workspace] });
-  expect(railItem('Worktrees').textContent).toContain('1 open');
+  expect(railItem('Prototypes').textContent).toContain('1 open');
   await screen.show('worktrees', { workspaces: [{ ...workspace, state: 'discarded', discardedAt: 2 }] });
-  expect(railItem('Worktrees').textContent).toContain('None open');
-  await click(railItem('Worktrees'));
+  expect(railItem('Prototypes').textContent).toContain('None open');
+  await click(railItem('Prototypes'));
   expect(window.location.hash).toBe('#/p/p1/work?view=worktrees');
 });
 
@@ -935,7 +935,7 @@ async function openItem(screen: Awaited<ReturnType<typeof render>>, body: string
 }
 const startChoice = (label: string) => Array.from((dialog() as HTMLElement).querySelectorAll<HTMLElement>('[role="button"]')).find((each) => each.textContent?.startsWith(label)) as HTMLElement;
 
-test('m205-backlog-ui-flows: Break into a Plan sends a plan the engine accepts, and Worktree pairing opens a chat, pairs it, then tells it the item', async () => {
+test('m205-backlog-ui-flows: Break into a Plan sends a plan the engine accepts, and Prototype opens a chat, pairs it, then tells it the item', async () => {
   const screen = await render('#/p/p1/work', false, { ...EMPTY_BACKLOG, rows: [itemRow()] });
   await openItem(screen, '## Steps\nTick save at checkout.');
   await click(startChoice('Break into a Plan'));
@@ -946,7 +946,7 @@ test('m205-backlog-ui-flows: Break into a Plan sends a plan the engine accepts, 
   await screen.answer('work.act', { op: 'fault', fault: { code: 'unsupported', message: 'Plans are off.' } });
   expect(dialog()?.textContent).toContain('Plans are off.');
 
-  await click(startChoice('Worktree pairing'));
+  await click(startChoice('Prototype'));
   expect(screen.calls('work.act')).toHaveLength(1);
   const session = id(300);
   await screen.answer('chat.open', { sessionId: session });

@@ -17,16 +17,16 @@ const DERIVED_MAX = 56;
 /** List markers opening a line, also inside a heading, quote or bold text: the stop in `1.` would otherwise end the first sentence. */
 const LIST_MARKER = /^([ \t>#*_]*)(?:(?:[-*+]|\d+[.)]|\*\*\d+[.)]\*\*)(?:[ \t]+|$)(?:\[[ xX]\][ \t]+)?)+/gm;
 
-/** The owner's name for a new workspace, or a short plain one from the first sentence of what they asked for. */
+/** The owner's name for a new prototype, or a short plain one from the first sentence of what they asked for. */
 export function deriveWorkspaceTitle(prompt: string, explicitName = ''): string {
-  const subject = displaySubject(prompt.replace(LIST_MARKER, '$1'), 'New worktree', DERIVED_MAX);
-  return explicitName.trim() || subject.replace(/(?<!\.)\.$/, '') || 'New worktree';
+  const subject = displaySubject(prompt.replace(LIST_MARKER, '$1'), 'New prototype', DERIVED_MAX);
+  return explicitName.trim() || subject.replace(/(?<!\.)\.$/, '') || 'New prototype';
 }
 
 type Settings = RpcOutput<'release.settings'>;
 
 /**
- * Where a pairing workspace stands (`working`, `handed_off`, `discarded`). Read through here because a workspace also
+ * Where a pairing workspace stands (`working`, `handed_to_lead`, `handed_off`, `discarded`). Read through here because a workspace also
  * carries the `sliceId` its hand-off made, so the slice-status gate would mistake its own `state` for a slice's.
  */
 export function workspaceStateOf(workspace: Pick<Workspace, 'state'>): Workspace['state'] {
@@ -41,7 +41,7 @@ export interface HandOffTarget {
 
 /**
  * Where the engine lands this hand-off (`delivery-target.ts`): `pull_request` delivery opens a pull request, and so does
- * `milestone_branch` delivery for a worktree in no milestone, which has no milestone branch to merge into.
+ * `milestone_branch` delivery for a prototype in no milestone, which has no milestone branch to merge into.
  */
 export function targetOf(settings: Settings, milestoneId: string | null): HandOffTarget {
   const mode = settings.settings.deliveryMode;
@@ -57,11 +57,11 @@ export function mainBranchOf(settings: Settings): string {
   return settings.settings.targetBranch ?? settings.status?.checkoutBranch ?? 'the main branch';
 }
 
-/** What each hand-off step says, by where the work lands. */
+/** What hand-off progress says, by where the work lands. */
 export function handOffWords(target: HandOffTarget) {
   return target.pullRequest
-    ? { lands: `Opens a pull request into ${target.branch}`, last: 'A pull request is opened', lastNote: 'Once it is open, the local copy is tidied away for you. It merges when the pull request does.', opened: 'Pull request opened', done: 'Pull request merged' }
-    : { lands: `Merges into ${target.branch}`, last: `It merges into ${target.branch}`, lastNote: 'Then the worktree is cleaned up for you.', opened: null, done: `Merged into ${target.branch}` };
+    ? { opened: 'Pull request opened', done: 'Pull request merged' }
+    : { opened: null, done: `Merged into ${target.branch}` };
 }
 
 /** The agent's side of the conversation: working, waiting for a build slot, or quiet. */
@@ -76,12 +76,12 @@ export function replyOf(turns: ReadonlyMap<number, { readonly state: string }>, 
   return queued.length > 0 ? 'waiting' : 'idle';
 }
 
-/** Why Hand off is off, in the words shown beside it; null when it is ready. */
-export function handOffBlocker(reply: Reply, changedFiles: number | null): string | null {
-  if (reply === 'waiting') return 'You can hand off when it gets a slot and finishes';
-  if (reply === 'working') return 'You can hand off when it finishes';
+/** Why Hand over to Lead is off, in the words shown beside it; null when it is ready. */
+export function handOverBlocker(reply: Reply, changedFiles: number | null): string | null {
+  if (reply === 'waiting') return 'You can hand over when it gets a slot and finishes';
+  if (reply === 'working') return 'You can hand over when it finishes';
   if (changedFiles === null) return 'Reading the changes…';
-  if (changedFiles === 0) return 'Nothing to hand off yet';
+  if (changedFiles === 0) return 'Nothing to hand over yet';
   return null;
 }
 
@@ -105,7 +105,7 @@ function isMerged(task: QuickTask): boolean {
 export function groupWorkspaces(workspaces: readonly Workspace[], tasks: readonly QuickTask[]) {
   const merged = (workspace: Workspace) => workspace.sliceId !== null && tasks.some((task) => task.sliceId === workspace.sliceId && isMerged(task));
   return {
-    open: workspaces.filter((each) => workspaceStateOf(each) === 'working'),
+    open: workspaces.filter((each) => workspaceStateOf(each) === 'working' || workspaceStateOf(each) === 'handed_to_lead'),
     handedOff: workspaces.filter((each) => workspaceStateOf(each) === 'handed_off' && !merged(each)),
     merged: workspaces.filter((each) => workspaceStateOf(each) === 'handed_off' && merged(each)),
   };

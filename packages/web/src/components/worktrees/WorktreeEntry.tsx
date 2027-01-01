@@ -8,12 +8,12 @@ import { Menu } from '../relay/Menu';
 import { FlatList, FlatListRow, StatusRow } from '../relay/Panel';
 import { WorkStatus } from '../SliceRow';
 import { NewWorktreeModal } from './NewWorktreeModal';
-import { workspaceStateOf } from './worktree-state';
+import { groupWorkspaces } from './worktree-state';
 
-/** How many worktrees are being worked in, from the live `worktrees` view. */
+/** How many prototypes are open, from the live `worktrees` view. */
 function useOpenCount(projectId: string): number | null {
   const listing = useLastReady(useView({ name: 'worktrees', projectId }));
-  return listing === null ? null : listing.workspaces.filter((each) => workspaceStateOf(each) === 'working').length;
+  return listing === null ? null : groupWorkspaces(listing.workspaces, []).open.length;
 }
 
 interface EntryProps {
@@ -31,7 +31,7 @@ export function WorktreesRailItem({ projectId, onClick }: EntryProps) {
   return (
     <RailItem selected={false} onClick={onClick}>
       <span className="flex min-w-0 flex-1 flex-col gap-1.5 rounded-md p-1">
-        <span className="flex items-center gap-2"><Icon name="git-branch" size={14} className="text-muted-foreground" /><span className="label min-w-0 flex-1 truncate">Worktrees</span></span>
+        <span className="flex items-center gap-2"><Icon name="git-branch" size={14} className="text-muted-foreground" /><span className="label min-w-0 flex-1 truncate">Prototypes</span></span>
         <WorktreesBadge projectId={projectId} />
       </span>
     </RailItem>
@@ -40,9 +40,9 @@ export function WorktreesRailItem({ projectId, onClick }: EntryProps) {
 
 export function WorktreesEntry({ projectId, onClick }: EntryProps) {
   return (
-    <FlatList aria-label="Worktrees" className="border-b border-hairline">
+    <FlatList aria-label="Prototypes" className="border-b border-hairline">
       <FlatListRow>
-        <StatusRow icon="git-branch" title="Worktrees" badge={<WorktreesBadge projectId={projectId} />} onClick={onClick} />
+        <StatusRow icon="git-branch" title="Prototypes" badge={<WorktreesBadge projectId={projectId} />} onClick={onClick} />
       </FlatListRow>
     </FlatList>
   );
@@ -55,7 +55,7 @@ interface NewMenuProps {
   readonly onStarted: (sessionId: SessionId) => void;
 }
 
-/** Work's `+ New`: a quick task, or a worktree to pair on with an agent. */
+/** Work's `+ New`: a quick task, or a prototype to pair on with an agent. */
 export function NewWorkMenu({ projectId, onQuickTask, onWorktrees, onStarted }: NewMenuProps) {
   const [starting, setStarting] = useState(false);
   return (
@@ -64,8 +64,8 @@ export function NewWorkMenu({ projectId, onQuickTask, onWorktrees, onStarted }: 
         trigger={<Button size="sm" variant="primary" icon="plus">New</Button>}
         items={[
           { id: 'quick', label: 'Quick task', icon: 'wrench', onSelect: onQuickTask },
-          { id: 'worktree', label: 'Worktree', icon: 'git-branch', onSelect: () => setStarting(true) },
-          { id: 'all', label: 'All worktrees', icon: 'git-branch', onSelect: onWorktrees },
+          { id: 'worktree', label: 'Prototype', icon: 'git-branch', onSelect: () => setStarting(true) },
+          { id: 'all', label: 'All prototypes', icon: 'git-branch', onSelect: onWorktrees },
         ]}
       />
       <NewWorktreeModal projectId={projectId} open={starting} onClose={() => setStarting(false)} onStarted={(sessionId) => { setStarting(false); onStarted(sessionId); }} />

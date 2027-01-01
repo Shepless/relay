@@ -30,7 +30,7 @@ function kindOf(work: LinkedWork): Kind | null {
 
 const SHOWN: Readonly<Record<Kind['kind'], { readonly label: string; readonly icon: IconName }>> = {
   milestone: { label: 'Build plan', icon: 'square-kanban' },
-  worktree: { label: 'Worktree pairing', icon: 'git-branch' },
+  worktree: { label: 'Prototype', icon: 'git-branch' },
   quick: { label: 'Quick task', icon: 'wrench' },
 };
 

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import type { QuickTask } from '../quick-task-state';
-import { deriveWorkspaceTitle, groupWorkspaces, handOffBlocker, handOffWords, progressOf, replyOf, slotLine, targetOf } from './worktree-state';
+import { deriveWorkspaceTitle, groupWorkspaces, handOverBlocker, handOffWords, progressOf, replyOf, slotLine, targetOf } from './worktree-state';
 
 const turns = (...states: ('running' | 'done' | 'stopped')[]) => new Map(states.map((state, index) => [index + 1, { state }] as const));
 // a message waiting for a chat slot streams only in `queued` (the engine sends no turnMeta for a turn with no items)
@@ -11,19 +11,19 @@ test('a running turn means the agent works, queued messages with nothing running
   expect(replyOf(turns('done', 'stopped'), QUEUED)).toBe('waiting');
   expect(replyOf(turns('done'), [])).toBe('idle');
   expect(slotLine('waiting')).toBe('Waiting for a free slot');
-  expect(handOffBlocker('working', 3)).toBe('You can hand off when it finishes');
-  expect(handOffBlocker('waiting', 3)).toContain('slot');
-  expect(handOffBlocker('idle', 0)).toBe('Nothing to hand off yet');
-  expect(handOffBlocker('idle', null)).toBe('Reading the changes…');
-  expect(handOffBlocker('idle', 3)).toBeNull();
+  expect(handOverBlocker('working', 3)).toBe('You can hand over when it finishes');
+  expect(handOverBlocker('waiting', 3)).toContain('slot');
+  expect(handOverBlocker('idle', 0)).toBe('Nothing to hand over yet');
+  expect(handOverBlocker('idle', null)).toBe('Reading the changes…');
+  expect(handOverBlocker('idle', 3)).toBeNull();
 });
 
 test('pull-request delivery, and milestone-branch delivery outside a milestone, open a pull request; the rest merge into the target branch', () => {
   const settings = (deliveryMode: 'direct' | 'pull_request' | 'milestone_branch', targetBranch?: string) =>
     ({ settings: { deliveryMode, ...(targetBranch === undefined ? {} : { targetBranch }) }, status: { checkoutBranch: 'master' } }) as never;
-  expect(handOffWords(targetOf(settings('pull_request', 'trunk'), null)).lands).toBe('Opens a pull request into trunk');
-  expect(handOffWords(targetOf(settings('direct', 'main'), null)).lands).toBe('Merges into main');
-  expect(handOffWords(targetOf(settings('milestone_branch', 'main'), null)).lands).toBe('Opens a pull request into main');
+  expect(handOffWords(targetOf(settings('pull_request', 'trunk'), null)).opened).toBe('Pull request opened');
+  expect(handOffWords(targetOf(settings('direct', 'main'), null)).done).toBe('Merged into main');
+  expect(handOffWords(targetOf(settings('milestone_branch', 'main'), null)).done).toBe('Pull request merged');
   expect(handOffWords(targetOf(settings('milestone_branch', 'main'), 'm1')).done).toBe('Merged into main');
   expect(targetOf(settings('direct'), null).branch).toBe('master');
 });

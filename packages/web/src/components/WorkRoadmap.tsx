@@ -184,7 +184,7 @@ interface MilestoneRailProps {
   readonly onPulls: (() => void) | undefined;
 }
 
-/** Quick tasks, Worktrees and Pull requests, then the milestones with their progress. */
+/** Quick tasks, Prototypes and Pull requests, then the milestones with their progress. */
 function MilestoneRail({ projectId, milestones, selected, highlighted, onChoose, quick, onWorktrees, onPulls }: MilestoneRailProps) {
   return (
     <Rail label="Milestones" count={milestones.length}>

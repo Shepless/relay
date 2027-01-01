@@ -105,7 +105,7 @@ test('an issue opens with labeled comments (outside contributors unchecked), sta
   expect(document.body.querySelectorAll('[role="checkbox"]')).toHaveLength(1);
   expect(document.body.querySelector('[role="checkbox"]')!.getAttribute('aria-checked')).toBe('false');
   expect(document.body.querySelector('a[href="https://github.com/acme/app/issues/412"]')).not.toBeNull();
-  for (const choice of ['Quick task', 'Worktree pairing', 'Break into a Plan']) expect(text).toContain(choice);
+  for (const choice of ['Quick task', 'Prototype', 'Break into a Plan']) expect(text).toContain(choice);
 
   await press('Quick task');
   expect(wire.calls('external.items').at(-1)).toMatchObject({ op: 'import', remoteId: 'I_412', destination: 'quick', includeOutsiderCommentIds: [] });
@@ -116,7 +116,7 @@ test('an issue opens with labeled comments (outside contributors unchecked), sta
   expect(plan).toMatchObject({ destination: 'milestone', includeOutsiderCommentIds: ['c2'] });
   await wire.answer('external.items', { op: 'started', started: { linkId: 'l1', kind: 'milestone', sliceId: null, sessionId: null, milestoneId: null, repeated: false } });
   expect(document.body.textContent).toContain('Started as');
-  expect(document.body.textContent).not.toContain('Worktree pairing');
+  expect(document.body.textContent).not.toContain('Prototype');
 });
 
 test('an issue already started shows its linked work, its live status and the way to it, instead of Start choices', async () => {

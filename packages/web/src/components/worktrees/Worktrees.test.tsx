@@ -33,50 +33,47 @@ const click = (element: Element | undefined) => act(() => (element as HTMLElemen
 const button = (text: string) => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.replace(/\s+/g, ' ').trim() === text);
 const text = () => document.body.textContent ?? '';
 
-async function open(hash: string, settings: object, ws = workspace()) {
+async function open(hash: string, ws = workspace()) {
   window.history.replaceState(null, '', hash);
   const screen = renderOnWire(<Work projectId="p1" />);
   await screen.show('worktrees', { workspaces: [ws] });
-  await screen.answer('release.settings', { settings });
   await screen.answer('chat.item', { chat: { sessionId: SESSION, title: ws.title, role: 'Coder', state: 'idle', done: false, folder: null, updatedAt: 1 }, options: { runner: 'claude', model: 'opus', effort: 'medium' }, draftText: 'Saved idea' });
   return screen;
 }
 
-test('a new worktree opens its chat, gives it its copy, names it, then sends the first message, and a retry resumes where it failed', async () => {
+function typeArea(label: string, value: string) {
+  const field = document.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+test('atomic-new-prototype-modal: a new prototype is one start call, which can be retried, and opens the chat it returns', async () => {
   window.history.replaceState(null, '', '#/p/p1/work?view=worktrees');
   const screen = renderOnWire(<Work projectId="p1" />);
   await screen.show('worktrees', { workspaces: [] });
   await screen.show('quickTasks', { tasks: [] });
-  await click(button('New worktree'));
-  const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to work on?"]') as HTMLTextAreaElement;
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(field, 'Sort releases by date');
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  expect(document.querySelector('h1')?.textContent).toBe('Prototypes');
+  await click(button('New prototype'));
+  typeArea('What do you want to work on?', 'Sort releases by date');
   typeName('Release order');
-  await click(button('Start worktree'));
-  await screen.answer('chat.open', { sessionId: SESSION });
+  await click(button('Start prototype'));
   await screen.fail('git.workspace', 'No room');
-  const alert = document.querySelector('[role="alert"]');
-  expect(alert?.textContent).not.toContain('No room');
-  await click(button('Technical details'));
-  expect(alert?.querySelector('pre')?.textContent).toBe('No room');
-  await click(button('Start worktree'));
-  expect(screen.calls('chat.open')).toHaveLength(1);
+  expect(document.querySelector('[role="alert"]')?.textContent).not.toContain('No room');
+  await click(button('Start prototype'));
+  const start = { op: 'start', title: 'Release order', prompt: 'Sort releases by date' };
+  expect(screen.calls('git.workspace')).toEqual([start, start]);
   await screen.answer('git.workspace', { op: 'start', sessionId: SESSION, path: '/w/pair', branch: `pair/${SESSION}` });
-  expect(screen.calls('chat.update')).toEqual([{ set: 'title', sessionId: SESSION, title: 'Release order' }]);
-  expect(screen.calls('chat.send')).toEqual([]);
-  await screen.answer('chat.update', { ok: true });
-  expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: 'Sort releases by date' }]);
-  await screen.answer('chat.send', { ok: true });
+  expect([...screen.calls('chat.open'), ...screen.calls('chat.update'), ...screen.calls('chat.send')]).toEqual([]);
   expect(window.location.hash).toBe(`#/p/p1/work?view=worktrees&worktree=${SESSION}`);
 });
 
 test('renaming an active workspace from its header saves the title, which the header and list then show', async () => {
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct' });
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`);
   await screen.answer('git.workspace', DIFF);
-  act(() => void document.querySelector('[aria-label="Worktree actions"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-  await click(Array.from(document.querySelectorAll('[role=menuitem]')).find((item) => item.textContent === 'Rename worktree'));
+  act(() => void document.querySelector('[aria-label="Prototype actions"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  await click(Array.from(document.querySelectorAll('[role=menuitem]')).find((item) => item.textContent === 'Rename prototype'));
   typeName('  Sign-in polish ');
   await click(button('Rename'));
   expect(screen.calls('chat.update')).toEqual([{ set: 'title', sessionId: SESSION, title: 'Sign-in polish' }]);
@@ -84,7 +81,7 @@ test('renaming an active workspace from its header saves the title, which the he
   expect(document.querySelector('[role=dialog]')).toBeNull();
   await screen.show('worktrees', { workspaces: [workspace({ title: 'Sign-in polish' })] });
   expect(document.querySelector('h1')?.textContent).toBe('Sign-in polish');
-  await click(button('Worktrees'));
+  await click(button('Prototypes'));
   await screen.show('quickTasks', { tasks: [] });
   expect(text()).toContain('Sign-in polish');
 });
@@ -118,7 +115,7 @@ function sizeChatFeed() {
 
 async function conversation() {
   sizeChatFeed();
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct' });
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`);
   await screen.answer('git.workspace', DIFF);
   await screen.stream('chat', {
     items: [ASKED, { id: 2, ordinal: 2, turnId: 1, at: 2, streaming: false, kind: 'assistant_message', text: 'Updated.' }],
@@ -188,14 +185,14 @@ test('editing and retrying target the last workspace turn and preserve the draft
   expect(screen.calls('chat.open')).toEqual([]);
 });
 
-test('while the agent replies or waits for a slot, hand-off waits with its reason; send and stop reach the agent; then hand-off says where it lands and locks the session', async () => {
+test('hand-to-lead-and-unlock-ui: handing over waits for a quiet agent, locks the chat, and Unlock restores editing', async () => {
   sizeChatFeed();
-  const screen = await open(`#/p/p1/work?view=worktrees&worktree=${SESSION}`, { deliveryMode: 'pull_request', targetBranch: 'main' });
+  const screen = await open(`#/p/p1/work?view=worktrees&worktree=${SESSION}`);
   await screen.answer('git.workspace', DIFF);
   await screen.stream('chat', { items: [ASKED], turnMeta: [{ ...TURN, turnId: 1, state: 'running' }], more: false });
-  expect(button('Hand off')?.disabled).toBe(true);
-  expect(button('Hand off')?.title).toContain('You can hand off when it finishes');
-  expect(text()).not.toContain('You can hand off when it finishes');
+  expect(button('Hand over to Lead')?.disabled).toBe(true);
+  expect(button('Hand over to Lead')?.title).toContain('You can hand over when it finishes');
+  expect(text()).not.toContain('You can hand over when it finishes');
   typeMessage('Also the error copy');
   await click(document.querySelector('button[aria-label=Queue]')!);
   expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: 'Also the error copy' }]);
@@ -205,44 +202,68 @@ test('while the agent replies or waits for a slot, hand-off waits with its reaso
   await screen.stream('chat', { turnMeta: [{ ...TURN, turnId: 1, state: 'stopped', endedAt: 2 }], queued: [QUEUED], more: false });
   expect(document.querySelector('[aria-label=Queued]')?.textContent).toContain(QUEUED.text);
   expect(text()).toContain('Waiting for a free slot');
-  expect(button('Hand off')?.title).toBe('You can hand off when it gets a slot and finishes');
-  expect(button('Hand off')?.disabled).toBe(true);
+  expect(button('Hand over to Lead')?.title).toBe('You can hand over when it gets a slot and finishes');
+  expect(button('Hand over to Lead')?.disabled).toBe(true);
   await screen.stream('chat', { queued: [], more: false });
-  await click(button('Hand off'));
-  expect(text()).toContain('Opens a pull request into main');
-  await click(Array.from(document.querySelectorAll('button')).find((b) => b.closest('[role=dialog]') && b.textContent === 'Hand off'));
-  await screen.answer('git.workspace', { op: 'handOff', sliceId: SLICE, alreadyHandedOff: false });
-  expect(screen.calls('git.workspace')).toContainEqual({ op: 'handOff', sessionId: SESSION });
-  await screen.show('worktrees', { workspaces: [workspace({ state: 'handed_off', sliceId: SLICE, handedOffAt: 2 })] });
+  await click(button('Hand over to Lead'));
+  const dialog = () => document.querySelector('[role=dialog]');
+  expect(dialog()?.textContent).toContain('This prototype locks while Lead inspects it');
+  expect(dialog()?.textContent).toContain('break it into clean slices');
+  expect(dialog()?.textContent).toContain('You can still inspect Preview and Diff');
+  typeArea('Note for Lead', '  Check the error copy ');
+  await click(Array.from(dialog()!.querySelectorAll('button')).find((b) => b.textContent === 'Hand over to Lead'));
+  expect(screen.calls('git.workspace')).toContainEqual({ op: 'handToLead', sessionId: SESSION, note: 'Check the error copy' });
+  await screen.answer('git.workspace', { op: 'handToLead', lockedAt: 2 });
+  await screen.show('worktrees', { workspaces: [workspace({ state: 'handed_to_lead', lockedForLeadAt: 2 })] });
+  expect(dialog()).toBeNull();
   expect(text()).toContain('Read-only');
-  expect(document.querySelector('[aria-label="Model and effort"]')).toBeNull();
   expect(text()).toContain(ASKED.text);
+  expect(agentBox()).toBeNull();
+  expect(button('Hand over to Lead')).toBeUndefined();
+  await click(button('Preview'));
+  expect(text()).not.toContain('This preview has closed');
+  await click(button('Unlock'));
+  expect(screen.calls('git.workspace')).toContainEqual({ op: 'unlock', sessionId: SESSION });
+  await screen.answer('git.workspace', { op: 'unlock' });
+  await screen.show('worktrees', { workspaces: [workspace()] });
+  await screen.answer('chat.item', { chat: { sessionId: SESSION, title: workspace().title, role: 'Coder', state: 'idle', done: false, folder: null, updatedAt: 3 }, options: { runner: 'claude', model: 'opus', effort: 'medium' }, draftText: '' });
+  expect(agentBox()).not.toBeNull();
+  expect(button('Hand over to Lead')).toBeDefined();
+  await screen.show('worktrees', { workspaces: [workspace({ state: 'handed_to_lead', lockedForLeadAt: 3 })] });
+  await click(button('Open Lead Chat'));
+  expect(window.location.hash).toBe('#/p/p1/lead');
+});
+
+test('no-direct-merge-in-prototypes: the screen offers only Hand over to Lead, and an already handed-off prototype still shows its progress', async () => {
+  const screen = await open(workspaceHash, workspace());
+  await screen.answer('git.workspace', DIFF);
   expect(button('Hand off')).toBeUndefined();
-  expect(document.querySelector('textarea[aria-label="Message the agent"]')).toBeNull();
-  expect(document.querySelector('[aria-label="Hand-off progress"]')?.textContent).toContain('Locked');
+  expect(screen.calls('release.settings')).toEqual([]);
+  await screen.show('worktrees', { workspaces: [workspace({ state: 'handed_off', sliceId: SLICE, handedOffAt: 2 })] });
+  await screen.answer('release.settings', { settings: { deliveryMode: 'direct', targetBranch: 'main' } });
+  expect(document.querySelector('[aria-label="Hand-off progress"]')?.textContent).toContain('Merged into main');
+  expect(screen.calls('git.workspace').map((call) => (call as { op: string }).op)).not.toContain('handOff');
 });
 
 const TICKET = { source: 'relay-local', namespace: '', remoteId: 'LOCAL-12' };
 const ticketBadge = () => document.querySelector<HTMLAnchorElement>('a[aria-label="Backlog item LOCAL-12"]');
 
-test('a worktree handed off to a direct-delivery project merges into its branch, discarding goes back to the list, and its ticket badge leads to the backlog item', async () => {
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct', targetBranch: 'main' }, workspace({ ticket: TICKET, title: '## **Better** `sign-in`' }));
+test('discarding a prototype goes back to the list, and its ticket badge leads to the backlog item; one with Lead is badged there', async () => {
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, workspace({ ticket: TICKET, title: '## **Better** `sign-in`' }));
   await screen.answer('git.workspace', DIFF);
   expect(ticketBadge()?.closest('[data-slot="page-header"], header')).not.toBeNull();
-  await click(button('Hand off'));
-  expect(text()).toContain('Merges into main');
-  expect(text()).not.toContain('pull request');
-  await click(button('Keep working'));
   expect(document.querySelector('h1')?.textContent).toBe('Better sign-in');
-  act(() => void document.querySelector('[aria-label="Worktree actions"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-  await click(Array.from(document.querySelectorAll('[role=menuitem]')).find((item) => item.textContent === 'Discard worktree'));
+  act(() => void document.querySelector('[aria-label="Prototype actions"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  await click(Array.from(document.querySelectorAll('[role=menuitem]')).find((item) => item.textContent === 'Discard prototype'));
   expect(text()).toContain('This deletes the branch and its changes to 3 files');
-  await click(Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.includes('Discard worktree')).at(-1));
+  await click(Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.includes('Discard prototype')).at(-1));
   await screen.answer('git.workspace', { op: 'discard' });
   expect(screen.calls('git.workspace')).toContainEqual({ op: 'discard', sessionId: SESSION });
   expect(window.location.hash).toBe('#/p/p1/work?view=worktrees');
   // the list row carries the same badge; pressing it opens the backlog item, not the worktree
   await screen.show('quickTasks', { tasks: [] });
+  await screen.show('worktrees', { workspaces: [workspace({ ticket: TICKET, state: 'handed_to_lead', lockedForLeadAt: 2 })] });
+  expect(document.querySelector('[aria-label="Open prototypes"]')?.textContent).toContain('With Lead');
   await click(ticketBadge() ?? undefined);
   expect(window.location.hash).toBe('#/p/p1/work?item=LOCAL-12&itemSource=relay-local');
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
@@ -255,7 +276,7 @@ test('the workspace restores its draft and sends a pasted screenshot with the me
     static override createObjectURL() { return 'blob:screen'; }
     static override revokeObjectURL() {}
   });
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct' });
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`);
   await screen.answer('git.workspace', DIFF);
   const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')!;
   expect(box.value).toBe('Saved idea');
@@ -283,7 +304,7 @@ const consolePreview = {
 };
 
 async function openPreview(status: object) {
-  const screen = await open(workspaceHash, { deliveryMode: 'direct' });
+  const screen = await open(workspaceHash);
   await screen.answer('git.workspace', DIFF);
   await click(button('Preview'));
   await screen.show('preview', status);
@@ -323,7 +344,7 @@ test('the desktop panel opens the workspace frame, reloads it and collapses', as
 });
 
 test('Enter confirms an input method candidate before a separate Enter sends the draft', async () => {
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct' });
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`);
   await screen.answer('git.workspace', DIFF);
   const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')!;
   const enter = (isComposing: boolean) => act(() => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing })));
@@ -337,7 +358,7 @@ test('Enter confirms an input method candidate before a separate Enter sends the
 });
 
 test.each(['stopped', 'running'])('a %s workspace lets the server resolve a different Git path spelling', async (state) => {
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct' });
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`);
   await screen.answer('git.workspace', DIFF);
   await click(button('Preview'));
   const target = { path: '/real/w/pair', branch: workspace().branch };
@@ -410,7 +431,7 @@ test('the file viewer hands the line and checkout to the workspace composer', as
   </>);
   try {
     const navigate = watchNavigation();
-    const screen = await open(workspaceHash, { deliveryMode: 'direct' });
+    const screen = await open(workspaceHash);
     await screen.answer('git.workspace', DIFF);
     await click(button('Ask agent'));
     expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')?.value)

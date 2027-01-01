@@ -18,7 +18,7 @@ interface PairChatProps {
   readonly onDraftTaken: () => void;
   readonly projectId: string;
   readonly sessionId: SessionId;
-  /** Handed off: the conversation is only read. */
+  /** With Lead or handed off: the conversation is only read. */
   readonly locked: boolean;
   readonly reply: Reply;
   readonly stream: ReturnType<typeof useChatItems>;
@@ -93,7 +93,7 @@ function Conversation({ projectId, sessionId, stream, reply, controller }: Pick<
     <>
       <section aria-label="Chat with the agent" className="flex min-h-0 flex-1 flex-col">
         {!stream.caughtUp && feed.length === 0 ? <FeedSkeleton /> : empty ? (
-          <EmptyState size="panel" icon="git-branch" title="What are we changing?" description="Describe it below. The agent works on its own copy, so main stays as it is until you hand off." />
+          <EmptyState size="panel" icon="git-branch" title="What are we changing?" description="Describe it below. The agent works on its own copy, so main stays as it is until Lead lands it." />
         ) : controller === null ? (
           <ChatFeed readOnly key={sessionId} items={stream.items} turns={stream.turns} running={false} author="Agent" actions={reads} history={stream} jump={jump} />
         ) : (

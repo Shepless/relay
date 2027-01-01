@@ -14,6 +14,7 @@ import type { Diff } from '../diff/diff-state';
 import { OwnerSurface } from '../relay/OwnerSurface';
 import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
+import type { Workspace } from './worktree-state';
 
 /** The workspace's live diff: read when opened and again whenever `signal` changes (the chat moved), never while a read is in flight. */
 export function useWorkspaceDiff(projectId: string, sessionId: SessionId, signal: string, enabled: boolean) {
@@ -39,8 +40,13 @@ export function useWorkspaceDiff(projectId: string, sessionId: SessionId, signal
 
 type WorkspaceDiff = ReturnType<typeof useWorkspaceDiff>;
 
+/** What the note over the changes says, by where the prototype stands. */
+const DIFF_NOTE: Readonly<Record<Workspace['state'], string>> = {
+  working: 'Updating as the agent works.', handed_to_lead: 'Locked while Lead inspects it.', handed_off: 'Sent for review', discarded: '',
+};
+
 /** What changed since main, updating as the agent works; a handed-off workspace shows what was sent. */
-function PairDiff({ changes, locked }: { readonly changes: WorkspaceDiff; readonly locked: boolean }) {
+function PairDiff({ changes, state }: { readonly changes: WorkspaceDiff; readonly state: Workspace['state'] }) {
   const { diff, error, retry } = changes;
   if (diff === null) {
     return error === null ? (
@@ -54,7 +60,7 @@ function PairDiff({ changes, locked }: { readonly changes: WorkspaceDiff; readon
   if (diff.files.length === 0) return <EmptyState size="panel" icon="file-pen" title="No changes yet" description="Edits show up here as the agent makes them." />;
   return (
     <div className="flex min-w-0 flex-col gap-2 p-3">
-      <p role="status" className="small text-muted-foreground">{locked ? 'Sent for review' : 'Updating as the agent works.'}</p>
+      <p role="status" className="small text-muted-foreground">{DIFF_NOTE[state]}</p>
       {error !== null && <OwnerSurface variant="inline" prefix="Couldn’t read the changes" surface={error} onRetry={retry} />}
       <ChangedFilesList files={diff.files} />
     </div>
@@ -63,7 +69,7 @@ function PairDiff({ changes, locked }: { readonly changes: WorkspaceDiff; readon
 
 interface StageProps {
   readonly showChat: boolean;
-  readonly locked: boolean;
+  readonly state: Workspace['state'];
   readonly files: number | null;
   readonly changes: WorkspaceDiff;
   readonly chat: (visible: boolean) => ReactNode;
@@ -84,14 +90,14 @@ function useSelectedPane(phone: boolean, showChat: boolean) {
   return [selected, setPane] as const;
 }
 
-export function PairStage({ showChat, locked, files, changes, chat }: StageProps) {
+export function PairStage({ showChat, state, files, changes, chat }: StageProps) {
   const phone = useMediaQuery(BELOW_MD);
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const [selected, setPane] = useSelectedPane(phone, showChat);
   const items = [{ value: 'chat', label: 'Chat' }, { value: 'diff', label: 'Diff', count: files ?? '' }, { value: 'preview', label: 'Preview' }];
   const tabs = <SegmentedControl aria-label="Show" size={phone ? 'touch' : 'slim'} block={phone}
     items={phone ? items : items.slice(1)} value={selected} onValueChange={(value) => setPane(value as Pane)} />;
-  const stage = <StageContent selected={selected} changes={changes} locked={locked} toolbar={toolbar} />;
+  const stage = <StageContent selected={selected} changes={changes} state={state} toolbar={toolbar} />;
   if (phone) return (
     <>
       <div className="shrink-0 border-b border-hairline px-3 py-2">{tabs}</div>
@@ -102,12 +108,12 @@ export function PairStage({ showChat, locked, files, changes, chat }: StageProps
   return <DesktopStage tabs={tabs} setToolbar={setToolbar} chat={chat(true)}>{stage}</DesktopStage>;
 }
 
-function StageContent({ selected, changes, locked, toolbar }: Omit<StageProps, 'chat' | 'files' | 'showChat'> & {
+function StageContent({ selected, changes, state, toolbar }: Omit<StageProps, 'chat' | 'files' | 'showChat'> & {
   readonly selected: Pane;
   readonly toolbar: HTMLElement | null;
 }) {
-  if (selected === 'diff') return <div className="min-h-0 min-w-0 flex-1 overflow-y-auto"><PairDiff changes={changes} locked={locked} /></div>;
-  if (locked) return <EmptyState size="panel" icon="eye" title="This preview has closed" description="This worktree was handed off." />;
+  if (selected === 'diff') return <div className="min-h-0 min-w-0 flex-1 overflow-y-auto"><PairDiff changes={changes} state={state} /></div>;
+  if (state === 'handed_off') return <EmptyState size="panel" icon="eye" title="This preview has closed" description="This prototype was handed off." />;
   if (!changes.diff && changes.error) return <OwnerSurface variant="inline" surface={changes.error} onRetry={changes.retry} />;
   return <PreviewPane toolbar={toolbar} />;
 }

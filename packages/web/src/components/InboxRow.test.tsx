@@ -198,7 +198,7 @@ test('stale-alert-refresh retries only the saved read and never repeats the reac
   const show = (...items: InboxRowData[]) => wire.show('globalInbox', { projects: [], host: { items: items.map(hosted), snoozed: [] } });
   const conflict = async (name: string) => {
     await press(name, 'Open: ' + name);
-    await press(name, 'Open in Worktree');
+    await press(name, 'Open in Prototype');
     await wire.answer('external.react', { op: 'fault', fault: { code: 'conflict', message: 'This alert has changed.' } });
     expect(card(name)!.querySelector('a')!.textContent).toBe('Open on GitHub');
     expect(buttons(name)).not.toContain('Ask Lead');

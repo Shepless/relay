@@ -20,7 +20,7 @@ type Comment = Inspected['comments'][number];
 
 const CHOICES: readonly { readonly destination: Destination; readonly icon: IconName; readonly label: string; readonly note: string }[] = [
   { destination: 'quick', icon: 'wrench', label: 'Quick task', note: 'One focused change, done start to finish.' },
-  { destination: 'worktree', icon: 'git-branch', label: 'Worktree pairing', note: 'Work on it together with an agent, step by step.' },
+  { destination: 'worktree', icon: 'git-branch', label: 'Prototype', note: 'Work on it together with an agent, step by step.' },
   { destination: 'milestone', icon: 'square-kanban', label: 'Break into a Plan', note: 'Split it into smaller parts that can run side by side.' },
 ];
 /** Reads one issue in full; GitHub being out of reach is a calm note with a retry (a saved copy answers when there is one). */

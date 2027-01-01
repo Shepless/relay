@@ -32,7 +32,7 @@ type AlertKind = RpcInput<'external.react'>['alertKind'];
 /** What a GitHub pull-request alert can be handed to, in the order its buttons are shown. */
 export const GITHUB_REACTIONS: readonly { readonly action: ReactAction; readonly label: string }[] = [
   { action: 'quick', label: 'Fix in Quick task' },
-  { action: 'worktree', label: 'Open in Worktree' },
+  { action: 'worktree', label: 'Open in Prototype' },
   { action: 'lead', label: 'Ask Lead' },
 ];
 

@@ -230,7 +230,7 @@ export function PullsPage({ projectId }: { readonly projectId: string }) {
   );
 }
 
-/** Above the milestone list, under Quick tasks and Worktrees. No count: opening Work must not cost a GitHub call. */
+/** Above the milestone list, under Quick tasks and Prototypes. No count: opening Work must not cost a GitHub call. */
 export function PullsEntry({ onClick }: { readonly onClick: () => void }) {
   return (
     <FlatList aria-label="Pull requests" className="border-b border-hairline">

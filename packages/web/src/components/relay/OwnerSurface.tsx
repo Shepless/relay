@@ -158,7 +158,7 @@ const ACTION_DISPATCH: Readonly<Record<SurfaceActionKind, (action: SurfaceAction
     else navigateProject(options, 'settings', { tab: action.target });
   },
   configure_preview: (_action, { options, scope }) => {
-    if (scope.kind === 'workspace') scope.draftToAgent('Please help configure Preview for this worktree.');
+    if (scope.kind === 'workspace') scope.draftToAgent('Please help configure Preview for this prototype.');
     else navigateProject(options, 'preview', { sheet: 'configure' });
   },
   retry: (_action, { options, runAsync }) => runAsync(options.onRetry?.()),

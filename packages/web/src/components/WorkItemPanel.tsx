@@ -22,7 +22,7 @@ type How = 'quick' | 'pair' | 'plan';
 
 const CHOICES: readonly { readonly how: How; readonly icon: IconName; readonly label: string; readonly note: string }[] = [
   { how: 'quick', icon: 'wrench', label: 'Quick task', note: 'One focused change, done start to finish.' },
-  { how: 'pair', icon: 'git-branch', label: 'Worktree pairing', note: 'Work on it together with an agent, step by step.' },
+  { how: 'pair', icon: 'git-branch', label: 'Prototype', note: 'Work on it together with an agent, step by step.' },
   { how: 'plan', icon: 'square-kanban', label: 'Break into a Plan', note: 'Split it into smaller parts that can run side by side.' },
 ];
 /** How far an item's started work has come, in the one tone and word every row and card uses. */
@@ -31,7 +31,7 @@ export const PROGRESS: Readonly<Record<BacklogRow['progress'], { readonly tone: 
   in_progress: { tone: 'building', word: 'In progress' },
   done: { tone: 'completed', word: 'Done' },
 };
-const KIND_LABEL: Readonly<Record<string, string>> = { quick: 'Quick task', pair: 'Worktree pairing', pairing: 'Worktree pairing', plan: 'Build plan' };
+const KIND_LABEL: Readonly<Record<string, string>> = { quick: 'Quick task', pair: 'Prototype', pairing: 'Prototype', plan: 'Build plan' };
 const KIND_ICON: Readonly<Record<string, IconName>> = { pair: 'git-branch', pairing: 'git-branch', plan: 'square-kanban' };
 
 /** Where a started item's work lives, so the card can open it. */
