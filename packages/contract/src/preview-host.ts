@@ -33,7 +33,7 @@ interface Labelled {
  * suffixed with the first four letters/digits of the ID, so a label never names two projects; a project whose name has no
  * slug, or whose suffixed slug still collides, has no label here and is reached by its ID.
  */
-export function previewLabelsOf(projects: readonly Labelled[]): Map<string, string> {
+function previewLabelsOf(projects: readonly Labelled[]): Map<string, string> {
   return labelsOf(projects, 0);
 }
 

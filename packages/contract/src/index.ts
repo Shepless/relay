@@ -50,7 +50,7 @@ export { publishedSchema, validateToolArgs, type JsonSchema } from './tool-schem
 export { clientPing, clientWatching, engineToServer, MCP_RESOLVE_BATCH, serverToClient, serverToEngine, type EngineToServer, type ReleaseJobOutput, type ServerLifecycle, type ServerToast, type ServerToClient, type ServerToEngine } from './ipc';
 export type { AcpConfigValue, McpConfigFile, RelayMcpLaunch, RunnerDialect } from './dialect';
 export type { PreviewAdapter, PreviewStart, PreviewTarget } from './preview';
-export { isDnsLabel, parsePreviewHostLabel, PREVIEW_HOST_PREFIX, previewHostUrl, previewLabelsOf, previewSlotKey, workspacePreviewHostUrl } from './preview-host';
+export { isDnsLabel, parsePreviewHostLabel, PREVIEW_HOST_PREFIX, previewHostUrl, previewSlotKey, workspacePreviewHostUrl } from './preview-host';
 export {
   ADAPTER_CAPABILITIES, legacyRecipeToConfig, previewConfig, STACK_ICON_KEYS,
   type PreviewAdapterKind, type PreviewConfig,
