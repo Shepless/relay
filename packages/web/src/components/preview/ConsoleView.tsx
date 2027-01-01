@@ -1,5 +1,5 @@
 import { OwnerSurface } from '../relay/OwnerSurface';
-import { ANNOTATE_LIMITS, type RpcInput, type RenderedSurface } from '@relay-v3/contract';
+import { ANNOTATE_LIMITS, type SessionId, type RpcInput, type RenderedSurface } from '@relay-v3/contract';
 import { useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type MouseEvent, type SetStateAction } from 'react';
 import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
@@ -44,6 +44,8 @@ interface ConsoleContext {
 }
 
 interface ConsoleViewProps {
+  readonly sessionId?: SessionId | undefined;
+  readonly onSent?: (() => void) | undefined;
   readonly projectId: string;
   readonly phone: boolean;
   /** Whether the running process takes standard input. */
@@ -52,8 +54,8 @@ interface ConsoleViewProps {
 }
 
 /** The console's output as numbered, ANSI-coloured lines the owner can select and send to Lead, with a standard input bar. */
-export function ConsoleView({ projectId, phone, canWrite, context }: ConsoleViewProps) {
-  const log = usePreviewLog(projectId, KEEP_LINES);
+export function ConsoleView({ projectId, sessionId, onSent, phone, canWrite, context }: ConsoleViewProps) {
+  const log = usePreviewLog(projectId, KEEP_LINES, undefined, sessionId);
   const [selection, setSelection] = useState<Selection | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
@@ -88,9 +90,9 @@ export function ConsoleView({ projectId, phone, canWrite, context }: ConsoleView
           <Button size="sm" icon="rotate-cw" onClick={reconnect}>Reconnect</Button>
         </div>
       )}
-      {canWrite && !docked ? <StdinBar projectId={projectId} /> : null}
+      {canWrite && !docked ? <StdinBar sessionId={sessionId} projectId={projectId} /> : null}
       {selection !== null && (
-        <SendBar projectId={projectId} phone={phone} selection={selection} log={log} context={context} bottom={canWrite ? 'bottom-16' : 'bottom-4'} onSelect={setSelection} />
+        <SendBar sessionId={sessionId} onSent={onSent} projectId={projectId} phone={phone} selection={selection} log={log} context={context} bottom={canWrite ? 'bottom-16' : 'bottom-4'} onSelect={setSelection} />
       )}
     </div>
   );
@@ -120,12 +122,9 @@ function Line({ line, text, selected, onPick }: LineProps) {
   );
 }
 
-interface SendBarProps {
-  readonly projectId: string;
-  readonly phone: boolean;
+interface SendBarProps extends Omit<ConsoleViewProps, 'canWrite'> {
   readonly selection: Selection;
   readonly log: { readonly lines: readonly string[]; readonly offset: number };
-  readonly context: ConsoleContext;
   /** Where the desktop pill floats: above the stdin bar when there is one. */
   readonly bottom: 'bottom-4' | 'bottom-16';
   readonly onSelect: Dispatch<SetStateAction<Selection | null>>;
@@ -146,7 +145,7 @@ function selectionProblem(count: number, lines: readonly string[] | null): strin
 }
 
 /** The selected range and note sent to Lead as `preview.annotate` (tag-free bar, always sent as `tag: 'bug'`). */
-function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }: SendBarProps) {
+function SendBar({ projectId, sessionId, onSent, phone, selection, log, context, bottom, onSelect }: SendBarProps) {
   const socket = useTransport();
   const [note, setNote] = useState('');
   const [sending, setSending] = useState(false);
@@ -159,31 +158,35 @@ function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }
     if (sending || problem !== null) return;
     setSending(true);
     setError(null);
-    const input: Annotate = { kind: 'console', fromLine: selection.from, toLine: selection.to, lines: lines ?? [], tag: 'bug', note: note.trim(), command: context.command, target: context.target, exitCode: context.exitCode };
+    const input: Annotate = { ...(sessionId && { sessionId }), kind: 'console', fromLine: selection.from, toLine: selection.to, lines: lines ?? [], tag: 'bug', note: note.trim(), command: context.command, target: context.target, exitCode: context.exitCode };
     socket
       .call('preview.annotate', input, projectId)
       // a slow answer must not clear a selection made since, even if the bar unmounted in between
-      .then(() => onSelect((now) => (now === selection ? null : now)))
+      .then(() => {
+        if (sessionId) onSent?.();
+        onSelect((now) => (now === selection ? null : now));
+      })
       .catch((failure: unknown) => setError(describeSurface(failure)))
       .finally(() => setSending(false));
   };
+  const recipient = sessionId ? 'workspace' : 'Lead';
   const range = <Badge variant="outline" className="shrink-0 rounded-full border-raised-edge tabular-nums">{count === 1 ? `Line ${selection.from}` : `Lines ${selection.from}–${selection.to}`}</Badge>;
   const clear = <IconButton icon="x" label="Clear selection" size="sm" onClick={() => onSelect(null)} />;
   const noteInput = (
     <Input
       variant="ghost"
-      aria-label="Note for Lead"
+      aria-label={`Note for ${recipient}`}
       placeholder="Add feedback…"
       value={note}
       onChange={(event) => setNote(event.target.value)}
       className={cn('flex-1', phone ? 'h-10' : 'h-[30px]')}
     />
   );
-  const submit = <Button type="submit" variant="primary" size={phone ? 'md' : 'sm'} icon="send" disabled={sending || problem !== null} title={problem ?? undefined}>Send to Lead</Button>;
+  const submit = <Button type="submit" variant="primary" size={phone ? 'md' : 'sm'} icon="send" disabled={sending || problem !== null} title={problem ?? undefined}>Send to {recipient}</Button>;
   return (
     <form
       onSubmit={send}
-      aria-label="Send selection to Lead"
+      aria-label={`Send selection to ${recipient}`}
       className={cn(
         phone
           ? 'shrink-0 border-t border-hairline bg-composer px-2 pt-1.5 pb-2'
@@ -211,7 +214,7 @@ function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }
 }
 
 /** Writes a line to the running process's standard input. */
-function StdinBar({ projectId }: { readonly projectId: string }) {
+function StdinBar({ projectId, sessionId }: Pick<ConsoleViewProps, 'projectId' | 'sessionId'>) {
   const socket = useTransport();
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -222,7 +225,7 @@ function StdinBar({ projectId }: { readonly projectId: string }) {
     setSending(true);
     setError(null);
     socket
-      .call('preview.control', { action: 'stdin', data: `${text}\n` }, projectId)
+      .call('preview.control', { action: 'stdin', ...(sessionId && { sessionId }), data: `${text}\n` }, projectId)
       .then(() => setText(''))
       .catch((failure: unknown) => setError(describeSurface(failure)))
       .finally(() => setSending(false));

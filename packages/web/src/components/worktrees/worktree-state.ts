@@ -1,11 +1,16 @@
 import { sliceStatusOf, type RpcOutput } from '@relay-v3/contract';
 import type { ViewValue } from '../../transport/ws';
+import { plainTitle } from '../display-subject';
 import type { QuickTask } from '../quick-task-state';
 
 /** The built-in coding agent a pairing conversation talks to. */
 export const PAIRING_AGENT = 'Coder';
 
 export type Workspace = ViewValue<'worktrees'>['workspaces'][number];
+export function workspaceTitle(workspace: Workspace): string {
+  return plainTitle(workspace.title) || workspace.branch;
+}
+
 type Settings = RpcOutput<'release.settings'>;
 
 /**

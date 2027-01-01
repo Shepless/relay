@@ -1,4 +1,4 @@
-import { ANNOTATE_LIMITS, type RpcInput, type RenderedSurface } from '@relay-v3/contract';
+import { ANNOTATE_LIMITS, type SessionId, type RpcInput, type RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
@@ -106,6 +106,8 @@ export function useAnnotation(): Annotation {
 
 /** Everything one annotate session needs from the page around it. */
 export interface AnnotateSession {
+  readonly sessionId?: SessionId;
+  readonly onSent?: () => void;
   readonly projectId: string;
   readonly annotation: Annotation;
   readonly phone: boolean;
@@ -159,6 +161,7 @@ export function useSendAnnotation(session: AnnotateSession | null): Sender {
       const page = session.annotation.surface.current?.getBoundingClientRect();
       const input: WebAnnotation = {
         kind: 'web',
+        ...(session.sessionId && { sessionId: session.sessionId }),
         route: session.route ?? '/',
         scrollY: session.getScrollY(),
         viewport: { width: clampSize(page?.width ?? 0), height: clampSize(page?.height ?? 0) },
@@ -171,7 +174,9 @@ export function useSendAnnotation(session: AnnotateSession | null): Sender {
       socket
         .call('preview.annotate', input, session.projectId)
         .then(() => {
-          if (current()) session.onExit();
+          if (!current()) return;
+          session.onSent?.();
+          session.onExit();
         })
         .catch((failure: unknown) => {
           if (current()) setError(describeSurface(failure));

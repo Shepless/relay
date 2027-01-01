@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { ADAPTER_CAPABILITIES, type PreviewConfig } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, type SessionId, type PreviewConfig } from '@relay-v3/contract';
 import { act, Profiler, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { AppShell } from '../../layouts/AppShell';
 import { parseHash } from '../../layouts/nav';
+import { PreviewPane } from './PreviewPane';
 import { Preview } from '../../screens/Preview';
 import type { FrameScheduler } from '../../transport/raf-batcher';
 import { TransportProvider } from '../../transport/react';
@@ -35,14 +36,14 @@ const status = (state: string, extra: object = {}) => ({
 });
 
 /** The Preview page on a socket over a fake wire; `show` answers its view as the server, `answer` the last call of a name. */
-function renderPreview(phone: boolean, onRender?: () => void) {
+function renderPreview(phone: boolean, onRender?: () => void, sessionId?: SessionId) {
   if (phone) (window as { matchMedia?: unknown }).matchMedia = (query: string) => ({ matches: query === BELOW_MD, addEventListener() {}, removeEventListener() {} });
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void; closed(): void } | undefined;
   const frames: FrameScheduler = { request: () => 1, cancel: () => undefined };
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), { frames, timer: () => () => undefined });
   act(() => events?.opened());
-  const screen = <Preview projectId="p-a" />;
+  const screen = sessionId ? <PreviewPane projectId="p-a" sessionId={sessionId} targetPath="/pair" /> : <Preview projectId="p-a" />;
   act(() =>
     createRoot(document.body.appendChild(document.createElement('div'))).render(
       <TransportProvider socket={socket}>
@@ -66,7 +67,7 @@ function renderPreview(phone: boolean, onRender?: () => void) {
     const callId = calls(name).at(-1)?.callId;
     await act(async () => events?.message(JSON.stringify({ type: 'rpc.error', callId, error: { code: 'failed', message } })));
   };
-  return { show, calls, answer, fail };
+  return { show, calls, answer, fail, sent };
 }
 const el = (selector: string): HTMLElement => {
   const found = document.querySelector<HTMLElement>(selector);
@@ -408,4 +409,25 @@ test('useAnnotation clamps 28×28 point pins, defaults pins to bug and selects t
   act(() => state!.select(null));
   expect(state!.selected).toBe(null);
   act(() => root.unmount());
+});
+
+test('workspace feedback and logs follow the isolated worktree preview', async () => {
+  const sessionId = '3f0a1c52-7b1e-4c1d-9a55-0d2f6e8b1a10' as SessionId;
+  const screen = renderPreview(true, undefined, sessionId);
+  const target = { path: '/pair', branch: 'pair/sign-in' };
+  const targets = [{ path: '/main', branch: 'main' }, target];
+  expect(screen.sent.find((entry) => entry.view)?.view).toEqual({ name: 'preview', projectId: 'p-a', sessionId });
+  screen.show('stopped', { targets });
+  expect(screen.calls('preview.control').map((entry) => entry.call?.input)).toEqual([{ action: 'start', target, sessionId }]);
+  screen.show('running', { targets, target });
+  expect(el('iframe').getAttribute('src')).toBe(ORIGIN + '/');
+  click(control('Annotate'));
+  drag([0, 0], [50, 40]);
+  click(control('Done'));
+  click(control('Send to workspace'));
+  expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({ kind: 'web', sessionId, target: target.branch, pins: [{ n: 1 }] });
+  await screen.answer('preview.annotate');
+  expect(document.body.textContent).toContain('Feedback sent to this workspace');
+  click(control('Logs'));
+  expect(screen.sent.findLast((entry) => entry.type === 'stream.sub')).toMatchObject({ stream: { name: 'previewLog', sessionId } });
 });

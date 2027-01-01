@@ -46,7 +46,7 @@ export function FeedbackPill({ session, sender }: ChromeProps) {
         <strong className="font-semibold">{count}</strong> {count === 1 ? 'note' : 'notes'}
       </span>
       {errors > 0 ? (
-        phone ? (
+        phone || session.sessionId ? (
           <span className="caption inline-flex items-center gap-1.5 text-muted-foreground" aria-label={summary} title={summary}>
             <StatusDot tone="failed" />
             {errors}
@@ -62,7 +62,7 @@ export function FeedbackPill({ session, sender }: ChromeProps) {
         )
       ) : null}
       <Button variant="primary" size="sm" icon="send" disabled={sender.sending} loading={sender.sending} onClick={sender.send}>
-        Send to Lead
+        {session.sessionId ? 'Send to workspace' : 'Send to Lead'}
       </Button>
       <IconButton icon="x" label="Exit feedback" size="sm" onClick={onExit} />
     </div>

@@ -14,9 +14,8 @@ import { ArchivedChatBar } from '../components/LeadHandoverCard';
 import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
 import type { ReleaseActions } from '../components/ChatReleaseCard';
 import { ChatSearchBar } from '../components/ChatSearchBar';
-import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage } from '../components/Composer';
+import { Composer, QueuedBar, useQueueActions, useMentionSource, useRewound, useDraftSaver, useSentHistory, type EditingMessage } from '../components/Composer';
 import { withReferences, type Mention } from '../components/composer-trigger';
-import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext, type ThreadUsage } from '../components/ContextMeter';
 import { mergeThreadUsage } from '../components/thread-usage';
 import { attachmentKey, attachmentStore, cardDraftStore, DEFAULT_ROUTE, feedReads, saveRoute, streamFailure, useChatItems, useLeadRoute, handoverReference, useLeadThread, useMessagePosition, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
@@ -44,7 +43,7 @@ import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
 import type { RelaySocket, ViewValue } from '../transport/ws';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
-import { useReturnedText, type RewoundMessage } from '../components/returned-text';
+import { useReturnedText } from '../components/returned-text';
 import { RpcFailure } from '../transport/rpc';
 import { describeSurface, ownProblem } from '../transport/error';
 
@@ -256,16 +255,6 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
       <AgentTranscriptSlideOver projectId={projectId} agent={abTest.watched} onClose={abTest.close} />
     </>
   );
-}
-
-/** Text on its way to the box, for one render: a box drawn again later (back from an archived chat) must not take it twice. */
-function useRewound() {
-  const [rewound, setRewound] = useState<RewoundMessage | null>(null);
-  // the box's own effect has run by now; text given meanwhile is kept for the next render
-  useEffect(() => {
-    if (rewound !== null) setRewound((now) => (now === rewound ? null : now));
-  }, [rewound]);
-  return [rewound, setRewound] as const;
 }
 
 /**
@@ -842,14 +831,6 @@ function useSlashSource(
   return { playbooks, run };
 }
 
-/** The composer's `@` picker searching this project's roadmap. */
-function useMentionSource(socket: RelaySocket, projectId: string): MentionSource {
-  return useMemo(
-    () => ({ projectId, search: (query: string) => socket.call('roadmap.search', { query }, projectId).then(({ candidates }) => candidates) }),
-    [socket, projectId],
-  );
-}
-
 /** Shared slice and Roadmap navigation for feed cards and the rail. */
 function useSliceOpener(projectId: string) {
   const [shown, setShown] = useState<SliceId | null>(null);
@@ -1012,43 +993,6 @@ function SearchBar({ search }: { readonly search: ReturnType<typeof useChatSearc
       <ChatSearchBar search={search.run} focus={search.focus} onJump={search.jumpTo} onClose={search.close} />
     </div>
   ) : null;
-}
-
-/**
- * What the Queued bar's rows do in this chat. Each change is answered by the `chat` stream carrying the new queue, so
- * the bar is drawn from the stream alone; a failure is shown, and an edit's failure keeps its editor open.
- */
-function useQueueActions(socket: RelaySocket, projectId: string, sessionId: SessionId | null, fail: (failure: unknown) => void, clear: () => void, restore: (chat: SessionId, message: RewoundMessage) => void) {
-  return useMemo(
-    () => ({
-      edit: async (turnId: number, text: string) => {
-        if (sessionId === null) return;
-        clear();
-        try {
-          await socket.call('chat.queue', { op: 'edit', sessionId, turnId, text }, projectId);
-        } catch (failure) {
-          fail(failure);
-          throw failure;
-        }
-      },
-      remove: (turnId: number) => {
-        if (sessionId === null) return;
-        clear();
-        socket.call('chat.queue', { op: 'remove', sessionId, turnId }, projectId).catch(fail);
-      },
-      rewind: (turnId: number) => {
-        if (sessionId === null) return;
-        clear();
-        socket.call('chat.rewind', { sessionId, turnId }, projectId).then(({ text }) => restore(sessionId, { text }), fail);
-      },
-      steerNow: (turnId: number) => {
-        if (sessionId === null) return;
-        clear();
-        socket.call('chat.queue', { op: 'steerNow', sessionId, turnId }, projectId).catch(fail);
-      },
-    }),
-    [socket, projectId, sessionId, fail, clear, restore],
-  );
 }
 
 interface ChatHeaderProps {

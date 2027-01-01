@@ -20,6 +20,8 @@ import { insertCommand, insertPlaybook, readSlash, slashHint } from './slash-com
 import { SlashCommandMenu, SlashHint, useSlashMenu, type SlashOption, type SlashSource } from './SlashCommandMenu';
 
 interface ComposerProps {
+  readonly recipient?: string;
+  readonly placeholder?: string;
   /** Lead is replying: Enter queues what is typed, Steer interrupts the reply with it, and with nothing typed Stop takes Queue's place. */
   readonly running: boolean;
   /**
@@ -110,7 +112,7 @@ export interface EditingMessage {
  * The message box pinned under the feed: Enter sends (queues, while Lead replies), Shift + Enter adds a line; files
  * picked or dropped on it upload as chips.
  */
-export function Composer({ running, onSend, onStop, upload, attachmentScope, picker, queued, meter, chat, openedBySend, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, onUnsent, diffChips = NO_CHIPS, transfer, locked, onContent }: ComposerProps) {
+export function Composer({ recipient = 'Lead', placeholder, running, onSend, onStop, upload, attachmentScope, picker, queued, meter, chat, openedBySend, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, onUnsent, diffChips = NO_CHIPS, transfer, locked, onContent }: ComposerProps) {
   const touch = useMediaQuery(BELOW_MD);
   const [text, setText] = useState('');
   // the text as now typed, for a command that resolves after the owner typed on
@@ -323,8 +325,14 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
             <MentionHighlight spans={mentions.spans} scrollTop={mentions.scrollTop} />
             <Textarea
               ref={caret.box}
-              aria-label="Message Lead"
-              placeholder={placeholderOf(running, locked)}
+              aria-label={`Message ${recipient}`}
+              onPaste={(event) => {
+                const pasted = event.clipboardData.files;
+                if (!pasted.length) return;
+                event.preventDefault();
+                attachments.add(Array.from(pasted));
+              }}
+              placeholder={placeholderOf(running, locked, recipient, placeholder)}
               rows={1}
               value={text}
               {...(commands.aria ?? mentions.aria)}
@@ -350,7 +358,7 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
           <SendControls touch={touch} running={running} hasMessage={hasMessage || sending} canSend={canSend} onSubmit={submit} onStop={onStop} />
         </div>
       </div>
-      <ComposerFooter locked={locked} error={commandError} text={text} commands={commandSource !== undefined} running={running} provider={provider} canSteer={canSteer} />
+      <ComposerFooter locked={locked} error={commandError} text={text} commands={commandSource !== undefined} running={running} provider={provider ?? recipient} canSteer={canSteer} />
     </div>
   );
 }
@@ -360,9 +368,9 @@ function isSendable(hasMessage: boolean, uploading: boolean, sending: boolean, l
   return hasMessage && !uploading && !sending && !locked;
 }
 
-function placeholderOf(running: boolean, locked: boolean | undefined): string {
+function placeholderOf(running: boolean, locked: boolean | undefined, recipient: string, placeholder = 'Ask anything…'): string {
   if (locked) return 'Your draft moves to the new chat…';
-  return running ? 'Queue a message for Lead…' : 'Ask anything…';
+  return running ? `Queue a message for ${recipient}…` : placeholder;
 }
 
 /**
@@ -903,5 +911,60 @@ export function QueuedBar({ queued, onEdit, onRemove, onRewind, onSteerNow }: Qu
         })}
       </ul>
     </section>
+  );
+}
+
+/** Text on its way to the box, for one render: a box drawn again later (back from an archived chat) must not take it twice. */
+export function useRewound() {
+  const [rewound, setRewound] = useState<RewoundMessage | null>(null);
+  // the box's own effect has run by now; text given meanwhile is kept for the next render
+  useEffect(() => {
+    if (rewound !== null) setRewound((now) => (now === rewound ? null : now));
+  }, [rewound]);
+  return [rewound, setRewound] as const;
+}
+
+/** The composer's `@` picker searching this project's roadmap. */
+export function useMentionSource(socket: RelaySocket, projectId: string): MentionSource {
+  return useMemo(
+    () => ({ projectId, search: (query: string) => socket.call('roadmap.search', { query }, projectId).then(({ candidates }) => candidates) }),
+    [socket, projectId],
+  );
+}
+
+/**
+ * What the Queued bar's rows do in this chat. Each change is answered by the `chat` stream carrying the new queue, so
+ * the bar is drawn from the stream alone; a failure is shown, and an edit's failure keeps its editor open.
+ */
+export function useQueueActions(socket: RelaySocket, projectId: string, sessionId: SessionId | null, fail: (failure: unknown) => void, clear: () => void, restore: (chat: SessionId, message: RewoundMessage) => void) {
+  return useMemo(
+    () => ({
+      edit: async (turnId: number, text: string) => {
+        if (sessionId === null) return;
+        clear();
+        try {
+          await socket.call('chat.queue', { op: 'edit', sessionId, turnId, text }, projectId);
+        } catch (failure) {
+          fail(failure);
+          throw failure;
+        }
+      },
+      remove: (turnId: number) => {
+        if (sessionId === null) return;
+        clear();
+        socket.call('chat.queue', { op: 'remove', sessionId, turnId }, projectId).catch(fail);
+      },
+      rewind: (turnId: number) => {
+        if (sessionId === null) return;
+        clear();
+        socket.call('chat.rewind', { sessionId, turnId }, projectId).then(({ text }) => restore(sessionId, { text }), fail);
+      },
+      steerNow: (turnId: number) => {
+        if (sessionId === null) return;
+        clear();
+        socket.call('chat.queue', { op: 'steerNow', sessionId, turnId }, projectId).catch(fail);
+      },
+    }),
+    [socket, projectId, sessionId, fail, clear, restore],
   );
 }

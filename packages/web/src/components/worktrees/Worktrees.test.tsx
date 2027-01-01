@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import type { SessionId, SliceId } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, type SessionId, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
-import { afterEach, beforeAll, expect, test } from 'vitest';
+import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../../transport/fake-wire';
 import { Work } from '../../screens/Work';
 
@@ -11,6 +11,7 @@ beforeAll(() => {
 });
 afterEach(() => {
   unmountPages();
+  vi.unstubAllGlobals();
   document.body.innerHTML = '';
   window.location.hash = '';
 });
@@ -33,6 +34,7 @@ async function open(hash: string, settings: object, ws = workspace()) {
   const screen = renderOnWire(<Work projectId="p1" />);
   await screen.show('worktrees', { workspaces: [ws] });
   await screen.answer('release.settings', { settings });
+  await screen.answer('chat.item', { chat: { sessionId: SESSION, title: ws.title, role: 'Coder', state: 'idle', done: false, folder: null, updatedAt: 1 }, options: {}, draftText: 'Saved idea' });
   return screen;
 }
 
@@ -66,30 +68,31 @@ test('while the agent replies or waits for a slot, hand-off waits with its reaso
   const screen = await open(`#/p/p1/work?view=worktrees&worktree=${SESSION}`, { deliveryMode: 'pull_request', targetBranch: 'main' });
   await screen.answer('git.workspace', DIFF);
   await screen.stream('chat', { items: [ASKED], turnMeta: [{ ...TURN, turnId: 1, state: 'running' }], more: false });
-  expect(button('Hand off to Review & Merge')?.disabled).toBe(true);
+  expect(button('Hand off')?.disabled).toBe(true);
   expect(text()).toContain('You can hand off when it finishes');
-  const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Queue a message for the agent"]') as HTMLTextAreaElement;
+  const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]') as HTMLTextAreaElement;
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box, 'Also the error copy');
     box.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  await click(button('Queue'));
+  await click(document.querySelector('button[aria-label=Queue]')!);
   expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: 'Also the error copy' }]);
   await screen.answer('chat.send', { ok: true });
-  await click(button('Stop'));
+  await click(document.querySelector('button[aria-label=Stop]')!);
   expect(screen.calls('chat.end')).toEqual([{ how: 'stop', sessionId: SESSION }]);
   await screen.stream('chat', { turnMeta: [{ ...TURN, turnId: 1, state: 'stopped', endedAt: 2 }], queued: [QUEUED], more: false });
+  expect(document.querySelector('[aria-label=Queued]')?.textContent).toContain(QUEUED.text);
   expect(text()).toContain('Waiting for a free slot');
-  expect(button('Hand off to Review & Merge')?.disabled).toBe(true);
+  expect(button('Hand off')?.disabled).toBe(true);
   await screen.stream('chat', { queued: [], more: false });
-  await click(button('Hand off to Review & Merge'));
-  expect(text()).toContain('Opens a pull request into main');
   await click(button('Hand off'));
+  expect(text()).toContain('Opens a pull request into main');
+  await click(Array.from(document.querySelectorAll('button')).find((b) => b.closest('[role=dialog]') && b.textContent === 'Hand off'));
   await screen.answer('git.workspace', { op: 'handOff', sliceId: SLICE, alreadyHandedOff: false });
   expect(screen.calls('git.workspace')).toContainEqual({ op: 'handOff', sessionId: SESSION });
   await screen.show('worktrees', { workspaces: [workspace({ state: 'handed_off', sliceId: SLICE, handedOffAt: 2 })] });
   expect(text()).toContain('Read-only');
-  expect(button('Hand off to Review & Merge')).toBeUndefined();
+  expect(button('Hand off')).toBeUndefined();
   expect(document.querySelector('textarea[aria-label="Message the agent"]')).toBeNull();
   expect(document.querySelector('[aria-label="Hand-off progress"]')?.textContent).toContain('Locked');
 });
@@ -98,14 +101,16 @@ const TICKET = { source: 'relay-local', namespace: '', remoteId: 'LOCAL-12' };
 const ticketBadge = () => document.querySelector<HTMLAnchorElement>('a[aria-label="Backlog item LOCAL-12"]');
 
 test('a worktree handed off to a direct-delivery project merges into its branch, discarding goes back to the list, and its ticket badge leads to the backlog item', async () => {
-  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct', targetBranch: 'main' }, workspace({ ticket: TICKET }));
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct', targetBranch: 'main' }, workspace({ ticket: TICKET, title: '## **Better** `sign-in`' }));
   await screen.answer('git.workspace', DIFF);
   expect(ticketBadge()?.closest('[data-slot="page-header"], header')).not.toBeNull();
-  await click(button('Hand off to Review & Merge'));
+  await click(button('Hand off'));
   expect(text()).toContain('Merges into main');
   expect(text()).not.toContain('pull request');
   await click(button('Keep working'));
-  await click(button('Discard worktree'));
+  expect(document.querySelector('h1')?.textContent).toBe('Better sign-in');
+  act(() => void document.querySelector('[aria-label="Worktree actions"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  await click(Array.from(document.querySelectorAll('[role=menuitem]')).find((item) => item.textContent === 'Discard worktree'));
   expect(text()).toContain('This deletes the branch and its changes to 3 files');
   await click(Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.includes('Discard worktree')).at(-1));
   await screen.answer('git.workspace', { op: 'discard' });
@@ -117,4 +122,42 @@ test('a worktree handed off to a direct-delivery project merges into its branch,
   expect(window.location.hash).toBe('#/p/p1/work?item=LOCAL-12&itemSource=relay-local');
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   expect(screen.calls('work.get')).toEqual([{ op: 'read', key: TICKET }]);
+});
+
+test('the workspace restores its draft and sends a pasted screenshot with the message', async () => {
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/init') ? { uploadId: 'u1' } : { path: 'uploads/u1/screen.png' }));
+  vi.stubGlobal('URL', class extends URL {
+    static override createObjectURL() { return 'blob:screen'; }
+    static override revokeObjectURL() {}
+  });
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct' });
+  await screen.answer('git.workspace', DIFF);
+  const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')!;
+  expect(box.value).toBe('Saved idea');
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', { value: { files: [new File(['screen'], 'screen.png', { type: 'image/png' })] } });
+  await act(async () => void box.dispatchEvent(paste));
+  await click(document.querySelector('button[aria-label=Send]')!);
+  expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: 'Saved idea', attachments: ['uploads/u1/screen.png'] }]);
+  await screen.answer('chat.send', { ok: true });
+  expect(box.value).toBe('');
+  act(() => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
+  expect(box.value).toBe('Saved idea');
+});
+
+test('the desktop panel opens the workspace frame, reloads it and collapses', async () => {
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct' });
+  await screen.answer('git.workspace', DIFF);
+  await click(button('Preview'));
+  const target = { path: '/w/pair', branch: workspace().branch };
+  const url = 'http://pair.preview.test/';
+  await screen.show('preview', {
+    state: 'running', url, pinned: false, services: [], surface: 'web', adapter: 'web-process',
+    capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities, config: null, target, targets: [{ path: '/main', branch: 'main' }, target],
+  });
+  expect(document.querySelector('iframe')?.src).toBe(url);
+  await click(document.querySelector('aside [aria-label="Reload"]')!);
+  expect(screen.calls('preview.control')).toEqual([{ action: 'refresh', sessionId: SESSION }]);
+  await click(document.querySelector('[aria-label="Collapse panel"]')!);
+  expect(document.querySelector('[aria-label="Show panel"]')).not.toBeNull();
 });

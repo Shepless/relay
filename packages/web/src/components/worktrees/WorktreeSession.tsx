@@ -1,22 +1,24 @@
 import type { SessionId } from '@relay-v3/contract';
 import { useEffect, useState, type ReactNode } from 'react';
-import { useLocation } from '../../layouts/nav';
+import { useMobileBack } from '../../layouts/header-slot';
+import { useCopyPath } from '../FileViewerModal';
+import { openableUrl } from '../preview/preview-state';
+import { ActionMenu } from '../relay/Menu';
 import { OwnerSurface } from '../relay/OwnerSurface';
 import { useTransport, useLastReady, useView } from '../../transport/react';
-import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
+import { BELOW_DESKTOP, useMediaQuery } from '../../ui/use-media-query';
 import { useQuickTasks } from '../QuickTaskSection';
 import { useChatItems } from '../lead-chat-state';
 import { Button, ButtonGroup, IconButton } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
 import { PageHeader } from '../relay/Shell';
-import { SegmentedControl } from '../relay/SegmentedControl';
 import { StatusDot } from '../relay/Status';
 import { TicketLink } from '../TicketLink';
 import { PairChat } from './PairChat';
-import { PairDiff, PairPreview, useWorkspaceDiff } from './PairStage';
+import { PairStage, useWorkspaceDiff } from './PairStage';
 import { DiscardConfirm, HandOffModal } from './WorktreeActions';
-import { handOffBlocker, handOffWords, progressOf, replyOf, targetOf, workspaceStateOf, type HandOffTarget, type Workspace } from './worktree-state';
+import { handOffBlocker, handOffWords, progressOf, replyOf, targetOf, workspaceStateOf, workspaceTitle, type HandOffTarget, type Workspace } from './worktree-state';
 
 /** Where hand-off lands, or (while it is null) why not yet: still reading the delivery settings, or why they could not be read. */
 type TargetRead = { readonly target: HandOffTarget; readonly problem: null } | { readonly target: null; readonly problem: string; readonly failure?: unknown };
@@ -53,9 +55,6 @@ export function WorktreeSession({ projectId, sessionId, onBack }: SessionProps) 
   return <OpenSession projectId={projectId} workspace={workspace} onBack={onBack} />;
 }
 
-type Pane = 'chat' | 'diff' | 'preview';
-type Changes = ReturnType<typeof useWorkspaceDiff>;
-
 function OpenSession({ projectId, workspace, onBack }: { readonly projectId: string; readonly workspace: Workspace; readonly onBack: () => void }) {
   const { sessionId } = workspace;
   const socket = useTransport();
@@ -69,11 +68,11 @@ function OpenSession({ projectId, workspace, onBack }: { readonly projectId: str
   const blocker = handOffBlocker(reply, files) ?? landing.problem;
   return (
     <>
-      <SessionHeader title={workspace.title} ticket={<TicketLink projectId={projectId} ticket={workspace.ticket} />} locked={locked} blocked={blocker !== null} onBack={onBack} onDialog={setDialog} />
+      <SessionHeader projectId={projectId} workspace={workspace} ticket={<TicketLink projectId={projectId} ticket={workspace.ticket} />} locked={locked} blocked={blocker !== null} onBack={onBack} onDialog={setDialog} />
       <div className="flex min-h-0 flex-1 flex-col">
         <SessionBanner projectId={projectId} workspace={workspace} landing={landing} blocker={blocker} files={files} />
-        <Panes files={files} changes={changes} projectId={projectId} locked={locked}
-          chat={<PairChat projectId={projectId} sessionId={sessionId} locked={locked} reply={reply} stream={stream} />} />
+        <PairStage sessionId={sessionId} files={files} changes={changes} projectId={projectId} locked={locked}
+          chat={<PairChat branch={workspace.branch} files={files} projectId={projectId} sessionId={sessionId} locked={locked} reply={reply} stream={stream} />} />
       </div>
       {dialog !== null && <SessionDialog dialog={dialog} projectId={projectId} workspace={workspace} target={landing.target} files={files} onClose={() => setDialog(null)} onBack={onBack} />}
     </>
@@ -118,7 +117,8 @@ function SessionDialog({ dialog, projectId, workspace, target, files, onClose, o
 }
 
 interface HeaderProps {
-  readonly title: string;
+  readonly projectId: string;
+  readonly workspace: Workspace;
   /** The backlog item the worktree was started from, as its badge. */
   readonly ticket: ReactNode;
   readonly locked: boolean;
@@ -127,64 +127,39 @@ interface HeaderProps {
   readonly onDialog: (dialog: Dialog) => void;
 }
 
-function SessionHeader({ title, ticket, locked, blocked, onBack, onDialog }: HeaderProps) {
+function SessionHeader({ projectId, workspace, ticket, locked, blocked, onBack, onDialog }: HeaderProps) {
+  const compact = useMediaQuery(BELOW_DESKTOP);
+  useMobileBack(compact ? { label: 'worktrees', onBack } : null);
+  const title = workspaceTitle(workspace);
   return (
     <PageHeader
-      title={<span className="flex min-w-0 items-center gap-1.5"><IconButton size="sm" icon="arrow-left" label="Back to worktrees" onClick={onBack} /><h1 className="title m-0 truncate">{title}</h1>{ticket}</span>}
+      breadcrumb={<span className="flex items-center gap-1">
+        {!compact && <IconButton size="sm" icon="arrow-left" label="Back to worktrees" onClick={onBack} />}
+        <button type="button" className="cursor-pointer hover:text-foreground" onClick={onBack}>Worktrees</button>
+      </span>}
+      title={<span className="flex min-w-0 items-center gap-1.5"><h1 title={title} className="title m-0 truncate">{title}</h1>{ticket}</span>}
       meta={locked ? 'Read-only' : null}
       actions={locked ? null : (
         <ButtonGroup className="flex-nowrap gap-1.5">
-          <Button size="sm" variant="danger" onClick={() => onDialog('discard')}>
-            <span>Discard <span className="max-md:sr-only">worktree</span></span>
-          </Button>
-          <Button size="sm" variant="primary" disabled={blocked} onClick={() => onDialog('handOff')}>
-            <span>Hand off <span className="max-md:sr-only">to Review &amp; Merge</span></span>
-          </Button>
+          <Button size="sm" variant="primary" className="rounded-full" disabled={blocked} onClick={() => onDialog('handOff')}>Hand off</Button>
+          <WorkspaceMenu projectId={projectId} workspace={workspace} onDiscard={() => onDialog('discard')} />
         </ButtonGroup>
       )}
     />
   );
 }
 
-interface PanesProps {
-  readonly projectId: string;
-  readonly locked: boolean;
-  readonly files: number | null;
-  readonly changes: Changes;
-  readonly chat: ReactNode;
-}
-
-/** Desktop: chat beside the diff and preview; a phone: one of the three at a time. */
-function Panes({ projectId, locked, files, changes, chat }: PanesProps) {
-  const phone = useMediaQuery(BELOW_MD);
-  const [pane, setPane] = useState<Pane>('chat');
-  const { params, settings } = useLocation();
-  // On phones PairChat can only consume a position link while its pane is mounted.
-  if (phone && pane !== 'chat' && !settings && params.has('at')) setPane('chat');
-  const [stage, setStage] = useState<'diff' | 'preview'>('diff');
-  const items = [{ value: 'chat', label: 'Chat' }, { value: 'diff', label: 'Diff', count: files ?? '' }, { value: 'preview', label: 'Preview' }];
-  const view = phone ? pane : stage;
-  const stagePane = (
-    <section aria-label="Changes and preview" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-      {view === 'preview' ? <PairPreview projectId={projectId} changes={changes} locked={locked} /> : <PairDiff changes={changes} locked={locked} />}
-    </section>
-  );
-  if (phone) {
-    return (
-      <>
-        <div className="shrink-0 px-4 py-2"><SegmentedControl aria-label="Show" items={items} value={pane} onValueChange={(value) => setPane(value as Pane)} block /></div>
-        <div className="flex min-h-0 flex-1">{pane === 'chat' ? chat : stagePane}</div>
-      </>
-    );
-  }
+function WorkspaceMenu({ projectId, workspace, onDiscard }: Pick<HeaderProps, 'projectId' | 'workspace'> & { readonly onDiscard: () => void }) {
+  const status = useLastReady(useView({ name: 'preview', projectId, sessionId: workspace.sessionId }));
+  const url = openableUrl(status?.url ?? null);
+  const branch = useCopyPath(workspace.branch);
   return (
-    <div className="flex min-h-0 flex-1 divide-x divide-hairline">
-      {chat}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="shrink-0 px-3 py-2"><SegmentedControl aria-label="Show" size="sm" items={items.slice(1)} value={stage} onValueChange={(value) => setStage(value as 'diff' | 'preview')} /></div>
-        {stagePane}
-      </div>
-    </div>
+    <ActionMenu size="sm" className="rounded-full bg-edge" label="Worktree actions" items={[
+      { id: 'copy', label: 'Copy branch', icon: branch.icon, trailing: branch.said === 'Copy failed' ? branch.said : null, onSelect: branch.copy },
+      { id: 'open', label: 'Open preview in new tab', icon: 'external-link', disabled: url === null, onSelect: () => url && window.open(url, '_blank', 'noopener,noreferrer') },
+      'separator',
+      { id: 'discard', label: 'Discard worktree', destructive: true, onSelect: onDiscard },
+    ]} />
   );
 }
 

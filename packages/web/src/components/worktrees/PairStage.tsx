@@ -1,12 +1,17 @@
 import type { RenderedSurface, SessionId } from '@relay-v3/contract';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { navigate, projectHref } from '../../layouts/nav';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { useLocation } from '../../layouts/nav';
+import { useRightRailSlot } from '../../layouts/header-slot';
+import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
+import { PreviewPane } from '../preview/PreviewPane';
+import { SegmentedControl } from '../relay/SegmentedControl';
+import { ResizableSidePane } from '../relay/Templates';
 import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { ChangedFilesList } from '../diff/ChangedFilesList';
 import type { Diff } from '../diff/diff-state';
 import { OwnerSurface } from '../relay/OwnerSurface';
-import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
 
@@ -35,7 +40,7 @@ export function useWorkspaceDiff(projectId: string, sessionId: SessionId, signal
 type WorkspaceDiff = ReturnType<typeof useWorkspaceDiff>;
 
 /** What changed since main, updating as the agent works; a handed-off workspace shows what was sent. */
-export function PairDiff({ changes, locked }: { readonly changes: WorkspaceDiff; readonly locked: boolean }) {
+function PairDiff({ changes, locked }: { readonly changes: WorkspaceDiff; readonly locked: boolean }) {
   const { diff, error, retry } = changes;
   if (diff === null) {
     return error === null ? (
@@ -56,12 +61,71 @@ export function PairDiff({ changes, locked }: { readonly changes: WorkspaceDiff;
   );
 }
 
-/** The preview shows this workspace's folder in the project's one Preview screen. */
-export function PairPreview({ projectId, changes, locked }: { readonly projectId: string; readonly changes: WorkspaceDiff; readonly locked: boolean }) {
-  const path = changes.diff?.worktree?.path ?? null;
-  if (locked) return <EmptyState size="panel" icon="eye" title="This preview has closed" description="The change is on its way to main, so you'll see it in the main Preview." action={<Button size="sm" onClick={() => navigate(projectHref(projectId, 'preview'))}>Open Preview</Button>} />;
-  return (
-    <EmptyState size="panel" icon="eye" title={path === null ? 'Preview isn\'t ready' : 'Preview this worktree'} description={path === null ? 'It opens once the worktree has a folder to show.' : 'It shows this worktree only, not main.'}
-      action={path === null ? undefined : <Button size="sm" variant="primary" onClick={() => navigate(projectHref(projectId, 'preview', { target: path }))}>Open Preview</Button>} />
+interface StageProps {
+  readonly projectId: string;
+  readonly sessionId: SessionId;
+  readonly locked: boolean;
+  readonly files: number | null;
+  readonly changes: WorkspaceDiff;
+  readonly chat: ReactNode;
+}
+
+function watchViewport(update: () => void) {
+  window.addEventListener('resize', update);
+  return () => window.removeEventListener('resize', update);
+}
+
+type Pane = 'chat' | 'diff' | 'preview';
+
+export function PairStage({ projectId, sessionId, locked, files, changes, chat }: StageProps) {
+  const phone = useMediaQuery(BELOW_MD);
+  const [pane, setPane] = useState<Pane>('chat');
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+  const { params, settings } = useLocation();
+  if (phone && pane !== 'chat' && !settings && params.has('at')) setPane('chat');
+  const selected = !phone && pane === 'chat' ? 'diff' : pane;
+  const items = [{ value: 'chat', label: 'Chat' }, { value: 'diff', label: 'Diff', count: files ?? '' }, { value: 'preview', label: 'Preview' }];
+  const tabs = <SegmentedControl aria-label="Show" size={phone ? 'touch' : 'slim'} block={phone}
+    items={phone ? items : items.slice(1)} value={selected} onValueChange={(value) => setPane(value as Pane)} />;
+  const stage = <StageContent selected={selected} projectId={projectId} sessionId={sessionId} changes={changes} locked={locked} toolbar={toolbar} />;
+  if (phone) return (
+    <>
+      <div className="shrink-0 border-b border-hairline px-3 py-2">{tabs}</div>
+      {selected === 'chat' ? chat : stage}
+    </>
   );
+  return <DesktopStage tabs={tabs} setToolbar={setToolbar} chat={chat}>{stage}</DesktopStage>;
+}
+
+function StageContent({ selected, projectId, sessionId, changes, locked, toolbar }: Omit<StageProps, 'chat' | 'files'> & {
+  readonly selected: Pane;
+  readonly toolbar: HTMLElement | null;
+}) {
+  if (selected === 'diff') return <div className="min-h-0 min-w-0 flex-1 overflow-y-auto"><PairDiff changes={changes} locked={locked} /></div>;
+  if (locked) return <EmptyState size="panel" icon="eye" title="This preview has closed" description="This worktree was handed off." />;
+  const path = changes.diff?.worktree?.path;
+  if (path) return <PreviewPane projectId={projectId} sessionId={sessionId} targetPath={path} toolbar={toolbar} />;
+  if (changes.error) return <OwnerSurface variant="inline" surface={changes.error} onRetry={changes.retry} />;
+  return <EmptyState size="panel" icon="eye" title="Waiting for the worktree folder" description="Preview will start when the folder is ready." />;
+}
+
+function DesktopStage({ chat, tabs, setToolbar, children }: {
+  readonly chat: ReactNode;
+  readonly tabs: ReactNode;
+  readonly setToolbar: (element: HTMLDivElement | null) => void;
+  readonly children: ReactNode;
+}) {
+  const slot = useRightRailSlot();
+  const width = useSyncExternalStore(watchViewport, () => window.innerWidth);
+  // Reserve room for the chat header after the navigation rail takes its share.
+  const available = slot?.parentElement?.clientWidth || width;
+  const maxWidth = Math.max(340, Math.min(Math.floor(width * 0.74), available - 420));
+  const rail = (
+    <ResizableSidePane storageKey="relay.workspace.width" minWidth={340} maxWidth={maxWidth} defaultWidth={width * 0.4375}
+      ariaLabel="Changes and preview" collapseLabel="Collapse panel" expandLabel="Show panel"
+      header={<div className="@container flex w-full items-center justify-between gap-1 [&_[role=radiogroup]_button]:px-2">{tabs}<div ref={setToolbar} /></div>}>
+      {children}
+    </ResizableSidePane>
+  );
+  return <div className="flex min-h-0 flex-1">{chat}{slot ? createPortal(rail, slot) : rail}</div>;
 }

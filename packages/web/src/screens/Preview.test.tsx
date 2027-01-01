@@ -315,7 +315,9 @@ test('the Dev Bridge counts only messages from the frame itself at the preview o
 });
 test('target switching, Keep running, start/stop/restart/reload call preview.control; the sheet streams previewLog', async () => {
   const screen = renderPreview();
+  expect(screen.sent.find((entry) => entry.view)?.view).toEqual({ name: 'preview', projectId: 'p-a' });
   screen.show(web('stopped'), 1);
+  expect(screen.calls('preview.control')).toHaveLength(0);
   const controls = () => screen.calls('preview.control').map((message) => message.call?.input);
   const pick = () => {
     press(control('Branch or worktree'), 'Enter');
