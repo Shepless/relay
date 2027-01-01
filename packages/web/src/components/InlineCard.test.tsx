@@ -23,7 +23,7 @@ test('applies destructive header tint when tone is destructive', () => {
   expect(head.dataset['tone']).toBe('destructive');
 });
 
-test('failed runs and reviews open with their diagnostics', () => {
+test('failed runs and reviews stay visible outside any collapsed strip, with their diagnostics one click away', () => {
   act(() => pageRoot().render(<>
     <PlaybookRunCard actions={null} openRecord={null} run={{
       runId: '3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b' as RunId, workflowSlug: 'investigate',
@@ -34,11 +34,13 @@ test('failed runs and reviews open with their diagnostics', () => {
       checkedFiles: 0, totalFiles: 1, startedAt: 0, endedAt: 1, error: 'Review failed',
     }} />
   </>));
-  const cards = Array.from(document.querySelectorAll('details'));
+  const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="owner-surface"]'));
   expect(cards).toHaveLength(2);
   for (const [index, card] of cards.entries()) {
-    expect(card.open).toBe(true);
-    expect(card.querySelector('summary svg.lucide-octagon-x')).not.toBeNull();
+    expect(card.closest('details')).toBeNull();
+    expect(card.getAttribute('role')).toBe('alert');
+    expect(card.querySelector('svg.lucide-octagon-x')).not.toBeNull();
+    act(() => card.querySelector<HTMLElement>('[data-slot="surface-details"] button')!.click());
     expect(card.textContent).toContain(index === 0 ? 'Step failed' : 'Review failed');
   }
 });
