@@ -1,9 +1,9 @@
-import { sliceStatusOf, splitDetails, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { sliceStatusOf, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { Button } from './relay/Button';
-import { Callout, Skeleton } from './relay/Extras';
+import { Skeleton } from './relay/Extras';
 import { FlatGroup, FlatList, FlatListRow, StatusRow } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { SLICE_STATUS_TONE, workTypeFromSlug } from './relay/Status';
@@ -20,7 +20,7 @@ import { ago } from './work-index';
 import { hasPublishImages, PublishImages, type useImageDecisions } from './ReleasePublishPlan';
 import { QUICK_TASKS, slicesWord, tasksWord } from './release-train';
 import { ReleaseVersionPicker, type VersionController } from './ReleaseVersionPicker';
-import { ReleaseNotices, ReleaseStatus, StepElapsed, editableBeforePublish, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, versionEditable, type Release } from './release-parts';
+import { ReleaseNotices, ReleaseStatus, StepElapsed, editableBeforePublish, milestoneName, ReleaseFailure, releaseStatusOf, stepTrackOf, versionEditable, type Release } from './release-parts';
 
 type PullRequest = RpcOutput<'release.pullRequests'>['open'][number];
 export type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number] & {
@@ -88,6 +88,8 @@ interface ReleaseDetailBodyProps {
   readonly count: number | undefined;
   readonly pulls: Pulls;
   readonly phone: boolean;
+  readonly retry: () => void;
+  readonly dismiss: () => void;
   readonly busy: boolean;
   readonly notes: ReleaseNotesController;
   readonly version: VersionController;
@@ -167,14 +169,15 @@ function ContributingMilestones({ milestones }: { readonly milestones: NonNullab
 }
 
 function Overview(props: ReleaseDetailBodyProps) {
-  const { release, pulls, phone, images: actions } = props;
+  const { release, pulls, images: actions } = props;
   const track = release.steps.length > 0;
   const images = hasPublishImages(release);
-  const notices = release.state !== 'released' && (hasReleaseNotice(release) || isVerifying(release));
   return (
     <>
       {track && <DetailSection title="Steps"><S1StepTrack steps={stepTrackOf(release.steps)} /></DetailSection>}
-      {notices && <FlightNotices release={release} phone={phone} />}
+      {release.state === 'held' && <ReleaseFailure projectId={props.projectId} release={release} busy={props.busy} retry={props.retry} dismiss={props.dismiss} />}
+      {release.state !== 'released' && <ReleaseNotices release={release} />}
+      {isVerifying(release) && <p className="text-xs text-muted-foreground">Checking the release in a separate copy of the project<StepElapsed release={release} /></p>}
       {versionEditable(release) && <ReleaseVersionPicker key={release.version} release={release} {...props.version} />}
       <ReleaseNotesEditor {...props} />
       <ContributingMilestones milestones={release.milestones ?? []} />
@@ -186,37 +189,6 @@ function Overview(props: ReleaseDetailBodyProps) {
 
 /** Still in the pre-publish verify phase (not yet building, tagging, or pushing). */
 const isVerifying = (release: Release): boolean => (release.state === 'pending' || release.state === 'running') && release.publishPhase == null;
-
-function ReleaseFailed({ release, phone }: { readonly release: Release; readonly phone: boolean }) {
-  const { sentence, details } = splitDetails(release.lastError?.trim() || 'No reason was recorded');
-  const detail = sentence.replace(/\.$/, '');
-  const verify = release.publishPhase == null;
-  const suffix = verify ? 'Nothing was published. Fix it and retry, or dismiss this cut.'
-    : pastPublishPoint(release) ? 'Fix it and retry to finish publishing.' : 'Nothing was pushed. Fix it and retry, or dismiss this cut.';
-  return (
-    <>
-      <Callout tone="destructive" icon="circle-alert" stacked={phone} title={verify ? 'Verify failed in the clean worktree' : 'Publish failed'} description={`${detail}. ${suffix}`} />
-      {details !== null && (
-        <details className="min-w-0 text-xs text-muted-foreground">
-          <summary className="cursor-pointer">Technical details</summary>
-          <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono">{details}</pre>
-        </details>
-      )}
-    </>
-  );
-}
-
-/** What a release in flight says about itself under its track: why it failed, its notices, or the clean-worktree check it is on. */
-function FlightNotices({ release, phone }: { readonly release: Release; readonly phone: boolean }) {
-  return (
-    <>
-      {release.state === 'held'
-        ? <ReleaseFailed release={release} phone={phone} />
-        : hasReleaseNotice(release) && <ReleaseNotices release={release} />}
-      {isVerifying(release) && <p className="text-xs text-muted-foreground">Verifying in a clean worktree · your checkout is untouched<StepElapsed release={release} /></p>}
-    </>
-  );
-}
 
 /** The open pull requests, or why they could not be read. */
 function PullRequests({ pulls }: { readonly pulls: Pulls }) {

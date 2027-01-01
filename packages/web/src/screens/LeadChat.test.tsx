@@ -1203,9 +1203,9 @@ test('a tool-posted release approval is one live card that follows the releases 
     stream: { name: 'chat', chunk: { items: [{ ...releaseApproval('settled', 'Releasing'), releaseOutcome: 'releasing' }], more: false } },
   });
   screen.flush();
-  show([releaseRow({ state: 'held', lastError: 'docker push refused' })]);
-  expect(feedText()).toContain('Release failed: docker push refused');
-  act(() => textButton('Retry').click());
+  show([releaseRow({ state: 'held', publishPhase: 'push', lastError: 'docker push refused' })]);
+  expect(feedText()).toContain('Release couldn’t be published');
+  act(() => textButton('Try again').click());
   expect(screen.callOf('release.decide')).toMatchObject({ projectId: 'p-a', call: { input: { releaseId: 'rel-1', decision: 'retry' } } });
   show([releaseRow({ state: 'released', releasedAt: 6_000, commitId: 'abcdef1234567890' })]);
   const strip = document.querySelector<HTMLElement>('[role="list"] details:not([open]) > summary');
@@ -1362,7 +1362,7 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   say({ type: 'view.patch', subId: subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [running], queued: [], playbooks: [], gates: [] } } });
   say({ type: 'view.patch', subId: subOf('baseline'), rev: 1, view: { name: 'baseline', value: { standing: 'failing', checkedAt: null } } });
   expect(status()?.textContent).toContain('1 running · 0 need you · 0 queued');
-  expect(status()?.textContent).toContain('Main failing');
+  for (const word of ['Main branch checks', 'Ask Lead to fix', 'Run checks again']) expect(status()?.textContent).toContain(word);
   expect(sent.filter((message) => message.call !== undefined)).toHaveLength(calls);
   act(() => textButton('Quick Compact').click());
   expect(callOf('chat.compact')?.call?.input).toEqual({ sessionId: CHAT });

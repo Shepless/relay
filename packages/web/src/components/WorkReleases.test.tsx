@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { encodeSurfaceDetails } from '@relay-v3/contract';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import type { MilestoneId, RpcOutput, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
@@ -80,7 +81,7 @@ const change = (field: HTMLElement, value: string) => act(() => {
 test('a failed first read offers Try again, which subscribes the releases view afresh', async () => {
   const screen = render();
   await screen.failView('releases', 'engine unavailable');
-  expect(document.querySelector('[data-empty-state="page"][role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   await click(button('Try again'));
   expect(document.querySelector('[role="status"][aria-busy="true"]')).not.toBeNull();
   await screen.show('releases', { releases: [release()] });
@@ -140,11 +141,17 @@ test('the gate goes, holds back with a note, or dismisses from the menu, and a f
   ]);
   await screen.answer('release.decide', { ok: true });
   await screen.show('releases', { releases: [release({ state: 'held', lastError: 'docker push: denied' })] });
-  await click(button('Retry'));
+  await click(button('Try again'));
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'milestone', milestoneId: M6 }]);
   await screen.answer('pipeline.retry', { ok: true });
-  await screen.show('releases', { releases: [release({ releaseId: 'rel-train', milestoneId: null, state: 'held', lastError: 'check failed' })] });
-  await click(button('Retry'));
+  await screen.show('releases', { releases: [release({ releaseId: 'rel-train', milestoneId: null, state: 'held', lastError: encodeSurfaceDetails('Check failed', 'Full test output', ['FAIL release.test.ts']) })] });
+  expect(document.body.textContent).toContain('Release checks failed');
+  expect(document.body.textContent).toContain('FAIL release.test.ts');
+  expect(button('Ask Lead to fix').disabled).toBe(false);
+  expect(document.body.textContent).not.toContain('Full test output');
+  await click(button('Technical details'));
+  expect(document.body.textContent).toContain('Full test output');
+  await click(button('Try again'));
   expect(screen.calls('release.decide').at(-1)).toEqual({ releaseId: 'rel-train', decision: 'retry' });
 });
 
@@ -388,10 +395,10 @@ test('the primary image is locked, companions can be toggled and failed probes r
   await screen.show('releases', { releases: [release({ publishPlan: { computedAt: 1, baseCommitId: null, headCommitId: 'abcdef1', items: [planItem(), worker] } })] });
   const switches = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="switch"]'));
   expect(switches.map((each) => each.disabled)).toEqual([true, false]);
-  expect(document.body.textContent).toContain('could not be checked for Worker: registry timed out');
+  expect(document.body.textContent).toContain('Couldn’t verify container images');
   await click(switches[1] as Element);
-  expect(button('Retry probe').disabled).toBe(true);
-  expect(button('Retry probe').hasAttribute('aria-busy')).toBe(false);
+  expect(button('Check images again').disabled).toBe(true);
+  expect(button('Check images again').hasAttribute('aria-busy')).toBe(false);
   await tab('Slices');
   expect(button('Release 3.6.0').disabled).toBe(true);
   await screen.fail('release.decide', 'Image selection refused');
@@ -401,8 +408,8 @@ test('the primary image is locked, companions can be toggled and failed probes r
   await click(button('Not yet'));
   const reason = () => document.querySelector<HTMLTextAreaElement>('textarea')!;
   change(reason(), 'Check registry');
-  await click(button('Retry probe'));
-  expect(button('Retry probe').getAttribute('aria-busy')).toBe('true');
+  await click(button('Check images again'));
+  expect(button('Check images again').disabled).toBe(true);
   expect(button('Hold it back').disabled).toBe(true);
   expect(button('Hold it back').hasAttribute('aria-busy')).toBe(false);
   expect(screen.calls('release.decide')).toEqual([
@@ -413,8 +420,8 @@ test('the primary image is locked, companions can be toggled and failed probes r
   expect(button('Hold it back').disabled).toBe(false);
   expect(reason().value).toBe('Check registry');
   await screen.show('releases', { releases: [release({ state: 'held', lastError: 'no plan', imagesUnchecked: true })] });
-  await click(button('Reprobe'));
-  expect(button('Reprobe').getAttribute('aria-busy')).toBe('true');
+  await click(button('Check images'));
+  expect(button('Check images').disabled).toBe(true);
   expect(screen.calls('release.decide').at(-1)).toEqual({ releaseId: 'rel-6', decision: 'reprobe' });
 });
 
@@ -453,6 +460,12 @@ test('on 390px mobile Releases renders pure flat grouped rows, pushes DrillPages
   expect(document.querySelector('[data-slot="detail-header"]')?.textContent).not.toContain('Release 3.6.0');
   expect(button('Release 3.6.0').disabled).toBe(false);
   expect(button('Not yet').disabled).toBe(false);
+
+  await screen.show('releases', { train: TRAIN, releases: [release({ state: 'held', publishPhase: 'push', lastError: 'Push denied' }), SHIPPED] });
+  expect(button('Try again').disabled).toBe(false);
+  expect(button('Ask Lead to fix').disabled).toBe(false);
+  expect(document.body.textContent).not.toContain('Push denied');
+  await screen.show('releases', { train: TRAIN, releases: [release(), SHIPPED] });
 
   // Back to the list is an earlier trail entry, so it unwinds history and the hash settles on the popstate.
   const popToList = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));

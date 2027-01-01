@@ -1,14 +1,47 @@
-import type { ReactNode } from 'react';
-import { useLastReady, useView } from '../transport/react';
+import type { RpcOutput } from '@relay-v3/contract';
+import { useState, type ReactNode } from 'react';
+import { useLastReady, useTransport, useView } from '../transport/react';
 import { CardAction } from './BtwCard';
 import { BlockFrame } from './CodeBlock';
 import type { ContextUse } from './ContextMeter';
 import { useRailWork } from './LeadRailWork';
 import { routeLabels, type LeadRoute, type Provider } from './ModelPicker';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { StatusIcon, type StatusTone } from './relay/Status';
 import { ago } from './work-index';
+
+type MainChecks = RpcOutput<'pipeline.baseline'>;
+
+/** Keep a run in progress when the checks popover closes and reopens. */
+export function useMainCheckFailure(projectId: string, baseline: MainChecks | null) {
+  const socket = useTransport();
+  const [running, setRunning] = useState(false);
+  const [failure, setFailure] = useState<unknown>(null);
+  if (baseline?.standing !== 'failing') return null;
+  const run = async () => {
+    setRunning(true);
+    setFailure(null);
+    try {
+      await socket.call('pipeline.tests', { op: 'run' }, projectId);
+    } catch (error) {
+      setFailure(error);
+    } finally {
+      setRunning(false);
+    }
+  };
+  return <>
+    <OwnerSurface variant="inline" className="w-full" projectId={projectId}
+      surface={{
+        code: 'baseline.failed',
+        highlights: [...(baseline.checkLabel ? [baseline.checkLabel] : []), ...(baseline.highlights ?? [])],
+        detail: baseline.detail ?? '',
+      }}
+      onRunAgain={running ? undefined : run} />
+    {failure != null && <OwnerSurface variant="inline" failure={failure} projectId={projectId} onRetry={run} />}
+  </>;
+}
 
 interface StatusCardProps {
   readonly projectId: string;
@@ -39,6 +72,7 @@ const BASELINE: Readonly<Record<'passing' | 'failing' | 'unknown', { readonly to
 export function StatusCard({ projectId, context, running, compacting, providers, route, onCompact, onDismiss }: StatusCardProps) {
   const work = useRailWork(projectId);
   const baseline = useLastReady(useView({ name: 'baseline', projectId }));
+  const failure = useMainCheckFailure(projectId, baseline);
   const provider = providers.find((each) => each.runner === route.runner);
   const labels = routeLabels(providers, route);
   const percent = context === null ? null : Math.min(100, Math.round((context.used / context.size) * 100));
@@ -87,7 +121,7 @@ export function StatusCard({ projectId, context, running, compacting, providers,
             </span>
           )}
         </Row>
-        <Row term="Baseline">
+        <Row term="Main branch checks">
           {baseline === null ? (
             <span className="text-muted-foreground">Loading…</span>
           ) : (
@@ -108,6 +142,7 @@ export function StatusCard({ projectId, context, running, compacting, providers,
         </Row>
           </dl>
         </div>
+        {failure && <div className="flex min-w-0 flex-col gap-2 px-4 pb-3">{failure}</div>}
       </BlockFrame>
     </section>
   );

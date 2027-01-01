@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { openWire, renderOnWire, unmountPages } from '../transport/fake-wire';
-import type { MilestoneId, SliceId } from '@relay-v3/contract';
+import { encodeSurfaceDetails, type MilestoneId, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
@@ -130,9 +130,10 @@ test('a read-only card follows its slice through the slot queue but offers no de
     expect(shown()).toEqual([expect.stringContaining(label), `Test · ${label}`]);
   }
 
-  const undecided = { milestones: [], slices: [{ ...running, hold: { code: 'needs_decision', reason: 'Review keeps failing', since: 1 } }] };
+  const undecided = { milestones: [], slices: [{ ...running, hold: { code: 'needs_decision', reason: encodeSurfaceDetails('Review keeps failing', 'Private log', ['Failed line']), since: 1 } }] };
   await archived.show('roadmapScope', undecided);
   expect(text()).toContain('Review keeps failing');
+  expect(text()).not.toMatch(/Private log|Failed line/);
   expect(all('button').map((each) => each.textContent)).toEqual(['Open slice']);
   unmountPages();
   const active = card(false);

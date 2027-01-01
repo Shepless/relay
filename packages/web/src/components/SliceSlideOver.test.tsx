@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { encodeSurfaceDetails } from '@relay-v3/contract';
 import { pendingLeadDraft, setPendingLeadDraft } from './lead-draft-handoff';
 import { pageRoot, unmountPages } from '../transport/fake-wire';
 import type { DispatchId, RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
@@ -181,14 +182,14 @@ test('a gate needs a note to send back, and each owner hold resolves through its
     ...held('no_model', 'No model is available for review', { code: 'no_model', workflowSlug: 'delivery', stepName: 'review', stepType: 'review', missingSlots: [{ runner: 'codex', model: 'gpt-5.5', reason: 'signed_out' }] }),
   }));
   expect(card('No model ready')?.textContent).toContain('gpt-5.5');
-  expect(hrefs()).toContain('#/p/p1/work?tab=board&settings=subscriptions');
+  expect(buttons()).toContain('Open Subscriptions');
   await screen.answer('pipeline.resolve', { ok: true });
   click('Resume');
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'slice', sliceId: SLICE }]);
   await screen.answer('pipeline.retry', { ok: true });
   await screen.show(detail({ ...held('no_reviewer', 'No reviewer outside the claude family for review', { code: 'no_reviewer', workflowSlug: 'delivery', stepName: 'review', builderFamily: 'claude', configuredCount: 2 }) }));
-  expect(card('Reviewer needed')?.textContent).toContain('Add a reviewer from another AI provider for an independent review.');
-  expect(hrefs()).toContain('#/p/p1/work?tab=board&settings=workflows');
+  expect(card('Reviewer needed')?.textContent).toContain('An independent reviewer is needed');
+  expect(buttons()).toContain('Edit workflow');
 });
 test('a stuck build shows findings instead of internal details and prepares a Lead draft', async () => {
   const screen = await open();
@@ -204,17 +205,22 @@ test('a stuck build shows findings instead of internal details and prepares a Le
   const draft = pendingLeadDraft('p1');
   setPendingLeadDraft('p1', null);
   for (const context of ['Gate cards', reason, ...findings]) expect(draft).toContain(context);
-  expect(screen.closed()).toBe(1);
-  expect(Array.from(card('Build stuck')!.querySelectorAll('li'), li => li.textContent)).toEqual(findings);
+  expect(window.location.hash).toBe('#/p/p1/lead');
+  for (const finding of findings) expect(stuck.textContent).toContain(finding);
   await screen.show(detail(held(summary.code, 'Build stuck', summary)));
+  expect(card('Build stuck')?.textContent).not.toContain(summary.lastError);
+  click('Technical details');
   expect(card('Build stuck')?.textContent).toContain(summary.lastError);
   expect(card('Build stuck')?.querySelector('ul')).toBeNull();
 });
 test('failure holds offer recovery through the control that moves it on; retrying announces the scheduled attempt', async () => {
   const screen = await open();
   const log = Array.from({ length: 20 }, (_, at) => `line ${at + 1}`).join('\n');
-  await screen.show(detail(held('check_did_not_run', 'The tests did not run', { code: 'check_did_not_run', stepName: 'test', lastError: log })));
-  expect(document.querySelector('pre[aria-label="Failure output"]')?.textContent).toBe(log.split('\n').slice(-12).join('\n'));
+  await screen.show(detail(held('check_did_not_run', 'The tests did not run', { code: 'check_did_not_run', stepName: 'test', lastError: encodeSurfaceDetails('Could not start checks', log, ['Error: no executable']) })));
+  expect(document.body.textContent).toContain('Error: no executable');
+  expect(document.body.textContent).not.toContain('line 1');
+  click('Technical details');
+  expect(document.body.textContent).toContain(log);
   expect(buttons()).toContain('Ask Lead to fix');
   click('Try again');
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'slice', sliceId: SLICE }]);
@@ -227,21 +233,22 @@ test('merge, quota, stopped and main check holds offer recovery for their cause'
   await screen.show(detail(held('merge_failed', 'Merge failed', { code: 'merge_failed', files: ['index.ts'], lastError: 'Conflict on line 4' })));
   const conflict = card('Merge conflict')!;
   expect(conflict.textContent).toContain('index.ts');
+  click('Technical details');
   expect(conflict.textContent).toContain('Conflict on line 4');
-  expect(Array.from(conflict.querySelectorAll('button'), b => b.textContent)).toEqual(['Ask Lead to resolve', 'Try again']);
+  expect(Array.from(conflict.querySelectorAll('button'), b => b.textContent)).toEqual(expect.arrayContaining(['Ask Lead to resolve', 'Try again']));
   await screen.show(detail(held('quota', 'Limit', { code: 'quota', runners: ['codex'], earliestResetAt: 1000 })));
   expect(document.body.textContent).toContain('Resumes automatically at ');
-  expect(hrefs().some(href => href?.includes('settings=workflows'))).toBe(true);
+  expect(buttons()).toContain('Edit workflow');
   click('Resume now');
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'slice', sliceId: SLICE }]);
   await screen.answer('pipeline.retry', { ok: true });
   await screen.show(detail(held('stopped', 'Stopped')));
-  expect(card('Stopped')?.textContent).toContain('You stopped this build.');
+  expect(card('Stopped')?.textContent).toContain('You stopped this build');
   expect(card('Stopped')?.querySelector('button')).toBeNull();
   expect(buttons().filter(label => ACTS.includes(label))).toEqual(['Put back', 'Retry']);
   await screen.show(detail(held('baseline_failing', 'Main failed')));
-  expect(document.body.textContent).toContain('Paused until checks on main pass again.');
-  expect(buttons()).toEqual(expect.arrayContaining(['Recheck now', 'Ask Lead to fix main']));
+  expect(document.body.textContent).toContain('Relay paused new merges until the main branch checks pass again.');
+  expect(buttons()).toEqual(expect.arrayContaining(['Recheck now', 'Ask Lead to fix']));
   click('View main checks');
   expect(window.location.hash).toBe('#/p/p1/work?panel=checks');
 });
@@ -257,7 +264,7 @@ test('sign-off approves only the displayed checks and refreshes a stale decision
     code: 'owner_requested', kind: 'checks_sign_off', destination,
     expectedHold: { runId: '22222222-2222-4222-8222-222222222222' as RunId, code: 'owner_requested', since: 1, revision, checkedTip: 'abc', destination, evidenceHash: 'hash' },
     checks: [
-      { ...row, checkId: 'z', text: 'Keep Sports; retain Live', status: 'failed', reason: 'Expected two filters, received none' },
+      { ...row, checkId: 'z', text: 'Keep Sports; retain Live', status: 'failed', reason: encodeSurfaceDetails('Expected two filters, received none', 'Detailed comparison', ['FAIL filters']) },
       { ...row, checkId: 'a', text: 'Compare snapshots', status: 'unruled' },
     ],
   });
@@ -269,6 +276,11 @@ test('sign-off approves only the displayed checks and refreshes a stale decision
   expect(rows.map(li => li.querySelector('strong')?.textContent)).toEqual(['Keep Sports; retain Live', 'Compare snapshots']);
   expect(rows[0]?.textContent).toContain('Failed');
   expect(rows[0]?.textContent).toContain('Expected two filters, received none');
+  expect(buttons()).toContain('Ask Lead to fix');
+  expect(review()?.textContent).toContain('FAIL filters');
+  expect(review()?.textContent).not.toContain('Detailed comparison');
+  click('Technical details');
+  expect(review()?.textContent).toContain('Detailed comparison');
   expect(rows[1]?.textContent).toContain('No rule');
   expect(review()?.textContent).toContain('milestone branch (M46 · guide). No pull request is opened yet.');
   expect(buttons().filter(label => label === 'Approve checks')).toHaveLength(1);
@@ -295,6 +307,36 @@ test('sign-off approves only the displayed checks and refreshes a stale decision
   expect(review()?.textContent).toContain('without a merge or pull request');
   click('Re-run checks');
   expect(screen.calls('pipeline.resolve').at(-1)).toMatchObject({ of: 'failure', settle: 'retry', expectedHold: expect.anything() });
+});
+test('failed commands show the matching saved output and prepare a Lead draft', async () => {
+  const screen = await open();
+  const output = 'game: npm test: exited 1, 2 passed, 1 failed\n' + 'noise\n'.repeat(20) + 'FAIL views/chats.test.ts';
+  await screen.show(detail({ evidence: [
+    { id: 4, checkId: null, kind: 'tests', result: 'failed', text: output, files: [], by: 'build', at: 16, current: true },
+  ] }));
+  tab('Checks');
+  const check = { command: 'npm test', phase: 'initial', durationMs: 3, classification: null, leaseWaitMs: null, cpuMs: null, peakRssMb: null, peakProcs: null };
+  await screen.answer('efficiency.sliceWaterfall', {
+    sliceId: SLICE, title: 'Gate cards', sliceKind: 'feature', state: 'active', hold: null, releaseId: null, runId: null,
+    runs: [], events: [], truncated: false,
+    summary: { deliveryMs: null, queueWaitMs: null, holdWaitMs: null, llmActiveMs: 0, checkDurationMs: 6, checkLeaseWaitMs: 0,
+      costUsd: null, reportedCostUsd: 0, estimatedCostUsd: 0, costSource: 'unknown', inputTokens: 0, outputTokens: 0,
+      cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, cacheHitRate: null },
+    steps: [{ dispatchId: 'd1', stepName: 'test', stepType: 'command', role: null, runner: null, model: null, effort: null,
+      state: 'done', outcome: 'failed', verdict: null, failureKind: 'tests_failed', costUsd: null, costSource: 'unknown',
+      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0,
+      activeMs: 0, waitMs: 0, createdAt: 1, endedAt: 2, attempt: 1, summary: encodeSurfaceDetails('Tests failed', undefined, ['FAIL views/chats.test.ts']),
+      checkRuns: [{ ...check, checkRunId: 1, outcome: 'passed' }, { ...check, checkRunId: 2, cwd: 'game', outcome: 'failed' }] }],
+  });
+  expect(buttons().filter(label => label === 'Ask Lead to fix')).toHaveLength(1);
+  const commands = document.querySelector('[aria-label="Project checks"]');
+  expect(commands?.textContent).toContain('FAIL views/chats.test.ts');
+  expect(commands?.textContent).not.toContain('noise');
+  click('Technical details');
+  expect(commands?.textContent).toContain(output);
+  click('Ask Lead to fix');
+  for (const word of ['Gate cards', 'npm test', 'game', 'FAIL views/chats.test.ts']) expect(pendingLeadDraft('p1')).toContain(word);
+  setPendingLeadDraft('p1', null);
 });
 test('drawer-line: Overview lists attached records and only own records can be detached', async () => {
   const screen = await open();

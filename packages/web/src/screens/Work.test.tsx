@@ -212,15 +212,18 @@ test('work-detail-pr-section: an overflow read follows selection and only refres
   await update('first');
   await update('second');
   expect(screen.calls('external.items').slice(first)).toHaveLength(4);
+  await screen.fail('external.items', 'Unavailable');
+  await click(button('Try again', byLabel('Pull request #13')));
+  expect(screen.calls('external.items').at(-1)).toEqual({ op: 'pull_status', prNumber: 13 });
   await screen.answer('external.items', { op: 'pull_status', prNumber: 13, status: null });
   await screen.answer('external.items', { op: 'pull_status', prNumber: 13, status: { ...status, conflictCertain: true, detail } }, first + 2);
   expect(section()).not.toContain('Missing page');
 
   await go(`#/p/p1/work?milestone=${M1}`);
   await click(railItem('Cutover'));
-  expect(screen.calls('external.items').slice(first + 4)).toEqual([{ op: 'pull_status', prNumber: 14 }, { op: 'pull_status', prNumber: 15 }]);
+  expect(screen.calls('external.items').slice(first + 5)).toEqual([{ op: 'pull_status', prNumber: 14 }, { op: 'pull_status', prNumber: 15 }]);
   await screen.answer('external.items', { op: 'pull_status', prNumber: 15, status: { ...status, conflictCertain: true, detail } });
-  await screen.answer('external.items', { op: 'pull_status', prNumber: 14, status: null }, first + 4);
+  await screen.answer('external.items', { op: 'pull_status', prNumber: 14, status: null }, first + 5);
   expect(byLabel('Pull request #14')).toBeNull();
   const milestone = byLabel('Pull request #15').textContent;
   for (const word of ['Checks failed', 'Changes requested', 'Conflict', 'Fix this link']) expect(milestone).toContain(word);
@@ -258,23 +261,26 @@ test.each([['desktop', false], ['phone at 390px', true]])('baseline-inbox-destin
   const screen = await render(inboxHref('p1', { kind: 'baseline' }), true);
   expect(dialog()).not.toBeNull();
   await screen.show('plan', PLAN);
-  await screen.show('baseline', { standing: 'failing', checkedAt: Date.now() - 2 * HOUR });
-  expect(dialog()?.textContent).toContain('failed when checked 2h ago');
-  // Run again runs the check on main, held while it runs, and says inline why it could not
-  await click(button('Run again'));
+  await screen.show('baseline', { standing: 'failing', checkedAt: Date.now() - 2 * HOUR,
+    checkLabel: 'Unit tests', highlights: ['FAIL totals.test.ts'], detail: 'Full test output' });
+  for (const word of ['Last checked 2h ago', 'Unit tests', 'FAIL totals.test.ts', 'Ask Lead to fix']) expect(dialog()?.textContent).toContain(word);
+  expect(dialog()?.textContent).not.toContain('Full test output');
+  await click(button('Technical details'));
+  expect(dialog()?.textContent).toContain('Full test output');
+  await click(button('Run checks again'));
   // the composer's one read for a missing check, then the run
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'run' }]);
-  expect(button('Running…').disabled).toBe(true);
+  expect(button('Run checks again').disabled).toBe(true);
   if (!phone) {
-    await press(button('Running…'), 'Escape');
+    await press(button('Run checks again'), 'Escape');
     expect(dialog()).toBeNull();
     expect(window.location.hash).toBe('#/p/p1/work');
     await click(button('Tests failing on main'));
-    expect(button('Running…').disabled).toBe(true);
+    expect(button('Run checks again').disabled).toBe(true);
   }
   await screen.fail('pipeline.tests', 'The project has no check command');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
-  expect(button('Run again').disabled).toBe(false);
+  expect(dialog()?.textContent).toContain('Something went wrong on Relay’s side.');
+  expect(button('Run checks again').disabled).toBe(false);
   if (phone) {
     const popped = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
     await act(async () => { window.history.back(); await popped; });

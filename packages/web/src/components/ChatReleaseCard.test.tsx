@@ -82,18 +82,17 @@ test('a live release follows preparation, approval, publishing, retry and shipme
   await act(async () => document.querySelector<HTMLElement>('details > summary')?.click());
   await show([release({ state: 'held', lastError: 'Check failed', steps: [{ name: 'verify', type: 'command', status: 'failed' }] })]);
   expect(text()).toContain('Verify, failed');
-  expect(buttons()).toEqual(['Patch', 'Minor', 'Major', 'Custom', 'Retry', 'Abort']);
-  // held: why, and Retry or Abort
+  expect(buttons()).toEqual(expect.arrayContaining(['Ask Lead to fix', 'Try again', 'Dismiss']));
   await show([release({ state: 'held', lastError: 'docker push refused', publishPhase: 'push' })]);
-  expect(document.querySelector('[role=alert]')?.textContent).toContain('Release failed: docker push refused');
+  expect(document.querySelector('[role=alert]')?.textContent).toContain('Release couldn’t be published');
   expect(text()).toContain('Push, failed');
-  await click('Retry');
+  await click('Try again');
   expect(actions.decide).toHaveBeenLastCalledWith('rel-1', 'retry', undefined);
   // past the point of no return (git tagged, images pushing) it can be retried but no longer dismissed
-  expect(buttons()).not.toContain('Abort');
+  expect(buttons()).not.toContain('Dismiss');
   await show([release({ state: 'held', lastError: 'docker build failed', publishPhase: 'build' })]);
   actions.decide.mockRejectedValueOnce(new Error('release is running'));
-  await click('Abort');
+  await click('Dismiss');
   expect(actions.decide).toHaveBeenLastCalledWith('rel-1', 'dismiss', undefined);
   // shipped after the card was posted: released, its commit, and a quiet way to the Releases screen
   await show([release({ state: 'released', releasedAt: CARD_AT + 1, commitId: 'abcdef1234567890' })]);
@@ -110,20 +109,20 @@ const item = (over: Partial<NonNullable<Release['publishPlan']>['items'][number]
 });
 const PLAN = (items: ReturnType<typeof item>[]): NonNullable<Release['publishPlan']> => ({ computedAt: CARD_AT, baseCommitId: null, headCommitId: 'abcdef1', items });
 const switches = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="switch"]'));
-test('a multi-image release shows its publish plan at the gate with companion toggles and Retry probe, a Verify phase while publishing, and shipped digests; a single-image one shows none of it', async () => {
+test('a multi-image release shows its publish plan at the gate with companion toggles and Check images again, a Verify phase while publishing, and shipped digests; a single-image one shows none of it', async () => {
   const { show, sent, answerLast } = mount({ cardAt: CARD_AT });
   const calls = () => sent.filter((message) => message.call?.name === 'release.decide').map((message) => message.call?.input);
   await show([release()]);
   const api = item({ id: 'api', label: 'API', image: 'acme/api', reason: 'unchanged', defaultReason: 'unchanged', locked: false, included: false, defaultIncluded: false, probeStatus: 'error', probeError: 'registry timed out', hasVerify: true });
   await show([release({ publishPlan: PLAN([item({}), api]) })]);
   expect(switches().map((each) => each.disabled)).toEqual([true, false]); // the primary is locked in
-  expect(text()).toContain('could not be checked for API: registry timed out');
+  expect(text()).toContain('Couldn’t verify container images');
   await act(async () => switches()[1]?.click());
   await answerLast('release.decide');
-  await click('Retry probe');
+  await click('Check images again');
   expect(calls()).toEqual([{ releaseId: 'rel-1', decision: 'set_images', imageOverrides: { api: true } }, { releaseId: 'rel-1', decision: 'reprobe' }]);
   await show([release({ imagesUnchecked: true })]);
-  await click('Reprobe');
+  await click('Check images');
   expect(calls().at(-1)).toEqual({ releaseId: 'rel-1', decision: 'reprobe' });
   const publishPlan = PLAN([item({}), { ...api, probeStatus: 'exists', probeError: null, unwatchedSources: ['db/readiness.py'] }]);
   await show([release({ state: 'running', publishPhase: 'verify', publishPlan })]);

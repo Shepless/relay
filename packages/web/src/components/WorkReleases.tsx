@@ -8,6 +8,7 @@ import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Button, ButtonGroup } from './relay/Button';
 import { Skeleton } from './relay/Extras';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Icon } from './relay/Icon';
 import { plainTitle } from './display-subject';
 import { ActionMenu } from './relay/Menu';
@@ -184,7 +185,7 @@ function ReleasesStateNotice({ error, onRetry, header, branch }: {
       {header?.(branch)}
       {error !== null ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-          <EmptyState tone="error" icon="circle-alert" title="Releases could not be read" description={error} action={<Button variant="primary" onClick={onRetry}>Try again</Button>} />
+          <OwnerSurface variant="banner" failure={error} onRetry={onRetry} />
         </div>
       ) : (
         <ReleasesPending />
@@ -260,7 +261,7 @@ function LoadedReleases({ projectId, header, branch, releases, rawTrain, request
       <>
         {header?.(branch)}
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-          <EmptyState size="page" icon="rocket" title="Nothing unreleased" description="Completed slices collect here once they land. Cut a release whenever the train is worth shipping; milestones don't have to finish first." />
+          <EmptyState size="page" icon="rocket" title="Nothing unreleased" description="Completed slices collect here once they land. Start a release whenever you’re ready, even before a milestone finishes." />
         </div>
       </>
     );
@@ -369,7 +370,7 @@ function DesktopReleaseDetail({ projectId, rail, release, slices, count, pulls, 
   const [tab, setTab] = useState('overview');
   const calls = useReleaseCalls(projectId, release, gate);
   const images = useImageDecisions(projectId, release, {
-    busy: calls.busy, error: calls.image ? calls.error : null, reprobing: calls.pending === 'reprobe', run: calls.run,
+    busy: calls.busy, error: calls.image ? calls.error : null, run: calls.run,
   });
   const notes = { save: calls.saveNotes, saving: calls.pending === 'notes', draft: calls.notesDraft, setDraft: calls.setNotesDraft };
   const handleTabChange = (next: string) => {
@@ -407,6 +408,8 @@ function DesktopReleaseDetail({ projectId, rail, release, slices, count, pulls, 
         pulls={pulls}
         phone={false}
         busy={calls.busy}
+        retry={calls.retry}
+        dismiss={() => calls.decide('dismiss')}
         notes={notes}
         version={versionOf(calls, latest)}
         images={images}
@@ -496,7 +499,7 @@ function MobileReleaseDetail({ projectId, backTo, release, slices, count, pulls,
   const [tab, setTab] = useState('overview');
   const calls = useReleaseCalls(projectId, release, gate);
   const images = useImageDecisions(projectId, release, {
-    busy: calls.busy, error: calls.image ? calls.error : null, reprobing: calls.pending === 'reprobe', run: calls.run,
+    busy: calls.busy, error: calls.image ? calls.error : null, run: calls.run,
   });
   const notes = { save: calls.saveNotes, saving: calls.pending === 'notes', draft: calls.notesDraft, setDraft: calls.setNotesDraft };
   const showFeedback = calls.draft !== null || (calls.error !== null && !calls.image && calls.action !== 'version');
@@ -524,6 +527,8 @@ function MobileReleaseDetail({ projectId, backTo, release, slices, count, pulls,
         pulls={pulls}
         phone
         busy={calls.busy}
+        retry={calls.retry}
+        dismiss={() => calls.decide('dismiss')}
         notes={notes}
         version={versionOf(calls, latest)}
         images={images}
@@ -581,7 +586,7 @@ function TrainFlatGroup({ train, blocked, onSelect }: {
 }) {
   const count = train.slices.length;
   const meta = blocked
-    ? 'Landed after the open release was cut'
+    ? 'Landed after the open release started'
     : trainGroups(train).map((group) => group.chip).join(' · ');
   return (
     <FlatGroup label="Next train" icon={blocked ? 'clock' : 'rocket'} count={count}>
@@ -742,7 +747,7 @@ type Calls = ReturnType<typeof useReleaseCalls>;
 
 const Failure = ({ message }: { readonly message: string }) => <p role="alert" className="small text-destructive">{message}</p>;
 
-const hasDecisions = (release: Release) => release.state === 'awaiting_gate' || release.state === 'held';
+const hasDecisions = (release: Release) => release.state === 'awaiting_gate';
 
 function MoreActions({ calls, size, drawer, version }: {
   readonly calls: Calls;
@@ -761,14 +766,12 @@ function MoreActions({ calls, size, drawer, version }: {
 
 function decisions(release: Release, size: 'sm' | 'md', stretch: boolean, calls: Calls, drawer: boolean) {
   if (!hasDecisions(release)) return null;
-  const { busy, decide, retry } = calls;
+  const { busy, decide } = calls;
   return (
     <ButtonGroup stretch={stretch} className={cn(drawer && 'w-full flex-row-reverse md:w-auto')}>
-      {release.state === 'held'
-        ? <Button variant="primary" icon="refresh-cw" size={size} disabled={busy} loading={calls.pending === 'retry'} onClick={retry}>Retry</Button>
-        : <Button className="min-w-0 max-md:px-2" variant="primary" icon="rocket" size={size} disabled={busy} loading={calls.pending === 'go'} onClick={() => decide('go')}>
-            <span className="truncate">{`Release ${release.version ?? 'it'}`}</span>
-          </Button>}
+      <Button className="min-w-0 max-md:px-2" variant="primary" icon="rocket" size={size} disabled={busy} loading={calls.pending === 'go'} onClick={() => decide('go')}>
+        <span className="truncate">{`Release ${release.version ?? 'it'}`}</span>
+      </Button>
       {awaitsOwner(release) && <Button className="max-md:px-3" size={size} disabled={busy || calls.draft !== null} onClick={() => calls.setDraft('')}>Not yet</Button>}
       {!pastPublishPoint(release) && <MoreActions calls={calls} size={size} drawer={drawer} version={release.version} />}
     </ButtonGroup>

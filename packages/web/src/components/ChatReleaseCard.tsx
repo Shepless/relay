@@ -14,7 +14,7 @@ import { Icon } from './relay/Icon';
 import { ReleasePublishPlan } from './ReleasePublishPlan';
 import { ReleaseVersionPicker } from './ReleaseVersionPicker';
 import { WorkTypeLabel } from './relay/Status';
-import { NoteForm, ReleaseStatus, releaseStatusOf, ReleaseNotices, StepElapsed, isPublishStep, latestShipped, milestoneName, pastPublishPoint, stepTrackOf, useReleaseAction, versionEditable, type Release } from './release-parts';
+import { NoteForm, ReleaseFailure, ReleaseStatus, releaseStatusOf, ReleaseNotices, StepElapsed, isPublishStep, latestShipped, milestoneName, pastPublishPoint, stepTrackOf, useReleaseAction, versionEditable, type Release } from './release-parts';
 
 /**
  * A release in Lead Chat: a milestone's or a train's. Given the project's release actions it follows the `releases` view itself, so it
@@ -181,23 +181,33 @@ function OpenRelease({ release, latest, actions, draftStore }: { readonly releas
     >
       <Progress release={release} stage={stage} />
       <span className="caption truncate text-muted-foreground">{plainTitle(milestoneName(release))}</span>
-      <ReleaseCaption release={release} stage={stage} />
+      {failed
+        ? <HeldRelease release={release} actions={actions} />
+        : <ReleaseCaption release={release} stage={stage} />}
       <Notes key={`notes-${release.state}`} notes={release.notes} preview={release.state === 'awaiting_gate' && !release.notYet} />
       <ReleasePublishPlan projectId={actions.projectId} release={release} />
       {versionEditable(release) && <VersionEditor release={release} latest={latest} actions={actions} />}
-      {!releasing && <GateActions key={release.state} release={release} actions={actions} draftStore={draftStore} />}
+      {release.state === 'awaiting_gate' && <GateActions key={release.state} release={release} actions={actions} draftStore={draftStore} />}
     </InlineCard>
   );
 }
 
 type ProgressProps = { readonly release: Release; readonly stage: Stage };
 
+function HeldRelease({ release, actions }: { release: Release; actions: ReleaseActions }) {
+  const { busy, error, run } = useReleaseAction();
+  const decide = (decision: 'retry' | 'dismiss') => run(() => actions.decide(release.releaseId, decision, undefined));
+  return <>
+    <ReleaseFailure projectId={actions.projectId} release={release} busy={busy} retry={() => decide('retry')} dismiss={() => decide('dismiss')} />
+    <CardError error={error} />
+  </>;
+}
+
 function ReleaseCaption({ release, stage }: ProgressProps) {
-  if (release.state === 'held' || release.notYet) {
-    const failed = release.state === 'held';
+  if (release.notYet) {
     return (
-      <div role={failed ? 'alert' : 'status'} className={failed ? 'flex gap-2 rounded-md bg-destructive/10 p-2 text-destructive' : 'flex gap-2 rounded-md bg-warning/10 p-2 text-warning'}>
-        <Icon name={failed ? 'triangle-alert' : 'clock'} />
+      <div role="status" className="flex gap-2 rounded-md bg-warning/10 p-2 text-warning">
+        <Icon name="clock" />
         <ReleaseNotices release={release} />
       </div>
     );
@@ -265,23 +275,18 @@ function GateActions({ release, actions, draftStore }: { readonly release: Relea
   const releaseKey = `release:${actions.projectId}:${release.releaseId}`;
   const getDraft = useCallback(() => store.getReleaseDraft(releaseKey), [store, releaseKey]);
   const draft = useSyncExternalStore(store.subscribe, getDraft);
-  const atGate = release.state === 'awaiting_gate';
   useEffect(() => {
-    if (!atGate || release.notYet) store.clearReleaseDraft(releaseKey);
-  }, [atGate, release.notYet, store, releaseKey]);
+    if (release.notYet) store.clearReleaseDraft(releaseKey);
+  }, [release.notYet, store, releaseKey]);
   const clearDraft = () => store.clearReleaseDraft(releaseKey);
-  const decide = (decision: 'go' | 'notYet' | 'dismiss' | 'retry', note = '') => void run(() => actions.decide(release.releaseId, decision, note === '' ? undefined : note));
+  const decide = (decision: 'go' | 'notYet' | 'dismiss', note = '') => void run(() => actions.decide(release.releaseId, decision, note === '' ? undefined : note));
   return (
     <>
       <CardActions>
-        {atGate ? (
-          <Button variant="primary" size="sm" icon="rocket" loading={busy} onClick={() => { clearDraft(); decide('go'); }}>
-            Publish
-          </Button>
-        ) : (
-          <Button variant="primary" size="sm" icon="rotate-ccw" disabled={busy} onClick={() => { clearDraft(); decide('retry'); }}>Retry</Button>
-        )}
-        {atGate && !release.notYet && <Button size="sm" disabled={busy || draft.asking} onClick={() => store.setReleaseDraft(releaseKey, { asking: true, note: draft.note })}>Not yet</Button>}
+        <Button variant="primary" size="sm" icon="rocket" loading={busy} onClick={() => { clearDraft(); decide('go'); }}>
+          Publish
+        </Button>
+        {!release.notYet && <Button size="sm" disabled={busy || draft.asking} onClick={() => store.setReleaseDraft(releaseKey, { asking: true, note: draft.note })}>Not yet</Button>}
         {!pastPublishPoint(release) && <Button size="sm" variant="ghost" className="text-destructive" disabled={busy} onClick={() => { clearDraft(); decide('dismiss'); }}>Abort</Button>}
       </CardActions>
       {draft.asking && (

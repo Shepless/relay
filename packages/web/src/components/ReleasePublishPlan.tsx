@@ -1,19 +1,19 @@
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { useTransport } from '../transport/react';
 import { unwatchedSourcesWarning } from './unwatched-sources-warning';
 import { Badge } from './relay/Badge';
-import { Button } from './relay/Button';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Switch } from './relay/Form';
 import { Icon } from './relay/Icon';
 import { CopyButton } from './CodeBlock';
-import { runReleaseAction, type Release, type ReleaseActionState } from './release-parts';
+import { pastPublishPoint, useReleaseAction, type Release, type ReleaseActionState } from './release-parts';
 
 /**
  * The images a release pushes, in the one place both the Releases screen and Lead Chat's release card show them: before
  * the push, the plan the gate computed (the primary image locked in, each companion the owner may toggle, a registry
  * probe that failed with its retry), each image already pushed by a publish still in flight showing its digest; once shipped,
  * what was pushed with its digest and what was left out and why. A release whose plan was dropped (a recipe saved or reset
- * since) shows a `Reprobe` in its place. A release with no companion images has none of these, so it renders nothing.
+ * since) offers to check images again in its place. A release with no companion images has none of these, so it renders nothing.
  */
 
 type Plan = NonNullable<Release['publishPlan']>;
@@ -33,7 +33,7 @@ const shortDigest = (digest: string): string => digest.slice(digest.indexOf('@')
 
 /** The owner may still change the plan until the release has reached git. */
 const editableAt = (release: Release): boolean =>
-  (release.state === 'awaiting_gate' || release.state === 'held') && release.publishPhase !== 'git' && release.publishPhase !== 'push';
+  (release.state === 'awaiting_gate' || release.state === 'held') && !pastPublishPoint(release);
 
 /** Whether `ReleasePublishPlan` has anything to show, so a caller can skip the row that would hold it. */
 export const hasPublishImages = (release: Release): boolean =>
@@ -42,10 +42,10 @@ export const hasPublishImages = (release: Release): boolean =>
     : (release.publishPlan?.items.length ?? 0) > 0 || (release.publishedImages?.length ?? 0) > 0 || release.imagesUnchecked === true;
 
 export function ReleasePublishPlan({ projectId, release }: { readonly projectId: string; readonly release: Release }) {
-  const [state, setState] = useState<ReleaseActionState & { reprobing: boolean }>({ busy: false, error: null, reprobing: false });
+  const state = useReleaseAction();
   const actions = useImageDecisions(projectId, release, {
     ...state,
-    run: (decision, call) => runReleaseAction(call, (result) => setState({ ...result, reprobing: result.busy && decision === 'reprobe' })),
+    run: (_decision, call) => state.run(call),
   });
   return (
     <>
@@ -69,25 +69,23 @@ export function PublishImages({ release, actions }: { readonly release: Release;
 type ImageDecision = { readonly decision: 'set_images'; readonly imageOverrides: Readonly<Record<string, boolean>> } | { readonly decision: 'reprobe' };
 
 interface ImageActionState extends ReleaseActionState {
-  readonly reprobing: boolean;
   readonly run: (decision: ImageDecision['decision'], call: () => Promise<unknown>) => void;
 }
 
 /** The owner's decisions about a release's images (`release.decide`), with whether one is in flight and why it failed. */
 export function useImageDecisions(projectId: string, release: Release, action: ImageActionState) {
   const socket = useTransport();
-  const { busy, error, reprobing, run } = action;
+  const { busy, error, run } = action;
   const decide = (input: ImageDecision) =>
     run(input.decision, () => socket.call('release.decide', { releaseId: release.releaseId, ...input }, projectId));
-  return { busy, error, reprobing, decide };
+  return { busy, error, decide };
 }
 
-function ImageWarning({ message, children }: { readonly message: string; readonly children?: ReactNode }) {
+function ImageWarning({ message }: { readonly message: string }) {
   return (
     <div role="alert" className="flex min-w-0 items-start gap-2">
       <Icon name="triangle-alert" size={14} className="mt-0.5 text-warning" />
       <span className="small min-w-0 flex-1 text-muted-foreground [overflow-wrap:anywhere]">{message}</span>
-      {children}
     </div>
   );
 }
@@ -116,9 +114,8 @@ function UncheckedImages({ actions }: { readonly actions: ImageActions }) {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <h4 className="small text-muted-foreground">Images to publish</h4>
-      <ImageWarning message="The deployment changed, so the images this release pushes have not been checked. Reprobe it before releasing.">
-        <Button size="sm" icon="refresh-cw" loading={actions.reprobing} disabled={busy} onClick={() => decide({ decision: 'reprobe' })}>Reprobe</Button>
-      </ImageWarning>
+      <OwnerSurface variant="inline" surface={{ code: 'problem.release_probe_required' }}
+        onRetry={busy ? undefined : () => decide({ decision: 'reprobe' })} />
     </div>
   );
 }
@@ -132,9 +129,14 @@ function PlannedImages({ actions, release, plan, pushed }: { readonly actions: I
     <div className="flex min-w-0 flex-col gap-2">
       <h4 className="small text-muted-foreground">Images to publish</h4>
       {failed.length > 0 && (
-        <ImageWarning message={`The registry could not be checked for ${failed.map((item) => item.label).join(', ')}${failed[0]?.probeError ? `: ${failed[0].probeError}` : ''}. Retry it before releasing.`}>
-          {editable && <Button size="sm" icon="refresh-cw" loading={actions.reprobing} disabled={busy} onClick={() => decide({ decision: 'reprobe' })}>Retry probe</Button>}
-        </ImageWarning>
+        <OwnerSurface variant="inline"
+          surface={{
+            code: 'release.probe_failed',
+            highlights: failed.map(item => item.label),
+            detail: failed.map(item => [item.label, item.probeError].filter(Boolean).join(': ')).join('\n'),
+          }}
+          onRetry={editable && !busy ? () => decide({ decision: 'reprobe' }) : undefined}
+        />
       )}
       <ul aria-label="Images to publish" className="flex min-w-0 flex-col gap-1.5">
         {plan.items.map((item) => (

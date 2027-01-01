@@ -14,6 +14,7 @@ import { NewWorkMenu, WorktreesEntry } from '../components/worktrees/WorktreeEnt
 import { WorktreesPage } from '../components/worktrees/WorktreesPage';
 import { PullsEntry, PullsPage } from '../components/work-pulls/PullsPage';
 import { MasterDetail, Rail, Sheet } from '../components/relay/Templates';
+import { useMainCheckFailure } from '../components/StatusCard';
 import { SliceDetailPage } from '../components/SliceSlideOver';
 import { ticketOfParams } from '../components/TicketLink';
 import { ago, indexOf, sliceDetailOf, type Plan } from '../components/work-index';
@@ -394,7 +395,13 @@ function MainTests({ projectId, ...panel }: ChecksPanelProps & { readonly projec
   const baseline = useLastReady(entry);
   const standing = baseline?.standing;
   const checked = baseline?.checkedAt == null ? null : ago(baseline.checkedAt);
-  if (entry.status !== 'error' && standing === 'failing') return <FailingMain projectId={projectId} checked={checked} {...panel} />;
+  const failure = useMainCheckFailure(projectId, baseline);
+  if (entry.status !== 'error' && failure) return (
+    <ChecksPanel {...panel} failing>
+      {checked && <p>Last checked {checked}</p>}
+      {failure}
+    </ChecksPanel>
+  );
   const passing = checked === null ? 'Main passing' : `Main passing · checked ${checked}`;
   if (!panel.open) {
     if (standing !== 'passing') return null;
@@ -421,25 +428,5 @@ function ChecksPanel({ phone, open, onOpenChange, failing, children }: ChecksPan
       </PopoverTrigger>
       <PopoverContent aria-label="Main checks" align="end" className="flex w-72 flex-col items-start gap-3">{children}</PopoverContent>
     </Popover>
-  );
-}
-
-/** Failing tests on main: when they were checked, and `Run again`, which runs the check on main; the `baseline` view then shows how it stands. */
-function FailingMain({ projectId, checked, ...panel }: ChecksPanelProps & { readonly projectId: string; readonly checked: string | null }) {
-  const socket = useTransport();
-  const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const runAgain = async () => {
-    setRunning(true);
-    setError(null);
-    await socket.call('pipeline.tests', { op: 'run' }, projectId).catch((failure: unknown) => setError(messageOf(failure)));
-    setRunning(false);
-  };
-  return (
-    <ChecksPanel {...panel} failing>
-      <p>{checked === null ? 'The tests on main are failing.' : `The tests on main failed when checked ${checked}.`} Slices wait until they pass.</p>
-      {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
-      <Button size="sm" disabled={running} onClick={() => void runAgain()}>{running ? 'Running…' : 'Run again'}</Button>
-    </ChecksPanel>
   );
 }

@@ -1,7 +1,7 @@
 import { messageOf } from '../transport/error';
 import { Textarea } from './relay/Form';
-import { isDone, isInFlight, readPlan, sliceStatusOf, type RpcOutput, type SliceId } from '@relay-v3/contract';
-import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
+import { parseSurfaceDetails, renderSurface, isDone, isInFlight, readPlan, sliceStatusOf, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { useTransport, useView } from '../transport/react';
 import { plainTitle } from './display-subject';
 import { cn } from '../ui/cn';
@@ -16,7 +16,7 @@ import { Sheet } from './relay/Templates';
 import { Button } from './relay/Button';
 import type { ChatCard } from './chat-text';
 import { CardActions, CardError, CardStatus, chatSurface, InlineCard, useCardAction } from './InlineCard';
-import { FailureTail, PlanSections } from './SliceTabs';
+import { PlanSections } from './SliceTabs';
 
 type SliceCardData = Extract<ChatCard, { type: 'slice' }>;
 
@@ -152,11 +152,11 @@ function SliceProgress({ slice, status, projectId, readOnly }: {
 }) {
   if (status.kind === 'waiting_owner' && (status.code === 'needs_decision' || status.code === 'escalation_exhausted')) {
     if (projectId && !readOnly) return <ChatHold key={`${status.code}:${status.reason}`} projectId={projectId} slice={slice} code={status.code} reason={status.reason} />;
-    return status.code === 'needs_decision' ? <p>{plainTitle(status.reason)}</p> : null;
+    return status.code === 'needs_decision' ? <p>{plainTitle(parseSurfaceDetails(status.reason).sentence)}</p> : null;
   }
   return <>
-    {'reason' in status && !isSignoffHold(status) && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(status.reason)}</p>}
-    {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
+    {'reason' in status && !isSignoffHold(status) && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(parseSurfaceDetails(status.reason).sentence)}</p>}
+    {slice.outcome && <p className="text-muted-foreground">{plainTitle(parseSurfaceDetails(slice.outcome).sentence)}</p>}
     <LiveTrack slice={slice} projectId={projectId} status={status} />
   </>;
 }
@@ -212,20 +212,21 @@ function Findings({ items }: { items: readonly string[] }) {
   return <ul className="max-h-48 list-disc overflow-y-auto pl-5">{items.map((finding, at) => <li key={at}>{finding}</li>)}</ul>;
 }
 
-export function StuckBuild({ projectId, title, reason, detail, onClose, busy }: {
-  projectId: string; title: string; reason: string; detail: HoldDetail; onClose?: () => void; busy?: boolean;
+export function StuckBuild({ projectId, title, reason, detail }: {
+  projectId: string; title: string; reason: string; detail: HoldDetail;
 }) {
   const stuck = detail?.code === 'escalation_exhausted' ? detail : null;
+  const { sentence, highlights, details } = parseSurfaceDetails(stuck?.lastError || reason);
   const findings = stuck?.findings;
-  const ask = () => {
-    onClose?.();
-    const evidence = findings?.length ? findings.map(item => `- ${item}`).join('\n') : stuck?.lastError;
-    enqueueLeadDraftHandoff(projectId, [`Please fix the stuck build “${plainTitle(title)}”.`, reason, evidence].filter(Boolean).join('\n'));
-  };
-  return <div className="space-y-2">
-    {findings?.length ? <Findings items={findings} /> : <FailureTail text={stuck?.lastError ?? ''} />}
-    <Button variant="primary" size="md" disabled={busy} onClick={ask}>Ask Lead to fix</Button>
-  </div>;
+  const surface = renderSurface({
+    code: 'hold.escalation_exhausted',
+    params: { step: stuck ? stepLabel(stuck.stepName) : 'current' },
+    highlights: findings?.length ? findings : highlights,
+    detail: findings?.length ? '' : details ?? sentence,
+  });
+  return <OwnerSurface projectId={projectId}
+    surface={{ ...surface, actions: surface.actions.filter(action => action.kind !== 'open_slice') }}
+    leadDraft={['Please fix the stuck build “' + plainTitle(title) + '”.', parseSurfaceDetails(reason).sentence, ...surface.highlights].join('\n')} />;
 }
 
 export function DecisionReply({ reason, detail, busy, resolve }: {
@@ -235,7 +236,8 @@ export function DecisionReply({ reason, detail, busy, resolve }: {
   const [reply, setReply] = useState('');
   const note = reply.trim();
   return <div className="min-w-0 space-y-2 wrap-anywhere">
-    <p>{plainTitle(decision?.summary.trim() || reason)}</p>
+    <OwnerSurface variant="inline" surface={{ ...renderSurface({ code: 'hold.needs_decision' }), actions: [] }} />
+    <p>{plainTitle(parseSurfaceDetails(decision?.summary.trim() || reason).sentence)}</p>
     {!!decision?.findings.length && <Findings items={decision.findings} />}
     <Textarea aria-label="Reply" rows={3} value={reply} disabled={busy} onChange={event => setReply(event.target.value)} />
     <CardActions>

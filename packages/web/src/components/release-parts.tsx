@@ -1,6 +1,7 @@
-import { splitDetails } from '@relay-v3/contract';
+import { parseSurfaceDetails, renderSurface } from '@relay-v3/contract';
 import type { RpcOutput } from '@relay-v3/contract';
-import { useState, type ComponentProps, type ReactNode } from 'react';
+import { useState, type ComponentProps } from 'react';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Textarea } from '../ui/textarea';
 import { messageOf } from '../transport/error';
@@ -74,20 +75,36 @@ export function milestoneName(release: Release): string {
   const code = shownMilestoneCode({ code: release.milestoneCode, title: release.milestoneTitle });
   return code === null ? release.milestoneTitle : `${code} · ${release.milestoneTitle}`;
 }
-/** What the summary must still say: the publish phase while it ships, why it failed, or that it is held back. */
-function noticesOf(release: Release): readonly ReactNode[] {
-  const phase = publishPhaseText(release);
-  return [
-    phase !== null && <p key="phase" className="text-muted-foreground"><span role="status">{phase}</span><StepElapsed release={release} /></p>,
-    release.state === 'held' && <p key="failed" className="text-destructive">{`Release failed: ${splitDetails(release.lastError?.trim() || 'no reason was recorded').sentence}`}</p>,
-    release.notYet && <p key="held" className="text-muted-foreground">{release.notYetNote === null ? 'Held back for now.' : `Held back: ${release.notYetNote}`}</p>,
-  ].filter((notice) => notice !== false);
+
+export function ReleaseFailure({ projectId, release, busy, retry, dismiss }: {
+  projectId: string; release: Release; busy: boolean; retry: () => void; dismiss: () => void;
+}) {
+  const publishing = release.publishPhase != null || release.steps.some(step => isPublishStep(step) && step.status === 'failed');
+  const { sentence, highlights, details } = parseSurfaceDetails(release.lastError ?? '');
+  const surface = renderSurface({
+    code: publishing ? 'release.publish_failed' : 'release.verify_failed',
+    highlights, detail: details ?? sentence,
+  });
+  const locked = pastPublishPoint(release);
+  const { nextStep: _nextStep, ...withoutHint } = surface;
+  return (
+    <OwnerSurface
+      variant="inline"
+      projectId={projectId}
+      surface={locked ? { ...withoutHint, actions: surface.actions.filter(action => action.kind !== 'dismiss') } : surface}
+      leadDraft={['Please fix release ' + (release.version ?? milestoneName(release)), surface.title, ...highlights].join('\n')}
+      onRetry={busy ? undefined : retry}
+      onDismiss={busy || locked ? undefined : dismiss}
+    />
+  );
 }
 
-export const hasReleaseNotice = (release: Release): boolean => noticesOf(release).length > 0;
-
 export function ReleaseNotices({ release }: { readonly release: Release }) {
-  return <>{noticesOf(release)}</>;
+  const phase = publishPhaseText(release);
+  return <>
+    {phase !== null && <p className="text-muted-foreground"><span role="status">{phase}</span><StepElapsed release={release} /></p>}
+    {release.notYet && <p className="text-muted-foreground">{release.notYetNote === null ? 'Held back for now.' : 'Held back: ' + release.notYetNote}</p>}
+  </>;
 }
 
 export interface ReleaseActionState {
