@@ -48,6 +48,7 @@ const slice = projectView('slice', { sliceId }, RPC_CATALOG['pipeline.slice'].ou
 const chats = projectView('chats', {}, RPC_CATALOG['chat.list'].output);
 /** `after`: only the one source it names, from where an earlier value's `more` left off; without it, the newest of every source. */
 const inbox = projectView('inbox', { after: optional(inboxCursor) }, projectInbox);
+/** Main-branch check standing and optional structured failure context, shared with `pipeline.baseline`. */
 const baseline = projectView('baseline', {}, RPC_CATALOG['pipeline.baseline'].output);
 const releases = projectView('releases', {}, RPC_CATALOG['release.list'].output);
 /** Pairing workspaces: every one being worked in, and the newest few finished. */

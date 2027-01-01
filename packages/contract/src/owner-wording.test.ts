@@ -8,8 +8,11 @@ import type { MergeActivity } from './pipeline';
 // An identifier leaking through looks like snake_case, a dotted name, a path, or an ID.
 // Relay's own insides, error codes, env vars and schema paths are just as foreign to the owner.
 const INTERNAL = new RegExp([
-  /[a-z]+_[a-z]+|[a-z]\.[a-z]+\(|\/home|[0-9a-f]{8}-|\bundefined\b|\bnull\b|\[object/.source,
-  /\b(lease|leases|dispatch|dispatched|engine|worktree|worktrees)\b|\b(ENOENT|EACCES)\b|\bRELAY_[A-Z0-9_]+|\$\./.source,
+  /[a-z]+_[a-z]+|[a-z]\.[a-z]+\(|\/(?:home|Users|var|tmp|etc|opt|srv|root|usr|bin)\b|[A-Za-z]:\\/.source,
+  /\b[0-9a-f]{40,}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|[0-9a-f]{8}-/.source,
+  /\bundefined\b|\bnull\b|\[object|[\r\n]/.source,
+  /\b(lease|leases|dispatch|dispatched|engine|worktree|worktrees|reprobe[sd]?|reprobing|baselines?|cut|saved models|committed work|subsystem owners?|relay-docker|human gate|escalations?)\b/.source,
+  /\b(ENOENT|EACCES)\b|\bRELAY_[A-Z0-9_]+|\$\./.source,
 ].join('|'), 'i');
 
 // Every exported *_LABELS map, found by name so a new one is scanned without being listed here.

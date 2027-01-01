@@ -184,7 +184,19 @@ export const PIPELINE_PROCEDURES = {
     ),
     object({ ok: boolean(), stale: optional(object({ hold: nullable(sliceHold), holdDetail: nullable(holdDetail) })) }),
   ),
-  'pipeline.baseline': procedure(none, object({ standing, checkedAt: nullable(timestamp) })),
+  'pipeline.baseline': procedure(
+    none,
+    object({
+      standing,
+      checkedAt: nullable(timestamp),
+      /** Optional label for the failing check (for example, "Tests"). */
+      checkLabel: optional(nullable(string())),
+      /** Optional extracted failure highlight lines for compact display. */
+      highlights: optional(array(string())),
+      /** Optional raw technical details for the collapsed details view. */
+      detail: optional(nullable(string())),
+    }),
+  ),
   /** One slice as it is being built: why it is held, its workflow and steps, checks, evidence, revisions and ticked tasks, and a window of its events (`before` an event's time). */
   'pipeline.slice': procedure(
     object({ sliceId, ...page }),

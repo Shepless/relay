@@ -1,0 +1,22 @@
+export { encodeSurfaceDetails, parseSurfaceDetails } from './format';
+export {
+  AUDIT_REASONS,
+  PROBLEM_REASONS,
+  problemToSurfaceCode,
+  renderedSurfaceSchema,
+  renderSurface,
+  SURFACE_ACTION_KINDS,
+  SURFACE_CODES,
+  SURFACE_TONES,
+  surfaceRefSchema,
+  SURFACES,
+  type AuditReason,
+  type ProblemReason,
+  type RenderedSurface,
+  type SurfaceAction,
+  type SurfaceActionKind,
+  type SurfaceCode,
+  type SurfaceParams,
+  type SurfaceRef,
+  type SurfaceTone,
+} from './registry';
