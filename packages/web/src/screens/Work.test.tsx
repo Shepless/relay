@@ -112,6 +112,17 @@ const pullRow = (number: number) => ({
   ownership: 'none', ownedBy: null, local: false, blocked: null, blockedReason: null,
 } as const);
 
+test('the desktop Worktrees rail item tracks open worktrees and opens the list', async () => {
+  const screen = await render();
+  const workspace = { sessionId: id(201), title: 'Update sign-in', state: 'working', branch: 'pair/sign-in', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, discardedAt: null };
+  await screen.show('worktrees', { workspaces: [workspace] });
+  expect(railItem('Worktrees').textContent).toContain('1 open');
+  await screen.show('worktrees', { workspaces: [{ ...workspace, state: 'discarded', discardedAt: 2 }] });
+  expect(railItem('Worktrees').textContent).toContain('None open');
+  await click(railItem('Worktrees'));
+  expect(window.location.hash).toBe('#/p/p1/work?view=worktrees');
+});
+
 test('work-pulls-navigation: page through teammates, own once and return from linked work on a phone', async () => {
   vi.stubGlobal('matchMedia', PHONE);
   const hash = '#/p/p1/work?view=pulls';

@@ -1,6 +1,8 @@
 import type { SessionId } from '@relay-v3/contract';
 import { useState } from 'react';
 import { useLastReady, useView } from '../../transport/react';
+import { Icon } from '../relay/Icon';
+import { RailItem } from '../relay/Templates';
 import { Button } from '../relay/Button';
 import { Menu } from '../relay/Menu';
 import { FlatList, FlatListRow, StatusRow } from '../relay/Panel';
@@ -14,14 +16,33 @@ function useOpenCount(projectId: string): number | null {
   return listing === null ? null : listing.workspaces.filter((each) => workspaceStateOf(each) === 'working').length;
 }
 
-/** Above the milestone list: `Worktrees`, opening their own page. */
-export function WorktreesEntry({ projectId, onClick }: { readonly projectId: string; readonly onClick: () => void }) {
+interface EntryProps {
+  readonly projectId: string;
+  readonly onClick: () => void;
+}
+
+function WorktreesBadge({ projectId }: { readonly projectId: string }) {
   const open = useOpenCount(projectId);
   const word = open === null ? 'Loading' : open === 0 ? 'None open' : `${open} open`;
+  return <WorkStatus tone={open ? 'building' : 'planned'} word={word} />;
+}
+
+export function WorktreesRailItem({ projectId, onClick }: EntryProps) {
+  return (
+    <RailItem selected={false} onClick={onClick}>
+      <span className="flex min-w-0 flex-1 flex-col gap-1.5 rounded-md p-1">
+        <span className="flex items-center gap-2"><Icon name="git-branch" size={14} className="text-muted-foreground" /><span className="label min-w-0 flex-1 truncate">Worktrees</span></span>
+        <WorktreesBadge projectId={projectId} />
+      </span>
+    </RailItem>
+  );
+}
+
+export function WorktreesEntry({ projectId, onClick }: EntryProps) {
   return (
     <FlatList aria-label="Worktrees" className="border-b border-hairline">
       <FlatListRow>
-        <StatusRow icon="git-branch" title="Worktrees" badge={<WorkStatus tone={open ? 'building' : 'planned'} word={word} />} onClick={onClick} />
+        <StatusRow icon="git-branch" title="Worktrees" badge={<WorktreesBadge projectId={projectId} />} onClick={onClick} />
       </FlatListRow>
     </FlatList>
   );

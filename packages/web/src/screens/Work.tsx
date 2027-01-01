@@ -277,6 +277,7 @@ function ProjectRoadmapShell({ projectId, phone, checks, plan, pending, filter, 
       onDrill={(milestoneId) => navigate(projectHref(projectId, 'work', { milestone: milestoneId }))}
       {...(fromPulls ? pullsBack(projectId) : { backTo: projectHref(projectId, 'work') })}
       quick={quick}
+      onWorktrees={worktrees.list}
       onPulls={pulls.list}
       lead={<><QuickTaskEntry projectId={projectId} onClick={quick.onPick} /><WorktreesEntry projectId={projectId} onClick={worktrees.list} /><PullsEntry onClick={pulls.list} /></>}
     />
