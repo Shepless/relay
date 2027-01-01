@@ -189,6 +189,24 @@ test('a running preview whose source moved on offers inline Update in the header
   expect(find('header').textContent).not.toContain('Update');
   act(() => screen.root.unmount());
 });
+test('a rejected workspace start opens the workspace log from the toast without navigating', async () => {
+  const route = `#/p/p-a/work?worktree=${SESSION}`;
+  window.history.replaceState(null, '', route);
+  const screen = renderPreview(false, SESSION as SessionId);
+  screen.show(web('stopped'), 1);
+  const start = screen.calls('preview.control').at(-1);
+  expect(start?.call?.input).toMatchObject({ action: 'start', sessionId: SESSION });
+  await act(async () => screen.say({
+    type: 'rpc.error', callId: start?.callId,
+    error: { code: 'invalid', message: 'That folder can’t be used', reason: 'preview_folder_unusable', params: { folder: 'missing' } },
+  }));
+  click(within(find('[data-variant="toast"]'), 'Open logs'));
+  expect(window.location.hash).toBe(route);
+  expect(screen.sent.findLast(message => message.type === 'stream.sub')?.stream)
+    .toEqual({ name: 'previewLog', projectId: 'p-a', sessionId: SESSION });
+  act(() => screen.root.unmount());
+});
+
 test('failed previews offer recovery and keep command output under technical details', async () => {
   const screen = renderPreview(true);
   screen.show(web('failed', { lastExitCode: 2, lastError: 'boom' }), 1);

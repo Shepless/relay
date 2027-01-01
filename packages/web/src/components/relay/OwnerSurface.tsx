@@ -97,6 +97,14 @@ function defaultLeadDraft(surface?: Pick<RenderedSurface, 'title' | 'body' | 'hi
 const alwaysReady = () => true;
 const hasProject = (_action: SurfaceAction, options: UseSurfaceActionOptions) => options.projectId !== undefined;
 
+function logHandler(options: UseSurfaceActionOptions, scope: ReturnType<typeof useAgentScope>) {
+  if (options.onOpenLogs) return options.onOpenLogs;
+  if (scope.kind === 'project' && options.projectId !== undefined) {
+    return () => navigateProject(options, 'preview', { sheet: 'logs' });
+  }
+  return undefined;
+}
+
 const ACTION_READY: Readonly<Record<SurfaceActionKind, (action: SurfaceAction, options: UseSurfaceActionOptions, scope: ReturnType<typeof useAgentScope>) => boolean>> = {
   open_subscriptions: alwaysReady,
   edit_workflow: alwaysReady,
@@ -108,7 +116,7 @@ const ACTION_READY: Readonly<Record<SurfaceActionKind, (action: SurfaceAction, o
   open_playbook: hasProject,
   open_checks: hasProject,
   open_preview: hasProject,
-  open_logs: hasProject,
+  open_logs: (_action, options, scope) => logHandler(options, scope) !== undefined,
   open_chat: hasProject,
   configure_preview: hasProject,
   retry: (_action, options) => options.onRetry !== undefined,
@@ -140,7 +148,7 @@ const ACTION_DISPATCH: Readonly<Record<SurfaceActionKind, (action: SurfaceAction
   open_playbook: (_action, { options }) => navigateProject(options, 'lead', { run: options.playbookId }),
   open_checks: (_action, { options }) => navigateProject(options, 'work', { panel: 'checks' }),
   open_preview: (_action, { options }) => navigateProject(options, 'preview', { target: options.previewTarget }),
-  open_logs: (_action, { options }) => options.onOpenLogs ? options.onOpenLogs() : navigateProject(options, 'preview', { sheet: 'logs' }),
+  open_logs: (_action, { options, scope }) => logHandler(options, scope)?.(),
   open_chat: (_action, { options }) => navigateProject(options, 'lead', { chat: options.chatId }),
   open_subscriptions: () => openSettings('subscriptions'),
   edit_workflow: () => openSettings('workflows'),

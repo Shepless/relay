@@ -237,3 +237,13 @@ test('an error banner with no project prop uses the surrounding workspace', () =
   expect(drafts).toEqual(['Fix the failing command']);
   expect(pendingLeadDraft('p1')).toBeNull();
 });
+
+test('a workspace without a log handler cannot offer project logs', () => {
+  renderOnWire(
+    <AgentScopeProvider kind="workspace" projectId="p1" sessionId={'00000000-0000-4000-8000-000000000201' as SessionId}
+      targetPath={undefined} draftToAgent={vi.fn()}>
+      <OwnerSurface projectId="p1" surface={{ code: 'preview.config_error' }} />
+    </AgentScopeProvider>,
+  );
+  expect(buttonNamed('Open logs')).toBeUndefined();
+});

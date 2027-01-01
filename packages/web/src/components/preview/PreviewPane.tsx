@@ -320,7 +320,7 @@ function PreviewScreen({ projectId, status, target, toolbar }: PreviewProps & { 
       {sent && <div role="status" className="small flex items-center justify-between px-3">Feedback sent to this workspace<IconButton size="sm" label="Dismiss confirmation" icon="x" onClick={() => setSent(false)} /></div>}
       <CanvasPage>
         <div className="relative flex h-full min-w-0 flex-col">
-          <NoticeToasts projectId={projectId} control={control} error={error} notice={notice} onDismissError={clearError} onDismissNotice={clearNotice} />
+          <NoticeToasts projectId={projectId} onOpenLogs={tools.onLogs} control={control} error={error} notice={notice} onDismissError={clearError} onDismissNotice={clearNotice} />
           <div className="min-h-0 min-w-0 flex-1">
             <Canvas {...tools} onSent={onSent} projectId={projectId} mode={mode} frame={frame} logKey={logKey} frameKey={pageKey} annotate={feedback} fullscreenStage={fullscreenStage} />
           </div>
@@ -365,12 +365,12 @@ function WorkspaceHeader({ tools, toolbar, route }: { readonly tools: Tools; rea
 }
 
 /** Transient control error and `?target=` notice, floated in the corner so the canvas never shifts. */
-function NoticeToasts({ projectId, control, error, notice, onDismissError, onDismissNotice }: { readonly projectId: string; readonly control: Tools['control']; readonly error: ReturnType<typeof usePreviewControl>['error']; readonly notice: string | null; readonly onDismissError: () => void; readonly onDismissNotice: () => void }) {
+function NoticeToasts({ projectId, onOpenLogs, control, error, notice, onDismissError, onDismissNotice }: { readonly projectId: string; readonly onOpenLogs: Tools['onLogs']; readonly control: Tools['control']; readonly error: ReturnType<typeof usePreviewControl>['error']; readonly notice: string | null; readonly onDismissError: () => void; readonly onDismissNotice: () => void }) {
   if (error === null && notice === null) return null;
   return (
     <div className="pointer-events-none absolute top-3 right-3 left-3 z-20 flex flex-col items-end gap-2 md:left-auto md:w-80">
       {error && <OwnerSurface variant="toast" projectId={projectId} surface={error.surface}
-        onRetry={() => control(error.input)} onDismiss={onDismissError} />}
+        onOpenLogs={onOpenLogs} onRetry={() => control(error.input)} onDismiss={onDismissError} />}
       {notice !== null ? (
         <div role="status" className="small pointer-events-auto flex w-full items-start gap-2.5 rounded-lg border border-raised-edge bg-card/95 py-2 pr-1.5 pl-3 text-foreground shadow-glass backdrop-blur-md">
           <Icon name="circle-alert" size={16} className="mt-0.5 shrink-0 text-info" />
