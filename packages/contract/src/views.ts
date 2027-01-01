@@ -1,3 +1,4 @@
+import { previewSlot } from './rpc/preview';
 import { GITHUB_CHECKS, GITHUB_DECISIONS } from './github-external';
 import { RPC_CATALOG } from './rpc/catalog';
 import { globalInbox, inboxCursor, projectInbox } from './rpc/inbox';
@@ -203,7 +204,7 @@ const quickTask = object({
 /** Every unfinished standalone task and the 50 newest finished ones, most recently updated first. */
 const quickTasks = projectView('quickTasks', {}, object({ tasks: array(quickTask) }));
 /** Served by the server's preview manager, yet scoped by project: each project's preview runs on its own. */
-const preview = projectView('preview', {}, RPC_CATALOG['preview.status'].output);
+const preview = projectView('preview', previewSlot, RPC_CATALOG['preview.status'].output);
 /** Served from `global.db` by the server, scoped by project: the workflows in effect for it (global defaults and its overrides). */
 const projectWorkflows = projectView('projectWorkflows', {}, RPC_CATALOG['global.workflows.list'].output);
 

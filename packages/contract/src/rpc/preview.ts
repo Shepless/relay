@@ -2,6 +2,8 @@ import { previewAdapterKind, previewCapabilities, previewConfig, previewSurface,
 import { array, boolean, branded, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
 import { count, done, limit, name, none, procedure, sessionId, timestamp } from './common';
 
+/** Omit the session for the main project preview. */
+export const previewSlot = { sessionId: optional(sessionId) };
 const runState = oneOf(['stopped', 'starting', 'running', 'failed']);
 /**
  * A branch checked out in one of the project's worktree folders; `branch` is null for a detached checkout. A slice's
@@ -64,10 +66,11 @@ const pin = object({
   rect: object({ x: rectNumber, y: rectNumber, width: rectNumber, height: rectNumber }),
 });
 
-/** The owner's own annotation of a web page (callouts over a screenshot) or of a console preview's output (a line range), sent to Lead. */
+/** The owner's own annotation of a web page (callouts over a screenshot) or of a console preview's output (a line range), sent to the workspace chat or Lead. */
 const annotation = discriminated(
   'kind',
   object({
+    ...previewSlot,
     kind: literal('web'),
     route: string(),
     viewport: object({ width: pageSize, height: pageSize }),
@@ -81,6 +84,7 @@ const annotation = discriminated(
     screenshotDataUrl: optional(screenshotDataUrl),
   }),
   object({
+    ...previewSlot,
     kind: literal('console'),
     fromLine: number({ integer: true, min: 1 }),
     toLine: number({ integer: true, min: 1 }),
@@ -100,7 +104,7 @@ const previewBrowser = object({ state: oneOf(['unavailable', 'closed', 'launchin
 /** The running product preview: its state, surface, services, logs and saved configuration. */
 export const PREVIEW_PROCEDURES = {
   'preview.status': procedure(
-    none,
+    object(previewSlot),
     object({
       state: runState,
       /** How the preview is shown, and what its adapter can do. */
@@ -132,24 +136,24 @@ export const PREVIEW_PROCEDURES = {
       browser: optional(previewBrowser),
     }),
   ),
-  'preview.logs': procedure(object({ service: optional(name), lines: optional(limit) }), object({ lines: array(string()) })),
+  'preview.logs': procedure(object({ ...previewSlot, service: optional(name), lines: optional(limit) }), object({ lines: array(string()) })),
   'preview.control': procedure(
     discriminated(
       'action',
       // `args` run a console preview's command with these arguments, this once
-      object({ action: literal('start'), ...startOptions, args: optional(array(string())) }),
+      object({ ...previewSlot, action: literal('start'), ...startOptions, args: optional(array(string())) }),
       // `onlyOn`: stop only a preview showing this worktree folder (a hand-off or discard), leaving any other one running
-      object({ action: literal('stop'), onlyOn: optional(name) }),
-      object({ action: literal('restart'), ...startOptions, args: optional(array(string())) }),
-      object({ action: literal('rebuild'), ...startOptions }),
-      object({ action: literal('refresh') }),
-      object({ action: literal('restartService'), service: name }),
+      object({ ...previewSlot, action: literal('stop'), onlyOn: optional(name) }),
+      object({ ...previewSlot, action: literal('restart'), ...startOptions, args: optional(array(string())) }),
+      object({ ...previewSlot, action: literal('rebuild'), ...startOptions }),
+      object({ ...previewSlot, action: literal('refresh') }),
+      object({ ...previewSlot, action: literal('restartService'), service: name }),
       /** "Keep running": a pinned preview is never stopped for being idle. */
-      object({ action: literal('pin'), pinned: boolean() }),
-      object({ action: literal('stdin'), data: stdinText }),
-      object({ action: literal('clearLogs') }),
-      object({ action: literal('openBrowser') }),
-      object({ action: literal('closeBrowser') }),
+      object({ ...previewSlot, action: literal('pin'), pinned: boolean() }),
+      object({ ...previewSlot, action: literal('stdin'), data: stdinText }),
+      object({ ...previewSlot, action: literal('clearLogs') }),
+      object({ ...previewSlot, action: literal('openBrowser') }),
+      object({ ...previewSlot, action: literal('closeBrowser') }),
     ),
     done,
   ),
@@ -166,6 +170,6 @@ export const PREVIEW_PROCEDURES = {
       suggested: nullable(previewConfig),
     }),
   ),
-  /** Captures the owner's callouts over the page (web) or takes their console line range, and sends it to the primary Lead chat. Served by the engine. */
+  /** Captures the owner's callouts over the page (web) or takes their console line range, and sends it to the selected workspace chat or, by default, Lead. Served by the engine. */
   'preview.annotate': procedure(annotation, object({ sessionId, screenshotPath: nullable(name), messageSent: boolean() })),
 } as const;

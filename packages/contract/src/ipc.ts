@@ -1,9 +1,10 @@
+import { previewSlot } from './rpc/preview';
 import { pullStatusInput, pullStatusOutput } from './rpc/external';
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 import { INBOX_ALERT_KEYS, INBOX_PRIORITIES } from './inbox-policy';
 import { PROBLEM_REASONS } from './owner-problems';
 import { INBOX_HEAD_CAP, hostInboxSection, inboxHead } from './rpc/inbox';
-import { count, modelAvailability, name, none, pressureLevel, runner, runId, sessionId, timestamp, workflowSchema } from './rpc/common';
+import { count, modelAvailability, name, pressureLevel, runner, runId, sessionId, timestamp, workflowSchema } from './rpc/common';
 import { USAGE_ROLES } from './rpc/global';
 import { webhookStatus } from './github-webhooks';
 import { MCP_ROLE_SCOPES, resolvedMcpServer } from './mcp';
@@ -94,15 +95,15 @@ const previewTool = <const T extends string, I, O>(tool: T, input: Schema<I>, ou
 
 const previewStatus = previewTool('status', RPC_CATALOG['preview.status'].input, RPC_CATALOG['preview.status'].output);
 const previewLogs = previewTool('logs', RPC_CATALOG['preview.logs'].input, RPC_CATALOG['preview.logs'].output);
-const previewSnapshot = previewTool('snapshot', object({ path: optional(name) }), object({ url: name, snapshot: string() }));
+const previewSnapshot = previewTool('snapshot', object({ ...previewSlot, path: optional(name) }), object({ url: name, snapshot: string() }));
 /** Where the running web preview answers on this host (loopback), for the engine's own headless browser; null when none runs. */
 const previewUpstream = previewTool(
-  'upstream', none,
+  'upstream', object(previewSlot),
   object({ upstream: nullable(name), url: nullable(name), surface: previewSurface, target: nullable(object({ branch: nullable(name), path: name })) }),
 );
 const previewExec = previewTool(
   'exec',
-  object({ service: name, command: name }),
+  object({ ...previewSlot, service: name, command: name }),
   object({ exitCode: number({ integer: true }), output: string() }),
 );
 const previewControl = previewTool('control', RPC_CATALOG['preview.control'].input, RPC_CATALOG['preview.control'].output);

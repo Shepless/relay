@@ -1,3 +1,4 @@
+import { previewSlot } from './rpc/preview';
 import { RPC_CATALOG } from './rpc/catalog';
 import { count, limit, name, runId, sessionId, sliceId, timestamp } from './rpc/common';
 import { array, boolean, discriminated, literal, object, optional, string, type Infer } from './schema';
@@ -22,7 +23,7 @@ const streamRef = discriminated(
   object({ name: literal('terminal'), projectId: name }),
   object({ name: literal('checkLog'), projectId: name, runId }),
   object({ name: literal('pipeline'), projectId: name, sliceId: optional(sliceId), after: optional(timestamp) }),
-  object({ name: literal('previewLog'), projectId: name, service: optional(name) }),
+  object({ name: literal('previewLog'), projectId: name, ...previewSlot, service: optional(name) }),
 );
 
 /**

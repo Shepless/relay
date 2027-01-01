@@ -59,6 +59,7 @@ test('view and stream envelopes round-trip, refuse malformed payloads and type e
     sub,
     { type: 'view.sub', subId: 'v2', view: { name: 'workflows' } },
     { type: 'view.sub', subId: 'v3', view: { name: 'preview', projectId: 'relay' } },
+    { type: 'view.sub', subId: 'v3', view: { name: 'preview', projectId: 'relay', sessionId: SESSION } },
     { type: 'view.sub', subId: 'v4', view: { name: 'projectWorkflows', projectId: 'relay' } },
   ], [
     [{ ...sub, view: { name: 'slice', projectId: 'relay', sliceId: 'S-1' } }, '$.view.sliceId'],
@@ -77,6 +78,7 @@ test('view and stream envelopes round-trip, refuse malformed payloads and type e
   roundTrips(streamSub, [
     { type: 'stream.sub', subId: 's1', stream: { name: 'chat', projectId: 'relay', sessionId: SESSION, after: 12 } },
     { type: 'stream.sub', subId: 's2', stream: { name: 'previewLog', projectId: 'relay' } },
+    { type: 'stream.sub', subId: 's2', stream: { name: 'previewLog', projectId: 'relay', sessionId: SESSION } },
     { type: 'stream.sub', subId: 's3', stream: { name: 'chat', projectId: 'relay', sessionId: SESSION, tail: 50 } },
   ], [
     [{ type: 'stream.sub', subId: 's3', stream: { name: 'chat', projectId: 'relay', sessionId: SESSION, tail: 0 } }, '$.stream.tail'],
@@ -187,9 +189,16 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     { type: 'lease.renew', requestId: 'r2', leaseId: 'l1', kind: 'agent' },
     { type: 'lease.release', leaseId: 'l1' },
     { type: 'worker.job', leaseId: 'l1', frame: { type: 'job.cancel', jobId: SESSION } },
-    { type: 'preview.command', callId: 3, command: { tool: 'exec', input: { service: 'db', command: 'psql -c "select 1"' } } },
-    { type: 'preview.command', callId: 5, command: { tool: 'control', input: { action: 'restartService', service: 'db' } } },
-    { type: 'preview.command', callId: 6, command: { tool: 'status', input: {} } },
+    ...[
+      { tool: 'exec', input: { service: 'db', command: 'psql -c "select 1"' } },
+      { tool: 'control', input: { action: 'restartService', service: 'db' } },
+      { tool: 'status', input: {} },
+      { tool: 'logs', input: { lines: 10 } },
+      { tool: 'snapshot', input: { path: '/' } },
+      { tool: 'upstream', input: {} },
+    ].flatMap(({ tool, input }) => [input, { ...input, sessionId: SESSION }].map((args) => ({
+      type: 'preview.command', callId: 3, command: { tool, input: args },
+    }))),
     answer,
     { type: 'rpc.error', callId: 7, error: { code: 'notFound', message: 'no such slice' } },
     { type: 'view.patch', subId: 'v1', rev: 0, view: { name: 'baseline', value: { standing: 'unknown', checkedAt: null } } },

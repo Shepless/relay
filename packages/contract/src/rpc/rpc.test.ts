@@ -837,23 +837,36 @@ test('a preview reports its surface, capabilities, saved config and services, an
   expect(output.safeParse({ ...status, browser: { state: 'minimised', reason: null } })).toMatchObject({ ok: false, issues: [{ path: '$.browser.state' }] });
   expect(output.safeParse({ ...status, adapter: 'android' })).toMatchObject({ ok: false, issues: [{ path: '$.adapter' }] });
   expect(output.safeParse({ ...status, recipe: 'npm run dev' })).toMatchObject({ ok: false, issues: [{ path: '$.recipe' }] });
+  for (const { input } of [RPC_CATALOG['preview.status'], RPC_CATALOG['preview.logs']]) {
+    expect(input.parse({})).toEqual({});
+    expect(input.parse({ sessionId: SESSION })).toEqual({ sessionId: SESSION });
+    expect(input.safeParse({ sessionId: 'bad' }).ok).toBe(false);
+  }
   const control = RPC_CATALOG['preview.control'].input;
   for (const input of [
+    { action: 'start' }, { action: 'stop' }, { action: 'refresh' }, { action: 'restartService', service: 'web' },
     { action: 'restart', target: null, args: ['-v'] }, { action: 'restart', target: look }, { action: 'rebuild', target: feat }, { action: 'pin', pinned: true },
     { action: 'stdin', data: 'yes\n' }, { action: 'clearLogs' },
     { action: 'openBrowser' }, { action: 'closeBrowser' },
-  ] as const) expect(control.parse(input)).toEqual(input);
+  ] as const) {
+    expect(control.parse(input)).toEqual(input);
+    const workspace = { ...input, sessionId: SESSION };
+    expect(control.parse(workspace)).toEqual(workspace);
+  }
   expect(control.safeParse({ action: 'restart', target: { path: '/w/p' } })).toMatchObject({ ok: false, issues: [{ path: '$.target.branch' }] });
   expect(control.safeParse({ action: 'start', adapter: 'web-process' })).toMatchObject({ ok: false, issues: [{ path: '$.adapter' }] });
   expect(control.safeParse({ action: 'stdin', data: 'x'.repeat(4_097) })).toMatchObject({ ok: false, issues: [{ path: '$.data' }] });
 });
 
-test('preview.annotate takes a web annotation or a console selection, and answers where Lead was told', () => {
+test('preview.annotate takes web and console feedback for Lead or a workspace', () => {
   const annotate = RPC_CATALOG['preview.annotate'];
   const web = { kind: 'web', route: '/', viewport: { width: 1280, height: 800 }, pins: [{ n: 1, mode: 'box', category: 'bug', note: 'x', rect: { x: 1, y: 2, width: 3, height: 4 } }] } as const;
   const console = { kind: 'console', fromLine: 1, toLine: 2, lines: ['a', 'b'], tag: 'bug', note: '' } as const;
-  expect(annotate.input.parse(web)).toEqual(web);
-  expect(annotate.input.parse(console)).toEqual(console);
+  for (const input of [web, console]) {
+    expect(annotate.input.parse(input)).toEqual(input);
+    const workspace = { ...input, sessionId: SESSION };
+    expect(annotate.input.parse(workspace)).toEqual(workspace);
+  }
   expect(annotate.input.safeParse({ ...web, viewport: { width: 16_385, height: 800 } })).toMatchObject({ ok: false, issues: [{ path: '$.viewport.width' }] });
   expect(annotate.input.parse({ ...web, viewport: { width: 1, height: 16_384 } })).toMatchObject({ viewport: { width: 1, height: 16_384 } });
   expect(annotate.input.safeParse({ ...console, tag: 'idea' })).toMatchObject({ ok: false, issues: [{ path: '$.tag' }] });
