@@ -66,7 +66,7 @@ interface StageProps {
   readonly locked: boolean;
   readonly files: number | null;
   readonly changes: WorkspaceDiff;
-  readonly chat: ReactNode;
+  readonly chat: (visible: boolean) => ReactNode;
 }
 
 function watchViewport(update: () => void) {
@@ -76,13 +76,18 @@ function watchViewport(update: () => void) {
 
 type Pane = 'chat' | 'diff' | 'preview';
 
-export function PairStage({ showChat, locked, files, changes, chat }: StageProps) {
-  const phone = useMediaQuery(BELOW_MD);
+function useSelectedPane(phone: boolean, showChat: boolean) {
   const [pane, setPane] = useState<Pane>('chat');
-  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const { params, settings } = useLocation();
   if (phone && pane !== 'chat' && (showChat || (!settings && params.has('at')))) setPane('chat');
   const selected = !phone && pane === 'chat' ? 'diff' : pane;
+  return [selected, setPane] as const;
+}
+
+export function PairStage({ showChat, locked, files, changes, chat }: StageProps) {
+  const phone = useMediaQuery(BELOW_MD);
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+  const [selected, setPane] = useSelectedPane(phone, showChat);
   const items = [{ value: 'chat', label: 'Chat' }, { value: 'diff', label: 'Diff', count: files ?? '' }, { value: 'preview', label: 'Preview' }];
   const tabs = <SegmentedControl aria-label="Show" size={phone ? 'touch' : 'slim'} block={phone}
     items={phone ? items : items.slice(1)} value={selected} onValueChange={(value) => setPane(value as Pane)} />;
@@ -90,11 +95,11 @@ export function PairStage({ showChat, locked, files, changes, chat }: StageProps
   if (phone) return (
     <>
       <div className="shrink-0 border-b border-hairline px-3 py-2">{tabs}</div>
-      <div className={selected === 'chat' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>{chat}</div>
+      {chat(selected === 'chat')}
       {selected !== 'chat' && stage}
     </>
   );
-  return <DesktopStage tabs={tabs} setToolbar={setToolbar} chat={chat}>{stage}</DesktopStage>;
+  return <DesktopStage tabs={tabs} setToolbar={setToolbar} chat={chat(true)}>{stage}</DesktopStage>;
 }
 
 function StageContent({ selected, changes, locked, toolbar }: Omit<StageProps, 'chat' | 'files' | 'showChat'> & {

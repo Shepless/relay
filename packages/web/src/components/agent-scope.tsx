@@ -4,33 +4,33 @@ import { useTransport } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
 
-type AgentScope = { readonly projectId: string } & (
-  | { readonly kind: 'project' }
+type AgentScope =
+  | { readonly kind: 'project'; readonly projectId: string | undefined }
   | {
       readonly kind: 'workspace';
+      readonly projectId: string;
       readonly sessionId: SessionId;
       readonly targetPath: string | undefined;
       readonly draftToAgent: (text: string) => void;
-    }
-);
+    };
 
 const Scope = createContext<(AgentScope & { socket: RelaySocket }) | null>(null);
 
 export function AgentScopeProvider({ children, ...scope }: AgentScope & { readonly children: ReactNode }) {
   const socket = useTransport();
-  return <Scope.Provider value={{ ...scope, socket }}>{children}</Scope.Provider>;
+  return <Scope.Provider value={scope.projectId === undefined ? null : { ...scope, socket }}>{children}</Scope.Provider>;
 }
 
 /** Standalone screens supply their project. Standalone senders also supply their transport. */
 export function useAgentScope(fallbackProjectId?: string, fallbackSocket?: RelaySocket) {
   const scope = useContext(Scope);
-  const socket = scope?.socket ?? fallbackSocket;
+  const { socket = fallbackSocket, kind = 'project', projectId: scopedProjectId } = scope ?? {};
   const workspace = scope?.kind === 'workspace' ? scope : undefined;
-  const projectId = workspace?.projectId ?? fallbackProjectId ?? scope?.projectId;
+  const projectId = workspace ? workspace.projectId : fallbackProjectId ?? scopedProjectId;
   const sessionId = workspace?.sessionId;
   const agentLabel = workspace ? 'Agent' : 'Lead';
   return {
-    kind: scope?.kind ?? 'project',
+    kind,
     projectId,
     sessionId,
     targetPath: workspace?.targetPath,

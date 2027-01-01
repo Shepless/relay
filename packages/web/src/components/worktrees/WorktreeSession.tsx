@@ -75,7 +75,7 @@ function OpenSession({ projectId, workspace, onBack }: { readonly projectId: str
       <div className="flex min-h-0 flex-1 flex-col">
         <SessionBanner projectId={projectId} workspace={workspace} landing={landing} blocker={blocker} files={files} />
         <PairStage showChat={draft !== null} files={files} changes={changes} locked={locked}
-          chat={<PairChat draftText={draft} onDraftTaken={() => setDraft(null)} branch={workspace.branch} files={files} projectId={projectId} sessionId={sessionId} locked={locked} reply={reply} stream={stream} />} />
+          chat={visible => <PairChat visible={visible} draftText={draft} onDraftTaken={() => setDraft(null)} branch={workspace.branch} files={files} projectId={projectId} sessionId={sessionId} locked={locked} reply={reply} stream={stream} />} />
       </div>
       {dialog !== null && <SessionDialog dialog={dialog} projectId={projectId} workspace={workspace} target={landing.target} files={files} onClose={() => setDialog(null)} onBack={onBack} />}
     </AgentScopeProvider>

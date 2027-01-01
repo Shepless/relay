@@ -15,6 +15,7 @@ import { EmptyState } from '../relay/Panel';
 import { slotLine, type Reply } from './worktree-state';
 
 interface PairChatProps {
+  readonly visible: boolean;
   readonly draftText: string | null;
   readonly onDraftTaken: () => void;
   readonly projectId: string;
@@ -28,7 +29,7 @@ interface PairChatProps {
 }
 
 /** The conversation of one pairing workspace: the shared feed and composer. */
-export function PairChat({ draftText, onDraftTaken, projectId, sessionId, locked, branch, files, reply, stream }: PairChatProps) {
+export function PairChat({ visible, draftText, onDraftTaken, projectId, sessionId, locked, branch, files, reply, stream }: PairChatProps) {
   const socket = useTransport();
   const reads = useMemo(() => feedReads(socket, projectId, sessionId), [socket, projectId, sessionId]);
   const actions = useMemo<ChatActions>(() => ({
@@ -67,8 +68,9 @@ export function PairChat({ draftText, onDraftTaken, projectId, sessionId, locked
   const mentionSource = useMentionSource(socket, projectId);
   const attachmentScope = useMemo(() => ({ store: attachmentStore(socket), key: attachmentKey(projectId, sessionId) }), [socket, projectId, sessionId]);
   return (
-    <section aria-label="Chat with the agent" className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <Conversation projectId={projectId} sessionId={sessionId} stream={stream} reply={reply} locked={locked} reads={reads} actions={actions} />
+    <div className={visible ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'hidden'}>
+      {/* Preserve unsent edits while the phone shows Diff or Preview. */}
+      {visible && <Conversation projectId={projectId} sessionId={sessionId} stream={stream} reply={reply} locked={locked} reads={reads} actions={actions} />}
       {error && <OwnerSurface variant="inline" surface={error} {...(read === null && { onRetry: () => retry((n) => n + 1) })} />}
       {!locked && <div className="shrink-0 p-2.5 md:p-4">
         <span role="status" className="sr-only">{slotLine(reply)}</span>
@@ -98,11 +100,11 @@ export function PairChat({ draftText, onDraftTaken, projectId, sessionId, locked
           />
         )}
       </div>}
-    </section>
+    </div>
   );
 }
 
-function Conversation({ projectId, sessionId, stream, reply, locked, reads, actions }: Omit<PairChatProps, 'branch' | 'files' | 'draftText' | 'onDraftTaken'> & {
+function Conversation({ projectId, sessionId, stream, reply, locked, reads, actions }: Omit<PairChatProps, 'visible' | 'branch' | 'files' | 'draftText' | 'onDraftTaken'> & {
   readonly reads: ReturnType<typeof feedReads>;
   readonly actions: ChatActions;
 }) {
@@ -116,7 +118,7 @@ function Conversation({ projectId, sessionId, stream, reply, locked, reads, acti
   const empty = stream.caughtUp && stream.items.length === 0;
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col">
+      <section aria-label="Chat with the agent" className="flex min-h-0 flex-1 flex-col">
         {!stream.caughtUp && stream.items.length === 0 ? <FeedSkeleton /> : empty ? (
           <EmptyState size="panel" icon="git-branch" title="What are we changing?" description="Describe it below. The agent works on its own copy, so main stays as it is until you hand off." />
         ) : locked ? (
@@ -124,7 +126,7 @@ function Conversation({ projectId, sessionId, stream, reply, locked, reads, acti
         ) : (
           <ChatFeed key={sessionId} items={stream.items} turns={stream.turns} running={reply !== 'idle'} author="Agent" actions={actions} history={stream} jump={jump} />
         )}
-      </div>
+      </section>
       {jumpError && <OwnerSurface variant="inline" surface={jumpError} />}
     </>
   );
