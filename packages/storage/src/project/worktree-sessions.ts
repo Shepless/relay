@@ -16,6 +16,13 @@ export function pairingLockedSql(sessionColumn: string): string {
     AND (locked.discarded_at IS NOT NULL OR locked.handed_off_at IS NOT NULL))`;
 }
 
+/** True when the chat in `sessionColumn` may not run now: read-only for good, or handed to Lead until the owner unlocks it. Nobody may write to it and no mail
+ * may wake it meanwhile, but mail for one only handed to Lead is still kept, to be delivered once unlocked. */
+export function pairingLockedNowSql(sessionColumn: string): string {
+  return `(${pairingLockedSql(sessionColumn)} OR EXISTS (SELECT 1 FROM worktree_sessions AS held WHERE held.session_id = ${sessionColumn}
+    AND held.locked_for_lead_at IS NOT NULL))`;
+}
+
 const DISCARD = 'UPDATE worktree_sessions SET discarded_at = ? WHERE session_id = ? AND discarded_at IS NULL';
 const DISCARDED = 'SELECT 1 FROM worktree_sessions WHERE session_id = ? AND discarded_at IS NOT NULL';
 

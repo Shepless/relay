@@ -190,19 +190,21 @@ const pipeline = new PipelineCoordinator({
     deployment: async () => (await integrations.getDeployment(repoDir, process.env)).target, recordsDir, assemble, leases, remoteJobs, bridge, onAuthFailed, onTurnUsage, externalMcp: external,
   }),
 });
+const chatWrites = new ChatWrites(conn, new ChatQueue(conn, blobs, Date.now), Date.now);
+const runChat = (sessionId: string): void => {
+  runner.sent(sessionId).catch((error: unknown) => console.error(`relay-engine: running chat ${sessionId}:`, error));
+};
 // Pairing workspaces: the owner's and Lead's one way to start, hand off and discard them; each workspace has its own preview.
 const worktreeSessions = new WorktreeSessionService(conn, worktrees, pipeline, async (command) => {
   await bridge.preview('control', command);
-});
+}, { writes: chatWrites, run: runChat, wake: (sessionId) => scheduler.notify(sessionId) });
 // The backlog: the project's bound Work source, and the one place work is started from one of its items.
 const workStarter = new WorkStarter(conn, pipeline, () => session.snapshots.workflows ?? null, Date.now, worktreeSessions);
 const sources = projectSources(conn, integrations, {
   recordsDir, repoDir, bridge, worktrees, now: Date.now, starter: workStarter,
   projectId: basename(projectDir), mainBranch: () => target?.mainBranch ?? 'main',
-  chats: new ChatWrites(conn, new ChatQueue(conn, blobs, Date.now), Date.now),
-  kick: (sessionId) => {
-    runner.sent(sessionId).catch((error: unknown) => console.error(`relay-engine: running chat ${sessionId}:`, error));
-  },
+  chats: chatWrites,
+  kick: runChat,
 });
 const work = workHandlers(sources.work, workStarter);
 // Ends a live diff's git commands when the engine closes (each is also bounded by its own timeout).

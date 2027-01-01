@@ -3,7 +3,7 @@
 // source chat; a `preparing` row with an `origin_turn_id` is only an intent, waiting for that turn to end, and locks
 // nothing. No model or process is touched here.
 import type { RpcOutput } from '@relay-v3/contract';
-import { pairedSessionSql, pairingLockedSql, type SqlConnection } from '@relay-v3/storage';
+import { pairedSessionSql, pairingLockedNowSql, type SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
 import { payloadOf, type ReadBlob, type stageHandover } from './chat-items';
 import { handoverReadiness } from './handover-health';
@@ -63,9 +63,9 @@ const INTENT_READY = `SELECT 1 AS yes FROM lead_handover AS h JOIN turns AS t ON
   WHERE h.source = ?1 AND t.state = 'done' AND coalesce(t.stop_reason, '') <> 'cancelled'
     AND NOT EXISTS (SELECT 1 FROM turns WHERE session_id = ?1 AND state IN ('queued', 'running'))`;
 const BEGIN_INTENT = "UPDATE lead_handover SET origin_turn_id = NULL WHERE source = ? AND request = ? AND phase = 'preparing'";
-/** Which of the two ways a read-only pairing conversation ended. */
-const PAIRING_LOCKED = `SELECT discarded_at IS NOT NULL AS discarded FROM worktree_sessions
-  WHERE session_id = ? AND ${pairingLockedSql('worktree_sessions.session_id')}`;
+/** Why a pairing conversation is read-only: discarded or handed off for good, or locked while Lead has it. */
+const PAIRING_LOCKED = `SELECT discarded_at IS NOT NULL AS discarded, handed_off_at IS NOT NULL AS handedOff FROM worktree_sessions
+  WHERE session_id = ? AND ${pairingLockedNowSql('worktree_sessions.session_id')}`;
 const LOCKED = `SELECT phase FROM lead_handover WHERE source = ? AND (phase = 'committed' OR (phase = 'preparing' AND origin_turn_id IS NULL))`;
 
 const DEMOTE = `UPDATE sessions SET agent_name = '${LEAD_HISTORY}', is_primary_lead = 0, state = 'closed', archived_at = ?1, ended_at = ?1, updated_at = ?1
@@ -222,10 +222,12 @@ export function tookOverFrom(conn: Reader, successorId: string, sourceId: string
   return conn.prepare(TOOK_OVER).get(sourceId, successorId) !== undefined;
 }
 
-/** Throws while chat `sessionId` is being handed over, and for good once it has been; for good too for a pairing conversation handed off or discarded. */
+/** Throws while chat `sessionId` is being handed over, and for good once it has been; for good too for a pairing conversation handed off or discarded, and until unlocked for one handed to Lead. */
 export function assertChatOpenToChange(conn: Reader, sessionId: string): void {
-  const paired = conn.prepare(PAIRING_LOCKED).get(sessionId) as { discarded: number } | undefined;
-  if (paired) throw new Error(paired.discarded === 1 ? 'This pairing workspace was discarded and can only be read' : 'This pairing conversation was handed off to review and can only be read');
+  const paired = conn.prepare(PAIRING_LOCKED).get(sessionId) as { discarded: number; handedOff: number } | undefined;
+  if (paired?.discarded === 1) throw new Error('This pairing workspace was discarded and can only be read');
+  if (paired?.handedOff === 1) throw new Error('This pairing conversation was handed off to review and can only be read');
+  if (paired) throw new Error('This prototype was handed over to Lead: click Unlock to keep editing');
   const found = conn.prepare(LOCKED).get(sessionId) as { phase: string } | undefined;
   if (!found) return;
   throw new Error(found.phase === 'committed'

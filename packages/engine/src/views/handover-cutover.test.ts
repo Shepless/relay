@@ -238,7 +238,7 @@ test('migration-062-upgrade-safe lets the primary answer migrated cards exactly 
   payloads.write(1, JSON.stringify({ title: 'Which view?', state: 'open' }));
   payloads.write(2, JSON.stringify(card));
   conn.db.exec("INSERT INTO inbox_state (kind,entity_id,occurrence,snoozed_until) VALUES ('approval','2','10:2',500)");
-  migrate(conn, PROJECT_MIGRATIONS.slice(0, 62));
+  migrate(conn, PROJECT_MIGRATIONS);
   const writes = new ChatWrites(conn, new ChatQueue(conn, blobs, () => 11), () => 11);
   answerOnce(conn, writes, payloads, 1, 2);
 });
@@ -299,10 +299,18 @@ test('a pairing conversation never reaches Lead, keeps its unread reply over a r
     reopened.db.close();
   }
 
+  // Handed to Lead, it is locked until unlocked.
+  p.conn.db.exec('UPDATE worktree_sessions SET locked_for_lead_at = 7');
+  expect(() => writes.send({ kind: 'message', sessionId: P as never, text: 'late' })).toThrow('click Unlock to keep editing');
+  p.conn.db.exec('UPDATE worktree_sessions SET locked_for_lead_at = NULL');
+  expect(() => writes.send({ kind: 'message', sessionId: P as never, text: 'more' })).not.toThrow();
+
   // Handing the slice off locks it for good: putting the slice back or deleting it never re-opens it.
   p.conn.db.exec("UPDATE slices SET state = 'queued' WHERE id = 'live'");
   expect(() => writes.send({ kind: 'message', sessionId: P as never, text: 'late' })).toThrow('handed off to review');
   p.conn.db.exec("UPDATE slices SET state = 'planned' WHERE id = 'live'");
+  expect(() => writes.send({ kind: 'message', sessionId: P as never, text: 'late' })).toThrow('handed off to review');
+  p.conn.db.exec("UPDATE worktree_sessions SET locked_for_lead_at = 8");
   expect(() => writes.send({ kind: 'message', sessionId: P as never, text: 'late' })).toThrow('handed off to review');
   p.conn.db.exec("UPDATE worktree_sessions SET discarded_at = 9");
   expect(() => writes.send({ kind: 'message', sessionId: P as never, text: 'late' })).toThrow('discarded');

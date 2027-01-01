@@ -22,6 +22,8 @@ import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { addRevertSlice } from '../pipeline/revert';
 import { rpc } from '../views/fixture';
 import { assembleLeadTools } from './lead-tools';
+import { workingWorkspaceTitle, workspaceTools } from './workspace-tools';
+import type { ToolHandler } from './server';
 import type { BrowserDriver } from '../visual-qa/types';
 import type { RemoteCapture, RemoteJobs } from '../pipeline/remote-jobs';
 import { HostBridge } from './preview';
@@ -1283,4 +1285,25 @@ test('architecture_read delegates straight to architecture.get with summary as d
   const result = await tools.call(tools.grant({ role: 'lead', sessionId: 'lead', dispatchId: null }), 'architecture_read', {});
   expect(result).toEqual({ ok: true, value: answer });
   expect(seen).toEqual([{ name: 'architecture.get', input: { op: 'summary' } }]);
+});
+
+test('workspace start shows a card only for a new prototype, and a prototype handed to Lead can still be handed off or discarded', async () => {
+  const sessionId = 'a0000000-0000-4000-8000-000000000001' as SessionId;
+  let state: 'handed_to_lead' | 'handed_off' = 'handed_to_lead';
+  const procedures: Pick<RpcHandlerMap, 'git.workspace'> = {
+    'git.workspace': (input) => Promise.resolve(input.op === 'list'
+      ? { op: 'list', workspaces: [{ sessionId, title: 'Map view', state, branch: 'pair/map-view', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, lockedForLeadAt: 2, discardedAt: null }] }
+      : { op: 'start', sessionId, path: '/pair', branch: 'pair/map-view' }),
+  };
+  const shown: object[] = [];
+  const { start } = workspaceTools(procedures, (_caller, made) => void shown.push(made))['workspace'] as Record<string, ToolHandler>;
+  const caller = { sessionId: 'lead' } as Parameters<ToolHandler>[1];
+  await start?.({ sessionId }, caller);
+  expect(shown).toEqual([]);
+  await start?.({ title: 'Map view', prompt: 'Draw it' }, caller);
+  expect(shown).toEqual([{ sessionId, title: 'Map view', branch: 'pair/map-view' }]);
+
+  await expect(workingWorkspaceTitle(procedures, { sessionId })).resolves.toBe('Map view');
+  state = 'handed_off';
+  await expect(workingWorkspaceTitle(procedures, { sessionId })).rejects.toThrow(/already handed off/);
 });

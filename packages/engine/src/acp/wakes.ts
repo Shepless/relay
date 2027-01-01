@@ -9,7 +9,7 @@
 // that queues that turn. Only that turn finishing cleanly marks them read, in the transaction that finishes it; a turn
 // that ends any other way releases them, so they stay unread. The claim's writes all live here.
 import { CONVERSATION_MAIL_PREFIX, LEAD_MAIL_PREFIX } from '../pipeline/mail';
-import { pairingLockedSql, type BlobStore, type openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { pairingLockedNowSql, type BlobStore, type openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
 
 /** How the scheduler reaches a session: whether a turn is running, and running one turn with the mail as its prompt. */
 interface WakeTarget {
@@ -31,10 +31,11 @@ const RECOVERY_PAGE = 100;
 // Migration 062 enforces the primary flag's identity, including pairing and ancestry.
 // Only mail scoped to a chat (a reminder, or the outcome of a playbook it owns) may wake another chat. Old report keys never confer authority.
 // A discarded or handed-off pairing chat is read-only: woken, its agent would run in the repository or the branch under review.
+// One handed to Lead is too until it is unlocked: its mail waits unread, and the unlock wakes it.
 const WAKEABLE = `s.stopped_by_owner = 0 AND s.wake_failures < ${WAKE_FAILURE_LIMIT}
   AND s.parent_session_id IS NULL AND s.dispatch_id IS NULL AND s.state <> 'closed'
   AND s.ended_at IS NULL AND s.archived_at IS NULL
-  AND NOT ${pairingLockedSql('s.id')}
+  AND NOT ${pairingLockedNowSql('s.id')}
   AND NOT EXISTS (SELECT 1 FROM lead_handover AS h WHERE h.source = s.id AND h.phase = 'preparing')`;
 /** An event-keyed delivery: its prefix, then the event's 64-hex digest. */
 const keyed = (prefix: string) => `length(m.event_key) = ${prefix.length + 64}

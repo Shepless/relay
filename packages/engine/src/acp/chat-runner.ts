@@ -78,6 +78,11 @@ interface Compaction extends Frame { readonly acp: AcpSession; readonly source: 
 const STOP_GRACE_MS = 5_000;
 /** Upper bound on the safety margin before a runner's OAuth bearer expires. */
 const BEARER_MARGIN_MAX_MS = 600_000;
+/** What a prototype chat is told in place of Lead's role. */
+export const PROTOTYPE_INSTRUCTIONS = `You own this Prototype: an isolated branch in this folder, where you edit the project's files yourself.
+Follow the Engineering Standards. Before a substantial change, think it through with a thinking workflow such as Architecture Audit.
+Keep the changes clean and focused, ready for Lead to review.`;
+const PAIRED = `SELECT ${pairedSessionSql('?')} AS paired`;
 const OPEN_OWNER_CHAT = `parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL
   AND archived_at IS NULL AND state <> 'closed'`;
 const CHAT = `SELECT agent_name AS agent, runner_kind AS runner, model_id AS model, effort, external_thread_id AS thread,
@@ -124,7 +129,8 @@ export function sideQuestionSource(conn: SqlConnection, sessionId: string, proje
 /** Capture the exact snapshot sent, even if an edit or a context drop lands before the reply. */
 async function framed(sessionId: string, chat: ChatRoute, prompt: string, fresh: boolean, { conn, assemble }: ChatRunnerOptions, onAssembled: (docs: readonly string[]) => void): Promise<Frame> {
   const frame: Frame = { prompt };
-  const instructions = isLead(chat) ? LEAD_INSTRUCTIONS : '';
+  const paired = (): boolean => conn.prepare(PAIRED).get(sessionId)?.['paired'] === 1;
+  const instructions = isLead(chat) ? LEAD_INSTRUCTIONS : paired() ? PROTOTYPE_INSTRUCTIONS : '';
   const input = { sessionId, instructions, task: prompt, onAssembled };
   if (!assemble || typeof assemble === 'function') {
     if (fresh) frame.prompt = assemble ? await assemble(input) : [instructions, prompt].filter(Boolean).join('\n\n');

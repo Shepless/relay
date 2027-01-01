@@ -75,7 +75,9 @@ interface LeadToolPlaces {
 }
 
 /** What a turn showed or kept, as a `turn_artifact` notice's text (JSON): the chat draws a turn's together as one card. */
-type TurnArtifact = { readonly type: 'file'; readonly path: string; readonly line?: number } | { readonly type: RecordKind; readonly title: string; readonly path: string };
+type TurnArtifact = { readonly type: 'file'; readonly path: string; readonly line?: number } | { readonly type: RecordKind; readonly title: string; readonly path: string }
+  | { readonly type: 'prototype'; readonly sessionId: string; readonly title: string; readonly branch: string };
+const artifactNotice = (artifact: TurnArtifact): Update => ({ sessionUpdate: 'notice', noticeKind: 'turn_artifact', text: JSON.stringify(artifact) });
 
 /** At most this many questions in one card, as the owner's card steps through them. */
 const MOST_QUESTIONS = 4;
@@ -172,7 +174,7 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
   const reads = new ChatReads(conn, (hash) => places.blobs.read(hash));
   /** Adds `artifact` to the card of the caller's turn in flight; false when it has none (a worker outside any chat turn). */
   const showArtifact = (caller: ToolCaller, artifact: TurnArtifact, extra: Readonly<Record<string, unknown>> = {}): boolean =>
-    places.post(caller.sessionId, { sessionUpdate: 'notice', noticeKind: 'turn_artifact', text: JSON.stringify(artifact), ...extra });
+    places.post(caller.sessionId, { ...artifactNotice(artifact), ...extra });
   /** The 0-based parallel lane a worker's dispatch runs in (tagged in its `config_json`); undefined for a single-model step or a session outside a run. */
   const laneOfDispatch = (dispatchId: string | null): number | undefined => {
     if (dispatchId === null) return undefined;
@@ -712,7 +714,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
       architectureTools(procedures),
       reminderTools(places.reminders),
       releaseTools(procedures),
-      workspaceTools(procedures),
+      workspaceTools(procedures, (caller, made) => void places.post(caller.sessionId, artifactNotice({ type: 'prototype', ...made }))),
       workTools(procedures),
       externalTools(procedures),
       pipelineTools({

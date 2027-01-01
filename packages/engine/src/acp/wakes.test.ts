@@ -719,7 +719,7 @@ test('a chat other than Lead is woken by a report only under a whole conversatio
   expect(prompts).toEqual([expect.stringMatching(/1 new message:[\s\S]*Playbook done/)]);
 });
 
-test.each(['discarded_at', 'handed_off_at'])('mail already addressed to a pairing chat does not wake it once %s is set', async (locked) => {
+test.each(['discarded_at', 'handed_off_at', 'locked_for_lead_at'])('mail already addressed to a pairing chat does not wake it once %s is set', async (locked) => {
   const { conn, scheduler, prompts, settle } = harness();
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('pair', 'Chat', 'claude', 'idle', 1, 1);
     INSERT INTO worktree_sessions (session_id, created_at) VALUES ('pair', 1)`);
@@ -734,4 +734,13 @@ test.each(['discarded_at', 'handed_off_at'])('mail already addressed to a pairin
   scheduler.notify('pair');
   await settle();
   expect(prompts).toHaveLength(1);
+  expect(unread(conn)).toEqual({ n: 1 });
+
+  // Only the lock for Lead ever lifts: the mail kept meanwhile is then delivered.
+  if (locked !== 'locked_for_lead_at') return;
+  conn.prepare('UPDATE worktree_sessions SET locked_for_lead_at = NULL').run();
+  scheduler.notify('pair');
+  await settle();
+  expect(prompts).toEqual([expect.stringContaining('Before'), expect.stringContaining('After')]);
+  expect(unread(conn)).toEqual({ n: 0 });
 });

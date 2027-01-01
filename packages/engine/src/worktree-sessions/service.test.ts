@@ -7,7 +7,11 @@ import { addOrigin, colleaguePush, sh, tempRepo, testWorktrees } from '../git/fi
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { idleMergeQueue, testProject, workflow } from '../pipeline/fixture';
 import type { Snapshots } from '../views/session';
+import { BlobStore } from '@relay-v3/storage';
+import { ChatQueue } from '../views/chat-queue';
+import { ChatWrites } from '../views/chat-writes';
 import { ExternalLinksStore, insertWorkLink, RoadmapStore, writeSetup } from '@relay-v3/storage';
+import { conversationListener } from '../pipeline/mail';
 import { externalLinkId } from '../external/link-id';
 import { WorkStarter } from '../sources/start';
 import { worktreeHandlers, worktreesSource } from './handlers';
@@ -29,9 +33,13 @@ async function setup(localFiles?: string[], stopped: unknown[] = [], workflows =
     conn, worktrees, now: () => 5, mergeQueue: idleMergeQueue(),
     snapshots: () => ({ workflows: { workflows, catalog: [] }, quota: { subscriptions: [] } }) as unknown as Snapshots,
   } as unknown as CoordinatorOptions);
-  const service = new WorktreeSessionService(conn, worktrees, pipeline, async (command) => void stopped.push(command));
+  const ran: string[] = [];
+  const woken: string[] = [];
+  const blobs = new BlobStore(join(repo.root, 'blobs'));
+  const writes = new ChatWrites(conn, new ChatQueue(conn, blobs, () => 5), () => 5);
+  const service = new WorktreeSessionService(conn, worktrees, pipeline, async (command) => void stopped.push(command), { writes, run: (id) => void ran.push(id), wake: (id) => void woken.push(id) });
   const worktree = await service.start(SESSION);
-  return { conn, service, worktree, worktrees, edit: (name = 'work.txt') => writeFileSync(join(worktree.path, name), 'x') };
+  return { conn, service, worktree, worktrees, ran, woken, writes, edit: (name = 'work.txt') => writeFileSync(join(worktree.path, name), 'x') };
 }
 
 const turn = (conn: ReturnType<typeof testProject>, state: string): void =>
@@ -284,4 +292,69 @@ test('a backlog start reserves its link before git, a restart finishes it once o
   await expect(starter.startPair(request)).rejects.toThrow('already handed off');
   conn.prepare('DELETE FROM sessions WHERE id = ?').run(other);
   expect(links()).toEqual([{ sliceId, sessionId: null }]);
+});
+
+const queued = (conn: ReturnType<typeof testProject>, sessionId: string): string[] =>
+  conn.prepare("SELECT i.payload_json ->> 'text' AS text FROM turns AS t JOIN items AS i ON i.turn_id = t.id WHERE t.session_id = ? AND t.state = 'queued' ORDER BY t.ordinal")
+    .all(sessionId).map((row) => String(row.text));
+
+test('starting with no conversation makes a titled prototype chat on its own branch with its prompt queued, or nothing at all', async () => {
+  const { conn, service, worktrees, ran } = await setup();
+  const { 'git.workspace': act } = worktreeHandlers(conn, service, { conn, repoDir: repo.repo, worktrees, signal: new AbortController().signal });
+  const made = await act({ op: 'start', title: 'Map view', prompt: 'Draw the map' });
+  if (made.op !== 'start') throw new Error('not started');
+  expect(made.branch).toBe('pair/map-view');
+  expect(sh(made.path, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('pair/map-view');
+  expect(conn.prepare('SELECT agent_name AS agent, title FROM sessions WHERE id = ?').get(made.sessionId)).toEqual({ agent: 'Coder', title: 'Map view' });
+  expect(queued(conn, made.sessionId)).toEqual(['Draw the map']);
+  expect(ran).toEqual([made.sessionId]);
+  const untitled = await act({ op: 'start', prompt: '\nFix the footer\nand the header' });
+  expect(untitled).toMatchObject({ branch: 'pair/fix-the-footer' });
+
+  await expect(act({ op: 'start', sessionId: SESSION, title: 'Again' })).rejects.toThrow(/starts a new prototype/);
+  const count = () => conn.prepare('SELECT (SELECT count(*) FROM sessions) AS chats, (SELECT count(*) FROM worktree_sessions) AS spaces').get();
+  const before = count();
+  vi.spyOn(worktrees as unknown as { makeBuild: () => Promise<never> }, 'makeBuild').mockRejectedValueOnce(new Error('git down'));
+  await expect(act({ op: 'start', title: 'Doomed', prompt: 'x' })).rejects.toThrow('git down');
+  expect(count()).toEqual(before);
+});
+
+test('handing a prototype to Lead locks it and tells Lead once, until it is unlocked', async () => {
+  const LEAD = 'a0000000-0000-4000-8000-000000000003';
+  const { conn, service, writes, worktrees, ran, woken, edit } = await setup();
+  seedPrimaryLead(conn, LEAD, { title: 'Lead', state: 'open' });
+  edit('new.txt');
+  turn(conn, 'running');
+  await expect(service.handToLead(SESSION)).rejects.toThrow(/reply is running/);
+  conn.db.exec('DELETE FROM turns');
+  const { lockedAt } = await service.handToLead(SESSION, 'Check the spacing');
+  await expect(service.handToLead(SESSION)).resolves.toEqual({ lockedAt });
+  const [told, ...more] = queued(conn, LEAD);
+  expect(more).toEqual([]);
+  for (const part of ['"Fix the header"', 'Branch: pair/fix-the-header', 'Changed files: 1 (new.txt)', 'Note: Check the spacing', `Session: ${SESSION}`]) expect(told).toContain(part);
+  expect(ran).toEqual([LEAD]);
+  expect(worktreesSource(conn).load().workspaces).toMatchObject([{ state: 'handed_to_lead', lockedForLeadAt: lockedAt }]);
+  const send = () => writes.send({ kind: 'message', sessionId: SESSION, text: 'more' });
+  expect(send).toThrow(/Unlock/);
+  // A reminder or workflow outcome that lands meanwhile is kept for the chat, which the unlock wakes.
+  expect(conversationListener(conn).revision(SESSION)).not.toBeNull();
+  expect(woken).toEqual([]);
+
+  service.unlock(SESSION);
+  expect(woken).toEqual([SESSION]);
+  service.unlock(SESSION);
+  expect(send).not.toThrow();
+  expect(worktreesSource(conn).load().workspaces).toMatchObject([{ state: 'working', lockedForLeadAt: null }]);
+
+  // Lead acts on a locked one: hand-off works, and a finished prototype can be neither unlocked nor handed over again.
+  conn.db.exec('DELETE FROM turns WHERE state = \'queued\'');
+  await service.handToLead(SESSION);
+  await expect(service.handOff(SESSION)).resolves.toMatchObject({ alreadyHandedOff: false });
+  expect(() => service.unlock(SESSION)).toThrow(/handed off/);
+  await expect(service.handToLead(SESSION)).rejects.toThrow(/handed off/);
+  const other = await service.startPrototype({ title: 'Throwaway' });
+  await service.handToLead(other.sessionId);
+  await service.discard(other.sessionId);
+  expect(() => service.unlock(other.sessionId)).toThrow(/discarded/);
+  expect(worktrees.live('build', 'ready').some((each) => each.id === `pair-${other.sessionId}`)).toBe(false);
 });

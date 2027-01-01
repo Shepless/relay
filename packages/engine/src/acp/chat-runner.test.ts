@@ -8,6 +8,7 @@ import { ChatRunner, defaultLeadRoute, ToolServer } from '../index';
 import type { promptAssembler } from '../files/prompt';
 import { commit, tempRepo } from '../git/fixture';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
+import { PROTOTYPE_INSTRUCTIONS } from './chat-runner';
 import { composeTools } from '../tools/actions';
 import { approvalTools, executeApproval } from '../tools/approval-tools';
 import { hostTools } from '../tools/host-tools';
@@ -438,6 +439,8 @@ test('a legacy Lead that loses primary status also loses side questions and its 
   const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, undefined, undefined, undefined, (path) => {
     const conn = openConnection(path);
     migrate(conn, PROJECT_MIGRATIONS.slice(0, 61));
+    // Kept before the later one-Lead guard, with only the column the chat lock reads.
+    conn.db.exec('ALTER TABLE worktree_sessions ADD COLUMN locked_for_lead_at INTEGER');
     return conn;
   });
   const btw = new BtwRunner({ conn: engine.conn, blobs: engine.blobs, spawn: live.spawn, cwd: '/project', subscriptions: () => null });
@@ -1026,6 +1029,13 @@ test('a pairing reply runs in the workspace on an agent slot, then exits so no s
   expect(h.live.ended.size).toBe(h.live.launched.length);
   expect(h.live.launched.map((launch) => launch[2])).toEqual(h.live.launched.map(() => '/pair/work'));
   expect(h.events.every((kind) => kind === 'agent')).toBe(true);
+});
+
+test('a prototype chat is told its sandbox role, not Lead\'s', async () => {
+  const h = await pairingEngine(() => Promise.resolve({ stopReason: 'end_turn' }));
+  await h.send();
+  expect(h.live.framings.at(-1)).toContain(PROTOTYPE_INSTRUCTIONS);
+  expect(h.live.framings.at(-1)).not.toContain(LEAD_INSTRUCTIONS);
 });
 
 test('a stopped or failing pairing reply frees its slot and process', async () => {
