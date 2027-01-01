@@ -142,6 +142,8 @@ const workRailPlaybook = object({
   /** Absent for ordinary runs, null when the originating trigger was removed. */
   triggerId: optional(nullable(triggerId)), cause: optional(oneOf(PLAYBOOK_FAILURE_CAUSES)),
   runId, workflowSlug: name, title: string(), objective: string(), state: oneOf(['running', 'awaiting_gate', 'completed', 'failed', 'stopped']),
+  /** The Prototype whose chat started the run; absent for any other chat. */
+  prototype: optional(object({ sessionId, title: string(), branch: nullable(name) })),
   error: nullable(string()), createdAt: timestamp, updatedAt: timestamp, steps: array(workRailPlaybookStep),
 });
 /** A release waiting at its approval gate, as the rail lists it: the release itself is read on the Releases screen. */

@@ -128,15 +128,26 @@ test('a step that ran several models lists each lane and opens that lane\'s own 
   const lane = (n: number, sessionId: SessionId, model: string) => ({ lane: n, state: 'succeeded', sessionId, runner: 'claude', model, artifacts: [] });
   const done = run('completed');
   screen.show({ ...done, steps: [{ ...done.steps[0]!, lanes: [lane(0, SESSION, 'opus-5'), lane(1, OTHER, 'sonnet-5')] }] });
+  const overview = () => dialog()!.querySelector('dl')!;
+  expect(overview().textContent).toContain('ModelsOpus 5SucceededTranscriptSonnet 5SucceededTranscript');
   act(() => button('Transcript').click());
   expect(button('Open Research transcript')).toBeUndefined(); // the step row defers to its lanes
-  const rows = Array.from(dialog()!.querySelectorAll('ul[aria-label="Research models"] li'), (each) => each.textContent);
+  act(() => button('Overview').click());
+  const rows = Array.from(overview().querySelectorAll('ul[aria-label="Research models"] li'), (each) => each.textContent);
   expect(rows).toEqual(['Opus 5SucceededTranscript', 'Sonnet 5SucceededTranscript']);
   const before = screen.sent.length;
   act(() => button('Open sonnet-5 transcript for Research').click());
   const opened = JSON.stringify(screen.sent.slice(before));
   expect(opened).toContain(OTHER);
   expect(opened).not.toContain(SESSION);
+});
+test('a Prototype run links to its Prototype from Overview and closes the sheet', () => {
+  const screen = open();
+  screen.show(run('completed', { prototype: { sessionId: '44444444-3333-4444-8555-666666666666', title: 'Dark mode', branch: 'pair/dark-mode' } }));
+  const anchor = Array.from(dialog()!.querySelectorAll('a')).find((each) => each.textContent === 'Dark mode')!;
+  act(() => anchor.click());
+  expect(window.location.hash).toBe('#/p/p1/work?view=worktrees&worktree=44444444-3333-4444-8555-666666666666');
+  expect(screen.closed()).toBe(1);
 });
 const DISPATCH = '77777777-7777-4777-8777-777777777777';
 const dispatch = (name: string, over: object = {}) => ({ name, type: 'agent', status: 'succeeded', startedAt: 1_000, dispatchId: DISPATCH, ...over });

@@ -1,6 +1,7 @@
 import { OwnerSurface } from './relay/OwnerSurface';
 import { recordUrlOf, type RpcOutput, type RunId, type RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { followLink } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { AgentTranscriptSlideOver, useNow } from './AgentTranscriptSlideOver';
@@ -9,10 +10,11 @@ import { GateBar, StopBar } from './PlaybookGateBar';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { S1StepTrack } from './StepTrack';
 import { stepLabel } from './roadmap-card-model';
-import { RunFailure, workflowName, STEP_WORD, TRACK_STATE, RUN_STYLE, LaneList, laneStepOf, liveStepOf, stepAgentOf, type PlaybookActions } from './PlaybookRunCard';
+import { RunFailure, workflowName, STEP_WORD, TRACK_STATE, RUN_STYLE, LaneList, laneStepOf, liveStepOf, prototypeHref, prototypeLabel, stepAgentOf, type PlaybookActions } from './PlaybookRunCard';
 import { ChatMarkdown } from './ChatMarkdown';
 import { plainTitle, playbookObjective } from './display-subject';
 import { Skeleton } from './relay/Extras';
+import { Icon } from './relay/Icon';
 import { StatusIcon } from './relay/Status';
 import { ModelBadge } from './relay/StepRunner';
 import { Sheet } from './relay/Templates';
@@ -75,7 +77,8 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
           ) : (
             <>
               <div hidden={tab !== 'Overview'}>
-                <Overview projectId={projectId} objective={body} run={run} details={details} actions={actions} draftStore={drafts} draftKey={gateKey} />
+                <Overview projectId={projectId} objective={body} run={run} details={details} actions={actions} draftStore={drafts} draftKey={gateKey}
+                  onOpenStep={setOpenedStep} onClose={onClose} />
               </div>
               {tab === 'Artifacts' && <Artifacts run={run} projectId={projectId} />}
               {tab === 'Transcript' && <Transcript projectId={projectId} run={run} details={details} onOpenStep={setOpenedStep} />}
@@ -185,8 +188,10 @@ function stepTime(step: Step, now: number) {
   return duration((step.endedAt ?? now) - step.startedAt);
 }
 
-function Overview({ projectId, run, details, objective, actions, draftStore, draftKey }: RunPanelProps & {
+function Overview({ projectId, run, details, objective, actions, draftStore, draftKey, onOpenStep, onClose }: RunPanelProps & {
   readonly projectId: string;
+  readonly onOpenStep: (step: Step) => void;
+  readonly onClose: () => void;
   readonly objective: string;
   readonly actions: PlaybookSlideOverProps['actions'];
   readonly draftStore: ReturnType<typeof cardDraftStore>;
@@ -204,7 +209,7 @@ function Overview({ projectId, run, details, objective, actions, draftStore, dra
         label: stepLabel(plainTitle(step.name)), state: TRACK_STATE[step.status], duration: stepTime(step, now),
       }))} />}
       {run.state === 'awaiting_gate' && <GateBar runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} draftStore={draftStore} draftKey={draftKey} />}
-      <RunFacts run={run} details={details} now={now} />
+      <RunFacts projectId={projectId} run={run} details={details} now={now} onOpenStep={onOpenStep} onClose={onClose} />
       {run.state === 'failed' && <RunFailure scheduled={run.triggerId !== undefined} run={run} title={workflowName(run)} projectId={projectId}
         onRunAgain={runAgain && (() => runAgain(run))} />}
       {summary && <section><h3 className="mb-2 font-semibold">Summary</h3><p className="line-clamp-4 wrap-anywhere text-muted-foreground">{plainTitle(summary)}</p></section>}
@@ -213,14 +218,39 @@ function Overview({ projectId, run, details, objective, actions, draftStore, dra
   );
 }
 
-function RunFacts({ run, details, now }: RunPanelProps & { readonly now: number }) {
-  const latest = run.steps.findLast((step) => step.model);
+function RunFacts({ projectId, run, details, now, onOpenStep, onClose }: RunPanelProps & {
+  readonly projectId: string;
+  readonly now: number;
+  readonly onOpenStep: (step: Step) => void;
+  readonly onClose: () => void;
+}) {
+  const ran = (step: Step) => step.lanes !== undefined || step.model !== undefined;
+  const latest = run.steps.find((step) => step.status === 'running' && ran(step)) ?? run.steps.findLast(ran);
   const effort = latest && details.byStep.get(latest.name)?.effort;
+  const { prototype } = run;
   const elapsed = (run.state === 'running' ? now : run.updatedAt) - run.createdAt;
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 border-b border-hairline pb-4 wrap-anywhere tabular-nums [&>dt]:text-muted-foreground">
       <dt>Workflow</dt><dd>{workflowName(run)}</dd>
-      {latest?.model && (
+      {prototype !== undefined && (
+        <>
+          <dt>Prototype</dt>
+          <dd>
+            <a href={prototypeHref(projectId, prototype)} onClick={(event) => { followLink(event); if (event.defaultPrevented) onClose(); }} className="inline-flex min-w-0 items-center gap-1 text-primary hover:underline">
+              <Icon name="git-branch" size={14} />{prototypeLabel(prototype)}
+            </a>
+          </dd>
+        </>
+      )}
+      {latest?.lanes !== undefined ? (
+        // Full width: a lane row holds the model, its state and its transcript button.
+        <>
+          <dt className="col-span-2">Models</dt>
+          <dd className="col-span-2">
+            <LaneList name={latest.name} lanes={latest.lanes} onOpen={(lane) => onOpenStep(laneStepOf(latest, lane))} />
+          </dd>
+        </>
+      ) : latest?.model && (
         <>
           <dt>Model</dt>
           <dd>

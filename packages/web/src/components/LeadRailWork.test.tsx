@@ -170,6 +170,16 @@ test('a step running several models is one playbook card listing each lane, its 
   expect(agents).toEqual(['Why? · Research']);
 });
 
+test('a run started in a Prototype carries a badge that opens it, not the run', () => {
+  const run = {
+    runId: '11111111-2222-4333-8444-555555555555', workflowSlug: 'research', title: 'Research', objective: 'Why?', state: 'running', error: null, createdAt: 0, updatedAt: 0, steps: [],
+    prototype: { sessionId: '44444444-3333-4444-8555-666666666666', title: 'Dark mode', branch: 'pair/dark-mode' },
+  };
+  renderRail({ work: { active: [], queued: [], playbooks: [run], gates: [] }, agents: [] });
+  act(() => link('Dark mode').click());
+  expect(window.location.hash).toBe('#/p/p1/work?view=worktrees&worktree=44444444-3333-4444-8555-666666666666');
+});
+
 test('a review with unknown totals shows no percentage', () => {
   const architecture = { runId: 'run', state: 'scanning', label: 'Finding areas…', checkedAreas: 0, totalAreas: null, checkedFiles: 0, totalFiles: null, startedAt: 0, sessionId: null };
   renderRail({ work: { active: [], queued: [], playbooks: [], gates: [], architecture }, agents: [] });

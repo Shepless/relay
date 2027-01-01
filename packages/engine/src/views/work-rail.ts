@@ -2,7 +2,7 @@
 // Live codes count preceding siblings within their milestone. A change to an unseen sibling can renumber a visible
 // slice, so recheck ranks on slice changes and reuse unchanged lists to avoid redundant patches. A second
 // statement reads the Playbook runs (every open one and the 4 last finished, from their chat cards), and runs again only
-// when one of those runs or cards changed (or a dispatch of an open one), or a thinking run was added. A view asked for
+// when one of those runs or cards changed (or a dispatch of an open one, or a shown run's Prototype), or a thinking run was added. A view asked for
 // a `runId` reads that run with them, however old. A dispatch of an
 // active slice's run (its route stamped, say) re-reads the slices; a commit with no dispatch of a shown run costs none.
 // The releases at their gate are a statement of their own, read again when a release or a shown one's milestone changes.
@@ -126,9 +126,15 @@ const PROBE = `SELECT 1 FROM slices AS s WHERE s.id IN (SELECT value FROM json_e
   AND (s.state IN ('active', 'queued') OR (s.state = 'planned' AND s.hold_code IS NOT NULL)) LIMIT 1`;
 
 const PLAYBOOK_COLUMNS = `r.id AS runId, r.trigger_id AS triggerId, r.objective, r.pipeline_json AS pipeline, json_extract(r.pipeline_json, '$.cause') AS cause, r.state, r.ended_at AS endedAt, r.created_at AS createdAt,
-    r.updated_at AS updatedAt, i.id AS itemId, i.payload_json AS payload`;
-/** A run's progress card in the chat it was started from, by that chat's `(session_id, item_key)` key; none once the chat is gone. */
-const PLAYBOOK_FROM = `FROM runs AS r %INDEX% LEFT JOIN items AS i ON i.session_id = r.lead_session_id AND i.item_key = 'playbook:' || r.id`;
+    r.updated_at AS updatedAt, i.id AS itemId, i.payload_json AS payload,
+    ws.session_id AS prototypeId, ps.title AS prototypeTitle, wt.branch AS prototypeBranch`;
+/**
+ * A run's progress card in the chat it was started from, by that chat's `(session_id, item_key)` key; none once the chat is gone.
+ * A chat that is a Prototype adds its title and branch, each by primary key.
+ */
+const PLAYBOOK_FROM = `FROM runs AS r %INDEX% LEFT JOIN items AS i ON i.session_id = r.lead_session_id AND i.item_key = 'playbook:' || r.id
+  LEFT JOIN worktree_sessions AS ws ON ws.session_id = r.lead_session_id LEFT JOIN sessions AS ps ON ps.id = ws.session_id
+  LEFT JOIN worktrees AS wt ON wt.id = 'pair-' || ws.session_id`;
 const PLAYBOOK = "r.slice_id IS NULL AND r.workflow_kind = 'thinking'";
 /**
  * The open Playbook runs through `runs_open`, and the 4 last finished through `runs_playbook_recent` (newest started first,
@@ -202,6 +208,9 @@ interface PlaybookRow {
   readonly updatedAt: number;
   readonly itemId: number | null;
   readonly payload: string | null;
+  readonly prototypeId: NonNullable<RailPlaybook['prototype']>['sessionId'] | null;
+  readonly prototypeTitle: string | null;
+  readonly prototypeBranch: string | null;
 }
 
 interface DispatchRow {
@@ -333,6 +342,10 @@ function triggerOf(row: PlaybookRow, source: { initiatedBy?: string }) {
   return row.triggerId || source.initiatedBy === 'trigger' ? { triggerId: row.triggerId } : {};
 }
 
+function prototypeOf({ prototypeId, prototypeTitle, prototypeBranch }: PlaybookRow): Pick<RailPlaybook, 'prototype'> {
+  return prototypeId === null ? {} : { prototype: { sessionId: prototypeId, title: prototypeTitle ?? '', branch: prototypeBranch || null } };
+}
+
 /**
  * The playbook a run's chat card draws: its own fields, each step as the card has it. The objective is the run's own, whole:
  * the card may have clipped it.
@@ -341,7 +354,7 @@ function playbookFromCard(row: PlaybookRow, text: string, dispatches: readonly D
   const card = JSON.parse(text) as RailPlaybook & { initiatedBy?: string };
   const { runId, workflowSlug, title, state, error, steps } = card;
   return {
-    ...(row.cause && { cause: row.cause }), ...triggerOf(row, card),
+    ...(row.cause && { cause: row.cause }), ...triggerOf(row, card), ...prototypeOf(row),
     runId, workflowSlug, title, objective: row.objective, state, error, createdAt: row.createdAt, updatedAt: row.updatedAt,
     steps: steps.map(({ name, type, output, status, sessionId, artifacts, startedAt, endedAt, gateNote }) => (
       { name, type, output, status, sessionId, artifacts, startedAt, endedAt, ...(gateNote === undefined ? {} : { gateNote }),
@@ -370,7 +383,7 @@ function playbookFromRun(row: PlaybookRow, dispatches: readonly DispatchRow[]): 
   });
   const state = open ? (row.state === 'awaiting_gate' ? 'awaiting_gate' : 'running') : (row.state as RailPlaybook['state']);
   const error = state === 'failed' ? dispatches.findLast((each) => each.outcome === 'failed')?.summary ?? null : null;
-  return { ...(row.cause && { cause: row.cause }), ...triggerOf(row, workflow),
+  return { ...(row.cause && { cause: row.cause }), ...triggerOf(row, workflow), ...prototypeOf(row),
     runId: row.runId, workflowSlug: workflow.slug, title: workflow.title, objective: row.objective, state, error, createdAt: row.createdAt, updatedAt: row.updatedAt, steps: shown };
 }
 
@@ -386,13 +399,15 @@ export function workRailSource(conn: Pick<SqlConnection, 'prepare'>, architectur
 }
 
 class WorkRailSource implements ViewSource<WorkRail> {
-  readonly tables: ReadonlySet<string> = new Set(['slices', 'milestones', 'runs', 'items', 'step_dispatches', 'sessions', 'releases', 'architecture_run_records']);
+  readonly tables: ReadonlySet<string> = new Set(['slices', 'milestones', 'runs', 'items', 'step_dispatches', 'sessions', 'worktree_sessions', 'worktrees', 'releases', 'architecture_run_records']);
   /** The slices and milestones the value shows: a change to one of them always re-reads it. */
   private readonly shownSlices = new Set<string>();
   private readonly shownMilestones = new Set<string>();
   /** The runs and chat cards the playbooks show: a change to one of them always re-reads them. */
   private readonly shownRuns = new Set<string>();
   private readonly shownCards = new Set<string | number>();
+  /** The Prototype chats the shown runs name: a change to one's chat, workspace or branch re-reads the playbooks. */
+  private readonly shownPrototypes = new Set<string>();
   /** The shown runs still open: a change to one of their dispatches (a step's model, summary or outcome) re-reads them. */
   private readonly openRuns = new Set<string>();
   /** The runs of the slices shown live: a change to one of their dispatches (a step opened, its route stamped) re-reads the slices. */
@@ -476,7 +491,13 @@ class WorkRailSource implements ViewSource<WorkRail> {
     return runs.some((id) => this.shownRuns.has(id))
       || [...(changes.get('items') ?? [])].some((id) => this.shownCards.has(id))
       || owners.some((runId) => this.openRuns.has(runId))
+      || this.prototypeTouched(changes)
       || (runs.length > 0 && this.conn.prepare(PROBE_RUNS).get(JSON.stringify(runs)) !== undefined);
+  }
+
+  private prototypeTouched(changes: Changes): boolean {
+    const shown = (table: string, prefix = '') => [...(changes.get(table) ?? [])].some((id) => String(id).startsWith(prefix) && this.shownPrototypes.has(String(id).slice(prefix.length)));
+    return shown('sessions') || shown('worktree_sessions') || shown('worktrees', 'pair-');
   }
 
   /** Whether `changes` touch a release, or a milestone a gate names. */
@@ -554,9 +575,11 @@ class WorkRailSource implements ViewSource<WorkRail> {
     this.shownRuns.clear();
     this.shownCards.clear();
     this.openRuns.clear();
+    this.shownPrototypes.clear();
     for (const row of rows) {
       this.shownRuns.add(row.runId);
       if (row.itemId !== null) this.shownCards.add(row.itemId);
+      if (row.prototypeId !== null) this.shownPrototypes.add(row.prototypeId);
       if (row.endedAt === null) this.openRuns.add(row.runId);
     }
     const dispatches = rows.length === 0 ? [] : this.conn.prepare(DISPATCHES).all(JSON.stringify(rows.map((row) => row.runId))) as unknown as DispatchRow[];

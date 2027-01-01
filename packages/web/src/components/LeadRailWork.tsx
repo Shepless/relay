@@ -7,7 +7,7 @@ import { useLastReady, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
 import { RAIL_ENTER_MOTION, RAIL_EXIT_MS, RailGroup } from './lead-rail-parts';
-import { LaneList, laneStepOf, playbookStepMs, spent, stepAgentOf, TRACK_STATE } from './PlaybookRunCard';
+import { LaneList, laneStepOf, playbookStepMs, prototypeHref, prototypeLabel, spent, stepAgentOf, TRACK_STATE } from './PlaybookRunCard';
 import { reviewTitle } from './ArchitectureReviewCard';
 import { formatElapsed } from './update-splash-state';
 import { Progress } from './relay/Form';
@@ -169,20 +169,32 @@ function playbookStep(step: RailPlaybook['steps'][number], now: number) {
 }
 
 /** A playbook run as a rail card, opening its inspector. */
-function PlaybookRow({ run, now, onOpenPlaybook, onOpenAgent }: { readonly run: RailPlaybook; readonly now: number; readonly onOpenPlaybook: (runId: RunId) => void; readonly onOpenAgent: (agent: RunningAgent) => void }) {
+function PlaybookRow({ projectId, run, now, onOpenPlaybook, onOpenAgent }: { readonly projectId: string; readonly run: RailPlaybook; readonly now: number; readonly onOpenPlaybook: (runId: RunId) => void; readonly onOpenAgent: (agent: RunningAgent) => void }) {
   const active = run.steps.find(step => step.status === 'running');
   const since = active?.startedAt ?? run.createdAt;
   const showSteps = run.steps.length > 1;
+  const { prototype } = run;
+  const lanes = active?.lanes === undefined ? null : (
+    <LaneList name={active.name} lanes={active.lanes} onOpen={(lane) => {
+      const agent = stepAgentOf(displaySubject(run.objective, run.title, 140), laneStepOf(active, lane));
+      if (agent !== null) onOpenAgent(agent);
+    }} />
+  );
   return (
     <ItemCard singleLine kind="playbook" title={displaySubject(run.objective, run.title, 140)} cue={duration(now - since)}
       indicator={showSteps ? null : <StepNode state="active" label="Running" />}
       onClick={() => onOpenPlaybook(run.runId)}
-      // The card itself opens the run; a lane opens its own model's transcript instead.
-      actions={active?.lanes === undefined ? null : (
-        <LaneList name={active.name} lanes={active.lanes} onOpen={(lane) => {
-          const agent = stepAgentOf(displaySubject(run.objective, run.title, 140), laneStepOf(active, lane));
-          if (agent !== null) onOpenAgent(agent);
-        }} />
+      // The card itself opens the run; a lane opens its own model's transcript and the badge its Prototype.
+      actions={prototype === undefined && lanes === null ? null : (
+        <>
+          {prototype !== undefined && (
+            <Button size="sm" variant="outline" icon="git-branch" className="max-w-full" title="Open Prototype"
+              onClick={() => navigate(prototypeHref(projectId, prototype))}>
+              <span className="truncate">{prototypeLabel(prototype)}</span>
+            </Button>
+          )}
+          {lanes}
+        </>
       )}>
       <WorkMetadata stepType={active?.type} activeModel={active?.model} activeRunner={active?.runner} hideRunner={active?.lanes !== undefined} workflow={
         <span className="inline-flex min-w-0 items-center gap-1 font-medium">
@@ -346,7 +358,7 @@ export function ActiveWork({ running, playbooks, abTests, agents, architecture, 
         <SliceCard key={item.slice.sliceId} {...item} now={now} onOpenSlice={onOpenSlice} worker={workers.get(item.slice.activeWorkerId ?? '')} machineName={machineName} />
       ))}
       {playbooks.map((run) => (
-        <PlaybookRow key={run.runId} run={run} now={now} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
+        <PlaybookRow key={run.runId} projectId={projectId} run={run} now={now} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
       ))}
       {abTests.map((test) => (
         <AbTestRow key={test.runId} test={test} now={now} onOpenAgent={onOpenAgent} projectId={projectId} />

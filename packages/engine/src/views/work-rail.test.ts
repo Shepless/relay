@@ -342,6 +342,31 @@ test('the playbooks read costs one statement over open rows and a bounded finish
   expect(plan.filter((detail) => detail.includes('TEMP B-TREE'))).toEqual([]);
 });
 
+test('a run started in a Prototype names it and follows its title; a Lead run names none', async () => {
+  const { engine, addRun } = playbookEngine();
+  const PROTO = '00000000-0000-4000-8007-000000000001';
+  engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${PROTO}', 'Pair', 'claude', 'Dark mode', 'open', 1, 1);
+    INSERT INTO worktree_sessions (session_id, created_at) VALUES ('${PROTO}', 1);
+    INSERT INTO worktrees (id, kind, path, branch, base_commit, state, created_at) VALUES ('pair-${PROTO}', 'build', '/tmp/p', 'pair/dark-mode', 'abc', 'ready', 1);`);
+  addRun(1);
+  addRun(2, { withCard: false });
+  engine.conn.db.exec(`UPDATE runs SET lead_session_id = '${PROTO}' WHERE id = '${RUN(2)}'`);
+  const statements: string[] = [];
+  const { playbooks } = workRailSource({ prepare: (text) => (statements.push(text), engine.conn.db.prepare(text)) }).load();
+  expect(playbooks.map((playbook) => playbook.prototype)).toEqual([{ sessionId: PROTO, title: 'Dark mode', branch: 'pair/dark-mode' }, undefined]);
+  const sql = statements.find((text) => text.includes('INDEXED BY runs_open')) ?? '';
+  const plan = (engine.conn.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail);
+  expect(plan.filter((detail) => /^SCAN (ws|ps|wt)\b/.test(detail))).toEqual([]);
+
+  await engine.session.receive({ type: 'view.sub', subId: 'rail', view: { name: 'workRail', projectId: 'p' } });
+  engine.conn.transaction(() => {
+    engine.conn.prepare('UPDATE sessions SET title = ? WHERE id = ?').run('Light mode', PROTO);
+    engine.conn.changed('sessions', PROTO);
+  });
+  await settle();
+  expect(rails(engine.sent).at(-1)?.playbooks[0]?.prototype?.title).toBe('Light mode');
+});
+
 test('a gate approval pushes the playbook once; other chat items and slice runs push nothing', async () => {
   const { engine, addRun, setState } = playbookEngine();
   addRun(1, { state: 'awaiting_gate' });
