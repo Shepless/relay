@@ -15,8 +15,8 @@ import { SegmentedControl } from '../relay/SegmentedControl';
 import { PageHeader } from '../relay/Shell';
 import { SourceTree } from '../SourceTree';
 import { CodeFileViewer } from './CodeFileViewer';
-import { LiveSource } from './LiveSource';
-import { ListLimit, primaryBranch, RecentCommits, targetId, targetLabel, TargetMenu, type SourceValue } from './source-target';
+import { LiveSource, type LiveSourceValue as SourceValue } from './LiveSource';
+import { ListLimit, primaryBranch, RecentCommits, targetId, targetLabel, TargetMenu } from './source-target';
 
 interface SourceWorkspaceProps {
   projectId: string;
@@ -90,14 +90,16 @@ function SourceControls({ diff, phone, ...targets }: Controls) {
   );
 }
 
-interface ListStateProps extends Pick<SourceValue, 'source' | 'refresh'> {
+interface ListStateProps extends Pick<SourceValue, 'source' | 'refresh' | 'failure'> {
   /** The file pane reports a failed read while a file is open, so the list leaves the error and its Retry to it. */
   fileOpen?: boolean;
 }
 
-function ListState({ source, refresh, fileOpen = false }: ListStateProps) {
+function ListState({ source, refresh, failure, fileOpen = false }: ListStateProps) {
   if (source === 'loading') return <div role="status" aria-label="Reading project files" className="p-2.5"><Skeleton className="h-24" /></div>;
-  if (source === 'error' && !fileOpen) return <OwnerSurface variant="inline" surface={{ code: 'problem.files_unreadable' }} onRetry={refresh} />;
+  if (source === 'error' && !fileOpen) return failure !== undefined
+    ? <OwnerSurface variant="inline" prefix="Couldn’t read project files" failure={failure} onRetry={refresh} />
+    : <OwnerSurface variant="inline" surface={{ code: 'problem.files_unreadable' }} onRetry={refresh} />;
   return null;
 }
 
@@ -114,7 +116,7 @@ function FilePane({ live, diff, branch, selected, phone }: FilePaneProps) {
     <section aria-label="File" className="flex min-h-0 min-w-0 flex-1 flex-col">
       {!selected ? <EmptyState size="page" icon="file-code" title="Pick a file" description="Choose a file to read it here." />
         : diff ? <OpenFile live={live} diff={diff} branch={branch} selected={selected} phone={phone} />
-          : <ListState source={live.source} refresh={live.refresh} />}
+          : <ListState {...live} />}
     </section>
   );
 }
@@ -163,7 +165,7 @@ function Workspace(props: WorkspaceProps) {
         <aside aria-label="Source files" hidden={drilled}
           className={cn('min-h-0 w-full min-w-0 flex-col md:w-70 md:shrink-0 md:border-r md:border-hairline lg:w-84', !drilled && 'flex')}>
           {phone && <div className="flex min-w-0 items-center gap-2 px-2.5 pt-2.5">{controls}</div>}
-          <ListState source={source} refresh={live.refresh} fileOpen={selected !== null} />
+          <ListState {...live} fileOpen={selected !== null} />
           {diff && <FileLists key={targetId(target)} folder={folder} diff={diff} sliceOnly={target.target === 'slice'} selected={selected?.path ?? null}
             onOpen={path => select({ path })} />}
         </aside>

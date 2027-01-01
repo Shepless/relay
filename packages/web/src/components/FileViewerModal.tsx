@@ -1,3 +1,4 @@
+import type { RenderedSurface } from '@relay-v3/contract';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -8,10 +9,11 @@ import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { ChatMarkdown } from './ChatMarkdown';
 import { HtmlFrame, openPreview, PreviewToolbar } from './InlineHtmlPreview';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button, IconButton } from './relay/Button';
 import { Icon, Spinner, type IconName } from './relay/Icon';
 import { clampZoom, pinchStep, useZoomPan, wheelZoomFactor, ZoomPanSurface } from './relay/ZoomPanSurface';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 
 /** How a file is shown: decided by the type the file route sends it as, so the server's one MIME table is the only rule. */
 export type FileKind = 'markdown' | 'code' | 'image' | 'pdf' | 'html' | 'audio' | 'video' | 'binary';
@@ -242,14 +244,8 @@ function Centred({ children }: { readonly children: ReactNode }) {
   return <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-auto p-4">{children}</div>;
 }
 
-function Failed({ error }: { readonly error: string }) {
-  return (
-    <Centred>
-      <p role="alert" className="text-sm text-destructive">
-        {error}
-      </p>
-    </Centred>
-  );
+function Failed({ surface }: { readonly surface: RenderedSurface }) {
+  return <Centred><OwnerSurface variant="inline" prefix="Couldn’t read this file" surface={surface} /></Centred>;
 }
 
 function Loading({ label }: { readonly label: string }) {
@@ -262,7 +258,7 @@ function Loading({ label }: { readonly label: string }) {
   );
 }
 
-type Loaded<T> = { readonly status: 'loading' } | { readonly status: 'ready'; readonly value: T } | { readonly status: 'failed'; readonly error: string };
+type Loaded<T> = { readonly status: 'loading' } | { readonly status: 'ready'; readonly value: T } | { readonly status: 'failed'; readonly error: RenderedSurface };
 
 /** A text file's first `TEXT_CAP` bytes (one ranged read), and whether that is all of it. */
 function TextView({ url, size, children }: { readonly url: string; readonly size: number; readonly children: (text: string) => ReactNode }) {
@@ -277,12 +273,12 @@ function TextView({ url, size, children }: { readonly url: string; readonly size
         setState({ status: 'ready', value: await response.text() });
       })
       .catch((failure: unknown) => {
-        if (!abort.signal.aborted) setState({ status: 'failed', error: messageOf(failure) });
+        if (!abort.signal.aborted) setState({ status: 'failed', error: describeSurface(failure) });
       });
     return () => abort.abort();
   }, [url, truncated]);
   if (state.status === 'loading') return <Loading label="Reading the file" />;
-  if (state.status === 'failed') return <Failed error={state.error} />;
+  if (state.status === 'failed') return <Failed surface={state.error} />;
   return (
     <>
       {truncated && <p className="shrink-0 border-b border-hairline bg-sidebar px-4 py-1.5 text-xs text-muted-foreground">Showing the first 2 MB. Open raw or Download for the whole file.</p>}
@@ -373,7 +369,7 @@ function PdfView({ url }: { readonly url: string }) {
       })
       .then(
         (doc) => doc !== undefined && !closed && setState({ status: 'ready', value: doc }),
-        (failure: unknown) => !closed && setState({ status: 'failed', error: messageOf(failure) }),
+        (failure: unknown) => !closed && setState({ status: 'failed', error: describeSurface(failure) }),
       );
     return () => {
       closed = true;
@@ -381,7 +377,7 @@ function PdfView({ url }: { readonly url: string }) {
     };
   }, [url]);
   if (state.status === 'loading') return <Loading label="Opening the PDF" />;
-  if (state.status === 'failed') return <Failed error={state.error} />;
+  if (state.status === 'failed') return <Failed surface={state.error} />;
   return <PdfPages doc={state.value} />;
 }
 
@@ -504,7 +500,7 @@ function PdfPage({ doc, number, zoom, estimatedHeight }: {
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [baseWidth, setBaseWidth] = useState<number>();
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   useEffect(() => {
     let cancelled = false;
     let cancel: (() => void) | null = null;
@@ -526,7 +522,7 @@ function PdfPage({ doc, number, zoom, estimatedHeight }: {
         return task.promise;
       })
       .catch((failure: unknown) => {
-        if (!cancelled) setError(messageOf(failure));
+        if (!cancelled) setError(describeSurface(failure));
       });
     const timer = canvas.current?.hasAttribute('width') ? window.setTimeout(draw, 100) : undefined;
     if (timer === undefined) void draw();
@@ -545,8 +541,6 @@ function PdfPage({ doc, number, zoom, estimatedHeight }: {
         height: baseWidth === undefined ? estimatedHeight : undefined,
       }} />
   ) : (
-    <p role="alert" className="text-center text-sm text-destructive">
-      Page {number} could not be drawn: {error}
-    </p>
+    <OwnerSurface variant="inline" prefix={`Page ${number} could not be drawn`} surface={error} />
   );
 }

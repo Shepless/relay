@@ -1,4 +1,5 @@
-import { messageOf } from '../transport/error';
+import { renderSurface, type RenderedSurface } from '@relay-v3/contract';
+import { describeSurface } from '../transport/error';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { formatBytes } from './files-grouping';
@@ -93,7 +94,7 @@ function splitTarget(shown: string): { readonly path: string; readonly line: num
   return match === null ? { path: shown, line: null } : { path: match[1] ?? shown, line: Number(match[2]) };
 }
 
-type MetaState = { readonly status: 'loading' } | { readonly status: 'ready'; readonly meta: FileMeta } | { readonly status: 'failed'; readonly error: string };
+type MetaState = { readonly status: 'loading' } | { readonly status: 'ready'; readonly meta: FileMeta } | { readonly status: 'failed'; readonly error: RenderedSurface };
 
 /** The file's type and size, by one `HEAD` (no bytes read), asked again only when the file changes. */
 export function useFileMeta(url: string): MetaState {
@@ -103,12 +104,12 @@ export function useFileMeta(url: string): MetaState {
     setState({ status: 'loading' });
     fetch(url, { method: 'HEAD', signal: abort.signal }).then(
       (response) => {
-        if (!response.ok) return setState({ status: 'failed', error: response.status === 404 ? 'This file is no longer there.' : `The file could not be read (${response.status}).` });
+        if (!response.ok) return setState({ status: 'failed', error: response.status === 404 ? renderSurface({ code: 'problem.file_missing' }) : describeSurface(`The file could not be read (${response.status}).`) });
         const size = Number(response.headers.get('content-length') ?? 0);
         setState({ status: 'ready', meta: { kind: fileKindOf(response.headers.get('content-type') ?? ''), size } });
       },
       (failure: unknown) => {
-        if (!abort.signal.aborted) setState({ status: 'failed', error: messageOf(failure) });
+        if (!abort.signal.aborted) setState({ status: 'failed', error: describeSurface(failure) });
       },
     );
     return () => abort.abort();
@@ -159,7 +160,7 @@ export function FileCard({ shown, fileUrl }: { readonly shown: string; readonly 
       />
       {nested && <span id={pathId} hidden>{path}</span>}
       {state.status === 'failed' && (
-        <OwnerSurface variant="inline" failure={state.error} />
+        <OwnerSurface variant="inline" surface={state.error} />
       )}
       {state.status === 'ready' && <FileViewerModal open={open} onOpenChange={setOpen} path={path} url={url} meta={state.meta} line={line} />}
     </div>

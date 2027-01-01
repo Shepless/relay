@@ -68,7 +68,7 @@ function SavedRecord({ projectId, path, title, onClose }: { readonly projectId: 
       )}
     >
       {file.status === 'ready' ? <div className="flex h-full min-h-0 flex-col"><FileView url={url} name={path.split('/').at(-1) ?? path} meta={file.meta} line={null} /></div>
-        : file.status === 'failed' ? <OwnerSurface variant="inline" prefix="Couldn’t open the attachment" failure={file.error} />
+        : file.status === 'failed' ? <OwnerSurface variant="inline" prefix="Couldn’t open the attachment" surface={file.error} />
           : <div role="status" aria-busy="true" aria-label="Reading the file" className="px-4 py-4 md:px-6"><Skeleton className="h-40 w-full" /></div>}
     </Sheet>
   );

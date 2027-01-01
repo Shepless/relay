@@ -383,7 +383,7 @@ function OpenedFileViewer({ file, onClose }: { readonly file: OpenedFile; readon
   if (state.status === 'failed') {
     return (
       <div className="caption mx-auto w-full max-w-[44rem] px-4 pb-2 md:px-6">
-        <OwnerSurface variant="inline" failure={state.error} />
+        <OwnerSurface variant="inline" surface={state.error} />
         <button type="button" onClick={onClose} className="underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-primary">
           Dismiss
         </button>

@@ -78,6 +78,7 @@ test('Copy says so when there is no clipboard, and Rotate waits until token sign
   press('Copy');
   await screen.answer({ access: access(), token: 'rly_secret' });
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t copy the token');
+  expect(document.body.textContent).toContain('Open Relay over HTTPS to copy to the clipboard.');
 });
 test('Cloudflare Access fails closed without a team domain and audience, tests certs, and reports verified or the error', async () => {
   const screen = render();

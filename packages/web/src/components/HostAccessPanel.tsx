@@ -1,4 +1,4 @@
-import { type RenderedSurface, GITHUB_WEBHOOK_PROBLEMS, githubWebhookNotice, githubWebhookUrl, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { renderSurface, type RenderedSurface, GITHUB_WEBHOOK_PROBLEMS, githubWebhookNotice, githubWebhookUrl, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -359,7 +359,7 @@ function TokenRow({ access, saving, onRotate }: { readonly access: Access; reado
     socket.call('global.host.access', { op: 'revealToken' }).then(
       ({ token }) => {
         if (token === undefined) return undefined;
-        if (navigator.clipboard === undefined) throw new Error('Open Relay over HTTPS to copy to the clipboard.');
+        if (navigator.clipboard === undefined) return setFailure(renderSurface({ code: 'problem.clipboard_unavailable' }));
         return navigator.clipboard.writeText(token);
       },
     ).catch((cause: unknown) => setFailure(describeSurface(cause)));
@@ -487,7 +487,7 @@ function InstantAlertsGroup({ access, form, onChange }: { readonly access: Acces
   const url = webhooks.url ?? (typed === null ? null : githubWebhookUrl(typed));
   const copy = (text: string) => {
     setFailure(null);
-    if (navigator.clipboard === undefined) { setFailure(describeSurface('Open Relay over HTTPS to copy to the clipboard.')); return; }
+    if (navigator.clipboard === undefined) { setFailure(renderSurface({ code: 'problem.clipboard_unavailable' })); return; }
     navigator.clipboard.writeText(text).then(() => setCopied(text), (cause: unknown) => setFailure(describeSurface(cause)));
   };
   const recheck = () => {

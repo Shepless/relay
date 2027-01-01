@@ -1,4 +1,5 @@
-import { sliceStatusOf, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import type { RpcFailure } from '../transport/rpc';
+import { type RenderedSurface, sliceStatusOf, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
@@ -28,7 +29,7 @@ export type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices']
   /** Roadmap code for the slice, e.g. `M143 · 46` or `46`; a standalone quick task has none. */
   readonly code?: string;
 };
-export type Pulls = { readonly open: readonly PullRequest[]; readonly error: string | null };
+export type Pulls = { readonly open: readonly PullRequest[]; readonly error: RenderedSurface | null };
 
 interface ReleaseNotesController {
   readonly save: (notes: string) => void;
@@ -95,13 +96,13 @@ interface ReleaseDetailBodyProps {
   readonly notes: ReleaseNotesController;
   readonly version: VersionController;
   readonly images: ReturnType<typeof useImageDecisions>;
-  readonly planError: string | null;
+  readonly planError: RpcFailure | null;
   readonly embedded?: boolean;
 }
 
-function ReleaseImageError({ error, padded }: { readonly error: string | null; readonly padded: boolean }) {
-  if (error === null) return null;
-  return <p role="alert" className={cn('small text-destructive', padded && 'px-4 pt-3')}>Image update failed · {error}</p>;
+function ReleaseImageError({ failure, padded }: { readonly failure: string | null; readonly padded: boolean }) {
+  if (failure === null) return null;
+  return <OwnerSurface variant="inline" prefix="Image update failed" failure={failure} className={cn(padded && 'px-4 pt-3')} />;
 }
 
 const RELEASE_TAB_ORDER = ['overview', 'slices', 'changes'] as const;
@@ -123,7 +124,7 @@ export function ReleaseDetailBody(props: ReleaseDetailBodyProps) {
       >
         {slicesTab ? <ReleaseSlices {...props} embedded={embedded} onOpenSlice={setOpenSliceId} /> : null}
         {tab === 'overview' && <Overview {...props} />}
-        <ReleaseImageError error={images.error} padded={!embedded && slicesTab} />
+        <ReleaseImageError failure={images.error} padded={!embedded && slicesTab} />
         {tab === 'changes' && <ReleaseChangesTab projectId={projectId} releaseId={release.releaseId} />}
       </TabViewport>
       <SliceSlideOver
@@ -195,7 +196,7 @@ const isVerifying = (release: Release): boolean => (release.state === 'pending' 
 function PullRequests({ pulls }: { readonly pulls: Pulls }) {
   return (
     <>
-      {pulls.error !== null && <OwnerSurface variant="inline" failure={pulls.error} />}
+      {pulls.error !== null && <OwnerSurface variant="inline" prefix="Open pull requests could not be read" surface={pulls.error} />}
       {pulls.open.length > 0 && (
         <DetailSection title="Open pull requests">
           <ul aria-label="Open pull requests" className="flex flex-col gap-1">
@@ -234,7 +235,7 @@ function DetailSection({ title, children }: { readonly title: string; readonly c
 function ReleaseSlices({ slices, planError, count, embedded, onOpenSlice }: ReleaseDetailBodyProps & { readonly onOpenSlice: (sliceId: SliceId) => void }) {
   if (slices?.length) return <IncludedSlices slices={slices} onOpenSlice={onOpenSlice} />;
   const pad = !embedded && 'px-4 py-2';
-  if (planError !== null) return <p role="alert" className={cn('small text-destructive', pad)}>{planError}</p>;
+  if (planError !== null) return <OwnerSurface variant="inline" prefix="Couldn’t read the release plan" failure={planError} className={cn(pad)} />;
   if (slices === null) {
     return (
       <div role="status" aria-label="Loading slices" aria-busy="true" className={cn('flex flex-col gap-2', pad)}>

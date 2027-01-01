@@ -65,7 +65,10 @@ test('when setup saves but checks are refused, the check edits stay, the failure
   expect(input('Check command').value).toBe('make');
   expect(input('Workspace setup command').value).toBe('npm ci');
   expect(document.body.textContent).toContain('Not saved');
-  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  expect(document.body.textContent).not.toContain('refused');
+  act(() => button('Technical details').click());
+  expect(document.querySelector('[aria-label="Changes not saved"] pre')?.textContent).toBe('refused');
   act(() => button('Discard').click());
   expect(input('Check command').value).toBe('npm test');
   expect(document.body.textContent).not.toContain('Not saved');

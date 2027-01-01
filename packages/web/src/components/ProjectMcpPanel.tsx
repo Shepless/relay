@@ -1,12 +1,13 @@
 // Project settings → Agent tools: each project opts into the host's MCP servers one by one (off by
 // default) and picks which roles see an enabled one. Servers come from the live `integrations` view; the opt-ins are
 // `integrations.mcpBindings`, applied optimistically and rolled back for that server alone when the host refuses.
-import { MCP_ROLE_SCOPES, mcpAttachable, mcpCardStatus, mcpIsLarge, type McpRoleScope, type McpServer, type RpcOutput } from '@relay-v3/contract';
+import { type RenderedSurface, MCP_ROLE_SCOPES, mcpAttachable, mcpCardStatus, mcpIsLarge, type McpRoleScope, type McpServer, type RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
 import { followLink, openSettings, settingsOverlayHref, useLocation } from '../layouts/nav';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { CONNECTION_TILE_DIVIDER, ConnectionStatus, ServerMark, toolCountOf, transportOf } from './McpCard';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Switch } from './relay/Form';
@@ -95,30 +96,18 @@ function Empty() {
   );
 }
 
-function ReadError({ error, onRetry }: { readonly error: string; readonly onRetry: () => void }) {
-  return (
-    <EmptyState
-      size="panel"
-      tone="error"
-      icon="circle-alert"
-      description={error}
-      action={<Button size="sm" icon="rotate-cw" onClick={onRetry}>Try again</Button>}
-    />
-  );
-}
-
 /** The project's opt-ins: read once, then changed one server at a time with a per-server rollback on refusal. */
 function useMcpBindings(projectId: string) {
   const socket = useTransport();
   const [bound, setBound] = useState<Bound | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
 
   const read = useCallback(() => {
     setError(null);
     socket.call('integrations.mcpBindings', { op: 'get' }, projectId).then(
       (answer) => setBound(boundOf(answer)),
-      (failure: unknown) => setError(`Could not read: ${messageOf(failure)}`),
+      (failure: unknown) => setError(describeSurface(failure)),
     );
   }, [socket, projectId]);
   useEffect(read, [read]);
@@ -133,7 +122,7 @@ function useMcpBindings(projectId: string) {
     socket.call('integrations.mcpBindings', { op: 'set', serverId, enabled, ...(scope === undefined ? {} : { scope }) }, projectId).then(
       // only this server's entry: another server's change may still be in flight, and answers can arrive out of order
       (answer) => (setBound((now) => restored(now ?? bound, serverId, boundOf(answer).get(serverId))), settle()),
-      (failure: unknown) => (setBound((now) => restored(now ?? bound, serverId, before)), setError(`Not saved: ${messageOf(failure)}`), settle()),
+      (failure: unknown) => (setBound((now) => restored(now ?? bound, serverId, before)), setError(describeSurface(failure)), settle()),
     );
   };
   return { bound, error, busy, read, change };
@@ -156,7 +145,7 @@ export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
   if (servers === null || bound === null) {
     return (
       <SettingGroup title="Agent tools">
-        {error === null ? <Skeleton className="my-2.5 h-10 w-full" /> : bound === null && <ReadError error={error} onRetry={read} />}
+        {error === null ? <Skeleton className="my-2.5 h-10 w-full" /> : bound === null && <OwnerSurface prefix="Could not read agent tools" surface={error} onRetry={read} />}
       </SettingGroup>
     );
   }
@@ -175,7 +164,7 @@ export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
           ))}
         </FlatList>
       )}
-      {error !== null && <p role="alert" className="small py-2.5 text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" prefix="Not saved" surface={error} />}
     </SettingGroup>
   );
 }

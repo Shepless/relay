@@ -64,7 +64,7 @@ function SubscriptionBody({ subscription, now }: { readonly subscription: Subscr
   }
   if (subscription.status === 'error') {
     return (
-      <OwnerSurface variant="inline" prefix="Couldn’t read usage" failure={subscription.lastError ?? ''} />
+      <OwnerSurface variant="inline" className="col-span-full md:col-span-1 md:col-start-2" prefix="Couldn’t read usage" failure={subscription.lastError ?? ''} />
     );
   }
   const windows = quotaWindowsFor(providerKey, quotaWindows);

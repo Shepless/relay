@@ -298,6 +298,17 @@ test('web error text must reach OwnerSurface before display', () => {
   const bad = [
     '<p>{row.lastError ?? fallback}</p>',
     '<Banner error={row.error} />',
+    '<Failed error={state.error} />',
+    '<SaveBar error={bar.error} />',
+    'const text = row.lastError; <p>{text}</p>',
+    'const { error: text } = row; <p>{text}</p>',
+    'const { lastError } = row; <p>{lastError}</p>',
+    'const label = row.lastError ?? fallback; <Alert description={label} />',
+    'const { sentence } = parseSurfaceDetails(row.error); <span>{sentence}</span>',
+    'const { reason } = status; <p>{reason}</p>',
+    'const text = messageOf(reason); <OwnerSurface failure={text} />',
+    '<p>{parseSurfaceDetails(row.error).sentence}</p>',
+    'const parsed = parseSurfaceDetails(row.error); <p>{parsed.sentence}</p>',
     '<p>{status.reason}</p>',
     '<Banner description={row?.["error"]} />',
     '<span>{ready ? task.status.reason : null}</span>',
@@ -312,6 +323,11 @@ test('web error text must reach OwnerSurface before display', () => {
     '<p>{status.reason ? "Waiting" : "Ready"}</p>',
     '<button onClick={() => log(rawTextOf(problem))}>Copy</button>',
     '<OwnerSurface surface={action.error} />',
+    'const { error: fault } = row; <>{fault && <OwnerSurface failure={fault} />}</>',
+    'const text = row.lastError; function Other(text: string) { return <p>{text}</p>; }',
+    '<Failed surface={describeSurface(state.error)} />',
+    '<OwnerSurface surface={{ code: "problem.file_missing", detail: row.error }} />',
+    '<p>{row.error !== null ? "Unavailable" : "Ready"}</p>',
   ];
   for (const jsx of good) assert.deepEqual(boundaryViolations(path, jsx), [], jsx);
   for (const file of ['components/relay/OwnerSurface.tsx', 'transport/view.tsx', 'Example.test.tsx']) {
@@ -325,17 +341,22 @@ test('engine messages keep log paths and standard error out of visible text', ()
     'const title = "Full log: " + path;',
     'const subtitle = `Failed: ${result.stderr}`;',
     'const notice = "Failed: " + stderr;',
+    'const notice = "Failed: " + result.stderr.trim();',
+    'const title = `Failed: ${result.stderr.trim()}`;',
+    'const title = `Failed: ${result["stderr"].trimEnd()}`;',
+    'const notice = "Failed: " + result["stderr"].trim().slice(0, 40);',
   ];
   for (const producer of ['pipeline/adapters', 'pipeline/playbook-runner', 'release/runner', 'views/inbox-waits', 'views/inbox-results', 'pipeline/fsm']) {
     const path = 'packages/engine/src/' + producer + '.ts';
     for (const code of bad) assert.deepEqual(boundaryViolations(path, code), ['1:engine-raw-log'], path + code);
-    assert.deepEqual(boundaryViolations(path, '// Full log: path\nconst ref = { detail: result.stderr };'), []);
+    assert.deepEqual(boundaryViolations(path, '// Full log: path\nconst ref = { detail: result.stderr.trim() };'), []);
   }
   assert.deepEqual(boundaryViolations('packages/engine/src/pipeline/adapters.test.ts', bad[0]), []);
 });
 
 test('every package source file keeps the boundary rules', () => {
-  const found = [...repoSources].flatMap(([path, code]) => boundaryViolations(path, code).map((v) => `${path}:${v}`));
+  const web = createPackageProgram(join(ROOT, 'packages', 'web', 'tsconfig.json'));
+  const found = [...repoSources].flatMap(([path, code]) => boundaryViolations(path, code, web).map((v) => `${path}:${v}`));
   assert.deepEqual(found, []);
 });
 

@@ -46,7 +46,7 @@ export function InstallMissing({ offered, provision }: { readonly offered: boole
       )}
       {errors.length > 0 && (
         <div className="flex min-w-0 flex-col gap-1">
-          {errors.map((error) => <OwnerSurface key={error.title} variant="inline" surface={error} />)}
+          {errors.map((error) => <OwnerSurface key={error.title} variant="inline" surface={error} onRetry={busy ? undefined : run} />)}
         </div>
       )}
     </>
@@ -97,7 +97,7 @@ export function UpdateCallout({ machine, serverVersion, onState }: { readonly ma
           actions={<Button size="sm" icon="download" loading={updating} onClick={update}>Update</Button>}
         />
       )}
-      {updateError !== null && <OwnerSurface variant="inline" prefix="Update failed" surface={updateError} />}
+      {updateError !== null && <OwnerSurface variant="inline" prefix="Update failed" surface={updateError} onRetry={updatable && !updating ? update : undefined} />}
     </div>
   );
 }

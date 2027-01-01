@@ -33,6 +33,7 @@ test('a Homebrew install never updates itself: it shows brew upgrade relay, copi
   press('Copy command');
   await act(async () => undefined);
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t copy the command');
+  expect(document.body.textContent).toContain('Open Relay over HTTPS to copy to the clipboard.');
 });
 test('renders calm Up to date and Start at login status cues without update callout, and shows progress while updating', () => {
   const cases = [

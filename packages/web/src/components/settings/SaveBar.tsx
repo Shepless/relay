@@ -1,5 +1,6 @@
+import { renderSurface, type RenderedSurface } from '@relay-v3/contract';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { Button } from '../relay/Button';
-import { Icon } from '../relay/Icon';
 
 interface SaveBarProps {
   /** Names of the sections with unsaved edits; the bar shows only while there are some. */
@@ -9,19 +10,20 @@ interface SaveBarProps {
   readonly saving?: boolean;
   /** A field is invalid: Save stays off until it is fixed. */
   readonly invalid?: boolean;
-  /** Plain sentence for a failed save or an invalid field. */
-  readonly error?: string | undefined;
+  /** A rendered failure or an already worded field validation message. */
+  readonly error?: RenderedSurface | string | undefined;
+}
+
+export function saveNotice(message: string | undefined) {
+  return message ? renderSurface({ code: 'problem.settings_not_saved', params: { explanation: message } }) : undefined;
 }
 
 /** Status line and detail: the section list is optional context on phones, a failure reason never is. */
 function SaveStatus({ sections, saving, error }: Pick<SaveBarProps, 'sections' | 'saving' | 'error'>) {
-  if (error) {
-    return (
-      <div className="flex min-w-0 flex-1 flex-col text-destructive">
-        <b className="flex items-center gap-1.5 text-[13px] leading-[18px] font-medium"><Icon name="circle-alert" size={14} />Not saved</b>
-        <span className="text-xs leading-4 wrap-anywhere">{error}</span>
-      </div>
-    );
+  const surface = typeof error === 'string' ? saveNotice(error) : error;
+  if (surface) {
+    const prefix = surface.code === 'problem.settings_not_saved' ? '' : 'Not saved';
+    return <OwnerSurface variant="inline" className="flex-1" prefix={prefix} surface={surface} />;
   }
   return (
     <div className="flex min-w-0 flex-1 flex-col">
@@ -33,7 +35,7 @@ function SaveStatus({ sections, saving, error }: Pick<SaveBarProps, 'sections' |
   );
 }
 
-const regionLabel = (saving: boolean | undefined, error: string | undefined) => (saving ? 'Saving changes' : error ? 'Changes not saved' : 'Unsaved changes');
+const regionLabel = (saving: boolean | undefined, error: string | RenderedSurface | undefined) => (saving ? 'Saving changes' : error ? 'Changes not saved' : 'Unsaved changes');
 
 /** Tab-level save bar for typed fields (switches and choices save at once). */
 export function SaveBar({ sections, onSave, onDiscard, saving = false, invalid = false, error }: SaveBarProps) {

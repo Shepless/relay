@@ -1,4 +1,4 @@
-import { previewHostUrl, projectDisplayName, PROJECT_ICON_MIMES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { type RenderedSurface, previewHostUrl, projectDisplayName, PROJECT_ICON_MIMES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useEffect, useRef, useState } from 'react';
 import { RetentionSelect } from '../components/CleanupSheet';
 import { useOwnerDraft } from '../components/owner-draft-handoff';
@@ -20,7 +20,7 @@ import { Text } from '../components/relay/Layout';
 import { useDraft, useRemote } from '../components/SettingsPanel';
 import { OwnerSurface } from '../components/relay/OwnerSurface';
 import { ProjectSetupTab } from '../components/settings/ProjectSetupTab';
-import { SaveBar } from '../components/settings/SaveBar';
+import { SaveBar, saveNotice } from '../components/settings/SaveBar';
 import { SettingGroup } from '../components/settings/SettingGroup';
 import { SettingRow } from '../components/settings/SettingRow';
 import { useReportSection, useSaveSections, type ReportSection } from '../components/settings/useSaveSections';
@@ -28,10 +28,9 @@ import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { RpcFailure } from '../transport/rpc';
 import { useStore } from '../transport/store';
-import { cn } from '../ui/cn';
 import { ConfirmModal } from '../ui/modal';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
-import { messageOf, rawTextOf } from '../transport/error';
+import { describeSurface, messageOf, rawTextOf } from '../transport/error';
 
 type Tab = 'general' | 'setup' | 'delivery' | 'standards' | 'tools' | 'advanced';
 type Backup = RpcOutput<'global.projects.backups'>['backups'][number];
@@ -86,8 +85,12 @@ function useProjectScope(projectId: string): string {
 }
 
 /** The outcome of an at-once action, said under its row's hint. */
-function Outcome({ outcome }: { readonly outcome: { readonly ok: boolean; readonly text: string } | null }) {
-  return outcome === null ? null : <span role={outcome.ok ? 'status' : 'alert'} className={cn('block', !outcome.ok && 'text-destructive')}>{outcome.text}</span>;
+type ActionOutcome = { ok: boolean; text: string } | { prefix: string; surface: RenderedSurface };
+
+function Outcome({ outcome }: { readonly outcome: ActionOutcome | null }) {
+  if (!outcome) return null;
+  if ('surface' in outcome) return <OwnerSurface variant="inline" {...outcome} />;
+  return <span role={outcome.ok ? 'status' : 'alert'} className={outcome.ok ? 'block' : 'block text-destructive'}>{outcome.text}</span>;
 }
 
 /** General: the project itself, where its work comes from, the architecture map and file clean-up. Typed fields share one Save bar. */
@@ -99,7 +102,7 @@ function General({ projectId }: { readonly projectId: string }) {
       <WorkGroup projectId={projectId} report={bar.report} />
       <ArchitectureGroup projectId={projectId} />
       <FilesGroup projectId={projectId} />
-      <SaveBar sections={bar.sections} invalid={bar.invalid} saving={bar.saving} error={bar.error} onSave={bar.save} onDiscard={bar.discard} />
+      <SaveBar sections={bar.sections} invalid={bar.invalid} saving={bar.saving} error={saveNotice(bar.error)} onSave={bar.save} onDiscard={bar.discard} />
     </>
   );
 }
@@ -130,7 +133,7 @@ function WorkGroup({ projectId, report }: { readonly projectId: string; readonly
       <WorkSourceRows state={github} repo={release.value?.status?.github.repo} report={report} />
       <SettingRow
         label="Workflows"
-        hint={view.status === 'error' ? <span role="alert">{view.message}</span> : rows === undefined
+        hint={view.status === 'error' ? <OwnerSurface variant="inline" prefix="Couldn’t read workflows" failure={view.failure} /> : rows === undefined
           ? <Skeleton className="h-4 w-36" />
           : <span className="tabular-nums">{overrides} changed here · {inherited} shared</span>}
       >
@@ -247,7 +250,7 @@ function ProjectIconRow({ projectId }: { readonly projectId: string }) {
   const iconUrl = project?.iconUrl ?? null;
   const picker = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<IconChange['op'] | null>(null);
-  const [outcome, setOutcome] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
+  const [outcome, setOutcome] = useState<ActionOutcome | null>(null);
   const change = async (op: IconChange['op'], input: () => Promise<IconChange>) => {
     setBusy(op);
     setOutcome(null);
@@ -256,7 +259,7 @@ function ProjectIconRow({ projectId }: { readonly projectId: string }) {
       const unchanged = op === 'detect' && next === iconUrl;
       setOutcome({ ok: true, text: unchanged ? 'No new icon found in the repository' : op === 'clear' ? 'Icon reset' : 'Icon saved' });
     } catch (error) {
-      setOutcome({ ok: false, text: `Not saved: ${messageOf(error)}` });
+      setOutcome({ prefix: 'Not saved', surface: describeSurface(error) });
     } finally {
       setBusy(null);
     }
@@ -474,7 +477,7 @@ function Advanced({ projectId }: { readonly projectId: string }) {
 function EngineAndDanger({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const path = useLastReady(useView({ name: 'projects' }))?.projects.find((project) => project.projectId === projectId)?.path ?? null;
-  const [outcome, setOutcome] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
+  const [outcome, setOutcome] = useState<ActionOutcome | null>(null);
   const [restarting, setRestarting] = useState(false);
   const [removing, setRemoving] = useState<RemoveTarget | null>(null);
   const restart = () => {
@@ -482,7 +485,7 @@ function EngineAndDanger({ projectId }: { readonly projectId: string }) {
     setOutcome(null);
     socket
       .call('global.projects.restartEngine', { projectId })
-      .then(() => setOutcome({ ok: true, text: 'Engine restarted' }), (error: unknown) => setOutcome({ ok: false, text: `Restart failed: ${messageOf(error)}` }))
+      .then(() => setOutcome({ ok: true, text: 'Engine restarted' }), (error: unknown) => setOutcome({ prefix: 'Restart failed', surface: describeSurface(error) }))
       .finally(() => setRestarting(false));
   };
   return (

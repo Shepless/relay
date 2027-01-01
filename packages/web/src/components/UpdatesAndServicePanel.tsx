@@ -1,4 +1,4 @@
-import type { RenderedSurface, RpcOutput } from '@relay-v3/contract';
+import { renderSurface, type RenderedSurface, type RpcOutput } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
 import { describeSurface } from '../transport/error';
 import { cn } from '../ui/cn';
@@ -150,7 +150,7 @@ function UpdateAvailable({ target, current, brew, notesUrl, disabled, onUpdate }
     setCopyFailure(null);
     Promise.resolve()
       .then(() => {
-        if (navigator.clipboard === undefined) throw new Error('Open Relay over HTTPS to copy to the clipboard.');
+        if (navigator.clipboard === undefined) return setCopyFailure(renderSurface({ code: 'problem.clipboard_unavailable' }));
         return navigator.clipboard.writeText(BREW_UPGRADE);
       })
       .catch((cause: unknown) => setCopyFailure(describeSurface(cause)));

@@ -5,6 +5,7 @@ import type { InboxProject } from './home/global-inbox-model';
 import { moveKey, useReportedRows, type InboxActions } from './inbox-actions';
 import { olderLabel } from './inbox-model';
 import { InboxRow, type InboxRowData } from './InboxRow';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { FlatList } from './relay/Panel';
@@ -55,10 +56,7 @@ function OlderPage({ projectId, label, cursor, previous, next, ...props }: PageP
   return (
     <>
       {entry.status === 'error' && (
-        <div role="alert" className="flex min-w-0 flex-wrap items-center gap-3">
-          <p className="caption min-w-0 flex-1 text-destructive wrap-anywhere">Couldn't load older items. {entry.message}</p>
-          <Button variant="outline" size="sm" icon="rotate-cw" onClick={retry}>Retry</Button>
-        </div>
+        <OwnerSurface variant="inline" prefix="Couldn't load older items" failure={entry.failure} onRetry={retry} />
       )}
       {inbox !== null ? <PageRows projectId={projectId} label={label} inbox={inbox} {...props} />
         : entry.status !== 'error' && <Skeleton aria-label="Loading older items" className="h-12 w-3/5" />}

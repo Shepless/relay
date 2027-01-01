@@ -278,7 +278,10 @@ test('everything missing is installed with one click where the worker can, showi
   expect(detail('box').textContent).toContain('download refused');
   expect(detail('box').textContent).not.toContain('Installing tools…');
 
-  await click(button('Install all missing'));
+  const count = screen.inputs().length;
+  await click(button('Try again'));
+  expect(screen.inputs()).toHaveLength(count + 1);
+  expect(screen.inputs().at(-1)).toEqual({ op: 'provision', workerId: BOX, tools: ['agy'] });
   expect(document.querySelector('[role="alert"]')).toBeNull();
   await screen.fail('worker went away');
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
@@ -309,6 +312,12 @@ test('an online worker is re-probed on request, and its log sheet reads, refresh
   expect(button('Check tools again').disabled).toBe(false);
 
   await click(button('Logs'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'logs', workerId: BOX });
+  await screen.fail('log unavailable');
+  expect(document.body.textContent).not.toContain('log unavailable');
+  await click(button('Technical details'));
+  expect(document.querySelector('[data-slot="surface-details"] pre')?.textContent).toBe('log unavailable');
+  await click(button('Try again'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'logs', workerId: BOX });
   await screen.answer({ ...STATE, logs: { workerId: BOX, lines: ['Connected', 'Job 1 failed'], truncated: false, fetchedAt: 1 } });
   expect(named('Daemon log').textContent).toBe('Connected\nJob 1 failed');

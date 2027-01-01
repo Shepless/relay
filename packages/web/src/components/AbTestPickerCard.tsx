@@ -1,4 +1,4 @@
-import { ABTEST_MAX_SLICES, type AbTestCandidate, type AbTestCard, type RpcInput, type SliceId, type Workflow } from '@relay-v3/contract';
+import { type RenderedSurface, ABTEST_MAX_SLICES, type AbTestCandidate, type AbTestCard, type RpcInput, type SliceId, type Workflow } from '@relay-v3/contract';
 import { useEffect, useMemo, useState } from 'react';
 import { Checkbox } from '../ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
@@ -10,7 +10,7 @@ import { Button } from './relay/Button';
 import { Icon, Spinner } from './relay/Icon';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { isEffort, ModelPicker, type LeadRoute, type Provider } from './ModelPicker';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 
 type Step = AbTestCard['stepName'];
 
@@ -39,7 +39,7 @@ const hasStep = (workflow: Workflow, step: Step): boolean => workflow.steps.some
 
 interface Candidates {
   readonly slices: readonly AbTestCandidate[] | null;
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
 }
 
 /** The candidates of one workflow step; null while they load (or while there is no step to read them for). */
@@ -51,7 +51,7 @@ function useCandidates(load: AbTestPickerCardProps['loadCandidates'], workflowSl
     let live = true;
     load(workflowSlug, step).then(
       (slices) => live && setRead({ key, slices, error: null }),
-      (failure: unknown) => live && setRead({ key, slices: null, error: messageOf(failure) }),
+      (failure: unknown) => live && setRead({ key, slices: null, error: describeSurface(failure) }),
     );
     return () => void (live = false);
   }, [load, key, workflowSlug, step]);
@@ -80,7 +80,7 @@ type Picker = ReturnType<typeof usePicker>;
 /** Starting the replay on what is chosen: ready once a challenger and at least one slice are, and why it failed when it did. */
 function useStarter({ workflow, step, route, read, chosen }: Picker, onStart: AbTestPickerCardProps['onStart']) {
   const [starting, setStarting] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<RenderedSurface | null>(null);
   const ready = workflow !== undefined && step !== null && route.runner !== '' && route.model !== '' && (read?.slices?.length ?? 0) > 0 && !starting;
   const start = async () => {
     if (!ready) return;
@@ -90,7 +90,7 @@ function useStarter({ workflow, step, route, read, chosen }: Picker, onStart: Ab
     try {
       await onStart({ workflowSlug: workflow.slug, stepName: step, challenger, ...(chosen.length > 0 ? { sliceIds: chosen } : {}) });
     } catch (error) {
-      setFailure(messageOf(error));
+      setFailure(describeSurface(error));
     } finally {
       setStarting(false);
     }
@@ -137,11 +137,7 @@ export function AbTestPickerCard({ workflows, providers, onPickerOpenChange, men
         ) : (
           <Setup picker={picker} workflow={workflow} providers={providers} onPickerOpenChange={onPickerOpenChange} />
         )}
-        {failure !== null && (
-          <p role="alert" className="caption break-words text-destructive">
-            {failure}
-          </p>
-        )}
+        {failure !== null && <OwnerSurface variant="inline" surface={failure} />}
         <div className="flex flex-wrap items-center justify-between gap-2 max-md:flex-col-reverse max-md:items-stretch max-md:[&>button]:w-full">
           <span className="caption text-muted-foreground">
             {chosen.length === 0 ? `None ticked: the latest finished slices replay (up to ${ABTEST_MAX_SLICES})` : `${chosen.length} of ${ABTEST_MAX_SLICES} slices`}
@@ -214,11 +210,8 @@ function Slices({ read, step, ticked, full, onToggle }: SlicesProps) {
       </p>
     );
   }
-  if (read.error !== null || read.slices === null) {
-    return (
-      <OwnerSurface variant="inline" failure={read.error} />
-    );
-  }
+  if (read.error !== null) return <OwnerSurface variant="inline" prefix="Couldn’t read finished slices" surface={read.error} />;
+  if (read.slices === null) return null;
   if (read.slices.length === 0) return <p className="caption text-muted-foreground">No finished slice has landed through this workflow’s {step} step yet.</p>;
   return (
     <ul aria-label="Slices to replay" className="flex max-h-40 flex-col divide-y divide-border overflow-y-auto rounded-md border border-border">

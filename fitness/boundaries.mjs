@@ -36,46 +36,142 @@ const LOG_PRODUCER = /^packages\/engine\/src\/(?:pipeline\/(?:adapters|playbook-
 
 function rawLog(node) {
   if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) return /full\s+log\s*:/i.test(node.text);
-  if (!ts.isIdentifier(node) || node.text !== 'stderr') return false;
-  const value = ts.isPropertyAccessExpression(node.parent) ? node.parent : node;
-  return ts.isTemplateSpan(value.parent) || (ts.isBinaryExpression(value.parent) && value.parent.operatorToken.kind === ts.SyntaxKind.PlusToken);
+  if (propertyName(node) !== 'stderr' && !(ts.isIdentifier(node) && node.text === 'stderr' && !ts.isDeclarationName(node)
+    && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node))) return false;
+  for (let value = node; value.parent; value = value.parent) {
+    const parent = value.parent;
+    if (ts.isTemplateSpan(parent)) return true;
+    if (ts.isBinaryExpression(parent)) return parent.operatorToken.kind === ts.SyntaxKind.PlusToken;
+    if (ts.isParenthesizedExpression(parent) || ts.isNonNullExpression(parent) || ts.isAsExpression(parent)) continue;
+    if (ts.isCallExpression(parent) && (parent.expression === value || parent.expression.getText() === 'String')) continue;
+    if (propertyName(parent) !== null && parent.expression === value) continue;
+    return false;
+  }
+  return false;
 }
 
-// Follow values to JSX, ignoring guards, event callbacks and data passed to another controller.
-function renderedInJsx(node) {
+const statusOf = (node) => ts.isIdentifier(node) ? node.text === 'status' : propertyName(node) === 'status';
+
+function rawKind(node) {
+  const name = propertyName(node);
+  if (name === 'lastError' || name === 'error' || (name === 'reason' && statusOf(unparen(node.expression)))) return 'raw';
+  if (!ts.isCallExpression(node)) return null;
+  const callee = unparen(node.expression);
+  const fn = ts.isIdentifier(callee) ? callee.text : propertyName(callee);
+  return fn === 'rawTextOf' || fn === 'messageOf' ? 'flattened' : null;
+}
+
+function isSurface(type) {
+  return ['code', 'title', 'body', 'actions', 'details', 'highlights'].every((key) => type.getProperty(key));
+}
+
+// Some controllers expose a rendered surface or an already worded error. Resolve the actual
+// field declaration when forwarding that prop, rather than trusting a component's name.
+function mappedError(checker, source) {
+  if (!checker || !source) return false;
+  const type = checker.getNonNullableType(checker.getTypeAtLocation(source));
+  const symbol = type.getProperty('error');
+  if (!symbol) return false;
+  const value = checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(symbol, source));
+  if (isSurface(value)) return true;
+  const declaration = symbol.valueDeclaration;
+  if (!declaration) return false;
+  const owner = ts.findAncestor(declaration, (parent) => ts.isFunctionDeclaration(parent) || ts.isInterfaceDeclaration(parent));
+  if (!owner?.name) return false;
+  const functions = ts.isFunctionDeclaration(owner) ? [owner] : owner.getSourceFile().statements.filter((statement) =>
+    ts.isFunctionDeclaration(statement) && statement.type && ts.isTypeReferenceNode(statement.type) && statement.type.typeName.getText() === owner.name.text);
+  return functions.some((fn) => fn.body && hasMappedError(fn.body));
+}
+
+function hasMappedError(node) {
+  if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'messageOf') {
+    return !!ts.findAncestor(node, (parent) =>
+      (ts.isPropertyAssignment(parent) && parent.name.getText() === 'error') ||
+      (ts.isCallExpression(parent) && parent.expression.getText() === 'setError'));
+  }
+  return ts.forEachChild(node, hasMappedError);
+}
+
+// Resolve local aliases in their lexical scope. A parameter or a new declaration shadows an outer binding.
+function surfaceBindings(checker) {
+  const scopes = new Map();
+  function lookup(id) {
+    for (let scope = id.parent; scope; scope = scope.parent) {
+      const locals = scopes.get(scope);
+      if (locals?.has(id.text)) return locals.get(id.text);
+    }
+    return null;
+  }
+  function bindingKind(input) {
+    if (!input) return null;
+    const value = unparen(input);
+    if (ts.isIdentifier(value)) return lookup(value);
+    if (ts.isBinaryExpression(value) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(value.operatorToken.kind)) {
+      return bindingKind(value.left) ?? bindingKind(value.right);
+    }
+    if (propertyName(value) === 'sentence') return bindingKind(value.expression);
+    if (ts.isCallExpression(value) && value.expression.getText() === 'parseSurfaceDetails') return bindingKind(value.arguments[0]);
+    return rawKind(value);
+  }
+  function bind(node) {
+    const base = node.initializer && unparen(node.initializer);
+    let scope = node.parent;
+    while (!ts.isBlock(scope) && !ts.isFunctionLike(scope) && !ts.isSourceFile(scope)) scope = scope.parent;
+    if (!scopes.has(scope)) scopes.set(scope, new Map());
+    const locals = scopes.get(scope);
+    if (ts.isIdentifier(node.name)) {
+      locals.set(node.name.text, bindingKind(base));
+    } else if (ts.isObjectBindingPattern(node.name)) {
+      for (const part of node.name.elements) {
+        const key = (part.propertyName ?? part.name).text;
+        const raw = key === 'lastError' || (key === 'error' && base && !ts.isCallExpression(base) && !mappedError(checker, base))
+          || (key === 'reason' && base && statusOf(base)) || (key === 'sentence' && bindingKind(base));
+        if (ts.isIdentifier(part.name)) locals.set(part.name.text, raw ? 'raw' : null);
+      }
+    }
+  }
+  return (node) => {
+    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) bind(node);
+    const reference = ts.isIdentifier(node) && !ts.isDeclarationName(node) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node);
+    const kind = rawKind(node) ?? (reference ? lookup(node) : null);
+    return kind && renderedInJsx(node, kind, checker);
+  };
+}
+
+// Follow values to JSX, ignoring guards and callbacks. Only the renderer may receive a raw failure.
+function renderedInJsx(node, kind, checker) {
   for (let child = node, parent = node.parent; parent; child = parent, parent = parent.parent) {
+    if (ts.isJsxSpreadAttribute(parent)) return kind === 'flattened' || parent.parent.parent.tagName.getText() !== 'OwnerSurface';
     if (ts.isJsxExpression(parent)) {
       const attr = parent.parent;
       if (!ts.isJsxAttribute(attr)) return true;
-      if (ts.isCallExpression(node)) return true;
+      if (kind === 'flattened') return true;
+      if (attr.name.text === 'error' && checker) {
+        if (isSurface(checker.getNonNullableType(checker.getTypeAtLocation(child)))) return false;
+        if (propertyName(node) === 'error' && mappedError(checker, node.expression)) return false;
+      }
       const tag = attr.parent.parent.tagName.getText();
       if (tag === 'OwnerSurface' && ['failure', 'surface'].includes(attr.name.text)) return false;
-      if (attr.name.text === 'error' && /(?:Banner|Alert|Callout|EmptyState|Text|Notice)$/.test(tag)) return true;
-      return /^(children|title|description|message|body|text|label|aria-label|alt|value|hint|subtitle|placeholder|content|prefix|detail|tooltip|summary)$/.test(attr.name.text);
+      return /^(error|children|title|description|message|body|text|label|aria-label|alt|value|hint|subtitle|placeholder|content|prefix|detail|tooltip|summary)$/.test(attr.name.text);
     }
     if (ts.isFunctionLike(parent) || ts.isStatement(parent) || ts.isPrefixUnaryExpression(parent)) return false;
     if (ts.isConditionalExpression(parent) && parent.condition === child) return false;
     if (ts.isBinaryExpression(parent) && (COMPARISONS.has(parent.operatorToken.kind)
       || (parent.left === child && parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken))) return false;
-    if (ts.isCallExpression(parent) && ['describeSurface', 'parseSurfaceDetails', 'renderSurface'].includes(parent.expression.getText())) return false;
+    if (ts.isCallExpression(parent) && rawKind(parent) === 'flattened') return false;
+    // A formatted lifecycle title has passed through the shared prose formatter. Parsing alone preserves raw input.
+    if (checker && propertyName(node) === 'reason' && ts.isCallExpression(parent) && propertyName(child) === 'sentence') {
+      const formatter = checker.getResolvedSignature(parent)?.declaration;
+      if (formatter && ts.isFunctionDeclaration(formatter) && formatter.body?.statements.some((statement) =>
+        ts.isReturnStatement(statement) && statement.expression && ts.isCallExpression(statement.expression)
+        && statement.expression.expression.getText() === 'cleanPlainText')) return false;
+    }
   }
   return false;
 }
 
-function rawSurfaceValue(node, name) {
-  if (name === 'lastError' || name === 'error') return true;
-  if (name === 'reason') {
-    const base = unparen(node.expression);
-    return ts.isIdentifier(base) ? base.text === 'status' : propertyName(base) === 'status';
-  }
-  if (!ts.isCallExpression(node)) return false;
-  const callee = unparen(node.expression);
-  const fn = ts.isIdentifier(callee) ? callee.text : propertyName(callee);
-  return fn === 'rawTextOf' || fn === 'messageOf';
-}
-
 /** The rule name for a node in a package source file, or null. `rel` is the repo-relative posix path. */
-function syntaxViolation(node, rel) {
+function syntaxViolation(node, rel, rawDisplay) {
   const web = rel.startsWith('packages/web/src/');
   const name = propertyName(node);
   if (name !== null && LEGACY_HOLD.has(name)) return 'legacy-hold-member';
@@ -90,7 +186,7 @@ function syntaxViolation(node, rel) {
     if (ts.isStringLiteralLike(literal) && SLICE_ONLY_STATES.has(literal.text) && ts.isPropertyAccessExpression(state) && state.name.text === 'state') return 'web-slice-status';
   }
   if (isTest(rel) || rel.startsWith('packages/web/src/transport/')) return null;
-  if (rel !== 'packages/web/src/components/relay/OwnerSurface.tsx' && rawSurfaceValue(node, name) && renderedInJsx(node)) return 'web-raw-surface';
+  if (rawDisplay?.(node)) return 'web-raw-surface';
   const isMessage = ts.isPropertyAccessExpression(node) && node.name.text === 'message';
   if (isMessage && ts.isIdentifier(node.expression) && ERROR_NAMES.has(node.expression.text)) return 'web-raw-error';
   if (isMessage && ts.isAsExpression(unparen(node.expression))) return 'web-raw-error';
@@ -106,8 +202,9 @@ function syntaxViolation(node, rel) {
 }
 
 /** Returns `line:rule` for each boundary violation in `code`, which sits at repo-relative posix path `rel`. */
-export function boundaryViolations(rel, code) {
-  const sf = ts.createSourceFile(rel, code, ts.ScriptTarget.Latest, true, rel.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+export function boundaryViolations(rel, code, program) {
+  const checked = program?.getSourceFile(rel);
+  const sf = checked ?? ts.createSourceFile(rel, code, ts.ScriptTarget.Latest, true, rel.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const found = [];
   const report = (node, rule) => found.push(`${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}:${rule}`);
   const pkg = packageOf(rel);
@@ -119,9 +216,10 @@ export function boundaryViolations(rel, code) {
     const targetEntry = screenEntry(target);
     if (entry && targetEntry && targetEntry !== entry && !/\.test(\.[^.]+)?$/.test(target)) report(node, 'screen-imports-screen');
   }
+  const rawDisplay = pkg === 'web' && rel.endsWith('.tsx') && rel !== 'packages/web/src/components/relay/OwnerSurface.tsx' ? surfaceBindings(checked && program.getTypeChecker()) : null;
   const producer = LOG_PRODUCER.test(rel);
   const visit = (node) => {
-    const rule = producer && rawLog(node) ? 'engine-raw-log' : syntaxViolation(node, rel);
+    const rule = producer && rawLog(node) ? 'engine-raw-log' : syntaxViolation(node, rel, rawDisplay);
     if (rule) report(node, rule);
     ts.forEachChild(node, visit);
   };

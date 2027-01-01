@@ -1,4 +1,4 @@
-import { type RenderedSurface, isLoopbackUrl, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { renderSurface, type RenderedSurface, isLoopbackUrl, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -28,8 +28,8 @@ const STEP_TONE: Readonly<Record<Setup['steps'][number]['status'], StatusTone>> 
 function Copyable({ label, value, onFailure }: { readonly label: string; readonly value: string; readonly onFailure: (message: RenderedSurface) => void }) {
   const [copied, setCopied] = useState(false);
   const copy = () => {
-    const written = navigator.clipboard === undefined ? Promise.reject(new Error('Open Relay over HTTPS to copy to the clipboard.')) : navigator.clipboard.writeText(value);
-    written.then(() => setCopied(true), (error: unknown) => onFailure(describeSurface(error)));
+    if (!navigator.clipboard) return onFailure(renderSurface({ code: 'problem.clipboard_unavailable' }));
+    navigator.clipboard.writeText(value).then(() => setCopied(true), (error: unknown) => onFailure(describeSurface(error)));
   };
   return (
     <div className="flex min-w-0 flex-col gap-1.5">

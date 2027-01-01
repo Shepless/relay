@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { RpcFailure } from '../../transport/rpc';
 import { useLastReady, useView } from '../../transport/react';
 import type { Diff } from '../diff/diff-state';
 import { useLoadFullFile } from '../diff/SourceDiffSheet';
@@ -46,7 +47,8 @@ export function LiveSource({ projectId, children, ...cache }: SourceCache & Rend
   </SourceSubscription>;
 }
 
-type Render = { children: (source: SourceValue) => ReactNode };
+export type LiveSourceValue = SourceValue & { failure?: RpcFailure };
+type Render = { children: (source: LiveSourceValue) => ReactNode };
 type SourceSubscriptionProps = SourceCache & Render & Omit<SourceValue, 'source' | 'loadFullFile' | 'cachedWorktree'>
   & { onLists: (lists: Lists) => void };
 
@@ -78,5 +80,5 @@ function SourceSubscription({ cached, remember, onLists, children, ...props }: S
   const loadFullFile = useLoadFullFile(projectId, target);
   const fallback = primary ? cached : undefined;
   const source = entry.status === 'loading' ? fallback ?? 'loading' : ready ?? 'error';
-  return children({ ...props, target, cachedWorktree: cached?.worktree, loadFullFile, source });
+  return children({ ...props, target, cachedWorktree: cached?.worktree, loadFullFile, source, ...(entry.status === 'error' && { failure: entry.failure }) });
 }

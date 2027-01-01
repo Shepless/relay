@@ -1,6 +1,6 @@
-import { MAX_PROJECT_CHECKS, OS_LABELS, SETUP_ENV, type RpcOutput } from '@relay-v3/contract';
+import { type RenderedSurface, MAX_PROJECT_CHECKS, OS_LABELS, SETUP_ENV, type RpcOutput } from '@relay-v3/contract';
 import { useMemo, useState, type ReactNode } from 'react';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { Button, IconButton } from '../relay/Button';
 import { OwnerSurface } from '../relay/OwnerSurface';
@@ -155,7 +155,7 @@ function Loaded({ projectId, setup, tests, onRun, onParallel, running, busy }: {
 }) {
   const socket = useTransport();
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | undefined>();
+  const [error, setError] = useState<RenderedSurface | undefined>();
   // Setup and checks keep separate drafts: a fresh answer for one (a partial save, a check run) never wipes unsaved edits to the other.
   const savedSetup = useMemo(() => draftOf(setup.value ?? NO_SETUP, NO_CHECKS), [setup.value]);
   const savedChecks = tests.value?.checks ?? NO_CHECKS;
@@ -183,7 +183,7 @@ function Loaded({ projectId, setup, tests, onRun, onParallel, running, busy }: {
         await tests.run(() => Promise.resolve(next));
       }
     } catch (cause) {
-      setError(messageOf(cause));
+      setError(describeSurface(cause));
     } finally {
       setSaving(false);
     }

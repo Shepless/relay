@@ -131,7 +131,8 @@ test('method picker starts selected provider method and browser_code flow handle
     interaction: { ...browserFlow.interaction!, kind: 'browser_code', url: 'https://evil.example/phish', prompt: 'Open', inputLabel: 'Code', secretInput: true },
   };
   sheet.render({ ...sub, auth: { ...sub.auth, authFlow: badUrlFlow } });
-  expect(dialog().textContent).toContain('Blocked sign-in link');
+  expect(dialog().querySelector('[data-slot="owner-surface"]')?.textContent).toContain('Blocked sign-in link');
+  expect(dialog().innerHTML).not.toContain('evil.example');
   expect(() => buttonByText('Open sign-in page')).toThrow();
   act(() => sheet.root.unmount());
 });
@@ -168,6 +169,11 @@ test('device_code flow renders select-all code, copy, polling, and 403 switch-to
   await act(async () => buttonByText('Copy code').click());
   expect(writeText).toHaveBeenCalledWith('ZDT6-0MOOX');
   expect(dialog().textContent).toContain('Copied');
+  if (deviceFlow.interaction?.kind !== 'device_code') throw new Error('Expected device code');
+  const blocked = { ...deviceFlow, interaction: { ...deviceFlow.interaction, url: 'https://evil.example/device' } };
+  sheet.render({ ...codex, auth: { ...codex.auth, authFlow: blocked } });
+  expect(dialog().querySelector('[data-slot="owner-surface"]')?.textContent).toContain('Blocked verification link');
+  expect(dialog().innerHTML).not.toContain('evil.example');
   // 403 device-code-disabled failure offers one-click switch to OpenAI API Key
   const failedFlow: SubscriptionAuthFlow = {
     ...deviceFlow,
@@ -204,7 +210,11 @@ test('SecretBox tab lists masked hints, clears secrets, clears local input on su
   fillInput('1-Year Setup Token', 'sk-ant-oat01-bad');
   clickButton('Save & verify');
   await sheet.answer('global.subscriptions.signIn', { status: 'failed', flow: null, command: null, message: 'Saved CLAUDE_CODE_OAUTH_TOKEN, but Claude Code is still not signed in.' });
-  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('Technical details');
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('Sign-in failed');
+  const refusal = 'Saved CLAUDE_CODE_OAUTH_TOKEN, but Claude Code is still not signed in.';
+  expect(dialog().textContent).not.toContain(refusal);
+  clickButton('Technical details');
+  expect(dialog().querySelector('[data-slot="surface-details"] pre')?.textContent).toBe(refusal);
   expect(dialog().textContent).not.toContain('Credentials updated');
   // Submit new secret and verify local input is cleared immediately
   const secretInput = fillInput('1-Year Setup Token', 'sk-ant-oat01-supersecret');

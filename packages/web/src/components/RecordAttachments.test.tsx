@@ -96,7 +96,10 @@ test('the section lists own records with detach, inherited ones marked with thei
   expect(screen.calls('roadmap.detach')).toEqual([{ target: 'slice', sliceId: SLICE, path: 'designs/drawer-chips.html' }]);
   expect(button('Detach Drawer chips').disabled).toBe(true);
   await screen.fail('roadmap.detach', 'the slice changed');
-  expect(document.querySelector('[role=alert]')?.textContent).toBe("Couldn't detach Drawer chips: Relay couldn’t do that. Something went wrong on Relay’s side.");
+  expect(document.querySelector('[role=alert]')?.textContent).toContain("Couldn't detach Drawer chips");
+  expect(document.body.textContent).not.toContain('the slice changed');
+  await click('Technical details');
+  expect(document.querySelector('pre')?.textContent).toBe('the slice changed');
   expect(button('Detach Drawer chips').disabled).toBe(false);
 });
 test('inherited viewer is read-only and missing files detach through a popover', async () => {
@@ -126,7 +129,9 @@ test('a viewer detach names the file, closes and reports failure inline', async 
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(button('M60 architect').disabled).toBe(true);
   await screen.fail('roadmap.detach', 'denied');
-  expect(document.querySelector('[role=alert]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role=alert]')?.textContent).toContain("Couldn't detach M60 architect");
+  await click('Technical details');
+  expect(document.querySelector('pre')?.textContent).toBe('denied');
 });
 test('measured overflow reserves more, expands and collapses', async () => {
   const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(345);
@@ -205,8 +210,8 @@ test('the picker shows loading, then a failed listing with Retry, then the files
   act(() => button('Attach').click()); // a synchronous act: the listing is still unread while loading shows
   expect(document.querySelector('[role="dialog"] [aria-busy="true"]')?.textContent).toBe('Loading project files…');
   await screen.fail('files.list', 'The files could not be listed');
-  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe("Couldn't list project files.Retry");
-  await click('Retry');
+  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain("Couldn't list project files.");
+  await click('Try again');
   await screen.answer('files.list', { files: [], retentionDays: null });
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('No project files yet.');
 });

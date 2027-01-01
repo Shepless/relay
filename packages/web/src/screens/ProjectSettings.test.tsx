@@ -252,7 +252,10 @@ test('General uploads, detects and resets the project icon, refusing a file over
   expect(row().querySelector('[role="status"]')?.textContent).toBe('No new icon found in the repository');
   await act(async () => button('Reset', row()).click());
   await screen.fail('global.projects.setIcon', 'disk full');
-  expect(row().querySelector('[role="alert"]')?.textContent).toBe('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(row().querySelector('[role="alert"]')?.textContent).toContain('Not saved');
+  expect(row().textContent).not.toContain('disk full');
+  click('Technical details', row());
+  expect(row().querySelector('pre')?.textContent).toBe('disk full');
   expect(screen.calls('global.projects.setIcon').slice(1)).toEqual([{ op: 'detect', projectId: 'p1' }, { op: 'clear', projectId: 'p1' }]);
 });
 

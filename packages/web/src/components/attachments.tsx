@@ -1,4 +1,5 @@
-import { messageOf } from '../transport/error';
+import type { RenderedSurface } from '@relay-v3/contract';
+import { describeSurface } from '../transport/error';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
 import { cn } from '../ui/cn';
 import { heirOf } from './draft-transfer';
@@ -18,7 +19,7 @@ interface Attachment {
   readonly preview: string | null;
   /** Its uploaded path once stored; null while it uploads. */
   readonly path: string | null;
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
 }
 
 const EMPTY: readonly Attachment[] = [];
@@ -184,7 +185,7 @@ export function useAttachments(upload: Upload, scope?: AttachmentScope) {
       store.add(target, { key, name: file.name, kind, preview, path: null, error: null });
       upload(file).then(
         (path) => store.update(key, { path }),
-        (error: unknown) => store.update(key, { error: messageOf(error) }),
+        (error: unknown) => store.update(key, { error: describeSurface(error) }),
       );
     }
   };
@@ -226,7 +227,7 @@ export function AttachmentChips({ attachments, className, showUploadSpinner = tr
             <span role="status" aria-label={`Uploading ${file.name}`} className="shrink-0 text-muted-foreground">Uploading</span>
           )}
           <span className="truncate">{file.name}</span>
-          {file.error && <OwnerSurface variant="inline" prefix="Upload failed" failure={file.error} />}
+          {file.error && <OwnerSurface variant="inline" prefix="Upload failed" surface={file.error} />}
           <IconButton icon="x" size="sm" label={`Remove ${file.name}`} onClick={() => attachments.remove(file.key)} />
         </div>
       ))}

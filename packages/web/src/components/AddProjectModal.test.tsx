@@ -142,6 +142,10 @@ test('a typed repository that is already a project is refused under the field', 
   await settle();
   await wire.answer('global.projects.browse', { ...inspected(), alreadyAdded: true });
   expect(alert()).toContain('This folder is already a project');
+  expect(alert()).toContain('Open the existing project or choose another folder.');
+  expect(alert()).not.toContain('/home/me/dev/shop');
+  click('Technical details');
+  expect(alert()).toContain('/home/me/dev/shop');
   expect(button('Continue').disabled).toBe(true);
 });
 

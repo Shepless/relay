@@ -1,6 +1,6 @@
-import type { MilestoneId, SliceAttachment, SliceId } from '@relay-v3/contract';
+import type { RenderedSurface, MilestoneId, SliceAttachment, SliceId } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { OwnerSurface } from '../relay/OwnerSurface';
 import { Skeleton } from '../relay/Extras';
@@ -18,7 +18,7 @@ import { ExitPresence } from '../../ui/presence';
 /** The shared diff also supplies the live worktree for Overview. */
 export interface SliceDiff {
   readonly diff: Diff | null;
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
   readonly retry: () => void;
 }
 
@@ -28,13 +28,13 @@ type ChangesRef = Extract<DiffRef, { target: 'slice' | 'release' | 'milestone' }
 /** Reads `ref`'s diff: a release's at once (it never moves), a slice's once `moved` arrives and again whenever it changes. */
 function useTargetDiff(projectId: string, ref: ChangesRef, moved: string | null): SliceDiff {
   const socket = useTransport();
-  const [state, setState] = useState<{ diff: Diff | null; error: string | null }>({ diff: null, error: null });
+  const [state, setState] = useState<{ diff: Diff | null; error: RenderedSurface | null }>({ diff: null, error: null });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (ref.target === 'slice' && moved === null) return undefined;
     let live = true;
     socket.call('git.diff', ref, projectId)
-      .then((diff) => live && setState({ diff, error: null }), (error: unknown) => live && setState((now) => ({ ...now, error: messageOf(error) })));
+      .then((diff) => live && setState({ diff, error: null }), (error: unknown) => live && setState((now) => ({ ...now, error: describeSurface(error) })));
     return () => void (live = false);
   }, [socket, projectId, ref, moved, attempt]);
   const retry = useCallback(() => { setState((now) => ({ ...now, error: null })); setAttempt((n) => n + 1); }, []);
@@ -90,13 +90,13 @@ export function SliceChangesTab({ sliceId, ...props }: SliceChangesTabProps) {
 function ChangesView({ changes, ...rest }: ChangesViewProps) {
   if (changes.diff === null) {
     return changes.error === null ? <Loading /> : (
-      <OwnerSurface variant="inline" prefix="Couldn't read the diff" failure={changes.error} onRetry={changes.retry} />
+      <OwnerSurface variant="inline" prefix="Couldn't read the diff" surface={changes.error} onRetry={changes.retry} />
     );
   }
   return (
     <>
       {changes.error !== null && (
-        <OwnerSurface variant="inline" prefix="Couldn't refresh the diff" failure={changes.error} onRetry={changes.retry} />
+        <OwnerSurface variant="inline" prefix="Couldn't refresh the diff" surface={changes.error} onRetry={changes.retry} />
       )}
       {changes.diff.files.length === 0 ? <NoChanges target={rest.diffRef.target} /> : <Changes {...rest} diff={changes.diff} />}
     </>

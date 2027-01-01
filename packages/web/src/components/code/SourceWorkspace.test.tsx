@@ -153,9 +153,12 @@ test('a phone link to a file shows the source loading, then its error, and Retry
   const wire = renderOnWire(<SourceWorkspace projectId="p" path={file.path} line={2} />);
   const pane = () => query('[aria-label="File"]')!;
   expect(pane().querySelector('[aria-label="Reading project files"]')).not.toBeNull();
-  await wire.show('source', unavailable);
+  await wire.failView('source', 'Connection interrupted');
   expect(pane().querySelector('[role="alert"]')).not.toBeNull();
   expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  expect(pane().textContent).not.toContain('Connection interrupted');
+  await press('Technical details');
+  expect(pane().querySelector('pre')?.textContent).toBe('Connection interrupted');
   await press('Try again');
   await wire.show('source', dirty);
   expect(pane().querySelector('h2')!.textContent).toBe('file.ts');

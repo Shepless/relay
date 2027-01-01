@@ -46,7 +46,7 @@ interface ChatSeen {
 }
 
 /** One subscribed view as a screen sees it: waiting for its first patch, its latest value, or why it ended. */
-export type ViewEntry = { readonly status: 'loading' } | { readonly status: 'ready'; readonly rev: number; readonly value: unknown } | { readonly status: 'error'; readonly message: string };
+export type ViewEntry = { readonly status: 'loading' } | { readonly status: 'ready'; readonly rev: number; readonly value: unknown } | { readonly status: 'error'; readonly message: string; readonly failure: RpcFailure };
 
 /** Every subscribed view's latest state, by subscription id (one per distinct view ref). */
 export type ViewState = Readonly<Record<string, ViewEntry>>;
@@ -84,7 +84,8 @@ const NOT_WATCHING: Watching = { type: 'client.watching', projectId: null, sessi
 /** The WebSocket close code the server uses when it rotates the access token (or leaves network mode) under a remote browser. */
 const SIGNED_OUT_CLOSE = 4401;
 const LOST = 'The connection to Relay was lost';
-const FAILED: ViewEntry = { status: 'error', message: LOST };
+const disconnected = () => new RpcFailure('failed', LOST, { reason: 'relay_unreachable', detail: LOST });
+const FAILED: ViewEntry = { status: 'error', message: LOST, failure: disconnected() };
 /** Failed reconnect attempts after which a view never read is told the connection was lost; before that it keeps loading. */
 const OUTAGE_ATTEMPTS = 2;
 /** A handshake that has not opened by now is given up and tried afresh (a half-open mobile network never says it failed). */
@@ -201,7 +202,7 @@ export class RelaySocket {
   }
 
   call<N extends RpcName>(name: N, input: RpcInput<N>, projectId?: string): Promise<RpcOutput<N>> {
-    if (this.wire === undefined) return Promise.reject(new RpcFailure('failed', LOST, { reason: 'relay_unreachable', detail: LOST }));
+    if (this.wire === undefined) return Promise.reject(disconnected());
     return this.rpc.call(name, input, projectId);
   }
 
@@ -500,7 +501,7 @@ export class RelaySocket {
 
   /** Every call fails, lingering views are forgotten and every other view becomes what `next` makes of it (in one store update); the streams `ending` picks end. */
   private endAll(next: (entry: ViewEntry) => ViewEntry, ending: (followed: FollowedStream) => boolean): void {
-    this.rpc.failAll(new RpcFailure('failed', LOST, { reason: 'relay_unreachable', detail: LOST }));
+    this.rpc.failAll(disconnected());
     const forgotten = this.forgetLingering();
     this.views.update((views) => Object.fromEntries(Object.entries(views).filter(([subId]) => !forgotten.has(subId)).map(([subId, entry]) => [subId, next(entry)])));
     for (const [subId, followed] of [...this.streams]) {
@@ -543,7 +544,7 @@ export class RelaySocket {
     if (message.type === 'server.pong') return; // hearing it was the point (`heard`)
     if (message.type === 'view.patch') return this.patch(message);
     if (message.type === 'stream.delta') return this.delta(message);
-    if (message.type === 'sub.error') return this.subscriptionEnded(message.subId, messageOf(new RpcFailure(message.error.code, message.error.message, problemOf(message.error))));
+    if (message.type === 'sub.error') return this.subscriptionEnded(message.subId, new RpcFailure(message.error.code, message.error.message, problemOf(message.error)));
     if (message.type === 'server.lifecycle') return this.lifecycle.update(() => message);
     if (message.type === 'server.toast') {
       this.pushToast({
@@ -590,10 +591,11 @@ export class RelaySocket {
   }
 
   /** The server ended a subscription: a view keeps its readers and shows why until retried or reconnected (a lingering one has none and is released); a stream ends. */
-  private subscriptionEnded(subId: string, message: string): void {
+  private subscriptionEnded(subId: string, failure: RpcFailure): void {
+    const message = messageOf(failure);
     const shared = this.viewsById.get(subId);
     if (shared !== undefined && this.lingering.has(shared.key)) this.release(shared);
-    else if (this.views.get()[subId] !== undefined) this.setView(subId, { status: 'error', message });
+    else if (this.views.get()[subId] !== undefined) this.setView(subId, { status: 'error', message, failure });
     const followed = this.streams.get(subId);
     this.streams.delete(subId);
     if (followed !== undefined) endStream(followed, message);

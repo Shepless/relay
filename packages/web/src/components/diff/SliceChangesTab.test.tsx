@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { pageRoot, unmountPages } from '../../transport/fake-wire';
+import { describeSurface } from '../../transport/error';
 import type { SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -9,7 +10,7 @@ import { TooltipProvider } from '../../ui/tooltip';
 import type { Diff, DiffFileData } from './diff-state';
 import { lookItemsOf, type LookItem } from './LookClosely';
 import { pendingDiffComments, setPendingDiffComments } from './lead-handoff';
-import { ReleaseChangesTab, SliceChangesTab, type SliceDiff } from './SliceChangesTab';
+import { ReleaseChangesTab, SliceChangesTab, useSliceDiff, type SliceDiff } from './SliceChangesTab';
 import type { ReviewMode } from './ReviewFooter';
 const SLICE = '11111111-1111-4111-8111-111111111111' as SliceId;
 const file = (over: Partial<DiffFileData>): DiffFileData => ({ path: 'src/a.ts', oldPath: null, status: 'modified', binary: false, additions: 2, deletions: 1, truncated: false, truncatedReason: null, slices: [], hunks: [], ...over });
@@ -30,7 +31,7 @@ afterEach(() => { unmountPages(); sessionStorage.clear(); setPendingDiffComments
 
 interface Mount {
   readonly diff?: Diff | null;
-  readonly error?: string | null;
+  readonly error?: SliceDiff['error'];
   readonly review?: ReviewMode | null;
   readonly retry?: () => void;
   readonly looks?: readonly LookItem[];
@@ -41,7 +42,7 @@ interface Mount {
 }
 
 /** The tab on a fake wire; `reviews` collects what the footer answers. */
-function mount(initial: Mount = {}) {
+function mount(initial: Mount = {}, live = false) {
   const sent: { callId?: number; call?: { name: string; input: unknown } }[] = [];
   const reviews: [boolean, string][] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
@@ -50,6 +51,10 @@ function mount(initial: Mount = {}) {
     timer: () => () => undefined,
   });
   act(() => events?.opened());
+  function Live() {
+    const changes = useSliceDiff('p1', SLICE, 'head');
+    return <SliceChangesTab projectId="p1" sliceId={SLICE} changes={changes} review={null} busy={false} looks={[]} attachments={undefined} onReview={async () => true} />;
+  }
   const root = pageRoot();
   const render = ({ diff = READY, error = null, review = 'gate', retry = () => undefined, looks = [], attachments, onReview, folded = false }: Mount) => {
     const state: SliceDiff = { diff, error, retry };
@@ -57,7 +62,7 @@ function mount(initial: Mount = {}) {
     act(() => root.render(
       <TransportProvider socket={socket}>
         <TooltipProvider>
-          <SliceChangesTab projectId="p1" sliceId={SLICE} changes={state} review={review} busy={false} looks={looks} attachments={attachments} onReview={handleReview} />
+          {live ? <Live /> : <SliceChangesTab projectId="p1" sliceId={SLICE} changes={state} review={review} busy={false} looks={looks} attachments={attachments} onReview={handleReview} />}
         </TooltipProvider>
       </TransportProvider>,
     ));
@@ -69,6 +74,10 @@ function mount(initial: Mount = {}) {
     rerender: (next: Mount) => render({ ...initial, ...next }),
     unmount: () => act(() => root.unmount()),
     calls: () => sent.filter((message) => message.call?.name === 'git.diff').map((message) => message.call?.input),
+    refuse: () => act(async () => events?.message(JSON.stringify({
+      type: 'rpc.error', callId: sent.findLast((message) => message.call?.name === 'git.diff')?.callId,
+      error: { code: 'failed', message: 'Refused', reason: 'tool_install_failed', params: { tool: 'Git' }, detail: 'git: permission denied' },
+    }))),
     /** Answers the `at`th git.diff call (the latest by default). */
     answer: (output: Diff, at = -1) => act(async () => events?.message(JSON.stringify({
       type: 'rpc.answer', callId: sent.filter((message) => message.call?.name === 'git.diff').at(at)?.callId, answer: { name: 'git.diff', output },
@@ -91,7 +100,7 @@ const write = (value: string) =>
 test('the tab says it is loading, why a diff could not be read (with a retry), and when there is nothing yet', () => {
   mount({ diff: null });
   const retry = vi.fn();
-  mount({ diff: null, error: 'Worktree gone', retry });
+  mount({ diff: null, error: describeSurface('Worktree gone'), retry });
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('read the diff');
   click('Try again');
   expect(retry).toHaveBeenCalledOnce();
@@ -294,9 +303,21 @@ test('release mode loads the release diff, opens SourceDiffSheet, comments on li
 
 test('a failed refresh keeps the changes shown, with the error and a retry above them', () => {
   const retry = vi.fn();
-  mount({ error: 'Worktree gone', retry });
+  mount({ error: describeSurface('Worktree gone'), retry });
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('refresh the diff');
   expect(text()).toContain('second();');
   click('Try again');
   expect(retry).toHaveBeenCalledOnce();
+});
+
+test('the diff hook keeps the reason, next step and original detail on a refused read', async () => {
+  const view = mount({}, true);
+  await view.refuse();
+  expect(text()).toContain('Couldn’t install Git');
+  expect(text()).toContain('Check its internet connection');
+  expect(text()).not.toContain('git: permission denied');
+  click('Technical details');
+  expect(document.querySelector('pre')?.textContent).toBe('git: permission denied');
+  click('Try again');
+  expect(view.calls()).toHaveLength(2);
 });

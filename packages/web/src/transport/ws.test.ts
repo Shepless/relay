@@ -315,7 +315,7 @@ test('a lost connection reopens with bounded backoff and resubscribes every foll
 
 test('a view never read keeps loading through a brief drop and shows why only after repeated failed reconnects or close()', () => {
   const { socket, lose, wait } = connect();
-  const lost = { status: 'error', message: 'The connection to Relay was lost' };
+  const lost = { status: 'error', message: 'The connection to Relay was lost', failure: expect.objectContaining({ problem: { reason: 'relay_unreachable', detail: 'The connection to Relay was lost' } }) };
   const first = socket.subscribeView({ name: 'projects' });
 
   lose();
@@ -568,7 +568,10 @@ test('a view the server ended keeps its readers, refuses a malformed sub.error, 
   expect(socket.views.get()[subId]).toMatchObject({ status: 'ready', rev: 3 });
 
   say({ type: 'sub.error', subId, error: { code: 'failed', message: 'The project engine stopped', reason: 'project_restarting' } });
-  expect(socket.views.get()[subId]).toEqual({ status: 'error', message: 'This project is restarting. Relay couldn’t reach the project just now.' });
+  expect(socket.views.get()[subId]).toMatchObject({
+    status: 'error', message: 'This project is restarting. Relay couldn’t reach the project just now.',
+    failure: { message: 'The project engine stopped', problem: { reason: 'project_restarting' } },
+  });
   say({ type: 'view.patch', subId, rev: 4, view: { name: 'projects', value: { projects: [project('late')] } } });
   expect(socket.views.get()[subId]).toMatchObject({ status: 'error' });
 

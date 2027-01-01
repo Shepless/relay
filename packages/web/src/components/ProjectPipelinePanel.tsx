@@ -12,7 +12,7 @@ import { SegmentedControl } from './relay/SegmentedControl';
 import { ghHint, useHostTools } from './host-tools';
 import { filled, useDraft, useRemote } from './SettingsPanel';
 import { OwnerSurface } from './relay/OwnerSurface';
-import { SaveBar } from './settings/SaveBar';
+import { SaveBar, saveNotice } from './settings/SaveBar';
 import { SettingGroup } from './settings/SettingGroup';
 import { SettingRow } from './settings/SettingRow';
 import { useReportSection, useSaveSections, type ReportSection } from './settings/useSaveSections';
@@ -52,7 +52,7 @@ export function ProjectPipelinePanel({ projectId }: { readonly projectId: string
       </SettingGroup>
       <PipelinePublishStage projectId={projectId} target={target} policy={answer?.settings.releasePolicy ?? 'manual'} ready={answer !== null} busy={remote.busy} set={set} report={bar.report} />
       <PipelinePreviewStage projectId={projectId} report={bar.report} />
-      <SaveBar sections={bar.sections} invalid={bar.invalid} saving={bar.saving} error={bar.error} onSave={bar.save} onDiscard={bar.discard} />
+      <SaveBar sections={bar.sections} invalid={bar.invalid} saving={bar.saving} error={saveNotice(bar.error)} onSave={bar.save} onDiscard={bar.discard} />
     </>
   );
 }

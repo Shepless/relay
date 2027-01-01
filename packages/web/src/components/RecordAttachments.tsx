@@ -1,4 +1,4 @@
-import { recordTitleOf, recordUrlOf, type RpcInput, type SliceAttachment } from '@relay-v3/contract';
+import { type RenderedSurface, recordTitleOf, recordUrlOf, type RpcInput, type SliceAttachment } from '@relay-v3/contract';
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactElement, type ReactNode, useMemo, useState } from 'react';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
@@ -9,7 +9,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/
 import { OpenedRecord, recordIcon } from './records';
 import { FileThumb } from './FileThumb';
 import type { ProjectFile } from './files-grouping';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Button, IconButton } from './relay/Button';
 import { Input } from './relay/Form';
@@ -30,13 +30,13 @@ const NOTE_MAX = 120;
  */
 function useRecordList(projectId: string, wanted: boolean) {
   const socket = useTransport();
-  const [state, setState] = useState<{ readonly records: readonly ProjectFile[] | null; readonly error: string | null }>({ records: null, error: null });
+  const [state, setState] = useState<{ readonly records: readonly ProjectFile[] | null; readonly error: RenderedSurface | null }>({ records: null, error: null });
   const [attempt, setAttempt] = useState(0);
   const read = wanted || attempt > 0;
   useEffect(() => {
     if (!read) return undefined;
     let live = true;
-    socket.call('files.list', {}, projectId).then(({ files }) => live && setState({ records: files, error: null }), (error: unknown) => live && setState({ records: null, error: messageOf(error) }));
+    socket.call('files.list', {}, projectId).then(({ files }) => live && setState({ records: files, error: null }), (error: unknown) => live && setState({ records: null, error: describeSurface(error) }));
     return () => void (live = false);
   }, [socket, projectId, read, attempt]);
   const reload = useCallback(() => {
@@ -94,14 +94,14 @@ function EditableAttachmentLine(props: EditableLineProps) {
   const list = useRecordList(projectId, attachments.length > 0);
   const [opened, setOpened] = useState<string | null>(null);
   const [detaching, setDetaching] = useState<ReadonlySet<string>>(new Set());
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ prefix: string; surface: RenderedSurface } | null>(null);
   const close = useCallback(() => setOpened(null), []);
   const detach = (path: string) => {
     close();
     setError(null);
     setDetaching((now) => new Set(now).add(path));
     void socket.call('roadmap.detach', { ...props.target, path }, projectId)
-      .catch((reason: unknown) => setError(`Couldn't detach ${recordTitleOf(path)}: ${messageOf(reason)}`))
+      .catch((reason: unknown) => setError({ prefix: `Couldn't detach ${recordTitleOf(path)}`, surface: describeSurface(reason) }))
       .finally(() => setDetaching((now) => { const next = new Set(now); next.delete(path); return next; }));
   };
   // Only a successful listing proves a file is missing.
@@ -115,7 +115,7 @@ function EditableAttachmentLine(props: EditableLineProps) {
       <ChipRow labelled loading={rows.length > 0 && kept === null && list.error === null} picker={picker} showEmptyLabel={variant === 'slice'}>
         {rows.map((row) => <AttachmentChip key={row.path} row={row} busy={detaching.has(row.path)} open={setOpened} active={row === current} {...controls} />)}
       </ChipRow>
-      {error && <p role="alert" className="caption wrap-anywhere text-destructive">{error}</p>}
+      {error && <OwnerSurface variant="inline" {...error} />}
       {current && <OpenedRecord key={current.path} record={{ path: current.path, url: recordUrlOf(projectId, current.path) }}
         note={current.note} actions={<RecordAction row={current} {...controls} />} onClose={close} onFail={onError} />}
     </section>
@@ -262,7 +262,7 @@ function AttachRecordPopover({ projectId, target, attachments, list, targetLabel
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState<string | null>(null);
   const [note, setNote] = useState('');
-  const [sending, setSending] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
+  const [sending, setSending] = useState<{ readonly busy: boolean; readonly error: RenderedSurface | null }>({ busy: false, error: null });
   const { reload } = list;
   const toggle = (next: boolean) => {
     setOpen(next);
@@ -280,7 +280,7 @@ function AttachRecordPopover({ projectId, target, attachments, list, targetLabel
     setSending({ busy: true, error: null });
     socket.call('roadmap.attach', { ...target, path: chosen, ...(trimmed === '' ? {} : { note: trimmed }) }, projectId).then(
       () => setOpen(false),
-      (error: unknown) => setSending({ busy: false, error: messageOf(error) }),
+      (error: unknown) => setSending({ busy: false, error: describeSurface(error) }),
     );
   };
   const ready = list.records !== null && list.records.length > 0;
@@ -303,7 +303,7 @@ function AttachRecordPopover({ projectId, target, attachments, list, targetLabel
               <span className="caption self-end text-muted-foreground">{`${note.length} / ${NOTE_MAX}`}</span>
             </div>
           )}
-          {sending.error !== null && <OwnerSurface variant="inline" failure={sending.error} />}
+          {sending.error !== null && <OwnerSurface variant="inline" surface={sending.error} />}
         </div>
         <div className="flex justify-end gap-1.5 border-t border-border px-3 py-2">
           <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
@@ -326,14 +326,7 @@ interface ListingProps {
 
 /** The files to pick from, or why there are none: still loading, none kept, none matching, or a failed listing to retry. */
 function Listing({ projectId, list, shown, taken, chosen, onChoose }: ListingProps) {
-  if (list.error !== null) {
-    return (
-      <div role="alert" className="flex items-center justify-between gap-2 rounded-md border border-destructive/35 bg-destructive/12 p-2 text-destructive">
-        <span className="inline-flex items-center gap-1.5"><Icon name="triangle-alert" size={14} />Couldn't list project files.</span>
-        <Button size="sm" variant="outline" onClick={list.reload}>Retry</Button>
-      </div>
-    );
-  }
+  if (list.error !== null) return <OwnerSurface variant="inline" prefix="Couldn't list project files." surface={list.error} onRetry={list.reload} />;
   if (list.records === null) {
     return (
       <div aria-busy="true" className="flex flex-col gap-1.5">

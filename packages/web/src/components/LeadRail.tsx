@@ -269,7 +269,7 @@ function useRailInbox(projectId: string) {
   const panel = useMemo(() => projectPanel(projectId, inbox, global, label), [projectId, inbox, global, label]);
   const failed = entry.status === 'error' ? entry : host.status === 'error' ? host : null;
   const retry = useRetryView(failed === host ? GLOBAL_INBOX_VIEW : view);
-  return { inbox, panel, label, high: panel.high, error: failed?.message ?? null, retry };
+  return { inbox, panel, label, high: panel.high, error: failed?.failure ?? null, retry };
 }
 
 function RunningCount({ count }: { readonly count: number }) {

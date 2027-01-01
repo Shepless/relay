@@ -259,12 +259,10 @@ function SurfaceBadge({ badge, tone }: { readonly badge: string; readonly tone: 
 function SurfaceActions({
   actions,
   dispatch,
-  canRun,
   pending,
 }: {
   readonly actions: readonly SurfaceAction[];
   readonly dispatch: (action: SurfaceAction) => void;
-  readonly canRun: (action: SurfaceAction) => boolean;
   readonly pending: boolean;
 }) {
   if (actions.length === 0) return null;
@@ -275,7 +273,7 @@ function SurfaceActions({
           key={`${action.kind}:${action.target ?? ''}:${action.label}`}
           size="sm"
           variant={action.primary ? 'primary' : action.kind === 'dismiss' ? 'ghost' : 'outline'}
-          disabled={pending || !canRun(action)}
+          disabled={pending}
           onClick={() => dispatch(action)}
         >
           {action.label}
@@ -300,9 +298,8 @@ function SurfaceBody({
       )}
       <SurfaceDetails highlights={resolved.highlights} details={resolved.details} />
       <SurfaceActions
-        actions={resolved.code === 'problem.something_went_wrong' ? resolved.actions.filter(dispatcher.canRun) : resolved.actions}
+        actions={resolved.actions.filter(dispatcher.canRun)}
         dispatch={dispatcher.dispatch}
-        canRun={dispatcher.canRun}
         pending={dispatcher.pending}
       />
     </div>
@@ -406,6 +403,7 @@ type OwnerSurfaceProps = (
   | { readonly failure: unknown; readonly surface?: never }
 ) & SurfaceActionHandlers & {
   readonly variant?: SurfaceVariant;
+  readonly actionsDisabled?: boolean;
   readonly prefix?: string;
   readonly projectId?: string;
   readonly className?: string;
@@ -459,7 +457,7 @@ export function OwnerSurface(props: OwnerSurfaceProps) {
       resolved={resolved}
       style={style}
       body={<>
-        <SurfaceBody resolved={resolved} dispatcher={dispatcher} />
+        <SurfaceBody resolved={resolved} dispatcher={{ ...dispatcher, pending: dispatcher.pending || !!props.actionsDisabled }} />
         {rejected && (
           <InlineFrame
             resolved={rejected}

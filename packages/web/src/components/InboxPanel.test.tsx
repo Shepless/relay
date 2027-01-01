@@ -81,6 +81,11 @@ test('the project Inbox keeps its name and icon while reading, paging and viewin
     checkProject(document.querySelector('[aria-label="Reading"]'));
     await press('Inbox');
     await press('Show older questions');
+    await wire.failView('inbox', 'Older page unavailable');
+    expect(document.body.textContent).not.toContain('Older page unavailable');
+    await press('Technical details');
+    expect(document.querySelector('[data-slot="surface-details"] pre')?.textContent).toBe('Older page unavailable');
+    await press('Try again');
     await wire.show('inbox', { ...PARITY_LIVE, items: [ASK], more: [], snoozed: [] });
     checkProject(row('Any day?'));
     await press('Open: Any day?');

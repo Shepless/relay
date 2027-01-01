@@ -97,7 +97,10 @@ test('it says when there is nothing to load, replay or start, shows why a start 
   unmountPages();
   renderCard({ loadCandidates: () => Promise.reject(new Error('The engine is asleep')) });
   await settle();
-  expect(card().querySelector('[role="alert"]')?.textContent).toContain('Technical details');
+  expect(card().querySelector('[role="alert"]')?.textContent).toContain('Couldn’t read finished slices');
+  expect(card().textContent).not.toContain('The engine is asleep');
+  click(card().querySelector('[data-slot="surface-details"] button'));
+  expect(card().querySelector('[data-slot="surface-details"] pre')?.textContent).toBe('The engine is asleep');
   expect(start().disabled).toBe(true);
   unmountPages();
   const refused = vi.fn(() => Promise.reject(new Error('No enabled review step')));
@@ -106,7 +109,10 @@ test('it says when there is nothing to load, replay or start, shows why a start 
   pickChallenger();
   click(start());
   await settle();
-  expect(card().querySelector('[role="alert"]')?.textContent).toBe('No enabled review step');
+  expect(card().querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that');
+  expect(card().textContent).not.toContain('No enabled review step');
+  click(card().querySelector('[data-slot="surface-details"] button'));
+  expect(card().querySelector('[data-slot="surface-details"] pre')?.textContent).toBe('No enabled review step');
   expect(start().disabled).toBe(false); // try again
   expect(refused).toHaveBeenCalledOnce();
   press(card().querySelector('[role="checkbox"]'), 'Escape');

@@ -37,6 +37,7 @@ test('a saved record that cannot be read says why instead of closing silently', 
   vi.stubGlobal('fetch', head);
   open({ kind: 'report', label: 'View report', path: 'reports/costs.md' });
   await act(async () => undefined);
+  expect(document.body.textContent).toContain('This file is no longer there');
   expect(head).toHaveBeenCalledWith('/api/file/p1@records/reports/costs.md', expect.objectContaining({ method: 'HEAD' }));
   expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain('Couldn’t open the attachment');
 });
@@ -70,4 +71,15 @@ test('a card opens its design, report or document in a drawer over the screen, a
     expect(document.querySelector('h4')?.textContent).toBe('Weekly');
     unmountPages();
   }
+});
+
+test('a report body failure after a successful metadata read keeps diagnostics collapsed', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(null, { headers: { 'content-type': 'text/markdown' } }))
+    .mockRejectedValueOnce(new Error('Body read interrupted')));
+  open({ kind: 'report', label: 'View report', path: 'reports/costs.md' });
+  await act(async () => undefined);
+  expect(document.body.textContent).toContain('Couldn’t read this file');
+  expect(document.body.textContent).not.toContain('Body read interrupted');
+  act(() => document.querySelector<HTMLButtonElement>('[data-slot="surface-details"] button')!.click());
+  expect(document.querySelector('[data-slot="surface-details"] pre')?.textContent).toBe('Body read interrupted');
 });

@@ -1,9 +1,10 @@
+import type { RpcFailure } from '../transport/rpc';
 import { sliceStatusOf } from '@relay-v3/contract';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import { Store, useStore } from '../transport/store';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Button, ButtonGroup } from './relay/Button';
@@ -34,7 +35,7 @@ function useOpenPullRequests(projectId: string): Pulls {
     let live = true;
     socket
       .call('release.pullRequests', {}, projectId)
-      .then(({ open }) => live && setPulls({ open, error: null }), (error: unknown) => live && setPulls({ open: [], error: `Open pull requests could not be read: ${messageOf(error)}` }));
+      .then(({ open }) => live && setPulls({ open, error: null }), (error: unknown) => live && setPulls({ open: [], error: describeSurface(error) }));
     return () => void (live = false);
   }, [socket, projectId]);
   return pulls;
@@ -75,7 +76,7 @@ function usePlanSlices(projectId: string) {
     }
     return { byRelease, availableByMilestone, codes };
   }, [plan]);
-  return { index, error: entry.status === 'error' ? entry.message : null };
+  return { index, error: entry.status === 'error' ? entry.failure : null };
 }
 
 /** The version picker's state over the release's one action at a time: its refusal shows beside it. */
@@ -175,7 +176,7 @@ function resolveSelection(
 }
 
 function ReleasesStateNotice({ error, onRetry, header, branch }: {
-  readonly error: string | null;
+  readonly error: RpcFailure | null;
   readonly onRetry: () => void;
   readonly header?: ((branch: string | null) => ReactNode) | undefined;
   readonly branch: string | null;
@@ -215,7 +216,7 @@ function ProjectReleases({ projectId, header }: ReleasesProps) {
   const phone = useMediaQuery(BELOW_MD);
   const requested = useLocation().params.get('release');
   const gatesStore = useReleaseGates(value?.releases);
-  const error = entry.status === 'error' ? entry.message : null;
+  const error = entry.status === 'error' ? entry.failure : null;
   const branch = value?.train?.targetBranch ?? null;
 
   if (value === null) return <ReleasesStateNotice error={error} onRetry={retry} header={header} branch={branch} />;
@@ -245,7 +246,7 @@ function LoadedReleases({ projectId, header, branch, releases, rawTrain, request
   readonly requested: string | null;
   readonly phone: boolean;
   readonly plan: PlanSlices | null;
-  readonly planError: string | null;
+  readonly planError: RpcFailure | null;
   readonly pulls: Pulls;
   readonly gatesStore: ReadonlyMap<string, Store<Gate>>;
 }) {
@@ -291,7 +292,7 @@ interface ReleasesViewProps {
   readonly phone: boolean;
   readonly backTo: string;
   readonly plan: PlanSlices | null;
-  readonly planError: string | null;
+  readonly planError: RpcFailure | null;
   readonly pulls: Pulls;
   readonly firstActiveId: string | null;
   readonly gatesStore: ReadonlyMap<string, Store<Gate>>;
@@ -362,7 +363,7 @@ function DesktopReleaseDetail({ projectId, rail, release, slices, count, pulls, 
   readonly slices: readonly PlanSlice[] | null;
   readonly count: number | undefined;
   readonly pulls: Pulls;
-  readonly planError: string | null;
+  readonly planError: RpcFailure | null;
   readonly gate: Store<Gate>;
   readonly latest: string | null;
   readonly onPin: () => void;
@@ -492,7 +493,7 @@ function MobileReleaseDetail({ projectId, backTo, release, slices, count, pulls,
   readonly slices: readonly PlanSlice[] | null;
   readonly count: number | undefined;
   readonly pulls: Pulls;
-  readonly planError: string | null;
+  readonly planError: RpcFailure | null;
   readonly gate: Store<Gate>;
   readonly latest: string | null;
 }) {

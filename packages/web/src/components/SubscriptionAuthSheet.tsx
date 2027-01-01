@@ -238,7 +238,7 @@ export function SubscriptionAuthSheet({ subscription, initialTab, onClose }: Sub
           />
         )}
         {calls.error !== null && (
-          <OwnerSurface variant="inline" surface={calls.error} />
+          <OwnerSurface variant="inline" prefix="Sign-in failed" surface={calls.error} />
         )}
         {tab === 'interactive' ? (
           <InteractiveBody
@@ -521,14 +521,7 @@ function BrowserCodeStep({ providerKey, interaction, verifying, pending, code, o
           </Row>
         </Column>
       ) : (
-        <div role="alert">
-          <Callout
-            tone="destructive"
-            icon="octagon-x"
-            title="Blocked sign-in link"
-            description="The sign-in URL returned by this provider is not on an allowed HTTPS host."
-          />
-        </div>
+        <OwnerSurface variant="inline" surface={{ code: 'problem.blocked_auth_link' }} />
       )}
       <form
         id={CODE_FORM}
@@ -601,14 +594,7 @@ function DeviceCodeStep({ providerKey, interaction, verifying }: DeviceCodeStepP
           </Row>
         </Column>
       ) : (
-        <div role="alert">
-          <Callout
-            tone="destructive"
-            icon="octagon-x"
-            title="Blocked verification link"
-            description="The verification URL returned by this provider is not on an allowed HTTPS host."
-          />
-        </div>
+        <OwnerSurface variant="inline" surface={{ code: 'problem.blocked_auth_link', params: { verification: 1 } }} />
       )}
       <Row gap={2} className="text-muted-foreground">
         <Spinner size={14} className="text-info" />

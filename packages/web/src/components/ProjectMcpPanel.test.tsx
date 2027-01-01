@@ -27,7 +27,22 @@ const scopes = (name: string) => Array.from(document.querySelectorAll(`[aria-lab
 const scopeDisabled = (name: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(`[aria-label="${name} role scope"] button`)).map((each) => each.disabled);
 const heading = () => document.querySelector('section > div')?.textContent;
 const alert = () => document.querySelector('[role="alert"]')?.textContent;
+const press = (label: string) => act(() => [...document.querySelectorAll('button')].find((item) => item.textContent === label)!.click());
 afterEach(unmountPages);
+
+test('a failed tools read keeps the diagnostic and retries the bindings', async () => {
+  const screen = render();
+  await screen.servers([server('linear')]);
+  await screen.fail('bindings unavailable');
+  expect(alert()).toContain('Could not read agent tools');
+  expect(alert()).not.toContain('bindings unavailable');
+  press('Technical details');
+  expect(document.querySelector('pre')?.textContent).toBe('bindings unavailable');
+  press('Try again');
+  expect(screen.calls()).toHaveLength(2);
+  await screen.answer([]);
+  expect(toggle('linear').getAttribute('aria-checked')).toBe('false');
+});
 test('servers start off with a count; switching on sends enabled, shows the default scope, and a failed set rolls back with an inline error', async () => {
   const screen = render();
   await screen.servers([server('linear', { defaultScope: 'all_agents' }), server('pg', { transport: 'stdio' })]);
@@ -38,7 +53,11 @@ test('servers start off with a count; switching on sends enabled, shows the defa
   expect(screen.calls().at(-1)).toEqual({ op: 'set', serverId: 'linear', enabled: true });
   expect([toggle('linear').getAttribute('aria-checked'), scopes('linear')]).toEqual(['true', ['All agents']]);
   await screen.fail('host down');
-  expect([toggle('linear').getAttribute('aria-checked'), scopes('linear'), alert(), toggle('pg').getAttribute('aria-checked')]).toEqual(['false', [], 'Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.', 'true']);
+  expect([toggle('linear').getAttribute('aria-checked'), scopes('linear'), toggle('pg').getAttribute('aria-checked')]).toEqual(['false', [], 'true']);
+  expect(alert()).toContain('Not saved');
+  expect(alert()).not.toContain('host down');
+  press('Technical details');
+  expect(document.querySelector('pre')?.textContent).toBe('host down');
   act(() => toggle('linear').click());
   await screen.answer([{ serverId: 'pg', scope: 'lead_and_playbooks' }, { serverId: 'linear', scope: 'all_agents' }]);
   expect([heading(), alert()]).toEqual(['Agent tools2 of 2 onManage connections', undefined]);

@@ -115,7 +115,7 @@ function UncheckedImages({ actions }: { readonly actions: ImageActions }) {
     <div className="flex min-w-0 flex-col gap-2">
       <h4 className="small text-muted-foreground">Images to publish</h4>
       <OwnerSurface variant="inline" surface={{ code: 'problem.release_probe_required' }}
-        onRetry={busy ? undefined : () => decide({ decision: 'reprobe' })} />
+        actionsDisabled={busy} onRetry={() => decide({ decision: 'reprobe' })} />
     </div>
   );
 }
@@ -135,7 +135,7 @@ function PlannedImages({ actions, release, plan, pushed }: { readonly actions: I
             highlights: failed.map(item => item.label),
             detail: failed.map(item => [item.label, item.probeError].filter(Boolean).join(': ')).join('\n'),
           }}
-          onRetry={editable && !busy ? () => decide({ decision: 'reprobe' }) : undefined}
+          actionsDisabled={busy} onRetry={editable ? () => decide({ decision: 'reprobe' }) : undefined}
         />
       )}
       <ul aria-label="Images to publish" className="flex min-w-0 flex-col gap-1.5">

@@ -1,6 +1,6 @@
-import { ATTACHMENT_NOTE_MAX_CHARS } from '@relay-v3/contract';
+import { type RenderedSurface, ATTACHMENT_NOTE_MAX_CHARS } from '@relay-v3/contract';
 import { useEffect, useState } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
@@ -15,7 +15,7 @@ import { Icon } from './relay/Icon';
 
 const mentionKey = (mention: Mention): string => (mention.kind === 'milestone' ? mention.milestoneId : mention.sliceId);
 
-type Found = { readonly status: 'loading' } | { readonly status: 'error' } | { readonly status: 'ready'; readonly candidates: readonly Mention[] };
+type Found = { readonly status: 'loading' } | { readonly status: 'error'; readonly surface: RenderedSurface } | { readonly status: 'ready'; readonly candidates: readonly Mention[] };
 
 /** The roadmap searched for `query`: at once for the empty query (the dialog just opened), once typing rests for any other. */
 function useRoadmapSearch(projectId: string, query: string): Found {
@@ -26,7 +26,7 @@ function useRoadmapSearch(projectId: string, query: string): Found {
     const timer = setTimeout(() => {
       socket.call('roadmap.search', { query, limit: 20 }, projectId).then(
         ({ candidates }) => live && setFound({ query, result: { status: 'ready', candidates } }),
-        () => live && setFound({ query, result: { status: 'error' } }),
+        (cause: unknown) => live && setFound({ query, result: { status: 'error', surface: describeSurface(cause) } }),
       );
     }, query === '' ? 0 : MENTION_SEARCH_MS);
     return () => {
@@ -53,7 +53,7 @@ export function AttachFilesDialog({ projectId, paths, onClose, onAttached }: Att
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState<Mention | null>(null);
   const [note, setNote] = useState('');
-  const [sending, setSending] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
+  const [sending, setSending] = useState<{ readonly busy: boolean; readonly error: { prefix: string; surface: RenderedSurface } | null }>({ busy: false, error: null });
   const found = useRoadmapSearch(projectId, query);
   const attach = async () => {
     if (chosen === null) return;
@@ -65,7 +65,7 @@ export function AttachFilesDialog({ projectId, paths, onClose, onAttached }: Att
     const failed = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
     if (failed.length < results.length) onAttached();
     if (failed.length === 0) return onClose();
-    setSending({ busy: false, error: `${failed.length} of ${results.length} couldn't be attached: ${messageOf(failed[0]?.reason)}` });
+    setSending({ busy: false, error: { prefix: `${failed.length} of ${results.length} couldn't be attached`, surface: describeSurface(failed[0]?.reason) } });
   };
   const label = paths.length === 1 ? 'this file' : `${paths.length} files`;
   return (
@@ -74,7 +74,7 @@ export function AttachFilesDialog({ projectId, paths, onClose, onAttached }: Att
         <Input icon="search" aria-label="Find a milestone or slice" placeholder="Milestone or slice, e.g. M72 or a title word" value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
         <Candidates found={found} chosen={chosen} onChoose={setChosen} />
         <Input aria-label="Note" placeholder="Optional note, e.g. Concept 3C" maxLength={ATTACHMENT_NOTE_MAX_CHARS} value={note} onChange={(event) => setNote(event.currentTarget.value)} />
-        {sending.error !== null && <OwnerSurface variant="inline" failure={sending.error} />}
+        {sending.error !== null && <OwnerSurface variant="inline" {...sending.error} />}
       </div>
       <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
         <Button disabled={sending.busy} onClick={onClose}>Cancel</Button>
@@ -85,7 +85,7 @@ export function AttachFilesDialog({ projectId, paths, onClose, onAttached }: Att
 }
 
 function Candidates({ found, chosen, onChoose }: { readonly found: Found; readonly chosen: Mention | null; readonly onChoose: (mention: Mention) => void }) {
-  if (found.status === 'error') return <p role="alert" className="text-destructive">Couldn't search the roadmap.</p>;
+  if (found.status === 'error') return <OwnerSurface variant="inline" prefix="Couldn't search the roadmap" surface={found.surface} />;
   if (found.status === 'loading') return <div role="status" aria-label="Searching the roadmap" className="flex flex-col gap-1.5"><Skeleton className="h-8" /><Skeleton className="h-8 w-4/5" /></div>;
   if (found.candidates.length === 0) return <p role="status" className="text-muted-foreground">No milestone or slice matches.</p>;
   return (
@@ -118,7 +118,7 @@ interface DeleteFilesDialogProps {
 /** Asks before deleting one or many files, naming how many attachments on milestones and slices the delete detaches. */
 export function DeleteFilesDialog({ projectId, files, onClose, onDeleted }: DeleteFilesDialogProps) {
   const socket = useTransport();
-  const [state, setState] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
+  const [state, setState] = useState<{ readonly busy: boolean; readonly error: RenderedSurface | null }>({ busy: false, error: null });
   const detaching = files.reduce((sum, file) => sum + file.attachments.length, 0);
   const bytes = files.reduce((sum, file) => sum + file.bytes, 0);
   const what = files.length === 1 ? (files[0]?.name ?? 'this file') : `${files.length} files`;
@@ -126,7 +126,7 @@ export function DeleteFilesDialog({ projectId, files, onClose, onDeleted }: Dele
     setState({ busy: true, error: null });
     socket.call('files.delete', { paths: files.map((file) => file.path) }, projectId).then(
       () => { onDeleted(); onClose(); },
-      (error: unknown) => setState({ busy: false, error: `Delete failed: ${messageOf(error)}` }),
+      (error: unknown) => setState({ busy: false, error: describeSurface(error) }),
     );
   };
   return (
@@ -138,7 +138,7 @@ export function DeleteFilesDialog({ projectId, files, onClose, onDeleted }: Dele
             {`${detaching} ${detaching === 1 ? 'attachment' : 'attachments'} on milestones and slices will be detached.`}
           </p>
         )}
-        {state.error !== null && <OwnerSurface variant="inline" failure={state.error} />}
+        {state.error !== null && <OwnerSurface variant="inline" prefix="Delete failed" surface={state.error} />}
       </div>
       <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
         <Button autoFocus disabled={state.busy} onClick={onClose}>Cancel</Button>

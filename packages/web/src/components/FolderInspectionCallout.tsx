@@ -28,7 +28,7 @@ export interface FolderProblem {
 
 function inspectionOf({ inspection, alreadyAdded }: RpcOutput<'global.projects.browse'>, asked: string): FolderInspection {
   if (inspection === undefined) return { status: 'error', surface: renderSurface({ code: 'problem.git_cannot_open', detail: asked }), notRepository: true };
-  if (alreadyAdded === true) return { status: 'error', alreadyAdded: true, surface: describeSurface(inspection.path), notRepository: false };
+  if (alreadyAdded === true) return { status: 'error', alreadyAdded: true, surface: renderSurface({ code: 'problem.folder_already_added', detail: inspection.path }), notRepository: false };
   return { status: 'found', ...inspection };
 }
 
@@ -63,7 +63,10 @@ export function useFolderInspection(path: string, active: boolean): FolderInspec
 
 /** What inspecting a folder found: the repository, or why it is not one. Nothing while idle or checking. */
 export function FolderInspectionCallout({ inspection }: { readonly inspection: FolderInspection }) {
-  if (inspection.status === 'error') return <OwnerSurface variant="inline" prefix={inspection.alreadyAdded ? 'This folder is already a project' : 'Couldn’t use this folder'} surface={inspection.surface} />;
+  if (inspection.status === 'error') {
+    const prefix = inspection.alreadyAdded ? '' : 'Couldn’t use this folder';
+    return <OwnerSurface variant="inline" prefix={prefix} surface={inspection.surface} />;
+  }
   if (inspection.status !== 'found') return null;
   return <Callout tone="neutral" icon="circle-check" title={`Found ${inspection.name}`} description={`Branch ${inspection.branch ?? 'unknown'}`} />;
 }

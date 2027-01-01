@@ -1,4 +1,4 @@
-import { isId, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { type RenderedSurface, isId, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -19,7 +19,7 @@ import { SegmentedControl } from '../components/relay/SegmentedControl';
 import { PageHeader } from '../components/relay/Shell';
 import { Page } from '../components/relay/Templates';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 
 type Report = RpcOutput<'efficiency.report'>;
@@ -28,7 +28,7 @@ type SectionId = 'overview' | 'models' | 'time' | 'releases';
 type Loaded =
   | { readonly status: 'loading' }
   | { readonly status: 'ready'; readonly report: Report; readonly window: Window }
-  | { readonly status: 'failed'; readonly error: string };
+  | { readonly status: 'failed'; readonly error: RenderedSurface };
 
 const DAY_MS = 86_400_000;
 const WINDOWS: readonly { readonly value: Window; readonly label: string }[] = [
@@ -75,7 +75,7 @@ function useReport(projectId: string, window: Window) {
     const until = Date.now();
     socket.call('efficiency.report', { since: until - WINDOW_DAYS[window] * DAY_MS, until }, projectId).then(
       (report) => live && setLoaded({ status: 'ready', report, window }),
-      (error: unknown) => live && setLoaded({ status: 'failed', error: messageOf(error) }),
+      (error: unknown) => live && setLoaded({ status: 'failed', error: describeSurface(error) }),
     );
     return () => void (live = false);
   }, [socket, projectId, window, attempt]);
@@ -263,7 +263,7 @@ function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
       <Page gap={6}>
         {loaded.status === 'loading' && <Loading />}
         {loaded.status === 'failed' && (
-          <OwnerSurface prefix="Couldn't read the efficiency report" failure={loaded.error} onRetry={reload} />
+          <OwnerSurface prefix="Couldn't read the efficiency report" surface={loaded.error} onRetry={reload} />
         )}
         {empty && (
           <EmptyState
