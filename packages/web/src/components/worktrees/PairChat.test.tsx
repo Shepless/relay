@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { SessionId } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type SessionId } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../../transport/fake-wire';
@@ -41,4 +41,37 @@ test.for([
   const card = { kind: 'question', id: 33, ordinal: 4, turnId: 1, at: 1, streaming: false, title: 'Continue?', questionKind: 'choice', state: 'open', answer: null, options: [] };
   await screen.answer('chat.transcript', { items: [card], more: false, hasMoreAfter: true, hasMoreBefore: false });
   expect(document.querySelector('[data-highlighted]')?.textContent).toContain('Continue?');
+});
+
+test('a workspace chat lists thinking workflows and runs one into itself, but leaves /abtest to Lead Chat', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  window.history.replaceState(null, '', `#/p/p1/work?view=worktrees&worktree=${sessionId}`);
+  const screen = renderOnWire(<Work projectId="p1" />);
+  await screen.show('worktrees', { workspaces: [{ sessionId, title: 'Update sign-in', state: 'working', branch: 'pair/sign-in', milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, discardedAt: null }] });
+  await screen.answer('chat.item', { chat: { sessionId, title: 'Update sign-in', role: 'pair', state: 'idle', done: false, folder: null, updatedAt: 0 }, options: { runner: 'claude', model: 'opus', effort: 'medium' } });
+  await screen.stream('chat', { items: [], more: false });
+  const workflows = [DEFAULT_WORKFLOW_TEMPLATES.feature, DEFAULT_WORKFLOW_TEMPLATES.research].map((template) => ({ workflow: { id: `w-${template.slug}`, ...template }, scope: 'global', overridden: false }));
+  await screen.show('projectWorkflows', { workflows });
+  const box = document.querySelector<HTMLTextAreaElement>('textarea')!;
+  const type = (text: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, text);
+    box.setSelectionRange(text.length, text.length);
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const send = () => act(async () => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  const options = () => Array.from(document.querySelectorAll('[role="option"]'), (option) => option.textContent ?? '');
+
+  type('/');
+  expect(options().map((option) => option.split(/[[A-Z]/)[0])).toEqual(['/workflow', '/btw', '/status', '/usage', '/compact']);
+  type('/workflow ');
+  expect(options()).toEqual([expect.stringContaining(DEFAULT_WORKFLOW_TEMPLATES.research.title)]);
+  type('/workflow research Compare sign-in options');
+  await send();
+  expect(screen.calls('pipeline.runWorkflow')).toEqual([{ slug: 'research', objective: 'Compare sign-in options', sessionId, initiatedBy: 'owner' }]);
+  await screen.answer('pipeline.runWorkflow', { runId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' });
+
+  type('/abtest');
+  await send();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Use /abtest in Lead Chat.');
+  expect(document.querySelector('section[aria-label="A/B test"]')).toBeNull();
 });

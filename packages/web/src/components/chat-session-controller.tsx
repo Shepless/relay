@@ -5,6 +5,7 @@ import type { ChatActions, TurnActions } from './ChatFeed';
 import { type Composer, useDraftSaver, useSentHistory, useMentionSource, type EditingMessage } from './Composer';
 import { feedReads, useChatItems, useLeadRoute, useProviders } from './lead-chat-state';
 import { navigate, openSettings, projectHref } from '../layouts/nav';
+import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { ownProblem } from '../transport/error';
 import { AbTestPickerCard, type AbTestStart } from './AbTestPickerCard';
@@ -73,19 +74,24 @@ export function useComposerChat(
 }
 
 interface LeadCommands {
-  readonly workflows: readonly Workflow[] | null;
   readonly ask: () => void;
   readonly card: ReactNode;
   readonly meter: ComponentProps<typeof ContextMeter>['handover'];
 }
 
-/** Both composers use the same toolbar slots and send path. Only Lead can start another chat or a project workflow. */
+/** The workflows in effect for the project (the host's, with its own overrides and additions); null until read. */
+function useProjectWorkflows(projectId: string): readonly Workflow[] | null {
+  const read = useLastReady(useView(useMemo(() => ({ name: 'projectWorkflows', projectId }) as const, [projectId])));
+  return useMemo(() => read?.workflows.map(({ workflow }) => workflow) ?? null, [read]);
+}
+
+/** Both composers use the same toolbar slots and send path. Only Lead can start another chat or an A/B test. */
 export function useChatControls(chat: ReturnType<typeof useComposerChat>, running: boolean, lead?: LeadCommands): Omit<ComponentProps<typeof Composer>, 'queued'> {
   const { socket, projectId, opened, selection, sessionFor, fail, clearError, editing, actions, mentionSource, send, stop,
     draft, draftProps, history, context, statusContext, activeCompact, compactHeld, threadUsage, compact, startCompact } = chat;
   const { picked, providers, onOpenChange, started } = selection;
   const cards = useComposerCards(socket, projectId, fail);
-  const workflows = lead?.workflows ?? null;
+  const workflows = useProjectWorkflows(projectId);
   const abTestPicker = useAbTestPicker(socket, projectId, sessionFor, cards.closeAbTest);
   const slash = useSlashSource(socket, projectId, opened, cards, workflows, {
     // a command clears the box like a send, so a draft of it still waiting to be saved is dropped first
@@ -411,7 +417,7 @@ function useSlashSource(
     if (opened === null) throw ownProblem(`This chat has not started yet: ${what}`);
     return opened;
   };
-  const supports = (name: SlashCommand['name']) => runs.askHandover !== undefined || name === 'compact' || name === 'btw' || name === 'status' || name === 'usage';
+  const supports = (name: SlashCommand['name']) => runs.askHandover !== undefined || name === 'workflow' || name === 'compact' || name === 'btw' || name === 'status' || name === 'usage';
   const run = async (command: SlashCommand, mentions: readonly Mention[]): Promise<void> => {
     try {
       if (!supports(command.name)) throw ownProblem(`Use /${command.name} in Lead Chat.`);

@@ -1,7 +1,7 @@
 import { OwnerSurface } from '../components/relay/OwnerSurface';
 import { useAuditHead } from '../components/architecture/use-audit';
 import { Skeleton } from '../components/relay/Extras';
-import { isId, recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow, type RenderedSurface } from '@relay-v3/contract';
+import { isId, recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type RenderedSurface } from '@relay-v3/contract';
 import { ShellInbox } from '../layouts/AppShell';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep } from '../components/chat-exchanges';
@@ -107,13 +107,12 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const shownRun = useShownRun(projectId);
   const abTest = useAbTestTrials(socket, projectId, stream.items);
   const architecture = useArchitectureReview(projectId, stream.items);
-  const workflows = useProjectWorkflows(projectId);
   const [typing, setTyping] = useState(false);
   const [away, setAway] = useState(false);
   const fresh = useLeadHandover({
     socket, projectId, thread, stream, compacting: activeCompact, hydrated, searching: search.shown, away, typing, flushDrafts: draft.flushDrafts, fail, clearError,
   });
-  const controls = useChatControls(chat, running, { ...fresh, workflows });
+  const controls = useChatControls(chat, running, fresh);
   const rail = {
     projectId,
     leadChats: thread.leadChats,
@@ -409,12 +408,6 @@ function useReleaseActions(socket: RelaySocket, projectId: string): ReleaseActio
     }),
     [socket, projectId],
   );
-}
-
-/** The workflows in effect for the project (the host's, with its own overrides and additions); null until read. */
-function useProjectWorkflows(projectId: string): readonly Workflow[] | null {
-  const read = useLastReady(useView(useMemo(() => ({ name: 'projectWorkflows', projectId }) as const, [projectId])));
-  return useMemo(() => read?.workflows.map(({ workflow }) => workflow) ?? null, [read]);
 }
 
 // The notice is clipped. Read the named run even when it has fallen off the recent list.
