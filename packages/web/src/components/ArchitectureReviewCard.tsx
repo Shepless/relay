@@ -68,7 +68,7 @@ export function ArchitectureReviewCard({ review, actions }: { readonly review: A
   const elapsed = review.endedAt === null ? '' : ` · ${formatElapsed(review.endedAt - review.startedAt)}`;
   const stats = review.stats ? statsLine(review.stats) : '';
   return (
-    <InlineCard label={STATE[state].word} success={state === 'completed'} summary={reviewTitle() + elapsed}>
+    <InlineCard label={STATE[state].word} success={state === 'completed'} failed={state === 'failed'} summary={reviewTitle() + elapsed}>
       <div className="flex min-w-0 flex-col gap-2">
         <Model review={review} />
         {stats !== '' && <p className="small break-words tabular-nums">{stats}</p>}

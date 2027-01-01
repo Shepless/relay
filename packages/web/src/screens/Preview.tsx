@@ -255,6 +255,12 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
   const { notice, clearNotice } = useTargetLink(projectId, status, control);
   // Each sheet mounts only while open: the log follows the project only that long, the form starts from what is saved.
   const [sheet, setSheet] = useState<'logs' | 'configure' | 'controls' | null>(null);
+  const requestedSheet = useLocation().params.get('sheet');
+  useEffect(() => {
+    if (requestedSheet !== 'logs' && requestedSheet !== 'configure') return;
+    setSheet(requestedSheet);
+    navigate(projectHref(projectId, 'preview'), { replace: true });
+  }, [projectId, requestedSheet]);
   const frame = useRef<HTMLIFrameElement>(null);
   const fallbackRun = useFallbackRun(status);
   // `startedAt` renews the page and output on a restart made elsewhere too (Lead Chat, another tab); `fallbackRun` covers previews that omit it

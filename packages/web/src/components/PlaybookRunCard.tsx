@@ -160,7 +160,7 @@ export function PlaybookRunCard(props: PlaybookRunCardProps) {
   const attachments = count ? ` · ${count} attachment${count === 1 ? '' : 's'}` : '';
   if (!waiting && run.state !== 'running') {
     return (
-      <InlineCard label={style.word} success={style.tone === 'completed'} summary={title + attachments}>
+      <InlineCard label={style.word} success={style.tone === 'completed'} failed={run.state === 'failed'} summary={title + attachments}>
         <RunDetails {...props} />
       </InlineCard>
     );

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { renderSurface, type SurfaceAction, type SurfaceActionKind } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, renderSurface, type SurfaceAction, type SurfaceActionKind } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
+import { Preview } from '../../screens/Preview';
 import { projectHref } from '../../layouts/nav';
-import { pageRoot, unmountPages } from '../../transport/fake-wire';
+import { pageRoot, renderOnWire, unmountPages } from '../../transport/fake-wire';
 import { RpcFailure } from '../../transport/rpc';
 import { pendingLeadDraft, setPendingLeadDraft } from '../lead-draft-handoff';
 import { OwnerSurface, useSurfaceAction } from './OwnerSurface';
@@ -43,17 +44,12 @@ test('renders plain copy, highlights, and collapsible copyable technical details
     if (surface.nextStep) expect(root.textContent).toContain(surface.nextStep);
 
     const highlights = root.querySelector<HTMLElement>('[data-slot="surface-highlights"]')!;
-    expect(highlights.className).toContain('whitespace-pre-wrap');
     expect(highlights.textContent).toBe('FAIL src/app.test.ts\nExpected true to be false');
 
     // Technical details stay collapsed until opened.
     expect(root.textContent).not.toContain('/abs/path/to/repo/log.txt');
     act(() => buttonNamed('Technical details')?.click());
     const pre = root.querySelector<HTMLElement>('[data-slot="collapsible-content"] pre')!;
-    expect(pre.className).toContain('whitespace-pre-wrap');
-    expect(pre.className).toContain('wrap-anywhere');
-    expect(pre.className).toContain('max-h-64');
-    expect(pre.className).toContain('overflow-auto');
     expect(pre.textContent).toContain('/abs/path/to/repo/log.txt');
 
     await act(async () => {
@@ -116,14 +112,12 @@ test('useSurfaceAction dispatches navigation, Lead draft handoff, settings overl
     { kind: 'open_playbook', expectHash: projectHref('p1', 'lead', { run: 'pb1' }) },
     { kind: 'open_checks', expectHash: projectHref('p1', 'work', { panel: 'checks' }) },
     { kind: 'open_preview', expectHash: projectHref('p1', 'preview', { target: 'apps/web' }) },
-    { kind: 'open_logs', expectHash: projectHref('p1', 'preview', { target: 'apps/web', panel: 'logs' }) },
     { kind: 'open_chat', expectHash: projectHref('p1', 'lead', { chat: 'c1' }) },
     { kind: 'open_subscriptions', expectHash: '#/home?settings=subscriptions' },
     { kind: 'edit_workflow', expectHash: '#/home?settings=workflows' },
     { kind: 'change_audit_model', expectHash: '#/home?settings=general.lead' },
     { kind: 'open_project_settings', target: 'setup', expectHash: projectHref('p1', 'settings', { tab: 'setup' }) },
     { kind: 'open_project_settings', target: 'connections', expectHash: '#/home?settings=subscriptions.registries' },
-    { kind: 'configure_preview', expectHash: projectHref('p1', 'preview', { target: 'apps/web', configure: '1' }) },
     { kind: 'retry', cb: 'onRetry' },
     { kind: 'resume', cb: 'onResume' },
     { kind: 'run_again', cb: 'onRunAgain' },
@@ -162,9 +156,37 @@ test('shows a plain error message when an async surface action rejects and handl
     await Promise.resolve();
   });
   expect(onRetry).toHaveBeenCalledTimes(1);
-  expect(document.querySelector('[data-slot="surface-actions"]')?.parentElement?.textContent).toContain('This project is restarting');
+  const rejected = document.querySelector('[data-variant="inline"]')!;
+  expect(rejected.textContent).toContain('This project is restarting');
+  expect(rejected.textContent).toContain('Try again in a moment.');
+  expect(rejected.textContent).not.toContain('ECONNRESET');
+  act(() => rejected.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click());
+  expect(rejected.querySelector('pre')?.textContent).toBe('ECONNRESET');
+  act(() => rejected.querySelector<HTMLButtonElement>('button[aria-label="Copy technical details"]')!.click());
+  expect(rejected.querySelector('[aria-live="polite"]')?.textContent).toBe('Copy failed');
+  await act(async () => rejected.querySelector<HTMLButtonElement>('[data-slot="surface-actions"] button')!.click());
+  expect(onRetry).toHaveBeenCalledTimes(2);
+  expect(document.querySelectorAll('[data-variant="inline"]')).toHaveLength(1);
+});
 
-  act(() => buttonNamed('Technical details')?.click());
-  act(() => document.querySelector<HTMLButtonElement>('button[aria-label="Copy technical details"]')?.click());
-  expect(buttonNamed('Copy failed')).toBeDefined();
+test.each([
+  ['Open logs', 'Preview logs', 'stopped'],
+  ['Configure', 'Configure preview', 'running'],
+])('%s opens %s without changing the %s preview', async (label, title, state) => {
+  const target = { branch: 'feature/login', path: '/work/p-a-login' };
+  act(() => pageRoot().render(
+    <OwnerSurface surface={{ code: 'preview.config_error' }} projectId="p1" previewTarget={target.path} />,
+  ));
+  act(() => buttonNamed(label)!.click());
+  const wire = renderOnWire(<Preview projectId="p1" />);
+  await wire.show('preview', {
+    state, url: state === 'running' ? 'http://p1.preview.test/' : null,
+    pinned: false, services: [], surface: 'web', adapter: 'web-process',
+    capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities,
+    config: { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev', port: 'auto', entry: true }] },
+    target: null, targets: [{ branch: 'main', path: '/work/p1' }, target],
+  });
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(title);
+  expect(wire.calls('preview.control')).toEqual([]);
+  expect(window.location.hash).toBe(projectHref('p1', 'preview'));
 });

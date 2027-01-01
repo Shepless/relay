@@ -225,6 +225,8 @@ function commandFailed(command: QuestionDetailBlock | undefined, result: string)
   return result.startsWith(header) && /^-?[1-9]\d*(?::|$)/.test(result.slice(header.length));
 }
 
+const needsAttention = (label: string) => label === 'Failed' || label === 'Unconfirmed';
+
 function outcomeLabel({ questions, resolved, answers, settledExternally, skipped }: OutcomeProps) {
   if (settledExternally) return 'Settled';
   if (skipped) return 'Skipped';
@@ -232,7 +234,7 @@ function outcomeLabel({ questions, resolved, answers, settledExternally, skipped
   for (const question of questions) {
     if (question.questionKind !== 'approval') continue;
     const result = approvalResult(question, lone ? resolved : answers?.[question.key]);
-    if (result && (lone || result === 'Failed')) return result;
+    if (result && (lone || needsAttention(result))) return result;
   }
   return 'Answered';
 }
@@ -256,7 +258,7 @@ function Outcome(props: OutcomeProps) {
   const { questions, resolved, answers } = props;
   const { label, success, summary, paired } = outcomeOf(props);
   return (
-    <InlineCard label={label} summary={summary} success={success}>
+    <InlineCard label={label} summary={summary} success={success} failed={needsAttention(label)}>
       {paired && answers !== undefined ? (
         <PairedAnswers questions={questions} answers={answers} />
       ) : (

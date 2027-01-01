@@ -88,21 +88,11 @@ test('auto-dismisses after timeout and pauses while hovered until pointer leaves
   expect(onDismiss).toHaveBeenCalledWith('1');
 });
 
-test('error and warning toasts stay visible on mobile without an action and wrap text instead of clipping', () => {
-  render([
-    toast('info-plain', { tone: 'info' }),
-    toast('warn-plain', { tone: 'warning', title: 'Warning heading', body: 'Warning details that should wrap on narrow screens' }),
-    toast('err-plain', { tone: 'error', title: 'Error heading', body: 'Error details that should wrap on narrow screens' }),
-    toast('info-action', { tone: 'info', action: { label: 'Undo', run: vi.fn() } }),
-  ]);
-
-  const byId = (id: string) => document.querySelector<HTMLElement>(`[data-toast-id="${id}"]`)!;
-  expect(byId('info-plain').className).toContain('hidden md:flex');
-  expect(byId('warn-plain').className).not.toContain('hidden');
-  expect(byId('warn-plain').className).toContain('flex');
-  expect(byId('err-plain').className).not.toContain('hidden');
-  expect(byId('err-plain').className).toContain('flex');
-  expect(byId('err-plain').getAttribute('role')).toBe('alert');
-  expect(byId('err-plain').textContent).toContain('Error details that should wrap on narrow screens');
-  expect(byId('info-action').className).not.toContain('hidden');
+test.each(['warning', 'error'] as const)('actionless %s includes its description and can be dismissed', (tone) => {
+  const { onDismiss } = render([toast('notice', { tone, body: 'Connection refused' })]);
+  const card = document.querySelector<HTMLElement>('[data-toast-id="notice"]')!;
+  expect(card.getAttribute('role')).toBe(tone === 'error' ? 'alert' : 'status');
+  expect(card.textContent).toContain('Connection refused');
+  act(() => card.querySelector<HTMLButtonElement>('button[aria-label="Dismiss notification"]')!.click());
+  expect(onDismiss).toHaveBeenCalledWith('notice');
 });

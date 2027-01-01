@@ -14,8 +14,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../ui/co
 import { enqueueLeadDraftHandoff } from '../lead-draft-handoff';
 import { Button, IconButton } from './Button';
 import { Icon, type IconName } from './Icon';
-
-const COPIED_RESET_MS = 2_000;
+import { CopyButton } from './CopyButton';
 
 interface ToneStyle {
   readonly icon: IconName;
@@ -143,7 +142,7 @@ const ACTION_DISPATCH: Readonly<Record<SurfaceActionKind, (action: SurfaceAction
   open_playbook: (_action, { options }) => navigateProject(options, 'lead', { run: options.playbookId }),
   open_checks: (_action, { options }) => navigateProject(options, 'work', { panel: 'checks' }),
   open_preview: (_action, { options }) => navigateProject(options, 'preview', { target: options.previewTarget }),
-  open_logs: (_action, { options }) => navigateProject(options, 'preview', { target: options.previewTarget, panel: 'logs' }),
+  open_logs: (_action, { options }) => navigateProject(options, 'preview', { sheet: 'logs' }),
   open_chat: (_action, { options }) => navigateProject(options, 'lead', { chat: options.chatId }),
   open_subscriptions: () => openSettings('subscriptions'),
   edit_workflow: () => openSettings('workflows'),
@@ -152,7 +151,7 @@ const ACTION_DISPATCH: Readonly<Record<SurfaceActionKind, (action: SurfaceAction
     if (action.target === 'connections') openSettings('subscriptions', 'registries');
     else navigateProject(options, 'settings', { tab: action.target });
   },
-  configure_preview: (_action, { options }) => navigateProject(options, 'preview', { target: options.previewTarget, configure: '1' }),
+  configure_preview: (_action, { options }) => navigateProject(options, 'preview', { sheet: 'configure' }),
   retry: (_action, { options, runAsync }) => runAsync(options.onRetry?.()),
   resume: (_action, { options, runAsync }) => runAsync(options.onResume?.()),
   run_again: (_action, { options, runAsync }) => runAsync(options.onRunAgain?.()),
@@ -206,48 +205,6 @@ export function useSurfaceAction(options: UseSurfaceActionOptions = {}) {
 }
 
 function TechnicalDetails({ details }: { readonly details: string }) {
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
-    };
-  }, []);
-
-  const scheduleReset = () => {
-    if (timerRef.current !== null) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      if (mountedRef.current) setCopyState('idle');
-    }, COPIED_RESET_MS);
-  };
-
-  const copy = () => {
-    const clipboard = navigator.clipboard as Clipboard | undefined;
-    if (clipboard === undefined) {
-      setCopyState('failed');
-      scheduleReset();
-      return;
-    }
-    clipboard.writeText(details).then(
-      () => {
-        if (!mountedRef.current) return;
-        setCopyState('copied');
-        scheduleReset();
-      },
-      () => {
-        if (!mountedRef.current) return;
-        setCopyState('failed');
-        scheduleReset();
-      },
-    );
-  };
-
-  const copyLabel = copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Copy failed' : 'Copy';
-
   return (
     <Collapsible data-slot="surface-details" className="min-w-0">
       <div className="flex flex-wrap items-center gap-2">
@@ -258,15 +215,7 @@ function TechnicalDetails({ details }: { readonly details: string }) {
       </div>
       <CollapsibleContent className="mt-1.5 flex min-w-0 flex-col gap-1.5 rounded-md border border-hairline bg-secondary/60 p-2">
         <div className="flex items-center justify-end">
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={copyState === 'copied' ? 'check' : 'copy'}
-            onClick={copy}
-            aria-label="Copy technical details"
-          >
-            {copyLabel}
-          </Button>
+          <CopyButton text={details} label="Copy technical details" />
         </div>
         <pre className="code m-0 max-h-64 overflow-auto text-muted-foreground whitespace-pre-wrap wrap-anywhere">
           {details}
@@ -347,11 +296,6 @@ function SurfaceBody({
         canRun={dispatcher.canRun}
         pending={dispatcher.pending}
       />
-      {dispatcher.error !== null && (
-        <p role="alert" className="caption m-0 text-destructive wrap-anywhere">
-          {dispatcher.error.title}. {dispatcher.error.body}
-        </p>
-      )}
     </div>
   );
 }
@@ -499,7 +443,17 @@ export function OwnerSurface(props: OwnerSurfaceProps) {
     <Frame
       resolved={resolved}
       style={style}
-      body={<SurfaceBody resolved={resolved} dispatcher={dispatcher} />}
+      body={<>
+        <SurfaceBody resolved={resolved} dispatcher={dispatcher} />
+        {dispatcher.error && (
+          <InlineFrame
+            resolved={dispatcher.error}
+            style={TONE_STYLE[dispatcher.error.tone]}
+            className="mt-2"
+            body={<SurfaceBody resolved={dispatcher.error} dispatcher={dispatcher} />}
+          />
+        )}
+      </>}
       onDismiss={onDismiss}
       className={className}
     />
