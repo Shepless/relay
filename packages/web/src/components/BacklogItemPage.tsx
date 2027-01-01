@@ -45,7 +45,7 @@ function ItemFrame({ projectId, label, meta, children }: { readonly projectId: s
   return (
     <>
       <PageHeader
-        title={<span className="flex min-w-0 items-center gap-1.5"><IconButton icon="arrow-left" label="Back to Work" onClick={() => navigate(work)} /><h1 className="title m-0 truncate">{label}</h1></span>}
+        title={<span className="flex min-w-0 items-center gap-1.5"><IconButton size="sm" icon="arrow-left" label="Back to Work" onClick={() => navigate(work)} /><h1 className="title m-0 truncate">{label}</h1></span>}
         meta={meta}
       />
       <Page width="narrow">{children}</Page>

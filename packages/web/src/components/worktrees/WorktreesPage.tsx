@@ -21,8 +21,8 @@ export function WorktreesPage({ projectId, opened, onOpen, onList, onLeave }: Pa
   return (
     <>
       <PageHeader
-        title={<span className="flex min-w-0 items-center gap-1.5"><IconButton icon="arrow-left" label="Back to Work" onClick={onLeave} /><h1 className="title m-0 truncate">Worktrees</h1></span>}
-        actions={<Button variant="primary" icon="plus" onClick={() => setStarting(true)}>New worktree</Button>}
+        title={<span className="flex min-w-0 items-center gap-1.5"><IconButton size="sm" icon="arrow-left" label="Back to Work" onClick={onLeave} /><h1 className="title m-0 truncate">Worktrees</h1></span>}
+        actions={<Button size="sm" variant="primary" icon="plus" onClick={() => setStarting(true)}>New worktree</Button>}
       />
       <p className="small px-4 pt-2 text-muted-foreground md:px-6">Shape a change with an agent on its own copy of the project. Idle worktrees use no build slots.</p>
       <WorktreeList projectId={projectId} onOpen={onOpen} onNew={() => setStarting(true)} />

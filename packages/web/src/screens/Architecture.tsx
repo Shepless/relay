@@ -96,7 +96,7 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
   const modes = (
     <SegmentedControl
       aria-label="Code view"
-      size={phone ? 'touch' : 'md'}
+      size={phone ? 'touch' : 'sm'}
       items={MODES}
       value={mode}
       onValueChange={(next) => setParams({ mode: next })}

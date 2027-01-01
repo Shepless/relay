@@ -6,7 +6,7 @@ import { useTransport, useLastReady, useView } from '../../transport/react';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { useQuickTasks } from '../QuickTaskSection';
 import { useChatItems } from '../lead-chat-state';
-import { Button, IconButton } from '../relay/Button';
+import { Button, ButtonGroup, IconButton } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
 import { PageHeader } from '../relay/Shell';
@@ -130,13 +130,17 @@ interface HeaderProps {
 function SessionHeader({ title, ticket, locked, blocked, onBack, onDialog }: HeaderProps) {
   return (
     <PageHeader
-      title={<span className="flex min-w-0 items-center gap-1.5"><IconButton icon="arrow-left" label="Back to worktrees" onClick={onBack} /><h1 className="title m-0 truncate">{title}</h1>{ticket}</span>}
+      title={<span className="flex min-w-0 items-center gap-1.5"><IconButton size="sm" icon="arrow-left" label="Back to worktrees" onClick={onBack} /><h1 className="title m-0 truncate">{title}</h1>{ticket}</span>}
       meta={locked ? 'Read-only' : null}
       actions={locked ? null : (
-        <>
-          <Button variant="danger" onClick={() => onDialog('discard')}>Discard<span className="max-md:sr-only">&nbsp;worktree</span></Button>
-          <Button variant="primary" disabled={blocked} onClick={() => onDialog('handOff')}>Hand off<span className="max-md:sr-only">&nbsp;to Review &amp; Merge</span></Button>
-        </>
+        <ButtonGroup className="flex-nowrap gap-1.5">
+          <Button size="sm" variant="danger" onClick={() => onDialog('discard')}>
+            <span>Discard <span className="max-md:sr-only">worktree</span></span>
+          </Button>
+          <Button size="sm" variant="primary" disabled={blocked} onClick={() => onDialog('handOff')}>
+            <span>Hand off <span className="max-md:sr-only">to Review &amp; Merge</span></span>
+          </Button>
+        </ButtonGroup>
       )}
     />
   );

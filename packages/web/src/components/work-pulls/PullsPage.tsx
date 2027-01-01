@@ -224,7 +224,7 @@ export function PullsPage({ projectId }: { readonly projectId: string }) {
   if (phone) return <DrillPage title="Pull requests" backLabel="Work" backTo={back} flush>{body}</DrillPage>;
   return (
     <>
-      <PageHeader title={<span className="flex min-w-0 items-center gap-1.5"><IconButton icon="arrow-left" label="Back to Work" onClick={() => navigate(back)} /><h1 className="title m-0 truncate">Pull requests</h1></span>} />
+      <PageHeader title={<span className="flex min-w-0 items-center gap-1.5"><IconButton size="sm" icon="arrow-left" label="Back to Work" onClick={() => navigate(back)} /><h1 className="title m-0 truncate">Pull requests</h1></span>} />
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{body}</div>
     </>
   );

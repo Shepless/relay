@@ -747,11 +747,6 @@ body:has([data-desktop-sidebar]) { --workspace-left: 15rem; }
   }
 }
 
-/* Menu triggers can supply their own button. Keep their height consistent with sm actions. */
-.header-surface :is([data-slot="button"], [data-slot="dropdown-menu-trigger"]) {
-  @apply h-7 pointer-coarse:h-8;
-}
-
 @theme {
   --color-glass-edge: rgb(255 255 255 / 12%);
   --shadow-glass: 0 8px 24px rgb(0 0 0 / 32%), 0 2px 6px rgb(0 0 0 / 16%);

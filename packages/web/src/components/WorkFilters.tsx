@@ -91,12 +91,12 @@ export function PhoneWorkHeader({ filter, onChange, active, archived, query, onQ
           ? <Input type="search" icon="search" variant="quiet" size="sm" autoFocus aria-label="Search milestones" placeholder="Search milestones" value={query} onChange={(event) => onQuery(event.target.value)} className="flex-1" />
           : 'Work'}
         actions={<>
-          <IconButton icon={expanded ? 'x' : 'search'} label={expanded ? 'Close search' : 'Search milestones'} onClick={() => {
+          <IconButton size="sm" icon={expanded ? 'x' : 'search'} label={expanded ? 'Close search' : 'Search milestones'} onClick={() => {
             setSearching(!expanded);
             onQuery('');
           }} />
           <span className="relative">
-            <IconButton icon="sliders-horizontal" label={on ? 'Filter, 1 on' : 'Filter'} onClick={() => setOpen(true)} />
+            <IconButton size="sm" icon="sliders-horizontal" label={on ? 'Filter, 1 on' : 'Filter'} onClick={() => setOpen(true)} />
             {on && <StatusDot tone="primary" className="pointer-events-none absolute top-2.5 right-2.5" />}
           </span>
         </>}

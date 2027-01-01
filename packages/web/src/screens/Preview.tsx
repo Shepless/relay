@@ -413,20 +413,21 @@ const toneOf = (status: Status) => (isFirstRun(status) ? 'archived' : RUN_STATE[
 /** Inline Update mini-pill shown when the checkout moved on since this preview started. */
 function UpdatePill({ busy, phone, onRestart }: { readonly busy: boolean; readonly phone?: boolean; readonly onRestart: () => void }) {
   return (
-    <button
-      type="button"
+    <Button
+      size="sm"
+      variant="ghost"
       disabled={busy}
       aria-label={phone ? 'Source updated, restart' : undefined}
       title="Source updated — restart to load it"
       onClick={onRestart}
       className={cn(
-        'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-tile text-xs font-medium whitespace-nowrap text-primary transition-colors hover:bg-primary/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50',
-        phone ? 'touch-target h-[26px] px-2.5' : 'h-[22px] px-2',
+        'gap-1 rounded-full bg-tile text-xs text-primary hover:bg-primary/20 hover:text-primary',
+        !phone && 'touch-target h-[22px] px-2 pointer-coarse:h-[22px]',
       )}
     >
       <Icon name="rotate-cw" size={12} />
       Update
-    </button>
+    </Button>
   );
 }
 
@@ -449,7 +450,7 @@ function AddressPill({ status, busy, route, control }: Pick<Tools, 'status' | 'b
         )}
       </span>
       {updated ? <UpdatePill busy={busy} onRestart={() => control({ action: 'restart' })} /> : null}
-      <IconButton icon="refresh-cw" label="Reload" size="sm" disabled={busy || status.state !== 'running'} className="size-6 rounded-full" onClick={() => control({ action: 'refresh' })} />
+      <IconButton icon="refresh-cw" label="Reload" size="sm" disabled={busy || status.state !== 'running'} className="touch-target size-6 rounded-full pointer-coarse:size-6" onClick={() => control({ action: 'refresh' })} />
       <OpenLink url={url} />
     </div>
   );
@@ -573,7 +574,7 @@ function LogsButton({ phone, errors, onClick }: { readonly phone: boolean; reado
   const label = errors > 0 ? `Logs, ${errors} console ${errors === 1 ? 'error' : 'errors'}` : 'Logs';
   const count = errors > 0 ? <span aria-hidden="true" className={cn('pointer-events-none absolute inline-grid h-4 min-w-4 place-items-center rounded-full bg-destructive px-1 text-[10px] leading-none font-semibold text-destructive-foreground tabular-nums', phone ? '-top-0.5 -right-0.5' : '-top-1 -right-1')}>{errors}</span> : null;
   return (
-    <Button variant="ghost" size="sm" aria-label={label} title="Logs" onClick={onClick} className="relative w-7 shrink-0 p-0 text-muted-foreground hover:text-foreground pointer-coarse:w-8">
+    <Button variant="ghost" size="sm" aria-label={label} title="Logs" onClick={onClick} className="touch-target relative w-7 shrink-0 p-0 text-muted-foreground hover:text-foreground pointer-coarse:w-8">
       <Icon name="scroll-text" size={16} />
       {count}
     </Button>
@@ -654,5 +655,5 @@ function MoreActions({ status, busy, control, canAnnotate, onFullscreen, onConfi
 
 /** The product in a new tab: a link while it has an address, else a disabled button. */
 function OpenLink({ url }: { readonly url: string | null }) {
-  return <IconButton icon="external-link" label="Open in new tab" size="sm" href={url ?? undefined} disabled={url === null} className="size-6 rounded-full" />;
+  return <IconButton icon="external-link" label="Open in new tab" size="sm" href={url ?? undefined} disabled={url === null} className="touch-target size-6 rounded-full pointer-coarse:size-6" />;
 }

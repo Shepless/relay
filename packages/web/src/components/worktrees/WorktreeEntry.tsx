@@ -61,7 +61,7 @@ export function NewWorkMenu({ projectId, onQuickTask, onWorktrees, onStarted }: 
   return (
     <>
       <Menu
-        trigger={<Button variant="primary" icon="plus">New</Button>}
+        trigger={<Button size="sm" variant="primary" icon="plus">New</Button>}
         items={[
           { id: 'quick', label: 'Quick task', icon: 'wrench', onSelect: onQuickTask },
           { id: 'worktree', label: 'Worktree', icon: 'git-branch', onSelect: () => setStarting(true) },
