@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { test } from 'node:test';
+import { BENCH_TESTS } from './check-budget.mjs';
 import { cacheIsStale, checkPhases, finalReport, gateLine, parseScope, runPhases, scopeLine, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
 
 const phases = [[{ script: 'build' }, { script: 'lint' }], [{ script: 'test' }, { script: 'check:scripts' }]];
@@ -21,13 +22,19 @@ test('--static omits only Vitest and preserves both phases and their CPU weights
     { script: 'check:fitness', weight: 2, args: [] },
     { script: 'check:scripts', weight: 2, args: [] },
   ]);
-  // the latency benchmark is left out of the pooled run and runs once, alone, after it
+  // the latency benchmarks are left out of the pooled run and runs once, alone, after it
   assert.deepEqual(bench, [{ script: 'test', weight: 1, args: ['--project=bench'] }]);
   assert.deepEqual(checkPhases(['--static'], 3, 2), [fast, slow.slice(1)]);
-  // a scoped run has that phase only when it selects the benchmark's package
+  // a scoped run has that phase only when it selects a benchmark's package
   const phasesFor = (pkg) => checkPhases([scope({ packages: [pkg], guards: [] })], 3, 2);
   assert.deepEqual(phasesFor('server')[2], bench);
-  assert.equal(phasesFor('engine').length, 2);
+  assert.deepEqual(phasesFor('engine')[2], bench);
+  assert.equal(phasesFor('contract').length, 2);
+  // a related run has it when either benchmark file is itself selected
+  for (const file of BENCH_TESTS) {
+    const pkg = file.split('/')[1];
+    assert.deepEqual(checkPhases([scope({ packages: [pkg], guards: [], related: [file] })], 3, 2)[2], bench, file);
+  }
 });
 
 test('a failed fast gate lets its phase finish but skips the slow phase', async () => {

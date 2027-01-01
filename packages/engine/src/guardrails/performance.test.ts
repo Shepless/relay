@@ -100,7 +100,8 @@ async function measure({ repo, conn, scale, store, rev }: ReturnType<typeof work
   expect(lag99).toBeLessThan(25);
   // Three history queries plus diff, cat-file and owner tree per check, then diff and cat-file per landing.
   expect(peak).toBeLessThanOrEqual(3 + 5 * size);
-  // Generous wall-clock ceilings tolerate parallel full-suite CPU contention; peak and p50 ratios enforce scaling.
+  // The lag is only Relay's own when nothing else loads the host, so this file runs alone (BENCH_TESTS).
+  // Wall-clock ceilings are generous; peak and p50 ratios enforce scaling.
   expect(p95).toBeLessThanOrEqual(1_000 * size);
   expect(max).toBeLessThan(1_500 * size);
   return p50;

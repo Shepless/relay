@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BENCH_TEST } from './check-budget.mjs';
+import { BENCH_TESTS } from './check-budget.mjs';
 import { checkScope, DOC_FILE, LEAF_FILE, MAX_LEAF_FILES, RELATED_FILE } from './check-scope.mjs';
 
 const SCOPE_PACKAGES = ['contract', 'storage', 'engine', 'server', 'web'];
@@ -85,7 +85,7 @@ function leafPhases(scope, workers, nodeTestWidth, withTests) {
   return [gates];
 }
 
-/** The latency benchmark's own last phase: nothing else of this check runs beside it. */
+/** The latency benchmarks' own last phase: nothing else of this check runs beside it. */
 const BENCH_PHASE = [{ script: 'test', weight: 1, args: ['--project=bench'] }];
 
 /**
@@ -110,11 +110,11 @@ function relatedPhases(scope, workers, nodeTestWidth, withTests) {
     });
     if (guards.length > 0) slow.push({ script: 'test', weight: 1, args: ['--maxWorkers=1', ...guards] });
   }
-  const bench = withTests && [...scope.related, ...scope.guards].includes(BENCH_TEST);
+  const bench = withTests && [...scope.related, ...scope.guards].some((path) => BENCH_TESTS.includes(path));
   return bench ? [fast, slow, BENCH_PHASE] : [fast, slow];
 }
 
-/** Scoped phases: the selected packages' lint, one pooled Vitest run over them, the fitness gates, then the benchmark. */
+/** Scoped phases: the selected packages' lint, one pooled Vitest run over them, the fitness gates, then the benchmarks. */
 function scopedPhases(scope, workers, nodeTestWidth, withTests) {
   if (scope.leaf) return leafPhases(scope, workers, nodeTestWidth, withTests);
   if (scope.related) return relatedPhases(scope, workers, nodeTestWidth, withTests);
@@ -135,7 +135,7 @@ function scopedPhases(scope, workers, nodeTestWidth, withTests) {
     const guards = scope.guards.filter((guard) => !dirs.some((dir) => guard.startsWith(`${dir}/`)));
     slow.unshift({ script: 'test', weight: workers, args: ['--project=unit', `--maxWorkers=${workers}`, ...dirs, ...guards] });
   }
-  const bench = withTests && [...dirs, ...scope.guards].some((path) => BENCH_TEST === path || BENCH_TEST.startsWith(`${path}/`));
+  const bench = withTests && [...dirs, ...scope.guards].some((path) => BENCH_TESTS.some((file) => file === path || file.startsWith(`${path}/`)));
   return bench ? [fast, slow, BENCH_PHASE] : [fast, slow];
 }
 

@@ -9,10 +9,13 @@
 import { availableParallelism } from 'node:os';
 
 /**
- * The event-loop latency benchmark. Parallel test workers saturate the host and show up in its p99, so it runs alone: a
- * Vitest project of its own (vitest.config.ts) and the check's last phase (check-run.mjs).
+ * The event-loop latency benchmarks. Parallel test workers saturate the host and show up in their p99, so each runs alone:
+ * one file at a time in a Vitest project of their own (vitest.config.ts), in the check's last phase (check-run.mjs).
  */
-export const BENCH_TEST = 'packages/server/src/control/m43-governor-bench.test.ts';
+export const BENCH_TESTS = [
+  'packages/server/src/control/m43-governor-bench.test.ts',
+  'packages/engine/src/guardrails/performance.test.ts',
+];
 
 const MIN_DEFAULT = 2;
 const MAX_DEFAULT = 8;

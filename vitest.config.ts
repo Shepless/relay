@@ -1,5 +1,5 @@
 import { configDefaults, defineConfig } from 'vitest/config';
-import { BENCH_TEST, checkBudget } from './scripts/check-budget.mjs';
+import { BENCH_TESTS, checkBudget } from './scripts/check-budget.mjs';
 import { SlowestFirstSequencer } from './scripts/vitest-sequencer.mjs';
 
 // Tests always run as `test`: a host or container that exports NODE_ENV=production would otherwise resolve React and
@@ -19,10 +19,11 @@ export default defineConfig({
     maxWorkers: checkBudget().workers,
     // Heaviest files start first so worker cores finish together (see vitest-sequencer.mjs).
     sequence: { sequencer: SlowestFirstSequencer },
-    // `bench` is a later group, so it starts only once every other test file has ended (see BENCH_TEST).
+    // `bench` is a later group, so it starts only once every other test file has ended (see BENCH_TESTS).
+    // One worker there, so the benchmarks never run beside each other.
     projects: [
-      { extends: true, test: { name: 'unit', include: ['packages/*/src/**/*.test.{ts,tsx}'], exclude: [...configDefaults.exclude, BENCH_TEST] } },
-      { extends: true, test: { name: 'bench', include: [BENCH_TEST], sequence: { groupOrder: 1 } } },
+      { extends: true, test: { name: 'unit', include: ['packages/*/src/**/*.test.{ts,tsx}'], exclude: [...configDefaults.exclude, ...BENCH_TESTS] } },
+      { extends: true, test: { name: 'bench', include: BENCH_TESTS, maxWorkers: 1, sequence: { groupOrder: 1 } } },
     ],
   },
 });

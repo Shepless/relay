@@ -4,7 +4,7 @@
 //   - a bad-actor project flooding requests has its excess refused with `cap` past `MAX_WAITERS_PER_PROJECT`, and never
 //     starves the modest projects, every one of whose requests is granted promptly;
 //   - every request gets exactly one answer, and the event loop's p99 lag stays under 25 ms throughout.
-// The lag is only the server's own when nothing else loads the host, so this file runs alone (BENCH_TEST).
+// The lag is only the server's own when nothing else loads the host, so this file runs alone (BENCH_TESTS).
 import type { RunId, ServerToEngine } from '@relay-v3/contract';
 import { spawn } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
