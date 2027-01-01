@@ -80,7 +80,7 @@ function useOpenTrigger(source: SlashSource | undefined, text: string, caret: nu
   const key = typed === null ? null : `${typed.kind}:${typed.kind === 'playbook' ? typed.from : 0}`;
   const [dismissed, setDismissed] = useState<string | null>(null);
   if (key === null && dismissed !== null) setDismissed(null);
-  return { trigger: key !== null && key !== dismissed ? typed : null, dismiss: () => key !== null && setDismissed(key) };
+  return { trigger: key === dismissed ? null : typed, dismiss: () => key !== null && setDismissed(key) };
 }
 
 /** The box as a combobox while the menu is open, naming the row reached. */
