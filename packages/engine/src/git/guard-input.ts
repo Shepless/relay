@@ -1,6 +1,7 @@
 import { DIFF_LIMITS } from '@relay-v3/contract';
 import { setImmediate } from 'node:timers/promises';
 import { TextDecoder } from 'node:util';
+import { isSourceExtension } from '../architecture/polyglot';
 import { gitBlobHasNul, runGitBytes } from './git';
 
 const MAX_FIELD_BYTES = 4096;
@@ -8,8 +9,6 @@ const MAX_LISTING_BYTES = 8 * 1024 * 1024;
 const MAX_BLOB_BYTES = 2 * 1024 * 1024;
 /** File contents held at once. Both sides of any one change always fit. */
 const CHUNK_BYTES = 2 * MAX_BLOB_BYTES;
-/** Text formats that hold no source code, so an oversized one needs no source scan. Binary files are detected by content. */
-const NON_CODE = /\.(?:csv|geojson|json|jsonl|lock|log|map|md|ndjson|po|snap|svg|tsv|txt|xml|ya?ml)$/i;
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const GIT_OPTIONS = ['--no-replace-objects', '--no-optional-locks'];
 
@@ -101,12 +100,13 @@ function parseBatch(batch: Buffer, ids: Iterable<string>): Map<string, Buffer> {
 
 const byteLimit = (mode: string) => mode === '120000' ? MAX_FIELD_BYTES : MAX_BLOB_BYTES;
 
-/** Refuse, before reading any contents, a resulting link or source file that is too large to inspect. */
+/** Refuse, before any change is visited, a resulting link or source file that is too large to inspect. */
 async function checkSizes(cwd: string, changes: RawChange[], sizes: Map<string, number>, stop: AbortSignal) {
   for (const { path, after } of changes) {
     if (!after || after.mode === '160000' || sizes.get(after.oid)! <= byteLimit(after.mode)) continue;
     if (after.mode === '120000') throw new Error('Unsafe symbolic link size');
-    if (NON_CODE.test(path) || await gitBlobHasNul(cwd, after.oid, stop)) continue;
+    // Anything without a known source extension is an asset. Lowercased so that renaming to .TS is no way around.
+    if (!isSourceExtension(path.toLowerCase()) || await gitBlobHasNul(cwd, after.oid, stop)) continue;
     throw new Error(`Source file ${JSON.stringify(path)} exceeds the check limit of ${MAX_BLOB_BYTES} bytes`);
   }
 }

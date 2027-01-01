@@ -65,18 +65,21 @@ test('skips oversized binary and non-code files but refuses oversized source and
   const from = sh(repo, 'rev-parse', 'HEAD');
   const text = 'x'.repeat(2 * 1024 * 1024 + 1);
   writeFileSync(join(repo, 'asset.bin'), Buffer.alloc(9 * 1024 * 1024));
-  const assets = commit(repo, { 'package-lock.json': text });
+  const names = ['mesh.obj', 'model.gltf', 'notebook.ipynb', 'package-lock.json', 'report.html', 'site.css'];
+  const assets = commit(repo, Object.fromEntries(names.map(name => [name, text])));
   expect(await guardInput(repo, from, assets)).toMatchObject({ complete: true, changes: [
     { path: 'asset.bin', after: { bytes: null, skipped: true } },
-    { path: 'package-lock.json', after: { bytes: null, skipped: true } },
+    ...names.map(path => ({ path, after: { bytes: null, skipped: true } })),
   ] });
 
-  const source = commit(repo, { 'app.ts': text });
-  const refused = await guardInput(repo, assets, source);
-  expect(refused).toMatchObject({ complete: false, reason: expect.stringContaining('"app.ts" exceeds the check limit') });
-  // Removing an oversized source file needs no look at its contents.
-  unlinkSync(join(repo, 'app.ts'));
-  expect(await guardInput(repo, source, commit(repo, {}))).toMatchObject({ complete: true });
+  for (const name of ['app.ts', 'tool.PY']) {
+    const source = commit(repo, { [name]: text });
+    expect(await guardInput(repo, assets, source))
+      .toMatchObject({ complete: false, reason: expect.stringContaining(`"${name}" exceeds the check limit`) });
+    // Removing an oversized source file needs no look at its contents.
+    unlinkSync(join(repo, name));
+    expect(await guardInput(repo, source, commit(repo, {}))).toMatchObject({ complete: true });
+  }
 
   symlinkSync('../outside', join(repo, 'escape'));
   writeFileSync(join(repo, 'asset.bin'), Buffer.alloc(3 * 1024 * 1024));
