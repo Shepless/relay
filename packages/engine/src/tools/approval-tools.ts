@@ -445,7 +445,7 @@ function playbookGateCard(conn: SqlConnection, args: Args, caller: ToolCaller): 
   if (typeof args.approve !== 'boolean') throw new Error('approve must be true or false');
   if (typeof args.note === 'string' && args.note.length > GATE_NOTE_MAX_CHARS) throw new Error(`note must be at most ${GATE_NOTE_MAX_CHARS} characters`);
   const { run, gate } = waitingPlaybook(conn, runId);
-  if (caller.role !== 'lead' && run.sessionId !== caller.sessionId) throw new Error(`Run ${runId} was not started by this chat, so only its own chat or Lead can settle its gate`);
+  if (caller.role !== 'lead' && run.sessionId !== caller.sessionId) throw new Error('This playbook run was not started by this chat, so only its own chat or Lead can settle its gate');
   const bindings = [{ kind: 'playbook', id: runId }] as const;
   if (args.revise === true) {
     if (args.approve) throw new Error('revise sends the step back: give approve false');
