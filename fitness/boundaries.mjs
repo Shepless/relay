@@ -37,7 +37,7 @@ const HANDOFF = 'enqueueLeadDraftHandoff';
 
 const referenceName = node => ts.isIdentifier(node) ? node.text : propertyName(node);
 
-function bypassesAgentScope(node) {
+function bypassesAgentScope(node, checker) {
   if (ts.isImportSpecifier(node)) return (node.propertyName ?? node.name).text === HANDOFF;
   if (!ts.isCallExpression(node)) return false;
   const callee = ts.skipOuterExpressions(node.expression);
@@ -48,11 +48,21 @@ function bypassesAgentScope(node) {
   let input;
   if (first && ts.isStringLiteralLike(first) && first.text === 'chat.open') input = second;
   else if (propertyName(callee) === 'open' && referenceName(callee.expression) === 'chat') input = first;
-  const options = input && ts.skipOuterExpressions(input);
-  return options && ts.isObjectLiteralExpression(options) && options.properties.some(prop => {
-    if (!ts.isPropertyAssignment(prop) || prop.name.text !== 'kind') return false;
+  if (!input) return false;
+  const kind = checker?.getTypeAtLocation(input).getProperty('kind');
+  if (kind && checker.getTypeOfSymbolAtLocation(kind, input).value === 'lead') return true;
+
+  // Inline properties can widen to string on the object even when the value is a literal.
+  const options = ts.skipOuterExpressions(input);
+  return ts.isObjectLiteralExpression(options) && options.properties.some(prop => {
+    if (prop.name?.text !== 'kind') return false;
+    if (ts.isShorthandPropertyAssignment(prop)) {
+      const binding = checker?.getShorthandAssignmentValueSymbol(prop);
+      return binding && checker.getTypeOfSymbolAtLocation(binding, prop.name).value === 'lead';
+    }
+    if (!ts.isPropertyAssignment(prop)) return false;
     const value = ts.skipOuterExpressions(prop.initializer);
-    return ts.isStringLiteralLike(value) && value.text === 'lead';
+    return (ts.isStringLiteralLike(value) && value.text === 'lead') || checker?.getTypeAtLocation(value).value === 'lead';
   });
 }
 
@@ -224,11 +234,12 @@ export function boundaryViolations(rel, code, program) {
     const targetEntry = screenEntry(target);
     if (entry && targetEntry && targetEntry !== entry && !/\.test(\.[^.]+)?$/.test(target)) report(node, 'screen-imports-screen');
   }
-  const rawDisplay = pkg === 'web' && rel.endsWith('.tsx') && rel !== 'packages/web/src/components/relay/OwnerSurface.tsx' ? surfaceBindings(checked && program.getTypeChecker()) : null;
+  const checker = checked && program.getTypeChecker();
+  const rawDisplay = pkg === 'web' && rel.endsWith('.tsx') && rel !== 'packages/web/src/components/relay/OwnerSurface.tsx' ? surfaceBindings(checker) : null;
   const producer = LOG_PRODUCER.test(rel);
   const scoped = SCOPED_COMPONENT.test(rel) && !isTest(rel);
   const visit = (node) => {
-    if (scoped && bypassesAgentScope(node)) report(node, 'agent-scope');
+    if (scoped && bypassesAgentScope(node, checker)) report(node, 'agent-scope');
     const rule = producer && rawLog(node) ? 'engine-raw-log' : syntaxViolation(node, rel, rawDisplay);
     if (rule) report(node, rule);
     ts.forEachChild(node, visit);

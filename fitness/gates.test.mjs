@@ -316,6 +316,21 @@ test('agent-scope keeps shared components from opening or drafting to Primary Le
   for (const file of ['agent-scope.tsx', 'preview/view.test.tsx', 'code-editor/view.tsx']) {
     assert.deepEqual(boundaryViolations(root + file, bypass), [], file);
   }
+  const rel = root + 'preview/request.ts';
+  const file = join(ROOT, rel);
+  const code = [
+    "declare const socket: { call(method: string, input: { kind: string }, projectId: string): void };",
+    "const projectId = 'p1';",
+    "const input = { kind: 'lead' } as const;",
+    "socket.call('chat.open', input, projectId);",
+    "const kind = 'lead';",
+    "socket.call('chat.open', { kind }, projectId);",
+    "const agent = { kind: 'agent' } as const;",
+    "socket.call('chat.open', agent, projectId);",
+  ].join('\n');
+  const program = createPackageProgram(join(ROOT, 'packages', 'web', 'tsconfig.json'), new Map([[file, code]]));
+  assertNoDiagnostics(program, file);
+  assert.deepEqual(boundaryViolations(rel, code, program), ['4:agent-scope', '6:agent-scope']);
 });
 
 test('web error text must reach OwnerSurface before display', () => {

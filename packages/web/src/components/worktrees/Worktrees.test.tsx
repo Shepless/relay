@@ -4,8 +4,9 @@ import * as stage from './PairStage';
 import { pendingLeadDraft } from '../lead-draft-handoff';
 import { ADAPTER_CAPABILITIES, type SessionId, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
-import { afterEach, beforeAll, expect, test, vi } from 'vitest';
+import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../../transport/fake-wire';
+import * as nav from '../../layouts/nav';
 import { Work } from '../../screens/Work';
 
 beforeAll(() => {
@@ -168,7 +169,16 @@ async function openPreview(status: object) {
   return screen;
 }
 
-function expectIsolated(screen: ReturnType<typeof renderOnWire>) {
+function watchNavigation() {
+  const navigate = vi.spyOn(nav, 'navigate');
+  onTestFinished(() => { navigate.mockRestore(); });
+  return navigate;
+}
+
+function expectIsolated(screen: ReturnType<typeof renderOnWire>, navigate: ReturnType<typeof watchNavigation>) {
+  for (const [href] of navigate.mock.calls) {
+    expect(nav.parseHash(href)).not.toMatchObject({ screen: 'lead' });
+  }
   expect(screen.calls('chat.open')).toEqual([]);
   expect(pendingLeadDraft('p1')).toBeNull();
   expect(window.location.hash).toBe(workspaceHash);
@@ -221,24 +231,27 @@ test('a successful console run keeps its output and can run again in the same wo
 
 test('on a phone, fixing a preview failure returns to Chat and appends to the workspace draft', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  const navigate = watchNavigation();
   const screen = await openPreview({ ...consolePreview, state: 'failed', lastExitCode: 2 });
   await click(button('Ask agent to fix'));
   expect(button('Chat')?.getAttribute('aria-checked')).toBe('true');
   expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')?.value)
     .toContain('Saved idea\nPlease help with: Preview stopped running');
   expect(screen.calls('chat.send')).toEqual([]);
-  expectIsolated(screen);
+  expectIsolated(screen, navigate);
 });
 
 test('first-run setup asks the workspace agent directly', async () => {
+  const navigate = watchNavigation();
   const screen = await openPreview({ ...webPreview, state: 'stopped', url: null, target: null });
   await click(button('Ask agent to configure'));
   expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: expect.stringContaining('set up Preview') }]);
   await screen.answer('chat.send', { ok: true });
-  expectIsolated(screen);
+  expectIsolated(screen, navigate);
 });
 
 test.each(['web', 'console'])('%s feedback goes to the active workspace', async kind => {
+  const navigate = watchNavigation();
   const screen = await openPreview(kind === 'web' ? webPreview : consolePreview);
   if (kind === 'web') {
     await click(document.querySelector('[aria-label="Annotate"]')!);
@@ -255,7 +268,7 @@ test.each(['web', 'console'])('%s feedback goes to the active workspace', async 
   const selection = kind === 'web' ? { pins: [{ n: 1 }] } : { lines: ['retrying'] };
   expect(screen.calls('preview.annotate')).toMatchObject([{ kind, sessionId: SESSION, target: target.branch, ...selection }]);
   await screen.answer('preview.annotate', { sessionId: SESSION, screenshotPath: null, messageSent: true });
-  expectIsolated(screen);
+  expectIsolated(screen, navigate);
 });
 
 test('the file viewer hands the line and checkout to the workspace composer', async () => {
@@ -267,13 +280,14 @@ test('the file viewer hands the line and checkout to the workspace composer', as
       revision={props.changes.diff} loadFullFile={async () => undefined} />}
   </>);
   try {
+    const navigate = watchNavigation();
     const screen = await open(workspaceHash, { deliveryMode: 'direct' });
     await screen.answer('git.workspace', DIFF);
     await click(button('Ask agent'));
     expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')?.value)
       .toContain('Saved idea\nAbout `src/page.ts:7` in pair: ');
     expect(screen.calls('chat.send')).toEqual([]);
-    expectIsolated(screen);
+    expectIsolated(screen, navigate);
   } finally {
     panel.mockRestore();
   }
