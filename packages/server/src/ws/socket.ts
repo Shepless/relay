@@ -21,7 +21,11 @@ const OP = { continuation: 0x0, text: 0x1, binary: 0x2, close: 0x8, ping: 0x9, p
 export interface Peer {
   /** Whether it connected directly from this machine (no proxy in front), so a network-to-local switch leaves it be. */
   readonly isLocal: boolean;
-  send(text: string): void;
+  /**
+   * A text too large for one message is replaced by what `instead` answers, so its sender can say so on a socket that
+   * stays open; without `instead`, it ends the socket.
+   */
+  send(text: string, instead?: () => string): void;
   /** Ends the socket, telling the client `code` and `reason` when given. */
   close(code?: number, reason?: string): void;
 }
@@ -109,7 +113,10 @@ export function acceptWebSocket(req: IncomingMessage, socket: Duplex, head: Buff
   };
   socket.on('close', finish);
   socket.on('error', destroy);
-  Object.assign(events, connect({ isLocal: isDirectLocal({ headers: req.headers, remoteAddress: req.socket.remoteAddress }), send: (text) => write(OP.text, text), close }));
+  Object.assign(events, connect({ isLocal: isDirectLocal({ headers: req.headers, remoteAddress: req.socket.remoteAddress }), send: (text, instead) => {
+    // 10 bytes: the header of a frame this long
+    write(OP.text, instead && Buffer.byteLength(text) + 10 > MAX_REPLY_BYTES ? instead() : text);
+  }, close }));
   socket.on('data', receive);
   if (head.length > 0) receive(head);
 }

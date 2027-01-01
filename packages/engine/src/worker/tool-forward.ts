@@ -4,7 +4,7 @@
 import { WORKER_TOOL_PATHS, workerChunks, type JobId, type ServerFrame, type WorkerFrame, type WorkerToolPath } from '@relay-v3/contract';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { MAX_BODY_BYTES } from '../tools/http';
+import { readBody } from '../tools/http';
 
 const MAX_PENDING = 64;
 /** Characters of one answer held before it is given up on. */
@@ -32,17 +32,6 @@ const reply = (response: ServerResponse, status: number, body: string): void => 
   response.writeHead(status, { 'content-type': 'application/json', connection: 'close' }).end(body);
 };
 const refuse = (response: ServerResponse, status: number, error: string): void => reply(response, status, JSON.stringify({ error }));
-
-async function readBody(request: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new Error('request too large');
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks).toString('utf8') || '{}';
-}
 
 export async function openToolForward(jobId: JobId, send: (frame: WorkerFrame) => void): Promise<ToolForward> {
   const pending = new Map<number, Pending>();

@@ -929,6 +929,17 @@ describe('commandRunner', () => {
     await vi.waitFor(() => expect(alive(pid)).toBe(false));
   });
 
+  test('a command that prints more than is kept runs to its end and hands back the end of it', async () => {
+    const script = 'const line = "é".repeat(1023) + "\\n"; for (let n = 0; n < 3000; n += 1) process.stdout.write(line); process.stdout.write("the end\\n")';
+    const { code, output } = await commandRunner({ PATH: process.env['PATH'] })(process.execPath, ['-e', script], 60_000);
+    expect(code).toBe(0);
+    expect(output.startsWith('[earlier output left out]\n')).toBe(true);
+    expect(output).toContain('the end\n');
+    expect(output).not.toContain('\uFFFD');
+    expect(Buffer.byteLength(output)).toBeGreaterThan(4 * 1024 * 1024 - 8);
+    expect(Buffer.byteLength(output)).toBeLessThan(4 * 1024 * 1024 + 64);
+  });
+
   test('a timed-out command that traps SIGTERM and exits 0 still reports failure', async () => {
     const script = 'process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000)';
     const result = await commandRunner({ PATH: process.env['PATH'] }, 50)(process.execPath, ['-e', script], 300);

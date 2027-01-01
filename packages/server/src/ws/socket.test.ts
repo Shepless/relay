@@ -1,8 +1,10 @@
-import { createServer, request, type Server } from 'node:http';
-import { connect, type AddressInfo } from 'node:net';
+import { createServer, IncomingMessage, request, type Server } from 'node:http';
+import { connect, Socket, type AddressInfo } from 'node:net';
+import { Duplex } from 'node:stream';
 import { afterEach, expect, test } from 'vitest';
 import { localProvider, type AuthProvider } from '../auth/provider';
 import { guardedUpgrade } from '../index';
+import { Multiplexer } from './multiplexer';
 import { acceptWebSocket } from './socket';
 
 const servers: Server[] = [];
@@ -98,4 +100,36 @@ test('text sent to the browser is framed with its length in bytes, in each lengt
   expect(raw.subarray(4, 204).toString()).toBe(texts[0]);
   expect([raw[204], raw[205], raw.readBigUInt64BE(206)]).toEqual([0x81, 127, 80_000n]);
   expect(raw.subarray(214, 214 + 80_000).toString()).toBe(texts[1]);
+});
+
+test('an RPC answer too large for one message is refused for that call, and the socket stays open', async () => {
+  const req = new IncomingMessage(new Socket());
+  req.headers = { upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' };
+  const writes: Buffer[] = [];
+  const socket = new Duplex({ read() {}, write(chunk: Buffer, _, done) { writes.push(chunk); done(); } });
+  const mux = new Multiplexer({
+    global: { 'global.settings.get': async () => ({ huge: 'x'.repeat(16 * 1024 * 1024) }) as never },
+    engines: { hold: async () => () => undefined, send: () => true },
+    readView: () => { throw new Error('no view is read'); },
+    project: { rpcs: {}, views: {}, streams: {} },
+  });
+  let receive: ((text: string) => void) | undefined;
+  acceptWebSocket(req, socket, Buffer.alloc(0), (peer) => {
+    const client = mux.connect(peer);
+    receive = client.message;
+    return client;
+  });
+  try {
+    receive?.(JSON.stringify({ type: 'rpc.call', callId: 7, call: { name: 'global.settings.get', input: {} } }));
+    await new Promise((resolve) => setImmediate(resolve));
+    receive?.(JSON.stringify({ type: 'client.ping' }));
+    expect(socket.destroyed).toBe(false);
+    const said = writes.map((chunk) => chunk.toString()).filter((text) => text.startsWith('{'));
+    expect(said.map((text) => JSON.parse(text) as unknown)).toEqual([
+      { type: 'rpc.error', callId: 7, error: { code: 'failed', message: expect.stringContaining('too large') as string } },
+      { type: 'server.pong' },
+    ]);
+  } finally {
+    socket.destroy();
+  }
 });

@@ -4,6 +4,7 @@
 import { readFile } from 'node:fs/promises';
 import type { Readable } from 'node:stream';
 import { httpToolClient, type ToolClient } from './bridge';
+import { MAX_BODY_BYTES, TOO_LARGE } from './http';
 
 /** Where `relay-tool` finds the session it acts for, and where it reads and writes. */
 export interface CliIo {
@@ -13,7 +14,6 @@ export interface CliIo {
 }
 
 const USAGE = 'usage: relay-tool list | schema <name> | call <name> [json | -]   ("-" reads the JSON arguments from stdin)';
-const MAX_STDIN_BYTES = 8 * 1024 * 1024;
 
 /** A failure worded for the agent running the command. */
 class CliFailure extends Error {}
@@ -50,7 +50,7 @@ async function readStdin(stdin: Readable): Promise<string> {
   for await (const chunk of stdin) {
     const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
     size += part.length;
-    if (size > MAX_STDIN_BYTES) throw new CliFailure('relay-tool: the JSON arguments on stdin are too large');
+    if (size > MAX_BODY_BYTES) throw new CliFailure(`relay-tool: ${TOO_LARGE}`);
     chunks.push(part);
   }
   return Buffer.concat(chunks).toString('utf8');
@@ -79,7 +79,10 @@ async function schemaOf(client: ToolClient, name: string | undefined): Promise<u
 
 async function callOf(client: ToolClient, name: string | undefined, given: string | undefined, io: CliIo): Promise<unknown> {
   if (!name) throw new CliFailure(USAGE);
-  const outcome = await client.call(name, await argumentsOf(given, io.stdin), new AbortController().signal);
+  const args = await argumentsOf(given, io.stdin);
+  // measured as it is posted, so what is let through here is never refused by the listener
+  if (Buffer.byteLength(JSON.stringify({ name, arguments: args })) > MAX_BODY_BYTES) throw new CliFailure(`relay-tool: ${TOO_LARGE}`);
+  const outcome = await client.call(name, args, new AbortController().signal);
   if (!outcome.ok) throw new CliFailure(outcome.error);
   return outcome.value ?? null;
 }

@@ -20,7 +20,7 @@ import { liveAdapters, runCheck } from './adapters';
 import { addSlice, testProject, workflow } from './fixture';
 import { checkGuardrails } from './project-check';
 import { JobCaller } from './remote';
-import { RuntimeStore } from './runtime';
+import { RuntimeStore, WORKER_LOST } from './runtime';
 import { AGENT, SERVER } from './remote.fixture';
 import { createRemoteJobs, type RemoteJobs } from './remote-jobs';
 
@@ -167,6 +167,74 @@ const jobsFor = (repoDir: string): RemoteJobs => {
   return jobs;
 };
 
+/** What each job sent to a worker leaves out: its bundle's prerequisite commits, none when it carries the whole history. */
+function watchBundles(jobs: RemoteJobs): string[][] {
+  const sent: string[][] = [];
+  const note = (jobId: string): void => {
+    const [header = ''] = readFileSync(join(jobsDir, jobId, 'source.bundle'), 'latin1').split('\n\n');
+    sent.push(header.split('\n').filter((line) => line.startsWith('-')).map((line) => line.slice(1, 41)));
+  };
+  const { run, open } = jobs;
+  Object.assign(jobs, {
+    run: (job: Parameters<RemoteJobs['run']>[0]) => (note(job.start.jobId), run(job)),
+    open: (...args: Parameters<RemoteJobs['open']>) => {
+      const link = open(...args);
+      return { ...link, send: (frame: Parameters<typeof link.send>[0]) => {
+        if (frame.type === 'job.start') note(args[1]);
+        link.send(frame);
+      } };
+    },
+  });
+  return sent;
+}
+
+test('remote-incremental-bundle: a worker is sent only what is new in its run, and everything again once it has lost it', async () => {
+  if (worker.killed) await startWorker();
+  const { repo, check, worktree, asked, close } = await slice();
+  try {
+    const jobs = jobsFor(repo);
+    const sent = watchBundles(jobs);
+    const passes = () => expect(check(jobs, '', undefined, [{ cwd: '.', command: 'test -f change.txt' }])).resolves.toMatchObject({ passed: true });
+    const head = () => sh(worktree.path, 'rev-parse', 'HEAD');
+    const first = head();
+    await passes();
+    commit(worktree.path, { 'next.txt': 'x' });
+    const second = head();
+    await passes();
+    await passes(); // the same commit again: it travels alone, on its parent
+    expect(sent).toEqual([[], [first], [first]]);
+
+    worker.kill('SIGKILL');
+    await startWorker(); // its run folders are gone, which this computer does not know
+    commit(worktree.path, { 'after.txt': 'x' });
+    await passes();
+    expect(sent.slice(3)).toEqual([[second], []]);
+    expect(asked).toEqual([true, true, true, true]); // nothing fell back to this computer
+  } finally {
+    close();
+  }
+}, 30_000);
+
+test('an AI turn sent to a worker that lost its copy is queued again, and then sent everything', async () => {
+  if (worker.killed) await startWorker();
+  const built = await slice();
+  try {
+    const sent: string[][][] = [];
+    const run = turns(built, () => undefined, (jobs) => sent.push(watchBundles(jobs)));
+    const start = sh(built.worktree.path, 'rev-parse', 'HEAD');
+    expect(await run('review', '[rule]')).toMatchObject({ outcome: 'succeeded' });
+    worker.kill('SIGKILL');
+    await startWorker();
+    expect(await run('review', '[rule]')).toEqual({ outcome: 'requeue', route: expect.anything(), ranOn: workerId });
+    expect(new RuntimeStore(built.conn).workerLosses(built.runId)).toBe(0); // the worker is there: no loss to count
+    expect(await run('review', '[rule]')).toMatchObject({ outcome: 'succeeded', ranOn: workerId });
+    expect(built.asked).toEqual(['claude', 'claude', 'claude']); // nothing ran on this computer
+    expect(sent[0]).toEqual([[], [sh(built.worktree.path, 'rev-parse', `${start}^`)], []]);
+  } finally {
+    built.close();
+  }
+}, 30_000);
+
 // one worker serves all three in turn, so the second also proves a cancelled job left it free, and the last ends it
 test.each(['remote-check-cancelled-lease', 'end-to-end-remote-check', 'remote-check-disconnect-fallback'])('%s', async (name) => {
   const { repo, conn, blobs, lost, asked, check, prepared, close } = await slice();
@@ -266,7 +334,9 @@ test('an overruled failure is recorded whole or not at all: a marker that cannot
 }, 20_000);
 
 /** The slice's model steps as the live adapters run them, on the worker; one that runs here fails, saying so. */
-function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<ReturnType<typeof slice>>, cut: () => void) {
+function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<ReturnType<typeof slice>>, cut: () => void, watch: (jobs: RemoteJobs) => void = () => undefined) {
+  const remoteJobs = jobsFor(repo);
+  watch(remoteJobs);
   conn.db.exec(`UPDATE runs SET workflow_slug = 'feature', workflow_kind = 'delivery', pipeline_json = '{"usesWorktree":true,"steps":[]}';
     UPDATE slices SET spec_markdown = 'Build the thing.';`);
   writeFileSync(join(repo, '.git/info/exclude'), '.env\nconfig\n'); // the Setup's local files are never part of a build
@@ -280,7 +350,7 @@ function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<Ret
   });
   const recordsDir = join(dir, 'records');
   const adapters = liveAdapters({
-    conn, blobs, worktrees, leases, remoteJobs: jobsFor(repo), recordsDir, now: Date.now,
+    conn, blobs, worktrees, leases, remoteJobs, recordsDir, now: Date.now,
     assemble: promptAssembler(conn, { recordsDir, readHost: async () => ({ rev: 1, rows: [{ do: 'Use helpers.', dont: 'Duplicate code.' }] }) }),
     deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     tools: { server: tools, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
@@ -290,7 +360,7 @@ function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<Ret
   let attempt = 0;
   /** How many signs of life the turns have given the main computer. */
   const beats = { count: 0 };
-  return Object.assign(async (type: 'agent' | 'repair' | 'review', brief: string, lostWorker = false) => {
+  return Object.assign(async (type: 'agent' | 'repair' | 'review', brief: string, lostWorker = new RuntimeStore(conn).lostWorker(runId, type)) => {
     const dispatchId = randomUUID() as DispatchId;
     conn.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'running', 1, 1)").run(dispatchId, runId, type, type, ++attempt);
     const step = workflow('feature').steps.find((each) => each.step_type === type)!;
@@ -299,7 +369,7 @@ function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<Ret
       mergeQueueSeq: null, lostWorker, decisions: [], signal: new AbortController().signal, heartbeat: () => void (beats.count += 1), routed: () => undefined,
     });
     // as the runner ends it
-    if (result.outcome === 'requeue') new RuntimeStore(conn).endDispatches([dispatchId], 'interrupted', result.summary ?? '', 1);
+    if (result.outcome === 'requeue') new RuntimeStore(conn).endDispatches([dispatchId], 'interrupted', result.workerLost ? WORKER_LOST : result.summary ?? 'Run again', 1);
     return { ...result, ranOn: (conn.prepare('SELECT worker_id AS id FROM step_dispatches WHERE id = ?').get(dispatchId) as { id: string | null }).id };
   }, { beats, inputs, granted });
 }
@@ -351,7 +421,7 @@ test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
     expect(await run('repair', '[cut]')).toMatchObject({ outcome: 'requeue', workerLost: true });
     expect(run.inputs).toEqual([start, ...Array<string>(4).fill(build.headCommit!)].map(inputCommit => ({ inputCommit, localPath: null })));
     for (const [caller] of run.granted.mock.calls) expect(JobCaller.inputOf(caller)).toBeUndefined();
-    expect(await run('repair', '[cut]', true)).toMatchObject({ outcome: 'failed', summary: expect.stringContaining(HERE), ranOn: null });
+    expect(await run('repair', '[cut]')).toMatchObject({ outcome: 'failed', summary: expect.stringContaining(HERE), ranOn: null });
     // each turn that may travel names its own AI tool
     expect(built.asked).toEqual([...Array<string>(5).fill('claude'), false]);
     expect(sh(worktree.path, 'rev-parse', 'HEAD')).toBe(build.headCommit);

@@ -708,14 +708,19 @@ function setWorker({ conn }: Pick<LiveDeps, 'conn'>, dispatchId: string, workerI
 /** A turn that never started on its worker, so it can still run elsewhere. */
 class NotSentError extends Error {}
 
+/** What ends a turn on a worker early: the worker gone, or (once its job is open) the worker missing what the send built on. */
+type RemoteEnds = Pick<LeaseGrant, 'lost'> & Partial<Pick<RemoteTurn, 'stale'>>;
+
 /** A remote turn that brought no result: an interruption, a run here instead, or its error. */
 async function withoutResult(
-  deps: LiveDeps, context: StepContext, route: StepSlotConfig, error: unknown, lost: boolean, here: () => Promise<StepResult>,
+  deps: LiveDeps, context: StepContext, route: StepSlotConfig, error: unknown, { lost, stale }: RemoteEnds, here: () => Promise<StepResult>,
 ): Promise<StepResult> {
   context.signal.throwIfAborted();
-  if (lost || (error instanceof NotSentError && error.cause instanceof RemoteJobError && error.cause.lost)) {
+  if (lost?.aborted || (error instanceof NotSentError && error.cause instanceof RemoteJobError && error.cause.lost)) {
     return { outcome: 'requeue', route, workerLost: true };
   }
+  // The worker is still there, so this is no loss: the step runs again and may go back to it, sent in full.
+  if (stale?.aborted) return { outcome: 'requeue', route };
   if (!(error instanceof NotSentError)) throw error;
   console.error('relay-engine: a turn could not start on its worker, so it runs here:', error);
   setWorker(deps, context.dispatchId, null);
@@ -764,20 +769,20 @@ async function placedTurn(deps: LiveDeps, context: StepContext, routed: Routed, 
   if (!tool || (context.lostWorker && !need)) return here();
   const stays = await staysHere(deps, routed);
   if (stays !== null) return here(`This step can only run on this computer, because ${stays}.`);
-  let lost: AbortSignal | undefined;
+  let ends: RemoteEnds = {};
   /** The turn's result once its work is in hand: a worker lost after that changes nothing. */
   let settled: StepResult | undefined;
-  const onLost = (signal: AbortSignal | undefined): void => { lost = signal; };
+  const onOpen = (signals: RemoteEnds): void => { ends = signals; };
   try {
     return await agentLease(deps, context, { remoteTool: tool, need })(async (grant) => {
       if (!grant.workerId) return runTurn(deps, context, routed, { budget: grant.budget, recovery });
-      onLost(grant.lost);
+      onOpen(grant);
       setWorker(deps, context.dispatchId, grant.workerId);
-      settled = await runTurn(deps, context, routed, { recovery, placed: { remote, grant, onLost } });
+      settled = await runTurn(deps, context, routed, { recovery, placed: { remote, grant, onOpen } });
       return settled;
     }, context.signal);
   } catch (error) {
-    return settled ?? withoutResult(deps, context, routed.route, error, lost?.aborted === true, () => here(reasonOf(error)));
+    return settled ?? withoutResult(deps, context, routed.route, error, ends, () => here(reasonOf(error)));
   }
 }
 
@@ -929,11 +934,11 @@ function sessionHooks({ onAuthFailed, onTurnUsage }: LiveDeps): Pick<AcpSessionO
   return { ...(onAuthFailed ? { onAuthFailed } : {}), ...(onTurnUsage ? { onTurnUsage } : {}) };
 }
 
-/** Where a turn placed on a worker runs, and who is told how its loss is noticed. */
+/** Where a turn placed on a worker runs, and who is told how its early end is noticed. */
 interface Placed {
   readonly remote: RemoteJobs;
   readonly grant: LeaseGrant;
-  readonly onLost: (lost: AbortSignal) => void;
+  readonly onOpen: (ends: RemoteEnds) => void;
 }
 
 /** How one turn runs: its `budget` here, what it recovers, the worker it is `placed` on, and whether the project's tools are missing. */
@@ -969,13 +974,13 @@ async function commitSettings(dir: string): Promise<{ name: string; email: strin
 
 /** Makes the worker's prompt and packs its job. Any failure is a `NotSentError`: nothing has run yet. */
 async function sendTurn(
-  deps: LiveDeps, context: StepContext, { source, route }: Routed, build: TurnBuild, { remote, grant, onLost }: Placed,
+  deps: LiveDeps, context: StepContext, { source, route }: Routed, build: TurnBuild, { remote, grant, onOpen }: Placed,
   { sessionId, instructions, task }: { sessionId: string; instructions: string; task: (inputs: JobInputs) => Promise<string> },
 ): Promise<Sent> {
   let job: RemoteTurn | undefined;
   try {
     job = await openRemoteTurn(remote, { conn: deps.conn, build, runId: context.runId, dispatchId: context.dispatchId, grant, signal: context.signal, onAlive: beating(deps.now, context.heartbeat) });
-    onLost(job.lost);
+    onOpen(job);
     // `canTravel` has seen that there is a records folder
     const inputs = jobInputs({ recordsDir: deps.recordsDir as string, repoDir: deps.worktrees.project.repoDir, worktreeDir: build.path, jobDir: job.dir });
     let record: () => void = () => undefined;

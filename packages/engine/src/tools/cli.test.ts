@@ -5,7 +5,8 @@ import { Readable } from 'node:stream';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { ToolClient } from './bridge';
 import { runToolCli, type CliIo } from './cli';
-import type { ToolListing } from './server';
+import { MAX_BODY_BYTES, serveLoopback } from './http';
+import type { ToolListing, ToolServer } from './server';
 
 const listing = (name: string): ToolListing => ({
   name, description: `${name} does a thing`, inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
@@ -48,6 +49,22 @@ test('call takes its JSON from stdin with "-", and refuses arguments that are no
   expect(await run(['call', 'roadmap', '{oops'])).toMatchObject({ code: 1, stderr: expect.stringContaining('not valid JSON') });
   expect(await run(['call', 'roadmap', '[1]'])).toMatchObject({ code: 1, stderr: expect.stringContaining('must be a JSON object') });
   expect(calls).toHaveLength(1);
+});
+
+test('the command and the loopback listener hold a call to the same body limit', async () => {
+  const listener = await serveLoopback({ has: () => true, call: (_token: string, _name: string, args: { text: string }) => Promise.resolve({ ok: true, value: args.text.length }) } as unknown as ToolServer);
+  try {
+    const env = { RELAY_TOOL_URL: listener.url, RELAY_TOOL_TOKEN: 't' };
+    const overhead = JSON.stringify({ name: 'files', arguments: { text: '' } }).length;
+    const call = (bytes: number) => run(['call', 'files', '-'], env, JSON.stringify({ text: 'x'.repeat(bytes - overhead) }), null);
+    expect(await call(MAX_BODY_BYTES)).toEqual({ code: 0, stdout: `${MAX_BODY_BYTES - overhead}\n`, stderr: '' });
+    expect(await call(MAX_BODY_BYTES + 1)).toMatchObject({ code: 1, stderr: expect.stringContaining('over the 8 MiB limit') });
+    // a caller that skips the command is told the same, rather than losing its connection
+    const direct = await fetch(`${listener.url}/call`, { method: 'POST', headers: { authorization: 'Bearer t' }, body: 'x'.repeat(MAX_BODY_BYTES + 1) });
+    expect([direct.status, await direct.json()]).toEqual([400, { error: expect.stringContaining('over the 8 MiB limit') }]);
+  } finally {
+    await listener.close();
+  }
 });
 
 test('credentials come from the RELAY_TOOL_SESSION file, else RELAY_TOOL_URL and RELAY_TOOL_TOKEN, and nothing else', async () => {

@@ -5,7 +5,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import type { ToolServer } from './server';
 
-export const MAX_BODY_BYTES = 1024 * 1024;
+/** The most one tool request's body may be: the one limit `relay-tool`, the loopback listeners and remote jobs hold to. */
+export const MAX_BODY_BYTES = 8 * 1024 * 1024;
+export const TOO_LARGE = `the tool call is over the ${MAX_BODY_BYTES / 1024 / 1024} MiB limit: send less, or pass a file's path instead of its contents`;
 
 /** A running listener: the URL relay-mcp is given, and how to stop it. */
 interface Listening {
@@ -19,15 +21,20 @@ function reply(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
 }
 
-async function readJson(request: IncomingMessage): Promise<unknown> {
+/**
+ * A request's whole body (`{}` for none), refused past the limit. An oversized one is still read to its end, keeping
+ * nothing: stopping early would close the socket before the caller could be told why.
+ */
+export async function readBody(request: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request as AsyncIterable<Buffer>) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new Error('request too large');
-    chunks.push(chunk);
+    if (size > MAX_BODY_BYTES) chunks.length = 0;
+    else chunks.push(chunk);
   }
-  return chunks.length === 0 ? {} : JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (size > MAX_BODY_BYTES) throw new Error(TOO_LARGE);
+  return Buffer.concat(chunks).toString('utf8') || '{}';
 }
 
 /** The tool and arguments a `/call` body names, or null when it is not an object naming a tool. */
@@ -58,7 +65,7 @@ export async function answerToolRequest(tools: ToolServer, path: string, token: 
 async function route(tools: ToolServer, request: IncomingMessage, response: ServerResponse): Promise<void> {
   const token = /^Bearer (\S+)$/.exec(request.headers.authorization ?? '')?.[1] ?? '';
   if (request.method !== 'POST') return reply(response, 405, { error: 'POST only' });
-  const { status, body } = await answerToolRequest(tools, request.url ?? '', token, () => readJson(request));
+  const { status, body } = await answerToolRequest(tools, request.url ?? '', token, async () => JSON.parse(await readBody(request)) as unknown);
   return reply(response, status, body);
 }
 

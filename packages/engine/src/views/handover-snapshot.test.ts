@@ -28,9 +28,9 @@ function slices(conn: SqlConnection, prefix: string, count: number, state: strin
 const hold = (conn: SqlConnection, id: string): void => void conn.prepare(
   "UPDATE slices SET hold_code = 'quota', hold_message = 'No quota', hold_since = 5 WHERE id = ?").run(id);
 
-test('every live, held and queued slice is carried past the rail\'s 50, held first, with releases and the last shipment', async () => {
+test('live, held and queued slices are carried held first with exact queue places, releases and the last shipment', async () => {
   const p = project();
-  slices(p.conn, 'q', 60, 'queued');
+  slices(p.conn, 'q', 30, 'queued');
   slices(p.conn, 'a', 1, 'active');
   slices(p.conn, 'h', 1, 'planned');
   hold(p.conn, 'h1');
@@ -42,17 +42,17 @@ test('every live, held and queued slice is carried past the rail\'s 50, held fir
 
   const facts = await p.snapshot();
 
-  expect(facts.liveSlices).toHaveLength(62);
-  expect(facts.liveSlices.slice(0, 3)).toMatchObject([
+  expect(facts.liveSlices.total).toBe(32);
+  expect(facts.liveSlices.more).toBeUndefined();
+  expect(facts.liveSlices.newest.slice(0, 2)).toMatchObject([
     { sliceId: 'h1', status: 'Paused · usage limit', holdReason: 'No quota', heldSince: 5 },
-    { sliceId: 'a1', status: 'Running' },
-    { sliceId: 'q1', status: 'Queued', queuePosition: 1 },
+    { sliceId: 'q30', status: 'Queued', queuePosition: 30 },
   ]);
-  expect(facts.liveSlices.at(-1)).toMatchObject({ sliceId: 'q60', queuePosition: 60 });
+  expect(facts.liveSlices.newest.find((slice) => slice['sliceId'] === 'a1')).toMatchObject({ status: 'Running' });
   expect(facts.milestones).toEqual([{ milestoneId: 'm1', code: 'M1', title: 'Engine' }]);
-  expect(facts.openReleases).toMatchObject([{ releaseId: 'open', state: 'held', version: 'v2', members: [{ sliceId: 'c1' }] }]);
+  expect(facts.openReleases).toMatchObject({ total: 1, newest: [{ releaseId: 'open', state: 'held', version: 'v2', members: { total: 1, newest: [{ sliceId: 'c1' }] } }] });
   expect(facts.lastShipment).toEqual({ releaseId: 'last', version: 'v1', title: 'Second', releasedAt: 20 });
-  expect(facts.awaitingRelease).toMatchObject({ total: 24, more: '4 more: read the roadmap' });
+  expect(facts.awaitingRelease).toMatchObject({ total: 24, more: '4 more: roadmap, action status with state completed' });
 });
 
 test('runs, the chat\'s undecided tests, background work, reminders, unread mail and the newest 3 records are carried', async () => {
@@ -73,13 +73,13 @@ test('runs, the chat\'s undecided tests, background work, reminders, unread mail
 
   const facts = await p.snapshot();
 
-  expect(facts.activeRuns).toEqual([
-    { runId: 'play', chatId: 'lead', kind: 'playbook', objective: 'Research', state: 'awaiting_gate', initiator: 'lead' },
+  expect(facts.activeRuns.newest).toEqual([
     { runId: 'live', chatId: 'lead', kind: 'A/B test', objective: 'Try', state: 'running', initiator: 'owner' },
+    { runId: 'play', chatId: 'lead', kind: 'playbook', objective: 'Research', state: 'awaiting_gate', initiator: 'lead' },
   ]);
-  expect(facts.pendingDecisions).toEqual([{ runId: 'trial', objective: 'Compare', state: 'stopped' }]);
-  expect(facts.backgroundWork).toEqual([{ workId: 'w', startedAt: 3, kind: 'Architecture review', reportsHere: true, depth: 'deep', progressPct: 40 }]);
-  expect(facts.reminders).toEqual([{ reminderId: 'rem', note: 'Check CI', dueAt: 99 }]);
+  expect(facts.pendingDecisions.newest).toEqual([{ runId: 'trial', objective: 'Compare', state: 'stopped' }]);
+  expect(facts.backgroundWork.newest).toEqual([{ workId: 'w', startedAt: 3, kind: 'Architecture review', reportsHere: true, depth: 'deep', progressPct: 40 }]);
+  expect(facts.reminders.newest).toEqual([{ reminderId: 'rem', note: 'Check CI', dueAt: 99 }]);
   expect(facts.previousChat.unreadReports).toBe(1);
   expect(facts.latestReports.map((report) => report.title)).toEqual(['Note 4', 'Note 3', 'Note 2']);
   expect(facts.latestDesigns).toEqual([]);
@@ -121,36 +121,37 @@ test('Architecture facts come from the canonical run store, and live progress ne
   expect(snapshotRevision(p.conn, 'lead', 100)).toBe(snapshotRevision(p.conn, 'lead', 101));
 });
 
-test('100 queued slices and a 40-slice release with real-sized ids and titles fit: titles are cut before the handover is refused', async () => {
+test('a busy project hands over with exact totals, the newest of each list and the tool that reads the rest', async () => {
   const p = project();
   p.conn.db.exec("INSERT INTO releases (id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('open', 'open', 'Next', 'x', 'held', 1, 2)");
-  const insert = p.conn.prepare(`INSERT INTO slices (id, milestone_id, title, position, state, queued_seq, release_id, created_at, updated_at)
-    VALUES (?, 'm1', 'Compute calibrated chat freshness, quiet-pause gating, and live handover snapshots', ?, ?, ?, ?, 1, 1)`);
-  const ids = Array.from({ length: 140 }, (_, n) => `05058c46-2834-423c-b069-${String(n).padStart(12, '0')}`);
-  ids.forEach((id, n) => (n < 100 ? insert.run(id, n, 'queued', n + 1, null) : insert.run(id, n, 'completed', null, 'open')));
+  const insert = p.conn.prepare(`INSERT INTO slices (id, milestone_id, title, position, state, queued_seq, release_id, delivery_branch, created_at, updated_at)
+    VALUES (?, 'm1', 'Compute calibrated chat freshness, quiet-pause gating, and live handover snapshots', ?, ?, ?, ?, ?, 1, ?)`);
+  const ids = Array.from({ length: 240 }, (_, n) => `05058c46-2834-423c-b069-${String(n).padStart(12, '0')}`);
+  // Branches long enough that even the named slices overrun the byte budget.
+  ids.forEach((id, n) => (n < 200 ? insert.run(id, n, 'queued', n + 1, null, 'b'.repeat(600), n) : insert.run(id, n, 'completed', null, 'open', null, n)));
+  const remind = p.conn.prepare("INSERT INTO chat_reminders (id, session_id, note, due_at, created_at, updated_at) VALUES (?, 'lead', 'Check CI', 99, ?, 1)");
+  for (let n = 0; n < 150; n += 1) remind.run(`rem${n}`, n);
+  const mail = p.conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES ('lead', 'report', 'x', 1)");
+  for (let n = 0; n < 600; n += 1) mail.run();
 
   const facts = await p.snapshot();
 
-  expect(facts.liveSlices.map((slice) => slice['sliceId'])).toEqual(ids.slice(0, 100));
-  expect(facts.openReleases[0]?.['members']).toHaveLength(40);
-  expect(facts.liveSlices[0]).toEqual({
-    sliceId: ids[0], code: 'M1-1', title: expect.stringMatching(/^Compute calibrated.*…$/) as string, status: 'Queued', queuePosition: 1,
-  });
   expect(Buffer.byteLength(JSON.stringify(facts))).toBeLessThanOrEqual(20 * 1024);
+  expect(facts.previousChat.unreadReports).toBe(600);
+  const named = facts.liveSlices.newest.length;
+  expect(named).toBeGreaterThan(0);
+  expect(facts.liveSlices).toMatchObject({ total: 200, more: `${200 - named} more: roadmap, action status` });
+  // The most recently changed are named, each with its place in the whole queue.
+  expect(facts.liveSlices.newest[0]).toMatchObject({ sliceId: ids[199], queuePosition: 200 });
+  expect(facts.reminders.total).toBe(150);
+  expect(facts.reminders.newest[0]).toMatchObject({ reminderId: 'rem149' });
+  expect(facts.openReleases.newest[0]?.['members']).toMatchObject({ total: 40, more: '35 more: roadmap, action releases' });
+  expect(() => handoverEnvelope({ from: 'a', to: 'b', capturedAt: 1, sourceOrdinal: 2, snapshot: facts, conversation: { focus: 'x'.repeat(10 * 1024) } })).not.toThrow();
 });
 
-test('facts past a limit refuse the handover instead of being dropped, as does an oversized snapshot or brief', async () => {
-  const many = project();
-  slices(many.conn, 'q', 101, 'queued');
-  await expect(many.snapshot()).rejects.toMatchObject({ category: 'slices' });
-
-  const long = project();
-  slices(long.conn, 'q', 100, 'queued');
-  long.conn.prepare('UPDATE slices SET delivery_branch = ?').run('b'.repeat(200));
-  await expect(long.snapshot()).rejects.toMatchObject({ category: 'snapshot' });
-
+test('an oversized brief is refused', async () => {
   const brief = { from: 'a', to: 'b', capturedAt: 1, sourceOrdinal: 2, snapshot: await project().snapshot() };
-  expect(JSON.parse(handoverEnvelope({ ...brief, conversation: { focus: 'f' } }))).toMatchObject({ version: 1, from: 'a', snapshot: { liveSlices: [] } });
+  expect(JSON.parse(handoverEnvelope({ ...brief, conversation: { focus: 'f' } }))).toMatchObject({ version: 1, from: 'a', snapshot: { liveSlices: { total: 0, newest: [] } } });
   expect(() => handoverEnvelope({ ...brief, conversation: { focus: 'x'.repeat(32 * 1024) } })).toThrow(HandoverTooLargeError);
 });
 

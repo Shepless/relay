@@ -8,6 +8,8 @@ import { isSystemView, type SystemViewName } from './system-views';
 
 type RpcCall = Extract<ClientMessage, { type: 'rpc.call' }>['call'];
 type RpcError = Extract<EngineToServer, { type: 'rpc.error' }>['error'];
+/** What a call is told when its answer does not fit one socket message. */
+const ANSWER_TOO_LARGE: RpcError = { code: 'failed', message: 'The answer is too large to send to this page. Ask for less at a time.' };
 /** What the engine answers that belongs to a socket. */
 type EngineReply = Extract<EngineToServer, { type: 'rpc.answer' | 'rpc.error' | 'view.patch' | 'stream.delta' }>;
 
@@ -498,7 +500,10 @@ export class Multiplexer {
   }
 
   private send(conn: Connection, message: ServerToClient): void {
-    if (conn.open) conn.peer.send(JSON.stringify(message));
+    if (!conn.open) return;
+    const instead = message.type !== 'rpc.answer' ? undefined : () =>
+      JSON.stringify({ type: 'rpc.error', callId: message.callId, error: ANSWER_TOO_LARGE } satisfies ServerToClient);
+    conn.peer.send(JSON.stringify(message), instead);
   }
 
   /** A message that is not a valid client message: answered against its call or subscription when it names one. */

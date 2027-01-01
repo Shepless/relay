@@ -12,7 +12,7 @@ interface CommandResult {
  */
 export type RunCommand = (cmd: string, args: readonly string[], timeoutMs: number, extraEnv?: Readonly<Record<string, string>>) => Promise<CommandResult>;
 
-/** The most output a command hands back. */
+/** The most output a command hands back: the end of a longer one, never a reason to stop it. */
 const MAX_OUTPUT = 4 * 1024 * 1024;
 
 /** How long a cancelled or timed-out command has between `SIGTERM` and `SIGKILL`. */
@@ -63,10 +63,9 @@ export function commandRunner(env: NodeJS.ProcessEnv, graceMs: number = KILL_GRA
     new Promise((resolve) => {
       // `execFile` drops `detached`, so the group leader is made with `spawn`.
       const child = spawn(cmd, [...args], { env: { ...env, ...extraEnv }, shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-      const chunks: Buffer[] = [];
+      const tail = rollingTail(MAX_OUTPUT);
       let size = 0;
       let timedOut = false;
-      let overflowed = false;
       let killer: NodeJS.Timeout | undefined;
       const stop = (): void => {
         if (child.pid === undefined || killer) return;
@@ -82,12 +81,7 @@ export function commandRunner(env: NodeJS.ProcessEnv, graceMs: number = KILL_GRA
       timer.unref();
       const collect = (chunk: Buffer): void => {
         size += chunk.length;
-        if (size > MAX_OUTPUT) {
-          overflowed = true;
-          stop();
-          return;
-        }
-        chunks.push(chunk);
+        tail.push(chunk);
       };
       child.stdout.on('data', collect);
       child.stderr.on('data', collect);
@@ -97,13 +91,14 @@ export function commandRunner(env: NodeJS.ProcessEnv, graceMs: number = KILL_GRA
         settled = true;
         clearTimeout(timer);
         clearTimeout(killer);
-        if (child.pid !== undefined && (timedOut || overflowed)) signalGroup(child.pid, 'SIGKILL', false); // reap anything that outlived the leader
-        resolve({ code, output: `${Buffer.concat(chunks).toString('utf8')}${note}` });
+        if (child.pid !== undefined && timedOut) signalGroup(child.pid, 'SIGKILL', false); // reap anything that outlived the leader
+        const cut = size > MAX_OUTPUT ? '[earlier output left out]\n' : '';
+        resolve({ code, output: `${cut}${tail.text()}${note}` });
       };
       child.once('error', (error) => finish(1, error.message));
       child.once('close', (code, signal) => {
-        const why = timedOut ? tookTooLong(cmd, timeoutMs) : overflowed ? `${cmd} output exceeded ${MAX_OUTPUT} bytes` : signal ? `${cmd} stopped by ${signal}` : '';
-        finish(timedOut || overflowed ? 1 : (code ?? 1), why); // a command that trapped SIGTERM and exited 0 still failed
+        const why = timedOut ? tookTooLong(cmd, timeoutMs) : signal ? `${cmd} stopped by ${signal}` : '';
+        finish(timedOut ? 1 : (code ?? 1), why); // a command that trapped SIGTERM and exited 0 still failed
       });
     });
 }
@@ -153,14 +148,17 @@ export function trimTailBytes(buf: Buffer, limit: number = TAIL_BYTES): Buffer {
 
 /** A byte buffer that keeps only its last `limit` bytes. */
 export function rollingTail(limit: number = TAIL_BYTES): { push(chunk: Buffer): void; text(): string } {
-  let kept: Buffer = Buffer.alloc(0);
+  // Whole chunks, joined only when read, so a chunk costs the same however much is kept.
+  const chunks: Buffer[] = [];
+  let size = 0;
   return {
     push(chunk) {
-      kept = chunk.length >= limit
-        ? Buffer.from(trimTailBytes(chunk, limit))
-        : trimTailBytes(Buffer.concat([kept, chunk]), limit);
+      const part = chunk.length > limit ? Buffer.from(chunk.subarray(chunk.length - limit - 1)) : chunk;
+      chunks.push(part);
+      size += part.length;
+      while (size - (chunks[0]?.length ?? 0) > limit) size -= chunks.shift()!.length;
     },
-    text: () => kept.toString('utf8'),
+    text: () => trimTailBytes(Buffer.concat(chunks), limit).toString('utf8'),
   };
 }
 

@@ -4,7 +4,7 @@ import { workerChunks, type JobId, type RunId, type ServerFrame, type WorkerFram
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import type { RunnerProcess } from '../execution/agent-launch';
-import { answerToolRequest, MAX_BODY_BYTES, type ToolReply } from '../tools/http';
+import { answerToolRequest, MAX_BODY_BYTES, TOO_LARGE, type ToolReply } from '../tools/http';
 import type { ToolServer } from '../tools/server';
 import type { SpawnRunner } from './session';
 
@@ -111,7 +111,7 @@ class RemoteProcess implements RunnerProcess {
     const body = (this.calls.get(callId) ?? '') + chunk;
     if (body.length > MAX_BODY_BYTES || (!this.calls.has(callId) && this.calls.size >= MAX_OPEN_CALLS)) {
       this.calls.delete(callId);
-      this.answer(callId, { status: 400, body: { error: 'request too large' } });
+      this.answer(callId, { status: 400, body: { error: body.length > MAX_BODY_BYTES ? TOO_LARGE : 'too many tool calls at once' } });
     } else if (!last) {
       this.calls.set(callId, body);
     } else {

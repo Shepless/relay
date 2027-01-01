@@ -1,5 +1,5 @@
 // Runs a slice's check, or its AI turn, on the worker its lease was granted on. Main owns the lease and the evidence; the
-// worker gets only a pinned commit, the project's Setup and its local files. A check that brings no result, or cannot run there for want of
+// worker gets only a pinned commit (the history it lacks), the project's Setup and its local files. A check that brings no result, or cannot run there for want of
 // a tool, module or install, runs again here under a fresh lease, unless this computer does not fit what the job needs.
 import {
   isId, WORKER_AGENT_FILES, WORKER_CHECK_FILES, workerCheckReport, type DispatchId, type JobId, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport,
@@ -86,9 +86,37 @@ async function readReport(dir: string): Promise<WorkerCheckReport> {
 /** What a check sent to a worker needs of the remote jobs: where its files go, and the link to run it. */
 export type CheckJobs = Pick<RemoteJobs, 'run' | 'jobsDir' | 'repoDir' | 'projectId'>;
 
+/** Each run's last commit a worker is known to hold, so its next job is sent only what is new. Forgetting costs one full send. */
+const heldCommits = new WeakMap<object, Map<string, string>>();
+/** The most runs remembered per project; the longest unused is forgotten first. */
+const MAX_HELD_RUNS = 256;
+
+function noteHeld(remote: object, key: string, commit: string | undefined): void {
+  const held = heldCommits.get(remote) ?? new Map<string, string>();
+  heldCommits.set(remote, held);
+  held.delete(key);
+  if (commit === undefined) return;
+  held.set(key, commit);
+  if (held.size > MAX_HELD_RUNS) held.delete(held.keys().next().value!);
+}
+
+/** What a bundle of `tip` may leave out for a worker known to hold `held`; undefined sends the whole history. */
+async function sharedBase(dir: string, held: string | undefined, tip: string, signal: AbortSignal): Promise<string | undefined> {
+  if (held === undefined) return undefined;
+  try {
+    // Git refuses an empty bundle, so a tip the worker already has travels alone, on its parent.
+    return (await runGit(dir, ['merge-base', held, tip], signal)).trim() === tip ? await revParse(dir, `${tip}^`) : held;
+  } catch {
+    signal.throwIfAborted();
+    return undefined; // no history in common here (rewritten, or a first commit)
+  }
+}
+
 const projectOf = ({ projectId }: Pick<CheckJobs, 'projectId'>): { projectId?: string } => (projectId ? { projectId } : {});
 
-async function dispatch(remote: CheckJobs, conn: SqlConnection, runId: string, options: Options, grant: LeaseGrant) {
+async function dispatch(
+  remote: CheckJobs, conn: SqlConnection, runId: string, options: Options, grant: LeaseGrant,
+): Promise<{ ran: RanCheck[]; collision: ReturnType<NonNullable<Options['parallel']>> | undefined }> {
   const { workerId, leaseId, lost } = grant;
   if (!workerId || !leaseId || !lost || !isId('run', runId)) throw new Error('Invalid remote placement');
   const { rootDir, checks, timeoutMs, idleTimeoutMs, changedFiles, onOutput } = options;
@@ -96,12 +124,15 @@ async function dispatch(remote: CheckJobs, conn: SqlConnection, runId: string, o
   const jobId = randomUUID() as JobId;
   const dir = join(remote.jobsDir, jobId);
   const parallel = options.parallel?.();
+  const key = `${workerId} ${runId}`;
+  let base: string | undefined;
   try {
     const inputCommit = await revParse(rootDir, 'HEAD');
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const setup = readSetup(conn);
-      await createBundle(rootDir, { file: join(dir, WORKER_CHECK_FILES.bundle), ref: JOB_REF(jobId), tip: inputCommit }, signal);
+      base = await sharedBase(rootDir, heldCommits.get(remote)?.get(key), inputCommit, signal);
+      await createBundle(rootDir, { file: join(dir, WORKER_CHECK_FILES.bundle), ref: JOB_REF(jobId), tip: inputCommit, base }, signal);
       const staged = await packFiles(remote.repoDir, setup.localFiles, join(dir, WORKER_CHECK_FILES.staged), signal);
       const input: WorkerCheckInput = {
         parallel: parallel !== undefined, ...projectOf(remote), setup, staged,
@@ -112,7 +143,15 @@ async function dispatch(remote: CheckJobs, conn: SqlConnection, runId: string, o
       signal.throwIfAborted();
       throw new RemoteJobError(`The build could not be sent to a worker: ${error instanceof Error ? error.message : String(error)}`, false, { cause: error });
     }
-    await remote.run({ leaseId, signal, onOutput, start: { type: 'job.start', jobId, runId, inputCommit, work: { kind: 'check', checks, timeoutMs } } });
+    try {
+      await remote.run({ leaseId, signal, onOutput, start: { type: 'job.start', jobId, runId, inputCommit, work: { kind: 'check', checks, timeoutMs } } });
+    } catch (error) {
+      noteHeld(remote, key, undefined);
+      // the worker may no longer hold the base (it restarted, say): send it everything, once
+      if (base === undefined || signal.aborted || !(error instanceof RemoteJobError) || error.lost) throw error;
+      return await dispatch(remote, conn, runId, options, grant);
+    }
+    noteHeld(remote, key, inputCommit);
     const report = await readReport(dir);
     signal.throwIfAborted();
     if (await revParse(rootDir, 'HEAD') !== inputCommit) throw new BuildMovedError();
@@ -233,6 +272,8 @@ export interface RemoteTurn {
   readonly dir: string;
   /** Aborts when the worker is gone. */
   readonly lost: AbortSignal;
+  /** Aborts when the worker, still connected, no longer holds what this send built on: the next one carries everything. */
+  readonly stale: AbortSignal;
   /** Packs the job and answers the session's `spawn`, which starts it on the worker. */
   start(job: Pick<WorkerAgentInput, 'inputs' | 'commit'> & { readonly runner: string }, tools: ToolServer): Promise<SpawnRunner>;
   /** Ends the finished turn's job and lands the commits it sends back on the build. */
@@ -266,22 +307,38 @@ export async function openRemoteTurn(remote: RemoteJobs, { conn, build, runId, d
   const dir = join(remote.jobsDir, jobId);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const link = remote.open(leaseId, jobId, onAlive);
-  const gone = AbortSignal.any([link.lost, lost]);
+  const stale = new AbortController();
+  const workerGone = AbortSignal.any([link.lost, lost]);
+  /** Either way this job brings nothing back. */
+  const gone = AbortSignal.any([workerGone, stale.signal]);
+  const key = `${grant.workerId} ${runId}`;
+  gone.addEventListener('abort', () => noteHeld(remote, key, undefined), { once: true });
   let keeps = false;
   let over = false;
   let withdraw = (): void => undefined;
   return {
     dir,
-    lost: gone,
+    lost: workerGone,
+    stale: stale.signal,
     async start({ runner, inputs, commit }, tools) {
       const setup = readSetup(conn);
-      await createBundle(build.path, { file: join(dir, WORKER_AGENT_FILES.bundle), ref: JOB_REF(jobId), tip: inputCommit }, signal);
+      const base = await sharedBase(build.path, heldCommits.get(remote)?.get(key), inputCommit, signal);
+      await createBundle(build.path, { file: join(dir, WORKER_AGENT_FILES.bundle), ref: JOB_REF(jobId), tip: inputCommit, base }, signal);
       const staged = await packFiles(remote.repoDir, setup.localFiles, join(dir, WORKER_AGENT_FILES.staged), signal);
       const input: WorkerAgentInput = { ...projectOf(remote), setup, staged, inputs, ...(commit ? { commit } : {}) };
       await writeFile(join(dir, WORKER_AGENT_FILES.input), JSON.stringify(input), { mode: 0o600 });
       keeps = commit !== undefined;
       withdraw = remote.offerCapture(dispatchId, remoteCapture({ link, dir, over: () => over || gone.aborted || signal.aborted }));
-      return remoteSpawn({ lost: gone, send: (frame) => link.send(frame), listen: (heard) => link.listen(heard) }, { jobId, runId, inputCommit, runner }, tools);
+      let spoke = false;
+      const listen: typeof link.listen = (heard) => link.listen((frame) => {
+        if (frame.type === 'job.output' && frame.stream === 'stdout') spoke = true;
+        // failed before its AI tool said anything: the next attempt sends the whole history, and reports what then fails
+        if (base !== undefined && !spoke && frame.type === 'job.done' && frame.status === 'failed') {
+          console.error(`relay-engine: a worker could not start from what it held, so the turn is queued again: ${frame.error ?? ''}`);
+          stale.abort();
+        } else heard(frame);
+      });
+      return remoteSpawn({ lost: gone, send: (frame) => link.send(frame), listen }, { jobId, runId, inputCommit, runner }, tools);
     },
     async collect(worktrees) {
       const waiting = AbortSignal.any([signal, gone]);
@@ -297,6 +354,7 @@ export async function openRemoteTurn(remote: RemoteJobs, { conn, build, runId, d
         throw new RemoteJobError(`The worker could not send its work back: ${done.error ?? done.status}`, false);
       }
       const tip = done.resultCommit;
+      noteHeld(remote, key, keeps ? tip ?? inputCommit : inputCommit);
       if (!keeps || tip === null || tip === inputCommit) return;
       await worktrees.adopt(build, { file: join(dir, WORKER_AGENT_FILES.result), jobId, inputCommit, tip }, signal);
     },
