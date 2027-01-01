@@ -1,5 +1,6 @@
+import { useAgentScope } from '../agent-scope';
 import { OwnerSurface } from '../relay/OwnerSurface';
-import { ANNOTATE_LIMITS, type SessionId, type RpcInput, type RenderedSurface } from '@relay-v3/contract';
+import { ANNOTATE_LIMITS, type RpcInput, type RenderedSurface } from '@relay-v3/contract';
 import { useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type MouseEvent, type SetStateAction } from 'react';
 import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
@@ -44,7 +45,6 @@ interface ConsoleContext {
 }
 
 interface ConsoleViewProps {
-  readonly sessionId?: SessionId | undefined;
   readonly onSent?: (() => void) | undefined;
   readonly projectId: string;
   readonly phone: boolean;
@@ -54,8 +54,8 @@ interface ConsoleViewProps {
 }
 
 /** The console's output as numbered, ANSI-coloured lines the owner can select and send to Lead, with a standard input bar. */
-export function ConsoleView({ projectId, sessionId, onSent, phone, canWrite, context }: ConsoleViewProps) {
-  const log = usePreviewLog(projectId, KEEP_LINES, undefined, sessionId);
+export function ConsoleView({ projectId, onSent, phone, canWrite, context }: ConsoleViewProps) {
+  const log = usePreviewLog(projectId, KEEP_LINES);
   const [selection, setSelection] = useState<Selection | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
@@ -90,9 +90,9 @@ export function ConsoleView({ projectId, sessionId, onSent, phone, canWrite, con
           <Button size="sm" icon="rotate-cw" onClick={reconnect}>Reconnect</Button>
         </div>
       )}
-      {canWrite && !docked ? <StdinBar sessionId={sessionId} projectId={projectId} /> : null}
+      {canWrite && !docked ? <StdinBar projectId={projectId} /> : null}
       {selection !== null && (
-        <SendBar sessionId={sessionId} onSent={onSent} projectId={projectId} phone={phone} selection={selection} log={log} context={context} bottom={canWrite ? 'bottom-16' : 'bottom-4'} onSelect={setSelection} />
+        <SendBar onSent={onSent} projectId={projectId} phone={phone} selection={selection} log={log} context={context} bottom={canWrite ? 'bottom-16' : 'bottom-4'} onSelect={setSelection} />
       )}
     </div>
   );
@@ -145,8 +145,9 @@ function selectionProblem(count: number, lines: readonly string[] | null): strin
 }
 
 /** The selected range and note sent to Lead as `preview.annotate` (tag-free bar, always sent as `tag: 'bug'`). */
-function SendBar({ projectId, sessionId, onSent, phone, selection, log, context, bottom, onSelect }: SendBarProps) {
+function SendBar({ projectId, onSent, phone, selection, log, context, bottom, onSelect }: SendBarProps) {
   const socket = useTransport();
+  const { sessionId } = useAgentScope(projectId);
   const [note, setNote] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<RenderedSurface | null>(null);
@@ -214,8 +215,9 @@ function SendBar({ projectId, sessionId, onSent, phone, selection, log, context,
 }
 
 /** Writes a line to the running process's standard input. */
-function StdinBar({ projectId, sessionId }: Pick<ConsoleViewProps, 'projectId' | 'sessionId'>) {
+function StdinBar({ projectId }: Pick<ConsoleViewProps, 'projectId'>) {
   const socket = useTransport();
+  const { sessionId } = useAgentScope(projectId);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<RenderedSurface | null>(null);

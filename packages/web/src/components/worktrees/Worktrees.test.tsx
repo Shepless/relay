@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { CodeFileViewer } from '../code/CodeFileViewer';
+import { AgentScopeProvider } from '../agent-scope';
+import { pendingLeadDraft } from '../lead-draft-handoff';
 import { ADAPTER_CAPABILITIES, type SessionId, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
@@ -204,4 +207,37 @@ test('a successful console run keeps its output and can run again in the same wo
   await click(document.querySelector('aside [aria-label="Re-run"]')!);
   expect(screen.calls('preview.control')).toEqual([{ action: 'restart', sessionId: SESSION, target }]);
   await screen.answer('preview.control', { ok: true });
+});
+
+test('on a phone, fixing a preview failure returns to Chat and appends to the workspace draft', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  const hash = `#/p/p1/work?worktree=${SESSION}`;
+  const screen = await open(hash, { deliveryMode: 'direct' });
+  await screen.answer('git.workspace', DIFF);
+  await click(button('Preview'));
+  await screen.show('preview', {
+    state: 'failed', url: null, pinned: false, services: [], lastExitCode: 2,
+    surface: 'console', adapter: 'console', capabilities: ADAPTER_CAPABILITIES.console.capabilities,
+    config: { kind: 'console', name: 'job', command: 'npm test' }, target: DIFF.diff.worktree, targets: [DIFF.diff.worktree],
+  });
+  await click(button('Ask agent to fix'));
+  expect(button('Chat')?.getAttribute('aria-checked')).toBe('true');
+  expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')?.value)
+    .toContain('Saved idea\nPlease help with: Preview stopped running');
+  expect(window.location.hash).toBe(hash);
+  expect(pendingLeadDraft('p1')).toBeNull();
+  expect(screen.calls('chat.send')).toEqual([]);
+});
+
+test('the file viewer hands the line and checkout to the workspace composer', async () => {
+  const drafts: string[] = [];
+  renderOnWire(
+    <AgentScopeProvider kind="workspace" projectId="p1" sessionId={SESSION} targetPath="/w/pair" draftToAgent={text => drafts.push(text)}>
+      <CodeFileViewer path="src/page.ts" line={7} checkout="pair" projectId="p1" preview={false} phone={false}
+        revision={{ ...DIFF.diff, source: 'worktree', commits: [], paths: ['src/page.ts'] }} loadFullFile={async () => undefined} />
+    </AgentScopeProvider>,
+  );
+  await click(button('Ask agent'));
+  expect(drafts).toEqual(['About `src/page.ts:7` in pair: ']);
+  expect(pendingLeadDraft('p1')).toBeNull();
 });

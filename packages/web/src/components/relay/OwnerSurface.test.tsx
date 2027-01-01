@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { AgentScopeProvider } from '../agent-scope';
+import type { SessionId } from '@relay-v3/contract';
 import { ADAPTER_CAPABILITIES, encodeSurfaceDetails, renderSurface, type SurfaceAction, type SurfaceActionKind } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -221,4 +223,17 @@ test('Ask Lead on a rejected restart hands off the new failure, while the origin
 
   act(() => askLeadIn(document).click());
   expect(pendingLeadDraft('p1')).toBe('Original crash draft');
+});
+
+test('an error banner with no project prop uses the surrounding workspace', () => {
+  const drafts: string[] = [];
+  renderOnWire(
+    <AgentScopeProvider kind="workspace" projectId="p1" sessionId={'00000000-0000-4000-8000-000000000201' as SessionId}
+      targetPath={undefined} draftToAgent={text => drafts.push(text)}>
+      <OwnerSurface variant="banner" surface={{ code: 'preview.crashed' }} leadDraft="Fix the failing command" />
+    </AgentScopeProvider>,
+  );
+  act(() => buttonNamed('Ask agent to fix')?.click());
+  expect(drafts).toEqual(['Fix the failing command']);
+  expect(pendingLeadDraft('p1')).toBeNull();
 });

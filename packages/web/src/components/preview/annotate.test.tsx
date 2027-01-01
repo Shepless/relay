@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { AgentScopeProvider } from '../agent-scope';
 import { ADAPTER_CAPABILITIES, type SessionId, type PreviewConfig } from '@relay-v3/contract';
 import { act, Profiler, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -43,7 +44,7 @@ function renderPreview(phone: boolean, onRender?: () => void, sessionId?: Sessio
   const frames: FrameScheduler = { request: () => 1, cancel: () => undefined };
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), { frames, timer: () => () => undefined });
   act(() => events?.opened());
-  const screen = sessionId ? <PreviewPane projectId="p-a" sessionId={sessionId} targetPath="/pair" /> : <Preview projectId="p-a" />;
+  const screen = sessionId ? <AgentScopeProvider kind="workspace" projectId="p-a" sessionId={sessionId} targetPath="/pair" draftToAgent={vi.fn()}><PreviewPane /></AgentScopeProvider> : <Preview projectId="p-a" />;
   act(() =>
     createRoot(document.body.appendChild(document.createElement('div'))).render(
       <TransportProvider socket={socket}>

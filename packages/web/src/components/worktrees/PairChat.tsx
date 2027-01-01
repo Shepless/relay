@@ -15,6 +15,8 @@ import { EmptyState } from '../relay/Panel';
 import { slotLine, type Reply } from './worktree-state';
 
 interface PairChatProps {
+  readonly draftText: string | null;
+  readonly onDraftTaken: () => void;
   readonly projectId: string;
   readonly sessionId: SessionId;
   /** Handed off: the conversation is only read. */
@@ -26,7 +28,7 @@ interface PairChatProps {
 }
 
 /** The conversation of one pairing workspace: the shared feed and composer. */
-export function PairChat({ projectId, sessionId, locked, branch, files, reply, stream }: PairChatProps) {
+export function PairChat({ draftText, onDraftTaken, projectId, sessionId, locked, branch, files, reply, stream }: PairChatProps) {
   const socket = useTransport();
   const reads = useMemo(() => feedReads(socket, projectId, sessionId), [socket, projectId, sessionId]);
   const actions = useMemo<ChatActions>(() => ({
@@ -55,6 +57,11 @@ export function PairChat({ projectId, sessionId, locked, branch, files, reply, s
   const draft = useDraftSaver(socket, projectId, chat, fail, read);
   const history = useSentHistory(socket, projectId, chat, fail);
   const [rewound, restore] = useRewound();
+  useEffect(() => {
+    if (read === null || draftText === null || locked) return;
+    restore({ text: draftText });
+    onDraftTaken();
+  }, [read, draftText, locked, restore, onDraftTaken]);
   const giveBack = useReturnedText(socket, projectId, chat, read !== null, restore, fail);
   const queue = useQueueActions(socket, projectId, chat, fail, clear, giveBack);
   const mentionSource = useMentionSource(socket, projectId);
@@ -95,7 +102,7 @@ export function PairChat({ projectId, sessionId, locked, branch, files, reply, s
   );
 }
 
-function Conversation({ projectId, sessionId, stream, reply, locked, reads, actions }: Omit<PairChatProps, 'branch' | 'files'> & {
+function Conversation({ projectId, sessionId, stream, reply, locked, reads, actions }: Omit<PairChatProps, 'branch' | 'files' | 'draftText' | 'onDraftTaken'> & {
   readonly reads: ReturnType<typeof feedReads>;
   readonly actions: ChatActions;
 }) {

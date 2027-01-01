@@ -1,6 +1,6 @@
 import { useDiffFile } from '../diff/SourceDiffSheet';
 import { useMemo, useState } from 'react';
-import { enqueueLeadDraftHandoff } from '../lead-draft-handoff';
+import { useAgentScope } from '../agent-scope';
 import { ChangedFilesList } from '../diff/ChangedFilesList';
 import { DiffStat, hasChanges } from '../diff/DiffFile';
 import type { Diff, DiffFileData } from '../diff/diff-state';
@@ -34,15 +34,17 @@ function rawOf(file: DiffFileData): DiffFileData {
 
 function FileActions({ projectId, path, line, checkout, phone }: Pick<CodeFileViewerProps, 'projectId' | 'path' | 'line' | 'checkout' | 'phone'>) {
   const { said, icon, copy, reset } = useCopyPath(path);
-  const askLead = () => enqueueLeadDraftHandoff(projectId,
+  const scope = useAgentScope(projectId);
+  const label = `Ask ${scope.recipient}`;
+  const ask = () => scope.draftToAgent(
     `About \`${path}${line === undefined ? '' : `:${line}`}\`${checkout ? ` in ${checkout}` : ''}: `);
   if (phone) return <>
     <IconButton size="md" icon={icon} label={said} onClick={copy} onBlur={reset} />
-    <IconButton size="md" icon="message-square" label="Ask Lead" onClick={askLead} />
+    <IconButton size="md" icon="message-square" label={label} onClick={ask} />
   </>;
   return <>
     <Button variant="ghost" size="sm" icon={icon} onClick={copy} onBlur={reset}>{said}</Button>
-    <Button variant="ghost" size="sm" icon="message-square" onClick={askLead}>Ask Lead</Button>
+    <Button variant="ghost" size="sm" icon="message-square" onClick={ask}>{label}</Button>
   </>;
 }
 

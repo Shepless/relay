@@ -1,3 +1,4 @@
+import { useAgentScope } from '../agent-scope';
 import { ANNOTATE_LIMITS, type SessionId, type RpcInput, type RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { describeSurface } from '../../transport/error';
@@ -137,9 +138,10 @@ export interface Sender {
   readonly send: () => void;
 }
 
-/** Sends the pins, with the page's route, size and captured errors, to Lead Chat; a sent annotation ends the session. */
+/** Sends the pins, with the page's route, size and captured errors, to the active chat; a sent annotation ends the session. */
 export function useSendAnnotation(session: AnnotateSession | null): Sender {
   const socket = useTransport();
+  const { sessionId } = useAgentScope(session?.projectId);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<RenderedSurface | null>(null);
   // each session (and each send) gets its own generation: an answer for a session the owner already left is ignored
@@ -161,7 +163,7 @@ export function useSendAnnotation(session: AnnotateSession | null): Sender {
       const page = session.annotation.surface.current?.getBoundingClientRect();
       const input: WebAnnotation = {
         kind: 'web',
-        ...(session.sessionId && { sessionId: session.sessionId }),
+        ...(sessionId && { sessionId }),
         route: session.route ?? '/',
         scrollY: session.getScrollY(),
         viewport: { width: clampSize(page?.width ?? 0), height: clampSize(page?.height ?? 0) },

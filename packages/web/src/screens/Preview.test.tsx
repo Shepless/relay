@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { ADAPTER_CAPABILITIES, withDetails, type PreviewConfig } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, withDetails, type PreviewConfig, type SessionId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
+import { AgentScopeProvider } from '../components/agent-scope';
 import { AppShell } from '../layouts/AppShell';
 import { parseHash } from '../layouts/nav';
 import type { FrameScheduler } from '../transport/raf-batcher';
@@ -35,7 +36,7 @@ const status = (state: string, extra: object = {}) => ({
 });
 
 /** The Preview page in the shell on a socket over a fake wire: `sent` is what it sent, `say` answers as the server. */
-function renderPreview(phone = false) {
+function renderPreview(phone = false, sessionId?: SessionId) {
   if (phone) (window as { matchMedia?: unknown }).matchMedia = (query: string) => ({ matches: query === BELOW_MD, addEventListener() {}, removeEventListener() {} });
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void; closed(): void } | undefined;
@@ -53,7 +54,11 @@ function renderPreview(phone = false) {
       root.render(
       <TransportProvider socket={socket}>
         <AppShell location={parseHash(`#/p/${projectId}/preview`)} sidebarHeader={null} version={null} updateTo={null}>
-          <Preview projectId={projectId} />
+          {sessionId ? (
+            <AgentScopeProvider kind="workspace" projectId={projectId} sessionId={sessionId} targetPath={FEATURE.path} draftToAgent={vi.fn()}>
+              <Preview projectId={projectId} />
+            </AgentScopeProvider>
+          ) : <Preview projectId={projectId} />}
         </AppShell>
       </TransportProvider>,
       ),
@@ -159,6 +164,20 @@ test.each([[false], [true]])('first run (phone: %s): detects the stack, then Aut
   click(control('Configure manually'));
   act(() => screen.root.unmount());
 });
+test('workspace setup asks its own agent directly and never opens Lead or starts the project preview', async () => {
+  const screen = renderPreview(false, SESSION as SessionId);
+  screen.show(status('stopped'), 1);
+  click(control('Ask agent to configure'));
+  expect(screen.calls('chat.open')).toHaveLength(0);
+  expect(screen.calls('chat.send').at(-1)?.call?.input).toEqual({ kind: 'message', sessionId: SESSION, text: expect.stringContaining('Preview') });
+  await screen.answer('chat.send', { ok: true });
+  expect(textOf('main')).toContain('Sent to agent');
+  expect(textOf('main')).not.toContain('Open Lead chat');
+  expect(screen.calls('preview.configure')).toHaveLength(0);
+  expect(screen.calls('preview.control')).toHaveLength(0);
+  act(() => screen.root.unmount());
+});
+
 test('a running preview whose source moved on offers inline Update in the header pill, and it clears once current', () => {
   const screen = renderPreview();
   screen.show(web('running', { sourceUpdated: true }), 1);

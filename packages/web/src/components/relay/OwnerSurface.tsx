@@ -11,7 +11,7 @@ import { navigate, openSettings, projectHref, type ProjectScreen } from '../../l
 import { describeSurface } from '../../transport/error';
 import { cn } from '../../ui/cn';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../ui/collapsible';
-import { enqueueLeadDraftHandoff } from '../lead-draft-handoff';
+import { useAgentScope } from '../agent-scope';
 import { Button, IconButton } from './Button';
 import { Icon, type IconName } from './Icon';
 import { CopyButton } from './CopyButton';
@@ -61,6 +61,7 @@ interface SurfaceActionHandlers {
   readonly chatId?: string | undefined;
   readonly previewTarget?: string | undefined;
   readonly leadDraft?: string | undefined;
+  readonly onOpenLogs?: (() => void) | undefined;
   readonly onRetry?: (() => unknown) | undefined;
   readonly onResume?: (() => unknown) | undefined;
   readonly onRunAgain?: (() => unknown) | undefined;
@@ -96,12 +97,12 @@ function defaultLeadDraft(surface?: Pick<RenderedSurface, 'title' | 'body' | 'hi
 const alwaysReady = () => true;
 const hasProject = (_action: SurfaceAction, options: UseSurfaceActionOptions) => options.projectId !== undefined;
 
-const ACTION_READY: Readonly<Record<SurfaceActionKind, (action: SurfaceAction, options: UseSurfaceActionOptions) => boolean>> = {
+const ACTION_READY: Readonly<Record<SurfaceActionKind, (action: SurfaceAction, options: UseSurfaceActionOptions, scope: ReturnType<typeof useAgentScope>) => boolean>> = {
   open_subscriptions: alwaysReady,
   edit_workflow: alwaysReady,
   change_audit_model: alwaysReady,
   open_project_settings: (action, options) => action.target === 'connections' || options.projectId !== undefined,
-  ask_lead: hasProject,
+  ask_lead: (_action, _options, scope) => scope.projectId !== undefined,
   open_slice: hasProject,
   open_release: hasProject,
   open_playbook: hasProject,
@@ -119,6 +120,7 @@ const ACTION_READY: Readonly<Record<SurfaceActionKind, (action: SurfaceAction, o
 };
 
 interface DispatchContext {
+  readonly scope: ReturnType<typeof useAgentScope>;
   readonly options: UseSurfaceActionOptions;
   readonly runAsync: (result: unknown) => void;
 }
@@ -132,17 +134,13 @@ const navigateProject = (
 };
 
 const ACTION_DISPATCH: Readonly<Record<SurfaceActionKind, (action: SurfaceAction, ctx: DispatchContext) => void>> = {
-  ask_lead: (_action, { options }) => {
-    if (options.projectId !== undefined) {
-      enqueueLeadDraftHandoff(options.projectId, options.leadDraft ?? defaultLeadDraft(options.surface));
-    }
-  },
+  ask_lead: (_action, { options, scope }) => scope.draftToAgent(options.leadDraft ?? defaultLeadDraft(options.surface)),
   open_slice: (_action, { options }) => navigateProject(options, 'work', { slice: options.sliceId }),
   open_release: (_action, { options }) => navigateProject(options, 'releases', { release: options.releaseId }),
   open_playbook: (_action, { options }) => navigateProject(options, 'lead', { run: options.playbookId }),
   open_checks: (_action, { options }) => navigateProject(options, 'work', { panel: 'checks' }),
   open_preview: (_action, { options }) => navigateProject(options, 'preview', { target: options.previewTarget }),
-  open_logs: (_action, { options }) => navigateProject(options, 'preview', { sheet: 'logs' }),
+  open_logs: (_action, { options }) => options.onOpenLogs ? options.onOpenLogs() : navigateProject(options, 'preview', { sheet: 'logs' }),
   open_chat: (_action, { options }) => navigateProject(options, 'lead', { chat: options.chatId }),
   open_subscriptions: () => openSettings('subscriptions'),
   edit_workflow: () => openSettings('workflows'),
@@ -151,7 +149,10 @@ const ACTION_DISPATCH: Readonly<Record<SurfaceActionKind, (action: SurfaceAction
     if (action.target === 'connections') openSettings('subscriptions', 'registries');
     else navigateProject(options, 'settings', { tab: action.target });
   },
-  configure_preview: (_action, { options }) => navigateProject(options, 'preview', { sheet: 'configure' }),
+  configure_preview: (_action, { options, scope }) => {
+    if (scope.kind === 'workspace') scope.draftToAgent('Please help configure Preview for this worktree.');
+    else navigateProject(options, 'preview', { sheet: 'configure' });
+  },
   retry: (_action, { options, runAsync }) => runAsync(options.onRetry?.()),
   resume: (_action, { options, runAsync }) => runAsync(options.onResume?.()),
   run_again: (_action, { options, runAsync }) => runAsync(options.onRunAgain?.()),
@@ -165,10 +166,11 @@ export function useSurfaceAction(options: UseSurfaceActionOptions = {}) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<RenderedSurface | null>(null);
   const mountedRef = useRef(true);
-  const latestRef = useRef(options);
+  const scope = useAgentScope(options.projectId);
+  const latestRef = useRef({ options, scope });
 
   useEffect(() => {
-    latestRef.current = options;
+    latestRef.current = { options, scope };
   });
 
   useEffect(() => {
@@ -197,12 +199,12 @@ export function useSurfaceAction(options: UseSurfaceActionOptions = {}) {
   /** `rejected` is the follow-up failure whose own action was clicked; the caller's Lead draft only describes the original surface. */
   const dispatch = useCallback((action: SurfaceAction, rejected?: RenderedSurface) => {
     setError(null);
-    const current = latestRef.current;
+    const { options: current, scope } = latestRef.current;
     const scoped = rejected ? { ...current, surface: rejected, leadDraft: undefined } : current;
-    ACTION_DISPATCH[action.kind](action, { options: scoped, runAsync });
+    ACTION_DISPATCH[action.kind](action, { options: scoped, runAsync, scope });
   }, [runAsync]);
 
-  const canRun = useCallback((action: SurfaceAction) => ACTION_READY[action.kind](action, options), [options]);
+  const canRun = (action: SurfaceAction) => ACTION_READY[action.kind](action, options, scope);
 
   return { dispatch, canRun, pending, error };
 }
@@ -265,6 +267,7 @@ function SurfaceActions({
   readonly dispatch: (action: SurfaceAction) => void;
   readonly pending: boolean;
 }) {
+  const scope = useAgentScope();
   if (actions.length === 0) return null;
   return (
     <div data-slot="surface-actions" className="flex min-w-0 flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch max-md:[&>button]:w-full">
@@ -276,7 +279,7 @@ function SurfaceActions({
           disabled={pending}
           onClick={() => dispatch(action)}
         >
-          {action.label}
+          {action.kind === 'ask_lead' ? action.label.replace('Lead', scope.recipient) : action.label}
         </Button>
       ))}
     </div>
@@ -290,11 +293,13 @@ function SurfaceBody({
   readonly resolved: RenderedSurface;
   readonly dispatcher: ReturnType<typeof useSurfaceAction>;
 }) {
+  const scope = useAgentScope();
+  const nextStep = scope.kind === 'workspace' ? resolved.nextStep?.replace(/(ask) Lead/gi, '$1 the agent') : resolved.nextStep;
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <p className="small m-0 text-foreground wrap-anywhere">{resolved.body}</p>
-      {resolved.nextStep !== undefined && (
-        <p className="small m-0 text-muted-foreground wrap-anywhere">{resolved.nextStep}</p>
+      {nextStep !== undefined && (
+        <p className="small m-0 text-muted-foreground wrap-anywhere">{nextStep}</p>
       )}
       <SurfaceDetails highlights={resolved.highlights} details={resolved.details} />
       <SurfaceActions
@@ -421,6 +426,7 @@ export function OwnerSurface(props: OwnerSurfaceProps) {
     chatId,
     previewTarget,
     leadDraft,
+    onOpenLogs,
     onRetry,
     onResume,
     onRunAgain,
@@ -443,6 +449,7 @@ export function OwnerSurface(props: OwnerSurfaceProps) {
     chatId,
     previewTarget,
     leadDraft,
+    onOpenLogs,
     onRetry,
     onResume,
     onRunAgain,

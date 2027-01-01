@@ -1,3 +1,4 @@
+import { AgentScopeProvider } from '../components/agent-scope';
 import { GlobalInboxPanel, useGlobalInbox, useInboxSlice } from '../components/home/GlobalInboxTile';
 import type { HomeInbox } from '../components/home/global-inbox-model';
 import { OwnerSurface } from '../components/relay/OwnerSurface';
@@ -119,9 +120,12 @@ function ConnectedShell(props: AppShellProps & { projectChoices: NonNullable<App
   const outdated = offline || choices.error !== null || entry.status === 'error' || !!all?.stale.length;
   const trigger = <InboxTrigger all={all} outdated={outdated} expanded={!!drawer} onOpen={open} />;
   const { leadTrigger, frameTrigger } = placeInboxTrigger(location, trigger);
+  const frame = <Frame {...props} trigger={frameTrigger} />;
   return (
     <ShellInbox.Provider value={{ open: !!drawer, trigger: leadTrigger }}>
-      <Frame {...props} trigger={frameTrigger} />
+      {location.kind === 'project'
+        ? <AgentScopeProvider kind="project" projectId={location.projectId}>{frame}</AgentScopeProvider>
+        : frame}
       <Sheet open={!!drawer} onOpenChange={shown => { if (!shown) setDrawer(null); }} title="Inbox" kind="inspector"
         className="max-md:h-[90dvh] md:w-[clamp(28rem,38vw,34rem)] md:max-w-none">
         <div className="min-w-0 px-4 pb-4 md:px-6">

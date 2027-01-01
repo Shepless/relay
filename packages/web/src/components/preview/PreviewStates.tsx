@@ -1,3 +1,4 @@
+import { useAgentScope } from '../agent-scope';
 import { OwnerSurface } from '../relay/OwnerSurface';
 import { parseSurfaceDetails, renderSurface, type RpcOutput } from '@relay-v3/contract';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -84,8 +85,26 @@ interface FirstRunProps {
   readonly onConfigure: () => void;
 }
 
+/** Configuration writes are project-wide. In a workspace, ask its agent for setup help. */
+function WorkspaceSetup({ projectId }: { readonly projectId: string }) {
+  const agent = useAskLead(projectId);
+  return (
+    <Centered>
+      <p>Preview needs to be set up for this project.</p>
+      <Button size="md" icon="message-square" loading={agent.phase === 'sending'}
+        onClick={() => agent.ask('Please find how to run this worktree and help set up Preview for it.')}>Ask agent to configure</Button>
+      <LeadNote projectId={projectId} ask={agent} />
+    </Centered>
+  );
+}
+
 /** A project with no saved preview: what Relay found in the checkout, and three ways to set it up. */
-export function FirstRun({ projectId, busy, onConfigure }: FirstRunProps) {
+export function FirstRun(props: FirstRunProps) {
+  const scope = useAgentScope(props.projectId);
+  return scope.kind === 'workspace' ? <WorkspaceSetup projectId={props.projectId} /> : <ProjectSetup {...props} />;
+}
+
+function ProjectSetup({ projectId, busy, onConfigure }: FirstRunProps) {
   const socket = useTransport();
   const { found, retry } = useDetection(projectId);
   const lead = useAskLead(projectId);
@@ -165,6 +184,7 @@ interface FailedProps {
   readonly projectId: string;
   readonly status: Status;
   readonly busy: boolean;
+  readonly onOpenLogs?: () => void;
   readonly onRestart: () => void;
 }
 
@@ -177,14 +197,15 @@ function previewCode(configured: boolean, exit: number | null | undefined, sente
   return setup ? 'preview.config_error' : killed ? 'preview.killed' : 'preview.crashed';
 }
 
-export function PreviewFailure({ projectId, status, busy, onRestart }: FailedProps) {
+export function PreviewFailure({ projectId, status, busy, onRestart, onOpenLogs }: FailedProps) {
   const service = status.services.find(each => each.state === 'failed');
   const exit = service?.exitCode ?? status.lastExitCode;
   const raw = stripAnsi(status.lastError || service?.detail || '');
   const { sentence, details, highlights } = parseSurfaceDetails(raw);
   const code = previewCode(status.config !== null, exit, sentence);
   const detail = [exit ? `Exit code ${exit}` : '', details ?? sentence].filter(Boolean).join('\n');
-  return <OwnerSurface projectId={projectId} surface={{ code, highlights, detail }} onRetry={busy ? undefined : onRestart} />;
+  return <OwnerSurface projectId={projectId} onOpenLogs={onOpenLogs}
+    surface={{ code, highlights, detail }} onRetry={busy ? undefined : onRestart} />;
 }
 
 export function Failed(props: FailedProps) {

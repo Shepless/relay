@@ -1,4 +1,4 @@
-import type { SessionId } from '@relay-v3/contract';
+import { useAgentScope } from '../agent-scope';
 import { createPortal } from 'react-dom';
 import { EmptyState } from '../relay/Panel';
 import { OwnerSurface } from '../relay/OwnerSurface';
@@ -30,15 +30,17 @@ import { describeSurface } from '../../transport/error';
 import { navigate, projectHref, useLocation } from '../../layouts/nav';
 import { ExitPresence } from '../../ui/presence';
 
-type PreviewProps = { readonly projectId: string } & (
-  | { readonly sessionId?: never; readonly targetPath?: never; readonly toolbar?: never }
-  | { readonly sessionId: SessionId; readonly targetPath: string; readonly toolbar?: HTMLElement | null }
-);
+interface PreviewProps {
+  readonly projectId: string;
+  readonly toolbar?: HTMLElement | null;
+}
 
 /** Each slot owns its subscription, frame, feedback and log history. */
-export function PreviewPane(props: PreviewProps) {
+export function PreviewPane(props: Partial<PreviewProps>) {
+  const { projectId, sessionId, targetPath } = useAgentScope(props.projectId);
   const [attempt, setAttempt] = useState(0);
-  return <ProjectPreview key={`${props.projectId}#${props.sessionId ?? ''}#${props.targetPath ?? ''}#${attempt}`} {...props} onRetry={() => setAttempt((count) => count + 1)} />;
+  if (!projectId) throw new Error('Preview needs a project');
+  return <ProjectPreview key={`${projectId}#${sessionId ?? ''}#${targetPath ?? ''}#${attempt}`} {...props} projectId={projectId} onRetry={() => setAttempt((count) => count + 1)} />;
 }
 
 /** Control actions that renew the page without necessarily changing `status.startedAt` (e.g. Compose/external refresh). */
@@ -53,7 +55,8 @@ interface Pending {
  * The preview's control calls: what is in flight (calls may overlap), the last failure, how many times the page shown
  * was renewed by a refresh, and how many times the output was cleared.
  */
-function usePreviewControl(projectId: string, sessionId?: SessionId, target?: Status['target']) {
+function usePreviewControl(projectId: string, target: Status['target']) {
+  const { sessionId } = useAgentScope(projectId);
   const socket = useTransport();
   const [pending, setPending] = useState<readonly Pending[]>([]);
   const [counts, setCounts] = useState({ reloads: 0, clears: 0 });
@@ -79,7 +82,8 @@ function usePreviewControl(projectId: string, sessionId?: SessionId, target?: St
 }
 
 function ProjectPreview({ onRetry, ...props }: PreviewProps & { readonly onRetry: () => void }) {
-  const { projectId, sessionId, targetPath } = props;
+  const { projectId } = props;
+  const { sessionId, targetPath } = useAgentScope(projectId);
   const ref = { name: 'preview', projectId, ...(sessionId && { sessionId }) } as const;
   const view = useView(ref);
   const retry = useRetryView(ref);
@@ -90,17 +94,11 @@ function ProjectPreview({ onRetry, ...props }: PreviewProps & { readonly onRetry
     return message === null ? <div role="status" aria-label="Reading the preview"><Skeleton className="shimmer h-8" /></div> : <OwnerSurface failure={message} onRetry={retry} />;
   }
   if (sessionId === undefined) return <PreviewScreen {...props} status={status} target={null} />;
-  const problem = workspaceProblem(status);
-  if (problem) return <EmptyState size="panel" icon="eye" title="Workspace preview unavailable" description={problem} />;
+  if (!isFirstRun(status) && !status.capabilities.worktrees) return <EmptyState size="panel" icon="eye" title="Workspace preview unavailable" description="This preview cannot run worktrees." />;
+  if (!targetPath) return <EmptyState size="panel" icon="eye" title="Waiting for the worktree folder" description="Preview will start when the folder is ready." />;
   // Git may list a different spelling. Only the server can resolve filesystem aliases.
   const target = status.targets.find((entry, index) => index > 0 && entry.path === targetPath) ?? { path: targetPath, branch: null };
   return <PreviewScreen {...props} status={status} target={target} />;
-}
-
-function workspaceProblem(status: Status) {
-  if (isFirstRun(status)) return 'Set up Preview for this project first.';
-  if (!status.capabilities.worktrees) return 'This preview cannot run worktrees.';
-  return null;
 }
 
 /** What the header, toolbar and menus share: the preview's status, how it lays out and how it is controlled. */
@@ -277,15 +275,16 @@ function useTargetLink(projectId: string, status: Status, embedded: boolean, con
   return { notice, clearNotice };
 }
 
-function PreviewScreen({ projectId, status, target, sessionId, toolbar }: PreviewProps & { readonly status: Status; readonly target: Status['target'] }) {
+function PreviewScreen({ projectId, status, target, toolbar }: PreviewProps & { readonly status: Status; readonly target: Status['target'] }) {
+  const { sessionId } = useAgentScope(projectId);
   const embedded = sessionId !== undefined;
   const started = useRef(false);
   const [sent, setSent] = useState(false);
   const phone = useMediaQuery(BELOW_MD);
   const [mode, setMode] = useState<ViewportMode>('desktop');
-  const { control, busy, stopping, reloads, clears, error, clearError } = usePreviewControl(projectId, sessionId, target);
+  const { control, busy, stopping, reloads, clears, error, clearError } = usePreviewControl(projectId, target);
   useEffect(() => {
-    if (!embedded || started.current) return;
+    if (!embedded || started.current || isFirstRun(status)) return;
     started.current = true;
     const needsStart = status.state === 'stopped' && !(status.surface === 'console' && hasOutput(status));
     const checkTarget = isLive(status.state) && status.target?.path !== target?.path;
@@ -316,18 +315,18 @@ function PreviewScreen({ projectId, status, target, sessionId, toolbar }: Previe
   const fullscreenStage = tools.fullscreen ? { bar: <FullscreenBar {...tools} mode={mode} onMode={setMode} route={bridge.route} onExit={exitFullscreen} />, onExit: exitFullscreen } : null;
   return (
     <>
-      {embedded ? <WorkspaceHeader tools={tools} toolbar={toolbar} route={bridge.route} /> :
+      {embedded ? !isFirstRun(status) && <WorkspaceHeader tools={tools} toolbar={toolbar} route={bridge.route} /> :
         <PreviewHeader {...tools} mode={mode} onMode={setMode} route={bridge.route} />}
       {sent && <div role="status" className="small flex items-center justify-between px-3">Feedback sent to this workspace<IconButton size="sm" label="Dismiss confirmation" icon="x" onClick={() => setSent(false)} /></div>}
       <CanvasPage>
         <div className="relative flex h-full min-w-0 flex-col">
           <NoticeToasts projectId={projectId} control={control} error={error} notice={notice} onDismissError={clearError} onDismissNotice={clearNotice} />
           <div className="min-h-0 min-w-0 flex-1">
-            <Canvas {...tools} sessionId={sessionId} onSent={onSent} projectId={projectId} mode={mode} frame={frame} logKey={logKey} frameKey={pageKey} annotate={feedback} fullscreenStage={fullscreenStage} />
+            <Canvas {...tools} onSent={onSent} projectId={projectId} mode={mode} frame={frame} logKey={logKey} frameKey={pageKey} annotate={feedback} fullscreenStage={fullscreenStage} />
           </div>
         </div>
       </CanvasPage>
-      <ExitPresence value={sheet === 'logs' || null}>{() => <LogsSheet sessionId={sessionId} key={logKey} projectId={projectId} services={status.services} browser={bridge.entries} count={bridge.errors} branch={status.target?.branch ?? null} onClose={() => setSheet(null)} />}</ExitPresence>
+      <ExitPresence value={sheet === 'logs' || null}>{() => <LogsSheet key={logKey} projectId={projectId} services={status.services} browser={bridge.entries} count={bridge.errors} branch={status.target?.branch ?? null} onClose={() => setSheet(null)} />}</ExitPresence>
       <ExitPresence value={sheet === 'configure' || null}>{() => <ConfigureSheet projectId={projectId} status={status} onClose={() => setSheet(null)} />}</ExitPresence>
       <ExitPresence value={sheet === 'controls' || null}>{() => <MobileControlsSheet projectId={projectId} status={status} busy={busy} stopping={stopping} control={control} onLogs={tools.onLogs} onConfigure={tools.onConfigure} onClose={() => setSheet(null)} />}</ExitPresence>
     </>
@@ -384,7 +383,6 @@ function NoticeToasts({ projectId, control, error, notice, onDismissError, onDis
 }
 
 interface CanvasProps extends Tools {
-  readonly sessionId: SessionId | undefined;
   readonly onSent: () => void;
   readonly projectId: string;
   readonly mode: ViewportMode;
@@ -410,11 +408,11 @@ const exitCodeOf = (status: Status): number | null => (status.state === 'running
 function Canvas(props: CanvasProps) {
   const { status, projectId, phone, busy, control, onConfigure } = props;
   if (isFirstRun(status)) return <FirstRun projectId={projectId} busy={busy} onConfigure={onConfigure} />;
-  if (status.state === 'failed') return <Failed projectId={projectId} status={status} busy={busy} onRestart={() => control({ action: 'restart' })} />;
+  if (status.state === 'failed') return <Failed onOpenLogs={props.onLogs} projectId={projectId} status={status} busy={busy} onRestart={() => control({ action: 'restart' })} />;
   if (status.state === 'starting') return <Starting status={status} />;
   if (status.surface === 'console' && hasOutput(status)) {
     const context = { command: commandOf(status), target: status.target?.branch ?? null, exitCode: exitCodeOf(status) };
-    return <ConsoleView sessionId={props.sessionId} onSent={props.onSent} key={props.logKey} projectId={projectId} phone={phone} canWrite={status.capabilities.stdin && status.state === 'running'} context={context} />;
+    return <ConsoleView onSent={props.onSent} key={props.logKey} projectId={projectId} phone={phone} canWrite={status.capabilities.stdin && status.state === 'running'} context={context} />;
   }
   if (status.state === 'stopped') return <Stopped busy={busy} onStart={() => control({ action: 'start' })} />;
   return <RunningCanvas {...props} />;

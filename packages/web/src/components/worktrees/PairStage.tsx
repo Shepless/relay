@@ -62,8 +62,7 @@ function PairDiff({ changes, locked }: { readonly changes: WorkspaceDiff; readon
 }
 
 interface StageProps {
-  readonly projectId: string;
-  readonly sessionId: SessionId;
+  readonly showChat: boolean;
   readonly locked: boolean;
   readonly files: number | null;
   readonly changes: WorkspaceDiff;
@@ -77,36 +76,35 @@ function watchViewport(update: () => void) {
 
 type Pane = 'chat' | 'diff' | 'preview';
 
-export function PairStage({ projectId, sessionId, locked, files, changes, chat }: StageProps) {
+export function PairStage({ showChat, locked, files, changes, chat }: StageProps) {
   const phone = useMediaQuery(BELOW_MD);
   const [pane, setPane] = useState<Pane>('chat');
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const { params, settings } = useLocation();
-  if (phone && pane !== 'chat' && !settings && params.has('at')) setPane('chat');
+  if (phone && pane !== 'chat' && (showChat || (!settings && params.has('at')))) setPane('chat');
   const selected = !phone && pane === 'chat' ? 'diff' : pane;
   const items = [{ value: 'chat', label: 'Chat' }, { value: 'diff', label: 'Diff', count: files ?? '' }, { value: 'preview', label: 'Preview' }];
   const tabs = <SegmentedControl aria-label="Show" size={phone ? 'touch' : 'slim'} block={phone}
     items={phone ? items : items.slice(1)} value={selected} onValueChange={(value) => setPane(value as Pane)} />;
-  const stage = <StageContent selected={selected} projectId={projectId} sessionId={sessionId} changes={changes} locked={locked} toolbar={toolbar} />;
+  const stage = <StageContent selected={selected} changes={changes} locked={locked} toolbar={toolbar} />;
   if (phone) return (
     <>
       <div className="shrink-0 border-b border-hairline px-3 py-2">{tabs}</div>
-      {selected === 'chat' ? chat : stage}
+      <div className={selected === 'chat' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>{chat}</div>
+      {selected !== 'chat' && stage}
     </>
   );
   return <DesktopStage tabs={tabs} setToolbar={setToolbar} chat={chat}>{stage}</DesktopStage>;
 }
 
-function StageContent({ selected, projectId, sessionId, changes, locked, toolbar }: Omit<StageProps, 'chat' | 'files'> & {
+function StageContent({ selected, changes, locked, toolbar }: Omit<StageProps, 'chat' | 'files' | 'showChat'> & {
   readonly selected: Pane;
   readonly toolbar: HTMLElement | null;
 }) {
   if (selected === 'diff') return <div className="min-h-0 min-w-0 flex-1 overflow-y-auto"><PairDiff changes={changes} locked={locked} /></div>;
   if (locked) return <EmptyState size="panel" icon="eye" title="This preview has closed" description="This worktree was handed off." />;
-  const path = changes.diff?.worktree?.path;
-  if (path) return <PreviewPane projectId={projectId} sessionId={sessionId} targetPath={path} toolbar={toolbar} />;
-  if (changes.error) return <OwnerSurface variant="inline" surface={changes.error} onRetry={changes.retry} />;
-  return <EmptyState size="panel" icon="eye" title="Waiting for the worktree folder" description="Preview will start when the folder is ready." />;
+  if (!changes.diff && changes.error) return <OwnerSurface variant="inline" surface={changes.error} onRetry={changes.retry} />;
+  return <PreviewPane toolbar={toolbar} />;
 }
 
 function DesktopStage({ chat, tabs, setToolbar, children }: {

@@ -1,4 +1,3 @@
-import type { SessionId } from '@relay-v3/contract';
 import { useState } from 'react';
 import { cn } from '../../ui/cn';
 import type { ViewValue } from '../../transport/ws';
@@ -58,7 +57,6 @@ function LogRows({ rows, showSource }: { readonly rows: readonly Row[]; readonly
 const clock = (at: number): string => new Date(at).toISOString().slice(11, 19);
 
 interface LogsSheetProps {
-  readonly sessionId?: SessionId | undefined;
   readonly projectId: string;
   readonly services: ViewValue<'preview'>['services'];
   /** What the Dev Bridge reported in the page; `count` is how many it saw in all (the list keeps the newest). */
@@ -69,12 +67,12 @@ interface LogsSheetProps {
 }
 
 /** The preview's log, live: All, one service, or the page's own console errors. Mount it while open: the stream follows only that long. */
-export function LogsSheet({ projectId, sessionId, services, browser, count, branch, onClose }: LogsSheetProps) {
+export function LogsSheet({ projectId, services, browser, count, branch, onClose }: LogsSheetProps) {
   const [filter, setFilter] = useState(ALL);
   const [frozen, setFrozen] = useState<readonly Row[] | null>(null);
   // a picked service that has since left the preview falls back to All, so stream, rows and pill always agree
   const active = filter === ALL || filter === BROWSER || services.some((service) => service.name === filter) ? filter : ALL;
-  const log = usePreviewLog(projectId, KEEP_LINES, active === ALL || active === BROWSER ? undefined : active, sessionId);
+  const log = usePreviewLog(projectId, KEEP_LINES, active === ALL || active === BROWSER ? undefined : active);
   const live = rowsOf(active, log.lines, log.offset, browser);
   const rows = frozen ?? live;
   const pick = (next: string) => {

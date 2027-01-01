@@ -1,3 +1,4 @@
+import { AgentScopeProvider } from '../agent-scope';
 import type { SessionId } from '@relay-v3/contract';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useMobileBack } from '../../layouts/header-slot';
@@ -52,7 +53,7 @@ export function WorktreeSession({ projectId, sessionId, onBack }: SessionProps) 
   if (workspace === undefined || workspaceStateOf(workspace) === 'discarded') {
     return <EmptyState icon="git-branch" title="This worktree is gone" description="It was discarded. Main is unchanged." action={<Button variant="primary" onClick={onBack}>Back to worktrees</Button>} />;
   }
-  return <OpenSession projectId={projectId} workspace={workspace} onBack={onBack} />;
+  return <OpenSession key={sessionId} projectId={projectId} workspace={workspace} onBack={onBack} />;
 }
 
 function OpenSession({ projectId, workspace, onBack }: { readonly projectId: string; readonly workspace: Workspace; readonly onBack: () => void }) {
@@ -64,18 +65,20 @@ function OpenSession({ projectId, workspace, onBack }: { readonly projectId: str
   const changes = useWorkspaceDiff(projectId, sessionId, `${stream.newest?.ordinal ?? 0}:${reply}`, true);
   const landing = useHandOffTarget(projectId, workspace.milestoneId);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [draft, setDraft] = useState<string | null>(null);
   const files = changes.diff?.totalFiles ?? null;
   const blocker = handOffBlocker(reply, files) ?? landing.problem;
   return (
-    <>
+    <AgentScopeProvider kind="workspace" projectId={projectId} sessionId={sessionId}
+      targetPath={changes.diff?.worktree?.path} draftToAgent={setDraft}>
       <SessionHeader projectId={projectId} workspace={workspace} ticket={<TicketLink projectId={projectId} ticket={workspace.ticket} />} locked={locked} blocked={blocker !== null} onBack={onBack} onDialog={setDialog} />
       <div className="flex min-h-0 flex-1 flex-col">
         <SessionBanner projectId={projectId} workspace={workspace} landing={landing} blocker={blocker} files={files} />
-        <PairStage sessionId={sessionId} files={files} changes={changes} projectId={projectId} locked={locked}
-          chat={<PairChat branch={workspace.branch} files={files} projectId={projectId} sessionId={sessionId} locked={locked} reply={reply} stream={stream} />} />
+        <PairStage showChat={draft !== null} files={files} changes={changes} locked={locked}
+          chat={<PairChat draftText={draft} onDraftTaken={() => setDraft(null)} branch={workspace.branch} files={files} projectId={projectId} sessionId={sessionId} locked={locked} reply={reply} stream={stream} />} />
       </div>
       {dialog !== null && <SessionDialog dialog={dialog} projectId={projectId} workspace={workspace} target={landing.target} files={files} onClose={() => setDialog(null)} onBack={onBack} />}
-    </>
+    </AgentScopeProvider>
   );
 }
 
