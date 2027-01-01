@@ -563,15 +563,8 @@ class WorkRailSource implements ViewSource<WorkRail> {
     return keepList(old, next);
   }
 
-  /**
-   * The playbooks as stored, and the named run when the view asks for one, reusing every run of `old` that shows the
-   * same, and the list itself when none changed.
-   */
-  private readPlaybooks({ playbooks: old, run: oldRun }: Pick<WorkRail, 'playbooks' | 'run'>): Pick<WorkRail, 'playbooks' | 'run'> {
-    const listed = (this.conn.prepare(PLAYBOOKS).all() as unknown as PlaybookRow[]).sort(byPlaybookOrder);
-    const listedNamed = listed.find((row) => row.runId === this.runId);
-    const named = listedNamed ?? (this.runId === undefined ? undefined : this.conn.prepare(PLAYBOOK_BY_ID).get(this.runId) as PlaybookRow | undefined);
-    const rows = named && !listedNamed ? [...listed, named] : listed;
+  /** Remembers what the shown runs are drawn from, so a change to any of it re-reads them. */
+  private trackPlaybooks(rows: readonly PlaybookRow[]): void {
     this.shownRuns.clear();
     this.shownCards.clear();
     this.openRuns.clear();
@@ -582,6 +575,18 @@ class WorkRailSource implements ViewSource<WorkRail> {
       if (row.prototypeId !== null) this.shownPrototypes.add(row.prototypeId);
       if (row.endedAt === null) this.openRuns.add(row.runId);
     }
+  }
+
+  /**
+   * The playbooks as stored, and the named run when the view asks for one, reusing every run of `old` that shows the
+   * same, and the list itself when none changed.
+   */
+  private readPlaybooks({ playbooks: old, run: oldRun }: Pick<WorkRail, 'playbooks' | 'run'>): Pick<WorkRail, 'playbooks' | 'run'> {
+    const listed = (this.conn.prepare(PLAYBOOKS).all() as unknown as PlaybookRow[]).sort(byPlaybookOrder);
+    const listedNamed = listed.find((row) => row.runId === this.runId);
+    const named = listedNamed ?? (this.runId === undefined ? undefined : this.conn.prepare(PLAYBOOK_BY_ID).get(this.runId) as PlaybookRow | undefined);
+    const rows = named && !listedNamed ? [...listed, named] : listed;
+    this.trackPlaybooks(rows);
     const dispatches = rows.length === 0 ? [] : this.conn.prepare(DISPATCHES).all(JSON.stringify(rows.map((row) => row.runId))) as unknown as DispatchRow[];
     const before = new Map([...old, ...(oldRun ? [oldRun] : [])].map((playbook) => [playbook.runId, playbook]));
     const shown = rows.map((row) => {

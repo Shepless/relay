@@ -168,11 +168,15 @@ function playbookStep(step: RailPlaybook['steps'][number], now: number) {
   return railStep(step.name, step.status, playbookStepMs(step, now));
 }
 
-/** A playbook run as a rail card, opening its inspector. */
-function PlaybookRow({ projectId, run, now, onOpenPlaybook, onOpenAgent }: { readonly projectId: string; readonly run: RailPlaybook; readonly now: number; readonly onOpenPlaybook: (runId: RunId) => void; readonly onOpenAgent: (agent: RunningAgent) => void }) {
-  const active = run.steps.find(step => step.status === 'running');
-  const since = active?.startedAt ?? run.createdAt;
-  const showSteps = run.steps.length > 1;
+interface PlaybookActionsProps {
+  readonly projectId: string;
+  readonly run: RailPlaybook;
+  readonly active: RailPlaybook['steps'][number] | undefined;
+  readonly onOpenAgent: (agent: RunningAgent) => void;
+}
+
+/** The card itself opens the run; a lane opens its own model's transcript and the badge its Prototype. Null when it has neither. */
+function playbookActions({ projectId, run, active, onOpenAgent }: PlaybookActionsProps) {
   const { prototype } = run;
   const lanes = active?.lanes === undefined ? null : (
     <LaneList name={active.name} lanes={active.lanes} onOpen={(lane) => {
@@ -180,22 +184,28 @@ function PlaybookRow({ projectId, run, now, onOpenPlaybook, onOpenAgent }: { rea
       if (agent !== null) onOpenAgent(agent);
     }} />
   );
+  if (prototype === undefined) return lanes;
+  return (
+    <>
+      <Button size="sm" variant="outline" icon="git-branch" className="max-w-full" title="Open Prototype"
+        onClick={() => navigate(prototypeHref(projectId, prototype))}>
+        <span className="truncate">{prototypeLabel(prototype)}</span>
+      </Button>
+      {lanes}
+    </>
+  );
+}
+
+/** A playbook run as a rail card, opening its inspector. */
+function PlaybookRow({ projectId, run, now, onOpenPlaybook, onOpenAgent }: { readonly projectId: string; readonly run: RailPlaybook; readonly now: number; readonly onOpenPlaybook: (runId: RunId) => void; readonly onOpenAgent: (agent: RunningAgent) => void }) {
+  const active = run.steps.find(step => step.status === 'running');
+  const since = active?.startedAt ?? run.createdAt;
+  const showSteps = run.steps.length > 1;
   return (
     <ItemCard singleLine kind="playbook" title={displaySubject(run.objective, run.title, 140)} cue={duration(now - since)}
       indicator={showSteps ? null : <StepNode state="active" label="Running" />}
       onClick={() => onOpenPlaybook(run.runId)}
-      // The card itself opens the run; a lane opens its own model's transcript and the badge its Prototype.
-      actions={prototype === undefined && lanes === null ? null : (
-        <>
-          {prototype !== undefined && (
-            <Button size="sm" variant="outline" icon="git-branch" className="max-w-full" title="Open Prototype"
-              onClick={() => navigate(prototypeHref(projectId, prototype))}>
-              <span className="truncate">{prototypeLabel(prototype)}</span>
-            </Button>
-          )}
-          {lanes}
-        </>
-      )}>
+      actions={playbookActions({ projectId, run, active, onOpenAgent })}>
       <WorkMetadata stepType={active?.type} activeModel={active?.model} activeRunner={active?.runner} hideRunner={active?.lanes !== undefined} workflow={
         <span className="inline-flex min-w-0 items-center gap-1 font-medium">
           <StepGlyph name={run.workflowSlug} />
