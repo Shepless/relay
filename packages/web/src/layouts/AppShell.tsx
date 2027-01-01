@@ -39,11 +39,11 @@ interface AppShellProps {
 
 type NavItem = ComponentProps<typeof NavRail>['groups'][number][number];
 
-/** The sidebar's groups, each ruled off from the next: building the software, its supporting pages, then its settings. */
+/** The sidebar's sections and their headings: building the software, then the project's supporting pages and settings. */
+const PROJECT_NAV_HEADINGS: readonly string[] = ['Build', 'Project'];
 const PROJECT_NAV_GROUPS: readonly (readonly ProjectScreen[])[] = [
   ['lead', 'prototypes', 'work', 'architecture', 'releases', 'preview'],
-  ['documents', 'triggers', 'efficiency'],
-  ['settings'],
+  ['documents', 'triggers', 'efficiency', 'settings'],
 ];
 
 /** Whether the phone's drawer is open. Its unmounting (widening to desktop) never reports a close, so losing `available` closes it; else it would reopen on return. */
@@ -65,7 +65,7 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
   const project = location.kind === 'project' ? location : null;
   const groups = PROJECT_NAV_GROUPS.map((ids) => PROJECT_NAV.filter((item) => ids.includes(item.id)).map((item): NavItem => ({
     id: item.id, label: item.label, icon: NAV_ICON[item.id], attention: project && item.id === 'lead' ? attention?.get(project.projectId) : undefined,
-  }))).filter((items) => items.length > 0);
+  })));
   const sidebar = {
     header: sidebarHeader ?? (
       <ContextSwitcher
@@ -80,7 +80,7 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
     ),
     groups: [],
     activeId: '',
-    emptyBody: project && <NavGroups groups={groups} compact activeId={project.screen} touch={phone} onSelect={(value) => {
+    emptyBody: project && <NavGroups groups={groups} headings={PROJECT_NAV_HEADINGS} compact activeId={project.screen} touch={phone} onSelect={(value) => {
       const item = PROJECT_NAV.find(page => page.id === value);
       if (item) { close(); navigate(projectHref(project.projectId, item.id)); }
     }} />,
@@ -230,7 +230,7 @@ function SidebarFooter({ location, touch, offline, version, updateTo, onReload, 
   };
   const footer = (
     <footer className="pt-2 pb-3">
-      <div data-settings-dock className={cn('mb-2', !touch && 'pointer-events-auto')}>
+      <div data-settings-dock className={cn('mb-2 rounded-lg bg-background/35 px-1 py-0.5 ring-1 ring-inset ring-hairline', !touch && 'pointer-events-auto')}>
         <SettingsDock activeSection={activeSection} touch={touch} offline={offline} onPick={(id) => (activeSection === id ? close() : go(settingsOverlayHref(location, id)))} />
       </div>
       {!offline && version !== null && onReload !== null ? (

@@ -421,19 +421,18 @@ test('ContextSwitcher supports ArrowDown/ArrowUp/Home/End navigation, disables S
   expect(alert?.textContent).not.toContain('Server unreachable');
 });
 
-/** The sidebar's rows in order, with each divider as `---`. */
-const navRows = () => Array.from(document.querySelectorAll('nav button, nav hr')).map((el) => (el.tagName === 'HR' ? '---' : el.textContent));
-const BEFORE_CODE = ['Lead', 'Prototypes', 'Work'];
-const AFTER_CODE = ['Releases', 'Preview', '---', 'Documents', 'Triggers', 'Efficiency', '---', 'Project settings'];
+/** The sidebar's section headings and rows, in order. */
+const navRows = () => Array.from(document.querySelectorAll('nav h2, nav button, nav hr')).map((el) => (el.tagName === 'HR' ? '---' : el.textContent));
+const SIDEBAR = ['Build', 'Lead', 'Prototypes', 'Work', 'Code', 'Releases', 'Preview', 'Project', 'Documents', 'Triggers', 'Efficiency', 'Project settings'];
 
-test('sidebar and drawer group the project pages between dividers, with Code in every project', () => {
+test('sidebar and drawer group the project pages under Build and Project headings, with Code in every project', () => {
   setPhone(false);
   renderShell(<PageHeader title="Work" />);
-  expect(navRows()).toEqual([...BEFORE_CODE, 'Code', ...AFTER_CODE]);
+  expect(navRows()).toEqual(SIDEBAR);
 
   unmountPages();
   openProjectDrawer();
-  expect(navRows()).toEqual([...BEFORE_CODE, 'Code', ...AFTER_CODE]);
+  expect(navRows()).toEqual(SIDEBAR);
 });
 
 test('top-level-prototypes-nav: the sidebar opens the Prototypes page in one click', async () => {
@@ -449,6 +448,7 @@ test('the open page is marked with the accent tint and icon colour', () => {
   const active = document.querySelector('nav button[aria-current="page"]')!;
   expect(active.textContent).toBe('Work');
   expect(active.classList).toContain('bg-selection');
+  expect(active.classList).toContain('before:bg-primary');
   expect(active.querySelector('svg')!.classList).toContain('text-primary');
 });
 

@@ -578,8 +578,9 @@
   --header-border: rgba(0, 0, 0, 0.55);
   --header-sheen: rgba(255, 255, 255, 0.045);
   --header-shadow: 0 3px 12px rgba(0, 0, 0, 0.28);
-  --side-top: var(--sidebar);
-  --side-bottom: var(--sidebar);
+  /* The sidebar continues the header's bottom tone and settles toward the canvas, framing it as one raised L. */
+  --side-top: var(--header-bottom);
+  --side-bottom: color-mix(in srgb, var(--sidebar), var(--background));
   --sidebar-gradient: linear-gradient(var(--side-top), var(--sidebar) 55%, var(--side-bottom));
 }
 
@@ -598,13 +599,11 @@
   --border: #313137;
   --input: #777780;
   --frame: #0b0b0d;
-  --sidebar: #101011;
+  --sidebar: #1a1a1d;
   --sidebar-accent: #242426;
   --track: #212121;
   --selected: #3c3c3c;
   --composer: #262626;
-  --side-top: #101011;
-  --side-bottom: #101011;
 }
 
 :root[data-tint='obsidian'],
@@ -617,7 +616,7 @@
   --border: #2e2e32;
   --input: #717178;
   --frame: #09090b;
-  --sidebar: #0e0e10;
+  --sidebar: #19191b;
   --sidebar-accent: #222226;
   --track: #1d1d20;
   --selected: #39393f;
@@ -634,7 +633,7 @@
   --border: #30353e;
   --input: #707987;
   --frame: #0a0c10;
-  --sidebar: #0f1115;
+  --sidebar: #1a1d22;
   --sidebar-accent: #232730;
   --track: #1e222a;
   --selected: #39404e;
@@ -651,7 +650,7 @@
   --border: #2b3445;
   --input: #6d7c94;
   --frame: #080c13;
-  --sidebar: #0c1018;
+  --sidebar: #161c26;
   --sidebar-accent: #1f2838;
   --track: #192131;
   --selected: #34445e;
@@ -668,7 +667,7 @@
   --border: #262629;
   --input: #68686e;
   --frame: #020203;
-  --sidebar: #070708;
+  --sidebar: #111113;
   --sidebar-accent: #1c1c1f;
   --track: #151518;
   --selected: #303034;
@@ -685,7 +684,7 @@
   --border: #34312e;
   --input: #80766c;
   --frame: #0d0c0b;
-  --sidebar: #121110;
+  --sidebar: #1d1c1a;
   --sidebar-accent: #272523;
   --track: #22201e;
   --selected: #423e39;
@@ -702,7 +701,7 @@
   --border: #2b352f;
   --input: #6b7c72;
   --frame: #080c0a;
-  --sidebar: #0c110f;
+  --sidebar: #161c19;
   --sidebar-accent: #1f2b25;
   --track: #19221d;
   --selected: #35473e;

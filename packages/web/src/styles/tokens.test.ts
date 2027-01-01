@@ -38,6 +38,9 @@ const SERIES = Array.from({ length: 5 }, (_, index) => `series-${index + 1}`);
 const wash = (signal: string, ground: string, alpha = 0.12) =>
   '#' + [1, 3, 5].map((at) => Math.round(parseInt(signal.slice(at, at + 2), 16) * alpha + parseInt(ground.slice(at, at + 2), 16) * (1 - alpha)).toString(16).padStart(2, '0')).join('');
 
+/** The lightest tone of the sidebar gradient: the tint's own `--header-bottom`, else the shared 3% white mix. */
+const headerBottom = (block: string) => token(block, 'header-bottom') ?? wash('#ffffff', token(block, 'background')!, 0.03);
+
 test('selected rail text reads at WCAG AA on the primary wash for all tint/accent combinations', () => {
   const opacity = Number(rootBlock.match(/--selection:\s*color-mix\(in srgb, var\(--primary\) (\d+)%, transparent\)/)?.[1]);
   expect(opacity).toBeGreaterThanOrEqual(13);
@@ -45,8 +48,8 @@ test('selected rail text reads at WCAG AA on the primary wash for all tint/accen
   for (const tint of TINTS) {
     const block = tintBlock(tint);
     for (const accent of ACCENTS) {
-      for (const surface of ['background', 'card']) {
-        const selected = wash(accentColour(accent), token(block, surface)!, opacity / 100);
+      for (const [surface, ground] of [['background', token(block, 'background')!], ['card', token(block, 'card')!], ['sidebar', token(block, 'sidebar')!], ['header-bottom', headerBottom(block)]]) {
+        const selected = wash(accentColour(accent), ground!, opacity / 100);
         for (const text of ['foreground', 'muted-foreground']) {
           expect(contrast(token(block, text)!, selected), `${tint}/${accent} --${text} on --selection over --${surface}`).toBeGreaterThanOrEqual(4.5);
         }
@@ -70,6 +73,12 @@ test('text and every accent read at WCAG AA (>= 4.5:1) on base surfaces of every
         expect(contrast(token(block, text)!, token(block, surface)!), `${tint} --${text} on --${surface}`).toBeGreaterThanOrEqual(4.5);
       }
     }
+    for (const text of ['foreground', 'muted-foreground']) {
+      expect(contrast(token(block, text)!, headerBottom(block)), `${tint} --${text} on --header-bottom`).toBeGreaterThanOrEqual(4.5);
+    }
+    // The sidebar section headings are muted text at 75%.
+    const heading = wash(token(block, 'muted-foreground')!, headerBottom(block), 0.75);
+    expect(contrast(heading, headerBottom(block)), `${tint} sidebar heading`).toBeGreaterThanOrEqual(4.5);
     expect(contrast(token(block, 'background')!, destructive), `${tint} text on --destructive`).toBeGreaterThanOrEqual(4.5);
     for (const accent of ACCENTS) {
       const primary = accentColour(accent);
@@ -146,16 +155,17 @@ test('every pair of the five chart series stays apart for typical vision and und
   }
 });
 
-test('every sidebar is recessed below the canvas and its active pill is raised', () => {
+test('every sidebar is raised above the canvas, no higher than the header, and its active pill is raised again', () => {
   for (const tint of TINTS) {
     const block = tintBlock(tint);
-    const canvas = luminance(token(block, 'background')!);
-    expect(luminance(token(block, 'sidebar')!), tint).toBeLessThan(canvas);
-    expect(luminance(token(block, 'sidebar-accent')!), tint).toBeGreaterThan(canvas);
+    const sidebar = luminance(token(block, 'sidebar')!);
+    expect(sidebar, tint).toBeGreaterThan(luminance(token(block, 'background')!));
+    expect(sidebar, tint).toBeLessThanOrEqual(luminance(headerBottom(block)));
+    expect(luminance(token(block, 'sidebar-accent')!), tint).toBeGreaterThan(sidebar);
   }
 });
 
-test('the sidebar gradient stops use the active sidebar colour on the document root', () => {
+test('the sidebar gradient runs from the header’s bottom tone toward the canvas on the document root', () => {
   const root = document.documentElement;
   const style = document.createElement('style');
   style.textContent = css.replace(/^@import .*;$/gm, '');
@@ -165,24 +175,21 @@ test('the sidebar gradient stops use the active sidebar colour on the document r
       if (tint === undefined) delete root.dataset.tint;
       else root.dataset.tint = tint;
       const computed = getComputedStyle(root);
-      const sidebar = computed.getPropertyValue('--sidebar');
-      expect(sidebar, tint ?? 'default root').toBe(token(tintBlock(tint ?? 'original'), 'sidebar'));
-      for (const stop of ['--side-top', '--side-bottom']) {
-        const value = computed.getPropertyValue(stop);
-        expect(value === 'var(--sidebar)' ? sidebar : value, `${tint ?? 'default root'} ${stop}`).toBe(sidebar);
-      }
+      expect(computed.getPropertyValue('--sidebar'), tint ?? 'default root').toBe(token(tintBlock(tint ?? 'original'), 'sidebar'));
+      expect(computed.getPropertyValue('--side-top'), tint ?? 'default root').toMatch(/^(var\(--header-bottom\)|#1b1b1f)$/);
     }
   } finally {
     delete root.dataset.tint;
     style.remove();
   }
+  expect(css).toContain('--side-bottom: color-mix(in srgb, var(--sidebar), var(--background));');
 });
 
 test('original uses the approved tonal ladder and shared edges', () => {
   const original = tintBlock('original');
-  expect([...SURFACES, 'side-top', 'side-bottom', 'sidebar-accent', 'selected', 'foreground', 'muted-foreground', 'border', 'input'].map((name) => token(original, name))).toEqual([
-    '#151515', '#222222', '#2a2a2a', '#0b0b0d', '#101011', '#262626', '#212121',
-    '#101011', '#101011', '#242426', '#3c3c3c', '#f0eff3', '#aaa9af', '#313137', '#777780',
+  expect([...SURFACES, 'header-bottom', 'sidebar-accent', 'selected', 'foreground', 'muted-foreground', 'border', 'input'].map((name) => token(original, name))).toEqual([
+    '#151515', '#222222', '#2a2a2a', '#0b0b0d', '#1a1a1d', '#262626', '#212121',
+    '#1b1b1f', '#242426', '#3c3c3c', '#f0eff3', '#aaa9af', '#313137', '#777780',
   ]);
   expect(rootBlock).toContain('--hairline: #ffffff1f;');
   expect(rootBlock).toContain('--edge: rgb(255 255 255 / 7%)');
