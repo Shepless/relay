@@ -235,7 +235,7 @@ test('work-states: the pending roadmap and a failed read replaces the busy state
   expect(seg('Archived').matches(':disabled')).toBe(true);
   await screen.failView('plan', 'Plan unavailable');
   expect(document.querySelector('[aria-busy="true"]')).toBeNull();
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
 });
 
 test('the Roadmap keeps its selection across a plan error and resubscription', async () => {
@@ -248,7 +248,7 @@ test('the Roadmap keeps its selection across a plan error and resubscription', a
   showPlan();
   await click(railItem('Cutover'));
   act(() => events?.message(JSON.stringify({ type: 'sub.error', subId, error: { code: 'failed', message: 'Plan disconnected' } })));
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   expect(card(LATER).closest('[hidden]')).not.toBeNull();
   await click(button('Try again'));
   showPlan();
@@ -387,7 +387,7 @@ test('a milestone archives from its menu: refused with the reason while work is 
   expect(screen.calls('roadmap.archiveMilestone')).toHaveLength(2);
   expect(screen.calls('roadmap.archiveMilestone').at(-1)).toEqual({ milestoneId: M2, archived: false });
   await screen.fail('roadmap.archiveMilestone', 'A release of it is open');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   // nothing planned nor in flight: archived at once, no confirmation
   await screen.show('plan', { milestones: [PLAN.milestones[0], { ...PLAN.milestones[1], slices: [slice(LATER, 'Migrate', { state: 'completed' })] }] });
   await click(archiveItem('M7 · Cutover'));
@@ -603,7 +603,7 @@ test.each([['desktop', false], ['mobile at 390px', true]])('the %s milestone hea
     await click(byLabel('Detach Architect'));
     expect(screen.calls('roadmap.detach')).toEqual([{ target: 'milestone', milestoneId: M1, path: 'reports/architect.md' }]);
     await screen.fail('roadmap.detach', 'the milestone changed');
-    expect(document.querySelector('[role="alert"]')?.textContent).toBe("Couldn't detach Architect: Relay couldn’t do that. Something went wrong on Relay’s side.");
+    expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/Couldn't detach Architect.*Something went wrong on Relay’s side\./);
   } finally {
     delete (window as Partial<Window>).matchMedia;
   }

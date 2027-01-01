@@ -1,5 +1,7 @@
+import type { RenderedSurface } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { useEffect, useState, type FormEvent } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { attemptFor, mintKey, NO_CHECK_WARNING, type Attempt } from './quick-task-state';
 import { Button, IconButton } from './relay/Button';
@@ -34,7 +36,7 @@ function useQuickStart({ projectId, onStarted, onSending, blocked }: QuickTaskCo
   const [hints, setHints] = useState('');
   const [last, setLast] = useState<Attempt | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // what was said of one project is not said of the next; the words typed stay
   const [shownFor, setShownFor] = useState(projectId);
@@ -59,7 +61,7 @@ function useQuickStart({ projectId, onStarted, onSending, blocked }: QuickTaskCo
       setHints('');
       onStarted?.();
     } catch (failure) {
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     }
     setBusy(false);
     onSending?.(false);
@@ -84,7 +86,7 @@ export function QuickTaskComposer(props: QuickTaskComposerProps) {
       </div>
       {naming && <Input code aria-label="Files or folders" placeholder="Relative paths, separated by commas" value={hints} readOnly={busy} onChange={(event) => setHints(event.target.value)} />}
       {warning !== null && <p role="status" className="text-xs text-warning">{warning}</p>}
-      {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" surface={error} />}
     </form>
   );
 }

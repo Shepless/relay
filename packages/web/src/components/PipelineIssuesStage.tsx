@@ -15,6 +15,7 @@ import { OwnerSurface } from './relay/OwnerSurface';
 import { ghHint, useHostTools } from './host-tools';
 import { useDraft, useRemote } from './SettingsPanel';
 import { SettingRow } from './settings/SettingRow';
+import { saveNotice } from './settings/SaveBar';
 import { useReportSection, type ReportSection } from './settings/useSaveSections';
 
 type Items = RpcOutput<'external.items'>;
@@ -204,7 +205,7 @@ function IssueFilters({ settings, save, report }: { readonly settings: GithubSet
     const { state, mine, text } = settings.githubIssueFilter;
     // empty boxes drop their part of the saved search; the other parts are kept as they were
     const ok = await save({ githubIssueFilter: { ...(state === undefined ? {} : { state }), ...(mine === undefined ? {} : { mine }), ...(text === undefined ? {} : { text }), ...(label.trim() === '' ? {} : { label: label.trim() }), ...(milestone.trim() === '' ? {} : { milestone: milestone.trim() }) } });
-    return ok ? null : 'The issue filters were not saved.';
+    return ok ? null : saveNotice('The issue filters were not saved.');
   };
   useReportSection(report, 'Issue filters', dirty, false, apply, () => { setLabel(settings.githubIssueFilter.label ?? ''); setMilestone(settings.githubIssueFilter.milestone ?? ''); });
   return (

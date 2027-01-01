@@ -1,6 +1,7 @@
-import { ENGINEERING_LIMITS, subsystemOwners, type SubsystemOwner } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { ENGINEERING_LIMITS, subsystemOwners, type SubsystemOwner, type RenderedSurface } from '@relay-v3/contract';
 import { useState } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface, ownProblem } from '../transport/error';
 import { RpcFailure } from '../transport/rpc';
 import { ConfirmModal } from '../ui/modal';
 import { Button } from './relay/Button';
@@ -50,17 +51,17 @@ function Sites({ first, load }: { first?: Page; load: (cursor?: string) => Promi
   const [page, setPage] = useState(first);
   const [offset, setOffset] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<RenderedSurface | null>(null);
   async function read(cursor?: string) {
     setBusy(true);
-    setError('');
+    setError(null);
     try {
       const next = await load(cursor);
-      if (cursor && page?.snapshot !== next.snapshot) throw new Error('Locations changed');
+      if (cursor && page?.snapshot !== next.snapshot) throw ownProblem('Locations changed');
       setOffset(cursor && page ? offset + page.sites.length : 0);
       setPage(next);
     } catch (failure) {
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     } finally {
       setBusy(false);
     }
@@ -72,7 +73,7 @@ function Sites({ first, load }: { first?: Page; load: (cursor?: string) => Promi
         {site.path}:{site.line}:{site.column} · {site.pattern}
       </code>)}
     </>}
-    {error && <p role="alert">{error}</p>}
+    {error && <OwnerSurface variant="inline" surface={error} />}
     {!page || error ? <Button loading={busy} onClick={() => read()}>{error ? 'Try again' : 'Show outside uses'}</Button>
       : <div className="flex gap-2">
         {offset > 0 && <Button loading={busy} onClick={() => {
@@ -155,7 +156,7 @@ export function OwnerEditSheet({ initial, draft, note, saved, disabled, onStage,
   const [conflict, setConflict] = useState(false);
   const [preview, setPreview] = useState<Preview>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const [confirm, setConfirm] = useState(false);
   const changed = basis.rev !== saved.rev || basis.base !== saved.base;
   const stale = changed || conflict;
@@ -168,7 +169,7 @@ export function OwnerEditSheet({ initial, draft, note, saved, disabled, onStage,
     setConfirm(false);
     if (locked || (!remove && (invalid || missing.length))) return;
     setBusy(true);
-    setError('');
+    setError(null);
     try {
       if (remove) proposal.rows.splice(index, 1);
       if (staging) onStage(proposal);
@@ -180,7 +181,7 @@ export function OwnerEditSheet({ initial, draft, note, saved, disabled, onStage,
     } catch (failure) {
       setPreview(undefined);
       if (isConflict(failure)) setConflict(true);
-      else setError(messageOf(failure));
+      else setError(describeSurface(failure));
     } finally {
       setBusy(false);
     }
@@ -221,7 +222,7 @@ export function OwnerEditSheet({ initial, draft, note, saved, disabled, onStage,
             onStage({ expectedRev: saved.rev, base: saved.base, rows: draft.rows });
             setBasis({ ...draft, rev: saved.rev, base: saved.base });
           } else setBasis(saved);
-          setError('');
+          setError(null);
           setConflict(false);
           setPreview(undefined);
         }}>Use latest list with my edits</Button>}
@@ -260,7 +261,7 @@ export function OwnerEditSheet({ initial, draft, note, saved, disabled, onStage,
         {!row?.job.trim() || !row.paths.length || !row.protectedPatterns.length ? 'Enter a job, at least one path and a protected pattern.'
           : invalid}
       </p>}
-      {error && <p role="alert">{error}</p>}
+      {error && <OwnerSurface variant="inline" surface={error} />}
     </>;
   }
 

@@ -19,7 +19,7 @@ const GHOST_FIELD = 'border-0 bg-transparent px-1 focus-visible:ring-0 pointer-c
 
 interface InputProps extends Omit<ComponentProps<'input'>, 'size'> {
   readonly icon?: IconName;
-  /** Red outline. Pair with Field's error text. */
+  /** Red outline. Pair with Field's validation text. */
   readonly invalid?: boolean;
   /** md 32, sm 28 (Toolbar); both are 36 on touch. */
   readonly size?: 'sm' | 'md';
@@ -162,18 +162,18 @@ interface FieldProps {
   readonly label: string;
   /** Helper line under the control. */
   readonly hint?: string;
-  /** Replaces the hint, in red. Shown after blur or submit. */
-  readonly error?: string;
+  /** What is wrong with the typed value, in red in place of the hint. A failed call goes to `OwnerSurface` instead. */
+  readonly validation?: string;
   readonly children: ReactNode;
 }
 
-export function Field({ label, hint, error, children }: FieldProps) {
-  const note = error ?? hint;
+export function Field({ label, hint, validation, children }: FieldProps) {
+  const note = validation ?? hint;
   return (
     <label className="flex min-w-0 flex-col gap-1.5">
       <span className="small font-medium text-muted-foreground">{label}</span>
       {children}
-      {note ? <span className={cn('small', error ? 'text-destructive' : 'text-muted-foreground')}>{note}</span> : null}
+      {note ? <span className={cn('small', validation ? 'text-destructive' : 'text-muted-foreground')}>{note}</span> : null}
     </label>
   );
 }

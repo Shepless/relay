@@ -1,4 +1,6 @@
-import type { SessionId } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { describeSurface, ownProblem } from '../transport/error';
+import type { SessionId, RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
 import type { RelaySocket } from '../transport/ws';
 import { cn } from '../ui/cn';
@@ -128,7 +130,7 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
   // an edit is always a message, so `/` is plain text in it
   const commandSource = editing === null ? slash : undefined;
   // why the command typed cannot run, until the text changes
-  const [commandError, setCommandError] = useState<string | null>(null);
+  const [commandError, setCommandError] = useState<RenderedSurface | null>(null);
   const caret = useCaret(text);
   const mentions = useMentions(text, mentionSource, caret);
   const commands = useSlashMenu(commandSource, text, caret.at, running);
@@ -291,7 +293,7 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
     const message = snapshotText.trim();
     const command = commandSource === undefined || hasChips ? null : readSlash(message, running);
     if (command !== null && !command.ok) {
-      setCommandError(command.error);
+      setCommandError(describeSurface(ownProblem(command.error)));
       return;
     }
     const snapshotMentions = mentions.picked;
@@ -514,7 +516,7 @@ function SendControls({ touch, running, hasMessage, canSend, onSubmit, onStop }:
 interface ComposerFooterProps {
   readonly locked: boolean | undefined;
   /** Why the command typed cannot run. */
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
   readonly text: string;
   /** The `/` commands are on. */
   readonly commands: boolean;
@@ -526,13 +528,7 @@ interface ComposerFooterProps {
 /** Under the box, one line: why the command typed cannot run, else its argument hint, else the keys. */
 function ComposerFooter({ locked, error, text, commands, running, provider, canSteer }: ComposerFooterProps) {
   if (locked) return <p className="caption px-1 text-muted-foreground">You can type now and send once the new chat opens.</p>;
-  if (error !== null) {
-    return (
-      <p role="alert" className="caption px-1 text-destructive">
-        {error}
-      </p>
-    );
-  }
+  if (error !== null) return <OwnerSurface variant="inline" prefix="Command not sent" surface={error} />;
   const hint = commands ? slashHint(text) : null;
   if (hint !== null) return <SlashHint hint={hint} />;
   return <ComposerHint running={running} provider={provider} canSteer={canSteer} commands={commands} />;

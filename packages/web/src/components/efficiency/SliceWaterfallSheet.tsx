@@ -374,7 +374,7 @@ function SliceBody({ read, runId, onChooseRun, onTranscript, embedded }: {
 }) {
   if (read.error !== null) {
     return (
-      <OwnerSurface prefix="Couldn't read this slice" failure={read.error} onRetry={read.retry} />
+      <OwnerSurface prefix="Couldn't read this slice" surface={read.error} onRetry={read.retry} />
     );
   }
   if (read.value === null) return <WaterfallSkeleton embedded={embedded} />;

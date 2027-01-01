@@ -61,8 +61,8 @@ test('Reconnect starts a fresh subscription after the server ends the stream', (
   const wire = show(agent);
   wire.end();
   const alert = document.querySelector('[role="alert"]');
-  expect(alert?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
-  act(() => alert!.querySelector('button')!.click());
+  expect(alert?.textContent).toContain('Something went wrong on Relay’s side.');
+  act(() => Array.from(document.querySelectorAll('button')).find((each) => each.textContent === 'Reconnect')!.click());
   expect(new Set(wire.subscriptions).size).toBe(2);
   expect(document.querySelector('[role="alert"]')).toBeNull();
 });

@@ -227,11 +227,11 @@ test('Clean up… opens the clean-up sheet, and a finished clean-up reads the fi
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(screen.calls('files.list').length).toBe(listed + 1);
 });
-test('a failed read says why and Retry reads again; no files says so and leaves nothing to clean up', async () => {
+test('a failed read says why and Try again reads again; no files says so and leaves nothing to clean up', async () => {
   const screen = renderDocuments();
   await screen.fail('files.list', 'The engine did not answer');
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("Something went wrong on Relay’s side.");
-  click('Retry');
+  click('Try again');
   await screen.answer('files.list', { files: [], retentionDays: null });
   expect(screen.calls('files.list')).toHaveLength(2);
   expect(button('Clean up…').disabled).toBe(true);
@@ -249,7 +249,7 @@ test('Upload queues overlapping batches sequentially, reloads only when at least
   // All-failed batch reports the failure without triggering a wasted files.list reload.
   vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: false, status: 413, statusText: 'Too Large', text: () => Promise.resolve('too big') })));
   await pick([new File(['x'], 'big.bin')]);
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain("1 of 1 couldn't be uploaded. big.bin: This page is out of date. Relay couldn’t understand what this page sent.");
+  expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/1 of 1 couldn't be uploaded\..*big\.bin: This page is out of date\. Relay couldn’t understand what this page sent\./);
   expect(screen.calls('files.list')).toHaveLength(2);
   // Overlapping batches serialize rather than running concurrently or clearing status mid-upload.
   const gates: (() => void)[] = [];
@@ -316,7 +316,7 @@ test('a single file attaches and deletes from its row, and an unattached file is
   click('Delete notes.pdf');
   clickIn('Delete');
   await screen.fail('files.delete', 'Busy');
-  expect(dialog().textContent).toContain('Delete failed: Relay couldn’t do that. Something went wrong on Relay’s side.'); // the dialog stays open on a failure
+  expect(dialog().textContent).toMatch(/Delete failed.*Something went wrong on Relay’s side\./); // the dialog stays open on a failure
   clickIn('Cancel');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });

@@ -1,7 +1,7 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import type { RpcOutput, RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { navigate, projectHref } from '../../layouts/nav';
-import { messageOf } from '../../transport/error';
+import { describeSurface, messageOf, ownProblem } from '../../transport/error';
 import { useLastReady, useTransport, useView } from '../../transport/react';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { Button, IconButton } from '../relay/Button';
@@ -60,17 +60,17 @@ function usePulls(projectId: string) {
 function useOwn(projectId: string, owned: (prNumber: number, ownership: Row['ownership']) => void) {
   const socket = useTransport();
   const [busy, setBusy] = useState<number | null>(null);
-  const [errors, setErrors] = useState<ReadonlyMap<number, string>>(new Map());
+  const [errors, setErrors] = useState<ReadonlyMap<number, RenderedSurface>>(new Map());
   const own = (prNumber: number) => {
     if (busy !== null) return;
     setBusy(prNumber);
-    const fail = (why: string) => setErrors((now) => new Map(now).set(prNumber, `Couldn't own #${prNumber}. ${why}`));
+    const fail = (failure: unknown) => setErrors((now) => new Map(now).set(prNumber, describeSurface(failure)));
     socket.call('external.items', { op: 'own', prNumber }, projectId).then(
       (answer: Items) => {
         if (answer.op === 'owned') { setErrors((now) => { const next = new Map(now); next.delete(prNumber); return next; }); owned(prNumber, answer.ownership); }
-        else fail(answer.op === 'fault' ? answer.fault.message : 'Try again.');
+        else fail(ownProblem(answer.op === 'fault' ? answer.fault.message : 'Try again.'));
       },
-      (failure: unknown) => fail(messageOf(failure)),
+      fail,
     ).finally(() => setBusy(null));
   };
   return { busy, errors, own };

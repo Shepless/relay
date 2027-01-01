@@ -785,7 +785,7 @@ function Feedback({ calls }: { readonly calls: Calls }) {
           draft={{ value: calls.draft, onChange: calls.setDraft }} onCancel={() => calls.setDraft(null)}
           onSend={(note) => calls.decide('notYet', note)} />
       )}
-      {calls.error !== null && !calls.image && calls.action !== 'version' && <OwnerSurface variant="inline" failure={calls.error} />}
+      {calls.error !== null && !calls.image && calls.action !== 'version' && <OwnerSurface variant="inline" surface={calls.error} />}
     </>
   );
 }

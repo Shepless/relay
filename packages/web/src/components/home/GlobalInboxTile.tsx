@@ -1,3 +1,4 @@
+import { describeSurface } from '../../transport/error';
 import type { SliceId } from '@relay-v3/contract';
 import { SliceSlideOver } from '../SliceSlideOver';
 import { useMemo, useState } from 'react';
@@ -82,7 +83,7 @@ export function GlobalInboxPanel({ projects, source: { entry, retry, inbox, all 
         uncarried={model.more.reduce((total, { count }) => total + count, 0)}
         actions={actions}
         loading={all === null}
-        error={entry.status === 'error' ? entry.message : null}
+        error={entry.status === 'error' ? describeSurface(entry.failure) : null}
         onRetry={retry}
         older={(view) => <Elsewhere view={view} model={model} scope={scope} openDestination={actions.openDestination} />}
       />

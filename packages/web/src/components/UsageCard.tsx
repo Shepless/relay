@@ -1,5 +1,6 @@
-import { messageOf } from '../transport/error';
-import { effectiveUsagePercent, quotaWindowsFor, type Subscription } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { describeSurface } from '../transport/error';
+import { effectiveUsagePercent, quotaWindowsFor, type Subscription, type RenderedSurface } from '@relay-v3/contract';
 import { useState } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { CardAction } from './BtwCard';
@@ -25,13 +26,13 @@ export function UsageCard({ threadUsage, onOpenUsage, onDismiss }: { readonly th
   const socket = useTransport();
   const subscriptions = useLastReady(useView(SUBSCRIPTIONS))?.subscriptions ?? null;
   const [refreshing, setRefreshing] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<RenderedSurface | null>(null);
   const refresh = () => {
     setRefreshing(true);
     setFailure(null);
     socket
       .call('global.subscriptions.change', { op: 'refreshUsage', force: true })
-      .catch((error: unknown) => setFailure(messageOf(error)))
+      .catch((error: unknown) => setFailure(describeSurface(error)))
       .finally(() => setRefreshing(false));
   };
   const now = Date.now();
@@ -62,7 +63,7 @@ export function UsageCard({ threadUsage, onOpenUsage, onDismiss }: { readonly th
       >
         <div className="flex min-w-0 items-start gap-3 px-4 py-3">
           <div className="small flex min-w-0 flex-1 flex-col gap-3">
-            {failure !== null && <p role="alert" className="caption text-destructive">{failure}</p>}
+            {failure !== null && <OwnerSurface variant="inline" prefix="Usage not refreshed" surface={failure} />}
             {threadUsage !== undefined && threadUsage.totalTurns > 0 && <ThisThread usage={threadUsage} />}
             <Heading>Plan quota</Heading>
             {subscriptions === null ? (
@@ -119,7 +120,7 @@ function HostBurn({ onOpenUsage }: { readonly onOpenUsage: () => void }) {
         <SegmentedControl size="sm" aria-label="Burn range" items={BURN_RANGES} value={String(days)} onValueChange={(value) => setDays(value === '7' ? 7 : 30)} />
       </div>
       {error !== null ? (
-        <p role="alert" className="caption text-destructive">{error}</p>
+        <OwnerSurface variant="inline" prefix="Couldn’t read usage" surface={error} />
       ) : summary === null || totals === undefined ? (
         <p className="caption text-muted-foreground">Loading…</p>
       ) : (

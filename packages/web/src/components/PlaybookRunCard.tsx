@@ -150,11 +150,12 @@ function OpenAgent({ onOpen }: { readonly onOpen: () => void }) {
   return <Button size="sm" variant="ghost" onClick={onOpen}>Open agent →</Button>;
 }
 
-export function RunFailure({ run, title, projectId, onRunAgain, scheduled = false }: {
+export function RunFailure({ run, title, projectId, onRunAgain, disabled = false, scheduled = false }: {
   run: Pick<PlaybookRun, 'error' | 'steps' | 'cause'>;
   title: string;
   projectId: string | undefined;
   onRunAgain: (() => unknown) | undefined;
+  disabled?: boolean;
   scheduled?: boolean;
 }) {
   const { sentence, details, highlights } = parseSurfaceDetails(run.error ?? '');
@@ -168,6 +169,7 @@ export function RunFailure({ run, title, projectId, onRunAgain, scheduled = fals
       params: { trigger: title, playbook: title, ...(failed && { step: stepLabel(failed.name) }), ...(cause && { cause }) },
       highlights, detail,
     }}
+    actionsDisabled={disabled}
     onRunAgain={onRunAgain}
   />;
 }
@@ -453,8 +455,9 @@ export function GateControl({
       />
       <OwnerSurface variant="inline"
         surface={approvalSurface(redoStep !== null)}
-        onApprove={busy ? undefined : () => answer(true)}
-        onRequestChanges={busy ? undefined : redo}
+        actionsDisabled={busy}
+        onApprove={() => answer(true)}
+        onRequestChanges={redo}
       />
       <CardActions>
         <Button variant="ghost" className="text-destructive" size="sm" icon="square" disabled={busy} onClick={() => answer(false)}>

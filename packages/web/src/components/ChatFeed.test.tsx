@@ -395,6 +395,7 @@ test("inline cards open the slice slide-over, keep a decision block settled, and
   expect(releases).toHaveLength(1);
   actions.release.mockRejectedValueOnce(new Error('merge queue busy'));
   await click(releases[0] ?? null);
+  await click(byText('Technical details'));
   expect(document.body.textContent).toContain('merge queue busy');
   await click(byText('Release'));
   expect(actions.release).toHaveBeenCalledTimes(2);

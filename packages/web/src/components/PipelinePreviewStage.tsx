@@ -1,9 +1,10 @@
 // Delivery → Preview: how the project's app runs for you to try. Reads the live `preview` view and saves the
 // choice as a `PreviewConfig` through `preview.configure` (typed fields via the tab's Save bar); the running state sits in the header.
-import type { PreviewConfig, RpcOutput } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import type { PreviewConfig, RpcOutput, RenderedSurface } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { RpcFailure } from '../transport/rpc';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { ConnectionStatus } from './McpCard';
@@ -110,11 +111,11 @@ function PreviewStageBody({ projectId, report, onRetry }: { readonly projectId: 
   return <PreviewForm projectId={projectId} preview={preview} report={report} />;
 }
 
-/** Saves the preview config; resolves to a plain sentence on failure. A restart that fails after the settings were stored still counts as saved. */
+/** Saves the preview config; resolves to what the Save bar shows on failure. A restart that fails after the settings were stored still counts as saved. */
 function usePreviewSave(projectId: string, next: PreviewConfig | null, startNew: boolean, onStored: (config: PreviewConfig) => void) {
   const socket = useTransport();
-  const [error, setError] = useState<string | null>(null);
-  const save = async (): Promise<string | null> => {
+  const [error, setError] = useState<RenderedSurface | null>(null);
+  const save = async (): Promise<RenderedSurface | null> => {
     if (next === null) return null;
     setError(null);
     try {
@@ -122,12 +123,12 @@ function usePreviewSave(projectId: string, next: PreviewConfig | null, startNew:
       onStored(next);
       return null;
     } catch (failure: unknown) {
-      const message = messageOf(failure);
+      const surface = describeSurface(failure);
       // the settings are saved before the restart, so a failed restart is not a failed save
       const restartOnly = failure instanceof RpcFailure && failure.problem?.reason === 'preview_restart_failed';
       if (restartOnly) onStored(next);
-      setError(restartOnly ? message : `Not saved: ${message}`);
-      return restartOnly ? null : 'The preview was not saved.';
+      setError(restartOnly ? surface : null);
+      return restartOnly ? null : surface;
     }
   };
   return { error, save };
@@ -159,7 +160,7 @@ function PreviewForm({ projectId, preview, report }: { readonly projectId: strin
         </SettingRow>
       )}
       <PreviewLink projectId={projectId} url={saved === null ? null : preview.url} />
-      {error !== null && <p role="alert" className="small border-t border-edge py-2.5 text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" className="my-2.5" surface={error} />}
     </SettingGroup>
   );
 }

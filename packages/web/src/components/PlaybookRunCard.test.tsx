@@ -185,9 +185,11 @@ test('a failed step stays visible with logs tucked away and routing recovery whe
   expect(alert()).toContain('Investigate stopped on Review changes');
   expect(alert()).toContain('Ask Lead to fix');
   expect(alert()).not.toContain('internal log');
-  await render([notice('failed', steps, 'Stopped', 'owner', undefined, 'routing')]);
+  const runAgain = vi.fn<NonNullable<PlaybookActions['runAgain']>>();
+  await render([notice('failed', steps, 'Stopped', 'owner', undefined, 'routing')], { stop: vi.fn(), resolveGate: vi.fn(), openStep: vi.fn(), runAgain });
   expect(alert()).toContain('Open Subscriptions');
-  expect(alert()).toContain('Run again');
+  await act(async () => Array.from(document.querySelectorAll('button')).find((each) => each.textContent === 'Run again')!.click());
+  expect(runAgain).toHaveBeenCalledWith(expect.objectContaining({ runId: RUN }));
 });
 
 test('command logs cannot select account recovery, but a rejected model can', async () => {

@@ -1,4 +1,4 @@
-import { isId, effectiveUsagePercent, isValidRunnerId, quotaWindowsFor, type RpcOutput, type SessionId, type StreamDelta, type Subscription } from '@relay-v3/contract';
+import { isId, effectiveUsagePercent, isValidRunnerId, quotaWindowsFor, type RpcOutput, type SessionId, type StreamDelta, type Subscription, type RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { mayChange, opensExchange } from '../transport/chat-resume';
@@ -15,7 +15,7 @@ import type { FeedHistory, FeedReads } from './ChatFeed';
 import type { HandoverReference } from './LeadHandoverCard';
 import type { ContextUse, ThreadUsage } from './ContextMeter';
 import { sameRoute, STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
-import { messageOf } from '../transport/error';
+import { describeSurface, ownProblem } from '../transport/error';
 
 /** An owner message waiting while Lead replies, out of the feed until it is taken. */
 export type QueuedMessage = RpcOutput<'chat.queue'>['queued'][number];
@@ -49,7 +49,7 @@ interface ChatStream extends ReturnType<typeof liveState> {
   readonly loadingOlder: boolean;
   readonly loadingNewer: boolean;
   /** Why the last page of older or newer items could not be read, until one is. */
-  readonly pageError: string | null;
+  readonly pageError: RenderedSurface | null;
 }
 
 /** What a feed pages a chat with, and a search jump: the items around a match loaded in place of the window. */
@@ -117,6 +117,10 @@ const opening = (tail: ChatTail | undefined): ChatStream =>
   tail === undefined ? START : { ...START, items: tail.items, turns: turnsOf(tail.turnMeta), hasMoreBefore: tail.hasMoreBefore, caughtUp: true, ...liveState(tail) };
 
 /** `now` emptied for a stream that opens on the chat's own tail: what was kept is replaced by it, never joined to it. */
+/** Why the thread stopped or a page of it could not be read; null while it is well. */
+export const streamFailure = ({ ended, pageError }: Pick<ChatStream, 'ended' | 'pageError'>): RenderedSurface | null =>
+  (ended === null ? pageError : describeSurface(ownProblem(ended)));
+
 const reopened = (now: ChatStream): ChatStream => ({ ...opening(undefined), queued: now.queued, caughtUp: now.caughtUp, ended: now.ended });
 
 /** The turns shown with each delta's `turnMeta` laid over them, by turn id; unchanged (the same map) when none carries any. */
@@ -325,7 +329,7 @@ export function useChatItems(socket: RelaySocket, projectId: string, sessionId: 
       };
       socket.call('chat.transcript', { sessionId, ...input, limit: PAGE_ITEMS }, projectId).then(
         (read) => land((was) => ({ ...put(was, read), [loading]: false })),
-        (failure: unknown) => land((was) => ({ ...was, [loading]: false, pageError: messageOf(failure) })),
+        (failure: unknown) => land((was) => ({ ...was, [loading]: false, pageError: describeSurface(failure) })),
       );
     },
     [socket, projectId, sessionId, update],
@@ -402,7 +406,7 @@ export function feedReads(socket: RelaySocket, projectId: string, sessionId: Ses
     filesExist: async (paths) => (await socket.call('chat.files', { op: 'exists', paths: [...paths] }, projectId)).files.map((file) => file.path),
     loadSlicePlan: async (sliceId) => (await socket.call('roadmap.item', { target: 'slice', sliceId }, projectId)).plan,
     loadItemBlob: async (itemId) => {
-      if (sessionId === null) throw new Error('This chat has not started yet');
+      if (sessionId === null) throw ownProblem('This chat has not started yet');
       return (await socket.call('chat.itemBlob', { sessionId, itemId }, projectId)).text;
     },
   };
@@ -417,7 +421,7 @@ export function handoverReference(socket: RelaySocket, projectId: string, sessio
   const load = async () => {
     const { items = [] } = await socket.call('chat.transcript', { sessionId, around: 1, limit: 2 }, projectId);
     const brief = items.find((item) => item.id === incoming.itemId);
-    if (brief?.kind !== 'lead_handover') throw new Error('The handover brief was not found');
+    if (brief?.kind !== 'lead_handover') throw ownProblem('The handover brief was not found');
     return brief.text ?? feedReads(socket, projectId, sessionId).loadItemBlob(brief.id);
   };
   return { ...incoming, load };
@@ -645,7 +649,7 @@ export function useLeadRoute(
   }, [opened, read]);
   const change = (next: LeadRoute) => {
     if (!known) {
-      fail(new Error("This chat's model has not loaded yet: pick again in a moment"));
+      fail(ownProblem("This chat's model has not loaded yet: pick again in a moment"));
       return;
     }
     const request = ++latest.current;

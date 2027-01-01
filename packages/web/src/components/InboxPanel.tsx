@@ -1,4 +1,4 @@
-import type { RpcFailure } from '../transport/rpc';
+import type { RenderedSurface } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
 import { moveKey, useReportedRows, type InboxActions, type InboxMove } from './inbox-actions';
 import { InboxList, InboxRow, type InboxRowData, type InboxRowState } from './InboxRow';
@@ -22,7 +22,7 @@ interface InboxPanelProps extends InboxLists {
   /** Nothing has been read yet. */
   readonly loading?: boolean;
   /** Why the lists are no longer kept up to date; what was read stays listed. */
-  readonly error?: RpcFailure | string | null;
+  readonly error?: RenderedSurface | null;
   readonly onRetry?: () => void;
   /** What leads on to older items under one view. */
   readonly older?: (view: InboxView) => ReactNode;
@@ -88,7 +88,7 @@ export function InboxPanel({ actions, loading = false, error = null, onRetry, ol
         {beside}
       </div>
       {actions.error !== null && <OwnerSurface variant="inline" surface={actions.error} />}
-      {error !== null && <OwnerSurface variant="banner" prefix={loading ? 'Couldn’t load the Inbox' : 'The Inbox may be out of date'} failure={error} onRetry={onRetry} />}
+      {error !== null && <OwnerSurface variant="banner" prefix={loading ? 'Couldn’t load the Inbox' : 'The Inbox may be out of date'} surface={error} onRetry={onRetry} />}
       {content()}
     </div>
   );

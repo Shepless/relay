@@ -100,9 +100,9 @@ interface ReleaseDetailBodyProps {
   readonly embedded?: boolean;
 }
 
-function ReleaseImageError({ failure, padded }: { readonly failure: string | null; readonly padded: boolean }) {
-  if (failure === null) return null;
-  return <OwnerSurface variant="inline" prefix="Image update failed" failure={failure} className={cn(padded && 'px-4 pt-3')} />;
+function ReleaseImageError({ surface, padded }: { readonly surface: RenderedSurface | null; readonly padded: boolean }) {
+  if (surface === null) return null;
+  return <OwnerSurface variant="inline" prefix="Image update failed" surface={surface} className={cn(padded && 'px-4 pt-3')} />;
 }
 
 const RELEASE_TAB_ORDER = ['overview', 'slices', 'changes'] as const;
@@ -124,7 +124,7 @@ export function ReleaseDetailBody(props: ReleaseDetailBodyProps) {
       >
         {slicesTab ? <ReleaseSlices {...props} embedded={embedded} onOpenSlice={setOpenSliceId} /> : null}
         {tab === 'overview' && <Overview {...props} />}
-        <ReleaseImageError failure={images.error} padded={!embedded && slicesTab} />
+        <ReleaseImageError surface={images.error} padded={!embedded && slicesTab} />
         {tab === 'changes' && <ReleaseChangesTab projectId={projectId} releaseId={release.releaseId} />}
       </TabViewport>
       <SliceSlideOver

@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { pageRoot, unmountPages } from '../../transport/fake-wire';
-import { SaveBar } from './SaveBar';
+import { SaveBar, saveNotice } from './SaveBar';
 
 afterEach(unmountPages);
 
@@ -21,7 +21,7 @@ test('lists unsaved sections and fires Save and Discard', () => {
 
 test('Save is off while invalid or saving, Discard is off while saving, and errors show inline', () => {
   const noop = () => undefined;
-  act(() => pageRoot().render(<SaveBar sections={['Checks']} invalid error="Fix the highlighted field" onSave={noop} onDiscard={noop} />));
+  act(() => pageRoot().render(<SaveBar sections={['Checks']} invalid error={saveNotice('Fix the highlighted field')} onSave={noop} onDiscard={noop} />));
   expect(document.querySelector('[role="region"]')?.getAttribute('aria-label')).toBe('Changes not saved');
   expect(document.body.textContent).toContain('Fix the highlighted field');
   expect((button('Save') as HTMLButtonElement).disabled).toBe(true);

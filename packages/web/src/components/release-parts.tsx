@@ -1,10 +1,10 @@
-import { parseSurfaceDetails, renderSurface } from '@relay-v3/contract';
+import { parseSurfaceDetails, renderSurface, type RenderedSurface } from '@relay-v3/contract';
 import type { RpcOutput } from '@relay-v3/contract';
 import { useState, type ComponentProps } from 'react';
 import { OwnerSurface } from './relay/OwnerSurface';
 import { Button } from './relay/Button';
 import { Textarea } from '../ui/textarea';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import type { S1StepTrack } from './StepTrack';
 import { stepLabel } from './roadmap-card-model';
 import { elapsed, useNow } from './SliceStepTrack';
@@ -126,7 +126,7 @@ export function ReleaseNotices({ release }: { readonly release: Release }) {
 
 export interface ReleaseActionState {
   readonly busy: boolean;
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
 }
 
 export async function runReleaseAction(call: () => Promise<unknown>, update: (state: ReleaseActionState) => void) {
@@ -135,7 +135,7 @@ export async function runReleaseAction(call: () => Promise<unknown>, update: (st
     await call();
     update({ busy: false, error: null });
   } catch (failure) {
-    update({ busy: false, error: messageOf(failure) });
+    update({ busy: false, error: describeSurface(failure) });
   }
 }
 

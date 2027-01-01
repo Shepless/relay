@@ -1,3 +1,5 @@
+import type { RenderedSurface } from '@relay-v3/contract';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { followLink } from '../../layouts/nav';
 import { Button } from '../relay/Button';
 import { FlatListRow } from '../relay/Panel';
@@ -12,11 +14,11 @@ interface RowProps {
   readonly names: PullNames;
   readonly owning: boolean;
   /** Set when the last Own on this row failed. */
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
   readonly onOwn: (prNumber: number) => void;
 }
 
-function OwnColumn({ state, row, alertsOn, owning, error, onOwn }: { readonly state: PullOwnState; readonly row: Row; readonly alertsOn: boolean; readonly owning: boolean; readonly error: string | null; readonly onOwn: (prNumber: number) => void }) {
+function OwnColumn({ state, row, alertsOn, owning, error, onOwn }: { readonly state: PullOwnState; readonly row: Row; readonly alertsOn: boolean; readonly owning: boolean; readonly error: RenderedSurface | null; readonly onOwn: (prNumber: number) => void }) {
   if (state.kind === 'own') {
     return (
       <Button
@@ -40,7 +42,7 @@ function OwnColumn({ state, row, alertsOn, owning, error, onOwn }: { readonly st
 export function PullRow({ pointer, row, alertsOn, names, owning, error, onOwn }: RowProps) {
   const state = pullOwnState(row, alertsOn, names);
   const ownership = <OwnColumn state={state} row={row} alertsOn={alertsOn} owning={owning} error={error} onOwn={onOwn} />;
-  const failure = error && <p id={`pull-error-${row.number}`} role="alert" className="col-start-2 mt-1.5 text-xs break-words text-destructive md:col-span-2">{error}</p>;
+  const failure = error && <div id={`pull-error-${row.number}`} className="col-start-2 mt-1.5 min-w-0 md:col-span-2"><OwnerSurface variant="inline" prefix={`Couldn't own #${row.number}`} surface={error} /></div>;
   if (pointer) return (
     <FlatListRow className="flex min-w-0 flex-wrap items-center gap-2 px-4 text-sm tabular-nums">
       <a className="touch-target flex min-w-0 flex-1 items-center hover:underline" href={pointer.href} onClick={followLink}>

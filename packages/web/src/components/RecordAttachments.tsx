@@ -50,7 +50,7 @@ type RecordList = ReturnType<typeof useRecordList>;
 type EditableLineProps = {
   readonly projectId: string;
   readonly attachments: readonly ShownAttachment[];
-  readonly onError: (message: string) => void;
+  readonly onError: (error: RenderedSurface) => void;
   readonly variant: 'slice' | 'milestone';
   readonly target: AttachTarget;
   readonly targetLabel?: string | undefined;

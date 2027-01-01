@@ -96,7 +96,7 @@ test('General opens on Appearance alone, as grey bars until the settings are rea
   expect(document.documentElement.dataset['accent']).toBe('rose');
   expect(screen.calls('global.settings.set')).toEqual([{ changes: { theme: 'pitch' } }, { changes: { accent: 'rose' } }]);
   await screen.fail('global.settings.set', 'disk full');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
 });
 test('General says why the settings could not be read and reads them again on Retry', async () => {
   const screen = renderSettings();

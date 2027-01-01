@@ -1,4 +1,4 @@
-import { effectiveUsagePercent, quotaWindowsFor, type QuotaWindow, type Subscription } from '@relay-v3/contract';
+import { effectiveUsagePercent, quotaWindowsFor, type QuotaWindow, type Subscription, type RenderedSurface } from '@relay-v3/contract';
 import { openSettings } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
 import { formatQuotaWindow, resetNote } from '../format-tokens';
@@ -15,7 +15,7 @@ const openSubscriptions = () => openSettings('subscriptions');
 interface SubscriptionsTileProps {
   readonly subscriptions: readonly Subscription[] | undefined;
   /** Why the list could not be read, while there is none to show. */
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
 }
 
 export function SubscriptionsTile({ subscriptions, error }: SubscriptionsTileProps) {
@@ -24,7 +24,7 @@ export function SubscriptionsTile({ subscriptions, error }: SubscriptionsTilePro
     <HomeTile title="Subscriptions" count={subscriptions?.length} actions={<TileLink onClick={openSubscriptions}>Manage</TileLink>}>
       {subscriptions === undefined ? (
         error === null ? <SubscriptionsSkeleton /> : (
-          <OwnerSurface variant="inline" failure={error} />
+          <OwnerSurface variant="inline" surface={error} />
         )
       ) : subscriptions.length === 0 ? (
         <span className="text-[13px] text-muted-foreground">No subscriptions configured</span>

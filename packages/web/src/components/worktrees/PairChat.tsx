@@ -1,6 +1,6 @@
 import type { RenderedSurface, SessionId } from '@relay-v3/contract';
 import { useCallback, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { describeSurface } from '../../transport/error';
+import { describeSurface, ownProblem } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { uploadFile } from '../../transport/uploads';
 import { ChatFeed, type ChatActions, type FeedJump } from '../ChatFeed';
@@ -29,8 +29,8 @@ export function PairChat({ projectId, sessionId, locked, reply, stream }: PairCh
     ...reads,
     upload: (file) => uploadFile(projectId, file),
     answer: (answers, cardIds) => socket.call('chat.send', { kind: 'answer', sessionId, answers: { ...answers }, ...(cardIds === undefined ? {} : { cardIds }) }, projectId),
-    release: () => Promise.reject(new Error('Releases are made from Releases')),
-    move: () => Promise.reject(new Error('The tool is fixed for a worktree')),
+    release: () => Promise.reject(ownProblem('Releases are made from Releases')),
+    move: () => Promise.reject(ownProblem('The tool is fixed for a worktree')),
   }), [socket, projectId, sessionId, reads]);
   const [jump, setJump] = useState<FeedJump | null>(null);
   const [jumpError, setJumpError] = useState<RenderedSurface | null>(null);

@@ -20,7 +20,7 @@ import { Text } from '../components/relay/Layout';
 import { useDraft, useRemote } from '../components/SettingsPanel';
 import { OwnerSurface } from '../components/relay/OwnerSurface';
 import { ProjectSetupTab } from '../components/settings/ProjectSetupTab';
-import { SaveBar, saveNotice } from '../components/settings/SaveBar';
+import { SaveBar } from '../components/settings/SaveBar';
 import { SettingGroup } from '../components/settings/SettingGroup';
 import { SettingRow } from '../components/settings/SettingRow';
 import { useReportSection, useSaveSections, type ReportSection } from '../components/settings/useSaveSections';
@@ -30,7 +30,7 @@ import { RpcFailure } from '../transport/rpc';
 import { useStore } from '../transport/store';
 import { ConfirmModal } from '../ui/modal';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
-import { describeSurface, messageOf, rawTextOf } from '../transport/error';
+import { describeSurface, ownProblem, rawTextOf } from '../transport/error';
 
 type Tab = 'general' | 'setup' | 'delivery' | 'standards' | 'tools' | 'advanced';
 type Backup = RpcOutput<'global.projects.backups'>['backups'][number];
@@ -102,7 +102,7 @@ function General({ projectId }: { readonly projectId: string }) {
       <WorkGroup projectId={projectId} report={bar.report} />
       <ArchitectureGroup projectId={projectId} />
       <FilesGroup projectId={projectId} />
-      <SaveBar sections={bar.sections} invalid={bar.invalid} saving={bar.saving} error={saveNotice(bar.error)} onSave={bar.save} onDiscard={bar.discard} />
+      <SaveBar sections={bar.sections} invalid={bar.invalid} saving={bar.saving} error={bar.error} onSave={bar.save} onDiscard={bar.discard} />
     </>
   );
 }
@@ -216,7 +216,7 @@ function ProjectNameRow({ projectId, report }: { readonly projectId: string; rea
         setOverride({ of: live, name });
         return null;
       } catch (error) {
-        return messageOf(error);
+        return describeSurface(error);
       }
     },
     () => setDraft(saved ?? ''));
@@ -239,7 +239,7 @@ const iconMimeOf = (file: File): IconMime | undefined =>
 const base64Of = (file: File): Promise<string> => new Promise((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
-  reader.onerror = () => reject(new Error('The file could not be read'));
+  reader.onerror = () => reject(ownProblem('The file could not be read.'));
   reader.readAsDataURL(file);
 });
 
@@ -454,7 +454,7 @@ function ProjectOwners({ projectId }: { readonly projectId: string }) {
           // A target change can arrive as an ordinary engine failure. Refresh without remounting the sheet.
           void reload();
           if (error instanceof RpcFailure && rawTextOf(error) === 'Missing or invalid module path') {
-            throw new Error('A module path is missing or invalid. Check that each file or folder is committed.');
+            throw ownProblem('A module path is missing or invalid. Check that each file or folder is committed.');
           }
           throw error;
         }

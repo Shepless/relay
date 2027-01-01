@@ -1,6 +1,7 @@
+import { OwnerSurface } from '../components/relay/OwnerSurface';
 import { useAuditHead } from '../components/architecture/use-audit';
 import { Skeleton } from '../components/relay/Extras';
-import { isId, recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
+import { isId, recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow, type RenderedSurface } from '@relay-v3/contract';
 import { ShellInbox } from '../layouts/AppShell';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type ModelSwitchItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
@@ -18,7 +19,7 @@ import { withReferences, type Mention } from '../components/composer-trigger';
 import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext, type ThreadUsage } from '../components/ContextMeter';
 import { mergeThreadUsage } from '../components/thread-usage';
-import { attachmentKey, attachmentStore, cardDraftStore, DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, handoverReference, useLeadThread, useMessagePosition, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
+import { attachmentKey, attachmentStore, cardDraftStore, DEFAULT_ROUTE, feedReads, saveRoute, streamFailure, useChatItems, useLeadRoute, handoverReference, useLeadThread, useMessagePosition, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadActivity, LeadRail, LeadShortcuts, useLeadPanel } from '../components/LeadRail';
 import type { ArchitectureReviewActions } from '../components/ArchitectureReviewCard';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
@@ -45,7 +46,7 @@ import type { RelaySocket, ViewValue } from '../transport/ws';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { useReturnedText, type RewoundMessage } from '../components/returned-text';
 import { RpcFailure } from '../transport/rpc';
-import { messageOf } from '../transport/error';
+import { describeSurface, ownProblem } from '../transport/error';
 
 /** The Lead chat of `projectId`; remounted per project so no thread state crosses over. */
 export function LeadChat({ projectId }: { readonly projectId: string }) {
@@ -59,9 +60,9 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const running = thread.summary?.state === 'running';
   const stream = useChatItems(socket, projectId, opened);
   const { providers, onOpenChange } = useProviders(socket);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const clearError = useCallback(() => setError(null), []);
-  const fail = useCallback((failure: unknown) => setError(messageOf(failure)), []);
+  const fail = useCallback((failure: unknown) => setError(describeSurface(failure)), []);
   // A chat counts as started unless it is known to be empty: until its catch-up arrives (or after its stream ended
   // before it did) a pick waits for Switch, never applied by itself to a chat that may have history.
   const started = opened !== null && (!stream.caughtUp || stream.items.length > 0);
@@ -185,7 +186,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         inspector={<LeadRail {...rail} />}
         footer={
           <>
-            <ChatAlert message={error ?? stream.ended ?? stream.pageError} onReconnect={stream.ended === null ? null : stream.retry} />
+            <ChatAlert surface={error ?? streamFailure(stream)} onReconnect={stream.ended === null ? null : stream.retry} />
             <ArchivedOr archived={archived} onBack={back}>
               <ProjectOnboardingCard card={onboarding} />
               <Composer
@@ -478,7 +479,7 @@ function useChatSearch(
   }, [open]);
   const run = useCallback(
     (query: string) => {
-      if (opened === null) return Promise.reject(new Error('This chat has not started yet'));
+      if (opened === null) return Promise.reject(ownProblem('This chat has not started yet'));
       return socket.call('chat.search', { sessionId: opened, query }, projectId);
     },
     [socket, projectId, opened],
@@ -559,7 +560,7 @@ function useNewChat(socket: RelaySocket, projectId: string, thread: ReturnType<t
       await picked.settle(opened);
       return opened;
     }
-    if (!known) throw new Error('The chat list has not loaded yet: send again in a moment');
+    if (!known) throw ownProblem('The chat list has not loaded yet: send again in a moment');
     const open = async () => {
       setOpenedBySend(null);
       const { sessionId } = await socket.call('chat.open', { kind: 'lead' }, projectId);
@@ -580,11 +581,11 @@ function useNewChat(socket: RelaySocket, projectId: string, thread: ReturnType<t
   return { sessionFor, openedBySend };
 }
 
-function ChatAlert({ message, onReconnect }: { readonly message: string | null; readonly onReconnect: (() => void) | null }) {
-  if (message === null) return null;
+function ChatAlert({ surface, onReconnect }: { readonly surface: RenderedSurface | null; readonly onReconnect: (() => void) | null }) {
+  if (surface === null) return null;
   return (
-    <div role="alert" className="caption flex flex-wrap items-center gap-2 pb-2 text-destructive">
-      <span className="min-w-0 flex-1 break-words">{message}</span>
+    <div className="flex flex-wrap items-center gap-2 pb-2">
+      <OwnerSurface variant="inline" className="flex-1" surface={surface} />
       {onReconnect !== null && (
         <Button size="sm" onClick={onReconnect}>
           Reconnect
@@ -599,7 +600,7 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
   const upload = useCallback((file: File) => uploadFile(projectId, file), [projectId]);
   return useMemo<ChatActions>(() => {
     const open = (): SessionId => {
-      if (sessionId === null) throw new Error('This chat has not started yet');
+      if (sessionId === null) throw ownProblem('This chat has not started yet');
       return sessionId;
     };
     return {
@@ -731,7 +732,7 @@ function useAbTestPicker(socket: RelaySocket, projectId: string, sessionFor: () 
   const loadCandidates = useCallback(
     async (workflowSlug: string, stepName: AbTestStart['stepName']) => {
       const answer = await socket.call('pipeline.abTest', { op: 'candidates', workflowSlug, stepName }, projectId);
-      if (answer.op !== 'candidates') throw new Error('Unexpected answer to the slices that can be replayed');
+      if (answer.op !== 'candidates') throw ownProblem('Unexpected answer to the slices that can be replayed');
       return answer.slices;
     },
     [socket, projectId],
@@ -754,15 +755,15 @@ async function originalPlaybook(socket: RelaySocket, projectId: string, runId: R
         if (!entry || entry.status === 'loading') return;
         clearTimeout(timer);
         unsubscribe();
-        if (entry.status === 'error') return reject(new Error(entry.message));
+        if (entry.status === 'error') return reject(entry.failure);
         const { run } = entry.value as ViewValue<'workRail'>;
-        if (run?.runId !== runId) return reject(new Error('The original run is no longer available.'));
+        if (run?.runId !== runId) return reject(ownProblem('The original run is no longer available.'));
         resolve(run);
       };
       const unsubscribe = socket.views.subscribe(read);
       const timer = setTimeout(() => {
         unsubscribe();
-        reject(new Error('Loading the original run took too long.'));
+        reject(ownProblem('Loading the original run took too long.'));
       }, 15_000);
       read();
     });
@@ -799,7 +800,7 @@ function useSlashSource(
 ): SlashSource {
   const playbooks = useMemo(() => playbooksOf(workflows), [workflows]);
   const started = (what: string): SessionId => {
-    if (opened === null) throw new Error(`This chat has not started yet: ${what}`);
+    if (opened === null) throw ownProblem(`This chat has not started yet: ${what}`);
     return opened;
   };
   const run = async (command: SlashCommand, mentions: readonly Mention[]): Promise<void> => {
@@ -927,7 +928,7 @@ function usePlaybookSteps(socket: RelaySocket, projectId: string, items: readonl
         const original = triggerId === undefined ? await originalPlaybook(socket, projectId, runId) : null;
         const origin = original ? original.triggerId : triggerId;
         if (origin) return socket.call('triggers.test', { triggerId: origin }, projectId);
-        if (!original || origin === null) throw new Error('The original trigger is no longer available.');
+        if (!original || origin === null) throw ownProblem('The original trigger is no longer available.');
         return runWorkflow(socket, projectId, sessionForRun, original.workflowSlug, original.objective);
       },
       openStep: (run: PlaybookRun, step) => setOpened({ runId: run.runId, title: run.title, step }),

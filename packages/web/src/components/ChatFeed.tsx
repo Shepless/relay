@@ -1,3 +1,4 @@
+import { ownProblem } from '../transport/error';
 import type { MilestoneId, SessionId, SliceId } from '@relay-v3/contract';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import type { WorkTarget } from '../layouts/nav';
@@ -55,7 +56,7 @@ export interface ChatActions extends FeedReads {
   readonly upload: Upload;
 }
 
-const unoffered = (): Promise<never> => Promise.reject(new Error('This chat is read-only'));
+const unoffered = (): Promise<never> => Promise.reject(ownProblem('This chat is read-only'));
 /** A read-only feed draws every card settled, so none of these is ever offered: they stand in only for the cards' types. */
 const UNOFFERED: Omit<ChatActions, keyof FeedReads> = { answer: unoffered, release: unoffered, move: unoffered, upload: unoffered };
 

@@ -37,7 +37,7 @@ function ServiceCard({ service, index, problem, only, onChange, onEntry, onRemov
       </div>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <Field label="Command"><Input code value={service.command} onChange={(event) => onChange({ command: event.target.value })} /></Field>
-        <Field label="Port" hint="auto hands the service $PORT" {...(problem === null ? {} : { error: problem })}>
+        <Field label="Port" hint="auto hands the service $PORT" {...(problem === null ? {} : { validation: problem })}>
           <Input code invalid={problem !== null} aria-label={`Port of ${label}`} value={service.port} onChange={(event) => onChange({ port: event.target.value })} />
         </Field>
         <Field label="Working dir"><Input code value={service.cwd} onChange={(event) => onChange({ cwd: event.target.value })} /></Field>

@@ -1,14 +1,15 @@
-import type { RpcInput, RpcOutput, SessionId } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import type { RpcInput, RpcOutput, SessionId, RenderedSurface } from '@relay-v3/contract';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
-import { messageOf } from '../transport/error';
+import { describeSurface, ownProblem } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { PAIRING_AGENT } from './worktrees/worktree-state';
 import { Button } from './relay/Button';
 import { Input, Textarea } from './relay/Form';
 import { Icon, type IconName } from './relay/Icon';
-import { EmptyState, FlatList, FlatListRow, StatusRow } from './relay/Panel';
+import { FlatList, FlatListRow, StatusRow } from './relay/Panel';
 import { Skeleton } from './relay/Extras';
 import { Sheet } from './relay/Templates';
 import { StatusBadge, type StatusTone } from './relay/Status';
@@ -75,7 +76,7 @@ function useStart(projectId: string, itemKey: WorkKey, detail: Detail | null, on
   // `told`: the agent already heard the item, so a retry after a failed send finishes the send and nothing else.
   const pairing = useRef<{ sessionId: SessionId | null; told: boolean }>({ sessionId: null, told: false });
   const [pending, setPending] = useState<How | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const [started, setStarted] = useState<Started | null>(null);
   /** The pairing chat, opened once however often a failed start is retried; `work.act pair` makes its workspace and link together. */
   const pairingSession = async (): Promise<SessionId> => {
@@ -107,10 +108,10 @@ function useStart(projectId: string, itemKey: WorkKey, detail: Detail | null, on
       const base = { key: itemKey, requestId };
       const input = how === 'pair' ? { op: 'pair' as const, ...base, sessionId: await pairingSession() } : startInput(how, base, detail, text);
       const answer = await socket.call('work.act', input, projectId);
-      if (answer.op === 'fault') setError(answer.fault.message);
+      if (answer.op === 'fault') setError(describeSurface(ownProblem(answer.fault.message)));
       else if (answer.op === 'started') await settle(how, answer.started, text);
     } catch (failure) {
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     }
     busy.current = false;
     setPending(null);
@@ -156,16 +157,16 @@ function EditForm({ detail, onSaved, onCancel, itemKey, projectId }: { readonly 
   const [title, setTitle] = useState(detail.row.title);
   const [body, setBody] = useState(detail.body);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const save = async () => {
     setBusy(true);
     setError(null);
     try {
       const answer = await socket.call('work.act', { op: 'edit', key: itemKey, title: title.trim(), body, rev: detail.rev }, projectId);
       if (answer.op === 'saved') onSaved(answer.detail);
-      else if (answer.op === 'fault') setError(answer.fault.code === 'conflict' ? 'This item changed since you opened it. Close it and open it again to see the latest.' : answer.fault.message);
+      else if (answer.op === 'fault') setError(describeSurface(ownProblem(answer.fault.code === 'conflict' ? 'This item changed since you opened it. Close it and open it again to see the latest.' : answer.fault.message)));
     } catch (failure) {
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     }
     setBusy(false);
   };
@@ -173,7 +174,7 @@ function EditForm({ detail, onSaved, onCancel, itemKey, projectId }: { readonly 
     <form className="flex flex-col gap-3" onSubmit={(event) => { event.preventDefault(); if (!busy && title.trim() !== '') void save(); }}>
       <Input aria-label="Item title" value={title} onChange={(event) => setTitle(event.target.value)} />
       <Textarea aria-label="Item description" rows={6} value={body} onChange={(event) => setBody(event.target.value)} />
-      {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" surface={error} />}
       <div className="flex gap-2">
         <Button type="submit" variant="primary" loading={busy} disabled={title.trim() === ''}>Save</Button>
         <Button variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
@@ -186,7 +187,7 @@ function EditForm({ detail, onSaved, onCancel, itemKey, projectId }: { readonly 
 function useDetail(projectId: string, itemKey: WorkKey) {
   const socket = useTransport();
   const [detail, setDetail] = useState<Detail | null>(null);
-  const [fault, setFault] = useState<{ readonly message: string } | null>(null);
+  const [fault, setFault] = useState<RenderedSurface | null>(null);
   const [attempt, setAttempt] = useState(0);
   const { source, namespace, remoteId } = itemKey;
   useEffect(() => {
@@ -194,8 +195,8 @@ function useDetail(projectId: string, itemKey: WorkKey) {
     setDetail(null);
     setFault(null);
     socket.call('work.get', { op: 'read', key: { source, namespace, remoteId } }, projectId).then(
-      (answer) => { if (current) { if (answer.op === 'read') setDetail(answer.detail); else if (answer.op === 'fault') setFault(answer.fault); } },
-      (failure: unknown) => { if (current) setFault({ message: messageOf(failure) }); },
+      (answer) => { if (current) { if (answer.op === 'read') setDetail(answer.detail); else if (answer.op === 'fault') setFault(describeSurface(ownProblem(answer.fault.message))); } },
+      (failure: unknown) => { if (current) setFault(describeSurface(failure)); },
     );
     return () => { current = false; };
   }, [socket, projectId, source, namespace, remoteId, attempt]);
@@ -217,11 +218,11 @@ interface BodyProps {
   /** The list's row: its progress is re-read after a start, unlike the detail read when the panel opened. */
   readonly row: BacklogRow;
   readonly detail: Detail | null;
-  readonly fault: { readonly message: string } | null;
+  readonly fault: RenderedSurface | null;
   readonly editing: boolean;
   readonly started: Started | null;
   readonly pending: How | null;
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
   readonly onRetry: () => void;
   readonly onStart: (how: How) => void;
   readonly onEdit: (editing: boolean) => void;
@@ -231,7 +232,7 @@ interface BodyProps {
 
 /** Loading, a failed read, the edit form, or the item's text with its Start choices (or the work already started from it). */
 function PanelBody({ projectId, row, detail, fault, editing, started, pending, error, onRetry, onStart, onEdit, onSaved, onClose }: BodyProps): ReactNode {
-  if (fault !== null) return <EmptyState size="panel" tone="error" description={fault.message} action={<Button size="sm" onClick={onRetry}>Try again</Button>} />;
+  if (fault !== null) return <OwnerSurface variant="inline" surface={fault} onRetry={onRetry} />;
   if (detail === null) return <div role="status" aria-label="Loading item" aria-busy="true" className="flex flex-col gap-3 p-4"><Skeleton className="shimmer h-4 w-2/3" /><Skeleton className="shimmer h-4 w-full" /><Skeleton className="shimmer h-4 w-1/2" /></div>;
   if (editing) return <EditForm detail={detail} itemKey={row.key} projectId={projectId} onCancel={() => onEdit(false)} onSaved={onSaved} />;
   const linked = started !== null || row.progress !== 'not_started';
@@ -239,7 +240,7 @@ function PanelBody({ projectId, row, detail, fault, editing, started, pending, e
     <>
       {detail.body.trim() === '' ? <p className="small text-muted-foreground">No description.</p> : <p className="whitespace-pre-wrap wrap-anywhere">{detail.body}</p>}
       {linked ? <LinkedCard projectId={projectId} row={row} started={started} onOpen={onClose} /> : <StartChoices pending={pending} onStart={onStart} />}
-      {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" surface={error} />}
     </>
   );
 }

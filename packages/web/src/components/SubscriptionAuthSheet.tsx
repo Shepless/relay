@@ -664,7 +664,7 @@ function SecretKeyField({ spec, selectedKey, customKey, keyError, pending, onSel
     return (
       <Field
         label="Environment variable"
-        {...(keyError === undefined ? {} : { error: keyError })}
+        {...(keyError === undefined ? {} : { validation: keyError })}
         hint="Injected into the tool process at launch."
       >
         <Input

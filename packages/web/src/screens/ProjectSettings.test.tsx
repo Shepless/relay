@@ -97,7 +97,11 @@ test('General renames the project from the Save bar, previewing its new address,
   expect(project.textContent).toContain('https://preview-new-app.example.test/');
   click('Save');
   await screen.fail('global.projects.rename', 'A project name may be at most 80 characters');
-  expect(document.querySelector('[aria-label="Changes not saved"]')?.textContent).toContain('Not saved');
+  const refusal = document.querySelector<HTMLElement>('[aria-label="Changes not saved"]')!;
+  expect(refusal.textContent).toContain('Not saved');
+  expect(refusal.textContent).not.toContain('at most 80 characters');
+  click('Technical details', refusal);
+  expect(refusal.querySelector('pre')?.textContent).toBe('A project name may be at most 80 characters');
   click('Save');
   await screen.answer('global.projects.rename', { name: 'New App', previewUrl: null });
   expect(screen.calls('global.projects.rename').at(-1)).toEqual({ projectId: 'p1', name: 'New App' });
@@ -266,10 +270,10 @@ test('a preview restart that fails after the save says the settings were saved; 
   type('Run command', 'npm run dev');
   click('Save');
   await screen.fail('preview.configure', 'disk full');
-  expect(document.body.textContent).toContain('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.body.textContent).toMatch(/Not saved.*Something went wrong on Relay’s side\./);
   click('Save');
   await screen.fail('preview.configure', 'Saved, but the preview couldn’t restart. “web” stopped.', { reason: 'preview_restart_failed', params: { cause: '“web” stopped.' }, detail: 'The web service exited with 4' });
-  expect(document.body.textContent).toContain('Saved, but the preview couldn’t restart. “web” stopped.');
+  expect(document.body.textContent).toMatch(/Saved, but the preview couldn’t restart.*“web” stopped\./);
   expect(document.body.textContent).not.toContain('Not saved');
   // the tab's Save bar leaves once nothing is unsaved
   expect(() => button('Save')).toThrow();

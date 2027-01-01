@@ -1,14 +1,14 @@
-import type { RpcInput, RpcOutput } from '@relay-v3/contract';
+import { OwnerSurface } from '../relay/OwnerSurface';
+import type { RpcInput, RpcOutput, RenderedSurface } from '@relay-v3/contract';
 import { useEffect, useRef, useState } from 'react';
-import { messageOf } from '../../transport/error';
+import { describeSurface, ownProblem } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { Badge } from '../relay/Badge';
-import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { Checkbox } from '../relay/Form';
 import { Icon, type IconName } from '../relay/Icon';
-import { EmptyState, FlatList, FlatListRow, StatusRow } from '../relay/Panel';
+import { FlatList, FlatListRow, StatusRow } from '../relay/Panel';
 import { Sheet } from '../relay/Templates';
 import { StartedCard } from './StartedCard';
 
@@ -27,15 +27,15 @@ const CHOICES: readonly { readonly destination: Destination; readonly icon: Icon
 function useInspect(projectId: string, remoteId: string) {
   const socket = useTransport();
   const [detail, setDetail] = useState<Inspected | null>(null);
-  const [fault, setFault] = useState<string | null>(null);
+  const [fault, setFault] = useState<RenderedSurface | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let current = true;
     setDetail(null);
     setFault(null);
     socket.call('external.items', { op: 'inspect', remoteId }, projectId).then(
-      (answer) => { if (current) { if (answer.op === 'inspect') setDetail(answer); else if (answer.op === 'fault') setFault(answer.fault.message); } },
-      (failure: unknown) => { if (current) setFault(messageOf(failure)); },
+      (answer) => { if (current) { if (answer.op === 'inspect') setDetail(answer); else if (answer.op === 'fault') setFault(describeSurface(ownProblem(answer.fault.message))); } },
+      (failure: unknown) => { if (current) setFault(describeSurface(failure)); },
     );
     return () => { current = false; };
   }, [socket, projectId, remoteId, attempt]);
@@ -51,7 +51,7 @@ function useStart(projectId: string, remoteId: string, shared: ReadonlySet<strin
   const busy = useRef(false);
   const requests = useRef(new Map<Destination, string>());
   const [pending, setPending] = useState<Destination | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const [started, setStarted] = useState<Started | null>(null);
   const start = async (destination: Destination) => {
     if (busy.current) return;
@@ -62,14 +62,14 @@ function useStart(projectId: string, remoteId: string, shared: ReadonlySet<strin
       const requestId = requests.current.get(destination) ?? crypto.randomUUID();
       requests.current.set(destination, requestId);
       const answer = await socket.call('external.items', { op: 'import', remoteId, requestId, destination, includeOutsiderCommentIds: [...shared] }, projectId);
-      if (answer.op === 'fault') setError(answer.fault.message);
+      if (answer.op === 'fault') setError(describeSurface(ownProblem(answer.fault.message)));
       else if (answer.op === 'started') {
         requests.current.delete(destination);
         setStarted(answer.started);
         onStarted?.();
       }
     } catch (failure) {
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     }
     busy.current = false;
     setPending(null);
@@ -120,7 +120,7 @@ interface PaneProps {
 interface ContentProps {
   readonly projectId: string;
   readonly detail: Inspected | null;
-  readonly fault: string | null;
+  readonly fault: RenderedSurface | null;
   readonly onRetry: () => void;
   readonly onClose: () => void;
   readonly onChanged: (() => void) | undefined;
@@ -136,7 +136,7 @@ function IssueContent({ projectId, detail, fault, onRetry, onClose, onChanged }:
     else next.delete(id);
     return next;
   });
-  if (fault !== null) return <EmptyState size="panel" tone="error" description={fault} action={<Button size="sm" onClick={onRetry}>Try again</Button>} />;
+  if (fault !== null) return <OwnerSurface variant="inline" surface={fault} onRetry={onRetry} />;
   if (detail === null) return <div role="status" aria-label="Loading issue" aria-busy="true" className="flex flex-col gap-3 p-4"><Skeleton className="shimmer h-4 w-2/3" /><Skeleton className="shimmer h-4 w-full" /></div>;
   const link = started ?? detail.link;
   return (
@@ -148,7 +148,7 @@ function IssueContent({ projectId, detail, fault, onRetry, onClose, onChanged }:
         </ul>
       )}
       {link === null ? <StartChoices pending={pending} onStart={(destination) => void start(destination)} /> : <StartedCard projectId={projectId} work={link} onOpen={onClose} />}
-      {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" surface={error} />}
     </>
   );
 }

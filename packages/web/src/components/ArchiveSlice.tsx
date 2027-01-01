@@ -1,6 +1,7 @@
-import type { SliceId, SliceStatus } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import type { SliceId, SliceStatus, RenderedSurface } from '@relay-v3/contract';
 import { useState } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { ConfirmModal } from '../ui/modal';
 import { plainTitle } from './display-subject';
@@ -33,7 +34,7 @@ interface ButtonProps {
   readonly sliceId: SliceId;
   readonly title: string;
   readonly status: SliceStatus;
-  readonly onError: (message: string | null) => void;
+  readonly onError: (error: RenderedSurface | null) => void;
 }
 
 /** `Archive` for a row, confirmed first while it would discard a workspace; nothing for a slice that cannot archive. */
@@ -47,7 +48,7 @@ export function ArchiveSliceButton({ projectId, sliceId, title, status, onError 
     setConfirming(false);
     setBusy(true);
     onError(null);
-    await archive(sliceId, true, how.discards).catch((failure: unknown) => onError(messageOf(failure)));
+    await archive(sliceId, true, how.discards).catch((failure: unknown) => onError(describeSurface(failure)));
     setBusy(false);
   };
   return (
@@ -85,19 +86,19 @@ function ArchivedRows({ label, rows, busy, onRestore }: { readonly label: string
 export function ArchivedSlices({ projectId, plan, onChanged }: { readonly projectId: string; readonly plan: Plan | null; readonly onChanged: () => void }) {
   const archive = useArchiveCall(projectId);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const slices = plan?.archivedSlices ?? [];
   const quick = plan?.archivedQuickTasks ?? [];
   if (slices.length + quick.length === 0) return null;
   const restore = async (sliceId: SliceId) => {
     setBusy(true);
     setError(null);
-    await archive(sliceId, false).then(onChanged, (failure: unknown) => setError(messageOf(failure)));
+    await archive(sliceId, false).then(onChanged, (failure: unknown) => setError(describeSurface(failure)));
     setBusy(false);
   };
   return (
     <>
-      {error !== null && <p role="alert" className="small px-4 pb-2 text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" className="mb-2" surface={error} />}
       <ArchivedRows label="Archived slices" rows={slices} busy={busy} onRestore={(id) => void restore(id)} />
       <ArchivedRows label="Archived quick tasks" rows={quick} busy={busy} onRestore={(id) => void restore(id)} />
     </>

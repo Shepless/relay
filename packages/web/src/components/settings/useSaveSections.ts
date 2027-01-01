@@ -1,10 +1,11 @@
+import type { RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 /** One group of typed fields as the tab's save bar sees it. */
 export interface SectionForm {
   readonly invalid: boolean;
-  /** Saves the group's edits; resolves to a plain sentence when it failed, null when it went through. */
-  readonly save: () => Promise<string | null>;
+  /** Saves the group's edits; resolves to what to show when it failed, null when it went through. */
+  readonly save: () => Promise<RenderedSurface | null>;
   readonly discard: () => void;
 }
 
@@ -13,7 +14,7 @@ export type ReportSection = (name: string, form: SectionForm | null) => void;
 /** Collects the groups with unsaved edits so one tab-level bar saves or discards them together. */
 export function useSaveSections() {
   // One state, so a failed save's error goes the moment no group is left unsaved and the bar can dismiss itself.
-  const [state, setState] = useState<{ readonly forms: ReadonlyMap<string, SectionForm>; readonly saving: boolean; readonly error: string | undefined }>(
+  const [state, setState] = useState<{ readonly forms: ReadonlyMap<string, SectionForm>; readonly saving: boolean; readonly error: RenderedSurface | undefined }>(
     { forms: new Map(), saving: false, error: undefined },
   );
   const report: ReportSection = useCallback((name, form) => setState((now) => {

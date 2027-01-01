@@ -46,7 +46,7 @@ export function BlankStep({ headingRef, draft, onChange, onBrowse }: BlankStepPr
   return (
     <div className="flex flex-col gap-3.5 p-4">
       <StepHeading ref={headingRef}>Name your project</StepHeading>
-      <Field label="Project name" {...(name.includes('/') ? { error: 'A name cannot contain a slash.' } : {})}>
+      <Field label="Project name" {...(name.includes('/') ? { validation: 'A name cannot contain a slash.' } : {})}>
         <Input placeholder="my-project" value={draft.name} onChange={(event) => onChange({ name: event.target.value })} />
       </Field>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end">

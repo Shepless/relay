@@ -1,3 +1,4 @@
+import { describeSurface } from '../transport/error';
 import { type InboxCursor, type InboxItem, type RpcOutput, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { lazy, Suspense, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -269,7 +270,7 @@ function useRailInbox(projectId: string) {
   const panel = useMemo(() => projectPanel(projectId, inbox, global, label), [projectId, inbox, global, label]);
   const failed = entry.status === 'error' ? entry : host.status === 'error' ? host : null;
   const retry = useRetryView(failed === host ? GLOBAL_INBOX_VIEW : view);
-  return { inbox, panel, label, high: panel.high, error: failed?.failure ?? null, retry };
+  return { inbox, panel, label, high: panel.high, error: failed && describeSurface(failed.failure), retry };
 }
 
 function RunningCount({ count }: { readonly count: number }) {

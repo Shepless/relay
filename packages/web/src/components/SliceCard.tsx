@@ -1,6 +1,6 @@
-import { messageOf } from '../transport/error';
+import { describeSurface, ownProblem } from '../transport/error';
 import { Textarea } from './relay/Form';
-import { parseSurfaceDetails, renderSurface, isDone, isInFlight, readPlan, sliceStatusOf, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { parseSurfaceDetails, renderSurface, isDone, isInFlight, readPlan, sliceStatusOf, type RpcOutput, type SliceId, type RenderedSurface } from '@relay-v3/contract';
 import { OwnerSurface } from './relay/OwnerSurface';
 import { useTransport, useView } from '../transport/react';
 import { plainTitle } from './display-subject';
@@ -200,7 +200,7 @@ function ChatHold({ projectId, slice, code, reason }: {
   if (code === 'escalation_exhausted') return <StuckBuild projectId={projectId} title={slice.title} reason={reason} detail={detail} />;
   const resolve = (answer: Answer) => action.run(async () => {
     const result = await socket.call('pipeline.resolve', { sliceId, ...answer }, projectId);
-    if (!result.ok) throw new Error('This decision has changed. Review the latest question.');
+    if (!result.ok) throw ownProblem('This decision has changed. Review the latest question.');
   }, () => setResolved(true));
   return <>
     <DecisionReply reason={reason} detail={detail} busy={action.pending || resolved} resolve={resolve} />
@@ -248,7 +248,7 @@ export function DecisionReply({ reason, detail, busy, resolve }: {
   </div>;
 }
 
-type PlanState = { readonly status: 'loading' } | { readonly status: 'ready'; readonly plan: string } | { readonly status: 'error'; readonly message: string };
+type PlanState = { readonly status: 'loading' } | { readonly status: 'ready'; readonly plan: string } | { readonly status: 'error'; readonly surface: RenderedSurface };
 
 function SlicePlan({ sliceId, loadPlan }: { readonly sliceId: SliceId; readonly loadPlan: (sliceId: SliceId) => Promise<string> }) {
   const [state, setState] = useState<PlanState>({ status: 'loading' });
@@ -256,14 +256,14 @@ function SlicePlan({ sliceId, loadPlan }: { readonly sliceId: SliceId; readonly 
     let current = true;
     loadPlan(sliceId).then(
       (plan) => current && setState({ status: 'ready', plan }),
-      (error: unknown) => current && setState({ status: 'error', message: messageOf(error) }),
+      (error: unknown) => current && setState({ status: 'error', surface: describeSurface(error) }),
     );
     return () => {
       current = false;
     };
   }, [sliceId, loadPlan]);
   if (state.status === 'loading') return <Skeleton className="shimmer h-16 w-full" />;
-  if (state.status === 'error') return <p className="text-sm text-destructive">{state.message}</p>;
+  if (state.status === 'error') return <OwnerSurface variant="inline" surface={state.surface} />;
   const read = readPlan(state.plan);
   // A legacy plan with no readable checks or steps is shown exactly as written.
   if (read.checkItems.length === 0 && read.tasks.length === 0) return <div className="text-sm leading-relaxed break-words whitespace-pre-wrap">{state.plan}</div>;

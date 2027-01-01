@@ -1,4 +1,5 @@
-import { isId, type MilestoneId, type SessionId, type SliceId } from '@relay-v3/contract';
+import { OwnerSurface } from '../components/relay/OwnerSurface';
+import { isId, type MilestoneId, type SessionId, type SliceId, type RenderedSurface } from '@relay-v3/contract';
 import { useMemo, useState, type ComponentProps, type ReactNode } from 'react';
 import { BacklogItemPage } from '../components/BacklogItemPage';
 import { ArchiveToast, PlanError, shownMilestoneCode, useArchivedPlan, useMilestoneArchive } from '../components/MilestoneParts';
@@ -24,7 +25,7 @@ import { IssueDetailPane } from '../components/work-backlog/IssueDetailPane';
 import { GithubTicketsProvider } from '../components/work-backlog/TicketBadge';
 import { WorkRoadmap } from '../components/WorkRoadmap';
 import { navigate, projectHref, settingsOverlayHref, useLocation } from '../layouts/nav';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -120,7 +121,7 @@ function useWorkPlan(projectId: string) {
   const entry = useView(ref);
   const retry = useRetryView(ref);
   const plan = useLastReady(entry);
-  return { plan, error: entry.status === 'error' ? entry.message : null, retry };
+  return { plan, error: entry.status === 'error' ? describeSurface(entry.failure) : null, retry };
 }
 
 function useWorkData(projectId: string) {
@@ -302,7 +303,7 @@ function ProjectRoadmapShell({ projectId, phone, checks, plan, pending, filter, 
 function ArchiveShipped({ projectId, plan, scope }: { readonly projectId: string; readonly plan: Plan; readonly scope: ProjectRoadmapShellProps['filter']['scope'] }) {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const shipped = scope === 'active' ? plan.milestones.filter((each) => each.status === 'shipped') : [];
   if (shipped.length === 0) return null;
   const run = async () => {
@@ -310,13 +311,13 @@ function ArchiveShipped({ projectId, plan, scope }: { readonly projectId: string
     setError(null);
     const results = await Promise.allSettled(shipped.map((each) => socket.call('roadmap.archiveMilestone', { milestoneId: each.milestoneId, archived: true }, projectId)));
     const failed = results.find((each): each is PromiseRejectedResult => each.status === 'rejected');
-    if (failed) setError(messageOf(failed.reason));
+    if (failed) setError(describeSurface(failed.reason));
     setBusy(false);
   };
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 px-4 py-2 text-sm">
       <Button size="sm" disabled={busy} onClick={() => void run()}>Archive shipped ({shipped.length})</Button>
-      {error !== null && <span role="alert" className="text-destructive wrap-anywhere">{error}</span>}
+      {error !== null && <OwnerSurface variant="inline" className="basis-full" surface={error} />}
     </div>
   );
 }
@@ -363,8 +364,8 @@ function PlanBody({ children, ...props }: ComponentProps<typeof PlanPending> & {
 }
 
 /** The plan while loading or when a read fails. */
-function PlanPending({ error, phone, scope, retry }: { readonly scope: ReactNode; readonly retry: () => void; readonly error: string | null; readonly phone: boolean }) {
-  if (error !== null) return <PlanError message={error} retry={retry} />;
+function PlanPending({ error, phone, scope, retry }: { readonly scope: ReactNode; readonly retry: () => void; readonly error: RenderedSurface | null; readonly phone: boolean }) {
+  if (error !== null) return <PlanError surface={error} retry={retry} />;
   const rows = (
     <FlatList aria-label="Loading roadmap rows">
       {['w-3/4', 'w-1/2', 'w-2/3', 'w-5/6'].map((width) => (
@@ -407,7 +408,7 @@ function MainTests({ projectId, ...panel }: ChecksPanelProps & { readonly projec
     if (standing !== 'passing') return null;
     return <span role="status" aria-label={passing} title={passing} className="inline-flex items-center gap-1.5"><StatusDot tone="completed" />main passing</span>;
   }
-  const details = entry.status === 'error' ? <PlanError message={entry.message} retry={retry} />
+  const details = entry.status === 'error' ? <PlanError surface={describeSurface(entry.failure)} retry={retry} />
     : baseline === null ? <Skeleton aria-label="Loading main checks" className="h-4 w-40" />
     : <p>{standing === 'passing' ? passing : 'No check result is available for main.'}</p>;
   return <ChecksPanel {...panel} failing={false}>{details}</ChecksPanel>;

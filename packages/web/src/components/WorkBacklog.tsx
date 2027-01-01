@@ -1,5 +1,7 @@
+import type { RenderedSurface } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface, messageOf, ownProblem } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
@@ -50,17 +52,17 @@ function NewItemBar({ projectId, onAdded, onCancel }: { readonly projectId: stri
   const socket = useTransport();
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const add = async () => {
     if (busy || title.trim() === '') return;
     setBusy(true);
     setError(null);
     try {
       const answer = await socket.call('work.act', { op: 'create', title: title.trim() }, projectId);
-      if (answer.op === 'fault') setError(answer.fault.message);
+      if (answer.op === 'fault') setError(describeSurface(ownProblem(answer.fault.message)));
       else onAdded();
     } catch (failure) {
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     }
     setBusy(false);
   };
@@ -72,7 +74,7 @@ function NewItemBar({ projectId, onAdded, onCancel }: { readonly projectId: stri
         <Input autoFocus aria-label="Item title" placeholder="What needs doing?" className="min-w-0 flex-1" value={title} onChange={(event) => setTitle(event.target.value)} />
         <Button type="submit" variant="primary" size="sm" loading={busy} disabled={title.trim() === ''}>Add</Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
-        {error !== null && <p role="alert" className="small basis-full text-destructive">{error}</p>}
+        {error !== null && <OwnerSurface variant="inline" className="basis-full" surface={error} />}
       </form>
     </FlatListRow>
   );

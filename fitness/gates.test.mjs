@@ -302,6 +302,9 @@ test('web error text must reach OwnerSurface before display', () => {
     '<SaveBar error={bar.error} />',
     'const text = row.lastError; <p>{text}</p>',
     'const { error: text } = row; <p>{text}</p>',
+    'const { error } = useRead(); <p>{error}</p>',
+    'const [error, setError] = useState(null); <p>{error}</p>',
+    '<Field validation={row.error} />',
     'const { lastError } = row; <p>{lastError}</p>',
     'const label = row.lastError ?? fallback; <Alert description={label} />',
     'const { sentence } = parseSurfaceDetails(row.error); <span>{sentence}</span>',
@@ -333,6 +336,58 @@ test('web error text must reach OwnerSurface before display', () => {
   for (const file of ['components/relay/OwnerSurface.tsx', 'transport/view.tsx', 'Example.test.tsx']) {
     assert.deepEqual(boundaryViolations('packages/web/src/' + file, bad[0]), []);
   }
+});
+
+test('only structured surfaces may be forwarded as an error, however the controller worded the string', () => {
+  const rel = 'packages/web/src/components/__surface-gate-fixture__.tsx';
+  const file = join(ROOT, rel);
+  const code = [
+    "import type { RenderedSurface } from '@relay-v3/contract';",
+    "import { useState } from 'react';",
+    "import { describeSurface, messageOf } from '../transport/error';",
+    "import { OwnerSurface } from './relay/OwnerSurface';",
+    'interface Sender { readonly error: string | null }',
+    'function useSender(): Sender { const [error, setError] = useState<string | null>(null); return { error: error ?? messageOf(setError) }; }',
+    'function useSurface() { const [error, setError] = useState<RenderedSurface | null>(null); return { error, fail: (failure: unknown) => setError(describeSurface(failure)) }; }',
+    'function Plain({ error }: { readonly error: string | null }) {',
+    '  return <p>{error}</p>;',
+    '}',
+    'function Structured({ error }: { readonly error: RenderedSurface | null }) {',
+    '  return error && <OwnerSurface surface={error} />;',
+    '}',
+    'export function Bad({ sender }: { readonly sender: Sender }) {',
+    '  const made = useSender();',
+    '  const { error } = useSender();',
+    '  const { error: renamed } = useSender();',
+    '  const [, fail] = useState(0);',
+    '  return <div onClick={() => fail(1)}>',
+    '    <Plain error={sender.error} />',
+    '    <Plain error={made.error} />',
+    '    <Plain error={error} />',
+    '    <p>{error}</p>',
+    '    <p>{renamed}</p>',
+    '  </div>;',
+    '}',
+    'export function BadState() {',
+    '  const [error, setError] = useState<string | null>(null);',
+    '  return <p onClick={() => setError(messageOf(0))}>{error}</p>;',
+    '}',
+    'export function Good({ row }: { readonly row: { readonly error: string } }) {',
+    '  const made = useSurface();',
+    '  const { error } = useSurface();',
+    '  const { error: text } = useSender();',
+    '  return <>',
+    '    <Structured error={made.error} />',
+    '    <Structured error={error} />',
+    '    {error && <OwnerSurface surface={error} />}',
+    '    {text && <OwnerSurface failure={text} />}',
+    '    <OwnerSurface failure={row.error} />',
+    '  </>;',
+    '}',
+  ].join('\n');
+  const program = createPackageProgram(join(ROOT, 'packages', 'web', 'tsconfig.json'), new Map([[file, code]]));
+  assertNoDiagnostics(program, file);
+  assert.deepEqual(boundaryViolations(rel, code, program), [9, 20, 21, 22, 23, 24, 29].map((line) => `${line}:web-raw-surface`));
 });
 
 test('engine messages keep log paths and standard error out of visible text', () => {

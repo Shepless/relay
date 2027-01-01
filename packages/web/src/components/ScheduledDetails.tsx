@@ -1,8 +1,9 @@
 // The built-in schedules on the Triggers page: System Architecture milestone reviews and chat reminders.
-import type { RpcOutput } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import type { RpcOutput, RenderedSurface } from '@relay-v3/contract';
 import { useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { Button } from './relay/Button';
 import { Switch } from './relay/Form';
@@ -27,10 +28,12 @@ export function remindersText(reminders: readonly Reminder[]): string {
   return next == null ? 'Nothing pending' : `${pending.length} pending · next ${utcText(next)}`;
 }
 
+interface ActionFailure { readonly prefix: string; readonly surface: RenderedSurface }
+
 /** One action at a time: what is busy, and why the last one failed. */
 function useAction() {
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ActionFailure | null>(null);
   const run = (name: string, work: () => Promise<unknown>, failed: string): Promise<boolean> => {
     setBusy(name);
     setError(null);
@@ -41,7 +44,7 @@ function useAction() {
       },
       (failure: unknown) => {
         setBusy(null);
-        setError(`${failed}: ${messageOf(failure)}`);
+        setError({ prefix: failed, surface: describeSurface(failure) });
         return false;
       },
     );
@@ -49,7 +52,11 @@ function useAction() {
   return { busy, error, run };
 }
 
-const ErrorLine = ({ error }: { readonly error: string | null }) => (error === null ? null : <p role="alert" className="m-0 text-xs text-destructive">{error}</p>);
+/** The last action's failure, else why the review settings could not be read. */
+function ReviewFailure({ error, read }: { readonly error: ActionFailure | null; readonly read: ReturnType<typeof useRemote>['failed'] }) {
+  if (error !== null) return <OwnerSurface variant="inline" {...error} />;
+  return read && <OwnerSurface variant="inline" {...read} />;
+}
 
 export function AuditDetail({ projectId, schedule, phone }: { readonly projectId: string; readonly schedule: AuditSchedule; readonly phone: boolean }) {
   const socket = useTransport();
@@ -101,7 +108,7 @@ export function AuditDetail({ projectId, schedule, phone }: { readonly projectId
           Open Architecture
         </Button>
       </div>
-      <ErrorLine error={error ?? summary.error} />
+      <ReviewFailure error={error} read={summary.failed} />
     </div>
   );
 }
@@ -152,7 +159,7 @@ export function RemindersDetail({ projectId, reminders, phone }: { readonly proj
   );
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <ErrorLine error={error} />
+      {error !== null && <OwnerSurface variant="inline" {...error} />}
       {upcoming.length > 0 && <FlatGroup label="Upcoming" count={upcoming.length}>{rows('Upcoming', upcoming)}</FlatGroup>}
       {sent.length > 0 && (
         <FlatGroup

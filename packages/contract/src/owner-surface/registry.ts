@@ -624,7 +624,10 @@ const GENERAL_PROBLEMS = {
   relay_unreachable: (): SurfaceTemplate => ({ tone: 'destructive', badge: 'Disconnected', title: 'Relay can’t be reached', body: 'This page lost its connection to Relay.', nextStep: 'Check your connection; Relay reconnects on its own.', actions: [RETRY_ACT] }),
   project_restarting: (): SurfaceTemplate => ({ tone: 'info', badge: 'Restarting', title: 'This project is restarting', body: 'Relay couldn’t reach the project just now.', nextStep: RETRY, actions: [RETRY_ACT] }),
   project_slow: (): SurfaceTemplate => ({ tone: 'warning', badge: 'Timed out', title: 'This project took too long to answer', body: 'Relay stopped waiting for the project.', nextStep: 'Try again; if it keeps happening, restart the project from Home.', actions: [RETRY_ACT] }),
-  something_went_wrong: (): SurfaceTemplate => ({ tone: 'destructive', badge: 'Error', title: 'Relay couldn’t do that', body: 'Something went wrong on Relay’s side.', nextStep: 'Try again.', actions: [RETRY_ACT] }),
+  something_went_wrong: (p): SurfaceTemplate => ({
+    tone: 'destructive', badge: 'Error', title: 'Relay couldn’t do that', body: text(p, 'explanation', 'Something went wrong on Relay’s side.'),
+    ...(p['explanation'] === undefined && { nextStep: 'Try again.' }), actions: [RETRY_ACT],
+  }),
   // Slices, holds and the timeline
   slice_changed: (): SurfaceTemplate => ({ tone: 'info', badge: 'Updated', title: 'This slice changed', body: 'It changed while you were looking at it.', nextStep: REFRESH, actions: [RETRY_ACT] }),
   slice_gone: (): SurfaceTemplate => ({ tone: 'warning', badge: 'Removed', title: 'This slice no longer exists', body: 'It was removed before Relay could act on it.', actions: [DISMISS_ACT] }),

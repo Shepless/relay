@@ -38,7 +38,6 @@ const button = (text: string) => buttons().find((each) => each.textContent?.incl
 const cells = (row: string) => Array.from(Array.from(card()?.querySelectorAll('tbody tr') ?? []).find((each) => each.querySelector('th')?.textContent === row)?.querySelectorAll('td') ?? []).map((cell) => cell.textContent);
 const textOf = (selector: string) => card()?.querySelector(selector)?.textContent;
 const badge = () => textOf('[data-slot="card-head"] > span:not(.caption)');
-const alertText = () => textOf('[role="alert"]');
 const trials = () => textOf('ol');
 const settled = () => textOf('summary');
 const click = async (text: string) => {
@@ -81,7 +80,8 @@ test('Stop stays disabled until the request fails', async () => {
   expect(stop).toHaveBeenCalledWith(RUN);
   expect(button('Stopping…')?.disabled).toBe(true);
   await act(async () => fail(new Error('Run already ended')));
-  expect(alertText()).toBe('Run already ended');
+  await click('Technical details');
+  expect(textOf('[role="alert"] pre')).toBe('Run already ended');
   expect(button('Stop')?.disabled).toBe(false);
 });
 test('an ended review test is settled by one click: Apply to project, Apply globally or Keep control; the buttons wait while asked, a failure shows, and the settled outcome replaces them', async () => {
@@ -107,7 +107,8 @@ test('an ended review test is settled by one click: Apply to project, Apply glob
   expect(apply).toHaveBeenLastCalledWith(RUN, 'global');
   expect(['Apply to project', 'Apply globally', 'Keep control'].map((text) => button(text)?.disabled)).toEqual([true, true, true]);
   await act(async () => fail(new Error('Wait for the A/B test to finish or stop it before applying')));
-  expect(alertText()).toBe('Wait for the A/B test to finish or stop it before applying');
+  await click('Technical details');
+  expect(textOf('[role="alert"] pre')).toBe('Wait for the A/B test to finish or stop it before applying');
   expect(button('Apply globally')?.disabled).toBe(false);
   await click('Apply to project');
   expect(apply).toHaveBeenLastCalledWith(RUN, 'project');

@@ -1,4 +1,5 @@
-import type { SliceStatus } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import type { SliceStatus, RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useTransport } from '../transport/react';
 import { Modal } from '../ui/modal';
@@ -11,7 +12,7 @@ import { EmptyState, FlatList, FlatListRow, StatusRow } from './relay/Panel';
 import { ArchivedSlices } from './ArchiveSlice';
 import { AttachmentLine } from './RecordAttachments';
 import { ago, milestoneProgress, PullContext, statusOf, type Milestone, type Plan } from './work-index';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 
 /**
  * What the Roadmap's desktop and phone layouts share about a milestone: its progress, its `⋯` menu that archives it
@@ -37,14 +38,14 @@ const name = (milestone: Milestone) => {
 
 /** The records attached to a milestone as calm header chips (each reaches all its slices), with the reason a failed detach or open gives. */
 export function MilestoneAttachments({ projectId, milestone, readOnly = false }: { readonly projectId: string; readonly milestone: Milestone; readonly readOnly?: boolean }) {
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <AttachmentLine
         variant="milestone" projectId={projectId} target={{ target: 'milestone', milestoneId: milestone.milestoneId }} attachments={milestone.attachments ?? []}
         targetLabel={name(milestone)} readOnly={readOnly} onError={setError}
       />
-      {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" surface={error} />}
     </div>
   );
 }
@@ -116,7 +117,7 @@ export function MilestoneMenu({ milestone, onArchive, touch = false }: { readonl
 /** The archived milestones as `roadmap.get({ archived: 'only' })` answers, read only while shown and again on `reload`. */
 export interface ArchivedPlan {
   readonly plan: Plan | null;
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
   readonly reload: () => void;
 }
 
@@ -124,7 +125,7 @@ const UNREAD = { plan: null, error: null } as const;
 
 export function useArchivedPlan(projectId: string, shown: boolean): ArchivedPlan {
   const socket = useTransport();
-  const [read, setRead] = useState<{ readonly plan: Plan | null; readonly error: string | null }>(UNREAD);
+  const [read, setRead] = useState<{ readonly plan: Plan | null; readonly error: RenderedSurface | null }>(UNREAD);
   const [version, setVersion] = useState(0);
   const [wasShown, setWasShown] = useState(shown);
   // Hidden, the last list is dropped: it is stale by the time the scope is shown again, so it reads as loading until the new read lands.
@@ -137,7 +138,7 @@ export function useArchivedPlan(projectId: string, shown: boolean): ArchivedPlan
     let current = true;
     socket.call('roadmap.get', { archived: 'only' }, projectId).then(
       (plan) => current && setRead({ plan, error: null }),
-      (failure: unknown) => current && setRead((was) => ({ plan: was.plan, error: messageOf(failure) })),
+      (failure: unknown) => current && setRead((was) => ({ plan: was.plan, error: describeSurface(failure) })),
     );
     return () => void (current = false);
   }, [socket, projectId, shown, version]);
@@ -152,7 +153,7 @@ export function useArchivedPlan(projectId: string, shown: boolean): ArchivedPlan
 export function useMilestoneArchive(projectId: string, onChanged: () => void) {
   const socket = useTransport();
   const [archived, setArchived] = useState<Milestone | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const set = async (milestone: Milestone, archive: boolean) => {
@@ -167,7 +168,7 @@ export function useMilestoneArchive(projectId: string, onChanged: () => void) {
       onChanged();
     } catch (failure) {
       setArchived(null);
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -188,23 +189,25 @@ export type MilestoneArchive = ReturnType<typeof useMilestoneArchive>;
 /** After an archive, `Archived M6 · Work screen` with Undo; after a refusal, why. Stays until acted on or dismissed. */
 export function ArchiveToast({ changes }: { readonly changes: MilestoneArchive }) {
   const { archived, error, busy, unarchive, dismiss } = changes;
-  if (archived === null && error === null) return null;
+  if (error !== null) {
+    return (
+      <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-[60] w-[min(28rem,calc(100vw-1.5rem))] -translate-x-1/2">
+        <OwnerSurface variant="toast" surface={error} onDismiss={dismiss} />
+      </div>
+    );
+  }
+  if (archived === null) return null;
   return (
-    <Toast
-      tone={archived === null ? 'error' : 'neutral'}
-      onDismiss={dismiss}
-      action={archived !== null && <Button size="sm" disabled={busy} onClick={() => unarchive(archived)}>Undo</Button>}
-    >
-      {archived === null ? error : `Archived ${name(archived)}`}
+    <Toast onDismiss={dismiss} action={<Button size="sm" disabled={busy} onClick={() => unarchive(archived)}>Undo</Button>}>
+      {`Archived ${name(archived)}`}
     </Toast>
   );
 }
 
-export function PlanError({ message, retry }: { readonly message: string; readonly retry: () => void }) {
+export function PlanError({ surface, retry }: { readonly surface: RenderedSurface; readonly retry: () => void }) {
   return (
-    <div role="alert" className="flex min-w-0 flex-wrap items-center gap-2 px-4 py-2 text-sm text-destructive wrap-anywhere">
-      {message}
-      <Button onClick={retry}>Try again</Button>
+    <div className="min-w-0 px-4 py-2">
+      <OwnerSurface variant="inline" surface={surface} onRetry={retry} />
     </div>
   );
 }
@@ -215,7 +218,7 @@ export function ArchivedMilestones({ projectId, archived, busy, onUnarchive }: {
   return (
     <>
       {/* A failed re-read keeps the last list, so the error shows above it too. */}
-      {error !== null && <PlanError message={error} retry={archived.reload} />}
+      {error !== null && <PlanError surface={error} retry={archived.reload} />}
       {plan === null ? (error === null && <Skeleton className="h-14 w-full" />)
         : plan.milestones.length === 0 && !plan.archivedSlices?.length && !plan.archivedQuickTasks?.length ? <EmptyState size="page" icon="archive" title="No archived milestones" description="A milestone you archive from the Roadmap waits here until you unarchive it." />
         : (

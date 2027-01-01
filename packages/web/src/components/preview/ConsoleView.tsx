@@ -1,6 +1,7 @@
-import { ANNOTATE_LIMITS, type RpcInput } from '@relay-v3/contract';
+import { OwnerSurface } from '../relay/OwnerSurface';
+import { ANNOTATE_LIMITS, type RpcInput, type RenderedSurface } from '@relay-v3/contract';
 import { useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type MouseEvent, type SetStateAction } from 'react';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { cn } from '../../ui/cn';
 import { parseAnsi, stripAnsi } from '../ansi';
@@ -149,7 +150,7 @@ function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }
   const socket = useTransport();
   const [note, setNote] = useState('');
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const count = selection.to - selection.from + 1;
   const lines = linesOf(log, selection);
   const problem = selectionProblem(count, lines);
@@ -163,7 +164,7 @@ function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }
       .call('preview.annotate', input, projectId)
       // a slow answer must not clear a selection made since, even if the bar unmounted in between
       .then(() => onSelect((now) => (now === selection ? null : now)))
-      .catch((failure: unknown) => setError(messageOf(failure)))
+      .catch((failure: unknown) => setError(describeSurface(failure)))
       .finally(() => setSending(false));
   };
   const range = <Badge variant="outline" className="shrink-0 rounded-full border-raised-edge tabular-nums">{count === 1 ? `Line ${selection.from}` : `Lines ${selection.from}–${selection.to}`}</Badge>;
@@ -203,7 +204,8 @@ function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }
       ) : (
         <div className="flex items-center gap-2">{range}{noteInput}{submit}{clear}</div>
       )}
-      {(error ?? problem) !== null && <p role="alert" className="caption mt-1.5 px-1 text-destructive">{error ?? problem}</p>}
+      {error !== null ? <OwnerSurface variant="inline" className="mt-1.5" surface={error} />
+        : problem !== null && <p role="alert" className="caption mt-1.5 px-1 text-destructive">{problem}</p>}
     </form>
   );
 }
@@ -213,7 +215,7 @@ function StdinBar({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (sending || text === '') return;
@@ -222,7 +224,7 @@ function StdinBar({ projectId }: { readonly projectId: string }) {
     socket
       .call('preview.control', { action: 'stdin', data: `${text}\n` }, projectId)
       .then(() => setText(''))
-      .catch((failure: unknown) => setError(messageOf(failure)))
+      .catch((failure: unknown) => setError(describeSurface(failure)))
       .finally(() => setSending(false));
   };
   return (
@@ -231,7 +233,7 @@ function StdinBar({ projectId }: { readonly projectId: string }) {
         <Input code aria-label="Standard input" size="md" className="min-w-0 flex-1" placeholder="Write to stdin…" maxLength={STDIN_MAX_CHARS} value={text} onChange={(event) => setText(event.target.value)} />
         <Button type="submit" size="md" icon="corner-down-left" disabled={sending || text === ''}>Send</Button>
       </div>
-      {error !== null && <p role="alert" className="caption mt-1.5 text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" className="mt-1.5" surface={error} />}
     </form>
   );
 }

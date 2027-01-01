@@ -253,12 +253,12 @@ test('the version is bumped from the latest, or typed, with a bad or refused one
   await click(button('Minor'));
   expect(screen.calls('release.setVersion')).toEqual([{ releaseId: 'rel-6', version: 'v3.6.0' }]);
   await screen.fail('release.setVersion', 'Version v3.6.0 is already taken');
-  expect(Array.from(document.querySelectorAll('[role="alert"]'), (each) => each.textContent)).toEqual(['Relay couldn’t do that. Something went wrong on Relay’s side.']);
+  expect(Array.from(document.querySelectorAll('[role="alert"]'), (each) => each.textContent)).toEqual([expect.stringContaining('Something went wrong on Relay’s side.')]);
   await click(button('Custom'));
   const field = () => document.querySelector('input[aria-label="Custom version"]') as HTMLInputElement;
   change(field(), '4');
   await click(button('Set version'));
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Use a version like 1.0.0 or v1.0.0.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Use a version like 1.0.0 or v1.0.0.');
   change(field(), '4.0.0');
   await click(button('Set version'));
   expect(screen.calls('release.setVersion').at(-1)).toEqual({ releaseId: 'rel-6', version: 'v4.0.0' });

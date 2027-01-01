@@ -2,6 +2,7 @@ import {
   ProblemError,
   describeProblem,
   parseSurfaceDetails,
+  problem,
   problemToSurfaceCode,
   renderSurface,
   type ProblemPayload,
@@ -54,7 +55,8 @@ export function describeSurface(failure: unknown): RenderedSurface {
   const raw = rawTextOf(failure);
   const { reason, params, detail } = problemOf(failure);
   const code = failure instanceof RpcFailure ? failure.code : 'failed';
-  const parts = surfaceDetailParts(detail ?? (raw || undefined));
+  // a ProblemError's own message is the worded copy, not system text to fold away
+  const parts = surfaceDetailParts(detail ?? (failure instanceof ProblemError ? undefined : raw || undefined));
   return renderSurface({
     code: problemToSurfaceCode(reason ?? BY_CODE[code]),
     ...(params === undefined ? {} : { params }),
@@ -64,6 +66,9 @@ export function describeSurface(failure: unknown): RenderedSurface {
 
 const problemOf = (failure: unknown): Partial<ProblemPayload> =>
   failure instanceof ProblemError ? failure.payload : failure instanceof RpcFailure && failure.problem !== undefined ? failure.problem : {};
+
+/** A refusal a screen words itself: `explanation` is shown as it is. System text never goes here, it goes to `describeSurface` as thrown. */
+export const ownProblem = (explanation: string): ProblemError => problem('something_went_wrong', { explanation });
 
 /**
  * Only a plain `Error` a screen threw on purpose carries the owner's own words. Its subclasses are system text

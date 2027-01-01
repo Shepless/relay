@@ -1,6 +1,8 @@
+import type { RenderedSurface } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { useEffect, useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { Button } from './relay/Button';
 import { Row } from './relay/Layout';
@@ -8,7 +10,7 @@ import type { Milestone } from './work-index';
 
 interface Landing { readonly target: string; readonly mode: 'direct' | 'pull_request' }
 
-type LandingRead = { readonly landing: Landing | null; readonly failure: string | null };
+type LandingRead = { readonly landing: Landing | null; readonly failure: RenderedSurface | null };
 
 /** Where a milestone branch lands and how, read once from the release settings, and only for a milestone with a branch. */
 function useLanding(projectId: string): LandingRead {
@@ -18,7 +20,7 @@ function useLanding(projectId: string): LandingRead {
     let live = true;
     socket.call('release.settings', { op: 'get' }, projectId).then(
       ({ settings }) => live && setRead({ landing: { target: settings.targetBranch ?? 'main', mode: settings.milestoneMergeMode ?? 'direct' }, failure: null }),
-      (failure: unknown) => live && setRead({ landing: null, failure: messageOf(failure) }),
+      (failure: unknown) => live && setRead({ landing: null, failure: describeSurface(failure) }),
     );
     return () => void (live = false);
   }, [socket, projectId]);
@@ -56,7 +58,7 @@ function BranchActions({ projectId, milestone, touch = false }: BranchProps) {
   const socket = useTransport();
   const { landing, failure } = useLanding(projectId);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const land = async () => {
     setBusy(true);
     setError(null);
@@ -68,7 +70,7 @@ function BranchActions({ projectId, milestone, touch = false }: BranchProps) {
         action: { label: 'Push settings', run: () => navigate(projectHref(projectId, 'settings', { tab: 'pipeline' })) },
       });
     } catch (refusal) {
-      setError(messageOf(refusal));
+      setError(describeSurface(refusal));
     }
     setBusy(false);
   };
@@ -82,7 +84,7 @@ function BranchActions({ projectId, milestone, touch = false }: BranchProps) {
           {landing.mode === 'direct' ? `Merge to ${landing.target}` : 'Open combined PR'}
         </Button>
       )}
-      {shown !== null && <p role="alert" className="small text-destructive">{shown}</p>}
+      {shown !== null && <OwnerSurface variant="inline" className="basis-full" surface={shown} />}
     </Row>
   );
 }

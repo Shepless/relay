@@ -1,3 +1,4 @@
+import { OwnerSurface } from '../relay/OwnerSurface';
 import type { RpcOutput } from '@relay-v3/contract';
 import { useState } from 'react';
 import { openSettings } from '../../layouts/nav';
@@ -96,7 +97,7 @@ function UsageSkeleton() {
 function UsageBody({ days, onDays }: { readonly days: Days; readonly onDays: (days: Days) => void }) {
   const { summary, error, retry } = useUsageSummary(days);
   if (error !== null) {
-    return <EmptyState tone="error" icon="circle-alert" title="Couldn’t read usage" description={error} action={<Button icon="refresh-cw" onClick={retry}>Retry</Button>} />;
+    return <OwnerSurface variant="inline" prefix="Couldn’t read usage" surface={error} onRetry={retry} />;
   }
   if (summary === null) return <UsageSkeleton />;
   if (summary.totals.turns === 0) {

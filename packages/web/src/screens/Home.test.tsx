@@ -346,7 +346,7 @@ test('Usage switches range, offers 30 days when 7 are empty, splits cost by proj
   await wire.fail('global.usage.summary', 'Ledger busy');
   expect(wire.calls('global.usage.summary')).toEqual([{ days: 7 }, { days: 30 }, { days: 90 }]);
   expect(tile('Usage').querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
-  click('Retry');
+  click('Try again');
   expect(wire.calls('global.usage.summary')).toHaveLength(4);
   click('Usage');
   expect(window.location.hash).toContain('settings=subscriptions.usage');

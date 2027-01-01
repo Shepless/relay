@@ -1,4 +1,5 @@
-import { recordUrlOf, type RpcOutput, type RunId } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { recordUrlOf, type RpcOutput, type RunId, type RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
@@ -133,7 +134,7 @@ function usePlaybookRunDetails(projectId: string, runId: RunId, runKey: string):
 /** The kept record open in the viewer, and why it failed to open (said in the sheet). */
 function useOpenedRecord() {
   const [record, setRecord] = useState<string | null>(null);
-  const [recordError, setRecordError] = useState<string | null>(null);
+  const [recordError, setRecordError] = useState<RenderedSurface | null>(null);
   const openRecord = useCallback((path: string) => { setRecordError(null); setRecord(path); }, []);
   const closeRecord = useCallback(() => setRecord(null), []);
   return { record, recordError, setRecordError, openRecord, closeRecord };
@@ -260,7 +261,7 @@ function Artifacts({ run, projectId }: { readonly run: Run; readonly projectId: 
           </section>
         );
       })}
-      {recordError !== null && <p role="alert" className="small break-words text-destructive">{recordError}</p>}
+      {recordError !== null && <OwnerSurface variant="inline" surface={recordError} />}
       {record !== null && <OpenedRecord record={{ path: record, url: recordUrl(record) }} onClose={closeRecord} onFail={setRecordError} />}
     </>
   );

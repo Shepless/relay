@@ -65,32 +65,15 @@ function isSurface(type) {
   return ['code', 'title', 'body', 'actions', 'details', 'highlights'].every((key) => type.getProperty(key));
 }
 
-// Some controllers expose a rendered surface or an already worded error. Resolve the actual
-// field declaration when forwarding that prop, rather than trusting a component's name.
-function mappedError(checker, source) {
-  if (!checker || !source) return false;
-  const type = checker.getNonNullableType(checker.getTypeAtLocation(source));
-  const symbol = type.getProperty('error');
-  if (!symbol) return false;
-  const value = checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(symbol, source));
+// Only a structured surface, or a record carrying one, is ready to forward. A string stays raw however its controller worded it.
+function surfaceType(checker, type) {
+  const value = checker.getNonNullableType(type);
   if (isSurface(value)) return true;
-  const declaration = symbol.valueDeclaration;
-  if (!declaration) return false;
-  const owner = ts.findAncestor(declaration, (parent) => ts.isFunctionDeclaration(parent) || ts.isInterfaceDeclaration(parent));
-  if (!owner?.name) return false;
-  const functions = ts.isFunctionDeclaration(owner) ? [owner] : owner.getSourceFile().statements.filter((statement) =>
-    ts.isFunctionDeclaration(statement) && statement.type && ts.isTypeReferenceNode(statement.type) && statement.type.typeName.getText() === owner.name.text);
-  return functions.some((fn) => fn.body && hasMappedError(fn.body));
+  const surface = value.getProperty('surface');
+  return !!surface && isSurface(checker.getNonNullableType(checker.getTypeOfSymbol(surface)));
 }
 
-function hasMappedError(node) {
-  if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'messageOf') {
-    return !!ts.findAncestor(node, (parent) =>
-      (ts.isPropertyAssignment(parent) && parent.name.getText() === 'error') ||
-      (ts.isCallExpression(parent) && parent.expression.getText() === 'setError'));
-  }
-  return ts.forEachChild(node, hasMappedError);
-}
+const surfaceAt = (checker, node) => !!checker && surfaceType(checker, checker.getTypeAtLocation(node));
 
 // Resolve local aliases in their lexical scope. A parameter or a new declaration shadows an outer binding.
 function surfaceBindings(checker) {
@@ -124,9 +107,13 @@ function surfaceBindings(checker) {
     } else if (ts.isObjectBindingPattern(node.name)) {
       for (const part of node.name.elements) {
         const key = (part.propertyName ?? part.name).text;
-        const raw = key === 'lastError' || (key === 'error' && base && !ts.isCallExpression(base) && !mappedError(checker, base))
+        const raw = key === 'lastError' || (key === 'error' && !surfaceAt(checker, part.name))
           || (key === 'reason' && base && statusOf(base)) || (key === 'sentence' && bindingKind(base));
         if (ts.isIdentifier(part.name)) locals.set(part.name.text, raw ? 'raw' : null);
+      }
+    } else {
+      for (const part of node.name.elements) {
+        if (ts.isBindingElement(part) && ts.isIdentifier(part.name)) locals.set(part.name.text, part.name.text === 'error' && !surfaceAt(checker, part.name) ? 'raw' : null);
       }
     }
   }
@@ -146,13 +133,10 @@ function renderedInJsx(node, kind, checker) {
       const attr = parent.parent;
       if (!ts.isJsxAttribute(attr)) return true;
       if (kind === 'flattened') return true;
-      if (attr.name.text === 'error' && checker) {
-        if (isSurface(checker.getNonNullableType(checker.getTypeAtLocation(child)))) return false;
-        if (propertyName(node) === 'error' && mappedError(checker, node.expression)) return false;
-      }
+      if (attr.name.text === 'error' && surfaceAt(checker, child)) return false;
       const tag = attr.parent.parent.tagName.getText();
       if (tag === 'OwnerSurface' && ['failure', 'surface'].includes(attr.name.text)) return false;
-      return /^(error|children|title|description|message|body|text|label|aria-label|alt|value|hint|subtitle|placeholder|content|prefix|detail|tooltip|summary)$/.test(attr.name.text);
+      return /^(error|children|title|description|message|body|text|label|aria-label|alt|value|hint|subtitle|placeholder|content|prefix|detail|tooltip|summary|validation)$/.test(attr.name.text);
     }
     if (ts.isFunctionLike(parent) || ts.isStatement(parent) || ts.isPrefixUnaryExpression(parent)) return false;
     if (ts.isConditionalExpression(parent) && parent.condition === child) return false;

@@ -1,4 +1,6 @@
-import { messageOf } from '../transport/error';
+import type { RenderedSurface } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { describeSurface } from '../transport/error';
 import { useRef, useState } from 'react';
 import { ACCENTS, TINTS, type Accent, type Theme, type Tint } from '../styles/theme';
 import { useStore } from '../transport/store';
@@ -80,7 +82,7 @@ function AccentChip({ accent, checked, onSelect }: { readonly accent: Accent; re
 /** The appearance pickers: a choice shows at once, and a failed save puts the old one back and says so. */
 export function ThemeControls({ preference }: { readonly preference: ThemePreference }) {
   const theme = useStore(preference.theme, whole);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   // Only the latest choice on an axis may report its failure: an earlier one's late rejection would describe a value no
   // longer chosen. Each axis counts on its own, so a click on one never silences a failed save of the other.
   const latest = useRef<Record<keyof Theme, number>>({ tint: 0, accent: 0 });
@@ -89,10 +91,9 @@ export function ThemeControls({ preference }: { readonly preference: ThemePrefer
     setError(null);
     preference.choose(next).catch((failure: unknown) => {
       if (choice !== latest.current[axis]) return;
-      setError(messageOf(failure));
+      setError(describeSurface(failure));
     });
   };
-  const alert = error === null ? null : <span role="alert" className="text-destructive">{error}</span>;
   return (
     <>
       <FlatGroup label="Surface tint" className="pt-0 first:pt-0 max-md:-mx-4">
@@ -104,7 +105,9 @@ export function ThemeControls({ preference }: { readonly preference: ThemePrefer
         </fieldset>
       </FlatGroup>
       <FlatGroup label="Highlight" className="max-md:-mx-4">
-        <p className="small mb-2.5 text-muted-foreground max-md:px-4">{alert ?? 'Buttons, selection and focus'}</p>
+        {error === null
+          ? <p className="small mb-2.5 text-muted-foreground max-md:px-4">Buttons, selection and focus</p>
+          : <OwnerSurface variant="inline" className="mb-2.5 max-md:mx-4" prefix="Not saved" surface={error} />}
         <fieldset aria-label="Highlight" className="m-0 grid min-w-0 grid-cols-2 gap-1.5 border-0 p-0 max-md:px-4 md:grid-cols-3">
           {ACCENTS.map((accent) => (
             <AccentChip key={accent} accent={accent} checked={theme.accent === accent} onSelect={() => choose('accent', { ...theme, accent })} />

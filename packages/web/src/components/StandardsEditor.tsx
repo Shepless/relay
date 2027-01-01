@@ -1,13 +1,13 @@
-import { ENGINEERING_LIMITS, engineeringStandards, renderEngineeringStandards, type EngineeringStandard } from '@relay-v3/contract';
+import { ENGINEERING_LIMITS, engineeringStandards, renderEngineeringStandards, type EngineeringStandard, type RenderedSurface } from '@relay-v3/contract';
 import { useRef, useState } from 'react';
 import { openSettings } from '../layouts/nav';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { RpcFailure } from '../transport/rpc';
 import { Input } from '../ui/input';
 import { Button, IconButton } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { FlatGroup, FlatList, FlatListRow } from './relay/Panel';
-import { SaveBar } from './settings/SaveBar';
+import { SaveBar, saveNotice } from './settings/SaveBar';
 
 type Rows = readonly EngineeringStandard[];
 type Snapshot = { readonly rev: number; readonly rows: Rows };
@@ -94,7 +94,7 @@ function useStandards({ saved, inherited, disabled = false, onSave }: StandardsE
   const [draft, setDraft] = useState<{ base: Snapshot; entries: Entry[] } | null>(null);
   const [saving, setSaving] = useState(false);
   const [rejectedRev, setRejectedRev] = useState<number>();
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<RenderedSurface>();
   const nextKey = useRef<number>(ENGINEERING_LIMITS.standards);
   const entries = draft?.entries ?? latest.rows.map((row, key) => ({ row, key }));
   const base = draft?.base ?? latest;
@@ -139,7 +139,7 @@ function useStandards({ saved, inherited, disabled = false, onSave }: StandardsE
       setDraft(null);
     } catch (failure) {
       if (failure instanceof RpcFailure && failure.code === 'conflict') setRejectedRev(base.rev);
-      else setError(messageOf(failure));
+      else setError(describeSurface(failure));
     } finally {
       setSaving(false);
     }
@@ -148,10 +148,10 @@ function useStandards({ saved, inherited, disabled = false, onSave }: StandardsE
   return { section, entries, locked, update, move, add, latest, canReview, review, stale, draft, saving, invalid, error, discard, save, meter };
 }
 
-function saveMessage({ canReview, stale, error, invalid }: ReturnType<typeof useStandards>) {
-  if (canReview) return 'Compare the saved rows with your edits. Choose Review changes to keep your edits or Discard to load the saved rows.';
-  if (stale) return 'Standards changed. Waiting for the latest version.';
-  return error ?? invalid;
+function saveMessage({ canReview, stale, error, invalid }: ReturnType<typeof useStandards>): RenderedSurface | undefined {
+  if (canReview) return saveNotice('Compare the saved rows with your edits. Choose Review changes to keep your edits or Discard to load the saved rows.');
+  if (stale) return saveNotice('Standards changed. Waiting for the latest version.');
+  return error ?? (invalid ? saveNotice(invalid) : undefined);
 }
 
 function EditableRows({ section, entries, locked, update, move, add }: ReturnType<typeof useStandards>) {

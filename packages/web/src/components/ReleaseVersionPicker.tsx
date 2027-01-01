@@ -1,4 +1,6 @@
-import { formatSemver, parseSemver, type Semver } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { describeSurface, ownProblem } from '../transport/error';
+import { formatSemver, parseSemver, type Semver, type RenderedSurface } from '@relay-v3/contract';
 import { useState } from 'react';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Button } from './relay/Button';
@@ -13,7 +15,7 @@ export interface VersionController {
   readonly busy: boolean;
   /** That action is this one. */
   readonly saving: boolean;
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
   readonly onSet: (version: string) => void;
 }
 
@@ -30,7 +32,7 @@ function CustomVersion({ current, value, onChange, busy, saving, error, onSet }:
   readonly onChange: (value: string) => void;
 }) {
   const [invalid, setInvalid] = useState(false);
-  const message = invalid ? 'Use a version like 1.0.0 or v1.0.0.' : error;
+  const refusal = invalid ? describeSurface(ownProblem('Use a version like 1.0.0 or v1.0.0.')) : error;
   const submit = () => {
     const parsed = parseSemver(value);
     if (parsed === null) return setInvalid(true);
@@ -39,16 +41,16 @@ function CustomVersion({ current, value, onChange, busy, saving, error, onSet }:
   return (
     <>
       <form className="flex min-w-0 items-center gap-2" onSubmit={(event) => { event.preventDefault(); submit(); }}>
-        <Input aria-label="Custom version" size="sm" code className="w-32 min-w-0 tabular-nums" placeholder="v1.0.0" value={value} invalid={message !== null}
+        <Input aria-label="Custom version" size="sm" code className="w-32 min-w-0 tabular-nums" placeholder="v1.0.0" value={value} invalid={refusal !== null}
           disabled={busy} onChange={(event) => { setInvalid(false); onChange(event.target.value); }} />
         <Button type="submit" size="sm" loading={saving} disabled={busy || value.trim() === '' || value.trim() === current}>Set version</Button>
       </form>
-      <Refusal message={message} />
+      <Refusal surface={refusal} />
     </>
   );
 }
 
-const Refusal = ({ message }: { readonly message: string | null }) => (message === null ? null : <p role="alert" className="small text-destructive">{message}</p>);
+const Refusal = ({ surface }: { readonly surface: RenderedSurface | null }) => surface && <OwnerSurface variant="inline" prefix="Version not set" surface={surface} />;
 
 /** The notes were drafted (not by the owner) for another version, which they may still name. */
 const staleNotesVersion = ({ notes, notesSource, notesVersion, version }: Release): string | null =>
@@ -75,7 +77,7 @@ export function ReleaseVersionPicker({ release, latest, busy, saving, error, onS
         items={[...bumps.map(({ value, label }) => ({ value, label, disabled: busy })), { value: 'custom', label: 'Custom', disabled: busy }]} />
       {selected === 'custom'
         ? <CustomVersion current={release.version} value={draft ?? release.version ?? ''} onChange={setDraft} busy={busy} saving={saving} error={error} onSet={onSet} />
-        : <Refusal message={error} />}
+        : <Refusal surface={error} />}
       {notesFor !== null && <p className="small text-muted-foreground">{`The notes were drafted for ${notesFor}. Check them before you publish.`}</p>}
     </div>
   );

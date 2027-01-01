@@ -74,7 +74,7 @@ export function useUsageSummary(days: Days) {
   }, [socket, days, attempt]);
   // an answer for another range is not this range's
   const current = state.days === days ? state : { summary: null, error: null };
-  return { summary: current.summary, surface: current.error, error: current.error?.body ?? null, retry: () => { setState({ days, summary: null, error: null }); setAttempt((n) => n + 1); } };
+  return { summary: current.summary, error: current.error, retry: () => { setState({ days, summary: null, error: null }); setAttempt((n) => n + 1); } };
 }
 
 export const parseDays = (value: string): Days => (value === '7' ? 7 : value === '90' ? 90 : 30);
@@ -286,7 +286,7 @@ function Loaded({ summary }: { readonly summary: UsageSummary }) {
 export function UsageBurnPanel() {
   const [days, setDays] = useState<Days>(30);
   const phone = useMediaQuery(BELOW_MD);
-  const { summary, surface, retry } = useUsageSummary(days);
+  const { summary, error, retry } = useUsageSummary(days);
   const windowLabel = summary === null ? null : `${formatUtcDay(summary.sinceDayUtc)} – ${formatUtcDay(summary.untilDayUtc)} · UTC`;
   return (
     <div className="flex flex-col gap-4">
@@ -294,8 +294,8 @@ export function UsageBurnPanel() {
         <SegmentedControl size="sm" block={phone} aria-label="Range" items={USAGE_RANGES} value={String(days)} onValueChange={(value) => setDays(parseDays(value))} />
         {windowLabel !== null && <span className="caption tabular-nums text-muted-foreground">{windowLabel}</span>}
       </div>
-      {surface !== null && <OwnerSurface prefix="Couldn’t read usage" surface={surface} onRetry={retry} />}
-      {surface === null && summary === null && <UsageSkeleton />}
+      {error !== null && <OwnerSurface prefix="Couldn’t read usage" surface={error} onRetry={retry} />}
+      {error === null && summary === null && <UsageSkeleton />}
       {summary !== null && summary.totals.turns === 0 && (
         <EmptyState
           role="status"

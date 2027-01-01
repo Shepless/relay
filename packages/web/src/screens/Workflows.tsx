@@ -1,4 +1,5 @@
-import { isModelStepType, projectDisplayName, replaceSlotModel, workflowProblemDetails, type RpcInput, type Workflow, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
+import { OwnerSurface } from '../components/relay/OwnerSurface';
+import { isModelStepType, projectDisplayName, replaceSlotModel, workflowProblemDetails, type RpcInput, type Workflow, type WorkflowDefinition, type WorkflowStep, type RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState, type ComponentProps, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useProviders } from '../components/lead-chat-state';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
@@ -20,7 +21,7 @@ import { DesktopToolbar, PhoneToolbar, type Removal } from '../components/workfl
 import {
   applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, moveWorkflowStep, removeWorkflowStep, stepTitle,
 } from '../components/workflow-canvas/workflow-model';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import { UndoToast } from '../ui/undo-toast';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -138,11 +139,11 @@ function useDrafts([all, setAll]: DraftState, rows: readonly ScopedRow[], scope:
 function useCalls() {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const run = useCallback((call: () => Promise<unknown>, then?: () => void) => {
     setBusy(true);
     setError(null);
-    call().then(() => then?.(), (failure: unknown) => setError(messageOf(failure))).finally(() => setBusy(false));
+    call().then(() => then?.(), (failure: unknown) => setError(describeSurface(failure))).finally(() => setBusy(false));
   }, []);
   return { socket, busy, error, run };
 }
@@ -206,7 +207,7 @@ export function Workflows({ projectId }: { readonly projectId: string | null }) 
       projectId={selected}
       draftState={draftState}
       providers={providers}
-      projectsError={view.status === 'error' ? view.message : null}
+      projectsError={view.status === 'error' ? describeSurface(view.failure) : null}
       onRetryProjects={retryProjects}
     />
   );
@@ -220,14 +221,14 @@ interface ScopedWorkflowsProps {
   readonly scopeControl: ReactNode;
   readonly projectId: string | null;
   readonly draftState: DraftState;
-  readonly projectsError: string | null;
+  readonly projectsError: RenderedSurface | null;
   readonly onRetryProjects: () => void;
 }
 
-const resolveViewError = (view: { readonly status: string; readonly message?: string }, projectsError: string | null, retryView: () => void, onRetryProjects: () => void) =>
+const resolveViewError = (view: { readonly status: string; readonly failure?: unknown }, projectsError: RenderedSurface | null, retryView: () => void, onRetryProjects: () => void) =>
   (view.status === 'error'
-    ? { message: view.message ?? null, retry: retryView }
-    : { message: projectsError, retry: projectsError !== null ? onRetryProjects : undefined });
+    ? { surface: describeSurface(view.failure), retry: retryView }
+    : { surface: projectsError, retry: projectsError !== null ? onRetryProjects : undefined });
 
 function ScopedWorkflows({ phone, scope, scopeLabel, scopeControl, projectId, draftState, providers, projectsError, onRetryProjects }: ScopedWorkflowsProps) {
   const target = scope === 'project' && projectId !== null ? projectId : undefined;
@@ -249,13 +250,13 @@ function ScopedWorkflows({ phone, scope, scopeLabel, scopeControl, projectId, dr
   }, [slug, rows, chosen]);
   const current = chosen ?? drafts.entries[0];
   if (view.status === 'error' && rows === null) {
-    return <WorkflowReadError phone={phone} scopeControl={scopeControl} message={view.message} onRetry={retryView} />;
+    return <WorkflowReadError phone={phone} scopeControl={scopeControl} surface={describeSurface(view.failure)} onRetry={retryView} />;
   }
   if (rows === null) return <WorkflowLoading phone={phone} scopeControl={scopeControl} />;
   if (current === undefined) {
     return <NoWorkflows phone={phone} scopeControl={scopeControl} onCreate={(created) => (drafts.put(created), setSlug(created.slug))} />;
   }
-  const { message: viewError, retry: onRetryError } = resolveViewError(view, projectsError, retryView, onRetryProjects);
+  const { surface: viewError, retry: onRetryError } = resolveViewError(view, projectsError, retryView, onRetryProjects);
   // Keyed by workflow: switching one drops the other's selection, Undo, open dialog and panel with it.
   return (
     <WorkflowEditor
@@ -306,7 +307,7 @@ function WorkflowLoading({ phone, scopeControl }: { readonly phone: boolean; rea
 }
 
 /** Read error before any rows arrived: keeps Scope reachable so the owner can switch scope or Retry. */
-function WorkflowReadError({ phone, scopeControl, message, onRetry }: { readonly phone: boolean; readonly scopeControl: ReactNode; readonly message: string; readonly onRetry: () => void }) {
+function WorkflowReadError({ phone, scopeControl, surface, onRetry }: { readonly phone: boolean; readonly scopeControl: ReactNode; readonly surface: RenderedSurface; readonly onRetry: () => void }) {
   return (
     <>
       <SettingsModalChrome />
@@ -315,7 +316,7 @@ function WorkflowReadError({ phone, scopeControl, message, onRetry }: { readonly
         toolbar={phone ? <div className="flex h-11 shrink-0 items-center border-b border-hairline px-4">{scopeControl}</div> : undefined}
       >
         <div className="flex h-full flex-col">
-          <EmptyState tone="error" icon="triangle-alert" title="Couldn’t load workflows" description={message} action={<Button icon="rotate-cw" onClick={onRetry}>Retry</Button>} />
+          <OwnerSurface prefix="Couldn’t load workflows" surface={surface} onRetry={onRetry} />
         </div>
       </CanvasPage>
     </>
@@ -353,7 +354,7 @@ interface WorkflowEditorProps extends Calls {
   readonly scopeControl: ReactNode;
   /** The project the calls name; undefined in Global scope, where none does. */
   readonly projectId: string | undefined;
-  readonly viewError: string | null;
+  readonly viewError: RenderedSurface | null;
   readonly onRetryError: (() => void) | undefined;
   /** Read once for the screen, so switching workflows or scope keeps the subscriptions view. */
   readonly providers: ReturnType<typeof useProviders>;
@@ -448,7 +449,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
             onInsert={(id, at) => put(insertWorkflowStep(workflow, id, at))} providers={providers}
           />
         </div>
-        <CallError message={toastError} onRetry={toastRetry} className="absolute bottom-3 left-3 z-20 max-md:bottom-14" />
+        <CallError surface={toastError} onRetry={toastRetry} />
         {selection === null && undoToast('absolute inset-x-3 bottom-3 z-10 mx-auto w-fit')}
       </CanvasPage>
       {phone && (

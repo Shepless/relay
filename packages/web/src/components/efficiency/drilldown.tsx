@@ -1,13 +1,13 @@
-import type { RpcInput, RpcOutput } from '@relay-v3/contract';
+import type { RpcInput, RpcOutput, RenderedSurface } from '@relay-v3/contract';
 import { useEffect, useState } from 'react';
 import { useTransport } from '../../transport/react';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 
 type DrillName = 'efficiency.releaseSlices' | 'efficiency.sliceWaterfall';
 interface Settled<T> {
   readonly key: string;
   readonly value: T | null;
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
 }
 
 /**
@@ -26,7 +26,7 @@ export function useDrilldown<N extends DrillName>(name: N, input: RpcInput<N>, p
     const [, , wanted] = JSON.parse(key) as [number, string, RpcInput<N>];
     socket.call(name, wanted, projectId).then(
       (value) => live && setSettled({ key, value, error: null }),
-      (error: unknown) => live && setSettled({ key, value: null, error: messageOf(error) }),
+      (error: unknown) => live && setSettled({ key, value: null, error: describeSurface(error) }),
     );
     return () => void (live = false);
   }, [socket, name, projectId, key]);

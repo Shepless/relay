@@ -52,7 +52,7 @@ export function ProjectPipelinePanel({ projectId }: { readonly projectId: string
       </SettingGroup>
       <PipelinePublishStage projectId={projectId} target={target} policy={answer?.settings.releasePolicy ?? 'manual'} ready={answer !== null} busy={remote.busy} set={set} report={bar.report} />
       <PipelinePreviewStage projectId={projectId} report={bar.report} />
-      <SaveBar sections={bar.sections} invalid={bar.invalid} saving={bar.saving} error={saveNotice(bar.error)} onSave={bar.save} onDiscard={bar.discard} />
+      <SaveBar sections={bar.sections} invalid={bar.invalid} saving={bar.saving} error={bar.error} onSave={bar.save} onDiscard={bar.discard} />
     </>
   );
 }
@@ -90,7 +90,7 @@ function TargetBranch({ saved, set, report }: { readonly saved: string; readonly
   const [branch, setBranch] = useDraft(saved);
   const trimmed = branch.trim();
   useReportSection(report, 'Code', trimmed !== saved, !filled(branch),
-    async () => ((await set({ targetBranch: trimmed })) ? null : 'The target branch was not saved.'),
+    async () => ((await set({ targetBranch: trimmed })) ? null : saveNotice('The target branch was not saved.')),
     () => setBranch(saved));
   return (
     <SettingRow label="Target branch" hint="Slices branch from and land here">

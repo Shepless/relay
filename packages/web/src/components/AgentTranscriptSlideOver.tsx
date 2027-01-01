@@ -1,10 +1,11 @@
 import { useMemo } from 'react';
 import { useTransport } from '../transport/react';
 import { Button } from './relay/Button';
+import { OwnerSurface } from './relay/OwnerSurface';
 import { Skeleton } from './relay/Extras';
 import { plainTitle } from './display-subject';
 import { ChatFeed } from './ChatFeed';
-import { feedReads, useChatItems, type RunningAgent } from './lead-chat-state';
+import { feedReads, streamFailure, useChatItems, type RunningAgent } from './lead-chat-state';
 import { exactTokens, promptTokens } from './format-tokens';
 import type { TurnMeta } from './chat-exchanges';
 import { Icon } from './relay/Icon';
@@ -84,6 +85,7 @@ function TranscriptBody({ projectId, agent, onClose }: { readonly projectId: str
   const running = agent.state === 'running';
   const turnId = stream.newest?.turnId;
   const turn = turnId == null ? undefined : stream.turns.get(turnId);
+  const failure = streamFailure(stream);
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector"
       className="max-md:h-[92vh] border-hairline [&_[data-slot=sheet-head]]:border-b [&_[data-slot=sheet-head]]:border-hairline"
@@ -97,9 +99,9 @@ function TranscriptBody({ projectId, agent, onClose }: { readonly projectId: str
         ) : (
           <div aria-busy="true" aria-label="Loading transcript" className="p-4"><Skeleton className="shimmer h-20" /></div>
         )}
-        {(stream.ended ?? stream.pageError) !== null && (
-          <div role="alert" className="flex items-center gap-2 border-t border-hairline p-3 text-sm text-muted-foreground">
-            <span className="min-w-0 flex-1">{stream.ended ?? stream.pageError}</span>
+        {failure !== null && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-hairline p-3">
+            <OwnerSurface variant="inline" className="flex-1" surface={failure} />
             {stream.ended !== null && (
               <Button size="sm" onClick={stream.retry}>
                 Reconnect

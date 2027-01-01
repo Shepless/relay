@@ -27,6 +27,6 @@ test('OpenedRecord shows a record in the viewer once its type is read, and repor
   await renderOpened({ path: 'reports/new.md', url: '/api/file/p-a@records/reports/new.md' });
   expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   const failing = await renderOpened({ path: 'reports/gone.md', url: '/api/file/p-a@records/reports/gone.md' });
-  expect(failing.onFail).toHaveBeenCalledWith(expect.stringContaining('reports/gone.md'));
+  expect(failing.onFail).toHaveBeenCalledWith(expect.objectContaining({ details: expect.stringContaining('reports/gone.md') }));
   expect(failing.onClose).toHaveBeenCalled();
 });

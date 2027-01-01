@@ -1,4 +1,5 @@
-import { recordTitleOf, recordUrlOf, type SliceAttachment } from '@relay-v3/contract';
+import { OwnerSurface } from '../relay/OwnerSurface';
+import { recordTitleOf, recordUrlOf, type SliceAttachment, type RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useState } from 'react';
 import { navigate, projectHref } from '../../layouts/nav';
 import { Button } from '../relay/Button';
@@ -17,7 +18,7 @@ const shotsOf = (attachments: readonly Shot[]): readonly Shot[] => {
 /** The slice's Visual QA screenshots; null when it has none. */
 export function QaProofStrip({ projectId, attachments }: { readonly projectId: string; readonly attachments: readonly Shot[] | undefined }) {
   const [opened, setOpened] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const close = useCallback(() => setOpened(null), []);
   const shots = shotsOf(attachments ?? []);
   if (shots.length === 0) return null;
@@ -33,7 +34,7 @@ export function QaProofStrip({ projectId, attachments }: { readonly projectId: s
           </button>
         ))}
       </div>
-      {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" surface={error} />}
       {opened !== null && <OpenedRecord key={opened} record={{ path: opened, url: recordUrlOf(projectId, opened) }} onClose={close} onFail={setError} />}
     </section>
   );

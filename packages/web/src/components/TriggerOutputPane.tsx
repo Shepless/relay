@@ -13,7 +13,7 @@ import { API_VALUE_LABEL, costText } from './efficiency/format';
 import { RunFailure, GateControl, playbookGateInput, playbookStepMs, RUN_STYLE, StepRow, stepAgentOf, TRACK_STATE, useAsk, type ResolveGate } from './PlaybookRunCard';
 import { OpenedRecord } from './records';
 import { Button } from './relay/Button';
-import { Callout, Skeleton } from './relay/Extras';
+import { Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
 import { Spacer, Text } from './relay/Layout';
 import { ActionMenu } from './relay/Menu';
@@ -140,9 +140,10 @@ export function useTriggerActions(projectId: string, trigger: Trigger, history: 
       },
     );
   };
-  const runNow = live || busy !== null ? undefined : () => call('run', () => socket.call('triggers.test', { triggerId }, projectId), history.reload);
+  const blocked = live || busy !== null;
+  const runNow = () => call('run', () => socket.call('triggers.test', { triggerId }, projectId), history.reload);
   return {
-    busy, confirming, error, live,
+    busy, blocked, confirming, error, live,
     retry: error?.operation === 'remove' ? () => setConfirming(true) : runNow,
     runNow,
     remove: () => call('remove', () => socket.call('triggers.remove', { triggerId }, projectId), () => setConfirming(false)),
@@ -212,7 +213,7 @@ export function TriggerDetailHeader({ trigger, title, workflowTitle, actions, li
         <>
           <ActionMenu label="Trigger actions" variant="ghost" size="sm" className="flex-none!" items={deleteMenuItems(actions)} />
           <Button size="sm" variant="outline" icon="pen-line" onClick={onEdit}>Edit</Button>
-          <Button size="sm" variant="outline" icon="play" disabled={actions.busy !== null || live} title={live ? 'A run is in progress' : undefined} onClick={actions.runNow}>
+          <Button size="sm" variant="outline" icon="play" disabled={actions.blocked} title={live ? 'A run is in progress' : undefined} onClick={actions.runNow}>
             {actions.busy === 'run' ? 'Starting…' : 'Run now'}
           </Button>
         </>
@@ -228,7 +229,7 @@ export function TriggerMobileFooter({ actions, live, onEdit }: { readonly action
       <ActionMenu label="Trigger actions" variant="outline" size="md" className="flex-none!" items={deleteMenuItems(actions)} />
       <Spacer />
       <Button size="md" variant="outline" icon="pen-line" onClick={onEdit}>Edit</Button>
-      <Button size="md" variant="primary" icon="play" className="flex-1" disabled={actions.busy !== null || live} title={live ? 'A run is in progress' : undefined} onClick={actions.runNow}>
+      <Button size="md" variant="primary" icon="play" className="flex-1" disabled={actions.blocked} title={live ? 'A run is in progress' : undefined} onClick={actions.runNow}>
         {actions.busy === 'run' ? 'Starting…' : 'Run now'}
       </Button>
     </div>
@@ -248,7 +249,7 @@ export function TriggerOutputPane({ trigger, actions, read, history, onOpenRun }
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-3">
       <div className="flex min-w-0 flex-col gap-2 px-4 md:px-0">
-        {actions.error && <OwnerSurface variant="inline" surface={actions.error} onRetry={actions.retry} />}
+        {actions.error && <OwnerSurface variant="inline" surface={actions.error} actionsDisabled={actions.blocked} onRetry={actions.retry} />}
         {read.error && <OwnerSurface variant="inline" surface={read.error} onRetry={read.retry} />}
         <Text muted>{trigger.objective}</Text>
         <div className="flex flex-wrap gap-x-6 gap-y-1 text-[13px] leading-[18px] tabular-nums">
@@ -516,7 +517,7 @@ function RunReport({ run }: { readonly run: TriggerRun }) {
 function RunSavedFiles({ files, recordUrl, recordError, onOpen }: {
   readonly files: readonly RecordArtifact[];
   readonly recordUrl: (path: string) => string;
-  readonly recordError: string | null;
+  readonly recordError: RenderedSurface | null;
   readonly onOpen: (path: string) => void;
 }) {
   if (files.length === 0) return null;
@@ -529,7 +530,7 @@ function RunSavedFiles({ files, recordUrl, recordError, onOpen }: {
           </FlatListRow>
         ))}
       </FlatList>
-      {recordError !== null && <Callout tone="destructive" icon="circle-alert" title={recordError} />}
+      {recordError !== null && <OwnerSurface variant="inline" surface={recordError} />}
     </FlatGroup>
   );
 }
@@ -585,7 +586,7 @@ function RunDetailContent({ actions, projectId, triggerTitle, run, phone, reload
   const stopAsk = useAsk();
   const [openedStep, setOpenedStep] = useState<RunStep | null>(null);
   const [openedRecord, setOpenedRecord] = useState<string | null>(null);
-  const [recordError, setRecordError] = useState<string | null>(null);
+  const [recordError, setRecordError] = useState<RenderedSurface | null>(null);
   const recordUrl = useCallback((path: string) => recordUrlOf(projectId, path), [projectId]);
   const resolveGate = useCallback<ResolveGate>(
     (id, approve, note, revise) => socket.call('pipeline.resolve', playbookGateInput(id, approve, note, revise), projectId).then((out) => (reload(), out)),
@@ -613,8 +614,8 @@ function RunDetailContent({ actions, projectId, triggerTitle, run, phone, reload
           <GateControl runId={run.runId} steps={run.steps} resolveGate={resolveGate} />
         )}
         {run.state === 'failed' && <RunFailure scheduled run={run} title={triggerTitle} projectId={projectId}
-          onRunAgain={actions.runNow} />}
-        {actions.error && <OwnerSurface variant="inline" surface={actions.error} onRetry={actions.retry} />}
+          disabled={actions.blocked} onRunAgain={actions.runNow} />}
+        {actions.error && <OwnerSurface variant="inline" surface={actions.error} actionsDisabled={actions.blocked} onRetry={actions.retry} />}
         <RunReport run={run} />
       </div>
       <RunSavedFiles files={savedArtifactsOf(run)} recordUrl={recordUrl} recordError={recordError} onOpen={(path) => { setRecordError(null); setOpenedRecord(path); }} />

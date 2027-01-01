@@ -1,6 +1,7 @@
-import { isDone, sliceStatusOf, type SliceId } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { isDone, sliceStatusOf, type SliceId, type RenderedSurface } from '@relay-v3/contract';
 import { useState } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import { ConfirmModal } from '../ui/modal';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -28,14 +29,14 @@ export function useQuickTasks(projectId: string) {
   const entry = useView(ref);
   const retry = useRetryView(ref);
   const tasks = useLastReady(entry)?.tasks ?? null;
-  return { tasks, error: entry.status === 'error' ? entry.message : null, retry };
+  return { tasks, error: entry.status === 'error' ? describeSurface(entry.failure) : null, retry };
 }
 
 interface PromoteProps {
   readonly projectId: string;
   readonly task: QuickTask;
   readonly size?: 'sm' | 'md';
-  readonly onError: (message: string | null) => void;
+  readonly onError: (error: RenderedSurface | null) => void;
 }
 
 /** `Promote to milestone`, asking first when it would stop a build; nothing for a finished task. */
@@ -49,7 +50,7 @@ export function PromoteQuickTask({ projectId, task, size = 'sm', onError }: Prom
     setConfirming(false);
     setBusy(true);
     onError(null);
-    await socket.call('roadmap.promote', promotion.input, projectId).catch((failure: unknown) => onError(messageOf(failure)));
+    await socket.call('roadmap.promote', promotion.input, projectId).catch((failure: unknown) => onError(describeSurface(failure)));
     setBusy(false);
   };
   return (
@@ -71,7 +72,7 @@ interface RowProps {
 
 function QuickTaskRow({ projectId, task, selected, onOpen }: RowProps) {
   const phone = useMediaQuery(BELOW_MD);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const status = sliceStatusOf(task);
   const live = useRailSlice(projectId, task.sliceId);
   const step = status.kind === 'building' || status.kind === 'retrying' ? task.currentStep : null;
@@ -94,7 +95,7 @@ function QuickTaskRow({ projectId, task, selected, onOpen }: RowProps) {
         onClick={() => onOpen(task.sliceId)}
       />
       {phone && promote !== null && <div className="flex pr-4 pb-2 pl-10">{promote}</div>}
-      {error !== null && <p role="alert" className="small px-4 pb-2 text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" className="mx-4 mb-2" surface={error} />}
     </FlatListRow>
   );
 }
@@ -108,7 +109,7 @@ interface SectionProps {
 /** Unfinished tasks, then the finished ones, each most recently updated first. */
 export function QuickTaskSection({ projectId, opened, onOpen }: SectionProps) {
   const { tasks, error, retry } = useQuickTasks(projectId);
-  if (error !== null) return <EmptyState size="panel" tone="error" description={error} action={<Button size="sm" onClick={retry}>Try again</Button>} />;
+  if (error !== null) return <OwnerSurface variant="inline" surface={error} onRetry={retry} />;
   if (tasks === null) {
     return <div role="status" aria-label="Loading quick tasks" aria-busy="true" className="flex flex-col gap-3 px-4 py-2 md:px-0"><Skeleton className="shimmer h-5 w-2/3" /><Skeleton className="shimmer h-5 w-1/2" /></div>;
   }

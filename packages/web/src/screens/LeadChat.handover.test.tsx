@@ -151,7 +151,7 @@ test('a refused start is no longer shown once the next one goes through', async 
   await click('Start fresh with handover');
   await click('Start fresh');
   await screen.refuse('handoverStart');
-  expect(alerts()).toEqual(['Relay couldn’t do that. Something went wrong on Relay’s side.']);
+  expect(alerts()).toEqual([expect.stringContaining('Something went wrong on Relay’s side.')]);
   await click('Start fresh with handover');
   await click('Start fresh');
   screen.list(lead({ phase: 'preparing', requestId: REQUEST }));

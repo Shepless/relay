@@ -1,8 +1,7 @@
-import type { WorkflowStep } from '@relay-v3/contract';
-import { cn } from '../../ui/cn';
-import { floatingSurface } from '../../ui/popover';
+import type { RenderedSurface, WorkflowStep } from '@relay-v3/contract';
 import { Button } from '../relay/Button';
 import { Icon } from '../relay/Icon';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { StatusIcon } from '../relay/Status';
 import type { formatWorkflowProblems } from './workflow-model';
 
@@ -78,22 +77,10 @@ export function ModelBanner({ steps, label, onPick }: ModelBannerProps) {
 }
 
 /** Floating corner toast for the last failed call or non-blocking view error. */
-export function CallError({ message, onRetry, className }: { readonly message: string | null; readonly onRetry?: (() => void) | undefined; readonly className?: string | undefined }) {
-  if (message === null) return null;
-  return (
-    <div
-      role="alert"
-      className={cn(
-        floatingSurface,
-        'pointer-events-auto flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-full border border-destructive/40 py-1 pr-1.5 pl-3 text-[13px] leading-[18px]',
-        className,
-      )}
-    >
-      <StatusIcon tone="failed" size={14} />
-      <span className="min-w-0 truncate">{message}</span>
-      {onRetry !== undefined && (
-        <Button size="sm" variant="ghost" className="h-6 rounded-full px-2 text-xs text-primary" onClick={onRetry}>Retry</Button>
-      )}
+export function CallError({ surface, onRetry }: { readonly surface: RenderedSurface | null; readonly onRetry?: (() => void) | undefined }) {
+  return surface && (
+    <div className="absolute bottom-3 left-3 z-20 w-[min(28rem,calc(100%-1.5rem))] max-md:bottom-14">
+      <OwnerSurface variant="toast" surface={surface} onRetry={onRetry} />
     </div>
   );
 }

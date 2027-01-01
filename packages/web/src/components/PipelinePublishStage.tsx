@@ -18,6 +18,7 @@ import { SegmentedControl } from './relay/SegmentedControl';
 import { filled, useDraft, useRemote, type Remote } from './SettingsPanel';
 import { SettingGroup } from './settings/SettingGroup';
 import { SettingRow } from './settings/SettingRow';
+import { saveNotice } from './settings/SaveBar';
 import { useReportSection, type ReportSection } from './settings/useSaveSections';
 
 type Bindings = RpcOutput<'integrations.bindings'>;
@@ -189,7 +190,7 @@ function Publisher({ projectId, deployment, bindings, target, policy, ready, bus
   // A detected suggestion is not an edit: it stays out of the Save bar and is accepted with its own action.
   const edited = changed || dirty;
   useReportSection(report, 'Releases', edited, next === null,
-    async () => (next !== null && (await saveBinding(next)) ? null : 'The publisher was not saved.'), discard);
+    async () => (next !== null && (await saveBinding(next)) ? null : saveNotice('The publisher was not saved.')), discard);
   // With nothing typed pending, the switch saves at once and the draft follows the answer (a refusal leaves it as saved);
   // otherwise it joins the pending edits, so it never commits typed fields the owner has not saved.
   const toggleRelease = (githubRelease: boolean) => {

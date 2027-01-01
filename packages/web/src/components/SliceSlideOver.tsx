@@ -1,10 +1,10 @@
 import { DecisionReply, StuckBuild } from './SliceCard';
 import { OwnerSurface } from './relay/OwnerSurface';
-import { parseSurfaceDetails, isDone, sliceStatusOf, type Key, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { parseSurfaceDetails, isDone, sliceStatusOf, type Key, type RpcOutput, type SliceId, type SliceStatus, type RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { followLink, projectHref, useLocation } from '../layouts/nav';
 import { type TypedViewEntry, useLastReady, useTransport, useView } from '../transport/react';
-import { messageOf } from '../transport/error';
+import { describeSurface, ownProblem } from '../transport/error';
 import { ConfirmModal } from '../ui/modal';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { ActionMenu } from './relay/Menu';
@@ -129,11 +129,11 @@ function SliceDetailPageBody({ backLabel, backTo, ...props }: SliceDetailPagePro
 /** One read made when the component mounts; its answer, or why it failed. */
 function useRead<T>(read: () => Promise<T>) {
   const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<{ value: T | null; error: string | null }>({ value: null, error: null });
+  const [state, setState] = useState<{ value: T | null; error: RenderedSurface | null }>({ value: null, error: null });
   const [first] = useState(() => read);
   useEffect(() => {
     let live = true;
-    first().then((value) => live && setState({ value, error: null }), (error: unknown) => live && setState({ value: null, error: messageOf(error) }));
+    first().then((value) => live && setState({ value, error: null }), (error: unknown) => live && setState({ value: null, error: describeSurface(error) }));
     return () => void (live = false);
   }, [first, attempt]);
   return { ...state, retry: () => {
@@ -143,9 +143,9 @@ function useRead<T>(read: () => Promise<T>) {
 }
 
 /** The slice's runs follow lifecycle moves and worker sessions, which can appear after their dispatch starts. */
-function useRuns(projectId: string, shown: Shown | null): { readonly runs: readonly Run[] | null; readonly error: string | null } {
+function useRuns(projectId: string, shown: Shown | null): { readonly runs: readonly Run[] | null; readonly error: RenderedSurface | null } {
   const socket = useTransport();
-  const [state, setState] = useState<{ runs: readonly Run[] | null; error: string | null }>({ runs: null, error: null });
+  const [state, setState] = useState<{ runs: readonly Run[] | null; error: RenderedSurface | null }>({ runs: null, error: null });
   const sliceId = shown?.detail.sliceId;
   const moved = movedKey(shown);
   // Dual-review lanes share a step name, so `steps` shows one of them: the live lanes carry every running dispatch's session.
@@ -154,7 +154,7 @@ function useRuns(projectId: string, shown: Shown | null): { readonly runs: reado
     if (sliceId === undefined || moved === null) return undefined;
     let live = true;
     socket.call('pipeline.runs', { scope: 'list', sliceId }, projectId)
-      .then((page) => live && setState({ runs: page.runs, error: null }), (error: unknown) => live && setState((now) => ({ ...now, error: messageOf(error) })));
+      .then((page) => live && setState({ runs: page.runs, error: null }), (error: unknown) => live && setState((now) => ({ ...now, error: describeSurface(error) })));
     return () => void (live = false);
   }, [socket, projectId, sliceId, moved, identities]);
   return state;
@@ -239,7 +239,7 @@ function FooterControls({ phone, promote, children }: { readonly phone: boolean;
 }
 
 /** What a standalone quick task adds to its detail: its pull request, what it is called in place of a roadmap place, and its promotion. */
-function useQuickPromotion(projectId: string, sliceId: SliceId, planned: { readonly pr: PlanSlice | undefined; readonly ticket: Key | undefined }, onError: (message: string | null) => void) {
+function useQuickPromotion(projectId: string, sliceId: SliceId, planned: { readonly pr: PlanSlice | undefined; readonly ticket: Key | undefined }, onError: (error: RenderedSurface | null) => void) {
   const task = useQuickTasks(projectId).tasks?.find((each) => each.sliceId === sliceId);
   return {
     pr: planned.pr ?? task,
@@ -269,10 +269,10 @@ function SliceBody(props: SliceDetailProps) {
   );
 }
 
-function SliceNavigation({ failed, ready, tab, onTab }: { failed: string | null; ready: boolean; tab: SliceTab; onTab: (next: SliceTab) => void }) {
+function SliceNavigation({ failed, ready, tab, onTab }: { failed: RenderedSurface | null; ready: boolean; tab: SliceTab; onTab: (next: SliceTab) => void }) {
   return (
     <div className="border-b border-hairline px-4 pt-0.5 pb-2.5 md:px-6 md:pt-0 md:pb-4 [&_button]:px-1">
-      {failed !== null && <p role="alert" className="pb-2 text-xs text-destructive">{failed}</p>}
+      {failed !== null && <OwnerSurface variant="inline" className="mb-2" surface={failed} />}
       {ready && <SegmentedControl block size="slim" aria-label="Slice details" value={tab} onValueChange={(value) => onTab(tabOf(value))} items={sliceTabItems} />}
     </div>
   );
@@ -306,8 +306,8 @@ function liveTranscriptOf(opened: TranscriptStep | null, detail: Detail | null, 
 }
 
 /** The first failure of the slice's reads and changes, said once. */
-function firstError(entry: TypedViewEntry<'slice'>, detail: Detail | null, ...errors: readonly (string | null)[]) {
-  if (entry.status === 'error' && detail === null) return entry.message;
+function firstError(entry: TypedViewEntry<'slice'>, detail: Detail | null, ...errors: readonly (RenderedSurface | null)[]) {
+  if (entry.status === 'error' && detail === null) return describeSurface(entry.failure);
   return errors.find((error) => error !== null) ?? null;
 }
 
@@ -429,8 +429,8 @@ function PullRead({ projectId, repo, number, ...context }: PullContextProps & {
 }) {
   const socket = useTransport();
   const { value, error, retry } = useRead(() => socket.call('external.items', { op: 'pull_status', prNumber: number }, projectId));
-  const failure = error ?? (value?.op === 'fault' ? value.fault.message : null);
-  if (failure) return <OwnerSurface variant="inline" projectId={projectId} failure={failure} onRetry={retry} />;
+  const failure = error ?? (value?.op === 'fault' ? describeSurface(ownProblem(value.fault.message)) : null);
+  if (failure) return <OwnerSurface variant="inline" projectId={projectId} surface={failure} onRetry={retry} />;
   if (!value) return <Skeleton className="h-10 w-full" />;
   if (value.op !== 'pull_status' || value.prNumber !== number || value.status?.repo !== repo) return <p>{context.terminal ?? 'Status unknown'}</p>;
   return <PullContent status={value.status} {...context} />;
@@ -490,7 +490,7 @@ function PullEvidence({ detail }: { detail: Conversation }) {
 }
 
 /** The plan once read; empty when it could not be, so the tabs stop waiting for it. */
-const planOf = (item: { readonly value: { readonly plan: string } | null; readonly error: string | null }): string | undefined => (item.error === null ? item.value?.plan : '');
+const planOf = (item: { readonly value: { readonly plan: string } | null; readonly error: RenderedSurface | null }): string | undefined => (item.error === null ? item.value?.plan : '');
 
 /** The slice's one status, worked out once for the header, the track, the hold card and the tabs. */
 const statusOf = (detail: Detail, queuePosition: number | undefined): SliceStatus =>
@@ -501,14 +501,14 @@ function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: 
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState<string | null>(null);
-  const [error, fail] = useState<string | null>(null);
+  const [error, fail] = useState<RenderedSurface | null>(null);
   const run = useCallback(async (change: () => Promise<unknown>): Promise<boolean> => {
     setBusy(true);
     fail(null);
     let ok = true;
     await change().catch((failure: unknown) => {
       ok = false;
-      fail(messageOf(failure));
+      fail(describeSurface(failure));
     });
     setBusy(false);
     return ok;
@@ -533,7 +533,7 @@ function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: 
       if (input.of === 'failure' && input.expectedHold) setSubmitted(JSON.stringify(input.expectedHold));
       if (!result.ok) {
         socket.refreshView({ name: 'slice', projectId, sliceId });
-        throw new Error('The slice changed. Review the latest checks before approving.');
+        throw ownProblem('The slice changed. Review the latest checks before approving.');
       }
     }),
   };
@@ -694,7 +694,7 @@ function HoldNotice({ status, found, actions, projectId, title }: {
   status: HeldStatus; found: HoldDetail | null; actions: Actions; projectId: string; title: string;
 }) {
   const { code } = status;
-  const retry = actions.busy ? undefined : actions.retry;
+  const { retry } = actions;
   const files = found?.code === 'merge_failed' ? found.files : [];
   const parsed = parseSurfaceDetails(holdOutput(status, found));
   const missing = found?.code === 'no_model' ? found.missingSlots : [];
@@ -707,7 +707,7 @@ function HoldNotice({ status, found, actions, projectId, title }: {
           detail: parsed.details ?? parsed.sentence,
         }}
         leadDraft={['Please help with “' + title + '”.', parsed.sentence, ...files, ...parsed.highlights].join('\n')}
-        onRetry={retry} onResume={retry} onRunAgain={retry} />
+        actionsDisabled={actions.busy} onRetry={retry} onResume={retry} onRunAgain={retry} />
       {missing.length > 0 && <ul className="flex flex-col gap-1">
         {missing.map(slot => <li key={slot.runner + '/' + slot.model} className="flex items-center justify-between gap-2">
           <span className="text-xs">{slot.model}</span>
@@ -764,8 +764,9 @@ function CheckApproval({ detail, actions, projectId, title }: { detail: SignOff;
           highlights: rows.flatMap(row => row.highlights), detail: logs.join('\n\n'),
         }}
         leadDraft={['Please fix the failed checks for “' + title + '”.', ...failed.flatMap(row => [row.text, row.summary, ...row.highlights])].filter(Boolean).join('\n')}
-        onApprove={disabled || !checks.length ? undefined : () => actions.resolve({ of: 'failure', settle: 'accept', expectedHold })}
-        onRunAgain={disabled ? undefined : () => actions.resolve({ of: 'failure', settle: 'retry', expectedHold })} />
+        actionsDisabled={disabled}
+        onApprove={!checks.length ? undefined : () => actions.resolve({ of: 'failure', settle: 'accept', expectedHold })}
+        onRunAgain={() => actions.resolve({ of: 'failure', settle: 'retry', expectedHold })} />
     </FlatGroup>
   );
 }
@@ -786,8 +787,9 @@ function GateCard({ projectId, attachments, worktree, actions }: { readonly proj
         <Textarea aria-label="Note" invalid={missing && trimmed === ''} rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="What should change" />
       </div>
       <OwnerSurface surface={{ code: 'hold.waiting_owner' }} projectId={projectId}
-        onApprove={actions.busy ? undefined : () => actions.resolve({ of: 'gate', approve: true, ...(trimmed === '' ? {} : { note: trimmed }) })}
-        onRequestChanges={actions.busy ? undefined : changes} />
+        actionsDisabled={actions.busy}
+        onApprove={() => actions.resolve({ of: 'gate', approve: true, ...(trimmed === '' ? {} : { note: trimmed }) })}
+        onRequestChanges={changes} />
     </div>
   );
 }

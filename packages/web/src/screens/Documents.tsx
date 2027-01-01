@@ -1,4 +1,5 @@
-import { recordUrlOf } from '@relay-v3/contract';
+import { OwnerSurface } from '../components/relay/OwnerSurface';
+import { recordUrlOf, renderSurface, type RenderedSurface } from '@relay-v3/contract';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFileDrop, useFilePicker } from '../components/attachments';
 import { CleanupSheet } from '../components/CleanupSheet';
@@ -25,7 +26,7 @@ import { Page, Sheet } from '../components/relay/Templates';
 import { useRemote } from '../components/SettingsPanel';
 import { ago } from '../components/work-index';
 import { navigate, projectHref } from '../layouts/nav';
-import { messageOf } from '../transport/error';
+import { messageOf, rawTextOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { uploadFile } from '../transport/uploads';
 import { cn } from '../ui/cn';
@@ -38,14 +39,6 @@ export function Documents({ projectId }: { readonly projectId: string }) {
 }
 
 /** A line of what is happening or what went wrong. */
-function Said({ alert = false, children }: { readonly alert?: boolean; readonly children: ReactNode }) {
-  return (
-    <p role={alert ? 'alert' : 'status'} className={cn('small m-0 break-words', alert ? 'text-destructive' : 'text-muted-foreground')}>
-      {children}
-    </p>
-  );
-}
-
 const KIND_FILTERS: readonly { readonly value: KindFilter; readonly label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'doc', label: KIND_PLURAL.doc },
@@ -106,7 +99,7 @@ function Files({ projectId, phone }: { readonly projectId: string; readonly phon
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [filtering, setFiltering] = useState(false);
   const [opened, setOpened] = useState<{ readonly path: string; readonly attempt: number } | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
+  const [failed, setFailed] = useState<RenderedSurface | null>(null);
   const [asking, setAsking] = useState<{ readonly what: 'attach' | 'delete'; readonly paths: readonly string[] } | null>(null);
   const [editing, setEditing] = useState<{ readonly path: string | null } | null>(null);
   const [cleaning, setCleaning] = useState(false);
@@ -127,7 +120,6 @@ function Files({ projectId, phone }: { readonly projectId: string; readonly phon
     if (all.some((file) => file.path === path && file.kind === 'doc')) setEditing({ path });
     else setOpened((last) => ({ path, attempt: (last?.attempt ?? 0) + 1 }));
   };
-  const notices = [upload.status, failed === null ? null : { text: failed, failed: true }, files === null || list.error === null ? null : { text: list.error, failed: true }];
 
   return (
     <>
@@ -136,9 +128,12 @@ function Files({ projectId, phone }: { readonly projectId: string; readonly phon
       <Page>
         <div {...drop.handlers} className={cn('flex flex-1 flex-col gap-3 rounded-lg border border-transparent md:gap-4', drop.highlight)}>
           <FileFilters phone={phone} view={view} onFilters={() => setFiltering(true)} />
-          {notices.map((notice, index) => notice !== null && <Said key={index} alert={notice.failed}>{notice.text}</Said>)}
+          {upload.status && <p role="status" className="small m-0 break-words text-muted-foreground">{upload.status}</p>}
+          {upload.failed && <OwnerSurface variant="inline" prefix="Some files weren’t uploaded" surface={upload.failed} />}
+          {failed && <OwnerSurface variant="inline" surface={failed} />}
+          {files !== null && list.failed && <OwnerSurface variant="inline" {...list.failed} />}
           {selecting && <BulkBar chosen={chosen} onClear={() => setPicked(new Set())} onAttach={() => setAsking({ what: 'attach', paths: chosen.map((file) => file.path) })} onDelete={() => setAsking({ what: 'delete', paths: chosen.map((file) => file.path) })} />}
-          <FilesBody files={files} error={list.error} shown={shown} mode={mode} projectId={projectId} phone={phone} selecting={selecting} picked={picked} onRetry={reload}
+          <FilesBody files={files} failed={list.failed} shown={shown} mode={mode} projectId={projectId} phone={phone} selecting={selecting} picked={picked} onRetry={reload}
             onOpen={open} onToggle={toggle} onAttach={(path) => setAsking({ what: 'attach', paths: [path] })} onDelete={(path) => setAsking({ what: 'delete', paths: [path] })} />
         </div>
       </Page>
@@ -257,14 +252,10 @@ function FileDialogs({ projectId, asking, files, onClose, onAttached, onDeleted 
   return <DeleteFilesDialog projectId={projectId} files={files.filter((file) => asking.paths.includes(file.path))} onClose={onClose} onDeleted={onDeleted} />;
 }
 
-interface UploadStatus {
-  readonly text: string;
-  readonly failed: boolean;
-}
-
 /** Uploads picked or dropped files sequentially into the project, queueing overlapping batches; `onDone` once done if any succeeded. */
 function useUploads(projectId: string, onDone: () => void) {
-  const [status, setStatus] = useState<UploadStatus | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [failed, setFailed] = useState<RenderedSurface | null>(null);
   const queue = useRef<File[]>([]);
   const running = useRef(false);
   const live = useRef(true);
@@ -281,24 +272,31 @@ function useUploads(projectId: string, onDone: () => void) {
   const drain = async () => {
     if (running.current) return;
     running.current = true;
+    setFailed(null);
     try {
       let total = 0;
       let uploaded = 0;
-      const failures: string[] = [];
+      const failures: { readonly file: string; readonly error: unknown }[] = [];
       while (live.current && queue.current.length > 0) {
         const file = queue.current.shift();
         if (file === undefined) break;
         total += 1;
-        setStatus({ text: `Uploading ${file.name} (${total} of ${total + queue.current.length})…`, failed: false });
+        setStatus(`Uploading ${file.name} (${total} of ${total + queue.current.length})…`);
         try {
           await uploadFile(projectId, file);
           uploaded += 1;
         } catch (error) {
-          failures.push(`${file.name}: ${messageOf(error)}`);
+          failures.push({ file: file.name, error });
         }
       }
       if (!live.current) return;
-      setStatus(failures.length === 0 ? null : { text: `${failures.length} of ${total} couldn't be uploaded. ${failures.join(' ')}`, failed: true });
+      setStatus(null);
+      if (failures.length > 0) setFailed(renderSurface({
+        code: 'problem.something_went_wrong',
+        params: { explanation: `${failures.length} of ${total} couldn't be uploaded.` },
+        highlights: failures.map(({ file, error }) => `${file}: ${messageOf(error)}`),
+        detail: failures.map(({ file, error }) => `${file}: ${rawTextOf(error)}`).join('\n'),
+      }));
       if (uploaded > 0) doneRef.current();
     } finally {
       running.current = false;
@@ -310,12 +308,12 @@ function useUploads(projectId: string, onDone: () => void) {
     queue.current.push(...picked);
     void drain();
   };
-  return { status, send };
+  return { status, failed, send };
 }
 
 interface FilesBodyProps {
   readonly files: readonly ProjectFile[] | null;
-  readonly error: string | null;
+  readonly failed: ReturnType<typeof useRemote>['failed'];
   readonly shown: readonly ProjectFile[];
   readonly mode: GroupMode;
   readonly projectId: string;
@@ -333,20 +331,9 @@ const FILE_ROW_DIVIDER = 'before:left-16 md:before:left-15';
 const SELECT_ROW_DIVIDER = 'before:left-24 md:before:left-23';
 
 /** The file list, or why there is none: still being read, failed to read, none kept yet, or none matching. */
-function FilesBody({ files, error, shown, mode, onRetry, ...rows }: FilesBodyProps) {
+function FilesBody({ files, failed, shown, mode, onRetry, ...rows }: FilesBodyProps) {
   if (files === null) {
-    if (error !== null) {
-      return (
-        <EmptyState
-          size="page"
-          tone="error"
-          icon="circle-alert"
-          title="Couldn't load files"
-          description={error}
-          action={<Button size="sm" icon="rotate-cw" onClick={onRetry}>Retry</Button>}
-        />
-      );
-    }
+    if (failed !== null) return <OwnerSurface prefix="Couldn't load files" failure={failed.failure} onRetry={onRetry} />;
     return (
       <div role="status" aria-label="Reading the files" aria-busy="true" className="flex min-w-0 flex-col pt-1 max-md:-mx-4">
         <div className="flex h-8 shrink-0 items-center px-4 md:px-0">
@@ -375,7 +362,7 @@ function FilesBody({ files, error, shown, mode, onRetry, ...rows }: FilesBodyPro
   return <Groups groups={mode === 'work' ? groupFilesByWork(shown) : groupFilesByType(shown)} {...rows} />;
 }
 
-type RowActions = Omit<FilesBodyProps, 'files' | 'error' | 'shown' | 'mode' | 'onRetry'>;
+type RowActions = Omit<FilesBodyProps, 'files' | 'failed' | 'shown' | 'mode' | 'onRetry'>;
 
 /** Of `total` rows paged by `page`, how many show after `pages` pages were asked for, and how many the next page adds. */
 function reveal(page: number, pages: number, total: number): { readonly count: number; readonly next: number } {

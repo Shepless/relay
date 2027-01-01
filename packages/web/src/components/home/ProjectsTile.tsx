@@ -1,4 +1,5 @@
-import { projectDisplayName } from '@relay-v3/contract';
+import { OwnerSurface } from '../relay/OwnerSurface';
+import { projectDisplayName, type RenderedSurface } from '@relay-v3/contract';
 import type { ReactNode } from 'react';
 import { homeHref, navigate, projectHref, type ProjectScreen } from '../../layouts/nav';
 import { messageOf } from '../../transport/error';
@@ -20,7 +21,7 @@ type Project = ViewValue<'projects'>['projects'][number];
 interface ProjectsTileProps {
   /** Null while loading or failed. */
   readonly projects: readonly Project[] | null;
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
   readonly onRetry: () => void;
   readonly onRemove: (target: RemoveTarget) => void;
   /** The first run's one line of what is already set up. */
@@ -47,15 +48,7 @@ export function ProjectsTile({ projects, error, onRetry, onRemove, setup }: Proj
   if (projects === null) {
     return (
       <HomeTile title="Projects">
-        {error === null ? <ProjectsSkeleton /> : (
-          <EmptyState
-            tone="error"
-            icon="circle-alert"
-            title="Couldn’t load projects"
-            description={error}
-            action={<Button icon="rotate-cw" onClick={onRetry}>Try again</Button>}
-          />
-        )}
+        {error === null ? <ProjectsSkeleton /> : <OwnerSurface variant="inline" prefix="Couldn’t load projects" surface={error} onRetry={onRetry} />}
       </HomeTile>
     );
   }

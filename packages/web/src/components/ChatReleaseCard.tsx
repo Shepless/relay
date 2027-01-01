@@ -1,4 +1,5 @@
-import type { MilestoneId, ReleaseOutcome } from '@relay-v3/contract';
+import { describeSurface } from '../transport/error';
+import type { MilestoneId, ReleaseOutcome, RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type ComponentProps } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
@@ -73,7 +74,7 @@ export function UnlessNamed({ releases, milestoneId, named, children }: {
 /** What the card shows, from the `releases` view: the milestone's open release, its shipped one, or how it ended. */
 type Shown =
   | { readonly kind: 'loading' }
-  | { readonly kind: 'error'; readonly message: string }
+  | { readonly kind: 'error'; readonly surface: RenderedSurface }
   | { readonly kind: 'open' | 'shipped'; readonly release: Release }
   | { readonly kind: 'dismissed' | 'history' };
 type Unfollowed = Exclude<Shown, { readonly release: Release }>;
@@ -116,7 +117,7 @@ function useShownRelease(projectId: string, { releaseRef, cardAt, outcome }: Mat
   // an open release seen and then gone without shipping was dismissed; remembered, as the view keeps no dismissed rows
   const [sawOpen, setSawOpen] = useState(false);
   const lastReleaseId = useRef<string | null>(null);
-  const shown = listed === undefined && entry.status === 'error' ? { kind: 'error' as const, message: entry.message } : shownOf(listed ?? null, { releaseRef, cardAt, outcome }, sawOpen);
+  const shown = listed === undefined && entry.status === 'error' ? { kind: 'error' as const, surface: describeSurface(entry.failure) } : shownOf(listed ?? null, { releaseRef, cardAt, outcome }, sawOpen);
   if (shown.kind === 'open' && !sawOpen) setSawOpen(true);
   if (shown.kind === 'open') lastReleaseId.current = shown.release.releaseId;
   useEffect(() => {
@@ -350,7 +351,7 @@ function SettledRelease({ shown, title, stats, settledAnswer, released }: { read
     >
       <span className="label min-w-0 break-words">{plainTitle(title)}</span>
       <ReleaseStats stats={stats} />
-      {shown.kind === 'error' && <CardError error={shown.message} />}
+      {shown.kind === 'error' && <CardError error={shown.surface} />}
     </InlineCard>
   );
 }

@@ -1,3 +1,5 @@
+import type { RenderedSurface } from '@relay-v3/contract';
+import { describeSurface } from '../transport/error';
 import { useState } from 'react';
 import { AddProjectModal } from '../components/AddProjectModal';
 import { GlobalInboxTile } from '../components/home/GlobalInboxTile';
@@ -18,8 +20,8 @@ const PROJECTS_VIEW = { name: 'projects' } as const;
 const SUBSCRIPTIONS_VIEW = { name: 'subscriptions' } as const;
 const SERVER_VIEW = { name: 'server' } as const;
 
-const errorOf = (entry: { readonly status: string; readonly message?: string }): string | null =>
-  entry.status === 'error' ? entry.message ?? null : null;
+const errorOf = (entry: { readonly status: string; readonly failure?: unknown }): RenderedSurface | null =>
+  entry.status === 'error' ? describeSurface(entry.failure) : null;
 
 /** The host-wide views Home's tiles show; none of them wakes an engine. */
 function useHomeViews() {

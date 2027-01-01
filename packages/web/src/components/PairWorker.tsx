@@ -50,7 +50,7 @@ interface Fields {
 }
 
 function ServerAddress({ serverUrl, setServerUrl }: Pick<Fields, 'serverUrl' | 'setServerUrl'>) {
-  const problem = isLoopbackUrl(serverUrl.trim()) ? { error: 'This address only works on the Relay computer itself. Enter one the new machine can reach.' } : {};
+  const problem = isLoopbackUrl(serverUrl.trim()) ? { validation: 'This address only works on the Relay computer itself. Enter one the new machine can reach.' } : {};
   return (
     <Field label="Server address" hint="The address the new machine uses to reach this Relay server: HTTPS, a private network or Tailscale." {...problem}>
       <Input code aria-label="Server address" className="max-md:text-base" value={serverUrl} onChange={(event) => setServerUrl(event.target.value)} />

@@ -1,4 +1,4 @@
-import { CHECK_RUNS_MAX, formatCheckLabel, parseSurfaceDetails, renderSurface, ownerLabel, readPlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { CHECK_RUNS_MAX, formatCheckLabel, parseSurfaceDetails, renderSurface, ownerLabel, readPlan, type RpcOutput, type SliceId, type SliceStatus, type RenderedSurface } from '@relay-v3/contract';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
@@ -57,7 +57,7 @@ interface SliceTabPanelProps {
   readonly runs: readonly Run[] | null;
   readonly deps: readonly SliceDep[];
   readonly onOpenSlice: (sliceId: SliceId) => void;
-  readonly onError: (message: string) => void;
+  readonly onError: (error: RenderedSurface) => void;
   /** Opens a step's transcript. */
   readonly onOpenTranscript: (step: TranscriptStep) => void;
   /** Where the slice sits (`M6 · 07k`), named by the Attach picker. */
@@ -267,7 +267,7 @@ function ProjectChecks({ projectId, detail }: { projectId: string; detail: Detai
   const outputs = useCheckOutputs(projectId, detail, checks?.flatMap(({ check }) => checkFailed(check) ? [check.checkRunId] : []) ?? []);
   return (
     <FlatGroup label="Project checks" className="max-md:-mx-4">
-      {error ? <OwnerSurface variant="inline" failure={error} projectId={projectId} onRetry={retry} />
+      {error ? <OwnerSurface variant="inline" surface={error} projectId={projectId} onRetry={retry} />
         : !checks || !value ? <div className="px-4 py-2 md:px-0"><Skeleton className="shimmer h-11" /></div>
           : checks.length === 0 ? <div className="px-4 py-2 md:px-0"><EmptyState size="inline" description="No project checks yet." /></div>
             : (

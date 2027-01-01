@@ -42,7 +42,7 @@ export function useMainCheckFailure(projectId: string, baseline: MainChecks | nu
         highlights: [...(baseline.checkLabel ? [baseline.checkLabel] : []), ...(baseline.highlights ?? [])],
         detail: baseline.detail ?? '',
       }}
-      onRunAgain={running ? undefined : run} />
+      actionsDisabled={running} onRunAgain={run} />
     {failure != null && <OwnerSurface variant="inline" failure={failure} projectId={projectId} onRetry={run} />}
   </>;
 }

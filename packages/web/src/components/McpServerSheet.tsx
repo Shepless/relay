@@ -267,7 +267,7 @@ function SheetFooter({ testing, saving, canTest, canSave, signInOnSave, onCancel
 function NameField({ name, problem, onChange }: { readonly name: string; readonly problem: string | null; readonly onChange: (name: string) => void }) {
   const shown = name !== '' && problem !== null;
   return (
-    <Field label="Name" hint={`Agents see its tools as ${mcpSlugOf(name) || 'name'}__*. Names starting relay- are reserved.`} {...(shown && { error: problem })}>
+    <Field label="Name" hint={`Agents see its tools as ${mcpSlugOf(name) || 'name'}__*. Names starting relay- are reserved.`} {...(shown && { validation: problem })}>
       <Input value={name} invalid={shown} placeholder="Linear" onChange={(event) => onChange(event.target.value)} />
     </Field>
   );
@@ -292,7 +292,7 @@ function HttpFields({ draft, problem, server, phone, authHint, set }: FieldsProp
   const shown = draft.url.trim() !== '' && problem !== null;
   return (
     <>
-      <Field label="Endpoint URL" {...(shown && { error: problem })}>
+      <Field label="Endpoint URL" {...(shown && { validation: problem })}>
         <Input code type="url" invalid={shown} placeholder="https://mcp.example.com/mcp" value={draft.url} onChange={(event) => set({ url: event.target.value })} />
       </Field>
       <Column gap={2}>
@@ -342,7 +342,7 @@ function OAuthStatus({ server }: { readonly server: McpServer | null }) {
 function StdioFields({ draft, problem, set }: FieldsProps) {
   return (
     <>
-      <Field label="Command" {...(problem !== null && draft.command.trim() !== '' && { error: problem })}>
+      <Field label="Command" {...(problem !== null && draft.command.trim() !== '' && { validation: problem })}>
         <Input code placeholder="sentry-mcp" value={draft.command} onChange={(event) => set({ command: event.target.value })} />
       </Field>
       <Field label="Arguments" hint="Space-separated; quote values with spaces. No shell expansion.">

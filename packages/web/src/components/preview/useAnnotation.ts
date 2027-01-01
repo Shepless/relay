@@ -1,6 +1,6 @@
-import { ANNOTATE_LIMITS, type RpcInput } from '@relay-v3/contract';
+import { ANNOTATE_LIMITS, type RpcInput, type RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { messageOf } from '../../transport/error';
+import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import type { BridgePick, CapturePin } from './useDevBridge';
 
@@ -131,7 +131,7 @@ const clampSize = (value: number): number => Math.min(16_384, Math.max(1, Math.r
 
 export interface Sender {
   readonly sending: boolean;
-  readonly error: string | null;
+  readonly error: RenderedSurface | null;
   readonly send: () => void;
 }
 
@@ -139,7 +139,7 @@ export interface Sender {
 export function useSendAnnotation(session: AnnotateSession | null): Sender {
   const socket = useTransport();
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   // each session (and each send) gets its own generation: an answer for a session the owner already left is ignored
   const generation = useRef(0);
   const open = session !== null;
@@ -174,7 +174,7 @@ export function useSendAnnotation(session: AnnotateSession | null): Sender {
           if (current()) session.onExit();
         })
         .catch((failure: unknown) => {
-          if (current()) setError(messageOf(failure));
+          if (current()) setError(describeSurface(failure));
         })
         .finally(() => {
           if (current()) setSending(false);

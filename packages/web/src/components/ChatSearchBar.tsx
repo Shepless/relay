@@ -1,5 +1,6 @@
-import { messageOf } from '../transport/error';
-import type { RpcOutput } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { describeSurface } from '../transport/error';
+import type { RpcOutput, RenderedSurface } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { cn } from '../ui/cn';
 import { IconButton } from './relay/Button';
@@ -77,11 +78,7 @@ export function ChatSearchBar({ search, focus, onJump, onClose }: ChatSearchBarP
           <IconButton icon="chevron-down" label="Next match" size="sm" disabled={matches.length === 0} onClick={() => step(1)} />
           <IconButton icon="x" label="Close search" size="sm" onClick={onClose} />
         </div>
-        {error !== null && (
-          <p role="alert" className="caption text-destructive">
-            {error}
-          </p>
-        )}
+        {error !== null && <OwnerSurface variant="inline" surface={error} />}
         {matches.length > 0 && <MatchList matches={matches} at={at} onPick={go} />}
       </div>
     </section>
@@ -117,14 +114,14 @@ function MatchList({ matches, at, onPick }: { readonly matches: readonly Match[]
 
 /** The answer to `query` once typing pauses; an answer to an older query never replaces a newer one. */
 function useDebouncedSearch(search: ChatSearchBarProps['search'], query: string) {
-  const [state, setState] = useState<{ readonly query: string; readonly result: ChatSearchResult | null; readonly error: string | null }>({ query: '', result: null, error: null });
+  const [state, setState] = useState<{ readonly query: string; readonly result: ChatSearchResult | null; readonly error: RenderedSurface | null }>({ query: '', result: null, error: null });
   useEffect(() => {
     if (query === '') return undefined;
     let live = true;
     const timer = setTimeout(() => {
       search(query).then(
         (result) => live && setState({ query, result, error: null }),
-        (failure: unknown) => live && setState({ query, result: null, error: messageOf(failure) }),
+        (failure: unknown) => live && setState({ query, result: null, error: describeSurface(failure) }),
       );
     }, SEARCH_DEBOUNCE_MS);
     return () => {

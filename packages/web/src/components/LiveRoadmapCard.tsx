@@ -1,3 +1,4 @@
+import { describeSurface } from '../transport/error';
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
@@ -59,7 +60,7 @@ function ScopedCard({ mode, changes, projectId, readOnly, onOpenSlice, onOpenRoa
   if (view.status === 'error') {
     return (
       <InlineCard icon={<Icon name="square-kanban" />} {...cardHead('highlight', 'Roadmap changes')}>
-        <CardError error={view.message} />
+        <CardError error={describeSurface(view.failure)} />
         <OpenInRoadmap onOpenRoadmap={open.onOpenRoadmap} />
       </InlineCard>
     );

@@ -1,4 +1,6 @@
-import { messageOf } from '../transport/error';
+import type { RenderedSurface } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { describeSurface } from '../transport/error';
 import { useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import type { ChatCard, ModelRoute } from './chat-text';
@@ -145,7 +147,7 @@ export const pastOutcome = (text: string): ReactNode => (
 /** One card action at a time: while it runs the card shows it, and if it fails the card says why. */
 export function useCardAction() {
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const run = (action: () => Promise<unknown>, then?: () => void) => {
     setPending(true);
     setError(null);
@@ -156,19 +158,15 @@ export function useCardAction() {
       },
       (failure: unknown) => {
         setPending(false);
-        setError(messageOf(failure));
+        setError(describeSurface(failure));
       },
     );
   };
   return { pending, error, run };
 }
 
-export function CardError({ error }: { readonly error: string | null }) {
-  return error === null ? null : (
-    <p role="alert" className="caption text-destructive">
-      {error}
-    </p>
-  );
+export function CardError({ error }: { readonly error: RenderedSurface | null }) {
+  return error && <OwnerSurface variant="inline" surface={error} />;
 }
 
 type Of<T extends ChatCard['type']> = Extract<ChatCard, { type: T }>;

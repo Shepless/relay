@@ -379,7 +379,7 @@ test('initial read failure shows a retryable error EmptyState with Scope still r
   expect(document.body.textContent).toContain('Couldn’t load workflows');
   expect(document.body.textContent).toContain('Something went wrong on Relay’s side.');
   const before = screen.views('projectWorkflows').length;
-  click(byText('Retry'));
+  click(byText('Try again'));
   expect(screen.views('projectWorkflows').length).toBe(before + 1);
   // Switch back to Global and trigger a save error toast.
   chooseScope('Global (all projects)');

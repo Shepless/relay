@@ -10,20 +10,19 @@ interface SaveBarProps {
   readonly saving?: boolean;
   /** A field is invalid: Save stays off until it is fixed. */
   readonly invalid?: boolean;
-  /** A rendered failure or an already worded field validation message. */
-  readonly error?: RenderedSurface | string | undefined;
+  /** Why the last save failed, or `saveNotice` of a field's validation message. */
+  readonly error?: RenderedSurface | undefined;
 }
 
-export function saveNotice(message: string | undefined) {
-  return message ? renderSurface({ code: 'problem.settings_not_saved', params: { explanation: message } }) : undefined;
-}
+/** A validation message in our own words. A failed call goes to `describeSurface`, which keeps its technical details. */
+export const saveNotice = (message: string): RenderedSurface =>
+  renderSurface({ code: 'problem.settings_not_saved', params: { explanation: message } });
 
 /** Status line and detail: the section list is optional context on phones, a failure reason never is. */
 function SaveStatus({ sections, saving, error }: Pick<SaveBarProps, 'sections' | 'saving' | 'error'>) {
-  const surface = typeof error === 'string' ? saveNotice(error) : error;
-  if (surface) {
-    const prefix = surface.code === 'problem.settings_not_saved' ? '' : 'Not saved';
-    return <OwnerSurface variant="inline" className="flex-1" prefix={prefix} surface={surface} />;
+  if (error) {
+    const prefix = error.code === 'problem.settings_not_saved' ? '' : 'Not saved';
+    return <OwnerSurface variant="inline" className="flex-1" prefix={prefix} surface={error} />;
   }
   return (
     <div className="flex min-w-0 flex-1 flex-col">
@@ -35,7 +34,7 @@ function SaveStatus({ sections, saving, error }: Pick<SaveBarProps, 'sections' |
   );
 }
 
-const regionLabel = (saving: boolean | undefined, error: string | RenderedSurface | undefined) => (saving ? 'Saving changes' : error ? 'Changes not saved' : 'Unsaved changes');
+const regionLabel = (saving: boolean | undefined, error: RenderedSurface | undefined) => (saving ? 'Saving changes' : error ? 'Changes not saved' : 'Unsaved changes');
 
 /** Tab-level save bar for typed fields (switches and choices save at once). */
 export function SaveBar({ sections, onSave, onDiscard, saving = false, invalid = false, error }: SaveBarProps) {

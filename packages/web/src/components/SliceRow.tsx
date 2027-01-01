@@ -1,6 +1,7 @@
-import { isDone, type SliceId } from '@relay-v3/contract';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { isDone, type SliceId, type RenderedSurface } from '@relay-v3/contract';
 import { useContext, useState, type MouseEvent, type ReactNode } from 'react';
-import { messageOf } from '../transport/error';
+import { describeSurface } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { useRailSlice, ChecksOffChip } from './SliceStepTrack';
 import { PrBadge } from './PrBadge';
@@ -60,7 +61,7 @@ interface SliceRowProps {
 export function SliceRow({ projectId, entry, index, layout, opened, highlighted, onOpen }: SliceRowProps) {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const { slice, code, status } = entry;
   const selected = opened === slice.sliceId;
   const cue = cueOf(entry, index, useContext(PullContext));
@@ -71,7 +72,7 @@ export function SliceRow({ projectId, entry, index, layout, opened, highlighted,
     event.stopPropagation();
     setBusy(true);
     setError(null);
-    await socket.call(QUICK_RPC[act], { target: 'slice', sliceId: slice.sliceId }, projectId).catch((failure: unknown) => setError(messageOf(failure)));
+    await socket.call(QUICK_RPC[act], { target: 'slice', sliceId: slice.sliceId }, projectId).catch((failure: unknown) => setError(describeSurface(failure)));
     setBusy(false);
   };
   return (
@@ -96,7 +97,7 @@ export function SliceRow({ projectId, entry, index, layout, opened, highlighted,
         )}
         onClick={() => onOpen(slice.sliceId)}
       />
-      {error !== null && <p role="alert" className="small px-4 pb-2 text-destructive">{error}</p>}
+      {error !== null && <OwnerSurface variant="inline" className="mx-4 mb-2" surface={error} />}
     </FlatListRow>
   );
 }

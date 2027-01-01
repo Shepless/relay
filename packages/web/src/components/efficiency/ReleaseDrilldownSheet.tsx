@@ -164,7 +164,7 @@ function DesktopRailBody({ read, release, orderedSlices, selectedSliceId, onSele
 }) {
   if (read.error !== null) {
     return (
-      <OwnerSurface prefix="Couldn't read this release" failure={read.error} onRetry={read.retry} />
+      <OwnerSurface prefix="Couldn't read this release" surface={read.error} onRetry={read.retry} />
     );
   }
   if (release === null) return <RailSkeleton />;
@@ -202,7 +202,7 @@ function PhoneReleaseBody({ read, release, orderedSlices, onSelectSlice }: {
 }) {
   if (read.error !== null) {
     return (
-      <OwnerSurface prefix="Couldn't read this release" failure={read.error} onRetry={read.retry} />
+      <OwnerSurface prefix="Couldn't read this release" surface={read.error} onRetry={read.retry} />
     );
   }
   if (release === null) return <div className="px-4 pt-2"><RailSkeleton /></div>;

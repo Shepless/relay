@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { describeSurface } from '../transport/error';
 import type { InboxItem } from '@relay-v3/contract';
 import { PARITY_HOST, PARITY_LIVE } from '@relay-v3/contract/testing';
 import { act, useState, type ComponentProps } from 'react';
@@ -209,7 +210,7 @@ test('a snoozed item is back under Needs you once the server lists the same occu
 test('a failed Inbox refresh keeps the last rows and folds the reason while offering another read', async () => {
   const retry = vi.fn();
   function RefreshFailed() {
-    return <InboxPanel actions={useInboxActions()} rows={ROWS} snoozed={[]} error="ECONNRESET" onRetry={retry} />;
+    return <InboxPanel actions={useInboxActions()} rows={ROWS} snoozed={[]} error={describeSurface('ECONNRESET')} onRetry={retry} />;
   }
   renderOnWire(<RefreshFailed />);
   expect(titles()).toEqual(['Any day?', 'Weekly']);

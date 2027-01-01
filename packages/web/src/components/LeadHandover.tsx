@@ -1,5 +1,6 @@
 // The owner's side of handing a long Lead chat over to a fresh one: the quiet suggestion, the confirmation, the writing
 // and failed states, and what the Context meter offers. Where a handover stands is the server's word (`chat.list`).
+import { ownProblem } from '../transport/error';
 import type { Id, RpcOutput, SessionId } from '@relay-v3/contract';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useStore } from '../transport/store';
@@ -210,7 +211,7 @@ function useHandoverCalls({ socket, projectId, thread, flushDrafts, fail, clearE
     try {
       const flushed = await flushDrafts();
       if (flushed === null) return;
-      if (!flushed.ok) throw new Error(HELD[flushed.reason]);
+      if (!flushed.ok) throw ownProblem(HELD[flushed.reason]);
       await socket.call('chat.update', { set: 'handoverStart', sessionId: opened, requestId: newRequestId(), previousRequestId: requestId, draftRevision: flushed.revision ?? 0 }, projectId);
     } catch (failure) {
       fail(failure);
@@ -309,8 +310,8 @@ export function useLeadHandover(input: HandoverInput) {
   const blocked = unavailable || why !== null || calls.starting;
   const question = useQuestion(opened, blocked);
   const ask = () => {
-    if (unavailable) throw new Error('Open the current Lead chat to start fresh.');
-    if (blocked) throw new Error(why ?? 'A handover is starting.');
+    if (unavailable) throw ownProblem('Open the current Lead chat to start fresh.');
+    if (blocked) throw ownProblem(why ?? 'A handover is starting.');
     question.ask();
   };
   if (unavailable || handover === undefined) return { card: null, dialog: null, meter: undefined, ask };

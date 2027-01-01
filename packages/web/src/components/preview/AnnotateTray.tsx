@@ -1,3 +1,5 @@
+import type { RenderedSurface } from '@relay-v3/contract';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import type { KeyboardEvent } from 'react';
 import { cn } from '../../ui/cn';
 import { Kbd } from '../relay/Badge';
@@ -126,17 +128,11 @@ export function MobileFeedbackDock({ session }: { readonly session: AnnotateSess
 }
 
 /** Displays why the last feedback send failed without obscuring the docked mobile input or floating pill. */
-export function FeedbackError({ error, phone }: { readonly error: string | null; readonly phone: boolean }) {
+export function FeedbackError({ error, phone }: { readonly error: RenderedSurface | null; readonly phone: boolean }) {
   if (error === null) return null;
   return (
-    <p
-      role="alert"
-      className={cn(
-        'small pointer-events-auto absolute z-20 m-0 rounded-md border border-destructive/45 bg-card px-3 py-2 text-destructive shadow-lg',
-        phone ? 'inset-x-3 top-3' : 'bottom-16 left-1/2 -translate-x-1/2',
-      )}
-    >
-      {error}
-    </p>
+    <div className={cn('pointer-events-auto absolute z-20 rounded-md bg-card shadow-lg', phone ? 'inset-x-3 top-3' : 'bottom-16 left-1/2 w-[min(28rem,calc(100%-1.5rem))] -translate-x-1/2')}>
+      <OwnerSurface variant="inline" prefix="Feedback not sent" surface={error} />
+    </div>
   );
 }

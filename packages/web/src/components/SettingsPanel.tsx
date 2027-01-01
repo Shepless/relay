@@ -1,6 +1,6 @@
 // The hooks every settings form is built on: read a value from the server and keep the owner's unsaved edit of it.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { messageOf } from '../transport/error';
+
 
 export const filled = (text: string | undefined): boolean => (text ?? '').trim() !== '';
 
@@ -15,8 +15,6 @@ export interface Remote<T> {
   readonly value: T | null;
   readonly busy: boolean;
   readonly failed: RemoteFailure | null;
-  /** `failed` as one plain sentence, for places that show only a line of text. */
-  readonly error: string | null;
   /** Sends a change; its answer becomes the value, a refusal keeps the value and says why. Resolves to whether it went through. */
   readonly run: (commit: () => Promise<T>, failure?: string) => Promise<boolean>;
 }
@@ -49,8 +47,7 @@ export function useRemote<T>(read: () => Promise<T>): Remote<T> {
       seq.current += 1;
     };
   }, [run]);
-  const { failed } = state;
-  return { ...state, error: failed === null ? null : `${failed.prefix}: ${messageOf(failed.failure)}`, run };
+  return { ...state, run };
 }
 
 /** The owner's edit of a saved value; a new saved value (a load, a save) replaces it. */

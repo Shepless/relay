@@ -229,7 +229,7 @@ test('a dropped connection keeps the open chat and its feed, resumes its stream 
   const box = type('Keep this');
   await press(box);
   expect(box.value).toBe('Keep this');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay can’t be reached. This page lost its connection to Relay.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/Relay can’t be reached.*This page lost its connection to Relay\./);
   screen.reopen();
   expect(subs()).toHaveLength(2);
   expect(subs()[1]?.stream?.after).toBe(0); // just before the owner's latest message, whose turn a retry or edit revises
@@ -705,11 +705,11 @@ test('Lead keeps the decision reply after a failed request and submits it once o
   expect(call).toMatchObject({ projectId: 'p-a', call: { input: { sliceId: THIRD_SLICE, of: 'failure', settle: 'retry', note: 'Keep the first version' } } });
   expect(textButton('Approve as-is').disabled).toBe(true);
   await act(async () => void screen.say({ type: 'rpc.error', callId: call?.callId, error: { code: 'failed', message: 'Retry failed' } }));
-  expect(feedText()).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(feedText()).toContain('Something went wrong on Relay’s side.');
   expect(feedText()).not.toContain('Retry failed');
   act(() => retry().click());
   await screen.answer('pipeline.resolve', { ok: true });
-  expect(feedText()).not.toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(feedText()).not.toContain('Something went wrong on Relay’s side.');
   expect(retry().disabled).toBe(true);
   update(2, false);
   expect(maybeButton('Reply & continue')).toBeUndefined();
@@ -847,7 +847,7 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   expect(document.querySelector('[data-thread-usage]')).toBeNull();
   await act(async () => void screen.say({ type: 'rpc.error', callId: screen.callOf('chat.compact')?.callId, error: { code: 'failed', message: 'no slot' } }));
   expect(dividers()).toEqual([]);
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   act(() => (meter() as HTMLButtonElement).click());
   act(() => compact().click());
   await screen.answer('chat.compact', { turnId: 2 });
@@ -1280,7 +1280,7 @@ test('/ at column 0 opens the command menu: /compact is disabled and skipped whi
   await screen.answer('chat.send', { ok: true });
   const sends = sent.filter((message) => message.call?.name === 'chat.send').length;
   await press(type('/deploy now'));
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('No command /deploy. Type / to see the commands.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('No command /deploy. Type / to see the commands.');
   expect(sent.filter((message) => message.call?.name === 'chat.send')).toHaveLength(sends);
   act(() => screen.root.unmount());
 });
@@ -1724,7 +1724,7 @@ test('arriving from the wizard with ?onboard=1 sends the onboarding brief once, 
   const { root, sent, callOf, answer } = screen;
   await openChat(screen, true);
   await act(async () => void screen.say({ type: 'rpc.error', callId: callOf('project.onboarding')?.callId, error: { code: 'failed', message: 'The project is starting.' } }));
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   await act(async () => textButton('Try again').click());
   await answer('project.onboarding', { branch: 'main', ownersConfigured: false, hasCode: false, checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, migrationPending: false, pending: true, mode: 'paused', dismissedAt: null });
   expect(window.location.hash).toBe('#/p/p-a/lead');
