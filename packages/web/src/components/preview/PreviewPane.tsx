@@ -316,7 +316,7 @@ function PreviewScreen({ projectId, status, target, toolbar }: PreviewProps & { 
   const fullscreenStage = tools.fullscreen ? { bar: <FullscreenBar {...tools} mode={mode} onMode={setMode} route={bridge.route} onExit={exitFullscreen} />, onExit: exitFullscreen } : null;
   return (
     <>
-      {embedded ? !isFirstRun(status) && <WorkspaceHeader tools={tools} toolbar={toolbar} route={bridge.route} /> :
+      {embedded ? !isFirstRun(status) && <WorkspaceHeader tools={tools} toolbar={toolbar} /> :
         <PreviewHeader {...tools} mode={mode} onMode={setMode} route={bridge.route} />}
       {sent && <div role="status" className="small flex items-center justify-between px-3">Feedback sent to this workspace<IconButton size="sm" label="Dismiss confirmation" icon="x" onClick={() => setSent(false)} /></div>}
       <CanvasPage>
@@ -334,36 +334,27 @@ function PreviewScreen({ projectId, status, target, toolbar }: PreviewProps & { 
   );
 }
 
-function WorkspaceHeader({ tools, toolbar, route }: { readonly tools: Tools; readonly toolbar: HTMLElement | null | undefined; readonly route: string | null }) {
-  const { status, busy, control, onReload, canAnnotate, annotating, onAnnotate, phone, errors, onLogs } = tools;
+/** A workspace's preview controls, shown in its panel header: Annotate, Reload page (Re-run for a console) and `⋯`. */
+function WorkspaceHeader({ tools, toolbar }: { readonly tools: Tools; readonly toolbar: HTMLElement | null | undefined }) {
+  const { status, busy, stopping, control, onReload, errors } = tools;
   const url = openableUrl(status.url);
+  const console = status.surface === 'console';
+  const items: (MenuItem | 'separator')[] = [
+    logsMenuItem(tools),
+    // a console has no address, and its Re-run button already restarts it
+    ...(console ? [] : [{ id: 'open', label: 'Open in new tab', icon: 'external-link' as const, disabled: url === null, onSelect: () => void (url && window.open(url, '_blank', 'noopener,noreferrer')) }]),
+    'separator',
+    ...(console ? [] : [{ id: 'restart', label: 'Restart preview', icon: 'rotate-ccw' as const, disabled: busy || status.config === null, onSelect: () => control({ action: 'restart' }) }]),
+    { id: 'stop', label: 'Stop preview', icon: 'square', disabled: !isLive(status.state) || stopBlocked(status, busy, stopping), onSelect: () => control({ action: 'stop' }) },
+  ];
   const actions = (
     <div className="flex items-center gap-1">
-      {status.surface === 'web' && <Button variant="toolbar" size="sm" icon="pen-line" aria-label="Annotate" aria-pressed={annotating} disabled={!canAnnotate} onClick={onAnnotate}>
-        <span className="@max-[22rem]:sr-only">Annotate</span>
-      </Button>}
-      {status.surface === 'console' ? (
-        <RerunButton {...tools} variant="toolbar" />
-      ) : (
-        <>
-          <IconButton variant="toolbar" icon="refresh-cw" label="Reload page" size="sm" disabled={status.state !== 'running'} onClick={onReload} />
-          <IconButton variant="toolbar" icon="rotate-ccw" label="Restart preview" size="sm" disabled={busy || status.config === null} onClick={() => control({ action: 'restart' })} />
-          <OpenLink url={url} />
-        </>
-      )}
-      <LogsButton phone={phone} errors={errors} onClick={onLogs} />
+      {status.surface === 'web' && <AnnotateButton tools={tools} />}
+      {console ? <RerunButton {...tools} variant="toolbar" /> : <IconButton variant="toolbar" icon="refresh-cw" label="Reload page" size="sm" disabled={status.state !== 'running'} onClick={onReload} />}
+      <OverflowMenu errors={errors} items={items} />
     </div>
   );
-  return (
-    <>
-      {toolbar ? createPortal(actions, toolbar) : <div className="flex justify-end px-3 py-1">{actions}</div>}
-      <div className="caption flex shrink-0 items-center gap-2 border-b border-hairline px-3 py-1.5">
-        <StatusDot tone={toneOf(status)} label={wordOf(status)} />
-        <span className="min-w-0 flex-1 truncate font-mono">{url ? hostOf(url) + (route ?? '') : wordOf(status)}</span>
-        <Badge className="rounded-full bg-info/10 text-info">Isolated from main</Badge>
-      </div>
-    </>
-  );
+  return toolbar ? createPortal(actions, toolbar) : <div className="flex justify-end px-3 py-1">{actions}</div>;
 }
 
 /** Transient control error and `?target=` notice, floated in the corner so the canvas never shifts. */
@@ -548,27 +539,28 @@ function CommandPill({ status }: Pick<Tools, 'status'>) {
   );
 }
 
-function FeedbackButton({ tools, disabled }: { readonly tools: Tools; readonly disabled?: boolean }) {
-  const off = disabled ?? !tools.canAnnotate;
+/** The Annotate pill of the desktop toolbars; narrow panels keep its icon only. */
+function AnnotateButton({ tools }: { readonly tools: Tools }) {
   return (
     <Button
-      variant="ghost"
+      variant="toolbar"
       size="sm"
-      icon="message-square"
+      icon="pen-line"
+      aria-label="Annotate"
       aria-pressed={tools.annotating}
-      disabled={off}
-      title={off ? 'Feedback (preview not running)' : undefined}
+      disabled={!tools.canAnnotate}
+      title={tools.canAnnotate ? undefined : 'Annotate (preview not running)'}
       className={cn(tools.annotating && 'border-primary/30 bg-tile text-primary hover:bg-tile hover:text-primary')}
       onClick={tools.onAnnotate}
     >
-      Feedback
+      <span className="@max-[22rem]:sr-only">Annotate</span>
     </Button>
   );
 }
 
 type HeaderProps = Tools & { readonly mode: ViewportMode; readonly onMode: (mode: ViewportMode) => void; readonly route: string | null };
 
-/** The single top bar: 52px desktop (`PageHeader` consolidating target, address/command, Update, viewport, Feedback, Logs, run and `⋯`), 44px phone. */
+/** The single top bar: 52px desktop (`PageHeader` consolidating target, address/command, Update, viewport, Annotate, run and `⋯`), 44px phone. */
 function PreviewHeader(props: HeaderProps) {
   if (props.phone) return <PhoneHeader {...props} />;
   return <DesktopHeader {...props} />;
@@ -590,17 +582,11 @@ function DesktopLead({ route, ...tools }: Pick<HeaderProps, 'projectId' | 'statu
 }
 
 function DesktopHeader({ mode, onMode, route, ...tools }: HeaderProps) {
-  const { status, busy, control, errors, onLogs } = tools;
-  const firstRun = isFirstRun(status);
-  const console = status.surface === 'console';
-  const web = !firstRun && status.surface === 'web';
+  const web = !isFirstRun(tools.status) && tools.status.surface === 'web';
   const actions = (
     <ButtonGroup className="shrink-0 flex-nowrap gap-1.5">
       {web ? <ViewportSwitch value={mode} onValueChange={onMode} /> : null}
-      {web ? <FeedbackButton tools={tools} /> : null}
-      {firstRun ? null : <LogsButton phone={false} errors={errors} onClick={onLogs} />}
-      {!firstRun && console ? <Button variant="ghost" size="sm" icon="trash-2" disabled={busy} onClick={() => control({ action: 'clearLogs' })}>Clear</Button> : null}
-      {console && isLive(status.state) ? <Button size="sm" icon="rotate-ccw" disabled={busy} onClick={() => control({ action: 'restart' })}>Re-run</Button> : null}
+      {web ? <AnnotateButton tools={tools} /> : null}
       <RunToggle {...tools} />
       <MoreActions {...tools} />
     </ButtonGroup>
@@ -683,7 +669,7 @@ function FullscreenBar({ mode, onMode, route, onExit, ...tools }: HeaderProps & 
     <>
       <ViewportSwitch value={mode} onValueChange={onMode} />
       <AddressPill status={tools.status} busy={tools.busy} route={route} control={tools.control} onReload={tools.onReload} />
-      <FeedbackButton tools={tools} disabled={false} />
+      <AnnotateButton tools={tools} />
       <LogsButton phone={false} errors={tools.errors} onClick={tools.onLogs} />
       <FullscreenBrowserButton status={tools.status} busy={tools.busy} control={tools.control} />
       <span className="min-w-0 flex-1" />
@@ -692,14 +678,34 @@ function FullscreenBar({ mode, onMode, route, onExit, ...tools }: HeaderProps & 
   );
 }
 
-/** Start, Stop or (after a failure) Restart. A launch that hangs can still be stopped: Stop waits only for another stop. */
+/** A launch that hangs can still be stopped: Stop waits only for another stop. */
+const stopBlocked = (status: Status, busy: boolean, stopping: boolean): boolean => stopping || (busy && status.state !== 'starting');
+
+/** Start, Stop or (after a failure) Restart. */
 function RunToggle({ status, busy, stopping, control }: Tools) {
-  if (isLive(status.state)) return <Button size="sm" icon="square" disabled={stopping || (busy && status.state !== 'starting')} onClick={() => control({ action: 'stop' })}>Stop</Button>;
-  if (status.state === 'failed') return <Button size="sm" icon="rotate-ccw" disabled={busy} onClick={() => control({ action: 'restart' })}>Restart</Button>;
-  return <Button variant="primary" size="sm" icon="play" disabled={busy || status.config === null} title={status.config === null ? 'Configure Preview first' : undefined} onClick={() => control({ action: 'start' })}>Start</Button>;
+  if (isLive(status.state)) return <Button variant="toolbar" size="sm" icon="square" disabled={stopBlocked(status, busy, stopping)} onClick={() => control({ action: 'stop' })}>Stop</Button>;
+  if (status.state === 'failed') return <Button variant="toolbar" size="sm" icon="rotate-ccw" disabled={busy} onClick={() => control({ action: 'restart' })}>Restart</Button>;
+  return <Button variant="primary" size="sm" icon="play" className="rounded-full" disabled={busy || status.config === null} title={status.config === null ? 'Configure Preview first' : undefined} onClick={() => control({ action: 'start' })}>Start</Button>;
 }
 
 type MenuItem = { readonly id: string; readonly label: string; readonly icon: IconName; readonly disabled?: boolean; readonly trailing?: ReactNode; readonly onSelect: () => void };
+
+/** Logs, with the count of console errors the Dev Bridge reported. */
+function logsMenuItem({ errors, onLogs }: Pick<Tools, 'errors' | 'onLogs'>): MenuItem {
+  const count = errors > 0 ? <span className="text-xs font-semibold text-destructive tabular-nums">{errors} {errors === 1 ? 'error' : 'errors'}</span> : null;
+  return { id: 'logs', label: 'Logs', icon: 'scroll-text', trailing: count, onSelect: onLogs };
+}
+
+/** The round `⋯` of a preview toolbar, with a red dot while its Logs hold console errors. */
+function OverflowMenu({ errors, items }: { readonly errors: number; readonly items: (MenuItem | 'separator')[] }) {
+  const label = errors > 0 ? `More preview actions, ${errors} console ${errors === 1 ? 'error' : 'errors'}` : 'More preview actions';
+  return (
+    <span className="relative inline-flex">
+      <ActionMenu variant="toolbar" size="sm" label={label} items={items} />
+      {errors > 0 ? <span aria-hidden="true" data-error-dot className="pointer-events-none absolute top-0 right-0 size-2 rounded-full bg-destructive" /> : null}
+    </span>
+  );
+}
 
 function browserMenuItem({ status, busy, control }: Pick<Tools, 'status' | 'busy' | 'control'>): MenuItem | null {
   const state = browserStateOf(status);
@@ -715,22 +721,24 @@ function browserMenuItem({ status, busy, control }: Pick<Tools, 'status' | 'busy
   };
 }
 
-/** Fullscreen, Preview Browser, Keep running, Restart/Re-run, Rebuild, Close Preview Browser, and Configure. */
-function MoreActions({ status, busy, control, canAnnotate, onFullscreen, onConfigure }: Tools) {
+/** Logs, Fullscreen, Preview Browser, Keep running, Restart/Re-run, Clear, Rebuild, Close Preview Browser, and Configure. */
+function MoreActions({ status, busy, control, errors, onLogs, canAnnotate, onFullscreen, onConfigure }: Tools) {
   const browser = browserMenuItem({ status, busy, control });
   const items: (MenuItem | 'separator')[] = [
+    ...(isFirstRun(status) ? [] : [logsMenuItem({ errors, onLogs })]),
     ...(status.surface === 'web' ? [{ id: 'fullscreen', label: 'Fullscreen', icon: 'scan' as const, disabled: !canAnnotate, onSelect: onFullscreen }] : []),
     ...(browser === null ? [] : [browser]),
     { id: 'pin', label: 'Keep running', icon: 'pin', disabled: busy || status.config === null, ...(status.pinned ? { trailing: <Icon name="check" size={14} className="text-primary" /> } : {}), onSelect: () => control({ action: 'pin', pinned: !status.pinned }) },
     'separator',
     // a finished one-shot run can be run again, so Restart needs only a saved config
     { id: 'restart', label: status.surface === 'console' ? 'Re-run' : 'Restart preview', icon: 'rotate-ccw', disabled: busy || status.config === null, onSelect: () => control({ action: 'restart' }) },
+    ...(status.surface === 'console' && !isFirstRun(status) ? [{ id: 'clear', label: 'Clear', icon: 'trash-2' as const, disabled: busy, onSelect: () => control({ action: 'clearLogs' }) }] : []),
     ...(status.adapter === 'web-compose' ? [{ id: 'rebuild', label: 'Rebuild', icon: 'wrench' as const, disabled: busy, trailing: <span className="text-xs text-muted-foreground">Compose</span>, onSelect: () => control({ action: 'rebuild' }) }] : []),
     ...(browserStateOf(status) === 'open' ? [{ id: 'closeBrowser', label: 'Close Preview Browser', icon: 'x' as const, disabled: busy, onSelect: () => control({ action: 'closeBrowser' }) }] : []),
     'separator',
     { id: 'configure', label: 'Configure', icon: 'sliders-horizontal', onSelect: onConfigure },
   ];
-  return <ActionMenu variant="ghost" size="sm" label="More preview actions" items={items} />;
+  return <OverflowMenu errors={errors} items={items} />;
 }
 
 /** The product in a new tab: a link while it has an address, else a disabled button. */

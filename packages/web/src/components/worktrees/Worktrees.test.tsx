@@ -194,7 +194,8 @@ test('while the agent replies or waits for a slot, hand-off waits with its reaso
   await screen.answer('git.workspace', DIFF);
   await screen.stream('chat', { items: [ASKED], turnMeta: [{ ...TURN, turnId: 1, state: 'running' }], more: false });
   expect(button('Hand off')?.disabled).toBe(true);
-  expect(text()).toContain('You can hand off when it finishes');
+  expect(button('Hand off')?.title).toContain('You can hand off when it finishes');
+  expect(text()).not.toContain('You can hand off when it finishes');
   typeMessage('Also the error copy');
   await click(document.querySelector('button[aria-label=Queue]')!);
   expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: 'Also the error copy' }]);
@@ -204,6 +205,7 @@ test('while the agent replies or waits for a slot, hand-off waits with its reaso
   await screen.stream('chat', { turnMeta: [{ ...TURN, turnId: 1, state: 'stopped', endedAt: 2 }], queued: [QUEUED], more: false });
   expect(document.querySelector('[aria-label=Queued]')?.textContent).toContain(QUEUED.text);
   expect(text()).toContain('Waiting for a free slot');
+  expect(button('Hand off')?.title).toBe('You can hand off when it gets a slot and finishes');
   expect(button('Hand off')?.disabled).toBe(true);
   await screen.stream('chat', { queued: [], more: false });
   await click(button('Hand off'));
@@ -310,7 +312,11 @@ test('the desktop panel opens the workspace frame, reloads it and collapses', as
   await click(document.querySelector('aside [aria-label="Reload page"]')!);
   expect(document.querySelector('iframe')).not.toBe(frame);
   expect(screen.calls('preview.control')).toEqual([]);
-  await click(document.querySelector('aside [aria-label="Restart preview"]')!);
+  expect(document.querySelector('aside')?.textContent).not.toContain('Isolated from main');
+  act(() => void document.querySelector('aside [aria-label="More preview actions"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  const items = Array.from(document.querySelectorAll('[role=menuitem]'));
+  expect(items.map((item) => item.textContent)).toEqual(['Logs', 'Open in new tab', 'Restart preview', 'Stop preview']);
+  await click(items[2]);
   expect(screen.calls('preview.control')).toEqual([{ action: 'restart', sessionId: SESSION, target }]);
   await click(document.querySelector('[aria-label="Collapse panel"]')!);
   expect(document.querySelector('[aria-label="Show panel"]')).not.toBeNull();

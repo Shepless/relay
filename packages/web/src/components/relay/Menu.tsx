@@ -56,8 +56,8 @@ interface ActionMenuProps {
   /** Names the object for assistive tech: "Slice actions". */
   readonly label: string;
   readonly items: MenuProps['items'];
-  /** ghost inside rows and cards; outline in a ButtonGroup. */
-  readonly variant?: 'outline' | 'ghost';
+  /** ghost inside rows and cards; outline in a ButtonGroup; toolbar (round) in a toolbar. */
+  readonly variant?: 'outline' | 'ghost' | 'toolbar';
   readonly size?: 'sm' | 'md';
   readonly defaultOpen?: boolean;
   readonly className?: string;

@@ -104,8 +104,9 @@ const press = (element: HTMLElement, key: string) => act(() => void element.disp
 afterEach(() => { document.body.innerHTML = ''; window.location.hash = ''; delete (window as { matchMedia?: unknown }).matchMedia; });
 
 /** Runs a `⋯` menu item the way a keyboard does (Radix opens a menu on Enter, never on a bare click). */
+const more = () => find('[aria-label^="More preview actions"]');
 const menu = (item: string) => {
-  press(control('More preview actions'), 'Enter');
+  press(more(), 'Enter');
   const found = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((each) => each.textContent.startsWith(item));
   if (found === undefined) throw new Error(`no menu item ${item}`);
   return found;
@@ -262,7 +263,7 @@ test('desktop Console: ANSI lines, Shift-click range to a floating send bar, ann
   click(control('Send'));
   expect(screen.calls('preview.control').at(-1)?.call?.input).toEqual({ action: 'stdin', data: 'yes\n' });
   await screen.answer('preview.control', { ok: true });
-  click(control('Clear'));
+  click(menu('Clear'));
   expect(screen.calls('preview.control').at(-1)?.call?.input).toEqual({ action: 'clearLogs' });
   await screen.answer('preview.control', { ok: true });
   screen.show(consoleStatus('stopped', { lastExitCode: 0 }), 2);
@@ -334,7 +335,9 @@ test('the Dev Bridge counts only messages from the frame itself at the preview o
   post({ type: 'network', status: 500 });
   post({ type: 'network', status: 200 });
   expect(find('header').textContent).toContain('/billing');
-  expect(control('Logs, 2 console errors').textContent).toContain('2');
+  expect(find('header [data-error-dot]')).toBeTruthy();
+  expect(menu('Logs').textContent).toContain('2 errors');
+  press(document.body, 'Escape');
   click(control('Reload page'));
   expect(find('header').textContent).not.toContain('/billing');
   post({ type: 'error', message: 'bad' });
@@ -387,7 +390,7 @@ test('target switching, Keep running, start/stop/restart call preview.control; t
   click(control('Dismiss notification'));
   expect(document.querySelector('main [role="alert"]')).toBeNull();
   expect(screen.sent.some((message) => message.type === 'stream.sub')).toBe(false);
-  click(control('Logs'));
+  click(menu('Logs'));
   expect(screen.sent.find((message) => message.type === 'stream.sub')?.stream).toEqual({ name: 'previewLog', projectId: 'p-a' });
   const subId = screen.subOf('previewLog');
   output(screen, ['listening on 5173'], 1);
@@ -399,7 +402,7 @@ test('target switching, Keep running, start/stop/restart call preview.control; t
   vi.useRealTimers();
   expect(screen.sent.at(-1)).toEqual({ type: 'stream.unsub', subId });
   // Changing project closes the sheet and its log with it.
-  click(control('Logs'));
+  click(menu('Logs'));
   const reopened = screen.subOf('previewLog');
   screen.mount('p-b');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -450,7 +453,7 @@ test('LogsSheet: service and Browser console chips, pause and resume, ANSI-strip
   const post = (data: object) => act(() => void window.dispatchEvent(new MessageEvent('message', { data: { __relayDevBridge: 1, ...data }, origin: 'http://p-a.preview.test', source: frame.contentWindow })));
   post({ type: 'console', level: 'error', message: 'TypeError: amount' });
   post({ type: 'network', status: 500, method: 'GET', url: '/v1/invoices' });
-  click(control('Logs, 2 console errors'));
+  click(menu('Logs'));
   const chips = () => all('[role="radiogroup"][aria-label="Filter by source"] [role="radio"]');
   expect(textOf('[role="log"]')).toContain('TypeError: amount');
   output(screen, ['\u001b[32mready\u001b[0m', 'GET / 200'], 1);
@@ -516,7 +519,7 @@ test('start and restart remount the page and log once; Reload page remounts only
   const screen = renderPreview();
   const logSubs = () => screen.sent.filter((message) => message.type === 'stream.sub').length;
   screen.show(web('running', { startedAt: 100 }), 1);
-  click(control('Logs'));
+  click(menu('Logs'));
   expect(logSubs()).toBe(1);
   // Restart: RPC answer does not remount; server startedAt update remounts iframe and previewLog once.
   const frame1 = find('iframe');
@@ -557,9 +560,9 @@ test('web-compose: restart, rebuild and start without startedAt reset LogsSheet,
   screen.show(compose('running'), 1);
   postBridge({ type: 'route', route: '/billing', scrollY: 0 });
   postBridge({ type: 'console', level: 'error', message: 'TypeError: stale' });
-  click(control('Feedback'));
+  click(control('Annotate'));
   expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
-  click(control('Logs, 1 console error'));
+  click(menu('Logs'));
   expect(logSubs()).toBe(1);
   // Restart with realistic WebComposeAdapter payloads (no startedAt): RPC answer and starting do not remount; entering running remounts once and clears stale bridge/annotate state.
   const frame1 = find('iframe');
@@ -572,7 +575,7 @@ test('web-compose: restart, rebuild and start without startedAt reset LogsSheet,
   screen.show(compose('running'), 3);
   expect(logSubs()).toBe(2);
   expect(document.querySelector('[data-annotate-surface]')).toBeNull();
-  expect(control('Logs').getAttribute('aria-label')).toBe('Logs');
+  expect(more().getAttribute('aria-label')).toBe('More preview actions');
   // Rebuild: same single remount across running -> starting -> running.
   const frame2 = find('iframe');
   click(menu('Rebuild'));
@@ -615,10 +618,10 @@ test('Fullscreen fills the window around the same frame, keeps the page tools an
   expect(stage.getAttribute('aria-label')).toBe('Fullscreen preview');
   expect(find('iframe')).toBe(frame);
   const names = Array.from(stage.querySelectorAll('button, a')).map((each) => each.getAttribute('aria-label') ?? each.textContent.trim());
-  for (const label of ['Reload page', 'Feedback', 'Logs', 'Open in new tab', 'Exit fullscreen']) expect(names).toContain(label);
+  for (const label of ['Reload page', 'Annotate', 'Logs', 'Open in new tab', 'Exit fullscreen']) expect(names).toContain(label);
   expect(stage.querySelector('[role="radiogroup"], [role="group"]')).not.toBeNull();
   // annotating works from the bar and Escape leaves fullscreen first, not the annotate session
-  click(within(stage, 'Feedback'));
+  click(within(stage, 'Annotate'));
   expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
   press(document.body, 'Escape');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -679,7 +682,7 @@ test('Preview Browser control: hidden when unavailable or omitted; Preview Brows
   const controls = () => screen.calls('preview.control').map((message) => message.call?.input);
   const names = (root: ParentNode) => Array.from(root.querySelectorAll('button'), (each) => each.getAttribute('aria-label') ?? each.textContent.trim());
   const menuEntry = (item: string) => {
-    press(control('More preview actions'), 'Enter');
+    press(more(), 'Enter');
     const found = all('[role="menuitem"]').find((each) => each.textContent.startsWith(item));
     return found;
   };
@@ -748,7 +751,7 @@ test('Preview Browser control in the phone controls sheet: touch Browser, Openin
 test('lightweight web feedback: click drops a point pin, drag draws a box pin, floating popover edits notes and submits preview.annotate', async () => {
   const screen = renderPreview();
   screen.show(web('running'), 1);
-  click(control('Feedback'));
+  click(control('Annotate'));
   expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
   const capture = find('[data-annotate-capture]');
   const pointer = (type: string, x: number, y: number) =>
@@ -783,7 +786,7 @@ test('lightweight web feedback: click drops a point pin, drag draws a box pin, f
 test('Escape while annotating closes an open Logs sheet first, then collapses the open pin, then leaves feedback mode', () => {
   const screen = renderPreview();
   screen.show(web('running'), 1);
-  click(control('Feedback'));
+  click(control('Annotate'));
   const capture = find('[data-annotate-capture]');
   const pointer = (type: string, x: number, y: number) =>
     act(() => void capture.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y })));
@@ -791,7 +794,7 @@ test('Escape while annotating closes an open Logs sheet first, then collapses th
   pointer('pointerup', 40, 50);
   const popover = () => document.querySelector('[role="dialog"][aria-label="Feedback 1"]');
   expect(popover()).not.toBeNull();
-  click(control('Logs'));
+  click(menu('Logs'));
   expect(document.querySelector('[role="log"]')).not.toBeNull();
   press(document.body, 'Escape');
   expect(document.querySelector('[role="log"]')).toBeNull();

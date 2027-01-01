@@ -74,9 +74,9 @@ function OpenSession({ projectId, workspace, onBack }: { readonly projectId: str
   return (
     <AgentScopeProvider kind="workspace" projectId={projectId} sessionId={sessionId}
       targetPath={changes.diff?.worktree?.path} draftToAgent={setDraft}>
-      <SessionHeader files={files} projectId={projectId} workspace={workspace} ticket={<TicketLink projectId={projectId} ticket={workspace.ticket} />} locked={locked} blocked={blocker !== null} onBack={onBack} onDialog={setDialog} />
+      <SessionHeader files={files} projectId={projectId} workspace={workspace} ticket={<TicketLink projectId={projectId} ticket={workspace.ticket} />} locked={locked} blocker={blocker} onBack={onBack} onDialog={setDialog} />
       <div className="flex min-h-0 flex-1 flex-col">
-        <SessionBanner projectId={projectId} workspace={workspace} landing={landing} blocker={blocker} files={files} />
+        <SessionBanner projectId={projectId} workspace={workspace} landing={landing} files={files} />
         <PairStage showChat={draft !== null} files={files} changes={changes} locked={locked}
           chat={visible => <PairChat visible={visible} draftText={draft} onDraftTaken={() => setDraft(null)} projectId={projectId} sessionId={sessionId} locked={locked} reply={reply} stream={stream} />} />
       </div>
@@ -92,14 +92,13 @@ interface BannerProps {
   readonly projectId: string;
   readonly workspace: Workspace;
   readonly landing: TargetRead;
-  readonly blocker: string | null;
   readonly files: number | null;
 }
 
-/** Above the panes: why hand-off waits while the session is open; once handed off, its progress. */
-function SessionBanner({ projectId, workspace, landing, blocker, files }: BannerProps) {
+/** Above the panes: delivery settings that could not be read; once handed off, its progress. */
+function SessionBanner({ projectId, workspace, landing, files }: BannerProps) {
   if ('failure' in landing) return <OwnerSurface variant="banner" prefix={landing.problem} failure={landing.failure} />;
-  if (workspaceStateOf(workspace) !== 'handed_off') return blocker === null ? null : <p role="status" className={bannerLine}>{blocker}</p>;
+  if (workspaceStateOf(workspace) !== 'handed_off') return null;
   if (landing.target === null) return <p role="status" className={bannerLine}>{landing.problem}</p>;
   return <HandedOff projectId={projectId} workspace={workspace} target={landing.target} files={files} />;
 }
@@ -161,12 +160,13 @@ interface HeaderProps {
   /** The backlog item the worktree was started from, as its badge. */
   readonly ticket: ReactNode;
   readonly locked: boolean;
-  readonly blocked: boolean;
+  /** Why hand-off waits, shown on its disabled button. */
+  readonly blocker: string | null;
   readonly onBack: () => void;
   readonly onDialog: (dialog: Dialog) => void;
 }
 
-function SessionHeader({ files, projectId, workspace, ticket, locked, blocked, onBack, onDialog }: HeaderProps) {
+function SessionHeader({ files, projectId, workspace, ticket, locked, blocker, onBack, onDialog }: HeaderProps) {
   const compact = useMediaQuery(BELOW_DESKTOP);
   useMobileBack(compact ? { label: 'worktrees', onBack } : null);
   const title = workspaceTitle(workspace);
@@ -181,7 +181,7 @@ function SessionHeader({ files, projectId, workspace, ticket, locked, blocked, o
       meta={locked ? 'Read-only' : null}
       actions={locked ? null : (
         <ButtonGroup className="flex-nowrap gap-1.5">
-          <Button size="sm" variant="primary" className="rounded-full" disabled={blocked} onClick={() => onDialog('handOff')}>Hand off</Button>
+          <Button size="sm" variant="primary" className="rounded-full" disabled={blocker !== null} title={blocker ?? undefined} onClick={() => onDialog('handOff')}>Hand off</Button>
           <WorkspaceMenu projectId={projectId} workspace={workspace} onRename={() => onDialog('rename')} onDiscard={() => onDialog('discard')} />
         </ButtonGroup>
       )}
