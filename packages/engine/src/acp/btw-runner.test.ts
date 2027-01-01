@@ -7,6 +7,7 @@ import { ChatReads } from '../views/chat-reads';
 import { ChatWrites } from '../views/chat-writes';
 import { LEAD_CHAT, seedMigratedChat, testEngine } from '../views/fixture';
 import { BTW_TIMEOUT_MS, BtwRunner } from './btw-runner';
+import type { SpawnRunner } from './session';
 import { mockRunner } from './fixture';
 import type { RunnerProcess } from '../execution/agent-launch';
 
@@ -32,7 +33,9 @@ function runners() {
   const failures: ((message: string) => void)[] = [];
   const permit: (() => Promise<unknown>)[] = [];
   let killed = 0;
-  const spawn = (): RunnerProcess => {
+  const folders: string[] = [];
+  const spawn: SpawnRunner = (_command, _args, cwd): RunnerProcess => {
+    folders.push(cwd);
     const runner = mockRunner(7000 + prompts.length, {
       notification: () => undefined,
       request: (method, params) => {
@@ -56,7 +59,7 @@ function runners() {
     return { ...runner.child, kill: () => (killed += 1, runner.child.kill()) };
   };
   return {
-    spawn, mcpServers, prompts, answer: (n: number, text: string) => answers[n]?.(text), fail: (n: number, message: string) => failures[n]?.(message),
+    spawn, folders, mcpServers, prompts, answer: (n: number, text: string) => answers[n]?.(text), fail: (n: number, message: string) => failures[n]?.(message),
     killed: () => killed, edit: (n: number) => permit[n]?.(),
   };
 }
@@ -110,6 +113,51 @@ test('btw-compact-prompt: a /btw side question answers beside a running Lead tur
   ]);
   expect(row(LEAD_ROW, lead)).toEqual(before);
   expect(live.killed()).toBe(1);
+});
+
+const workspace = '55555555-5555-4555-8555-555555555555' as SessionId;
+
+function pairedProject() {
+  const p = project();
+  p.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, state, created_at, updated_at)
+      VALUES ('${workspace}', 'Pair', 'claude', 'sonnet', 'high', 'idle', 1, 1);
+    INSERT INTO worktree_sessions (session_id, created_at) VALUES ('${workspace}', 1);
+    INSERT INTO worktrees (id, kind, path, branch, base_commit, state, created_at)
+      VALUES ('pair-${workspace}', 'build', '/pair/work', 'pair/x', 'abc', 'ready', 1);
+    INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES ('${workspace}', 1, 'owner', 'done', 1);
+    INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+      VALUES ('${workspace}', last_insert_rowid(), 'i1', 1, 'user_message', '{"text":"Fix the header"}', 1, 1);`);
+  return p;
+}
+
+test('chat.btw uses the workspace parent, route, folder and conversation without changing Primary Lead', async () => {
+  const { handlers, live, row, closed, turn } = pairedProject();
+  const before = row(LEAD_ROW, lead);
+  const { btwSessionId } = await handlers['chat.btw']({ sessionId: workspace, question: 'Which part?' });
+  await until(() => live.prompts.length === 1);
+  expect(row('SELECT parent_session_id, runner_kind, model_id, effort FROM sessions WHERE id = ?', btwSessionId))
+    .toEqual({ parent_session_id: workspace, runner_kind: 'claude', model_id: 'sonnet', effort: 'high' });
+  expect(live.folders).toEqual(['/pair/work']);
+  expect(live.prompts[0]).toContain('Fix the header');
+  expect(live.prompts[0]).not.toContain('build the needs view');
+  live.answer(0, 'The header.');
+  await until(() => closed(btwSessionId));
+  expect(turn(btwSessionId)).toMatchObject({ state: 'done' });
+  expect(row(LEAD_ROW, lead)).toEqual(before);
+});
+
+test('workspace side questions require an open, editable conversation and a live folder', () => {
+  const { conn, btw } = pairedProject();
+  const ask = () => btw.ask(workspace, 'Which part?');
+  for (const change of ["state = 'closed'", 'archived_at = 2', 'ended_at = 2', `parent_session_id = '${lead}'`]) {
+    conn.db.exec(`SAVEPOINT edit; UPDATE sessions SET ${change} WHERE id = '${workspace}'`);
+    expect(ask).toThrow('This chat no longer exists');
+    conn.db.exec('ROLLBACK TO edit; RELEASE edit');
+  }
+  conn.db.exec('UPDATE worktree_sessions SET handed_off_at = 2');
+  expect(ask).toThrow('can only be read');
+  conn.db.exec('UPDATE worktree_sessions SET handed_off_at = NULL; UPDATE worktrees SET removed_at = 2');
+  expect(ask).toThrow('This chat no longer exists');
 });
 
 test('a /btw that fails says so plainly, keeping the runner\'s own words in its record, and one on a missing chat names no id', async () => {

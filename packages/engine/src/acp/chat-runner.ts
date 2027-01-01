@@ -78,9 +78,10 @@ interface Compaction extends Frame { readonly acp: AcpSession; readonly source: 
 const STOP_GRACE_MS = 5_000;
 /** Upper bound on the safety margin before a runner's OAuth bearer expires. */
 const BEARER_MARGIN_MAX_MS = 600_000;
+const OPEN_OWNER_CHAT = `parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL
+  AND archived_at IS NULL AND state <> 'closed'`;
 const CHAT = `SELECT agent_name AS agent, runner_kind AS runner, model_id AS model, effort, external_thread_id AS thread,
-  (is_primary_lead = 1 AND parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL
-    AND archived_at IS NULL AND state <> 'closed' AND NOT ${pairedSessionSql('sessions.id')}) AS primaryLead
+  (is_primary_lead = 1 AND ${OPEN_OWNER_CHAT} AND NOT ${pairedSessionSql('sessions.id')}) AS primaryLead
   FROM sessions WHERE id = ?`;
 const SAVED_THREAD = 'SELECT external_thread_id FROM sessions WHERE id = ?';
 const TO_IDLE = "UPDATE sessions SET state = 'idle', updated_at = ? WHERE id = ? AND state = 'running'";
@@ -107,6 +108,17 @@ const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1;
 export function primarySource(conn: SqlConnection, sessionId: string): ChatRoute | undefined {
   const chat = conn.prepare(CHAT).get(sessionId) as ChatRoute | undefined;
   return chat && isLead(chat) ? chat : undefined;
+}
+
+/** Side questions run beside Primary Lead or inside the editable workspace that owns the conversation. */
+export function sideQuestionSource(conn: SqlConnection, sessionId: string, projectFolder: string): { chat: ChatRoute; cwd: string } {
+  const chat = conn.prepare(`${CHAT} AND ${OPEN_OWNER_CHAT}`).get(sessionId) as ChatRoute | undefined;
+  if (!chat) throw problem('chat_gone');
+  if (isLead(chat)) return { chat, cwd: projectFolder };
+  const cwd = pairingFolder(conn, sessionId);
+  if (cwd === null) throw problem('chat_gone');
+  assertChatOpenToChange(conn, sessionId);
+  return { chat, cwd };
 }
 
 /** Capture the exact snapshot sent, even if an edit or a context drop lands before the reply. */

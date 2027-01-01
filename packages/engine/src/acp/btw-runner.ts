@@ -1,14 +1,14 @@
-// Each /btw runs as a hidden, read-only child of Lead on the same route, with no relay-mcp.
-// Its prompt adds compact guidance and bounded summaries without sharing Lead's runner thread.
+// Each /btw runs as a hidden, read-only child of its chat on the same route, with no relay-mcp.
+// Its prompt adds compact guidance and bounded summaries without sharing the chat's runner thread.
 import { randomUUID } from 'node:crypto';
-import { describeProblem, OWNER_VOICE_RULE, problem, type SessionId, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
+import { describeProblem, OWNER_VOICE_RULE, type SessionId, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
 import { readCompactContext } from '../files/context';
 import { activeTurnSummary, handoffSummary } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED, type Ending } from '../views/chat-queue';
 import { withLease, type LeaseClient } from '../views/session';
-import { primarySource, routeOf } from './chat-runner';
+import { routeOf, sideQuestionSource } from './chat-runner';
 import { AcpSession, type AcpSessionOptions } from './session';
 import { runnerLaunch, secretEnvFor } from './spawn';
 
@@ -21,7 +21,7 @@ interface BtwRunnerOptions {
   readonly subscriptions: () => readonly Subscription[] | null;
   /** Decrypted per-subscription env secrets (`snapshot.secrets`), held in memory only and merged into the runner's launch env. */
   readonly secrets?: () => Readonly<Record<string, Readonly<Record<string, string>>>>;
-  /** The project's folder, where the runner starts. */
+  /** The project folder used for Primary Lead. */
   readonly cwd: string;
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
@@ -68,24 +68,23 @@ export class BtwRunner {
     this.queue = new ChatQueue(options.conn, options.blobs, this.now);
   }
 
-  /** Asks Lead chat `leadSessionId` side question `question`: answers its session's id at once, and answers it in the background. */
-  ask(leadSessionId: string, question: string): SessionId {
+  /** Asks chat `parentSessionId` side question `question`: answers its session's id at once, and answers it in the background. */
+  ask(parentSessionId: string, question: string): SessionId {
     if (this.closed) throw new Error('The engine is draining');
     if (this.running.size >= BTW_MAX_RUNNING) throw new Error(`At most ${BTW_MAX_RUNNING} side questions run at once: wait for one to finish`);
     const text = question.trim();
     if (text === '') throw new Error('Write a side question after /btw');
     const { conn, blobs } = this.options;
-    const chat = primarySource(conn, leadSessionId);
-    if (!chat) throw problem('chat_gone');
+    const { chat, cwd } = sideQuestionSource(conn, parentSessionId, this.options.cwd);
     const route = routeOf(chat);
     if (typeof route === 'string') throw new Error(route);
     // Read before the write lock, as the prompt is made: only what the chat has said so far, never its runner's thread.
-    const prompt = [handoffSummary(conn, (hash) => blobs.read(hash), leadSessionId, null), activeTurnSummary(conn, leadSessionId), FRAMING, OWNER_VOICE_RULE, text].filter(Boolean).join('\n\n---\n\n');
+    const prompt = [handoffSummary(conn, (hash) => blobs.read(hash), parentSessionId, null), activeTurnSummary(conn, parentSessionId), FRAMING, OWNER_VOICE_RULE, text].filter(Boolean).join('\n\n---\n\n');
     const stored = this.queue.store({ text, attachments: [] });
     const id = randomUUID() as SessionId;
     const at = this.now();
     const turnId = conn.transaction(() => {
-      conn.prepare(ADD_SESSION).run(id, HELPER, route.runner, route.model, route.effort ?? null, leadSessionId, text.slice(0, TITLE_CHARS), at, at);
+      conn.prepare(ADD_SESSION).run(id, HELPER, route.runner, route.model, route.effort ?? null, parentSessionId, text.slice(0, TITLE_CHARS), at, at);
       conn.changed('sessions', id);
       // A one-shot helper has no batch to take. Only its turn runs, keeping the session off the Agents list.
       const turn = this.queue.append(id, stored, false);
@@ -93,7 +92,7 @@ export class BtwRunner {
       return turn.turnId;
     });
     const abort = new AbortController();
-    const done = this.run(id, turnId, route, prompt, abort);
+    const done = this.run(id, turnId, route, cwd, prompt, abort);
     this.running.set(id, { abort, done });
     return id;
   }
@@ -112,13 +111,13 @@ export class BtwRunner {
     await Promise.all([...this.running.values()].map(({ done }) => done));
   }
 
-  private async run(id: string, turnId: number, route: StepSlotConfig, prompt: string, abort: AbortController): Promise<void> {
+  private async run(id: string, turnId: number, route: StepSlotConfig, cwd: string, prompt: string, abort: AbortController): Promise<void> {
     const { signal } = abort;
     const timer = setTimeout(() => abort.abort(TIMED_OUT), BTW_TIMEOUT_MS);
     try {
       await withLease(this.options.leases, 'chat', id, async () => {
         signal.throwIfAborted();
-        const { conn, blobs, spawn, cwd, readHost } = this.options;
+        const { conn, blobs, spawn, readHost } = this.options;
         const context = readHost ? await readCompactContext(conn, readHost) : null;
         signal.throwIfAborted();
         const runner = runnerLaunch(route.runner, this.options.subscriptions(), secretEnvFor(this.options.secrets?.(), route.runner));
