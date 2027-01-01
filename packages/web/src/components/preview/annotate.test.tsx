@@ -197,13 +197,13 @@ test('without a Dev Bridge clicks drop point pins immediately; Feedback is off u
   });
   await screen.fail('preview.annotate', 'Lead is busy');
   expect(el('[role="alert"]').textContent).toContain('Something went wrong on Relay’s side.');
-  click(control('Exit feedback')); // a failed send does not follow the owner into the next session
-  click(control('Annotate'));
+  click(control('Pause feedback')); // a failed send does not follow the owner into the next session
+  click(control('Annotate, 2 saved pins'));
   expect(document.querySelector('[role="alert"]')).toBeNull();
   drag([0, 0], [50, 40]);
   click(control('Send to Lead'));
-  click(control('Exit feedback'));
-  click(control('Annotate'));
+  click(control('Pause feedback'));
+  click(control('Annotate, 3 saved pins'));
   await screen.answer('preview.annotate'); // the answer for the session already left does not close this one
   expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
   press(document.body, 'Escape');
@@ -432,4 +432,38 @@ test('workspace feedback and logs follow the isolated worktree preview', async (
   press(el('[aria-label="More preview actions"]'), 'Enter');
   click(Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((item) => item.textContent === 'Logs') as HTMLElement);
   expect(screen.sent.findLast((entry) => entry.type === 'stream.sub')).toMatchObject({ stream: { name: 'previewLog', sessionId } });
+});
+
+test('pausing keeps pins behind a count badge; Clear and a new page drop them', () => {
+  const screen = renderPreview(false);
+  screen.show('running', { startedAt: 1 });
+  click(control('Annotate'));
+  drag([10, 20], [110, 80]);
+  click(control('Pause feedback'));
+  expect(document.querySelector('[data-annotate-surface]')).toBeNull();
+  expect(control('Annotate, 1 saved pin').textContent).toBe('Annotate1');
+  click(control('Annotate, 1 saved pin'));
+  expect(document.querySelectorAll('button[aria-label^="Pin "]')).toHaveLength(1);
+
+  click(control('Clear'));
+  expect(document.querySelectorAll('button[aria-label^="Pin "]')).toHaveLength(0);
+  drag([10, 20], [110, 80]);
+  click(control('Pause feedback'));
+  screen.show('running', { startedAt: 2 });
+  expect(control('Annotate').textContent).toBe('Annotate');
+  click(control('Annotate'));
+  expect(document.querySelectorAll('button[aria-label^="Pin "]')).toHaveLength(0);
+});
+
+test('phone: pins sent just before pausing are dropped once the send succeeds', async () => {
+  const screen = renderPreview(true);
+  screen.show('running');
+  click(control('Feedback'));
+  drag([10, 20], [110, 80]);
+  click(control('Done'));
+  click(control('Send to Lead'));
+  click(control('Pause feedback'));
+  expect(control('Feedback, 1 saved pin').textContent).toBe('1');
+  await screen.answer('preview.annotate');
+  expect(control('Feedback').textContent).toBe('');
 });

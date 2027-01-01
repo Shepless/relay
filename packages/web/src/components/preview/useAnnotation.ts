@@ -59,6 +59,8 @@ export interface Annotation {
   readonly update: (n: number, patch: Partial<Pick<Pin, 'category' | 'note'>>) => void;
   readonly remove: (n: number) => void;
   readonly reset: () => void;
+  /** Drops the pins that were sent, even if annotating was paused before the answer; later pins and edits stay. */
+  readonly discard: (sent: readonly Pin[]) => void;
 }
 
 interface Marks {
@@ -102,6 +104,11 @@ export function useAnnotation(): Annotation {
     update: (n, patch) => setMarks((now) => ({ ...now, pins: now.pins.map((pin) => (pin.n === n ? { ...pin, ...patch } : pin)) })),
     remove: (n) => setMarks((now) => ({ pins: now.pins.filter((pin) => pin.n !== n).map((pin, index) => ({ ...pin, n: index + 1 })), selected: null })),
     reset: () => setMarks(NONE),
+    discard: (sent) =>
+      setMarks((now) => {
+        const kept = now.pins.filter((pin) => !sent.includes(pin));
+        return kept.length === now.pins.length ? now : { pins: kept.map((pin, index) => ({ ...pin, n: index + 1 })), selected: null };
+      }),
   };
 }
 
@@ -138,7 +145,7 @@ export interface Sender {
   readonly send: () => void;
 }
 
-/** Sends the pins, with the page's route, size and captured errors, to the active chat; a sent annotation ends the session. */
+/** Sends the pins, with the page's route, size and captured errors, to the active chat; a sent annotation drops its pins and ends the session. */
 export function useSendAnnotation(session: AnnotateSession | null): Sender {
   const socket = useTransport();
   const { sessionId } = useAgentScope(session?.projectId);
@@ -176,6 +183,7 @@ export function useSendAnnotation(session: AnnotateSession | null): Sender {
       socket
         .call('preview.annotate', input, session.projectId)
         .then(() => {
+          session.annotation.discard(input.pins);
           if (!current()) return;
           session.onSent?.();
           session.onExit();

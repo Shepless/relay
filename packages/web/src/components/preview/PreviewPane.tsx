@@ -117,6 +117,8 @@ interface Tools {
   /** A running web page can be annotated. */
   readonly canAnnotate: boolean;
   readonly annotating: boolean;
+  /** Pins waiting while annotating is paused; zero while it is on. */
+  readonly savedPins: number;
   readonly onAnnotate: () => void;
   /** A desktop's running web page can fill the browser window. */
   readonly fullscreen: boolean;
@@ -181,7 +183,10 @@ function useBridgeReport(
   return { ...(reported.key === pageKey ? reported : freshBridge(pageKey)), getScrollY, setPicker, hoverAt, pickAt, scrollBy, capture };
 }
 
-/** The annotate session for the page shown: on only while the owner chose it for this very page, so a reload or new target ends it. */
+/**
+ * The annotate session for the page shown: on only while the owner chose it for this very page. Turning it off pauses it
+ * and keeps the pins; a reload or new target ends it and drops them.
+ */
 function useAnnotateSession(
   projectId: string,
   status: Status,
@@ -198,12 +203,16 @@ function useAnnotateSession(
   },
 ) {
   const [chosen, setChosen] = useState<string | null>(null);
+  const [pinPage, setPinPage] = useState(pageKey);
+  if (pinPage !== pageKey) {
+    setPinPage(pageKey);
+    annotation.reset();
+  }
   const canAnnotate = status.surface === 'web' && status.state === 'running' && status.url !== null;
   const annotating = canAnnotate && chosen === pageKey;
   const onExit = useCallback(() => setChosen(null), []);
   const onAnnotate = () => {
     if (annotating) return onExit();
-    annotation.reset();
     setChosen(pageKey);
   };
   const session: AnnotateSession | null = annotating
@@ -225,7 +234,8 @@ function useAnnotateSession(
         onExit,
       }
     : null;
-  return { session, canAnnotate, annotating, onAnnotate };
+  const savedPins = annotating ? 0 : annotation.pins.length;
+  return { session, canAnnotate, annotating, savedPins, onAnnotate };
 }
 
 /** Counts runs for previews that omit `status.startedAt`, bumping whenever `status.state` enters `'running'` without one. */
@@ -539,6 +549,8 @@ function CommandPill({ status }: Pick<Tools, 'status'>) {
   );
 }
 
+const annotateLabel = (name: string, savedPins: number): string => (savedPins === 0 ? name : `${name}, ${savedPins} saved ${savedPins === 1 ? 'pin' : 'pins'}`);
+
 /** The Annotate pill of the desktop toolbars; narrow panels keep its icon only. */
 function AnnotateButton({ tools }: { readonly tools: Tools }) {
   return (
@@ -546,7 +558,7 @@ function AnnotateButton({ tools }: { readonly tools: Tools }) {
       variant="toolbar"
       size="sm"
       icon="pen-line"
-      aria-label="Annotate"
+      aria-label={annotateLabel('Annotate', tools.savedPins)}
       aria-pressed={tools.annotating}
       disabled={!tools.canAnnotate}
       title={tools.canAnnotate ? undefined : 'Annotate (preview not running)'}
@@ -554,6 +566,7 @@ function AnnotateButton({ tools }: { readonly tools: Tools }) {
       onClick={tools.onAnnotate}
     >
       <span className="@max-[22rem]:sr-only">Annotate</span>
+      {tools.savedPins > 0 && <Badge>{tools.savedPins}</Badge>}
     </Button>
   );
 }
@@ -617,7 +630,7 @@ function RerunButton({ status, busy, control, variant = 'ghost' }: Pick<Tools, '
 }
 
 function PhoneHeader(tools: Tools) {
-  const { status, errors, onLogs, control, busy, onControls, canAnnotate, annotating, onAnnotate } = tools;
+  const { status, errors, onLogs, control, busy, onControls, canAnnotate, annotating, savedPins, onAnnotate } = tools;
   const console = status.surface === 'console';
   const showLogs = !console && !isFirstRun(status);
   return (
@@ -626,7 +639,9 @@ function PhoneHeader(tools: Tools) {
       actions={
         <ButtonGroup className="flex-nowrap gap-0.5">
           {console ? <RerunButton {...tools} /> : null}
-          {status.surface === 'web' ? <IconButton icon="message-square" label="Feedback" size="sm" aria-pressed={annotating} disabled={!canAnnotate} title={canAnnotate ? 'Feedback' : 'Feedback (preview not running)'} className={cn(annotating && 'bg-tile text-primary')} onClick={onAnnotate} /> : null}
+          {status.surface !== 'web' ? null : savedPins > 0 ? (
+            <Button variant="ghost" size="sm" icon="message-square" aria-label={annotateLabel('Feedback', savedPins)} aria-pressed={false} disabled={!canAnnotate} onClick={onAnnotate}><Badge>{savedPins}</Badge></Button>
+          ) : <IconButton icon="message-square" label="Feedback" size="sm" aria-pressed={annotating} disabled={!canAnnotate} title={canAnnotate ? 'Feedback' : 'Feedback (preview not running)'} className={cn(annotating && 'bg-tile text-primary')} onClick={onAnnotate} />}
           {showLogs ? <LogsButton phone errors={errors} onClick={onLogs} /> : null}
           <IconButton icon="ellipsis" label="Preview controls" size="sm" onClick={onControls} />
         </ButtonGroup>

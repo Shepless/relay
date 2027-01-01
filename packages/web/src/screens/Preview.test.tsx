@@ -804,5 +804,7 @@ test('Escape while annotating closes an open Logs sheet first, then collapses th
   expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
   press(document.body, 'Escape');
   expect(document.querySelector('[data-annotate-surface]')).toBeNull();
+  click(control('Annotate, 1 saved pin'));
+  expect(all('button[aria-label^="Pin "]')).toHaveLength(1);
   act(() => screen.root.unmount());
 });

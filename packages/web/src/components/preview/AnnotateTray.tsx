@@ -35,7 +35,7 @@ export function FeedbackPill({ session, sender }: ChromeProps) {
           {phone ? 'Tap an element or drag a box' : 'Click an element or drag a box'}
         </span>
         {phone ? null : <Kbd>Esc</Kbd>}
-        <IconButton icon="x" label="Exit feedback" size="sm" onClick={onExit} />
+        <IconButton icon="x" label="Pause feedback" size="sm" onClick={onExit} />
       </div>
     );
   }
@@ -64,7 +64,8 @@ export function FeedbackPill({ session, sender }: ChromeProps) {
       <Button variant="primary" size="sm" icon="send" disabled={sender.sending} loading={sender.sending} onClick={sender.send}>
         {session.sessionId ? 'Send to prototype' : 'Send to Lead'}
       </Button>
-      <IconButton icon="x" label="Exit feedback" size="sm" onClick={onExit} />
+      <Button variant="ghost" size="sm" disabled={sender.sending} onClick={annotation.reset}>Clear</Button>
+      <IconButton icon="x" label="Pause feedback" size="sm" onClick={onExit} />
     </div>
   );
 }
