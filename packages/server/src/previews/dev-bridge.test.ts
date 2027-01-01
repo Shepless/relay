@@ -177,6 +177,7 @@ function el(tag: string, props: Partial<FakeNode> = {}, children: FakeNode[] = [
   const node: FakeNode = {
     attrs: {}, style: {}, textContent: '', parent: null, scrollTop: 0, scrollLeft: 0, ...props, tagName: tag.toUpperCase(), children: [],
     get firstChild() { return node.children[0] ?? null; },
+    get lastChild() { return node.children.at(-1) ?? null; },
     get parentNode() { return node.parent; },
     getAttribute: (name: string) => node.attrs[name] ?? null,
     replaceChild: (next: FakeNode, prev: FakeNode) => {
@@ -514,7 +515,7 @@ const buttonOf = (root: FakeNode, label: RegExp): FakeNode => shown(root).find((
 const pressed = (root: FakeNode, label: RegExp): string | undefined => buttonOf(root, label).attrs['aria-pressed'];
 const ui = (page: FakeNode): FakeNode => page.children.find((child) => 'shadow' in child)!;
 const shadowOf = (page: FakeNode): FakeNode => ui(page)['shadow'] as FakeNode;
-const orbOf = (shadow: FakeNode): FakeNode => shown(shadow).find((node) => node.attrs['aria-label'] === 'Relay Annotate')!;
+const orbOf = (shadow: FakeNode): FakeNode => shown(shadow).find((node) => node.attrs['aria-label']?.startsWith('Relay Annotate'))!;
 const open = (shadow: FakeNode): void => click(orbOf(shadow));
 const overlayOf = (page: FakeNode): FakeNode | undefined => page.children.find((child) => child.style.cssText?.includes('z-index:2147483646'));
 
@@ -577,17 +578,18 @@ test('a page in a tab of its own gets a floating Relay orb, kept out of captures
   click(buttonOf(shadow, /bug/));
   expect(['layout', 'bug'].map((name) => pressed(shadow, new RegExp(`^${name}`)))).toEqual(['false', 'true']);
   addNote(shadow, /bug/, 'Too tight');
-  expect(textsOf(shadow)).toEqual(['1', 'Element', 'Box', 'Send 1', '×']);
+  // the orb's pin count, the marker, then the toolbar
+  expect(textsOf(shadow)).toEqual(['1', '1', 'Element', 'Box', 'Send 1', 'Clear', '×']);
 
   // the orb folds the toolbar and its markers away, and keeps the pins for the next opening
   open(shadow);
-  expect(textsOf(shadow)).toEqual([]);
+  expect(textsOf(shadow)).toEqual(['1']);
   expect(bridge.documentHandlers['click']).toBeDefined();
   open(shadow);
-  expect(textsOf(shadow)).toEqual(['1', 'Element', 'Box', 'Send 1', '×']);
+  expect(textsOf(shadow)).toEqual(['1', '1', 'Element', 'Box', 'Send 1', 'Clear', '×']);
 
   click(buttonOf(shadow, /Send 1/));
-  expect(textsOf(shadow)).toEqual(['1', 'Sending…']);
+  expect(textsOf(shadow)).toEqual(['1', '1', 'Sending…']);
   await flush();
   expect(requests.at(-1)?.url).toBe('/preview/p-a/__relay_dev_bridge/annotate');
   expect(requests.at(-1)?.init).toMatchObject({ method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-relay-bridge': '1' } });
@@ -708,7 +710,7 @@ test('a page with a canvas or iframe annotates with a Box overlay above it: a dr
   expect(sent.screenshotDataUrl).toBe('data:image/png;base64,iVBORw0KGgo=');
 });
 
-test('a standalone annotation the proxy refuses is shown and kept, Escape closes the note sheet and then cancels, and an iframe has no orb', async () => {
+test('a standalone annotation the proxy refuses is shown and kept, Escape closes the note sheet and then pauses with the pins, and an iframe has no orb', async () => {
   const fetch = async () => ({ ok: false, status: 403, json: async () => ({ error: 'Forbidden' }) });
   const page = tab();
   const bridge = await framedBridge({ setup: standalonePage(fetch), page });
@@ -729,12 +731,113 @@ test('a standalone annotation the proxy refuses is shown and kept, Escape closes
   await flush();
   expect(textsOf(shadow)).toEqual(expect.arrayContaining(['Not sent: Forbidden', 'Send 1', '×']));
 
+  // Escape and × only pause: the orb counts the pins still held
   escape();
+  expect(textsOf(shadow)).toEqual(['1']);
+  expect(orbOf(shadow).attrs).toMatchObject({ 'aria-label': 'Relay Annotate, 1 saved pin', title: 'Relay Annotate, 1 saved pin' });
+  open(shadow);
+  click(buttonOf(shadow, /×/));
+  expect(textsOf(shadow)).toEqual(['1']);
+
+  // Clear is what discards them
+  open(shadow);
+  expect(textsOf(shadow)).toEqual(expect.arrayContaining(['Send 1', 'Clear']));
+  click(buttonOf(shadow, /Clear/));
   expect(textsOf(shadow)).toEqual([]);
+  expect(orbOf(shadow).attrs['aria-label']).toBe('Relay Annotate');
+  open(shadow);
+  expect(textsOf(shadow)).toEqual(['Element', 'Box', '×']);
 
   const framedPage = tab();
   await framedBridge({ page: framedPage });
   expect(framedPage.children.some((child) => 'data-relay-bridge-ui' in child.attrs)).toBe(false);
+});
+
+/** A standalone Box-mode tab of a browser with a top layer: `layers` is its order, bottom first. */
+async function topLayerPage({ refuses = false } = {}) {
+  const layers: FakeNode[] = [];
+  const observers: ((records: unknown[]) => void)[] = [];
+  const page = tab(canvasEl());
+  const bridge = await framedBridge({
+    page,
+    setup: (sandbox) => {
+      standalonePage(async () => okAnswer)(sandbox);
+      sandbox['MutationObserver'] = class {
+        constructor(changed: (records: unknown[]) => void) { observers.push(changed); }
+        observe() {}
+      };
+      const document = sandbox['document'] as { createElement: (tag: string) => unknown };
+      const create = document.createElement;
+      document.createElement = (name) => {
+        const node = create(name) as FakeNode;
+        const leave = () => void (layers.includes(node) && layers.splice(layers.indexOf(node), 1));
+        node['showPopover'] = () => {
+          if (refuses) throw new Error('NotSupportedError');
+          layers.push(node);
+        };
+        node['hidePopover'] = leave;
+        return node;
+      };
+    },
+  });
+  const pageNode = (matches: boolean) => ({ nodeType: 1, matches: () => matches, querySelector: () => null });
+  const mutate = (record: Record<string, unknown>) => observers.forEach((changed) => changed([record]));
+  const add = (matches: boolean) => mutate({ type: 'childList', addedNodes: [pageNode(matches)] });
+  const toggled = (node: unknown, newState = 'open') => bridge.documentHandlers['toggle']?.forEach((fn) => fn({ target: node, newState }));
+  /** The page opens something in the top layer, above whatever is there. */
+  const cover = () => {
+    const drawer = el('div');
+    layers.push(drawer);
+    return drawer;
+  };
+  return { bridge, page, layers, add, mutate, pageNode, toggled, cover };
+}
+
+test('the orb and the Box overlay live in the top layer and climb back above a drawer or dialog the page opens, never in the middle of a drag', async () => {
+  const { page, layers, add, mutate, pageNode, toggled, cover } = await topLayerPage();
+  const host = ui(page);
+  expect(host.attrs['popover']).toBe('manual');
+  expect(layers).toEqual([host]);
+
+  const shadow = shadowOf(page);
+  open(shadow);
+  const overlay = overlayOf(page)!;
+  expect(overlay.attrs['popover']).toBe('manual');
+  expect(layers).toEqual([overlay, host]);
+
+  let drawer = cover();
+  add(false);
+  toggled(drawer, 'closed');
+  toggled(host);
+  expect(layers.at(-1)).toBe(drawer);
+  add(true);
+  expect(layers).toEqual([drawer, overlay, host]);
+  drawer = cover();
+  toggled(drawer);
+  expect(layers.at(-1)).toBe(host);
+  cover();
+  mutate({ type: 'attributes', target: pageNode(true) });
+  expect(layers.at(-1)).toBe(host);
+
+  const at = { clientX: 10, clientY: 20, button: 0, pointerType: 'mouse', pointerId: 1, preventDefault: () => undefined };
+  fire(overlay, 'pointerdown', at);
+  drawer = cover();
+  add(true);
+  expect(layers.at(-1)).toBe(drawer);
+  fire(overlay, 'pointercancel', at);
+  expect(layers.at(-1)).toBe(host);
+
+  // pausing takes the overlay out again
+  click(buttonOf(shadow, /×/));
+  expect(layers).not.toContain(overlay);
+});
+
+test('a browser that refuses the top layer keeps the orb and overlay fixed at the highest z-index', async () => {
+  const { page, layers } = await topLayerPage({ refuses: true });
+  open(shadowOf(page));
+  expect(layers).toEqual([]);
+  expect(ui(page).style.cssText).toContain('z-index:2147483647');
+  expect(overlayOf(page)!.style['display']).toBe('block');
 });
 
 test('a capture inlines a readable canvas as an image, and answers null for an iframe or a canvas it cannot read so the engine’s own browser takes the picture', async () => {

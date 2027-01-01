@@ -19,13 +19,17 @@ export const ANNOTATOR_SCRIPT = `
   var LIVE_FRAME_WAIT_MS = 1500;
   var TAP_SIZE = 44;
   var MIN_DRAG = 6;
+  // what the page may put in the browser's top layer, or shows as a dialog or drawer
+  var PAGE_LAYERS = 'dialog[open],[popover],[role="dialog"],[aria-modal="true"]';
   var STYLE = [
     '*{box-sizing:border-box}',
     'button{font:500 13px/1 system-ui,sans-serif;color:#ececf1;background:transparent;border:0;border-radius:9999px;margin:0;padding:0 12px;min-height:32px;cursor:pointer;white-space:nowrap}',
     'button:focus-visible,textarea:focus-visible{outline:2px solid #9b85d0;outline-offset:2px}',
-    '.orb{display:flex;align-items:center;justify-content:center;width:44px;height:44px;min-height:44px;padding:0;background:rgba(25,25,30,.88);border:1px solid rgba(255,255,255,.12);box-shadow:0 6px 20px rgba(0,0,0,.35);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}',
+    '.orb{position:relative;display:flex;align-items:center;justify-content:center;width:44px;height:44px;min-height:44px;padding:0;background:rgba(25,25,30,.88);border:1px solid rgba(255,255,255,.12);box-shadow:0 6px 20px rgba(0,0,0,.35);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}',
     '.orb:active{cursor:grabbing}',
     '.orb svg{width:26px;height:26px;pointer-events:none}',
+    '.count{position:absolute;right:-4px;top:-4px;min-width:20px;height:20px;padding:0 5px;border-radius:9999px;background:#9b85d0;color:#19191e;box-shadow:0 0 0 2px #19191e;font:700 12px/20px system-ui,sans-serif;text-align:center;pointer-events:none}',
+    '.count:empty{display:none}',
     '.dock{position:fixed;display:flex;flex-direction:column;align-items:flex-start;gap:6px;width:max-content;max-width:calc(100vw - 16px)}',
     '.card,.toast{font:13px/1.4 system-ui,sans-serif;color:#ececf1;background:#1a191e;border:1px solid rgba(255,255,255,.1);box-shadow:0 8px 28px rgba(0,0,0,.4)}',
     '.bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:4px;border-radius:9999px;max-width:100%}',
@@ -72,6 +76,8 @@ export const ANNOTATOR_SCRIPT = `
   var dragged = false;
   var liveOffered = false;
   var liveTab = false;
+  var promoting = false;
+  var buried = false;
 
   // Inside Relay's own Preview Browser the host adds this binding over CDP: it takes the picture itself, no prompt needed.
   function isAttached() { return typeof window[BINDING_NAME] === 'function'; }
@@ -180,6 +186,7 @@ export const ANNOTATOR_SCRIPT = `
     if (!orbDrag) return;
     dragged = orbDrag.moved;
     orbDrag = null;
+    if (buried) promote();
     if (!dragged) return;
     try { sessionStorage.setItem(POS_KEY, JSON.stringify(parked)); } catch (e) { /* storage off: parked for this page only */ }
   }
@@ -216,6 +223,7 @@ export const ANNOTATOR_SCRIPT = `
     orb.addEventListener('pointerup', onOrbUp);
     orb.addEventListener('pointercancel', onOrbUp);
     orb.appendChild(logo());
+    orb.appendChild(make('span', 'count'));
     return orb;
   }
 
@@ -231,9 +239,14 @@ export const ANNOTATOR_SCRIPT = `
       bar.appendChild(live);
     }
     if (pins.length) bar.appendChild(control('Send ' + pins.length, sendAnnotation, 'primary'));
-    var close = control('×', cancel, 'icon');
-    close.setAttribute('aria-label', 'Cancel');
-    close.setAttribute('title', 'Cancel');
+    if (pins.length) {
+      var clear = control('Clear', cancel, 'ghost');
+      clear.setAttribute('title', 'Discard all pins');
+      bar.appendChild(clear);
+    }
+    var close = control('×', collapse, 'icon');
+    close.setAttribute('aria-label', 'Pause');
+    close.setAttribute('title', pins.length ? 'Pause (pins are kept)' : 'Pause');
     bar.appendChild(close);
     return bar;
   }
@@ -273,6 +286,10 @@ export const ANNOTATOR_SCRIPT = `
       ui.panel.appendChild(toast);
     }
     ui.orb.setAttribute('aria-expanded', annotating ? 'true' : 'false');
+    var label = 'Relay Annotate' + (pins.length ? ', ' + pins.length + (pins.length === 1 ? ' saved pin' : ' saved pins') : '');
+    ui.orb.setAttribute('aria-label', label);
+    ui.orb.setAttribute('title', label);
+    ui.count.textContent = pins.length ? String(pins.length) : '';
     place();
     if (draft) draftNote.focus();
   }
@@ -331,12 +348,51 @@ export const ANNOTATOR_SCRIPT = `
   function onCancel() {
     drag = null;
     rubber.style.display = 'none';
+    if (buried) promote();
+  }
+
+  // The top layer is above every z-index, and what entered it last is on top: so ours leave and re-enter it to pass the page's own.
+  // A browser without it, or one that refuses, keeps them fixed at the highest z-indexes.
+  function topLayer(node, on) {
+    try { if (on) node.showPopover(); else node.hidePopover(); } catch (e) { /* refused, or already so */ }
+  }
+  function promote() {
+    if (!ui.popover || promoting) return;
+    // leaving the top layer drops the pointer capture: a drag in progress is let finish first
+    buried = !!(orbDrag || drag);
+    if (buried) return;
+    promoting = true;
+    // leaving it also blurs a focused note, which gets its focus back
+    var focused = ui.root.activeElement;
+    var layers = overlay && overlay.style.display === 'block' ? [overlay, ui.host] : [ui.host];
+    layers.forEach(function (node) { topLayer(node, false); topLayer(node, true); });
+    if (focused) focused.focus({ preventScroll: true });
+    promoting = false;
+  }
+  function bringsLayer(node) {
+    return node.nodeType === 1 && !ownUi(node) && (node.matches(PAGE_LAYERS) || node.querySelector(PAGE_LAYERS) !== null);
+  }
+  function watchLayers() {
+    // a popover's toggle does not bubble, so it is caught on the way down
+    document.addEventListener('toggle', function (event) {
+      if (event.newState === 'open' && !ownUi(event.target)) promote();
+    }, true);
+    if (typeof window.MutationObserver !== 'function') return;
+    new window.MutationObserver(function (records) {
+      var opened = records.some(function (record) {
+        if (record.type === 'attributes') return record.target.matches('dialog[open]');
+        return Array.prototype.some.call(record.addedNodes, bringsLayer);
+      });
+      if (opened) promote();
+    }).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
   }
   function setOverlay(on) {
     if (!overlay && on) {
       overlay = make('div');
       overlay.setAttribute('data-relay-bridge-ui', '');
-      overlay.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483646;background:transparent;cursor:crosshair;touch-action:none;user-select:none;-webkit-user-select:none';
+      if (ui.popover) overlay.setAttribute('popover', 'manual');
+      // the size, margin, border and padding undo the browser's popover defaults
+      overlay.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;width:auto;height:auto;margin:0;border:0;padding:0;z-index:2147483646;background:transparent;cursor:crosshair;touch-action:none;user-select:none;-webkit-user-select:none';
       rubber = make('div');
       rubber.style.cssText = 'position:absolute;display:none;pointer-events:none;border:2px solid #9b85d0;background:rgba(155,133,208,.18);border-radius:2px';
       overlay.appendChild(rubber);
@@ -346,7 +402,13 @@ export const ANNOTATOR_SCRIPT = `
       overlay.addEventListener('pointercancel', onCancel);
       document.documentElement.appendChild(overlay);
     }
-    if (overlay) overlay.style.display = on ? 'block' : 'none';
+    if (!overlay) return;
+    var was = overlay.style.display === 'block';
+    overlay.style.display = on ? 'block' : 'none';
+    if (!ui.popover || was === on) return;
+    // the orb and its panel go back above the overlay that just entered
+    if (on) promote();
+    else topLayer(overlay, false);
   }
   // What takes the owner's clicks: nothing while a note is drafted or sent, else the page's elements or the overlay.
   function applyTarget() {
@@ -394,7 +456,7 @@ export const ANNOTATOR_SCRIPT = `
   function onKey(event) {
     if (event.key !== 'Escape' || busy) return;
     if (draft) closeDraft();
-    else cancel();
+    else collapse();
   }
 
   function closeDraft() {
@@ -544,12 +606,18 @@ export const ANNOTATOR_SCRIPT = `
     var root = host.attachShadow({ mode: 'closed' });
     var style = make('style');
     style.textContent = STYLE;
-    ui = { host: host, orb: orbButton(), markers: make('div'), panel: make('div', 'dock') };
+    var orb = orbButton();
+    ui = { host: host, root: root, popover: typeof host.showPopover === 'function', orb: orb, count: orb.lastChild, markers: make('div'), panel: make('div', 'dock') };
+    if (ui.popover) host.setAttribute('popover', 'manual');
     parked = readPos();
-    host.style.cssText = 'all:initial;display:block;position:fixed;z-index:2147483647';
+    host.style.cssText = 'all:initial;display:block;position:fixed;inset:auto;margin:0;border:0;padding:0;background:transparent;overflow:visible;z-index:2147483647';
     ['keydown', 'keyup', 'keypress'].forEach(function (type) { root.addEventListener(type, function (event) { event.stopPropagation(); }); });
     [style, ui.orb, ui.markers, ui.panel].forEach(function (part) { root.appendChild(part); });
     document.documentElement.appendChild(host);
+    if (ui.popover) {
+      topLayer(host, true);
+      watchLayers();
+    }
     window.addEventListener('resize', function () { place(); renderMarkers(); });
     render();
   }
