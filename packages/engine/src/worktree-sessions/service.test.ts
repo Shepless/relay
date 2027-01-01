@@ -19,7 +19,7 @@ afterEach(() => repo.cleanup());
 
 const SESSION = 'a0000000-0000-4000-8000-000000000001' as SessionId;
 
-async function setup(localFiles?: string[], stopped: unknown[] = []) {
+async function setup(localFiles?: string[], stopped: unknown[] = [], workflows = [workflow('quick'), workflow('feature')]) {
   const conn = testProject();
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${SESSION}', 'Pair', 'claude', 'Fix the header', 'open', 1, 1)`);
   if (localFiles) conn.transaction(() => writeSetup(conn, { localFiles }));
@@ -27,7 +27,7 @@ async function setup(localFiles?: string[], stopped: unknown[] = []) {
   // Quota with no subscription: a pump holds what it starts (no model can run), which shows the pump ran.
   const pipeline = new PipelineCoordinator({
     conn, worktrees, now: () => 5, mergeQueue: idleMergeQueue(),
-    snapshots: () => ({ workflows: { workflows: [workflow('quick')], catalog: [] }, quota: { subscriptions: [] } }) as unknown as Snapshots,
+    snapshots: () => ({ workflows: { workflows, catalog: [] }, quota: { subscriptions: [] } }) as unknown as Snapshots,
   } as unknown as CoordinatorOptions);
   const service = new WorktreeSessionService(conn, worktrees, pipeline, async (command) => void stopped.push(command));
   const worktree = await service.start(SESSION);
@@ -62,6 +62,34 @@ test('hand-off refuses a running reply, an open question, nothing changed, the w
   sh(worktree.path, 'checkout', '--quiet', '-b', 'other');
   await expect(service.handOff(SESSION)).rejects.toThrow(/on branch other/);
   expect(conn.prepare('SELECT count(*) AS n FROM slices WHERE milestone_id IS NULL').get()).toEqual({ n: 0 });
+});
+
+test.each([
+  ['by default, a reviewed', undefined, 'feature'],
+  ['in quick mode, a quick', 'quick' as const, 'quick'],
+])('handing off a standalone workspace queues %s task', async (_, mode, slug) => {
+  const { conn, service, edit } = await setup();
+  edit();
+  const { sliceId } = await service.handOff(SESSION, mode === undefined ? {} : { mode });
+  expect(conn.prepare('SELECT workflow_slug AS slug FROM slices WHERE id = ?').get(sliceId)).toEqual({ slug });
+});
+
+test('a standalone hand-off is refused, with nothing queued, when its workflow cannot merge', async () => {
+  const { conn, service, edit } = await setup(undefined, [], [workflow('feature', {}, { merge: { enabled: false } })]);
+  edit();
+  await expect(service.handOff(SESSION)).rejects.toThrow('The "feature" workflow cannot merge this work');
+  expect(conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 0 });
+});
+
+test('handing off a workspace started from a planned slice keeps that slice\'s own workflow, whatever the mode', async () => {
+  const { conn, service } = await setup();
+  const roadmap = new RoadmapStore(conn, () => 5);
+  roadmap.createQuickTask({ id: 'planned', title: 'Planned', intent: 'Planned work', workflow: 'docs' });
+  const other = 'a0000000-0000-4000-8000-000000000002' as SessionId;
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${other}', 'Pair', 'claude', 'Planned', 'open', 1, 1)`);
+  writeFileSync(join((await service.start(other, { sliceId: 'planned' })).path, 'work.txt'), 'x');
+  await expect(service.handOff(other, { mode: 'quick' })).resolves.toMatchObject({ sliceId: 'planned' });
+  expect(conn.prepare('SELECT workflow_slug AS slug, state FROM slices WHERE id = ?').get('planned')).toEqual({ slug: 'docs', state: 'queued' });
 });
 
 test('hand-off refuses an unfinished merge', async () => {

@@ -471,6 +471,22 @@ test('workflow settle_gate revise asks the owner to send the step before the gat
   expect(p.pipelineCalls).toEqual([{ name: 'pipeline.resolve', input: { of: 'playbookGate', runId: RUN, approve: false, revise: true, note: 'Cover rollbacks', expectedGate: { gateStep: 'human_gate', revision: 0 } } }]);
 });
 
+test('a chat other than Lead may ask to settle the gate of its own playbook run only', async () => {
+  const p = project();
+  const [MINE, THEIRS] = ['00000000-0000-4000-8000-0000000000e1', '00000000-0000-4000-8000-0000000000e2'];
+  p.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${CHAT}', 'Pair', 'claude', 'Mine', 'open', 1, 1)`);
+  const insert = p.conn.prepare(`INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
+    VALUES (?, ?, 'Pick', '${PLAYBOOK}', 'awaiting_gate', 'wf', 'plan', 'thinking', 1, 1)`);
+  insert.run(MINE, CHAT);
+  insert.run(THEIRS, LEAD_CHAT);
+  const chat: ToolCaller = { role: 'chat', sessionId: CHAT, dispatchId: null };
+  const settle = (runId: string, caller: ToolCaller) => p.tools.workflow?.({ action: 'settle_gate', runId, approve: true }, caller);
+
+  await expect(settle(THEIRS, chat)).rejects.toThrow('was not started by this chat');
+  expect(p.cards()).toEqual([]);
+  await expect(settle(MINE, chat)).resolves.toMatchObject({ awaitingOwner: true });
+});
+
 test('a release approval is refused, with no card, unless an open release waits at its gate', async () => {
   const p = project();
   seed(p.conn, p.dir);

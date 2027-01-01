@@ -55,6 +55,11 @@ export interface PairPreparation {
   readonly verifyOrigin?: () => Promise<void>;
 }
 
+/** The new task a workspace with no planned slice becomes: reviewed before it merges unless `mode` is `quick`. */
+function standaloneTask(title: string, intent: string, mode: 'review' | 'quick' = 'review') {
+  return { title, intent: quickIntent(intent), workflow: mode === 'quick' ? 'quick' : 'feature' };
+}
+
 export class WorktreeSessionService {
   constructor(
     private readonly conn: SqlConnection,
@@ -93,9 +98,10 @@ export class WorktreeSessionService {
 
   /**
    * Hands the workspace to review and merge: refuses with the reason unless everything is quiet and safe, commits what
-   * the owner changed, and queues the slice. Safe to call again after a crash or an answer that was lost.
+   * the owner changed, and queues the slice: reviewed before it merges unless `mode` is `quick`, while a workspace
+   * started from a planned slice keeps that slice's workflow. Safe to call again after a crash or a lost answer.
    */
-  async handOff(sessionId: string, input: { readonly title?: string; readonly intent?: string } = {}): Promise<HandOff> {
+  async handOff(sessionId: string, input: { readonly title?: string; readonly intent?: string; readonly mode?: 'review' | 'quick' } = {}): Promise<HandOff> {
     const row = this.session(sessionId);
     if (row.handedOffAt !== null) return this.handedOff(row);
     if (row.discardedAt !== null) throw new Error(DISCARDED);
@@ -109,7 +115,7 @@ export class WorktreeSessionService {
     const sliceId = row.sliceId ?? quickTaskId(`pairing:${sessionId}`);
     await this.worktrees.commitPending(worktree, sliceCommitMessage(title, sliceId));
     try {
-      this.pipeline.queueHandOff(sliceId, () => this.lockAndLink(sessionId, sliceId), row.sliceId === null ? { title, intent: quickIntent(intent) } : undefined);
+      this.pipeline.queueHandOff(sliceId, () => this.lockAndLink(sessionId, sliceId), row.sliceId === null ? standaloneTask(title, intent, input.mode) : undefined);
     } catch (error) {
       // A concurrent first hand-off of the same conversation finished first (its slice id is the same): answer it.
       const after = this.session(sessionId);

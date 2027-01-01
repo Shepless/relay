@@ -66,6 +66,7 @@ export function worktreeHandlers(conn: Pick<SqlConnection, 'prepare'>, service: 
           const { sliceId, alreadyHandedOff } = await service.handOff(input.sessionId, {
             ...(input.title === undefined ? {} : { title: input.title }),
             ...(input.intent === undefined ? {} : { intent: input.intent }),
+            ...(input.mode === undefined ? {} : { mode: input.mode }),
           });
           if (!isId('slice', sliceId)) throw new Error('The hand-off made no valid slice', { cause: sliceId });
           return { op: 'handOff', sliceId, alreadyHandedOff };

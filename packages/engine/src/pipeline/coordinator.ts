@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { isId, plainLabel, problem, type EngineToServer, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SliceId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { isId, plainLabel, problem, workflowMerges, type EngineToServer, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SliceId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, readProjectChecks, moveLinkToPlan, RevisionConflict, RoadmapStore, BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { Listeners } from '../events/subscription';
 import { clearJobRefs } from '../git/bundle';
@@ -558,7 +558,7 @@ export class PipelineCoordinator {
       if (made.intent !== task.intent || made.hints !== JSON.stringify(task.lanes)) throw problem('quick_request_conflict', undefined, `requestKey ${requestKey} was already used for a different quick task`);
       return answer;
     }
-    this.assertQuickWorkflow();
+    this.assertDeliveryWorkflow('quick');
     new RoadmapStore(this.conn, this.now).createQuickTask({ ...task, title: quickTitle(task.intent, title), ...(workflow === undefined ? {} : { workflow }) }, () => {
       inTx?.();
       this.enqueue([task.id], leadSessionId, notice);
@@ -569,27 +569,29 @@ export class PipelineCoordinator {
 
   /**
    * Queues the slice a handed-off pairing workspace becomes, together with `inTx` (the hand-off's lock and link), all or
-   * none, then starts what can start. `task` makes it a new quick task; without it slice `sliceId` already exists.
+   * none, then starts what can start. `task` makes it a new standalone task on its `workflow` (by default `feature`, so it
+   * is reviewed before it merges); without it slice `sliceId` already exists and keeps its own workflow.
    */
-  queueHandOff(sliceId: string, inTx: () => void, task?: { readonly title: string; readonly intent: string }): void {
+  queueHandOff(sliceId: string, inTx: () => void, task?: { readonly title: string; readonly intent: string; readonly workflow?: string }): void {
     const queue = (notice?: string): void => {
       inTx();
       this.enqueue([sliceId], undefined, notice);
     };
     if (task) {
-      this.assertQuickWorkflow();
+      const workflow = task.workflow ?? 'feature';
+      this.assertDeliveryWorkflow(workflow);
       const notice = readProjectChecks(this.conn).length === 0 ? NO_CHECK_NOTICE : undefined;
-      new RoadmapStore(this.conn, this.now).createQuickTask({ id: sliceId, ...task }, () => queue(notice));
+      new RoadmapStore(this.conn, this.now).createQuickTask({ id: sliceId, ...task, workflow }, () => queue(notice));
     } else this.conn.transaction(() => queue());
     this.pump();
   }
 
-  /** A quick task must end merged, so a `quick` workflow the owner changed so it cannot is refused before anything is made. */
-  private assertQuickWorkflow(): void {
-    const quick = this.options.snapshots().workflows?.workflows.find((each) => each.slug === 'quick');
-    if (quick?.kind !== 'delivery' || !quick.steps.some((step) => step.step_type === 'merge' && step.enabled)) {
-      throw problem('quick_workflow_invalid');
-    }
+  /** A standalone task must end merged, so a workflow the owner changed so it cannot is refused before anything is made. */
+  private assertDeliveryWorkflow(slug: string): void {
+    const workflow = this.options.snapshots().workflows?.workflows.find((each) => each.slug === slug);
+    if (workflow?.kind === 'delivery' && workflowMerges(workflow)) return;
+    if (slug === 'quick') throw problem('quick_workflow_invalid');
+    throw new Error(`The "${slug}" workflow cannot merge this work: it needs to be a delivery workflow with merging turned on. Fix or reset it in Workflows.`);
   }
 
   /**

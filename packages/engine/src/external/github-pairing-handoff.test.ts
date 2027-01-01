@@ -68,7 +68,7 @@ async function subject() {
     conn, worktrees, now: () => 5, mergeQueue: queue, steps: { ...scriptedAdapters().adapters, merge: queue }, settled: async () => undefined,
     // A signed-in model for the repair step the hand-off keeps, so the handed-off slice starts and runs to its merge.
     snapshots: () => ({
-      workflows: { workflows: [workflow('quick')], catalog: [{ runner: 'claude', model: 'opus', available: true }] }, quota: { subscriptions: [subscription('claude', 0)] },
+      workflows: { workflows: [workflow('feature')], catalog: [{ runner: 'claude', model: 'opus', available: true }] }, quota: { subscriptions: [subscription('claude', 0)] },
     }) as unknown as Snapshots,
   } as unknown as CoordinatorOptions);
   onTestFinished(() => pipeline.close());

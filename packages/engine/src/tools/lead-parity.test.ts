@@ -199,7 +199,6 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
   'chat.list#includeDone': 'chat list leaves out chats marked done.',
   'chat.end#how=close': 'Closing a chat.',
   'chat.end#how=close.sessionId': 'Closing a chat.',
-  'git.workspace#op=handOff.mode': 'The hand-off card does not carry the review or quick choice to the engine yet.',
 };
 
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */
@@ -578,7 +577,7 @@ const PLAN: readonly Plan[] = [
     calls: () => [
       ...acts('list', {}), ...acts('start', { sessionId: CHAT, milestoneId: M1, sliceId: S1 }),
       ...acts('diff', { sessionId: CHAT }, { sessionId: CHAT, path: 'a.ts', fullFile: true }),
-      ...acts('hand_off', { sessionId: CHAT, title: 'Pair work', intent: 'Finish the pairing' }), ...acts('discard', { sessionId: CHAT }),
+      ...acts('hand_off', { sessionId: CHAT, title: 'Pair work', intent: 'Finish the pairing', mode: 'review' }), ...acts('discard', { sessionId: CHAT }),
     ],
     proves: (_, parity) => {
       expectApprovalNote(parity, 'workspace', 'hand_off', 'Hand off "Pairing" for review and merge?',

@@ -104,7 +104,7 @@ interface PendingSignOff {
 /** One approval tool: its card, once its target is checked, and what an approval runs. */
 interface ApprovalAction {
   /** Checks the target is there and words the card; throws to refuse before the owner is asked. */
-  card(args: Args): Promise<CardSpec> | CardSpec | PendingSignOff;
+  card(args: Args, caller: ToolCaller): Promise<CardSpec> | CardSpec | PendingSignOff;
   /** Runs the approved action for chat `sessionId`; answers a short summary of what it did. `at` is where its target stood when the card went up, when kept. */
   run(args: Args, sessionId: string, at?: CardTarget): Promise<string>;
   /** Whether this call is one the owner need not approve, so it runs at once instead of putting a card up. */
@@ -146,7 +146,7 @@ function holdReason(slice: ApprovalSlice): string {
 /** A slice the owner may be asked to remove: `removable` only while planned and never run (runs.slice_id is ON DELETE RESTRICT). */
 const REMOVABLE = "SELECT title, state, state = 'planned' AND NOT EXISTS (SELECT 1 FROM runs WHERE slice_id = s.id) AS removable FROM slices AS s WHERE id = ?";
 /** A playbook run still open and parked at its gate: its workflow's title. */
-const WAITING_PLAYBOOK = `SELECT json_extract(pipeline_json, '$.title') AS title, wait_generation AS generation FROM runs
+const WAITING_PLAYBOOK = `SELECT json_extract(pipeline_json, '$.title') AS title, wait_generation AS generation, lead_session_id AS sessionId FROM runs
   WHERE id = ? AND ended_at IS NULL AND state = 'awaiting_gate' AND slice_id IS NULL AND workflow_kind = 'thinking'`;
 const MILESTONE = 'SELECT title FROM milestones WHERE id = ?';
 const OPEN_RELEASE = 'SELECT id, title, wait_generation AS generation, state FROM releases WHERE id = ?';
@@ -161,6 +161,7 @@ const TAKING = "SELECT id FROM turns WHERE session_id = ? AND state = 'running' 
 /** A card in the chat's timeline, keyed apart from the turn stream's own; its payload is written next. */
 const ADD_CHAT_ITEM = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, created_at, updated_at)
   VALUES (?1, ?2, ?3, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), ?5, ?4, ?4) RETURNING id`;
+const LINKED_SLICE = 'SELECT 1 FROM worktree_sessions WHERE session_id = ? AND slice_id IS NOT NULL';
 const BUSY = "SELECT count(*) AS n FROM slices WHERE state IN ('queued', 'active')";
 /** How much of a command's output is kept, from its end, and how long it may run. */
 const OUTPUT_TAIL = 8000;
@@ -172,6 +173,12 @@ function text(args: Args, key: string): string {
   const value = args[key];
   if (typeof value !== 'string' || value.trim() === '') throw new Error(`${key} must be a non-empty string`);
   return value;
+}
+
+/** `workspace` `hand_off`'s optional `mode`; anything else is refused before the owner is asked. */
+function handOffMode({ mode }: Args): 'review' | 'quick' | undefined {
+  if (mode === undefined || mode === 'review' || mode === 'quick') return mode;
+  throw new Error('mode must be review or quick');
 }
 
 /** The host-access fields `project` `set_host_access` may send: the change it asks for, never a token or a cert test. */
@@ -432,12 +439,13 @@ function gateCard(sliceId: SliceId, slice: ApprovalSlice, action: SettleAction):
 }
 
 /** A `workflow` `settle_gate` card answering the gate playbook run `runId` is parked at. */
-function playbookGateCard(conn: SqlConnection, args: Args): CardSpec {
+function playbookGateCard(conn: SqlConnection, args: Args, caller: ToolCaller): CardSpec {
   const runId = text(args, 'runId');
   if (!isId('run', runId)) throw new Error('runId must be a run id');
   if (typeof args.approve !== 'boolean') throw new Error('approve must be true or false');
   if (typeof args.note === 'string' && args.note.length > GATE_NOTE_MAX_CHARS) throw new Error(`note must be at most ${GATE_NOTE_MAX_CHARS} characters`);
   const { run, gate } = waitingPlaybook(conn, runId);
+  if (caller.role !== 'lead' && run.sessionId !== caller.sessionId) throw new Error(`Run ${runId} was not started by this chat, so only its own chat or Lead can settle its gate`);
   const bindings = [{ kind: 'playbook', id: runId }] as const;
   if (args.revise === true) {
     if (args.approve) throw new Error('revise sends the step back: give approve false');
@@ -450,7 +458,7 @@ function playbookGateCard(conn: SqlConnection, args: Args): CardSpec {
 }
 
 function waitingPlaybook(conn: SqlConnection, runId: string) {
-  const run = conn.prepare(WAITING_PLAYBOOK).get(runId) as { title: string; generation: number } | undefined;
+  const run = conn.prepare(WAITING_PLAYBOOK).get(runId) as { title: string; generation: number; sessionId: string | null } | undefined;
   const gate = run && playbookGate(conn, runId, run.generation);
   if (!run || !gate) throw new Error(`Run ${runId} is not a playbook waiting at a gate`);
   return { run, gate };
@@ -821,7 +829,7 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       run: async (args) => (await bridge.host('global.subscriptions.change', { op: 'remove', id: text(args, 'subscriptionId') }), 'removed'),
     },
     'workflow.settle_gate': {
-      card: (args) => playbookGateCard(conn, args),
+      card: (args, caller) => playbookGateCard(conn, args, caller),
       run: async (args, _sessionId, at) => {
         const runId = text(args, 'runId') as RunId;
         const live = waitingPlaybook(conn, runId);
@@ -897,17 +905,21 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         const title = await workingWorkspaceTitle(pipeline, args);
         const busy = handOffBlocker(conn, idOf(args, 'sessionId', 'session'));
         if (busy) throw new Error(busy);
+        // A workspace started from a planned slice keeps that slice's workflow, so `mode` only words a standalone one.
+        const quick = handOffMode(args) === 'quick' && !conn.prepare(LINKED_SLICE).get(idOf(args, 'sessionId', 'session'));
         return {
-          title: `Hand off "${title}" for review and merge?`,
-          detail: note('Relay will commit the changes and queue them as a slice. The conversation will become read-only.'),
+          title: quick ? `Hand off "${title}" to merge without a review?` : `Hand off "${title}" for review and merge?`,
+          detail: note(`Relay will commit the changes and queue them as a ${quick ? 'quick task, which no reviewer reads' : 'slice'}. The conversation will become read-only.`),
           approveLabel: 'Hand off', bindings: [{ kind: 'chat', id: text(args, 'sessionId') }],
         };
       },
       run: async (args) => {
         const title = optionalText(args, 'title');
         const intent = optionalText(args, 'intent');
+        const mode = handOffMode(args);
         const answer = await pipeline['git.workspace']({
           op: 'handOff', sessionId: idOf(args, 'sessionId', 'session'), ...(title === undefined ? {} : { title }), ...(intent === undefined ? {} : { intent }),
+          ...(mode === undefined ? {} : { mode }),
         });
         return answer.op === 'handOff' ? `queued as slice ${answer.sliceId}${answer.alreadyHandedOff ? ' (it was already handed off)' : ''}` : 'handed off';
       },
@@ -1112,7 +1124,7 @@ export function approvalTools(places: ApprovalPlaces): ToolParts {
     const key = splitKey(name);
     const handler: ToolHandler = async (args, caller) => {
       if (action.runsAtOnce?.(args) === true) return { done: await action.run(args, caller.sessionId) };
-      const spec = action.card(args);
+      const spec = action.card(args, caller);
       if ('awaitingOwner' in spec) return spec;
       return approvalCard(places, caller, { key, args, ...(spec instanceof Promise ? await spec : spec) });
     };
