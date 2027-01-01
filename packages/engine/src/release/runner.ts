@@ -4,7 +4,7 @@
 // first step without a success. An attempt a crash cut short (`reconcileAfterRestart` ends it `interrupted`) runs
 // again as a new attempt not charged to the step's retries, under the release's `idempotency_key`, so a publish is
 // never repeated.
-import type { Workflow, WorkflowStep } from '@relay-v3/contract';
+import { problem, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import type { Listeners } from '../events/subscription';
 import { RuntimeStore } from '../pipeline/runtime';
@@ -85,7 +85,7 @@ export class ReleaseRunner {
 
   /** Opens the release's run on a snapshot of `workflow`; a release whose run is already open keeps it. */
   start(releaseId: string, workflow: Workflow): void {
-    if (workflow.kind !== 'release') throw new Error(`Workflow ${workflow.slug} is not a release workflow`);
+    if (workflow.kind !== 'release') throw problem('release_wrong_workflow', { workflow: workflow.title }, `Workflow ${workflow.slug} is not a release workflow`);
     this.conn.transaction(() => {
       const release = this.load(releaseId);
       if (release.state === 'released' || release.runId !== null) return;
@@ -108,12 +108,12 @@ export class ReleaseRunner {
     if (release.state === 'released') return { status: 'done' };
     if (release.state === 'held') return { status: 'held' };
     const { runId, workflow } = release;
-    if (runId === null || workflow === null) throw new Error(`Release ${releaseId} has not been started`);
+    if (runId === null || workflow === null) throw problem('release_not_started', undefined, `Release ${releaseId} has not been started`);
     const attempts = this.store.attempts(runId);
     const step = nextStep(workflow, attempts);
     if (!step) {
       if (!workflow.steps.some(s => s.enabled && s.adapter === PUBLISH_ADAPTER && attempts.get(s.step_name)?.outcome === 'succeeded')) {
-        throw new Error('Cannot ship a release without a successful publish');
+        throw problem('release_publish_required');
       }
       this.store.release(release, runId, this.now(), this.options.blobs, this.options.listeners);
       return { status: 'done' };
@@ -145,7 +145,7 @@ export class ReleaseRunner {
     const releaseId = this.store.openFor(ref);
     const release = releaseId === null ? undefined : this.store.load(releaseId);
     if (!release || release.state !== 'awaiting_gate' || release.runId === null || release.workflow === null) {
-      throw new Error(`${ref} has no release waiting at its gate`);
+      throw problem('release_no_gate', undefined, `${ref} has no release waiting at its gate`);
     }
     return { ...release, runId: release.runId, workflow: release.workflow };
   }
@@ -155,9 +155,9 @@ export class ReleaseRunner {
     const at = this.now();
     const attempts = this.store.attempts(release.runId);
     const gate = nextStep(release.workflow, attempts);
-    if (gate?.step_type !== 'gate') throw new Error(`Release ${release.id} is not at a gate`);
+    if (gate?.step_type !== 'gate') throw problem('release_not_at_gate', undefined, `Release ${release.id} is not at a gate`);
     if (imageOverrides !== undefined && Object.keys(imageOverrides).length > 0) this.store.applyImageOverrides(release.id, imageOverrides, at);
-    if (this.needsProbe(release.id)) throw new Error(`Release ${release.id} has companion images not yet checked: ask to reprobe it first`);
+    if (this.needsProbe(release.id)) throw problem('release_probe_required', undefined, `Release ${release.id} has companion images not yet checked`);
     // An earlier attempt is a gate that could not be prepared (`holdAtGate`).
     const attempt = (attempts.get(gate.step_name)?.attempt ?? 0) + 1;
     this.store.finishDispatch(release.id, this.store.openDispatch(release.id, release.runId, gate, attempt, at), 'succeeded', null, at);
@@ -186,7 +186,7 @@ export class ReleaseRunner {
   async reprobe(ref: string): Promise<string> {
     const releaseId = this.store.openFor(ref);
     const release = releaseId === null ? undefined : this.store.load(releaseId);
-    if (!release || (release.state !== 'awaiting_gate' && release.state !== 'held')) throw new Error(`${ref} has no release at its gate or held to probe`);
+    if (!release || (release.state !== 'awaiting_gate' && release.state !== 'held')) throw problem('release_no_probe_target', undefined, `${ref} has no release at its gate or held to probe`);
     return this.exclusively(release.id, async () => {
       const planned = await this.planOf(release);
       this.conn.transaction(() => {
@@ -203,13 +203,13 @@ export class ReleaseRunner {
    * images are planned again for them before it publishes.
    */
   async retry(releaseId: string): Promise<void> {
-    if (this.load(releaseId).state !== 'held') throw new Error(`Release ${releaseId} is not held`);
+    if (this.load(releaseId).state !== 'held') throw problem('release_not_held', undefined, `Release ${releaseId} is not held`);
     const unresolved = await this.exclusively(releaseId, async () => {
       this.conn.transaction(() => this.store.unpinForRetry(releaseId, this.now()));
       const frozen = ['git', 'push'].includes(this.load(releaseId).publishPhase ?? '');
       const planned = frozen ? null : await this.planOf(this.load(releaseId));
       return this.conn.transaction(() => {
-        if (this.load(releaseId).state !== 'held') throw new Error(`Release ${releaseId} is no longer held`);
+        if (this.load(releaseId).state !== 'held') throw problem('release_not_held', undefined, `Release ${releaseId} is no longer held`);
         const at = this.now();
         if (planned !== null) {
           this.assertPlanCurrent(releaseId, planned);
@@ -222,7 +222,7 @@ export class ReleaseRunner {
       });
     });
     if (unresolved.length > 0) {
-      throw new Error(`Release ${releaseId} stays held: the registry could not be asked about ${unresolved.join(', ')}. Reprobe it, or choose whether to publish each image, then retry`);
+      throw problem('release_probe_unresolved', { images: unresolved.join(', ') }, `Release ${releaseId} stays held: ${unresolved.join(', ')}`);
     }
   }
 
@@ -234,7 +234,7 @@ export class ReleaseRunner {
 
   /** Runs `work` as the only thing happening to the release: `advance` waits meanwhile, and a second claim is refused. */
   private async exclusively<T>(releaseId: string, work: () => Promise<T>): Promise<T> {
-    if (this.busy.has(releaseId)) throw new Error(`Release ${releaseId} is busy: try again in a moment`);
+    if (this.busy.has(releaseId)) throw problem('release_busy', undefined, `Release ${releaseId} is busy`);
     this.busy.add(releaseId);
     try {
       return await work();
@@ -244,7 +244,7 @@ export class ReleaseRunner {
   }
 
   private assertPlanCurrent(releaseId: string, { basis }: PlannedImages): void {
-    if (this.planBasis(releaseId) !== basis) throw new Error(`Release ${releaseId} changed while its images were being checked: reprobe it again`);
+    if (this.planBasis(releaseId) !== basis) throw problem('release_changed_during_probe', undefined, `Release ${releaseId} changed while its images were being checked`);
   }
 
   /** The owner's edit of the open release's notes (they then stay theirs). */
@@ -285,7 +285,7 @@ export class ReleaseRunner {
 
   private load(releaseId: string): ReleaseRow {
     const release = this.store.load(releaseId);
-    if (!release) throw new Error(`No release ${releaseId}`);
+    if (!release) throw problem('release_missing', undefined, `No release ${releaseId}`);
     return release;
   }
 
@@ -417,9 +417,9 @@ export class ReleaseRunner {
   private async runStep(release: ReleaseRow, context: ReleaseStepContext): Promise<ReleasePatch> {
     const { step, signal, releaseId, heartbeat } = context;
     if (step.step_type === 'agent') return this.options.adapters.notes(context);
-    if (step.step_type !== 'command') throw new Error(`A release workflow cannot run a ${step.step_type} step`);
+    if (step.step_type !== 'command') throw problem('release_unsupported_step', { stepType: step.step_type });
     if (step.adapter !== PUBLISH_ADAPTER) return this.options.adapters.check(context).then(() => ({}));
-    if (release.version === null) throw new Error('The release has no version to publish: its notes step has not named one');
+    if (release.version === null) throw problem('release_version_missing');
     const request = { idempotencyKey: release.idempotencyKey, version: release.version, notes: release.notes, signal, releaseId, runId: context.runId, heartbeat };
     return this.options.adapters.publish.publish(request);
   }

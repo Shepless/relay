@@ -8,8 +8,9 @@
 // reply kept and marked "Interrupted", and the steer runs next. A chat the owner stopped keeps its queue until they write again. A move shows as a pending switch until
 // a turn runs on it; compacting runs `/compact`, else a fresh-session hand-over.
 import { createHash } from 'node:crypto';
-import { describeProblem, EFFORTS, problem, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
+import { EFFORTS, encodeSurfaceDetails, problem, renderSurface, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import { pairedSessionSql, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { isAcpAuthError } from '../execution/agent-launch';
 import { dialectFor } from '../dialects/registry';
 import { addCompacting, compactPrompt, completeCompacted, discardCompacting, handoffBlob, handoffSummaryWithMeta, hasPendingSwitch, markSwitched, payloadOf, prepareHandoff, withHandOver, type HandoffSource } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
@@ -625,11 +626,15 @@ export class ChatRunner {
   }
   /**
    * `busy`: no slot came free for the turn (or it was lost), told in the shared plain sentence (a compaction's own, when
-   * `compacting`); `reason` stays the raw record.
+   * `compacting`); `reason` stays the raw record in technical details, never concatenated into user-facing prose.
    */
   private fail(sessionId: string, turnId: number, reason: string, busy = false, compacting = false): void {
-    const { title, body, nextStep } = describeProblem(compacting ? 'chat_compact_failed' : 'chat_busy');
-    const text = busy ? `${title}. ${body} ${nextStep ?? ''}`.trim() : `This turn could not finish: ${reason}`;
+    const authError = !busy && isAcpAuthError(reason);
+    const surface = busy
+      ? renderSurface({ code: compacting ? 'problem.chat_compact_failed' : 'problem.chat_busy' })
+      : renderSurface({ code: 'chat.turn_failed', ...(authError ? { params: { cause: 'auth' } } : {}) });
+    const sentence = [surface.title + '.', surface.body, surface.nextStep].filter(Boolean).join(' ');
+    const text = busy ? sentence : encodeSurfaceDetails(sentence, reason);
     this.queue.end(sessionId, turnId, { state: 'failed', reason, noticeKind: 'error', text });
   }
   private setState(sql: string, sessionId: string, at: number): void {

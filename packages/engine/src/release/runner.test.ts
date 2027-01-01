@@ -1,4 +1,4 @@
-import type { DeploymentTarget } from '@relay-v3/contract';
+import { parseSurfaceDetails, type DeploymentTarget } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,7 @@ import { Releases } from '../pipeline/releases';
 import { RuntimeStore } from '../pipeline/runtime';
 import { LEAD_CHAT, seedPrimaryLead } from '../views/fixture';
 import { inboxSource } from '../views/inbox';
+import { plain } from '../views/inbox-source';
 import { releasesSource } from '../views/project-handlers';
 import { ReleaseStore } from './store';
 
@@ -107,7 +108,7 @@ test('a recipe saved at the gate drops the plan but keeps the choices of the com
 
   conn.transaction(() => new ProjectIntegrationsStore(conn).saveDeployment(targetWith(UPDATER), 5));
   expect([store.publishPlan(releaseId), store.publishOverrides(releaseId)]).toEqual([null, { updater: false }]);
-  expect(() => releases.decide(releaseId, 'go')).toThrow('not yet checked');
+  expect(() => releases.decide(releaseId, 'go')).toThrow('Check container images first');
 
   await releases.reprobe(releaseId);
   expect(includedIds(store, releaseId)).toEqual(['primary']);
@@ -129,7 +130,7 @@ test.each([
 
   await releases.advance(releaseId, () => true);
   expect([conn.prepare('SELECT state FROM releases').get(), published]).toEqual([{ state: 'awaiting_gate' }, []]);
-  expect(() => releases.decide(releaseId, 'go')).toThrow('not yet checked');
+  expect(() => releases.decide(releaseId, 'go')).toThrow('Check container images first');
 
   await releases.reprobe(releaseId);
   expect(includedIds(store, releaseId)).toEqual(expected);
@@ -167,14 +168,14 @@ async function reprobeInterrupted(change: (context: ReturnType<typeof planned>) 
 
 test('a reprobe saves nothing when the owner\'s choice of images changes while the registry is asked, and refuses a second one meanwhile', async () => {
   const { context: { releaseId, store }, ended } = await reprobeInterrupted(({ releases, releaseId: id }) => releases.setImages(id, { signer: false }));
-  await expect(ended).resolves.toContain('changed while its images were being checked');
+  await expect(ended).resolves.toContain('Release changed during image check');
   expect(includedIds(store, releaseId)).toEqual(['primary', 'updater']);
   expect(store.publishOverrides(releaseId)).toEqual({ signer: false });
 });
 
 test('a reprobe saves nothing when the recipe changes while the registry is asked, so the old recipe\'s plan never lands on the new one', async () => {
   const { context: { releaseId, store }, ended } = await reprobeInterrupted(({ conn }) => conn.transaction(() => new ProjectIntegrationsStore(conn).saveDeployment(targetWith(UPDATER), 5)));
-  await expect(ended).resolves.toContain('changed while its images were being checked');
+  await expect(ended).resolves.toContain('Release changed during image check');
   expect(store.publishPlan(releaseId)).toBeNull();
 });
 
@@ -189,7 +190,7 @@ function expectQuietRelease(conn: Conn, releaseId: string) {
 function expectQuietHold(conn: Conn, releaseId: string, lastError: string) {
   expect(releasesSource(conn).load().releases[0]).toMatchObject({ releaseId, state: 'held', lastError });
   const item = expectQuietRelease(conn, releaseId);
-  expect(item.subtitle).toBe('Release is on hold');
+  expect(item.subtitle).toBe(plain(parseSurfaceDetails(lastError).sentence, 'Release is on hold'));
   return item.occurrence;
 }
 
@@ -278,7 +279,7 @@ test('retrying a held release whose registry cannot be asked keeps it held with 
   expect(published).toEqual([['primary', 'updater', 'signer']]);
 
   registry.signer = 'error';
-  await expect(releases.retryHeld(releaseId)).rejects.toThrow('could not be asked about Signer');
+  await expect(releases.retryHeld(releaseId)).rejects.toThrow('Couldn’t verify container images. The registry couldn’t be checked for Signer.');
   expectQuietHold(conn, releaseId, publishError);
   expect(store.publishPlan(releaseId)?.items.at(-1)).toMatchObject({ included: false, reason: 'probe_failed', probeError: 'HTTP 503' });
   expect(releasesSource(conn).load().releases[0]?.publishPlan).toEqual(store.publishPlan(releaseId));
@@ -304,7 +305,7 @@ test('a held release retried once its registry answers again goes on without an 
   await releases.advance(releaseId, () => true);
 
   registry.signer = 'error';
-  await expect(releases.retryHeld(releaseId)).rejects.toThrow('stays held');
+  await expect(releases.retryHeld(releaseId)).rejects.toThrow('Couldn’t verify container images');
   registry.signer = 'missing';
   registry.publishFails = false;
   await releases.retryHeld(releaseId);

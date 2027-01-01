@@ -49,7 +49,7 @@ export const DEPLOYMENT_HANDLERS: { readonly [K in DeploymentKey]: DeploymentHan
       return commandPublisher(async (command, env, signal, { commitId, runId }) =>
         withCleanTree(worktrees, runId ?? null, commitId ?? await worktrees.mainHead(), true, async (tree) => {
           const ran = await runCommand({ command, cwd: tree.path, env, signal });
-          return { exitCode: ran.exitCode ?? 1, output: ran.outputTail };
+          return { exitCode: ran.exitCode ?? 1, output: ran.output };
         }), target.command);
     },
   },

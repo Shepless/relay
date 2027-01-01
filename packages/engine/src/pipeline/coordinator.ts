@@ -258,11 +258,11 @@ export class PipelineCoordinator {
         return input.target === 'slice' ? this.build(input.sliceId, input.whenReady === true, input.leadSessionId) : this.buildReady(input.milestoneId, input.leadSessionId);
       },
       'pipeline.runWorkflow': (input) => {
-        if (!options.playbooks) throw new Error('This engine runs no playbooks');
+        if (!options.playbooks) throw problem('playbooks_unavailable');
         return Promise.resolve(options.playbooks.run(input));
       },
       'pipeline.abTest': (input) => {
-        if (!options.abTests) throw new Error('This engine runs no A/B tests');
+        if (!options.abTests) throw problem('abtests_unavailable');
         return options.abTests.handle(input);
       },
       'pipeline.stop': async (input) => {
@@ -285,7 +285,7 @@ export class PipelineCoordinator {
       'pipeline.revert': ({ sliceId }) => Promise.resolve({ sliceId: addRevertSlice(conn, this.now, sliceId) }),
       'pipeline.resolve': async (input) => {
         if (input.of === 'playbookGate') {
-          if (!options.playbooks) throw new Error('This engine runs no playbooks');
+          if (!options.playbooks) throw problem('playbooks_unavailable');
           await options.playbooks.resolveGate(input.runId, input.approve, input.note, input.revise, 'owner', input.expectedGate);
         } else if (input.of === 'gate') { this.runner.resolveGate(input.sliceId, input.approve, input.note, input.revise); this.drive(input.sliceId); }
         else if (input.settle === 'putBack') await this.putBack(input.sliceId, 'The owner put it back');
@@ -308,7 +308,7 @@ export class PipelineCoordinator {
         // Checked before cutting, so a refused version leaves no release behind.
         const chosen = version === undefined ? undefined : await this.releases.freeVersion(version);
         const releaseId = this.releases.cutTrain(title ?? 'Release', chosen);
-        if (releaseId === null) throw new Error('No completed slice is ready to release, or a release is already open');
+        if (releaseId === null) throw problem('release_not_ready');
         this.prepareRelease(releaseId);
         return { releaseId };
       },
@@ -321,7 +321,7 @@ export class PipelineCoordinator {
   private async requestLanding(input: RpcInput<'release.landMilestone'>): Promise<Landed> {
     const { milestoneId } = input;
     const deps = this.options.milestoneLanding;
-    if (!deps) throw new Error('This engine cannot land milestone branches');
+    if (!deps) throw problem('milestone_landing_unavailable');
     this.refuseClosing();
     if (!this.landings.has(milestoneId)) {
       const merged = await this.mergedAlready(milestoneId);
@@ -366,7 +366,7 @@ export class PipelineCoordinator {
 
   /** close() has already awaited `landings`; a landing started after that would run past shutdown. */
   private refuseClosing(): void {
-    if (this.closed) throw new Error('Engine is closing');
+    if (this.closed) throw problem('project_closing');
   }
 
   private async landMilestone(landing: NonNullable<CoordinatorOptions['milestoneLanding']>, milestoneId: string, how: MergeMode): Promise<Landing> {
@@ -555,7 +555,7 @@ export class PipelineCoordinator {
     const answer = { queued: [task.id], ...(notice ? { notice } : {}) };
     const made = this.conn.prepare(QUICK_MADE).get(task.id) as { intent: string; hints: string } | undefined;
     if (made) {
-      if (made.intent !== task.intent || made.hints !== JSON.stringify(task.lanes)) throw new Error(`requestKey ${requestKey} was already used for a different quick task`);
+      if (made.intent !== task.intent || made.hints !== JSON.stringify(task.lanes)) throw problem('quick_request_conflict', undefined, `requestKey ${requestKey} was already used for a different quick task`);
       return answer;
     }
     this.assertQuickWorkflow();
@@ -588,7 +588,7 @@ export class PipelineCoordinator {
   private assertQuickWorkflow(): void {
     const quick = this.options.snapshots().workflows?.workflows.find((each) => each.slug === 'quick');
     if (quick?.kind !== 'delivery' || !quick.steps.some((step) => step.step_type === 'merge' && step.enabled)) {
-      throw new Error('Quick tasks need the "Quick task" workflow to be a delivery workflow with its merge step on: fix or reset it in Workflows');
+      throw problem('quick_workflow_invalid');
     }
   }
 
@@ -601,11 +601,11 @@ export class PipelineCoordinator {
       | { title: string; state: string; hold: string | null; revision: number; milestoneId: string | null }
       | undefined;
     if (!task) throw problem('slice_gone', undefined, `No slice ${sliceId}`);
-    if (task.milestoneId !== null) throw new Error(`Slice "${task.title}" is already in a milestone`);
-    if (task.state === 'completed' || task.state === 'released') throw new Error(`Quick task "${task.title}" is ${task.state}: add new work to a milestone instead`);
+    if (task.milestoneId !== null) throw problem('quick_already_in_milestone', { title: task.title });
+    if (task.state === 'completed' || task.state === 'released') throw problem('quick_already_finished', { title: task.title }, `Quick task ${sliceId} is ${task.state}`);
     if (task.revision !== revision) throw new RevisionConflict('slices', sliceId, revision, task.revision);
     if (task.state !== 'planned' || task.hold !== null) {
-      if (!stopIfActive) throw new Error(`Quick task "${task.title}" is ${task.hold === null ? task.state : 'held'}: confirm stopping it (stopIfActive), which discards its unfinished work, to promote it`);
+      if (!stopIfActive) throw problem('quick_stop_confirmation_required', { title: task.title }, `Quick task ${sliceId} is ${task.hold === null ? task.state : 'held'}`);
       await this.putBack(sliceId, 'Promoted to a milestone');
     }
     const roadmap = new RoadmapStore(this.conn, this.now);
@@ -628,7 +628,7 @@ export class PipelineCoordinator {
     const slice = this.conn.prepare(PROMOTING).get(sliceId) as { title: string; state: string; hold: string | null } | undefined;
     if (!slice) throw problem('slice_gone', undefined, `No slice ${sliceId}`);
     const held = slice.state === 'planned' && slice.hold !== null;
-    if (archived && held && !stopIfActive) throw new Error(`Slice "${slice.title}" is held: confirm stopping it (stopIfActive), which discards its unfinished work, to archive it`);
+    if (archived && held && !stopIfActive) throw problem('slice_stop_confirmation_required', { title: slice.title }, `Slice ${sliceId} is held`);
     if (archived && (held || slice.state === 'queued' || slice.state === 'active') && stopIfActive) await this.putBack(sliceId, 'Archived');
     const { revision } = this.conn.prepare(PROMOTING).get(sliceId) as { revision: number };
     new RoadmapStore(this.conn, this.now).archiveSlice(sliceId, revision, archived);
@@ -843,7 +843,7 @@ export class PipelineCoordinator {
     const releaseId = await this.releases.retryHeld(milestoneId);
     if (releaseId) this.driveRelease(releaseId);
     // Release planning can yield while another slice enters a new hold.
-    if (!isDeepStrictEqual(slices, retryableSlices(this.conn, milestoneId))) throw new Error('Milestone failures changed during retry');
+    if (!isDeepStrictEqual(slices, retryableSlices(this.conn, milestoneId))) throw problem('milestone_failures_changed');
     for (const { id } of slices) this.retry(id);
   }
 
@@ -905,8 +905,8 @@ export class PipelineCoordinator {
   /** The owner's (or Lead's) answer to a release: its gate, a retry, an abort, the choice of its companion images or a fresh probe of them. */
   private async decideRelease({ releaseId, milestoneId, decision, note, imageOverrides }: RpcInput<'release.decide'>): Promise<void> {
     const ref = releaseId ?? milestoneId;
-    if (ref === undefined) throw new Error('release.decide needs a releaseId or a milestoneId');
-    if (imageOverrides !== undefined && !OVERRIDES_IMAGES.has(decision)) throw new Error('imageOverrides go with "go" or "set_images"');
+    if (ref === undefined) throw problem('release_target_missing');
+    if (imageOverrides !== undefined && !OVERRIDES_IMAGES.has(decision)) throw problem('release_image_overrides_invalid');
     if (decision === 'abort') await this.abortRelease(ref);
     else if (decision === 'set_images') this.releases.setImages(ref, imageOverrides ?? {});
     else if (decision === 'reprobe') this.driveRelease(await this.releases.reprobe(ref));

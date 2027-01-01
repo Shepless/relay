@@ -1,5 +1,6 @@
 // The project's target branch: the one local branch slices branch from and land on. It is decided once, on the first
 // wake, and kept in `project_settings.target_branch`, so a repository later left on another branch never moves it.
+import { problem } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { currentBranch, gitStatus, gitTest } from './git';
 
@@ -13,7 +14,7 @@ export class TargetBranchRef {
 
   get mainBranch(): string {
     const row = this.conn.prepare(READ).get() as { name: string | null };
-    if (!row.name) throw new Error('The target branch is not set: resolveTargetBranch must run first');
+    if (!row.name) throw problem('target_branch_unset');
     return row.name;
   }
 
@@ -54,8 +55,8 @@ export async function resolveTargetBranch(conn: SqlConnection, repoDir: string):
 
 /** Throws unless `branch` is a well-formed name of an existing local branch. */
 export async function validateTargetBranch(repoDir: string, branch: string): Promise<void> {
-  if (branch.startsWith('-') || (await gitStatus(repoDir, ['check-ref-format', '--branch', branch])).code !== 0) throw new Error(`"${branch}" is not a valid branch name`);
-  if (!(await hasBranch(repoDir, branch))) throw new Error(`Branch ${branch} does not exist in the repository`);
+  if (branch.startsWith('-') || (await gitStatus(repoDir, ['check-ref-format', '--branch', branch])).code !== 0) throw problem('branch_name_invalid', { branch });
+  if (!(await hasBranch(repoDir, branch))) throw problem('branch_missing', { branch });
 }
 
 /** The branch the repository folder has checked out (null when detached), and whether it is the target. */

@@ -44,7 +44,7 @@ test.each([['planned', {}], ['queued', { stopIfActive: true }]] as const)('a %s 
 test('a building task is stopped only when confirmed, keeps its run history and waits for a plan', async () => {
   const { conn, pipeline, sliceId, removed, one, promote, building } = await queuedTask();
   const runId = building();
-  await expect(promote()).rejects.toThrow('stopIfActive');
+  await expect(promote()).rejects.toThrow('Stop before moving to a milestone');
   expect(removed).toEqual([]);
   expect(one('SELECT state, milestone_id FROM slices')).toEqual({ state: 'active', milestone_id: null });
 
@@ -62,14 +62,14 @@ test('a held task also needs confirmation', async () => {
   const { conn, sliceId, promote, building, one } = await queuedTask();
   building();
   conn.transaction(() => writeMove(conn, { sliceId, event: 'stopped', at: 3, hold: { code: 'stopped', reason: 'Stopped by the owner' } }));
-  await expect(promote()).rejects.toThrow('is held');
+  await expect(promote()).rejects.toThrow('Stop before moving to a milestone');
   await promote({ stopIfActive: true });
   expect(one('SELECT hold_code FROM slices')).toEqual({ hold_code: null });
 });
 
 test.each([
   ['a building', 'is active', null],
-  ['a stopped (held) planned', 'is held', "UPDATE slices SET state = 'planned', hold_code = 'stopped', hold_message = 'Stopped by the owner', hold_since = 3"],
+  ['a stopped (held) planned', 'Stop before archiving', "UPDATE slices SET state = 'planned', hold_code = 'stopped', hold_message = 'Stopped by the owner', hold_since = 3"],
 ] as const)('archiving %s task puts it back only when confirmed, removes its workspace, keeps its run and leaves it archived', async (_, why, hold) => {
   const { conn, pipeline, sliceId, removed, one, building } = await queuedTask();
   const runId = building();
@@ -85,8 +85,8 @@ test.each([
 
 test.each([
   ['a stale revision', {}, { revision: 1 }, 'at revision'],
-  ['a completed task', { state: 'completed' }, {}, 'is completed'],
-  ['a released task', { state: 'released' }, {}, 'is released'],
+  ['a completed task', { state: 'completed' }, {}, 'Quick task is already finished'],
+  ['a released task', { state: 'released' }, {}, 'Quick task is already finished'],
 ])('refuses %s without stopping or moving anything', async (_, set, more, why) => {
   const { conn, removed, one, promote, building } = await queuedTask();
   building();

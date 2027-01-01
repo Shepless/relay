@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { excerptFailures } from './log-excerpt';
+import { excerptFailures, extractHighlights } from './log-excerpt';
 
 const numbered = (prefix: string, count: number): string[] => Array.from({ length: count }, (_, index) => `${prefix} ${index}`);
 
@@ -83,4 +83,26 @@ test('a runner verdict outranks the bare `Error:` lines a passing test of an err
   const noisy = Array.from({ length: 20 }, (_, index) => [`Error: expected rejection ${index}`, ...numbered('pass', 10)]).flat();
   const excerpt = excerptFailures([...noisy, '--- FAIL: TestAddsTax (0.00s)', ...numbered('pass', 200)].join('\n'), 1_500);
   expect(excerpt).toContain('--- FAIL: TestAddsTax (0.00s)');
+});
+
+test('extractHighlights prefers runner verdicts, strips ANSI, falls back cleanly, and bounds results', () => {
+  const vitest = [
+    'Error: expected rejection during happy test',
+    '\u001b[31mFAIL\u001b[0m src/a.test.ts > adds tax',
+    'AssertionError: expected 12 to be 13',
+    'FAIL src/a.test.ts > adds tax',
+    '✗ src/b.test.ts > subtracts tax',
+    'error TS2322: bad type',
+    '--- FAIL: TestGo (0.01s)',
+    'not ok 4 - extra',
+  ].join('\n');
+  expect(extractHighlights(vitest, 5)).toEqual([
+    'FAIL src/a.test.ts > adds tax',
+    'AssertionError: expected 12 to be 13',
+    '✗ src/b.test.ts > subtracts tax',
+    'error TS2322: bad type',
+    '--- FAIL: TestGo (0.01s)',
+  ]);
+  expect(extractHighlights('noise\nError: missing config\nmore', 5)).toEqual(['Error: missing config']);
+  expect(extractHighlights('… 12 lines omitted …\nfetcher broke\nsecond line', 2)).toEqual(['fetcher broke', 'second line']);
 });

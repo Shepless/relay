@@ -351,7 +351,7 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.conn.prepare("SELECT notes, data_json ->> '$.notesSource' AS source, data_json ->> '$.notesModel' AS model FROM releases WHERE id = ?").get(releaseId))
       .toEqual({ notes: 'Mine', source: 'owner', model: null });
     await expect(rpc(e, 'release.decide', { releaseId, decision: 'retry' })).rejects.toThrow('This release isn’t paused.');
-    await expect(rpc(e, 'release.decide', { decision: 'go' })).rejects.toThrow('needs a releaseId or a milestoneId');
+    await expect(rpc(e, 'release.decide', { decision: 'go' })).rejects.toThrow('Choose a release or milestone');
 
     await rpc(e, 'release.decide', { releaseId, decision: 'abort' });
     expect(releaseState(e)).toBeUndefined();
@@ -1372,7 +1372,7 @@ describe('liveAdapters', () => {
     await landing;
 
     expect(order).toEqual(['aborted', `closed on refs/heads/${branch}`]);
-    await expect(e.pipeline.handlers['release.landMilestone']({ milestoneId: M1 as never })).rejects.toThrow('Engine is closing');
+    await expect(e.pipeline.handlers['release.landMilestone']({ milestoneId: M1 as never })).rejects.toThrow('This project is shutting down');
   });
 
   test('close stops the install of a lost milestone worktree a landing is restoring, keeping the branch', async () => {
@@ -1660,7 +1660,7 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
     expect(mail()).toHaveLength(1);
     expect(mail()[0]).toContain('0 done, 3 held, 0 put back.');
     expect(mail()[0]).toContain(`Slice s1 (${ids.s1}): Which way?`);
-    for (const name of ['s2', 's3'] as const) expect(mail()[0]).toContain(`Slice ${name} (${ids[name]}): Waiting on Slice s1 (${ids.s1}): Which way?`);
+    for (const name of ['s2', 's3'] as const) expect(mail()[0]).toContain(`Slice ${name} (${ids[name]}): Waiting on Slice s1: Which way?`);
 
     const closures = () => pipelineFacts(e.conn).filter(row => row.kind === 'batch.completed').map(row => row.subject);
     const first = closures();
@@ -1826,7 +1826,7 @@ describe('pipeline.resolve of a playbook gate', () => {
     const answered: unknown[][] = [];
     const playbooks = { resolveGate: (...args: unknown[]) => (answered.push(args), Promise.resolve()) } as unknown as CoordinatorOptions['playbooks'];
     await new PipelineCoordinator(options(playbooks)).handlers['pipeline.resolve'](input);
-    await expect(new PipelineCoordinator(options()).handlers['pipeline.resolve'](input)).rejects.toThrow('This engine runs no playbooks');
+    await expect(new PipelineCoordinator(options()).handlers['pipeline.resolve'](input)).rejects.toThrow('Playbooks aren’t available here');
     await new PipelineCoordinator(options(playbooks)).handlers['pipeline.resolve']({ ...input, approve: false, revise: true, expectedGate: { gateStep: 'gate_2', revision: 1 } });
     expect(answered).toEqual([
       [input.runId, true, 'Use option B', undefined, 'owner', undefined], [input.runId, false, 'Use option B', true, 'owner', { gateStep: 'gate_2', revision: 1 }],

@@ -150,7 +150,7 @@ test('pause settles area 19, Resume drains the rest in fresh sessions and verifi
   const h = setup(37);
   h.approve();
   h.traffic.onPrompt = () => { if (h.attempts.length === 19) h.pause.abort(); };
-  expect(await reviewChunks(h.options)).toMatchObject({ canResume: true, message: 'Checked 19 of 37 areas — Resume' });
+  expect(await reviewChunks(h.options)).toMatchObject({ canResume: true, message: 'Checked 19 of 37 areas.' });
   expect(h.read().remainingChunks).toBe(18);
   expect(await reviewChunks(h.options)).toEqual(h.read().paused);
   h.save({ paused: null, interval: null });
@@ -248,6 +248,7 @@ test('missing explicit model, unsupported dialect, missing report and oversized 
   h.save(h.initial);
   h.snapshots.config.settings.architectureModel = OPUS;
   expect((await reviewChunks(h.options)).reason).toBe('isolation_unavailable');
+  expect(h.read().paused).toMatchObject({ model: 'Opus · High effort (Claude)' });
   h.approve();
   h.options.conn.db.exec('DELETE FROM turns');
   h.save(h.initial);
@@ -342,4 +343,16 @@ test('a remote or non-strict grant never starts a reviewer', async () => {
     expect((await reviewChunks(h.options)).reason).toBe('lease_unavailable');
   }
   expect(h.directories.size).toBe(0);
+});
+
+test('model_unavailable pause names the selected model and omits "— Resume" from status text', async () => {
+  const h = setup();
+  h.approve();
+  h.snapshots.quota.subscriptions[0]!.quotaWindows = subscription('claude', 100).quotaWindows;
+  const status = await reviewChunks(h.options);
+  expect(status).toMatchObject({ reason: 'model_unavailable', canResume: true });
+  expect(h.read().paused).toMatchObject({ model: 'Opus · High effort (Claude)' });
+  expect(status.message).toContain('Opus · High effort (Claude)');
+  expect(status.message).not.toContain('— Resume');
+  expect(h.launches()).toBe(0);
 });

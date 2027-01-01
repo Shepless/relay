@@ -1,5 +1,5 @@
 import { GUIDE_INDEX, readGuide } from '../guardrails/guides';
-import type { DispatchId, ResolvedMcpServer, WorkflowStep } from '@relay-v3/contract';
+import { parseSurfaceDetails, type DispatchId, type ResolvedMcpServer, type WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, EngineeringStandardsStore, OwnersStore, writeProjectChecks, writeSetup, type SqlConnection } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,6 +24,7 @@ import { OPEN_VERSIONS, ReleaseStore } from '../release/store';
 import type { SliceId } from '@relay-v3/contract';
 import { liveAdapters, releaseNotes, runCheck, setUpBuild, stepTask, type LiveDeps } from './adapters';
 import { JobCaller } from './remote';
+import { SetupError } from '../execution/setup-command';
 import { CHANGED_FILES_ENV } from '../execution/check-execution';
 import { addPlannedSlice, assembleEngine, seedProject, waitUntil, writeIn } from './assembled.fixture';
 import { addSlice, sliceRow, testProject, workflow } from './fixture';
@@ -534,7 +535,7 @@ test('the live gate plans companion images by the files changed since the last r
   // A pin that disagrees with the plan fails before any job starts, and is left as it was.
   conn.prepare("UPDATE releases SET commit_id = ? WHERE id = 'r1'").run(moved);
   started.length = 0;
-  await expect(adapters.release.publish.publish(request)).rejects.toThrow(`pinned to ${moved}, but its image plan was made at ${head}`);
+  await expect(adapters.release.publish.publish(request)).rejects.toThrow('The release commit no longer matches its image plan');
   expect(startedAt()).toEqual([]);
   expect(releaseCommit()).toBe(moved);
 
@@ -657,7 +658,7 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
 });
 
 /** A merge check on slice `s1` over `checks`, in a `dir` holding their folders and whose diff (`changed`) is read from git as `changedFiles` says. */
-function checkStepOver(checks: { cwd: string; command: string }[], changed: () => string[]) {
+function checkStepOver(checks: { cwd: string; command: string }[], changed: () => string[], setUpIfPending = async (): Promise<void> => undefined) {
   const conn = reviewRun();
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-multi-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -666,7 +667,7 @@ function checkStepOver(checks: { cwd: string; command: string }[], changed: () =
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES ('s1', 1, 'tests', 'Tests pass', 'tests', 0)");
   const leases: LeaseClient = { requestLease: async (kind) => ({ granted: true, leaseId: kind }), renewLease: async () => 'granted', releaseLease: () => undefined };
   const invalidated: string[] = [];
-  const worktrees = { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), setUpIfPending: async () => undefined, finishAdoptions: async () => undefined, invalidateSetup: async ({ id }: { id: string }) => void invalidated.push(id), changedFiles: async () => changed(), toolsEnv: async () => ({}) } as unknown as Worktrees;
+  const worktrees = { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), setUpIfPending, finishAdoptions: async () => undefined, invalidateSetup: async ({ id }: { id: string }) => void invalidated.push(id), changedFiles: async () => changed(), toolsEnv: async () => ({}) } as unknown as Worktrees;
   const blobs = new BlobStore(join(dir, 'blobs'));
   const deps: LiveDeps = {
     conn, blobs, now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), leases,
@@ -758,15 +759,32 @@ test('a run with no slice record or diff scope (release verify, an unscoped base
   expect(await unscoped()).toMatchObject({ passed: true });
 });
 
+test('a failed build setup keeps its output in details and leaves setup pending', async () => {
+  const { run, invalidated } = checkStepOver([{ cwd: '.', command: 'true' }], () => [], async () => {
+    throw new SetupError('workspace_setup_failed', 'The setup command failed:\n\x1b[31mFAIL install\x1b[0m\n/private/build');
+  });
+  const result = await run();
+  expect(result.failureKind).toBe('did_not_run');
+  expect(parseSurfaceDetails(result.summary)).toEqual({
+    sentence: 'Project checks couldn’t run', highlights: ['FAIL install'], details: 'The setup command failed:\nFAIL install\n/private/build',
+  });
+  expect(invalidated).toEqual(['w1']);
+});
+
 test('a failing check whose early backend failure is followed by a long passing frontend build still tells the repair the failure', async () => {
-  const command = 'echo "FAIL backend/orders.test.ts > adds tax"; echo "AssertionError: expected 12 to be 13"; seq 1 3000 | sed "s/^/[frontend] built chunk /"; echo "[frontend] build complete"; exit 1';
+  const command = 'echo "\u001b[31mFAIL\u001b[0m backend/orders.test.ts > adds tax"; echo "AssertionError: expected 12 to be 13"; seq 1 3000 | sed "s/^/[frontend] built chunk /"; echo "[frontend] build complete"; exit 1';
   const { run } = checkStepOver([{ cwd: '.', command }], () => []);
   const failed = await run();
   expect(failed).toMatchObject({ outcome: 'failed', failureKind: 'tests_failed' });
-  expect(failed.summary).toContain('FAIL backend/orders.test.ts > adds tax');
-  expect(failed.summary).toContain('AssertionError: expected 12 to be 13');
-  expect(failed.summary).toContain('[frontend] build complete');
-  expect(failed.summary).toMatch(/lines omitted/);
+  const parsed = parseSurfaceDetails(failed.summary ?? '');
+  expect(parsed.sentence).not.toContain('\n');
+  expect(parsed.sentence).not.toContain('Full log:');
+  expect(parsed.sentence).not.toContain('built chunk');
+  expect(parsed.highlights).toEqual(['FAIL backend/orders.test.ts > adds tax', 'AssertionError: expected 12 to be 13']);
+  expect(parsed.details).not.toContain('\u001b');
+  expect(parsed.details).toContain('FAIL backend/orders.test.ts > adds tax');
+  expect(parsed.details).toContain('[frontend] build complete');
+  expect(parsed.details).toMatch(/lines omitted/);
 });
 
 test('every failing check is told to the repair, and one that could not run (a missing folder) is did_not_run, never a test failure', async () => {
@@ -839,7 +857,7 @@ test('a multi-check repair is shown each failing folder\'s lines, and a failure 
   expect(reviewPrompts.at(-1)).toContain('Out-of-scope files a repair touched (audit these carefully for test-weakening or scope drift):\n- game/other.test.js');
   for (const prompt of repairs) {
     expect(prompt).toContain('FAIL gate.test.js > early gate');
-    expect(prompt).toMatch(/Full log: \S+relay-checks\/check-0\.log/);
+    expect(prompt).not.toContain('Full log:');
   }
 }, 60_000);
 
@@ -1182,6 +1200,36 @@ test('a retry after the image push failed, or a crash-resume while running, keep
   expect(pushFailed).toMatchObject({ target: JSON.stringify(OLD_RECIPE), commitId: pushFailed.pinned });
   const resumed = await republish('running', 'build', false);
   expect(resumed).toMatchObject({ target: JSON.stringify(OLD_RECIPE), commitId: resumed.pinned });
+});
+
+test.each(['verify', 'publish'])('a failed release %s stores highlights before clipping colored output', async (step) => {
+  const { conn, repo, root } = registryRelease();
+  const noise = step === 'verify' ? 5000 : 9000;
+  const command = `printf '\\033[31mFAIL install\\033[0m\\n'; printf '%0${noise}d' 0; exit 1`;
+  if (step === 'verify') conn.transaction(() => writeSetup(conn, { workspaceCommand: command }));
+  conn.prepare("UPDATE releases SET target = ? WHERE id = 'r1'").run(JSON.stringify({ integrationKey: 'relay', mode: 'command', command }));
+  const plan = workflow('release', {}, { publish: { max_retries: 0 } });
+  conn.prepare("UPDATE runs SET release_id = 'r1', workflow_kind = 'release', pipeline_json = ? WHERE id = 'u1'")
+    .run(JSON.stringify({ ...plan, steps: plan.steps.filter(each => each.step_name === step) }));
+  const adapters = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, []);
+  const runner = new ReleaseRunner({ conn, adapters: adapters.release, now: () => 5 });
+  expect(await runner.advance('r1')).toMatchObject({ status: 'progressed' });
+  const row = conn.prepare("SELECT last_error AS error FROM step_dispatches WHERE step_name = ?").get(step) as { error: string };
+  const parsed = parseSurfaceDetails(row.error);
+  expect(parsed.sentence).toBe(step === 'verify' ? 'Project checks couldn’t run' : 'Your release command stopped with an error (exit code 1).');
+  expect(parsed.highlights).toEqual(['FAIL install']);
+  expect(parsed.details).toContain('0'.repeat(3000));
+  expect(row.error).not.toContain('\x1b');
+});
+
+test('a one-line Git exception stays in the publish details', async () => {
+  const { conn, repo, root } = registryRelease();
+  const worktrees = testWorktrees(conn, root, repo);
+  const reason = 'git -C /private/build rev-parse main failed';
+  worktrees.mainHead = async () => { throw new Error(reason); };
+  const adapters = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, [], undefined, { worktrees });
+  await expect(adapters.release.publish.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', runId: 'u1' }))
+    .rejects.toMatchObject({ message: `Release couldn’t be published\n\nTechnical details:\n${reason}` });
 });
 
 test('a command publish resumed after main moved runs on the commit the first attempt pinned', async () => {

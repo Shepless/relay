@@ -2,7 +2,7 @@
 // build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
 // recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's deployment binding). The engine
 // never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-docker`, over `host.release.job`.
-import { enabledSteps, formatCheckLabel, isModelStepType, MAX_PROJECT_CHECKS, selectChecksForDiff, WORKER_RUNNABLE_AI_TOOLS, type DeploymentTarget, type MachineNeed, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkerRunnableAiTool, type WorkflowStep } from '@relay-v3/contract';
+import { enabledSteps, encodeSurfaceDetails, formatCheckLabel, isModelStepType, MAX_PROJECT_CHECKS, parseSurfaceDetails, problem, ProblemError, renderSurface, selectChecksForDiff, withDetails, WORKER_RUNNABLE_AI_TOOLS, type DeploymentTarget, type MachineNeed, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkerRunnableAiTool, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, readProjectChecks, readSetup, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -23,7 +23,7 @@ import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../files/prompt';
 import { ensureVersionFree, latestVersion, ownerVersion, suggestedVersions, versionInputs, VersionTakenError } from '../release/version';
 import { handlerFor, parsePinnedDeployment } from '../integrations/registry';
-import type { PublishPhase, PublishRequest } from '../release/publish';
+import { PublishFailure, type PublishPhase, type PublishRequest } from '../release/publish';
 import type { ReleaseAdapters, ReleaseStepContext } from '../release/runner';
 import type { GateFacts, PublishedImage, PublishPlan } from '../release/publish-plan';
 import { releaseMembers, ReleaseStore } from '../release/store';
@@ -39,7 +39,7 @@ import type { LeaseGrant, Leased, ResourceBudget } from './containment';
 import { needOf, NoMachineError, runsHere } from './machine-need';
 import type { UnifiedHold } from './fsm';
 import { REPLAN, replaysBuild, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
-import { excerptFailures } from './log-excerpt';
+import { excerptFailures, extractHighlights, stripAnsi } from './log-excerpt';
 import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
 import { BuildMovedError, JobCaller, openRemoteTurn, placedChecks, runChecksHere, type Overruled, type PlacedCheckOptions, type RemoteTurn, type SecondOpinion } from './remote';
 import { jobInputs, type JobInputs } from './job-inputs';
@@ -485,6 +485,10 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   return endCheck(deps, record, executeChecks(deps, record, docs, options, lease, need));
 }
 
+function setupFailure(error: SetupError): string {
+  return encodeSurfaceDetails(renderSurface({ code: 'hold.check_did_not_run' }).title, stripAnsi(error.reason), extractHighlights(error.output || error.reason));
+}
+
 /** A check that did not run (or whose setup failed) leaves the build's setup owed, so resuming sets it up again first. */
 async function endCheck(deps: CheckDeps, record: CheckRecord | undefined, running: Promise<CheckRun>): Promise<CheckRun> {
   let result: CheckRun;
@@ -493,7 +497,7 @@ async function endCheck(deps: CheckDeps, record: CheckRecord | undefined, runnin
   } catch (error) {
     if (!(error instanceof SetupError)) throw error;
     // Never thrown on: callers (a merge retest, a batch) then end as a check that could not run, not as a crash to retry.
-    result = { passed: false, failureKind: 'did_not_run', summary: reasonOf(error) };
+    result = { passed: false, failureKind: 'did_not_run', summary: setupFailure(error) };
   }
   if (record && !result.passed && result.failureKind === 'did_not_run') await deps.worktrees.invalidateSetup(record.worktree);
   return result;
@@ -556,16 +560,56 @@ async function checkLogDir(record: CheckRecord | undefined): Promise<string | un
   }
 }
 
-/** How the checks that ran ended as a step's outcome: each failing one says why, within `OUTPUT_TAIL` of output in all. */
+/** How many failure highlight lines a check summary surfaces above its collapsible technical details. */
+const CHECK_HIGHLIGHT_LIMIT = 5;
+
+/** Keeps a sentence to a single clean line with no ANSI codes. */
+const oneLine = (text: string): string => stripAnsi(text).replace(/\s+/g, ' ').trim();
+
+/** Distributes up to `CHECK_HIGHLIGHT_LIMIT` extracted failure highlights across the failing checks. */
+function checkHighlights(failing: readonly RanCheck[]): string[] {
+  const perCheck = Math.max(1, Math.floor(CHECK_HIGHLIGHT_LIMIT / failing.length));
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (line: string): void => {
+    if (out.length >= CHECK_HIGHLIGHT_LIMIT || seen.has(line)) return;
+    seen.add(line);
+    out.push(line);
+  };
+  const extracted = failing.map(({ result }) => extractHighlights(result.output, CHECK_HIGHLIGHT_LIMIT));
+  for (const lines of extracted) {
+    for (const line of lines.slice(0, perCheck)) add(line);
+  }
+  for (const lines of extracted) {
+    for (const line of lines.slice(perCheck)) add(line);
+  }
+  return out;
+}
+
+/** How the checks that ran ended as a step's outcome: a plain 1-line summary, extracted highlights, and ANSI-stripped details within `OUTPUT_TAIL`. */
 function outcomeOf(ran: readonly RanCheck[]): CheckRun {
   const failing = ran.filter(({ result }) => !result.passed);
   if (failing.length === 0) return { passed: true, summary: 'The project check passed' };
+  const sentence = failing.length === 1
+    ? (() => {
+      const { check, result } = failing[0]!;
+      const where = check.cwd === '.' ? '' : ` in ${check.cwd}`;
+      return `The project check${where}: ${oneLine(result.summary)}`;
+    })()
+    : `The project checks failed in ${failing.map(({ check }) => (check.cwd === '.' ? 'root' : check.cwd)).join(', ')}`;
+  const highlights = checkHighlights(failing);
   const tail = Math.floor(OUTPUT_TAIL / failing.length);
-  const summary = failing.map(({ check, result }) => {
-    const log = result.logPath ? `\nFull log: ${result.logPath}` : '';
-    return `The project check${check.cwd === '.' ? '' : ` in ${check.cwd}`}: ${result.summary}${log}\n${excerptFailures(result.output.trim(), tail)}`;
+  const detail = failing.map(({ check, result }) => {
+    const cleanOutput = excerptFailures(stripAnsi(result.output.trim()), tail);
+    const label = check.cwd === '.' ? 'The project check' : `The project check in ${check.cwd}`;
+    const head = `${label}: ${oneLine(result.summary)}`;
+    return cleanOutput === '' ? head : `${head}\n${cleanOutput}`;
   }).join('\n\n');
-  return { passed: false, failureKind: rollupOf(ran) as FailureKind, summary };
+  return {
+    passed: false,
+    failureKind: rollupOf(ran) as FailureKind,
+    summary: encodeSurfaceDetails(sentence, detail, highlights),
+  };
 }
 
 const SELECT_DISPATCH_START = 'SELECT created_at AS createdAt FROM step_dispatches WHERE id = ?';
@@ -744,7 +788,7 @@ async function placedTurn(deps: LiveDeps, context: StepContext, routed: Routed, 
  */
 async function resolveConflict(deps: LiveDeps, context: StepContext): Promise<StepResult> {
   const build = deps.worktrees.buildFor(context.runId);
-  if (!build?.branch) return failed(`Run ${context.runId} has no build worktree to resolve`, undefined, 'merge_conflict');
+  if (!build?.branch) return failed(withDetails('Couldn’t resolve the merge conflict because this build has no working copy.', `Run ${context.runId} has no build worktree to resolve`), undefined, 'merge_conflict');
   try {
     return await recover(deps, context, build, prepareResolution);
   } catch (error) {
@@ -761,7 +805,7 @@ async function resolveConflict(deps: LiveDeps, context: StepContext): Promise<St
  */
 async function rebaseRepair(deps: LiveDeps, context: StepContext): Promise<StepResult> {
   const build = deps.worktrees.buildFor(context.runId);
-  if (!build?.branch) return failed(`Nothing committed to merge: rebuild needed (run ${context.runId} has no build worktree to repair)`, undefined, 'empty_build');
+  if (!build?.branch) return failed(withDetails('Nothing committed to merge: rebuild needed.', `Run ${context.runId} has no build worktree to repair`), undefined, 'empty_build');
   try {
     return await recover(deps, context, build, prepareRebase);
   } catch (error) {
@@ -862,7 +906,7 @@ const recovered = (prepared: Prepared, headCommit: string, onto: RecoveryOnto, t
 /** The step's route over its own slots, or why it cannot run now. */
 function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext): Routed | StepResult {
   const source = conn.prepare(STEP_SOURCE).get(context.runId) as StepSource | undefined;
-  if (!source) return failed(`Run ${context.runId} has no slice to work on`);
+  if (!source) return failed(withDetails('No slice found for this run.', `Run ${context.runId} has no slice to work on`));
   const snap = snapshots();
   const availability = availabilityOf(snap, now());
   if (!availability) return failed('The host has not said yet which models it can run');
@@ -1500,13 +1544,36 @@ function releaseAdapters(deps: LiveDeps): Required<ReleaseAdapters> {
       // A retried release's images are already planned at a head; otherwise the main branch's head as it stands now.
       const commitId = row?.commitId ?? store.publishPlan(releaseId)?.headCommitId ?? await worktrees.mainHead();
       // The check runs on a clean checkout of the release's commit (its dependencies installed), never the repository folder's working tree.
-      const ran = await withCleanTree(worktrees, runId, commitId, true, (tree) => runCheck(deps, tree.path, signal, heartbeat));
-      if (!ran.passed) throw new Error(ran.summary);
+      const ran = await withCleanTree(worktrees, runId, commitId, true, (tree) => runCheck(deps, tree.path, signal, heartbeat))
+        .catch((error: unknown) => {
+          if (error instanceof SetupError) throw new Error(setupFailure(error));
+          throw error;
+        });
+      if (!ran.passed) {
+        const parsed = parseSurfaceDetails(ran.summary);
+        const sentence = oneLine(parsed.sentence) || 'Release checks failed';
+        const detail = parsed.details === null ? undefined : stripAnsi(parsed.details);
+        throw new Error(encodeSurfaceDetails(sentence, detail, parsed.highlights));
+      }
       // What passed is what the gate plans and the publish ships, however far main moves meanwhile.
       signal.throwIfAborted();
       conn.transaction(() => store.pin(releaseId, { commitId }, deps.now()));
     },
-    publish: { publish: (request) => publishRelease(deps, request) },
+    publish: { publish: async (request) => {
+      try {
+        return await publishRelease(deps, request);
+      } catch (error) {
+        if (error instanceof ProblemError || error instanceof VersionTakenError) throw error;
+        if (error instanceof SetupError) throw new Error(setupFailure(error));
+        const raw = stripAnsi(reasonOf(error));
+        if (!(error instanceof PublishFailure)) {
+          throw new Error(withDetails(renderSurface({ code: 'release.publish_failed' }).title, raw));
+        }
+        const { sentence, details, highlights } = parseSurfaceDetails(raw);
+        const lines = highlights.length ? highlights : extractHighlights(error.output ?? details ?? '');
+        throw new Error(encodeSurfaceDetails(oneLine(sentence), details?.slice(-OUTPUT_TAIL), lines));
+      }
+    } },
     prepareGate: (release, baseCommitId) => gateFacts(deps, release.id, baseCommitId),
   };
 }
@@ -1536,7 +1603,7 @@ async function gateFacts(deps: LiveDeps, releaseId: string, baseCommitId: string
     changedFiles: () => (baseCommitId === null ? Promise.resolve([]) : changedPaths(worktrees.project.repoDir, baseCommitId, headCommitId)),
     changedFilesByBase: (base) => changedPaths(worktrees.project.repoDir, base, headCommitId),
     probe: async (targets) => {
-      if (!bridge) throw new Error('The registry is asked through relay-docker, which this engine cannot reach');
+      if (!bridge) throw problem('docker_helper_not_set_up', undefined, 'The registry is asked through relay-docker, which this engine cannot reach');
       return (await bridge.host('host.release.probe', { registry, ...(connectionId ? { connectionId } : {}), targets })).results;
     },
   };
@@ -1605,7 +1672,10 @@ async function agentNotes(deps: LiveDeps, context: ReleaseStepContext, draft: { 
 function publishCommit(pinned: string | null, plan: PublishPlan | null): string | null {
   if (plan === null) return pinned;
   if (pinned !== null && pinned !== plan.headCommitId) {
-    throw new Error(`The release is pinned to ${pinned}, but its image plan was made at ${plan.headCommitId}; plan the images again before publishing`);
+    throw new Error(withDetails(
+      'The release commit no longer matches its image plan. Plan the images again before publishing.',
+      `Pinned commit ${pinned}; image plan commit ${plan.headCommitId}`,
+    ));
   }
   return plan.headCommitId;
 }
@@ -1644,7 +1714,7 @@ async function publishVersion({ conn, worktrees, now }: LiveDeps, store: Release
 async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<{ version: string; commitId: string | null }> {
   const { conn, worktrees, now } = deps;
   const row = conn.prepare(RELEASE_OF_KEY).get(request.idempotencyKey) as PublishedRow | undefined;
-  if (!row) throw new Error(`No release ${request.idempotencyKey}`);
+  if (!row) throw problem('release_missing', undefined, `No release ${request.idempotencyKey}`);
   const store = new ReleaseStore(conn);
   await pinDeployment(deps, row.id);
   const target = pinnedDeployment(conn, request.idempotencyKey);
@@ -1696,7 +1766,7 @@ function pinnedDeployment(conn: SqlConnection, idempotencyKey: string): Deployme
 export async function releaseNotes(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, releaseId: string, signal: AbortSignal): Promise<{ notes: string; version: string; baseVersion: string }> {
   const row = conn.prepare(RELEASE_SOURCE).get(releaseId) as
     { title: string; releaseKey: string; chosen: string | null; shipped: string | null } | undefined;
-  if (!row) throw new Error(`No release ${releaseId}`);
+  if (!row) throw problem('release_missing', undefined, `No release ${releaseId}`);
   const notes = row.shipped ? `${row.title}\n\nWhat changed in this release:\n\n${row.shipped}` : row.title;
   // The owner's choice stands: the notes are written for it, and nothing is suggested in its place.
   const inputs = await versionInputs(conn, repoDir, signal);

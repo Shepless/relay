@@ -186,7 +186,7 @@ test('under milestone_branch delivery, conflict resolution and rebase repair rep
   // The replayed, resolved tree was set up once, before the merge checked it.
   expect(read(root, 'setups.at-check')!.split('\n').filter((line) => line === 'BOTH')).toEqual(['BOTH']);
   expect(engine.conn.prepare("SELECT last_error AS why FROM step_dispatches WHERE failure_kind = 'merge_conflict'").get())
-    .toEqual({ why: expect.stringContaining('conflicts with milestone-m1/delivery at') });
+    .toEqual({ why: expect.stringContaining('conflicts with milestone-m1/delivery') });
   expect(await run('s-heal')).toEqual(['build', 'merge', 'post_rebase_repair', 'merge']);
   expect([read(milestoneDir, 'heal.txt'), read(milestoneDir, 'api-heal.txt')]).toEqual(['api v2\n', 'v2\n']);
   expect(sh(repo, 'rev-parse', 'main')).toBe(main);

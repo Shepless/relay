@@ -1,9 +1,10 @@
 // The Inbox sources that stop work until the owner acts: open question and approval cards, held builds, parked Playbooks and
 // releases waiting on the owner. An approval card asking about one of the others stands for it, so the two are one item.
 // None of them ever ages out.
-import { formatCheckLabel, isId, sliceStatusOf, type LifecycleState, type SliceHold } from '@relay-v3/contract';
+import { formatCheckLabel, isId, parseSurfaceDetails, sliceStatusOf, type LifecycleState, type SliceHold } from '@relay-v3/contract';
 import { pairedSessionSql, QUESTION_CARDS } from '@relay-v3/storage';
 import { RELEASE_NOT_YET } from '../release/store';
+import { LATEST_RELEASE_RUN, releaseFailureSql } from './project-handlers';
 import { OPEN_QUESTION } from './chat-queue';
 import { OWNER_HELD } from './chat-reads';
 import {
@@ -101,11 +102,15 @@ function heldActions(code: SliceHold['code']): InboxActions {
 }
 
 type HeldRow = SliceHold & { occurrence: string; sliceId: SliceRef; title: string; state: LifecycleState };
-const heldItem = (row: HeldRow): Candidate => ({
-  kind: 'slice', entityId: row.sliceId, occurrence: row.occurrence, title: plain(row.title, 'Build'),
-  subtitle: plain(`${sliceStatusOf({ ...row, hold: row }).label}: ${row.reason}`, ''), occurredAt: row.since, sliceId: row.sliceId,
-  ...capabilities('held_build', heldActions(row.code)),
-});
+const heldItem = (row: HeldRow): Candidate => {
+  const status = sliceStatusOf({ ...row, hold: row });
+  const sentence = parseSurfaceDetails(row.reason).sentence;
+  return {
+    kind: 'slice', entityId: row.sliceId, occurrence: row.occurrence, title: plain(row.title, 'Build'),
+    subtitle: plain(`${status.label}: ${sentence}`, status.label), occurredAt: row.since, sliceId: row.sliceId,
+    ...capabilities('held_build', heldActions(row.code)),
+  };
+};
 
 const PARKED = statementsOf({
   columns: `r.id AS runId, r.lead_session_id AS sessionId, ${keptBy('r.id')} AS kept,
@@ -130,38 +135,38 @@ const RELEASE_HELD = "r.state = 'held'";
  */
 const RELEASE_OCCURRENCE = `r.state || ':' || (SELECT count(*) FROM runs AS u CROSS JOIN step_dispatches AS d ON d.run_id = u.id WHERE u.release_id = r.id)`;
 const RELEASES = statementsOf({
-  columns: `r.id AS releaseId, r.state, coalesce(m.title, r.title) AS title, nullif(r.version, '') AS version, ${RELEASE_NOT_YET} AS notYet`,
+  columns: `r.id AS releaseId, r.state, coalesce(m.title, r.title) AS title, nullif(r.version, '') AS version, ${RELEASE_NOT_YET} AS notYet, ${releaseFailureSql(LATEST_RELEASE_RUN)} AS lastError`,
   table: 'releases AS r', index: 'releases_open_recent', joins: 'LEFT JOIN milestones AS m ON m.id = r.milestone_id',
   where: 'r.released_at IS NULL', at: 'r.updated_at', id: 'r.id', kind: "'release'", entityId: 'r.id',
   occurrence: RELEASE_OCCURRENCE,
   eligible: `${RELEASE_HELD} OR (r.state = 'awaiting_gate' AND NOT ${RELEASE_ASKED})`,
 });
 
-interface ReleaseRow { releaseId: string; occurrence: string; state: string; at: number; title: string; version: string | null; notYet: number }
+interface ReleaseRow { lastError: string | null; releaseId: string; occurrence: string; state: string; at: number; title: string; version: string | null; notYet: number }
 const releaseItem = (row: ReleaseRow): Candidate => {
   const held = row.state === 'held';
   const waiting = row.notYet === 1 ? 'You said not yet' : 'Release is waiting for your go-ahead';
   return {
     kind: 'release', entityId: row.releaseId, occurrence: row.occurrence,
     title: plain(releaseTitle(row.title, row.version), 'Release'),
-    subtitle: held ? 'Release is on hold' : waiting, occurredAt: row.at, releaseId: row.releaseId,
+    subtitle: held ? plain(parseSurfaceDetails(row.lastError ?? '').sentence, 'Release is on hold') : waiting, occurredAt: row.at, releaseId: row.releaseId,
     ...capabilities('release', openAction('Open release'), held ? 'Release on hold' : undefined),
   };
 };
 
 // Select the latest accepted check before testing its outcome. Rechecking an older commit can clear a newer failure.
 const BASELINE = statementsOf({
-  columns: 'b.commit_id AS commitId, c.cwd, c.command, c.exit_code AS exitCode',
+  columns: 'c.cwd, c.command',
   table: 'baselines AS b', joins: 'LEFT JOIN check_runs AS c ON c.id = b.check_run_id',
   where: "b.accepted_order = (SELECT max(accepted_order) FROM baselines WHERE accepted_order > 0) AND b.outcome = 'failed'",
   at: 'b.created_at', id: "'main'", kind: "'baseline'", entityId: "'main'", occurrence: 'CAST(b.accepted_order AS TEXT)',
 });
 
-interface BaselineRow { commitId: string; occurrence: string; at: number; cwd: string | null; command: string | null; exitCode: number | null }
-const baselineItem = ({ commitId, occurrence, at, cwd, command, exitCode }: BaselineRow): Candidate => ({
-  kind: 'baseline', entityId: 'main', occurrence, occurredAt: at, title: `Checks failed on ${commitId}`,
-  subtitle: command === null ? 'Main branch' : plain(formatCheckLabel({ cwd: cwd ?? '.', command }), 'Check') + (exitCode === null ? '' : ` (exit ${exitCode})`),
-  ...capabilities('baseline_failed', openAction('Open checks')),
+interface BaselineRow { occurrence: string; at: number; cwd: string | null; command: string | null }
+const baselineItem = ({ occurrence, at, cwd, command }: BaselineRow): Candidate => ({
+  kind: 'baseline', entityId: 'main', occurrence, occurredAt: at, title: 'Checks failed on main',
+  subtitle: command === null ? 'Main branch' : plain(formatCheckLabel({ cwd: cwd ?? '.', command }), 'Check'),
+  ...capabilities('baseline_failed', [...openAction('Open checks'), { verb: 'ask_lead', label: 'Ask Lead' }]),
 });
 
 export const WAIT_SOURCES = {

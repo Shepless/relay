@@ -4,9 +4,9 @@ import { runCommand } from '../pipeline/run-command';
 
 export type SetupErrorCode = 'machine_setup_failed' | 'workspace_setup_failed' | 'local_files_failed' | 'disk_full';
 
-/** A setup step that failed; `reason` is plain words for the owner. */
+/** A setup step that failed; `reason` is plain words for the owner, `output` what its command printed with early failures kept. */
 export class SetupError extends Error {
-  constructor(readonly code: SetupErrorCode, readonly reason: string) {
+  constructor(readonly code: SetupErrorCode, readonly reason: string, readonly output?: string) {
     super(reason);
     this.name = 'SetupError';
   }
@@ -43,5 +43,5 @@ export async function runSetupCommand(options: SetupCommandOptions): Promise<voi
   signal?.throwIfAborted();
   const tail = (result.exitCode === null ? `${result.summary}\n${result.outputTail}` : result.outputTail).slice(-TAIL_CHARS);
   if (NO_SPACE.test(tail)) throw new SetupError('disk_full', 'There is not enough free disk space to run the setup.');
-  throw new SetupError(failure, `The setup command failed:\n${tail}`);
+  throw new SetupError(failure, `The setup command failed:\n${tail}`, result.output);
 }

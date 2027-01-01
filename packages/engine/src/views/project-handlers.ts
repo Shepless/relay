@@ -546,6 +546,13 @@ type ReleaseStep = Release['steps'][number];
 
 /** A release's extra data, read only when it is JSON (migrated rows may hold anything). */
 const releaseData = (path: string): string => `CASE WHEN json_valid(r.data_json) THEN json_extract(r.data_json, '${path}') END`;
+// SQLite returns the row containing max(). Fixed-width keys break ties by rowid without sorting the Inbox.
+export const LATEST_RELEASE_RUN = `(SELECT n.id FROM runs AS n WHERE n.release_id = r.id
+  GROUP BY n.release_id HAVING max(printf('%d%020d%020d', n.ended_at IS NULL, n.created_at, n.rowid)) IS NOT NULL)`;
+export const releaseFailureSql = (runId: string): string => `CASE WHEN r.state = 'held' THEN (
+  SELECT d.last_error FROM step_dispatches AS d
+  WHERE d.run_id = ${runId} AND d.ended_at IS NOT NULL AND d.outcome NOT IN ('succeeded', 'interrupted')
+  GROUP BY d.run_id HAVING max(printf('%020d%020d', d.ended_at, d.rowid)) IS NOT NULL) END`;
 const RELEASE_COLUMNS = `SELECT r.id AS releaseId, r.milestone_id AS milestoneId, nullif(m.code, '') AS milestoneCode,
     coalesce(m.title, r.title) AS milestoneTitle, nullif(r.version, '') AS version, r.state, r.notes, coalesce(${releaseData('$.notYet')}, 0) AS notYet,
     ${releaseData('$.notYetNote')} AS notYetNote, ${releaseData('$.publishPhase')} AS publishPhase,
@@ -554,10 +561,9 @@ const RELEASE_COLUMNS = `SELECT r.id AS releaseId, r.milestone_id AS milestoneId
     (r.state IN ('awaiting_gate', 'held') AND ${releaseData('$.publishPlan')} IS NULL
       AND CASE WHEN json_valid(r.target) THEN coalesce(json_array_length(r.target ->> '$.companions') > 0, 0) ELSE 1 END) AS imagesUnchecked,
     ${releaseData('$.baseVersion')} AS baseVersion, ${releaseData('$.notesVersion')} AS notesVersion, ${releaseData('$.notesSource')} AS notesSource, ${releaseData('$.notesModel')} AS notesModel, (SELECT count(*) FROM slices AS p WHERE p.release_id = r.id) AS sliceCount, r.commit_id AS commitId, r.released_at AS releasedAt, r.updated_at AS updatedAt, u.id AS runId, u.pipeline_json AS workflow,
-    CASE WHEN r.state = 'held' THEN (SELECT d.last_error FROM step_dispatches AS d
-      WHERE d.run_id = u.id AND d.ended_at IS NOT NULL AND d.outcome NOT IN ('succeeded', 'interrupted') ORDER BY d.ended_at DESC, d.rowid DESC LIMIT 1) END AS lastError
+    ${releaseFailureSql('u.id')} AS lastError
   FROM releases AS r LEFT JOIN milestones AS m ON m.id = r.milestone_id
-  LEFT JOIN runs AS u ON u.id = (SELECT n.id FROM runs AS n WHERE n.release_id = r.id ORDER BY n.ended_at IS NULL DESC, n.created_at DESC, n.rowid DESC LIMIT 1)`;
+  LEFT JOIN runs AS u ON u.id = ${LATEST_RELEASE_RUN}`;
 /** Open releases through `releases_open`, then the newest shipped ones through `releases_recent`. */
 export const RELEASES = {
   open: `${RELEASE_COLUMNS} WHERE r.released_at IS NULL ORDER BY r.updated_at DESC`,

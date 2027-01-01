@@ -53,7 +53,7 @@ const progress = refine(object({
   interval: object({ deadline: nullable(time), inputRemaining: count, outputRemaining: count }),
   usage: nullable(object({ input: count, output: count, reasoning: nullable(count) })),
   route: nullable(object({ runner: text(64), model: compact })),
-  reason: code, message: nullable(compact), canResume: boolean(), mayHaveSpent: boolean(),
+  model: optional(nullable(compact)), reason: code, message: nullable(compact), canResume: boolean(), mayHaveSpent: boolean(),
 }), (p) => {
   if (p.totalAreas !== null && p.checkedAreas > p.totalAreas) return 'too many checked areas';
   if (p.totalFiles !== null && p.checkedFiles > p.totalFiles) return 'too many checked files';

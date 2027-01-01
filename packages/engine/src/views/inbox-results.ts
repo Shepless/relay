@@ -1,6 +1,7 @@
 // The Inbox sources for what ran that needs the owner: a failed Playbook run, with why it failed, a scheduled reminder that
 // came due, and a pairing workspace's reply (the owner is working elsewhere). Finished work, other replies and reports are
 // not listed: they ask for no decision.
+import { parseSurfaceDetails } from '@relay-v3/contract';
 import { pairedSessionSql, QUESTION_CARDS } from '@relay-v3/storage';
 import { REMINDER_NOTICE_PREFIX } from '../pipeline/mail';
 import { SHOWN_KINDS } from './chat-items';
@@ -26,11 +27,15 @@ const FAILED = statementsOf({
 });
 
 interface FailedRow { runId: RunRef; occurrence: string; at: number; sessionId: SessionRef | null; title: string | null; objective: string; error: string | null }
-const failedItem = (row: FailedRow): Candidate => ({
-  kind: 'playbook', entityId: row.runId, occurrence: row.occurrence, title: plain(row.title, 'Playbook'),
-  subtitle: `Failed: ${plain(row.error, plain(row.objective, ''))}`, occurredAt: row.at, runId: row.runId,
-  ...(row.sessionId ? { sessionId: row.sessionId } : {}), ...capabilities('failed_run', openAction('Open playbook')),
-});
+const failedItem = (row: FailedRow): Candidate => {
+  const error = row.error === null ? null : parseSurfaceDetails(row.error).sentence;
+  return {
+    kind: 'playbook', entityId: row.runId, occurrence: row.occurrence, title: plain(row.title, 'Playbook'),
+    subtitle: `Failed: ${plain(error, plain(row.objective, ''))}`, occurredAt: row.at, runId: row.runId,
+    ...(row.sessionId ? { sessionId: row.sessionId } : {}),
+    ...capabilities('failed_run', [...openAction('Open playbook'), { verb: 'ask_lead', label: 'Ask Lead' }]),
+  };
+};
 
 /** A top-level chat the owner can still open: the conditions the unread index is built on. */
 const OPEN_CHAT = 'c.parent_session_id IS NULL AND c.dispatch_id IS NULL AND c.ended_at IS NULL AND c.archived_at IS NULL';

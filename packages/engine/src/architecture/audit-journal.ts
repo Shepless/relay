@@ -112,12 +112,12 @@ export class ReviewJournal implements Journal<ReviewResult> {
     return {
       interval: deadline === null ? null : { deadline, inputRemaining, outputRemaining },
       attempt: marker && attemptOf(marker),
-      paused: p.state === 'paused' ? { reason: p.reason, message: p.message, canResume: p.canResume, mayHaveSpent: p.mayHaveSpent } : null,
+      paused: p.state === 'paused' ? { model: p.model ?? null, reason: p.reason, message: p.message, canResume: p.canResume, mayHaveSpent: p.mayHaveSpent } : null,
       checkedAreas: p.checkedAreas, totalAreas: p.totalAreas ?? 0, remainingChunks: p.remainingChunks ?? 0,
     };
   }
 
-  begin(interval: AuditProgress['interval']) { this.tx.amend(this.options.runId, { interval }); }
+  begin(interval: AuditProgress['interval']) { this.tx.amend(this.options.runId, { interval, model: null }); }
 
   async next() {
     const { conn, store, runId } = this.options;
@@ -333,7 +333,7 @@ export class ReviewJournal implements Journal<ReviewResult> {
       ...[...finding.concernIds].map(id => ({ type: 'concern' as const, id }))];
   }
 
-  pause(status: Pick<AuditProgress, 'reason' | 'message' | 'canResume' | 'mayHaveSpent'>) {
+  pause(status: Parameters<Journal<ReviewResult>['pause']>[0]) {
     const { runId, closing, saved } = this.options;
     const { tx } = this;
     const { progress } = this.state();

@@ -169,7 +169,7 @@ test('37 areas and 54 issues match an uninterrupted review after a pause, a stop
   const { runId } = await f.run(rev);
   await f.until('paused');
   await control;
-  expect(f.progress()).toMatchObject({ checkedAreas: 19, totalAreas: 37, reason: null, mayHaveSpent: false, message: 'Checked 19 of 37 areas — Resume' });
+  expect(f.progress()).toMatchObject({ checkedAreas: 19, totalAreas: 37, reason: null, mayHaveSpent: false, message: 'Checked 19 of 37 areas.' });
   const beforePause = prompts.length;
 
   // A new process has only the database. It continues at area 20, then is stopped in the second half of the divided request.
@@ -230,7 +230,7 @@ test('37 areas and 54 issues match an uninterrupted review after a pause, a stop
   commit(f.repo, { 'area-05/keep.ts': SCALE_FILES['area-05/keep.ts']!.replace('area 5', 'area five') });
   await fourth.run(rev);
   await fourth.until('paused');
-  expect(fourth.progress()).toMatchObject({ reason: 'model_unavailable', canResume: true, mayHaveSpent: false, starts: 0 });
+  expect(fourth.progress()).toMatchObject({ reason: 'model_unavailable', model: 'Opus · High effort (Claude)', canResume: true, mayHaveSpent: false, starts: 0 });
   expect(prompts).toHaveLength(paid);
   quotaSpent = false;
   await fourth.resume();
@@ -240,6 +240,22 @@ test('37 areas and 54 issues match an uninterrupted review after a pause, a stop
   expect(fourth.service.head().counts.issues).toBe(ISSUES);
   expect(readdirSync(sessionRuntimeRoot(f.dir))).toEqual([]);
 }, 60_000);
+
+test.each(['isolation_unavailable', 'model_unavailable'])('a %s pause saves the chosen model before the first request', async reason => {
+  const { options } = reviewing();
+  const sources = options.snapshots!();
+  const quota = reason === 'model_unavailable' ? null : {
+    subscriptions: sources.quota!.subscriptions.map(s => ({ ...s, launch: { ...s.launch, args: ['--extra'] } })),
+  };
+  const f = fixture({ ...options, snapshots: () => ({ ...sources, quota }) });
+  approveLedger(f);
+  const rev = await f.enable();
+  f.service.start();
+  await f.run(rev);
+  await f.until('paused');
+  const reopened = await f.reopen(f);
+  expect(reopened.progress()).toMatchObject({ reason, route: null, model: 'Opus · High effort (Claude)', starts: 0 });
+});
 
 test('an unknown model size waits before any request, and an ignored issue returns exactly when its date passes', async () => {
   const { options, prompts } = reviewing();

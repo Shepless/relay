@@ -1054,7 +1054,9 @@ test('a hung pairing agent is stopped at the idle limit and still frees its slot
     expect([...h.held]).toEqual([]);
     expect(h.live.ended.size).toBe(1);
     expect(turnsOf(h.engine, h.sessionId)[0]).toMatchObject({ state: 'failed' });
-    expect(await kinds(h.engine, h.sessionId)).toContain('notice:This turn could not finish: The agent showed no sign of life within the idle limit and was stopped');
+    expect(await kinds(h.engine, h.sessionId)).toContain(
+      'notice:Lead couldn’t finish that reply. The reply stopped before it finished. Try sending it again.\n\nTechnical details:\nThe agent showed no sign of life within the idle limit and was stopped',
+    );
   } finally { vi.useRealTimers(); }
 });
 
@@ -1322,9 +1324,13 @@ const CAPTURED_WARNING = '\n⚠ NOT_FOUND (code 404): Requested entity was not f
 
 test.each([
   { ends: 'answers end_turn with nothing after it', answer: () => Promise.resolve({ stopReason: 'end_turn' }), state: 'failed',
-    notices: ['This turn could not finish: The AI provider returned an error and stopped before finishing its reply: NOT_FOUND (code 404): Requested entity was not found.'] },
+    notices: ['Lead couldn’t finish that reply. The reply stopped before it finished. Try sending it again.\n\nTechnical details:\nThe AI provider returned an error and stopped before finishing its reply: NOT_FOUND (code 404): Requested entity was not found.'] },
   { ends: 'rejects the prompt', answer: () => Promise.reject(new Error('Model gone')), state: 'failed',
-    notices: [expect.stringMatching(/^This turn could not finish: .*Model gone/u) as string] },
+    notices: ['Lead couldn’t finish that reply. The reply stopped before it finished. Try sending it again.\n\nTechnical details:\nModel gone'] },
+  { ends: 'rejects sign-in', answer: () => Promise.reject(new Error('Unauthorized')), state: 'failed',
+    notices: ['Lead couldn’t finish that reply. The AI model for this chat isn’t signed in. Sign in again in Subscriptions, then resend your message.\n\nTechnical details:\nUnauthorized'] },
+  { ends: 'hits a rate limit', answer: () => Promise.reject(new Error('429 rate limit')), state: 'failed',
+    notices: ['Lead couldn’t finish that reply. The reply stopped before it finished. Try sending it again.\n\nTechnical details:\n429 rate limit'] },
   { ends: 'was cancelled', answer: () => Promise.resolve({ stopReason: 'cancelled' }), state: 'done', notices: [] },
 ])('after a provider warning, a turn whose runner $ends is $state and says so plainly', async ({ answer, state, notices }) => {
   const live = runners(({ update }) => {

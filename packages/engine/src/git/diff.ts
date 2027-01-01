@@ -2,7 +2,7 @@
 // release ships, read from git and held to `DIFF_LIMITS`. Every command goes through the Git runner (so the safe git config, no
 // external diff, and the worktree back-link proof) with a hard timeout, and the owner's `path` only ever follows `--`, as a
 // literal pathspec, after it is proven a relative path inside the repository.
-import { DIFF_LIMITS, type RpcOutput } from '@relay-v3/contract';
+import { DIFF_LIMITS, problem, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { constants, existsSync } from 'node:fs';
 import { lstat, open, readlink, realpath, type FileHandle } from 'node:fs/promises';
@@ -386,7 +386,7 @@ async function liveSliceDiff(git: Git, build: { path: string; branch: string | n
 /** A milestone's integration worktree: everything it holds since its base, committed or not, and its recent commits. */
 export async function readMilestoneDiff(places: DiffPlaces, milestoneId: string, rawPath?: string, includeTree = false, fullFile = false): Promise<Diff> {
   const copy = milestoneCopies(places.conn).find((each) => each.milestoneId === milestoneId);
-  if (!copy) throw new Error('This milestone has no integration worktree on disk.');
+  if (!copy) throw problem('milestone_copy_missing', undefined, `No integration worktree for milestone ${milestoneId}`);
   const git = gitOf(places);
   const path = await workingPath(copy.path, rawPath);
   const head = (await git.run(copy.path, ['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
@@ -426,13 +426,13 @@ export async function readSliceDiff(places: DiffPlaces, sliceId: string, rawPath
   const path = checkedPath(rawPath);
   const git = gitOf(places);
   const slice = places.conn.prepare(SLICE).get(sliceId) as SliceRow | undefined;
-  if (!slice) throw new Error(`No slice ${sliceId}`);
+  if (!slice) throw problem('slice_gone', undefined, `No slice ${sliceId}`);
   const { runId, build } = sliceBuild(places, sliceId);
   if (build && existsSync(build.path)) return liveSliceDiff(git, build, fullFile ? await workingPath(build.path, path) : path, fullFile);
   const landed = await landedRange(git, places, slice, runId);
   if (landed) return commitDiff(git, places.repoDir, 'merged', landed.base, landed.head, path, [], fullFile);
   if (slice.state === 'planned' || slice.state === 'queued') return emptyDiff('none', null, null);
-  throw new Error('Worktree and merge commits for this slice are no longer available in git.');
+  throw problem('slice_history_unavailable', undefined, `Worktree and merge commits for slice ${sliceId} are no longer available in git`);
 }
 
 /** A pairing workspace's live changes: everything since its base, committed or not, and the files git does not track yet. */
@@ -511,13 +511,13 @@ export async function readReleaseDiff(places: DiffPlaces, releaseId: string, raw
   const path = checkedPath(rawPath);
   const git = gitOf(places);
   const release = places.conn.prepare(RELEASE).get(releaseId) as ReleaseRow | undefined;
-  if (!release) throw new Error(`No release ${releaseId}`);
+  if (!release) throw problem('release_missing', undefined, `No release ${releaseId}`);
   const slices = releaseSlices(places.conn, releaseId, release);
   const tags = tagsOf(slices);
   const { base, head } = await releaseRange(git, places, releaseId, release, slices);
   if (head === null) {
     if (release.commitId === null && slices.every((slice) => slice.landedTo === null)) return emptyDiff('none', null, null, tags);
-    throw new Error('Release commits are no longer available in git.');
+    throw problem('release_history_unavailable', undefined, `Release commits for ${releaseId} are no longer available in git`);
   }
   if (base === head) return emptyDiff('release', base, head, tags);
   const diff = await commitDiff(git, places.repoDir, 'release', base, head, path, tags, fullFile);

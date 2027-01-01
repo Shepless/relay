@@ -191,8 +191,8 @@ test('a landed slice shows its recorded range, else its landing commit against i
   conn.db.exec(`UPDATE slices SET state = 'queued', landed_from = NULL, landed_to = NULL WHERE id = '${S1}'`);
   expect(await readSliceDiff(places, S1)).toMatchObject({ source: 'none', files: [], totalFiles: 0 });
   conn.db.exec(`UPDATE slices SET state = 'completed' WHERE id = '${S1}'`);
-  await expect(readSliceDiff(places, S1)).rejects.toThrow('no longer available in git');
-  await expect(readSliceDiff(places, id('ff'))).rejects.toThrow('No slice');
+  await expect(readSliceDiff(places, S1)).rejects.toThrow('Slice changes are no longer available');
+  await expect(readSliceDiff(places, id('ff'))).rejects.toThrow('This slice no longer exists');
 });
 
 test('a release spans from the release before it to its own commit, tagging each file with the slices that landed it (coded by milestone when there are several)', async () => {
@@ -216,7 +216,7 @@ test('a release spans from the release before it to its own commit, tagging each
   // an open release of a milestone not yet stamped on its slices: the milestone's finished slices, from where they began to where they landed
   conn.db.exec(`UPDATE slices SET release_id = NULL, state = 'completed' WHERE id = '${S2}'`);
   expect(await readReleaseDiff(places, 'rel-2')).toMatchObject({ baseCommit: base, headCommit: one, slices: [{ sliceId: S2, code: '02' }] });
-  await expect(readReleaseDiff(places, 'rel-9')).rejects.toThrow('No release rel-9');
+  await expect(readReleaseDiff(places, 'rel-9')).rejects.toThrow('Release not found');
 });
 
 test('a release full-file read returns unchanged context alongside inline edits and slice tags', async () => {
@@ -259,10 +259,10 @@ test('a release with nothing landed has no diff, one at a root commit diffs agai
     ('rel-lost', NULL, 'k3', 'Lost', 'git-tag', 'pending', '${'c'.repeat(40)}', 1, 1)`);
   expect(await readReleaseDiff(places, 'rel-1')).toMatchObject({ source: 'none', files: [] });
   expect(await readReleaseDiff(places, 'rel-root')).toMatchObject({ source: 'release', baseCommit: null, headCommit: root, files: [{ path: 'shared.txt', status: 'added' }] });
-  await expect(readReleaseDiff(places, 'rel-lost')).rejects.toThrow('Release commits are no longer available in git.');
+  await expect(readReleaseDiff(places, 'rel-lost')).rejects.toThrow('Release changes are no longer available');
   landed(conn, S2, 'a'.repeat(40), 'b'.repeat(40), []);
   conn.db.exec(`UPDATE slices SET release_id = 'rel-1' WHERE id = '${S2}'`);
-  await expect(readReleaseDiff(places, 'rel-1')).rejects.toThrow('Release commits are no longer available in git.');
+  await expect(readReleaseDiff(places, 'rel-1')).rejects.toThrow('Release changes are no longer available');
 });
 
 test('the project diff combines index, disk and non-ignored new files, with optional tree and literal path selection', async () => {

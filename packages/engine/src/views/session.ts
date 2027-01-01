@@ -420,7 +420,7 @@ export class EngineSession {
       roadmapScope: (scope) => roadmapScopeSource(conn, scope, () => this.snapshots.workflows?.workflows ?? null),
       workRail: ({ runId }) => workRailSource(conn, options.architecture && (() => options.architecture!.railState()), runId),
       ...git.views,
-      baseline: () => baselineSource(conn),
+      baseline: () => baselineSource(conn, options.blobs),
       releases: () => releasesSource(conn),
       quickTasks: () => quickTasksSource(conn),
       inbox: ({ after }) => inboxSource(conn, this.now, after),

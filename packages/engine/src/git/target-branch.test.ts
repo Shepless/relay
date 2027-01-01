@@ -45,7 +45,7 @@ test('the ref is live: setting a branch applies at once', async () => {
 
 test('validation refuses malformed, option-like and missing branches', async () => {
   await expect(validateTargetBranch(repo.repo, 'main')).resolves.toBeUndefined();
-  await expect(validateTargetBranch(repo.repo, 'bad..name')).rejects.toThrow('not a valid branch name');
-  await expect(validateTargetBranch(repo.repo, '--force')).rejects.toThrow('not a valid branch name');
-  await expect(validateTargetBranch(repo.repo, 'nope')).rejects.toThrow('does not exist');
+  await expect(validateTargetBranch(repo.repo, 'bad..name')).rejects.toThrow('That branch name isn’t valid');
+  await expect(validateTargetBranch(repo.repo, '--force')).rejects.toThrow('That branch name isn’t valid');
+  await expect(validateTargetBranch(repo.repo, 'nope')).rejects.toThrow('That branch doesn’t exist');
 });

@@ -10,8 +10,9 @@
 // overnight wait and the engine may hibernate; the owner's answer (`resolveGate`) or a stop is what moves it on. The owner may
 // also send the step before the gate back (`revise`): that step's succeeded dispatch becomes `outcome = 'revised'`, the gate
 // keeps their note as a `revised` dispatch of its own, and the redo is handed both, so a restart in the redo resumes the same way.
-import { enabledSteps, isId, withoutRepeatedSlots, type DispatchHandoffKind, isModelStepType, playbookCardKey, stepOutputOf, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { enabledSteps, encodeSurfaceDetails, isId, parseSurfaceDetails, ownerLabel, renderSurface, routeLabel, withoutRepeatedSlots, withDetails, type DispatchHandoffKind, isModelStepType, playbookCardKey, stepOutputOf, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { DomainEventsStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { stripAnsi } from './log-excerpt';
 import { liveLeadChatSql } from '../acp/usage-sync';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
@@ -175,6 +176,10 @@ function clip(text: string, max: number): string {
   if (bytes(text) <= max) return text;
   return `${Buffer.from(text).subarray(0, Math.max(0, max - 3)).toString('utf8').replace(/�$/, '')}…`;
 }
+function clipCardError(error: string): string {
+  const parsed = parseSurfaceDetails(error);
+  return encodeSurfaceDetails(clip(parsed.sentence, CARD_TEXT_BYTES), parsed.details ?? undefined, parsed.highlights);
+}
 /** How many models a step's first attempt runs side by side: its `parallelModels`, at most one per distinct model it lists. */
 const laneCount = (step: WorkflowStep): number =>
   isModelStepType(step.step_type) ? Math.max(1, Math.min(step.parallelModels ?? 1, withoutRepeatedSlots(step.models).length)) : 1;
@@ -192,7 +197,7 @@ function playbookProblem(workflow: Workflow, snapshots: Snapshots, now: number):
   const availability = availabilityOf(snapshots, now);
   if (!availability) return 'The host has not said yet which models it can run';
   const hold = preflight(workflow, availability);
-  return hold === null ? null : `No model can run workflow "${slug}" now (${hold.code}: ${hold.reason})`;
+  return hold === null ? null : withDetails(`No model can run workflow "${workflow.title}" now: ${hold.reason}`, `Hold code: ${hold.code}`);
 }
 
 /**
@@ -453,7 +458,7 @@ export class PlaybookRunner {
       }
       if (outcome.kind === 'failed') {
         card = { ...card, steps: card.steps.map(each => each.name === step.step_name ? { ...each, artifacts: outcome.artifacts } : each) };
-        this.finish(run, this.withLanes(card), 'failed', `Step ${step.step_name} failed: ${outcome.reason}`, done);
+        this.finish(run, this.withLanes(card), 'failed', outcome.reason, done);
         return await this.discardCopy(runId);
       }
       done.push(...outcome.handed);
@@ -599,6 +604,7 @@ export class PlaybookRunner {
     const round = width > 1 ? randomUUID() : null;
     const at = this.now();
     const opened = this.conn.transaction(() => Array.from({ length: width }, (_, lane) => this.store.openDispatch(run.runId, step, at, round === null ? undefined : { round, lane, firstTry: true })));
+    const title = renderSurface({ code: 'playbook.failed', params: { playbook: run.playbook.title, step: ownerLabel('step', step.step_name) } }).title;
     const peers: StepSlotConfig[] = [];
     // Each lane runs to its first await before the next starts, so a lane sees the routes its peers were just given.
     const lanes = await Promise.all(opened.map(async ({ id: dispatchId }, lane): Promise<Ran> => {
@@ -613,6 +619,16 @@ export class PlaybookRunner {
       } finally {
         driven.steps.delete(dispatchId);
       }
+      if (ran.result.outcome === 'failed') {
+        const { route, summary } = ran.result;
+        const parsed = parseSurfaceDetails(stripAnsi(summary ?? 'Step failed'));
+        const label = route ? routeLabel(route) : round === null ? null : `Model ${lane + 1}`;
+        const details = [label, parsed.sentence, ...parsed.highlights, parsed.details].filter(Boolean).join('\n');
+        const failure = step.step_type === 'command'
+          ? encodeSurfaceDetails(title, parsed.details ?? parsed.sentence, parsed.highlights)
+          : withDetails(title, clip(details, Math.floor(OUTPUT_MAX_BYTES / width)));
+        ran = { ...ran, result: { ...ran.result, summary: failure } };
+      }
       // A dispatch the watchdog already ended keeps how it recorded it.
       if (!driven.abort.signal.aborted) this.conn.transaction(() => this.store.finishDispatch(dispatchId, toEnd(ran.result), this.now()));
       return ran;
@@ -623,16 +639,17 @@ export class PlaybookRunner {
       else this.conn.transaction(() => { this.store.interruptDispatches(ids, why, this.now()); for (const id of ids) this.conn.changed('step_dispatches', id); });
       return 'interrupted';
     }
-    const names = lanes.map(({ result }, lane) => (round === null ? '' : result.route ? `${result.route.runner}/${result.route.model}` : `lane ${lane + 1}`));
     const artifacts = lanes.flatMap(lane => lane.artifacts);
     if (lanes.some(({ result }) => result.outcome === 'succeeded')) {
       const handed = lanes.map(({ result }, lane): Handed => {
         if (round === null) return { step: step.step_name, summary: result.summary ?? '' };
-        return result.outcome === 'succeeded' ? { step: step.step_name, summary: result.summary ?? '', model: names[lane]! } : { step: step.step_name, summary: null, model: names[lane]!, failed: result.summary ?? 'It failed' };
+        const model = laneLabel({ round, lane, runner: result.route?.runner ?? null, model: result.route?.model ?? null })!;
+        return result.outcome === 'succeeded' ? { step: step.step_name, summary: result.summary ?? '', model } : { step: step.step_name, summary: null, model, failed: result.summary ?? 'It failed' };
       });
       return { kind: 'succeeded', handed, artifacts };
     }
-    const reason = lanes.map(({ result }, lane) => (round === null ? '' : `${names[lane]}: `) + (result.summary ?? 'Step failed')).join('; ');
+    const reason = round === null ? lanes[0]!.result.summary ?? title
+      : withDetails(title, lanes.map(({ result }) => parseSurfaceDetails(result.summary ?? '').details).join('\n\n'));
     return { kind: 'failed', reason, artifacts, final: lanes.every((each) => each.final), routes: lanes.flatMap(({ result }) => result.route ?? []) };
   }
 
@@ -652,7 +669,13 @@ export class PlaybookRunner {
     const availability = availabilityOf(snap, this.now());
     if (!availability) return { ...failed('The host has not said yet which models it can run'), final: true };
     const routed = routeStep({ workflowSlug: run.playbook.slug, step, tried: [...tried, ...(lane?.peers ?? [])] }, availability);
-    if (routed.kind === 'hold') return { ...failed(`No model can run ${step.step_name} now (${routed.hold.code}: ${routed.hold.reason})`), final: true };
+    if (routed.kind === 'hold') {
+      const stepLabel = ownerLabel('step', step.step_name);
+      return {
+        ...failed(withDetails(`No model can run ${stepLabel} now: ${routed.hold.reason}`, `Hold code: ${routed.hold.code}`)),
+        final: true,
+      };
+    }
     const { route } = routed;
     // Models are never repeated beside each other: with no other one left to run, this lane has nothing to do.
     if (lane?.peers.some((peer) => sameRoute(peer, route))) return failed(`No other model could run ${step.step_name} beside the others`);
@@ -787,7 +810,7 @@ export class PlaybookRunner {
   private finish(run: Run, card: PlaybookCard, state: RunState, error: string | null, done: readonly Handed[] = []): void {
     const at = this.now();
     const settled: PlaybookCard = {
-      ...card, state, error: error === null ? null : clip(error, CARD_TEXT_BYTES),
+      ...card, state, error: error === null ? null : clipCardError(error),
       steps: card.steps.map((each) => (each.status === 'running' || each.status === 'waiting' ? { ...each, status: state === 'stopped' ? 'stopped' : 'failed', endedAt: at } : each)),
     };
     const { runId } = run;
@@ -802,7 +825,7 @@ export class PlaybookRunner {
     });
     if (state === 'stopped') return commit();
 
-    const head = `Playbook "${run.playbook.title}" (run ${runId}) ${state}${settled.error === null ? '.' : `: ${settled.error}`}`;
+    const head = `Playbook "${run.playbook.title}" (run ${runId}) ${state}${settled.error === null ? '.' : `: ${parseSurfaceDetails(settled.error).sentence}`}`;
     const left = handoffOf(done, this.options.recordsDir, settled.steps.flatMap(step => step.artifacts));
     const events = new DomainEventsStore(this.conn, this.options.blobs);
     events.withPrepared({

@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, inboxDestination, isBlockingAlert, type EngineToServer, type InboxCursor, type ProjectInbox, type RpcHandlerMap, type ViewPatch } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, encodeSurfaceDetails, inboxDestination, isBlockingAlert, type EngineToServer, type InboxCursor, type ProjectInbox, type RpcHandlerMap, type ViewPatch } from '@relay-v3/contract';
 import { backfillQuestionSummaries, BlobStore, ItemPayloads, migrate, openConnection, openProjectDatabase, PROJECT_MIGRATIONS, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,6 +13,7 @@ import { findReply, recordReply } from './chat-writes';
 import { EngineSession } from '../index';
 import { rpc, testEngine } from './fixture';
 import { inboxHeadSource, inboxSource, inboxStanding } from './inbox';
+import { baselineSource } from './settings-handlers';
 
 const id = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const [LEAD, ASKING, ENDED, REMINDED] = [id(1), id(2), id(3), id(4)];
@@ -115,7 +116,7 @@ test('lists only what asks the owner to act, newest first, each saying why it is
     'high playbook Audit',
     'high release Train',
     'high release Inbox',
-    'high baseline Checks failed on abcdef123456',
+    'high baseline Checks failed on main',
     'high playbook Audit',
     'high chat Reminded chat',
   ]);
@@ -124,7 +125,7 @@ test('lists only what asks the owner to act, newest first, each saying why it is
     if (item.kind === 'question' || item.kind === 'approval') {
       expect(item.actions).toEqual([{ verb: 'open', label: 'Show in chat' }]);
     } else if (item.kind === 'playbook') {
-      expect(item.actions).toEqual([{ verb: 'open', label: 'Open playbook' }]);
+      expect(item.actions?.[0]).toEqual({ verb: 'open', label: 'Open playbook' });
     } else {
       expect(item.actions?.length).toBeGreaterThanOrEqual(1);
     }
@@ -301,6 +302,9 @@ test('a release keeps its snooze through edits to its notes or version, until a 
   db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, release_id, created_at, updated_at) VALUES ('r', 'o', '{}', 'active', 'release', 'held', 1, 1);
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('d', 'r', 'publish', 'command', 'running', 1, 1)`);
   expect(release()).toMatchObject({ readAt: null });
+  db.prepare("UPDATE step_dispatches SET state = 'ended', outcome = 'failed', ended_at = 2, last_error = ? WHERE id = 'd'")
+    .run(encodeSurfaceDetails('The release command failed', '/private/log', ['FAIL build']));
+  expect(release()?.subtitle).toBe('The release command failed');
 });
 
 test('hides done and snoozed items, marks read ones, and forgets all of it once the item changes', () => {
@@ -358,7 +362,8 @@ test('no live blocker can be marked done, though each can be snoozed', async () 
     INSERT INTO baselines (commit_id, check_run_id, outcome, created_at) VALUES ('def456', 1, 'failed', 46)`);
   const failed = view.update(hidden, changed('def456'));
   expect(failed.items.filter((item) => item.kind === 'baseline')).toMatchObject([{
-    title: 'Checks failed on def456', subtitle: 'game: verify (exit 3)', alertKey: 'highBaselineFailed', actions: [{ verb: 'open' }],
+    title: 'Checks failed on main', subtitle: 'game: verify', alertKey: 'highBaselineFailed',
+    actions: [{ verb: 'open', label: 'Open checks' }, { verb: 'ask_lead', label: 'Ask Lead' }],
   }]);
   expect(failed.snoozed.some(({ item }) => item.kind === 'baseline')).toBe(false);
   engine.conn.db.exec("UPDATE baselines SET outcome = 'passed' WHERE commit_id = 'abcdef123456'");
@@ -424,7 +429,7 @@ test('upgrading old blob approvals preserves card times and leaves waits visible
       backfillQuestionSummaries(engine.conn, engine.blobs);
       const inbox = load(engine);
       expect(reads).not.toHaveBeenCalled();
-      expect(needing(inbox)).toEqual(['approval Ship', 'approval Old gate', 'approval Hold', 'question Ship it?', 'approval Run it', 'slice Held build', 'release Train', 'playbook Audit', 'release Train', 'release Inbox', 'baseline Checks failed on abcdef123456']);
+      expect(needing(inbox)).toEqual(['approval Ship', 'approval Old gate', 'approval Hold', 'question Ship it?', 'approval Run it', 'slice Held build', 'release Train', 'playbook Audit', 'release Train', 'release Inbox', 'baseline Checks failed on main']);
       expect(inbox.items.slice(0, 3).map((item) => item.occurrence)).toEqual(['212:1', '211:1', '210:1']);
     } finally {
       await engine.remove();
@@ -481,7 +486,7 @@ test('an approval card stands for the very hold, gate or release it asks about, 
   const inbox = load(engine);
   const cards = inbox.items.filter((item) => item.kind === 'approval');
   expect(cards.map((item) => item.entityId)).toEqual(['212', '211', '210', '203', '202', '201', '200', '2']);
-  const others = ['question Ship it?', 'approval Run it', 'release Train', 'release Train', 'baseline Checks failed on abcdef123456'];
+  const others = ['question Ship it?', 'approval Run it', 'release Train', 'release Train', 'baseline Checks failed on main'];
   expect(needing(inbox).slice(3)).toEqual([...earlier, ...others]);
   expect(cards.find((item) => item.entityId === '210')).toMatchObject({ sliceId: id(10), actions: [{ verb: 'open', label: 'Show in chat' }] });
   expect(cards.find((item) => item.entityId === '211')).toMatchObject({ runId: id(20), actions: [{ verb: 'open', label: 'Show in chat' }] });
@@ -714,4 +719,42 @@ test('"Fix it" starts one reviewed build held to the safety rules', async () => 
   for (const rule of [/critical guard/, /must not drop silently/, /matched timings/]) expect(slice.spec).toMatch(rule);
   expect(alerts(engine)).toEqual([]);
   await expect(rpc(engine, 'chat.inbox', { op: 'fixChecks' })).rejects.toThrow('no check alert');
+});
+
+test('baselineSource populates failing checkLabel, highlights, and ANSI-stripped detail from baselines and check_runs', () => {
+  const engine = testEngine();
+  engines.push(engine);
+  const dir = mkdtempSync(join(tmpdir(), 'relay-baseline-'));
+  try {
+    const blobs = new BlobStore(dir);
+    const hash = blobs.put('noise\n\u001b[31mFAIL\u001b[0m src/app.test.ts > breaks\nAssertionError: expected 1 to be 2').hash;
+    engine.conn.db.prepare("INSERT INTO check_runs (command, cwd, outcome, exit_code, output_hash, created_at) VALUES ('npm test', 'web', 'failed', 1, ?, 10)").run(hash);
+    engine.conn.db.prepare("INSERT INTO baselines (commit_id, check_run_id, outcome, created_at, accepted_order) VALUES ('abc123', last_insert_rowid(), 'failed', 10, 1)").run();
+    const baseline = baselineSource(engine.conn, blobs).load();
+    expect(baseline).toEqual({
+      standing: 'failing',
+      checkedAt: 10,
+      checkLabel: 'web: npm test',
+      highlights: ['FAIL src/app.test.ts > breaks', 'AssertionError: expected 1 to be 2'],
+      detail: 'noise\nFAIL src/app.test.ts > breaks\nAssertionError: expected 1 to be 2',
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('held builds and failed playbooks show only the plain sentence in Inbox subtitles and offer Ask Lead on failed playbooks', () => {
+  const engine = seeded();
+  const encoded = encodeSurfaceDetails('Checks failed in game', 'full raw output', ['FAIL game.test.ts']);
+  engine.conn.db.prepare('UPDATE slices SET hold_message = ? WHERE id = ?').run(encoded, id(10));
+  const held = load(engine).items.find((item) => item.kind === 'slice');
+  expect(held?.subtitle).toBe('Needs decision: Checks failed in game');
+  expect(held?.subtitle).not.toContain('Highlights:');
+  expect(held?.subtitle).not.toContain('Technical details:');
+
+  engine.conn.db.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, outcome, summary, created_at, updated_at, ended_at) VALUES ('d-enc', ?, 'check', 'command', 'ended', 'failed', ?, 1, 1, 1)")
+    .run(id(21), encoded);
+  const playbook = load(engine).items.find((item) => item.entityId === id(21));
+  expect(playbook?.subtitle).toBe('Failed: Checks failed in game');
+  expect(playbook?.actions).toEqual([{ verb: 'open', label: 'Open playbook' }, { verb: 'ask_lead', label: 'Ask Lead' }]);
 });

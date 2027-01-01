@@ -1,4 +1,4 @@
-import type { ResolvedMcpServer, Subscription, TriggerId, Workflow, WorkflowStep } from '@relay-v3/contract';
+import { parseSurfaceDetails, type ResolvedMcpServer, type Subscription, type TriggerId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, DomainEventsStore, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +11,7 @@ import { composeTools } from '../tools/actions';
 import { keepRecord } from '../tools/records';
 import { ToolServer } from '../tools/server';
 import { verdictTool } from '../tools/verdict';
+import { inboxSource } from '../views/inbox';
 import type { LeaseClient } from '../views/session';
 import { waitUntil } from './assembled.fixture';
 import { PipelineCoordinator } from './coordinator';
@@ -39,7 +40,7 @@ const playbook = (steps: WorkflowStep[], patch: Partial<Workflow> = {}): Workflo
  * times over, gives a verdict, or never answers (`hang`).
  */
 interface Turn {
-  readonly say?: string; readonly report?: string; readonly design?: true; readonly qa?: number; readonly verdict?: string; readonly hang?: true; readonly wait?: Promise<void>;
+  readonly error?: string; readonly say?: string; readonly report?: string; readonly design?: true; readonly qa?: number; readonly verdict?: string; readonly hang?: true; readonly wait?: Promise<void>;
 }
 
 /**
@@ -102,6 +103,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
         const name = /# Step\n\nDo step "([^"]+)"/.exec(text)?.[1] ?? 'review';
         prompts.push({ step: name, text });
         const turn = queues.get(name)?.shift() ?? {};
+        if (turn.error) throw new Error(turn.error);
         if (turn.hang) return new Promise(() => {});
         if (turn.wait) await turn.wait;
         await act(token, turn, (say) => runner.peer.notify('session/update', { sessionId: 't1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: say } } }));
@@ -277,10 +279,12 @@ test.each([
   const { runId } = h.start().run({ slug: 'pb', objective: 'Try', sessionId: LEAD as never, initiatedBy: 'owner' });
   await waitUntil(ended(h.conn, runId));
 
-  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'failed', error: `Step check failed: ${why}`, steps: [{ status: 'succeeded' }, { status: 'failed' }] });
+  const card = cardOf(h.conn, runId).card;
+  expect(parseSurfaceDetails(card.error!)).toMatchObject({ sentence: 'Probe stopped on Check', details: expect.stringContaining(why) });
+  expect(card).toMatchObject({ state: 'failed', steps: [{ status: 'succeeded' }, { status: 'failed' }] });
   expect([runRow(h.conn, runId), h.created, h.removed]).toEqual([{ state: 'failed', kind: 'thinking' }, [runId], [runId]]);
   const summary = h.outcome(runId, 'failed');
-  expect(summary).toContain(why);
+  expect(summary).toContain('Probe stopped on Check');
   if (output === 'design') expect(summary.match(/reports\/design-notes\.md/g)).toHaveLength(1);
 });
 
@@ -695,7 +699,7 @@ test('a triggered run with no open Lead chat still parks at its gate and queues 
 
   expect(runRow(h.conn, runId)).toEqual({ state: 'failed', kind: 'thinking' });
   const summary = h.outcome(runId, 'failed');
-  expect(summary).toContain('Step check failed');
+  expect(summary).toContain('Probe stopped on Check');
   expect(summary).toContain('reports/progress.md');
   expect(summary).toContain('designs/mock.html');
 });
@@ -708,7 +712,7 @@ test('a card update that throws as a step session opens still stops its runner',
   await waitUntil(ended(h.conn, runId));
 
   expect(h.conn.prepare('SELECT count(*) AS n FROM active_processes').get()).toEqual({ n: 0 });
-  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'failed', error: 'Step think failed: card failed' });
+  expect(parseSurfaceDetails(cardOf(h.conn, runId).card.error!)).toMatchObject({ sentence: 'Probe stopped on Think', details: expect.stringContaining('card failed') });
 });
 
 // ---- side-by-side models on one step ----
@@ -745,6 +749,22 @@ test('a three-model design step runs its models at once and hands a model-labele
   expect(lanes.map(({ lane, state, runner, model }) => ({ lane, state, runner, model }))).toEqual([0, 1, 2].map((lane) => ({ lane, state: 'succeeded', runner: [OPUS, GPT, THIRD][lane]!.runner, model: [OPUS, GPT, THIRD][lane]!.model })));
   expect(lanes.every((each) => typeof each.sessionId === 'string')).toBe(true);
   expect(cardOf(h.conn, runId).card.steps[2]!.lanes).toBeUndefined();
+});
+
+test('parallel failures keep each model’s output in details and only the step title in Inbox', async () => {
+  const h = harness([playbook([wide(2, { step_name: 'design_review' })])], {
+    design_review: [{ error: 'Provider A\n\nTechnical details:\n/private/a' }, { error: 'Provider B\n/private/b' }],
+  }, wideHost);
+  const { runId } = h.start().run({ slug: 'pb', objective: 'Design', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(ended(h.conn, runId));
+  const { sentence, details } = parseSurfaceDetails(cardOf(h.conn, runId).card.error!);
+  expect(sentence).toBe('Probe stopped on Design review');
+  expect(details).toContain('Opus (Claude)');
+  expect(details).toContain('GPT-5 (Codex)');
+  expect(details).toContain('/private/a');
+  expect(details).toContain('/private/b');
+  const item = inboxSource(h.conn, () => 1000).load().items.find(each => each.runId === runId);
+  expect(item?.subtitle).toBe('Failed: Probe stopped on Design review');
 });
 
 test('one model timing out lets the step carry on with the others and names it; when every model fails, one single-model retry runs, up to the step cap', async () => {

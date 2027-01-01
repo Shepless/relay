@@ -103,6 +103,6 @@ test.each([
   ['it is not a delivery workflow', workflow('research', { slug: 'quick' })],
 ])('a custom quick workflow is refused when %s', async (_, quick) => {
   const { start, all } = engine(quick);
-  await expect(start({ intent: 'Fix it' })).rejects.toThrow('merge step on');
+  await expect(start({ intent: 'Fix it' })).rejects.toThrow('merging turned on');
   expect(all('SELECT id FROM slices')).toEqual([]);
 });

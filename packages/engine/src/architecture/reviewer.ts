@@ -1,4 +1,4 @@
-import { describeProblem, type AuditProgress, type StepSlotConfig } from '@relay-v3/contract';
+import { describeProblem, routeLabel, type AuditProgress, type StepSlotConfig } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { createHash, randomUUID } from 'node:crypto';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
@@ -44,7 +44,7 @@ type Checkpoint = {
   totalAreas: number;
   remainingChunks: number;
 };
-type Status = Pick<AuditProgress, 'reason' | 'message' | 'canResume' | 'mayHaveSpent'>;
+type Status = Pick<AuditProgress, 'model' | 'reason' | 'message' | 'canResume' | 'mayHaveSpent'>;
 
 /**
  * Project writer bound to one run and control revision. Reject stale writes. Only an
@@ -83,47 +83,53 @@ interface Review<T> extends Pick<AcpSessionOptions, 'conn' | 'blobs' | 'onTurnUs
 }
 
 class Guard extends Error {
-  constructor(readonly reason: Reason) { super(reason); }
+  constructor(readonly reason: Reason, readonly model?: string) { super(reason); }
+}
+
+function modelNameOf(route: StepSlotConfig): string {
+  return routeLabel(route);
 }
 
 function selectedModel<T>(review: Review<T>) {
   const sources = review.snapshots();
   const { quota } = sources;
   const route = architectureRoute(sources);
-  if (!route || !quota) throw new Guard('model_unavailable');
+  if (!route || !quota) throw new Guard('model_unavailable', route ? modelNameOf(route) : undefined);
   return { route, sources, quota, provider: providerOf(route.runner, quota.subscriptions) };
 }
 
 function routeFor<T>(review: Review<T>, selected: ReturnType<typeof selectedModel>, now: number) {
   const { route, sources, quota } = selected;
+  const model = modelNameOf(route);
   if (!sources.workflows || overrideProblem(route, { catalog: sources.workflows.catalog, subscriptions: quota.subscriptions, now })) {
-    throw new Guard('model_unavailable');
+    throw new Guard('model_unavailable', model);
   }
   const launch = runnerLaunch(route.runner, quota.subscriptions, secretEnvFor(sources.secrets, route.runner));
-  if (typeof launch === 'string') throw new Guard('model_unavailable');
+  if (typeof launch === 'string') throw new Guard('model_unavailable', model);
   const dialect = dialectFor(launch.providerKey);
   const policy = dialect.isolatedNoTools;
   if (!policy || review.spawn?.remote || launch.launch.command !== policy.command || launch.launch.args.length) {
-    throw new Guard('isolation_unavailable');
+    throw new Guard('isolation_unavailable', model);
   }
   return { route, dialect, command: [policy.command], env: launch.launch.env };
 }
 
 function admission(conn: SqlConnection, route: StepSlotConfig, prompt: string, interval: Interval): Interval {
+  const model = modelNameOf(route);
   const window = windowOf(conn, route);
-  if (window === null || !Number.isSafeInteger(window) || window <= 0) throw new Guard('context_unknown');
+  if (window === null || !Number.isSafeInteger(window) || window <= 0) throw new Guard('context_unknown', model);
   // Charge the escaped text and prompt wrapper. ACP separately meters the whole RPC including its thread ID.
   const bytes = Buffer.byteLength(JSON.stringify({ prompt: [{ type: 'text', text: prompt }] }));
-  if (bytes > Math.min(256 * KIB, Math.floor(window * 0.75) - 8192)) throw new Guard('context_too_small');
+  if (bytes > Math.min(256 * KIB, Math.floor(window * 0.75) - 8192)) throw new Guard('context_too_small', model);
   if (bytes > interval.inputRemaining || ANSWER > interval.outputRemaining) throw new Guard('budget');
   return { ...interval, inputRemaining: interval.inputRemaining - bytes, outputRemaining: interval.outputRemaining - ANSWER };
 }
 
-function transportFailure(reason: unknown): Guard {
+function transportFailure(reason: unknown, model?: string): Guard {
   switch (reason) {
     case 'tool_attempt': case 'frame_limit': case 'aggregate_limit': case 'answer_limit': case 'isolation_unavailable':
-      return new Guard(reason);
-    default: return new Guard('invalid_reply');
+      return new Guard(reason, model);
+    default: return new Guard('invalid_reply', model);
   }
 }
 
@@ -185,7 +191,7 @@ async function dispatch<T>(
         ...(review.onAuthFailed && { onAuthFailed: review.onAuthFailed }),
       }, active).catch(error => {
         check();
-        throw transportFailure(error instanceof Error ? error.message : null);
+        throw transportFailure(error instanceof Error ? error.message : null, modelNameOf(launch.route));
       });
       return whileSession(session, active, async () => {
         check();
@@ -196,7 +202,7 @@ async function dispatch<T>(
         check();
         const reply = await session.prompt(range.prompt, 'system');
         check();
-        if (reply.state !== 'done' || reply.answer === undefined || !reply.bytes) throw transportFailure(reply.stopReason);
+        if (reply.state !== 'done' || reply.answer === undefined || !reply.bytes) throw transportFailure(reply.stopReason, modelNameOf(launch.route));
         return { attempt, answer: reply.answer, bytes: reply.bytes.answer };
       });
     }, signal);
@@ -222,13 +228,24 @@ function openInterval<T>({ conn, journal }: Review<T>, now: number) {
   });
 }
 
-function pauseReview<T>({ conn, journal }: Review<T>, reason: Reason | null): Status {
+const MODEL_REASONS: ReadonlySet<Reason> = new Set([
+  'isolation_unavailable', 'model_unavailable', 'context_unknown', 'context_too_small', 'tool_attempt',
+]);
+
+function pauseMessage(checkedAreas: number, totalAreas: number, reason: Reason | null, model?: string): string {
+  const progress = `Checked ${checkedAreas} of ${totalAreas} areas.`;
+  if (!reason) return progress;
+  const problem = describeProblem(reason, { checked: checkedAreas, total: totalAreas, ...(model ? { model } : {}) });
+  const lead = model && MODEL_REASONS.has(reason) ? `${problem.title}.` : progress;
+  return problem.nextStep ? `${lead} ${problem.nextStep}` : lead;
+}
+
+function pauseReview<T>({ conn, journal }: Review<T>, reason: Reason | null, model?: string): Status {
   return conn.transaction(() => {
     const { checkedAreas, totalAreas, attempt } = journal.read();
-    const remedy = reason && describeProblem(reason).nextStep;
     const status = {
-      reason, canResume: true, mayHaveSpent: reason === 'interrupted' || attempt !== null,
-      message: `Checked ${checkedAreas} of ${totalAreas} areas — Resume${remedy ? '. ' + remedy : ''}`,
+      model: model ?? null, reason, canResume: true, mayHaveSpent: reason === 'interrupted' || attempt !== null,
+      message: pauseMessage(checkedAreas, totalAreas, reason, model),
     };
     journal.pause(status);
     return status;
@@ -307,6 +324,8 @@ export async function reviewChunks<T>(review: Review<T>): Promise<Status> {
     return { reason: null, canResume: false, mayHaveSpent: false, message: null };
   } catch (error) {
     // Preparing the next request can be cut short too, and says so in its own way.
-    return pauseReview(review, error instanceof Guard ? error.reason : review.stop.aborted ? 'stopped' : 'storage_error');
+    return error instanceof Guard
+      ? pauseReview(review, error.reason, error.model)
+      : pauseReview(review, review.stop.aborted ? 'stopped' : 'storage_error');
   }
 }

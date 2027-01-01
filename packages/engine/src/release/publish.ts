@@ -8,6 +8,11 @@ import { withCleanTree } from './clean-tree';
 import { tagsOf, type PublishedImage, type PublishPlan } from './publish-plan';
 import type { HostInput } from '../tools/preview';
 
+/** A publisher's plain explanation and, when available, the output before detail clipping. */
+export class PublishFailure extends Error {
+  constructor(message: string, readonly output?: string) { super(message); }
+}
+
 /** Where a registry release's publish stands: building the images, verifying them, tagging and pushing in git, or pushing the images. */
 export type PublishPhase = 'build' | 'verify' | 'git' | 'push';
 
@@ -127,7 +132,7 @@ export async function gitTagAndPush(project: TagProject, request: TagRequest): P
 async function ensureGitHubRelease(repoDir: string, run: RunCommand, version: string, notes: string): Promise<void> {
   if ((await run('gh', ['release', 'view', version], repoDir)).ok) return;
   const created = await run('gh', ['release', 'create', version, '--verify-tag', '--title', version, '--notes-file', '-'], repoDir, notes.trim() || version);
-  if (!created.ok) throw new Error(withDetails(`Tag ${version} is pushed, but its GitHub Release could not be created`, created.reason));
+  if (!created.ok) throw new PublishFailure(withDetails(`Tag ${version} is pushed, but its GitHub Release could not be created`, created.reason));
 }
 
 /** The commit a publish is pinned to: the one the release pinned, else the main branch's head now. */
@@ -220,7 +225,7 @@ async function runJob(jobs: ReleaseJobs, start: StartJob, signal: AbortSignal, h
     for (;;) {
       if (job.status === 'succeeded') return job;
       if (job.status === 'failed' || job.status === 'cancelled') {
-        throw new Error(jobFailure(subject, job));
+        throw new PublishFailure(jobFailure(subject, job), job.outputTail);
       }
       await pause(pollMs, signal);
       heartbeat();
@@ -393,7 +398,7 @@ export function registryPublisher(
   };
 }
 
-/** Runs one shell command for the project and reports how it exited. */
+/** Runs one shell command for the project and reports how it exited; `output` keeps the failures of a long log, not only its end. */
 type CommandRunner = (
   command: string,
   env: Readonly<Record<string, string>>,
@@ -410,7 +415,7 @@ export function commandPublisher(run: CommandRunner, command: string): PublishAd
     async publish(request) {
       const { idempotencyKey, version, signal } = request;
       const { exitCode, output } = await run(command, { RELAY_RELEASE_KEY: idempotencyKey, RELAY_RELEASE_VERSION: version }, signal, request);
-      if (exitCode !== 0) throw new Error(withDetails(describeProblem('release_command_failed', { code: exitCode }).body, output.trim().slice(-500)));
+      if (exitCode !== 0) throw new PublishFailure(withDetails(describeProblem('release_command_failed', { code: exitCode }).body, output.trim()), output);
       return { version, commitId: null };
     },
   };

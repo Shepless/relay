@@ -1,6 +1,6 @@
-import { latestBaseline } from './baseline';
-import { DIFF_LIMITS, normalizeProjectChecks, renderEngineeringStandards, type CompanionImage, type DeploymentTarget, type DetectedCompanion, type ProjectCheck, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
-import { EngineeringStandardsStore, OwnersStore, readProjectChecks, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
+import { latestBaselineDetail } from './baseline';
+import { DIFF_LIMITS, formatCheckLabel, normalizeProjectChecks, renderEngineeringStandards, type CompanionImage, type DeploymentTarget, type DetectedCompanion, type ProjectCheck, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { EngineeringStandardsStore, OwnersStore, readProjectChecks, writeProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { probeGitHub, refused, repoOf, runCommand, type RunCommand } from '../git/github';
 import { reconcileTarget, serializePublication, syncOpenPrStates, type MergedPullRequests, type PrSync } from '../git/milestone-branch';
 import { lookupOwner } from '../guardrails/lookup';
@@ -15,6 +15,7 @@ import { detectCompanionCandidates } from '../release/detect-companions';
 import { checkInside } from '../release/detect';
 import type { Leased } from '../pipeline/containment';
 import { resolveCheckCwd } from '../execution/check-execution';
+import { extractHighlights, stripAnsi } from '../pipeline/log-excerpt';
 import { checkCommand, checkRepository, type CheckPlacement, readParallelChecks, setParallelChecks, standaloneToolsEnv, type CheckBlobs } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
 import { resultOf } from './project-handlers';
@@ -245,22 +246,51 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   };
 }
 
-/** The `baseline` view (what `pipeline.baseline` answers): the newest baseline's standing, re-read when one is written. */
-export function baselineSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource<Baseline> {
+/** The `baseline` view (what `pipeline.baseline` answers): the newest baseline's standing and failing check details. */
+export function baselineSource(conn: Pick<SqlConnection, 'prepare'>, blobs?: Pick<BlobStore, 'read'>): ViewSource<Baseline> {
   return {
     tables: new Set(['baselines']),
-    load: () => readBaseline(conn),
+    load: () => readBaseline(conn, blobs),
     update: (current) => {
-      const next = readBaseline(conn);
-      return next.standing === current.standing && next.checkedAt === current.checkedAt ? current : next;
+      const next = readBaseline(conn, blobs);
+      return sameBaseline(current, next) ? current : next;
     },
   };
 }
 
-function readBaseline(conn: Pick<SqlConnection, 'prepare'>): Baseline {
-  const row = latestBaseline(conn);
+function sameBaseline(a: Baseline, b: Baseline): boolean {
+  if (a.standing !== b.standing || a.checkedAt !== b.checkedAt) return false;
+  if ((a.checkLabel ?? null) !== (b.checkLabel ?? null) || (a.detail ?? null) !== (b.detail ?? null)) return false;
+  const ah = a.highlights ?? [];
+  const bh = b.highlights ?? [];
+  return ah.length === bh.length && ah.every((line, i) => line === bh[i]);
+}
+
+function readBaselineOutput(blobs: Pick<BlobStore, 'read'> | undefined, outputHash: string | null): string | null {
+  if (!blobs || !outputHash) return null;
+  try {
+    return blobs.read(outputHash);
+  } catch {
+    return null;
+  }
+}
+
+function readBaseline(conn: Pick<SqlConnection, 'prepare'>, blobs?: Pick<BlobStore, 'read'>): Baseline {
+  const row = latestBaselineDetail(conn);
   if (!row) return { standing: 'unknown', checkedAt: null };
-  return { standing: standingOf(row.outcome), checkedAt: row.at };
+  const standing = standingOf(row.outcome);
+  if (standing !== 'failing') return { standing, checkedAt: row.at };
+  const checkLabel = row.command === null ? null : formatCheckLabel({ cwd: row.cwd ?? '.', command: row.command });
+  const raw = readBaselineOutput(blobs, row.outputHash);
+  const clean = raw === null ? '' : stripAnsi(raw.trim());
+  const highlights = clean === '' ? [] : extractHighlights(clean, 5);
+  return {
+    standing,
+    checkedAt: row.at,
+    ...(checkLabel === null ? {} : { checkLabel }),
+    ...(highlights.length === 0 ? {} : { highlights }),
+    ...(clean === '' ? {} : { detail: clean }),
+  };
 }
 
 /** A baseline's recorded outcome as the standing the owner sees. */

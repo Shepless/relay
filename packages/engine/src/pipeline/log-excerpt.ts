@@ -15,10 +15,42 @@ const CONTEXT_AFTER = 6;
 const MAX_BLOCKS = 8;
 /** A longer line (minified output, a serialised diff) is cut here, only when the output is over budget; a log of few lines may keep more of each (`cap`). */
 const MAX_LINE = 300;
+/** Highlight bounds when surfacing compact failure lines above technical details. */
+const HIGHLIGHT_MAX_CHARS = 240;
+/** Separators inserted by `excerptFailures` / `excerptWithVerdicts` that should never show as highlights. */
+const EXCERPT_META = /^(?:… \d+ lines omitted …|Failures named during the run:)$/;
 /** What one `… N lines omitted …` separator may cost; each block and the tail can be preceded by one. */
 const GAP_CHARS = 32;
 
 export const stripAnsi = (text: string): string => text.replace(ANSI, '');
+
+/**
+ * Extracts up to `max` compact, unique single-line failure highlights from ANSI-contaminated command output.
+ * Prefers runner `VERDICT` lines, then broader `FAILURE` markers, and finally the first non-empty lines.
+ */
+export function extractHighlights(text: string, max = 5): string[] {
+  if (max <= 0) return [];
+  const candidates = stripAnsi(text)
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter((line) => line !== '' && !EXCERPT_META.test(line));
+  const picked: string[] = [];
+  const seen = new Set<string>();
+  const take = (matcher: (line: string) => boolean): void => {
+    for (const line of candidates) {
+      if (picked.length >= max) return;
+      if (!matcher(line)) continue;
+      const bounded = line.length > HIGHLIGHT_MAX_CHARS ? `${line.slice(0, HIGHLIGHT_MAX_CHARS - 1)}…` : line;
+      if (seen.has(bounded)) continue;
+      seen.add(bounded);
+      picked.push(bounded);
+    }
+  };
+  take((line) => VERDICT.test(line));
+  if (picked.length === 0) take((line) => FAILURE.test(line));
+  if (picked.length === 0) take(() => true);
+  return picked;
+}
 
 /**
  * `text` within `budget` characters: unchanged when it fits; otherwise the end of the log (a third of the budget), the

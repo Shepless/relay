@@ -12,7 +12,7 @@ const BLOCKER = `WITH RECURSIVE waits(id) AS (
       SELECT depends_on_id FROM slice_dependencies WHERE slice_id = s.id
       UNION SELECT d.depends_on_id FROM waits w JOIN slices o ON o.id = w.id
         JOIN slice_dependencies d ON d.slice_id = o.id WHERE o.state NOT IN ('completed','released'))
-    SELECT 'Waiting on ' || o.title || ' (' || o.id || '): ' || coalesce(o.hold_message, 'not queued')
+    SELECT 'Waiting on ' || o.title || ': ' || coalesce(o.hold_message, 'not queued')
     FROM waits w JOIN slices o ON o.id = w.id
       WHERE o.state = 'planned' OR (o.state NOT IN ('completed','released') AND coalesce(o.hold_code,'quota') <> 'quota')
     ORDER BY o.id LIMIT 1`;

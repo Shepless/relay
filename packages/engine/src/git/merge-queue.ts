@@ -4,7 +4,7 @@
 // `project.db`, so a crash keeps the order; nothing polls.
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { DIFF_LIMITS, type MergePhase } from '@relay-v3/contract';
+import { DIFF_LIMITS, encodeSurfaceDetails, parseSurfaceDetails, problem, withDetails, type MergePhase } from '@relay-v3/contract';
 import { readProjectChecks, writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { checksSignOffHold, hasOpenCheck, unruledChecks } from '../pipeline/acceptance-gate';
 import { readSliceDelivery, type DeliveryTarget, type PrFixTarget, type SliceDelivery } from '../pipeline/delivery-target';
@@ -170,6 +170,13 @@ const NO_QUICK_PR = 'This project merges through milestone branches, so a quick 
 
 const failed = (summary: string, failureKind?: FailureKind, files?: readonly string[]): StepResult =>
   ({ outcome: 'failed', summary, ...(failureKind ? { failureKind } : {}), ...(files ? { files } : {}) });
+/** Wraps a failed retest summary while keeping any encoded highlights and technical details intact. */
+function retestFailed(retest: Retest): StepResult {
+  const parsed = parseSurfaceDetails(retest.summary);
+  const lead = retest.failureKind === 'did_not_run' ? 'Checks couldn’t run before merging' : 'Checks failed when re-tested before merging';
+  const sentence = parsed.sentence ? `${lead}: ${parsed.sentence}` : lead;
+  return failed(encodeSurfaceDetails(sentence, parsed.details ?? undefined, parsed.highlights), retest.failureKind ?? 'tests_failed');
+}
 const refused = (lane: Lane, why: string): { ok: false; reason: string } => ({ ok: false, reason: lane.standsInForBranch ? `${NO_QUICK_PR} ${why}` : why });
 type AutoMerged = { readonly summary: string; readonly moved?: boolean } & (
   | { readonly state: 'open' }
@@ -178,7 +185,7 @@ type AutoMerged = { readonly summary: string; readonly moved?: boolean } & (
 /** Stops a merge whose dispatch was aborted or already ended, before it reaches phase or write `next`. */
 function endedBefore(signal: AbortSignal, next: string): never {
   signal.throwIfAborted();
-  throw new Error(`The merge step ended before it reached ${next}`);
+  throw problem('merge_step_incomplete', undefined, `The merge step ended before it reached ${next}`);
 }
 
 /**
@@ -398,7 +405,7 @@ export class MergeQueue implements StepAdapter {
       if (!retest.passed) {
         // A shared command that could not run would fare no better on individual slices.
         if (retest.failureKind && retest.failureKind !== 'tests_failed') {
-          return failed(`Tests failed when re-tested before merging: ${retest.summary}`, retest.failureKind);
+          return retestFailed(retest);
         }
         return this.split(context, batch.members);
       }
@@ -458,7 +465,7 @@ export class MergeQueue implements StepAdapter {
     if (delivery.prFix) {
       // A rewind still permits a fast-forward push, so refresh the destination even during final validation.
       const base = await fetchRemoteBranch(worktrees, this.options.run ?? runCommand, delivery.prFix.branch);
-      if (base === null) throw new Error(`Could not read ${delivery.prFix.branch} from origin: nothing to put the fix onto`);
+      if (base === null) throw problem('pr_fix_branch_missing', { branch: delivery.prFix.branch });
       return { mode: 'pull_request', target, branch: null, base, prFix: delivery.prFix, autoMerge: false, autoPush: false, standsInForBranch: false };
     }
     const lane = { mode: to.mode, target, autoMerge: delivery.autoMerge, autoPush: delivery.autoPush, standsInForBranch: delivery.standsInForBranch };
@@ -476,7 +483,7 @@ export class MergeQueue implements StepAdapter {
 
   private deliveryOf(sliceId: string): SliceDelivery {
     const delivery = readSliceDelivery(this.options.conn, sliceId);
-    if (!delivery) throw new Error(`No slice ${sliceId} to merge`);
+    if (!delivery) throw problem('slice_gone', undefined, `No slice ${sliceId} to merge`);
     return delivery;
   }
 
@@ -570,7 +577,7 @@ export class MergeQueue implements StepAdapter {
     if (retested) {
       this.record(context, basis === 'rebased' ? 'rechecking' : 'checking', { basis });
       const retest = await this.options.retest({ ...build, baseCommit: lane.base }, context);
-      if (!retest.passed) return failed(`Tests failed when re-tested before merging: ${retest.summary}`, retest.failureKind ?? 'tests_failed');
+      if (!retest.passed) return retestFailed(retest);
     } else {
       this.record(context, null, { basis });
     }
@@ -640,7 +647,7 @@ export class MergeQueue implements StepAdapter {
     if (await gitTest(build.path, merging ? ['merge', '--no-edit', '--quiet', base] : ['rebase', '--quiet', base], signal)) return null;
     const files = (await runGit(build.path, ['diff', '--name-only', '-z', '--diff-filter=U'], signal)).split('\0').filter(Boolean);
     if (merging) await runGit(build.path, ['merge', '--abort'], signal);
-    return { why: `${branch} conflicts with ${lands ?? target} at ${base.slice(0, 12)}`, files };
+    return { why: withDetails(`${branch} conflicts with ${lands ?? target}`, `Target commit: ${base.slice(0, 12)}`), files };
   }
 
   /**

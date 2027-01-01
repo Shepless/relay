@@ -484,8 +484,8 @@ test('release.settings validates the target branch, keeps all five delivery sett
   const set = (changes: Extract<RpcInput<'release.settings'>, { op: 'set' }>['changes']) => handlers['release.settings']({ op: 'set', changes });
   sh(repo, 'branch', 'staging');
 
-  await expect(set({ targetBranch: '-x' })).rejects.toThrow('not a valid branch name');
-  await expect(set({ targetBranch: 'nowhere' })).rejects.toThrow('does not exist');
+  await expect(set({ targetBranch: '-x' })).rejects.toThrow('That branch name isn’t valid');
+  await expect(set({ targetBranch: 'nowhere' })).rejects.toThrow('That branch doesn’t exist');
   await expect(set({ deliveryMode: 'pull_request' })).rejects.toThrow('no GitHub remote');
   await expect(set({ milestoneMergeMode: 'pull_request' })).rejects.toThrow('no GitHub remote');
   expect(await set({ targetBranch: 'main' })).toMatchObject({ settings: { targetBranch: 'main' }, status: { checkoutBranch: 'main', checkoutMatchesTarget: true, github: { connected: false, reason: 'The repository has no GitHub remote named origin' } } });
@@ -633,9 +633,14 @@ test('pipeline.tests run checks the repository, keeps each run\'s exit, classifi
     { sliceId: null, outcome: 'failed', exitCode: 1, classification: 'tests_failed', at: 42 },
     { sliceId: null, outcome: 'passed', exitCode: 0, classification: 'passed', hash: null, at: 42 }, // `cat` of an empty file prints nothing
   ]);
-  expect(engine.blobs.read(runs[0]?.hash ?? '')).toContain('fixed: No such file or directory');
+  const detail = engine.blobs.read(runs[0]?.hash ?? '').trim();
+  expect(detail).toContain('fixed: No such file or directory');
   expect(engine.conn.prepare('SELECT commit_id AS commitId, outcome FROM baselines').all()).toEqual([{ commitId: sh(repo, 'rev-parse', 'HEAD'), outcome: 'passed' }]);
-  expect(patches(engine.sent, 'baseline')).toEqual([{ standing: 'unknown', checkedAt: null }, { standing: 'failing', checkedAt: 42 }, { standing: 'passing', checkedAt: 42 }]);
+  expect(patches(engine.sent, 'baseline')).toEqual([
+    { standing: 'unknown', checkedAt: null },
+    { standing: 'failing', checkedAt: 42, checkLabel: 'cat fixed', highlights: [detail], detail },
+    { standing: 'passing', checkedAt: 42 },
+  ]);
   // An engine not told where the repository is cannot run it.
   await expect(settingsHandlers(engine.conn, undefined)['pipeline.tests']({ op: 'run' })).rejects.toThrow('not told where the repository is');
 });
