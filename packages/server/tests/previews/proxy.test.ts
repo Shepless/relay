@@ -281,12 +281,16 @@ describe('proxy', () => {
 });
 
 describe('routing', () => {
-  let host: Awaited<ReturnType<typeof previewHost>>;
-  afterEach(() => host.close());
+  /** A preview host closed when its test ends. */
+  const hosted = async () => {
+    const host = await previewHost();
+    onTestFinished(host.close);
+    return host;
+  };
 
   test('each project is served only on its own origin or path: wildcard hosts, readable slugs and over-long names', async () => {
     {
-      host = await previewHost();
+      const host = await hosted();
       const { manager, store, url } = host;
 
       await manager.control('p-a', { action: 'start' });
@@ -312,7 +316,7 @@ describe('routing', () => {
     }
     {
       {
-        host = await previewHost();
+        const host = await hosted();
         const { store, sidecar, manager, url } = host;
         const add = async (id: string, name: string, app: string) => {
           store.projects.add({ id, name, path: `/projects/${id}`, position: 5 });
@@ -342,7 +346,7 @@ describe('routing', () => {
         expect(await rename('TikTok')).toBe('https://preview-tiktok-wxyz.example.test/');
       }
       {
-        host = await previewHost();
+        const host = await hosted();
         const { store, sidecar, manager } = host;
         const long = 'a'.repeat(56);
         expect(`preview-${long}`).toHaveLength(64);
@@ -363,7 +367,7 @@ describe('routing', () => {
   });
 
   test('workspace HTTP and WebSocket requests preserve the path and strip sign-in headers on both routes', async () => {
-    const { manager, sidecar, close, url: http } = await previewHost();
+    const { manager, sidecar, url: http } = await hosted();
     const app = createServer((req, res) => res.end(JSON.stringify([req.url, req.headers.cookie, req.headers['cf-access-jwt-assertion']])));
     const relay = createServer();
     const seen: string[] = [];
@@ -372,10 +376,9 @@ describe('routing', () => {
       socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
     });
     relay.on('upgrade', (req, socket, head) => void manager.upgrades.handle(req, socket, head));
-    onTestFinished(async () => {
+    onTestFinished(() => {
       app.close();
       relay.close();
-      await close();
     });
     const listen = async (server: typeof app) => {
       server.listen(0, '127.0.0.1');
@@ -413,7 +416,7 @@ describe('routing', () => {
   });
 
   test('a browser at a preview that is not running gets an escaped dark placeholder page, an API caller keeps the JSON error', async () => {
-    host = await previewHost();
+    const host = await hosted();
     const { store, manager, url } = host;
     store.projects.add({ id: 'xss1', name: '<script>alert(1)</script>', path: '/projects/xss1', position: 9 });
     manager.configure('xss1', { kind: 'web-compose', composeFile: 'docker-compose.yml' });
