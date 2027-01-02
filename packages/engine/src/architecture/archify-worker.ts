@@ -23,6 +23,7 @@ import {
 import { compileArchitectureIr } from './archify-layout-compiler';
 import { clipText, isNoisePath } from './archify-normalize';
 import { buildLayoutIr, collectOverviewDrilldownScopeIds } from './archify-pure';
+import { resolveWorkspaceImports } from './archify-workspaces';
 import { groupByFolder, languageOf, mergeLanguageMaps, READS_IMPORTS, type LanguageMap } from './archify-languages';
 
 const COMMIT_SHA_RE = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i;
@@ -167,9 +168,12 @@ function precompileTopLevelLayouts(
 }
 
 /** Runs the code analysis for one language. Throws when its tools or project file are missing. */
-function analyzeLanguage(scanRoot: string, language: string): LanguageMap {
+export function analyzeLanguage(scanRoot: string, language: string): LanguageMap {
   const cfg = loadConfig();
-  const { facts } = extractFacts(scanRoot, { language, config: cfg });
+  const extracted = extractFacts(scanRoot, { language, config: cfg }).facts;
+  const facts = language === 'ts'
+    ? resolveWorkspaceImports(extracted, (path) => readSnapshotFile(scanRoot, path))
+    : extracted;
   const graph = buildGraph(facts, cfg);
   const findings = evaluateGraph(graph, cfg, facts, { root: scanRoot }) as unknown as RawArchifyFindings;
   return {
