@@ -387,7 +387,7 @@ export class ArchitectureService {
     const resumable = last.runId !== null && last.state !== 'complete' && last.state !== 'idle';
     return this.startReview({
       runId: resumable ? last.runId : `audit-${randomUUID()}`,
-      startedAt: (resumable ? last.startedAt : null) ?? this.now(),
+      startedAt: this.now(),
       // A review stopped before its AI part has no units yet, so it still needs its scan.
       scan: !this.archify.loadScan() || (resumable && last.total === 0),
       watched: true,
@@ -471,7 +471,7 @@ export class ArchitectureService {
 
   recover(): void {
     const now = this.now();
-    this.archify.recover(now);
+    this.archify.recover();
     settleInterruptedReviews(this.options.conn, null, now);
   }
 

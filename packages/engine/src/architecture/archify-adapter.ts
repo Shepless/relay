@@ -223,8 +223,8 @@ export class ArchifyAdapter {
   }
 
   /** Settles a review the last engine left running. */
-  recover(now: number): void {
-    this.stage2.recover(now);
+  recover(): void {
+    this.stage2.recover();
   }
 
   beginRun(runId: string, startedAt: number): ArchifyStage2Progress {

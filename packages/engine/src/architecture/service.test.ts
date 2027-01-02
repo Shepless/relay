@@ -225,6 +225,42 @@ test('a review paused during its AI part resumes under its own id without repeat
   expect(openReviews(conn)).toEqual([]);
 });
 
+test('time spent paused is not counted on resume, and a fresh run replaces a paused one from zero', async () => {
+  let asked = deferred();
+  const callModel = vi.fn<ExplainModelCall>((_prompt, signal) => {
+    asked.resolve();
+    return new Promise((resolve) => signal?.addEventListener('abort', () => resolve({ ok: false, reason: 'error', message: 'stopped' }), { once: true }));
+  });
+  const { service, advance } = makeService(callModel);
+  const rev = await turnOn(service);
+  const { runId } = await startRun(service, rev);
+  await asked.promise;
+  const elapsed = () => service.head().asOf - service.head().progress!.startedAt;
+  const pause = async () => {
+    await service.act({ op: 'pause_enrich' }, owner);
+    await service.waitForIdle();
+  };
+
+  advance(20_000);
+  await pause();
+  advance(30 * 60_000);
+  asked = deferred();
+  await service.act({ op: 'resume_enrich' }, owner);
+  await asked.promise;
+  expect(elapsed()).toBe(20_000);
+  expect(service.railState()).toMatchObject({ runId, startedAt: service.head().progress!.startedAt });
+
+  advance(5_000);
+  await pause();
+  advance(30 * 60_000);
+  asked = deferred();
+  const fresh = await startRun(service, rev);
+  expect(fresh).toMatchObject({ state: 'scanning', joined: false });
+  expect(fresh.runId).not.toBe(runId);
+  expect(service.head().progress).toMatchObject({ runId: fresh.runId, checkedAreas: 0, totalAreas: null, message: null });
+  expect(elapsed()).toBe(0);
+});
+
 test('the summary counts every module in its real layer', async () => {
   const { service } = makeService();
   await turnOn(service);
@@ -322,6 +358,8 @@ test('recover pauses interrupted runs and milestone.target_reached runs only whe
   const row = conn.prepare('SELECT state, error FROM architecture_stage2_runs WHERE id = 1').get() as { state: string; error: string };
   expect(row.state).toBe('paused');
   expect(row.error).toContain('restarted');
+  // Settling is not activity: the time the engine was down is not counted when the review resumes.
+  expect(conn.prepare('SELECT updated_at AS at FROM architecture_stage2_runs WHERE id = 1').get()).toMatchObject({ at: 200 });
   // The service reads the settled state too, not the one it was built over.
   expect(service.head().progress).toMatchObject({ runId: 'interrupted-1', state: 'paused', reason: 'interrupted', canResume: true });
   expect(service.railState()).toBeNull();

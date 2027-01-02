@@ -372,13 +372,17 @@ export class ArchifyStage2Runner {
   }
 
   /** Settles a review that was running when the engine stopped, so the owner can resume it. */
-  recover(now: number): void {
-    if (this.options.store.recoverInterruptedRun(now)) this.current = this.options.store.readRunProgress();
+  recover(): void {
+    if (this.options.store.recoverInterruptedRun()) this.current = this.options.store.readRunProgress();
   }
 
-  /** Puts a review on record as running before its scan starts. A resumed one keeps its counts. */
+  /** Puts a review on record as running before its scan starts. A resumed one keeps its counts, and its start moves
+   *  forward past the time it was stopped, so `now - startedAt` is always the time it has actually run. */
   beginRun(runId: string, startedAt: number): ArchifyStage2Progress {
-    if (this.current.runId === runId) return this.save({ ...this.current, state: 'running', error: null, currentItem: null });
+    if (this.current.runId === runId) {
+      const anchor = this.current.state === 'running' ? this.current.startedAt : this.options.now() - this.options.store.readRunActiveMs();
+      return this.save({ ...this.current, state: 'running', error: null, currentItem: null, startedAt: anchor });
+    }
     this.activeCommitSha = null;
     return this.save({ state: 'running', runId, phase: null, done: 0, total: 0, failed: 0, error: null, startedAt, currentItem: null });
   }

@@ -424,7 +424,6 @@ function isDiagramReady(diagram: ReturnType<typeof useArchifyDiagram>['diagram']
 
 function scanButtonLabel(scanning: boolean, stage2: ArchifyStage2Progress | null | undefined): string {
   if (scanning) return 'Scanning…';
-  if (stage2?.state === 'paused') return 'Resume scan';
   if (stage2?.state !== 'running') return 'Rescan';
   const phase = stage2.phase;
   const p = phase && stage2.phases ? stage2.phases[phase] : null;
@@ -454,8 +453,7 @@ function ArchitecturePageHeader({
   const manageModules = () => navigate(projectHref(projectId, 'settings', { tab: 'standards' }));
   const isBusy = scanning || stage2?.state === 'running';
   const isPaused = !scanning && stage2?.state === 'paused';
-  const primaryClick = isPaused ? onResume : onRescan;
-  const label = scanButtonLabel(scanning, stage2);
+  const label = isPaused ? 'Start fresh' : scanButtonLabel(scanning, stage2);
 
   return (
     <PageHeader
@@ -464,14 +462,16 @@ function ArchitecturePageHeader({
       actions={phone ? (
         <>
           <ArchitectureModelPicker />
-          {enabled && <IconButton icon={isPaused ? 'play' : 'refresh-cw'} label={label} size="sm" onClick={primaryClick} />}
+          {enabled && isPaused && <IconButton icon="play" label="Resume scan" size="sm" onClick={onResume} />}
+          {enabled && <IconButton icon="refresh-cw" label={label} size="sm" onClick={onRescan} />}
           <IconButton icon="settings" label="Manage modules" size="sm" onClick={manageModules} />
         </>
       ) : (
         <>
           <ArchitectureModelPicker />
+          {enabled && isPaused && <Button size="sm" variant="ghost" icon="play" onClick={onResume}>Resume scan</Button>}
           {enabled && (
-            <Button size="sm" variant="ghost" icon={isPaused ? 'play' : 'refresh-cw'} loading={isBusy} onClick={primaryClick}>
+            <Button size="sm" variant="ghost" icon="refresh-cw" loading={isBusy} onClick={onRescan}>
               {label}
             </Button>
           )}

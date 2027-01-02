@@ -131,20 +131,24 @@ function StepIcon({ state }: { readonly state: StepState }) {
 }
 
 function StripAction({
-  state,
+  stage2,
   onPause,
   onResume,
   onRescan,
 }: {
-  readonly state: ArchifyStage2Progress['state'] | undefined;
+  readonly stage2: ArchifyStage2Progress | undefined;
   readonly onPause: () => void;
   readonly onResume: () => void;
   readonly onRescan: () => void;
 }) {
-  if (state === 'running') return <Button size="sm" variant="ghost" icon="pause" onClick={onPause}>Pause</Button>;
-  if (state === 'paused') return <Button size="sm" variant="ghost" icon="play" onClick={onResume}>Resume</Button>;
-  if (state === 'error') return <Button size="sm" variant="ghost" icon="refresh-cw" onClick={onRescan}>Retry</Button>;
-  return null;
+  if (stage2?.state === 'running') return <Button size="sm" variant="ghost" icon="pause" onClick={onPause}>Pause</Button>;
+  if (stage2?.state !== 'paused' && stage2?.state !== 'error') return null;
+  return (
+    <>
+      {(stage2.state === 'paused' || stage2.done > 0) && <Button size="sm" variant="ghost" icon="play" onClick={onResume}>Resume</Button>}
+      <Button size="sm" variant="ghost" icon="refresh-cw" onClick={onRescan}>Start fresh</Button>
+    </>
+  );
 }
 
 function isStripVisible(scanning: boolean, stage2: ArchifyStage2Progress | null | undefined): boolean {
@@ -216,7 +220,7 @@ export function ScanProgressStrip({
           </div>
         )}
         {elapsed && <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{elapsed}</span>}
-        <StripAction state={stage2?.state} onPause={onPause} onResume={onResume} onRescan={onRescan} />
+        <StripAction stage2={stage2} onPause={onPause} onResume={onResume} onRescan={onRescan} />
         <IconButton
           icon={expanded ? 'chevron-up' : 'chevron-down'}
           label={expanded ? 'Hide scan steps' : 'Show scan steps'}

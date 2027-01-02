@@ -221,21 +221,30 @@ export class ArchifyStore {
     });
   }
 
-  /** Settles an in-flight Stage-2 run left running when the engine stopped so the owner can explicitly resume it. */
-  recoverInterruptedRun(now: number): boolean {
+  /** How long the run on record had been going when it was last saved. */
+  readRunActiveMs(): number {
+    const row = this.conn.prepare('SELECT max(0, updated_at - started_at) AS ms FROM architecture_stage2_runs WHERE id = 1').get() as
+      { ms: number | null } | undefined;
+    return row?.ms ?? 0;
+  }
+
+  /** Settles an in-flight Stage-2 run left running when the engine stopped so the owner can explicitly resume it.
+   *  It keeps its last save time, so the time the engine was down never counts as time spent reviewing. */
+  recoverInterruptedRun(): boolean {
     const current = this.readRunProgress();
     if (current.state !== 'running') return false;
     const pausedPhases = current.phases && current.phase
       ? { ...current.phases, [current.phase]: { ...current.phases[current.phase], state: 'paused' as const } }
       : current.phases;
-    const row = this.conn.prepare('SELECT commit_sha AS commitSha FROM architecture_stage2_runs WHERE id = 1').get() as { commitSha: string | null } | undefined;
-    this.saveRunProgress(row?.commitSha ?? null, {
+    const row = this.conn.prepare('SELECT commit_sha AS commitSha, updated_at AS updatedAt FROM architecture_stage2_runs WHERE id = 1').get() as
+      { commitSha: string | null; updatedAt: number };
+    this.saveRunProgress(row.commitSha, {
       ...current,
       state: 'paused',
       currentItem: null,
       error: 'The engine restarted while this review was running. Resume to continue.',
       ...(pausedPhases ? { phases: pausedPhases } : {}),
-    }, now);
+    }, row.updatedAt);
     return true;
   }
 

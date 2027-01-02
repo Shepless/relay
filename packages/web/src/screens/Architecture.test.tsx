@@ -631,3 +631,29 @@ test('a follow-up that fails stays in the conversation with the question, the re
   expect(host.textContent).toContain('Engine coordinates delivery workflows.');
   expect(host.textContent).toContain('Storage commits each transition at once.');
 });
+
+test('a paused review offers both Resume and Start fresh, in the progress strip and the header', async () => {
+  const { host, acts } = makeHarness({
+    overview: {
+      ...OVERVIEW_DIAGRAM,
+      stage2: { state: 'paused', runId: 'run-1', phase: 'modules', done: 1, total: 4, error: null },
+    },
+  });
+  await flush();
+
+  const click = async (scope: ParentNode, label: string) => {
+    const found = Array.from(scope.querySelectorAll('button')).find((b) => b.textContent?.trim() === label);
+    expect(found, label).toBeTruthy();
+    await act(async () => { found!.click(); });
+    await flush();
+  };
+  const strip = host.querySelector('[aria-label="Architecture scan progress"]')!;
+  await click(strip, 'Resume');
+  await click(strip, 'Start fresh');
+  expect(acts.map((a) => a.op)).toEqual(['resume_enrich', 'run']);
+
+  const outsideStrip = { querySelectorAll: () => Array.from(host.querySelectorAll('button')).filter((b) => !strip.contains(b)) } as unknown as ParentNode;
+  await click(outsideStrip, 'Resume scan');
+  await click(outsideStrip, 'Start fresh');
+  expect(acts.map((a) => a.op)).toEqual(['resume_enrich', 'run', 'resume_enrich', 'run']);
+});
