@@ -12,12 +12,13 @@ import { messageOf } from '../views/chat-items';
 import { withLease, type LeaseClient } from '../views/session';
 import { primarySource, routeOf, type ChatRoute } from './chat-runner';
 import { buildTranscriptDigest } from './handover-brief';
+import { idleWatch } from './idle-watch';
 import { makeSessionDir } from './runtime-dir';
 import { AccountError } from '../execution/agent-launch';
 import { AcpSession, ForkError, type AcpSessionOptions } from './session';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from './spawn';
 
-/** How long a whole handover may take: its lease, its prompt and its one retry. */
+/** How long a handover's runner may stay silent, once it has its lease, before the handover is ended. */
 export const HANDOVER_TIMEOUT_MS = 120_000;
 
 export interface HandoverForkOptions {
@@ -78,6 +79,8 @@ interface Attempt {
   readonly route: StepSlotConfig;
   readonly runner: RunnerLaunch;
   readonly abort: AbortController;
+  /** Told of the runner's every sign of life, which restarts the idle limit. */
+  readonly onActivity: () => void;
 }
 
 /** How one runner of an attempt is opened: a copy of a conversation (`fork`), else afresh and told `history` first. */
@@ -98,10 +101,6 @@ export async function generateHandover(options: HandoverForkOptions, request: Ha
   const cancel = (): void => abort.abort(new HandoverError('cancelled', 'The handover was cancelled'));
   request.signal?.addEventListener('abort', cancel, { once: true });
   if (request.signal?.aborted) cancel();
-  const timer = setTimeout(
-    () => abort.abort(new HandoverError('timeout', `The handover had no answer within ${HANDOVER_TIMEOUT_MS / 1000} seconds`)),
-    HANDOVER_TIMEOUT_MS,
-  );
   const id = randomUUID();
   try {
     abort.signal.throwIfAborted();
@@ -110,12 +109,18 @@ export async function generateHandover(options: HandoverForkOptions, request: Ha
       conn.prepare(ADD_SESSION).run(id, HELPER, route.runner, route.model, route.effort ?? null, request.sourceSessionId, now(), now());
       conn.changed('sessions', id);
     });
-    const attempt: Attempt = { ...source, id, abort };
-    return await withLease(options.leases, 'chat', id, ({ budget }) => copyOrRetell(options, request, attempt, budget), abort.signal);
+    return await withLease(options.leases, 'chat', id, async ({ budget }) => {
+      const watch = idleWatch(HANDOVER_TIMEOUT_MS, () =>
+        abort.abort(new HandoverError('timeout', `The handover showed no activity for ${HANDOVER_TIMEOUT_MS / 1000} seconds`)));
+      try {
+        return await copyOrRetell(options, request, { ...source, id, abort, onActivity: watch.beat }, budget);
+      } finally {
+        watch.stop();
+      }
+    }, abort.signal);
   } catch (error) {
     throw abort.signal.aborted ? abort.signal.reason : handoverError(error);
   } finally {
-    clearTimeout(timer);
     request.signal?.removeEventListener('abort', cancel);
     conn.transaction(() => {
       if (Number(conn.prepare(CLOSE_SESSION).run(now(), id).changes) > 0) conn.changed('sessions', id);
@@ -217,10 +222,10 @@ function endBehind(acp: AcpSession, sessionId: string, discard?: () => void): Pr
   return acp.shutdown().catch(report).then(discard).catch(report);
 }
 
-function start(options: HandoverForkOptions, { id, route, runner, abort }: Attempt, how: Opening): Promise<AcpSession> {
+function start(options: HandoverForkOptions, { id, route, runner, abort, onActivity }: Attempt, how: Opening): Promise<AcpSession> {
   const { conn, blobs, spawn, now = Date.now } = options;
   return AcpSession.start({
-    conn, blobs, spawn, route, now, cwd: how.cwd, budget: how.budget, resume: null, deferThreadSave: true, permissions: 'none',
+    conn, blobs, spawn, route, now, cwd: how.cwd, budget: how.budget, resume: null, deferThreadSave: true, permissions: 'none', onActivity,
     onToolAttempt: () => abort.abort(new HandoverError('generation_failed', 'The handover tried to use a tool, which it may not')),
     ...(how.fork ? { fork: how.fork } : {}),
     ...(options.runtimeRoot === undefined ? {} : { runtimeRoot: options.runtimeRoot }),

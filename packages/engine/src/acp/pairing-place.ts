@@ -20,16 +20,3 @@ export function pairingIdleLimit(workflows: readonly Workflow[] | undefined): nu
   const build = workflows?.find((each) => each.slug === 'feature')?.steps.find((step) => step.step_name === 'build');
   return effectiveDeadlines(build ? { idleTimeoutMs: build.idle_timeout_ms } : undefined).idleTimeoutMs;
 }
-
-/** A watchdog that calls `onIdle` once `ms` pass with no `beat`; `stop` clears it on every way out of a reply. */
-export function idleWatch(ms: number, onIdle: () => void): { beat(): void; stop(): void } {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let done = false;
-  const beat = (): void => {
-    if (done) return;
-    clearTimeout(timer);
-    timer = setTimeout(() => { done = true; onIdle(); }, ms);
-  };
-  beat();
-  return { beat, stop: () => { done = true; clearTimeout(timer); } };
-}

@@ -2,6 +2,7 @@
 import { ItemPayloads, sweepOrphanBlobs } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
+import { idleWatch } from '../acp/idle-watch';
 import { makeSessionDir, sessionRuntimeRoot } from '../acp/runtime-dir';
 import { AcpSession, whileSession, type AcpSessionOptions } from '../acp/session';
 import { runnerLaunch, secretEnvFor, spawnRunner } from '../acp/spawn';
@@ -20,7 +21,8 @@ type ExplainModelResult =
 
 export type ExplainModelCall = (prompt: string, signal?: AbortSignal) => Promise<ExplainModelResult>;
 
-const EXPLAIN_TIMEOUT_MS = 120_000;
+/** How long the runner may stay silent, once it has its run slot, before the turn is ended. */
+const EXPLAIN_IDLE_TIMEOUT_MS = 120_000;
 export const ARCHITECTURE_MAX_PROMPT_BYTES = 256 * 1024;
 const READ_REPLY = `SELECT id, kind FROM items WHERE session_id = ?
   AND kind IN ('assistant_message', 'agent_message_chunk', 'agent_message') ORDER BY ordinal`;
@@ -110,6 +112,7 @@ async function runSinglePrompt(
   prompt: string,
   now: () => number,
   signal: AbortSignal,
+  onActivity: () => void,
 ): Promise<ExplainModelResult> {
   const runtimeRoot = sessionRuntimeRoot(options.projectDir);
   const cwd = makeSessionDir(runtimeRoot, 'relay-arch-');
@@ -135,6 +138,7 @@ async function runSinglePrompt(
       agentName: AGENT_NAME,
       caller: { role: 'chat', sessionId, dispatchId: null },
       now,
+      onActivity,
       ...(options.onTurnUsage ? { onTurnUsage: options.onTurnUsage } : {}),
       ...(options.onAuthFailed ? { onAuthFailed: options.onAuthFailed } : {}),
     }, combined);
@@ -144,6 +148,8 @@ async function runSinglePrompt(
 
     return await whileSession(session, combined, async () => {
       const reply = await session.prompt(prompt, 'system');
+      // A runner stopped for silence or by the caller may still answer `end_turn`: say why it was stopped, not what it left.
+      signal.throwIfAborted();
       if (reply.state !== 'done' || (reply.stopReason && reply.stopReason !== 'end_turn')) {
         const reason: ExplainModelFailureReason = reply.accountRefused ? 'over_quota' : combined.aborted ? 'aborted' : 'error';
         return { ok: false as const, reason, message: reply.stopReason ?? 'The AI runner failed to finish the turn.' };
@@ -189,16 +195,20 @@ export function createEngineExplainModel(options: EngineExplainModelOptions): Ex
     if (!resolved.ok) return resolved;
 
     const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(), EXPLAIN_TIMEOUT_MS);
     const signal = outerSignal ? AbortSignal.any([outerSignal, timeout.signal]) : timeout.signal;
 
     try {
-      const exec = () => runSinglePrompt(options, resolved, prompt, now, signal);
+      const exec = async () => {
+        const watch = idleWatch(EXPLAIN_IDLE_TIMEOUT_MS, () => timeout.abort());
+        try {
+          return await runSinglePrompt(options, resolved, prompt, now, signal, watch.beat);
+        } finally {
+          watch.stop();
+        }
+      };
       return options.strictLease ? await options.strictLease(exec, signal) : await exec();
     } catch (error) {
       return classifyError(error, outerSignal, timeout.signal.aborted);
-    } finally {
-      clearTimeout(timer);
     }
   };
 }

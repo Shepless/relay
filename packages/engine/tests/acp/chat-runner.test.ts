@@ -21,7 +21,8 @@ import type { LeaseClient } from '../../src/views/session';
 import { externalMcp, type ExternalMcp } from '../../src/acp/external-mcp';
 import type { ResolvedMcpServer } from '@relay-v3/contract';
 import { CAPTURED, mockRunner } from '../_helpers/acp';
-import { BtwRunner } from '../../src/acp/btw-runner';
+import { BTW_TIMEOUT_MS, BtwRunner } from '../../src/acp/btw-runner';
+import { HANDOVER_TIMEOUT_MS } from '../../src/acp/handover-fork';
 import { HandoverRunner } from '../../src/acp/handover-runner';
 import type { RunnerProcess } from '../../src/execution/agent-launch';
 import type { AcpSessionOptions } from '../../src/acp/session';
@@ -1344,12 +1345,12 @@ const BRIEF_TAG = '<handover-brief>';
  * A primary Lead chat with one finished turn and its live runner, and a `HandoverRunner` over the same database. The mock
  * offers no `session/fork`, so the brief is written from saved history; `answer` takes every later prompt.
  */
-async function handingOver(answer: (turn: PromptTurn) => Promise<unknown> = async () => ({ stopReason: 'end_turn' }), brief: () => Promise<unknown> = async () => undefined) {
+async function handingOver(answer: (turn: PromptTurn) => Promise<unknown> = async () => ({ stopReason: 'end_turn' }), brief: (turn: PromptTurn) => Promise<unknown> = async () => undefined) {
   const recordsDir = mkdtempSync(join(tmpdir(), 'relay-handover-records-'));
   made.push({ remove: () => rmSync(recordsDir, { recursive: true, force: true }) });
   const live = runners(async (turn) => {
     if (!turn.text.includes('handed over to a fresh Lead chat')) return answer(turn);
-    await brief();
+    await brief(turn);
     turn.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: HANDOVER_REPLY } });
     return { stopReason: 'end_turn' };
   });
@@ -1477,4 +1478,51 @@ test('a request Lead makes of itself waits for its turn to end, and new owner wo
   release();
   await h.runner.sent(h.lead);
   await expect(h.handover.idle(h.lead)?.done).resolves.toMatchObject({ phase: 'committed' });
+});
+
+/** Streams three thoughts, each most of an idle limit of `ms` after the last: well past it in all. Needs fake timers. */
+async function thinkPast(ms: number, update: PromptTurn['update']): Promise<void> {
+  for (let round = 0; round < 3; round += 1) {
+    await vi.advanceTimersByTimeAsync(ms * 0.75);
+    update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Thinking' } });
+    for (let pass = 0; pass < 20; pass += 1) await new Promise(setImmediate);
+  }
+}
+
+test('a /btw turn outlives the idle limit while its runner streams, and ends only after silence', async () => {
+  let turn: PromptTurn | undefined;
+  const live = runners((asked) => ((turn = asked), new Promise(() => undefined)));
+  const engine = await liveEngine(live.spawn);
+  const btw = new BtwRunner({ conn: engine.conn, blobs: engine.blobs, spawn: live.spawn, cwd: '/project', subscriptions: () => null });
+  made.push({ remove: () => btw.close() });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const side = btw.ask(engine.lead, 'Which task?');
+    const state = () => engine.conn.prepare('SELECT state, stop_reason AS reason FROM turns WHERE session_id = ?').get(side);
+    await until(() => turn !== undefined);
+    await thinkPast(BTW_TIMEOUT_MS, turn!.update);
+    expect(state()).toMatchObject({ state: 'running' });
+    await vi.advanceTimersByTimeAsync(BTW_TIMEOUT_MS);
+    await until(() => live.ended.size === 1);
+    expect(state()).toEqual({ state: 'stopped', reason: 'timed out' });
+  } finally { vi.useRealTimers(); }
+});
+
+test.each(['keeps streaming', 'goes silent'])('a handover is timed out by silence only, for a runner that %s', async (how) => {
+  let turn: PromptTurn | undefined;
+  let release = (): void => undefined;
+  const h = await handingOver(undefined, (asked) => new Promise<void>((resolve) => ((turn = asked), (release = resolve))));
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const attempt = h.handover.start(h.request);
+    await until(() => turn !== undefined);
+    if (how === 'goes silent') {
+      await vi.advanceTimersByTimeAsync(HANDOVER_TIMEOUT_MS);
+      await expect(attempt?.done).resolves.toMatchObject({ phase: 'failed', reason: 'timeout' });
+      return;
+    }
+    await thinkPast(HANDOVER_TIMEOUT_MS, turn!.update);
+    release();
+    await expect(attempt?.done).resolves.toMatchObject({ phase: 'committed' });
+  } finally { vi.useRealTimers(); }
 });

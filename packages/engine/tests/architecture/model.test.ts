@@ -65,6 +65,70 @@ test.each([
   expect(conn.prepare('SELECT state, input_tokens AS input FROM turns').all()).toEqual([{ state: 'done', input: 9 }]);
 });
 
+/** A model whose runner answers its prompt only when told to (or, like some runners, with `end_turn` as it is stopped). */
+function slowModel(strictLease: NonNullable<EngineExplainModelOptions['strictLease']>) {
+  const engine = testEngine();
+  made.push(engine);
+  const turn: { say?: (update: Update) => void; finish?: (() => void) | undefined } = {};
+  const spawn: SpawnRunner = () => {
+    const runner = mockRunner(7101, {
+      notification: () => undefined,
+      request: (method) => {
+        if (method === 'session/new') return { sessionId: 'arch-thread', configOptions: [{ id: 'model', category: 'model' }] };
+        if (method !== 'session/prompt') return {};
+        turn.say = (update) => runner.peer.notify('session/update', { sessionId: 'arch-thread', update });
+        return new Promise((resolve) => (turn.finish = () => resolve({ stopReason: 'end_turn' })));
+      },
+    });
+    const kill = (): boolean => {
+      const { finish } = turn;
+      if (!finish) return runner.child.kill();
+      turn.finish = undefined;
+      finish();
+      setImmediate(() => runner.child.kill());
+      return true;
+    };
+    return { ...runner.child, kill };
+  };
+  const snapshots = () => ({
+    config: { settings: { architectureModel: { runner: 'claude', model: 'opus' } } }, workflows: null, quota: { subscriptions: null },
+  }) as unknown as ReturnType<EngineExplainModelOptions['snapshots']>;
+  const call = createEngineExplainModel({ conn: engine.conn, blobs: engine.blobs, projectDir: engine.dir, snapshots, spawn, strictLease });
+  return { call, turn };
+}
+
+const IDLE_MS = 120_000;
+const flush = async (): Promise<void> => {
+  for (let round = 0; round < 20; round += 1) await new Promise(setImmediate);
+};
+
+test.each(['keeps streaming', 'goes silent'])('arch-idle-timeout: the limit starts with the run slot and measures silence, for a turn that %s', async (how) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    let grant = (): void => undefined;
+    const slot = new Promise<void>((resolve) => (grant = resolve));
+    const { call, turn } = slowModel(async (work) => (await slot, work()));
+    const answer = call('Summarize');
+    await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
+    grant();
+    await vi.waitFor(() => expect(turn.say).toBeDefined());
+    if (how === 'goes silent') {
+      await vi.advanceTimersByTimeAsync(IDLE_MS);
+      await expect(answer).resolves.toEqual({ ok: false, reason: 'timeout', message: 'Architecture AI request timed out.' });
+      return;
+    }
+    for (const text of ['still ', 'at ', 'work']) {
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 0.75);
+      turn.say!(said('agent_message_chunk', text));
+      await flush();
+    }
+    turn.finish!();
+    await expect(answer).resolves.toEqual({ ok: true, text: 'still at work' });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 const SESSIONS = "SELECT parent_session_id AS parent, state, ended_at IS NOT NULL AS ended FROM sessions WHERE agent_name = 'Architecture'";
 
 test('arch-cleans-temp-sessions: a background turn is never listed as a chat, while it starts, runs or after', async () => {

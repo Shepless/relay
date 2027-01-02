@@ -9,6 +9,7 @@ import { activeTurnSummary, handoffSummary } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED, type Ending } from '../views/chat-queue';
 import { withLease, type LeaseClient } from '../views/session';
 import { routeOf, sideQuestionSource } from './chat-runner';
+import { idleWatch } from './idle-watch';
 import { AcpSession, type AcpSessionOptions } from './session';
 import { runnerLaunch, secretEnvFor } from './spawn';
 
@@ -29,7 +30,7 @@ interface BtwRunnerOptions {
   readonly now?: () => number;
 }
 
-/** How long a side question may take, from being asked to its answer, before it is ended. */
+/** How long a side question's runner may stay silent, once it has its lease, before the question is ended. */
 export const BTW_TIMEOUT_MS = 120_000;
 /** At most this many side questions run at once in a project: each holds a runner and a `chat` lease. */
 const BTW_MAX_RUNNING = 2;
@@ -46,7 +47,7 @@ const FRAMING = [
 
 /** A timeout stops the turn (as the owner's stop would), so the runner's exit that follows never rewrites why it ended. */
 const TIMED_OUT: Ending = {
-  state: 'stopped', reason: 'timed out', noticeKind: 'error', text: `This side question had no answer within ${BTW_TIMEOUT_MS / 1000} seconds`,
+  state: 'stopped', reason: 'timed out', noticeKind: 'error', text: `This side question showed no activity for ${BTW_TIMEOUT_MS / 1000} seconds`,
 };
 const STOPPED: Ending = { ...INTERRUPTED, reason: 'stopped' };
 const DRAINED: Ending = { ...INTERRUPTED, reason: 'the engine stopped' };
@@ -113,10 +114,11 @@ export class BtwRunner {
 
   private async run(id: string, turnId: number, route: StepSlotConfig, cwd: string, prompt: string, abort: AbortController): Promise<void> {
     const { signal } = abort;
-    const timer = setTimeout(() => abort.abort(TIMED_OUT), BTW_TIMEOUT_MS);
+    let watch: ReturnType<typeof idleWatch> | undefined;
     try {
       await withLease(this.options.leases, 'chat', id, async () => {
         signal.throwIfAborted();
+        watch = idleWatch(BTW_TIMEOUT_MS, () => abort.abort(TIMED_OUT));
         const { conn, blobs, spawn, readHost } = this.options;
         const context = readHost ? await readCompactContext(conn, readHost) : null;
         signal.throwIfAborted();
@@ -125,7 +127,7 @@ export class BtwRunner {
         const acp = await AcpSession.start({
           conn, blobs, spawn, cwd, route, now: this.now, resume: null, deferThreadSave: true, env: runner.launch.env, permissions: 'read-only',
           dialect: dialectFor(runner.providerKey), agentName: HELPER, command: [runner.launch.command, ...runner.launch.args],
-          caller: { role: 'chat', sessionId: id, dispatchId: null },
+          caller: { role: 'chat', sessionId: id, dispatchId: null }, onActivity: watch.beat,
           ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
           ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),
         }, signal);
@@ -148,7 +150,7 @@ export class BtwRunner {
       // Aborted before its runner was up (waiting on its lease, starting), the turn is ended here; an ended one is left as it is.
       this.queue.end(id, turnId, signal.aborted ? (signal.reason as Ending) : failed(error));
     } finally {
-      clearTimeout(timer);
+      watch?.stop();
       const { conn } = this.options;
       conn.transaction(() => {
         conn.prepare(CLOSE_SESSION).run(this.now(), id);
