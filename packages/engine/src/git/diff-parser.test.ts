@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { addedFile, BudgetSpender, listChanges, oversizedFile, parseDiff, wantsPatch, type DiffBudget } from './diff-parser';
+import { addedFile, BudgetSpender, listChanges, parseDiff, patchPage, textLines, textPage, wantsPatch, type DiffBudget } from './diff-parser';
 
 // Verbatim `git diff --no-ext-diff --no-color -M --unified=3` output (and its `-z` numstat / name-status) of one commit that
 // modifies, deletes, adds (also empty and non-ASCII), renames, edits without a trailing newline, and changes a binary file.
@@ -97,17 +97,41 @@ test('a file over the line or byte budget, and any file past the total budget, k
   expect(files[0]).toMatchObject({ additions: 2, deletions: 1 });
 });
 
-test('an untracked file is shown wholly added, or just present when binary or too big to read', () => {
+const textOf = (content: string, startLine = 1, maxLines = 100) =>
+  textPage([Buffer.from(content)], startLine, { maxLines, maxBytes: 1000 });
+
+test('a file read as text is shown wholly added, kept whole among many only when it fits, and paged when read alone', async () => {
   const spender = new BudgetSpender(ROOMY);
-  expect(addedFile('n.txt', 'a\nb\n', 4, spender)).toMatchObject({
+  expect(addedFile('n.txt', await textOf('a\nb\n'), 1, spender)).toMatchObject({
     status: 'added', additions: 2, truncated: false,
     hunks: [{ header: '@@ -0,0 +1,2 @@', newLines: 2, lines: [{ kind: 'add', newLine: 1, text: 'a' }, { kind: 'add', newLine: 2, text: 'b' }] }],
   });
-  expect(addedFile('one.txt', 'x', 1, spender).hunks[0]?.header).toBe('@@ -0,0 +1 @@');
-  expect(addedFile('e.txt', '', 0, spender)).toMatchObject({ additions: 0, hunks: [] });
-  expect(addedFile('b.bin', null, 9, spender)).toMatchObject({ binary: true, hunks: [] });
-  expect(addedFile('big.txt', 'a\nb\n', 4, new BudgetSpender({ ...ROOMY, maxFileLines: 1 }))).toMatchObject({ additions: 2, truncated: true, truncatedReason: 'file_too_large', hunks: [] });
-  expect(oversizedFile('huge.log')).toMatchObject({ truncated: true, additions: 0, hunks: [] });
+  expect(addedFile('one.txt', await textOf('x'), 1, spender).hunks[0]?.header).toBe('@@ -0,0 +1 @@');
+  expect(addedFile('e.txt', await textOf(''), 1, spender)).toMatchObject({ additions: 0, hunks: [] });
+  expect(addedFile('b.bin', await textOf('a\0b'), 1, spender)).toMatchObject({ binary: true, hunks: [] });
+  expect(addedFile('big.txt', await textOf('a\nb\n', 1, 1), 1, spender)).toMatchObject({ additions: 2, truncated: true, truncatedReason: 'file_too_large', hunks: [] });
+  expect(addedFile('big.txt', await textOf('a\nb\nc', 2, 1), 2, null)).toMatchObject({ additions: 3, truncated: false, nextLine: 3, hunks: [{ lines: [{ newLine: 2, text: 'b' }] }] });
+});
+
+test('lines split across chunks are joined, and a final newline starts no line', async () => {
+  const lines: string[] = [];
+  const bytes = Buffer.from('h\u00e9llo\n\nlast\n');
+  for await (const line of textLines([bytes.subarray(0, 2), bytes.subarray(2, 8), bytes.subarray(8)])) lines.push(line);
+  expect(lines).toEqual(['h\u00e9llo', '', 'last']);
+});
+
+test('a patch is paged by diff line across its hunks, and a page always takes at least one line', () => {
+  const page = (startLine: number, maxLines: number, maxBytes = 1000) => {
+    const collector = patchPage('a.txt', startLine, { maxLines, maxBytes });
+    for (const line of PATCH.split('\n')) if (!collector.push(line)) break;
+    const { hunks, nextLine } = collector.result();
+    return { lines: hunks.flatMap((hunk) => hunk.lines), nextLine };
+  };
+  const all = parsed(ROOMY).files[0]!.hunks.flatMap((hunk) => hunk.lines);
+  expect(page(1, 100)).toEqual({ lines: all, nextLine: undefined });
+  expect(page(1, 2)).toEqual({ lines: all.slice(0, 2), nextLine: 3 });
+  expect(page(3, 100)).toEqual({ lines: all.slice(2), nextLine: undefined });
+  expect(page(2, 100, 1)).toEqual({ lines: all.slice(1, 2), nextLine: 3 });
 });
 
 // Verbatim: a file turned into a symlink (`T`: one name-status entry, two patch blocks) beside a modified file, then a path git

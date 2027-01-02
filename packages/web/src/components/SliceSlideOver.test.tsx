@@ -565,7 +565,7 @@ test('Changes waits for the slice view before diffing, stays read-only on non-ga
   await screen.show(detail({ ...held('owner_requested', 'Changes asked for at the gate') }));
   expect(screen.calls('git.diff')).toEqual([{ target: 'slice', sliceId: SLICE }]);
   const diff = {
-    source: 'worktree', baseCommit: null, headCommit: null, worktree: null, totalFiles: 1, truncatedFiles: false, totalAdditions: 1, totalDeletions: 0, slices: [],
+    source: 'worktree', baseCommit: null, headCommit: null, worktree: null, totalFiles: 1, totalAdditions: 1, totalDeletions: 0, slices: [],
     files: [{
       path: 'src/a.ts', oldPath: null, status: 'modified', binary: false, additions: 1, deletions: 0, truncated: false, truncatedReason: null, slices: [],
       hunks: [{ header: '@@ -1,1 +1,2 @@', oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, lines: [{ kind: 'add', oldLine: null, newLine: 2, text: 'next();' }] }],
@@ -602,7 +602,7 @@ test('the gate card shows the slice\'s Visual QA proof, opening it in the lightb
   window.location.hash = '';
   const screen = await open();
   await screen.show(detail({ ...held('waiting_owner', 'Waiting at the review gate'), attachments: [{ path: 'qa/gate-shot.png', kind: 'screenshot', note: '', source: 'slice' }] }));
-  await screen.answer('git.diff', { source: 'worktree', baseCommit: null, headCommit: null, worktree: { path: '/w/build/1', branch: 'relay/one' }, totalFiles: 0, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0, slices: [], files: [] });
+  await screen.answer('git.diff', { source: 'worktree', baseCommit: null, headCommit: null, worktree: { path: '/w/build/1', branch: 'relay/one' }, totalFiles: 0, totalAdditions: 0, totalDeletions: 0, slices: [], files: [] });
   const gate = card('Ready for your review');
   const fetched = vi.fn(() => new Promise<Response>(() => undefined));
   vi.stubGlobal('fetch', fetched);

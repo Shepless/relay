@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import type { Draft } from './diff-state';
-import { enqueueLeadDiffHandoff, HANDOFF_TTL_MS, pendingDiffComments, setPendingDiffComments } from './lead-handoff';
+import { enqueueLeadDiffHandoff, pendingDiffComments, setPendingDiffComments } from './lead-handoff';
 
 const draft = (id: string): Draft => ({ id, path: 'src/a.ts', side: 'new', from: 84, to: 85, text: 'why?' });
 
@@ -25,12 +25,13 @@ test('a second handoff adds to the chips still waiting, skipping a comment alrea
   expect(pendingDiffComments('p1').map((each) => each.id)).toEqual(['a', 'b']);
 });
 
-test('comments left unsent for more than 15 minutes are dropped, and setting none empties the wait', () => {
+test('comments left unsent are kept however long they wait, and setting none empties the wait', () => {
+  vi.useFakeTimers();
   setPendingDiffComments('p1', [draft('a')]);
-  expect(pendingDiffComments('p1', Date.now() + HANDOFF_TTL_MS - 1_000)).toHaveLength(1);
-  expect(pendingDiffComments('p1', Date.now() + HANDOFF_TTL_MS + 1_000)).toEqual([]);
-  expect(sessionStorage.getItem('relay:lead-diff-handoff:p1')).toBeNull();
-  setPendingDiffComments('p1', [draft('a')]);
+  vi.advanceTimersByTime(24 * 60 * 60_000);
+  expect(pendingDiffComments('p1')).toHaveLength(1);
+  vi.useRealTimers();
   setPendingDiffComments('p1', []);
   expect(pendingDiffComments('p1')).toEqual([]);
+  expect(sessionStorage.getItem('relay:lead-diff-handoff:p1')).toBeNull();
 });

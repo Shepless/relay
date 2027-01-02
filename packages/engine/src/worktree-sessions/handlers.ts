@@ -75,7 +75,7 @@ export function worktreeHandlers(conn: Pick<SqlConnection, 'prepare'>, service: 
         case 'start':
           return startWorkspace(service, input);
         case 'diff':
-          return { op: 'diff', diff: await readPairDiff(places, service.liveWorkspace(input.sessionId), input.path, input.fullFile) };
+          return { op: 'diff', diff: await readPairDiff(places, service.liveWorkspace(input.sessionId), input.path, input.fullFile, input.startLine) };
         case 'handOff': {
           const { sliceId, alreadyHandedOff } = await service.handOff(input.sessionId, {
             ...(input.title === undefined ? {} : { title: input.title }),

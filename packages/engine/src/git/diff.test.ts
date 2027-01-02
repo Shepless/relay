@@ -1,6 +1,6 @@
 import { DIFF_LIMITS, RPC_CATALOG, viewSub, viewPatch, type MilestoneId, type ViewPatch } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open, readlink } from 'node:fs/promises';
 import { platform } from 'node:os';
@@ -11,7 +11,6 @@ import { liveSource } from '../views/source';
 import { gitHandlers } from '../views/git-handlers';
 import { readReleaseDiff, readSliceDiff, readWorkingDiff, type DiffPlaces } from './diff';
 import { commit, sh, tempRepo, testWorktrees } from './fixture';
-import { gitRecords } from './git';
 
 vi.mock('node:child_process', { spy: true });
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -57,11 +56,11 @@ test('a slice in its copy shows committed, uncommitted and untracked work, files
   writeFileSync(join(copy.path, 'big.log'), 'x'.repeat(DIFF_LIMITS.maxSingleFileBytes + 1));
 
   const diff = await readSliceDiff(places, S1);
-  expect(diff).toMatchObject({ source: 'worktree', baseCommit: copy.baseCommit, worktree: { path: copy.path, branch: 'relay/one' }, slices: [], totalFiles: 5, truncatedFiles: false, totalAdditions: 5, totalDeletions: 1 });
+  expect(diff).toMatchObject({ source: 'worktree', baseCommit: copy.baseCommit, worktree: { path: copy.path, branch: 'relay/one' }, slices: [], totalFiles: 5, totalAdditions: 6, totalDeletions: 1 });
   expect(diff.headCommit).toMatch(/^[0-9a-f]{40}$/);
   expect(diff.files.map(({ path, status, binary, truncatedReason, additions }) => [path, status, binary, truncatedReason, additions])).toEqual([
     ['a.txt', 'added', false, null, 2], ['shared.txt', 'modified', false, null, 1],
-    ['big.log', 'added', false, 'file_too_large', 0], ['blob.bin', 'added', true, null, 0], ['new.txt', 'added', false, null, 2],
+    ['big.log', 'added', false, 'file_too_large', 1], ['blob.bin', 'added', true, null, 0], ['new.txt', 'added', false, null, 2],
   ]);
   expect(diff.files.find((file) => file.path === 'new.txt')?.hunks[0]?.lines.map((line) => line.text)).toEqual(['x', 'y']);
 
@@ -112,7 +111,7 @@ test('full-file reads isolate staged rename destinations and preserve edits or p
   });
 });
 
-test('full-file context is restricted to tracked text and bounded by bytes and lines', async () => {
+test('full-file context is restricted to tracked text and paged by bytes and lines', async () => {
   const { repo, places, conn } = project();
   const base = commit(repo, {
     'binary': 'a\0b', 'big': 'x'.repeat(DIFF_LIMITS.maxSingleFileBytes + 1),
@@ -128,9 +127,8 @@ test('full-file context is restricted to tracked text and bounded by bytes and l
   expect(await view('shared.txt')).toMatchObject(context);
   expect(await view('private')).toMatchObject({ files: [] });
   expect(await view('binary')).toMatchObject({ files: [{ binary: true, hunks: [] }] });
-  for (const path of ['big', 'many']) expect(await view(path)).toMatchObject({ files: [{ truncated: true, hunks: [] }] });
-  writeFileSync(join(repo, 'shared.txt'), 'x'.repeat(DIFF_LIMITS.maxSingleFileBytes + 1));
-  expect(await view('shared.txt')).toMatchObject({ files: [{ truncated: true, hunks: [] }] });
+  expect(await view('big')).toMatchObject({ files: [{ truncated: false, hunks: [{ lines: { length: 1 } }] }] });
+  expect(await view('many')).toMatchObject({ files: [{ truncated: false, nextLine: DIFF_LIMITS.maxSingleFileLines + 1 }] });
   expect(await readSliceDiff(places, S2, 'shared.txt', true)).toMatchObject(context);
 });
 
@@ -280,7 +278,6 @@ test('the project diff combines index, disk and non-ignored new files, with opti
   writeFileSync(join(repo, 'ignored'), 'skip');
   writeFileSync(join(repo, '*'), 'literal\n');
   const dirty = RPC_CATALOG['git.diff'].output.parse(await readWorkingDiff(places, undefined, true));
-  expect(dirty.truncatedPaths).toBe(false);
   expect(dirty.paths?.slice().sort()).toEqual(['*', '.gitignore', 'gone', 'shared.txt', 'staged']);
   expect(dirty.files.map(({ path, status }) => [path, status])).toEqual([
     ['gone', 'deleted'], ['shared.txt', 'modified'], ['staged', 'added'], ['*', 'added'],
@@ -341,54 +338,48 @@ test('project paths cannot traverse or follow a link outside the repository', as
   }
 });
 
-test('project paths and recent history are capped independently of the file filter', async () => {
+test('every changed file and project path is listed past 200 and 2,000, with counts, and only the first 200 carry hunks', async () => {
   const { places, repo } = project();
   for (let i = 0; i < 15; i++) sh(repo, 'commit', '--allow-empty', '-qm', String(i));
-  for (let i = 0; i < 2000; i++) writeFileSync(join(repo, String(i)), '');
-  const diff = await readWorkingDiff(places, 'shared.txt', true);
-  expect(diff.paths).toHaveLength(2000);
-  expect(diff.truncatedPaths).toBe(true);
-  expect(diff.commits?.map(({ subject }) => subject)).toEqual(Array.from({ length: 15 }, (_, i) => String(14 - i)));
+  writeFileSync(join(repo, 'shared.txt'), 'changed\n');
+  for (let i = 0; i < 2001; i++) writeFileSync(join(repo, `new-${i}`), 'added\n');
+  const result = await readWorkingDiff(places, undefined, true);
+  expect(result).toMatchObject({ totalFiles: 2002, totalAdditions: 2002, totalDeletions: 3 });
+  expect(result.files).toHaveLength(2002);
+  expect(result.paths).toHaveLength(2002);
+  expect(result.commits?.map(({ subject }) => subject)).toEqual(Array.from({ length: 15 }, (_, i) => String(14 - i)));
 
-  // The same names as tracked records would exceed 64 MiB with this format.
   sh(repo, 'add', '-A');
-  const prefix = 'x'.repeat(35_000);
-  const args = ['ls-files', '-z', `--format=${prefix}%(path)`];
-  expect(await gitRecords(repo, args, places.signal, 2)).toEqual({ records: [`${prefix}0`, `${prefix}1`], count: 2 });
+  const staged = await readWorkingDiff(places);
+  expect(staged.files).toHaveLength(2002);
+  expect(staged.files.filter((file) => file.hunks.length > 0)).toHaveLength(DIFF_LIMITS.maxFiles);
+  expect(staged.files.at(-1)).toMatchObject({ path: 'shared.txt', additions: 1, deletions: 3, truncated: true, truncatedReason: 'diff_budget_exceeded' });
+  expect(await readWorkingDiff(places, 'shared.txt')).toMatchObject({ totalFiles: 1, files: [{ truncated: false, hunks: [{ lines: { length: 4 } }] }] });
 });
 
-test('an unfiltered working diff counts untracked output past the Git buffer limit and returns both bounded lists', async () => {
-  const { places, repo } = project();
-  writeFileSync(join(repo, 'shared.txt'), 'changed\n');
-  const untracked = DIFF_LIMITS.maxPaths + 1;
-  for (let i = 0; i < untracked; i++) writeFileSync(join(repo, `new-${i}`), 'added\n');
-
-  // Replay Git's actual bytes to exceed 64 MiB without creating hundreds of thousands of files.
-  const listingArgs = ['ls-files', '--others', '--exclude-standard', '-z', '--'];
-  const listing = execFileSync('git', listingArgs, { cwd: repo });
-  const repeats = Math.floor((64 * 1024 * 1024) / listing.length) + 1;
-  const replay = `
-    const { Readable } = require('node:stream');
-    const listing = Buffer.from(process.argv[1], 'base64');
-    Readable.from((function* () {
-      for (let i = 0; i < Number(process.argv[2]); i++) yield listing;
-    })()).pipe(process.stdout);
-  `;
-  const childProcess = await vi.importActual<typeof import('node:child_process')>('node:child_process');
-  await vi.mocked(spawn).withImplementation((command, args, options) => {
-    if (command === 'git' && args?.slice(-listingArgs.length).every((arg, i) => arg === listingArgs[i])) {
-      return childProcess.spawn(process.execPath, ['-e', replay, listing.toString('base64'), String(repeats)], options);
+test('a file past 512 KiB or 4,000 lines is read in pages, whether committed, untracked or unchanged', async () => {
+  const { repo, places } = project();
+  const total = DIFF_LIMITS.maxSingleFileLines + 5;
+  const lines = (word: string) => Array.from({ length: total }, (_, at) => `${word} ${at + 1}`).join('\n');
+  commit(repo, { 'kept.txt': `${lines('kept')}\n`, 'edited.txt': `${lines('old')}\n`, 'wide.txt': `${'x'.repeat(DIFF_LIMITS.maxSingleFileBytes)}\ny\n` });
+  writeFileSync(join(repo, 'edited.txt'), `${lines('new')}\n`);
+  writeFileSync(join(repo, 'fresh.txt'), `${lines('fresh')}\n`);
+  const diff = gitHandlers(places)['git.diff'];
+  const read = async (path: string, fullFile: boolean, startLine?: number) =>
+    (await diff({ target: 'working', path, fullFile, ...(startLine === undefined ? {} : { startLine }) })).files[0]!;
+  for (const [path, fullFile, rows] of [['edited.txt', false, total * 2], ['edited.txt', true, total * 2], ['fresh.txt', false, total], ['kept.txt', true, total]] as const) {
+    const seen: string[] = [];
+    let next: number | undefined = 1;
+    while (next !== undefined) {
+      const page: Awaited<ReturnType<typeof read>> = await read(path, fullFile, next);
+      seen.push(...page.hunks.flatMap((hunk) => hunk.lines.map((line) => line.text)));
+      expect(page.truncated).toBe(false);
+      next = page.nextLine;
     }
-    return childProcess.spawn(command, args, options);
-  }, async () => {
-    const result = await readWorkingDiff(places, undefined, true);
-    expect(result).toMatchObject({
-      totalFiles: 1 + untracked * repeats, totalAdditions: DIFF_LIMITS.maxFiles, totalDeletions: 3,
-      truncatedFiles: true, truncatedPaths: true,
-    });
-    expect(result.files).toHaveLength(DIFF_LIMITS.maxFiles);
-    expect(result.paths).toHaveLength(DIFF_LIMITS.maxPaths);
-  });
+    expect([path, seen.length, new Set(seen).size]).toEqual([path, rows, rows]);
+  }
+  expect(await read('wide.txt', true)).toMatchObject({ nextLine: 2, hunks: [{ lines: { length: 1 } }] });
+  expect(await read('wide.txt', true, 2)).toMatchObject({ hunks: [{ lines: [{ text: 'y', newLine: 2 }] }] });
 });
 
 test('Source shares reads per target, skips identical payloads and releases the last subscriber', async () => {
@@ -451,7 +442,7 @@ test('retrying a failed Source with another subscriber still attached refreshes 
   await Promise.all(reads);
   expect(reads).toHaveLength(1);
   expect(sent.map(patch => [patch.subId, patch.rev])).toEqual([['one', 1], ['two', 1]]);
-  for (const patch of sent) expect(patch.view.value).toMatchObject({ source: 'none' });
+  for (const patch of sent) expect(patch.view.value).toMatchObject({ source: 'none', readError: expect.any(String) });
 
   renameSync(parked, repo);
   const firstRetryCall = vi.mocked(spawn).mock.calls.length;
@@ -485,7 +476,7 @@ test('Source snapshots of a slice list the live builds, also when reading that s
   await Promise.all(reads);
   const builds = [{ sliceId: S1, title: 'One', code: 'M1/01', branch: 'relay/one' }];
   expect(sent.find(patch => patch.subId === 'built')?.view.value).toMatchObject({ source: 'worktree', worktrees: builds });
-  expect(sent.find(patch => patch.subId === 'gone')?.view.value).toMatchObject({ source: 'none', worktrees: builds });
+  expect(sent.find(patch => patch.subId === 'gone')?.view.value).toMatchObject({ source: 'none', worktrees: builds, readError: expect.stringContaining('no longer available') });
 });
 
 test('a milestone worktree is listed, read with its tree, cumulative changes and commits, served to the source view, and gone once removed', async () => {

@@ -47,7 +47,7 @@ export function LiveSource({ projectId, children, ...cache }: SourceCache & Rend
   </SourceSubscription>;
 }
 
-export type LiveSourceValue = SourceValue & { failure?: RpcFailure };
+export type LiveSourceValue = SourceValue & { failure?: unknown };
 type Render = { children: (source: LiveSourceValue) => ReactNode };
 type SourceSubscriptionProps = SourceCache & Render & Omit<SourceValue, 'source' | 'loadFullFile' | 'cachedWorktree'>
   & { onLists: (lists: Lists) => void };
@@ -56,6 +56,11 @@ type SourceSubscriptionProps = SourceCache & Render & Omit<SourceValue, 'source'
 function viewTarget(pick: SourcePick) {
   if (pick.target === 'slice') return { sliceId: pick.sliceId };
   return pick.target === 'milestone' ? { milestoneId: pick.milestoneId } : {};
+}
+
+/** Why there are no files to show: the subscription failed, or the snapshot says its read did. */
+function failureOf(entry: { readonly status: string; readonly failure?: RpcFailure }, snapshot: Diff | undefined): unknown {
+  return entry.failure ?? (snapshot?.readError === undefined ? undefined : new Error(snapshot.readError));
 }
 
 function SourceSubscription({ cached, remember, onLists, children, ...props }: SourceSubscriptionProps) {
@@ -80,5 +85,6 @@ function SourceSubscription({ cached, remember, onLists, children, ...props }: S
   const loadFullFile = useLoadFullFile(projectId, target);
   const fallback = primary ? cached : undefined;
   const source = entry.status === 'loading' ? fallback ?? 'loading' : ready ?? 'error';
-  return children({ ...props, target, cachedWorktree: cached?.worktree, loadFullFile, source, ...(entry.status === 'error' && { failure: entry.failure }) });
+  const failure = failureOf(entry, value);
+  return children({ ...props, target, cachedWorktree: cached?.worktree, loadFullFile, source, failure });
 }

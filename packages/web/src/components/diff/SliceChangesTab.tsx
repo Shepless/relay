@@ -7,7 +7,7 @@ import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
 import { ChangedFilesList } from './ChangedFilesList';
 import { SourceDiffSheet, useLoadFullFile, type DiffRef } from './SourceDiffSheet';
-import { extend, formatDrafts, useDrafts, useFullFiles, type Composer, type Diff, type DiffFileData, type Drafts, type Side } from './diff-state';
+import { extend, formatDrafts, useDrafts, useFullFiles, useViewed, type Composer, type Diff, type DiffFileData, type Drafts, type Side } from './diff-state';
 import type { ThreadControls } from './LineThread';
 import { enqueueLeadDiffHandoff } from './lead-handoff';
 import { LookClosely, NO_LOOKS, type Focus, type LookItem } from './LookClosely';
@@ -147,8 +147,10 @@ function Changes({ projectId, diffRef, diff, review, busy, looks, attachments, o
     held.current = answering;
   }, [answering, clear]);
   const full = useFullFiles(diff);
-  const load = useCallback(async (path: string): Promise<DiffFileData> => {
-    const file = (await socket.call('git.diff', { ...diffRef, path }, projectId)).files[0];
+  const { viewed, onViewed } = useViewed(diff);
+  const open = useCallback((path: string) => { onViewed(path); select(path); }, [onViewed]);
+  const load = useCallback(async (path: string, startLine?: number): Promise<DiffFileData> => {
+    const file = (await socket.call('git.diff', { ...diffRef, path, ...(startLine === undefined ? {} : { startLine }) }, projectId)).files[0];
     if (file === undefined) throw new Error('The file is no longer in the diff.');
     return file;
   }, [socket, diffRef, projectId]);
@@ -165,16 +167,16 @@ function Changes({ projectId, diffRef, diff, review, busy, looks, attachments, o
   const onLine = useCallback((path: string, side: Side, n: number) => setComposer((now) => pickLine(now, path, side, n)), []);
   const footer = review === null ? null : (
     <ReviewFooter review={review} count={drafts.length} composing={composer !== null} busy={busy}
+      unviewed={diff.files.filter((file) => !viewed.has(file.path)).length}
       onRequest={() => void send(false, formatDrafts(drafts))} onApprove={() => void send(true, '')}
       onDiscard={clear} onSendToLead={() => { enqueueLeadDiffHandoff(projectId, drafts); clear(); }} />
   );
   return (
     <>
-      {diff.truncatedFiles && <p className="text-xs text-muted-foreground">{`Showing ${diff.files.length} of ${diff.totalFiles} files.`}</p>}
       {diff.worktree !== null && <div className="flex justify-end"><PreviewSliceButton projectId={projectId} worktree={diff.worktree} /></div>}
       <QaProofStrip projectId={projectId} attachments={attachments} />
       <LookClosely items={looks} open={looking} onToggle={() => setLooking((now) => !now)} onJump={(item) => setFocus({ path: item.file, line: item.line })} />
-      <ChangedFilesList files={full.files} onOpen={select} focus={focus}
+      <ChangedFilesList files={full.files} onOpen={open} onViewed={onViewed} focus={focus}
         review={{ full, load, controls, onLine, looks: looking ? looks : NO_LOOKS }} />
       <ExitPresence value={selected || null}>{(path) => <SourceDiffSheet key={path} path={path} loadFullFile={loadFullFile}
         projectId={null} onClose={() => select(undefined)} />}</ExitPresence>

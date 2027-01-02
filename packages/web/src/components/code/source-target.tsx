@@ -98,8 +98,3 @@ export function RecentCommits({ commits }: { commits: Diff['commits'] }) {
     </ul>
   );
 }
-
-export function ListLimit({ diff, files }: { diff: Diff; files: boolean }) {
-  if (!(files ? diff.truncatedPaths : diff.truncatedFiles)) return null;
-  return <p className="text-muted-foreground">List truncated. Showing the first {files ? diff.paths?.length : diff.files.length} files.</p>;
-}

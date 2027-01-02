@@ -10,7 +10,7 @@ import { ResizableSidePane } from '../relay/Templates';
 import { describeSurface } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { ChangedFilesList } from '../diff/ChangedFilesList';
-import type { Diff } from '../diff/diff-state';
+import { useFullFiles, type Diff, type DiffFileData } from '../diff/diff-state';
 import { OwnerSurface } from '../relay/OwnerSurface';
 import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
@@ -36,7 +36,13 @@ export function useWorkspaceDiff(projectId: string, sessionId: SessionId, signal
     if (again.current) { again.current = false; void read(); }
   }, [socket, projectId, sessionId]);
   useEffect(() => { if (enabled) void read(); }, [read, signal, enabled]);
-  return { ...state, retry: read };
+  const load = useCallback(async (path: string, startLine?: number): Promise<DiffFileData> => {
+    const answer = await socket.call('git.workspace', { op: 'diff', sessionId, path, ...(startLine === undefined ? {} : { startLine }) }, projectId);
+    const file = answer.op === 'diff' ? answer.diff.files[0] : undefined;
+    if (file === undefined) throw new Error('The file is no longer in the diff.');
+    return file;
+  }, [socket, projectId, sessionId]);
+  return { ...state, retry: read, load };
 }
 
 type WorkspaceDiff = ReturnType<typeof useWorkspaceDiff>;
@@ -46,9 +52,14 @@ const DIFF_NOTE: Readonly<Record<Workspace['state'], string>> = {
   working: 'Updating as the agent works.', handed_to_lead: 'Locked while Lead inspects it.', handed_off: 'Sent for review', discarded: '',
 };
 
+function PairFiles({ diff, load }: { readonly diff: Diff; readonly load: WorkspaceDiff['load'] }) {
+  const full = useFullFiles(diff);
+  return <ChangedFilesList files={full.files} review={{ full, load }} />;
+}
+
 /** What changed since main, updating as the agent works; a handed-off workspace shows what was sent. */
 function PairDiff({ changes, state }: { readonly changes: WorkspaceDiff; readonly state: Workspace['state'] }) {
-  const { diff, error, retry } = changes;
+  const { diff, error, retry, load } = changes;
   if (diff === null) {
     return error === null ? (
       <div role="status" aria-label="Loading changes" aria-busy="true" className="flex flex-col gap-2 p-4">
@@ -63,7 +74,7 @@ function PairDiff({ changes, state }: { readonly changes: WorkspaceDiff; readonl
     <div className="flex min-w-0 flex-col gap-2 p-3">
       <p role="status" className="small text-muted-foreground">{DIFF_NOTE[state]}</p>
       {error !== null && <OwnerSurface variant="inline" prefix="Couldn’t read the changes" surface={error} onRetry={retry} />}
-      <ChangedFilesList files={diff.files} />
+      <PairFiles diff={diff} load={load} />
     </div>
   );
 }

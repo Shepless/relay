@@ -51,6 +51,7 @@ export function workspaceTools(procedures: Procedures, show: (caller: ToolCaller
         return procedures['git.workspace']({
           op: 'diff', sessionId: idOf(args, 'sessionId', 'session'),
           ...(path === undefined ? {} : { path }), ...(args.fullFile === undefined ? {} : { fullFile: args.fullFile === true }),
+          ...(typeof args.startLine === 'number' ? { startLine: args.startLine } : {}),
         });
       },
     },

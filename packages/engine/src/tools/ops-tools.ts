@@ -89,23 +89,23 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
   const efficiency = projectHandlers(conn, now, places.blobs);
 
   const diffOf = (args: Parameters<ToolHandler>[0]) => {
-    const { sliceId, releaseId, milestoneId, path, includeTree, fullFile } = args;
+    const { sliceId, releaseId, milestoneId, path, includeTree, fullFile, startLine } = args;
     const schema = RPC_CATALOG['git.diff'].input;
     if (milestoneId !== undefined && args.target !== 'milestone') throw new Error('milestoneId needs target milestone');
     // A named target reads a checkout: the working tree, or a milestone's.
     if (args.target !== undefined) {
       if (sliceId !== undefined || releaseId !== undefined) throw new Error('A target diff cannot take sliceId or releaseId');
-      return places.procedures['git.diff'](schema.parse({ target: args.target, ...(milestoneId === undefined ? {} : { milestoneId }), path, includeTree, fullFile }));
+      return places.procedures['git.diff'](schema.parse({ target: args.target, ...(milestoneId === undefined ? {} : { milestoneId }), path, includeTree, fullFile, startLine }));
     }
     if (includeTree !== undefined) throw new Error('includeTree needs a target');
     if (releaseId === undefined && sliceId === undefined) throw new Error('includeDiff needs a sliceId');
     const target = releaseId === undefined ? { target: 'slice', sliceId, fullFile } : { target: 'release', releaseId, fullFile };
-    return places.procedures['git.diff'](schema.parse({ ...target, path }));
+    return places.procedures['git.diff'](schema.parse({ ...target, path, startLine }));
   };
 
   /** Whether the call asks for a diff rather than a status. */
   const asksDiff = (args: Parameters<ToolHandler>[0]) =>
-    [args.target, args.milestoneId, args.includeTree, args.fullFile, args.releaseId].some((value) => value !== undefined) || args.includeDiff === true;
+    [args.target, args.milestoneId, args.includeTree, args.fullFile, args.startLine, args.releaseId].some((value) => value !== undefined) || args.includeDiff === true;
 
   const gitStatus: ToolHandler = async (args) => {
     const sliceId = optionalId(args, 'sliceId', 'slice');

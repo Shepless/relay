@@ -578,7 +578,7 @@ const PLAN: readonly Plan[] = [
     tool: 'workspace',
     calls: () => [
       ...acts('list', {}), ...acts('start', { sessionId: CHAT, milestoneId: M1, sliceId: S1 }, { title: 'Map', prompt: 'Try a map view' }),
-      ...acts('diff', { sessionId: CHAT }, { sessionId: CHAT, path: 'a.ts', fullFile: true }),
+      ...acts('diff', { sessionId: CHAT }, { sessionId: CHAT, path: 'a.ts', fullFile: true, startLine: 1 }),
       ...acts('hand_off', { sessionId: CHAT, title: 'Pair work', intent: 'Finish the pairing', mode: 'review' }), ...acts('discard', { sessionId: CHAT }),
     ],
     proves: (_, parity) => {
@@ -895,7 +895,7 @@ const PLAN: readonly Plan[] = [
     ]),
   },
   { tool: 'project', calls: one({ action: 'remove', work: 'later', data: 'keep' }) },
-  { tool: 'git_status', calls: () => [{}, { target: 'working', includeTree: true, fullFile: true, path: 'a.ts' }, { target: 'milestone', milestoneId: M1, includeTree: true, fullFile: true, path: 'a.ts' }, { sliceId: S1, includeDiff: true, fullFile: true, path: 'a.ts' }, { releaseId: 'rel-1', fullFile: true, path: 'a.ts' }], proves: ([git]) => expect(git).toMatchObject({ branch: 'main', hasCommit: true, stashes: [expect.stringMatching(/^stash@\{0\}/)] }) },
+  { tool: 'git_status', calls: () => [{}, { target: 'working', includeTree: true, fullFile: true, path: 'a.ts', startLine: 1 }, { target: 'milestone', milestoneId: M1, includeTree: true, fullFile: true, path: 'a.ts', startLine: 1 }, { sliceId: S1, includeDiff: true, fullFile: true, path: 'a.ts', startLine: 1 }, { releaseId: 'rel-1', fullFile: true, path: 'a.ts', startLine: 1 }], proves: ([git]) => expect(git).toMatchObject({ branch: 'main', hasCommit: true, stashes: [expect.stringMatching(/^stash@\{0\}/)] }) },
   {
     tool: 'relay_health',
     calls: () => [{}, { refreshProbe: true }],

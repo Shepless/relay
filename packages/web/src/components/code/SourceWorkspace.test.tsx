@@ -20,7 +20,7 @@ const file: DiffFileData = {
 };
 const clean: Diff = {
   source: 'worktree', baseCommit: null, headCommit: null, worktree: { path: '/repo', branch: 'main' },
-  totalFiles: 0, totalAdditions: 0, totalDeletions: 0, truncatedFiles: false, slices: [], files: [], commits: [],
+  totalFiles: 0, totalAdditions: 0, totalDeletions: 0, slices: [], files: [], commits: [],
   paths: ['web/src/file.ts', 'docs/notes.md'],
 };
 const dirty: Diff = { ...clean, totalFiles: 1, totalAdditions: 1, totalDeletions: 1, files: [file] };

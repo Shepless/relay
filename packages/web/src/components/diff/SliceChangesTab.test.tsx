@@ -24,7 +24,7 @@ const HUNK = {
   ],
 } as const;
 const diffOf = (files: DiffFileData[]): Diff => ({
-  source: 'worktree', baseCommit: null, headCommit: null, worktree: null, totalFiles: files.length, truncatedFiles: false, totalAdditions: 142, totalDeletions: 38, slices: [], files,
+  source: 'worktree', baseCommit: null, headCommit: null, worktree: null, totalFiles: files.length, totalAdditions: 142, totalDeletions: 38, slices: [], files,
 });
 const READY = diffOf([file({ hunks: [HUNK] }), file({ path: 'logo.png', binary: true, hunks: [] }), file({ path: 'big.ts', truncated: true, truncatedReason: 'file_too_large' })]);
 afterEach(() => { unmountPages(); sessionStorage.clear(); setPendingDiffComments('p1', []); window.location.hash = ''; vi.unstubAllGlobals(); });
@@ -124,10 +124,10 @@ test('compact slice rows open inline and keep their place across a full-file pop
 });
 test('a full read started on an older revision that settles after a newer revision loaded one is dropped', async () => {
   const screen = mount({ review: 'lead' });
-  click('Load full file'); // big.ts, on READY
+  click('Load diff'); // big.ts, on READY
   const cut = (path: string) => file({ path, truncated: true, truncatedReason: 'file_too_large' });
   screen.rerender({ diff: diffOf([cut('big.ts'), cut('huge.ts')]) });
-  act(() => Array.from(document.querySelectorAll<HTMLButtonElement>('section[aria-label="huge.ts"] button')).find((each) => each.textContent === 'Load full file')?.click());
+  act(() => Array.from(document.querySelectorAll<HTMLButtonElement>('section[aria-label="huge.ts"] button')).find((each) => each.textContent === 'Load diff')?.click());
   const whole = (path: string, text: string) => diffOf([file({ path, hunks: [{ ...HUNK, lines: [{ kind: 'add', oldLine: null, newLine: 1, text }] }] })]);
   await screen.answer(whole('huge.ts', 'fresh();'), 1);
   expect(text()).toContain('fresh();');
@@ -139,7 +139,7 @@ test('files show their stats, a binary file is not drawn, and a cut file is read
   const screen = mount({ review: 'lead' });
   expect(text()).toContain('too large to show in the overview');
   expect(button('Send to Lead (0)').disabled).toBe(true); // finished, nothing held: comments can only go to Lead
-  click('Load full file');
+  click('Load diff');
   expect(screen.calls()).toEqual([{ target: 'slice', sliceId: SLICE, path: 'big.ts' }]);
   await screen.answer(diffOf([file({ path: 'big.ts', hunks: [{ ...HUNK, lines: [{ kind: 'add', oldLine: null, newLine: 1, text: 'whole();' }] }] })]));
   screen.rerender({ diff: diffOf([file({ path: 'big.ts', truncated: true, truncatedReason: 'file_too_large' })]) });
@@ -299,6 +299,26 @@ test('release mode loads the release diff, opens SourceDiffSheet, comments on li
   expect(window.location.hash).toBe('#/p/p1/lead');
   expect(pendingDiffComments('p1').map((chip) => [chip.path, chip.from, chip.text])).toEqual([['src/a.ts', 84, 'Why here?']]);
   expect(sessionStorage.getItem('relay:diff-drafts:release:rel-1')).toBeNull();
+});
+
+test('Approve counts the files not yet opened, and a long file loads its next lines into the same hunk', async () => {
+  const line = (newLine: number, text: string) => ({ ...HUNK, lines: [{ kind: 'add' as const, oldLine: null, newLine, text }] });
+  const screen = mount({ folded: true, diff: diffOf([file({ hunks: [line(1, 'one();')], nextLine: 2 }), file({ path: 'src/b.ts', hunks: [HUNK] }), file({ path: 'big.ts', truncated: true, truncatedReason: 'diff_budget_exceeded' })]) });
+  expect(text()).toContain('3 files not yet viewed');
+  click('modified src/a.ts');
+  click('modified big.ts'); // nothing of it shows until it is loaded
+  expect(text()).toContain('2 files not yet viewed');
+  click('Load more lines');
+  expect(screen.calls()).toEqual([{ target: 'slice', sliceId: SLICE, path: 'src/a.ts', startLine: 2 }]);
+  await screen.answer(diffOf([file({ hunks: [line(2, 'two();')] })]));
+  expect(text()).toContain('one();');
+  expect(text()).toContain('two();');
+  expect(document.querySelectorAll('section[aria-label="src/a.ts"] .wrap-anywhere.bg-secondary')).toHaveLength(1);
+  expect(text()).not.toContain('Load more lines');
+  click('modified src/b.ts');
+  click('Load diff');
+  await screen.answer(diffOf([file({ path: 'big.ts', hunks: [HUNK] })]));
+  expect(text()).not.toContain('not yet viewed');
 });
 
 test('a failed refresh keeps the changes shown, with the error and a retry above them', () => {

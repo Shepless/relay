@@ -20,7 +20,7 @@ interface CodeFileViewerProps {
   checkout: string | null;
   /** The latest Source snapshot: a new one reads the file again. */
   revision: Diff;
-  loadFullFile: (path: string) => Promise<DiffFileData | undefined>;
+  loadFullFile: (path: string, startLine?: number) => Promise<DiffFileData | undefined>;
   phone: boolean;
 }
 
@@ -50,7 +50,7 @@ function FileActions({ projectId, path, line, checkout, phone }: Pick<CodeFileVi
 
 /** One file of a checkout, full height: raw or as a diff, with its path to copy or to hand to Lead. Key it by path and line. */
 export function CodeFileViewer({ path, line, projectId, preview, checkout, revision, loadFullFile, phone }: CodeFileViewerProps) {
-  const { loaded, fallback } = useDiffFile(path, loadFullFile, revision);
+  const { loaded, fallback, loadMore } = useDiffFile(path, loadFullFile, revision);
   const [mode, setMode] = useState(line === undefined ? 'diff' : 'raw');
   const changed = loaded !== null && hasChanges(loaded);
   const comparable = changed && loaded.status !== 'added' && loaded.status !== 'deleted';
@@ -72,7 +72,7 @@ export function CodeFileViewer({ path, line, projectId, preview, checkout, revis
         <p className="m-0 pl-6 text-xs wrap-anywhere text-muted-foreground">{split > 0 ? path.slice(0, split - 1) : 'Project root'}</p>
       </header>
       <div className="min-h-0 flex-1">
-        {shown ? <ChangedFilesList files={[shown]} line={line} projectId={preview ? projectId : null} />
+        {shown ? <ChangedFilesList files={[shown]} line={line} projectId={preview ? projectId : null} loadMore={loadMore} />
           : fallback}
       </div>
     </div>

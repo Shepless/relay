@@ -51,8 +51,6 @@ export function ChangeBadge({ status }: { readonly status: DiffFileData['status'
 /** The element id of a line a reviewer callout points at. */
 export const lineId = (fileId: string, line: number | null | undefined): string => `${fileId}-L${line}`;
 
-const REASON = { file_too_large: 'This file is too large to show in the overview.', diff_budget_exceeded: 'The overview ran out of room before this file.' } as const;
-
 interface HunksProps {
   /** The element id the file's reviewer callout anchors hang from. */
   readonly id: string;
@@ -131,8 +129,8 @@ export function Hunks({ syntax, id, file, controls, compact = false, onLine, loo
   );
 }
 
-/** A cut file: why it is cut, and a button that reads it alone (once; the larger bounds may still cut it). */
-export function Truncated({ file, loaded, load }: { readonly file: DiffFileData; readonly loaded: boolean; readonly load: () => Promise<void> }) {
+/** A button that reads more of a file: its diff when it was left out, else the next page of lines. A failed read says why. */
+export function LoadLines({ note, label, load }: { readonly note: string; readonly label: string; readonly load: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<RenderedSurface | null>(null);
   const read = () => {
@@ -142,12 +140,17 @@ export function Truncated({ file, loaded, load }: { readonly file: DiffFileData;
   };
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-hairline px-3 py-2 text-xs text-muted-foreground">
-      <span className="flex-1">{loaded ? 'Even read alone, this file is too large to show in full.' : REASON[file.truncatedReason ?? 'file_too_large']}</span>
+      <span className="flex-1">{note}</span>
       {error !== null && <OwnerSurface variant="inline" surface={error} />}
-      {!loaded && <Button size="sm" loading={busy} onClick={read}>Load full file</Button>}
+      <Button size="sm" loading={busy} onClick={read}>{label}</Button>
     </div>
   );
 }
+
+/** Why a file's diff is left out of a list of many. */
+export const LEFT_OUT = {
+  file_too_large: 'This file is too large to show in the overview.', diff_budget_exceeded: 'The overview ran out of room before this file.',
+} as const;
 
 /** Whether this file's own drafts and composer are unchanged. */
 export function sameControls(path: string, prevControls: ThreadControls | null, nextControls: ThreadControls | null): boolean {

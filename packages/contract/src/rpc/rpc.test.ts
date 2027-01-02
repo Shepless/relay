@@ -361,7 +361,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     name: 'git.diff',
     input: { target: 'slice', sliceId: SLICE, path: 'src/a.ts' },
     output: {
-      source: 'worktree', baseCommit: 'abc', headCommit: null, worktree: { path: '/w/build/1', branch: 'relay/one' }, totalFiles: 1, truncatedFiles: false,
+      source: 'worktree', baseCommit: 'abc', headCommit: null, worktree: { path: '/w/build/1', branch: 'relay/one' }, totalFiles: 1,
       totalAdditions: 1, totalDeletions: 0, slices: [],
       files: [{
         path: 'src/a.ts', oldPath: null, status: 'added', binary: false, additions: 1, deletions: 0, truncated: false, truncatedReason: null, slices: [{ sliceId: SLICE, code: '01', title: 'One' }],
@@ -564,7 +564,7 @@ test('git.diff accepts a milestone target and lists milestone worktrees, and the
   expect(input.parse(request)).toEqual(request);
   expect(() => input.parse({ target: 'milestone' })).toThrow(SchemaError);
   const answer = {
-    source: 'worktree', baseCommit: 'abc', headCommit: 'def', worktree: null, totalFiles: 0, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0, slices: [], files: [],
+    source: 'worktree', baseCommit: 'abc', headCommit: 'def', worktree: null, totalFiles: 0, totalAdditions: 0, totalDeletions: 0, slices: [], files: [],
     milestoneWorktrees: [{ milestoneId, code: 'M3', title: 'Engine', branch: 'relay/milestone-M3' }],
   };
   expect(output.parse(answer)).toEqual(answer);

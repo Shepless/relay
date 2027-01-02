@@ -74,7 +74,9 @@ export function liveSource(
             const value = await read().catch((error: unknown) => {
               failed = true;
               if (!stop.signal.aborted) console.error('relay-engine: reading Source failed', error);
-              return { ...emptyDiff('none', null, null), ...liveTargets(conn) };
+              // Says why, so that a failed read is never taken for a checkout without changes.
+              const readError = error instanceof Error ? error.message : String(error);
+              return { ...emptyDiff('none', null, null), ...liveTargets(conn), readError };
             });
             if (!stop.signal.aborted && !isDeepStrictEqual(previous, value)) {
               previous = value;

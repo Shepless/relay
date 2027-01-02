@@ -171,6 +171,147 @@ function blocksByPath(patch: string): Map<string, string[]> {
 const fileOf = (change: Change, hunks: DiffHunk[], reason: DiffFile['truncatedReason']): DiffFile =>
   ({ ...change, truncated: reason !== null, truncatedReason: reason, slices: [], hunks: reason === null ? hunks : [] });
 
+const hasLines = (change: Change): boolean => !change.binary && change.additions + change.deletions > 0;
+
+/** A file listed without asking git for its patch: it carries no hunks, and says so when it has lines to show. */
+export const unpatchedFile = (change: Change): DiffFile => fileOf(change, [], hasLines(change) ? 'diff_budget_exceeded' : null);
+
+/** Part of one file's diff: its hunks, and the line the next page starts at when more follow. */
+export interface Page {
+  readonly hunks: DiffHunk[];
+  readonly nextLine?: number;
+}
+
+/** How much one page holds; it always holds at least one line. */
+export interface PageSize {
+  readonly maxLines: number;
+  readonly maxBytes: number;
+}
+
+export const pagedFile = (change: Change, { hunks, nextLine }: Page): DiffFile =>
+  ({ ...fileOf(change, hunks, null), ...(nextLine === undefined ? {} : { nextLine }) });
+
+/** Keeps the lines from `startLine` on that fit one page. */
+function pageFill(startLine: number, size: PageSize) {
+  let row = 0;
+  let taken = 0;
+  let bytes = 0;
+  let nextLine: number | undefined;
+  return {
+    /** Counts one line, and says whether it belongs to this page. */
+    take(text: string): boolean {
+      row += 1;
+      if (row < startLine || nextLine !== undefined) return false;
+      const length = Buffer.byteLength(text) + 1;
+      if (taken > 0 && (taken >= size.maxLines || bytes + length > size.maxBytes)) {
+        nextLine = row;
+        return false;
+      }
+      taken += 1;
+      bytes += length;
+      return true;
+    },
+    get total() { return row; },
+    get bytes() { return bytes; },
+    get nextLine() { return nextLine; },
+  };
+}
+
+/**
+ * One page of `path`'s hunks, from a patch fed line by line, so that a patch of any size costs one page of memory. Lines are
+ * numbered from 1 across the file's hunks; `push` answers false once the page is full and the rest need not be read.
+ */
+export function patchPage(path: string, startLine: number, size: PageSize) {
+  const fill = pageFill(startLine, size);
+  const hunks: OpenHunk[] = [];
+  let open: OpenHunk | undefined;
+  let from: string | null = null;
+  let to: string | null = null;
+  let oldLine = 0;
+  let newLine = 0;
+  const header = (text: string): void => {
+    if (text.startsWith('diff --git ')) [open, from, to] = [undefined, null, null];
+    else if (open === undefined && text.startsWith('--- ')) from = headerPath(text.slice(4), 'a/');
+    else if (open === undefined && text.startsWith('+++ ')) to = headerPath(text.slice(4), 'b/');
+  };
+  const keep = (hunk: OpenHunk, kind: DiffLine['kind'], text: string): void => {
+    if (fill.take(text)) {
+      if (hunks[hunks.length - 1] !== hunk) hunks.push(hunk);
+      hunk.lines.push({ kind, oldLine: kind === 'add' ? null : oldLine, newLine: kind === 'del' ? null : newLine, text: text.slice(1) });
+    }
+    if (kind !== 'add') oldLine += 1;
+    if (kind !== 'del') newLine += 1;
+  };
+  return {
+    push(text: string): boolean {
+      const start = HUNK.exec(text);
+      if (start) {
+        open = hunkAt(start, text);
+        [oldLine, newLine] = [open.oldStart, open.newStart];
+        return true;
+      }
+      const kind = MARKER[text[0] ?? ''];
+      // No `diff --git` line carries a marker, so one always reaches `header`.
+      if (kind === undefined || open === undefined) {
+        header(text);
+        return true;
+      }
+      if ((to ?? from) === path) keep(open, kind, text);
+      return fill.nextLine === undefined;
+    },
+    result: (): Page => ({ hunks, ...(fill.nextLine === undefined ? {} : { nextLine: fill.nextLine }) }),
+  };
+}
+
+/** The lines of a byte stream, without their newlines; a final newline ends the last line rather than starting another. */
+export async function* textLines(chunks: AsyncIterable<Buffer> | Iterable<Buffer>): AsyncGenerator<string> {
+  let tail: Buffer[] = [];
+  for await (const chunk of chunks) {
+    let start = 0;
+    for (let end = chunk.indexOf(10); end >= 0; end = chunk.indexOf(10, start)) {
+      const last = chunk.subarray(start, end);
+      yield (tail.length === 0 ? last : Buffer.concat([...tail, last])).toString('utf8');
+      tail = [];
+      start = end + 1;
+    }
+    if (start < chunk.length) tail.push(Buffer.from(chunk.subarray(start)));
+  }
+  if (tail.length > 0) yield Buffer.concat(tail).toString('utf8');
+}
+
+/** A file is told binary by a NUL in its first bytes, as git does. */
+const BINARY_SAMPLE = 8192;
+
+/** A whole file's lines: how many it has, the page of them from `startLine`, and no content for a binary file. */
+export interface TextPage {
+  readonly binary: boolean;
+  readonly total: number;
+  readonly bytes: number;
+  readonly lines: readonly string[];
+  readonly nextLine?: number;
+}
+
+export async function textPage(chunks: AsyncIterable<Buffer> | Iterable<Buffer>, startLine: number, size: PageSize): Promise<TextPage> {
+  const fill = pageFill(startLine, size);
+  const lines: string[] = [];
+  let binary = false;
+  // Told before lines are split, so that a large binary file without newlines is never held whole.
+  async function* sampled() {
+    let seen = 0;
+    for await (const chunk of chunks) {
+      if (seen < BINARY_SAMPLE && chunk.subarray(0, BINARY_SAMPLE - seen).includes(0)) {
+        binary = true;
+        return;
+      }
+      seen += chunk.length;
+      yield chunk;
+    }
+  }
+  for await (const line of textLines(sampled())) if (fill.take(line)) lines.push(line);
+  if (binary) return { binary, total: 0, bytes: 0, lines: [] };
+  return { binary, total: fill.total, bytes: fill.bytes, lines, ...(fill.nextLine === undefined ? {} : { nextLine: fill.nextLine }) };
+}
+
 /** Every file of one `git diff` range, from its `--numstat -z` and `--name-status -z`, in git's order, with the range's totals. */
 export function listChanges(output: { numstat: string; nameStatus: string }): { changes: Change[]; additions: number; deletions: number } {
   const changes = readChanges(output.nameStatus, readNumstat(output.numstat));
@@ -205,20 +346,18 @@ export function parseDiff(changes: readonly Change[], patch: string, spender: Bu
   });
 }
 
-/** A file git does not track yet, shown as wholly added; `content` is null for a binary file, and `size` the bytes it holds. */
-export function addedFile(path: string, content: string | null, size: number, spender: BudgetSpender): DiffFile {
-  const change: Change = { path, oldPath: null, status: 'added', additions: 0, deletions: 0, binary: content === null };
-  if (content === null) return fileOf(change, [], null);
-  const lines = content === '' ? [] : content.replace(/\n$/, '').split('\n');
-  const counted = { ...change, additions: lines.length };
-  const reason = spender.admit(size, lines.length);
-  if (reason !== null) return fileOf(counted, [], reason);
-  const hunks: DiffHunk[] = lines.length === 0 ? [] : [{
-    header: `@@ -0,0 +1${lines.length === 1 ? '' : `,${lines.length}`} @@`, oldStart: 0, oldLines: 0, newStart: 1, newLines: lines.length,
-    lines: lines.map((text, at) => ({ kind: 'add', oldLine: null, newLine: at + 1, text })),
+/**
+ * A file read as text (one git does not track yet, or an unchanged one), shown as wholly added. Among many files (`spender`
+ * given) it keeps its hunks only when it fits whole; read alone, it answers the page asked for.
+ */
+export function addedFile(path: string, text: TextPage, startLine: number, spender: BudgetSpender | null): DiffFile {
+  const change: Change = { path, oldPath: null, status: 'added', additions: text.total, deletions: 0, binary: text.binary };
+  if (text.binary) return fileOf(change, [], null);
+  const reason = spender === null ? null : text.nextLine === undefined ? spender.admit(text.bytes, text.total) : 'file_too_large';
+  const hunks: DiffHunk[] = text.lines.length === 0 ? [] : [{
+    header: `@@ -0,0 +1${text.total === 1 ? '' : `,${text.total}`} @@`, oldStart: 0, oldLines: 0, newStart: 1, newLines: text.total,
+    lines: text.lines.map((line, at) => ({ kind: 'add', oldLine: null, newLine: startLine + at, text: line })),
   }];
-  return fileOf(counted, hunks, reason);
+  if (reason !== null) return fileOf(change, [], reason);
+  return pagedFile(change, { hunks, ...(text.nextLine === undefined ? {} : { nextLine: text.nextLine }) });
 }
-
-/** A file too big to read at all: only that it is there. */
-export const oversizedFile = (path: string): DiffFile => fileOf({ path, oldPath: null, status: 'added', additions: 0, deletions: 0, binary: false }, [], 'file_too_large');

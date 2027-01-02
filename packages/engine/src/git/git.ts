@@ -342,8 +342,8 @@ export function gitRecords(cwd: string, args: readonly string[], signal: AbortSi
 }
 
 // Async iteration keeps Git backpressured while a consumer commits a page.
-async function* offlineStream(cwd: string, args: string[], signal: AbortSignal, input = '') {
-  const { argv, env } = await gitCommand(cwd, args, true);
+async function* offlineStream(cwd: string, args: readonly string[], signal: AbortSignal, input = '', offline = true) {
+  const { argv, env } = await gitCommand(cwd, args, offline);
   signal.throwIfAborted();
   const deadline = progressDeadline(30_000, GIT_READ_CEILING_MS);
   const stop = AbortSignal.any([signal, deadline.signal]);
@@ -377,6 +377,10 @@ async function* offlineStream(cwd: string, args: string[], signal: AbortSignal, 
     await closed;
   }
 }
+
+/** A command's output in chunks, for a reader that holds only part of it and may stop early. */
+export const streamGit = (cwd: string, args: readonly string[], signal: AbortSignal): AsyncIterable<Buffer> =>
+  offlineStream(cwd, args, signal, '', false);
 
 /** Whether a blob is binary, streamed so that its size never matters to memory. */
 export async function gitBlobHasNul(cwd: string, oid: string, signal: AbortSignal): Promise<boolean> {

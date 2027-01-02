@@ -23,7 +23,7 @@ afterEach(() => {
 const SESSION = '00000000-0000-4000-8000-000000000201' as SessionId;
 const SLICE = '00000000-0000-4000-8000-000000000301' as SliceId;
 const workspace = (over: object = {}) => ({ sessionId: SESSION, title: 'A friendlier sign-in page', state: 'working', branch: `pair/${SESSION}`, milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, lockedForLeadAt: null, discardedAt: null, ...over });
-const DIFF = { op: 'diff', diff: { source: 'worktree', baseCommit: 'a1', headCommit: 'b2', files: [], totalFiles: 3, truncatedFiles: false, totalAdditions: 16, totalDeletions: 6, slices: [], worktree: { path: '/w/pair', branch: null } } };
+const DIFF = { op: 'diff', diff: { source: 'worktree', baseCommit: 'a1', headCommit: 'b2', files: [], totalFiles: 3, totalAdditions: 16, totalDeletions: 6, slices: [], worktree: { path: '/w/pair', branch: null } } };
 const TURN = { runner: 'claude', model: 'opus', effort: null, startedAt: 1, endedAt: null, activeMs: 0, waitMs: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, contextUsed: null, contextSize: null, telemetryQuality: null, replacedKind: null, supersedesTurnId: null };
 const ASKED = { id: 1, ordinal: 1, turnId: 1, at: 1, streaming: false, kind: 'user_message', text: 'Make sign-in friendlier', source: 'owner', attachments: [] };
 // a message waiting for a chat slot comes only in `queued`: the engine streams no turn for it until it has items

@@ -16,7 +16,7 @@ import { PageHeader } from '../relay/Shell';
 import { SourceTree } from '../SourceTree';
 import { CodeFileViewer } from './CodeFileViewer';
 import { LiveSource, type LiveSourceValue as SourceValue } from './LiveSource';
-import { ListLimit, primaryBranch, RecentCommits, targetId, targetLabel, TargetMenu } from './source-target';
+import { primaryBranch, RecentCommits, targetId, targetLabel, TargetMenu } from './source-target';
 
 interface SourceWorkspaceProps {
   projectId: string;
@@ -216,7 +216,6 @@ function FileLists({ diff, folder, sliceOnly, selected, onOpen }: FileListsProps
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-3 text-[13px] tabular-nums">
         {view === 'commits' ? <RecentCommits commits={diff.commits} /> : <>
-          <ListLimit diff={diff} files={view === 'files' && !!diff.paths} />
           {view === 'changes' ? <ChangeRows files={diff.files} selected={selected} onOpen={onOpen} /> : <>
             {sliceOnly && <p className="text-muted-foreground">Only changed files are available for this slice.</p>}
             <FileTree paths={paths} changes={byPath} filter={filter} onClear={() => setFilter('')} selected={selected} onOpen={onOpen} />

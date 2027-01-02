@@ -5,6 +5,18 @@ export type Diff = RpcOutput<'git.diff'>;
 export type DiffFileData = Diff['files'][number];
 export type DiffLineData = DiffFileData['hunks'][number]['lines'][number];
 
+/** `file` with the next page of its lines: a hunk the page break cut is joined again. */
+export function appendPage(file: DiffFileData, page: DiffFileData): DiffFileData {
+  const hunks = [...file.hunks];
+  for (const hunk of page.hunks) {
+    const last = hunks[hunks.length - 1];
+    if (last?.header === hunk.header) hunks[hunks.length - 1] = { ...last, lines: [...last.lines, ...hunk.lines] };
+    else hunks.push(hunk);
+  }
+  const { nextLine: _read, ...whole } = file;
+  return { ...whole, hunks, ...(page.nextLine === undefined ? {} : { nextLine: page.nextLine }) };
+}
+
 /** Which numbering a comment is anchored to: removed lines only have an old number, everything else a new one. */
 export type Side = 'old' | 'new';
 
@@ -63,13 +75,12 @@ export function formatDrafts(drafts: readonly Draft[]): string {
 }
 
 /**
- * The files read whole with `Load full file`, held by the screen that owns the diff so the inline list and the full-screen
+ * The files read one at a time with `Load diff`, held by the screen that owns the diff so the inline list and the full-screen
  * modal show and search the same lines. A new diff revision drops them: they were read against the old one.
  */
 export interface FullFiles {
-  /** The diff's files, each replaced by its full read once loaded. */
+  /** The diff's files, each replaced by its own read once loaded. */
   readonly files: readonly DiffFileData[];
-  readonly loaded: ReadonlySet<string>;
   readonly onLoaded: (file: DiffFileData) => void;
 }
 
@@ -84,8 +95,21 @@ export function useFullFiles(diff: Diff): FullFiles {
     setState((now) => ({ basis: diff, byPath: { ...(now.basis === diff ? now.byPath : {}), [file.path]: file } }));
   }, [diff]);
   const files = useMemo(() => (byPath === null ? diff.files : diff.files.map((file) => byPath[file.path] ?? file)), [diff.files, byPath]);
-  const loaded = useMemo<ReadonlySet<string>>(() => new Set(Object.keys(byPath ?? {})), [byPath]);
-  return { files, loaded, onLoaded };
+  return { files, onLoaded };
+}
+
+/** The files opened in each diff read, so that a switch of tab keeps them and a new revision starts over. */
+const viewedBy = new WeakMap<Diff, ReadonlySet<string>>();
+
+export function useViewed(diff: Diff) {
+  const [, bump] = useState(0);
+  const onViewed = useCallback((path: string) => {
+    const now = viewedBy.get(diff);
+    if (now?.has(path)) return;
+    viewedBy.set(diff, new Set(now).add(path));
+    bump((n) => n + 1);
+  }, [diff]);
+  return { viewed: viewedBy.get(diff) ?? new Set<string>(), onViewed };
 }
 
 const storageKey = (scope: string): string => `relay:diff-drafts:${scope}`;
