@@ -299,7 +299,7 @@ test('every package test file is type-checked by exactly one of the Node and Web
   const matchers = ['node', 'web'].map((kind) =>
     JSON.parse(readFileSync(new URL(`tsconfig.test.${kind}.json`, root), 'utf8')).include.map(globRegex));
   const tests = readdirSync(new URL('packages/', root), { recursive: true })
-    .filter((file) => /^[a-z]+\/src\/.*\.test\.tsx?$/.test(file));
+    .filter((file) => /^[a-z]+\/(?:src|tests)\/.*\.test\.tsx?$/.test(file));
   assert.ok(tests.length > 100);
   for (const file of tests) {
     const owners = matchers.filter((patterns) => patterns.some((re) => re.test(`packages/${file}`)));
