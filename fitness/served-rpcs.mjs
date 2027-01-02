@@ -1,14 +1,14 @@
-// node --test relay-v3/fitness/: every RPC in `RPC_CATALOG` and every view a `ViewSub` can name has a runtime handler in the
+// Run by `fitness/gates.test.mjs`, in its process so the package programs are shared: every RPC in `RPC_CATALOG` and every view a `ViewSub` can name has a runtime handler in the
 // server or the engine, so a procedure or view nobody serves (a phantom the web app would call into the void) cannot return.
 // What is served is read, through TypeScript's type checker, from where each process actually registers its handlers: the
 // server's `Multiplexer` (`packages/server/src/main.ts`) and the engine's `EngineSession` and `ViewHub`
 // (`packages/engine/src/views/session.ts`, given its pipeline procedures in `packages/engine/src/main.ts`).
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
-import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import ts from 'typescript';
+import { packageProgram } from './programs.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -26,15 +26,6 @@ async function loadContract() {
     logLevel: 'silent',
   });
   return import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`);
-}
-
-/** A type-checked program over one package's `tsconfig.json`, as `fitness/gates.test.mjs` builds it. */
-function packageProgram(pkg) {
-  const tsconfigPath = join(ROOT, 'packages', pkg, 'tsconfig.json');
-  const config = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
-  if (config.error) throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, '\n'));
-  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, dirname(tsconfigPath));
-  return ts.createProgram({ rootNames: parsed.fileNames, options: { ...parsed.options, composite: false, rootDir: undefined, noEmit: true } });
 }
 
 /** Reads the handler keys an expression registers, following the code (spreads, calls, variables) to its object literals. */
@@ -196,7 +187,7 @@ function engineServed() {
   };
 }
 
-test('every RPC in the catalog and every view a subscription can name is served by the server or the engine', async () => {
+export async function assertEveryRpcAndViewServed() {
   const { RPC_CATALOG, viewSub } = await loadContract();
   const server = serverServed();
   const engine = engineServed();
@@ -218,4 +209,4 @@ test('every RPC in the catalog and every view a subscription can name is served 
 
   assert.deepEqual(catalog.filter((rpc) => !rpcs.has(rpc)), [], 'RPCs nothing serves');
   assert.deepEqual(subscribable.filter((view) => !views.has(view)), [], 'views nothing serves');
-});
+}

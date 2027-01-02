@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import ts from 'typescript';
 import { boundaryViolations, importCycleFiles } from './boundaries.mjs';
+import { packageProgram } from './programs.mjs';
+import { assertEveryRpcAndViewServed } from './served-rpcs.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURES = join(ROOT, 'fitness', 'fixtures');
@@ -155,37 +157,6 @@ function isSliceType(type, checker, seen = new Set()) {
   return hasSliceId && (hasState || hasHold || checker.getPropertyOfType(type, 'nextRetryAt') !== undefined);
 }
 
-const packagePrograms = new Map();
-
-/** Creates a type-checked TypeScript program for a package, optionally overlaying in-memory fixture files. */
-function createPackageProgram(tsconfigPath, virtualFiles = new Map(), oldProgram) {
-  if (virtualFiles.size === 0 && !oldProgram && packagePrograms.has(tsconfigPath)) {
-    return packagePrograms.get(tsconfigPath);
-  }
-  const config = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
-  if (config.error) throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, '\n'));
-  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, dirname(tsconfigPath));
-  const options = { ...parsed.options, composite: false, rootDir: undefined, noEmit: true };
-  const host = ts.createCompilerHost(options);
-  const origFileExists = host.fileExists.bind(host);
-  const origReadFile = host.readFile.bind(host);
-  const origGetSourceFile = host.getSourceFile.bind(host);
-  host.fileExists = (file) => virtualFiles.has(file) || origFileExists(file);
-  host.readFile = (file) => virtualFiles.get(file) ?? origReadFile(file);
-  host.getSourceFile = (file, version, ...rest) => {
-    const content = virtualFiles.get(file);
-    return content !== undefined ? ts.createSourceFile(file, content, version, true) : origGetSourceFile(file, version, ...rest);
-  };
-  const program = ts.createProgram({
-    rootNames: virtualFiles.size > 0 ? [...virtualFiles.keys()] : parsed.fileNames,
-    options,
-    host,
-    oldProgram,
-  });
-  if (virtualFiles.size === 0 && !oldProgram) packagePrograms.set(tsconfigPath, program);
-  return program;
-}
-
 /** Asserts that a virtual fixture file compiles with zero syntax or semantic diagnostics. */
 function assertNoDiagnostics(program, fileName) {
   const sf = program.getSourceFile(fileName);
@@ -328,7 +299,7 @@ test('agent-scope keeps shared components from opening or drafting to Primary Le
     "const agent = { kind: 'agent' } as const;",
     "socket.call('chat.open', agent, projectId);",
   ].join('\n');
-  const program = createPackageProgram(join(ROOT, 'packages', 'web', 'tsconfig.json'), new Map([[file, code]]));
+  const program = packageProgram('web', new Map([[file, code]]));
   assertNoDiagnostics(program, file);
   assert.deepEqual(boundaryViolations(rel, code, program), ['4:agent-scope', '6:agent-scope']);
 });
@@ -425,7 +396,7 @@ test('only structured surfaces may be forwarded as an error, however the control
     '  </>;',
     '}',
   ].join('\n');
-  const program = createPackageProgram(join(ROOT, 'packages', 'web', 'tsconfig.json'), new Map([[file, code]]));
+  const program = packageProgram('web', new Map([[file, code]]));
   assertNoDiagnostics(program, file);
   assert.deepEqual(boundaryViolations(rel, code, program), [9, 20, 21, 22, 23, 24, 29].map((line) => `${line}:web-raw-surface`));
 });
@@ -450,18 +421,18 @@ test('engine messages keep log paths and standard error out of visible text', ()
 });
 
 test('every package source file keeps the boundary rules', () => {
-  const web = createPackageProgram(join(ROOT, 'packages', 'web', 'tsconfig.json'));
+  const web = packageProgram('web');
   const found = [...repoSources].flatMap(([path, code]) => boundaryViolations(path, code, web).map((v) => `${path}:${v}`));
   assert.deepEqual(found, []);
 });
 
 test('TS-AST status gate allows zero slice .state/.hold/.nextRetryAt accesses in web and non-mapper engine views', () => {
-  const webProgram = createPackageProgram(join(ROOT, 'packages', 'web', 'tsconfig.json'));
+  const webProgram = packageProgram('web');
   const webFiles = webProgram.getRootFileNames().filter((f) => relative(ROOT, f).replaceAll('\\', '/').startsWith('packages/web/src/'));
   assert.ok(webFiles.length > 0, 'expected web source files');
   assert.deepEqual(findSliceStatusViolations(webProgram, webFiles), []);
 
-  const engineProgram = createPackageProgram(join(ROOT, 'packages', 'engine', 'tsconfig.json'));
+  const engineProgram = packageProgram('engine');
   const viewFiles = engineProgram.getRootFileNames().filter((f) => {
     const rel = relative(ROOT, f).replaceAll('\\', '/');
     return rel.startsWith('packages/engine/src/views/') && !ENGINE_VIEW_MAPPERS.has(rel);
@@ -471,11 +442,6 @@ test('TS-AST status gate allows zero slice .state/.hold/.nextRetryAt accesses in
 });
 
 test('TS-AST status gate flags negative slice fixtures and permits positive non-slice and sliceStatusOf fixtures', () => {
-  const webTsconfig = join(ROOT, 'packages', 'web', 'tsconfig.json');
-  const engineTsconfig = join(ROOT, 'packages', 'engine', 'tsconfig.json');
-  const baseWebProgram = createPackageProgram(webTsconfig);
-  const baseEngineProgram = createPackageProgram(engineTsconfig);
-
   const webFixture = join(ROOT, 'packages', 'web', 'src', '__status-gate-fixture__.ts');
   const negativeCode = [
     "import type { RpcOutput } from '@relay-v3/contract';",
@@ -493,7 +459,7 @@ test('TS-AST status gate flags negative slice fixtures and permits positive non-
     // the two states the syntax guard leaves to this gate
     "export const shared = (slice: Slice) => [slice.state === 'released', slice.state !== 'queued'];",
   ].join('\n');
-  const negProgram = createPackageProgram(webTsconfig, new Map([[webFixture, negativeCode]]), baseWebProgram);
+  const negProgram = packageProgram('web', new Map([[webFixture, negativeCode]]));
   assertNoDiagnostics(negProgram, webFixture);
   assert.deepEqual(findSliceStatusViolations(negProgram, [webFixture]), [
     'packages/web/src/__status-gate-fixture__.ts:5 .state',
@@ -513,12 +479,12 @@ test('TS-AST status gate flags negative slice fixtures and permits positive non-
     "  return [release.state !== 'released', chat.state === 'running', item.state === 'open', sliceStatusOf(slice)];",
     '}',
   ].join('\n');
-  const posProgram = createPackageProgram(webTsconfig, new Map([[webFixture, positiveCode]]), baseWebProgram);
+  const posProgram = packageProgram('web', new Map([[webFixture, positiveCode]]));
   assertNoDiagnostics(posProgram, webFixture);
   assert.deepEqual(findSliceStatusViolations(posProgram, [webFixture]), []);
 
   const engineFixture = join(ROOT, 'packages', 'engine', 'src', 'views', '__status-gate-fixture__.ts');
-  const engineNegProgram = createPackageProgram(engineTsconfig, new Map([[engineFixture, negativeCode]]), baseEngineProgram);
+  const engineNegProgram = packageProgram('engine', new Map([[engineFixture, negativeCode]]));
   assertNoDiagnostics(engineNegProgram, engineFixture);
   assert.deepEqual(findSliceStatusViolations(engineNegProgram, [engineFixture]), [
     'packages/engine/src/views/__status-gate-fixture__.ts:5 .state',
@@ -529,3 +495,5 @@ test('TS-AST status gate flags negative slice fixtures and permits positive non-
     'packages/engine/src/views/__status-gate-fixture__.ts:13 .state',
   ]);
 });
+
+test('every RPC in the catalog and every view a subscription can name is served by the server or the engine', assertEveryRpcAndViewServed);
