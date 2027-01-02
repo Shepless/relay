@@ -12,6 +12,8 @@ export default defineConfig({
   oxc: { jsx: { runtime: 'automatic' } },
   test: {
     environment: 'node',
+    // One directory of pre-migrated database templates per run, shared by every test worker.
+    globalSetup: ['./scripts/vitest-db-template.mjs'],
     // Heavy Git and SQLite tests overrun Vitest's 5 s / 10 s defaults on macOS or a loaded host.
     testTimeout: 15_000,
     hookTimeout: 20_000,

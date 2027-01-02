@@ -1,6 +1,7 @@
 // Test-only: never imported by a program.
 import type { DatabaseSync } from 'node:sqlite';
-import { GLOBAL_MIGRATIONS, GlobalStore, migrate, openDatabase, type SqlConnection } from '../index';
+import { openFromTemplate } from '../core/test-template';
+import { GLOBAL_MIGRATIONS, GlobalStore, migrate, openDatabase, PROJECT_MIGRATIONS, type SqlConnection } from '../index';
 import type { Migration } from '../migrations/runner';
 
 /** A `(table, entityId)` a store announced for the change bus. */
@@ -30,8 +31,14 @@ export function plainConnection(db: DatabaseSync, announced: Announced[] = []): 
   };
 }
 
-/** An in-memory `global.db`, migrated through `migrations` (all of them unless given). */
+/**
+ * An in-memory `global.db`, migrated through `migrations` (all of them unless given). A complete list comes from the
+ * shared template; any other list, as a migration test gives, is replayed step by step.
+ */
 export function migratedGlobalDb(migrations: readonly Migration[] = GLOBAL_MIGRATIONS): DatabaseSync {
+  const complete = migrations === GLOBAL_MIGRATIONS || migrations === PROJECT_MIGRATIONS;
+  const cloned = complete ? openFromTemplate(':memory:', migrations, Date.now) : null;
+  if (cloned) return cloned.db;
   const db = openDatabase(':memory:');
   migrate(plainConnection(db), migrations);
   return db;
