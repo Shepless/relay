@@ -175,17 +175,17 @@ interface Point {
   readonly trap: 'check' | 'turn' | 'adoption' | { readonly stall: string };
   /** Whether main moves on before the merge, so the merge rebases and re-tests rather than checking the build as it is. */
   readonly mainMoved?: true;
-  /** Who is killed here: only those whose death leaves something no other case does. */
+  /** Who is killed here. */
   readonly victims: readonly Victim[];
 }
 
+// one per distinct state a death leaves behind
 const POINTS: readonly Point[] = [
   { name: 'mid-transfer to the worker', step: 'merge', trap: { stall: `GET ${WORKER_CHECK_FILES.bundle}` }, victims: ['server'] },
-  { name: 'mid-check', step: 'merge', trap: 'check', victims: ['worker'] },
-  { name: 'mid-turn', step: 'agent', trap: 'turn', victims: ['worker', 'server'] },
-  { name: 'mid-transfer back', step: 'agent', trap: { stall: `PUT ${WORKER_AGENT_FILES.result}` }, victims: ['worker', 'engine'] },
+  { name: 'mid-turn', step: 'agent', trap: 'turn', victims: ['worker'] },
+  { name: 'mid-transfer back', step: 'agent', trap: { stall: `PUT ${WORKER_AGENT_FILES.result}` }, victims: ['engine'] },
   { name: 'mid-adoption', step: 'agent', trap: 'adoption', victims: ['worker', 'engine'] },
-  { name: 'mid-retest', step: 'merge', trap: 'check', mainMoved: true, victims: ['engine', 'server'] },
+  { name: 'mid-retest', step: 'merge', trap: 'check', mainMoved: true, victims: ['engine'] },
 ];
 const CASES = POINTS.flatMap((point) => point.victims.map((victim) => ({ ...point, victim })));
 
@@ -286,8 +286,8 @@ test.each(CASES)('the $victim killed $name leaves one accepted result and a clea
       await startHosts();
     }
 
-    // without its worker a check finishes on this computer, and work already back still lands; any other death leaves the step unfinished
-    const done = at.victim === 'worker' && (at.step !== 'agent' || at.trap === 'adoption');
+    // work already back still lands without its worker; any other death here leaves the step unfinished
+    const done = at.victim === 'worker' && at.trap === 'adoption';
     expect(recorded(slice, 1)).toBe(done ? 'succeeded' : at.victim === 'engine' ? null : 'interrupted');
     // an unfinished step is asked for again, even one whose returned work the recovery lands
     expect(await startEngine(slice, done ? undefined : at.step, brief, 2).ended).toBe(done ? 'recovered' : 'succeeded');

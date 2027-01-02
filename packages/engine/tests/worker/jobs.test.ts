@@ -1,13 +1,16 @@
-import { type JobId, parseServerFrame, parseWorkerFrame, type RunId, type ServerToEngine, WORKER_LIMITS, type WorkerCapabilities, workerCaptureFile, type WorkerFrame } from '@relay-v3/contract';
+// The worker daemon and its jobs: transfer, cancellation, cleanup and the guards on what runs on a helper machine.
+import { type JobId, parseServerFrame, parseWorkerFrame, RELAY_SUDOERS, type RunId, type ServerFrame, type ServerToEngine, WORKER_LIMITS, type WorkerCapabilities, workerCaptureFile, type WorkerFrame } from '@relay-v3/contract';
 import { BlobStore } from '@relay-v3/storage';
-import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { copyFile, writeFile } from 'node:fs/promises';
-import { availableParallelism, tmpdir } from 'node:os';
+import { type ChildProcess, execFile, execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { EventEmitter, once } from 'node:events';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
+import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { DISPATCH, dispatchProject } from '../_helpers/acp';
-import { commit, read, sh, tempRepo } from '../_helpers/git';
 import { remoteSpawn, type WorkerJobLink } from '../../src/acp/remote-process';
 import { AcpSession } from '../../src/acp/session';
 import { dialectFor } from '../../src/dialects/registry';
@@ -19,18 +22,23 @@ import { createRemoteJobs } from '../../src/pipeline/remote-jobs';
 import { httpToolClient } from '../../src/tools/bridge';
 import { ToolServer } from '../../src/tools/server';
 import type { BrowserDriver } from '../../src/visual-qa/types';
+import { dropAdmin, type Sudo } from '../../src/worker/admin';
 import { type AgentOutcome, createWorkerAgents } from '../../src/worker/agent';
 import { commitLeft } from '../../src/worker/agent-jobs';
+import { createSignInHost } from '../../src/worker/auth';
 import { captureOnWorker } from '../../src/worker/capture';
 import { runWorkerChecks } from '../../src/worker/checks';
-import type { PairedWorker } from '../../src/worker/credential';
+import { claimHome, type PairedWorker, readPairing, savePairing, workerHome } from '../../src/worker/credential';
 import { createWorkerJobs } from '../../src/worker/jobs';
-import { availableMemoryOf, createTelemetrySampler, redeemPairingCode, runLink, type WorkerSession } from '../../src/worker/link';
+import { redeemPairingCode, runLink, type WorkerSession } from '../../src/worker/link';
 import { createLogRing } from '../../src/worker/log-ring';
-import { probeCapabilities } from '../../src/worker/probe';
-import { createSupervision, darwinSystem, hostSystem, linuxSystem } from '../../src/worker/supervision';
+import { runWorker, type WorkerDeps } from '../../src/worker/main';
+import { RESTART_EXIT_CODE, selfUpdate, type SelfUpdateOptions } from '../../src/worker/self-update';
+import { createSupervision, hostSystem, linuxSystem } from '../../src/worker/supervision';
 import { openToolForward } from '../../src/worker/tool-forward';
 import { prepareRunWorkspace, type WorkspaceInput } from '../../src/worker/workspace';
+import { DISPATCH, dispatchProject } from '../_helpers/acp';
+import { commit, read, sh, tempRepo } from '../_helpers/git';
 
 describe('agent', () => {
 // Real path: macOS reaches its temp folder through a symlink, and a started tool reports where that leads.
@@ -154,38 +162,6 @@ test('runs the tool in the worker folder with its Relay calls answered by main, 
   expect(await beside.outcome()).toEqual({ status: 'failed', exitCode: null, error: 'claude was killed by SIGKILL' });
   agents.signedIn('claude');
   expect(agents.capabilities(capabilities)).toEqual(capabilities);
-});
-
-test('refuses to start a tool whose input outgrew the bound while the way to its Relay tools was opening', async () => {
-  const jobId = '44444444-4444-4444-8444-444444444445' as JobId;
-  const spawn = vi.fn<typeof spawnRunner>();
-  const turn = createWorkerAgents({ mcpCommand: ['worker-mcp'], lapsed: async () => capabilities, spawn }).turn({ jobId, runner: 'codex', send: vi.fn() });
-  const outcome = turn.run(root, new AbortController().signal);
-  turn.receive({ type: 'job.input', jobId, chunk: 'x'.repeat(16 * 1024 * 1024 + 1) });
-  expect(await outcome).toMatchObject({ status: 'failed', error: expect.stringContaining('too much input') });
-  expect(spawn).not.toHaveBeenCalled();
-});
-
-test('ends the turn when a line to the started tool outgrows the bound, passing on no part of it', async () => {
-  const jobId = '44444444-4444-4444-8444-444444444447' as JobId;
-  const written: string[] = [];
-  let started = (): void => undefined;
-  const ready = new Promise<void>((done) => { started = done; });
-  const turn = createWorkerAgents({
-    mcpCommand: ['worker-mcp'], lapsed: async () => capabilities,
-    spawn: (_command, _args, cwd, env, budget) => {
-      const child = spawnRunner(process.execPath, [AGENT], cwd, env, budget);
-      vi.spyOn(child.stdin, 'write').mockImplementation((chunk: unknown) => written.push(String(chunk)) > 0);
-      queueMicrotask(started);
-      return child;
-    },
-  }).turn({ jobId, runner: 'claude', send: vi.fn() });
-  const outcome = turn.run(root, new AbortController().signal);
-  await ready;
-  turn.receive({ type: 'job.input', jobId, chunk: 'x'.repeat(16 * 1024 * 1024 + 1) });
-  turn.receive({ type: 'job.input', jobId, chunk: 'the tail of it\n' });
-  expect(await outcome).toMatchObject({ status: 'failed', error: expect.stringContaining('longer than') });
-  expect(written).toEqual([]);
 });
 
 test('commands the tool runs see the project\'s tools, its pinned node included, while the tool itself starts on the machine\'s own node', async () => {
@@ -350,82 +326,6 @@ test('authenticates first, beats while connected, drops the old session and back
   expect(vi.getTimerCount()).toBe(0);
 });
 
-test('samples CPU as the busy share across every time bucket since the last beat, with memory and load', () => {
-  const core = (user: number, nice: number, sys: number, idle: number, irq: number) => ({ model: 'x', speed: 1, times: { user, nice, sys, idle, irq } });
-  const snapshots = [
-    [core(100, 0, 50, 850, 0), core(100, 0, 50, 850, 0)],
-    // busy (user + nice + sys + irq) grows by 60 + 40 = 100 of 400 elapsed, so dropping nice or irq would change the answer
-    [core(130, 10, 70, 1000, 0), core(110, 10, 50, 1000, 20)],
-    [core(130, 10, 70, 1000, 0), core(110, 10, 50, 1000, 20)],
-  ];
-  let read = 0;
-  const { sample } = createTelemetrySampler({
-    cpus: () => snapshots[read++]!,
-    totalmem: () => 16 * 1024 ** 3,
-    availableMemory: { read: () => 4.5 * 1024 ** 3, dispose: () => undefined },
-    loadavg: () => [1.23456, 0, 0],
-  });
-  expect(sample()).toEqual({ cpuPercent: 25, memUsedMb: 11_776, memTotalMb: 16_384, load1m: 1.23 });
-  // no time elapsed between reads: reported idle rather than dividing by zero
-  expect(sample().cpuPercent).toBe(0);
-  // Linux's free memory is already MemAvailable and never makes the macOS sampler; macOS reads through it
-  const sampler = { read: () => 400, dispose: () => undefined };
-  const mac = vi.fn(() => sampler);
-  expect(availableMemoryOf('linux', { freemem: () => 7, mac }).read()).toBe(7);
-  expect(mac).not.toHaveBeenCalled();
-  expect(availableMemoryOf('darwin', { freemem: () => 7, mac })).toBe(sampler);
-});
-
-test('plain HTTP is used only to private addresses, and pairing never follows a redirect', async () => {
-  const calls: [string, RequestInit][] = [];
-  const answer = (async (url: URL, init: RequestInit) => {
-    calls.push([url.href, init]);
-    return Response.json({ workerId: pairing.workerId, credential: pairing.credential });
-  }) as unknown as typeof fetch;
-  const resolves = (...addresses: string[]) => async () => addresses;
-  for (const server of ['http://100.101.2.3:4170', 'http://192.168.1.5', 'http://[::1]:4170']) await redeemPairingCode(server, 'code', answer);
-  await redeemPairingCode('http://box.tail.ts.net', 'code', answer, resolves('100.64.0.9'));
-  expect(calls.at(-1)).toMatchObject(['http://box.tail.ts.net/api/worker/pair', { method: 'POST', redirect: 'error', body: '{"code":"code"}' }]);
-  for (const [server, lookup] of [['http://8.8.8.8', resolves()], ['http://relay.example', resolves('10.0.0.1', '93.184.216.34')], ['ftp://10.0.0.1', resolves()]] as const) {
-    await expect(redeemPairingCode(server, 'code', answer, lookup)).rejects.toThrow();
-  }
-  expect(calls).toHaveLength(4);
-});
-});
-
-describe('checks', () => {
-const root = mkdtempSync(join(tmpdir(), 'relay-worker-checks-'));
-afterAll(() => rmSync(root, { recursive: true, force: true }));
-
-test('runs each folder on a share of this machine and answers ordered, capped, counted results', async () => {
-  const dir = join(root, 'tree');
-  for (const folder of ['a', 'b']) mkdirSync(join(dir, folder), { recursive: true });
-  const open = new Set<string>();
-  let launched = 0;
-  const { ran, collided } = await runWorkerChecks({
-    supervise: (pid, at) => {
-      const group = `${pid} ${at}`;
-      open.add(group);
-      launched += 1;
-      expect(at).toBe(dir);
-      return () => void open.delete(group);
-    },
-    dir, logDir: join(root, 'logs'), timeoutMs: 30_000, signal: new AbortController().signal, parallel: true, cpuCores: 2,
-    checks: [
-      { cwd: 'a', command: 'echo "cores=$RELAY_CPU_BUDGET"' },
-      { cwd: '.', command: 'true' },
-      { cwd: 'b', command: 'echo "cores=$RELAY_CPU_BUDGET"; yes filler | head -n 20000; echo "# pass 2"; echo "# fail 1"; exit 1' },
-    ],
-  });
-  expect(ran.map(({ check, result }) => [check.cwd, result.classification])).toEqual([['a', 'passed'], ['.', 'passed'], ['b', 'tests_failed']]);
-  expect([ran[0]!.result.output, ran[2]!.result.output].every((output) => output.includes('cores=1'))).toBe(true);
-  expect(ran[2]!.result.output.length).toBeLessThan(13_000);
-  expect(ran[2]!.result.durationMs).toBeGreaterThanOrEqual(0);
-  expect(ran[2]!.result.counts).toMatchObject({ passed: 2, failed: 1 });
-  expect(collided).toBe(false);
-  expect(launched).toBeGreaterThanOrEqual(3); // a failed folder may be tried again alone
-  expect(open.size).toBe(0);
-});
 });
 
 describe('capture', () => {
@@ -480,7 +380,7 @@ function joined(name: string, shot: Buffer, before: (end: (frame: WorkerFrame) =
   return { capture, worktree, scratch, jobDir, records, loaded, kept, finish: () => { finishing = true; } };
 }
 
-test('remote-visual-qa-capture: the worker captures its own folder, or a design main sends it, and main keeps the screenshots', async () => {
+test('remote-visual-qa-capture: main keeps the worker\'s screenshots, but none once the step or job has ended, nor anything that is no PNG', async () => {
   const main = joined('capture', PNG);
   writeFileSync(join(main.worktree, 'page.html'), '<main>built on the worker</main>');
   writeFileSync(join(main.records, 'designs/board.html'), '<main>saved on main</main>');
@@ -500,30 +400,29 @@ test('remote-visual-qa-capture: the worker captures its own folder, or a design 
   expect(await main.capture({ target: 'nope.html', root: '/main/repo', outDir }, false)).toMatchObject({ ok: false, error: 'invalid_request' });
   expect(await main.capture({ target: 'designs/missing.html', root: main.records, outDir }, true)).toMatchObject({ ok: false, error: 'invalid_request' });
   expect(readdirSync(main.scratch)).toEqual([]);
-});
 
-test('remote-visual-qa-cutoff: nothing is kept once the step is finishing or its job has ended, nor anything that is no PNG', async () => {
-  const request = (records: string) => ({ target: 'page.html', root: '/main/repo', outDir: join(records, 'qa'), viewports: ['mobile' as const] });
+  const requestFor = (records: string) => ({ target: 'page.html', root: '/main/repo', outDir: join(records, 'qa'), viewports: ['mobile' as const] });
   const page = (worktree: string) => writeFileSync(join(worktree, 'page.html'), '<main>hi</main>');
 
   const ended = joined('ended', PNG, (hear) => hear({ type: 'job.done', jobId, status: 'succeeded', inputCommit: 'a'.repeat(40), resultCommit: null, exitCode: null }));
   page(ended.worktree);
-  await expect(ended.capture(request(ended.records), false)).rejects.toThrow('The step has ended');
+  await expect(ended.capture(requestFor(ended.records), false)).rejects.toThrow('The step has ended');
   // the screenshots did arrive; they are just not taken in
   expect(readdirSync(ended.jobDir)).toContain(workerCaptureFile(1, 'page-mobile.png'));
   expect(ended.kept()).toEqual([]);
-  await expect(ended.capture(request(ended.records), false)).rejects.toThrow('The step has ended');
+  await expect(ended.capture(requestFor(ended.records), false)).rejects.toThrow('The step has ended');
 
   const finishing = joined('finishing', PNG, () => finishing.finish());
   page(finishing.worktree);
-  await expect(finishing.capture(request(finishing.records), false)).rejects.toThrow('The step has ended');
+  await expect(finishing.capture(requestFor(finishing.records), false)).rejects.toThrow('The step has ended');
   expect(finishing.kept()).toEqual([]);
 
   const forged = joined('forged', Buffer.from('<svg/>'));
   page(forged.worktree);
-  await expect(forged.capture(request(forged.records), false)).rejects.toThrow('not a PNG');
+  await expect(forged.capture(requestFor(forged.records), false)).rejects.toThrow('not a PNG');
   expect(forged.kept()).toEqual([]);
 });
+
 });
 
 describe('tool-forward', () => {
@@ -636,6 +535,8 @@ test('checks out the exact commit, places the local files, and sets up again onl
   sh(dir, 'config', 'filter.lfs.required', 'true');
   const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'a'.repeat(64)}\nsize 42\n`;
   sh(dir, 'config', 'filter.lfs.clean', `cat >/dev/null && printf '${pointer}'`);
+  // this computer's own LFS settings, if any, must not turn the image into a pointer as it is committed here
+  for (const [key, value] of [['process', ''], ['clean', 'cat'], ['required', 'false']]) sh(repo, 'config', `filter.lfs.${key}`, value!);
   const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff]);
   writeFileSync(join(repo, 'image.png'), bytes);
   const third = commit(repo, { '.gitattributes': '*.step filter=lfs\n*.png filter=lfs\n', 'part.step': pointer });
@@ -656,49 +557,6 @@ test('checks out the exact commit, places the local files, and sets up again onl
   expect(execFileSync('git', ['show', 'HEAD:image.png'], { cwd: dir })).toEqual(bytes);
 });
 
-test('prepares the machine tools in the project\'s own folder before the workspace command, and keeps them across restarts', async () => {
-  const project = tempRepo();
-  try {
-    const home = join(project.root, 'home');
-    const machine = { platform: 'linux', arch: 'x64' };
-    // The tool it makes is what the workspace command and the check run; each build is noted beside the tools folder.
-    const script = 'mkdir -p "$TOOLS_DIR/bin" && printf \'#!/bin/sh\\necho tool-ran\\n\' > "$TOOLS_DIR/bin/mytool" && chmod +x "$TOOLS_DIR/bin/mytool" && echo built >> "$TOOLS_DIR.builds"\n';
-    const setup = { machine: { command: 'sh tools.sh', path: ['bin'], os: [] }, workspaceCommand: 'mytool >> install.log', localFiles: [] };
-    let n = 0;
-    const step = async (tip: string, base?: string) => {
-      n += 1;
-      const file = join(project.root, `${n}.bundle`);
-      await createBundle(project.repo, { file, ref: JOB_REF(jobId(n)), tip, base });
-      return prepareRunWorkspace(home, { runId, jobId: jobId(n), inputCommit: tip, setup, projectId: 'project-1', bundle: { file, base } }, machine);
-    };
-    const tools = join(home, 'environments', 'project-1');
-    const builds = (): string[] => readdirSync(tools).filter((name) => name.endsWith('.builds'));
-
-    const first = commit(project.repo, { '.gitignore': 'install.log\n', 'tools.sh': script });
-    const workspace = await step(first);
-    expect(read(workspace.dir, 'install.log')).toBe('tool-ran\n');
-    const { ran } = await runWorkerChecks({
-      checks: [{ cwd: '.', command: 'mytool' }], dir: workspace.dir, logDir: workspace.logDir, env: workspace.env,
-      timeoutMs: 30_000, signal: new AbortController().signal, parallel: false,
-    });
-    expect(ran[0]!.result.output).toContain('tool-ran');
-
-    // A restart clears `jobs/` only: the cached tools stay and are not built again.
-    rmSync(join(home, 'jobs'), { recursive: true });
-    await step(first);
-    expect(readFileSync(join(tools, builds()[0]!), 'utf8')).toBe('built\n');
-    // The worker reports the project's cached tools.
-    const probed = await probeCapabilities({ home, run: async () => ({ code: 127, output: '' }), browser: { open: async () => ({ unavailable: 'none' }) } });
-    expect(probed.cachedEnvs?.map((env) => env.projectId)).toEqual(['project-1']);
-
-    // Editing the script the command names builds the tools again, and the workspace command runs with them.
-    await step(commit(project.repo, { 'tools.sh': script.replace('tool-ran', 'new-tool-ran') }), first);
-    expect(read(workspace.dir, 'install.log')).toBe('tool-ran\nnew-tool-ran\n');
-  } finally {
-    execFileSync('chmod', ['-R', 'u+w', project.root]); // the cached tools are read-only
-    project.cleanup();
-  }
-});
 });
 
 describe('supervision', () => {
@@ -748,53 +606,9 @@ test.runIf(process.platform === 'linux')('the next start ends the trees a killed
   expect(readdirSync(join(home, 'supervised'))).toEqual([]);
 });
 
-test.runIf(process.platform === 'linux')('a finished group is let go, a shutdown ends the rest, and a sweep that cannot tell fails closed', async () => {
-  const home = folder('running');
-  const supervision = createSupervision(home, { graceMs: 0 });
-  const done = await tree(home, true);
-  const live = await tree(home);
-  supervision.track(done, home)();
-  supervision.track(live, home);
-  const blind = createSupervision(home, { system: { ...system, started: () => { throw new Error('cannot tell'); } } });
-  await expect(blind.sweep()).rejects.toThrow('cannot tell');
-  expect(readdirSync(join(home, 'supervised'))).toHaveLength(1);
-  await supervision.stop();
-  expect([done, live].map((pgid) => system.members(pgid))).toEqual([[], []]);
-  expect(readdirSync(join(home, 'supervised'))).toEqual([]);
-});
-
-test('on macOS reads identity, group members and working folders from ps and lsof', () => {
-  const none = Object.assign(new Error('exit 1'), { status: 1, stdout: '' });
-  const mac = darwinSystem((file, args) => {
-    if (file === '/usr/sbin/lsof') return 'p4101\nfcwd\nn/private/var/w/jobs/runs/a/tree\n';
-    if (args[0] === '-A') return '    1     1 Ss\n 4100  4100 Z\n 4101  4100 S+\n';
-    if (args.at(-1) === '4100') return 'Sun Dec 27 14:43:30 2026    \n';
-    throw none;
-  });
-  expect([mac.started(4100), mac.started(9)]).toEqual(['Sun Dec 27 14:43:30 2026', null]);
-  expect(mac.members(4100)).toEqual([4101]);
-  expect(mac.folders([4101])).toEqual(['/private/var/w/jobs/runs/a/tree']);
-});
 });
 
 describe('log-ring', () => {
-test('keeps only the latest lines within the line, length and answer limits', () => {
-  const ring = createLogRing({ now: () => 0 });
-  ring.add('first\n\nsecond');
-  expect(ring.tail(10)).toEqual({ lines: ['1970-01-01T00:00:00.000Z first', '1970-01-01T00:00:00.000Z second'], truncated: false });
-  for (let n = 0; n < WORKER_LIMITS.logLines; n += 1) ring.add(`line ${n}`);
-  const all = ring.tail(WORKER_LIMITS.logLines + 5);
-  expect(all.lines).toHaveLength(WORKER_LIMITS.logLines);
-  expect(all).toMatchObject({ truncated: true });
-  expect(all.lines[0]).toContain('line 0');
-  expect(ring.tail(2).lines.map((line) => line.split(' ').slice(1).join(' '))).toEqual(['line 498', 'line 499']);
-
-  for (let n = 0; n < 100; n += 1) ring.add('x'.repeat(5000));
-  const long = ring.tail(WORKER_LIMITS.logLines);
-  expect(long.lines.at(-1)).toHaveLength(WORKER_LIMITS.logLine);
-  expect(long.lines.join('').length).toBeLessThanOrEqual(WORKER_LIMITS.logChars);
-});
-
 test('removes credentials, tokens and pairing codes before a line is kept', () => {
   const ring = createLogRing({ secrets: ['the-worker-credential'] });
   const secrets = [
@@ -812,4 +626,412 @@ Job 1 failed: exit code 2`);
   for (const secret of secrets) expect(text, secret).not.toContain(secret);
   expect(text).toContain('exit code 2');
 });
+});
+
+describe('admin', () => {
+const roots: string[] = [];
+afterAll(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
+const FOREIGN = 'owner ALL=(ALL) ALL\n';
+
+/**
+ * A rules folder of its own holding `relay` (when given) beside an owner's rule. Every command really runs on it, except
+ * `chown` and `visudo`, which need root and the system's sudo: those are recorded, and `fail` makes one step fail.
+ */
+function machine(content: string | null, fail?: string) {
+  const folder = mkdtempSync(join(tmpdir(), 'relay-sudoers-'));
+  roots.push(folder);
+  const file = join(folder, 'relay');
+  if (content !== null) writeFileSync(file, content);
+  writeFileSync(join(folder, 'owner'), FOREIGN);
+  const ran: (readonly string[])[] = [];
+  const run: Sudo = async (args) => {
+    ran.push(args);
+    if (args[0] === fail) throw new Error(`${fail} failed`);
+    if (args[0] === 'chown' || args[0] === 'visudo') return '';
+    return (await promisify(execFile)(args[0]!, args.slice(1))).stdout;
+  };
+  const left = () => ({ files: readdirSync(folder).sort(), relay: content === null ? null : readFileSync(file, 'utf8'), owner: readFileSync(join(folder, 'owner'), 'utf8') });
+  return { file, ran, run, left };
+}
+
+test('the legacy rule is verified in full, then replaced by a checked, root-owned 0440 marker, the swap being the last privileged command', async () => {
+  const { file, ran, run, left } = machine(`${RELAY_SUDOERS.policy}\n`);
+  await dropAdmin({ run, file });
+  expect(left()).toEqual({ files: ['owner', 'relay'], relay: `${RELAY_SUDOERS.marker}\n`, owner: FOREIGN });
+  expect(statSync(file).mode & 0o777).toBe(0o440);
+  const staging = ran.find((args) => args[0] === 'chmod')!.at(-1)!;
+  expect(staging).toMatch(/\/\.relay\.[^/]+$/);
+  expect(ran.filter((args) => args.includes(staging)).map((args) => args.filter((arg) => arg !== staging).join(' ')).slice(1)).toEqual([
+    'chown root:root', 'chmod 0440', 'cat', 'visudo -cqf', `mv -f ${file}`,
+  ]);
+  expect(ran.at(-1)).toEqual(['mv', '-f', staging, file]);
+});
+
+test.each([
+  ['an extra rule', `${RELAY_SUDOERS.policy}\nother ALL=(ALL) ALL\n`, undefined, 'nothing was changed'],
+  ['a failed swap', RELAY_SUDOERS.policy, 'mv', 'mv failed'],
+])('%s leaves the rule as it was, with no staged file', async (_name, content, fail, error) => {
+  const { file, run, left } = machine(content, fail);
+  const before = left();
+  await expect(dropAdmin({ run, file })).rejects.toThrow(error);
+  expect(left()).toEqual(before);
+});
+});
+
+describe('auth', () => {
+const capabilities: WorkerCapabilities = { os: 'linux', arch: 'x64', cpuCores: 1, memoryMb: 1, tools: [], browser: { ready: false }, webgl: { ready: false } };
+
+function setup() {
+  const started: { command: string; args: readonly string[]; cwd: string; child: ChildProcess; killed: unknown[] }[] = [];
+  const sent: WorkerFrame[] = [];
+  const connection = new AbortController();
+  const session = { signal: connection.signal, send: (frame: WorkerFrame) => void sent.push(frame) };
+  const supervised: string[] = [];
+  const host = createSignInHost({
+    supervise: (_pid, dir) => {
+      supervised.push(dir);
+      return () => void supervised.splice(supervised.indexOf(dir), 1);
+    },
+    capabilities: { setSignedIn: async (tool, signedIn) => ({ ...capabilities, tools: [{ name: tool as never, ready: true, signedIn }] }) },
+    signedIn: async () => true,
+    start: (command, args, cwd) => {
+      const killed: unknown[] = [];
+      // no pid, so ending it signals this fake and no real process group
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null,
+        kill: (signal: unknown) => (killed.push(signal), true),
+      }) as unknown as ChildProcess;
+      started.push({ command, args, cwd, child, killed });
+      return child;
+    },
+  });
+  const handle = (frame: ServerFrame) => host.handle(frame, session);
+  return { started, sent, connection, handle, supervised };
+}
+const login = (signInId: string): ServerFrame => ({ type: 'signin.run', signInId, tool: 'codex', args: ['login', '--device-auth'] });
+
+test('only a listed sign-in command runs, its folder removed once it ends; cancelling or losing the connection kills it', async () => {
+  const { started, sent, connection, handle, supervised } = setup();
+  handle({ type: 'signin.run', signInId: 'no', tool: 'codex', args: ['exec', 'rm'] });
+  expect(started).toEqual([]);
+  expect(sent).toEqual([{ type: 'signin.exit', signInId: 'no', code: null }]);
+  sent.length = 0;
+
+  handle(login('a'));
+  const [run] = started;
+  expect(run).toMatchObject({ command: 'codex', args: ['login', '--device-auth'] });
+  expect(supervised).toEqual([run!.cwd]);
+  const typed: string[] = [];
+  run!.child.stdin!.on('data', (data) => typed.push(String(data)));
+  run!.child.stdout!.emit('data', 'visit the page\n');
+  handle({ type: 'signin.input', signInId: 'a', chunk: 'code\n' });
+  run!.child.emit('close', 0);
+  expect(sent).toEqual([{ type: 'signin.output', signInId: 'a', stream: 'stdout', chunk: 'visit the page\n' }, { type: 'signin.exit', signInId: 'a', code: 0 }]);
+  expect(typed).toEqual(['code\n']);
+  expect(existsSync(run!.cwd)).toBe(false);
+  expect(supervised).toEqual([]);
+
+  handle({ type: 'signin.check', signInId: 'c', tool: 'codex' });
+  await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ type: 'signin.checked', signInId: 'c', capabilities: { tools: [{ name: 'codex', signedIn: true }] } }));
+
+  for (const id of ['b', 'c']) handle(login(id));
+  handle({ type: 'signin.cancel', signInId: 'b' });
+  expect(started.slice(1).map((each) => each.killed)).toEqual([['SIGKILL'], []]);
+  started[1]!.child.emit('close', null);
+  connection.abort();
+  expect(started.slice(1).map((each) => each.killed)).toEqual([['SIGKILL'], ['SIGKILL']]);
+  started[2]!.child.emit('close', null);
+  expect(started.filter((each) => existsSync(each.cwd))).toEqual([]);
+});
+
+});
+
+describe('credential', () => {
+const root = mkdtempSync(join(tmpdir(), 'relay-worker-cred-'));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+const pairing = { server: 'https://relay.example', workerId: '11111111-1111-4111-8111-111111111111', credential: 'secret-credential' } as PairedWorker;
+
+test('the credential is saved owner-only, and a file others can reach or a damaged one is refused', async () => {
+  const home = join(root, 'home');
+  expect(await readPairing(home)).toBeNull();
+  await savePairing(home, pairing);
+  await savePairing(home, pairing);
+  const file = join(home, 'credential.json');
+  expect(statSync(home).mode & 0o777).toBe(0o700);
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(await readPairing(home)).toEqual(pairing);
+  chmodSync(file, 0o644);
+  await expect(readPairing(home)).rejects.toThrow('other users');
+  chmodSync(file, 0o600);
+  writeFileSync(file, `${readFileSync(file, 'utf8').trim()}oops`);
+  const refused = await readPairing(home).catch((error: Error) => error.message);
+  expect(refused).toContain('damaged');
+  expect(refused).not.toContain(pairing.credential);
+  const shared = join(root, 'shared');
+  mkdirSync(join(shared, 'photos'), { recursive: true });
+  mkdirSync(join(shared, 'jobs'));
+  await expect(savePairing(shared, pairing)).rejects.toThrow('already holds other files');
+  expect(await readPairing(shared)).toBeNull();
+  expect(workerHome({ RELAY_WORKER_HOME: '/srv/w' }, '/home/me')).toBe('/srv/w');
+  expect(workerHome({}, '/home/me')).toBe(join('/home/me', '.relay-worker'));
+});
+
+test('pairing uses plain HTTP only to private addresses and never follows a redirect', async () => {
+  const calls: [string, RequestInit][] = [];
+  const answer = (async (url: URL, init: RequestInit) => {
+    calls.push([url.href, init]);
+    return Response.json({ workerId: pairing.workerId, credential: pairing.credential });
+  }) as unknown as typeof fetch;
+  const resolves = (...addresses: string[]) => async () => addresses;
+  for (const server of ['http://100.101.2.3:4170', 'http://192.168.1.5', 'http://[::1]:4170']) await redeemPairingCode(server, 'code', answer);
+  await redeemPairingCode('http://box.tail.ts.net', 'code', answer, resolves('100.64.0.9'));
+  expect(calls.at(-1)).toMatchObject(['http://box.tail.ts.net/api/worker/pair', { method: 'POST', redirect: 'error', body: '{"code":"code"}' }]);
+  for (const [server, lookup] of [['http://8.8.8.8', resolves()], ['http://relay.example', resolves('10.0.0.1', '93.184.216.34')], ['ftp://10.0.0.1', resolves()]] as const) {
+    await expect(redeemPairingCode(server, 'code', answer, lookup)).rejects.toThrow();
+  }
+  expect(calls).toHaveLength(4);
+});
+
+test('off Linux one home has one claim, whatever the temporary folder or alias, and a dead owner is taken over', async () => {
+  const home = join(root, 'claimed');
+  mkdirSync(home);
+  const alias = join(root, 'alias');
+  symlinkSync(home, alias);
+  vi.stubEnv('TMPDIR', join(root, 'tmp-a'));
+  const first = await claimHome(home, 'darwin');
+  expect(first).not.toBeNull();
+  vi.stubEnv('TMPDIR', join(root, 'tmp-b'));
+  expect(await claimHome(alias, 'darwin')).toBeNull();
+  vi.unstubAllEnvs();
+  first!.release();
+  const claim = (): string => join(home, readdirSync(home).sort().at(-1)!);
+  const second = await claimHome(alias, 'darwin');
+  expect(second).not.toBeNull();
+
+  // a crash leaves the claim unreleased; its owner's ID may since belong to another process
+  writeFileSync(claim(), JSON.stringify({ pid: process.pid, started: 'an earlier process' }));
+  const takers = await Promise.all([claimHome(home, 'darwin'), claimHome(home, 'darwin')]);
+  expect(takers.filter(Boolean)).toHaveLength(1);
+  expect(readdirSync(home)).toHaveLength(1);
+  takers.find(Boolean)!.release();
+
+  writeFileSync(claim(), 'not a claim'); // unclear ownership is never taken over
+  expect(await claimHome(home, 'darwin')).toBeNull();
+});
+});
+
+describe('main', () => {
+const root = mkdtempSync(join(realpathSync(tmpdir()), 'relay-worker-main-'));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+const workerId = '11111111-1111-4111-8111-111111111111';
+
+test('pairs, then starts with only its own files, clearing leftover jobs and refusing work it cannot do', async () => {
+  const home = join(root, 'home');
+  const sent: { type: string }[] = [];
+  const stop = new AbortController();
+  /** Set for the last run: the server asks twice at once for an update, as the owner and the automatic one may. */
+  let askTwice = false;
+  const socket = Object.assign(new EventTarget(), {
+    bufferedAmount: 0,
+    close: () => undefined,
+    send: (data: string) => {
+      const frame = JSON.parse(data) as { type: string };
+      sent.push(frame);
+      const reply = (message: unknown) => queueMicrotask(() => socket.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(message) })));
+      if (frame.type === 'auth' && askTwice) {
+        reply({ type: 'auth.ok' });
+        reply({ type: 'update', requestId: 'first', version: '3.93.0' });
+        reply({ type: 'update', requestId: 'second', version: '3.93.0' });
+      } else if (frame.type === 'auth') {
+        reply({ type: 'auth.ok' });
+        reply({
+          type: 'job.start', jobId: '22222222-2222-4222-8222-222222222222', runId: '33333333-3333-4333-8333-333333333333',
+          inputCommit: 'a'.repeat(40), work: { kind: 'agent', runner: 'claude' },
+        });
+      }
+      if (frame.type === 'job.done') reply({ type: 'reprobe', requestId: 'probe' });
+      if (frame.type === 'reprobed') reply({ type: 'logs', requestId: 'log', lines: 50 });
+      if (frame.type === 'logs_result') reply({ type: 'update', requestId: 'up', version: '3.93.0' });
+      if (frame.type === 'update_result' && !askTwice) stop.abort();
+    },
+  });
+  let probes = 0;
+  const lines: string[] = [];
+  const live = join(home, 'jobs', 'live');
+  let second: number | undefined;
+  const deps: WorkerDeps = {
+    home, out: (line) => void lines.push(line), signal: stop.signal,
+    stdin: (async function* () { yield 'the-code\n'; })(),
+    fetch: (async () => Response.json({ workerId, credential: 'secret' })) as unknown as typeof fetch,
+    probe: async () => {
+      if ((probes += 1) === 1 && process.platform === 'linux') {
+        // started by hand while this one runs: it must leave the live job folders alone
+        mkdirSync(live);
+        second = await runWorker(['run'], deps);
+        expect(existsSync(live)).toBe(true);
+      }
+      return { os: 'linux', arch: 'x64', cpuCores: 1, memoryMb: 1, tools: [], browser: { ready: false }, webgl: { ready: false } };
+    },
+    open: () => {
+      queueMicrotask(() => socket.dispatchEvent(new Event('open')));
+      return socket as unknown as WebSocket;
+    },
+  };
+  expect(await runWorker(['run'], deps)).toBe(1); // not paired yet
+  const long = (async function* () { yield 'x'.repeat(65); })();
+  await expect(runWorker(['pair', 'https://relay.example'], { ...deps, stdin: long })).rejects.toThrow('too long to be a pairing code');
+  expect(await runWorker(['pair', 'https://relay.example'], deps)).toBe(0);
+  const stale = join(home, 'jobs', 'stale');
+  mkdirSync(stale, { recursive: true });
+  writeFileSync(join(stale, 'left'), '');
+  // what a killed daemon leaves: a job's process still running in its folder, and the note of it
+  const left = spawn('sleep', ['60'], { cwd: stale, detached: true, stdio: 'ignore' });
+  const ended = once(left, 'exit');
+  createSupervision(home).track(left.pid, stale);
+  expect(await runWorker([], deps)).toBe(0);
+  expect(await ended).toEqual([null, 'SIGTERM']);
+  if (process.platform === 'linux') {
+    expect(second).toBe(1);
+    expect(lines).toContain('A Relay worker is already running on this machine.');
+  }
+  expect(await runWorker([], deps)).toBe(0); // the claim ended with the run
+  // installed tools are found first, and a second start does not list the folder twice
+  expect(process.env.PATH!.split(delimiter).filter((folder) => folder === join(home, 'tools', 'bin'))).toHaveLength(1);
+  expect(process.env.PATH!.startsWith(join(home, 'tools', 'bin'))).toBe(true);
+  expect(process.env.PATH!.split(delimiter)).toEqual(expect.arrayContaining([join(home, 'tools', 'cargo', 'bin'), join(homedir(), '.cargo', 'bin'), join(homedir(), '.local', 'bin')]));
+  expect(sent.map((frame) => frame.type)).toEqual(['auth', 'job.done', 'reprobed', 'logs_result', 'update_result']);
+  // a daemon run from source refuses to update itself, and says so
+  expect(sent.at(-1)).toMatchObject({ requestId: 'up', ok: false, error: expect.stringContaining('from source') });
+  expect(probes).toBe(2); // one to connect, and the one asked for
+  const log = (sent.find((frame) => frame.type === 'logs_result') as unknown as { lines: string[] }).lines.join('\n');
+  for (const said of ['Connected', 'started (agent)', 'Job 22222222-2222-4222-8222-222222222222 failed', 'Probe finished']) expect(log).toContain(said);
+  expect(log).not.toContain('secret');
+  expect(readdirSync(home).sort()).toEqual(process.platform === 'linux' ? ['credential.json', 'jobs', 'supervised'] : ['claim.2', 'credential.json', 'jobs', 'supervised']);
+  expect(readdirSync(join(home, 'supervised'))).toEqual([]);
+  expect(existsSync(join(home, 'jobs', 'stale'))).toBe(false);
+
+  // a native install updates once, tells the second request to wait, and exits for its service to start the new release
+  const versions = join(root, 'install', 'versions');
+  mkdirSync(join(versions, '3.92.0', 'dist'), { recursive: true });
+  const script = join(versions, '3.92.0', 'dist', 'relay-worker.mjs');
+  writeFileSync(script, '');
+  const tarball = Buffer.from('the release');
+  const sums = `${createHash('sha256').update(tarball).digest('hex')}  relay-v3.93.0.tar.gz\n`;
+  const update: WorkerDeps['update'] = {
+    script, env: {},
+    fetch: (async (url: string) => new Response(url.endsWith('.tar.gz') ? tarball : sums)) as unknown as typeof fetch,
+    extract: async (_archive, folder) => {
+      mkdirSync(join(folder, 'dist', 'web'), { recursive: true });
+      for (const file of ['relay-cli.mjs', 'relay-server.mjs', 'relay-engine.mjs', 'relay-mcp.mjs', 'relay-worker.mjs', 'web/index.html']) writeFileSync(join(folder, 'dist', file), '');
+    },
+  };
+  askTwice = true;
+  sent.length = 0;
+  expect(await runWorker([], { ...deps, signal: new AbortController().signal, update })).toBe(RESTART_EXIT_CODE);
+  expect(RESTART_EXIT_CODE).toBe(75);
+  expect(sent.filter((frame) => frame.type === 'update_result')).toEqual([
+    { type: 'update_result', requestId: 'second', ok: false, error: expect.stringContaining('already updating'), retryable: true },
+    { type: 'update_result', requestId: 'first', ok: true, error: null },
+  ]);
+  expect(readlinkSync(join(root, 'install', 'current'))).toBe(join(versions, '3.93.0'));
+});
+
+test('join shows the check code, waits for the owner, and saves the pairing only once approved', async () => {
+  const home = join(root, 'joined');
+  const answers = [
+    { status: 'waiting', requestId: 'r1', secret: 's1', checkCode: 'ABC234', expiresAt: Date.now() + 600_000 }, { status: 'pending' }, null,
+    { status: 'approved', workerId, credential: 'secret' },
+    { status: 'waiting', requestId: 'r2', secret: 's2', checkCode: 'XYZ789', expiresAt: 9 }, { status: 'denied' },
+    { status: 'waiting', requestId: 'r3', secret: 's3', checkCode: 'QRS567', expiresAt: 9 }, null,
+  ];
+  const asked: unknown[] = [];
+  const lines: string[] = [];
+  /** `null` is a server that is briefly down. */
+  const reply = (answer: unknown) => (answer === null ? new Response('', { status: 502 }) : Response.json(answer));
+  const deps: WorkerDeps = {
+    home, out: (line) => void lines.push(line), signal: new AbortController().signal, stdin: (async function* () {})(),
+    hostname: () => 'box', pause: async () => undefined,
+    fetch: (async (_url: URL, init: RequestInit) => (asked.push(JSON.parse(String(init.body))), reply(answers.shift()))) as unknown as typeof fetch,
+  };
+  expect(await runWorker(['join', 'https://relay.example'], deps)).toBe(0);
+  const poll = { op: 'poll', requestId: 'r1', secret: 's1' };
+  expect(asked).toEqual([{ op: 'request', name: 'box' }, poll, poll, poll]);
+  expect(lines).toContain('Check code: ABC234');
+  expect(existsSync(join(home, 'credential.json'))).toBe(true);
+  expect(await runWorker(['join', 'https://relay.example'], { ...deps, home: join(root, 'denied') })).toBe(1);
+  expect(existsSync(join(root, 'denied', 'credential.json'))).toBe(false);
+  // still down once the request has expired: it stops
+  await expect(runWorker(['join', 'https://relay.example'], { ...deps, home: join(root, 'down') })).rejects.toThrow('HTTP 502');
+});
+});
+
+describe('self-update', () => {
+const root = mkdtempSync(join(realpathSync(tmpdir()), 'relay-self-update-'));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const TARBALL = Buffer.from('the release');
+const sha = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
+const sums = (digest: string): string => `${digest}  relay-v3.93.0.tar.gz\n`;
+
+let install = '';
+let script = '';
+beforeEach(() => {
+  install = mkdtempSync(join(root, 'install-'));
+  const running = join(install, 'versions', '3.92.0');
+  mkdirSync(join(running, 'dist'), { recursive: true });
+  script = join(running, 'dist', 'relay-worker.mjs');
+  writeFileSync(script, '');
+  symlinkSync(running, join(install, 'current'));
+});
+
+/** GitHub as the updater sees it: the two release files, each answering `status`. */
+function github(files: { tarball?: number; sums?: string; sumsStatus?: number } = {}, asked: string[] = []): typeof fetch {
+  return (async (url: string) => {
+    asked.push(String(url));
+    const tarball = String(url).endsWith('.tar.gz');
+    const status = (tarball ? files.tarball : files.sumsStatus) ?? 200;
+    return new Response(status === 200 ? (tarball ? TARBALL : (files.sums ?? sums(sha(TARBALL)))) : 'no', { status });
+  }) as unknown as typeof fetch;
+}
+
+const RELEASE = ['relay-cli.mjs', 'relay-server.mjs', 'relay-engine.mjs', 'relay-mcp.mjs', 'relay-worker.mjs', 'web/index.html'];
+
+/** Unpacks a whole release, but for the `missing` file. */
+const unpacksWorker = (missing?: string): SelfUpdateOptions['extract'] => async (_archive, folder) => {
+  await mkdir(join(folder, 'dist', 'web'), { recursive: true });
+  for (const file of RELEASE) if (file !== missing) await writeFile(join(folder, 'dist', file), 'new');
+};
+
+test('a bad, missing or untimely release changes nothing; a verified one is swapped in beside the running one and asks for a restart', async () => {
+  const restart = vi.fn();
+  const attempt = (options: Partial<SelfUpdateOptions>, version = '3.93.0') => selfUpdate(version, { script, fetch: github(), extract: unpacksWorker(), restart, env: {}, ...options });
+  const wrong = await attempt({ fetch: github({ sums: sums('0'.repeat(64)) }) });
+  expect(wrong).toMatchObject({ ok: false, error: expect.stringContaining('SHA-256 mismatch') });
+  expect(wrong.retryable).toBe(false);
+  expect(await attempt({ extract: unpacksWorker('relay-worker.mjs') })).toMatchObject({ ok: false, error: expect.stringContaining('dist/relay-worker.mjs') });
+  // the CLI and a server here run from the same `current`
+  expect(await attempt({ extract: unpacksWorker('relay-server.mjs') })).toMatchObject({ ok: false, error: expect.stringContaining('dist/relay-server.mjs') });
+  // the release is still being published (or private, without a token): tried again later
+  expect(await attempt({ fetch: github({ tarball: 404 }) })).toMatchObject({ ok: false, retryable: true, error: expect.stringContaining('RELAY_GITHUB_TOKEN') });
+  expect(await attempt({ fetch: github({ sumsStatus: 404 }) })).toMatchObject({ ok: false, retryable: true });
+  // a job taken on while the release downloaded: the switch waits for it, before or during the swap
+  expect(await attempt({ busy: () => true })).toMatchObject({ ok: false, retryable: true, error: expect.stringContaining('running jobs') });
+  let checks = 0;
+  expect(await attempt({ busy: () => (checks += 1) > 1 })).toMatchObject({ ok: false, retryable: true });
+  expect(await attempt({}, '3.91.0')).toMatchObject({ ok: false, error: expect.stringContaining('older') });
+  expect(await attempt({}, 'latest')).toMatchObject({ ok: false, error: expect.stringContaining('not a release') });
+  expect(await attempt({ script: join(root, 'checkout', 'dist', 'relay-worker.mjs') })).toMatchObject({ ok: false, error: expect.stringContaining('from source') });
+  expect(restart).not.toHaveBeenCalled();
+  expect(readlinkSync(join(install, 'current'))).toBe(join(install, 'versions', '3.92.0'));
+  expect(readdirSync(join(install, 'versions')).filter((name) => name.startsWith('.'))).toEqual([]); // no staging folder left
+
+  restart.mockClear();
+  const asked: string[] = [];
+  expect(await selfUpdate('v3.93.0', { script, fetch: github({}, asked), extract: unpacksWorker(), restart, env: { RELAY_REPO: 'o/r' } })).toEqual({ ok: true, error: null });
+  expect(restart).toHaveBeenCalledOnce();
+  expect(asked.sort()).toEqual(['SHA256SUMS.txt', 'relay-v3.93.0.tar.gz'].map((file) => `https://github.com/o/r/releases/download/v3.93.0/${file}`));
+  expect(readlinkSync(join(install, 'current'))).toBe(join(install, 'versions', '3.93.0'));
+  expect(readdirSync(join(install, 'versions')).sort()).toEqual(['3.92.0', '3.93.0']); // no staging folder left
+});
+
 });

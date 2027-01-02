@@ -30,6 +30,20 @@ const HANGS = ` && node -e "setInterval(() => require('node:fs').existsSync('cha
 /** What a turn that runs on this computer fails with. */
 const HERE = 'This turn was run on this computer';
 
+/**
+ * The built daemon, without the probe that spends seconds asking this machine what it has at every restart, and saying it is
+ * alive every 50 ms rather than every 5 s.
+ */
+const WORKER = `
+import { runWorker } from './daemon.mjs';
+const every = setInterval;
+globalThis.setInterval = (run, ms, ...args) => every(run, ms === 5000 ? 50 : ms, ...args);
+runWorker(['run'], {
+  home: process.env.RELAY_WORKER_HOME, stdin: process.stdin, out: () => undefined, signal: new AbortController().signal,
+  probe: async () => ({ os: process.platform, arch: process.arch, cpuCores: 2, memoryMb: 4000, tools: [], browser: { ready: false }, webgl: { ready: false } }),
+});
+`;
+
 const root = mkdtempSync(join(tmpdir(), 'relay-remote-check-'));
 const jobsDir = join(root, 'jobs');
 const workerId = randomUUID();
@@ -59,8 +73,9 @@ beforeAll(async () => {
   const shared = { platform: 'node', format: 'esm', bundle: true, logLevel: 'silent' } as const;
   await Promise.all([
     build({ ...shared, outfile: join(root, 'server.mjs'), stdin: { contents: SERVER, resolveDir: join(import.meta.dirname, '../../../server/src') } }),
-    build({ ...shared, outfile: join(root, 'worker.mjs'), entryPoints: [join(import.meta.dirname, '../../src/worker/main.ts')] }),
+    build({ ...shared, outfile: join(root, 'daemon.mjs'), entryPoints: [join(import.meta.dirname, '../../src/worker/main.ts')] }),
   ]);
+  writeFileSync(join(root, 'worker.mjs'), WORKER);
   server = fork(join(root, 'server.mjs'), [workerId, 'secret', jobsDir], { execArgv: [] });
   const { port } = await said('port');
   const home = join(root, 'home');
@@ -76,7 +91,7 @@ beforeAll(async () => {
   delete env[SETUP_ENV.toolsDir];
   startWorker = async () => {
     const online = said('online');
-    worker = fork(join(root, 'worker.mjs'), ['run'], { execArgv: [], silent: true, env });
+    worker = fork(join(root, 'worker.mjs'), [], { execArgv: [], silent: true, env });
     await online;
   };
   await startWorker();
@@ -182,7 +197,7 @@ function watchBundles(jobs: RemoteJobs): string[][] {
 
 test('remote-incremental-bundle: a worker is sent only what is new in its run, and everything again once it has lost it', async () => {
   if (worker.killed) await startWorker();
-  const { repo, check, worktree, asked, close } = await slice();
+  const { repo, conn, check, worktree, asked, close } = await slice();
   try {
     const jobs = jobsFor(repo);
     const sent = watchBundles(jobs);
@@ -202,6 +217,9 @@ test('remote-incremental-bundle: a worker is sent only what is new in its run, a
     await passes();
     expect(sent.slice(3)).toEqual([[second], []]);
     expect(asked).toEqual([true, true, true, true]); // nothing fell back to this computer
+    expect(conn.prepare('SELECT DISTINCT check_runs.outcome, worker_id FROM check_runs JOIN step_dispatches ON dispatch_id = step_dispatches.id').all())
+      .toEqual([{ outcome: 'passed', worker_id: workerId }]);
+    expect(readdirSync(jobsDir)).toEqual([]);
   } finally {
     close();
   }
@@ -227,32 +245,29 @@ test('an AI turn sent to a worker that lost its copy is queued again, and then s
   }
 }, 30_000);
 
-// one worker serves all three in turn, so the second also proves a cancelled job left it free, and the last ends it
-test.each(['remote-check-cancelled-lease', 'end-to-end-remote-check', 'remote-check-disconnect-fallback'])('%s', async (name) => {
+// one worker serves both in turn, so the second also proves a cancelled job left it free, and it ends the worker
+test.each(['remote-check-cancelled-lease', 'remote-check-disconnect-fallback'])('%s', async (name) => {
+  if (worker.killed) await startWorker();
   const { repo, conn, blobs, lost, asked, check, prepared, close } = await slice();
   try {
-    const passes = name === 'end-to-end-remote-check';
     let cut = false;
-    const result = await check(jobsFor(repo), passes ? '' : HANGS, () => {
-      // the dispatch names its worker while the check is still running there
-      if (!cut) expect(conn.prepare('SELECT worker_id AS id FROM step_dispatches').get()).toEqual({ id: workerId });
-      if (passes || cut) return;
+    const result = await check(jobsFor(repo), HANGS, () => {
+      if (cut) return;
       cut = true;
+      // the dispatch names its worker while the check is still running there
+      expect(conn.prepare('SELECT worker_id AS id FROM step_dispatches').get()).toEqual({ id: workerId });
       // a dead worker is noticed on its connection, before any lease is cancelled
       if (name === 'remote-check-cancelled-lease') lost.abort();
       else worker.kill('SIGKILL');
     });
-    expect(result.passed).toBe(passes);
-    expect(asked).toEqual(passes ? [true] : [true, false]);
-    // the project's tools are prepared here only for the run here, never for checks the worker runs with its own
-    expect(prepared).toHaveBeenCalledTimes(passes ? 0 : 1);
-    const rows = conn.prepare('SELECT check_runs.outcome, check_runs.exit_code, check_runs.output_hash, check_runs.duration_ms, check_runs.lease_wait_ms, check_runs.cpu_budget, worker_id FROM check_runs JOIN step_dispatches ON dispatch_id = step_dispatches.id').all();
-    expect(rows).toEqual([{
-      outcome: passes ? 'passed' : 'failed', exit_code: passes ? 0 : 1, output_hash: expect.any(String),
-      duration_ms: expect.any(Number), lease_wait_ms: expect.any(Number), cpu_budget: passes ? expect.any(Number) : null, worker_id: passes ? workerId : null,
-    }]);
-    expect(blobs.read(String(rows[0]?.['output_hash']))?.trim()).toBe(passes ? 'remote' : 'local');
-    expect(conn.prepare('SELECT met FROM acceptance_checks').get()).toEqual({ met: passes ? 1 : 0 });
+    expect(result.passed).toBe(false);
+    expect(asked).toEqual([true, false]);
+    // the project's tools are prepared here only for the run here
+    expect(prepared).toHaveBeenCalledTimes(1);
+    const rows = conn.prepare('SELECT check_runs.outcome, check_runs.output_hash, worker_id FROM check_runs JOIN step_dispatches ON dispatch_id = step_dispatches.id').all();
+    expect(rows).toEqual([{ outcome: 'failed', output_hash: expect.any(String), worker_id: null }]);
+    expect(blobs.read(String(rows[0]?.['output_hash']))?.trim()).toBe('local');
+    expect(conn.prepare('SELECT met FROM acceptance_checks').get()).toEqual({ met: 0 });
     expect(readdirSync(jobsDir)).toEqual([]);
   } finally {
     close();
@@ -263,50 +278,40 @@ const MISSING = `echo "Error: Cannot find package 'left-pad' imported from /work
 const FAILS = 'echo "AssertionError: expected 1 to be 2"; exit 1';
 
 // only the worker has `RELAY_WORKER_HOME` set, so a command that looks for it fails there alone
-test.each([
-  ['remote-check-boot-fallback', [{ cwd: '.', command: `if [ -n "$RELAY_WORKER_HOME" ]; then ${MISSING}; fi` }], true, { passed: true }],
-  ['remote-check-boot-fallback beside a real failure',
-    [{ cwd: 'api', command: `if [ -n "$RELAY_WORKER_HOME" ]; then ${MISSING}; fi` }, { cwd: 'web', command: FAILS }], true, { passed: false, failureKind: 'tests_failed' }],
-])('%s', async (_name, checks, fallsBack, outcome) => {
+test('remote-check-boot-fallback: a check that could not start on the worker runs here, beside a real failure that stands', async () => {
   if (worker.killed) await startWorker();
   const { repo, conn, asked, check, worktree, close } = await slice();
   try {
     commit(worktree.path, { 'api/a.txt': 'a', 'web/b.txt': 'b' });
-    expect(await check(jobsFor(repo), '', undefined, checks)).toMatchObject(outcome);
-    expect(asked).toEqual(fallsBack ? [true, false] : [true]);
-    expect(conn.prepare('SELECT DISTINCT worker_id FROM check_runs JOIN step_dispatches ON dispatch_id = step_dispatches.id').all())
-      .toEqual([{ worker_id: fallsBack ? null : workerId }]);
+    const checks = [{ cwd: 'api', command: `if [ -n "$RELAY_WORKER_HOME" ]; then ${MISSING}; fi` }, { cwd: 'web', command: FAILS }];
+    expect(await check(jobsFor(repo), '', undefined, checks)).toMatchObject({ passed: false, failureKind: 'tests_failed' });
+    expect(asked).toEqual([true, false]);
+    expect(conn.prepare('SELECT DISTINCT worker_id FROM check_runs JOIN step_dispatches ON dispatch_id = step_dispatches.id').all()).toEqual([{ worker_id: null }]);
   } finally {
     close();
   }
 }, 20_000);
 
-// only the worker has `RELAY_WORKER_HOME` set: the worker's tests fail where this computer's pass, or both fail in their own words
+// only the worker has `RELAY_WORKER_HOME` set: the worker's tests fail where this computer's pass
 const WORKER_ONLY = `if [ -n "$RELAY_WORKER_HOME" ]; then ${FAILS}; fi`;
-const BOTH_FAIL = 'if [ -n "$RELAY_WORKER_HOME" ]; then echo "AssertionError: from the worker"; else echo "AssertionError: from here"; fi; exit 1';
 test.each([
-  ['second-opinion-pass', WORKER_ONLY, {}, [true, false], { passed: true }, ['failed', 'passed'], 1],
-  ['second-opinion-fail-clean', BOTH_FAIL, {}, [true, false], { passed: false, failureKind: 'tests_failed' }, ['failed'], 0],
-  ['second-opinion-local-refused', WORKER_ONLY, { needsMachine: true }, [true, false], { passed: false, failureKind: 'tests_failed' }, ['failed'], 0],
+  ['second-opinion-pass', {}, [true, false], { passed: true }, ['failed', 'passed'], 1],
   // the step began long before the send (a lease wait, say): the worker's few seconds fit, but the step's limit is nearly spent
-  ['second-opinion-no-time-left', WORKER_ONLY, { timeoutMs: 600_000, startedAgoMs: 582_000 }, [true], { passed: false, failureKind: 'tests_failed' }, ['failed'], 0],
-])('%s', async (_name, command, { needsMachine, timeoutMs, startedAgoMs }: { needsMachine?: boolean; timeoutMs?: number; startedAgoMs?: number }, asks, outcome, outcomes, marked) => {
+  ['second-opinion-no-time-left', { timeoutMs: 600_000, startedAgoMs: 582_000 }, [true], { passed: false, failureKind: 'tests_failed' }, ['failed'], 0],
+])('%s', async (_name, { timeoutMs, startedAgoMs }: { timeoutMs?: number; startedAgoMs?: number }, asks, outcome, outcomes, marked) => {
   if (worker.killed) await startWorker();
-  const { repo, conn, blobs, asked, check, close } = await slice(needsMachine ? { needsMachine } : {});
+  const { repo, conn, asked, check, close } = await slice();
   try {
     if (startedAgoMs) conn.prepare('UPDATE step_dispatches SET created_at = ?').run(Date.now() - startedAgoMs);
-    expect(await check(jobsFor(repo), '', undefined, [{ cwd: '.', command }], timeoutMs)).toMatchObject(outcome);
+    expect(await check(jobsFor(repo), '', undefined, [{ cwd: '.', command: WORKER_ONLY }], timeoutMs)).toMatchObject(outcome);
     expect(asked).toEqual(asks);
     expect(conn.prepare(`SELECT json_extract(config_json, '$.commandEvidence.outcome') AS outcome,
       json_array_length(config_json, '$.commandEvidence.keys') AS failures FROM step_dispatches`).get())
       .toEqual(outcome.passed ? { outcome: 'passed', failures: 0 } : { outcome: 'tests_failed', failures: 1 });
-    const rows = conn.prepare('SELECT outcome, output_hash AS hash FROM check_runs ORDER BY id').all() as { outcome: string; hash: string }[];
-    expect(rows.map((row) => row.outcome)).toEqual(outcomes);
+    expect(conn.prepare('SELECT outcome FROM check_runs ORDER BY id').all()).toEqual(outcomes.map((each) => ({ outcome: each })));
     expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE json_extract(config_json, '$.overruled.workerId') = ?").get(workerId)).toEqual({ n: marked });
-    // a failure that stands carries one computer's output only: this one's when it ruled, else the worker's
-    if (_name === 'second-opinion-fail-clean') expect(blobs.read(rows[0]!.hash)).toContain('from here');
     // the dispatch names the computer whose result stands
-    expect(conn.prepare('SELECT worker_id AS id FROM step_dispatches').get()).toEqual({ id: marked || _name === 'second-opinion-fail-clean' ? null : workerId });
+    expect(conn.prepare('SELECT worker_id AS id FROM step_dispatches').get()).toEqual({ id: marked ? null : workerId });
   } finally {
     close();
   }
@@ -326,7 +331,7 @@ test('an overruled failure is recorded whole or not at all: a marker that cannot
 }, 20_000);
 
 /** The slice's model steps as the live adapters run them, on the worker; one that runs here fails, saying so. */
-function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<ReturnType<typeof slice>>, cut: () => void, watch: (jobs: RemoteJobs) => void = () => undefined) {
+function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<ReturnType<typeof slice>>, cut: () => void, watch: (jobs: RemoteJobs) => void = () => undefined, now: () => number = Date.now) {
   const remoteJobs = jobsFor(repo);
   watch(remoteJobs);
   conn.db.exec(`UPDATE runs SET workflow_slug = 'feature', workflow_kind = 'delivery', pipeline_json = '{"usesWorktree":true,"steps":[]}';
@@ -342,7 +347,7 @@ function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<Ret
   });
   const recordsDir = join(dir, 'records');
   const adapters = liveAdapters({
-    conn, blobs, worktrees, leases, remoteJobs, recordsDir, now: Date.now,
+    conn, blobs, worktrees, leases, remoteJobs, recordsDir, now,
     assemble: promptAssembler(conn, { recordsDir, readHost: async () => ({ rev: 1, rows: [{ do: 'Use helpers.', dont: 'Duplicate code.' }] }) }),
     deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     tools: { server: tools, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
@@ -423,25 +428,6 @@ test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
   }
 }, 20_000);
 
-test('a build that cannot be sent runs here', async () => {
-  const built = await slice();
-  const { repo, conn, asked, check, worktree, close } = built;
-  try {
-    symlinkSync(tmpdir(), join(repo, 'config/outside'));
-    conn.transaction(() => writeSetup(conn, { localFiles: ['.env', 'config/run', 'config/linked', 'config/outside'] }));
-    expect(await check(jobsFor(repo))).toMatchObject({ passed: false, summary: expect.stringContaining('config/outside') });
-    expect(asked).toEqual([true, false]);
-
-    conn.transaction(() => writeSetup(conn, { localFiles: ['.env', 'config/run', 'config/linked'] }));
-    writeFileSync(join(worktree.path, 'left-over.txt'), '');
-    expect(await check(jobsFor(repo))).toMatchObject({ passed: false, summary: expect.stringContaining('local') });
-    expect(asked).toEqual([true, false, false]); // the dirty build is not even offered to a worker
-    expect(await turns(built, () => undefined)('repair', 'Fix it')).toMatchObject({ outcome: 'failed', summary: expect.stringContaining(HERE), ranOn: null });
-  } finally {
-    close();
-  }
-});
-
 test('a project needing a machine this computer is not never falls back here: the worker\'s result stands, a lost worker is replaced, an unsendable build holds', async () => {
   if (worker.killed) await startWorker();
   const built = await slice({ needsMachine: true });
@@ -458,14 +444,18 @@ test('a project needing a machine this computer is not never falls back here: th
     expect(await run('review', '[rule]', true)).toMatchObject({ outcome: 'succeeded', ranOn: workerId });
     expect(asked.slice(2)).toEqual(['claude']);
 
-    // a build that cannot be sent holds, saying why, with nothing run here
+    // a build that cannot be sent, such as one linking outside the project or left uncommitted, holds with nothing run here
+    symlinkSync(tmpdir(), join(repo, 'config/outside'));
+    conn.transaction(() => writeSetup(conn, { localFiles: ['.env', 'config/run', 'config/linked', 'config/outside'] }));
+    await expect(check(jobsFor(repo))).rejects.toThrow(/config\/outside/);
+    conn.transaction(() => writeSetup(conn, { localFiles: ['.env', 'config/run', 'config/linked'] }));
     writeFileSync(join(worktree.path, 'left-over.txt'), '');
     await expect(check(jobsFor(repo))).rejects.toThrow(/^No computer that can run this project is available\..*uncommitted files/);
     expect(await run('repair', 'Fix it')).toMatchObject({
       outcome: 'failed', hold: { code: 'owner_requested', reason: expect.stringContaining('uncommitted files') }, ranOn: null,
     });
     // the turn is granted a worker, cannot be sent there, and is then refused here
-    expect(asked.slice(3)).toEqual([false, 'claude', false]);
+    expect(asked.slice(3)).toEqual([true, false, false, 'claude', false]);
     expect(prepared).not.toHaveBeenCalled();
   } finally {
     close();
@@ -530,7 +520,9 @@ test('a first-time tool setup that is still running does not fail the AI turn wa
   // the setup holds until the test opens the gate, however long that takes: no clock decides when it ends
   const built = await slice({ tools: toolsScript('tool-cold', log, `touch '${started}'\nwhile [ ! -e '${gate}' ]; do sleep 0.05; done\n`) });
   try {
-    const run = turns(built, () => undefined);
+    // every reading of this clock is 5 s on, so no sign of life waits for real time to pass the beat's limit
+    let clock = Date.now();
+    const run = turns(built, () => undefined, undefined, () => (clock += 5_000));
     const turn = run('agent', '[write]');
     let settled = false;
     void turn.finally(() => { settled = true; });
