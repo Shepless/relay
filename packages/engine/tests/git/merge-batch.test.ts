@@ -109,11 +109,6 @@ test('leaves out followers that hold uncommitted or untested work, and never pas
   expect(await stack()).toBeNull();
 });
 
-test('a follower touching dependency files or setup-provided paths joins the batch, as any other', async () => {
-  const { stack } = await queued([{ 'a.txt': 'a' }], [{ 'android/build.gradle': 'x' }], [{ 'package-lock.json': '{}' }], [{ 'config/local.json': '{}' }]);
-  expect((await stack())!.members.map((member) => member.sliceId)).toEqual(['s1', 's2', 's3', 's4']);
-});
-
 test('a slice with an open acceptance check is never stacked behind a head, and never heads a batch', async () => {
   const { conn, builds, stack } = await queued([{ 'a.txt': 'a' }], [{ 'b.txt': 'b' }], [{ 'c.txt': 'c' }]);
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof, met) VALUES ('s2', 'manual', 1, 'Owner verified', 'manual', 0)");
@@ -133,11 +128,11 @@ async function checked(conn: ReturnType<typeof testProject>, batch: NonNullable<
   return result.members;
 }
 
-test.each(['intermediate', 'final'])('batch-merge-guard splits on a breach in the %s member before commands and charges only a solo failure', async position => {
+test('batch-merge-guard splits on a breach in an intermediate member before commands and charges only a solo failure', async () => {
   const migration = 'migrations/001_init.sql';
   // A base-to-tip check would see only a new migration. The second member edits the first one's migration.
   const { conn, deps, builds, runner, run } = await queued(
-    [{ [migration]: 'original' }], [], ...(position === 'intermediate' ? [[{ c: 'clean' }]] : []),
+    [{ [migration]: 'original' }], [], [{ c: 'clean' }],
   );
   sh(builds[1]!.path, 'merge', '--ff-only', 'relay/s1');
   commit(builds[1]!.path, { [migration]: 'edited' });

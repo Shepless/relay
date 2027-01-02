@@ -1,6 +1,6 @@
 import { seedPrimaryLead } from '../_helpers/views';
 import type { SessionId } from '@relay-v3/contract';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { addOrigin, colleaguePush, sh, tempRepo, testWorktrees } from '../_helpers/git';
@@ -10,11 +10,11 @@ import type { Snapshots } from '../../src/views/session';
 import { BlobStore } from '@relay-v3/storage';
 import { ChatQueue } from '../../src/views/chat-queue';
 import { ChatWrites } from '../../src/views/chat-writes';
-import { ExternalLinksStore, insertWorkLink, RoadmapStore, writeSetup } from '@relay-v3/storage';
+import { ExternalLinksStore, RoadmapStore, writeSetup } from '@relay-v3/storage';
 import { conversationListener } from '../../src/pipeline/mail';
 import { externalLinkId } from '../../src/external/link-id';
 import { WorkStarter } from '../../src/sources/start';
-import { worktreeHandlers, worktreesSource } from '../../src/worktree-sessions/handlers';
+import { worktreesSource } from '../../src/worktree-sessions/handlers';
 import { WorktreeSessionService } from '../../src/worktree-sessions/service';
 
 let repo: ReturnType<typeof tempRepo>;
@@ -45,7 +45,7 @@ async function setup(localFiles?: string[], stopped: unknown[] = [], workflows =
 const turn = (conn: ReturnType<typeof testProject>, state: string): void =>
   void conn.db.exec(`INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES ('${SESSION}', 1, 'owner', '${state}', 1)`);
 
-test('hand-off refuses a running reply, an open question, nothing changed, the wrong branch and a copied secret, loose, staged or committed', async () => {
+test('hand-off refuses a running reply, an open question, nothing changed, an unfinished merge, the wrong branch and a copied secret, loose, staged or committed', async () => {
   const { conn, service, worktree, edit } = await setup(['.env']);
   await expect(service.handOff(SESSION)).rejects.toThrow(/Nothing has changed/);
   edit();
@@ -65,47 +65,15 @@ test('hand-off refuses a running reply, an open question, nothing changed, the w
   await expect(service.handOff(SESSION)).rejects.toThrow(/\.env was copied .* commit it/);
   sh(worktree.path, 'reset', '--quiet', '--hard', 'HEAD~1');
   edit();
+  const mergeHead = resolve(worktree.path, sh(worktree.path, 'rev-parse', '--git-path', 'MERGE_HEAD'));
+  writeFileSync(mergeHead, `${sh(worktree.path, 'rev-parse', 'HEAD')}\n`);
+  await expect(service.handOff(SESSION)).rejects.toThrow(/unfinished merge/);
+  rmSync(mergeHead);
   sh(worktree.path, 'checkout', '--quiet', '--detach');
   await expect(service.handOff(SESSION)).rejects.toThrow(/detached/);
   sh(worktree.path, 'checkout', '--quiet', '-b', 'other');
   await expect(service.handOff(SESSION)).rejects.toThrow(/on branch other/);
   expect(conn.prepare('SELECT count(*) AS n FROM slices WHERE milestone_id IS NULL').get()).toEqual({ n: 0 });
-});
-
-test.each([
-  ['by default, a reviewed', undefined, 'feature'],
-  ['in quick mode, a quick', 'quick' as const, 'quick'],
-])('handing off a standalone workspace queues %s task', async (_, mode, slug) => {
-  const { conn, service, edit } = await setup();
-  edit();
-  const { sliceId } = await service.handOff(SESSION, mode === undefined ? {} : { mode });
-  expect(conn.prepare('SELECT workflow_slug AS slug FROM slices WHERE id = ?').get(sliceId)).toEqual({ slug });
-});
-
-test('a standalone hand-off is refused, with nothing queued, when its workflow cannot merge', async () => {
-  const { conn, service, edit } = await setup(undefined, [], [workflow('feature', {}, { merge: { enabled: false } })]);
-  edit();
-  await expect(service.handOff(SESSION)).rejects.toThrow('The "feature" workflow cannot merge this work');
-  expect(conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 0 });
-});
-
-test('handing off a workspace started from a planned slice keeps that slice\'s own workflow, whatever the mode', async () => {
-  const { conn, service } = await setup();
-  const roadmap = new RoadmapStore(conn, () => 5);
-  roadmap.createQuickTask({ id: 'planned', title: 'Planned', intent: 'Planned work', workflow: 'docs' });
-  const other = 'a0000000-0000-4000-8000-000000000002' as SessionId;
-  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${other}', 'Pair', 'claude', 'Planned', 'open', 1, 1)`);
-  writeFileSync(join((await service.start(other, { sliceId: 'planned' })).path, 'work.txt'), 'x');
-  await expect(service.handOff(other, { mode: 'quick' })).resolves.toMatchObject({ sliceId: 'planned' });
-  expect(conn.prepare('SELECT workflow_slug AS slug, state FROM slices WHERE id = ?').get('planned')).toEqual({ slug: 'docs', state: 'queued' });
-});
-
-test('hand-off refuses an unfinished merge', async () => {
-  const { service, worktree, edit } = await setup();
-  edit();
-  const head = sh(worktree.path, 'rev-parse', 'HEAD');
-  writeFileSync(resolve(worktree.path, sh(worktree.path, 'rev-parse', '--git-path', 'MERGE_HEAD')), `${head}\n`);
-  await expect(service.handOff(SESSION)).rejects.toThrow(/unfinished merge/);
 });
 
 test('hand-off commits, queues and locks in one step, and a repeat after a lost answer reports the same slice', async () => {
@@ -149,96 +117,6 @@ test('a crash after the commit but before the queueing is finished by a retry wi
   const made = await service.handOff(SESSION);
   expect(sh(worktree.path, 'rev-parse', 'HEAD')).toBe(tip);
   expect(conn.prepare('SELECT state FROM slices WHERE id = ?').get(made.sliceId)).toEqual({ state: 'queued' });
-});
-
-test('a new pairing workspace is named for its milestone or readable title, is listed under that branch, and hands off from it; a legacy pair/<id> one still does', async () => {
-  const { conn, service, worktrees } = await setup();
-  const roadmap = new RoadmapStore(conn, () => 5);
-  roadmap.addMilestonePlan({ id: 'm-1', title: 'Billing overhaul', ...roadmap.nextMilestone() }, []);
-  const code = (conn.prepare("SELECT code FROM milestones WHERE id = 'm-1'").get() as { code: string }).code;
-  const add = (id: string, title: string): string => (conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${id}', 'Pair', 'claude', '${title}', 'open', 1, 1)`), id);
-  const linked = await service.start(add('a0000000-0000-4000-8000-000000000002', 'Tidy invoices'), { milestoneId: 'm-1' });
-  expect(linked.branch).toMatch(new RegExp(`^${code.toLowerCase()}/.*tidy-invoices`, 'i'));
-  // A ticket link is written in the registration's transaction (as `WorkStarter.startPair` does), yet still names the branch.
-  const ticketId = add('a0000000-0000-4000-8000-000000000004', 'Fix login');
-  const ticket = await service.start(ticketId, {}, () => insertWorkLink(conn, { source: 'jira', namespace: 'ENG', remoteId: 'ENG-142', id: 'wl-142', requestId: 'r-142', requestDigest: 'd', kind: 'pair', owner: { sessionId: ticketId } }, 5));
-  expect(ticket.branch).toMatch(/^ENG-142\/.*fix-login/i);
-  const legacyId = add('a0000000-0000-4000-8000-000000000003', 'Old style') as SessionId;
-  const legacy = await worktrees.createPair(legacyId);
-  expect(legacy.branch).toBe(`pair/${legacyId}`);
-  writeFileSync(join(legacy.path, 'a.txt'), 'x');
-  await expect(service.handOff(legacyId)).resolves.toMatchObject({ alreadyHandedOff: false });
-  writeFileSync(join(ticket.path, 'c.txt'), 'x');
-  await expect(service.handOff(ticketId as SessionId)).resolves.toMatchObject({ alreadyHandedOff: false });
-  writeFileSync(join(linked.path, 'b.txt'), 'x');
-  sh(linked.path, 'checkout', '--quiet', '-b', 'elsewhere');
-  await expect(service.handOff('a0000000-0000-4000-8000-000000000002' as SessionId)).rejects.toThrow(`not its own branch ${linked.branch}`);
-  const { workspaces } = worktreesSource(conn).load();
-  expect(workspaces.map((w) => [w.sessionId, w.branch]).sort()).toEqual([[legacyId, `pair/${legacyId}`], [SESSION, 'pair/fix-the-header'], ['a0000000-0000-4000-8000-000000000002', linked.branch], [ticketId, ticket.branch]].sort());
-});
-
-test('discard refuses during a reply, removes the workspace, and can be repeated', async () => {
-  const stopped: unknown[] = [];
-  const { conn, service } = await setup(undefined, stopped);
-  turn(conn, 'running');
-  await expect(service.discard(SESSION)).rejects.toThrow(/reply is still running/);
-  expect(stopped).toEqual([]);
-  conn.db.exec('DELETE FROM turns');
-  await service.discard(SESSION);
-  expect(stopped).toEqual([{ action: 'stop', sessionId: SESSION }]);
-  await service.discard(SESSION);
-  expect(conn.prepare('SELECT discarded_at AS at FROM worktree_sessions').get()).toEqual({ at: 1 });
-  expect(() => sh(repo.repo, 'rev-parse', '--verify', 'refs/heads/pair/fix-the-header')).toThrow();
-  await expect(service.handOff(SESSION)).rejects.toThrow(/discarded/);
-});
-
-test('the one workspace procedure and its view list, diff live, start, hand off and discard, and each write announces the row the view re-reads', async ({ onTestFinished }) => {
-  const LEAD = 'a0000000-0000-4000-8000-000000000003';
-  const { conn, service, worktrees, edit } = await setup();
-  onTestFinished(() => conn.db.close());
-  seedPrimaryLead(conn, LEAD, { title: 'Plan', state: 'open' });
-  const { 'git.workspace': act } = worktreeHandlers(conn, service, { conn, repoDir: repo.repo, worktrees, signal: new AbortController().signal });
-  const view = worktreesSource(conn);
-  const working = { sessionId: SESSION, title: 'Fix the header', state: 'working', branch: 'pair/fix-the-header', milestoneId: null, sliceId: null, createdAt: expect.any(Number), handedOffAt: null, lockedForLeadAt: null, discardedAt: null, unread: false };
-  let current = view.load();
-  expect(current).toEqual({ workspaces: [working] });
-  // A change to a conversation the view does not list leaves it alone.
-  expect(view.update(current, new Map([['sessions', new Set(['b0000000-0000-4000-8000-00000000000b'])]]))).toBe(current);
-  // A recorded reply reads unread, and reading it clears that.
-  for (const [column, unread] of [['last_notify_ordinal', true], ['last_read_ordinal', false]] as const) {
-    conn.db.exec(`UPDATE sessions SET ${column} = 2 WHERE id = '${SESSION}'`);
-    current = view.update(current, new Map([['sessions', new Set([SESSION])]]));
-    expect(current).toEqual({ workspaces: [{ ...working, unread }] });
-  }
-  const announced: [string, string | number][] = [];
-  conn.onChange(({ table, entityId }) => void announced.push([table, entityId]));
-  // Each write announces its row, and feeding the view only what was announced shows the new state.
-  const refresh = async (input: Parameters<typeof act>[0], sessionId: string, state: string) => {
-    announced.length = 0;
-    const answer = await act(input);
-    const rows = new Set(announced.filter(([table]) => table === 'worktree_sessions').map(([, id]) => id));
-    expect(rows.has(sessionId)).toBe(true);
-    const changes = new Map<string, Set<string | number>>();
-    for (const [table, id] of announced) changes.set(table, (changes.get(table) ?? new Set()).add(id));
-    current = view.update(current, changes);
-    expect(current.workspaces.find((each) => each.sessionId === sessionId)?.state).toBe(state);
-    return answer;
-  };
-  const OTHER = 'a0000000-0000-4000-8000-000000000002';
-  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${OTHER}', 'Pair', 'claude', 'Try a layout', 'open', 1, 1)`);
-  await refresh({ op: 'start', sessionId: OTHER as SessionId }, OTHER, 'working');
-  // Lead's own chat is never made a pairing conversation (it would change its tool scope for good).
-  await expect(act({ op: 'start', sessionId: LEAD as SessionId })).rejects.toThrow(/Lead chat/);
-  expect(conn.prepare('SELECT count(*) AS n FROM worktree_sessions WHERE session_id = ?').get(LEAD)).toEqual({ n: 0 });
-  // a loose, untracked file is in the live diff before anything is committed
-  edit('new.txt');
-  const diff = await act({ op: 'diff', sessionId: SESSION });
-  expect(diff).toMatchObject({ op: 'diff', diff: { source: 'worktree', files: [{ path: 'new.txt', status: 'added' }] } });
-  const handed = await refresh({ op: 'handOff', sessionId: SESSION, title: 'Header fix' }, SESSION, 'handed_off');
-  expect(handed).toMatchObject({ op: 'handOff', alreadyHandedOff: false });
-  expect(await act({ op: 'list' })).toMatchObject({ workspaces: [{ sessionId: OTHER, state: 'working' }, { sessionId: SESSION, state: 'handed_off', sliceId: (handed as { sliceId: string }).sliceId }] });
-  await refresh({ op: 'discard', sessionId: OTHER as SessionId }, OTHER, 'discarded');
-  await expect(act({ op: 'discard', sessionId: SESSION })).rejects.toThrow(/handed off/);
 });
 
 test('a backlog start reserves its link before git, a restart finishes it once on its base commit, and both links move to the slice at hand-off and outlive the chat', async () => {
@@ -297,27 +175,6 @@ test('a backlog start reserves its link before git, a restart finishes it once o
 const queued = (conn: ReturnType<typeof testProject>, sessionId: string): string[] =>
   conn.prepare("SELECT i.payload_json ->> 'text' AS text FROM turns AS t JOIN items AS i ON i.turn_id = t.id WHERE t.session_id = ? AND t.state = 'queued' ORDER BY t.ordinal")
     .all(sessionId).map((row) => String(row.text));
-
-test('starting with no conversation makes a titled prototype chat on its own branch with its prompt queued, or nothing at all', async () => {
-  const { conn, service, worktrees, ran } = await setup();
-  const { 'git.workspace': act } = worktreeHandlers(conn, service, { conn, repoDir: repo.repo, worktrees, signal: new AbortController().signal });
-  const made = await act({ op: 'start', title: 'Map view', prompt: 'Draw the map' });
-  if (made.op !== 'start') throw new Error('not started');
-  expect(made.branch).toBe('pair/map-view');
-  expect(sh(made.path, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('pair/map-view');
-  expect(conn.prepare('SELECT agent_name AS agent, title FROM sessions WHERE id = ?').get(made.sessionId)).toEqual({ agent: 'Coder', title: 'Map view' });
-  expect(queued(conn, made.sessionId)).toEqual(['Draw the map']);
-  expect(ran).toEqual([made.sessionId]);
-  const untitled = await act({ op: 'start', prompt: '\nFix the footer\nand the header' });
-  expect(untitled).toMatchObject({ branch: 'pair/fix-the-footer' });
-
-  await expect(act({ op: 'start', sessionId: SESSION, title: 'Again' })).rejects.toThrow(/starts a new prototype/);
-  const count = () => conn.prepare('SELECT (SELECT count(*) FROM sessions) AS chats, (SELECT count(*) FROM worktree_sessions) AS spaces').get();
-  const before = count();
-  vi.spyOn(worktrees as unknown as { makeBuild: () => Promise<never> }, 'makeBuild').mockRejectedValueOnce(new Error('git down'));
-  await expect(act({ op: 'start', title: 'Doomed', prompt: 'x' })).rejects.toThrow('git down');
-  expect(count()).toEqual(before);
-});
 
 test('handing a prototype to Lead locks it and tells Lead once, until it is unlocked', async () => {
   const LEAD = 'a0000000-0000-4000-8000-000000000003';

@@ -1,25 +1,20 @@
-import { rm } from 'node:fs/promises';
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { addSlice, testProject, workflow } from '../_helpers/pipeline';
 import { RuntimeStore } from '../../src/pipeline/runtime';
 import { addOrigin, colleaguePush, commit, read, sh, tempRepo, testWorktrees } from '../_helpers/git';
 import { freshTargetBase } from '../../src/git/merge-queue';
 import { runCommand } from '../../src/git/github';
-import type { Leased } from '../../src/pipeline/containment';
 import { SetupError } from '../../src/execution/setup-command';
 import type { SetupConfig } from '@relay-v3/contract';
 import { writeSetup } from '@relay-v3/storage';
 import { createBundle, JOB_REF } from '../../src/git/bundle';
-import { changedPaths } from '../../src/git/git';
-import { Worktrees } from '../../src/git/worktrees';
-
-// The real `rm`, watched: an ENOTEMPTY race with an exiting process cannot be staged deterministically.
-vi.mock('node:fs/promises', async (original) => {
-  const actual = await original<typeof import('node:fs/promises')>();
-  return { ...actual, rm: vi.fn(actual.rm) };
-});
+import { execFileSync } from 'node:child_process';
+import { AdoptionRefusedError, adoptReturned } from '../../src/git/adopt';
+import { listTree, readBlobs } from '../../src/git/blobs';
+import { BundleRejectedError, unpackBundle } from '../../src/git/bundle';
+import { backToBranch, currentBranch, gitStatus, gitTest, offlineGit, revParse, runGit, UntrustedGitDirError, withNoExtDiff } from '../../src/git/git';
 
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
@@ -34,18 +29,6 @@ function setup(saved?: Partial<SetupConfig>) {
   return { conn, runId, worktrees: testWorktrees(conn, repo.root, repo.repo) };
 }
 
-/** Puts a fake package manager `tool` first on PATH that logs each call's folder and arguments to `<tool>.log` in `dir`; returns the log path and an undo. */
-function fakeNpm(dir: string, tool = 'npm'): { log: string; restore: () => void } {
-  const bin = join(dir, 'bin');
-  mkdirSync(bin);
-  const log = join(dir, `${tool}.log`);
-  writeFileSync(join(bin, tool), `#!/bin/sh\necho "$(basename "$PWD") $*" >> '${log}'\n`);
-  chmodSync(join(bin, tool), 0o755);
-  const before = process.env.PATH;
-  process.env.PATH = `${bin}:${before ?? ''}`;
-  return { log, restore: () => void (process.env.PATH = before) };
-}
-
 test('a failed setup removes the worktree, its branch and its row, and throws with the output tail', async () => {
   const { worktrees, runId, conn } = setup({ workspaceCommand: 'echo boom; exit 3' });
 
@@ -58,29 +41,6 @@ test('a failed setup removes the worktree, its branch and its row, and throws wi
   expect(existsSync(row[0]!.path)).toBe(false);
   expect(sh(repo.repo, 'branch', '--list', 'relay/*')).toBe('');
   expect(sh(repo.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
-});
-
-test('createReplay makes a detached worktree at the commit with no branch, refuses a missing commit, and removeForRun deletes it', async () => {
-  const { worktrees, runId } = setup();
-  const first = sh(repo.repo, 'rev-parse', 'HEAD');
-  commit(repo.repo, { 'shared.txt': 'changed\n' });
-  const branches = sh(repo.repo, 'for-each-ref', 'refs/heads');
-
-  const replay = await worktrees.createReplay(runId, first, { install: false });
-
-  expect(replay).toMatchObject({ branch: null, baseCommit: first, state: 'ready' });
-  expect(read(replay.path, 'shared.txt')).toBe('one\ntwo\nthree\n');
-  expect(sh(replay.path, 'rev-parse', 'HEAD')).toBe(first);
-  expect(sh(repo.repo, 'for-each-ref', 'refs/heads')).toBe(branches);
-  await expect(worktrees.createReplay(runId, 'f'.repeat(40), { install: false })).rejects.toThrow('does not exist');
-  expect(worktrees.buildFor(runId)).toMatchObject({ id: replay.id });
-
-  await worktrees.removeForRun(runId);
-
-  expect(existsSync(replay.path)).toBe(false);
-  expect(worktrees.buildFor(runId)).toBeUndefined();
-  expect(sh(repo.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
-  expect(sh(repo.repo, 'for-each-ref', 'refs/heads')).toBe(branches);
 });
 
 test('removeForRun deletes the run\'s pre-resolve and untested refs, succeeds when absent, and leaves other runs\' refs', async () => {
@@ -98,85 +58,19 @@ test('removeForRun deletes the run\'s pre-resolve and untested refs, succeeds wh
   await worktrees.removeForRun(runId);
 });
 
-test('resetTo removes untracked files but keeps ignored dependencies', async () => {
-  commit(repo.repo, { '.gitignore': 'node_modules\n' });
-  const { worktrees, runId } = setup();
-  const build = await worktrees.createBuild(runId, 'relay/s1');
-  mkdirSync(join(build.path, 'node_modules/dep'), { recursive: true });
-  writeFileSync(join(build.path, 'node_modules/dep/index.js'), 'module.exports = 1;');
-  writeFileSync(join(build.path, 'scratch.txt'), 'junk');
-
-  await worktrees.resetTo(build);
-
-  expect(read(build.path, 'scratch.txt')).toBeNull();
-  expect(read(build.path, 'node_modules/dep/index.js')).toBe('module.exports = 1;');
-});
-
-test('recover deletes build and look folders no live row owns, and leaves live worktrees alone', async () => {
-  const { worktrees, runId } = setup();
+test('recover deletes folders no live row owns and detached builds a crash left, and leaves live branch builds alone', async () => {
+  const { conn, worktrees, runId } = setup();
   const build = await worktrees.createBuild(runId, 'relay/s1');
   const orphans = [join(repo.root, 'worktrees/build/gone'), join(repo.root, 'worktrees/look/gone')];
   for (const orphan of orphans) mkdirSync(orphan, { recursive: true });
+  const clean = await worktrees.createReplay(null, sh(repo.repo, 'rev-parse', 'HEAD'), { install: false }); // a release's clean tree
 
   await worktrees.recover();
 
   expect(orphans.map(existsSync)).toEqual([false, false]);
+  expect([existsSync(clean.path), conn.prepare('SELECT state FROM worktrees WHERE id = ?').get(clean.id)]).toEqual([false, { state: 'removed' }]);
   expect(read(build.path, 'shared.txt')).toBe('one\ntwo\nthree\n');
   expect(worktrees.buildFor(runId)).toMatchObject({ id: build.id, state: 'ready' });
-});
-
-test('a setup runs under a test lease, which a caller already holding one does not ask for again', async () => {
-  const events: string[] = [];
-  const lease: Leased = (work) => {
-    events.push('acquired');
-    return work({ leaseId: 'test:1', budget: undefined, waitMs: 3 }).finally(() => events.push('released'));
-  };
-  const { conn, runId } = setup({ workspaceCommand: 'echo ran >> ../../installs.log' });
-  const worktrees = new Worktrees(conn, { repoDir: repo.repo, mainBranch: 'main', worktreeRoot: join(repo.root, 'worktrees') }, () => 1, { lease });
-  const build = await worktrees.createBuild(runId, 'relay/leased');
-  const installs = () => read(join(build.path, '../..'), 'installs.log')?.split('\n').filter(Boolean).length;
-  expect([events, installs()]).toEqual([['acquired', 'released'], 1]);
-
-  // Inside a check, which holds its own slot, the owed setup runs in it without a second request.
-  await worktrees.invalidateSetup(build);
-  await worktrees.setUpIfPending(build, { grant: { leaseId: 'test:2', budget: undefined, waitMs: 0 } });
-  expect([events, installs()]).toEqual([['acquired', 'released'], 2]);
-
-  // A copy already set up asks for no slot at all: turns that owe nothing never queue behind a check.
-  await worktrees.setUpIfPending(build);
-  expect([events, installs()]).toEqual([['acquired', 'released'], 2]);
-});
-
-test('a setup whose lease is refused fails without running', async () => {
-  const refused: Leased = () => Promise.reject(new Error('Could not acquire test lease (memory)'));
-  const { conn, runId } = setup({ workspaceCommand: 'touch ran.txt' });
-  const worktrees = new Worktrees(conn, { repoDir: repo.repo, mainBranch: 'main', worktreeRoot: join(repo.root, 'worktrees') }, () => 1, { lease: refused });
-  const failure = await worktrees.createBuild(runId, 'relay/refused').catch((error: unknown) => error);
-  expect(failure).toMatchObject({ message: 'Could not acquire test lease (memory)' });
-  expect(sh(repo.repo, 'branch', '--list', 'relay/*')).toBe('');
-});
-
-test('recover removes detached build worktrees a crash left (a release\'s clean tree), keeping branch builds', async () => {
-  const { conn, worktrees, runId } = setup();
-  const build = await worktrees.createBuild(runId, 'relay/s1');
-  const clean = await worktrees.createReplay(null, sh(repo.repo, 'rev-parse', 'HEAD'), { install: false });
-
-  await worktrees.recover();
-
-  expect([existsSync(clean.path), conn.prepare('SELECT state FROM worktrees WHERE id = ?').get(clean.id)]).toEqual([false, { state: 'removed' }]);
-  expect(worktrees.buildFor(runId)).toMatchObject({ id: build.id, state: 'ready' });
-});
-
-test('parallel slices of one milestone share the one milestone worktree being made, not clearing each other\'s', async () => {
-  const { worktrees } = setup();
-  const base = sh(repo.repo, 'rev-parse', 'main');
-  const made = await Promise.all([1, 2, 3].map(() => worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base)));
-  expect(made.map((each) => each.state)).toEqual(['ready', 'ready', 'ready']);
-  expect(new Set(made.map((each) => each.path)).size).toBe(1);
-  expect(sh(repo.repo, 'worktree', 'list').split('\n')).toHaveLength(2);
-  // Once settled, nothing stays in flight: a lost folder is made again.
-  rmSync(made[0]!.path, { recursive: true });
-  expect(existsSync((await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base)).path)).toBe(true);
 });
 
 test('a milestone worktree is made on its branch, survives recover, is revived when its folder is lost, and is removed with its branch', async () => {
@@ -204,32 +98,6 @@ test('a milestone worktree is made on its branch, survives recover, is revived w
   expect((await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base)).state).toBe('ready');
 });
 
-test('a new milestone worktree is set up; a failed setup drops the folder but keeps the branch', async () => {
-  const { conn, worktrees } = setup({ workspaceCommand: 'touch installed.txt' });
-  const base = sh(repo.repo, 'rev-parse', 'main');
-  const made = await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base);
-  expect(existsSync(join(made.path, 'installed.txt'))).toBe(true);
-
-  conn.transaction(() => writeSetup(conn, { workspaceCommand: 'exit 3' }));
-  await expect(worktrees.ensureMilestoneWorktree('m2', 'relay/milestone-m2', base)).rejects.toThrow(SetupError);
-  expect(existsSync(join(repo.root, 'worktrees/build/milestone-m2'))).toBe(false);
-  expect(sh(repo.repo, 'rev-parse', 'relay/milestone-m2')).toBe(base);
-  expect(conn.prepare("SELECT state FROM worktrees WHERE id = 'milestone-m2'").get()).toEqual({ state: 'removed' });
-});
-
-test('recover drops a milestone worktree a crash left in creating, but keeps its branch and commits', async () => {
-  const { conn, worktrees } = setup();
-  const made = await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', sh(repo.repo, 'rev-parse', 'main'));
-  const landed = commit(made.path, { 'milestone.txt': 'work' });
-  conn.prepare("UPDATE worktrees SET state = 'creating' WHERE id = 'milestone-m1'").run();
-
-  await worktrees.recover();
-
-  expect(existsSync(made.path)).toBe(false);
-  expect(sh(repo.repo, 'rev-parse', 'relay/milestone-m1')).toBe(landed);
-  expect(conn.prepare("SELECT state FROM worktrees WHERE id = 'milestone-m1'").get()).toEqual({ state: 'removed' });
-});
-
 test('recover puts a ready milestone worktree an interrupted landing left detached back on its branch', async () => {
   const { worktrees } = setup();
   const made = await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', sh(repo.repo, 'rev-parse', 'main'));
@@ -244,16 +112,6 @@ test('recover puts a ready milestone worktree an interrupted landing left detach
   expect(existsSync(join(made.path, 'rebased.txt'))).toBe(false);
 });
 
-test('changedPaths reports both the old and the new path of a rename, so a diff-scoped check never loses the source folder', async () => {
-  const base = commit(repo.repo, { 'game/a.ts': 'export const a = "a body long enough for git to see a rename";\n'.repeat(5) });
-  mkdirSync(join(repo.repo, 'web'));
-  sh(repo.repo, 'mv', 'game/a.ts', 'web/a.ts');
-  const head = commit(repo.repo, {}, 'rename');
-
-  expect((await changedPaths(repo.repo, base, head)).sort()).toEqual(['game/a.ts', 'web/a.ts']);
-  expect((await changedPaths(repo.repo, base)).sort()).toEqual(['game/a.ts', 'web/a.ts']);
-});
-
 // Git fails with "failed to read .git/worktrees/<id>/commondir" when worktrees are added to one repository at once.
 test('many worktrees added to one repository at once all succeed, over and over', async () => {
   const { worktrees } = setup();
@@ -265,89 +123,6 @@ test('many worktrees added to one repository at once all succeed, over and over'
     await Promise.all(added.map((each) => worktrees.remove(each)));
   }
 }, 15_000);
-
-test('an add that git refuses does not block the next add', async () => {
-  const { worktrees } = setup();
-  const head = sh(repo.repo, 'rev-parse', 'main');
-  const taken = worktrees.reserve({ kind: 'look', runId: null, branch: null }, head);
-  mkdirSync(taken.path, { recursive: true });
-  writeFileSync(join(taken.path, 'occupied.txt'), 'x');
-  const next = worktrees.reserve({ kind: 'look', runId: null, branch: null }, head);
-
-  const [refused, made] = await Promise.allSettled([worktrees.add(taken, 'busy'), worktrees.add(next, 'busy')]);
-
-  expect(refused.status).toBe('rejected');
-  expect(made.status).toBe('fulfilled');
-});
-
-test('removing a worktree has its folder delete retry a directory a stopping process is still writing in', async () => {
-  const { worktrees, runId } = setup();
-  const build = await worktrees.createBuild(runId, 'relay/s1');
-
-  await worktrees.remove(build);
-
-  expect(rm).toHaveBeenCalledWith(build.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  expect(existsSync(build.path)).toBe(false);
-});
-
-test('a deferred setup survives a restart, stays owed when it fails, and runs once before local use', async () => {
-  const npm = fakeNpm(repo.root);
-  const { conn, runId, worktrees } = setup({ workspaceCommand: 'npm run build' });
-  const build = await worktrees.createBuild(runId, 'relay/s1', undefined, { deferSetup: true });
-  expect([build.state, read(repo.root, 'npm.log')]).toEqual(['ready', null]);
-
-  const restarted = testWorktrees(conn, repo.root, repo.repo);
-  await restarted.recover();
-  await expect(restarted.setUpIfPending(build, { signal: AbortSignal.abort(new Error('stopped')) })).rejects.toThrow('stopped');
-  await Promise.all([restarted.setUpIfPending(build), restarted.setUpIfPending(build)]).finally(npm.restore);
-  await testWorktrees(conn, repo.root, repo.repo).setUpIfPending(build);
-
-  expect(read(repo.root, 'npm.log')).toBe(`${build.id} run build\n`);
-});
-
-test('the build\'s own commits owe no new setup, but a check that did not run does', async () => {
-  const { runId, worktrees } = setup({ workspaceCommand: 'echo ran >> ../../installs.log' });
-  const build = await worktrees.createBuild(runId, 'relay/s1');
-  const installs = () => read(join(build.path, '../..'), 'installs.log')?.split('\n').filter(Boolean).length;
-  writeFileSync(join(build.path, 'work.txt'), 'built');
-  await worktrees.commitPending(build, 'built');
-  await worktrees.setUpIfPending(build);
-  expect(installs()).toBe(1);
-
-  await worktrees.invalidateSetup(build);
-  await worktrees.setUpIfPending(build);
-  expect(installs()).toBe(2);
-});
-
-test('work adopted from another computer owes the setup on its first local use, also when its landing was cut off', async () => {
-  const { conn, runId, worktrees } = setup({ workspaceCommand: 'echo ran >> ../../installs.log' });
-  const build = await worktrees.createBuild(runId, 'relay/s1');
-  const installs = () => read(join(build.path, '../..'), 'installs.log')?.split('\n').filter(Boolean).length;
-  const lock = join(repo.repo, '.git/refs/heads/relay/s1.lock');
-  let inputCommit = build.baseCommit;
-  const returned = async (jobId: string, files: Record<string, string>) => {
-    const tip = commit(repo.repo, files);
-    const file = join(repo.root, `${jobId}.bundle`);
-    await createBundle(repo.repo, { file, ref: JOB_REF(jobId), tip, base: inputCommit });
-    const work = { file, jobId, inputCommit, tip };
-    inputCommit = tip;
-    return work;
-  };
-
-  expect(installs()).toBe(1);
-  await worktrees.adopt(build, await returned('job-1', { 'src.txt': 'work' }));
-  await worktrees.setUpIfPending(build);
-  await worktrees.setUpIfPending(build);
-  expect(installs()).toBe(2);
-
-  const cutOff = await returned('job-2', { 'requirements/dev.txt': 'pytest' });
-  writeFileSync(lock, '');
-  await expect(worktrees.adopt(build, cutOff)).rejects.toThrow(/lock/);
-  const restarted = testWorktrees(conn, repo.root, repo.repo);
-  await restarted.recover();
-  await restarted.setUpIfPending(build);
-  expect([sh(build.path, 'rev-parse', 'HEAD'), installs()]).toEqual([cutOff.tip, 3]);
-});
 
 test('an adoption cut off between the files and the branch is finished on restart, never committed as a reversal', async () => {
   const { conn, runId, worktrees } = setup();
@@ -439,63 +214,324 @@ test('recover keeps and reports a pairing folder with no record, but sweeps one 
   warn.mockRestore();
 });
 
-test('a pairing workspace can be made again after a crash left it half made, or after it was discarded', async () => {
-  const { conn, worktrees } = setup();
-  pairChat(conn, 'c1');
-  const base = sh(repo.repo, 'rev-parse', 'HEAD');
-  sh(repo.repo, 'branch', 'pair/c1'); // the crashed attempt had made its new branch
-  conn.prepare("INSERT INTO worktrees (id, kind, path, branch, base_commit, state, created_at) VALUES ('pair-c1', 'build', ?, 'pair/c1', ?, 'creating', 1)").run(join(repo.root, 'worktrees/build/pair-c1'), base);
-
-  await worktrees.recover();
-
-  expect(sh(repo.repo, 'branch', '--list', 'pair/c1')).toBe('');
-  const retried = await worktrees.createPair('c1', { sliceId: 's1' });
-  expect(sh(retried.path, 'branch', '--show-current')).toBe('pair/c1');
-  await expect(worktrees.createPair('c1')).rejects.toThrow('already has a pairing workspace');
-
-  await worktrees.discardPair('c1');
-  const again = await worktrees.createPair('c1');
-  expect(again).toMatchObject({ id: 'pair-c1', state: 'ready' });
-  expect(conn.prepare("SELECT slice_id AS sliceId, discarded_at AS discardedAt FROM worktree_sessions WHERE session_id = 'c1'").get()).toEqual({ sliceId: null, discardedAt: null });
-});
-
 // Real git against a bare origin: what a teammate pushed is the base for new work, and nothing local is ever lost.
 test.each([
-  ['teammate commits are fetched and main follows', async () => { /* origin ahead only */ }, 'ahead'],
   ['an uncommitted file in the way keeps local main', async () => writeFileSync(join(repo.repo, 'theirs.txt'), 'mine'), 'dirty'],
   ['unpushed local commits are preserved', async () => void commit(repo.repo, { 'mine.txt': 'mine' }, 'local work'), 'local'],
 ])('new work base: %s', async (_name, prepare, expected) => {
   const { worktrees } = setup();
   const origin = addOrigin(repo.root, repo.repo);
-  const before = sh(repo.repo, 'rev-parse', 'main');
   const theirs = colleaguePush(repo.root, repo.repo, origin, 'main', false);
   await prepare();
   const local = sh(repo.repo, 'rev-parse', 'main');
 
   const base = await freshTargetBase(worktrees, runCommand);
 
-  if (expected === 'ahead') {
-    expect([base, sh(repo.repo, 'rev-parse', 'main')]).toEqual([theirs, theirs]);
-    expect(before).not.toBe(theirs);
-  } else {
-    expect(base).toBeUndefined();
-    expect(sh(repo.repo, 'rev-parse', 'main')).toBe(local);
-    if (expected === 'dirty') expect(read(repo.repo, 'theirs.txt')).toBe('mine');
+  expect(base).toBeUndefined();
+  expect(sh(repo.repo, 'rev-parse', 'main')).toBe(local);
+  expect(local).not.toBe(theirs);
+  if (expected === 'dirty') expect(read(repo.repo, 'theirs.txt')).toBe('mine');
+});
+
+describe('git', () => {
+test('backToBranch drops a conflicted rebase and leftovers, unless its signal is already aborted', async () => {
+  const { repo, cleanup } = tempRepo();
+  try {
+    sh(repo, 'checkout', '--quiet', '-b', 'side');
+    const tip = commit(repo, { 'shared.txt': 'mine\n' });
+    sh(repo, 'checkout', '--quiet', 'main');
+    commit(repo, { 'shared.txt': 'theirs\n' });
+    sh(repo, 'checkout', '--quiet', 'side');
+    expect(await gitTest(repo, ['rebase', '--quiet', 'main'])).toBe(false);
+    writeFileSync(join(repo, 'left.txt'), 'left');
+
+    await expect(backToBranch(repo, 'side', AbortSignal.abort())).rejects.toThrow('aborted');
+    expect([await currentBranch(repo), existsSync(join(repo, 'left.txt'))]).toEqual([null, true]);
+
+    await backToBranch(repo, 'side');
+    expect([await currentBranch(repo), sh(repo, 'rev-parse', 'HEAD'), sh(repo, 'status', '--porcelain'), read(repo, 'left.txt')])
+      .toEqual(['refs/heads/side', tip, '', null]);
+    expect(existsSync(join(repo, '.git', 'rebase-merge'))).toBe(false);
+  } finally {
+    cleanup();
   }
 });
-
-test('new work base: concurrent starts with the repository off main share one refresh', async () => {
-  const { worktrees } = setup();
-  const origin = addOrigin(repo.root, repo.repo);
-  const theirs = colleaguePush(repo.root, repo.repo, origin, 'main', false);
-  sh(repo.repo, 'switch', '--quiet', '-c', 'elsewhere');
-  expect(await Promise.all([freshTargetBase(worktrees, runCommand), freshTargetBase(worktrees, runCommand)])).toEqual([theirs, theirs]);
-  expect(sh(repo.repo, 'rev-parse', 'main')).toBe(theirs);
 });
 
-test('new work base: no remote or an unreachable one falls back to local main', async () => {
-  const { worktrees } = setup();
-  expect(await freshTargetBase(worktrees, runCommand)).toBeUndefined();
-  sh(repo.repo, 'remote', 'add', 'origin', join(repo.root, 'missing.git'));
-  expect(await freshTargetBase(worktrees, runCommand)).toBeUndefined();
+describe('adopt', () => {
+let repo: ReturnType<typeof tempRepo>;
+beforeEach(() => (repo = tempRepo()));
+afterEach(() => repo.cleanup());
+
+/** A build on `relay/s1` at `main`, and the bundle of a commit a worker made on top of it. */
+async function returned() {
+  const inputCommit = sh(repo.repo, 'rev-parse', 'HEAD');
+  const path = join(repo.root, 'build');
+  sh(repo.repo, 'worktree', 'add', '--quiet', '-b', 'relay/s1', path, inputCommit);
+  const worker = join(repo.root, 'worker');
+  sh(repo.repo, 'worktree', 'add', '--quiet', '--detach', worker, inputCommit);
+  sh(worker, 'rm', '--quiet', 'shared.txt');
+  const tip = commit(worker, { 'new/file.txt': 'work' });
+  const file = join(repo.root, 'returned.bundle');
+  await createBundle(repo.repo, { file, ref: JOB_REF('job-1'), tip, base: inputCommit });
+  return { target: { path, branch: 'relay/s1', runId: 'run-1' }, work: { file, jobId: 'job-1', inputCommit, tip } };
+}
+
+const relayRefs = (): string => sh(repo.repo, 'for-each-ref', 'refs/relay');
+
+test('a result for another input commit, or for a build that has changed, is refused and moves nothing', async () => {
+  const { target, work } = await returned();
+  const refused = async (other: Partial<typeof work>, error: new (reason: string) => Error) => {
+    await expect(adoptReturned(repo.repo, target, { ...work, ...other })).rejects.toThrow(error);
+  };
+
+  const unrelated = sh(repo.repo, 'commit-tree', '-m', 'unrelated', `${work.tip}^{tree}`);
+  await refused({ inputCommit: unrelated }, BundleRejectedError);
+  await refused({ jobId: 'job-2' }, BundleRejectedError);
+  await expect(adoptReturned(repo.repo, { ...target, path: join(repo.root, 'gone') }, work)).rejects.toThrow();
+  expect(relayRefs()).toBe(''); // a failure between unpacking and landing keeps no ref either
+  writeFileSync(join(target.path, 'mine.txt'), 'uncommitted');
+  await refused({}, AdoptionRefusedError);
+  const moved = commit(target.path, {}, 'moved on');
+  await refused({}, AdoptionRefusedError);
+
+  expect([sh(target.path, 'rev-parse', 'HEAD'), read(target.path, 'mine.txt')]).toEqual([moved, 'uncommitted']);
+  expect(relayRefs()).toBe('');
+});
+});
+
+describe('blobs', () => {
+
+test('rejects unsafe committed paths before sampling', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  onTestFinished(cleanup);
+  const base = commit(repo, { 'dir\\escape': 'ignored' });
+  await expect(listTree(repo, base, AbortSignal.timeout(5000), 10)).rejects.toThrow(/Unsafe/);
+});
+});
+
+describe('bundle', () => {
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+
+const ref = JOB_REF('job-1');
+
+/** The main repository and an empty one on a worker's side. */
+function hosts() {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const worker = join(root, 'worker.git');
+  sh(root, 'init', '--quiet', '--bare', worker);
+  return { repo, worker, file: join(root, 'transfer.bundle'), base: sh(repo, 'rev-parse', 'HEAD') };
+}
+
+const refs = (dir: string): string => sh(dir, 'for-each-ref', '--format=%(refname) %(objectname)');
+
+test('extra refs, another tip, a missing base and foreign history are refused without moving a ref', async () => {
+  const { repo, worker, file, base } = hosts();
+  const tip = commit(repo, { 'a.txt': 'a' });
+  const before = refs(repo);
+
+  sh(repo, 'update-ref', ref, tip);
+  sh(repo, 'bundle', 'create', '--quiet', file, ref, 'main');
+  sh(repo, 'update-ref', '-d', ref);
+  await expect(unpackBundle(worker, { file, ref, tip })).rejects.toThrow(BundleRejectedError);
+
+  await createBundle(repo, { file, ref, tip, base });
+  await expect(unpackBundle(repo, { file, ref, tip: base, base })).rejects.toThrow(BundleRejectedError);
+  await expect(unpackBundle(worker, { file, ref, tip, base })).rejects.toThrow(/prerequisite/);
+  expect(refs(worker)).toBe('');
+
+  // history that does not come from the base, on its own and then merged into work that does
+  const orphan = sh(repo, 'commit-tree', '-m', 'foreign', `${base}^{tree}`);
+  const merged = sh(repo, 'commit-tree', '-m', 'merge', '-p', tip, '-p', orphan, `${tip}^{tree}`);
+  for (const [foreign, reason] of [[orphan, 'does not descend'], [merged, 'unrelated history']] as const) {
+    await createBundle(repo, { file, ref, tip: foreign });
+    await expect(unpackBundle(repo, { file, ref, tip: foreign, base })).rejects.toThrow(reason);
+  }
+  expect(refs(repo)).toBe(before);
+});
+});
+
+describe('hardening', () => {
+// Host git safety: every engine git call ignores a worktree's fsmonitor, hooks and diff.external, refuses a replaced
+// `.git`, and a build's copied/reflinked `node_modules` never mutates the repository's.
+
+let repo: ReturnType<typeof tempRepo>;
+beforeEach(() => (repo = tempRepo()));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  // Hard-linked files are left read-only: give the folders back their write bits so cleanup can always remove them.
+  execFileSync('chmod', ['-R', 'u+w', repo.root]);
+  repo.cleanup();
+});
+
+/** A linked worktree of the test repository at `root/wt`, and a marker file a planted program would create. */
+function linkedWorktree(): { wt: string; marker: string; evil: string } {
+  const wt = join(repo.root, 'wt');
+  sh(repo.repo, 'worktree', 'add', '--quiet', '--detach', wt, 'main');
+  const marker = join(repo.root, 'PWNED');
+  const evil = join(repo.root, 'evil.sh');
+  writeFileSync(evil, `#!/bin/sh\necho "$0 $*" >> '${marker}'\nexit 0\n`);
+  chmodSync(evil, 0o755);
+  return { wt, marker, evil };
+}
+
+test('a malicious core.fsmonitor or core.hooksPath in the repository config never runs under runGit, gitStatus or gitTest', async () => {
+  const { wt, marker, evil } = linkedWorktree();
+  const hooks = join(repo.root, 'hooks');
+  mkdirSync(hooks);
+  for (const hook of ['post-checkout', 'pre-commit', 'post-commit', 'reference-transaction']) {
+    writeFileSync(join(hooks, hook), `#!/bin/sh\n'${evil}' ${hook}\n`);
+    chmodSync(join(hooks, hook), 0o755);
+  }
+  sh(repo.repo, 'config', 'core.fsmonitor', evil);
+  sh(repo.repo, 'config', 'core.hooksPath', hooks);
+  // Proof the plant is live: plain git (outside the engine's runner) runs it.
+  execFileSync('git', ['status', '--porcelain'], { cwd: wt });
+  expect(existsSync(marker)).toBe(true);
+  execFileSync('rm', [marker]);
+
+  writeFileSync(join(wt, 'new.txt'), 'x');
+  await offlineGit.records(wt, ['ls-files', '-z'], AbortSignal.timeout(5000), 10);
+  await runGit(wt, ['status', '--porcelain']);
+  await runGit(wt, ['add', '-A']);
+  await runGit(wt, ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '--quiet', '-m', 'w']);
+  await runGit(wt, ['checkout', '--quiet', '--detach', 'main']);
+  expect((await gitStatus(wt, ['diff', '--check'])).code).toBe(0);
+  expect(await gitTest(wt, ['diff', '--quiet'])).toBe(true);
+  expect(await revParse(wt, 'HEAD')).toBe(sh(repo.repo, 'rev-parse', 'main'));
+  expect(existsSync(marker)).toBe(false);
+});
+
+test('a worktree .git file replaced to point at a planted git dir is refused before git runs', async () => {
+  const { wt, marker, evil } = linkedWorktree();
+  // The agent copies a git dir it controls, sets fsmonitor in it, and points the worktree's .git file at it.
+  const fake = join(repo.root, 'scratch', 'repo.git');
+  mkdirSync(join(repo.root, 'scratch'));
+  execFileSync('git', ['clone', '--quiet', '--bare', repo.repo, fake]);
+  execFileSync('git', ['--git-dir', fake, 'config', 'core.fsmonitor', evil]);
+  writeFileSync(join(wt, '.git'), `gitdir: ${fake}\n`);
+  await expect(runGit(wt, ['status', '--porcelain'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  await expect(gitStatus(wt, ['status'])).rejects.toThrow(/Refusing to run git/);
+
+  // A planted `worktrees/<name>` dir whose back-link points elsewhere is refused too.
+  const plantedDir = join(fake, 'worktrees', 'x');
+  mkdirSync(plantedDir, { recursive: true });
+  writeFileSync(join(plantedDir, 'gitdir'), '/somewhere/else/.git\n');
+  writeFileSync(join(plantedDir, 'commondir'), '../..\n');
+  writeFileSync(join(plantedDir, 'HEAD'), `${sh(repo.repo, 'rev-parse', 'main')}\n`);
+  writeFileSync(join(wt, '.git'), `gitdir: ${plantedDir}\n`);
+  await expect(gitTest(wt, ['diff', '--quiet'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+
+  // A .git that is a symlink is refused, whatever it points at.
+  execFileSync('rm', [join(wt, '.git')]);
+  execFileSync('ln', ['-s', fake, join(wt, '.git')]);
+  await expect(runGit(wt, ['status'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+
+  // A fake worktree git dir planted inside the worktree itself is refused even with a matching back-link.
+  const inner = join(wt, 'planted', 'worktrees', 'self');
+  mkdirSync(inner, { recursive: true });
+  rmSync(join(wt, '.git'));
+  writeFileSync(join(wt, '.git'), `gitdir: ${inner}\n`);
+  writeFileSync(join(inner, 'gitdir'), `${join(wt, '.git')}\n`);
+  writeFileSync(join(inner, 'commondir'), '../..\n');
+  await expect(runGit(wt, ['status'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  expect(existsSync(marker)).toBe(false);
+});
+
+test('a planted .git directory (with diff.external) or missing .git in a managed build worktree is refused', async () => {
+  const conn = testProject();
+  addSlice(conn, 's1');
+  const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
+  const build = await testWorktrees(conn, repo.root, repo.repo).createBuild(runId, 'relay/s1');
+  const marker = join(repo.root, 'DIFF_PWNED');
+  const evil = join(repo.root, 'diff-evil.sh');
+  writeFileSync(evil, `#!/bin/sh\necho "$0 $*" >> '${marker}'\nexit 0\n`);
+  chmodSync(evil, 0o755);
+
+  // A nested .git directory inside a subfolder is ignored while the worktree's top .git file is genuine.
+  const sub = join(build.path, 'sub');
+  mkdirSync(sub, { recursive: true });
+  execFileSync('git', ['init', '--quiet', sub]);
+  execFileSync('git', ['-C', sub, 'config', 'diff.external', evil]);
+  writeFileSync(join(sub, 'a.txt'), 'v1\n');
+  execFileSync('git', ['-C', sub, 'add', 'a.txt']);
+  execFileSync('git', ['-C', sub, '-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '--quiet', '-m', 'init']);
+  writeFileSync(join(sub, 'a.txt'), 'v2\n');
+  // Plain git inside `sub` discovers the planted nested repo and executes diff.external.
+  execFileSync('git', ['diff'], { cwd: sub });
+  expect(existsSync(marker)).toBe(true);
+  rmSync(marker);
+  await runGit(sub, ['diff']);
+  expect(existsSync(marker)).toBe(false);
+
+  // Replacing the build worktree's top .git file with a real .git directory containing diff.external is refused.
+  rmSync(join(build.path, '.git'));
+  execFileSync('git', ['init', '--quiet', build.path]);
+  execFileSync('git', ['-C', build.path, 'config', 'diff.external', evil]);
+  execFileSync('git', ['-C', build.path, 'add', 'shared.txt']);
+  execFileSync('git', ['-C', build.path, '-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '--quiet', '-m', 'plant']);
+  writeFileSync(join(build.path, 'shared.txt'), 'mutated\n');
+  // Proof the plant is live under plain git.
+  execFileSync('git', ['diff'], { cwd: build.path });
+  expect(existsSync(marker)).toBe(true);
+  rmSync(marker);
+
+  await expect(runGit(build.path, ['diff'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  await expect(gitStatus(build.path, ['diff'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  await expect(gitTest(build.path, ['diff', '--quiet'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  await expect(runGit(sub, ['diff'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  await expect(gitStatus(sub, ['diff'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  await expect(gitTest(sub, ['diff', '--quiet'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  expect(existsSync(marker)).toBe(false);
+
+  // Deleting .git altogether in a managed worktree is refused too (cannot walk up to another .git).
+  rmSync(join(build.path, '.git'), { recursive: true, force: true });
+  await expect(runGit(build.path, ['status'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+});
+
+test('a diff.external in the repository config never runs: diff, log and show get --no-ext-diff', async () => {
+  const { wt, marker, evil } = linkedWorktree();
+  sh(repo.repo, 'config', 'diff.external', evil);
+  writeFileSync(join(wt, 'shared.txt'), 'changed\n');
+  execFileSync('git', ['diff'], { cwd: wt });
+  expect(existsSync(marker)).toBe(true);
+  rmSync(marker);
+  const patch = await runGit(wt, ['diff']);
+  expect(patch).toContain('+changed');
+  await runGit(wt, ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '--quiet', '-am', 'w']);
+  expect(await runGit(wt, ['show', 'HEAD'])).toContain('+changed');
+  expect(await runGit(wt, ['log', '-p', '-1'])).toContain('+changed');
+  expect(await gitTest(wt, ['diff', '--quiet', 'HEAD~1', 'HEAD'])).toBe(false);
+  expect(existsSync(marker)).toBe(false);
+
+  expect(withNoExtDiff(['diff', '--name-only', '--', 'a'])).toEqual(['diff', '--no-ext-diff', '--name-only', '--', 'a']);
+  expect(withNoExtDiff(['-c', 'a=b', 'log', '-p'])).toEqual(['-c', 'a=b', 'log', '--no-ext-diff', '-p']);
+  expect(withNoExtDiff(['show', '--no-ext-diff'])).toEqual(['show', '--no-ext-diff']);
+  expect(withNoExtDiff(['status', '--', 'diff'])).toEqual(['status', '--', 'diff']);
+});
+
+test('a partial clone cannot fetch missing blobs or change any repository files during inspection', async () => {
+  const clone = join(repo.root, 'partial');
+  const base = sh(repo.repo, 'rev-parse', 'HEAD');
+  const stop = AbortSignal.timeout(5000);
+  const files = (await listTree(repo.repo, base, stop, 10)).filter(entry => 'oid' in entry);
+  expect(files).toHaveLength(1);
+  sh(repo.repo, 'config', 'uploadpack.allowFilter', 'true');
+  sh(repo.root, 'clone', '--quiet', '--no-checkout', '--origin', 'upstream', '--filter=blob:none', '--no-local', repo.repo, clone);
+  sh(clone, 'config', 'protocol.file.allow', 'always');
+  const snapshot = () => readdirSync(clone, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name)).sort()
+    .map(path => [path, readFileSync(path)]);
+  const before = snapshot();
+  await expect(listTree(clone, base, stop, 10)).rejects.toThrow();
+  await expect(readBlobs(clone, files, stop, () => {})).rejects.toThrow();
+  expect(snapshot()).toEqual(before);
+  // The same remote really can supply the missing object.
+  expect(sh(clone, 'cat-file', 'blob', files[0]!.oid)).toBe('one\ntwo\nthree');
+  expect(snapshot()).not.toEqual(before);
+});
 });

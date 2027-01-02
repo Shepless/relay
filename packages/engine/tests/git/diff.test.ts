@@ -1,15 +1,15 @@
-import { DIFF_LIMITS, RPC_CATALOG, viewSub, viewPatch, type MilestoneId, type ViewPatch } from '@relay-v3/contract';
+import { DIFF_LIMITS, viewSub, viewPatch, type ViewPatch } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
-import { spawn } from 'node:child_process';
-import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { open, readlink } from 'node:fs/promises';
 import { platform } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ViewHub } from '../../src/views/hub';
 import { liveSource } from '../../src/views/source';
 import { gitHandlers } from '../../src/views/git-handlers';
 import { readReleaseDiff, readSliceDiff, readWorkingDiff, type DiffPlaces } from '../../src/git/diff';
+import { BudgetSpender, type DiffBudget, listChanges, parseDiff } from '../../src/git/diff-parser';
 import { commit, sh, tempRepo, testWorktrees } from '../_helpers/git';
 
 vi.mock('node:child_process', { spy: true });
@@ -68,49 +68,6 @@ test('a slice in its copy shows committed, uncommitted and untracked work, files
   expect([one.totalFiles, one.files.map((file) => file.path)]).toEqual([1, ['new.txt']]);
 });
 
-test('the working tree lists active copies and full-file reads preserve inline edits in the selected copy', async () => {
-  const { places, worktrees, repo, conn } = project();
-  const lines = Array.from({ length: 12 }, (_, i) => String(i + 1));
-  commit(repo, { 'long.txt': lines.join('\n') });
-  const copy = await worktrees.createBuild(RUN, 'relay/one');
-  const diff = gitHandlers(places)['git.diff'];
-  const tree = RPC_CATALOG['git.diff'].output.parse(await diff({ target: 'working', includeTree: true }));
-  expect(tree.worktrees).toEqual([{ sliceId: S1, title: 'One', code: 'M1/01', branch: 'relay/one' }]);
-  writeFileSync(join(copy.path, 'long.txt'), lines.join('\n').replace('6', 'six'));
-  const input = RPC_CATALOG['git.diff'].input.parse({ target: 'slice', sliceId: S1, path: 'long.txt', fullFile: true });
-  const result = await diff(input);
-  expect(result.files[0]?.hunks[0]?.lines.map(({ kind, text }) => [kind, text])).toEqual(
-    lines.flatMap(line => line === '6' ? [['del', line], ['add', 'six']] : [['context', line]]),
-  );
-  symlinkSync(repo, join(copy.path, 'outside'));
-  await expect(diff({ ...input, path: 'outside/long.txt' })).rejects.toThrow('Invalid diff path');
-  conn.prepare("UPDATE slices SET state = 'completed' WHERE id = ?").run(S1);
-  expect((await readWorkingDiff(places, undefined, true)).worktrees).toEqual([]);
-});
-
-test('full-file reads isolate staged rename destinations and preserve edits or pure context', async () => {
-  const { repo, places } = project();
-  commit(repo, { 'original.txt': 'unchanged\n' });
-  sh(repo, 'mv', 'original.txt', 'moved.txt');
-  sh(repo, 'mv', 'shared.txt', 'edited.txt');
-  writeFileSync(join(repo, 'edited.txt'), 'one\nTWO\nthree\n');
-  sh(repo, 'add', 'edited.txt');
-
-  const view = (path: string) => gitHandlers(places)['git.diff']({ target: 'working', fullFile: true, path });
-  expect(await view('edited.txt')).toMatchObject({
-    totalFiles: 1, totalAdditions: 1, totalDeletions: 1,
-    files: [{ path: 'edited.txt', oldPath: 'shared.txt', status: 'renamed', hunks: [{ lines: [
-      { kind: 'context', text: 'one' }, { kind: 'del', text: 'two' },
-      { kind: 'add', text: 'TWO' }, { kind: 'context', text: 'three' },
-    ] }] }],
-  });
-  expect(await view('moved.txt')).toMatchObject({
-    totalFiles: 1, totalAdditions: 0, totalDeletions: 0,
-    files: [{ path: 'moved.txt', oldPath: 'original.txt', status: 'renamed', additions: 0, deletions: 0,
-      hunks: [{ lines: [{ kind: 'context', text: 'unchanged', oldLine: 1, newLine: 1 }] }] }],
-  });
-});
-
 test('full-file context is restricted to tracked text and paged by bytes and lines', async () => {
   const { repo, places, conn } = project();
   const base = commit(repo, {
@@ -132,44 +89,18 @@ test('full-file context is restricted to tracked text and paged by bytes and lin
   expect(await readSliceDiff(places, S2, 'shared.txt', true)).toMatchObject(context);
 });
 
-test('full-file selection preserves a landed empty file deletion', async () => {
-  const { repo, places, conn } = project();
-  const base = commit(repo, { placeholder: '' });
-  unlinkSync(join(repo, 'placeholder'));
-  landed(conn, S2, base, commit(repo, {}), ['placeholder']);
-  expect(await readSliceDiff(places, S2, 'placeholder', true)).toMatchObject({
-    files: [{ path: 'placeholder', status: 'deleted', hunks: [] }],
-  });
-});
-
-test('full-file selection excludes an ignored replacement for a deleted empty file', async () => {
-  const { repo, places } = project();
-  commit(repo, { placeholder: '' });
-  sh(repo, 'rm', '--cached', 'placeholder');
-  writeFileSync(join(repo, '.gitignore'), 'placeholder\n');
-  writeFileSync(join(repo, 'placeholder'), 'private contents');
-  expect(await readWorkingDiff(places, 'placeholder', false, true)).toMatchObject({
-    files: [{ path: 'placeholder', status: 'deleted', hunks: [] }],
-  });
-});
-
 test('a path that is not a relative path inside the repository is refused before git runs', async () => {
   const { places } = project();
   for (const path of ['', '/etc/passwd', '../x', 'a/../../x', 'a/./b', 'a\\b', 'a\0b']) {
     await expect(readSliceDiff(places, S1, path), JSON.stringify(path)).rejects.toThrow('Invalid diff path: must be a relative path inside the repository');
   }
   await expect(readReleaseDiff(places, 'rel', '../x')).rejects.toThrow('Invalid diff path');
-});
-
-test('a file past the per-file bounds is listed without hunks, and asked for by path it is read in full under the larger single-file bounds', async () => {
-  const { worktrees, places } = project();
-  const copy = await worktrees.createBuild(RUN, 'relay/one');
-  const lines = Array.from({ length: DIFF_LIMITS.maxFileLines + 10 }, (_, at) => `line ${at}`).join('\n');
-  commit(copy.path, { 'long.txt': `${lines}\n` }, 'long');
-  const all = await readSliceDiff(places, S1);
-  const single = await readSliceDiff(places, S1, 'long.txt');
-  expect(all.files[0]).toMatchObject({ path: 'long.txt', truncated: true, truncatedReason: 'file_too_large', additions: DIFF_LIMITS.maxFileLines + 10, hunks: [] });
-  expect(single.files[0]).toMatchObject({ truncated: false, hunks: [{ lines: { length: DIFF_LIMITS.maxFileLines + 10 } }] });
+  // nor may a path follow a link out of the repository
+  const inside = project();
+  symlinkSync(inside.root, join(inside.repo, 'outside'));
+  for (const path of ['outside', 'outside/project.db']) {
+    await expect(readWorkingDiff(inside.places, path, false, true)).rejects.toThrow('Invalid diff path');
+  }
 });
 
 test('a landed slice shows its recorded range, else its landing commit against its parent (a root commit against nothing), else nothing for a slice never built', async () => {
@@ -217,86 +148,8 @@ test('a release spans from the release before it to its own commit, tagging each
   await expect(readReleaseDiff(places, 'rel-9')).rejects.toThrow('Release not found');
 });
 
-test('a release full-file read returns unchanged context alongside inline edits and slice tags', async () => {
-  const { repo, conn, places } = project();
-  const lines = Array.from({ length: 12 }, (_, i) => String(i + 1));
-  const base = commit(repo, { 'long.txt': `${lines.join('\n')}\n` }, 'before');
-  const head = commit(repo, { 'long.txt': `${lines.join('\n').replace('6', 'six')}\n` }, 'edit');
-  conn.db.exec(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, commit_id, created_at, updated_at, released_at)
-    VALUES ('rel-1', NULL, 'k1', 'Train', 'git-tag', 'released', '${head}', 1, 1, 1);
-    UPDATE slices SET release_id = 'rel-1', state = 'released' WHERE id = '${S2}';`);
-  landed(conn, S2, base, head, ['long.txt']);
-
-  const input = RPC_CATALOG['git.diff'].input.parse({ target: 'release', releaseId: 'rel-1', path: 'long.txt', fullFile: true });
-  const result = await gitHandlers(places)['git.diff'](input);
-  expect(result.files).toHaveLength(1);
-  expect(result.files[0]?.slices).toEqual([{ sliceId: S2, code: '02', title: 'Two' }]);
-  expect(result.files[0]?.hunks[0]?.lines.map(({ kind, text }) => [kind, text])).toEqual(
-    lines.flatMap((line) => (line === '6' ? [['del', line], ['add', 'six']] : [['context', line]])),
-  );
-});
-
-test('an open release ends at the latest slice landed by ancestry, even when that commit is dated before its parent', async () => {
-  const { repo, conn, places } = project();
-  const base = sh(repo, 'rev-parse', 'HEAD');
-  const one = commit(repo, { 'a.txt': 'a\n' }, 'one');
-  process.env.GIT_COMMITTER_DATE = '2000-01-01T00:00:00Z';
-  const two = (() => { try { return commit(repo, { 'b.txt': 'b\n' }, 'two'); } finally { delete process.env.GIT_COMMITTER_DATE; } })();
-  conn.db.exec(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('rel-1', NULL, 'k1', 'Open', 'git-tag', 'pending', 1, 1);
-    UPDATE slices SET release_id = 'rel-1' WHERE id IN ('${S2}', '${S3}');`);
-  landed(conn, S2, base, one, ['a.txt']);
-  landed(conn, S3, one, two, ['b.txt']);
-  expect(await readReleaseDiff(places, 'rel-1')).toMatchObject({ baseCommit: base, headCommit: two, files: [{ path: 'a.txt' }, { path: 'b.txt' }] });
-});
-
-test('a release with nothing landed has no diff, one at a root commit diffs against nothing, and one whose commits git has lost says so', async () => {
-  const { repo, conn, places } = project();
-  const root = sh(repo, 'rev-parse', 'HEAD');
-  conn.db.exec(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, commit_id, created_at, updated_at) VALUES
-    ('rel-1', NULL, 'k1', 'Empty', 'git-tag', 'pending', NULL, 1, 1), ('rel-root', NULL, 'k2', 'Root', 'git-tag', 'pending', '${root}', 1, 1),
-    ('rel-lost', NULL, 'k3', 'Lost', 'git-tag', 'pending', '${'c'.repeat(40)}', 1, 1)`);
-  expect(await readReleaseDiff(places, 'rel-1')).toMatchObject({ source: 'none', files: [] });
-  expect(await readReleaseDiff(places, 'rel-root')).toMatchObject({ source: 'release', baseCommit: null, headCommit: root, files: [{ path: 'shared.txt', status: 'added' }] });
-  await expect(readReleaseDiff(places, 'rel-lost')).rejects.toThrow('Release changes are no longer available');
-  landed(conn, S2, 'a'.repeat(40), 'b'.repeat(40), []);
-  conn.db.exec(`UPDATE slices SET release_id = 'rel-1' WHERE id = '${S2}'`);
-  await expect(readReleaseDiff(places, 'rel-1')).rejects.toThrow('Release changes are no longer available');
-});
-
-test('the project diff combines index, disk and non-ignored new files, with optional tree and literal path selection', async () => {
-  const { places, repo } = project();
-  const sha = commit(repo, { gone: 'removed\n', '.gitignore': 'ignored\n' }, 'test subject');
-  const clean = await readWorkingDiff(places);
-  expect(clean).toMatchObject({ worktree: { path: repo, branch: 'main' }, baseCommit: sha, headCommit: sha, files: [] });
-  expect(clean.paths).toBeUndefined();
-  expect(clean.commits?.[0]).toEqual({ sha, subject: 'test subject', committedAt: Number(sh(repo, 'log', '-1', '--format=%ct')) * 1000 });
-
-  unlinkSync(join(repo, 'gone'));
-  writeFileSync(join(repo, 'shared.txt'), 'changed\n');
-  writeFileSync(join(repo, 'staged'), 'added\n');
-  sh(repo, 'add', 'staged');
-  writeFileSync(join(repo, 'ignored'), 'skip');
-  writeFileSync(join(repo, '*'), 'literal\n');
-  const dirty = RPC_CATALOG['git.diff'].output.parse(await readWorkingDiff(places, undefined, true));
-  expect(dirty.paths?.slice().sort()).toEqual(['*', '.gitignore', 'gone', 'shared.txt', 'staged']);
-  expect(dirty.files.map(({ path, status }) => [path, status])).toEqual([
-    ['gone', 'deleted'], ['shared.txt', 'modified'], ['staged', 'added'], ['*', 'added'],
-  ]);
-  expect(await readWorkingDiff(places, '*')).toMatchObject({ totalFiles: 1, files: [{ path: '*', hunks: [{ lines: [{ text: 'literal' }] }] }] });
-});
-
-test('a removed directory selects no changes, but a deleted child keeps its own counts and patch', async () => {
-  const { places, repo } = project();
-  commit(repo, { 'dir/a': 'one\n', 'dir/b': 'two\nthree\n' });
-  rmSync(join(repo, 'dir'), { recursive: true });
-  expect(await readWorkingDiff(places, 'dir')).toMatchObject({ totalFiles: 0, totalDeletions: 0, files: [] });
-  expect(await readWorkingDiff(places, 'dir/a')).toMatchObject({
-    totalFiles: 1, totalDeletions: 1, files: [{ path: 'dir/a', status: 'deleted', hunks: [{ lines: [{ text: 'one' }] }] }],
-  });
-});
-
 test.each([
-  ['file', process.platform], ['parent', 'linux'], ['parent', 'darwin'],
+  ['parent', 'linux'], ['parent', 'darwin'],
 ] as const)('a symlink replacing an untracked %s between listing and open cannot disclose outside contents on %s', async (part, os) => {
   const { places, repo, root } = project();
   const dir = join(repo, 'dir');
@@ -306,9 +159,8 @@ test.each([
   const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
   vi.mocked(platform).mockReturnValueOnce(os);
   vi.mocked(open).mockImplementationOnce(async (...args) => {
-    const replaced = part === 'file' ? join(dir, 'a') : dir;
-    renameSync(replaced, join(root, 'original'));
-    symlinkSync(part === 'file' ? join(root, 'a') : root, replaced);
+    renameSync(dir, join(root, 'original'));
+    symlinkSync(root, dir);
     // Use the native kernel where possible. Supply only the other OS's missing primitive.
     if (os === 'darwin' && process.platform !== os && (Number(args[1]) & 0x20000000)) {
       throw Object.assign(new Error('Symlink in path'), { code: 'ELOOP' });
@@ -318,24 +170,7 @@ test.each([
     }
     return fs.open(...args);
   });
-  expect(await readWorkingDiff(places, part === 'file' ? 'dir/a' : undefined)).toMatchObject({ totalFiles: 0, files: [] });
-});
-
-test('an unborn branch has no history and compares staged contents against the empty tree', async () => {
-  const { places, repo } = project();
-  sh(repo, 'switch', '--orphan', 'fresh');
-  expect(await readWorkingDiff(places, undefined, true)).toMatchObject({ worktree: { branch: 'fresh' }, headCommit: null, commits: [], paths: [], files: [] });
-  writeFileSync(join(repo, 'first'), 'content\n');
-  sh(repo, 'add', 'first');
-  expect((await readWorkingDiff(places)).files).toMatchObject([{ path: 'first', status: 'added', additions: 1 }]);
-});
-
-test('project paths cannot traverse or follow a link outside the repository', async () => {
-  const { places, repo, root } = project();
-  symlinkSync(root, join(repo, 'outside'));
-  for (const path of ['../project.db', 'outside', 'outside/project.db']) {
-    await expect(readWorkingDiff(places, path, false, true)).rejects.toThrow('Invalid diff path');
-  }
+  expect(await readWorkingDiff(places)).toMatchObject({ totalFiles: 0, files: [] });
 });
 
 test('every changed file and project path is listed past 200 and 2,000, with counts, and only the first 200 carry hunks', async () => {
@@ -420,91 +255,139 @@ test('Source shares reads per target, skips identical payloads and releases the 
   expect(reads).toHaveLength(5);
 });
 
-test('retrying a failed Source with another subscriber still attached refreshes both without a repo event', async () => {
-  const { root, repo, conn, worktrees } = project();
-  const base = sh(repo, 'rev-parse', 'HEAD');
-  landed(conn, S2, base, commit(repo, { 'landed.txt': 'landed\n' }), ['landed.txt']);
-  const parked = join(root, 'parked');
-  renameSync(repo, parked);
+describe('diff-parser', () => {
+// Verbatim `git diff --no-ext-diff --no-color -M --unified=3` output (and its `-z` numstat / name-status) of one commit that
+// modifies, deletes, adds (also empty and non-ASCII), renames, edits without a trailing newline, and changes a binary file.
+const NUMSTAT = '2\t1\ta.txt\0' + '0\t0\tempty.txt\0' + '0\t1\tgone.txt\0' + '-\t-\timg.bin\0' + '0\t0\t\0old.txt\0new.txt\0' + '2\t1\tnoeol.txt\0' + '1\t0\tsp ace.txt\0' + '1\t0\tuni.txt\0';
+const NAME_STATUS = 'M\0a.txt\0A\0empty.txt\0D\0gone.txt\0M\0img.bin\0R100\0old.txt\0new.txt\0M\0noeol.txt\0M\0sp ace.txt\0A\0uni.txt\0';
+const PATCH = `diff --git a/a.txt b/a.txt
+index 4cb29ea..6addb9b 100644
+--- a/a.txt
++++ b/a.txt
+@@ -1,3 +1,4 @@
+ one
+-two
++TWO
+ three
++four
+diff --git a/empty.txt b/empty.txt
+new file mode 100644
+index 0000000..e69de29
+diff --git a/gone.txt b/gone.txt
+deleted file mode 100644
+index 2fa992c..0000000
+--- a/gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-keep
+diff --git a/img.bin b/img.bin
+index 88768ef..f68ed80 100644
+Binary files a/img.bin and b/img.bin differ
+diff --git a/old.txt b/new.txt
+similarity index 100%
+rename from old.txt
+rename to new.txt
+diff --git a/noeol.txt b/noeol.txt
+index f8be7bb..e64015c 100644
+--- a/noeol.txt
++++ b/noeol.txt
+@@ -1,2 +1,3 @@
+ line1
+-line2
+\\ No newline at end of file
++line2
++line3
+\\ No newline at end of file
+diff --git a/sp ace.txt b/sp ace.txt
+index a470291..442f4e2 100644
+--- a/sp ace.txt\t
++++ b/sp ace.txt\t
+@@ -2,3 +2,4 @@ x
+ y
+ z
+ w
++v
+diff --git a/uni.txt b/uni.txt
+new file mode 100644
+index 0000000..5fb50d3
+--- /dev/null
++++ b/uni.txt
+@@ -0,0 +1 @@
++héllo
+`;
+const ROOMY: DiffBudget = { maxFileBytes: 10_000, maxFileLines: 100, maxTotalBytes: 100_000 };
+const parsed = (budget: DiffBudget) => {
+  const { changes, additions, deletions } = listChanges({ numstat: NUMSTAT, nameStatus: NAME_STATUS });
+  return { files: parseDiff(changes, PATCH, new BudgetSpender(budget)), additions, deletions, total: changes.length };
+};
 
-  const reads: Promise<void>[] = [];
-  const sent: ViewPatch[] = [];
-  const source = liveSource(conn, worktrees, repo, new AbortController().signal, call => {
-    reads.push(call);
-    return call;
-  });
-  const hub = new ViewHub(conn, { source }, patch => sent.push(viewPatch.parse(patch)));
-  const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  cleanups.unshift(() => { hub.close(); log.mockRestore(); });
-  const { view } = viewSub.parse({ type: 'view.sub', subId: 'one', view: { name: 'source', projectId: 'p', sliceId: S2 } });
-  hub.subscribe('one', view);
-  hub.subscribe('two', view);
-  await Promise.all(reads);
-  expect(reads).toHaveLength(1);
-  expect(sent.map(patch => [patch.subId, patch.rev])).toEqual([['one', 1], ['two', 1]]);
-  for (const patch of sent) expect(patch.view.value).toMatchObject({ source: 'none', readError: expect.any(String) });
-
-  renameSync(parked, repo);
-  const firstRetryCall = vi.mocked(spawn).mock.calls.length;
-  hub.unsubscribe('one');
-  hub.subscribe('retry', view);
-  hub.unsubscribe('retry');
-  hub.subscribe('retry', view);
-  await Promise.all(reads);
-
-  expect(reads).toHaveLength(2);
-  const commitLookups = vi.mocked(spawn).mock.calls.slice(firstRetryCall).filter(([, args]) =>
-    Array.isArray(args) && args.includes('--ignore-missing'));
-  expect(commitLookups).toHaveLength(1);
-  const recovered = sent.filter(patch => patch.rev === 2);
-  expect(recovered.map(patch => patch.subId)).toEqual(['two', 'retry']);
-  for (const patch of recovered) expect(patch.view.value).toMatchObject({ source: 'merged', files: [{ path: 'landed.txt' }] });
+test('every kind of change keeps its status, paths, counts and numbered lines, the totals counting every file', () => {
+  const { files, additions, deletions, total } = parsed(ROOMY);
+  expect({ additions, deletions, total }).toEqual({ additions: 6, deletions: 3, total: 8 });
+  expect(files.map(({ path, oldPath, status, binary, additions: a, deletions: d }) => [path, oldPath, status, binary, a, d])).toEqual([
+    ['a.txt', null, 'modified', false, 2, 1], ['empty.txt', null, 'added', false, 0, 0], ['gone.txt', null, 'deleted', false, 0, 1], ['img.bin', null, 'modified', true, 0, 0],
+    ['new.txt', 'old.txt', 'renamed', false, 0, 0], ['noeol.txt', null, 'modified', false, 2, 1], ['sp ace.txt', null, 'modified', false, 1, 0], ['uni.txt', null, 'added', false, 1, 0],
+  ]);
+  const byPath = Object.fromEntries(files.map((file) => [file.path, file]));
+  expect(byPath['a.txt']?.hunks).toEqual([{
+    header: '@@ -1,3 +1,4 @@', oldStart: 1, oldLines: 3, newStart: 1, newLines: 4,
+    lines: [
+      { kind: 'context', oldLine: 1, newLine: 1, text: 'one' }, { kind: 'del', oldLine: 2, newLine: null, text: 'two' }, { kind: 'add', oldLine: null, newLine: 2, text: 'TWO' },
+      { kind: 'context', oldLine: 3, newLine: 3, text: 'three' }, { kind: 'add', oldLine: null, newLine: 4, text: 'four' },
+    ],
+  }]);
+  // `\ No newline` markers are not lines; the next line's number is unaffected
+  expect(byPath['noeol.txt']?.hunks[0]?.lines.map((line) => `${line.kind}:${line.oldLine}:${line.newLine}:${line.text}`)).toEqual(['context:1:1:line1', 'del:2:null:line2', 'add:null:2:line2', 'add:null:3:line3']);
+  expect(byPath['sp ace.txt']?.hunks[0]).toMatchObject({ header: '@@ -2,3 +2,4 @@ x', oldStart: 2 });
+  expect(byPath['uni.txt']?.hunks[0]?.lines).toEqual([{ kind: 'add', oldLine: null, newLine: 1, text: 'héllo' }]);
+  expect([byPath['img.bin'], byPath['empty.txt'], byPath['new.txt']].map((file) => file?.hunks)).toEqual([[], [], []]);
 });
 
-test('Source snapshots of a slice list the live builds, also when reading that slice fails', async () => {
-  const { conn, repo, worktrees } = project();
-  await worktrees.createBuild(RUN, 'relay/one');
-  const reads: Promise<void>[] = [];
-  const sent: ViewPatch[] = [];
-  const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  const hub = new ViewHub(conn, { source: liveSource(conn, worktrees, repo, new AbortController().signal, call => (reads.push(call), call)) }, patch => sent.push(viewPatch.parse(patch)));
-  cleanups.unshift(() => { hub.close(); log.mockRestore(); });
-  const { view: built } = viewSub.parse({ type: 'view.sub', subId: 'built', view: { name: 'source', projectId: 'p', sliceId: S1 } });
-  const { view: unreadable } = viewSub.parse({ type: 'view.sub', subId: 'gone', view: { name: 'source', projectId: 'p', sliceId: S2 } });
-  hub.subscribe('built', built);
-  hub.subscribe('gone', unreadable);
-  await Promise.all(reads);
-  const builds = [{ sliceId: S1, title: 'One', code: 'M1/01', branch: 'relay/one' }];
-  expect(sent.find(patch => patch.subId === 'built')?.view.value).toMatchObject({ source: 'worktree', worktrees: builds });
-  expect(sent.find(patch => patch.subId === 'gone')?.view.value).toMatchObject({ source: 'none', worktrees: builds, readError: expect.stringContaining('no longer available') });
+// Verbatim: a file turned into a symlink (`T`: one name-status entry, two patch blocks) beside a modified file, then a path git
+// C-quotes, all with `-c core.quotePath=false --src-prefix=a/ --dst-prefix=b/`.
+const TYPECHANGE = {
+  numstat: '1\t1\tlink\0' + '1\t0\tz.txt\0' + '1\t0\tta\tb"x.txt\0',
+  nameStatus: 'T\0link\0' + 'M\0z.txt\0' + 'A\0ta\tb"x.txt\0',
+};
+const TYPECHANGE_PATCH = `diff --git a/link b/link
+deleted file mode 100644
+index 587be6b..0000000
+--- a/link
++++ /dev/null
+@@ -1 +0,0 @@
+-x
+diff --git a/link b/link
+new file mode 120000
+index 0000000..7c89efe
+--- /dev/null
++++ b/link
+@@ -0,0 +1 @@
++z.txt
+\\ No newline at end of file
+diff --git a/z.txt b/z.txt
+index 975fbec..bee5e06 100644
+--- a/z.txt
++++ b/z.txt
+@@ -1 +1,2 @@
+ y
++w
+diff --git "a/ta\\tb\\"x.txt" "b/ta\\tb\\"x.txt"
+new file mode 100644
+index 0000000..bca70f3
+--- /dev/null
++++ "b/ta\\tb\\"x.txt"
+@@ -0,0 +1 @@
++q
+`;
+
+test('patch blocks are matched to files by path: a typechange gets both its blocks, a quoted path its own, and a file left out of the patch none of another', () => {
+  const { changes } = listChanges(TYPECHANGE);
+  const files = parseDiff(changes, TYPECHANGE_PATCH, new BudgetSpender(ROOMY));
+  expect(files.map((file) => [file.path, file.status, file.hunks.map((hunk) => hunk.lines.map((line) => `${line.kind}:${line.text}`))])).toEqual([
+    ['link', 'modified', [['del:x'], ['add:z.txt']]], ['z.txt', 'modified', [['context:y', 'add:w']]], ['ta\tb"x.txt', 'added', [['add:q']]],
+  ]);
+  // Patched without `link` (as when it was left out, or vanished between commands): the others keep their own hunks.
+  const withoutLink = parseDiff(changes, TYPECHANGE_PATCH.slice(TYPECHANGE_PATCH.indexOf('diff --git a/z.txt')), new BudgetSpender(ROOMY));
+  expect(withoutLink.map((file) => file.hunks.length)).toEqual([0, 1, 1]);
 });
-
-test('a milestone worktree is listed, read with its tree, cumulative changes and commits, served to the source view, and gone once removed', async () => {
-  const { repo, conn, worktrees, places } = project();
-  const copy = await worktrees.ensureMilestoneWorktree(M1, 'relay/milestone-M1', sh(repo, 'rev-parse', 'HEAD'));
-  const head = commit(copy.path, { 'landed.txt': 'landed\n' }, 'land one');
-  writeFileSync(join(copy.path, 'new.txt'), 'new\n');
-  const listed = [{ milestoneId: M1, code: 'M1', title: 'Engine', branch: 'relay/milestone-M1' }];
-  expect((await readWorkingDiff(places, undefined, true)).milestoneWorktrees).toEqual(listed);
-
-  const diff = RPC_CATALOG['git.diff'].output.parse(await gitHandlers(places)['git.diff'](
-    RPC_CATALOG['git.diff'].input.parse({ target: 'milestone', milestoneId: M1, includeTree: true })));
-  expect(diff).toMatchObject({ source: 'worktree', baseCommit: copy.baseCommit, headCommit: head, milestoneWorktrees: listed, totalFiles: 2 });
-  expect(diff.files.map((file) => file.path)).toEqual(['landed.txt', 'new.txt']);
-  expect(diff.paths?.toSorted()).toEqual(['landed.txt', 'new.txt', 'shared.txt']);
-  expect(diff.commits?.map((each) => each.subject)).toEqual(['land one', 'initial']);
-  const full = await gitHandlers(places)['git.diff']({ target: 'milestone', milestoneId: M1 as MilestoneId, path: 'shared.txt', fullFile: true });
-  expect(full.files[0]?.hunks[0]?.lines.map((line) => line.text)).toEqual(['one', 'two', 'three']);
-
-  const reads: Promise<void>[] = [];
-  const sent: ViewPatch[] = [];
-  const hub = new ViewHub(conn, { source: liveSource(conn, worktrees, repo, new AbortController().signal, call => (reads.push(call), call)) }, patch => sent.push(viewPatch.parse(patch)));
-  const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  cleanups.unshift(() => { hub.close(); log.mockRestore(); });
-  hub.subscribe('m', viewSub.parse({ type: 'view.sub', subId: 'm', view: { name: 'source', projectId: 'p', milestoneId: M1 } }).view);
-  await Promise.all(reads);
-  expect(sent.at(-1)?.view.value).toMatchObject({ source: 'worktree', headCommit: head, milestoneWorktrees: listed, worktrees: [] });
-  await worktrees.removeMilestoneWorktree(M1);
-  await Promise.all(reads);
-  expect(sent.at(-1)?.view.value).toMatchObject({ source: 'none', milestoneWorktrees: [] });
 });

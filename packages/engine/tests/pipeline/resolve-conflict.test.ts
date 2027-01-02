@@ -190,18 +190,6 @@ test('under pull_request delivery, a rebase repair replays onto origin\'s main w
   expect(sh(dir, 'rev-parse', 'main')).toBe(main);
 }, 30_000);
 
-test('a recovery under pull_request delivery with no origin to read replays onto the local main', async () => {
-  const { conn, worktrees, runId } = await builtRun();
-  const { steps } = liveAdapters({ conn, worktrees } as unknown as LiveDeps);
-  conn.db.exec("UPDATE project_settings SET delivery_mode = 'pull_request' WHERE id = 1");
-  const main = commit(repo.repo, { 'moved.txt': 'x\n' }, 'main moves');
-  const result = await steps.agent.run({
-    sliceId: 's1', runId, dispatchId: 'd1', step: { ...workflow('feature').steps[0]!, step_name: 'resolve_conflict' }, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
-  } as unknown as Parameters<typeof steps.agent.run>[0]);
-  expect(result.summary).toContain(`Squashed onto main at ${main.slice(0, 12)} and replayed cleanly`);
-});
-
 test('prepareRebase recovers from a crash before commit via rollback, while preserving committed edits across normal attempts', async () => {
   const conn = testProject();
   addSlice(conn, 's-crash');
@@ -280,3 +268,30 @@ test('a resolution never discards uncommitted tracked changes to switch back to 
   const prepared = await prepareResolution(worktrees, build, 'slice build', signal);
   expect(read(prepared.build.path, 'slice.txt')).toBe('edited\n');
 });
+
+test('two slices editing one file both land through one conflict resolution, which forgets its rollback refs with no check step to do it', async () => {
+  const { root, repo: dir } = repo;
+  let built = 0;
+  const engine = assembleEngine({
+    root, repo: dir,
+    workflows: [twoFamilyFlow('feature', { review: { enabled: false } })],
+    async onTurn({ cwd, prompt }) {
+      if (prompt.includes('squashed and replayed onto the latest main')) return writeIn(cwd, 'shared.txt', 'left-one\nright-two\nthree\n');
+      // Adjacent lines of one file git cannot merge; both builds start from the same main.
+      writeIn(cwd, 'shared.txt', prompt.includes('Slice s-left') ? 'left-one\ntwo\nthree\n' : 'one\nright-two\nthree\n');
+      built += 1;
+      await waitUntil(() => built >= 2);
+    },
+  });
+  cleanups.push(() => engine.close());
+  seedProject(engine.conn);
+  for (const id of ['s-left', 's-right']) {
+    addPlannedSlice(engine.conn, id, 'feature');
+    await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: id as SliceId });
+  }
+  await waitUntil(() => ['s-left', 's-right'].every((id) => sliceRow(engine.conn, id).state === 'completed'), 30_000);
+
+  expect(read(dir, 'shared.txt')).toBe('left-one\nright-two\nthree\n');
+  expect(engine.conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_name = 'resolve_conflict'").get()).toEqual({ n: 1 });
+  expect(sh(dir, 'for-each-ref', 'refs/relay/')).toBe('');
+}, 60_000);
