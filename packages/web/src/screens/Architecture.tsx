@@ -424,6 +424,7 @@ function isDiagramReady(diagram: ReturnType<typeof useArchifyDiagram>['diagram']
 
 function scanButtonLabel(scanning: boolean, stage2: ArchifyStage2Progress | null | undefined): string {
   if (scanning) return 'Scanning…';
+  if (stage2?.state === 'paused') return 'Start fresh';
   if (stage2?.state !== 'running') return 'Rescan';
   const phase = stage2.phase;
   const p = phase && stage2.phases ? stage2.phases[phase] : null;
@@ -453,7 +454,7 @@ function ArchitecturePageHeader({
   const manageModules = () => navigate(projectHref(projectId, 'settings', { tab: 'standards' }));
   const isBusy = scanning || stage2?.state === 'running';
   const isPaused = !scanning && stage2?.state === 'paused';
-  const label = isPaused ? 'Start fresh' : scanButtonLabel(scanning, stage2);
+  const label = scanButtonLabel(scanning, stage2);
 
   return (
     <PageHeader

@@ -136,7 +136,7 @@ function StripAction({
   onResume,
   onRescan,
 }: {
-  readonly stage2: ArchifyStage2Progress | undefined;
+  readonly stage2: ArchifyStage2Progress | null | undefined;
   readonly onPause: () => void;
   readonly onResume: () => void;
   readonly onRescan: () => void;

@@ -380,7 +380,7 @@ export class ArchifyStage2Runner {
    *  forward past the time it was stopped, so `now - startedAt` is always the time it has actually run. */
   beginRun(runId: string, startedAt: number): ArchifyStage2Progress {
     if (this.current.runId === runId) {
-      const anchor = this.current.state === 'running' ? this.current.startedAt : this.options.now() - this.options.store.readRunActiveMs();
+      const anchor = this.current.state === 'running' ? this.current.startedAt ?? startedAt : this.options.now() - this.options.store.readRunActiveMs();
       return this.save({ ...this.current, state: 'running', error: null, currentItem: null, startedAt: anchor });
     }
     this.activeCommitSha = null;
