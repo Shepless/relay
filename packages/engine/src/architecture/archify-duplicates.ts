@@ -1,8 +1,9 @@
 // Pure-TS cross-module duplicate logic detector over scanned source files (zero external binaries).
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { isReservedPath, isTestOrFixturePath } from '../guardrails/paths';
+import { forEachFilePiece } from './archify-pieces';
 
 export interface CapturedSourceFile {
   readonly path: string;
@@ -27,7 +28,8 @@ const WINDOW_LINES = 6;
 const MIN_CHARS_PER_WINDOW = 180;
 const MAX_DUPLICATES = 40;
 const MAX_FILES_PER_HASH = 4;
-const MAX_FILE_BYTES = 512_000;
+const SNIPPET_LINES = 8;
+const SNIPPET_CHARS = 600;
 
 const GENERATED_PATH = /(^|\/)(dist|build|vendor|generated|migrations|stories)(\/|$)|\.d\.[a-z0-9]+$/i;
 
@@ -64,50 +66,69 @@ interface Occur {
   readonly snippet: string;
 }
 
-function indexFileWindows(
-  file: CapturedSourceFile,
-  moduleId: string,
-  buckets: Map<string, Occur[]>,
-): void {
-  const rawLines = (file.sourceText ?? '').split(/\r?\n/);
-  const normLines: { readonly lineNo: number; readonly norm: string; readonly raw: string }[] = [];
-  for (let i = 0; i < rawLines.length; i++) {
-    const norm = normalizeLine(rawLines[i] ?? '');
-    if (norm) normLines.push({ lineNo: i + 1, norm, raw: rawLines[i] ?? '' });
-  }
-  if (normLines.length < WINDOW_LINES) return;
+interface NormLine {
+  readonly lineNo: number;
+  readonly norm: string;
+  /** This line and the raw ones after it, for a snippet that starts here. */
+  readonly context: string[];
+}
 
-  for (let i = 0; i <= normLines.length - WINDOW_LINES; i += 1) {
-    const slice = normLines.slice(i, i + WINDOW_LINES);
-    const norms = slice.map((s) => s.norm);
-    if (isBoilerplateWindow(norms)) continue;
+/** Slides a window of code lines over one file fed to it in pieces, so no file is ever held whole. */
+function fileWindows(path: string, moduleId: string, buckets: Map<string, Occur[]>) {
+  const window: NormLine[] = [];
+
+  function indexWindow(): void {
+    const norms = window.map((s) => s.norm);
+    if (isBoilerplateWindow(norms)) return;
     const hash = createHash('sha1').update(norms.join('\n')).digest('hex').slice(0, 16);
     const list = buckets.get(hash) ?? [];
-    if (list.length >= MAX_FILES_PER_HASH || list.some((o) => o.file === file.path)) continue;
-    const first = slice[0]!;
-    const last = slice[slice.length - 1]!;
+    if (list.length >= MAX_FILES_PER_HASH || list.some((o) => o.file === path)) return;
+    const first = window[0]!;
+    const last = window[window.length - 1]!;
     list.push({
-      file: file.path,
+      file: path,
       moduleId,
       line: first.lineNo,
       endLine: last.lineNo,
-      snippet: rawLines.slice(first.lineNo - 1, Math.min(last.lineNo, first.lineNo + 7)).join('\n').slice(0, 600),
+      snippet: first.context.slice(0, last.lineNo - first.lineNo + 1).join('\n').slice(0, SNIPPET_CHARS),
     });
     buckets.set(hash, list);
   }
+
+  // A window is indexed once the line after it is seen, so its snippet has every raw line it needs.
+  let pending = false;
+  const flush = () => {
+    if (pending) indexWindow();
+    pending = false;
+  };
+  return {
+    add(text: string, firstLine: number): void {
+      const rawLines = text.split(/\r?\n/);
+      for (let i = 0; i < rawLines.length; i++) {
+        const raw = (rawLines[i] ?? '').slice(0, SNIPPET_CHARS);
+        const norm = normalizeLine(rawLines[i] ?? '');
+        // A blank or skipped line still belongs to the snippets before it.
+        for (const kept of window) if (kept.context.length < SNIPPET_LINES) kept.context.push(raw);
+        if (!norm) continue;
+        flush();
+        window.push({ lineNo: firstLine + i, norm, context: [raw] });
+        if (window.length > WINDOW_LINES) window.shift();
+        pending = window.length === WINDOW_LINES;
+      }
+    },
+    end: flush,
+  };
 }
 
-function readSourceText(file: CapturedSourceFile, snapshotRoot: string | null): string | null {
-  if (file.sourceText) return file.sourceText;
-  if (!snapshotRoot || !file.path || file.path.startsWith('/')) return null;
+function eachSourcePiece(file: CapturedSourceFile, snapshotRoot: string | null, visit: (text: string, firstLine: number) => void): void {
+  if (file.sourceText) return visit(file.sourceText, 1);
+  if (!snapshotRoot || !file.path || file.path.startsWith('/')) return;
   try {
     const full = resolve(snapshotRoot, file.path);
-    if (full !== snapshotRoot && !full.startsWith(snapshotRoot + sep)) return null;
-    const st = lstatSync(full);
-    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_FILE_BYTES) return null;
-    return readFileSync(full, 'utf8');
+    if (full !== snapshotRoot && !full.startsWith(snapshotRoot + sep)) return;
+    if (lstatSync(full).isFile()) forEachFilePiece(full, visit);
   } catch {
-    return null;
+    // A listed file that cannot be read has no windows to compare.
   }
 }
 
@@ -124,9 +145,9 @@ export function detectCrossModuleDuplicates(
   const snapshotRoot = snapshotDir ? resolve(snapshotDir) : null;
   for (const file of files) {
     if (file.role === 'test' || file.role === 'generated' || isSkippedDuplicatePath(file.path)) continue;
-    const sourceText = readSourceText(file, snapshotRoot);
-    if (!sourceText) continue;
-    indexFileWindows({ ...file, sourceText }, moduleOfFile(file.path, fileModules), buckets);
+    const windows = fileWindows(file.path, moduleOfFile(file.path, fileModules), buckets);
+    eachSourcePiece(file, snapshotRoot, windows.add);
+    windows.end();
   }
 
   const out: DuplicateBlockFinding[] = [];

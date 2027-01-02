@@ -15,6 +15,7 @@ import { detectCrossModuleDuplicates } from './archify-duplicates';
 import { buildArchifyExplainer } from './archify-explainer';
 import { detectGuardrailBoundaryViolations } from './archify-findings';
 import { groupByFolder, mergeLanguageMaps } from './archify-languages';
+import { forEachFilePiece } from './archify-pieces';
 import { compileArchitectureIr } from './archify-layout-compiler';
 import { analyzeConcernFullFiles } from './archify-prompts';
 import { buildArchifyWorkspace, buildLayoutIr, countModuleLayers, emptyDiagramView } from './archify-pure';
@@ -238,7 +239,7 @@ test('Canonical boundary rule ignores normal public imports and flags protected-
     'packages/core/src/pure/calc.ts': 'export const stamp = () => Date.now();\n',
   };
 
-  const hits = detectGuardrailBoundaryViolations(Object.keys(sources), (p) => sources[p] ?? null, owners);
+  const hits = detectGuardrailBoundaryViolations(Object.keys(sources), (p, visit) => visit(sources[p]!, 1), owners);
   expect(hits.some((h) => h.file === 'packages/web/src/ok.ts')).toBe(false);
   expect(hits.some((h) => h.file === 'packages/web/src/bad.ts' && h.kind === 'outside' && h.pattern === 'new DatabaseSync(')).toBe(true);
   expect(hits.some((h) => h.file === 'packages/core/src/pure/calc.ts' && h.kind === 'pure' && h.pattern === 'Date.now(')).toBe(true);
@@ -418,7 +419,7 @@ test('whatever the model sends, a saved review still reads back through the cont
 test('a boundary finding keeps a short, stable and distinct id however long its path is', () => {
   const owners: SubsystemOwner[] = [{ id: 'storage', job: 'SQLite access', paths: ['packages/storage/'], protectedPatterns: ['openDb('], pureRoots: [] }];
   const deep = `packages/web/${'nested-folder/'.repeat(20)}`;
-  const hits = () => detectGuardrailBoundaryViolations([`${deep}a.ts`, `${deep}b.ts`], () => 'openDb();\n', owners).map((hit) => hit.id);
+  const hits = () => detectGuardrailBoundaryViolations([`${deep}a.ts`, `${deep}b.ts`], (_path, visit) => visit('openDb();\n', 1), owners).map((hit) => hit.id);
   expect(hits()).toEqual(hits());
   expect(new Set(hits()).size).toBe(2);
   for (const id of hits()) expect(id.length).toBeLessThanOrEqual(ARCHIFY_LIMITS.id);
@@ -619,4 +620,45 @@ test('arrows past the map limit are counted as not drawn', () => {
   });
   expect(diagram.routes).toHaveLength(22);
   expect(diagram.stats).toMatchObject({ hiddenAreas: 0, undrawnDeps: 8 });
+});
+
+test('a large file is read in pieces cut at line breaks, each saying where it starts', () => {
+  const { repoDir } = makeFixtureRepo();
+  const path = join(repoDir, 'long.txt');
+  const text = `one\ntwo é\n${'x'.repeat(40)}\nlast`;
+  writeFileSync(path, text);
+  const pieces: { text: string; firstLine: number }[] = [];
+  forEachFilePiece(path, (piece, firstLine) => pieces.push({ text: piece, firstLine }), 16);
+  expect(pieces.map((piece) => piece.text).join('')).toBe(text);
+  expect(pieces.length).toBeGreaterThan(2);
+  for (const piece of pieces) expect(piece.firstLine).toBe(text.slice(0, text.indexOf(piece.text)).split('\n').length);
+});
+
+test('files past the old size cutoffs are scanned for rules and duplicates, and read for review', async () => {
+  const { repoDir } = makeFixtureRepo();
+  const filler = `// ${'filler '.repeat(20)}\n`.repeat(9_000);
+  const block = Array.from({ length: 8 }, (_, i) => `  const subtotal${i} = computeInvoiceSubtotal(order, customer, region${i});`).join('\n');
+  const big = ['packages/core/src/big.ts', 'packages/web/src/big.ts'];
+  for (const file of big) writeFileSync(join(repoDir, file), `${filler}${block}\nexport const db = new DatabaseSync(':memory:');\n`);
+  const commitSha = initGitCommit(repoDir);
+  writeFileSync(join(repoDir, 'packages/core/src/uncommitted.ts'), 'export const later = 1;\n');
+
+  const owners: SubsystemOwner[] = [{ id: 'storage', job: 'SQLite access', paths: ['packages/storage/'], protectedPatterns: ['new DatabaseSync('], pureRoots: [] }];
+  const { scan } = runArchifyStaticScan({ repoDir, commitSha, owners });
+  expect(scan.filesCount).toBe(5);
+  expect(scan.boundaryViolations?.map((hit) => [hit.file, hit.line])).toEqual(big.map((file) => [file, 9_009]));
+  expect(scan.duplicates?.[0]).toMatchObject({ left: { line: 9_001 }, right: { line: 9_001 }, snippet: expect.stringContaining('subtotal0') });
+
+  const reader = new PinnedSourceReader({ repoDir, commitSha, knownFiles: new Set(big) });
+  const { chunks, omitted } = await packFullFileChunks(reader, [big[0]!]);
+  expect(omitted).toEqual([]);
+  expect(chunks.length).toBeGreaterThan(1);
+  expect(chunks.at(-1)).toContain('9009: export const db');
+  expect(Math.max(...chunks.map((chunk) => chunk.length))).toBeLessThan(100_000);
+});
+
+test('a pinned commit that cannot be exported fails the scan', () => {
+  const { repoDir } = makeFixtureRepo();
+  initGitCommit(repoDir);
+  expect(() => runArchifyStaticScan({ repoDir, commitSha: 'b'.repeat(40) })).toThrow();
 });

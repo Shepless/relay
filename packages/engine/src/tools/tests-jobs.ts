@@ -1,6 +1,6 @@
 // What `tests_run` answers, kept small enough for an agent's context and quick enough for its client's timeout: the
 // outputs of all its checks together stay within one bound, and a run started with `wait: false` answers at once with a
-// job id that is read back later. Each check is kept in `check_runs` (full output in `blobs/`) as it ends, so a job
+// job id that is read back later. Each check is kept in `check_runs` (excerpt and full log in `blobs/`) as it ends, so a job
 // forgotten here, or lost with the engine, loses only its handle, never a result.
 import type { ProjectCheck } from '@relay-v3/contract';
 import { randomUUID } from 'node:crypto';

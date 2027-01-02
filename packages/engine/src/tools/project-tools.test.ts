@@ -389,6 +389,28 @@ test('tests_run keeps the exit code, classification, counts and output of its ru
   expect(conn.prepare('SELECT check_run_id AS id, outcome FROM baselines').all()).toEqual([{ id: run.id, outcome: 'failed' }]);
 });
 
+test('tests_run reads a check run\'s full log in slices by its id, and says when only the excerpt is kept', async () => {
+  const { conn, blobs, repo, recordsDir } = project();
+  conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run(`node -e "process.stdout.write('é'.repeat(20000) + 'END')"`);
+  const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, recordsDir, pipeline: {} as never, chats: {} as never, host: host().call, now: () => 7 }));
+  const ran = await call(tools, 'tests_run') as { results: { checkRunId: number }[] };
+  const checkRunId = ran.results[0]!.checkRunId;
+
+  let text = '';
+  for (let offset: number | null = 0; offset !== null;) {
+    const slice = await call(tools, 'tests_run', { checkRunId, offset }) as { text: string; nextOffset: number | null; complete: boolean };
+    expect(slice.complete).toBe(true);
+    expect(Buffer.byteLength(slice.text)).toBeLessThanOrEqual(16_004);
+    text += slice.text;
+    offset = slice.nextOffset;
+  }
+  expect(text).toBe(`${'é'.repeat(20_000)}END`);
+
+  blobs.keepLog(checkRunId, null);
+  expect(await call(tools, 'tests_run', { checkRunId })).toMatchObject({ complete: false, text: expect.stringContaining('éé') });
+  await expect(call(tools, 'tests_run', { checkRunId: 999 })).rejects.toThrow('No check run 999');
+});
+
 /** A lease client that grants `test` leases with a 2-core budget, or denies every request for `deny`; each request and release kept. */
 function fakeLeases(deny?: 'disk') {
   const requests: string[] = [];

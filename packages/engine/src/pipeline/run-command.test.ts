@@ -135,7 +135,15 @@ describe('failure capture', () => {
     expect(result.output.length).toBeLessThanOrEqual(12_000);
     expect(result.logPath).toBe(logPath);
     expect(readFileSync(logPath, 'utf8')).toContain('FAILED test_totals.py::test_adds_tax');
-    expect((await runCommand({ command: 'true', cwd: dir, logPath: join(dir, 'passed.log') })).logPath).toBeNull();
+  });
+
+  test('a passing run keeps its whole log too, without colours, past what the excerpt holds', async () => {
+    const logPath = join(dir, 'passed.log');
+    const lines = Array.from({ length: 60_000 }, (_, i) => `line ${i} \u001b[32mok\u001b[0m`).join('\n');
+    const result = await runCommand({ command: prints(lines, 0), cwd: dir, logPath });
+    expect(result.output.length).toBeLessThanOrEqual(12_000);
+    expect(result.logPath).toBe(logPath);
+    expect(readFileSync(logPath, 'utf8')).toBe(Array.from({ length: 60_000 }, (_, i) => `line ${i} ok`).join('\n'));
   });
 
   test.each([['go', GO_FAILED], ['cargo', CARGO_FAILED], ['TAP', TAP_FAILED]])('%s results are counted', async (_name, output) => {

@@ -1,7 +1,6 @@
 import type { ProjectCheck } from '@relay-v3/contract';
 import { BlobStore, writeProjectChecks } from '@relay-v3/storage';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { commit, sh, tempRepo } from '../git/fixture';
@@ -20,10 +19,10 @@ vi.mock('./run-command', async (original) => {
   return { ...real, runCommand: vi.fn(real.runCommand) };
 });
 
-// Files are really written; a test may hold one write open.
-vi.mock('node:fs/promises', async (original) => {
-  const real = await original<typeof import('node:fs/promises')>();
-  return { ...real, writeFile: vi.fn(real.writeFile) };
+// Logs are really written; a test may hold one open.
+vi.mock('node:fs', async (original) => {
+  const real = await original<typeof import('node:fs')>();
+  return { ...real, createWriteStream: vi.fn(real.createWriteStream) };
 });
 
 /** Runs `work`, calling `ended` with each command as its run is answered. */
@@ -430,8 +429,19 @@ test('a check that failed while another folder\'s ended check was still saving i
   const logDir = join(repo.root, 'logs');
   let save = (): void => undefined;
   const saved = new Promise<void>((resolve) => (save = resolve));
-  // The first log written is b's, once its process is over: it stays open until a's second check has failed.
-  vi.mocked(writeFile).mockImplementationOnce(async () => { writeFileSync(join(repo.repo, 'b.over'), ''); await saved; });
+  // b's log is closed once its process is over: it stays open until a's second check has failed.
+  const open = vi.mocked(createWriteStream).getMockImplementation()!;
+  vi.mocked(createWriteStream).mockImplementation((path, options) => {
+    const stream = open(path, options);
+    if (path !== join(logDir, 'check-1.log')) return stream;
+    const end = stream.end.bind(stream);
+    stream.end = ((chunk: string) => {
+      writeFileSync(join(repo.repo, 'b.over'), '');
+      void saved.then(() => end(chunk));
+      return stream;
+    }) as typeof stream.end;
+    return stream;
+  });
   const ran = await watching((command) => { if (command === flaky) save(); }, () => runChecks({
     checks: [{ cwd: 'a', command: 'touch ../a.up; until [ -f ../b.over ]; do sleep 0.01; done' }, { cwd: 'b', command: 'until [ -f ../a.up ]; do sleep 0.01; done; exit 1' }, { cwd: 'a', command: flaky }],
     rootDir: repo.repo, parallel: never, logDir, timeoutMs: 20_000,
@@ -439,6 +449,7 @@ test('a check that failed while another folder\'s ended check was still saving i
   expect(ran.map(({ result }) => result.classification)).toEqual(['passed', 'tests_failed', 'tests_failed']);
   // Only b, which failed beside a's first check, is tried alone.
   expect(vi.mocked(runCommand).mock.calls.map(([{ logPath }]) => logPath).slice(3)).toEqual([join(logDir, 'check-1-alone.log')]);
+  vi.mocked(createWriteStream).mockImplementation(open);
 });
 
 test('a run that waited for its lease follows the setting as it is when granted, not as it was when asked', async () => {

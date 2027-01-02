@@ -48,10 +48,17 @@ async function readFullFileSlices(reader: PinnedSourceReader, relPath: string): 
   if (!lines) return null;
   const totalLines = lines.length;
   const out: FileChunkSection[] = [];
-  for (let start = 0; start < totalLines; start += SINGLE_FILE_SLICE_LINES) {
-    const end = Math.min(totalLines, start + SINGLE_FILE_SLICE_LINES);
+  // A slice ends at its line or character limit, whichever comes first, so a large file stays prompt-sized.
+  for (let start = 0, end = 0; start < totalLines; start = end) {
+    let chars = 0;
+    while (end < totalLines && end - start < SINGLE_FILE_SLICE_LINES) {
+      chars += lines[end]!.length + 8;
+      if (chars > DEFAULT_CHUNK_CHARS && end > start) break;
+      end += 1;
+    }
+    if (lines[start]!.length > DEFAULT_CHUNK_CHARS) return null; // one line no prompt can hold
     const body = formatNumberedSlice(lines, start, end);
-    const header = totalLines > SINGLE_FILE_SLICE_LINES
+    const header = totalLines > end - start
       ? `### ${relPath} (lines ${start + 1}-${end} of ${totalLines})\n`
       : `### ${relPath} (${totalLines} lines)\n`;
     out.push({ file: relPath, startLine: start + 1, endLine: end, totalLines, content: `${header}${body}` });

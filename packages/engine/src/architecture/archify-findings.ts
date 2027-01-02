@@ -230,7 +230,8 @@ function recordRuleHits(
  */
 export function detectGuardrailBoundaryViolations(
   files: readonly string[],
-  readSource: (relPath: string) => string | null,
+  /** Hands the file's text to `visit` in bounded pieces, each with the line it starts on. */
+  readSource: (relPath: string, visit: (text: string, firstLine: number) => void) => void,
   owners: readonly SubsystemOwner[],
 ): GuardrailBoundaryHit[] {
   if (!owners.length) return [];
@@ -242,15 +243,15 @@ export function detectGuardrailBoundaryViolations(
     const { outside, pure } = rulesFor(file, owners);
     const patterns = [...new Set([...outside.keys(), ...pure.keys()])];
     if (!patterns.length) continue;
-    const source = readSource(file);
-    if (!source) continue;
-    const { occurrences } = matchSource(file, source, patterns);
-    for (const occ of occurrences) {
-      const outsideList = outside.get(occ.pattern);
-      if (outsideList) recordRuleHits(hits, seen, 'outside', outsideList, file, occ.line, occ.pattern);
-      const pureList = pure.get(occ.pattern);
-      if (pureList) recordRuleHits(hits, seen, 'pure', pureList, file, occ.line, occ.pattern);
-    }
+    readSource(file, (text, firstLine) => {
+      for (const occ of matchSource(file, text, patterns).occurrences) {
+        const line = firstLine + occ.line - 1;
+        const outsideList = outside.get(occ.pattern);
+        if (outsideList) recordRuleHits(hits, seen, 'outside', outsideList, file, line, occ.pattern);
+        const pureList = pure.get(occ.pattern);
+        if (pureList) recordRuleHits(hits, seen, 'pure', pureList, file, line, occ.pattern);
+      }
+    });
   }
   return hits;
 }

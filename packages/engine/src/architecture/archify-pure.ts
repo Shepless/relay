@@ -194,8 +194,8 @@ function buildModuleGroups(
     const entries = [...(mod.entry ?? [])].filter((f) => !isNoisePath(f));
     const existing = acc.get(bucket.id);
     if (existing) {
-      existing.files.push(...modFiles);
-      existing.entryFiles.push(...entries);
+      for (const file of modFiles) existing.files.push(file);
+      for (const file of entries) existing.entryFiles.push(file);
       existing.memberPaths.push(mod.path);
       existing.fileCount += mod.files;
       existing.loc += mod.loc;

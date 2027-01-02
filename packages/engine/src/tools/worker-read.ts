@@ -10,7 +10,7 @@ import { limitOf, transcriptPage } from './paging';
 import { idOf, optionalId, type Args } from './pipeline-tools';
 import type { ToolHandler } from './server';
 
-/** At most how many check runs a read shows, newest first, and how much of each one's output it ends with. */
+/** At most how many check runs a read shows, newest first, and how much of each one's output it ends with (`tests_run` reads a full log by id). */
 /** A multi-check step keeps one run per check, so a read shows as many as the efficiency waterfall does. */
 const CHECK_RUNS = 20;
 const OUTPUT_TAIL = 4_096;

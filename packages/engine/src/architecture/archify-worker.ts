@@ -1,7 +1,7 @@
 // Off-main-thread static architecture scanner & layout compiler worker (never blocks engine event loop).
 import type { SubsystemOwner } from '@relay-v3/contract';
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
@@ -24,12 +24,11 @@ import { compileArchitectureIr } from './archify-layout-compiler';
 import { clipText, isNoisePath } from './archify-normalize';
 import { buildLayoutIr, collectOverviewDrilldownScopeIds } from './archify-pure';
 import { resolveWorkspaceImports } from './archify-workspaces';
+import { forEachFilePiece } from './archify-pieces';
 import { groupByFolder, languageOf, mergeLanguageMaps, READS_IMPORTS, type LanguageMap } from './archify-languages';
 
 const COMMIT_SHA_RE = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i;
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'vendor', 'coverage', '.next', '.turbo', 'target', 'out', '__pycache__']);
-const MAX_WALK_FILES = 50_000;
-const MAX_BOUNDARY_FILE_BYTES = 512_000;
 
 export type WorkerScanRequest = {
   readonly mode?: 'scan';
@@ -93,17 +92,15 @@ function buildCompactCallIndex(facts: Record<string, unknown>): RawCallIndex {
 /** Materializes an immutable pinned Git commit into a clean temp folder so scans never read uncommitted edits. */
 function exportPinnedCommit(repoDir: string, commitSha: string): { readonly root: string; readonly cleanup: () => void } {
   const staging = mkdtempSync(join(tmpdir(), 'relay-arch-scan-'));
-  const tarFile = join(staging, 'snapshot.tar');
   const treeDir = join(staging, 'tree');
+  const gitFailed = join(staging, 'git-failed');
   try {
     mkdirSync(treeDir, { recursive: true });
-    execFileSync('git', ['-C', repoDir, 'archive', '--format=tar', '--output', tarFile, commitSha], {
+    // Git's archive is unpacked as it streams, never written to disk. A pipe reports only `tar`'s exit, so git's is marked.
+    execFileSync('sh', ['-c', '{ git -C "$1" archive --format=tar "$2" || : > "$3"; } | tar -xf - -C "$4"', 'sh', repoDir, commitSha, gitFailed, treeDir], {
       stdio: ['ignore', 'ignore', 'pipe'],
     });
-    execFileSync('tar', ['-xf', tarFile, '-C', treeDir], {
-      stdio: ['ignore', 'ignore', 'pipe'],
-    });
-    rmSync(tarFile, { force: true });
+    if (existsSync(gitFailed)) throw new Error(`git archive could not export commit ${commitSha}`);
     return {
       root: treeDir,
       cleanup: () => rmSync(staging, { recursive: true, force: true }),
@@ -127,7 +124,6 @@ function collectSourceFiles(scanRoot: string): string[] {
   const found: string[] = [];
   const walk = (dir: string, relPrefix: string) => {
     for (const entry of readDirSafe(dir)) {
-      if (found.length >= MAX_WALK_FILES) return;
       if (entry.isSymbolicLink()) continue;
       const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
@@ -142,17 +138,33 @@ function collectSourceFiles(scanRoot: string): string[] {
   return production.length ? production : found;
 }
 
-function readSnapshotFile(scanRoot: string, relPath: string): string | null {
+/** The real file at `relPath` inside the snapshot, never one a symlink or `..` leads out to. */
+function snapshotPath(scanRoot: string, relPath: string): string | null {
   try {
     const root = resolve(scanRoot);
     const full = resolve(root, relPath);
     if (full !== root && !full.startsWith(root + sep)) return null;
-    const st = lstatSync(full);
-    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_BOUNDARY_FILE_BYTES) return null;
-    return readFileSync(full, 'utf8');
+    return lstatSync(full).isFile() ? full : null;
   } catch {
     return null;
   }
+}
+
+/** A whole project file (`package.json`, `tsconfig.json`) for import resolution. */
+function readSnapshotFile(scanRoot: string, relPath: string): string | null {
+  const full = snapshotPath(scanRoot, relPath);
+  try {
+    return full === null ? null : readFileSync(full, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function countLines(scanRoot: string, relPath: string): number {
+  const full = snapshotPath(scanRoot, relPath);
+  let lines = 0;
+  if (full !== null) forEachFilePiece(full, (text, firstLine) => { lines = firstLine + text.split('\n').length - 1; });
+  return lines;
 }
 
 function precompileTopLevelLayouts(
@@ -211,10 +223,10 @@ function mapRepository(scanRoot: string, sourceFiles: readonly string[]) {
       }
     }
     if (!missing.length) continue;
-    folderOnly.push(...missing);
+    for (const file of missing) folderOnly.push(file);
     unread.push({ language, files: missing.length, reason });
   }
-  const folders = groupByFolder(folderOnly, (file) => readSnapshotFile(scanRoot, file)?.split('\n').length ?? 0);
+  const folders = groupByFolder(folderOnly, (file) => countLines(scanRoot, file));
   return { ...mergeLanguageMaps(maps, folders), languages: maps.map((map) => map.language), unread, folderOnly };
 }
 
@@ -233,7 +245,10 @@ export function runArchifyStaticScan(req: WorkerScanRequest): WorkerScanResponse
     const duplicates = detectCrossModuleDuplicates(allFiles, graph.fileModules ?? {}, scanRoot);
     const boundaryViolations = detectGuardrailBoundaryViolations(
       sourceFiles,
-      (rel) => readSnapshotFile(scanRoot, rel),
+      (rel, visit) => {
+        const full = snapshotPath(scanRoot, rel);
+        if (full !== null) forEachFilePiece(full, visit);
+      },
       owners,
     );
 

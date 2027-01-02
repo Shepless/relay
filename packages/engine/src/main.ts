@@ -62,6 +62,7 @@ sweepSessionRuntime(runtimeRoot);
 await migrateKnowledgePacksToDocs(projectDir).catch(fail('migrating knowledge packs to Living Docs'));
 const conn = openProjectDatabase(join(projectDir, 'project.db'));
 const blobs = new BlobStore(join(projectDir, 'blobs'));
+blobs.clearLogStaging();
 const recordsDir = join(projectDir, 'records');
 // Before anything can write a blob or start a handover: what the last engine was preparing is ended, its chat as it was.
 recoverHandovers(conn, blobs);

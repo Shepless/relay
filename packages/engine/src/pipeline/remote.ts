@@ -71,7 +71,8 @@ function checkedResults(checks: Options['checks'], ran: WorkerCheckReport['ran']
   return ran.map(({ check, result }, index) => ({
     check,
     result: {
-      ...result, signal: result.signal as NodeJS.Signals | null,
+      // A log path names a file on the worker: only the excerpt comes back from there.
+      ...result, logPath: null, signal: result.signal as NodeJS.Signals | null,
       ...(result.telemetry && index === 0 ? { telemetry: { ...result.telemetry, leaseWaitMs: waitMs } } : {}),
     },
   }));

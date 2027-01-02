@@ -969,10 +969,13 @@ export const TOOL_SCHEMAS = {
   release: actionTool('Release', 'Release the work: cut a train of the slices ready, edit its notes, ask the owner to release it, put it off, dismiss, abort or retry it, and land a milestone\'s branch.', ACTION_SETS.release),
   slice: actionTool('Slice', SLICE_DESCRIPTION, ACTION_SETS.slice),
   slice_run: actionTool('Run slice', 'Build slices, and act on those being built: retry, put back, stop, revert or settle.', ACTION_SETS.slice_run),
-  tests_run: tool('Run tests', 'Run the project\'s tests on a slice, a milestone or the project as it is; their outputs together are clipped to 16,000 characters (each check run keeps its whole output).', {}, {
+  tests_run: tool('Run tests', 'Run the project\'s tests on a slice, a milestone or the project as it is; their outputs together are clipped to 16,000 characters (each check run keeps its whole output). '
+    + 'Give a `checkRunId` instead to read that run\'s full log, 16,000 bytes at a time from `offset`.', {}, {
     sliceId, milestoneId,
     wait: bool('Wait for the checks to end (default true); false answers at once with a jobId, for a long check.'),
     jobId: str('A job started with wait false: read whether it still runs, or its results.'),
+    checkRunId: int('Run nothing: read this check run\'s full log.', 1),
+    offset: int('With checkRunId, the byte to read from: the `nextOffset` of the slice read last (default 0).', 0),
   }),
   // An agent's own: questions, artifacts and chats
   ask_user: tool(
@@ -1002,7 +1005,7 @@ export const TOOL_SCHEMAS = {
   files_read: actionTool('Read files', 'List the project\'s files (Living Docs, reports, mock-ups, Visual QA screenshots and uploads) with what each is attached to and what made it, read one Living Doc or practice guide, find sites outside a subsystem, or preview a clean-up of unlinked files.', ACTION_SETS.files_read),
   files: actionTool('Files', 'Write a Living Doc (plain Markdown agents read on demand, or always), ask the owner to delete project files, or to clean up whole buckets of unlinked or archived ones.', ACTION_SETS.files),
   // Step dispatches of slices, playbooks, A/B tests and releases
-  worker_read: tool('Read worker', 'Read any step dispatch of this project, read-only: a slice, playbook, A/B test or release step, or a past worker\'s (its route, outcome, findings, transcript most recent last, and newest check runs). '
+  worker_read: tool('Read worker', 'Read any step dispatch of this project, read-only: a slice, playbook, A/B test or release step, or a past worker\'s (its route, outcome, findings, transcript most recent last, and newest check runs, each with the end of its output: `tests_run` with its id as `checkRunId` reads the full log). '
     + 'Give a `dispatchId` to read one, or a `runId` instead to list every dispatch of that run (its parallel lanes included) with its step, lane, model and state; never both.', {}, {
     dispatchId, runId,
     limit: int('At most this many transcript items, 1 to 200 (default 50).', 1), before: int('Only items before this ordinal: the `more.before` of the page read last.', 0),

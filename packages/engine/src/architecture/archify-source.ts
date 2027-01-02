@@ -6,7 +6,10 @@ import { runGitBytes } from '../git/git';
 import { safeSource } from './packet';
 
 const COMMIT_SHA_RE = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i;
-const MAX_SOURCE_BYTES = 400_000;
+/** The largest file a model or rule pass reads; a larger one is named as left out (`packFullFileChunks`). */
+const MAX_SOURCE_BYTES = 2 * 1024 * 1024;
+/** A file larger than this is read again each time, so the cache stays small. */
+const MAX_CACHED_CHARS = 400_000;
 const CACHE_MAX = 256;
 
 export interface PinnedSourceOptions {
@@ -95,6 +98,10 @@ export class PinnedSourceReader {
       ? readGitBlob(this.options.repoDir, this.pinnedSha, clean, this.signal)
       : readSafeDiskFile(this.options.repoDir, clean);
     this.cache.set(clean, reading);
+    void reading.then(
+      (text) => { if (text !== null && text.length > MAX_CACHED_CHARS) this.cache.delete(clean); },
+      () => undefined,
+    );
     return reading;
   }
 }

@@ -2,6 +2,7 @@
 // parallel choice, records each run in `check_runs`, and keeps a run
 // on the repository as the baseline of the commit it checked (what the `baseline` view shows). One run of the
 // repository at a time: a caller that asks while one is running waits for that run's answer.
+import { rmSync } from 'node:fs';
 import { formatCheckLabel, type MachineNeed } from '@relay-v3/contract';
 import { DomainEventsStore, readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { rollupOf, type CheckResult, type ParallelRun, type RanCheck } from '../execution/check-execution';
@@ -100,10 +101,10 @@ export interface CheckRun {
 }
 
 /**
- * The one writer of a check run: keeps its output in `blobs` and inserts its row, returning its id. It opens no
+ * The one writer of a check run: keeps its output excerpt and full log in `blobs` and inserts its row, returning its id. It opens no
  * transaction of its own: the caller's holds it.
  */
-export function insertCheckRun(conn: SqlConnection, blobs: Pick<BlobStore, 'put'>, run: CheckRun): number {
+export function insertCheckRun(conn: SqlConnection, blobs: Pick<BlobStore, 'put' | 'keepLog'>, run: CheckRun): number {
   const { result } = run;
   const { counts, telemetry: t } = result;
   const outputHash = result.output === '' ? null : blobs.put(result.output).hash;
@@ -112,6 +113,7 @@ export function insertCheckRun(conn: SqlConnection, blobs: Pick<BlobStore, 'put'
     counts ? 1 : 0, counts?.passed ?? 0, counts?.failed ?? 0, result.durationMs, outputHash, run.at,
     ...telemetryColumns(t),
   ) as { id: number };
+  blobs.keepLog(id, result.logPath ?? null);
   conn.changed('check_runs', id);
   return id;
 }
@@ -194,16 +196,22 @@ async function checkOnce(conn: SqlConnection, repoDir: string, options: Reposito
   const branch = current();
   const snapshot = () => Promise.all([revParse(repoDir, 'HEAD'), checkoutMismatch(repoDir, branch)]);
   const [before, start] = await snapshot();
-  const ran = await runPlaced(conn, repoDir, options, {
-    checks, rootDir: repoDir, signal: signal ?? new AbortController().signal, env: options.env ?? (() => Promise.resolve({})), parallel: parallelOf(conn, now),
-  });
-  const [after, end] = await snapshot();
-  if (signal?.aborted === true) throw new Error('The check was stopped before it finished');
-  const at = now();
-  const runs = conn.transaction(() => ran.map((each) => ({
-    ...each,
-    checkRunId: insertCheckRun(conn, options.blobs, { sliceId: options.sliceId ?? null, command: each.check.command, cwd: each.check.cwd, result: each.result, at }),
-  })));
+  const logDir = options.blobs.logStaging();
+  let after: string, end: Awaited<ReturnType<typeof snapshot>>[1], at: number, runs: RepositoryCheck['runs'];
+  try {
+    const ran = await runPlaced(conn, repoDir, options, {
+      checks, rootDir: repoDir, signal: signal ?? new AbortController().signal, env: options.env ?? (() => Promise.resolve({})), parallel: parallelOf(conn, now), logDir,
+    });
+    [after, end] = await snapshot();
+    if (signal?.aborted === true) throw new Error('The check was stopped before it finished');
+    at = now();
+    runs = conn.transaction(() => ran.map((each) => ({
+      ...each,
+      checkRunId: insertCheckRun(conn, options.blobs, { sliceId: options.sliceId ?? null, command: each.check.command, cwd: each.check.cwd, result: each.result, at }),
+    })));
+  } finally {
+    rmSync(logDir, { recursive: true, force: true });
+  }
   if (after !== before) throw new Error('Main moved while the tests ran: run them again');
   const { failing, representative, accepted } = selectResults(runs);
   if (accepted && start.checkoutMatchesTarget && end.checkoutMatchesTarget && current() === branch) {

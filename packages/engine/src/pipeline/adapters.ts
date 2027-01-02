@@ -5,7 +5,7 @@
 import { enabledSteps, encodeSurfaceDetails, formatCheckLabel, isModelStepType, MAX_PROJECT_CHECKS, parseSurfaceDetails, problem, ProblemError, renderSurface, selectChecksForDiff, selectProjectChecks, withDetails, WORKER_RUNNABLE_AI_TOOLS, type DeploymentTarget, type MachineNeed, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkerRunnableAiTool, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, readProjectChecks, readSetup, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -495,11 +495,17 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
     if (record) await setUpBuild(deps, record.worktree, { dispatchId: record.dispatchId, signal, heartbeat }, grant);
     return deps.worktrees.toolsEnv(cwd, { signal, onOutput: beating(deps.now, heartbeat) });
   };
+  // Only a recorded run keeps its logs.
+  const logDir = record ? deps.blobs.logStaging() : undefined;
   const options = {
-    checks: selected, rootDir: cwd, signal, env, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record),
+    checks: selected, rootDir: cwd, signal, env, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir,
     idleTimeoutMs: limits?.idle_timeout_ms || undefined, timeoutMs: limits?.timeout_ms ?? undefined, onOutput: beating(deps.now, heartbeat),
   };
-  return endCheck(deps, record, executeChecks(deps, record, docs, options, lease, need));
+  try {
+    return await endCheck(deps, record, executeChecks(deps, record, docs, options, lease, need));
+  } finally {
+    if (logDir) rmSync(logDir, { recursive: true, force: true });
+  }
 }
 
 function setupFailure(error: SetupError): string {
@@ -560,21 +566,6 @@ async function executeChecks(
   placed.collision?.onCollision();
   if (record) recordChecks(deps, record, placed, docs);
   return outcomeOf(placed.ran);
-}
-
-/**
- * Where a build's failed checks keep their full logs: git's own folder for that worktree, so a log is never committed and
- * goes when the run's worktree does. Undefined (no log, the check still runs) when git cannot say.
- */
-async function checkLogDir(record: CheckRecord | undefined): Promise<string | undefined> {
-  if (!record) return undefined;
-  const { path } = record.worktree;
-  try {
-    return (await runGit(path, ['rev-parse', '--path-format=absolute', '--git-path', 'relay-checks'])).trim();
-  } catch (error) {
-    console.error(`relay-engine: no folder for the check logs of ${path}:`, error);
-    return undefined;
-  }
 }
 
 /** How many failure highlight lines a check summary surfaces above its collapsible technical details. */

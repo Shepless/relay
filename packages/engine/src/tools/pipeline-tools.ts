@@ -2,8 +2,9 @@
 // retrying slices (through the coordinator's own procedures, as the Work screen does), the project check run on a
 // slice's copy or the repository, engineering standards, set-up items, and chats and what they wait on (through
 // the chat procedures). Each answers through the procedure or table that already owns its data.
+import { rmSync } from 'node:fs';
 import { compareInboxItems, formatCheckLabel, GITHUB_ALERT_KINDS, isId, RPC_CATALOG, type InboxCursor, type ProjectInbox, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
-import { readProjectChecks, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
+import { CHECK_LOGS_KEPT, readProjectChecks, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { RoadmapChange } from '../acp/stream';
 import { loadLivingDocs } from '../files/docs';
 import type { RanCheck } from '../execution/check-execution';
@@ -138,6 +139,24 @@ function checkPlaces(conn: SqlConnection, repoDir: string, args: Args): CheckPla
   return copies.length > 0 ? copies : [{ sliceId: 'sliceId' in target ? target.sliceId : null, dir: repoDir }];
 }
 
+const CHECK_OUTPUT = 'SELECT output_hash AS hash FROM check_runs WHERE id = ?';
+
+/** A slice of check run `checkRunId`'s full log from byte `offset`; without a kept log, its stored excerpt, said to be one. */
+function readCheckLog(conn: SqlConnection, blobs: BlobStore, args: Args) {
+  const checkRunId = Number(args.checkRunId);
+  const offset = args.offset === undefined ? 0 : Number(args.offset);
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('offset must be a whole number of at least 0');
+  const row = conn.prepare(CHECK_OUTPUT).get(checkRunId) as { hash: string | null } | undefined;
+  if (!row) throw new Error(`No check run ${String(args.checkRunId)} in this project`);
+  const slice = blobs.readLog(checkRunId, offset, TESTS_OUTPUT_CHARS);
+  if (slice) return { checkRunId, complete: true, ...slice };
+  return {
+    checkRunId, complete: false,
+    note: `No full log is kept for this run (it ran on another computer, or is older than the newest ${CHECK_LOGS_KEPT}): this is its stored excerpt`,
+    text: row.hash === null ? '' : blobs.read(row.hash),
+  };
+}
+
 const SLICE_STATE = 'SELECT state FROM slices WHERE id = ?';
 /** Whether milestone row `m` is shipped (released). Nothing is moved into or out of it. */
 const SHIPPED = RELEASED('m');
@@ -240,14 +259,19 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
   /** Runs every check in a slice's copy, each kept as a check run of that slice. */
   const checkCopy = async (checks: readonly ProjectCheck[], sliceId: string | null, dir: string, lease: Leased, signal?: AbortSignal) => {
     checkAborted(signal);
-    const ran = await runChecksHere(
-      { checks, rootDir: dir, signal: signal ?? new AbortController().signal, env: standaloneToolsEnv(places.worktrees, dir, signal), parallel: parallelOf(conn, now) }, lease,
-    );
-    checkAborted(signal);
-    const at = now();
-    return conn.transaction(() => ran.map((each) => ({
-      ...each, checkRunId: insertCheckRun(conn, blobs, { sliceId, command: each.check.command, cwd: each.check.cwd, result: each.result, at }),
-    })));
+    const logDir = blobs.logStaging();
+    try {
+      const ran = await runChecksHere(
+        { checks, rootDir: dir, logDir, signal: signal ?? new AbortController().signal, env: standaloneToolsEnv(places.worktrees, dir, signal), parallel: parallelOf(conn, now) }, lease,
+      );
+      checkAborted(signal);
+      const at = now();
+      return conn.transaction(() => ran.map((each) => ({
+        ...each, checkRunId: insertCheckRun(conn, blobs, { sliceId, command: each.check.command, cwd: each.check.cwd, result: each.result, at }),
+      })));
+    } finally {
+      rmSync(logDir, { recursive: true, force: true });
+    }
   };
   /** Runs every check in each place in turn, each kept in `check_runs`; the outputs together stay within `TESTS_OUTPUT_CHARS`. */
   const runPlaces = async (checks: readonly ProjectCheck[], where: readonly CheckPlace[], signal?: AbortSignal): Promise<TestsReport> => {
@@ -271,6 +295,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
 
   /** Runs the checks and answers with the report; with `wait: false` answers at once with a job id, read back by `jobId`. */
   const testsRun: ToolHandler = (args) => {
+    if (args.checkRunId !== undefined) return readCheckLog(conn, blobs, args);
     const jobId = optionalText(args, 'jobId');
     if (jobId !== undefined) return jobs.read(jobId);
     const checks = toolChecks(conn);

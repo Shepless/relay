@@ -4,8 +4,9 @@
 // background process outlives the run. Given a lease's budget, the shell is contained (`containment`: `taskset`, `nice`,
 // `ionice`, concurrency hints, `shell: false` wrappers) and its process tree sampled (`proc-metrics`) for `check_runs`.
 import { spawn } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
 import { dirname } from 'node:path';
+import type { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkBudget, contain, type ContainmentEnvironment, type ResourceBudget } from './containment';
 import { excerptFailures, excerptWithVerdicts, stripAnsi } from './log-excerpt';
@@ -29,7 +30,7 @@ export interface CommandOptions {
   readonly timeoutMs?: number;
   /** Kills the run when it prints nothing for this long. */
   readonly idleTimeoutMs?: number;
-  /** Where a run that does not pass keeps its whole output (its start and last `LOG_CHARS`). */
+  /** Where the run keeps its whole output, passed or not, written as it arrives (up to `LOG_CHARS`, said in the file). */
   readonly logPath?: string | undefined;
   /** Each chunk of output as it arrives. */
   readonly onOutput?: (chunk: string) => void;
@@ -74,8 +75,10 @@ export interface CommandResult {
 const HEAD_CHARS = 4_000;
 /** How much of the end of the output is held while it runs, so a failure early in a long log is still found when it ends. */
 const KEPT_CHARS = 200_000;
-/** How much of the end of the output the log file keeps, after its start. */
-const LOG_CHARS = 4_000_000;
+/** What a log file may grow to, so a check that never stops printing cannot fill the disk. */
+const LOG_CHARS = 256 * 1024 * 1024;
+/** An escape sequence cut off by the end of a chunk: held back until the rest arrives, so it can be stripped whole. */
+const PARTIAL_ANSI = /\u001b(?:\[[0-9;?]*)?$/;
 /** What `output` may hold, and what `outputTail` is. */
 const OUTPUT_CHARS = 12_000;
 const TAIL_CHARS = 8_000;
@@ -96,7 +99,7 @@ export function runCommand(options: CommandOptions): Promise<CommandResult> {
 
 function spawnRun(options: CommandOptions, started: number, resolve: (result: CommandResult) => void): void {
   const output = new HeadTail(KEPT_CHARS);
-  const log = options.logPath === undefined ? null : new HeadTail(LOG_CHARS);
+  const log = options.logPath === undefined ? null : new LogFile(options.logPath);
   const tap = new OutputTap();
   let exit: { code: number | null; signal: NodeJS.Signals | null } = { code: null, signal: null };
   let ended: 'timed_out' | 'stopped' | null = null;
@@ -125,15 +128,15 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
   options.signal?.addEventListener('abort', onAbort, { once: true });
   armIdle();
 
-  const take = (read: (chunk: string) => void) => (chunk: string): void => {
+  const take = (source: Readable | null, read: (chunk: string) => void) => (chunk: string): void => {
     output.add(chunk);
-    log?.add(chunk);
+    if (source) log?.add(chunk, source);
     read(chunk);
     armIdle();
     options.onOutput?.(chunk);
   };
-  child.stdout?.setEncoding('utf8').on('data', take(tap.stream()));
-  child.stderr?.setEncoding('utf8').on('data', take(tap.stream()));
+  child.stdout?.setEncoding('utf8').on('data', take(child.stdout, tap.stream()));
+  child.stderr?.setEncoding('utf8').on('data', take(child.stderr, tap.stream()));
   child.once('error', (error: NodeJS.ErrnoException) => {
     spawnError = error;
   });
@@ -154,7 +157,7 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
     const classification = classify(exit.code, ended, spawnError, { text, tap });
     const passed = classification === 'passed';
     const durationMs = Date.now() - started;
-    const kept = passed || log === null ? Promise.resolve(null) : writeLog(options.logPath, log.text());
+    const kept = log === null ? Promise.resolve(null) : log.close();
     const gone = ended === null ? undefined : group.ended();
     void Promise.all([sampler.stop(), kept, gone]).then(([metrics, logPath]) => {
       contained.cgroup?.release();
@@ -175,16 +178,61 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
   });
 }
 
-/** Writes the run's log; a write that fails costs only the log, never the run's result. */
-async function writeLog(path: string | undefined, text: string): Promise<string | null> {
-  if (path === undefined) return null;
-  try {
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, stripAnsi(text));
-    return path;
-  } catch (error) {
-    console.error(`relay-engine: writing the check log ${path}:`, error);
-    return null;
+/**
+ * The run's whole output on disk, without terminal colours, written as it arrives: a slow disk pauses the command's
+ * pipe rather than piling output up in memory. A write that fails costs only the log, never the run's result.
+ */
+class LogFile {
+  private readonly stream: WriteStream | null = null;
+  private written = 0;
+  private held = '';
+  private failed = false;
+  private readonly paused = new Set<Readable>();
+
+  constructor(private readonly path: string) {
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      this.stream = createWriteStream(path);
+      this.stream.on('error', (error) => this.fail(error));
+      this.stream.on('drain', () => this.resume());
+    } catch (error) {
+      this.fail(error);
+    }
+  }
+
+  add(chunk: string, source: Readable): void {
+    if (this.failed || this.written >= LOG_CHARS) return;
+    let text = this.held + chunk;
+    const partial = PARTIAL_ANSI.exec(text.slice(-32));
+    this.held = partial ? partial[0] : '';
+    if (partial) text = text.slice(0, -this.held.length);
+    this.written += text.length;
+    const note = this.written >= LOG_CHARS ? `\n… output past ${LOG_CHARS} characters was not kept …\n` : '';
+    if (this.stream?.write(stripAnsi(text) + note) === false) {
+      source.pause();
+      this.paused.add(source);
+    }
+  }
+
+  /** Resolves with the log's path once it is all on disk, or null when it could not be written. */
+  close(): Promise<string | null> {
+    const stream = this.stream;
+    if (stream === null || this.failed) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      stream.once('close', () => resolve(this.failed ? null : this.path));
+      stream.end(this.held);
+    });
+  }
+
+  private fail(error: unknown): void {
+    this.failed = true;
+    this.resume();
+    console.error(`relay-engine: writing the check log ${this.path}:`, error);
+  }
+
+  private resume(): void {
+    for (const source of this.paused) source.resume();
+    this.paused.clear();
   }
 }
 

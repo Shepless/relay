@@ -28,7 +28,7 @@ export { costSourceOf, readReleaseRollups, readReleaseSlices } from './project/e
 export { readSliceWaterfall } from './project/efficiency-waterfall';
 export { kindOfStored, readEffectiveAttachments } from './roadmap/attachments';
 export { OPEN_RELEASE, RevisionConflict, RoadmapStore, writeLanded, type LandedRange, type NewMilestone } from './roadmap/store';
-export { BlobStore } from './blobs/store';
+export { BlobStore, CHECK_LOGS_KEPT } from './blobs/store';
 export { backfillQuestionSummaries, backfillToolCallSummaries, ItemPayloads, QUESTION_CARDS, toolCallOutput } from './blobs/payloads';
 export { backfillBlobSearch, searchChatItems, upsertItemSearch } from './blobs/search';
 export { sweepOrphanBlobs } from './blobs/sweep';
