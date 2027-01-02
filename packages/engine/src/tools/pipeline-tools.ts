@@ -147,7 +147,7 @@ function readCheckLog(conn: SqlConnection, blobs: BlobStore, args: Args) {
   const offset = args.offset === undefined ? 0 : Number(args.offset);
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('offset must be a whole number of at least 0');
   const row = conn.prepare(CHECK_OUTPUT).get(checkRunId) as { hash: string | null } | undefined;
-  if (!row) throw new Error(`No check run ${String(args.checkRunId)} in this project`);
+  if (!row) throw new Error('No such check run in this project: checkRunId must be one a tests_run result gave');
   const slice = blobs.readLog(checkRunId, offset, TESTS_OUTPUT_CHARS);
   if (slice) return { checkRunId, complete: true, ...slice };
   return {

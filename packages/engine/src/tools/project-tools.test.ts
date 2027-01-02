@@ -408,7 +408,7 @@ test('tests_run reads a check run\'s full log in slices by its id, and says when
 
   blobs.keepLog(checkRunId, null);
   expect(await call(tools, 'tests_run', { checkRunId })).toMatchObject({ complete: false, text: expect.stringContaining('éé') });
-  await expect(call(tools, 'tests_run', { checkRunId: 999 })).rejects.toThrow('No check run 999');
+  await expect(call(tools, 'tests_run', { checkRunId: 999 })).rejects.toThrow('No such check run in this project');
 });
 
 /** A lease client that grants `test` leases with a 2-core budget, or denies every request for `deny`; each request and release kept. */

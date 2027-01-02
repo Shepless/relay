@@ -20,7 +20,7 @@ export function forEachFilePiece(path: string, visit: (text: string, firstLine: 
     const decoder = new StringDecoder('utf8');
     let carry = '';
     let line = 1;
-    const emit = (text: string) => {
+    const visitPiece = (text: string) => {
       visit(text, line);
       for (let at = text.indexOf('\n'); at !== -1; at = text.indexOf('\n', at + 1)) line++;
     };
@@ -28,14 +28,14 @@ export function forEachFilePiece(path: string, visit: (text: string, firstLine: 
       const text = carry + decoder.write(buffer.subarray(0, read));
       const cut = text.lastIndexOf('\n') + 1;
       carry = text.slice(cut);
-      if (cut > 0) emit(text.slice(0, cut));
+      if (cut > 0) visitPiece(text.slice(0, cut));
       if (carry.length >= pieceBytes) {
-        emit(carry);
+        visitPiece(carry);
         carry = '';
       }
     }
     carry += decoder.end();
-    if (carry) emit(carry);
+    if (carry) visitPiece(carry);
   } finally {
     closeSync(file);
   }
