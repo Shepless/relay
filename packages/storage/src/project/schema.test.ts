@@ -101,6 +101,7 @@ test('project.db migrates once, idempotently, into strict tables and one FTS5 in
     { version: 67, name: 'system_audit' },
     { version: 68, name: 'prototype_lead_lock' },
     { version: 69, name: 'architecture_v2' },
+    { version: 70, name: 'named_project_checks' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -800,9 +801,9 @@ test('project_checks keeps an ordered list of checks, refuses a folder that leav
   const db = migratedProjectDb();
   const conn = plainConnection(db);
   expect(readProjectChecks(conn)).toEqual([]);
-  const checks = [{ cwd: 'ticket fetcher', command: 'npm test' }, { cwd: '.', command: 'npm run lint' }, { cwd: 'game', command: 'npm test' }];
+  const checks = [{ cwd: 'ticket fetcher', command: 'npm test' }, { cwd: '.', command: 'npm run lint', name: 'lint' }, { cwd: 'game', command: 'npm test' }];
   conn.transaction(() => writeProjectChecks(conn, checks));
-  expect(readProjectChecks(conn)).toEqual(checks); // written order, not alphabetical
+  expect(readProjectChecks(conn)).toStrictEqual(checks); // written order, not alphabetical; unnamed checks carry no `name`
   conn.transaction(() => writeProjectChecks(conn, [{ cwd: 'game', command: 'cargo test' }]));
   expect(readProjectChecks(conn)).toEqual([{ cwd: 'game', command: 'cargo test' }]); // a write replaces
   conn.transaction(() => writeProjectChecks(conn, []));

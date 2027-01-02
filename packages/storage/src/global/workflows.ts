@@ -44,6 +44,7 @@ interface StepRow {
   output: StepOutputKind | null;
   parallel_models: 1 | 2 | 3 | null;
   check_before_merge: 0 | 1 | null;
+  check_names_json: string | null;
 }
 
 type Effort = NonNullable<StepSlotConfig['effort']>;
@@ -63,7 +64,8 @@ const IN_SCOPE = 'w.project_id IS NULL OR w.project_id = ?';
 const SELECT_WORKFLOWS = `SELECT w.id, w.project_id, w.slug, w.title, w.kind, w.uses_worktree, w.on_failure, w.built_in
   FROM workflows AS w WHERE ${IN_SCOPE} ORDER BY w.slug, w.project_id`;
 const SELECT_STEPS = `SELECT s.id, s.workflow_id, s.step_name, s.step_type, s.adapter, s.enabled, s.max_retries, s.timeout_ms,
-    s.idle_timeout_ms, s.token_or_cost_cap, s.brief, s.output, s.parallel_models, s.check_before_merge
+    s.idle_timeout_ms, s.token_or_cost_cap, s.brief, s.output, s.parallel_models, s.check_before_merge,
+    s.check_names_json
   FROM workflows AS w JOIN workflow_steps AS s ON s.workflow_id = w.id WHERE ${IN_SCOPE} ORDER BY s.workflow_id, s.position`;
 const SELECT_SLOTS = `SELECT m.step_id, m.runner, m.model, m.effort, m.speed
   FROM workflows AS w JOIN workflow_steps AS s ON s.workflow_id = w.id JOIN workflow_step_models AS m ON m.step_id = s.id
@@ -231,13 +233,14 @@ export class Workflows {
 
   private insertSteps(workflowId: string, steps: readonly WorkflowStep[]): void {
     const insert = this.conn.prepare(`INSERT INTO workflow_steps
-      (workflow_id, position, step_name, step_type, role, adapter, enabled, max_retries, timeout_ms, idle_timeout_ms, token_or_cost_cap, brief, output, parallel_models, check_before_merge)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`);
+      (workflow_id, position, step_name, step_type, role, adapter, enabled, max_retries, timeout_ms, idle_timeout_ms, token_or_cost_cap, brief, output, parallel_models, check_before_merge, check_names_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`);
     steps.forEach((step, position) => {
       const { id } = insert.get(
         workflowId, position, step.step_name, step.step_type, step.role ?? null, step.adapter, flag(step.enabled),
         step.max_retries, step.timeout_ms, step.idle_timeout_ms, step.token_or_cost_cap ?? null, step.brief ?? null, step.output ?? null, step.parallelModels ?? null,
         step.checkBeforeMerge === undefined ? null : flag(step.checkBeforeMerge),
+        step.checkNames?.length ? JSON.stringify(step.checkNames) : null,
       ) as { id: number };
       this.insertSlots(id, step.models);
     });
@@ -272,6 +275,12 @@ function workflowOf(row: WorkflowRow, steps: readonly StepRow[], slots: Readonly
       ...(step.output === null ? {} : { output: step.output }),
       ...(step.parallel_models === null ? {} : { parallelModels: step.parallel_models }),
       ...(step.check_before_merge === null ? {} : { checkBeforeMerge: step.check_before_merge === 1 }),
+      ...checkNamesOf(step.check_names_json),
     })),
   };
+}
+
+function checkNamesOf(json: string | null): Pick<WorkflowStep, 'checkNames'> {
+  const checkNames = json === null ? [] : (JSON.parse(json) as string[]);
+  return checkNames.length === 0 ? {} : { checkNames };
 }

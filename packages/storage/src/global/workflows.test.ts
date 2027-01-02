@@ -108,6 +108,25 @@ test('a merge step\'s checkBeforeMerge round-trips: off stays off, omitted stays
   expect(merge()).not.toHaveProperty('checkBeforeMerge');
 });
 
+test('a Checks and a merge step\'s checkNames round-trip in the host workflow and a project override, and a save without them clears them', () => {
+  const { store } = seededHost();
+  const feature = DEFAULT_WORKFLOW_TEMPLATES.feature;
+  const merge = feature.steps.find((step) => step.step_type === 'merge')!;
+  const checks = { ...merge, step_name: 'checks', step_type: 'command' as const, adapter: 'project-check', checkNames: ['lint'] };
+  const picking = (names: string[]) => ({
+    ...feature,
+    steps: feature.steps.flatMap((step) => (step.step_type === 'merge' ? [checks, { ...step, checkNames: names }] : [step])),
+  });
+  const picked = (projectId?: string) => store.workflows.list(projectId).find((scoped) => scoped.workflow.slug === 'feature')?.workflow.steps
+    .flatMap((step) => (step.checkNames ? [[step.step_name, step.checkNames]] : []));
+  store.workflows.save(picking(['unit', 'e2e']));
+  store.workflows.save(picking(['types']), 'p1');
+  expect(picked()).toEqual([['checks', ['lint']], [merge.step_name, ['unit', 'e2e']]]);
+  expect(picked('p1')).toEqual([['checks', ['lint']], [merge.step_name, ['types']]]);
+  store.workflows.save(feature);
+  expect(picked()).toEqual([]);
+});
+
 test('a review step\'s parallelModels round-trips, and a save without it clears it', () => {
   const { db, store } = seededHost();
   const feature = DEFAULT_WORKFLOW_TEMPLATES.feature;

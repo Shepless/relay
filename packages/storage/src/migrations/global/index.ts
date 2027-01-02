@@ -59,6 +59,7 @@ import githubPullsLinked from './057_github_pulls_linked';
 import engineeringStandards from './058_engineering_standards';
 import defaultEngineeringStandards from './059_default_engineering_standards';
 import systemAudit from './060_system_audit';
+import workflowStepChecks from './061_workflow_step_checks';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -122,4 +123,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 58, name: 'engineering_standards', sql: engineeringStandards },
   { version: 59, name: 'default_engineering_standards', sql: defaultEngineeringStandards },
   { version: 60, name: 'system_audit', sql: systemAudit },
+  { version: 61, name: 'workflow_step_checks', sql: workflowStepChecks },
 ];
