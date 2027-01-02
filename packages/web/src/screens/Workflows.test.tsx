@@ -406,6 +406,7 @@ test('a step renamed in the drawer keeps the drawer open on it, and Move later i
   expect(dialog()).not.toBeNull();
 });
 
+const CHECKS = { checks: [{ cwd: '.', command: 'npm run lint', name: 'static' }, { cwd: '.', command: 'npm test' }], command: null, standing: 'unknown', parallel: { enabled: false, collisions: 0 } };
 test('in a project, a Checks step picks from that project’s named checks and saves the picked names', async () => {
   const screen = renderWorkflows([FEATURE], 'p1');
   chooseScope('Alpha');
@@ -414,9 +415,19 @@ test('in a project, a Checks step picks from that project’s named checks and s
   click(byLabel('Step Checks'));
   click(choice('Checks to run', 'Pick checks'));
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }]);
-  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm run lint', name: 'static' }, { cwd: '.', command: 'npm test' }], command: null, standing: 'unknown', parallel: { enabled: false, collisions: 0 } });
+  await screen.answer('pipeline.tests', CHECKS);
   expect(dialog()?.textContent).toContain('npm run lint');
   click(dialog()?.querySelector('[role="checkbox"]') as HTMLElement);
+  // Reopened with a pick, unchecking the last one keeps the list up, without asking for the checks again.
+  click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
+  click(byLabel('Step Checks'));
+  await screen.answer('pipeline.tests', CHECKS);
+  const reads = screen.calls('pipeline.tests').length;
+  click(dialog()?.querySelector('[role="checkbox"]') as HTMLElement);
+  expect(dialog()?.textContent).toContain('Nothing picked yet, so all checks run.');
+  expect(dialog()?.textContent).toContain('npm run lint');
+  click(dialog()?.querySelector('[role="checkbox"]') as HTMLElement);
+  expect(screen.calls('pipeline.tests')).toHaveLength(reads);
   click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
   click(byText('Save'));
   const saved = screen.calls('global.workflows.change')[0] as { workflow: WorkflowDefinition };

@@ -310,3 +310,30 @@ test('in Global scope a Merge step takes typed check names, drops them for All c
   click(byLabel('Check before merge') ?? sheet()?.querySelector('[role="switch"]'));
   expect(choice('Checks to run', 'All checks')).toBeUndefined();
 });
+
+test('removing a step’s last saved check name stays on Pick checks and keeps the name field in focus, also after All checks is undone', () => {
+  const merge: WorkflowStep = { step_name: 'merge', step_type: 'merge', adapter: 'merge-queue', enabled: true, models: [], max_retries: 3, timeout_ms: null, idle_timeout_ms: null, checkNames: ['static'] };
+  const saved = workflow('feature', [merge]);
+  let restore = () => undefined as void;
+  function Host() {
+    const [draft, setDraft] = useState(saved);
+    restore = () => setDraft(saved);
+    return <WorkflowDrawer workflow={draft} entity={{ kind: 'step', step: 'merge', label: 'Merge' }} providers={PROVIDERS} onChange={setDraft}
+      onRemove={() => undefined} onMove={() => undefined} onRenamed={() => undefined} onClose={() => undefined} />;
+  }
+  mount(<Host />);
+  const removeLast = () => {
+    const input = byLabel('Add to Check names');
+    act(() => input?.focus());
+    act(() => void input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true })));
+    expect(byLabel('Remove static')).toBeNull();
+    expect(choice('Checks to run', 'Pick checks')?.getAttribute('aria-checked')).toBe('true');
+    expect(sheet()?.textContent).toContain('Nothing picked yet, so all checks run.');
+    expect(document.activeElement).toBe(input);
+  };
+  removeLast();
+  click(choice('Checks to run', 'All checks'));
+  expect(byLabel('Add to Check names')).toBeNull();
+  act(() => restore());
+  removeLast();
+});

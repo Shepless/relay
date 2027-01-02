@@ -30,12 +30,16 @@ export function CheckPicker({ checkNames, projectId, onChange }: {
   readonly onChange: (names: readonly string[]) => void;
 }) {
   const picked = checkNames ?? [];
-  // "Pick checks" with nothing picked yet saves no list, so the choice itself is held here.
-  const [chose, setChose] = useState(false);
+  // "Pick checks" with nothing picked saves no list, so the choice itself is held here: unpicking the last check keeps it.
+  const [chose, setChose] = useState(picked.length > 0);
   const picking = chose || picked.length > 0;
   const choose = (mode: string) => {
     setChose(mode === 'pick');
     if (mode === 'all') onChange([]);
+  };
+  const pick = (names: readonly string[]) => {
+    setChose(true); // an Undo may have brought back picks after "All checks"
+    onChange(names);
   };
   return (
     <section className="flex flex-col gap-2 border-t border-hairline pt-4">
@@ -45,7 +49,7 @@ export function CheckPicker({ checkNames, projectId, onChange }: {
       </div>
       {picking && (
         <>
-          {projectId === undefined ? <TypedNames picked={picked} onChange={onChange} /> : <ProjectNames projectId={projectId} picked={picked} onChange={onChange} />}
+          {projectId === undefined ? <TypedNames picked={picked} onChange={pick} /> : <ProjectNames projectId={projectId} picked={picked} onChange={pick} />}
           {picked.length === 0 && <p className={HINT}>Nothing picked yet, so all checks run.</p>}
         </>
       )}
