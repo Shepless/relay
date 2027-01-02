@@ -12,10 +12,11 @@ import { existsSync } from 'node:fs';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ProcessGroup } from '../pipeline/run-command';
-import { CEILING_MS } from './deadline';
 
 /** Enough for a large diff; past it git's output is an error, never silently cut. */
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+/** A backstop far above any real read, for one that trickles forever. */
+export const GIT_READ_CEILING_MS = 30 * 60_000;
 
 /** Where a project's code lives: its repository, its main branch, and the folder its worktrees are made in. */
 export interface GitProject {
@@ -344,7 +345,7 @@ export function gitRecords(cwd: string, args: readonly string[], signal: AbortSi
 async function* offlineStream(cwd: string, args: string[], signal: AbortSignal, input = '') {
   const { argv, env } = await gitCommand(cwd, args, true);
   signal.throwIfAborted();
-  const deadline = progressDeadline(30_000, CEILING_MS);
+  const deadline = progressDeadline(30_000, GIT_READ_CEILING_MS);
   const stop = AbortSignal.any([signal, deadline.signal]);
   const child = spawn('git', argv, { cwd, env, signal: stop, killSignal: 'SIGKILL' });
   let stderr = '';

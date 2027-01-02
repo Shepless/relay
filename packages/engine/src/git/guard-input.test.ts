@@ -98,21 +98,21 @@ test('reaps a running Git child before reporting interruption or an incomplete d
   onTestFinished(cleanup);
   const from = sh(repo, 'rev-parse', 'HEAD');
   const real = await vi.importActual<typeof import('node:child_process')>('node:child_process');
-  const deadline = new AbortController();
+  const reason = new Error('interrupted');
   const caller = new AbortController();
-  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
-  onTestFinished(() => timeout.mockRestore());
-  for (const controller of [caller, deadline]) {
-    const reason = new Error('interrupted');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  onTestFinished(() => void vi.useRealTimers());
+  for (const interrupt of [() => caller.abort(reason), () => vi.advanceTimersByTime(60_000)]) {
+    const byCaller = !caller.signal.aborted;
     let closed = false;
     vi.mocked(spawn).mockImplementationOnce((...args) => {
       const child = real.spawn(...args);
-      child.once('spawn', () => controller.abort(reason));
+      child.once('spawn', interrupt);
       child.once('close', () => { closed = true; });
       return child;
     });
-    const run = guardInput(repo, from, from, controller === caller ? caller.signal : undefined);
-    if (controller === caller) await expect(run).rejects.toBe(reason);
+    const run = guardInput(repo, from, from, byCaller ? caller.signal : undefined);
+    if (byCaller) await expect(run).rejects.toBe(reason);
     else expect(await run).toEqual({ complete: false, reason: 'Git check timed out' });
     expect(closed).toBe(true);
   }

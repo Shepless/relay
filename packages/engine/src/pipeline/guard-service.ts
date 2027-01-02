@@ -3,7 +3,7 @@ import { OwnersStore, type SqlConnection } from '@relay-v3/storage';
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { scheduler } from 'node:timers/promises';
-import { progressDeadline } from '../git/deadline';
+import { scanDeadline } from '../git/deadline';
 import { visitGuardChanges } from '../git/guard-input';
 import { createGuardrailEvaluator } from '../guardrails/evaluate';
 import { pinnedOwnerModes } from '../guardrails/lookup';
@@ -59,7 +59,7 @@ async function ownerModes(repoDir: string, candidate: Candidate, owners: readonl
 export async function checkGuardrails(conn: SqlConnection, repoDir: string, candidate: Candidate) {
   const { from, to, signal, now = Date.now } = candidate;
   signal.throwIfAborted();
-  const deadline = progressDeadline(signal);
+  const deadline = scanDeadline(signal);
   const stop = deadline.signal;
   try {
     const at = now();

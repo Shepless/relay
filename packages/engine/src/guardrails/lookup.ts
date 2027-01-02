@@ -4,7 +4,7 @@ import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { checkPath, parseEntry, readBlobs, WHOLE_FILE_BYTES, type BlobEntry } from '../git/blobs';
-import { progressDeadline } from '../git/deadline';
+import { scanDeadline } from '../git/deadline';
 import { gitBlobHasNul, offlineGit } from '../git/git';
 import { matchPieces } from './pieces';
 import { outsideOwners, rulesFor } from './rules';
@@ -31,7 +31,7 @@ export async function pinnedOwnerModes(repo: string, base: string, rows: readonl
   const modes = new Map<string, string>();
   if (!declared.length) return modes;
   declared.forEach(checkPath);
-  const deadline = progressDeadline(signal);
+  const deadline = scanDeadline(signal);
   try {
     for await (const records of offlineGit.tree(repo, base, deadline.signal, declared)) {
       deadline.progress();
@@ -85,7 +85,7 @@ async function hasNul(chunks: AsyncIterable<Buffer>) {
 /** Match once per file even when several jobs protect the same pattern. */
 export async function scanOutside(repo: string, base: string | null, rows: readonly SubsystemOwner[],
   report: (row: SubsystemOwner, site: Site) => void, signal?: AbortSignal) {
-  const deadline = progressDeadline(signal);
+  const deadline = scanDeadline(signal);
   const stop = deadline.signal;
   const hash = createHash('sha256').update(JSON.stringify([base, rows]));
   const needsContent: NeedsContent = path => !outsideOwners(path, rows).next().done;

@@ -2,7 +2,7 @@ import { extname } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { TextDecoder } from 'node:util';
 import { WHOLE_FILE_BYTES } from './blobs';
-import { progressDeadline } from './deadline';
+import { scanDeadline } from './deadline';
 import { gitBlobHasNul, offlineGit, runGitBytes } from './git';
 
 const MAX_FIELD_BYTES = 4096;
@@ -220,7 +220,7 @@ async function checkTreeComponents(cwd: string, tree: string, paths: Set<string>
 export async function visitGuardChanges(cwd: string, from: string, to: string, signal: AbortSignal,
   visit: (change: GuardChange) => void | Promise<void>): Promise<{ complete: true } | { complete: false; reason: string }> {
   signal.throwIfAborted();
-  const deadline = progressDeadline(signal);
+  const deadline = scanDeadline(signal);
   const stop = deadline.signal;
   const reader: Reader = oid => async () => {
     if (await gitBlobHasNul(cwd, oid, stop)) return null;

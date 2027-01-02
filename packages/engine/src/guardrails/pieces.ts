@@ -86,7 +86,7 @@ export async function matchPieces(path: string, chunks: AsyncIterable<Buffer> | 
   function place<T extends { line: number; column: number }>(item: T): T {
     return { ...item, line: lines + item.line, column: item.line === 1 ? columns + item.column : item.column };
   }
-  function emit(source: Source, until?: { line: number; column: number }) {
+  function reportPiece(source: Source, until?: { line: number; column: number }) {
     const mine = (item: { line: number; column: number }) => !before(item, from) && (!until || before(item, until));
     visit({
       tokens: source.tokens,
@@ -101,7 +101,7 @@ export async function matchPieces(path: string, chunks: AsyncIterable<Buffer> | 
     const cut = split(text, source);
     if (!cut) return false;
     const until = place(cut.report);
-    emit(source, until);
+    reportPiece(source, until);
     from = until;
     const next = place(cut.start);
     lines = next.line - 1;
@@ -121,7 +121,7 @@ export async function matchPieces(path: string, chunks: AsyncIterable<Buffer> | 
     }
   }
   text += decoder.end();
-  emit(matchSource(path, text, patterns));
+  reportPiece(matchSource(path, text, patterns));
 }
 
 /** Match one side of a change, however large. Links, submodules and binary files have no text to match. */

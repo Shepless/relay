@@ -3,7 +3,7 @@ import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { BATCH_BYTES, FRAME_BYTES, listTree, readBlobs, type BlobEntry } from '../git/blobs';
-import { progressDeadline } from '../git/deadline';
+import { scanDeadline } from '../git/deadline';
 import { offlineGit } from '../git/git';
 import { matchSource } from './match';
 import { isReservedPath, isTestOrFixturePath } from './paths';
@@ -130,7 +130,7 @@ async function propose(files: { path: string; bytes: Buffer }[], signal: AbortSi
 
 /** Draft from the current commit or a pinned target. Only a complete negative scan can defer setup. */
 export async function draftOwners(repo: string, target = 'HEAD', signal?: AbortSignal): Promise<Draft> {
-  const deadline = progressDeadline(signal);
+  const deadline = scanDeadline(signal);
   const stop = deadline.signal;
   try {
     stop.throwIfAborted();

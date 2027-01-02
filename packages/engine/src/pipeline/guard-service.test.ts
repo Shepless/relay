@@ -40,15 +40,15 @@ test('guard-service-entry refuses incomplete evidence and deadlines but propagat
   const candidate = { from, to: from, signal: controller.signal, materialized: true };
   const incomplete = { passed: false, failureKind: 'did_not_run' };
   expect(await checkGuardrails(conn, repo, { ...candidate, to: 'HEAD' })).toMatchObject(incomplete);
-  const deadline = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(AbortSignal.abort());
-  onTestFinished(() => deadline.mockRestore());
-  expect(await checkGuardrails(conn, repo, candidate)).toMatchObject({ ...incomplete, summary: expect.stringContaining('Timed out') });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  onTestFinished(() => void vi.useRealTimers());
+  const silent = checkGuardrails(conn, repo, candidate);
+  vi.advanceTimersByTime(60_000);
+  expect(await silent).toMatchObject({ ...incomplete, summary: expect.stringContaining('Timed out') });
   const changed = { ...candidate, to: commit(repo, { one: 'first', two: 'second' }) };
   const betweenFiles = vi.spyOn(scheduler, 'yield');
   onTestFinished(() => betweenFiles.mockRestore());
-  const elapsed = new AbortController();
-  deadline.mockReturnValueOnce(elapsed.signal);
-  betweenFiles.mockImplementationOnce(async () => elapsed.abort());
+  betweenFiles.mockImplementationOnce(async () => void vi.advanceTimersByTime(60_000));
   expect(await checkGuardrails(conn, repo, changed)).toMatchObject({ ...incomplete, summary: expect.stringContaining('Timed out') });
 
   betweenFiles.mockImplementationOnce(async () => controller.abort(new Error('Stopped during comparison')));
