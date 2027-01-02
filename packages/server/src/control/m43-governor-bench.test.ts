@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { expect, test } from 'vitest';
-import { controlStore, testGovernor } from './fixture';
+import { controlStore, testGovernor } from '../../tests/control/fixture';
 import { ResourceGovernor, type LeaseKind } from './governor';
 import { LeaseArbiter, MAX_WAITERS_PER_PROJECT } from './leases';
 import { parseCpuList, usableCpus, type HostPressure, type PressureReading } from './pressure';

@@ -52,13 +52,12 @@ jobs:
           git config --global user.email "ci@localhost"
           git config --global user.name "Relay CI"
           npx vitest run \
-            packages/server/src/cli/ \
+            packages/server/tests/cli/ \
             packages/engine/src/worker/ \
-            packages/server/src/updater/workspace.test.ts \
-            packages/server/src/updater/previews.test.ts \
-            packages/server/src/updater/release-jobs.test.ts \
-            packages/server/src/previews/loopback-proxy.test.ts \
-            packages/server/src/previews/local-compose.test.ts \
-            packages/server/src/control/host-probe.test.ts \
+            packages/server/tests/updater/workspace.test.ts \
+            packages/server/tests/updater/release-jobs.test.ts \
+            packages/server/tests/previews/loopback-proxy.test.ts \
+            packages/server/tests/previews/compose.test.ts \
+            packages/server/tests/control/host-services.test.ts \
             packages/engine/src/terminal/ \
             packages/engine/src/git/
