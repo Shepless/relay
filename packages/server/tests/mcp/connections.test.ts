@@ -11,7 +11,7 @@ import { probeHttp } from '../../src/mcp/probe-http.js';
 import { probeStdio } from '../../src/mcp/probe-stdio.js';
 import { controlStore } from '../control/fixture';
 import { SecretBox } from '../../src/control/secret-box';
-import { resolveForProject } from '../../src/mcp/resolve';
+import { resolveForProject, sessionMinTtlMs } from '../../src/mcp/resolve';
 
 describe('bounded-fetch', () => {
   const resolveTo = (address: string, family = 4) => async () => [{ address, family }];
@@ -56,12 +56,9 @@ describe('bounded-fetch', () => {
       expect(response.headers.get('x-method')).toBe('POST');
       expect(await response.text()).toBe('hello');
 
-      {
-        const port = await listen();
-        const guarded = guardedFetch({ allowLoopback: true });
-        expect((await guarded(`http://127.0.0.1:${port}/empty`)).status).toBe(204);
-        await expect(guarded(`http://127.0.0.1:${port}/redirect`, { redirect: 'error' })).rejects.toMatchObject({ name: 'TypeError', status: 302, location: 'http://169.254.169.254/' });
-      }
+      const literal = guardedFetch({ allowLoopback: true });
+      expect((await literal(`http://127.0.0.1:${port}/empty`)).status).toBe(204);
+      await expect(literal(`http://127.0.0.1:${port}/redirect`, { redirect: 'error' })).rejects.toMatchObject({ name: 'TypeError', status: 302, location: 'http://169.254.169.254/' });
     });
 
   });
@@ -313,6 +310,11 @@ describe('resolve', () => {
     const resolve = (ids: string[], project = 'p-a') => resolveForProject({ store, box, ensureFresh }, project, ids);
     return { store, add, resolve, asked, setToken: (value: string | null) => (token = value) };
   }
+
+  it('a session asks for a third of the token lifetime as headroom, at most 15 minutes, or 5 when it is unknown', () => {
+    const asked = [60 * MIN, 9 * MIN, null].map((expiresAt) => sessionMinTtlMs({ obtainedAt: 0, expiresAt }));
+    expect(asked).toEqual([15 * MIN, 3 * MIN, 5 * MIN]);
+  });
 
   describe('resolveForProject', () => {
     it('resolves only enabled, openable, attachable servers, with unsealed values for each transport', async () => {

@@ -10,7 +10,7 @@ import type { InboxItem, ServerToast, ViewPatch } from '@relay-v3/contract';
 import { controlStore } from '../control/fixture';
 import { Multiplexer } from '../../src/ws/multiplexer';
 import { NotificationService } from '../../src/http/notifications';
-import { loadVapidKeys, WebPush, type PushPost } from '../../src/http/push';
+import { isLocalhostVapidSubject, loadVapidKeys, pushRoutes, WebPush, type PushPost } from '../../src/http/push';
 import { openDatabase } from '@relay-v3/storage';
 import { CodedError } from '../../src/ws/project-served';
 import { acceptWebSocket, type Peer } from '../../src/ws/socket';
@@ -713,5 +713,23 @@ describe('notifications', () => {
       expect(delivered.headers['authorization']).toMatch(new RegExp(`^vapid t=[\\w-]+\\.[\\w-]+\\.[\\w-]+, k=${keys.publicKey}$`));
     });
 
+    test('RELAY_VAPID_SUBJECT is the claim sent, and the key route warns while the subject is on localhost', async () => {
+      const store = controlStore({ now: 1_000 });
+      store.pushSubscriptions.save({ endpoint: 'https://push.example/a', ...browser().keys });
+      const keys = await loadVapidKeys(scratch());
+      const claims: { sub: string }[] = [];
+      const post: PushPost = async (_endpoint, { headers }) => {
+        claims.push(JSON.parse(Buffer.from(headers['authorization']!.split('.')[1]!, 'base64url').toString()) as { sub: string });
+        return 201;
+      };
+      const own = new WebPush(store, keys, post, () => 1_000_000, 'mailto:owner@example.com');
+      await own.dispatch({ title: 'Relay', body: 'x' });
+      expect(claims).toEqual([expect.objectContaining({ sub: 'mailto:owner@example.com' })]);
+
+      const key = (push: WebPush) => pushRoutes(store, push, keys.publicKey)['/api/push/key']!({}, undefined as never) as Promise<unknown>;
+      expect(await key(own)).toEqual({ publicKey: keys.publicKey, subjectWarning: false });
+      expect(await key(new WebPush(store, keys))).toMatchObject({ subjectWarning: true });
+      expect(['https://localhost:8080', 'mailto:a@127.0.0.1', 'https://relay.example.com'].map(isLocalhostVapidSubject)).toEqual([true, true, false]);
+    });
   });
 });
