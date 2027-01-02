@@ -25,7 +25,6 @@ function valueOf(argv: readonly string[], name: string): string | undefined {
 export { WorkflowRunner, type Advance, type StepAdapters, type StepContext, type StepResult } from './pipeline/runner';
 export { reconcileAfterRestart } from './pipeline/runtime';
 export { sweepStaleDispatches } from './pipeline/watchdog';
-export { LookPool, LOOK_CAP } from './git/look-pool';
 export { MergeQueue, type Landed } from './git/merge-queue';
 export { Worktrees, type Worktree } from './git/worktrees';
 export { dialectFor } from './dialects/registry';
