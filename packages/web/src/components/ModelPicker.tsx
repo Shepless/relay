@@ -1,6 +1,7 @@
 import { EFFORTS, type AcpOptionValue, type RunnerKind } from '@relay-v3/contract';
 import { useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
+import { pillActivePhone } from '../ui/pill';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -432,7 +433,7 @@ function ReasoningColumn({ efforts, chosen, onChoose }: { readonly efforts: read
             role="radio"
             aria-checked={effort.id === chosen}
             onClick={() => onChoose(effort.id)}
-            className={cn('flex touch-target items-center gap-2 text-[13px] capitalize focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary max-md:text-muted-foreground md:min-w-0 md:rounded-md md:px-2 md:py-1.5 md:text-left md:hover:bg-accent', PHONE_SEGMENT, effort.id === chosen && 'bg-selected font-medium max-md:text-foreground')}
+            className={cn('flex touch-target items-center gap-2 text-[13px] capitalize focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary max-md:text-muted-foreground md:min-w-0 md:rounded-md md:px-2 md:py-1.5 md:text-left md:hover:bg-accent', PHONE_SEGMENT, effort.id === chosen && cn('font-medium md:bg-selected', pillActivePhone))}
           >
             <span className="md:min-w-0 md:flex-1 md:truncate">{effort.label}</span>
             {effort.id === chosen && <Icon name="check" size={14} className="text-primary max-md:hidden" />}

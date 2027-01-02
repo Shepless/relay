@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from 'react';
 import { Checkbox as UiCheckbox } from '../../ui/checkbox';
 import { cn } from '../../ui/cn';
+import { pillControl } from '../../ui/pill';
 import { Input as UiInput } from '../../ui/input';
 import { Select as UiSelect, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select';
 import { Switch as UiSwitch } from '../../ui/switch';
@@ -10,7 +11,7 @@ import { Icon, type IconName } from './Icon';
 /** `ui/input.tsx` is 16 px text below `md` (iOS Safari zooms the page on a smaller focused field) and draws 36 px on touch with its own 44 px reach. */
 const FIELD_SIZE = { sm: 'h-7', md: 'h-[34px]' } as const;
 
-const TOOLBAR = 'rounded-full border-raised-edge bg-edge enabled:hover:not-focus-visible:border-raised-edge enabled:hover:bg-glass-edge aria-expanded:bg-glass-edge pointer-coarse:text-[16px]!';
+const TOOLBAR = cn(pillControl, 'enabled:hover:not-focus-visible:border-raised-edge pointer-coarse:text-[16px]!');
 const FILTER_FIELD = 'border-0 focus-visible:ring-ring pointer-coarse:text-[16px]!';
 /** The ghost select is drawn 36px on touch; `touch-target` gives it the 44x44 reach. */
 const GHOST_TOUCH = 'touch-target pointer-coarse:data-[size=default]:h-9 pointer-coarse:data-[size=sm]:h-9';

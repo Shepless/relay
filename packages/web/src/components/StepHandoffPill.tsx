@@ -2,6 +2,7 @@ import type { DispatchHandoffKind, DispatchId, RpcOutput } from '@relay-v3/contr
 import { useEffect, useRef, useState } from 'react';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
+import { pillControl } from '../ui/pill';
 import { Icon } from './relay/Icon';
 import { CopyButton } from './CodeBlock';
 import { compactTokens } from './format-tokens';
@@ -69,7 +70,7 @@ export function StepHandoffPill({ projectId, dispatchId, handoff }: { readonly p
         aria-expanded={open}
         aria-label={`${label}. Toggle details`}
         onClick={toggle}
-        className={cn('inline-flex min-h-6 max-w-full flex-wrap items-center gap-x-1.5 rounded-full px-2.5 py-0.5 text-xs text-muted-foreground tabular-nums ring-1 ring-border hover:text-foreground touch-target', open && 'text-foreground ring-primary')}
+        className={cn('inline-flex min-h-6 max-w-full flex-wrap items-center gap-x-1.5 px-2.5 py-0.5 text-xs tabular-nums hover:text-foreground touch-target', pillControl, 'text-muted-foreground', open && 'text-foreground ring-1 ring-primary')}
       >
         <Icon name="arrow-right-left" size={14} />
         Handoff · <b className="font-medium text-foreground">{compactTokens(handoff.tokens)} tokens</b> · {KIND_LABEL[handoff.kind]}

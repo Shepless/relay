@@ -2,6 +2,7 @@ import { Slot } from '@radix-ui/react-slot';
 import { cva, type VariantProps } from 'class-variance-authority';
 import type { ComponentProps } from 'react';
 import { cn } from './cn';
+import { pillControl } from './pill';
 
 /*
  * `primary` / `outline` / `toolbar` / `ghost` / `danger` are the Relay kit's. `destructive` is the solid red a confirm dialog's
@@ -16,7 +17,7 @@ const buttonVariants = cva(
       variant: {
         primary: `border-transparent bg-primary text-primary-foreground hover:bg-primary/90 active:bg-primary/80 ${tactile}`,
         outline: `border-raised-edge bg-edge text-foreground hover:bg-glass-edge active:bg-raised-edge aria-expanded:bg-glass-edge ${tactile}`,
-        toolbar: `rounded-full border-raised-edge bg-edge text-foreground hover:bg-glass-edge aria-expanded:bg-glass-edge ${tactile}`,
+        toolbar: `${pillControl} ${tactile}`,
         ghost: 'border-transparent bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground active:bg-foreground/12 aria-expanded:bg-secondary aria-expanded:text-foreground',
         danger: `border-raised-edge bg-transparent text-destructive hover:bg-destructive/10 active:bg-foreground/12 ${tactile}`,
         destructive: `border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/90 active:bg-destructive/80 ${tactile}`,

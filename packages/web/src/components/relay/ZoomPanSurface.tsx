@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
+import { pillTrack } from '../../ui/pill';
 import { IconButton } from './Button';
 
 type Point = { x: number; y: number };
@@ -190,7 +191,7 @@ export function ZoomPanSurface({ controller, floatingControls = false, className
         </div>
       </div>
       {floatingControls && (
-        <div className="absolute right-3 bottom-3 rounded-full border border-border bg-popover/90 p-1.5 shadow-sm">
+        <div className={cn('absolute right-3 bottom-3 p-1.5 shadow-pill', pillTrack)}>
           <ZoomPanControls controller={controller} />
         </div>
       )}

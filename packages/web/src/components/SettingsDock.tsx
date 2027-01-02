@@ -2,6 +2,7 @@ import { Fragment } from 'react';
 import { SETTINGS_NAV, type SettingsSection } from '../layouts/nav';
 import { NAV_ICON } from '../layouts/nav-labels';
 import { cn } from '../ui/cn';
+import { pillActive } from '../ui/pill';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { Icon } from './relay/Icon';
 
@@ -41,7 +42,7 @@ export function SettingsDock({ activeSection, touch, offline, onPick }: Settings
             className={cn(
               'relative cursor-pointer text-muted-foreground transition-colors duration-100 hover:bg-hairline hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground',
               touch ? 'flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-md px-0.5 py-1.5 touch-target' : 'grid h-8 min-w-0 flex-1 place-items-center rounded-full touch-target',
-              active && (touch ? 'bg-sidebar-accent text-foreground' : 'bg-secondary text-foreground shadow-pill ring-1 ring-inset ring-raised-edge hover:bg-secondary'),
+              active && cn(pillActive, 'hover:bg-secondary'),
             )}
           >
             <Icon name={NAV_ICON[item.id]} size={18} />

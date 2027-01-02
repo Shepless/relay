@@ -778,8 +778,8 @@ body:has([data-desktop-sidebar]) { --workspace-left: 15rem; }
 @theme {
   --color-glass-edge: rgb(255 255 255 / 12%);
   --shadow-glass: 0 8px 24px rgb(0 0 0 / 32%), 0 2px 6px rgb(0 0 0 / 16%);
-  /* The active navigation and dock pill, and the sidebar's floating panel: a top sheen plus a soft drop shadow. */
-  --shadow-pill: inset 0 1px 0 var(--raised-edge), 0 1px 3px rgb(0 0 0 / 28%);
+  /* Active pills carry only a whisper drop shadow (their rim is a ring); the sidebar's floating panel adds a top sheen. */
+  --shadow-pill: 0 1px 1.5px rgb(0 0 0 / 18%);
   --shadow-sidebar-card: inset 0 1px 0 var(--raised-edge), 0 8px 24px rgb(0 0 0 / 28%), 0 2px 6px rgb(0 0 0 / 18%);
   --shadow-window: 0 0 0 1px rgb(0 0 0 / 35%), 0 2px 6px rgb(0 0 0 / 22%), 0 18px 40px rgb(0 0 0 / 38%), 0 40px 96px rgb(0 0 0 / 42%);
   --radius-sm: 6px;

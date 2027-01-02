@@ -1,6 +1,7 @@
 import { createPortal } from 'react-dom';
 import type { ReactNode } from 'react';
 import { cn } from '../../ui/cn';
+import { pillActive } from '../../ui/pill';
 import { useHeaderSlot } from '../../layouts/header-slot';
 import { useBackDismiss } from '../../layouts/nav';
 import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle, useSheetSwipe } from '../../ui/sheet';
@@ -53,7 +54,7 @@ export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, com
                   'group relative flex shrink-0 cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 text-left font-medium transition-colors duration-100',
                   rowSize,
                   FOCUS_INSET,
-                  on ? 'bg-secondary font-semibold text-foreground shadow-pill ring-1 ring-inset ring-raised-edge' : 'text-muted-foreground hover:bg-hairline hover:text-foreground',
+                  on ? cn(pillActive, 'font-semibold') : 'text-muted-foreground hover:bg-hairline hover:text-foreground',
                 )}
               >
                 <Icon name={item.icon} size={18} className={on ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground'} />

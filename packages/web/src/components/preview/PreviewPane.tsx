@@ -24,6 +24,7 @@ import { StatusDot } from '../relay/Status';
 import { CanvasPage } from '../relay/Templates';
 import { ViewportSwitch, type ViewportMode } from '../relay/ViewportSwitch';
 import { cn } from '../../ui/cn';
+import { pillTrack } from '../../ui/pill';
 import { useLastReady, useRetryView, useTransport, useView } from '../../transport/react';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { describeSurface } from '../../transport/error';
@@ -514,7 +515,7 @@ function AddressPill({ status, busy, route, control, onReload }: Pick<Tools, 'st
   const fullUrl = url === null ? undefined : route === null ? url : `${url.replace(/\/$/, '')}${route}`;
   const updated = status.sourceUpdated === true && status.state === 'running';
   return (
-    <div role="group" aria-label="Page address" className="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-full border border-field-edge bg-secondary pr-0.5 pl-3" style={{ maxWidth: 560 }}>
+    <div role="group" aria-label="Page address" className={cn('flex h-[30px] min-w-0 flex-1 items-center gap-2 pr-0.5 pl-3', pillTrack)} style={{ maxWidth: 560 }}>
       <Icon name="globe" size={14} className="shrink-0 text-muted-foreground" />
       <span className="flex min-w-0 flex-1 overflow-hidden font-mono text-xs whitespace-nowrap" title={fullUrl}>
         {url === null ? (
@@ -540,7 +541,7 @@ function CommandPill({ status }: Pick<Tools, 'status'>) {
   const exit = status.services[0]?.exitCode ?? status.lastExitCode ?? null;
   const showExit = exit !== null && exit !== 0;
   return (
-    <div role="group" aria-label="Command" className="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-full border border-field-edge bg-secondary pr-3 pl-3" style={{ maxWidth: 560 }}>
+    <div role="group" aria-label="Command" className={cn('flex h-[30px] min-w-0 flex-1 items-center gap-2 pr-3 pl-3', pillTrack)} style={{ maxWidth: 560 }}>
       <Icon name="terminal" size={14} className="shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground" title={cmd}>{cmd}</span>
       {pid == null ? null : <span className="shrink-0 font-mono text-[11.5px] whitespace-nowrap text-muted-foreground tabular-nums">pid {pid}</span>}

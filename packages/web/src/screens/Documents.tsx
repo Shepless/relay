@@ -30,6 +30,7 @@ import { messageOf, rawTextOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { uploadFile } from '../transport/uploads';
 import { cn } from '../ui/cn';
+import { pillControl } from '../ui/pill';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { ExitPresence } from '../ui/presence';
 
@@ -203,7 +204,7 @@ function FileFilters({ phone, view, onFilters }: { readonly phone: boolean; read
       <div className="flex flex-col gap-2">
         <div className="flex items-center gap-2">
           {searchBox(view, true)}
-          <Button variant="toolbar" size="md" icon="sliders-horizontal" aria-haspopup="dialog" onClick={onFilters} className="shrink-0 rounded-full">
+          <Button variant="toolbar" size="md" icon="sliders-horizontal" aria-haspopup="dialog" onClick={onFilters} className="shrink-0">
             Filter
             {active && <StatusDot tone="primary" label="Filters active" />}
           </Button>
@@ -225,7 +226,7 @@ function FileFilters({ phone, view, onFilters }: { readonly phone: boolean; read
         size="sm"
         value={view.kind}
         onValueChange={(next) => view.onKind(next as KindFilter)}
-        className="rounded-full border border-raised-edge bg-edge px-2.5 enabled:hover:bg-glass-edge aria-expanded:bg-glass-edge"
+        className={cn(pillControl, 'px-2.5')}
         options={KIND_FILTERS.map(({ value, label }) => ({
           value, label: <>{label}<span className="ml-1.5 tabular-nums text-muted-foreground">{view.counts[value]}</span></>,
         }))}

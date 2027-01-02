@@ -1,6 +1,7 @@
 import { canDismiss, compareInboxItems, inboxSenderOf, type GlobalInbox, type InboxItem } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
+import { pillActive, pillControl } from '../ui/pill';
 import { InboxAttachmentSheet } from './InboxAttachmentSheet';
 import { GITHUB_REACTIONS, moveKey, pullOfAlert, refreshMessages, type InboxActions, type InboxButton, type InboxTarget } from './inbox-actions';
 import { answersInline, InlineAnswer, inlineCardIdOf } from './inbox-item-parts';
@@ -123,7 +124,7 @@ export function InboxList({ rows, actions, message, showScope, jumpOf, older }: 
           </div>
           <div role="group" aria-label="Inbox type" className="flex flex-wrap gap-1 border-b border-hairline pb-2">
             {INBOX_FILTERS.map(label => <Button key={label} size="sm" variant="ghost" aria-pressed={type === label}
-              className={cn('px-2', type === label && 'bg-selected')} onClick={() => setType(label)}>{label}</Button>)}
+              className={cn(pillControl, 'px-2.5', type === label ? pillActive : 'text-muted-foreground')} onClick={() => setType(label)}>{label}</Button>)}
           </div>
           {visible.length === 0 ? <EmptyState size="panel" icon="inbox" title="No matching items" description="Choose another scope or type." /> : (
             <FlatList aria-label="Inbox" className="md:mx-0">

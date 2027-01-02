@@ -1,5 +1,6 @@
 import { Popover, PopoverContent, PopoverTrigger, useHoverPopover } from '../ui/popover';
 import { cn } from '../ui/cn';
+import { pillControl } from '../ui/pill';
 import { Badge } from './relay/Badge';
 import { dollars } from './efficiency/format';
 import { cacheHitPercent, compactTokens, exactTokens, promptTokens } from './format-tokens';
@@ -36,7 +37,7 @@ export function StepTokenBadge({ step, className }: { readonly step: StepTokens;
           {...hover.trigger}
           data-step-tokens
           aria-label={`${approx}${exactTokens(input)} input tokens${hit === null ? '' : `, ${hit.approx ? 'about ' : ''}${hit.percent} percent cached`}, ${exactTokens(output)} output. Show breakdown`}
-          className="inline-flex min-h-6 max-w-full flex-wrap items-center gap-x-1.5 rounded-full px-2.5 py-0.5 text-xs text-muted-foreground tabular-nums ring-1 ring-border hover:text-foreground touch-target"
+          className={cn('inline-flex min-h-6 max-w-full flex-wrap items-center gap-x-1.5 px-2.5 py-0.5 text-xs tabular-nums hover:text-foreground touch-target', pillControl, 'text-muted-foreground')}
         >
           <b className="font-medium text-foreground">{approx}{compactTokens(promptTokens({ inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite }))}</b> in
           {hit !== null && <>{' · '}{hit.approx ? '≈ ' : ''}{hit.percent}% cached</>}

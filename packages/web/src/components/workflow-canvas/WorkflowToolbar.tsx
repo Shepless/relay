@@ -5,6 +5,8 @@ import { Icon } from '../relay/Icon';
 import { ActionMenu } from '../relay/Menu';
 import { StatusDot, WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
 import type { Origin } from './WorkflowNotices';
+import { cn } from '../../ui/cn';
+import { pillControl } from '../../ui/pill';
 
 /**
  * The bar over the canvas. On a desktop it is a single 40px strip holding On failure, workflow/origin metadata (including
@@ -78,7 +80,7 @@ export function DesktopToolbar({ workflow, origin, custom, onPolicy, removal, bu
   return (
     <div className="flex h-10 shrink-0 items-center gap-2.5 border-b border-hairline pr-3 pl-4">
       <Select value={workflow.onFailure} onValueChange={(value) => onPolicy(value as Policy)}>
-        <SelectTrigger size="sm" aria-label="On failure" className="gap-1.5 rounded-full border-raised-edge bg-edge text-[13px] enabled:hover:bg-glass-edge aria-expanded:bg-glass-edge">
+        <SelectTrigger size="sm" aria-label="On failure" className={cn(pillControl, 'gap-1.5 text-[13px]')}>
           <span className="text-muted-foreground">On failure</span> <SelectValue />
         </SelectTrigger>
         <SelectContent>

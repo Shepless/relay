@@ -4,6 +4,7 @@ import type { SessionId, RenderedSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
 import type { RelaySocket } from '../transport/ws';
 import { cn } from '../ui/cn';
+import { pillControlChild } from '../ui/pill';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type AttachmentScope, type Upload } from './attachments';
 import { insertMention, mentionSpans, mentionsIn, mentionTrigger, type Mention, type MentionSpan } from './composer-trigger';
@@ -353,7 +354,7 @@ export function Composer({ recipient = 'Lead', placeholder, running, onSend, onS
         </MentionPicker>
         {files.element}
         <IconButton icon="paperclip" label="Attach files" size="md" disabled={!attachments.ready} onClick={files.open} />
-        <div className="@container/composer flex min-w-0 flex-1 justify-end [&>button]:rounded-full [&>button]:border-raised-edge [&>button]:bg-edge [&>button:hover]:bg-foreground/12">{picker}</div>
+        <div className={cn('@container/composer flex min-w-0 flex-1 justify-end', pillControlChild)}>{picker}</div>
         <div className="flex shrink-0 items-center gap-1">
           {meter}
           <SendControls touch={touch} running={running} hasMessage={hasMessage || sending} canSend={canSend} onSubmit={submit} onStop={onStop} />

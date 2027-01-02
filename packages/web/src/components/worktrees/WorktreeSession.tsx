@@ -190,7 +190,7 @@ function WorkspaceMenu({ projectId, workspace, onRename, onDiscard }: Pick<Heade
   const url = openableUrl(status?.url ?? null);
   const branch = useCopyPath(workspace.branch);
   return (
-    <ActionMenu size="sm" className="rounded-full bg-edge" label="Prototype actions" items={[
+    <ActionMenu size="sm" variant="toolbar" label="Prototype actions" items={[
       { id: 'rename', label: 'Rename prototype', onSelect: onRename },
       { id: 'copy', label: 'Copy branch', icon: branch.icon, trailing: branch.said === 'Copy failed' ? branch.said : null, onSelect: branch.copy },
       { id: 'open', label: 'Open preview in new tab', icon: 'external-link', disabled: url === null, onSelect: () => url && window.open(url, '_blank', 'noopener,noreferrer') },

@@ -1,9 +1,10 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import { cn } from './cn';
+import { pillActive, pillTrack } from './pill';
 
 // Both Tabs and ToggleGroup need the tap area to extend beyond the painted track. Tabs scroll inside it on touch.
-export const segmentTrack = 'relative isolate inline-flex w-fit max-w-full shrink-0 gap-0.5 rounded-full border border-edge bg-track overflow-x-auto overflow-y-hidden pointer-coarse:overflow-visible p-[3px]';
-export const segmentItem = 'relative z-10 inline-flex touch-target cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 font-medium whitespace-nowrap text-muted-foreground outline-none transition-[color] hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 [&:is([data-state=on],[data-state=active])]:bg-selected [&:is([data-state=on],[data-state=active])]:peer-[:not([hidden])]/pill:bg-transparent [&:is([data-state=on],[data-state=active])]:text-foreground';
+export const segmentTrack = cn('relative isolate inline-flex w-fit max-w-full shrink-0 gap-0.5 overflow-x-auto overflow-y-hidden pointer-coarse:overflow-visible p-[3px]', pillTrack);
+export const segmentItem = 'relative z-10 inline-flex touch-target cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 font-medium whitespace-nowrap text-muted-foreground outline-none transition-[color] hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 [&:is([data-state=on],[data-state=active])]:bg-secondary [&:is([data-state=on],[data-state=active])]:shadow-pill [&:is([data-state=on],[data-state=active])]:ring-1 [&:is([data-state=on],[data-state=active])]:ring-inset [&:is([data-state=on],[data-state=active])]:ring-raised-edge [&:is([data-state=on],[data-state=active])]:peer-[:not([hidden])]/pill:bg-transparent [&:is([data-state=on],[data-state=active])]:peer-[:not([hidden])]/pill:shadow-none [&:is([data-state=on],[data-state=active])]:peer-[:not([hidden])]/pill:ring-0 [&:is([data-state=on],[data-state=active])]:text-foreground [&:is([data-state=on],[data-state=active])_svg]:text-primary';
 
 /** The underline strip: words over a 2px rule under the chosen one, with no track or pill. */
 export const lineTrack = 'inline-flex w-fit max-w-full shrink-0 gap-5';
@@ -76,7 +77,7 @@ export function SelectionIndicator() {
       hidden
       aria-hidden="true"
       data-slot="segment-indicator"
-      className="peer/pill pointer-events-none absolute left-0 rounded-full bg-selected transition-none motion-safe:data-slide:transition-[transform,width] motion-safe:data-slide:duration-[160ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none"
+      className={cn('peer/pill pointer-events-none absolute left-0 rounded-full transition-none motion-safe:data-slide:transition-[transform,width] motion-safe:data-slide:duration-[160ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none', pillActive)}
     />
   );
 }

@@ -6,6 +6,7 @@ import { projectHref, settingsCloseHref, useLocation } from '../../layouts/nav';
 import { useLastReady, useRetryView, useView } from '../../transport/react';
 import type { ViewValue } from '../../transport/ws';
 import { cn } from '../../ui/cn';
+import { pillActive, pillControl } from '../../ui/pill';
 import { useInboxActions, useReportedRows } from '../inbox-actions';
 import { InboxPanel, type InboxView } from '../InboxPanel';
 import { Select } from '../relay/Form';
@@ -115,7 +116,7 @@ function Pills({ compact, projects, scope, onScope }: PillsProps) {
     <div role="group" aria-label="Project" className="flex min-w-0 flex-wrap gap-1">
       {pills.map((pill) => (
         <Button key={pill.key} variant="ghost" size="sm" aria-pressed={pill.on} onClick={() => onScope(pill.scope)}
-          className={cn('max-w-40 min-w-0 rounded-full border border-edge', pill.on ? 'bg-selected text-foreground' : 'text-muted-foreground')}>
+          className={cn('max-w-40 min-w-0', pillControl, pill.on ? pillActive : 'text-muted-foreground')}>
           <span className="truncate">{pill.label}</span>
         </Button>
       ))}
