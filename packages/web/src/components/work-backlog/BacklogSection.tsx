@@ -1,11 +1,12 @@
 import type { RpcInput, RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { messageOf } from '../../transport/error';
+import { messageOf, ownProblem } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { Input } from '../relay/Form';
 import { Icon } from '../relay/Icon';
+import { OwnerSurface } from '../relay/OwnerSurface';
 import { EmptyState, FlatList, FlatListRow, StatusRow } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { StatusBadge } from '../relay/Status';
@@ -100,7 +101,7 @@ function MoreIssues({ listing, paging, more }: { readonly listing: Listing; read
   return (
     <div className="flex flex-wrap items-center gap-2 px-4 py-2 md:px-0">
       <Button size="sm" variant="ghost" loading={paging.busy} onClick={more}>Load more</Button>
-      {paging.failure !== null && <span role="alert" className="small text-muted-foreground">{paging.failure}</span>}
+      {paging.failure !== null && <OwnerSurface variant="inline" failure={ownProblem(paging.failure)} />}
     </div>
   );
 }

@@ -142,6 +142,10 @@ test('the GitHub backlog follows its cursor, saying how many of the total are sh
   expect(document.body.textContent).toContain('1 of 2 open');
   await press('Load more');
   expect(wire.calls('external.items').at(-1)).toEqual({ op: 'list', filter: 'open', cursor: 'c1' });
+  await wire.answer('external.items', { op: 'fault', fault: { code: 'offline', message: 'Try again shortly.' } });
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('GitHub is not reachable right now. Try again shortly.');
+  expect(document.querySelectorAll('[data-item]')).toHaveLength(1);
+  await press('Load more');
   await wire.answer('external.items', { op: 'list', rows: [row(2)], next: null, total: 2 });
   expect(document.querySelectorAll('[data-item]')).toHaveLength(2);
   expect(document.body.textContent).toContain('2 open');
