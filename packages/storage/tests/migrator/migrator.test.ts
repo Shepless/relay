@@ -1,11 +1,17 @@
+import { spawnSync } from 'node:child_process';
 import { isId } from '@relay-v3/contract';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { afterEach, expect, test } from 'vitest';
 import { plainConnection } from '../../src/global/fixture';
 import { migrate, migrateV2ToV3, PROJECT_MIGRATIONS } from '../../src/index';
+import type { MigrationReport } from '../../src/migrator/report';
+import { parseMigratorArgs } from '../../src/migrator/cli-args';
+import { importV2Setup } from '../../src/migrator/import-setup';
+import { backfillV2Setup } from '../../src/migrator/index';
 import { snapshot, V2_FOUNDATION_DESCRIPTION, V2_PACKS, writeV2Home, writeV2Packs } from '../../src/migrator/fixture';
 import { migratedProjectDb } from '../../src/project/fixture';
 
@@ -41,8 +47,74 @@ const WORKFLOW_SLOTS = `SELECT w.slug, w.kind, w.on_failure AS onFailure, s.step
       FROM (SELECT * FROM workflow_step_models WHERE step_id = s.id ORDER BY position) AS m) AS models
   FROM workflows AS w JOIN workflow_steps AS s ON s.workflow_id = w.id ORDER BY w.slug, s.position`;
 
-describe('v2 → v3 migrator core', () => {
-  it('migrates a v2 home read-only into whole v3 stores with nine workflows and every known anomaly healed', async () => {
+// The set-up importer runs on a synthetic v2 home whose records and `project_state` row are shaped verbatim as the
+// live v2 Relay's.
+
+// Verbatim from the live v2 project's records (run.json's start and stop commands shortened).
+const SETTINGS = { 'tests.fullRunBudget': 2, 'release.byItself': false, 'merge.pullRequests': true, 'review.effortFollowsSize': true, 'plan.buildAtOnce': 4 };
+const WORKTREES = { link: ['relay-v3/node_modules', 'relay-v3/packages/web/node_modules'], copy: [] };
+const RUN = {
+  start: 'set -e; env -u NODE_ENV npm --prefix relay-v3 run -s build', stop: 'pkill -f "^node relay-v3/dist/relay-server" 2>/dev/null || true',
+  url: 'http://127.0.0.1:4171', refresh: [{ when: 'relay-v3/**', restart: 'all', what: 'rebuilt and restarted Relay v3 staging on port 4171' }],
+};
+// Verbatim from the live v2 project's relay.db `project_state` (its schema and its release recipe row).
+const PROJECT_STATE = `CREATE TABLE project_state (key TEXT PRIMARY KEY, json TEXT NOT NULL, at INTEGER NOT NULL);
+INSERT INTO project_state VALUES ('release.recipe:/home/relay/Development/relay', '{"recipe":{"kind":"tag"},"from":"Lead set it","savedAt":1796588182079,"proved":{"proven":["GitHub can be reached.","The tag v2.11.7 is free."],"unproven":[],"problems":[]}}', 1796588182079);
+INSERT INTO project_state VALUES ('relay.home', '"/home/relay/.relay"', 1);`;
+// Verbatim from the live v2 project's relay.db `baselines` (its schema, `src/runtime/store/migrations.ts` version 40, and
+// its one row's state and recipe; the check command shortened).
+const RECIPE = {
+  install: ['env -u NODE_ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --include=dev --no-audit --no-fund', 'cd relay-v3 && env -u NODE_ENV npm ci --include=dev --no-audit --no-fund'],
+  test: '(cd relay-v3 && env -u NODE_ENV npm run check)', link: [], copy: [], ports: [{ name: 'RELAY_PRODUCT_PORT', port: 4171 }], data: [], source: 'set',
+};
+const BASELINES = `CREATE TABLE baselines (project TEXT PRIMARY KEY, state TEXT NOT NULL, recipe_json TEXT, inputs TEXT, commit_sha TEXT, at INTEGER,
+  took_ms INTEGER, tail TEXT, missing_json TEXT NOT NULL DEFAULT '[]', hooks_json TEXT NOT NULL DEFAULT '[]', running_since INTEGER);
+INSERT INTO baselines (project, state, recipe_json, at) VALUES ('/home/relay/Development/relay', 'passed', '${JSON.stringify(RECIPE)}', 1796588182079);`;
+/** The recipe's install commands as the project's Workspace setup: joined, as the importer states it. */
+const WORKSPACE = `( ${RECIPE.install[0]} ) && ( ${RECIPE.install[1]} )`;
+// The live v3-architecture README's head, its body quoting a `verified:` line as an example.
+const V3_ARCHITECTURE = '---\ntitle: v3-architecture\ndescription: "Relay v3\'s locked architecture."\ninclude: [relay-v3]\neveryone: true\n---\n'
+  + '# v3-architecture\n\nRelay v3\'s locked architecture.\nverified: 0114675\n\n<!-- Contents below are kept up to date by Relay -->\n\n## Contents\n';
+const RULES = '# Rules\n\n- Keep it small.\ncheck-command: npm run check\n';
+
+/** A v2 home with project `p1`'s full set-up, and the v3 home to import into. */
+function setupHome(): { v2: string; v3: string; records: string } {
+  const root = tempRoot();
+  const v2 = writeV2Home(root);
+  writeFileSync(join(v2, 'rules.md'), '# House rules\n\n- Be plain.\n');
+  writeFileSync(join(v2, 'vapid.json'), '{"privateKey":"secret"}');
+  const records = join(v2, 'projects', 'p1', 'records');
+  mkdirSync(records);
+  writeFileSync(join(records, 'rules.md'), RULES);
+  writeFileSync(join(records, 'settings.json'), JSON.stringify(SETTINGS, null, 2));
+  writeFileSync(join(records, 'worktrees.json'), JSON.stringify(WORKTREES, null, 2));
+  writeFileSync(join(records, 'run.json'), JSON.stringify(RUN, null, 2));
+  writeV2Packs(join(records, 'knowledge'), {
+    ...V2_PACKS, 'v3-architecture': { 'README.md': V3_ARCHITECTURE, 'architecture.md': '# Architecture\n' },
+  });
+  const store = new DatabaseSync(join(v2, 'projects', 'p1', 'relay.db'));
+  store.exec(`${PROJECT_STATE} ${BASELINES}`);
+  store.close();
+  return { v2, v3: join(root, 'v3'), records };
+}
+
+const projectDb = (v3: string): DatabaseSync => new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'), { readOnly: true });
+/** The project check is the root row of `project_checks`, read beside the settings it was once a column of. */
+const CHECK = '(SELECT command FROM project_checks WHERE position = 0 AND cwd = \'.\') AS check_';
+const SETUP_ROW = `SELECT ${CHECK}, release_target, release_by_itself, release_policy,
+  merge_pull_requests, delivery_mode FROM project_settings`;
+/** What the import saved, without the private archive row migration 067 leaves in every project. */
+const consentsOf = (db: DatabaseSync): Record<string, unknown> =>
+  Object.fromEntries(db.prepare("SELECT key, value FROM standing_consents WHERE key <> 'archive:architecture:settings' ORDER BY key").all().map((row) => [row['key'], row['value']]));
+
+// The built `relay-migrate-v2-to-v3` program (`dist/`, made by `npm run build` before the tests in `npm run check`),
+// run as the owner runs it.
+const PROGRAM = join(dirname(fileURLToPath(import.meta.url)), '../../../../dist/relay-migrate-v2-to-v3.mjs');
+const run = (...args: string[]) => spawnSync(process.execPath, [PROGRAM, ...args], { encoding: 'utf8' });
+
+
+test('migrates a v2 home read-only into whole v3 stores with nine workflows and every known anomaly healed', async () => {
+  {
     const root = tempRoot();
     const v2 = writeV2Home(root);
     const legacy = new DatabaseSync(join(v2, 'projects', 'p1', 'relay.db'));
@@ -185,9 +257,12 @@ describe('v2 → v3 migrator core', () => {
     expect(report.projects).toEqual([expect.objectContaining({ id: 'p1', v2SchemaVersion: 78, notCarried: ['git_actions', 'project_chats'] })]);
     global.close();
     project.close();
-  });
+  }
+});
 
-  it('names the field of a refused tool launch in the report, never its values', async () => {
+test('keeps secrets out of every imported launch and report', async () => {
+  // names the field of a refused tool launch in the report, never its values
+  {
     const root = tempRoot();
     const v2 = writeV2Home(root);
     writeFileSync(join(v2, 'settings.json'), JSON.stringify({ agents: {
@@ -204,9 +279,9 @@ describe('v2 → v3 migrator core', () => {
       'AI tool "Unsafe" skipped: command has a shell metacharacter; env has a variable name that is invalid or may not be set',
       'AI tool "Scalar" skipped: the entry is not an object',
     ]));
-  });
-
-  it('leaves secret env vars out of every imported launch, naming them in the report without their values', async () => {
+  }
+  // leaves secret env vars out of every imported launch, naming them in the report without their values
+  {
     const root = tempRoot();
     const v2 = writeV2Home(root);
     writeFileSync(join(v2, 'settings.json'), JSON.stringify({ agents: {
@@ -226,52 +301,12 @@ describe('v2 → v3 migrator core', () => {
       'AI tool "Claude Code": secret environment variables not carried (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN); add them again in Subscriptions',
       'AI tool "Custom": secret environment variables not carried (CLIENT_SECRET, DB_PASSWORD, OPENAI_API_KEY); add them again in Subscriptions',
     ]));
-  });
+  }
+});
 
-  it('removes a destination it created on failure, but only its own files from one that already existed', async () => {
-    const root = tempRoot();
-    const v2 = writeV2Home(root);
-    // Fail after global.db has been written.
-    writeFileSync(join(v2, 'projects', 'p1', 'relay.db'), 'not a database');
-    const existing = join(root, 'existing');
-    mkdirSync(existing);
-
-    await expect(migrateV2ToV3(v2, join(root, 'created'), NOW)).rejects.toThrow(/database/);
-    await expect(migrateV2ToV3(v2, existing, NOW)).rejects.toThrow(/database/);
-
-    expect(existsSync(join(root, 'created'))).toBe(false);
-    expect(readdirSync(existing)).toEqual([]);
-
-    // another run's claim is refused and left alone
-    writeFileSync(join(existing, '.migrating'), '');
-    await expect(migrateV2ToV3(v2, existing, NOW)).rejects.toThrow(/not empty/);
-    expect(readdirSync(existing)).toEqual(['.migrating']);
-  });
-
-  it('keeps an inline summary for a v2 tool call moved to blobs/, with the times v2 gave it', async () => {
-    const root = tempRoot();
-    const v2 = writeV2Home(root);
-    const store = new DatabaseSync(join(v2, 'projects', 'p1', 'relay.db'));
-    // As v2's Timeline writes one: `callId`, `toolKind` and `state` under its own names, the full input and output kept.
-    const call = { callId: 'tc-1', title: 'Read big.ts', toolKind: 'read', state: 'completed', rawInput: { path: 'big.ts' }, rawOutput: 'y'.repeat(5000) };
-    store.prepare("INSERT INTO items VALUES ('coder', 'tool:tc-1', 'tn-build', 3, 2, 'tool_call', ?, 0, 1700, 1800)").run(JSON.stringify(call));
-    store.close();
-
-    await migrateV2ToV3(v2, join(root, 'v3'), NOW);
-
-    const project = open(join(root, 'v3', 'projects', 'p1', 'project.db'));
-    const row = project.prepare(`SELECT payload_json AS summary, updated_at AS updatedAt, size_bytes AS sizeBytes FROM items
-      JOIN item_blobs ON item_id = id WHERE item_key = 'tool:tc-1'`).get() as { summary: string; updatedAt: number; sizeBytes: number };
-    const backfilled = project.prepare('SELECT tool_call_summaries_backfilled AS done FROM project_settings').get();
-    project.close();
-    expect(backfilled).toEqual({ done: 1 }); // the engine's backfill has nothing left to do
-    expect({ ...row, summary: JSON.parse(row.summary) }).toEqual({
-      summary: { callId: 'tc-1', title: 'Read big.ts', toolKind: 'read', state: 'completed', rawOutput: 'y'.repeat(512) },
-      updatedAt: 1800, sizeBytes: JSON.stringify(call).length,
-    });
-  });
-
-  it('migrates the same v2 home to the same workflows, counts and roadmap ids every time', async () => {
+test('a re-run gives the same result, and a failed or occupied destination is left as it was', async () => {
+  // migrates the same v2 home to the same workflows, counts and roadmap ids every time
+  {
     const root = tempRoot();
     const v2 = writeV2Home(root);
 
@@ -300,9 +335,32 @@ describe('v2 → v3 migrator core', () => {
     };
     expect(idsOf('second')).toEqual(idsOf('first'));
     await expect(migrateV2ToV3(v2, join(root, 'first'), NOW)).rejects.toThrow(/not empty/);
-  });
+  }
+  // removes a destination it created on failure, but only its own files from one that already existed
+  {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    // Fail after global.db has been written.
+    writeFileSync(join(v2, 'projects', 'p1', 'relay.db'), 'not a database');
+    const existing = join(root, 'existing');
+    mkdirSync(existing);
 
-  it('converts v2 knowledge areas read-only into Living Docs: front matter reduced to title, summary and alwaysInclude, every topic file kept', async () => {
+    await expect(migrateV2ToV3(v2, join(root, 'created'), NOW)).rejects.toThrow(/database/);
+    await expect(migrateV2ToV3(v2, existing, NOW)).rejects.toThrow(/database/);
+
+    expect(existsSync(join(root, 'created'))).toBe(false);
+    expect(readdirSync(existing)).toEqual([]);
+
+    // another run's claim is refused and left alone
+    writeFileSync(join(existing, '.migrating'), '');
+    await expect(migrateV2ToV3(v2, existing, NOW)).rejects.toThrow(/not empty/);
+    expect(readdirSync(existing)).toEqual(['.migrating']);
+  }
+});
+
+test('carries knowledge areas and large tool calls over, read-only', async () => {
+  // converts v2 knowledge areas read-only into Living Docs: front matter reduced to title, summary and alwaysInclude, every topic file kept
+  {
     const root = tempRoot();
     const v2 = writeV2Home(root);
     writeV2Packs(join(v2, 'projects', 'p1', 'records', 'knowledge'), {
@@ -332,9 +390,9 @@ describe('v2 → v3 migrator core', () => {
     expect(doc('native')).toBe('---\ntitle: Native\nsummary: Already v3.\nalwaysInclude: false\n---\n\nAlready v3.\n');
     expect(doc('blank')).toBe('---\ntitle: blank\nsummary: ""\nalwaysInclude: true\n---\n\n# Blank\n');
     expect(report.anomalies).toContain('knowledge pack layers: diagram.png not carried (only top-level .md files are)');
-  });
-
-  it('reads knowledge from the project\'s .relay folder, read-only, when its records folder holds none', async () => {
+  }
+  // reads knowledge from the project's .relay folder, read-only, when its records folder holds none
+  {
     const root = tempRoot();
     const v2 = writeV2Home(root);
     const project = join(root, 'project');
@@ -349,11 +407,35 @@ describe('v2 → v3 migrator core', () => {
     expect(snapshot(project)).toEqual(before);
     expect(report.projects[0]?.counts.knowledgePacks).toBe(1);
     expect(readFileSync(join(root, 'v3', 'projects', 'p1', 'records', 'docs', 'area.md'), 'utf8')).toBe('---\ntitle: Area\nsummary: ""\nalwaysInclude: false\n---\n\n# Area\n');
-  });
+  }
+  // keeps an inline summary for a v2 tool call moved to blobs/, with the times v2 gave it
+  {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    const store = new DatabaseSync(join(v2, 'projects', 'p1', 'relay.db'));
+    // As v2's Timeline writes one: `callId`, `toolKind` and `state` under its own names, the full input and output kept.
+    const call = { callId: 'tc-1', title: 'Read big.ts', toolKind: 'read', state: 'completed', rawInput: { path: 'big.ts' }, rawOutput: 'y'.repeat(5000) };
+    store.prepare("INSERT INTO items VALUES ('coder', 'tool:tc-1', 'tn-build', 3, 2, 'tool_call', ?, 0, 1700, 1800)").run(JSON.stringify(call));
+    store.close();
+
+    await migrateV2ToV3(v2, join(root, 'v3'), NOW);
+
+    const project = open(join(root, 'v3', 'projects', 'p1', 'project.db'));
+    const row = project.prepare(`SELECT payload_json AS summary, updated_at AS updatedAt, size_bytes AS sizeBytes FROM items
+      JOIN item_blobs ON item_id = id WHERE item_key = 'tool:tc-1'`).get() as { summary: string; updatedAt: number; sizeBytes: number };
+    const backfilled = project.prepare('SELECT tool_call_summaries_backfilled AS done FROM project_settings').get();
+    project.close();
+    expect(backfilled).toEqual({ done: 1 }); // the engine's backfill has nothing left to do
+    expect({ ...row, summary: JSON.parse(row.summary) }).toEqual({
+      summary: { callId: 'tc-1', title: 'Read big.ts', toolKind: 'read', state: 'completed', rawOutput: 'y'.repeat(512) },
+      updatedAt: 1800, sizeBytes: JSON.stringify(call).length,
+    });
+  }
 });
 
-describe('open v2 releases', () => {
-  it('migrates an unshipped v2 release as pending, unversioned and "Not yet", keeping a released one verbatim', async () => {
+test('open v2 releases become pending and unversioned, and shipped ones stay verbatim', async () => {
+  // migrates an unshipped v2 release as pending, unversioned and "Not yet", keeping a released one verbatim
+  {
     const root = tempRoot();
     const v2 = writeV2Home(root);
     const store = new DatabaseSync(join(v2, 'projects', 'p1', 'relay.db'));
@@ -369,9 +451,9 @@ describe('open v2 releases', () => {
       { id: 'rel-2', state: 'pending', version: null, releasedAt: null, data: '{"runs":"","notYet":true,"notYetNote":"Migrated from v2"}' },
     ]);
     project.close();
-  });
-
-  it('Migration 014 heals legacy, non-semver and runless open releases through releases_open, scanning no table', () => {
+  }
+  // Migration 014 heals legacy, non-semver and runless open releases through releases_open, scanning no table
+  {
     const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 13));
     db.exec(`
       INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'One', 1, 1, 1), ('m2', 'Two', 2, 1, 1),
@@ -412,5 +494,193 @@ describe('open v2 releases', () => {
     expect(rows(db, 'SELECT id, outcome FROM step_dispatches ORDER BY id')).toEqual([{ id: 'd-live', outcome: null }, { id: 'd-side', outcome: 'interrupted' }]);
     expect(rows(db, 'PRAGMA foreign_key_check')).toEqual([]);
     db.close();
-  });
+  }
+});
+
+test('imports the v2 set-up without agents, chats or secrets, and a re-import drops what v2 dropped', () => {
+  // imports knowledge areas as Living Docs, check and recipes read-only, carrying no agents, chats or secrets
+  {
+    const { v2, v3 } = setupHome();
+    const before = snapshot(v2);
+    const report = importV2Setup({ v2Home: v2, v3Home: v3, projectId: 'p1', now: () => 5000 });
+
+    expect(snapshot(v2)).toEqual(before);
+    expect(existsSync(join(v3, 'rules.md'))).toBe(false);
+    const db = projectDb(v3);
+    expect(db.prepare(`SELECT ${CHECK}, release_target, release_by_itself FROM project_settings`).get())
+      .toEqual({ check_: RECIPE.test, release_target: '{"kind":"tag"}', release_by_itself: 0 });
+    const consents = consentsOf(db);
+    expect(db.prepare('SELECT workspace_setup_command AS command FROM project_settings').get()).toEqual({ command: WORKSPACE });
+    db.close();
+    expect(consents).toEqual({ 'import:v2': '5000', 'import:v2:merge_pull_requests': '5000', 'import:v2:release_by_itself': '5000', 'recipe:run': JSON.stringify(RUN) });
+
+    const docs = join(v3, 'projects', 'p1', 'records', 'docs');
+    expect(readdirSync(docs).sort()).toEqual(['checked.md', 'dated.md', 'foundation-register.md', 'layers.md', 'v3-architecture.md']);
+    expect(existsSync(join(v3, 'projects', 'p1', 'knowledge'))).toBe(false);
+    // The README's page text, then each topic file whole; `include` and `verified` are not carried, `everyone` is `alwaysInclude`.
+    expect(readFileSync(join(docs, 'v3-architecture.md'), 'utf8')).toBe(
+      '---\ntitle: v3-architecture\nsummary: "Relay v3\'s locked architecture."\nalwaysInclude: true\n---\n\n'
+      + '# v3-architecture\n\nRelay v3\'s locked architecture.\nverified: 0114675\n\n---\n\n# Architecture\n');
+
+    expect(existsSync(join(v3, 'agents')) || existsSync(join(v3, 'global.db')) || existsSync(join(v3, 'vapid.json'))).toBe(false);
+    expect(report.skipped).toEqual(expect.arrayContaining(['agents (standalone agents are retired)', 'vapid.json (a secret key)',
+      'push-subscriptions.json (secrets)', 'chats and runs (the preview starts its own)']));
+    expect(report.unmapped).toEqual(expect.arrayContaining(['settings.json plan.buildAtOnce', 'knowledge pack layers: diagram.png not carried (only top-level .md files are)']));
+    expect(report.copied).toEqual(expect.arrayContaining(['project check', 'release recipe', 'run recipe', 'build recipe', '5 Living Docs (from knowledge areas)']));
+  }
+  // reimport without a baseline keeps only the explicit check command from rules and removes dropped topics and recipes
+  {
+    const { v2, v3, records } = setupHome();
+    importV2Setup({ v2Home: v2, v3Home: v3, projectId: 'p1', now: () => 5000 });
+    rmSync(join(records, 'knowledge', 'foundation-register', 'notes.md'));
+    rmSync(join(records, 'run.json'));
+    const store = new DatabaseSync(join(v2, 'projects', 'p1', 'relay.db'));
+    store.exec("UPDATE baselines SET state = 'none'");
+    store.close();
+    const second = importV2Setup({ v2Home: v2, v3Home: v3, projectId: 'p1', now: () => 9000 });
+
+    expect(second.skipped).toContain('run recipe (v2 has none)');
+    const db = projectDb(v3);
+    expect(consentsOf(db)).toEqual({ 'import:v2': '9000', 'import:v2:merge_pull_requests': '9000', 'import:v2:release_by_itself': '9000' });
+    expect(db.prepare('SELECT workspace_setup_command AS command FROM project_settings').get()).toEqual({ command: null });
+    expect(Object.values(db.prepare('SELECT * FROM project_settings').get() ?? {})).not.toContain(RULES);
+    expect(db.prepare('SELECT cwd, command FROM project_checks').all()).toEqual([{ cwd: '.', command: 'npm run check' }]);
+    db.close();
+    const register = readFileSync(join(v3, 'projects', 'p1', 'records', 'docs', 'foundation-register.md'), 'utf8');
+    expect(register).toContain('# Register');
+    expect(register).not.toContain('# Notes');
+  }
+  // v2 flags opposite to the live ones import as an automatic release policy and direct delivery
+  {
+    const { v2, v3, records } = setupHome();
+    writeFileSync(join(records, 'settings.json'), JSON.stringify({ ...SETTINGS, 'release.byItself': true, 'merge.pullRequests': false }));
+    importV2Setup({ v2Home: v2, v3Home: v3, projectId: 'p1', now: () => 5000 });
+    const db = projectDb(v3);
+    expect(db.prepare('SELECT release_by_itself, release_policy, merge_pull_requests, delivery_mode FROM project_settings').get())
+      .toEqual({ release_by_itself: 1, release_policy: 'auto_on_milestone', merge_pull_requests: 0, delivery_mode: 'direct' });
+    db.close();
+  }
+});
+
+test('the full migration carries the set-up, and --setup-only fills only what v3 lacks, once', async () => {
+  // the full migration carries the v2 check, release recipe and settings, run and build recipes
+  {
+    const { v2, v3 } = setupHome();
+    const before = snapshot(v2);
+    const report = await migrateV2ToV3(v2, v3, () => 5000);
+
+    expect(snapshot(v2)).toEqual(before);
+    expect(existsSync(join(v3, 'rules.md'))).toBe(false);
+    const db = projectDb(v3);
+    expect(Object.values(db.prepare('SELECT * FROM project_settings').get() ?? {})).not.toContain(RULES);
+    expect(db.prepare(SETUP_ROW).get()).toEqual({ check_: RECIPE.test, release_target: '{"kind":"tag"}',
+      release_by_itself: 0, release_policy: 'manual', merge_pull_requests: 1, delivery_mode: 'pull_request' });
+    expect(consentsOf(db)).toEqual({ 'import:v2': '5000', 'import:v2:merge_pull_requests': '5000', 'import:v2:release_by_itself': '5000', push: 'no', 'recipe:run': JSON.stringify(RUN) });
+    db.close();
+    // The set-up's own v2 tables are read, not reported as left behind; settings v3 does not carry are named.
+    expect(report.projects[0]?.notCarried).not.toEqual(expect.arrayContaining(['baselines']));
+    expect(report.projects[0]?.notCarried).not.toEqual(expect.arrayContaining(['project_state']));
+    expect(report.anomalies).toContain('project p1 set-up: settings.json plan.buildAtOnce not carried');
+  }
+  // --setup-only fills only what the v3 home lacks, keeps what was edited in v3, and changes nothing when run again
+  {
+    const { v2, v3 } = setupHome();
+    await migrateV2ToV3(v2, v3, () => 5000);
+    // A v3 home migrated before the set-up was carried, then edited in v3: its check and run recipe are the owner's.
+    writeFileSync(join(v3, 'rules.md'), '# Edited in v3\n');
+    const edit = new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'));
+    edit.exec(`UPDATE project_settings SET release_target = NULL, release_by_itself = 0,
+    release_policy = 'manual', merge_pull_requests = 0, delivery_mode = 'direct'; INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'npm test');
+    UPDATE project_settings SET workspace_setup_command = NULL;
+    DELETE FROM standing_consents WHERE key IN ('import:v2') OR key LIKE 'import:v2:%';
+    UPDATE standing_consents SET value = '{"start":"edited"}' WHERE key = 'recipe:run';`);
+    edit.close();
+    const before = snapshot(v2);
+
+    const first = backfillV2Setup(v2, v3, () => 7000);
+
+    expect(snapshot(v2)).toEqual(before);
+    expect(readFileSync(join(v3, 'rules.md'), 'utf8')).toBe('# Edited in v3\n');
+    expect(first.projects['p1']?.copied).toEqual(expect.arrayContaining(['release recipe', 'merge pull requests', 'build recipe']));
+    expect(first.projects['p1']?.skipped).toEqual(expect.arrayContaining(['project check (v3 already has it)', 'run recipe (v3 already has it)']));
+    const read = (): { settings: unknown; consents: Record<string, unknown> } => {
+      const db = projectDb(v3);
+      try {
+        return { settings: db.prepare(SETUP_ROW).get(), consents: consentsOf(db) };
+      } finally {
+        db.close();
+      }
+    };
+    const filled = read();
+    expect(filled.settings).toEqual({ check_: 'npm test', release_target: '{"kind":"tag"}', release_by_itself: 0, release_policy: 'manual',
+      merge_pull_requests: 1, delivery_mode: 'pull_request' });
+    expect(filled.consents).toEqual({ 'import:v2': '7000', 'import:v2:merge_pull_requests': '7000', 'import:v2:release_by_itself': '7000', push: 'no', 'recipe:run': '{"start":"edited"}' });
+
+    // Once imported, a flag turned off in v3 stays off; every field is held, so a second run changes nothing but the stamp.
+    const off = new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'));
+    off.exec("UPDATE project_settings SET merge_pull_requests = 0, delivery_mode = 'direct'");
+    off.close();
+    backfillV2Setup(v2, v3, () => 9000);
+    expect(read()).toEqual({ settings: { ...filled.settings as object, merge_pull_requests: 0, delivery_mode: 'direct' }, consents: { ...filled.consents, 'import:v2': '9000' } });
+  }
+  // --setup-only backfills merge pull requests into a home an older import already stamped (import:v2 kept)
+  {
+    const { v2, v3 } = setupHome();
+    await migrateV2ToV3(v2, v3, () => 5000);
+    const edit = new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'));
+    edit.exec(`UPDATE project_settings SET merge_pull_requests = 0, delivery_mode = 'direct'; DELETE FROM standing_consents WHERE key LIKE 'import:v2:%';`);
+    edit.close();
+
+    const report = backfillV2Setup(v2, v3, () => 7000);
+
+    expect(report.projects['p1']?.copied).toContain('merge pull requests');
+    const db = projectDb(v3);
+    try {
+      expect(db.prepare('SELECT merge_pull_requests, delivery_mode FROM project_settings').get())
+        .toEqual({ merge_pull_requests: 1, delivery_mode: 'pull_request' });
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test('the shipped program reads its arguments, migrates, backfills set-up and refuses a bad home with nothing written', async () => {
+  // arguments
+  {
+    for (const argv of [[], ['only-one'], ['a', 'b', 'c'], ['--setup-only', 'only-one'], ['--nope', 'a', 'b'], ['a', '--nope']]) {
+      expect(parseMigratorArgs(argv)).toBeNull();
+    }
+    expect(parseMigratorArgs(['a', 'b'])).toEqual({ setupOnly: false, v2Home: 'a', v3Home: 'b' });
+    expect(parseMigratorArgs(['--setup-only', 'a', 'b'])).toEqual({ setupOnly: true, v2Home: 'a', v3Home: 'b' });
+  }
+  // the built program
+  {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    const v3 = join(root, 'v3');
+    const usage = run('only-one');
+    expect(usage.status).toBe(2);
+    expect(usage.stderr).toMatch(/^usage: relay-migrate-v2-to-v3 /);
+
+    let before = snapshot(v2);
+    const migrated = run(v2, v3);
+    expect(migrated.status).toBe(0);
+    expect((JSON.parse(migrated.stdout) as MigrationReport).projects.map((project) => project.id)).toEqual(['p1']);
+    expect(snapshot(v2)).toEqual(before);
+
+    writeFileSync(join(v2, 'rules.md'), '# House rules\n');
+    before = snapshot(v2);
+    const backfilled = run('--setup-only', v2, v3);
+    expect(backfilled.status).toBe(0);
+    expect(JSON.parse(backfilled.stdout)).toEqual({ projects: { p1: expect.any(Object) } });
+    expect(existsSync(join(v3, 'rules.md'))).toBe(false);
+    expect(snapshot(v2)).toEqual(before);
+
+    const refused = run(join(root, 'typo'), join(root, 'a'));
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toMatch(/is not a folder/);
+    expect(refused.stdout).toBe('');
+    expect(existsSync(join(root, 'a'))).toBe(false);
+    expect(run('--setup-only', v2, join(root, 'nowhere')).stderr).toMatch(/is not a v3 home/);
+  }
 });
