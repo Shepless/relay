@@ -2,7 +2,7 @@
 import { chatCardActions } from './chat-card-fixture';
 import { pageRoot, unmountPages } from '../transport/fake-wire';
 import { act } from 'react';
-import { afterEach, expect, test, vi, describe } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, test, vi, describe } from 'vitest';
 import { TooltipProvider } from '../ui/tooltip';
 import type { AbTestActions } from './AbTestCard';
 import type { ChatItem } from './chat-exchanges';
@@ -156,8 +156,15 @@ test('a mixed comparison keeps the failed challenger’s details beside its tria
 });
 
 describe('AbTestPickerCard', () => {
-  Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); // the picker's popover measures its anchor
+  const scrollIntoView = Element.prototype.scrollIntoView;
+  beforeAll(() => {
+    Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); // the picker's popover measures its anchor
+  });
+  afterAll(() => {
+    Element.prototype.scrollIntoView = scrollIntoView;
+    vi.unstubAllGlobals();
+  });
 
   afterEach(unmountPages);
   const PROVIDERS: readonly Provider[] = [

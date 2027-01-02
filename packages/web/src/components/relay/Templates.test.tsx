@@ -480,6 +480,37 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
     expect(overlay().style.transition).toBe('');
     expect(overlay().style.animation).toBe('');
 
+    // Drag past 50% (200px of 400px) slides to full height, then dismisses once the close finishes
+    act(() => {
+      dispatchPointer(handle(), 'pointerdown', 100);
+      vi.advanceTimersByTime(500);
+      dispatchPointer(handle(), 'pointermove', 300);
+    });
+    expect(overlay().style.opacity).toBe('0.5');
+    act(() => {
+      dispatchPointer(handle(), 'pointerup', 300);
+    });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(content().style.transform).toBe('translate3d(0, 400px, 0)');
+    expect(overlay().style.opacity).toBe('0');
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    expect(content().style.animation).toBe('none');
+    expect(overlay().style.animation).toBe('none');
+    onOpenChange.mockClear();
+
+    // The controlled parent kept `open`, so the next frame restores animations and springs the sheet and scrim back
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(content().style.animation).toBe('');
+    expect(overlay().style.animation).toBe('');
+    expect(content().style.transform).toBe('translate3d(0, 0, 0)');
+    expect(overlay().style.opacity).toBe('1');
+
     // Fast short flick under 50% (30px in 20ms) snaps back on bottom sheets
     act(() => {
       dispatchPointer(handle(), 'pointerdown', 100);
