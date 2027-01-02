@@ -182,10 +182,14 @@ const stepSession = (summary: string): string => 's.id AS sessionId, coalesce(s.
   // Only the compact parts of `$.handoff`: its inline text and blob are read by `pipeline.dispatchHandoff`, never by a list.
   + "json_extract(d.config_json, '$.handoff.kind') AS handoffKind, json_extract(d.config_json, '$.handoff.tokens') AS handoffTokens, "
   + "json_extract(d.config_json, '$.handoff.preview') AS handoffPreview, json_extract(d.config_json, '$.handoff.fromStep') AS handoffFrom";
-/** The latest attempt at each step of one run, in the order the steps first ran: each a seek on the unique `(run_id, step_name, attempt)` key. */
+/** Another lane of `lane`'s review round that carries the round's merged ruling, through the run's dispatch key. */
+const mergedSibling = (lane: string): string => `FROM step_dispatches AS ruling
+    WHERE ruling.run_id = ${lane}.run_id AND ruling.step_name = ${lane}.step_name AND ruling.id <> ${lane}.id
+      AND json_extract(ruling.config_json, '$.round') = json_extract(${lane}.config_json, '$.round') AND json_extract(ruling.config_json, '$.merged') = 1`;
+/** The latest attempt at each step of one run, a parallel review telling its round's merged ruling, in the order the steps first ran: each a seek on the unique `(run_id, step_name, attempt)` key. */
 const STEPS = `SELECT d.id AS dispatchId, d.step_name AS name, d.step_type AS type, ${statusSql('d.')} AS status,
     ${trackVerdict('d.run_id', 'd.step_name', "json_extract(d.config_json, '$.round')", 'd.verdict')} AS verdict,
-    CASE WHEN d.ended_at IS NOT NULL THEN max(0, d.ended_at - d.created_at) END AS durationMs, ${stepSession('d.summary')}
+    CASE WHEN d.ended_at IS NOT NULL THEN max(0, d.ended_at - d.created_at) END AS durationMs, ${stepSession(`coalesce((SELECT ruling.summary ${mergedSibling('d')} LIMIT 1), d.summary)`)}
   FROM step_dispatches AS d
   LEFT JOIN sessions AS s ON s.id = (SELECT id FROM sessions WHERE dispatch_id = d.id ORDER BY created_at DESC, id DESC LIMIT 1)
   WHERE (d.run_id = ?1 AND d.attempt = (SELECT max(attempt) FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name))
@@ -218,14 +222,16 @@ const TESTS_SELECT = `SELECT c.id * 2 AS id, c.id AS checkRunId, a.check_key AS 
 /** The slice's newest check runs (`check_runs_slice`), and the ones of it named by id. */
 const TESTS = `${TESTS_SELECT} WHERE c.slice_id = ? ORDER BY c.id DESC LIMIT ${EVIDENCE_PAGE}`;
 const TESTS_NAMED = `${TESTS_SELECT} WHERE c.slice_id = ? AND c.id IN (SELECT value FROM json_each(?)) ORDER BY c.id DESC`;
-/** The slice's newest finished or ruled reviews, through `runs_slice` and the dispatch key; odd ids, never colliding with check runs' even ones. */
+/** The slice's newest finished or ruled reviews (a merged round counts once, as its ruling), through `runs_slice` and the dispatch key; odd ids, never colliding with check runs' even ones. */
 const REVIEWS = `SELECT d.rowid * 2 + 1 AS id, d.verdict, d.outcome, d.step_name AS step, d.summary, d.findings_json AS findings,
     json_extract(d.config_json, '$.lookClosely') AS looks, coalesce(d.ended_at, d.updated_at) AS at, d.run_id AS runId
   FROM runs AS r JOIN step_dispatches AS d ON d.run_id = r.id
   WHERE r.slice_id = ? AND d.step_type = 'review' AND (d.ended_at IS NOT NULL OR d.verdict IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 ${mergedSibling('d')})
   ORDER BY at DESC, d.rowid DESC LIMIT ${EVIDENCE_PAGE}`;
-/** The run's latest review verdict (`d`), through the run's dispatch key. */
-const LATEST_VERDICT = 'FROM step_dispatches AS v WHERE v.run_id = r.id AND v.verdict IS NOT NULL ORDER BY v.created_at DESC, v.rowid DESC LIMIT 1';
+/** The run's latest review verdict (`v`), a merged round's being its ruling, through the run's dispatch key. */
+const LATEST_VERDICT = `FROM step_dispatches AS v WHERE v.run_id = r.id AND v.verdict IS NOT NULL
+      AND NOT EXISTS (SELECT 1 ${mergedSibling('v')}) ORDER BY v.created_at DESC, v.rowid DESC LIMIT 1`;
 /** The slice's newest runs (`runs_slice`), each with the checks ruled met while it ran (`acceptance_checks_slice`), its latest review
  * verdict and summary, and the newest commit its steps left. */
 const REVISIONS = `SELECT r.id, r.created_at AS at,

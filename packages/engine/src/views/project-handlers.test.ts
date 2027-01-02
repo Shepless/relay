@@ -684,13 +684,19 @@ test('pipeline.runs tells each parallel lane its own ruling, summary and status,
   engine.conn.db.exec(`${SEED}
     DELETE FROM step_dispatches WHERE step_name = 'review';
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, workflow_slug, workflow_kind, state, outcome, verdict, summary, config_json, created_at, updated_at, ended_at) VALUES
-      ('l1', '${RUN}', 'review', 'review', 1, 'feature', 'delivery', 'ended', 'succeeded', 'changes_needed', 'Fix it.\n\nApproved.', '{"round":"x","lane":0,"own":{"summary":"Fix it."}}', 30, 31, 31),
+      ('l1', '${RUN}', 'review', 'review', 1, 'feature', 'delivery', 'ended', 'succeeded', 'changes_needed', 'Fix it.\n\nApproved.', '{"round":"x","lane":0,"merged":1,"own":{"summary":"Fix it."}}', 30, 31, 31),
       ('l2', '${RUN}', 'review', 'review', 2, 'feature', 'delivery', 'ended', 'succeeded', 'approve', 'Approved.', '{"round":"x","lane":1}', 30, 31, 31);`);
   const { runs } = await rpc(engine, 'pipeline.runs', { scope: 'one', runId: RUN as never });
   expect(runs[0]?.steps?.filter((step) => step.name === 'review').map(({ status, verdict, summary, round, lane, laneCount }) => [status, verdict, summary, round, lane, laneCount])).toEqual([
     ['failed', 'changes_needed', 'Fix it.', 1, 1, 2],
     ['succeeded', 'approve', 'Approved.', 1, 2, 2],
   ]);
+  // The slice itself tells the round's one merged ruling, though the approving lane has the higher attempt and the same times.
+  const slice = await rpc(engine, 'pipeline.slice', { sliceId: SLICE });
+  expect(slice.revisions[0]).toMatchObject({ outcome: 'changes', outcomeText: 'Fix it.\n\nApproved.' });
+  expect(slice.evidence.filter((item) => item.kind === 'review').map((item) => item.text)).toEqual(['review: changes\nFix it.\n\nApproved.']);
+  expect(slice.evidence[0]?.kind).toBe('review');
+  expect(slice.steps.find((step) => step.name === 'review')).toMatchObject({ status: 'failed', summary: 'Fix it.\n\nApproved.' });
 });
 
 test('the slice and releases views read within a fixed number of indexed statements', async () => {
