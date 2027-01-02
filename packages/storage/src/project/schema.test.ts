@@ -929,10 +929,10 @@ test('hot lookups use their index with no table scan, every foreign key is index
 });
 
 /** The engine's chat list (first page and older pages, as `LIST_ALL` reads them) and a run's latest judged dispatch. */
-const SORTED_READS: readonly (readonly [sql: string, args: readonly (string | number)[], index: string])[] = [
-  ['SELECT id FROM sessions INDEXED BY sessions_top_updated WHERE parent_session_id IS NULL AND dispatch_id IS NULL ORDER BY updated_at DESC LIMIT ?', [50], 'sessions_top_updated'],
-  ['SELECT id FROM sessions INDEXED BY sessions_top_updated WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND updated_at < ? ORDER BY updated_at DESC LIMIT ?', [1000, 50], 'sessions_top_updated'],
-  ["SELECT step_name FROM step_dispatches WHERE run_id = ? AND verdict IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1", ['run7'], 'step_dispatches_run_created'],
+const SORTED_READS: readonly (readonly [sql: string, index: string])[] = [
+  ['SELECT id FROM sessions INDEXED BY sessions_top_updated WHERE parent_session_id IS NULL AND dispatch_id IS NULL ORDER BY updated_at DESC LIMIT ?', 'sessions_top_updated'],
+  ['SELECT id FROM sessions INDEXED BY sessions_top_updated WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND updated_at < ? ORDER BY updated_at DESC LIMIT ?', 'sessions_top_updated'],
+  ["SELECT step_name FROM step_dispatches WHERE run_id = ? AND verdict IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1", 'step_dispatches_run_created'],
 ];
 
 test('the chat list and a run\'s dispatches read their index in order, with no scan or sort, among thousands of rows', () => {
@@ -948,7 +948,7 @@ test('the chat list and a run\'s dispatches read their index in order, with no s
       SELECT 'x' || i, 'Coder', 'codex', CASE WHEN i % 20 = 0 THEN NULL ELSE 'sd' || i END, 'done', i, i FROM n;
     ANALYZE;`);
 
-  for (const [sql, args, index] of SORTED_READS) {
+  for (const [sql, index] of SORTED_READS) {
     const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail).join('\n');
     // A first page walks the partial index whole (SCAN … USING INDEX); every other read seeks it (SEARCH).
     expect(plan, sql).toMatch(new RegExp(`^(SEARCH|SCAN) \\w+ USING (COVERING )?INDEX ${index}\\b`));
