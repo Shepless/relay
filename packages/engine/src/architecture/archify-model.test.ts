@@ -15,16 +15,16 @@ type Update = Readonly<Record<string, unknown>>;
 const said = (sessionUpdate: string, text: string): Update => ({ sessionUpdate, content: { type: 'text', text } });
 
 /** An Architecture model over a runner in memory that answers its one prompt with `updates`, then ends it with `stopReason`. */
-function model(updates: readonly Update[], stopReason = 'end_turn', onPrompt: () => void = () => undefined) {
+function model(updates: readonly Update[], stopReason = 'end_turn', onRequest: (method: string) => void = () => undefined) {
   const engine = testEngine();
   made.push(engine);
   const spawn: SpawnRunner = () => {
     const runner = mockRunner(7100, {
       notification: () => undefined,
       request: async (method) => {
+        onRequest(method);
         if (method === 'session/new') return { sessionId: 'arch-thread', configOptions: [{ id: 'model', category: 'model' }] };
         if (method !== 'session/prompt') return {};
-        onPrompt();
         for (const update of updates) runner.peer.notify('session/update', { sessionId: 'arch-thread', update });
         return { stopReason, usage: { inputTokens: 9, outputTokens: 4 } };
       },
@@ -53,14 +53,15 @@ test.each([
 
 const SESSIONS = "SELECT parent_session_id AS parent, state, ended_at IS NOT NULL AS ended FROM sessions WHERE agent_name = 'Architecture'";
 
-test('arch-cleans-temp-sessions: a background turn is never listed as a chat, while it runs or after', async () => {
+test('arch-cleans-temp-sessions: a background turn is never listed as a chat, while it starts, runs or after', async () => {
   const during: unknown[] = [];
-  const { call, conn, blobs } = model([said('agent_message_chunk', 'ok')], 'end_turn', () => {
-    during.push(conn.prepare(SESSIONS).all(), chats());
+  const { call, conn, blobs } = model([said('agent_message_chunk', 'ok')], 'end_turn', (method) => {
+    if (method === 'session/new' || method === 'session/prompt') during.push(conn.prepare(SESSIONS).all(), chats());
   });
   const chats = () => new ChatReads(conn, (hash) => blobs.read(hash)).list({ includeDone: true, archived: 'all' }).chats;
   await expect(call('Summarize')).resolves.toEqual({ ok: true, text: 'ok' });
-  expect(during).toEqual([[{ parent: BACKGROUND_OWNER, state: 'open', ended: 0 }], []]);
+  const hidden = [[{ parent: BACKGROUND_OWNER, state: 'open', ended: 0 }], []];
+  expect(during).toEqual([...hidden, ...hidden]);
   expect(conn.prepare(SESSIONS).all()).toEqual([{ parent: BACKGROUND_OWNER, state: 'closed', ended: 1 }]);
   expect(chats()).toEqual([]);
 });

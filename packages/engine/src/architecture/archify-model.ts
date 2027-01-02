@@ -25,8 +25,7 @@ const ARCHITECTURE_MAX_PROMPT_BYTES = 256 * 1024;
 const READ_REPLY = `SELECT id, kind FROM items WHERE session_id = ?
   AND kind IN ('assistant_message', 'agent_message_chunk', 'agent_message') ORDER BY ordinal`;
 const AGENT_NAME = 'Architecture';
-const ADD_SESSION = `INSERT INTO sessions (id, agent_name, runner_kind, parent_session_id, state, created_at, updated_at)
-  VALUES (?, ?, ?, ?, 'open', ?, ?)`;
+const OWN_SESSION = 'UPDATE sessions SET parent_session_id = ?, updated_at = ? WHERE id = ?';
 const SESSION_BLOBS = `SELECT DISTINCT b.hash AS hash FROM items AS i JOIN item_blobs AS b ON b.item_id = i.id
   WHERE i.session_id = ?`;
 const DELETE_SESSION_ITEMS = 'DELETE FROM items WHERE session_id = ?';
@@ -83,13 +82,13 @@ function readAssistantReply(options: EngineExplainModelOptions, sessionId: strin
 }
 
 /**
- * Opens the temporary session under the background owner before its runner starts: it is never listed as a chat, and an
- * engine that stops mid-turn closes it on the next start, as it does every session with a parent.
+ * Puts the temporary session, as `AcpSession` recorded it, under the background owner: it is never listed as a chat, and
+ * an engine that stops mid-turn closes it on the next start, as it does every session with a parent.
  */
-function openSession(options: EngineExplainModelOptions, sessionId: string, runner: string, at: number): void {
+function ownSession(options: EngineExplainModelOptions, sessionId: string, at: number): void {
   options.conn.transaction(() => {
     ensureBackgroundOwner(options.conn, at);
-    options.conn.prepare(ADD_SESSION).run(sessionId, AGENT_NAME, runner, BACKGROUND_OWNER, at, at);
+    options.conn.prepare(OWN_SESSION).run(BACKGROUND_OWNER, at, sessionId);
     options.conn.changed('sessions', sessionId);
   });
 }
@@ -119,8 +118,7 @@ async function runSinglePrompt(
   const combined = AbortSignal.any([signal, toolAbort.signal]);
 
   try {
-    openSession(options, sessionId, resolved.route.runner, now());
-    const session = await AcpSession.start({
+    const starting = AcpSession.start({
       conn: options.conn,
       blobs: options.blobs,
       spawn: options.spawn ?? spawnRunner,
@@ -140,6 +138,9 @@ async function runSinglePrompt(
       ...(options.onTurnUsage ? { onTurnUsage: options.onTurnUsage } : {}),
       ...(options.onAuthFailed ? { onAuthFailed: options.onAuthFailed } : {}),
     }, combined);
+    // `start` records the session before it first waits, so it is owned before anything else can read it.
+    ownSession(options, sessionId, now());
+    const session = await starting;
 
     return await whileSession(session, combined, async () => {
       const reply = await session.prompt(prompt, 'system');
