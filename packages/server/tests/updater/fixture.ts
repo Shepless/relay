@@ -1,6 +1,6 @@
 // Test-only: never imported by a program. A scripted Docker, a fake clock, a config, and a Relay home with real
 // SQLite databases, blobs and records, so the updater's tests run without Docker, sleeps or network.
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -101,8 +101,10 @@ function seedDatabase(path: string): void {
   db.close();
 }
 
-/** A Relay home: `global.db` and projects `p-a`, `p-b`, each with a `project.db`, a blob, a record and an upload. */
-export function relayHome(): string {
+let seed: string | undefined;
+
+/** The home every test starts from, built once: its databases are closed, so a plain copy of the folder is whole. */
+function seedHome(): string {
   const home = join(scratch(), 'home');
   mkdirSync(home, { mode: 0o700 });
   seedDatabase(join(home, 'global.db'));
@@ -114,5 +116,13 @@ export function relayHome(): string {
     writeFileSync(join(dir, 'records', 'roadmap.md'), `# ${id}`);
     writeFileSync(join(dir, 'uploads', 'big.bin'), 'not backed up');
   }
+  return home;
+}
+
+/** A writable Relay home: `global.db` and projects `p-a`, `p-b`, each with a `project.db`, a blob, a record and an upload. */
+export function relayHome(): string {
+  seed ??= seedHome();
+  const home = join(scratch(), 'home');
+  cpSync(seed, home, { recursive: true });
   return home;
 }
