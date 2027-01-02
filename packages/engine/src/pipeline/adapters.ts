@@ -460,6 +460,15 @@ function agentLease(
   return markingWait(conn, dispatchId, 'agent_slot', (work, signal) => withLease(leases, 'agent', runId, work, signal, { remote: remoteTool ?? false, need }));
 }
 
+/** The files `diff` lists and the `checks` they call for: every check when there is no diff to narrow them by. */
+async function checksForDiff(
+  checks: readonly ProjectCheck[], diff: ChangedFiles | undefined,
+): Promise<{ changed: readonly string[] | undefined; selected: readonly ProjectCheck[] }> {
+  if (!diff) return { changed: undefined, selected: checks };
+  const changed = await diff();
+  return { changed, selected: checks.length > 1 ? selectChecksForDiff(checks, changed).selected : checks };
+}
+
 /**
  * Runs the project's checks the step (or `scope`) names, all of them when it names none, in `cwd` (or fast-passes a docs-only slice `docsFastCheck` accepts) under one `test` lease; beats `heartbeat` at most
  * every `HEARTBEAT_EVERY_MS`. With a `record`, the runs are kept as the slice's evidence and held to its step's limits, and a change
@@ -476,8 +485,7 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   const fast = docsFastCheck(deps, record, docs, startedAt);
   if (fast) return fast;
   if (checks.length === 0) return { passed: true, summary: 'No project check is set' };
-  const changed = diff ? await diff() : undefined;
-  const selected = diff && checks.length > 1 ? selectChecksForDiff(checks, changed).selected : checks;
+  const { changed, selected } = await checksForDiff(checks, diff);
   const lease = (remote: boolean): Leased => {
     const testLease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased, { remote, need });
     return record ? markingWait(deps.conn, record.dispatchId, 'test_slot', testLease) : testLease;
@@ -652,13 +660,17 @@ function recordChecks(
       conn.prepare(COMMAND_EVIDENCE).run(JSON.stringify({ outcome, keys }), record.dispatchId);
       conn.changed('step_dispatches', record.dispatchId);
     }
-    if (outcome !== 'passed' || record.batchPaths || record.partial) return;
-    const proved = conn.prepare(MEET_TESTS).all(record.step.step_name, now(), record.sliceId) as { id: number }[];
-    const met = [...proved.map(({ id }) => id), ...(docs ? ruleDocsProofs(deps, record, docs) : [])];
-    for (const id of met) conn.changed('acceptance_checks', id);
-    if (met.length > 0) conn.changed('slices', record.sliceId); // the plan view reads a slice's checks through it
+    if (outcome === 'passed' && !record.batchPaths && !record.partial) meetProvedChecks(deps, record, docs);
   });
   evaluateCheckHealth(conn, blobs, now());
+}
+
+/** Marks met the slice's acceptance checks a full pass proves; called inside the transaction that records the pass. */
+function meetProvedChecks({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, record: CheckRecord, docs: readonly string[] | null): void {
+  const proved = conn.prepare(MEET_TESTS).all(record.step.step_name, now(), record.sliceId) as { id: number }[];
+  const met = [...proved.map(({ id }) => id), ...(docs ? ruleDocsProofs({ conn, now }, record, docs) : [])];
+  for (const id of met) conn.changed('acceptance_checks', id);
+  if (met.length > 0) conn.changed('slices', record.sliceId); // the plan view reads a slice's checks through it
 }
 
 interface StepSource {
