@@ -1,7 +1,8 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { threadId } from 'node:worker_threads';
 import { type Migration, migrate } from '../migrations/runner';
 import { openConnection } from './connection';
@@ -52,30 +53,23 @@ function templateFor(migrations: readonly Migration[]): string {
   return file;
 }
 
-/** Rebuilds the schema and seeded rows of the database file `template` in the empty database `db`. */
-function cloneInto(db: Conn['db'], template: string): void {
-  db.prepare('ATTACH DATABASE ? AS template').run(template);
-  const kinds = new Map(
-    (db.prepare('PRAGMA template.table_list').all() as { name: string; type: string }[]).map((t) => [t.name, t.type]),
-  );
-  // Tables first and triggers last, so no trigger fires on a copied row.
-  const objects = db.prepare(`SELECT type, name, sql FROM template.sqlite_schema WHERE sql IS NOT NULL
-    ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'trigger' THEN 2 ELSE 1 END, rowid`).all() as { type: string; name: string; sql: string }[];
-  db.exec('PRAGMA foreign_keys = OFF; BEGIN');
-  for (const { type, name, sql } of objects) {
-    // SQLite makes its own tables, and a virtual table's shadow tables, as their owners are created.
-    if (name.startsWith('sqlite_') || kinds.get(name) === 'shadow') continue;
-    db.exec(sql);
-    if (type !== 'table' || kinds.get(name) !== 'table') continue;
-    // Stored columns only: SQLite computes generated ones itself and refuses values for them.
-    const columns = (db.prepare(`SELECT name FROM pragma_table_xinfo(?, 'template') WHERE hidden = 0`).all(name) as { name: string }[])
-      .map((column) => `"${column.name}"`).join(', ');
-    db.exec(`INSERT INTO main."${name}" (${columns}) SELECT ${columns} FROM template."${name}"`);
+/** Opens a new in-memory database holding a copy of the database file `template`. */
+function openMemoryCopy(template: string): Conn {
+  // A named in-memory database, which SQLite drops with its last connection. The name is unique, so nothing else opens it.
+  // Not `vfs=memdb`: that connection's own `VACUUM INTO` a file would write to memory too.
+  const copy = `file:${randomUUID()}?mode=memory&cache=shared`;
+  const keep = new DatabaseSync(copy);
+  try {
+    const source = new DatabaseSync(template, { readOnly: true });
+    try {
+      source.prepare('VACUUM INTO ?').run(copy);
+    } finally {
+      source.close();
+    }
+    return openConnection(copy);
+  } finally {
+    keep.close();
   }
-  if (kinds.has('sqlite_sequence')) {
-    db.exec('DELETE FROM main.sqlite_sequence; INSERT INTO main.sqlite_sequence SELECT * FROM template.sqlite_sequence');
-  }
-  db.exec('COMMIT; PRAGMA foreign_keys = ON; DETACH DATABASE template');
 }
 
 /**
@@ -89,9 +83,8 @@ export function openFromTemplate(path: string, migrations: readonly Migration[],
   if (!enabled() || (!memory && (existsSync(path) || !existsSync(dirname(path))))) return null;
   const template = templateFor(migrations);
   if (!memory) copyFileSync(template, path);
-  const conn = openConnection(path);
+  const conn = memory ? openMemoryCopy(template) : openConnection(path);
   try {
-    if (memory) cloneInto(conn.db, template);
     if (now !== Date.now) {
       conn.transaction(() => {
         const update = conn.prepare('UPDATE schema_migrations SET applied_at = ? WHERE version = ?');
