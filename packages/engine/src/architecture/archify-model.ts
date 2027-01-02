@@ -6,8 +6,9 @@ import { makeSessionDir, sessionRuntimeRoot } from '../acp/runtime-dir';
 import { AcpSession, whileSession, type AcpSessionOptions } from '../acp/session';
 import { runnerLaunch, secretEnvFor, spawnRunner } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
+import { isAccountError } from '../execution/agent-launch';
 import { architectureRoute, overrideProblem } from '../routing/router';
-import { messageOf } from '../views/chat-items';
+import { payloadOf } from '../views/chat-items';
 
 type ExplainModelFailureReason = 'no_model' | 'over_quota' | 'prompt_too_large' | 'timeout' | 'aborted' | 'error';
 
@@ -19,8 +20,11 @@ export type ExplainModelCall = (prompt: string, signal?: AbortSignal) => Promise
 
 const EXPLAIN_TIMEOUT_MS = 120_000;
 const ARCHITECTURE_MAX_PROMPT_BYTES = 256 * 1024;
-const READ_REPLY = "SELECT id FROM items WHERE session_id = ? AND kind = 'assistant_message' ORDER BY ordinal";
+const READ_REPLY = `SELECT id, kind FROM items WHERE session_id = ?
+  AND kind IN ('assistant_message', 'agent_message_chunk', 'agent_message') ORDER BY ordinal`;
 const DELETE_SESSION_ITEMS = 'DELETE FROM items WHERE session_id = ?';
+// Closed rather than deleted: deleting the row would take its turns, and their token usage, with it.
+const CLOSE_SESSION = "UPDATE sessions SET state = 'closed', updated_at = ?1, ended_at = coalesce(ended_at, ?1) WHERE id = ?2";
 
 export interface EngineExplainModelOptions
   extends Pick<AcpSessionOptions, 'conn' | 'blobs' | 'onTurnUsage' | 'onAuthFailed' | 'now'> {
@@ -57,11 +61,26 @@ function resolveExplainLaunch(options: EngineExplainModelOptions, now: number): 
   };
 }
 
-function readAssistantReply(options: EngineExplainModelOptions, sessionId: string, inlineAnswer?: string): string {
-  if (inlineAnswer?.trim()) return inlineAnswer;
+/** Joins streamed chunks; a complete message replaces what came before it (as `IsolatedAnswer` does). */
+function readAssistantReply(options: EngineExplainModelOptions, sessionId: string): string {
   const payloads = new ItemPayloads(options.conn, options.blobs);
-  const rows = options.conn.prepare(READ_REPLY).all(sessionId) as { id: number }[];
-  return rows.map((row) => messageOf(payloads.read(row.id)).text).join('').trim();
+  const rows = options.conn.prepare(READ_REPLY).all(sessionId) as { id: number; kind: string }[];
+  let reply = '';
+  for (const { id, kind } of rows) {
+    const payload = payloadOf(payloads.read(id));
+    const value = (payload.content as { text?: unknown } | undefined)?.text ?? payload.text;
+    if (typeof value !== 'string') continue;
+    reply = kind === 'agent_message_chunk' ? reply + value : value;
+  }
+  return reply.trim();
+}
+
+/** Drops the temporary transcript so background turns never bloat project.db, and closes the session. */
+function discardSession(options: EngineExplainModelOptions, sessionId: string, at: number): void {
+  options.conn.transaction(() => {
+    options.conn.prepare(DELETE_SESSION_ITEMS).run(sessionId);
+    if (Number(options.conn.prepare(CLOSE_SESSION).run(at, sessionId).changes) > 0) options.conn.changed('sessions', sessionId);
+  });
 }
 
 async function runSinglePrompt(
@@ -105,13 +124,12 @@ async function runSinglePrompt(
         const reason: ExplainModelFailureReason = reply.accountRefused ? 'over_quota' : combined.aborted ? 'aborted' : 'error';
         return { ok: false as const, reason, message: reply.stopReason ?? 'The AI runner failed to finish the turn.' };
       }
-      const text = readAssistantReply(options, sessionId, reply.answer);
+      const text = readAssistantReply(options, sessionId);
       if (!text) return { ok: false as const, reason: 'error', message: 'The AI runner returned an empty reply.' };
       return { ok: true as const, text };
     });
   } finally {
-    // Discard temporary transcript items so background architecture turns never bloat project.db or Agents UI.
-    options.conn.prepare(DELETE_SESSION_ITEMS).run(sessionId);
+    discardSession(options, sessionId, now());
     rmSync(cwd, { recursive: true, force: true });
   }
 }
@@ -120,7 +138,7 @@ function classifyError(error: unknown, outerSignal: AbortSignal | undefined, tim
   if (outerSignal?.aborted) return { ok: false, reason: 'aborted', message: 'Architecture AI request was cancelled.' };
   if (timedOut) return { ok: false, reason: 'timeout', message: 'Architecture AI request timed out.' };
   const msg = error instanceof Error ? error.message : String(error);
-  return { ok: false, reason: 'error', message: msg.slice(0, 320) || 'Architecture AI request failed.' };
+  return { ok: false, reason: isAccountError(error) ? 'over_quota' : 'error', message: msg.slice(0, 320) || 'Architecture AI request failed.' };
 }
 
 /**

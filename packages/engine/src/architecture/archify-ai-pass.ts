@@ -43,6 +43,7 @@ const { concern: CONCERN, finding: FINDING } = ARCHIFY_LIMITS;
 const MODULE_BATCH_SIZE = 8;
 const SMELL_BATCH_SIZE = 8;
 const STAGE2_CONCURRENCY = 4;
+const MAX_FAILURES_IN_A_ROW = 3;
 const CONCERN_FILLER_WORDS = new Set([
   'handling', 'handler', 'management', 'manager', 'system', 'layer', 'logic', 'service', 'services',
   'flow', 'flows', 'support', 'integration', 'integrations', 'configuration', 'config', 'setup',
@@ -325,6 +326,24 @@ function batchLabel(items: readonly string[]): string {
   return items.length === 1 ? items[0]! : `${items[0]} (+${items.length - 1})`;
 }
 
+/** One run's failure stop, shared by its workers and all three phases. */
+interface FailureStop {
+  inARow: number;
+  /** Set by a model reply that no further unit could get past (no usable model, or out of quota). */
+  fatal: string | null;
+  /** Why the run stopped early; null while it goes on. */
+  stopped: string | null;
+  readonly abort: () => void;
+}
+
+function noteFailure(stop: FailureStop, error: string): void {
+  stop.inARow += 1;
+  if (stop.fatal !== null) stop.stopped = `The review stopped because the AI model cannot be used: ${stop.fatal}`;
+  else if (stop.inARow >= MAX_FAILURES_IN_A_ROW) stop.stopped = `The review stopped after ${MAX_FAILURES_IN_A_ROW} failures in a row: ${error}`;
+  else return;
+  stop.abort();
+}
+
 /** Durable, checkpointed AI review controller. It alone holds and saves how the one current review stands. */
 export class ArchifyStage2Runner {
   private current: ArchifyStage2Progress;
@@ -400,9 +419,10 @@ export class ArchifyStage2Runner {
       });
     }
     this.paused = false;
-    this.controller = new AbortController();
+    const controller = new AbortController();
+    this.controller = controller;
     if (this.current.runId !== runId) this.beginRun(runId, startedAt);
-    this.active = this.runAll(runId, startedAt, scan, owners, openFindings, this.controller.signal)
+    this.active = this.runAll(runId, startedAt, scan, owners, openFindings, controller)
       .catch((error: unknown) => {
         if (!this.paused) this.failRun(runId, error instanceof Error ? error.message : String(error));
       })
@@ -452,13 +472,14 @@ export class ArchifyStage2Runner {
     readonly startedAt: number;
     readonly phases: PhaseState;
     readonly failures: { count: number; firstError: string | null };
+    readonly stop: FailureStop;
     readonly items: readonly T[];
     readonly keyOf: (item: T) => string;
     readonly labelOf: (item: T) => string;
     readonly completed: ReadonlySet<string>;
     readonly exec: (item: T, unitKey: string) => Promise<UnitOutcome<void>>;
   }): Promise<boolean> {
-    const { commitSha, phase, runId, startedAt, phases, failures, items, keyOf, labelOf, completed, exec } = input;
+    const { commitSha, phase, runId, startedAt, phases, failures, stop, items, keyOf, labelOf, completed, exec } = input;
     if (this.paused) return false;
     const phaseStarted = this.options.now();
     const pending: { readonly item: T; readonly unitKey: string; readonly label: string }[] = [];
@@ -477,7 +498,7 @@ export class ArchifyStage2Runner {
     let cursor = 0;
     const inFlight = new Set<string>();
     const worker = async () => {
-      while (!this.paused) {
+      while (!this.paused && stop.stopped === null) {
         const idx = cursor;
         if (idx >= pending.length) return;
         cursor += 1;
@@ -489,10 +510,13 @@ export class ArchifyStage2Runner {
         inFlight.delete(unit.label);
         if (outcome.ok) {
           doneCount += 1;
-        } else if (!this.paused) {
+          stop.inARow = 0;
+        } else if (!this.paused && stop.stopped === null) {
+          // Units cut off by the failure stop are not failures of their own: they stay pending for a resume.
           failures.count += 1;
           if (!failures.firstError) failures.firstError = outcome.error;
           this.options.store.markCheckpointFailed(commitSha, unit.unitKey, phase, runId, outcome.error, this.options.now());
+          noteFailure(stop, outcome.error);
         }
         phases[phase] = { state: this.paused ? 'paused' : 'running', done: doneCount, total: items.length, durationMs: this.options.now() - phaseStarted };
         this.publish({ runId, startedAt, phase, phases, currentItem: [...inFlight][0] ?? null, failed: failures.count, error: failures.firstError, state: this.paused ? 'paused' : 'running' });
@@ -503,6 +527,11 @@ export class ArchifyStage2Runner {
     if (this.paused) {
       phases[phase] = { state: 'paused', done: doneCount, total: items.length, durationMs: this.options.now() - phaseStarted };
       this.publish({ runId, startedAt, phase, phases, currentItem: null, failed: failures.count, error: failures.firstError, state: 'paused' });
+      return false;
+    }
+    if (stop.stopped !== null) {
+      phases[phase] = { state: 'paused', done: doneCount, total: items.length, durationMs: this.options.now() - phaseStarted };
+      this.publish({ runId, startedAt, phase, phases, currentItem: null, failed: failures.count, error: stop.stopped, state: 'error' });
       return false;
     }
     phases[phase] = { state: 'done', done: doneCount, total: items.length, durationMs: this.options.now() - phaseStarted };
@@ -516,10 +545,16 @@ export class ArchifyStage2Runner {
     scan: RawArchifyScan,
     owners: readonly SubsystemOwner[],
     openFindings: readonly ArchifyFinding[],
-    signal: AbortSignal,
+    controller: AbortController,
   ): Promise<void> {
+    const { signal } = controller;
     const commitKey = scan.commitSha || 'working';
-    const callModel = this.options.callModel!;
+    const stop: FailureStop = { inARow: 0, fatal: null, stopped: null, abort: () => controller.abort() };
+    const callModel: ExplainModelCall = async (prompt, callSignal) => {
+      const res = await this.options.callModel!(prompt, callSignal);
+      if (!res.ok && (res.reason === 'no_model' || res.reason === 'over_quota')) stop.fatal ??= res.message;
+      return res;
+    };
     const completed = this.options.store.readCompletedUnits(commitKey);
     const knownFiles = collectKnownFiles(scan);
     const reader = new PinnedSourceReader({
@@ -546,7 +581,7 @@ export class ArchifyStage2Runner {
     const boxes = buildBoxCatalog(scan);
 
     const ok1 = await this.runPhase({
-      commitSha: commitKey, phase: 'modules', runId, startedAt, phases, failures,
+      commitSha: commitKey, phase: 'modules', runId, startedAt, phases, failures, stop,
       items: moduleBatches, keyOf: modKey, labelOf: (b) => batchLabel(b.map((m) => m.label || m.path)), completed,
       exec: async (batch, unitKey): Promise<UnitOutcome<void>> => {
         const res = await callModel(await buildModulePrompt(batch, reader, modFiles), signal);
@@ -564,7 +599,7 @@ export class ArchifyStage2Runner {
 
     const concernSeeds = buildConcernSeeds(scan, owners, discoveredThemes);
     const ok2 = await this.runPhase({
-      commitSha: commitKey, phase: 'concerns', runId, startedAt, phases, failures,
+      commitSha: commitKey, phase: 'concerns', runId, startedAt, phases, failures, stop,
       items: concernSeeds, keyOf: (s) => `concerns:${s.id}`, labelOf: (s) => s.label, completed,
       exec: async (seed, unitKey): Promise<UnitOutcome<void>> => {
         const outcome = await analyzeConcernFullFiles({ seed, reader, scan, callIndex, boxCatalog: boxes.text, callModel, signal });
@@ -577,7 +612,7 @@ export class ArchifyStage2Runner {
     if (!ok2) return;
 
     const ok3 = await this.runPhase({
-      commitSha: commitKey, phase: 'smells', runId, startedAt, phases, failures,
+      commitSha: commitKey, phase: 'smells', runId, startedAt, phases, failures, stop,
       items: smellBatches, keyOf: smellKey, labelOf: (b) => batchLabel(b.map((f) => f.title)), completed,
       exec: async (batch, unitKey): Promise<UnitOutcome<void>> => {
         const res = await callModel(await buildSmellPrompt(batch, reader, callIndex), signal);

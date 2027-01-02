@@ -340,3 +340,46 @@ test('recover pauses interrupted runs and milestone.target_reached runs only whe
   await service.waitForIdle();
   expect(modelSpy).toHaveBeenCalled();
 });
+
+/** Adds enough packages to the repo that the module review alone has 25 units (8 modules each). */
+function growRepo(repoDir: string): string[] {
+  const names = Array.from({ length: 198 }, (_, n) => `p${n}`);
+  for (const name of names) {
+    mkdirSync(join(repoDir, 'packages', name, 'src'), { recursive: true });
+    writeFileSync(join(repoDir, 'packages', name, 'src', 'index.ts'), `export const ${name} = 1;\n`);
+  }
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repoDir });
+  git('add', '.');
+  git('-c', 'user.name=T', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'grow');
+  return [...names, 'core', 'storage'].map((name) => `packages-${name}-src`);
+}
+
+const reviewRow = (conn: Conn) => {
+  const row = conn.prepare('SELECT state, error, phases_json AS phases FROM architecture_stage2_runs WHERE id = 1').get() as
+    { state: string; error: string; phases: string };
+  return { ...row, phases: JSON.parse(row.phases) as Record<'modules' | 'concerns', { state: string; done: number; total: number | null }> };
+};
+
+test.each([
+  ['three failures in a row', 'error', 'after 3 failures in a row: Runner crashed.', 7],
+  ['a spent quota', 'over_quota', 'cannot be used: Runner crashed.', 5],
+] as const)('arch-circuit-breaker: %s stops a 25-unit review early and keeps finished work', async (_name, reason, error, mostCalls) => {
+  let ids: string[] = [];
+  let calls = 0;
+  const callModel = vi.fn<ExplainModelCall>(async () => {
+    calls += 1;
+    if (calls > 1) return { ok: false, reason, message: 'Runner crashed.' };
+    return { ok: true, text: JSON.stringify({ modules: ids.map((id) => ({ id, plainRole: 'A part.', cohesion: 'clean', concerns: [] })) }) };
+  });
+  const { conn, repoDir, service } = makeService(callModel);
+  ids = growRepo(repoDir);
+  const { runId } = await startRun(service, await turnOn(service));
+  await service.waitForIdle();
+
+  expect(callModel.mock.calls.length).toBeLessThanOrEqual(mostCalls);
+  expect(service.head().progress).toMatchObject({ runId, state: 'failed', canResume: true });
+  const row = reviewRow(conn);
+  expect(row.error).toContain(error);
+  expect(row.phases.modules).toMatchObject({ state: 'paused', done: 1, total: 25 });
+  expect(row.phases.concerns).toMatchObject({ state: 'pending' });
+});
