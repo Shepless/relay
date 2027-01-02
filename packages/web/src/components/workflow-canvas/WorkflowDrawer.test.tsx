@@ -294,3 +294,19 @@ test('New workflow slugs the name, keeps a typed slug as typed, chooses its kind
   click(buttonNamed('Create'));
   expect(onCreate).toHaveBeenCalledWith({ slug: 'deep_dive', title: 'Deep Dive', kind: 'thinking', usesWorktree: false, onFailure: 'pause_owner', steps: [] });
 });
+
+test('in Global scope a Merge step takes typed check names, drops them for All checks, and hides the picker with tests off', () => {
+  const start = workflow('feature', [{ step_name: 'merge', step_type: 'merge', adapter: 'merge-queue', enabled: true, models: [], max_retries: 3, timeout_ms: null, idle_timeout_ms: null }]);
+  const { drafts } = renderDrawer({ kind: 'step', step: 'merge', label: 'Merge' }, PROVIDERS, start);
+  const names = () => drafts.at(-1)?.steps[0]?.checkNames;
+  click(choice('Checks to run', 'Pick checks'));
+  expect(sheet()?.textContent).toContain('Nothing picked yet, so all checks run.');
+  const input = byLabel('Add to Check names') as HTMLInputElement;
+  type(input, 'Static');
+  act(() => void input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  expect(names()).toEqual(['static']);
+  click(choice('Checks to run', 'All checks'));
+  expect(drafts.at(-1)?.steps[0]).not.toHaveProperty('checkNames');
+  click(byLabel('Check before merge') ?? sheet()?.querySelector('[role="switch"]'));
+  expect(choice('Checks to run', 'All checks')).toBeUndefined();
+});

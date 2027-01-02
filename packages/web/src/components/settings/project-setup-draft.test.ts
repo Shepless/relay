@@ -32,3 +32,11 @@ test('invalid drafts name the section: empty check command, machine folders with
   expect(problemsOf(edit({ checks: [{ cwd: '.', command: 'npm test' }, { cwd: ' ', command: 'npm test ' }] })).Checks).toMatch(/listed twice/);
   for (const cwd of ['../x', '/abs', 'a\\b', 'a//b']) expect(problemsOf(edit({ checks: [{ cwd, command: 'make' }] })).Checks).toBeDefined();
 });
+
+test('a check name is saved trimmed and lowercased, a blank one is none, and a bad one is refused', () => {
+  const named = draftOf({ machine: null, workspaceCommand: null, localFiles: [] }, [{ cwd: '.', command: 'npm test', name: 'unit' }]);
+  expect(dirtySections(named, { ...named, checks: [{ cwd: '.', command: 'npm test', name: ' Unit ' }] })).toEqual([]);
+  expect(savePayload(named, { ...named, checks: [{ cwd: '.', command: 'npm test', name: ' ' }] }).checks).toEqual([{ cwd: '.', command: 'npm test' }]);
+  expect(savePayload(saved, edit({ checks: [{ cwd: '', command: 'npm test', name: 'Static' }] })).checks).toEqual([{ cwd: '.', command: 'npm test', name: 'static' }]);
+  expect(problemsOf(edit({ checks: [{ cwd: '.', command: 'make', name: 'two words' }] })).Checks).toMatch(/check name/);
+});

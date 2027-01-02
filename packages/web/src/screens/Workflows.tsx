@@ -459,7 +459,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
         />
       )}
       <WorkflowDrawer
-        workflow={workflow} entity={selection === null ? null : selection.entity} providers={providers}
+        workflow={workflow} entity={selection === null ? null : selection.entity} providers={providers} projectId={projectId}
         onChange={put} onRemove={remove} onMove={move} onRenamed={(step) => setSelection(stepSelection(stepTitle, step))} onClose={() => setSelection(null)}
         undo={undoToast()}
       />

@@ -102,3 +102,13 @@ test('with machine setup saved, the computers that fit are named; with none, a w
   await other.answer('pipeline.tests', TESTS);
   expect(document.body.textContent).toContain('No connected computer runs Linux.');
 });
+
+test('a check row loads its name and saves an edited one with its folder and command', async () => {
+  const screen = render();
+  await screen.answer('project.setup', SETUP);
+  await screen.answer('pipeline.tests', { ...TESTS, checks: [{ cwd: 'web', command: 'npm run lint', name: 'lint' }] });
+  expect(input('Check name').value).toBe('lint');
+  type('Check name', 'Static');
+  await act(async () => button('Save').click());
+  expect(screen.calls('pipeline.tests').at(-1)).toEqual({ op: 'set', checks: [{ cwd: 'web', command: 'npm run lint', name: 'static' }] });
+});

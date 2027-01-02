@@ -111,8 +111,8 @@ test('adds from the palette, edits a model slot, saves to the server, stays save
   click(railItem('Research'));
   const save = byText('Save') as HTMLButtonElement;
   expect(save.disabled).toBe(true);
-  click(byLabel('Add Test / Check'));
-  expect(byLabel('Step Test')).not.toBeNull();
+  click(byLabel('Add Checks'));
+  expect(byLabel('Step Checks')).not.toBeNull();
   expect(save.disabled).toBe(false);
   expect(unsaved('Research')).not.toBeNull();
   // Speed, then Effort: the drawer builds the slot as { runner, model, speed, effort }.
@@ -122,7 +122,7 @@ test('adds from the palette, edits a model slot, saves to the server, stays save
   click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
   click(save);
   const saved = screen.calls('global.workflows.change')[0] as { op: string; workflow: WorkflowDefinition & { id?: string } };
-  expect([saved.op, saved.workflow.slug, saved.workflow.steps.map((step) => step.step_name), 'id' in saved.workflow, 'projectId' in saved]).toEqual(['save', 'research', ['investigate', 'test'], false, false]);
+  expect([saved.op, saved.workflow.slug, saved.workflow.steps.map((step) => step.step_name), 'id' in saved.workflow, 'projectId' in saved]).toEqual(['save', 'research', ['investigate', 'checks'], false, false]);
   await screen.answer('global.workflows.change', { ok: true });
   // Storage sends the slot back as { runner, model, effort, speed }: the same workflow, so still saved: no dot, Save off.
   const stored = (slot: StepSlotConfig) => ({ runner: slot.runner, model: slot.model, effort: slot.effort, speed: slot.speed });
@@ -165,15 +165,11 @@ test('with no workflow at all, the empty state still offers New, which opens the
   createWorkflow('Hotfix');
   expect(shown()).toBe('HotfixCustom');
 });
-test('a delivery palette holds no Test card, a Release palette holds no Merge, and a custom workflow is deleted and created', async () => {
+test('a delivery palette offers Checks, a Release palette holds no Merge, and a custom workflow is deleted and created', async () => {
   const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE, SPIKE]);
-  const checksNote = 'Checks run inside the merge step, so delivery workflows have no Test card.';
-  // A delivery workflow checks inside its merge step, so its palette has no Test card and says why.
-  expect(all('[aria-label="Add Test / Check"]', rail())).toEqual([]);
-  expect(rail().textContent).toContain(checksNote);
+  expect(all('[aria-label="Add Checks"]', rail())).toHaveLength(1);
   click(railItem('Release'));
-  expect(all('[aria-label^="Add "]', rail()).map((each) => each.getAttribute('aria-label'))).toEqual(['Add AI step', 'Add Test / Check', 'Add Release gate']);
-  expect(rail().textContent).not.toContain(checksNote);
+  expect(all('[aria-label^="Add "]', rail()).map((each) => each.getAttribute('aria-label'))).toEqual(['Add AI step', 'Add Checks', 'Add Release gate']);
   expect(all('[aria-label^="Merge"]', rail())).toEqual([]);
   // Deleting a saved custom workflow removes it on the server, host-wide, and the canvas moves off it only once that ends.
   click(railItem('Spike'));
@@ -309,7 +305,7 @@ test('in This Project scope a save, a project-only delete and Replace model all 
   expect([unsaved('Feature') !== null, all('button[aria-label="Step Review"]').length]).toEqual([true, 0]); // the Global draft is its own
   chooseScope('Beta');
   screen.showProject([scoped(OVERRIDE, 'project', true)]);
-  click(byLabel('Add Test / Check'));
+  click(byLabel('Add Checks'));
   // Replace model counts only the overrides (Research's and Hotfix's slots, not Feature's Opus), and names the project.
   chooseScope('Alpha');
   screen.showProject(PROJECT_ROWS, 'p1'); // Alpha's view lingered: no new subscription, so not the latest sent (Beta's)
@@ -362,8 +358,8 @@ test('on a phone the rail is a workflow sheet with scope and an add-step sheet, 
   click(byText('Research', dialog() as HTMLElement));
   expect(byLabel('Workflow: Research')).not.toBeNull();
   click(byLabel('Add step'));
-  click(byLabel('Add Test / Check'));
-  expect(byLabel('Step Test')).not.toBeNull();
+  click(byLabel('Add Checks'));
+  expect(byLabel('Step Checks')).not.toBeNull();
   expect(byLabel('Workflow: Research').querySelector('[aria-label="Unsaved changes"]')).not.toBeNull();
   openMenu(byLabel('Workflow actions'));
   click(byText('Pause for owner'));
@@ -408,4 +404,21 @@ test('a step renamed in the drawer keeps the drawer open on it, and Move later i
   click(byText('Undo', dialog() as HTMLElement)); // above the modal sheet, not behind it
   expect(spine()).toEqual(renamed);
   expect(dialog()).not.toBeNull();
+});
+
+test('in a project, a Checks step picks from that project’s named checks and saves the picked names', async () => {
+  const screen = renderWorkflows([FEATURE], 'p1');
+  chooseScope('Alpha');
+  screen.showProject(PROJECT_ROWS);
+  click(byLabel('Add Checks'));
+  click(byLabel('Step Checks'));
+  click(choice('Checks to run', 'Pick checks'));
+  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }]);
+  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm run lint', name: 'static' }, { cwd: '.', command: 'npm test' }], command: null, standing: 'unknown', parallel: { enabled: false, collisions: 0 } });
+  expect(dialog()?.textContent).toContain('npm run lint');
+  click(dialog()?.querySelector('[role="checkbox"]') as HTMLElement);
+  click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
+  click(byText('Save'));
+  const saved = screen.calls('global.workflows.change')[0] as { workflow: WorkflowDefinition };
+  expect(saved.workflow.steps.find((step) => step.step_name === 'checks')?.checkNames).toEqual(['static']);
 });

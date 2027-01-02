@@ -14,7 +14,7 @@ import { WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
 import { formatEffortName } from '../relay/StepRunner';
 import { slotLabels } from './SortableModelList';
 import { shownOutput, STEP_OUTPUT } from './step-output';
-import { stepLimits, type layoutWorkflow, type stepPalette } from './workflow-model';
+import { checkSummary, isChecksStep, stepLimits, type layoutWorkflow, type stepPalette } from './workflow-model';
 
 /**
  * The Workflows canvas's custom nodes. Each node draws one entity of the laid-out workflow; a click on it only tells
@@ -293,7 +293,7 @@ function MergeUnder({ step, title }: { readonly step: WorkflowStep; readonly tit
       title={title === step.step_name ? 'Merge' : title}
       caption={testsOff
         ? <Badge variant="outline" className="h-4 rounded-full px-1.5 text-[10px] leading-none"><Icon name="flask-conical-off" size={12} />Project tests off</Badge>
-        : 'Project tests on'}
+        : checkSummary(step)}
     />
   );
 }
@@ -311,7 +311,9 @@ export const AdapterStepNode = memo(function AdapterStepNode({ data, selected }:
       </SelectBox>
       {data.optional && <StepSwitch step={step} title={title} />}
       <DeleteButton entity={data.entity} label={`Delete ${title}`} hint="Delete step" />
-      {step.step_type === 'merge' ? <MergeUnder step={step} title={title} /> : <Under title={title} caption={step.adapter ?? step.step_type} mono />}
+      {step.step_type === 'merge' ? <MergeUnder step={step} title={title} />
+        : isChecksStep(step) ? <Under title={title} caption={checkSummary(step)} />
+          : <Under title={title} caption={step.adapter ?? step.step_type} mono />}
       <NodeHandles type="adapterStep" />
     </div>
   );

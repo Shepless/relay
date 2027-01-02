@@ -85,7 +85,8 @@ const ESCALATION: Readonly<Record<FailurePolicy, string>> = { repair_then_replan
 function repairNodes(workflow: WorkflowDefinition, repairAt: number, placed: ReadonlyMap<string, number>): { nodes: LayoutNode[]; edges: LayoutEdge[] } {
   const repair = workflow.steps[repairAt] as WorkflowStep;
   const before = workflow.steps.slice(0, repairAt);
-  const anchor = before.findLast((step) => step.step_type === 'command') ?? before.at(-1);
+  // A check placed after Repair in the array (before Merge, say) still is what fails into it.
+  const anchor = before.findLast((step) => step.step_type === 'command') ?? workflow.steps.find(isChecksStep) ?? before.at(-1);
   const anchorId = anchor === undefined ? 'trigger' : stepId(anchor);
   const owner = workflow.onFailure === 'pause_owner';
   const own = stepNodes(repair, placed.get(anchorId) ?? 0, REPAIR_Y, owner || !repair.enabled);
@@ -173,7 +174,7 @@ const PALETTE: Readonly<Record<PaletteId, WorkflowStep>> = {
   agent: modelStep('agent', 'agent', 1),
   review: modelStep('review', 'review', 1),
   repair: modelStep('repair', 'repair', 2),
-  check: adapterStep('test', 'command', 'project-check', 0, 20),
+  check: adapterStep('checks', 'command', 'project-check', 0, 20),
   gate: adapterStep('human_gate', 'gate', 'owner-gate', 0, 1440),
   merge: adapterStep('merge', 'merge', 'merge-queue', 3, 10),
   release_gate: adapterStep('release_gate', 'gate', 'release-gate', 0, 1440),
@@ -182,8 +183,17 @@ const PALETTE: Readonly<Record<PaletteId, WorkflowStep>> = {
 
 /** Each palette card's title: the one name the palette, the `+` menu and add actions share. */
 export const PALETTE_TITLE: Readonly<Record<PaletteId, string>> = {
-  agent: 'AI step', review: 'Review', repair: 'Repair', check: 'Test / Check', gate: 'Human gate', merge: 'Merge', release_gate: 'Release gate', publish: 'Publish',
+  agent: 'AI step', review: 'Review', repair: 'Repair', check: 'Checks', gate: 'Human gate', merge: 'Merge', release_gate: 'Release gate', publish: 'Publish',
 };
+
+/** A step that runs the project's checks as its whole job. */
+export const isChecksStep = (step: WorkflowStep): boolean => step.step_type === 'command' && step.adapter === 'project-check';
+
+/** Which checks a Checks or Merge step runs, in a few words. */
+export function checkSummary({ checkNames }: WorkflowStep): string {
+  if (checkNames === undefined || checkNames.length === 0) return 'All checks';
+  return checkNames.length === 1 ? checkNames[0] as string : `${checkNames.length} checks`;
+}
 
 const isPublish = (step: WorkflowStep): boolean => step.step_type === 'command' && step.adapter === 'release-publish';
 const isReleaseGate = (step: WorkflowStep): boolean => step.step_type === 'gate' && step.adapter === 'release-gate';
@@ -197,7 +207,7 @@ const PALETTE_RULES: Readonly<Record<PaletteId, (workflow: WorkflowDefinition) =
   agent: () => null,
   review: ({ kind }) => (kind === 'release' ? 'hidden' : null),
   repair: ({ kind, steps }) => (kind === 'release' ? 'hidden' : kind === 'thinking' ? DELIVERY_ONLY : already(steps, (step) => step.step_type === 'repair')),
-  check: ({ kind }) => (kind === 'delivery' ? 'hidden' : null),
+  check: () => null,
   gate: ({ kind }) => (kind === 'release' ? 'hidden' : null),
   merge: ({ kind, steps }) => (kind === 'release' ? 'hidden' : kind === 'thinking' ? DELIVERY_ONLY : already(steps, (step) => step.step_type === 'merge')),
   release_gate: ({ kind }) => (kind === 'release' ? null : 'hidden'),
@@ -476,7 +486,7 @@ const WHOLE_NOTICES: { readonly [C in FixedWholeCode]: (workflow: WorkflowDefini
   title_missing: () => plain('This workflow needs a title.'),
   delivery_needs_worktree: () => plain('Delivery workflows build in a worktree.'),
   delivery_release_step: () => plain('Delivery workflows can’t publish or gate a release.'),
-  delivery_command_step: (workflow) => ({ text: 'Delivery workflows can only run project checks as a separate step.', fixes: removeFixes(workflow, (step) => step.step_type === 'command' && step.adapter !== 'project-check') }),
+  delivery_command_step: (workflow) => ({ text: 'Delivery workflows can only run project checks as a separate step.', fixes: removeFixes(workflow, (step) => step.step_type === 'command' && !isChecksStep(step)) }),
   thinking_merges_or_publishes: () => plain('Thinking workflows never merge or publish.'),
   release_worktree: () => plain('Release workflows run on the main checkout, not a worktree.'),
   release_merges: () => plain('Release workflows never merge.'),

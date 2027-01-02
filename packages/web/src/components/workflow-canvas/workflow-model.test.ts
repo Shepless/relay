@@ -1,7 +1,7 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, FAILURE_POLICIES, isModelStepType, workflowProblemDetails, workflowProblems, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import {
-  applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, moveWorkflowStep, parseLimitMinutes, removeWorkflowStep, renameWorkflowStep, reorderStepModels, slugify, stepLimits, stepNameProblem, stepPalette, PALETTE_TITLE,
+  applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, moveWorkflowStep, parseLimitMinutes, removeWorkflowStep, renameWorkflowStep, reorderStepModels, slugify, stepLimits, stepNameProblem, checkSummary, stepPalette, PALETTE_TITLE,
 } from './workflow-model';
 import { STEP_OUTPUT } from './step-output';
 
@@ -153,7 +153,7 @@ test('steps insert before a trailing Merge with a unique name, remove by name, a
 
 test('the palette follows the workflow’s kind and what it already holds', () => {
   const palette = (workflow: WorkflowDefinition) => Object.fromEntries(stepPalette(workflow).map((item) => [item.id, item.disabledReason]));
-  expect(palette(FEATURE)).toEqual({ agent: null, review: null, repair: 'This workflow already has one', gate: null, merge: 'This workflow already has one' });
+  expect(palette(FEATURE)).toEqual({ agent: null, review: null, check: null, repair: 'This workflow already has one', gate: null, merge: 'This workflow already has one' });
   expect(palette(DEFAULT_WORKFLOW_TEMPLATES.research)).toEqual({ agent: null, review: null, repair: 'Delivery only', check: null, gate: null, merge: 'Delivery only' });
   expect(palette(DEFAULT_WORKFLOW_TEMPLATES.release)).toEqual({ agent: null, check: null, release_gate: null, publish: 'This workflow already has one' });
   expect(slugify('  Security Audit (v2)! ')).toBe('security_audit_v2');
@@ -187,7 +187,7 @@ test('every enabled palette card of every kind inserts into a valid workflow and
       inserted += 1;
     }
   }
-  expect(inserted).toBe(4 + 4 + 3); // delivery: agent review repair gate (merge is taken; checks run inside it, so no Test card); thinking: agent review check gate; release: agent check release_gate
+  expect(inserted).toBe(5 + 4 + 3); // delivery: agent review repair check gate (merge is taken); thinking: agent review check gate; release: agent check release_gate
 });
 
 test('each problem the contract adds for a kind’s limits reads in plain English with a quick fix that clears it', () => {
@@ -248,4 +248,12 @@ test('moveWorkflowStep swaps a step with its spine neighbour, passes over Repair
 test('the quick fix that adds an AI step says so once, and the palette card is the AI step', () => {
   const empty: WorkflowDefinition = { ...DEFAULT_WORKFLOW_TEMPLATES.research, steps: [] };
   expect(formatWorkflowProblems(empty, workflowProblemDetails(empty)).flatMap((notice) => notice.fixes.map((fix) => fix.label))).toEqual(['+ Add AI step']);
+});
+
+test('a Checks step lands before Merge on a Delivery workflow, and its picked checks read in a few words', () => {
+  const added = insertWorkflowStep(FEATURE, 'check');
+  expect(added.steps.map((each) => each.step_name).slice(-2)).toEqual(['checks', 'merge']);
+  expect(workflowProblems(added)).toEqual([]);
+  const checks = added.steps.at(-2) as WorkflowStep;
+  expect([checks, { ...checks, checkNames: ['static'] }, { ...checks, checkNames: ['static', 'unit'] }].map(checkSummary)).toEqual(['All checks', 'static', '2 checks']);
 });

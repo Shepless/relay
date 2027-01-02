@@ -47,7 +47,8 @@ function CheckRows({ checks, onChange }: { readonly checks: readonly CheckRow[];
       {checks.map((row, at) => (
         <FlatListRow key={at} className="before:left-4 hover:bg-transparent focus-within:bg-transparent md:before:left-3">
           <div className="grid min-h-12 min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-4 py-3 md:flex md:px-3 md:py-2">
-            <Input code icon="folder" aria-label="Check folder" placeholder={ROOT_CWD} className="col-span-full w-full md:w-44 md:shrink-0" value={row.cwd} onChange={(event) => edit(at, { ...row, cwd: event.currentTarget.value })} />
+            <Input code icon="folder" aria-label="Check folder" placeholder={ROOT_CWD} className="col-span-full w-full md:w-40 md:shrink-0" value={row.cwd} onChange={(event) => edit(at, { ...row, cwd: event.currentTarget.value })} />
+            <Input code aria-label="Check name" placeholder="static" title="Optional short name, used to pick this check in a workflow step" className="col-span-full w-full md:w-28 md:shrink-0" value={row.name ?? ''} onChange={(event) => edit(at, { ...row, name: event.currentTarget.value })} />
             <Input code aria-label="Check command" placeholder="npm run check" className="min-w-0 flex-1" value={row.command} onChange={(event) => edit(at, { ...row, command: event.currentTarget.value })} />
             <IconButton icon="trash-2" label="Remove check" size="sm" onClick={() => onChange(checks.filter((_, index) => index !== at))} />
           </div>
@@ -89,6 +90,7 @@ function ChecksGroup({ tests, checks, problem, dirty, busy, running, onChange, o
       <div className="flex flex-wrap items-center gap-2 pt-2.5 max-md:px-4">
         <Button size="sm" variant="ghost" icon="plus" disabled={checks.length >= MAX_PROJECT_CHECKS} onClick={() => onChange([...checks, { cwd: '', command: '' }])}>Add check</Button>
       </div>
+      {checks.length > 0 && <p className="m-0 pt-1 text-xs text-muted-foreground max-md:px-4">Names are optional. A workflow step can run just the checks with the names it picks.</p>}
       <Problem text={problem} />
       {tests !== null && folders > 1 && (
         <div className="mt-2 flex min-h-11 items-center justify-between gap-3 max-md:px-4">

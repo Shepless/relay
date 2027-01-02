@@ -38,7 +38,7 @@ const CARDS: Readonly<Record<PaletteId, { readonly hint: string; readonly icon: 
   agent: { hint: 'Runs an agent with a brief', icon: 'bot', group: 'ai' },
   review: { hint: 'A second model gives a verdict', icon: 'eye', group: 'ai' },
   repair: { hint: 'Fixes what a check or review found', icon: 'wrench', group: 'ai' },
-  check: { hint: 'Runs the project check', icon: 'flask-conical', group: 'checks' },
+  check: { hint: 'Runs the project’s checks', icon: 'flask-conical', group: 'checks' },
   gate: { hint: 'Waits for the owner', icon: 'hand', group: 'checks' },
   merge: { hint: 'Merges through the queue', icon: 'git-merge', group: 'checks' },
   release_gate: { hint: 'Waits for the release approval', icon: 'shield', group: 'checks' },
@@ -46,7 +46,6 @@ const CARDS: Readonly<Record<PaletteId, { readonly hint: string; readonly icon: 
 };
 const GROUPS = [{ id: 'ai', title: 'AI steps' }, { id: 'checks', title: 'Checks & control' }] as const;
 
-const DELIVERY_CHECKS_NOTE = 'Checks run inside the merge step, so delivery workflows have no Test card.';
 
 const Dots = ({ entry }: { readonly entry: ListEntry }) => (
   <>
@@ -152,7 +151,6 @@ function StepCards({ workflow, onAdd, onDragStart, heading }: StepCardsProps) {
   return GROUPS.map((group) => (
     <section key={group.id} aria-label={group.title} className="flex flex-col gap-0.5">
       {heading(group.title)}
-      {group.id === 'checks' && workflow.kind === 'delivery' && <p className="caption px-2 text-muted-foreground">{DELIVERY_CHECKS_NOTE}</p>}
       {cards.filter((card) => CARDS[card.id].group === group.id).map((card) => (
         <StepCard key={card.id} id={card.id} disabledReason={card.disabledReason} onAdd={onAdd} onDragStart={onDragStart} />
       ))}

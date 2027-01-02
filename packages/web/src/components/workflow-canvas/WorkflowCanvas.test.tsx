@@ -86,7 +86,7 @@ test('steps and model circles carry a trash, the Trigger and Pick circles never;
 test('turning off project test commands in the merge drawer updates the canvas and explains that guardrails still run', () => {
   const mergeNode = () => button('Step Merge').parentElement as HTMLElement;
   renderCanvas(FEATURE);
-  expect(mergeNode().textContent).toContain('Project tests on');
+  expect(mergeNode().textContent).toContain('All checks');
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   mounted.push(root);
   let draft = FEATURE;

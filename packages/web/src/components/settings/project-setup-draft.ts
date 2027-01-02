@@ -1,9 +1,9 @@
-import { normalizeCheckCwd, normalizeProjectChecks, setupConfig, type SetupConfig } from '@relay-v3/contract';
+import { normalizeCheckCwd, normalizeCheckName, normalizeProjectChecks, setupConfig, type SetupConfig } from '@relay-v3/contract';
 import type { OsName } from './OsChips';
 
 export const ROOT_CWD = '.';
 
-export interface CheckRow { readonly cwd: string; readonly command: string }
+export interface CheckRow { readonly cwd: string; readonly command: string; readonly name?: string }
 export interface MachineDraft { readonly command: string; readonly path: readonly string[]; readonly os: readonly OsName[] }
 /** What the owner is editing on the Setup tab; machine setup is "off" while all three of its fields are empty. */
 export interface SetupDraft {
@@ -17,13 +17,15 @@ export type SetupSection = 'Workspace setup' | 'Checks' | 'Local files' | 'Machi
 
 const NO_MACHINE: MachineDraft = { command: '', path: [], os: [] };
 
-/** The folder as the server stores it (a blank folder is the repository root, `./web/` is `web`); a folder it refuses stays as typed. */
+/** The check as the server stores it (a blank folder is the repository root, `./web/` is `web`, a name is lowercase and a blank one is none); a refused folder or name stays as typed. */
 const normalizedCheck = (row: CheckRow): CheckRow => {
   const folder = normalizeCheckCwd(row.cwd.trim());
-  return { cwd: folder.ok ? folder.cwd : row.cwd.trim(), command: row.command.trim() };
+  const label = normalizeCheckName(row.name);
+  const name = label.ok ? label.name : row.name?.trim();
+  return { cwd: folder.ok ? folder.cwd : row.cwd.trim(), command: row.command.trim(), ...(name ? { name } : {}) };
 };
 const sameList = <T>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((item, at) => item === b[at]);
-const sameChecks = (a: readonly CheckRow[], b: readonly CheckRow[]) => a.length === b.length && a.every((row, at) => row.cwd === b[at]?.cwd && row.command === b[at]?.command);
+const sameChecks = (a: readonly CheckRow[], b: readonly CheckRow[]) => a.length === b.length && a.every((row, at) => row.cwd === b[at]?.cwd && row.command === b[at]?.command && row.name === b[at]?.name);
 
 export function draftOf(setup: SetupConfig, checks: readonly CheckRow[]): SetupDraft {
   return {
@@ -64,8 +66,8 @@ export function problemsOf(draft: SetupDraft): Partial<Record<SetupSection, stri
     const machine = first(setupConfig.shape.machine.safeParse(machineOf(draft.machine)));
     if (machine) found['Machine setup'] = machine;
   }
-  // The server's own rule, so a check Save allows is never refused (unsafe folder, repeated check, blank command, too many).
-  const checks = normalizeProjectChecks(draft.checks.map((row) => ({ cwd: row.cwd.trim(), command: row.command })));
+  // The server's own rule, so a check Save allows is never refused (unsafe folder, repeated check, blank command, bad name, too many).
+  const checks = normalizeProjectChecks(draft.checks.map((row) => ({ cwd: row.cwd.trim(), command: row.command, name: row.name })));
   if (!checks.ok) found.Checks = checks.reason;
   return found;
 }

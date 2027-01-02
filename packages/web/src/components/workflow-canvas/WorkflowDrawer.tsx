@@ -13,8 +13,9 @@ import type { Provider } from '../ModelPicker';
 import { Button } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { Sheet } from '../relay/Templates';
+import { CheckPicker } from './CheckPicker';
 import { STEP_OUTPUT } from './step-output';
-import { moveWorkflowStep, parseLimitMinutes, stepLimits, renameWorkflowStep, reorderStepModels, stepNameProblem, stepSlug } from './workflow-model';
+import { isChecksStep, moveWorkflowStep, parseLimitMinutes, stepLimits, renameWorkflowStep, reorderStepModels, stepNameProblem, stepSlug } from './workflow-model';
 import { SlotModelPicker, slotLabels, SlotTuning, SortableModelList } from './SortableModelList';
 import { ExitPresence } from '../../ui/presence';
 
@@ -29,6 +30,8 @@ interface WorkflowDrawerProps {
   /** What was clicked on the canvas; null keeps the drawer closed. */
   readonly entity: WorkflowEntity | null;
   readonly providers: readonly Provider[];
+  /** The project whose checks a step picks from; absent in Global scope, where names are typed. */
+  readonly projectId?: string | undefined;
   /** Every edit is the whole draft: the screen keeps dirty tracking and Undo. */
   readonly onChange: (workflow: WorkflowDefinition) => void;
   /** Remove the step or the model slot shown, through the canvas trash's own removal and Undo. */
@@ -58,6 +61,14 @@ function withBrief(step: WorkflowStep, brief: string | undefined): WorkflowStep 
   const next: { -readonly [K in keyof WorkflowStep]: WorkflowStep[K] } = { ...step };
   if (brief === undefined) delete next.brief;
   else next.brief = brief;
+  return next;
+}
+
+/** A step running just the checks named, or all of them when none is: a save carries no empty list. */
+function withCheckNames(step: WorkflowStep, checkNames: readonly string[]): WorkflowStep {
+  const next: { -readonly [K in keyof WorkflowStep]: WorkflowStep[K] } = { ...step };
+  if (checkNames.length > 0) next.checkNames = checkNames;
+  else delete next.checkNames;
   return next;
 }
 
@@ -98,7 +109,7 @@ export function WorkflowDrawer(props: WorkflowDrawerProps) {
   return <ExitPresence value={open ? entity : null}>{(shown) => <EntityDrawer {...props} entity={shown} />}</ExitPresence>;
 }
 
-function EntityDrawer({ workflow, entity, providers, onChange, onRemove, onMove, onRenamed, onClose, undo }: WorkflowDrawerProps & { readonly entity: WorkflowEntity }) {
+function EntityDrawer({ workflow, entity, providers, projectId, onChange, onRemove, onMove, onRenamed, onClose, undo }: WorkflowDrawerProps & { readonly entity: WorkflowEntity }) {
   const step = entity.kind === 'trigger' ? undefined : workflow.steps.find((each) => each.step_name === entity.step);
   return (
     <Sheet open onOpenChange={(next) => !next && onClose()} kind="form" title={titleOf(workflow, entity, providers)}>
@@ -106,7 +117,7 @@ function EntityDrawer({ workflow, entity, providers, onChange, onRemove, onMove,
         {entity.kind === 'trigger' ? (
           <p className="text-sm text-muted-foreground">{TRIGGER[workflow.kind].summary}</p>
         ) : (
-          step !== undefined && <EntityBody key={keyOf(entity)} workflow={workflow} entity={entity} step={step} providers={providers} onChange={onChange} onRemove={onRemove} onMove={onMove} onRenamed={onRenamed} />
+          step !== undefined && <EntityBody key={keyOf(entity)} workflow={workflow} entity={entity} step={step} providers={providers} projectId={projectId} onChange={onChange} onRemove={onRemove} onMove={onMove} onRenamed={onRenamed} />
         )}
         {undo}
       </div>
@@ -120,10 +131,10 @@ type StepEntity = Exclude<WorkflowEntity, { readonly kind: 'trigger' }>;
 const keyOf = (entity: StepEntity): string => (entity.kind === 'model' ? `model:${entity.step}:${entity.slot}` : `${entity.kind}:${entity.step}`);
 
 /** The body for a step or model slot entity: only that entity's controls. */
-function EntityBody({ workflow, entity, step, providers, onChange, onRemove, onMove, onRenamed }: Omit<WorkflowDrawerProps, 'entity' | 'onClose' | 'undo'> & { readonly entity: StepEntity; readonly step: WorkflowStep }) {
+function EntityBody({ workflow, entity, step, providers, projectId, onChange, onRemove, onMove, onRenamed }: Omit<WorkflowDrawerProps, 'entity' | 'onClose' | 'undo'> & { readonly entity: StepEntity; readonly step: WorkflowStep }) {
   const edit = (change: Partial<WorkflowStep>) => onChange(editStep(workflow, step.step_name, merge(change)));
   switch (entity.kind) {
-    case 'step': return <StepBody workflow={workflow} step={step} providers={providers} onChange={onChange} onRemove={() => onRemove(entity)} onMove={onMove} onRenamed={onRenamed} />;
+    case 'step': return <StepBody workflow={workflow} step={step} providers={providers} projectId={projectId} onChange={onChange} onRemove={() => onRemove(entity)} onMove={onMove} onRenamed={onRenamed} />;
     case 'model': return <ModelBody step={step} slot={entity.slot} providers={providers} onChange={(models) => edit({ models })} onRemove={() => onRemove(entity)} />;
   }
 }
@@ -136,6 +147,7 @@ interface StepBodyProps {
   readonly workflow: WorkflowDefinition;
   readonly step: WorkflowStep;
   readonly providers: readonly Provider[];
+  readonly projectId?: string | undefined;
   readonly onChange: (workflow: WorkflowDefinition) => void;
   readonly onRemove: () => void;
   readonly onMove: WorkflowDrawerProps['onMove'];
@@ -143,7 +155,7 @@ interface StepBodyProps {
 }
 
 /** A step: its name and place on the spine, its output and brief, its fallback models (model steps only; an adapter step has none of the three), its limits, Enabled and Remove. */
-function StepBody({ workflow, step, providers, onChange, onRemove, onMove, onRenamed }: StepBodyProps) {
+function StepBody({ workflow, step, providers, projectId, onChange, onRemove, onMove, onRenamed }: StepBodyProps) {
   const edit = (change: Partial<WorkflowStep>) => onChange(editStep(workflow, step.step_name, (each) => settled(merge(change)(each), workflow)));
   return (
     <>
@@ -169,6 +181,12 @@ function StepBody({ workflow, step, providers, onChange, onRemove, onMove, onRen
         </>
       )}
       {step.step_type === 'merge' && <CheckBeforeMergeRow checking={step.checkBeforeMerge !== false} onChange={(checkBeforeMerge) => edit({ checkBeforeMerge })} />}
+      {(isChecksStep(step) || (step.step_type === 'merge' && step.checkBeforeMerge !== false)) && (
+        <CheckPicker
+          checkNames={step.checkNames} projectId={projectId}
+          onChange={(checkNames) => onChange(editStep(workflow, step.step_name, (each) => withCheckNames(each, checkNames)))}
+        />
+      )}
       <Collapsible className="flex flex-col gap-2 border-t border-hairline pt-4">
         <FoldTrigger title="Limits" summary={`${step.max_retries} ${step.max_retries === 1 ? 'retry' : 'retries'} · ${stepLimits(step)}`} />
         <CollapsibleContent className="grid grid-cols-3 gap-2">
