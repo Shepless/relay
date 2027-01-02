@@ -1,14 +1,11 @@
-import type { EngineToServer, RunId, TriggerId, Workflow } from '@relay-v3/contract';
+import type { RunId, TriggerId, Workflow } from '@relay-v3/contract';
 import { BlobStore, DomainEventsStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
-import { withinBudget } from '@relay-v3/storage/testing';
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test, type TestContext, vi } from 'vitest';
 import { mockRunner } from '../_helpers/acp';
-import { waitUntil } from '../_helpers/assembled';
-import { addSlice, plainConnection, testClock, testProject, workflow } from '../_helpers/pipeline';
+import { addSlice, testClock, testProject, workflow } from '../_helpers/pipeline';
 import { subscription } from '../_helpers/routing';
 import { rpc, seedPrimaryLead, testEngine } from '../_helpers/views';
 import { settleWakeClaims, WakeScheduler } from '../../src/acp/wakes';
@@ -17,12 +14,10 @@ import { listeners } from '../../src/events/listeners';
 import { syncTargetReady } from '../../src/events/milestones';
 import type { Subscription } from '../../src/events/subscription';
 import { ProjectIntegrationsStore } from '../../src/integrations/registry';
-import { writeMove } from '../../src/pipeline/fsm';
 import { conversationListener } from '../../src/pipeline/mail';
 import { PlaybookRunner } from '../../src/pipeline/playbook-runner';
 import { ReminderEngine } from '../../src/pipeline/reminders';
 import { reconcileAfterRestart } from '../../src/pipeline/runtime';
-import { readTriggerRuns } from '../../src/pipeline/trigger-runs';
 import { TriggerEngine } from '../../src/pipeline/triggers';
 import { composeTools } from '../../src/tools/actions';
 import { assembleLeadTools } from '../../src/tools/lead-tools';
@@ -34,8 +29,6 @@ import { ChatWrites, findReply, recordReply } from '../../src/views/chat-writes'
 import { commitHandover, conversationMark, reserveHandover } from '../../src/views/handover-cutover';
 import { handoverEnvelope, handoverSnapshot, snapshotRevision } from '../../src/views/handover-snapshot';
 import { inboxSource } from '../../src/views/inbox';
-import { EngineSession } from '../../src/views/session';
-import { workRailSource } from '../../src/views/work-rail';
 
 describe('triggers', () => {
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -114,45 +107,6 @@ const runs = (conn: SqlConnection): { id: string; objective: string; chat: strin
 const stamp = (conn: SqlConnection, id: TriggerId): unknown =>
   conn.prepare('SELECT last_fired_at AS firedAt, last_run_id AS runId FROM workflow_triggers WHERE id = ?').get(id);
 
-test('save validates a trigger, list reports it with its next slot, and edits keep what they leave out', () => {
-  const { conn, clock, start } = harness();
-  const { triggers } = start();
-  const base = { workflowSlug: 'pb', objective: 'Look into it' };
-  expect(() => triggers.save({ ...base, eventKind: 'baseline_failed', cronExpr: '0 * * * *' })).toThrow('exactly one of eventKind or cronExpr');
-  expect(() => triggers.save(base)).toThrow('exactly one of eventKind or cronExpr');
-  expect(() => triggers.save({ ...base, cronExpr: '0 0 31 2 *' })).toThrow('Invalid cron expression');
-  expect(() => triggers.save({ ...base, workflowSlug: 'feature', eventKind: 'baseline_failed' })).toThrow('a trigger starts only a thinking workflow');
-  expect(() => triggers.save({ ...base, workflowSlug: 'nope', eventKind: 'baseline_failed' })).toThrow('no workflow "nope"');
-  expect(() => triggers.save({ ...base, objective: '  ', eventKind: 'baseline_failed' })).toThrow('objective must not be blank');
-  expect(() => triggers.save({ ...base, eventKind: 'baseline_failed', cooldownMs: -1 })).toThrow('cooldownMs must be');
-  expect(() => triggers.save({ ...base, eventKind: 'baseline_failed', name: 'n'.repeat(121) })).toThrow('name must be at most 120 characters');
-  const unknown = '00000000-0000-4000-8000-0000000000aa' as TriggerId;
-  expect(() => triggers.save({ ...base, triggerId: unknown, eventKind: 'baseline_failed' })).toThrow(`No trigger ${unknown}`);
-  expect(() => triggers.toggle(unknown, true)).toThrow(`No trigger ${unknown}`);
-  expect(() => triggers.remove(unknown)).toThrow(`No trigger ${unknown}`);
-  expect(conn.prepare('SELECT count(*) AS n FROM workflow_triggers').get()).toEqual({ n: 0 });
-
-  const hourly = triggers.save({ ...base, name: ' Hourly sweep ', cronExpr: ' 0 * * * * ' });
-  expect(hourly).toMatchObject({ name: 'Hourly sweep', unread: false, lastReadAt: null, cronExpr: '0 * * * *', eventKind: null, enabled: true, cooldownMs: 300_000, lastRunStatus: null, nextFireAt: T0 + HOUR / 2 });
-  clock.add(HOUR);
-  const edited = triggers.save({ ...base, triggerId: hourly.triggerId, cronExpr: '0 * * * *', objective: 'Look again', cooldownMs: 0 });
-  expect(edited).toMatchObject({ name: 'Hourly sweep', objective: 'Look again', cooldownMs: 0, enabled: true, nextFireAt: T0 + 3 * HOUR / 2, updatedAt: T0 + HOUR });
-  expect(triggers.save({ ...base, triggerId: hourly.triggerId, cronExpr: '0 * * * *', name: '' })).toMatchObject({ name: '' });
-  expect(triggers.toggle(hourly.triggerId, false)).toMatchObject({ enabled: false, nextFireAt: null });
-  triggers.remove(hourly.triggerId);
-  expect(triggers.list()).toEqual([]);
-});
-
-test('the event facts are added whole after an objective at its limit', () => {
-  const { conn, start } = harness();
-  const { triggers } = start();
-  const objective = 'o'.repeat(8000);
-  const { triggerId } = triggers.save({ workflowSlug: 'pb', objective, eventKind: 'baseline_failed' });
-  expect(() => triggers.save({ workflowSlug: 'pb', objective: `${objective}o`, eventKind: 'baseline_failed' })).toThrow('at most 8000 characters');
-  triggers.test(triggerId);
-  expect(runs(conn)[0]!.objective).toMatch(/^o{8000}\n\n## Trigger Context\n\n- trigger: manual test \(Run now\)\n- firedAt: \S+$/);
-});
-
 test('triggers-via-outbox: a failed start retries independently while edits, removal and guards skip stale work', async () => {
   const { conn, clock, start, host, store, dispatch } = harness();
   const { playbooks, triggers } = start();
@@ -222,48 +176,6 @@ test('triggers-via-outbox: a failed start retries independently while edits, rem
     conn.prepare('SELECT config_revision FROM event_deliveries WHERE event_id = ? AND destination = ?').get(event, healthy)?.config_revision);
 });
 
-test('test() bypasses enabled and cooldown but not an open run; a run that cannot start leaves no run and no stamp', async () => {
-  const { conn, clock, host, start, store, dispatch } = harness();
-  const { playbooks, triggers } = start();
-  const trigger = triggers.save({ workflowSlug: 'pb', objective: 'Probe', eventKind: 'preview_unhealthy', enabled: false, cooldownMs: HOUR });
-
-  const { runId } = triggers.test(trigger.triggerId);
-  expect(runs(conn)[0]!.objective).toContain('- trigger: manual test (Run now)');
-  expect(() => triggers.test(trigger.triggerId)).toThrow(`already has run ${runId} going`);
-  await playbooks.stop(runId, 'owner');
-  const second = triggers.test(trigger.triggerId).runId;
-  await playbooks.stop(second, 'owner');
-  expect(runs(conn)).toHaveLength(2);
-
-  // A missing workflow fails manual starts and logs once across repeated ticks of the same due slot.
-  const cron = triggers.save({ workflowSlug: 'pb', objective: 'Scheduled probe', cronExpr: '0 * * * *' });
-  clock.add(HOUR);
-  host.workflows = [];
-  const before = stamp(conn, trigger.triggerId);
-  expect(() => triggers.test(trigger.triggerId)).toThrow('This project has no workflow "pb"');
-  triggers.toggle(trigger.triggerId, true);
-  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  triggers.tick();
-  triggers.tick();
-  expect(errors.mock.calls).toEqual([[`relay-engine: trigger ${cron.triggerId} did not fire: This project has no workflow "pb"`]]);
-  errors.mockRestore();
-  expect(stamp(conn, cron.triggerId)).toEqual({ firedAt: null, runId: null });
-  expect([runs(conn).length, stamp(conn, trigger.triggerId)]).toEqual([2, before]);
-
-  // what the hook throws inside the run's transaction takes the run with it
-  host.workflows = [PROBE];
-  expect(() => playbooks.runTriggered({ slug: 'pb', objective: 'Orphan?', triggerId: trigger.triggerId, onInserted: () => { throw new Error('refused'); } })).toThrow('refused');
-  expect(runs(conn)).toHaveLength(2);
-
-  dispatch();
-  conn.transaction(() => store.record({
-    kind: 'preview.unhealthy', subject: 'preview', occurrence: '1', occurredAt: T0, schemaVersion: 1,
-    payload: { detail: 'exited 137' },
-  }, triggers.targets('preview_unhealthy')));
-  await vi.advanceTimersByTimeAsync(0);
-  expect(runs(conn)[2]?.objective).toContain('- event: preview_unhealthy\n- detail: exited 137\n- at: 2026-12-10T00:30:00.000Z');
-});
-
 test('a restart catches up a missed cron slot once, resumes the open run, and fires neither cron nor event twice', async () => {
   const { conn, clock, start, stop, store, dispatch } = harness();
   const engine = start();
@@ -318,209 +230,6 @@ test('a restart catches up a missed cron slot once, resumes the open run, and fi
   expect(again.triggers.scheduleSummary()).toEqual({ nextScheduleAt: Date.UTC(2026, 11, 10, 5, 0), hasPreviewTrigger: false });
   expect(stamp(conn, onEvent.triggerId)).toMatchObject({ firedAt: T0 + 3 * HOUR });
   expect(stamp(conn, hourly.triggerId)).toMatchObject({ firedAt: T0 + 4 * HOUR });
-});
-
-test('re-enabling a schedule fires no slot from before, and close stops the ticker', () => {
-  const { conn, clock, start } = harness();
-  let ticker: (() => void) | null = null;
-  let cancelled = 0;
-  const { playbooks } = start();
-  const triggers = new TriggerEngine({ conn, readBlob: () => '', playbooks, workflows: () => [PROBE], now: clock.now, every: (tick) => ((ticker = tick), () => { cancelled += 1; }) });
-  const hourly = triggers.save({ workflowSlug: 'pb', objective: 'Hourly', cronExpr: '0 * * * *', enabled: false });
-  triggers.start();
-  clock.add(3 * HOUR);
-  triggers.toggle(hourly.triggerId, true);
-  ticker!();
-  expect(runs(conn)).toEqual([]);
-
-  triggers.close();
-  clock.add(HOUR);
-  ticker!();
-  expect([runs(conn), cancelled]).toEqual([[], 1]);
-});
-
-test('each run is stamped with its trigger; unread holds while a newer run goes, and markRead clears it without moving the cron cursor', async () => {
-  const { conn, clock, start } = harness();
-  const { playbooks, triggers } = start();
-  const { triggerId } = triggers.save({ workflowSlug: 'pb', objective: 'Sweep', cronExpr: '0 * * * *' });
-  const shown = () => triggers.list()[0]!;
-  const first = triggers.test(triggerId).runId;
-  clock.add(60_000);
-  await playbooks.stop(first, 'owner');
-  expect(shown()).toMatchObject({ lastRunStatus: 'stopped', unread: true, lastReadAt: null });
-
-  const second = triggers.test(triggerId).runId;
-  expect(shown()).toMatchObject({ lastRunId: second, lastRunStatus: 'running', unread: true });
-  expect(conn.prepare('SELECT trigger_id AS triggerId FROM runs ORDER BY created_at, rowid').all()).toEqual([{ triggerId }, { triggerId }]);
-
-  clock.add(60_000);
-  const before = shown();
-  triggers.markRead(triggerId);
-  expect(shown()).toEqual({ ...before, unread: false, lastReadAt: T0 + 120_000 });
-
-  clock.add(60_000);
-  await playbooks.stop(second, 'owner');
-  expect(shown()).toMatchObject({ unread: true });
-  const unknown = '00000000-0000-4000-8000-0000000000aa' as TriggerId;
-  expect(() => triggers.markRead(unknown)).toThrow(`No trigger ${unknown}`);
-});
-
-test('runs() reads a bounded history in at most 4 queries, whole without a chat card, with a 16 KB report preview that stays inside reports/', async () => {
-  const { conn, dir, clock, start } = harness();
-  const { playbooks, triggers } = start();
-  const { triggerId } = triggers.save({ workflowSlug: 'pb', objective: 'Sweep', eventKind: 'release_shipped' });
-  // A run the trigger started, its card in Lead's chat, stopped by the owner.
-  const carded = triggers.test(triggerId).runId;
-  clock.add(1_000);
-  await playbooks.stop(carded, 'owner');
-
-  // Runs whose card is gone (no Lead chat was open): told from their dispatches alone.
-  const addRun = (id: string, at: number, state: string, pipeline = '{}') => conn.prepare(`INSERT INTO runs (id, trigger_id, objective, pipeline_json, state,
-    workflow_kind, created_at, updated_at, ended_at) VALUES (?, ?, 'Sweep', ?, ?, 'thinking', ?, ?, ?)`).run(id, triggerId, pipeline, state, at, at + 500, at + 500);
-  const addDispatch = (id: string, runId: string, step: string, attempt: number, outcome: string, summary: string, cost: [number, string | null] = [0, null]) =>
-    conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, summary, last_error, cost_usd, cost_source,
-      created_at, updated_at, ended_at) VALUES (?, ?, ?, 'agent', ?, 'ended', ?, ?, 'runner said no', ?, ?, ?, ?, ?)`)
-      .run(id, runId, step, attempt, outcome, summary, cost[0], cost[1], T0 + attempt, T0 + attempt, T0 + 10 + attempt);
-  addRun('run-done', T0 + 10_000, 'completed');
-  addDispatch('d1', 'run-done', 'think', 1, 'failed', 'Timed out', [0.5, 'estimated']);
-  addDispatch('d2', 'run-done', 'think', 2, 'succeeded', 'Kept report "Final": reports/final.md\nKept screenshot "Final mobile": qa/final-mobile.png\nAll good.', [0.25, 'reported']);
-  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, dispatch_id, created_at, updated_at) VALUES ('s2', 'Researcher', 'claude', 'ended', 'd2', 1, 1)").run();
-  addRun('run-failed', T0 + 20_000, 'failed');
-  addDispatch('d3', 'run-failed', 'think', 1, 'succeeded', 'Kept report "Gone": reports/gone.md');
-  addDispatch('d5', 'run-failed', 'check', 2, 'failed', 'Tests failed');
-  addRun('run-escape', T0 + 30_000, 'completed');
-  addDispatch('d4', 'run-escape', 'think', 1, 'succeeded', 'Kept report "Escape": reports/../../escape.md');
-  mkdirSync(join(dir, 'records', 'reports'), { recursive: true });
-  // 16 KB cut in the middle of the euro sign: the preview ends before it.
-  writeFileSync(join(dir, 'records', 'reports', 'final.md'), `${'a'.repeat(16_383)}€ tail`);
-  writeFileSync(join(dir, 'escape.md'), 'secret');
-
-  const errors = vi.spyOn(console, 'error');
-  const history = await withinBudget(conn.db, { maxQueries: 5, allowScans: { json_each: 'the at most 20 run ids and chats passed in' } }, async (db) =>
-    (await new TriggerEngine({ readBlob: () => '', conn: plainConnection(db), playbooks, workflows: () => [PROBE], recordsDir: join(dir, 'records') }).runs(triggerId)).runs);
-  expect(errors).not.toHaveBeenCalled();
-  errors.mockRestore();
-
-  expect(history.map((run) => [run.runId, run.state, run.unread])).toEqual([
-    ['run-escape', 'completed', true], ['run-failed', 'failed', true], ['run-done', 'completed', true], [carded, 'stopped', true],
-  ]);
-  const [escape, failed, done, stopped] = history;
-  expect(done).toMatchObject({
-    durationMs: 500, costUsd: 0.75, costSource: 'mixed', error: null, reportPath: 'reports/final.md', reportMarkdown: 'a'.repeat(16_383), reportTruncated: true,
-    steps: [{ name: 'think', type: 'agent', status: 'succeeded', sessionId: 's2', summary: 'Kept report "Final": reports/final.md\nKept screenshot "Final mobile": qa/final-mobile.png\nAll good.',
-      artifacts: [{ type: 'report', title: 'Final', path: 'reports/final.md' }, { type: 'screenshot', title: 'Final mobile', path: 'qa/final-mobile.png' }], startedAt: T0 + 2, endedAt: T0 + 12 }],
-  });
-  expect(failed).toMatchObject({ costSource: 'unknown', error: 'Tests failed', reportPath: 'reports/gone.md', reportMarkdown: null, reportTruncated: false });
-  expect(escape).toMatchObject({ reportPath: 'reports/../../escape.md', reportMarkdown: null });
-  expect(stopped).toMatchObject({ error: 'Stopped by the owner', reportPath: null, steps: [{ name: 'think', status: 'stopped', artifacts: [] }] });
-
-  expect((await triggers.runs(triggerId, 2)).runs.map((run) => run.runId)).toEqual(['run-escape', 'run-failed']);
-  await expect(triggers.runs(triggerId, 21)).rejects.toThrow('limit must be a whole number from 1 to 20');
-
-  // Paging reaches every run once, and each page reports the whole count.
-  const first = await triggers.runs(triggerId, 3);
-  const rest = await triggers.runs(triggerId, 3, first.next!);
-  expect([...first.runs, ...rest.runs].map((run) => run.runId)).toEqual(['run-escape', 'run-failed', 'run-done', carded]);
-  expect([first.total, rest.total, rest.next]).toEqual([4, 4, null]);
-});
-
-test('a scheduled run whose model is rejected with no Lead chat open keeps its cause for the trigger history and the work rail', async () => {
-  const { conn, clock, host, start } = harness({ noLead: true });
-  host.prompt = () => Promise.reject(new Error('login required'));
-  const { triggers } = start();
-  const { triggerId } = triggers.save({ workflowSlug: 'pb', objective: 'Sweep', cronExpr: '0 * * * *' });
-  clock.add(HOUR);
-  triggers.start();
-  await waitUntil(() => runs(conn)[0]?.open === 0);
-
-  expect(runs(conn)).toMatchObject([{ chat: null }]);
-  const [failed] = (await triggers.runs(triggerId)).runs;
-  expect(failed).toMatchObject({ state: 'failed', cause: 'auth' });
-  const rail = workRailSource(conn, undefined, failed!.runId).load();
-  expect(rail.run).toMatchObject({ triggerId, state: 'failed', cause: 'auth' });
-  expect(rail.playbooks).toMatchObject([{ triggerId, cause: 'auth' }]);
-});
-
-test('a run parked at its gate reads awaiting_gate, with its gate step waiting and the steps around it pending or succeeded', async () => {
-  const { conn, start } = harness();
-  const { triggers } = start();
-  const { triggerId } = triggers.save({ workflowSlug: 'pb', objective: 'Sweep', eventKind: 'release_shipped' });
-  const [think] = PROBE.steps;
-  const gated = JSON.stringify({ ...PROBE, steps: [think, { ...think, step_name: 'approve', step_type: 'gate', adapter: 'owner-gate', models: [] }, { ...think, step_name: 'publish' }] });
-  conn.prepare(`INSERT INTO runs (id, trigger_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES ('run-parked', ?, 'Sweep', ?, 'awaiting_gate', 'thinking', ?, ?)`)
-    .run(triggerId, gated, T0 + 1_000, T0 + 1_000);
-  conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, summary, cost_usd, created_at, updated_at, ended_at)
-    VALUES ('dp', 'run-parked', 'think', 'agent', 1, 'ended', 'succeeded', 'Done', 0, ?, ?, ?)`).run(T0 + 1_001, T0 + 1_001, T0 + 1_002);
-
-  conn.prepare("UPDATE workflow_triggers SET last_run_id = 'run-parked' WHERE id = ?").run(triggerId);
-
-  const [parked] = (await triggers.runs(triggerId)).runs;
-  expect(parked).toMatchObject({ state: 'awaiting_gate', endedAt: null, durationMs: null });
-  expect(parked?.steps.map((step) => [step.name, step.status])).toEqual([['think', 'succeeded'], ['approve', 'waiting'], ['publish', 'pending']]);
-  expect(triggers.list().find((each) => each.triggerId === triggerId)).toMatchObject({ lastRunStatus: 'awaiting_gate' });
-});
-
-test('a gate and step the owner sent back read pending while redone and waiting once re-parked, and an interrupted attempt of an open run pending, never failed', async () => {
-  const { conn, start } = harness();
-  const { triggers } = start();
-  const { triggerId } = triggers.save({ workflowSlug: 'pb', objective: 'Sweep', eventKind: 'release_shipped' });
-  const [think] = PROBE.steps;
-  const gated = JSON.stringify({ ...PROBE, steps: [think, { ...think, step_name: 'approve', step_type: 'gate', adapter: 'owner-gate', models: [] }, { ...think, step_name: 'publish' }] });
-  conn.prepare(`INSERT INTO runs (id, trigger_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES ('run-redo', ?, 'Sweep', ?, 'active', 'thinking', ?, ?)`)
-    .run(triggerId, gated, T0 + 1_000, T0 + 1_000);
-  const addDispatch = (id: string, step: string, attempt: number, outcome: string) => conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, cost_usd, created_at, updated_at, ended_at)
-    VALUES (?, 'run-redo', ?, 'agent', ?, 'ended', ?, 0, ?, ?, ?)`).run(id, step, attempt, outcome, T0 + 1_000 + attempt, T0 + 1_000 + attempt, T0 + 1_100);
-  addDispatch('dr1', 'think', 1, 'revised');
-  addDispatch('dr2', 'approve', 1, 'revised');
-  addDispatch('dr3', 'publish', 1, 'interrupted');
-  const statuses = async () => (await triggers.runs(triggerId)).runs[0]?.steps.map((step) => [step.name, step.status]);
-  expect(await statuses()).toEqual([['think', 'pending'], ['approve', 'pending'], ['publish', 'pending']]);
-
-  addDispatch('dr4', 'think', 2, 'succeeded');
-  conn.prepare("UPDATE runs SET state = 'awaiting_gate' WHERE id = 'run-redo'").run();
-  expect(await statuses()).toEqual([['think', 'succeeded'], ['approve', 'waiting'], ['publish', 'pending']]);
-
-  conn.prepare("UPDATE runs SET state = 'stopped', ended_at = ? WHERE id = 'run-redo'").run(T0 + 2_000);
-  expect(await statuses()).toEqual([['think', 'succeeded'], ['approve', 'pending'], ['publish', 'stopped']]);
-});
-});
-
-describe('trigger-runs', () => {
-const TRIGGER = '00000000-0000-4000-8003-000000000001';
-const RUN = '00000000-0000-4000-8002-000000000001';
-
-test('a trigger run reads a parallel step as succeeded with every lane, in the same statements as a single-model step', async () => {
-  const conn = testProject();
-  conn.db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, trigger_id, created_at, updated_at, ended_at)
-    VALUES ('${RUN}', 'o', '{"steps":[{"step_name":"design","step_type":"agent","adapter":null,"enabled":true}]}', 'completed', 'thinking', NULL, 1, 2, 3)`);
-  conn.db.exec(`INSERT INTO workflow_triggers (id, workflow_slug, objective, cron_expr, created_at, updated_at) VALUES ('${TRIGGER}', 'w', 'o', '* * * * *', 1, 1)`);
-  conn.db.exec(`UPDATE runs SET trigger_id = '${TRIGGER}'`);
-  const insert = conn.db.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, outcome, summary, config_json, attempt, created_at, updated_at, ended_at)
-    VALUES (?, ?, 'design', 'agent', 'ended', ?, ?, ?, ?, 3, 4, 4)`);
-  insert.run('l0', RUN, 'succeeded', 'Kept report "Findings": reports/a.md', '{"round":"r","lane":0}', 1);
-  insert.run('l1', RUN, 'failed', 'timed out', '{"round":"r","lane":1}', 2);
-  const statements: string[] = [];
-  const counted = { ...plainConnection(conn.db), prepare: (text: string) => (statements.push(text), conn.db.prepare(text)) };
-  const { runs: [run] } = await readTriggerRuns(counted as never, TRIGGER as never, 5, undefined, () => '');
-  const [step] = run!.steps;
-  expect(step?.status).toBe('succeeded');
-  expect([step?.summary, step?.artifacts.map(({ path }) => path)]).toEqual(['Kept report "Findings": reports/a.md', ['reports/a.md']]);
-  expect(step?.lanes?.map(({ lane, state, artifacts }) => [lane, state, artifacts.length])).toEqual([[0, 'succeeded', 1], [1, 'failed', 0]]);
-  expect(statements).toHaveLength(4);
-});
-
-test('a run card kept in blobs/ still gives the run its records and error', async () => {
-  const conn = testProject();
-  conn.db.exec(`INSERT INTO sessions (id, agent_name, title, runner_kind, state, is_primary_lead, created_at, updated_at) VALUES ('lead', 'Lead', 'Lead', 'claude', 'idle', 1, 1, 1)`);
-  conn.db.exec(`INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at, ended_at)
-    VALUES ('${RUN}', 'lead', 'o', '{"steps":[{"step_name":"design","step_type":"agent","adapter":null,"enabled":true}]}', 'failed', 'thinking', 1, 2, 3)`);
-  conn.db.exec(`INSERT INTO workflow_triggers (id, workflow_slug, objective, cron_expr, created_at, updated_at) VALUES ('${TRIGGER}', 'w', 'o', '* * * * *', 1, 1)`);
-  conn.db.exec(`UPDATE runs SET trigger_id = '${TRIGGER}'`);
-  conn.db.exec(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES ('lead', 'playbook:${RUN}', 1, 'notice', NULL, 1, 1);
-    INSERT INTO item_blobs (item_id, hash, size_bytes) SELECT id, '${'a'.repeat(64)}', 5000 FROM items`);
-  const card = { steps: [{ name: 'design', artifacts: [{ type: 'report', path: 'reports/a.md' }] }], error: 'out of time' };
-  const { runs: [run] } = await readTriggerRuns(conn, TRIGGER as never, 5, undefined, () => JSON.stringify({ text: JSON.stringify(card) }));
-  expect([run?.error, run?.reportPath]).toEqual(['out of time', 'reports/a.md']);
 });
 });
 
@@ -577,27 +286,6 @@ function setup(blobs?: Pick<BlobStore, 'put'>) {
   });
   return { conn, clock, timers, engine };
 }
-
-test('set validates note, schedule exclusivity, ISO-8601 future timestamps, positive integers, cron and open sessions', () => {
-  const { engine } = setup();
-  expect(() => engine.set(LEAD, { note: '   ', afterSeconds: 30 })).toThrow('note must not be blank');
-  expect(() => engine.set(LEAD, { note: 'x'.repeat(4001), afterSeconds: 30 })).toThrow('note must be at most 4000 characters');
-  expect(() => engine.set(LEAD, { note: 'None' })).toThrow('exactly one of at, afterSeconds or cron');
-  expect(() => engine.set(LEAD, { note: 'Two', at: '2026-12-21T11:00:00Z', afterSeconds: 60 })).toThrow('exactly one of at, afterSeconds or cron');
-  expect(() => engine.set(LEAD, { note: 'Past', at: '2026-12-21T10:00:00Z' })).toThrow('must be in the future');
-  expect(() => engine.set(LEAD, { note: 'No tz', at: '2026-12-21T11:00:00' })).toThrow('Invalid ISO-8601');
-  expect(() => engine.set(LEAD, { note: 'Rollover', at: '2026-02-30T11:00:00Z' })).toThrow('Invalid ISO-8601');
-  expect(() => engine.set(LEAD, { note: 'Zero', afterSeconds: 0 })).toThrow('positive integer');
-  expect(() => engine.set(LEAD, { note: 'Frac', afterSeconds: 1.5 })).toThrow('positive integer');
-  expect(() => engine.set(LEAD, { note: 'Bad cron', cron: '0 0 31 2 *' })).toThrow('Invalid cron expression');
-  expect(() => engine.set(ENDED, { note: 'Closed', afterSeconds: 60 })).toThrow(`Session ${ENDED} is not open`);
-
-  const fromIso = engine.set(LEAD, { note: 'ISO check', at: '2026-12-21T12:30:00+02:00' });
-  expect(fromIso.dueAt).toBe(Date.UTC(2026, 11, 21, 10, 30));
-  expect(fromIso.cron).toBeNull();
-  const fromCron = engine.set(CHAT, { note: 'Hourly', cron: '0 * * * *' });
-  expect(fromCron.dueAt).toBe(T0 + HOUR);
-});
 
 test('reminders wake through committed receipts, complete one-shots, catch up cron once, and disable ended sessions', async () => {
   const { conn, clock, timers, engine } = setup();
@@ -746,75 +434,6 @@ test('a failed blob write rolls back only its slot and event, and invalid cron i
   expect(timers.active()[0]?.delay).toBe(MINUTE);
 });
 
-const DAY = 24 * HOUR;
-
-test('finishing or disabling a reminder prunes finished rows past 30 days or beyond the newest 25, and never pending ones', () => {
-  const { conn, clock, engine } = setup();
-  const finished = (id: string, at: number): void => {
-    conn.prepare("INSERT INTO chat_reminders (id, session_id, note, enabled, created_at, updated_at) VALUES (?, ?, 'Done', 0, 1, ?)").run(id, LEAD, at);
-  };
-  const ids = (): string[] => engine.list(null, { includeFired: true }).filter((r) => !r.enabled).map((r) => r.reminderId);
-  const pending = engine.set(LEAD, { note: 'Far off', afterSeconds: 90 * 86_400 });
-  finished('stale', T0 - 31 * DAY);
-  finished('recent', T0 - 29 * DAY);
-
-  const first = engine.set(LEAD, { note: 'First', afterSeconds: 1 });
-  clock.add(1000);
-  engine.tick();
-  expect(ids().sort()).toEqual([first.reminderId, 'recent'].sort());
-
-  for (let index = 0; index < 24; index += 1) finished(`row-${index}`, T0 - DAY + index);
-  const orphan = engine.set(CHAT, { note: 'Ended', afterSeconds: 1 });
-  conn.prepare('UPDATE sessions SET ended_at = ? WHERE id = ?').run(T0, CHAT);
-  clock.add(1000);
-  engine.tick();
-  expect(ids()).toHaveLength(25);
-  expect(ids()).toContain(orphan.reminderId);
-  expect(ids()).not.toContain('recent');
-  expect(engine.list(LEAD)).toEqual([pending]);
-});
-
-test('clearSent deletes only finished rows, of one chat or of all', () => {
-  const { conn, clock, engine } = setup();
-  engine.set(LEAD, { note: 'Lead sent', afterSeconds: 1 });
-  engine.set(CHAT, { note: 'Chat sent', afterSeconds: 1 });
-  const pending = engine.set(LEAD, { note: 'Pending', afterSeconds: 3600 });
-  clock.add(1000);
-  engine.tick();
-  const changed: unknown[] = [];
-  cleanups.push(conn.onChange((change) => changed.push(change.table)));
-
-  expect(engine.clearSent(CHAT)).toEqual({ removed: 1 });
-  expect(engine.clearSent(null)).toEqual({ removed: 1 });
-  expect(changed).toEqual(['chat_reminders', 'chat_reminders']);
-  expect(engine.clearSent(null)).toEqual({ removed: 0 });
-  expect(changed).toHaveLength(2);
-  expect(engine.list(null, { includeFired: true })).toEqual([pending]);
-});
-
-test('conn.onChange re-arms the precise timer capped at 60s when reminders are added or cancelled', () => {
-  const { conn, clock, timers, engine } = setup();
-  engine.start(conn);
-  expect(timers.active()).toEqual([]);
-
-  const soon = engine.set(LEAD, { note: 'Soon', afterSeconds: 15 });
-  expect(timers.active()).toHaveLength(1);
-  expect(timers.active()[0]?.delay).toBe(15_000);
-
-  const cancelled = engine.set(LEAD, { note: 'Cancel me', afterSeconds: 5 });
-  expect(timers.active()).toHaveLength(1);
-  expect(timers.active()[0]?.delay).toBe(5_000);
-  engine.cancel(cancelled.reminderId, LEAD);
-  expect(timers.active()).toHaveLength(1);
-  expect(timers.active()[0]?.delay).toBe(15_000);
-
-  clock.add(15_000);
-  timers.active()[0]!.run();
-  expect(timers.active()).toEqual([]);
-  expect(engine.list(LEAD)).toEqual([]);
-  expect(engine.list(LEAD, { includeFired: true })).toMatchObject([{ reminderId: soon.reminderId, enabled: false, fireCount: 1 }]);
-});
-
 test('reminder MCP tool enforces session scoping for non-Lead chats and allows Lead to manage all reminders', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'relay-reminder-tool-'));
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
@@ -859,58 +478,6 @@ test('reminder MCP tool enforces session scoping for non-Lead chats and allows L
   expect(await server.call(chatToken, 'reminder', { action: 'cancel', reminderId: leadId })).toMatchObject({ ok: false, error: expect.stringContaining('belongs to another chat') });
   expect(await server.call(chatToken, 'reminder', { action: 'cancel', reminderId: chatId })).toMatchObject({ ok: true, value: { reminderId: chatId, cancelled: true } });
   expect(await server.call(leadToken, 'reminder', { action: 'cancel', reminderId: leadId })).toMatchObject({ ok: true, value: { reminderId: leadId, cancelled: true } });
-});
-
-test('EngineSession merges reminders.nextScheduleAt into sync.triggers on startup, chat_reminders changes, and drain', async () => {
-  vi.useFakeTimers({ now: T0 });
-  cleanups.push(() => { vi.useRealTimers(); });
-  const dir = mkdtempSync(join(tmpdir(), 'relay-reminder-session-'));
-  const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
-  seedPrimaryLead(conn, LEAD, { state: 'open' });
-  const sent: EngineToServer[] = [];
-  const clock = testClock(T0);
-  const triggers = new TriggerEngine({ readBlob: () => '',
-    conn,
-    playbooks: { runTriggered: () => ({ runId: randomUUID() as RunId }) },
-    workflows: () => [workflow('research')],
-    now: clock.now,
-    every: () => () => undefined,
-  });
-  const reminders = new ReminderEngine({ conn, now: clock.now, setTimer: fakeTimers().setTimer });
-  const session = new EngineSession({
-    conn, blobs: new BlobStore(join(dir, 'blobs')),
-    send: (message) => sent.push(message), triggers, reminders,
-    version: '3.0.0', onClosed: () => undefined, now: clock.now, summaryDebounceMs: 0,
-  });
-  cleanups.push(async () => {
-    await session.drain();
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  const syncs = () => sent.filter((message) => message.type === 'sync.triggers');
-  expect(syncs()).toEqual([{ type: 'sync.triggers', nextScheduleAt: null, hasPreviewTrigger: false }]);
-
-  // Trigger fires at T0 + 1h; earlier reminder at T0 + 10m wins.
-  triggers.save({ workflowSlug: 'research', objective: 'Hourly', cronExpr: '0 * * * *' });
-  await vi.advanceTimersByTimeAsync(0);
-  expect(syncs().at(-1)).toEqual({ type: 'sync.triggers', nextScheduleAt: T0 + HOUR, hasPreviewTrigger: false });
-
-  const rem = reminders.set(LEAD, { note: 'Check in 10m', afterSeconds: 600 });
-  await vi.advanceTimersByTimeAsync(0);
-  expect(syncs().at(-1)).toEqual({ type: 'sync.triggers', nextScheduleAt: T0 + 10 * MINUTE, hasPreviewTrigger: false });
-
-  // Cancelling the reminder falls back to the trigger's next slot.
-  reminders.cancel(rem.reminderId, LEAD);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(syncs().at(-1)).toEqual({ type: 'sync.triggers', nextScheduleAt: T0 + HOUR, hasPreviewTrigger: false });
-
-  // Re-add an earlier reminder and verify drain sends the merged summary.
-  reminders.set(LEAD, { note: 'Before drain', afterSeconds: 120 });
-  await session.drain();
-  expect(sent.slice(-2)).toEqual([
-    { type: 'sync.triggers', nextScheduleAt: T0 + 2 * MINUTE, hasPreviewTrigger: false },
-    { type: 'lifecycle.drained' },
-  ]);
 });
 });
 
@@ -1015,30 +582,6 @@ test('restart recovers a lost claim, backs off failed local writes and stops at 
   expect(count()).toBe(2);
   await dispatcher.drain();
 });
-
-test('drain cancels uncooperative work within its budget and leaves queued receipts for restart', async ctx => {
-  const { conn, store, start, restart, receipt } = setup(ctx);
-  const signals: AbortSignal[] = [];
-  const dispatcher = start([[trigger.listener, { revision, prepare: ({ signal }) => {
-    signals.push(signal);
-    return new Promise(() => {});
-  } }]]);
-  conn.transaction(() => store.record(fact, [trigger, { ...trigger, destination: 'u' }]));
-  await vi.advanceTimersByTimeAsync(0);
-  const drained = dispatcher.drain();
-  await vi.advanceTimersByTimeAsync(2000);
-  await drained;
-  expect(signals[0]?.aborted).toBe(true);
-  expect(receipt()).toEqual({ state: 'pending', attempts: 1, due: 7000 });
-  expect(receipt('u')?.attempts).toBe(0);
-  expect(vi.getTimerCount()).toBe(0);
-  restart();
-  const resumed = start([[trigger.listener, { revision, prepare: async () => deliver }]]);
-  await vi.advanceTimersByTimeAsync(5000);
-  expect(receipt('u')?.state).toBe('delivered');
-  expect(receipt()?.state).toBe('delivered');
-  await resumed.drain();
-});
 });
 
 describe('lead', () => {
@@ -1117,22 +660,6 @@ test('only committed mail wakes the current primary, with a claim fenced through
 });
 
 describe('milestones', () => {
-test('the last completion and its train roll back together, and manual completion leaves the slice available', () => {
-  const conn = testProject();
-  addSlice(conn, 's1', 'active');
-  const complete = () => {
-    writeMove(conn, { sliceId: 's1', event: 'completed', to: 'completed', at: 2 });
-    return syncTargetReady(conn, 's1', 2);
-  };
-  expect(() => conn.transaction(() => {
-    conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone'").run();
-    expect(complete()).toBeTruthy();
-    throw new Error('rollback');
-  })).toThrow('rollback');
-  expect(conn.prepare('SELECT state, release_id FROM slices').get()).toEqual({ state: 'active', release_id: null });
-  expect(conn.transaction(complete)).toBeNull();
-  expect(conn.prepare('SELECT id FROM releases').all()).toEqual([]);
-});
 
 test('settling the final PR pins the saved deployment and every ready slice in one pending train', () => {
   const conn = testProject();

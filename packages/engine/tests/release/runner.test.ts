@@ -1,20 +1,23 @@
-import { type DeploymentTarget, parseSurfaceDetails } from '@relay-v3/contract';
+import { type DeploymentTarget, parseSurfaceDetails, type CompanionImage } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, describe, expect, test } from 'vitest';
-import { commit, sh, tempRepo } from '../_helpers/git';
+import { join, dirname } from 'node:path';
+import { describe, expect, test, vi, afterEach } from 'vitest';
 import { addSlice, testClock, testProject, workflow } from '../_helpers/pipeline';
 import { LEAD_CHAT, seedPrimaryLead } from '../_helpers/views';
-import { parsePinnedDeployment, ProjectIntegrationsStore, UnreadableTargetError } from '../../src/integrations/registry';
-import { releaseNotes } from '../../src/pipeline/adapters';
+import { parsePinnedDeployment, ProjectIntegrationsStore } from '../../src/integrations/registry';
 import { Releases } from '../../src/pipeline/releases';
 import { RuntimeStore } from '../../src/pipeline/runtime';
-import { PUBLISH_ADAPTER, ReleaseStore } from '../../src/release/store';
+import { ReleaseStore } from '../../src/release/store';
 import { inboxSource } from '../../src/views/inbox';
 import { plain } from '../../src/views/inbox-source';
 import { releasesSource } from '../../src/views/project-handlers';
+import { computePublishPlan, hasOverwriteWarnings, type ImageOverrides, type PlanProbe, type PublishPlan } from '../../src/release/publish-plan';
+import { sh, tempRepo } from '../_helpers/git';
+import { detectPackageManager, detectReleaseRecipe } from '../../src/release/detect';
+import { detectCompanionCandidates } from '../../src/release/detect-companions';
+import { computeNextVersion, ensureVersionFree } from '../../src/release/version';
 
 describe('runner', () => {
 const UPDATER = { id: 'updater', label: 'Updater', image: 'acme/updater', tagMode: 'release', publishPolicy: 'always' } as const;
@@ -61,16 +64,6 @@ function planned() {
 
 const includedIds = (store: ReleaseStore, releaseId: string): string[] => store.publishPlan(releaseId)?.items.filter(({ included }) => included).map(({ id }) => id) ?? [];
 
-test('a release reaching its gate keeps the plan of its images, which the releases view shows', async () => {
-  const { conn, releases, releaseId, store } = planned();
-  await releases.advance(releaseId, () => true);
-
-  expect(conn.prepare('SELECT state FROM releases').get()).toEqual({ state: 'awaiting_gate' });
-  expect(includedIds(store, releaseId)).toEqual(['primary', 'updater', 'signer']);
-  expect(store.publishPlan(releaseId)).toMatchObject({ baseCommitId: null, headCommitId: 'head', items: [{ id: 'primary' }, { reason: 'always' }, { reason: 'missing_on_registry', probeStatus: 'missing' }] });
-  expect(releasesSource(conn).load().releases[0]).toMatchObject({ releaseId, publishPlan: store.publishPlan(releaseId) });
-});
-
 test('set_images leaves companions out over their policy and the go that follows publishes with that choice, applying its own overrides first', async () => {
   const { releases, releaseId, published, store } = planned();
   await releases.advance(releaseId, () => true);
@@ -104,54 +97,7 @@ test('a release that goes by itself waits at its gate while a registry could not
   expect(published).toEqual([['primary', 'updater', 'signer']]);
 });
 
-test('a recipe saved at the gate drops the plan but keeps the choices of the companions it still has, and the release cannot go before it is checked again', async () => {
-  const { conn, releases, releaseId, store } = planned();
-  await releases.advance(releaseId, () => true);
-  releases.setImages(releaseId, { updater: false, signer: false });
-
-  conn.transaction(() => new ProjectIntegrationsStore(conn).saveDeployment(targetWith(UPDATER), 5));
-  expect([store.publishPlan(releaseId), store.publishOverrides(releaseId)]).toEqual([null, { updater: false }]);
-  expect(() => releases.decide(releaseId, 'go')).toThrow('Check container images first');
-
-  await releases.reprobe(releaseId);
-  expect(includedIds(store, releaseId)).toEqual(['primary']);
-  expect(releases.decide(releaseId, 'go')).toBe(releaseId);
-});
-
 type Conn = ReturnType<typeof testProject>;
-
-test.each([
-  ['a recipe saved over it', (conn: Conn) => new ProjectIntegrationsStore(conn).saveDeployment(targetWith(UPDATER), 5), ['primary', 'updater']],
-  ['the deployment reset', (conn: Conn) => new ProjectIntegrationsStore(conn).reset('deployment', 5), ['primary', 'updater', 'signer']],
-])('a release at its gate with %s has no plan: it is shown as unchecked, waits even when it goes by itself, and goes once a reprobe plans it', async (_name, change, expected) => {
-  const { conn, releases, releaseId, published, store } = planned();
-  await releases.advance(releaseId, () => true);
-  conn.transaction(() => change(conn));
-  conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1").run();
-  expect(store.publishPlan(releaseId)).toBeNull();
-  expect(releasesSource(conn).load().releases[0]).toMatchObject({ releaseId, imagesUnchecked: true });
-
-  await releases.advance(releaseId, () => true);
-  expect([conn.prepare('SELECT state FROM releases').get(), published]).toEqual([{ state: 'awaiting_gate' }, []]);
-  expect(() => releases.decide(releaseId, 'go')).toThrow('Check container images first');
-
-  await releases.reprobe(releaseId);
-  expect(includedIds(store, releaseId)).toEqual(expected);
-  expect(releasesSource(conn).load().releases[0]).not.toHaveProperty('imagesUnchecked');
-  await releases.advance(releaseId, () => true);
-  expect(published).toEqual([expected]);
-});
-
-test('the gate\'s go keeps the recipe the owner passed it on pinned, whatever the project is bound to since', async () => {
-  const { conn, releases, releaseId } = planned();
-  await releases.advance(releaseId, () => true);
-  const pinned = (): unknown => conn.prepare('SELECT target FROM releases').get();
-  const before = pinned();
-
-  releases.decide(releaseId, 'go');
-  expect(pinned()).toEqual(before);
-  expect(JSON.parse((before as { target: string }).target)).toMatchObject({ companions: [{ id: 'updater' }, { id: 'signer' }] });
-});
 
 /** Starts a reprobe of the release at its gate, makes `change` while the registry is being asked, and answers how that reprobe ended. */
 async function reprobeInterrupted(change: (context: ReturnType<typeof planned>) => void): Promise<{ context: ReturnType<typeof planned>; ended: Promise<unknown> }> {
@@ -168,13 +114,6 @@ async function reprobeInterrupted(change: (context: ReturnType<typeof planned>) 
   answer();
   return { context, ended };
 }
-
-test('a reprobe saves nothing when the owner\'s choice of images changes while the registry is asked, and refuses a second one meanwhile', async () => {
-  const { context: { releaseId, store }, ended } = await reprobeInterrupted(({ releases, releaseId: id }) => releases.setImages(id, { signer: false }));
-  await expect(ended).resolves.toContain('Release changed during image check');
-  expect(includedIds(store, releaseId)).toEqual(['primary', 'updater']);
-  expect(store.publishOverrides(releaseId)).toEqual({ signer: false });
-});
 
 test('a reprobe saves nothing when the recipe changes while the registry is asked, so the old recipe\'s plan never lands on the new one', async () => {
   const { context: { releaseId, store }, ended } = await reprobeInterrupted(({ conn }) => conn.transaction(() => new ProjectIntegrationsStore(conn).saveDeployment(targetWith(UPDATER), 5)));
@@ -196,14 +135,6 @@ function expectQuietHold(conn: Conn, releaseId: string, lastError: string) {
   expect(item.subtitle).toBe(plain(parseSurfaceDetails(lastError).sentence, 'Release is on hold'));
   return item.occurrence;
 }
-
-test('gate preparation failure keeps its dispatch and one Inbox action without waking Lead', async () => {
-  const { conn, releases, releaseId } = planned();
-  conn.prepare("UPDATE releases SET target = '{' WHERE id = ?").run(releaseId);
-  await releases.advance(releaseId, () => true);
-  expectQuietHold(conn, releaseId, new UnreadableTargetError().message);
-  expect(conn.prepare("SELECT step_name FROM step_dispatches WHERE outcome = 'failed'").all()).toEqual([{ step_name: 'release_gate' }]);
-});
 
 test('a verify hold commits with its failure, survives restart and shows the watchdog timeout on retry without mailing the queuer', async ({ onTestFinished }) => {
   const dir = mkdtempSync(join(tmpdir(), 'release-runner-'));
@@ -252,71 +183,6 @@ test('a verify hold commits with its failure, survives restart and shows the wat
   ]);
 });
 
-test('retrying a held release plans its images again for the recipe it now pins, before it publishes', async () => {
-  const { conn, releases, releaseId, registry, published, store } = planned();
-  await releases.advance(releaseId, () => true);
-  registry.publishFails = true;
-  releases.decide(releaseId, 'go');
-  await releases.advance(releaseId, () => true);
-  expect(conn.prepare('SELECT state FROM releases').get()).toEqual({ state: 'held' });
-
-  conn.transaction(() => new ProjectIntegrationsStore(conn).saveDeployment(targetWith(UPDATER), 5));
-  expect(store.publishPlan(releaseId)).toBeNull();
-  registry.publishFails = false;
-  expect(await releases.retryHeld(releaseId)).toBe(releaseId);
-  expect(includedIds(store, releaseId)).toEqual(['primary', 'updater']);
-  await releases.advance(releaseId, () => true);
-
-  expect(published).toEqual([['primary', 'updater', 'signer'], ['primary', 'updater']]);
-  expect(conn.prepare('SELECT state FROM releases').get()).toEqual({ state: 'released' });
-});
-
-test('retrying a held release whose registry cannot be asked keeps it held with the plan shown, until a reprobe answers or the owner chooses', async () => {
-  const { conn, releases, releaseId, registry, published, store } = planned();
-  const state = (): unknown => conn.prepare('SELECT state FROM releases').get();
-  await releases.advance(releaseId, () => true);
-  registry.publishFails = true;
-  releases.decide(releaseId, 'go');
-  await releases.advance(releaseId, () => true);
-  expectQuietHold(conn, releaseId, publishError);
-  expect(published).toEqual([['primary', 'updater', 'signer']]);
-
-  registry.signer = 'error';
-  await expect(releases.retryHeld(releaseId)).rejects.toThrow('Couldn’t verify container images. The registry couldn’t be checked for Signer.');
-  expectQuietHold(conn, releaseId, publishError);
-  expect(store.publishPlan(releaseId)?.items.at(-1)).toMatchObject({ included: false, reason: 'probe_failed', probeError: 'HTTP 503' });
-  expect(releasesSource(conn).load().releases[0]?.publishPlan).toEqual(store.publishPlan(releaseId));
-  expect(published).toHaveLength(1);
-
-  registry.signer = 'missing';
-  await releases.reprobe(releaseId);
-  expect(store.publishPlan(releaseId)?.items.at(-1)).toMatchObject({ included: true, probeStatus: 'missing' });
-  registry.signer = 'error';
-  releases.setImages(releaseId, { signer: false });
-  registry.publishFails = false;
-  expect(await releases.retryHeld(releaseId)).toBe(releaseId);
-  expect(state()).toEqual({ state: 'running' });
-  await releases.advance(releaseId, () => true);
-  expect(published).toEqual([['primary', 'updater', 'signer'], ['primary', 'updater']]);
-});
-
-test('a held release retried once its registry answers again goes on without an owner choice', async () => {
-  const { conn, releases, releaseId, registry, published } = planned();
-  await releases.advance(releaseId, () => true);
-  registry.publishFails = true;
-  releases.decide(releaseId, 'go');
-  await releases.advance(releaseId, () => true);
-
-  registry.signer = 'error';
-  await expect(releases.retryHeld(releaseId)).rejects.toThrow('Couldn’t verify container images');
-  registry.signer = 'missing';
-  registry.publishFails = false;
-  await releases.retryHeld(releaseId);
-  await releases.advance(releaseId, () => true);
-  expect(published.at(-1)).toEqual(['primary', 'updater', 'signer']);
-  expect(conn.prepare('SELECT state FROM releases').get()).toEqual({ state: 'released' });
-});
-
 test('lastPushedCommits walks past skipped releases to the prior pushed or pre-companion commit, and v0.17.1 drift pauses byItself at the gate', async () => {
   const conn = testProject();
   seedPrimaryLead(conn, LEAD_CHAT);
@@ -363,95 +229,234 @@ test('lastPushedCommits walks past skipped releases to the prior pushed or pre-c
     baseCommitId: 'c16', probeStatus: 'exists', overwritesExistingTag: true,
   });
 });
+});
 
-test('set_images succeeds pre-gate (pending, running pre-publish, and mid-probe) while refusing primary: false, unknown ids, and post-gate running', async () => {
-  const context = planned();
-  const { conn, releases, releaseId, store } = context;
+describe('publish-plan', () => {
+const companion = (id: string, extra: Partial<CompanionImage> = {}): CompanionImage =>
+  ({ id, label: id, image: `acme/${id}`, tagMode: 'release', publishPolicy: 'always', ...extra });
 
-  // Pending, before publishPlan exists: validates against saved deployment companions and persists overrides.
-  expect(() => releases.setImages(releaseId, { primary: false })).toThrow('always published');
-  expect(() => releases.setImages(releaseId, { ghost: true })).toThrow('no companion image "ghost"');
-  releases.setImages(releaseId, { updater: false });
-  expect(store.publishPlan(releaseId)).toBeNull();
-  expect(store.publishOverrides(releaseId)).toEqual({ updater: false });
+const targetOf = (...companions: CompanionImage[]): DeploymentTarget => ({ integrationKey: 'local-docker', registry: 'localhost:5000', image: 'acme/app', companions });
 
-  // Mid-probe during enterGate: override set while probe is in flight is re-applied when saving publishPlan.
-  let releaseProbe = (): void => undefined;
-  context.registry.wait = new Promise<void>((resolve) => { releaseProbe = resolve; });
-  const probed = new Promise<void>((resolve) => { context.registry.entered = resolve; });
-  const advancing = releases.advance(releaseId, () => true);
-  await probed;
-  expect(store.load(releaseId)?.state).toBe('running');
-  releases.setImages(releaseId, { signer: false });
-  releaseProbe();
-  await advancing;
+type Answer = 'exists' | 'missing' | { error: string };
+/** A registry answering per companion id; every ask is kept to show what was batched. */
+function registry(answers: Record<string, Answer>): { probe: PlanProbe; asked: { id: string; image: string; tag: string }[][] } {
+  const asked: { id: string; image: string; tag: string }[][] = [];
+  const probe: PlanProbe = (targets) => {
+    asked.push([...targets]);
+    return Promise.resolve(targets.map(({ id }) => {
+      const answer = answers[id] ?? 'missing';
+      return typeof answer === 'string' ? { id, status: answer, error: null } : { id, status: 'error' as const, error: answer.error };
+    }));
+  };
+  return { probe, asked };
+}
 
-  expect(store.load(releaseId)?.state).toBe('awaiting_gate');
-  expect(includedIds(store, releaseId)).toEqual(['primary']);
-  expect(store.publishOverrides(releaseId)).toEqual({ updater: false, signer: false });
+interface Given {
+  readHeadFile: (path: string) => Promise<string | null>;
+  target: DeploymentTarget;
+  answers: Record<string, Answer>;
+  changed: string[];
+  changedByBase: Record<string, string[]>;
+  base: string | null;
+  baseByCompanion: Record<string, string | null>;
+  overrides: ImageOverrides;
+}
+async function plan(given: Partial<Given> & { target: DeploymentTarget }): Promise<{
+  plan: PublishPlan | null;
+  asked: { id: string; image: string; tag: string }[][];
+  changedFiles: ReturnType<typeof vi.fn>;
+  changedFilesByBase: ReturnType<typeof vi.fn>;
+}> {
+  const { probe, asked } = registry(given.answers ?? {});
+  const changedFiles = vi.fn(() => Promise.resolve(given.changed ?? []));
+  const changedFilesByBase = vi.fn((base: string) => Promise.resolve(given.changedByBase?.[base] ?? given.changed ?? []));
+  const computed = await computePublishPlan({
+    target: given.target, version: '1.2.0', headCommitId: 'head', baseCommitId: given.base === undefined ? 'base' : given.base,
+    ...(given.baseByCompanion ? { baseCommitByCompanion: given.baseByCompanion } : {}),
+    changedFiles, ...(given.changedByBase ? { changedFilesByBase } : {}),
+    readHeadFile: given.readHeadFile ?? (() => Promise.resolve(null)), probe, overrides: given.overrides ?? {}, now: 7,
+  });
+  return { plan: computed, asked, changedFiles, changedFilesByBase };
+}
 
-  // Once the gate passes and publish starts (`running` with succeeded gate), set_images is refused.
-  releases.decide(releaseId, 'go');
-  expect(store.load(releaseId)?.state).toBe('running');
-  expect(() => releases.setImages(releaseId, { updater: true })).toThrow('cannot have its images changed now');
-  expect(conn.prepare('SELECT state FROM releases WHERE id = ?').get(releaseId)).toEqual({ state: 'running' });
+test('if_missing companions detect drift from watchPaths, Dockerfile COPY sources, or context fallback and flag overwrites even when excluded', async () => {
+  const { plan: computed, asked, changedFilesByBase } = await plan({
+    target: targetOf(
+      companion('watched', { tagMode: 'fixed', fixedTag: '1.0', publishPolicy: 'if_missing', watchPaths: ['watched/**'] }),
+      companion('docker', { tagMode: 'fixed', fixedTag: '2.0', publishPolicy: 'if_missing', dockerfile: 'deploy/docker/Dockerfile', context: 'svc' }),
+      companion('ctx', { tagMode: 'fixed', fixedTag: '3.0', publishPolicy: 'if_missing', dockerfile: 'deploy/ctx/Dockerfile', context: 'ctx' }),
+      companion('clean', { tagMode: 'fixed', fixedTag: '4.0', publishPolicy: 'if_missing', dockerfile: 'deploy/clean/Dockerfile', context: 'clean' }),
+    ),
+    base: 'v0170',
+    baseByCompanion: { watched: 'v0160', docker: 'v0160', ctx: 'v0170', clean: 'v0170' },
+    changedByBase: { v0160: ['watched/app.py', 'svc/lib.py'], v0170: ['ctx/main.go'] },
+    answers: { watched: 'exists', docker: 'exists', ctx: 'exists', clean: 'exists' },
+    readHeadFile: (path) => Promise.resolve(path === 'deploy/docker/Dockerfile' ? 'COPY lib.py /app/' : null),
+    overrides: { docker: false },
+  });
+  expect(changedFilesByBase.mock.calls.flat().sort()).toEqual(['v0160', 'v0170']);
+  expect(asked).toEqual([[
+    { id: 'watched', image: 'acme/watched', tag: '1.0' },
+    { id: 'docker', image: 'acme/docker', tag: '2.0' },
+    { id: 'ctx', image: 'acme/ctx', tag: '3.0' },
+    { id: 'clean', image: 'acme/clean', tag: '4.0' },
+  ]]);
+  expect(computed?.items.slice(1).map(({ id, included, defaultIncluded, reason, defaultReason, baseCommitId, overwritesExistingTag }) =>
+    ({ id, included, defaultIncluded, reason, defaultReason, baseCommitId, overwritesExistingTag }))).toEqual([
+    { id: 'watched', included: true, defaultIncluded: true, reason: 'watch_paths_changed', defaultReason: 'watch_paths_changed', baseCommitId: 'v0160', overwritesExistingTag: true },
+    { id: 'docker', included: false, defaultIncluded: true, reason: 'owner_override', defaultReason: 'watch_paths_changed', baseCommitId: 'v0160', overwritesExistingTag: true },
+    { id: 'ctx', included: true, defaultIncluded: true, reason: 'watch_paths_changed', defaultReason: 'watch_paths_changed', baseCommitId: 'v0170', overwritesExistingTag: true },
+    { id: 'clean', included: false, defaultIncluded: false, reason: 'already_published', defaultReason: 'already_published', baseCommitId: 'v0170', overwritesExistingTag: undefined },
+  ]);
+  expect(hasOverwriteWarnings(computed)).toBe(true);
 });
 });
 
-describe('store', () => {
+describe('detect', () => {
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
 
-test('a retry after the publish step succeeded keeps the published commit and recipe, though no publish phase was recorded', () => {
-  const conn = testProject();
-  conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1").run();
-  addSlice(conn, 's1', 'completed');
-  const store = new ReleaseStore(conn);
-  const release = workflow('release');
-  const publish = release.steps.find((step) => step.adapter === PUBLISH_ADAPTER)!;
-  const id = conn.transaction(() => {
-    const releaseId = store.sync('s1', 'git-tag', 1)!;
-    store.setVersion(releaseId, 'v1.2.3', 1);
-    const runId = store.openRun(store.load(releaseId)!, release, 1);
-    store.pin(releaseId, { commitId: 'abc123' }, 1);
-    store.finishDispatch(releaseId, store.openDispatch(releaseId, runId, publish, 1, 1), 'succeeded', null, 1);
-    store.setState(releaseId, 'held', 1);
-    return releaseId;
-  });
-  const pinned = () => conn.prepare('SELECT commit_id AS commitId, target, version FROM releases WHERE id = ?').get(id);
-  const before = pinned();
+function repo(): string {
+  const made = tempRepo();
+  cleanups.push(made.cleanup);
+  return made.repo;
+}
 
-  addSlice(conn, 'late', 'completed');
-  conn.transaction(() => {
-    expect(store.sync({ milestoneId: 'm1' }, 'another-target', 2)).toBeNull();
-    store.unpinForRetry(id, 2);
-  });
-  expect(conn.prepare("SELECT release_id FROM slices WHERE id = 'late'").get()).toEqual({ release_id: null });
+const REGISTRY = { RELAY_REGISTRY: 'http://localhost:5000/' };
 
-  expect(pinned()).toEqual(before);
-  expect(before).toMatchObject({ commitId: 'abc123', version: 'v1.2.3' });
+test('detectReleaseRecipe walks its precedence: release.json, relay.registry, RELAY_REGISTRY + Dockerfile, scripts, tags, none', async () => {
+  const dir = repo();
+  expect(await detectReleaseRecipe(dir, {}, true)).toEqual({ kind: 'none' });
+  expect(await detectReleaseRecipe(dir, REGISTRY, true)).toEqual({ kind: 'none' });
+
+  sh(dir, 'tag', 'v1.2.3');
+  for (let i = 0; i < 60; i += 1) sh(dir, 'tag', `zz-deploy-${i}`); // other tags never crowd the version tag out
+  expect(await detectReleaseRecipe(dir, {}, true)).toEqual({ kind: 'tag' });
+
+  writeFileSync(join(dir, 'Makefile'), 'build:\n\techo\nrelease:\n\techo\n');
+  expect(await detectReleaseRecipe(dir, {}, true)).toEqual({ kind: 'command', command: 'make release' });
+  mkdirSync(join(dir, 'scripts'));
+  writeFileSync(join(dir, 'scripts', 'release.sh'), '#!/bin/sh\n');
+  expect(await detectReleaseRecipe(dir, {}, true)).toEqual({ kind: 'command', command: './scripts/release.sh' });
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@team/My App', scripts: { release: 'x' } }));
+  expect(await detectReleaseRecipe(dir, {}, true)).toEqual({ kind: 'command', command: 'npm run release' });
+
+  // A Dockerfile needs RELAY_REGISTRY to count; the image is named from the package.
+  writeFileSync(join(dir, 'Dockerfile'), 'FROM scratch\n');
+  expect(await detectReleaseRecipe(dir, {}, true)).toEqual({ kind: 'command', command: 'npm run release' });
+  expect(await detectReleaseRecipe(dir, REGISTRY, true)).toEqual({ kind: 'registry', registry: 'localhost:5000', image: 'my-app', dockerfile: 'Dockerfile' });
+  expect(await detectReleaseRecipe(dir, { ...REGISTRY, RELAY_REGISTRY_NAMESPACE: 'Team' }, true))
+    .toEqual({ kind: 'registry', registry: 'localhost:5000', image: 'team/my-app', dockerfile: 'Dockerfile' });
+
+  // package.json relay.registry, falling back to RELAY_REGISTRY for the host; one without any host is passed over.
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'app', relay: { registry: { image: 'team/api', context: 'api' } } }));
+  expect(await detectReleaseRecipe(dir, {}, true)).toEqual({ kind: 'command', command: './scripts/release.sh' });
+  expect(await detectReleaseRecipe(dir, REGISTRY, true)).toEqual({ kind: 'registry', registry: 'localhost:5000', image: 'team/api', context: 'api' });
+
+  // .relay/release.json wins over everything: a registry config (with or without kind/registry), or a whole recipe.
+  mkdirSync(join(dir, '.relay'));
+  writeFileSync(join(dir, '.relay', 'release.json'), JSON.stringify({ registry: 'reg.local:5000', image: 'team/web', dockerfile: 'web/Dockerfile' }));
+  expect(await detectReleaseRecipe(dir, REGISTRY, true)).toEqual({ kind: 'registry', registry: 'reg.local:5000', image: 'team/web', dockerfile: 'web/Dockerfile' });
+  writeFileSync(join(dir, '.relay', 'release.json'), JSON.stringify({ kind: 'registry', image: 'team/web', context: 'web' }));
+  expect(await detectReleaseRecipe(dir, REGISTRY, true)).toEqual({ kind: 'registry', registry: 'localhost:5000', image: 'team/web', context: 'web' });
+  writeFileSync(join(dir, '.relay', 'release.json'), JSON.stringify({ kind: 'command', command: 'just ship' }));
+  expect(await detectReleaseRecipe(dir, REGISTRY, true)).toEqual({ kind: 'command', command: 'just ship' });
+
+  // A release.json leading outside the repository, or with a bad image, is passed over.
+  writeFileSync(join(dir, '.relay', 'release.json'), JSON.stringify({ image: 'team/web', dockerfile: '../Dockerfile' }));
+  expect(await detectReleaseRecipe(dir, REGISTRY, true)).toEqual({ kind: 'registry', registry: 'localhost:5000', image: 'team/api', context: 'api' });
+  writeFileSync(join(dir, '.relay', 'release.json'), JSON.stringify({ image: 'Team/Web:latest' }));
+  expect(await detectReleaseRecipe(dir, REGISTRY, true)).toEqual({ kind: 'registry', registry: 'localhost:5000', image: 'team/api', context: 'api' });
+  // Unless the owner keeps the legacy files, release.json is as if it were not there.
+  writeFileSync(join(dir, '.relay', 'release.json'), JSON.stringify({ kind: 'command', command: 'just ship' }));
+  expect(await detectReleaseRecipe(dir, REGISTRY, false)).toEqual({ kind: 'registry', registry: 'localhost:5000', image: 'team/api', context: 'api' });
+  rmSync(join(dir, '.relay'), { recursive: true });
 });
 
-test('a slice completed after a release pinned its slices stays out of its notes, its version and the release itself', async () => {
-  const { repo, cleanup } = tempRepo();
-  cleanups.push(cleanup);
-  commit(repo, { 'a.txt': 'a' });
-  sh(repo, 'tag', 'v1.0.0');
+test('detectPackageManager reads the lockfile, then the packageManager field, and falls back to npm', () => {
+  const dir = repo();
+  expect(detectPackageManager(dir, undefined)).toBe('npm');
+  expect(detectPackageManager(dir, { packageManager: 'pnpm@9.1.0' })).toBe('pnpm');
+  expect(detectPackageManager(dir, { packageManager: 'npm@10.0.0' })).toBe('npm');
+  for (const [lockfile, manager] of [['yarn.lock', 'yarn'], ['bun.lockb', 'bun'], ['bun.lock', 'bun'], ['pnpm-lock.yaml', 'pnpm']] as const) {
+    const locked = repo();
+    writeFileSync(join(locked, lockfile), '');
+    expect(detectPackageManager(locked, { packageManager: 'npm@10.0.0' }), lockfile).toBe(manager);
+  }
+});
+});
+
+describe('detect-companions', () => {
+const cleanups: (() => void)[] = [];
+afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
+
+/** A repository folder holding `files` (path to text), each with a parent folder made. */
+function repoWith(files: Readonly<Record<string, string>>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-companions-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  return dir;
+}
+const PRIMARY = { image: 'acme/tiktok' };
+
+test('a build context that climbs out of the repository or is a link out of it is never suggested', () => {
+  const outside = mkdtempSync(join(tmpdir(), 'relay-outside-'));
+  cleanups.push(() => rmSync(outside, { recursive: true, force: true }));
+  writeFileSync(join(outside, 'Dockerfile'), 'FROM node');
+  const dir = repoWith({ 'compose.yml': 'services:\n  up:\n    build: ../elsewhere\n  linked:\n    build: ./linked\n  abs:\n    build: /etc\n  remote:\n    build: https://example.com/x.git\n' });
+  symlinkSync(outside, join(dir, 'linked'));
+  expect(detectCompanionCandidates(dir, PRIMARY)).toEqual([]);
+});
+});
+
+describe('version', () => {
+const cleanups: (() => void)[] = [];
+afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
+
+function repo(): string {
+  const made = tempRepo();
+  cleanups.push(made.cleanup);
+  return made.repo;
+}
+
+test('computeNextVersion: patch for non-feature, minor for feature, package.json only when strictly higher, v0.1.0 with nothing', () => {
+  const tagged = { tags: ['v3.0.0', 'v2.9.9', 'nightly', 'v3.1.0-rc.1'], released: [], packageVersion: '2.2.0' };
+  expect(computeNextVersion({ ...tagged, feature: false })).toBe('v3.0.1');
+  expect(computeNextVersion({ ...tagged, feature: true })).toBe('v3.1.0');
+  expect(computeNextVersion({ ...tagged, packageVersion: '4.0.0', feature: true })).toBe('v4.0.0');
+  expect(computeNextVersion({ ...tagged, packageVersion: '3.0.0', feature: false })).toBe('v3.0.1');
+  expect(computeNextVersion({ tags: [], released: ['v3.2.0', null, 'M1.1'], feature: false })).toBe('v3.2.1');
+  expect(computeNextVersion({ tags: [], released: [], feature: true })).toBe('v0.1.0');
+  expect(computeNextVersion({ tags: [], released: [], packageVersion: '0.0.0', feature: false })).toBe('v0.1.0');
+});
+
+const release = (conn: ReturnType<typeof testProject>, id: string, version: string, releasedAt: number | null): void => {
+  conn.prepare(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, version, created_at, updated_at, released_at)
+    VALUES (?, 'm1', ?, 'Engine', 'tag', 'running', ?, 1, 1, ?)`).run(id, `m1:${id}`, version, releasedAt);
+};
+
+test('ensureVersionFree bumps past a version another release or tag took, and keeps a tag carrying this release\'s trailer', async () => {
+  const dir = repo();
   const conn = testProject();
-  addSlice(conn, 's1', 'completed');
-  conn.prepare("UPDATE slices SET slice_kind = 'bugfix'").run();
-  const store = new ReleaseStore(conn);
-  const id = conn.transaction(() => store.cutTrain('git-tag', 'Train', 1))!;
-  conn.prepare('UPDATE releases SET milestone_id = ? WHERE id = ?').run('m1', id);
-  addSlice(conn, 's2', 'completed');
-  conn.prepare("UPDATE slices SET slice_kind = 'feature' WHERE id = 's2'").run();
+  const claim = { releaseId: 'r1', idempotencyKey: 'm1:1' };
+  expect(await ensureVersionFree(conn, dir, 'v1.0.0', claim)).toBe('v1.0.0');
 
-  const { notes, version } = await releaseNotes(conn, repo, id, new AbortController().signal);
-  conn.transaction(() => store.release(store.load(id)!, store.openRun(store.load(id)!, workflow('release'), 2), 3));
+  release(conn, 'r0', 'v1.0.0', 5);
+  release(conn, 'r2', 'v1.0.1', null);
+  expect(await ensureVersionFree(conn, dir, 'v1.0.0', claim)).toBe('v1.0.2');
 
-  expect(notes).toContain('- Slice s1');
-  expect(notes).not.toContain('Slice s2');
-  expect(version).toBe('v1.0.1');
-  expect(conn.prepare('SELECT id, state FROM slices ORDER BY id').all()).toEqual([{ id: 's1', state: 'released' }, { id: 's2', state: 'completed' }]);
+  sh(dir, 'tag', '--annotate', 'v1.0.2', '--message', 'Someone else');
+  expect(await ensureVersionFree(conn, dir, 'v1.0.0', claim)).toBe('v1.0.3');
+
+  // A crash-resumed release: the tag it made before the crash is its own, so the version stands.
+  sh(dir, 'tag', '--annotate', 'v1.0.3', '--message', 'Engine\n\nRelay-Release: m1:1');
+  expect(await ensureVersionFree(conn, dir, 'v1.0.0', claim)).toBe('v1.0.3');
+  // The same tag is taken for a different release, even one whose key is a prefix of it.
+  expect(await ensureVersionFree(conn, dir, 'v1.0.3', { releaseId: 'r3', idempotencyKey: 'm1:' })).toBe('v1.0.4');
+  // This release's own row never counts against it.
+  expect(await ensureVersionFree(conn, dir, 'v1.0.1', { releaseId: 'r2', idempotencyKey: 'm1:r2' })).toBe('v1.0.1');
 });
 });

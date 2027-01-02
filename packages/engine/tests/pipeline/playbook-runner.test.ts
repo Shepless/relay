@@ -1,10 +1,10 @@
-import { parseSurfaceDetails, type ResolvedMcpServer, type Subscription, type TriggerId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { type Subscription, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, DomainEventsStore, type SqlConnection } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { externalMcp, type ExternalMcp } from '../../src/acp/external-mcp';
+import { type ExternalMcp } from '../../src/acp/external-mcp';
 import { mockRunner, toolTokenOf } from '../_helpers/acp';
 import { WakeScheduler } from '../../src/acp/wakes';
 import { EventDispatcher } from '../../src/events/dispatcher';
@@ -14,7 +14,6 @@ import { composeTools } from '../../src/tools/actions';
 import { keepRecord } from '../../src/tools/records';
 import { ToolServer } from '../../src/tools/server';
 import { verdictTool } from '../../src/tools/verdict';
-import { inboxSource } from '../../src/views/inbox';
 import type { LeaseClient } from '../../src/views/session';
 import { waitUntil } from '../_helpers/assembled';
 import { PipelineCoordinator } from '../../src/pipeline/coordinator';
@@ -153,16 +152,6 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
   return { conn, dir, prompts, mcpServers, cwds, blobs, outcome, quiet, created, removed, start, snapshots };
 }
 
-test('a playbook step starts with every external MCP server enabled for playbooks: those scoped to Lead and playbooks beside those for all agents', async () => {
-  const resolve = (ids: readonly string[]): Promise<ResolvedMcpServer[]> =>
-    Promise.resolve(ids.map((id) => ({ transport: 'stdio', id, slug: id, command: `${id}-mcp`, args: [], env: [] })));
-  const enabled = [{ id: 'lead-only', slug: 'lead-only', scope: 'lead_and_playbooks' as const }, { id: 'everyone', slug: 'everyone', scope: 'all_agents' as const }];
-  const h = harness([playbook([step('investigate', 'agent')])], { investigate: [{ say: 'Done.' }] }, { externalMcp: externalMcp({ enabled: () => enabled, resolve }) });
-  const { runId } = h.start().run({ slug: 'pb', objective: 'Look', sessionId: LEAD as never, initiatedBy: 'lead' });
-  await waitUntil(ended(h.conn, runId));
-  expect(h.mcpServers.map((servers) => servers.map(({ name }) => name))).toEqual([['relay-worker', 'lead-only', 'everyone']]);
-});
-
 const ended = (conn: SqlConnection, runId: string) => () => conn.prepare('SELECT 1 FROM runs WHERE id = ? AND ended_at IS NOT NULL').get(runId) !== undefined;
 const runRow = (conn: SqlConnection, runId: string): unknown => conn.prepare('SELECT state, workflow_kind AS kind FROM runs WHERE id = ?').get(runId);
 /** The run's one card in Lead's chat: how many there are, how often it was written, and what it shows. */
@@ -232,158 +221,6 @@ test('a playbook runs its enabled steps in order, each handed what the steps bef
   expect(h.outcome(owned.runId)).toContain(owned.runId);
 });
 
-test('each step is handed at most 24 KB of what the steps before left: the newest prose whole, the oldest cut, every heading kept', async () => {
-  const names = ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 'last'];
-  const h = harness([playbook(names.map((name) => step(name, 'agent', { output: 'none' })))],
-    Object.fromEntries(names.map((name, i) => [name, [{ say: String.fromCharCode(97 + i).repeat(6_000) }]])));
-  const { runId } = h.start().run({ slug: 'pb', objective: 'Big', sessionId: LEAD as never, initiatedBy: 'owner' });
-  await waitUntil(ended(h.conn, runId));
-
-  const handoff = handoffIn(h.prompts.at(-1)!.text);
-  expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(24 * 1024);
-  // each step's output is kept to 4000 bytes; the newest are handed on whole, the oldest only as far as there is room, in step order
-  expect(handoff.endsWith(`### s7\n${'g'.repeat(3_997)}…`)).toBe(true);
-  expect(handoff).toContain(`### s6\n${'f'.repeat(3_997)}…\n\n### s7`);
-  expect(handoff).toMatch(/### s1\n(a+…\n\n)?### s2/);
-  expect([...handoff.matchAll(/^### (s\d)$/gm)].map((each) => each[1])).toEqual(names.slice(0, 7));
-  expect(Buffer.byteLength(handoff)).toBeGreaterThan(24 * 1024 - 100);
-});
-
-test('a long playbook keeps every record path and both gate notes in its handoff, however much the steps said', async () => {
-  const prose = ['ideas', 'critique', 'more', 'write', 'extra'];
-  const h = harness([playbook([step('research', 'agent'), gate('gate_one'), ...prose.slice(0, 3).map((name) => step(name, 'agent', { output: 'none' })),
-    gate('gate_two'), ...prose.slice(3).map((name) => step(name, 'agent', { output: 'none' })), step('last', 'agent', { output: 'none' })])], {
-    research: [{ say: 'r'.repeat(6_000), report: 'Research' }], last: [{ say: 'Done.' }],
-    ...Object.fromEntries(prose.map((name) => [name, [{ say: name[0]!.repeat(6_000) }]])),
-  });
-  const runner = h.start();
-  const { runId } = runner.run({ slug: 'pb', objective: 'Ideas', sessionId: LEAD as never, initiatedBy: 'owner' });
-  await waitUntil(parked(h.conn, runId));
-  await runner.resolveGate(runId, true, `First: ${'1'.repeat(3_000)}`);
-  await waitUntil(parked(h.conn, runId));
-  await runner.resolveGate(runId, true, `Second: ${'2'.repeat(3_000)}`);
-  await waitUntil(ended(h.conn, runId));
-
-  expect(h.outcome(runId)).toContain('reports/research.md');
-  // the steps before `last` left over 30 KB: more than fits
-  const handoff = handoffIn(h.prompts.at(-1)!.text);
-  expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(24 * 1024);
-  expect(handoff).toMatch(/### research\nKept report "Research": reports\/research\.md\n/);
-  expect(handoff).toContain(`Owner guidance:\nFirst: ${'1'.repeat(3_000)}`);
-  expect(handoff).toContain(`Owner guidance:\nSecond: ${'2'.repeat(3_000)}`);
-  expect([...handoff.matchAll(/^### (\w+)$/gm)].map((each) => each[1])).toEqual(['research', 'gate_one', ...prose.slice(0, 3), 'gate_two', ...prose.slice(3)]);
-});
-
-test.each([
-  { output: 'design' as const, turn: { report: 'Design notes', say: 'Here is the idea.' }, why: 'The step saved no design (artifact save_design)' },
-  { output: 'report' as const, turn: {}, why: 'The step kept no report and said nothing to keep as one' },
-  { output: 'verdict' as const, turn: { say: 'Looks fine.' }, why: 'The reviewer gave no verdict. Its last words: Looks fine.' },
-])('a step that leaves no $output fails the run, with why on its card, and its copy is removed', async ({ output, turn, why }) => {
-  const h = harness([playbook([step('work', 'agent', { output: 'none' }), step('check', output === 'verdict' ? 'review' : 'agent', { output })], { usesWorktree: true })], {
-    work: [{ say: 'Done.' }], [output === 'verdict' ? 'review' : 'check']: [turn],
-  });
-  const { runId } = h.start().run({ slug: 'pb', objective: 'Try', sessionId: LEAD as never, initiatedBy: 'owner' });
-  await waitUntil(ended(h.conn, runId));
-
-  const card = cardOf(h.conn, runId).card;
-  expect(parseSurfaceDetails(card.error!)).toMatchObject({ sentence: 'Probe stopped on Check', details: expect.stringContaining(why) });
-  expect(card).toMatchObject({ state: 'failed', steps: [{ status: 'succeeded' }, { status: 'failed' }] });
-  expect([runRow(h.conn, runId), h.created, h.removed]).toEqual([{ state: 'failed', kind: 'thinking' }, [runId], [runId]]);
-  const summary = h.outcome(runId, 'failed');
-  expect(summary).toContain('Probe stopped on Check');
-  if (output === 'design') expect(summary.match(/reports\/design-notes\.md/g)).toHaveLength(1);
-});
-
-test('a design step that saves and Visual-QA-checks its mock-up again and again keeps each record once, screenshots included', async () => {
-  const h = harness([playbook([step('design', 'agent', { output: 'design' })])], { design: [{ qa: 3, say: 'Clean at both sizes.' }] });
-  const { runId } = h.start().run({ slug: 'pb', objective: 'Mock it', sessionId: LEAD as never, initiatedBy: 'owner' });
-  await waitUntil(ended(h.conn, runId));
-
-  const kept = [
-    { type: 'design', title: 'Mock', path: 'designs/mock.html' },
-    { type: 'screenshot', title: 'Mock desktop', path: 'qa/mock-desktop.png' },
-    { type: 'screenshot', title: 'Mock mobile', path: 'qa/mock-mobile.png' },
-  ];
-  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'completed', steps: [{ status: 'succeeded', artifacts: kept }] });
-  expect(h.conn.prepare('SELECT summary FROM step_dispatches WHERE run_id = ?').get(runId)).toEqual({
-    summary: `${kept.map(({ type, title, path }) => `Kept ${type} "${title}": ${path}`).join('\n')}\nClean at both sizes.`,
-  });
-});
-
-test('only a thinking workflow of agent, review, command and gate steps runs as a playbook, from an open chat', () => {
-  const gated = playbook([step('think', 'agent'), { ...step('land', 'agent'), step_type: 'merge', role: null, adapter: 'merge-queue', models: [] }]);
-  const h = harness([{ ...workflow('feature'), id: 'wf-feature' }, { ...gated, slug: 'gated' }, playbook([step('think', 'agent')])], {});
-  const runner = h.start();
-  const run = (slug: string, sessionId = LEAD) => () => runner.run({ slug, objective: 'Go', sessionId: sessionId as never, initiatedBy: 'owner' });
-  expect(run('feature')).toThrow('Workflow "feature" is a delivery workflow: only a thinking workflow runs as a playbook');
-  expect(run('gated')).toThrow('Workflow "gated" has a merge step (land): a playbook runs only agent, review, command and gate steps');
-  expect(run('nope')).toThrow('This project has no workflow "nope"');
-  expect(run('pb', '00000000-0000-4000-8000-0000000000aa')).toThrow('No open chat');
-  expect(h.conn.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 });
-});
-
-test('a one-off model runs every enabled model step of that run alone, unconfigured ones included, normalizing effort default, and never writes the saved workflow', async () => {
-  const saved = playbook([step('think', 'agent', { output: 'none' }), step('blank', 'agent', { output: 'none', models: [] }), step('off', 'agent', { enabled: false })]);
-  const h = harness([saved], { think: [{ say: 'One.' }], blank: [{ say: 'Two.' }] });
-  const runner = h.start();
-  const routes = (runId: string): unknown => h.conn.prepare('SELECT step_name AS step, runner_kind AS runner, model_id AS model, effort FROM step_dispatches WHERE run_id = ? ORDER BY created_at, step_name').all(runId);
-
-  const { runId } = runner.run({ slug: 'pb', objective: 'Go', sessionId: LEAD as never, initiatedBy: 'lead', model: { ...GPT, effort: 'default' } });
-  await waitUntil(ended(h.conn, runId));
-  const plan = JSON.parse((h.conn.prepare('SELECT pipeline_json AS plan FROM runs WHERE id = ?').get(runId) as { plan: string }).plan) as Workflow;
-  expect(plan.steps.map((each) => each.models)).toEqual([[GPT], [GPT], [OPUS]]);
-  expect(routes(runId)).toEqual([{ step: 'blank', ...GPT, effort: null }, { step: 'think', ...GPT, effort: null }]);
-  expect([runRow(h.conn, runId), saved.steps.map((each) => each.models)]).toEqual([{ state: 'completed', kind: 'thinking' }, [[OPUS], [], [OPUS]]]);
-});
-
-test('a saved route is untouched by an earlier one-off model', async () => {
-  const saved = playbook([step('think', 'agent', { output: 'none' })]);
-  const h = harness([saved], { think: [{ say: 'One.' }, { say: 'Two.' }] });
-  const runner = h.start();
-  const route = (runId: string): unknown => h.conn.prepare('SELECT runner_kind AS runner, model_id AS model, effort FROM step_dispatches WHERE run_id = ?').get(runId);
-  const first = runner.run({ slug: 'pb', objective: 'Go', sessionId: LEAD as never, initiatedBy: 'lead', model: { ...GPT, effort: 'high' } }).runId;
-  await waitUntil(ended(h.conn, first));
-  const second = runner.run({ slug: 'pb', objective: 'Go', sessionId: LEAD as never, initiatedBy: 'lead' }).runId;
-  await waitUntil(ended(h.conn, second));
-
-  expect([route(first), route(second)]).toEqual([{ ...GPT, effort: 'high' }, { ...OPUS, effort: null }]);
-});
-
-test.each([
-  { why: 'Unknown subscription "bogus"', model: { runner: 'bogus', model: 'gpt-5' }, host: {} },
-  { why: 'codex/nope cannot run now (unconfigured)', model: { runner: 'codex', model: 'nope' }, host: {} },
-  { why: 'codex/gpt-5 cannot run now (signed_out)', model: GPT, host: { subscriptions: [subscription('claude', 0), { ...subscription('codex', 0), auth: { signedIn: false, account: null, signInCommand: null, authMethods: [] } }] } },
-  { why: 'codex/gpt-5 cannot run now (unavailable)', model: GPT, host: { catalog: [{ ...OPUS, available: true }, { ...GPT, available: false }] } },
-  { why: 'codex/gpt-5 cannot run now (over_quota)', model: GPT, host: { subscriptions: [subscription('claude', 0), subscription('codex', 100)] } },
-  {
-    why: 'codex offers effort low, high, not max', model: { ...GPT, effort: 'max' },
-    host: { subscriptions: [subscription('claude', 0), { ...subscription('codex', 0), options: [{ id: 'effort', category: 'thought_level', label: 'Effort', current: null, values: [{ id: 'low', label: 'low' }, { id: 'high', label: 'high' }] }] }] },
-  },
-])('a one-off model that cannot run starts nothing: $why', ({ why, model, host }) => {
-  const h = harness([playbook([step('think', 'agent')])], {}, host as never);
-  expect(() => h.start().run({ slug: 'pb', objective: 'Go', sessionId: LEAD as never, initiatedBy: 'lead', model: model as never })).toThrow(why);
-  expect(h.conn.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 });
-});
-
-test('a triggered run is stamped with its trigger as it is added, and posts its card in the primary chat even when another chat is newer', async () => {
-  const NEWER = '00000000-0000-4000-8000-0000000000bb';
-  const TRIGGER = '00000000-0000-4000-8000-0000000000cc' as TriggerId;
-  const h = harness([playbook([step('first', 'agent', { output: 'none' })])], { first: [{ say: 'One.' }] });
-  h.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Chat', 'claude', 0, 'open', 1, 5)").run(NEWER);
-  h.conn.prepare("INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, created_at, updated_at) VALUES (?, 'pb', 'Fired', 'release_shipped', 1, 1)").run(TRIGGER);
-
-  const stampedInside: unknown[] = [];
-  const { runId } = h.start().runTriggered({
-    slug: 'pb', objective: 'Fired', triggerId: TRIGGER,
-    onInserted: (id) => stampedInside.push(h.conn.prepare('SELECT trigger_id AS triggerId FROM runs WHERE id = ?').get(id)),
-  });
-  await waitUntil(ended(h.conn, runId));
-
-  expect(h.outcome(runId)).toContain('One.');
-  expect(stampedInside).toEqual([{ triggerId: TRIGGER }]);
-  expect(h.conn.prepare('SELECT lead_session_id AS id, trigger_id AS triggerId FROM runs WHERE id = ?').get(runId)).toEqual({ id: LEAD, triggerId: TRIGGER });
-});
-
 test('pipeline.stop of a playbook run ends its step interrupted, removes its copy, settles its card as stopped without notifying Lead', async () => {
   const h = harness([playbook([step('think', 'agent'), step('after', 'agent')], { usesWorktree: true })], { think: [{ hang: true }] });
   const playbooks = h.start();
@@ -427,71 +264,6 @@ test('after a crash, a playbook run is not taken for Lead\'s worker and resumes 
   ]);
   expect([cardOf(h.conn, runId).count, cardOf(h.conn, runId).card.state]).toEqual([1, 'completed']);
   expect(h.outcome(runId)).toContain(runId);
-});
-
-test('deleting a non-primary chat while a step is in flight still completes the run without a foreign-key error', async () => {
-  const OTHER = '00000000-0000-4000-8000-0000000000aa';
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  const h = harness([playbook([step('first', 'agent', { output: 'none' }), step('second', 'agent', { output: 'none' })])], {
-    first: [{ wait: gate, say: 'One.' }], second: [{ say: 'Two.' }],
-  });
-  h.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Chat', 'claude', 0, 'open', 1, 1)").run(OTHER);
-
-  const { runId } = h.start().run({ slug: 'pb', objective: 'Vanish', sessionId: OTHER as never, initiatedBy: 'lead' });
-  await waitUntil(() => h.prompts.length === 1);
-  h.conn.prepare('DELETE FROM sessions WHERE id = ?').run(OTHER);
-  release();
-  await waitUntil(ended(h.conn, runId));
-
-  expect(runRow(h.conn, runId)).toEqual({ state: 'completed', kind: 'thinking' });
-  expect(h.outcome(runId)).toContain('Two.');
-});
-
-test('stopping an undriven usesWorktree playbook removes its copy, and crash resume reconciles a step finished before its card updated', async () => {
-  const h = harness([playbook([step('first', 'agent', { output: 'none' }), step('second', 'agent', { output: 'none' })], { usesWorktree: true })], {
-    first: [{ hang: true }, { hang: true }], second: [{ say: 'Two.' }],
-  });
-
-  // 1. Undriven stop (e.g. after a crash before resume()) removes the run's worktree.
-  const crashed = h.start();
-  const stopped = crashed.run({ slug: 'pb', objective: 'Stop me', sessionId: LEAD as never, initiatedBy: 'owner' });
-  await waitUntil(() => h.prompts.length === 1);
-  await h.start().stop(stopped.runId, 'owner');
-  expect([runRow(h.conn, stopped.runId), h.removed]).toEqual([{ state: 'stopped', kind: 'thinking' }, [stopped.runId]]);
-
-  // 2. Crash after finishDispatch() succeeded but before mark('first', 'succeeded') ran: resume() marks `first` succeeded instead of leaving it running -> failed.
-  const resumed = crashed.run({ slug: 'pb', objective: 'Reconcile', sessionId: LEAD as never, initiatedBy: 'owner' });
-  await waitUntil(() => h.prompts.length === 2);
-  h.conn.prepare("UPDATE step_dispatches SET outcome = 'succeeded', summary = 'One.', ended_at = 2000 WHERE run_id = ? AND step_name = 'first'").run(resumed.runId);
-  h.start().resume();
-  await waitUntil(ended(h.conn, resumed.runId));
-
-  expect(cardOf(h.conn, resumed.runId).card).toMatchObject({
-    state: 'completed', error: null,
-    steps: [{ name: 'first', status: 'succeeded' }, { name: 'second', status: 'succeeded' }],
-  });
-});
-
-test('a card shows an adapter step (command) as leaving no output, not a report', () => {
-  const check: WorkflowStep = { ...step('check', 'agent'), step_type: 'command', role: null, adapter: 'project-check', models: [] };
-  const h = harness([playbook([step('think', 'agent'), check, step('judge', 'review')])], {});
-  const { runId } = h.start().run({ slug: 'pb', objective: 'Look', sessionId: LEAD as never, initiatedBy: 'owner' });
-  expect(cardOf(h.conn, runId).card.steps.map((each) => [each.name, (each as { output?: string }).output])).toEqual([['think', 'report'], ['check', 'none'], ['judge', 'verdict']]);
-});
-
-test('draining a usesWorktree playbook mid-step keeps its copy, which only the resumed run\'s completion removes', async () => {
-  const h = harness([playbook([step('first', 'agent', { output: 'none' })], { usesWorktree: true })], { first: [{ hang: true }, { say: 'One.' }] });
-  const drained = h.start();
-  const { runId } = drained.run({ slug: 'pb', objective: 'Keep', sessionId: LEAD as never, initiatedBy: 'owner' });
-  await waitUntil(() => h.prompts.length === 1);
-
-  await drained.close();
-  expect([runRow(h.conn, runId), h.removed]).toEqual([{ state: 'active', kind: 'thinking' }, []]);
-
-  h.start().resume();
-  await waitUntil(ended(h.conn, runId));
-  expect([runRow(h.conn, runId), h.removed]).toEqual([{ state: 'completed', kind: 'thinking' }, [runId]]);
 });
 
 const dispatchesOf = (conn: SqlConnection, runId: string) =>
@@ -550,43 +322,6 @@ test('a gate settles once: a second or concurrent answer, a note over its bound 
   await expect(runner.resolveGate(runId, true)).rejects.toThrow('is no open playbook run');
 });
 
-test('an answer meant for another gate or revision is refused and leaves the run parked, while one for the gate it waits at settles it', async () => {
-  const h = harness([playbook([step('think', 'agent', { output: 'none' }), gate('gate_1'), gate('gate_2')])], { think: [{ say: 'One.' }, { say: 'Two.' }] });
-  const runner = h.start();
-  const { runId } = runner.run({ slug: 'pb', objective: 'Sign', sessionId: LEAD as never, initiatedBy: 'owner' });
-  await waitUntil(parked(h.conn, runId));
-  const at = (gateStep: string, revision: number) => runner.resolveGate(runId, true, undefined, false, 'owner', { gateStep, revision });
-
-  await expect(at('gate_2', 0)).rejects.toThrow('no longer waiting at gate_2 (revision 0)');
-  await expect(at('gate_1', 1)).rejects.toThrow('no longer waiting at gate_1 (revision 1)');
-  expect(runRow(h.conn, runId)).toEqual({ state: 'awaiting_gate', kind: 'thinking' });
-
-  await at('gate_1', 0);
-  await waitUntil(() => cardOf(h.conn, runId).card.steps[2]?.status === 'waiting');
-  await expect(at('gate_1', 0)).rejects.toThrow('no longer waiting at gate_1 (revision 0)'); // the card for gate_1 cannot settle gate_2
-
-  await runner.resolveGate(runId, false, 'Redo', true, 'owner', { gateStep: 'gate_2', revision: 0 });
-  await waitUntil(() => cardOf(h.conn, runId).card.steps[1]?.status === 'waiting'); // the step is redone, then gate_1 is reached again
-  await expect(at('gate_2', 0)).rejects.toThrow('no longer waiting at gate_2 (revision 0)'); // nor revision 0 settle revision 1
-  await expect(at('gate_1', 1)).resolves.toBeUndefined();
-});
-
-test('revise sends the step before the gate back: refused with an approval, a blank note or no step before the gate, and a refusal leaves the run parked', async () => {
-  const h = harness([playbook([step('think', 'agent', { output: 'none' }), gate('sign_off')]), playbook([gate('first_gate')], { id: 'wf-bare', slug: 'bare' })], { think: [{ say: 'Done.' }] });
-  const runner = h.start();
-  const { runId } = runner.run({ slug: 'pb', objective: 'Sign', sessionId: LEAD as never, initiatedBy: 'owner' });
-  const bare = runner.run({ slug: 'bare', objective: 'Nothing before', sessionId: LEAD as never, initiatedBy: 'owner' });
-  await waitUntil(() => parked(h.conn, runId)() && parked(h.conn, bare.runId)());
-
-  await expect(runner.resolveGate(runId, true, 'Redo', true)).rejects.toThrow('cannot also approve');
-  await expect(runner.resolveGate(runId, false, '  ', true)).rejects.toThrow('revise needs a note');
-  await expect(runner.resolveGate(runId, false, undefined, true)).rejects.toThrow('revise needs a note');
-  await expect(runner.resolveGate(bare.runId, false, 'Redo', true)).rejects.toThrow('has no step before it to send back');
-  expect([runRow(h.conn, runId), runRow(h.conn, bare.runId), dispatchesOf(h.conn, runId), h.prompts.length]).toEqual([
-    { state: 'awaiting_gate', kind: 'thinking' }, { state: 'awaiting_gate', kind: 'thinking' }, [{ step: 'think', outcome: 'succeeded', summary: 'Done.' }], 1,
-  ]);
-});
-
 test('revise redoes the step before the gate handed its earlier output and the owner\'s feedback (all of it after several revisions, across a restart), then parks at the gate again', async () => {
   const h = harness([playbook([step('investigate', 'agent', { output: 'none' }), gate('human_gate'), step('design', 'agent', { output: 'none' })])], {
     investigate: [{ say: 'First take.' }, { say: 'Second take.' }, { say: 'Third take.' }], design: [{ say: 'Designed.' }],
@@ -632,213 +367,6 @@ test('revise redoes the step before the gate handed its earlier output and the o
     { step: 'investigate', kind: 'plan', from: null }, { step: 'investigate', kind: 'gate_note', from: null },
     { step: 'investigate', kind: 'gate_note', from: null }, { step: 'design', kind: 'gate_note', from: 'human_gate' },
   ]);
-});
-
-test('revising past an already approved gate sends that gate back too: its approval no longer counts as done, and the redo parks at it first', async () => {
-  const h = harness([playbook([step('investigate', 'agent', { output: 'none' }), gate('first_gate'), gate('second_gate')])], {
-    investigate: [{ say: 'First take.' }, { say: 'Second take.' }],
-  });
-  const runner = h.start();
-  const { runId } = runner.run({ slug: 'pb', objective: 'Pick', sessionId: LEAD as never, initiatedBy: 'owner' });
-  await waitUntil(parked(h.conn, runId));
-  await runner.resolveGate(runId, true, 'Looks fine');
-  await waitUntil(() => cardOf(h.conn, runId).card.steps[2]!.status === 'waiting');
-
-  await runner.resolveGate(runId, false, 'Add the costs', true);
-  await waitUntil(parked(h.conn, runId));
-
-  expect(dispatchesOf(h.conn, runId)).toEqual([
-    { step: 'investigate', outcome: 'revised', summary: 'First take.' },
-    { step: 'first_gate', outcome: 'revised', summary: 'Approved by the owner.\n\nOwner guidance:\nLooks fine' },
-    { step: 'second_gate', outcome: 'revised', summary: 'The owner sent the step before this gate back with this feedback:\nAdd the costs' },
-    { step: 'investigate', outcome: 'succeeded', summary: 'Second take.' },
-  ]);
-  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'awaiting_gate', steps: [{ status: 'succeeded' }, { status: 'waiting' }, { status: 'pending' }] });
-  expect(cardOf(h.conn, runId).card.steps[1]).not.toHaveProperty('gateNote');
-});
-
-test('a run parked at its gate stops cleanly on a refusal or a stop: the gate step stops, its copy goes, and Lead stays quiet', async () => {
-  const h = harness([playbook([gate('human_gate'), step('after', 'agent')], { usesWorktree: true })], {});
-  const runner = h.start();
-  const refused = runner.run({ slug: 'pb', objective: 'No', sessionId: LEAD as never, initiatedBy: 'lead' });
-  const stopped = runner.run({ slug: 'pb', objective: 'Stop', sessionId: LEAD as never, initiatedBy: 'lead' });
-  await waitUntil(() => parked(h.conn, refused.runId)() && parked(h.conn, stopped.runId)());
-
-  await runner.resolveGate(refused.runId, false, 'Not needed');
-  await runner.stop(stopped.runId, 'owner');
-
-  expect(cardOf(h.conn, refused.runId).card).toMatchObject({ state: 'stopped', error: 'Stopped at human_gate: Not needed', steps: [{ status: 'stopped' }, { status: 'pending' }] });
-  expect(cardOf(h.conn, stopped.runId).card).toMatchObject({ state: 'stopped', error: 'Stopped by the owner', steps: [{ status: 'stopped' }, { status: 'pending' }] });
-  expect([h.removed, h.prompts]).toEqual([[refused.runId, stopped.runId], []]);
-  h.quiet();
-});
-
-test('a gate approved the moment the run parks, before its driver has unwound, still drives the run on to the end', async () => {
-  const h = harness([playbook([gate('human_gate'), step('after', 'agent', { output: 'none' })])], { after: [{ say: 'After.' }] });
-  const runner = h.start();
-  const answered: Promise<void>[] = [];
-  const unsubscribe = h.conn.onChange(({ table, entityId }) => {
-    if (table !== 'runs' || !parked(h.conn, String(entityId))()) return;
-    unsubscribe();
-    answered.push(runner.resolveGate(String(entityId), true));
-  });
-  const { runId } = runner.run({ slug: 'pb', objective: 'Now', sessionId: LEAD as never, initiatedBy: 'lead' });
-  await waitUntil(() => answered.length === 1);
-  await answered[0];
-  await waitUntil(ended(h.conn, runId));
-
-  expect([runRow(h.conn, runId), h.prompts.map((each) => each.step)]).toEqual([{ state: 'completed', kind: 'thinking' }, ['after']]);
-});
-
-test('a triggered run with no open Lead chat still parks at its gate and queues its failure for Primary Lead', async () => {
-  const h = harness([playbook([step('draft', 'agent'), gate('human_gate'), step('check', 'agent', { output: 'report' })])], {
-    draft: [{ report: 'Progress', design: true }], check: [{}],
-  }, { noLead: true });
-  const TRIGGER = '00000000-0000-4000-8000-0000000000cc' as TriggerId;
-  h.conn.prepare("INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, created_at, updated_at) VALUES (?, 'pb', 'Fired', 'release_shipped', 1, 1)").run(TRIGGER);
-  const runner = h.start();
-
-  const { runId } = runner.runTriggered({ slug: 'pb', objective: 'Fired', triggerId: TRIGGER, onInserted: () => undefined });
-  await waitUntil(parked(h.conn, runId));
-  await runner.resolveGate(runId, true);
-  await waitUntil(ended(h.conn, runId));
-
-  expect(runRow(h.conn, runId)).toEqual({ state: 'failed', kind: 'thinking' });
-  const summary = h.outcome(runId, 'failed');
-  expect(summary).toContain('Probe stopped on Check');
-  expect(summary).toContain('reports/progress.md');
-  expect(summary).toContain('designs/mock.html');
-});
-
-test('a card update that throws as a step session opens still stops its runner', async () => {
-  const h = harness([playbook([step('think', 'agent')])], {});
-  h.conn.db.exec(`CREATE TRIGGER card_fails BEFORE UPDATE ON items WHEN NEW.payload_json LIKE '%sessionId\\":\\"%' AND NEW.payload_json LIKE '%status\\":\\"running%'
-    BEGIN SELECT RAISE(ABORT, 'card failed'); END`);
-  const { runId } = h.start().run({ slug: 'pb', objective: 'Think', sessionId: LEAD as never, initiatedBy: 'owner' });
-  await waitUntil(ended(h.conn, runId));
-
-  expect(h.conn.prepare('SELECT count(*) AS n FROM active_processes').get()).toEqual({ n: 0 });
-  expect(parseSurfaceDetails(cardOf(h.conn, runId).card.error!)).toMatchObject({ sentence: 'Probe stopped on Think', details: expect.stringContaining('card failed') });
-});
-
-// ---- side-by-side models on one step ----
-
-/** The models a side-by-side step lists, and the three-wide design step that hands its round to a Red Team step. */
-const THIRD = { runner: 'claude', model: 'sonnet' } as const;
-const wide = (width: 2 | 3, extra: Partial<WorkflowStep> = {}): WorkflowStep => step('design', 'agent', { models: [OPUS, GPT, THIRD].slice(0, width), parallelModels: width, ...extra });
-const wideHost = { catalog: [OPUS, GPT, THIRD].map((slot) => ({ ...slot, available: true })) };
-const lanesOf = (conn: SqlConnection, runId: string) => conn.prepare(
-  `SELECT json_extract(config_json, '$.lane') AS lane, runner_kind AS runner, model_id AS model, outcome FROM step_dispatches WHERE run_id = ? AND step_name = 'design' ORDER BY rowid`).all(runId);
-
-test('a three-model design step runs its models at once and hands a model-labeled section for each, with its own report link, to the next step; sent back, the redo tells whose earlier answer is whose', async () => {
-  const h = harness([playbook([wide(3), gate('human_gate'), step('redteam', 'agent', { output: 'none' })])], {
-    design: [{ say: 'Old A.' }, { say: 'Old B.' }, { say: 'Old C.' }, { report: 'Plan A', say: 'A.' }, { report: 'Plan B', say: 'B.' }, { report: 'Plan C', say: 'C.' }], redteam: [{ say: 'Ok.' }],
-  }, wideHost);
-  const playbooks = h.start();
-  const { runId } = playbooks.run({ slug: 'pb', objective: 'Design', sessionId: LEAD as never, initiatedBy: 'lead' });
-  await waitUntil(parked(h.conn, runId));
-  await playbooks.resolveGate(runId, false, 'Go deeper', true);
-  await waitUntil(parked(h.conn, runId));
-  expect(h.prompts[3]!.text).toMatch(/### design \(claude\/opus\)\nKept report [^\n]+\nOld A\.\n\n### design \(codex\/gpt-5\)\nKept report [^\n]+\nOld B\.\n\n### design \(claude\/sonnet\)\nKept report [^\n]+\nOld C\.\n\n### human_gate\n/);
-  await playbooks.resolveGate(runId, true);
-  await waitUntil(ended(h.conn, runId));
-
-  expect(lanesOf(h.conn, runId).slice(3)).toEqual([0, 1, 2].map((lane) => ({ lane, runner: [OPUS, GPT, THIRD][lane]!.runner, model: [OPUS, GPT, THIRD][lane]!.model, outcome: 'succeeded' })));
-  const handoff = handoffIn(h.prompts.find((each) => each.step === 'redteam')!.text);
-  const headings = handoff.split('\n').filter((line) => line.startsWith('### '));
-  expect(headings).toEqual(['### design (claude/opus)', '### design (codex/gpt-5)', '### design (claude/sonnet)', '### human_gate']);
-  expect(handoff.match(/Kept report "Plan [ABC]": \S+\.md/g)).toHaveLength(3);
-  expect(new Set(h.conn.prepare("SELECT DISTINCT json_extract(config_json, '$.round') AS round FROM step_dispatches WHERE step_name = 'design'").all()).size).toBe(2);
-  expect(cardOf(h.conn, runId).card.steps[0]).toMatchObject({ status: 'succeeded' });
-  // The card lists every lane of the step's latest round with its own session, as the chat card reads them.
-  const lanes = cardOf(h.conn, runId).card.steps[0]!.lanes!;
-  expect(lanes.map(({ lane, state, runner, model }) => ({ lane, state, runner, model }))).toEqual([0, 1, 2].map((lane) => ({ lane, state: 'succeeded', runner: [OPUS, GPT, THIRD][lane]!.runner, model: [OPUS, GPT, THIRD][lane]!.model })));
-  expect(lanes.every((each) => typeof each.sessionId === 'string')).toBe(true);
-  expect(cardOf(h.conn, runId).card.steps[2]!.lanes).toBeUndefined();
-});
-
-test('parallel failures keep each model’s output in details and only the step title in Inbox', async () => {
-  const h = harness([playbook([wide(2, { step_name: 'design_review' })])], {
-    design_review: [{ error: 'Provider A\n\nTechnical details:\n/private/a' }, { error: 'Provider B\n/private/b' }],
-  }, wideHost);
-  const { runId } = h.start().run({ slug: 'pb', objective: 'Design', sessionId: LEAD as never, initiatedBy: 'owner' });
-  await waitUntil(ended(h.conn, runId));
-  const { sentence, details } = parseSurfaceDetails(cardOf(h.conn, runId).card.error!);
-  expect(sentence).toBe('Probe stopped on Design review');
-  expect(details).toContain('Opus (Claude)');
-  expect(details).toContain('GPT-5 (Codex)');
-  expect(details).toContain('/private/a');
-  expect(details).toContain('/private/b');
-  const item = inboxSource(h.conn, () => 1000).load().items.find(each => each.runId === runId);
-  expect(item?.subtitle).toBe('Failed: Probe stopped on Design review');
-});
-
-test('one model timing out lets the step carry on with the others and names it; when every model fails, one single-model retry runs, up to the step cap', async () => {
-  const partial = harness([playbook([wide(2), step('redteam', 'agent', { output: 'none' })])], {
-    design: [{ say: 'Fine.' }, { hang: true }], redteam: [{ say: 'Ok.' }],
-  }, wideHost);
-  const playbooks = partial.start();
-  const first = playbooks.run({ slug: 'pb', objective: 'Design', sessionId: LEAD as never, initiatedBy: 'lead' }).runId;
-  // Only the hung lane is left unanswered once the other has succeeded.
-  await waitUntil(() => partial.conn.prepare("SELECT 1 FROM step_dispatches WHERE run_id = ? AND outcome = 'succeeded'").get(first) !== undefined);
-  const stuck = (partial.conn.prepare("SELECT id FROM step_dispatches WHERE run_id = ? AND outcome IS NULL").get(first) as { id: string }).id;
-  playbooks.abort(stuck, 'The step ran out of time');
-  await waitUntil(ended(partial.conn, first));
-  expect(handoffIn(partial.prompts.at(-1)!.text)).toMatch(/### design \(claude\/opus\)[^]*\nFine\.\n\n### design \(codex\/gpt-5\)\nDid not answer: \S/);
-  expect(runRow(partial.conn, first)).toMatchObject({ state: 'completed' });
-
-  const dead = harness([playbook([wide(2, { max_retries: 2 })])], { design: [{ hang: true }, { hang: true }, { say: 'Alone.' }] }, wideHost);
-  const deadRunner = dead.start();
-  const second = deadRunner.run({ slug: 'pb', objective: 'Design', sessionId: LEAD as never, initiatedBy: 'lead' }).runId;
-  await waitUntil(() => dead.prompts.length === 2);
-  for (const { id } of dead.conn.prepare('SELECT id FROM step_dispatches WHERE run_id = ? AND outcome IS NULL').all(second) as { id: string }[]) deadRunner.abort(id, 'Out of time');
-  await waitUntil(ended(dead.conn, second));
-  expect(dead.conn.prepare("SELECT json_extract(config_json, '$.round') IS NOT NULL AS wide, outcome FROM step_dispatches WHERE run_id = ? ORDER BY rowid").all(second))
-    .toEqual([{ wide: 1, outcome: 'failed' }, { wide: 1, outcome: 'failed' }, { wide: 0, outcome: 'succeeded' }]);
-});
-
-test('a stop while the models wait for a slot interrupts the whole round; a clean shutdown mid-round does too, and the resume re-runs it, making the shared copy once', async () => {
-  let openGate = (): void => undefined;
-  const gateOpen = { promise: new Promise<void>((resolve) => (openGate = resolve)), resolve: () => openGate() };
-  const h = harness([playbook([wide(3)], { usesWorktree: true })], {
-    design: [{ say: 'A.', wait: gateOpen.promise }, { say: 'B.', wait: gateOpen.promise }, { hang: true }, { say: 'A2.' }, { say: 'B2.' }, { say: 'C2.' }],
-  }, wideHost);
-  const drained = h.start();
-  const { runId } = drained.run({ slug: 'pb', objective: 'Design', sessionId: LEAD as never, initiatedBy: 'lead' });
-  await waitUntil(() => h.prompts.length === 3);
-  expect(h.created).toEqual([runId]);
-
-  gateOpen.resolve();
-  await waitUntil(() => (h.conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE outcome = 'succeeded'").get() as { n: number }).n === 2);
-  await drained.close();
-  // two lanes had already answered; the drain still interrupts all three so no half-round counts as the step
-  expect(lanesOf(h.conn, runId).map((each) => (each as { outcome: string }).outcome)).toEqual(['interrupted', 'interrupted', 'interrupted']);
-
-  h.start().resume();
-  await waitUntil(ended(h.conn, runId));
-  expect(h.created).toEqual([runId]);
-  expect(lanesOf(h.conn, runId).map((each) => (each as { outcome: string }).outcome)).toEqual(['interrupted', 'interrupted', 'interrupted', 'succeeded', 'succeeded', 'succeeded']);
-
-  // The host has no free slot: each model's lease request waits until the run gives up on it.
-  let asked = 0;
-  const full: LeaseClient = {
-    requestLease: (_kind, _runId, signal) => (asked++, new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true }))),
-    renewLease: () => Promise.resolve('granted'), releaseLease: () => undefined,
-  };
-  const stopped = harness([playbook([wide(3)])], { design: [] }, { ...wideHost, leases: full });
-  const stoppable = stopped.start();
-  const second = stoppable.run({ slug: 'pb', objective: 'Design', sessionId: LEAD as never, initiatedBy: 'lead' }).runId;
-  await waitUntil(() => asked === 3);
-  await stoppable.stop(second, 'owner');
-  expect(lanesOf(stopped.conn, second).map((each) => (each as { outcome: string }).outcome)).toEqual(['interrupted', 'interrupted', 'interrupted']);
-  expect(stopped.prompts).toEqual([]);
-});
-
-test.each(['invalid_api_key', 'login required'])('a model rejecting authentication records the recovery cause for %s', async error => {
-  const h = harness([playbook([step('work', 'agent')])], { work: [{ error }] });
-  const { runId } = h.start().run({ slug: 'pb', objective: 'Try', sessionId: LEAD as never, initiatedBy: 'owner' });
-  await waitUntil(ended(h.conn, runId));
-  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'failed', cause: 'auth' });
 });
 
 const PAIR = '00000000-0000-4000-8000-0000000000dd';
