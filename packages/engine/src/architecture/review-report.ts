@@ -5,9 +5,13 @@ import { captureMail } from '../pipeline/mail';
 import { saveNoticeCard } from '../pipeline/notice-card';
 import { BACKGROUND_OWNER } from '../views/chat-reads';
 
-/** Holds the mail of a review that ends while no Lead chat exists. */
 const ENSURE_BACKGROUND_OWNER = `INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, ended_at)
   VALUES (?, 'Background', 'internal', 'closed', ?, ?, ?) ON CONFLICT (id) DO NOTHING`;
+
+/** Makes sure the closed session exists that owns Architecture's background turns, and its mail while there is no Lead chat. */
+export function ensureBackgroundOwner(conn: SqlConnection, at: number): void {
+  conn.prepare(ENSURE_BACKGROUND_OWNER).run(BACKGROUND_OWNER, at, at, at);
+}
 
 interface AuditReviewCard {
   readonly runId: string;
@@ -121,7 +125,7 @@ export function showReview(conn: SqlConnection, progress: AuditProgress, counts:
 
 function report(conn: SqlConnection, card: AuditReviewCard, at: number, blobs?: BlobStore): void {
   const lead = leadChat(conn);
-  if (!lead) conn.prepare(ENSURE_BACKGROUND_OWNER).run(BACKGROUND_OWNER, at, at, at);
+  if (!lead) ensureBackgroundOwner(conn, at);
   captureMail(conn, { kind: 'architecture.audit_ready' }, card.runId,
     { body: reportOf(card), at, eventKey: `audit:${card.runId}`, to: lead ?? BACKGROUND_OWNER }, blobs);
 }

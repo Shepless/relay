@@ -1,5 +1,5 @@
 // Narrow edge adapter that runs a single bounded, tool-free, lease-guarded AI turn via Relay's ACP model runner.
-import { ItemPayloads } from '@relay-v3/storage';
+import { ItemPayloads, sweepOrphanBlobs } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { makeSessionDir, sessionRuntimeRoot } from '../acp/runtime-dir';
@@ -9,6 +9,8 @@ import { dialectFor } from '../dialects/registry';
 import { isAccountError } from '../execution/agent-launch';
 import { architectureRoute, overrideProblem } from '../routing/router';
 import { payloadOf } from '../views/chat-items';
+import { BACKGROUND_OWNER } from '../views/chat-reads';
+import { ensureBackgroundOwner } from './review-report';
 
 type ExplainModelFailureReason = 'no_model' | 'over_quota' | 'prompt_too_large' | 'timeout' | 'aborted' | 'error';
 
@@ -22,6 +24,11 @@ const EXPLAIN_TIMEOUT_MS = 120_000;
 const ARCHITECTURE_MAX_PROMPT_BYTES = 256 * 1024;
 const READ_REPLY = `SELECT id, kind FROM items WHERE session_id = ?
   AND kind IN ('assistant_message', 'agent_message_chunk', 'agent_message') ORDER BY ordinal`;
+const AGENT_NAME = 'Architecture';
+const ADD_SESSION = `INSERT INTO sessions (id, agent_name, runner_kind, parent_session_id, state, created_at, updated_at)
+  VALUES (?, ?, ?, ?, 'open', ?, ?)`;
+const SESSION_BLOBS = `SELECT DISTINCT b.hash AS hash FROM items AS i JOIN item_blobs AS b ON b.item_id = i.id
+  WHERE i.session_id = ?`;
 const DELETE_SESSION_ITEMS = 'DELETE FROM items WHERE session_id = ?';
 // Closed rather than deleted: deleting the row would take its turns, and their token usage, with it.
 const CLOSE_SESSION = "UPDATE sessions SET state = 'closed', updated_at = ?1, ended_at = coalesce(ended_at, ?1) WHERE id = ?2";
@@ -75,12 +82,27 @@ function readAssistantReply(options: EngineExplainModelOptions, sessionId: strin
   return reply.trim();
 }
 
-/** Drops the temporary transcript so background turns never bloat project.db, and closes the session. */
-function discardSession(options: EngineExplainModelOptions, sessionId: string, at: number): void {
+/**
+ * Opens the temporary session under the background owner before its runner starts: it is never listed as a chat, and an
+ * engine that stops mid-turn closes it on the next start, as it does every session with a parent.
+ */
+function openSession(options: EngineExplainModelOptions, sessionId: string, runner: string, at: number): void {
   options.conn.transaction(() => {
+    ensureBackgroundOwner(options.conn, at);
+    options.conn.prepare(ADD_SESSION).run(sessionId, AGENT_NAME, runner, BACKGROUND_OWNER, at, at);
+    options.conn.changed('sessions', sessionId);
+  });
+}
+
+/** Drops the temporary transcript, with the blobs only it used, and closes the session. */
+function discardSession(options: EngineExplainModelOptions, sessionId: string, at: number): void {
+  const hashes = options.conn.transaction(() => {
+    const used = options.conn.prepare(SESSION_BLOBS).all(sessionId) as { hash: string }[];
     options.conn.prepare(DELETE_SESSION_ITEMS).run(sessionId);
     if (Number(options.conn.prepare(CLOSE_SESSION).run(at, sessionId).changes) > 0) options.conn.changed('sessions', sessionId);
+    return used.map(({ hash }) => hash);
   });
+  sweepOrphanBlobs(options.conn, options.blobs, hashes);
 }
 
 async function runSinglePrompt(
@@ -97,6 +119,7 @@ async function runSinglePrompt(
   const combined = AbortSignal.any([signal, toolAbort.signal]);
 
   try {
+    openSession(options, sessionId, resolved.route.runner, now());
     const session = await AcpSession.start({
       conn: options.conn,
       blobs: options.blobs,
@@ -111,7 +134,7 @@ async function runSinglePrompt(
       deferThreadSave: true,
       permissions: 'none',
       onToolAttempt: () => toolAbort.abort(new Error('Architecture AI tried to invoke a tool, which is disallowed.')),
-      agentName: 'Architecture',
+      agentName: AGENT_NAME,
       caller: { role: 'chat', sessionId, dispatchId: null },
       now,
       ...(options.onTurnUsage ? { onTurnUsage: options.onTurnUsage } : {}),
