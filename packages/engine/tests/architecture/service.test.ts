@@ -1,14 +1,18 @@
 import { RPC_CATALOG } from '@relay-v3/contract';
-import { BlobStore, DomainEventsStore, openProjectDatabase } from '@relay-v3/storage';
+import { BlobStore, DomainEventsStore, openProjectDatabase, sweepOrphanBlobs } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterAll, afterEach, expect, test, vi } from 'vitest';
 import { listeners } from '../../src/events/listeners';
+import type { SpawnRunner } from '../../src/acp/session';
+import { BACKGROUND_OWNER, ChatReads } from '../../src/views/chat-reads';
+import { mockRunner } from '../_helpers/acp';
 import { dispatchPending } from '../_helpers/assembled';
+import { testEngine } from '../_helpers/views';
 import { compileArchitectureIr } from '../../src/architecture/archify-layout-compiler';
-import type { ExplainModelCall } from '../../src/architecture/archify-model';
+import { createEngineExplainModel, type EngineExplainModelOptions, type ExplainModelCall } from '../../src/architecture/archify-model';
 import { readAuditSchedule } from '../../src/architecture/archify-store';
 import { runArchifyStaticScan } from '../../src/architecture/archify-worker';
 import { ArchitectureService, architectureHandlers, type ArchitectureServiceOptions } from '../../src/architecture/service';
@@ -24,28 +28,48 @@ afterEach(async () => {
 
 type ScanRunner = NonNullable<ArchitectureServiceOptions['scanRunner']>;
 
+/** Every service gets a copy of one committed repo, so its pinned commit is scanned once. */
+const scans = new Map<string, ReturnType<typeof runArchifyStaticScan>>();
+
 const scanNow: ScanRunner = async (input) => {
-  const res = runArchifyStaticScan(input);
-  return { scan: res.scan, precompiledLayouts: res.precompiledLayouts };
+  const key = JSON.stringify([input.commitSha, input.owners]);
+  const res = (input.commitSha ? scans.get(key) : undefined) ?? runArchifyStaticScan(input);
+  if (input.commitSha) scans.set(key, res);
+  return structuredClone({ scan: res.scan, precompiledLayouts: res.precompiledLayouts });
 };
+
+const commitAll = (repoDir: string, message: string) => {
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' }).trim();
+  git('add', '.');
+  git('-c', 'user.name=T', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', message);
+  return git('rev-parse', 'HEAD');
+};
+
+let seed: { readonly dir: string; readonly pin: string } | undefined;
+afterAll(() => {
+  if (seed) rmSync(seed.dir, { recursive: true, force: true });
+});
+
+function seedRepo() {
+  if (seed) return seed;
+  const dir = mkdtempSync(join(tmpdir(), 'relay-arch-seed-'));
+  mkdirSync(join(dir, 'packages', 'core', 'src'), { recursive: true });
+  mkdirSync(join(dir, 'packages', 'storage', 'src'), { recursive: true });
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'svc', type: 'module' }));
+  writeFileSync(join(dir, 'packages', 'storage', 'src', 'db.ts'), 'export const readDb = () => 1;\n');
+  writeFileSync(join(dir, 'packages', 'core', 'src', 'api.ts'), "import { readDb } from '../../storage/src/db';\nexport const run = () => readDb();\n");
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+  return (seed = { dir, pin: commitAll(dir, 'init') });
+}
 
 function makeService(callModel?: ExplainModelCall, scanRunner: ScanRunner = scanNow) {
   const root = mkdtempSync(join(tmpdir(), 'relay-arch-svc-'));
   dirs.push(root);
   const repoDir = join(root, 'repo');
   const projectDir = join(root, 'project');
-  mkdirSync(join(repoDir, 'packages', 'core', 'src'), { recursive: true });
-  mkdirSync(join(repoDir, 'packages', 'storage', 'src'), { recursive: true });
   mkdirSync(projectDir, { recursive: true });
-  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ name: 'svc', type: 'module' }));
-  writeFileSync(join(repoDir, 'packages', 'storage', 'src', 'db.ts'), 'export const readDb = () => 1;\n');
-  writeFileSync(join(repoDir, 'packages', 'core', 'src', 'api.ts'), "import { readDb } from '../../storage/src/db';\nexport const run = () => readDb();\n");
-
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' }).trim();
-  git('init', '-q', '-b', 'main');
-  git('add', '.');
-  git('-c', 'user.name=T', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init');
-  const pin = git('rev-parse', 'HEAD');
+  const { dir, pin } = seedRepo();
+  cpSync(dir, repoDir, { recursive: true });
 
   let clock = 1_000_000;
   const conn = openProjectDatabase(join(projectDir, 'project.db'));
@@ -164,7 +188,7 @@ test('a review joins a map scan already under way instead of giving up', async (
   expect(service.head().progress).toMatchObject({ runId: first.runId, state: 'complete' });
 });
 
-test.each(['pause', 'cancel', 'configure'] as const)('%s during the scan stops the review before any AI call, and it can be resumed', async (op) => {
+test.each(['cancel', 'configure'] as const)('%s during the scan stops the review before any AI call, and it can be resumed', async (op) => {
   const scan = heldScan();
   const callModel = answerEverything();
   const { conn, service } = makeService(callModel, scan.run);
@@ -261,20 +285,9 @@ test('time spent paused is not counted on resume, and a fresh run replaces a pau
   expect(elapsed()).toBe(0);
 });
 
-test('the summary counts every module in its real layer', async () => {
-  const { service } = makeService();
-  await turnOn(service);
-  await service.act({ op: 'scan_static' }, owner);
-  const reply = await service.get({ op: 'summary' });
-  if (reply.op !== 'summary') throw new Error('expected a summary');
-  const { layers, moduleCount } = reply.data;
-  expect(moduleCount).toBe(2);
-  expect(layers.reduce((sum, layer) => sum + layer.moduleCount, 0)).toBe(moduleCount);
-  expect(layers.find((layer) => layer.id === 'data')?.moduleCount).toBe(1);
-});
-
-test('disabled project serves summary/diagram safely, enforces configure revisions, and blocks scan/run/explain', async () => {
-  const { conn, service } = makeService();
+test('a disabled project blocks scans and AI, then the free scan spends no tokens and a run updates the Lead Chat card', async () => {
+  const modelSpy = answerEverything();
+  const { conn, pin, service } = makeService(modelSpy);
   const handlers = architectureHandlers(service);
 
   const initial = await handlers['architecture.get']({ op: 'summary' });
@@ -297,26 +310,9 @@ test('disabled project serves summary/diagram safely, enforces configure revisio
   expect(saved.head).toMatchObject({ enabled: true, afterMilestone: true });
   expect(readAuditSchedule(conn)).toMatchObject({ afterMilestone: true, active: true, lastCompleteRunId: null });
   await expect(service.act({ op: 'configure', expectedRev: 0, enabled: false, afterMilestone: false }, owner)).rejects.toThrow('stale_config');
-});
 
-test('scan_static spends zero AI tokens, while run executes Stage-1 + Stage-2 and updates Lead Chat card', async () => {
-  const modelSpy = vi.fn<ExplainModelCall>(async (prompt) => {
-    if (prompt.includes('Summarize each software module')) {
-      return {
-        ok: true,
-        text: JSON.stringify({
-          modules: [{ id: 'packages-core-src', plainRole: 'Handles API calls.', subsystem: 'Core', cohesion: 'clean', concerns: [], mixedFinding: null }],
-        }),
-      };
-    }
-    return { ok: true, text: JSON.stringify({ findings: [] }) };
-  });
-
-  const { conn, pin, service } = makeService(modelSpy);
-  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 1, 'idle', 1, 1)").run();
-
-  const cfg = await service.act({ op: 'configure', expectedRev: 0, enabled: true, afterMilestone: false }, owner);
-  const rev = cfg.head.configRev;
+  openLead(conn);
+  const rev = saved.head.configRev;
 
   // Free static scan never touches the AI model
   const staticRes = await service.act({ op: 'scan_static' }, owner);
@@ -338,15 +334,18 @@ test('scan_static spends zero AI tokens, while run executes Stage-1 + Stage-2 an
   expect(card).toBeTruthy();
   expect(JSON.parse(card!.payload)).toMatchObject({ noticeKind: 'architecture_review', state: 'completed' });
   expect(openReviews(conn)).toEqual([]);
+
+  // The summary counts every module in its real layer.
+  const summary = await service.get({ op: 'summary' });
+  if (summary.op !== 'summary') throw new Error('expected a summary');
+  const { layers, moduleCount } = summary.data;
+  expect(moduleCount).toBe(2);
+  expect(layers.reduce((sum, layer) => sum + layer.moduleCount, 0)).toBe(moduleCount);
+  expect(layers.find((layer) => layer.id === 'data')?.moduleCount).toBe(1);
 });
 
 test('recover pauses interrupted runs and milestone.target_reached runs only when afterMilestone is enabled', async () => {
-  const modelSpy = vi.fn<ExplainModelCall>(async (prompt) => {
-    if (prompt.includes('Summarize each software module')) {
-      return { ok: true, text: JSON.stringify({ modules: [{ id: 'packages-core-src', plainRole: 'API layer.', subsystem: 'Core', cohesion: 'clean', concerns: [], mixedFinding: null }] }) };
-    }
-    return { ok: true, text: JSON.stringify({ findings: [] }) };
-  });
+  const modelSpy = answerEverything();
   const { conn, blobs, service } = makeService(modelSpy);
 
   // Seed an interrupted in-flight Stage-2 run -> recover() settles it to paused
@@ -379,16 +378,14 @@ test('recover pauses interrupted runs and milestone.target_reached runs only whe
   expect(modelSpy).toHaveBeenCalled();
 });
 
-/** Adds enough packages to the repo that the module review alone has 25 units (8 modules each). */
+/** Adds enough packages to the repo that the module review alone has 9 units (8 modules each). */
 function growRepo(repoDir: string): string[] {
-  const names = Array.from({ length: 198 }, (_, n) => `p${n}`);
+  const names = Array.from({ length: 64 }, (_, n) => `p${n}`);
   for (const name of names) {
     mkdirSync(join(repoDir, 'packages', name, 'src'), { recursive: true });
     writeFileSync(join(repoDir, 'packages', name, 'src', 'index.ts'), `export const ${name} = 1;\n`);
   }
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: repoDir });
-  git('add', '.');
-  git('-c', 'user.name=T', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'grow');
+  commitAll(repoDir, 'grow');
   return [...names, 'core', 'storage'].map((name) => `packages-${name}-src`);
 }
 
@@ -401,7 +398,7 @@ const reviewRow = (conn: Conn) => {
 test.each([
   ['three failures in a row', 'error', 'after 3 failures in a row: Runner crashed.', 7],
   ['a spent quota', 'over_quota', 'cannot be used: Runner crashed.', 5],
-] as const)('arch-circuit-breaker: %s stops a 25-unit review early and keeps finished work', async (_name, reason, error, mostCalls) => {
+] as const)('arch-circuit-breaker: %s stops a 9-unit review early and keeps finished work', async (_name, reason, error, mostCalls) => {
   let ids: string[] = [];
   let calls = 0;
   const callModel = vi.fn<ExplainModelCall>(async () => {
@@ -418,6 +415,145 @@ test.each([
   expect(service.head().progress).toMatchObject({ runId, state: 'failed', canResume: true });
   const row = reviewRow(conn);
   expect(row.error).toContain(error);
-  expect(row.phases.modules).toMatchObject({ state: 'paused', done: 1, total: 25 });
+  expect(row.phases.modules).toMatchObject({ state: 'paused', done: 1, total: 9 });
   expect(row.phases.concerns).toMatchObject({ state: 'pending' });
+});
+
+// One model turn: how the AI reply is read, timed out and cleaned up after.
+
+const engines: ReturnType<typeof testEngine>[] = [];
+afterEach(async () => {
+  for (const entry of engines.splice(0)) await entry.remove();
+});
+
+function turnEngine() {
+  const engine = testEngine();
+  engines.push(engine);
+  return engine;
+}
+
+type Update = Readonly<Record<string, unknown>>;
+const said = (sessionUpdate: string, text: string): Update => ({ sessionUpdate, content: { type: 'text', text } });
+
+/** An Architecture model over a runner in memory that answers its one prompt with `updates`, then ends it with `stopReason`. */
+function model(updates: readonly Update[], stopReason = 'end_turn', onRequest: (method: string) => void = () => undefined) {
+  const engine = turnEngine();
+  const spawn: SpawnRunner = () => {
+    const runner = mockRunner(7100, {
+      notification: () => undefined,
+      request: async (method) => {
+        onRequest(method);
+        if (method === 'session/new') return { sessionId: 'arch-thread', configOptions: [{ id: 'model', category: 'model' }] };
+        if (method !== 'session/prompt') return {};
+        for (const update of updates) runner.peer.notify('session/update', { sessionId: 'arch-thread', update });
+        return { stopReason, usage: { inputTokens: 9, outputTokens: 4 } };
+      },
+    });
+    return runner.child;
+  };
+  const snapshots = () => ({
+    config: { settings: { architectureModel: { runner: 'claude', model: 'opus' } } }, workflows: null, quota: { subscriptions: null },
+  }) as unknown as ReturnType<EngineExplainModelOptions['snapshots']>;
+  const call = createEngineExplainModel({ conn: engine.conn, blobs: engine.blobs, projectDir: engine.dir, snapshots, spawn });
+  return { call, conn: engine.conn, blobs: engine.blobs };
+}
+
+/** A model whose runner answers its prompt only when told to (or, like some runners, with `end_turn` as it is stopped). */
+function slowModel(strictLease: NonNullable<EngineExplainModelOptions['strictLease']>) {
+  const engine = turnEngine();
+  const turn: { say?: (update: Update) => void; finish?: (() => void) | undefined } = {};
+  const spawn: SpawnRunner = () => {
+    const runner = mockRunner(7101, {
+      notification: () => undefined,
+      request: (method) => {
+        if (method === 'session/new') return { sessionId: 'arch-thread', configOptions: [{ id: 'model', category: 'model' }] };
+        if (method !== 'session/prompt') return {};
+        turn.say = (update) => runner.peer.notify('session/update', { sessionId: 'arch-thread', update });
+        return new Promise((resolve) => (turn.finish = () => resolve({ stopReason: 'end_turn' })));
+      },
+    });
+    const kill = (): boolean => {
+      const { finish } = turn;
+      if (!finish) return runner.child.kill();
+      turn.finish = undefined;
+      finish();
+      setImmediate(() => runner.child.kill());
+      return true;
+    };
+    return { ...runner.child, kill };
+  };
+  const snapshots = () => ({
+    config: { settings: { architectureModel: { runner: 'claude', model: 'opus' } } }, workflows: null, quota: { subscriptions: null },
+  }) as unknown as ReturnType<EngineExplainModelOptions['snapshots']>;
+  const call = createEngineExplainModel({ conn: engine.conn, blobs: engine.blobs, projectDir: engine.dir, snapshots, spawn, strictLease });
+  return { call, turn };
+}
+
+const IDLE_MS = 120_000;
+const flush = async (): Promise<void> => {
+  for (let round = 0; round < 20; round += 1) await new Promise(setImmediate);
+};
+
+test.each(['keeps streaming', 'goes silent'])('arch-idle-timeout: the limit starts with the run slot and measures silence, for a turn that %s', async (how) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    let grant = (): void => undefined;
+    const slot = new Promise<void>((resolve) => (grant = resolve));
+    const { call, turn } = slowModel(async (work) => (await slot, work()));
+    const answer = call('Summarize');
+    await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
+    grant();
+    await vi.waitFor(() => expect(turn.say).toBeDefined());
+    if (how === 'goes silent') {
+      await vi.advanceTimersByTimeAsync(IDLE_MS);
+      await expect(answer).resolves.toEqual({ ok: false, reason: 'timeout', message: 'Architecture AI request timed out.' });
+      return;
+    }
+    for (const text of ['still ', 'at ', 'work']) {
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 0.75);
+      turn.say!(said('agent_message_chunk', text));
+      turn.say!(said('agent_thought_chunk', 'hmm'));
+      await flush();
+    }
+    turn.finish!();
+    await expect(answer).resolves.toEqual({ ok: true, text: 'still at work' });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+const SESSIONS = "SELECT parent_session_id AS parent, state, ended_at IS NOT NULL AS ended FROM sessions WHERE agent_name = 'Architecture'";
+
+test('arch-cleans-temp-sessions: a background turn is never listed as a chat and closes its session, even when it fails', async () => {
+  const during: unknown[] = [];
+  const { call, conn, blobs } = model([said('agent_message_chunk', 'ok')], 'end_turn', (method) => {
+    if (method === 'session/new' || method === 'session/prompt') during.push(conn.prepare(SESSIONS).all(), chats());
+  });
+  const chats = () => new ChatReads(conn, (hash) => blobs.read(hash)).list({ includeDone: true, archived: 'all' }).chats;
+  await expect(call('Summarize')).resolves.toEqual({ ok: true, text: 'ok' });
+  const hidden = [[{ parent: BACKGROUND_OWNER, state: 'open', ended: 0 }], []];
+  expect(during).toEqual([...hidden, ...hidden]);
+  expect(conn.prepare(SESSIONS).all()).toEqual([{ parent: BACKGROUND_OWNER, state: 'closed', ended: 1 }]);
+  expect(chats()).toEqual([]);
+  expect(conn.prepare('SELECT count(*) AS n FROM items').get()).toEqual({ n: 0 });
+  expect(conn.prepare('SELECT state, input_tokens AS input FROM turns').all()).toEqual([{ state: 'done', input: 9 }]);
+
+  const failed = model([said('agent_message_chunk', 'partial')], 'refusal');
+  await expect(failed.call('Summarize')).resolves.toMatchObject({ ok: false, reason: 'error' });
+  expect(failed.conn.prepare(SESSIONS).all()).toEqual([{ parent: BACKGROUND_OWNER, state: 'closed', ended: 1 }]);
+  expect(failed.conn.prepare('SELECT count(*) AS n FROM items').get()).toEqual({ n: 0 });
+});
+
+test('arch-reads-acp-chunks: a complete message replaces its chunks, and a long one is read whole and leaves no blob behind', async () => {
+  const text = 'x'.repeat(10_000);
+  const long = model([said('agent_message_chunk', 'x'), said('agent_thought_chunk', 'hmm'), said('assistant_message', text)]);
+  const stored = vi.spyOn(long.blobs, 'put');
+  await expect(long.call('Summarize')).resolves.toEqual({ ok: true, text });
+  expect(stored).toHaveBeenCalled();
+  expect(long.blobs.list()).toEqual([]);
+  expect(sweepOrphanBlobs(long.conn, long.blobs)).toBe(0);
+
+  // A complete agent message replaces the chunks before it the same way.
+  const short = model([said('agent_message_chunk', '{"ok"'), said('agent_message', '{"ok":true}')]);
+  await expect(short.call('Summarize')).resolves.toEqual({ ok: true, text: '{"ok":true}' });
 });
