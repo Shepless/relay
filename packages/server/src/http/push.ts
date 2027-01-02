@@ -13,7 +13,7 @@ const RECORD_SIZE = 4096;
 const SUBJECT = 'mailto:relay@localhost';
 
 /** Apple's push service rejects a VAPID subject on localhost, so the owner is warned when the host would send one. */
-export const isLocalhostVapidSubject = (subject: string): boolean => /^(localhost|127\.0\.0\.1|\[::1\])(?=$|[:/?#])/i.test(subject.replace(/^(mailto:|https?:\/\/)/i, '').replace(/^.*@/, ''));
+const isLocalhostVapidSubject = (subject: string): boolean => /^(localhost|127\.0\.0\.1|\[::1\])(?=$|[:/?#])/i.test(subject.replace(/^(mailto:|https?:\/\/)/i, '').replace(/^.*@/, ''));
 
 type Subscription = ReturnType<GlobalStore['pushSubscriptions']['list']>[number];
 

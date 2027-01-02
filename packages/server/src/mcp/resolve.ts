@@ -12,7 +12,7 @@ const MAX_HEADROOM_MS = 15 * 60_000;
 type Resolvable = ReturnType<GlobalStore['mcpServers']['resolvable']>[number];
 
 /** A session lasts long, so it asks for a third of the token's lifetime as headroom, at most 15 minutes: enough for a worker that is not restarted, without refreshing (and so restarting live chats) more often than needed. */
-export function sessionMinTtlMs(meta: { obtainedAt: number | null; expiresAt: number | null }): number {
+function sessionMinTtlMs(meta: { obtainedAt: number | null; expiresAt: number | null }): number {
   if (meta.expiresAt === null || meta.obtainedAt === null) return DEFAULT_HEADROOM_MS;
   return Math.max(0, Math.min(MAX_HEADROOM_MS, (meta.expiresAt - meta.obtainedAt) / 3));
 }
