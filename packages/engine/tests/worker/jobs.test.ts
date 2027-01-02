@@ -30,11 +30,11 @@ import { captureOnWorker } from '../../src/worker/capture';
 import { runWorkerChecks } from '../../src/worker/checks';
 import { claimHome, type PairedWorker, readPairing, savePairing, workerHome } from '../../src/worker/credential';
 import { createWorkerJobs } from '../../src/worker/jobs';
-import { redeemPairingCode, runLink, type WorkerSession } from '../../src/worker/link';
+import { availableMemoryOf, createTelemetrySampler, redeemPairingCode, runLink, type WorkerSession } from '../../src/worker/link';
 import { createLogRing } from '../../src/worker/log-ring';
 import { runWorker, type WorkerDeps } from '../../src/worker/main';
 import { RESTART_EXIT_CODE, selfUpdate, type SelfUpdateOptions } from '../../src/worker/self-update';
-import { createSupervision, hostSystem, linuxSystem } from '../../src/worker/supervision';
+import { createSupervision, darwinSystem, hostSystem, linuxSystem } from '../../src/worker/supervision';
 import { openToolForward } from '../../src/worker/tool-forward';
 import { prepareRunWorkspace, type WorkspaceInput } from '../../src/worker/workspace';
 import { DISPATCH, dispatchProject } from '../_helpers/acp';
@@ -326,6 +326,31 @@ test('authenticates first, beats while connected, drops the old session and back
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test('samples CPU as the busy share across every time bucket since the last beat, with memory and load', () => {
+  const core = (user: number, nice: number, sys: number, idle: number, irq: number) => ({ model: 'x', speed: 1, times: { user, nice, sys, idle, irq } });
+  const snapshots = [
+    [core(100, 0, 50, 850, 0), core(100, 0, 50, 850, 0)],
+    // busy (user + nice + sys + irq) grows by 60 + 40 = 100 of 400 elapsed, so dropping nice or irq would change the answer
+    [core(130, 10, 70, 1000, 0), core(110, 10, 50, 1000, 20)],
+    [core(130, 10, 70, 1000, 0), core(110, 10, 50, 1000, 20)],
+  ];
+  let read = 0;
+  const { sample } = createTelemetrySampler({
+    cpus: () => snapshots[read++]!,
+    totalmem: () => 16 * 1024 ** 3,
+    availableMemory: { read: () => 4.5 * 1024 ** 3, dispose: () => undefined },
+    loadavg: () => [1.23456, 0, 0],
+  });
+  expect(sample()).toEqual({ cpuPercent: 25, memUsedMb: 11_776, memTotalMb: 16_384, load1m: 1.23 });
+  // no time elapsed between reads: reported idle rather than dividing by zero
+  expect(sample().cpuPercent).toBe(0);
+  // Linux's free memory is already MemAvailable and never makes the macOS sampler; macOS reads through it
+  const sampler = { read: () => 400, dispose: () => undefined };
+  const mac = vi.fn(() => sampler);
+  expect(availableMemoryOf('linux', { freemem: () => 7, mac }).read()).toBe(7);
+  expect(mac).not.toHaveBeenCalled();
+  expect(availableMemoryOf('darwin', { freemem: () => 7, mac })).toBe(sampler);
+});
 });
 
 describe('capture', () => {
@@ -606,6 +631,18 @@ test.runIf(process.platform === 'linux')('the next start ends the trees a killed
   expect(readdirSync(join(home, 'supervised'))).toEqual([]);
 });
 
+test('on macOS reads identity, group members and working folders from ps and lsof', () => {
+  const none = Object.assign(new Error('exit 1'), { status: 1, stdout: '' });
+  const mac = darwinSystem((file, args) => {
+    if (file === '/usr/sbin/lsof') return 'p4101\nfcwd\nn/private/var/w/jobs/runs/a/tree\n';
+    if (args[0] === '-A') return '    1     1 Ss\n 4100  4100 Z\n 4101  4100 S+\n';
+    if (args.at(-1) === '4100') return 'Sun Dec 27 14:43:30 2026    \n';
+    throw none;
+  });
+  expect([mac.started(4100), mac.started(9)]).toEqual(['Sun Dec 27 14:43:30 2026', null]);
+  expect(mac.members(4100)).toEqual([4101]);
+  expect(mac.folders([4101])).toEqual(['/private/var/w/jobs/runs/a/tree']);
+});
 });
 
 describe('log-ring', () => {
