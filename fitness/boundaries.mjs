@@ -431,7 +431,7 @@ const grants = {
   ],
   claim: ['engine/events/dispatcher#tick', 'engine/events/dispatcher#finish'],
   settle: ['engine/events/dispatcher#finish'],
-  prune: [],
+  prune: ['engine/files/cleanup#pruneOldRecords'],
   open: [
     'engine/views/chat-handlers#chatHandlers', ...['start', 'startWorkspace', 'startMilestone'].map(key => 'engine/external/github-actions#' + key),
     ...['startPrototype', 'handToLead'].map(key => 'engine/worktree-sessions/service#' + key),
