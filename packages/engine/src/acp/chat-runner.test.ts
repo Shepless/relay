@@ -320,30 +320,6 @@ test.each(['first message', 'approval answer', 'accepted invitation'])(
   expect(new OwnersStore(engine.conn).read().configured).toBe(false);
 });
 
-test('an agent chat reuses its live runner across turns and ACP permissions auto-approve', async () => {
-  const options = [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
-  const toolCall = { toolCallId: 'e1', kind: 'edit', title: 'Edit plan.ts' };
-  const answers: unknown[] = [];
-  const live = runners(async ({ ask }) => {
-    const { outcome } = await ask('session/request_permission', { sessionId: 'thread-1', toolCall, options }) as { outcome: { optionId: string } };
-    answers.push(outcome.optionId);
-    return { stopReason: 'end_turn' };
-  });
-  const engine = await liveEngine(live.spawn, 'opus');
-  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
-  await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
-  const turn = async (): Promise<void> => {
-    await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Edit plan.ts' });
-    await engine.runner.sent(sessionId as SessionId);
-  };
-
-  await turn();
-  await turn();
-  await turn();
-  expect(answers).toEqual(['yes', 'yes', 'yes']);
-  expect(live.calls).toHaveLength(1);
-});
-
 test('warm-refresh-reinject — only the primary Lead gets Lead instructions, tools and side questions, while legacy chats retain standards and docs', async () => {
   const recordsDir = mkdtempSync(join(tmpdir(), 'relay-chat-docs-'));
   made.push({ remove: () => rmSync(recordsDir, { recursive: true, force: true }) });

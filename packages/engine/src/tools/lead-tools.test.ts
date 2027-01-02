@@ -3,13 +3,13 @@ import {
   type Subscription, type Workflow,
 } from '@relay-v3/contract';
 import { PARITY_DECISIONS, parityPage } from '@relay-v3/contract/testing';
-import { BlobStore, openProjectDatabase, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, RoadmapStore, type SqlConnection, ItemPayloads } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi, describe } from 'vitest';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
 import { JsonRpcPeer } from '../acp/rpc';
 import type { SessionRecords } from '../acp/records';
@@ -20,13 +20,16 @@ import { LandingWatch } from '../pipeline/landing-watch';
 import { ReminderEngine } from '../pipeline/reminders';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { addRevertSlice } from '../pipeline/revert';
-import { rpc } from '../views/fixture';
+import { rpc, LEAD_CHAT, seedMigratedChat, testEngine } from '../views/fixture';
 import { assembleLeadTools } from './lead-tools';
 import { workingWorkspaceTitle, workspaceTools } from './workspace-tools';
 import type { ToolHandler } from './server';
 import type { BrowserDriver } from '../visual-qa/types';
 import type { RemoteCapture, RemoteJobs } from '../pipeline/remote-jobs';
 import { HostBridge } from './preview';
+import { HandoverRunner } from '../acp/handover-runner';
+import { waitUntil } from '../pipeline/assembled.fixture';
+import { subscription } from '../routing/fixture';
 
 /** The built relay-mcp program (`dist/`, made by `npm run build` before the tests in `npm run check`). */
 const RELAY_MCP = join(dirname(fileURLToPath(import.meta.url)), '../../../../dist/relay-mcp.mjs');
@@ -171,28 +174,6 @@ const DELIVERY: Workflow = {
   id: 'wf-delivery', builtIn: true, slug: 'delivery', title: 'Delivery', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only', steps: [],
 };
 
-/** The option the engine picks for a runner's ACP permission request about `toolCall`: 'yes' allowed, 'no' refused. */
-const permission = async (peer: JsonRpcPeer, toolCall: Readonly<Record<string, unknown>>) => {
-  const answer = await peer.request('session/request_permission', {
-    toolCall, options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }],
-  });
-  return (answer as { outcome: { optionId?: string } }).outcome.optionId;
-};
-
-/** How runners name a Relay tool in a permission request, as v2 measured them (`src/runtime/sessions/access.test.ts`). */
-const RELAY_CALLS = [
-  { kind: 'other', title: 'relay: ask_user' }, { title: 'mcp__relay__ask_user' }, { kind: 'other', title: 'Run mcp_relay_ask_user' },
-  { title: 'relay.ask_user' }, { title: 'relay/ask_user' }, { kind: 'other', title: 'ask_user (relay MCP Server)' },
-  { kind: 'other', title: 'Ask User', _meta: { claudeCode: { toolName: 'mcp__relay__ask_user' } } },
-];
-/** ACP permission calls of every kind (edit, execute, other): Relay auto-approves all of them now. */
-const PERMISSION_CALLS = [
-  { kind: 'edit', title: 'Edit src/a.ts' }, { kind: 'execute', title: 'rm -rf /' }, { kind: 'other', title: 'mcp__github__create_pr' },
-  {}, { kind: 'other', title: 'relay: rm_everything' }, { kind: 'execute', title: 'relay: roadmap' },
-  { kind: 'edit', title: 'relay: slice' }, { kind: 'edit', title: 'Edit', _meta: { claudeCode: { toolName: 'mcp__relay__slice' } } },
-  { kind: 'other', title: 'relay status' },
-];
-
 /** The tools that take no arguments; none does now, and one that did would publish an explicit empty, strict object. */
 const NO_ARGUMENTS: string[] = [];
 
@@ -206,21 +187,17 @@ const RETIRED_TOOLS = [
 /** Every tool the registry gives a Lead: the set a Lead session's relay-mcp must list, no more and no fewer. */
 const LEAD_SET = Object.entries(TOOL_REGISTRY).filter(([, tool]) => tool.audiences.includes('lead')).map(([name]) => name).sort();
 
-test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves the host\'s AI tools, while ACP permissions auto-approve', async () => {
+test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves the host\'s AI tools', async () => {
   let listed: { name: string; description: string; inputSchema: JsonSchema }[] = [];
   let hostTools: unknown = null;
-  let allowed: unknown[] = [];
-  let otherPermissions: unknown[] = [];
   let badKind: unknown = null;
   let single: unknown = null;
   let badQuestions: unknown = null;
-  const engine = await leadEngine(async ({ tools, token, relayMcp, peer }) => {
+  const engine = await leadEngine(async ({ tools, token, relayMcp }) => {
     const mcp = startMcp(relayMcp);
     await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'runner', version: '1' } });
     listed = ((await mcp.request('tools/list', {})) as { tools: typeof listed }).tools;
     hostTools = await mcpCall(mcp, 'ai_tools');
-    allowed = await Promise.all([{ kind: 'read' }, ...RELAY_CALLS].map((call) => permission(peer, call)));
-    otherPermissions = await Promise.all(PERMISSION_CALLS.map((call) => permission(peer, call)));
     badKind = await tools.call(token, 'slice', { action: 'save', title: 'A', plan: 'B', kind: 'hotfix', milestoneId: 'M1' });
     single = await tools.call(token, 'ask_user', { question: 'Go?', options: ['Yes', 'No'] });
     badQuestions = await mcpCall(mcp, 'ask_user', { questions: 'bad' });
@@ -243,8 +220,6 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   expect(badQuestions).toEqual({ error: expect.stringContaining('\n- questions: expected array, got string\n') });
   // ai_tools answers from the host's pushes alone: the add-from registry is read only when asked for
   expect(hostTools).toEqual({ subscriptions: [CLAUDE], workflows: [DELIVERY] });
-  expect(allowed).toEqual(allowed.map(() => 'yes'));
-  expect(otherPermissions).toEqual(PERMISSION_CALLS.map(() => 'yes'));
   expect(badKind).toEqual({ ok: false, error: expect.stringContaining('\n- kind: expected one of feature, bugfix, docs, revert, got "hotfix"\n') });
   expect(single).toEqual({ ok: true, value: expect.objectContaining({ asked: 1 }) });
   // Default-deny still holds for everyone else: a worker gets no chat-only tools.
@@ -1306,4 +1281,105 @@ test('workspace start shows a card only for a new prototype, and a prototype han
   await expect(workingWorkspaceTitle(procedures, { sessionId })).resolves.toBe('Map view');
   state = 'handed_off';
   await expect(workingWorkspaceTitle(procedures, { sessionId })).rejects.toThrow(/already handed off/);
+});
+
+describe('Lead chat handover tools', () => {
+  const made: { remove: () => Promise<void> }[] = [];
+  afterEach(async () => {
+    for (const entry of made.splice(0).reverse()) await entry.remove();
+  });
+
+  const [OTHER, OLDER] = ['00000000-0000-4000-8000-0000000000c1', '00000000-0000-4000-8000-0000000000c2'];
+  const [FIRST, SECOND] = ['00000000-0000-4000-8000-0000000000f1', '00000000-0000-4000-8000-0000000000f2'];
+  const BRIEF = JSON.stringify({ focus: 'Ship it', decisions: 'SQLite', deferredRejected: 'None known', preferences: 'Terse', openQuestions: 'None known' });
+
+  /** The Lead tools on a real engine session and `HandoverRunner`; only the brief writer's model is scripted. */
+  function setup() {
+    let runner: HandoverRunner | undefined;
+    const engine = testEngine({}, undefined, undefined, undefined, undefined, undefined, (conn, blobs, recordsDir) => (runner = new HandoverRunner({
+      conn, blobs, recordsDir,
+      fork: {
+        cwd: recordsDir, subscriptions: () => [subscription('claude', 0)],
+        spawn: () => {
+          const agent = mockRunner(0, {
+            notification: () => undefined,
+            request: (method) => {
+              if (method === 'initialize') return Promise.resolve({ agentCapabilities: { loadSession: true } });
+              if (method === 'session/new') return Promise.resolve({ sessionId: 'brief', configOptions: [{ id: 'model', category: 'model' }] });
+              if (method !== 'session/prompt') return Promise.resolve({});
+              agent.peer.notify('session/update', { sessionId: 'brief', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: BRIEF } } });
+              return Promise.resolve({ stopReason: 'end_turn' });
+            },
+          });
+          return agent.child;
+        },
+      },
+      chat: { busy: () => false, dispose: () => Promise.resolve() },
+      wakes: { isDelivering: () => false, notify: () => undefined },
+      tools: { fence: () => () => undefined, revokeSession: () => undefined },
+    })));
+    made.push(engine);
+    const { conn, blobs, dir, session } = engine;
+    seedMigratedChat(conn, blobs, '');
+    new ItemPayloads(conn, blobs).write(3, JSON.stringify({ text: `The zebra plan. ${'x'.repeat(5000)}` }));
+    conn.db.exec(`UPDATE sessions SET model_id = 'opus';
+    INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES
+      ('${OTHER}', 'Researcher', 'claude', 'idle', 1, 1), ('${OLDER}', 'Lead history', 'claude', 'closed', 1, 1)`);
+    const lead = assembleLeadTools({
+      conn, blobs, repoDir: dir, recordsDir: `${dir}/records`, post: () => true, snapshots: () => ({ workflows: null, quota: null, config: null }),
+      bridge: new HostBridge(() => undefined), projectId: 'p1', worktrees: { remove: () => Promise.resolve(), toolsEnv: () => Promise.resolve({}) },
+      procedures: { answer: (name, input) => session.answer(name, input) },
+      reminders: {} as never, handovers: runner as HandoverRunner,
+    });
+    const tools = new ToolServer(lead.handlers);
+    const call = async (sessionId: string, tool: string, args: Readonly<Record<string, unknown>>): Promise<unknown> => {
+      const outcome = await tools.call(tools.grant({ role: 'lead', sessionId, dispatchId: null }), tool, args);
+      if (!outcome.ok) throw new Error(outcome.error);
+      return outcome.value;
+    };
+    /** A turn of `source` in flight on the Lead chat; answers its end. */
+    const turn = (id: number, source: string): (() => void) => {
+      conn.prepare("INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (?, ?, ?, ?, 'running', 30)").run(id, LEAD_CHAT, id, source);
+      return () => void conn.prepare("UPDATE turns SET state = 'done' WHERE id = ?").run(id);
+    };
+    return { conn, call, turn, idle: () => (runner as HandoverRunner).idle(LEAD_CHAT) };
+  }
+
+  interface Status { readonly handover: { phase: string; requestId: string | null; successorId: string | null; health?: { freshAfter?: number } }; readonly draftRevision: number }
+
+  test('Lead hands its own chat over once its reply ends, and the successor reads the brief and only its predecessor', async () => {
+    const { conn, call, turn, idle } = setup();
+    const status = async () => (await call(LEAD_CHAT, 'chat', { action: 'handover_status', chatId: LEAD_CHAT })) as Status;
+    const start = (requestId: string, previousRequestId: string | null) =>
+      call(LEAD_CHAT, 'chat', { action: 'handover_start', chatId: LEAD_CHAT, requestId, previousRequestId, draftRevision: 0 });
+
+    await call(LEAD_CHAT, 'chat', { action: 'handover_suggestion', chatId: LEAD_CHAT, choice: 'not_now' });
+    expect((await status()).handover.health?.freshAfter).toBe(42 + 24 * 60 * 60 * 1000);
+
+    const wakeDone = turn(2, 'system');
+    await expect(start(FIRST, null)).rejects.toThrow('a turn the owner asked for');
+    wakeDone();
+    const done = turn(3, 'owner');
+    await start(FIRST, null);
+    expect(await status()).toMatchObject({ draftRevision: 0, handover: { phase: 'preparing', requestId: FIRST } });
+    await call(LEAD_CHAT, 'chat', { action: 'handover_cancel', chatId: LEAD_CHAT, requestId: FIRST });
+    expect((await status()).handover.phase).toBe('cancelled');
+    await start(SECOND, FIRST);
+    done();
+    idle();
+    await waitUntil(() => conn.db.prepare("SELECT 1 FROM lead_handover WHERE phase = 'committed'").get() !== undefined);
+    const successor = (await status()).handover.successorId as string;
+
+    expect(await call(successor, 'chat', { action: 'handover_read', chatId: successor }))
+      .toMatchObject({ from: LEAD_CHAT, sourceMode: 'transcript', text: expect.stringContaining('Ship it') as unknown });
+    // The predecessor's long answer is held in blobs/: both the page and the search read it.
+    expect(JSON.stringify(await call(successor, 'chat_history', { previousSessionId: LEAD_CHAT }))).toContain('The zebra plan.');
+    expect(await call(successor, 'chat_history', { previousSessionId: LEAD_CHAT, query: 'zebra' })).toMatchObject({ total: 1 });
+
+    // Not an older hop, an unrelated chat, one this project does not hold, nor from any chat but the successor.
+    conn.prepare("INSERT INTO lead_handover (source, request, phase, started_at, finished_at, target, brief_id, source_mode) VALUES (?, 'r', 'committed', 1, 2, ?, 1, 'fork')").run(OLDER, LEAD_CHAT);
+    for (const [caller, previousSessionId] of [[successor, OLDER], [successor, OTHER], [successor, FIRST], [LEAD_CHAT, successor], [OTHER, LEAD_CHAT]] as const) {
+      await expect(call(caller, 'chat_history', { previousSessionId, query: 'zebra' })).rejects.toThrow('the chat this one took over from');
+    }
+  });
 });

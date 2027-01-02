@@ -1,6 +1,6 @@
 import { ItemPayloads, openProjectDatabase, QUESTION_CARDS, readOnboarding, writeOnboarding } from '@relay-v3/storage';
 import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import { expect, test, describe } from 'vitest';
 import { tempRepo } from '../git/fixture';
 import { testClock } from '../pipeline/fixture';
 import { ownerInvitation } from '../tools/lead-tools';
@@ -100,4 +100,27 @@ test('a failed receipt rolls back the question and event, then a retry delivers 
   const next = resume(reopened);
   expect(next.inviteOwners(next.startTurn('owner'))).toBe(false);
   expect(reopened.prepare('SELECT owners_configured FROM project_settings').get()).toEqual({ owners_configured: 0 });
+});
+
+describe('owner invitation at write time', () => {
+  test('the invitation rechecks the owner turn, current primary and setup at write time', ({ onTestFinished }) => {
+    const { conn, blobs, remove } = testEngine();
+    onTestFinished(remove);
+    seedPrimaryLead(conn, 'lead');
+    const records = new SessionRecords(conn, blobs, {
+      sessionId: 'lead', agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null,
+    }, testClock().now);
+    expect(records.inviteOwners(records.startTurn('system'))).toBe(false);
+    const turn = records.startTurn('owner');
+    conn.db.exec('UPDATE project_settings SET owners_configured = 1');
+    expect(records.inviteOwners(turn)).toBe(false);
+    conn.transaction(() => {
+      conn.db.exec(`UPDATE project_settings SET owners_configured = 0;
+      INSERT INTO lead_handover(source,request,phase,started_at) VALUES ('lead','r','preparing',10);
+      UPDATE sessions SET is_primary_lead = 0, agent_name = 'Lead history', ended_at = 10, archived_at = 10, state = 'closed' WHERE id = 'lead'`);
+      seedPrimaryLead(conn, 'replacement');
+    });
+    expect(records.inviteOwners(turn)).toBe(false);
+    expect(conn.prepare('SELECT id FROM items').all()).toEqual([]);
+  });
 });

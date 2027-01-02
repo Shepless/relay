@@ -4,8 +4,8 @@ import type { EngineToServer, RpcInput, RpcOutput, DispatchId, SliceId } from '@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OwnersStore, readOnboarding, RoadmapStore, writeOnboarding, writeSetup } from '@relay-v3/storage';
-import { afterEach, expect, test, vi } from 'vitest';
+import { OwnersStore, readOnboarding, RoadmapStore, writeOnboarding, writeSetup, openProjectDatabase } from '@relay-v3/storage';
+import { afterEach, expect, test, vi, describe } from 'vitest';
 import { addOrigin, commit, copyEmptyGitRepo, fakeGitHub, sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { RunCommand } from '../git/github';
 import { rpc, testEngine } from './fixture';
@@ -17,6 +17,8 @@ import { planSource, quickTasksSource } from './plan';
 import { workRailSource } from './work-rail';
 import { leasedBy, type LeaseClient } from './session';
 import { settingsHandlers } from './settings-handlers';
+import type { Machine } from '../pipeline/machine-need';
+import { setupHandlers } from './setup-handlers';
 
 const made: { remove: () => void | Promise<void> }[] = [];
 afterEach(async () => {
@@ -1024,4 +1026,39 @@ test('pipeline.runs running answers every run with a step running, however many 
     INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at, ended_at) SELECT 'done' || i, 'o', '{}', 'completed', 10 + i, 10 + i, 10 + i FROM n`);
   const { runs, more } = await rpc(engine, 'pipeline.runs', { scope: 'running' });
   expect([runs.map((run) => run.runId), more]).toEqual([['long'], false]);
+});
+
+describe('project.setup', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const machine = (name: string, os: string, ready = true): Machine => ({ name, where: 'worker', os, arch: 'x64', labels: [], ready });
+
+  function setup(machines: readonly Machine[]) {
+    const dir = mkdtempSync(join(tmpdir(), 'relay-setup-'));
+    dirs.push(dir);
+    const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+    return { conn, call: setupHandlers(conn, () => Promise.resolve(machines))['project.setup'] };
+  }
+
+  test('set saves only the fields sent, and clearing machine setup clears its paths and systems with it', async () => {
+    const { conn, call } = setup([machine('Linux box', 'linux')]);
+    await call({ op: 'set', machine: { command: 'make tools', path: ['bin'], os: ['linux'] }, workspaceCommand: 'npm ci', localFiles: ['.env'] });
+    expect(await call({ op: 'set', localFiles: ['.env.local'] })).toMatchObject({
+      machine: { command: 'make tools', path: ['bin'], os: ['linux'] }, workspaceCommand: 'npm ci', localFiles: ['.env.local'],
+    });
+    expect(await call({ op: 'set', machine: null })).toMatchObject({ machine: null, workspaceCommand: 'npm ci', localFiles: ['.env.local'] });
+    expect(conn.prepare('SELECT machine_setup_json AS machine FROM project_settings WHERE id = 1').get()).toEqual({ machine: null });
+  });
+
+  test('get lists the ready computers that fit the system requirement, and says why none does', async () => {
+    const { call } = setup([machine('Mac', 'darwin'), machine('Offline linux', 'linux', false)]);
+    expect(await call({ op: 'get' })).toMatchObject({ machines: [{ name: 'Mac', where: 'worker' }] });
+    const none = await call({ op: 'set', machine: { command: 'make', path: [], os: ['linux'] } });
+    expect(none.machines).toEqual([]);
+    expect(none.problem).toContain('It needs Linux.');
+    expect(none.problem).toContain('paired but offline');
+  });
 });

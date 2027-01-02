@@ -758,23 +758,12 @@ test('a card put up before an engine restart runs once when approved after it, h
   expect(readFileSync(join(first.dir, 'repo', 'ran.txt'), 'utf8')).toBe('ran\n');
 });
 
-test('an approved command_run does not inherit NODE_ENV from the server, so npm ci keeps devDependencies', async () => {
-  vi.stubEnv('NODE_ENV', 'production');
-  try {
-    const p = project();
-    seed(p.conn, p.dir);
-    const { card } = (await p.tools.command_run?.({ command: 'echo "[${NODE_ENV-unset}]"', summary: 'Show env' }, LEAD)) as { card: string };
-    p.answer({ [card]: 'Run command' });
-    expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('exited 0:\n[unset]');
-  } finally {
-    vi.unstubAllEnvs();
-  }
-});
-
-test('an approved command_run tells its command and exit code, then its output, naming stdout and stderr only when both wrote', async () => {
+test('an approved command_run tells its command and exit code, then its output, naming stdout and stderr only when both wrote, without the server\'s NODE_ENV', async ({ onTestFinished }) => {
+  vi.stubEnv('NODE_ENV', 'production'); // npm ci must still keep devDependencies
+  onTestFinished(() => void vi.unstubAllEnvs());
   const p = project();
   seed(p.conn, p.dir);
-  const commands = ['echo out', 'echo err >&2', 'echo out; echo err >&2', 'echo bad >&2; exit 3'];
+  const commands = ['echo out', 'echo err >&2', 'echo out; echo err >&2', 'echo bad >&2; exit 3', 'echo "[${NODE_ENV-unset}]"'];
   const titles: string[] = [];
   for (const command of commands) titles.push(((await p.tools.command_run?.({ command, summary: command }, LEAD)) as { card: string }).card);
   p.answer(Object.fromEntries(titles.map((title) => [title, 'Run command'])));
@@ -785,6 +774,7 @@ test('an approved command_run tells its command and exit code, then its output, 
     '- command_run: `echo err >&2` exited 0:\nerr',
     '- command_run: `echo out; echo err >&2` exited 0:\nstdout:\nout\nstderr:\nerr',
     '- command_run: `echo bad >&2; exit 3` exited 3:\nbad',
+    '- command_run: `echo "[${NODE_ENV-unset}]"` exited 0:\n[unset]',
   ].join('\n'));
 });
 

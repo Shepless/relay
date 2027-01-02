@@ -2,9 +2,9 @@
 // folder; only the host across the IPC hop is answered here.
 import { BlobStore, openProjectDatabase, writeSetup } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
-import { rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { rmSync, existsSync, mkdirSync, writeFileSync, readFileSync, mkdtempSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi, describe } from 'vitest';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { MergeQueue } from '../index';
 import { PipelineCoordinator } from '../pipeline/coordinator';
@@ -24,7 +24,9 @@ import { RemoteJobError } from '../pipeline/remote-jobs';
 import type { RemoteJobs } from '../pipeline/remote-jobs';
 import { pipelineTools, type HostCall } from './pipeline-tools';
 import type { ToolCaller, ToolHandler } from './server';
-import { TestsJobs } from './tests-jobs';
+import { TestsJobs, clipOutput } from './tests-jobs';
+import { tmpdir } from 'node:os';
+import { assertSavedRecord, keepRecord, projectFileLocation, projectUploadsDir } from './records';
 
 const M1 = '00000000-0000-4000-8000-0000000000a1';
 const M2 = '00000000-0000-4000-8000-0000000000a2';
@@ -585,4 +587,104 @@ test('draining TestsJobs aborts and awaits a synchronous tests_run, and refuses 
   await waiting;
   expect(row(conn, 'SELECT count(*) AS n FROM check_runs')).toEqual({ n: 0 });
   await expect(call(tools, 'tests_run')).rejects.toThrow('draining');
+});
+
+describe('saved records', () => {
+  const dirs: string[] = [];
+  afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+  function dataDir() {
+    const data = mkdtempSync(join(tmpdir(), 'relay-records-'));
+    dirs.push(data);
+    const recordsDir = join(data, 'records');
+    for (const folder of [join(recordsDir, 'docs'), join(data, 'uploads'), join(data, 'outside')]) mkdirSync(folder, { recursive: true });
+    return { data, recordsDir };
+  }
+
+  test('uploads resolve under the uploads folder beside records, every other kind under records, and a non-file path nowhere', () => {
+    const { data, recordsDir } = dataDir();
+    expect(projectUploadsDir(recordsDir)).toBe(join(data, 'uploads'));
+    expect(projectFileLocation(recordsDir, 'uploads/a b.png')).toEqual({ root: join(data, 'uploads'), file: join(data, 'uploads', 'a b.png') });
+    expect(projectFileLocation(recordsDir, 'docs/x.md')).toEqual({ root: recordsDir, file: join(recordsDir, 'docs', 'x.md') });
+    expect(['uploads/../x', 'uploads/x.relay-media', 'notes/x.md'].map((path) => projectFileLocation(recordsDir, path))).toEqual([undefined, undefined, undefined]);
+  });
+
+  test('a saved doc or upload passes; a missing file, a folder and a link out of its root are refused', async () => {
+    const { data, recordsDir } = dataDir();
+    writeFileSync(join(recordsDir, 'docs', 'rules.md'), '# Rules');
+    writeFileSync(join(data, 'uploads', 'brief.pdf'), 'pdf');
+    writeFileSync(join(data, 'outside', 'secret.md'), 'secret');
+    symlinkSync(join(data, 'outside', 'secret.md'), join(recordsDir, 'docs', 'link.md'));
+    symlinkSync(join(data, 'outside', 'secret.md'), join(data, 'uploads', 'link.pdf'));
+    mkdirSync(join(data, 'uploads', 'dir.d'));
+
+    await expect(Promise.all([assertSavedRecord(recordsDir, 'docs/rules.md'), assertSavedRecord(recordsDir, 'uploads/brief.pdf')])).resolves.toBeDefined();
+    for (const path of ['docs/none.md', 'uploads/none.pdf', 'uploads/dir.d', 'docs/link.md', 'uploads/link.pdf']) {
+      await expect(assertSavedRecord(recordsDir, path)).rejects.toThrow(`no saved record at ${path}`);
+    }
+  });
+
+  test('parallel lanes saving the same title keep separate reports, while a single-model save keeps its plain name', async () => {
+    const { data, recordsDir } = dataDir();
+    const conn = openProjectDatabase(join(data, 'project.db'), () => 42);
+    const paths = await Promise.all([0, 1].map((lane) => keepRecord(conn, recordsDir, 'report', 'Review', `lane ${lane}`, lane)));
+    const plain = await keepRecord(conn, recordsDir, 'report', 'Review', 'solo');
+    expect([paths, plain]).toEqual([['reports/review-lane-1.md', 'reports/review-lane-2.md'], 'reports/review.md']);
+    expect(paths.map((path) => readFileSync(join(recordsDir, path), 'utf8'))).toEqual(['lane 0', 'lane 1']);
+  });
+});
+
+describe('tests jobs', () => {
+  test('clipOutput keeps output within its room, reports exact cut characters, and stays within room when room is tiny', () => {
+    expect(clipOutput('short', 100, 1)).toBe('short');
+    const raw = `FIRST ERROR${'.'.repeat(5_000)}Tests 1 failed`;
+    const clipped = clipOutput(raw, 300, 42);
+    expect(clipped.length).toBe(300);
+    expect(clipped.startsWith('FIRST ERROR')).toBe(true);
+    expect(clipped.endsWith('Tests 1 failed')).toBe(true);
+    const note = /\n…\[(\d+) characters cut: check run 42 keeps the whole output\]…\n/.exec(clipped);
+    expect(note).not.toBeNull();
+    expect(Number(note?.[1])).toBe(raw.length - (clipped.length - (note?.[0].length ?? 0)));
+
+    // Tiny room (smaller than or equal to the note) still never exceeds room.
+    expect(clipOutput('x'.repeat(200), 20, 7)).toBe('x'.repeat(20));
+    expect(clipOutput('x'.repeat(200), 0, 7)).toBe('');
+  });
+
+  test('TestsJobs.drain aborts running jobs, waits for them to settle, and refuses new jobs', async () => {
+    const jobs = new TestsJobs();
+    let settled = false;
+    let sawAbort = false;
+    const started = jobs.start((signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => {
+        sawAbort = true;
+        queueMicrotask(() => {
+          settled = true;
+          reject(new Error('aborted'));
+        });
+      }, { once: true });
+    }));
+    expect(jobs.read(started.jobId)).toEqual({ jobId: started.jobId, state: 'running' });
+
+    await jobs.drain();
+    expect([sawAbort, settled]).toEqual([true, true]);
+    expect(jobs.read(started.jobId)).toEqual({ jobId: started.jobId, state: 'failed', error: 'aborted' });
+    expect(() => jobs.start(() => Promise.resolve({ command: 'true', checks: [], passed: true, results: [] }))).toThrow('draining');
+  });
+
+  test('TestsJobs.track answers like the run, but drain aborts and awaits it and refuses new ones', async () => {
+    const jobs = new TestsJobs();
+    const report = { command: 'true', checks: [], passed: true, results: [] };
+    await expect(jobs.track(() => Promise.resolve(report))).resolves.toBe(report);
+
+    let settled = false;
+    const tracked = jobs.track((signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => queueMicrotask(() => { settled = true; reject(new Error('aborted')); }), { once: true });
+    }));
+    const rejected = expect(tracked).rejects.toThrow('aborted');
+    await jobs.drain();
+    expect(settled).toBe(true);
+    await rejected;
+    await expect(jobs.track(() => Promise.resolve(report))).rejects.toThrow('draining');
+  });
 });

@@ -1,7 +1,7 @@
 import { OWNER_HOLD_CODES, RPC_CATALOG, SYSTEM_HOLD_CODES, type EngineToServer, type Id, type MilestoneId, type RpcOutput, type SessionId, type SliceId, type StreamDelta } from '@relay-v3/contract';
 import { ItemPayloads, migrate, openConnection, openProjectDatabase, PROJECT_MIGRATIONS, writeOnboarding } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi, describe } from 'vitest';
 import { CAPTURED, mockRunner } from '../acp/fixture';
 import { HandoverRunner } from '../acp/handover-runner';
 import { SessionRecords } from '../acp/records';
@@ -17,6 +17,9 @@ import { inboxSource } from './inbox';
 import { ChatStreams } from './chat-stream';
 import { wakeDelivery } from './chat-writes';
 import { LEAD_CHAT, rpc, seedMigratedChat, seedPrimaryLead, testEngine } from './fixture';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const made: { remove: () => void | Promise<void> }[] = [];
 afterEach(async () => {
@@ -1127,4 +1130,219 @@ test('an outdated occurrence or an unbounded snooze is refused, and a settled or
     { kind: 'lead.question_open', occurrence: 'q1:4' },
     { kind: 'lead.approval_open', occurrence: 'q1:5' },
   ]);
+});
+
+describe('chat.files', () => {
+  const made: { remove: () => void | Promise<void> }[] = [];
+  afterEach(async () => {
+    for (const entry of made.splice(0).reverse()) await entry.remove();
+  });
+
+  test('chat.files checks many paths in one call (each once), reads and searches the repository, and refuses traversal and skipped folders', async () => {
+    // The engine's own folder is its repository here: source, version control, dependencies, and a link out.
+    const engine = testEngine();
+    made.push(engine);
+    const repo = engine.dir;
+    for (const dir of ['src/app', '.git', 'node_modules/app-lib']) mkdirSync(join(repo, dir), { recursive: true });
+    writeFileSync(join(repo, 'src/app/app.ts'), 'export const app = 1;');
+    writeFileSync(join(repo, '.git/app.config'), 'x');
+    writeFileSync(join(repo, 'node_modules/app-lib/index.js'), 'x');
+    symlinkSync(join(repo, '.git'), join(repo, 'src/git'));
+    const outside = mkdtempSync(join(tmpdir(), 'chat-files-outside-'));
+    made.push({ remove: () => rmSync(outside, { recursive: true, force: true }) });
+    writeFileSync(join(outside, 'app-secret'), 'x');
+    symlinkSync(join(outside, 'app-secret'), join(repo, 'src/app-out'));
+    symlinkSync(repo, join(repo, 'src/app-root'));
+
+    const exists = await rpc(engine, 'chat.files', {
+      op: 'exists', paths: ['src/app/app.ts', 'src/missing.ts', '../etc/passwd', 'src/../../x', '.git/app.config', 'node_modules/app-lib/index.js', 'src/git/app.config', 'src/app',
+        '/', '/src/app/app.ts', 'src/app-out', 'src/app-root', 'src/app/app.ts'],
+    });
+    expect(exists.files).toEqual([{ path: 'src/app/app.ts', content: null }, { path: 'src/app', content: null }]);
+
+    expect(await rpc(engine, 'chat.files', { op: 'read', path: 'src/app/app.ts' })).toEqual({ files: [{ path: 'src/app/app.ts', content: 'export const app = 1;' }] });
+    await expect(rpc(engine, 'chat.files', { op: 'read', path: 'src/../../secret' })).rejects.toThrow('No file');
+    await expect(rpc(engine, 'chat.files', { op: 'read', path: 'src/git/app.config' })).rejects.toThrow('No file');
+    await expect(rpc(engine, 'chat.files', { op: 'read', path: '/src/app/app.ts' })).rejects.toThrow('No file');
+    await expect(rpc(engine, 'chat.files', { op: 'read', path: 'src/app-out' })).rejects.toThrow('No file');
+
+    const found = await rpc(engine, 'chat.files', { op: 'search', query: 'APP' });
+    expect(found.files.map((file) => file.path).sort()).toEqual(['src/app', 'src/app/app.ts']);
+    expect(found.truncated).toBeUndefined();
+    for (let n = 0; n < 201; n += 1) writeFileSync(join(repo, `hit-${n}`), '');
+    const many = await rpc(engine, 'chat.files', { op: 'search', query: 'hit' });
+    expect([many.files.length, many.truncated]).toEqual([200, true]);
+  });
+});
+
+describe('a 10,000-item chat', () => {
+  const SESSION = 'chat-10k';
+  const ITEMS = 10_000;
+  type Transcript = RpcOutput<'chat.transcript'>;
+
+  /** A chat of 10,000 items in 3,334 exchanges (owner message, reasoning, answer), each row counted as it is read. */
+  function tenThousandItemChat() {
+    const conn = openProjectDatabase(':memory:', () => 1);
+    seedPrimaryLead(conn, SESSION);
+    const turn = conn.db.prepare(`INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (?, '${SESSION}', ?, 'owner', 'done', 1)`);
+    const item = conn.db.prepare(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES ('${SESSION}', ?, ?, ?, ?, '{"text":"x"}', 1, 1)`);
+    const KINDS = ['user_message', 'reasoning', 'assistant_message'];
+    conn.transaction(() => {
+      for (let n = 1; n <= Math.ceil(ITEMS / 3); n += 1) turn.run(n, n);
+      for (let n = 1; n <= ITEMS; n += 1) item.run(Math.ceil(n / 3), `k${n}`, n, KINDS[(n - 1) % 3] ?? '');
+    });
+    return conn;
+  }
+
+  /** The fastest of 5 warm runs of `work`, after 1 warm-up: one scheduler preemption cannot fail a latency budget. */
+  function warmMs(work: () => unknown): number {
+    work();
+    return Math.min(...Array.from({ length: 5 }, () => {
+      const started = performance.now();
+      work();
+      return performance.now() - started;
+    }));
+  }
+
+  const ordinals = (page: Transcript): number[] => page.items?.map((shown) => shown.ordinal) ?? [];
+  const range = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  // Any SCAN of `items` fails the budget; `json_each` walks only the page's own turn ids.
+  const allowScans = { json_each: 'walks only the page\'s turn ids' };
+
+  test('a 10,000-item chat opens tail-first in <= 10 ms, pages older in <= 5 ms and jumps around a match in <= 10 ms, each one bounded page with no SCAN of items', async () => {
+    const conn = tenThousandItemChat();
+    const reads = (db: typeof conn.db) => new ChatReads({ prepare: (sql) => db.prepare(sql) }, () => '');
+    const live = reads(conn.db);
+
+    // Tail-first open: the newest 100, which begin at an exchange's owner message (ordinal 9901), never ordinal 1.
+    const tail = await withinBudget(conn.db, { maxQueries: 2, allowScans }, (db) => reads(db).tailItems(SESSION, 100));
+    expect([ordinals(tail), tail.hasMoreBefore]).toEqual([range(9901, ITEMS), true]);
+    expect(warmMs(() => live.tailItems(SESSION, 100))).toBeLessThanOrEqual(10);
+
+    // An older page: the 100 before the tail's oldest item, and nothing else.
+    const older = await withinBudget(conn.db, { maxQueries: 3, allowScans }, (db) => reads(db).transcriptPage(SESSION, { before: 9901 }));
+    expect([ordinals(older), older.hasMoreBefore, older.hasMoreAfter]).toEqual([range(9801, 9900), true, true]);
+    expect(warmMs(() => live.transcriptPage(SESSION, { before: 9901 }))).toBeLessThanOrEqual(5);
+
+    // A search jump far back reads only the page around the match.
+    const around = await withinBudget(conn.db, { maxQueries: 3, allowScans }, (db) => reads(db).transcriptPage(SESSION, { around: 42, limit: 20 }));
+    expect([ordinals(around), around.hasMoreBefore, around.hasMoreAfter]).toEqual([range(32, 51), true, true]);
+    expect(warmMs(() => live.transcriptPage(SESSION, { around: 42, limit: 20 }))).toBeLessThanOrEqual(10);
+  });
+});
+
+describe('running agents', () => {
+  // The live agent sessions of Lead's work on the `chats` view and `chat.list`: agents of an open A/B test run (never a
+  // Playbook's steps, which the `workRail` view carries) and open side chats with other agents, over a real engine session and the rows the pipeline writes.
+
+  const LEAD = '00000000-0000-4000-8000-00000000000f';
+  /** The canonical session id of the run `n`. */
+  const sessionOf = (n: number): string => `00000000-0000-4000-8000-0000000000${n.toString(16).padStart(2, '0')}`;
+
+  const cleanups: (() => Promise<void>)[] = [];
+  afterEach(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  });
+
+  /** An engine on a fresh project with the Lead chat on claude/opus and its `chats` view followed. */
+  async function setup() {
+    const engine = testEngine();
+    cleanups.push(engine.remove);
+    seedPrimaryLead(engine.conn, LEAD, { model: 'opus', state: 'open' });
+    await engine.session.receive({ type: 'view.sub', subId: 'chats', view: { name: 'chats', projectId: 'p1' } });
+    /** An open run of `workflowKind` (none: a legacy run) with one agent's dispatch, started at `at`, and its session. */
+    const addRun = (n: number, workflowKind: string | null, agent: string, title: string, at: number, sliceId: string | null = null) => engine.conn.transaction(() => {
+      const [id, session] = [`r${n}`, sessionOf(n)];
+      engine.conn.db.exec(`
+    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at)
+      VALUES ('${id}', ${sliceId === null ? 'NULL' : `'${sliceId}'`}, 'Do', '[]', 'active', ${workflowKind === null ? 'NULL' : `'${workflowKind}'`}, ${at}, ${at});
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('d-${id}', '${id}', 'work', 'agent', 'running', ${at}, ${at});
+    INSERT INTO sessions (id, agent_name, title, runner_kind, dispatch_id, state, created_at, updated_at) VALUES ('${session}', '${agent}', '${title}', 'claude', 'd-${id}', 'open', ${at}, ${at});`);
+      engine.conn.changed('runs', id);
+      engine.conn.changed('step_dispatches', `d-${id}`);
+      engine.conn.changed('sessions', session);
+    });
+    /** The `running` the `chats` view last patched, once its pending changes are pushed, checked against the live contract. */
+    const viewed = async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      const patch = engine.sent.filter((message): message is Extract<EngineToServer, { type: 'view.patch' }> => message.type === 'view.patch' && message.subId === 'chats').at(-1);
+      const value = RPC_CATALOG['chat.list'].output.parse(JSON.parse(JSON.stringify((patch?.view as { value: unknown }).value)));
+      return value.running ?? [];
+    };
+    return { engine, addRun, viewed };
+  }
+
+  test('chat.list carries the agents of open A/B test runs its contract accepts, only on the first page, and never a Playbook step, slice build or legacy run', async () => {
+    const { engine, addRun } = await setup();
+    engine.conn.db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Engine', 1, 1, 1);
+    INSERT INTO slices (id, milestone_id, title, position, state, created_at, updated_at) VALUES ('sl1', 'm1', 'Build', 1, 'active', 1, 1);`);
+    addRun(1, 'delivery', 'Researcher', 'Write the parser', 50);
+    addRun(2, 'delivery', 'Coder', 'Build', 51, 'sl1');
+    addRun(3, null, 'Coder', 'Legacy', 52);
+    addRun(4, 'thinking', 'Architect', 'Playbook step', 53);
+
+    const listed = RPC_CATALOG['chat.list'].output.parse(await rpc(engine, 'chat.list', {}));
+    expect(listed.running).toEqual([{ sessionId: sessionOf(1), agent: 'Researcher', title: 'Write the parser', kind: 'worker', state: 'running', startedAt: 50, endedAt: null }]);
+    expect((await rpc(engine, 'chat.list', { before: 1 })).running).toBeUndefined();
+
+    // The first page costs two reads, each walking only open rows: the open-run and open-session partial indexes.
+    const statements: string[] = [];
+    await withinBudget(engine.conn.db, { maxQueries: 8, allowScans: {
+      sessions: 'open chats, through sessions_open', r: 'open runs, through runs_open', json_each: 'the listed chats',
+      g: 'open releases, through releases_open',
+    } }, (counting) => {
+      const reads = new ChatReads({ prepare: (sql) => (statements.push(sql), counting.prepare(sql)) }, () => '');
+      return reads.list({});
+    });
+    const running = statements.find((sql) => sql.includes('step_dispatches')) ?? '';
+    const plan = (engine.conn.db.prepare(`EXPLAIN QUERY PLAN ${running}`).all() as { detail: string }[]).map((row) => row.detail).join('\n');
+    expect(plan).toContain('USING INDEX runs_open');
+    expect(plan).toContain('USING INDEX sessions_open');
+    expect(plan).not.toMatch(/runs_slice|runs_release/);
+  });
+
+  test('an A/B test agent shows running, then done or failed while its run is open, and goes once the run closes', async () => {
+    const { engine, addRun, viewed } = await setup();
+    addRun(1, 'delivery', 'Coder', 'Parse', 50);
+    addRun(2, 'delivery', 'Reviewer', 'Lint', 60);
+    expect(await viewed()).toEqual([
+      expect.objectContaining({ sessionId: sessionOf(2), title: 'Lint', state: 'running' }),
+      expect.objectContaining({ sessionId: sessionOf(1), title: 'Parse', state: 'running' }),
+    ]);
+
+    engine.conn.transaction(() => {
+      engine.conn.db.exec("UPDATE step_dispatches SET ended_at = 70, outcome = 'succeeded' WHERE id = 'd-r1'; UPDATE step_dispatches SET ended_at = 71, outcome = 'failed' WHERE id = 'd-r2'");
+      engine.conn.changed('step_dispatches', 'd-r1');
+      engine.conn.changed('step_dispatches', 'd-r2');
+    });
+    expect(await viewed()).toEqual([
+      { sessionId: sessionOf(2), agent: 'Reviewer', title: 'Lint', kind: 'worker', state: 'failed', startedAt: 60, endedAt: 71 },
+      { sessionId: sessionOf(1), agent: 'Coder', title: 'Parse', kind: 'worker', state: 'done', startedAt: 50, endedAt: 70 },
+    ]);
+
+    engine.conn.transaction(() => {
+      engine.conn.db.exec("UPDATE runs SET state = 'completed', ended_at = 72 WHERE id IN ('r1', 'r2')");
+      engine.conn.changed('runs', 'r1');
+      engine.conn.changed('runs', 'r2');
+    });
+    expect(await viewed()).toEqual([]);
+  });
+
+  test('a side chat with another agent shows while it replies and goes when it idles or ends, Lead\'s own chat never', async () => {
+    const { engine, viewed } = await setup();
+    const { sessionId: chat } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Designer' });
+    expect(await viewed()).toEqual([]); // open but idle: nothing runs in it
+    const setState = (state: string) => engine.conn.transaction(() => {
+      engine.conn.prepare('UPDATE sessions SET state = ? WHERE id = ?').run(state, chat);
+      engine.conn.changed('sessions', chat);
+    });
+    setState('running');
+    expect(await viewed()).toEqual([expect.objectContaining({ sessionId: chat, agent: 'Designer', kind: 'chat', state: 'running' })]);
+    setState('idle');
+    expect(await viewed()).toEqual([]);
+    setState('running');
+    await rpc(engine, 'chat.end', { how: 'close', sessionId: chat });
+    expect(await viewed()).toEqual([]);
+  });
 });
