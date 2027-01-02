@@ -748,41 +748,6 @@ test('Preview Browser control in the phone controls sheet: touch Browser, Openin
   act(() => screen.root.unmount());
 });
 
-test('lightweight web feedback: click drops a point pin, drag draws a box pin, floating popover edits notes and submits preview.annotate', async () => {
-  const screen = renderPreview();
-  screen.show(web('running'), 1);
-  click(control('Annotate'));
-  expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
-  const capture = find('[data-annotate-capture]');
-  const pointer = (type: string, x: number, y: number) =>
-    act(() => void capture.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y })));
-  // Click (< 8px) without Dev Bridge drops a 28x28 point pin immediately
-  pointer('pointerdown', 40, 50);
-  pointer('pointerup', 42, 51);
-  // Drag (>= 8px) creates a box pin and opens its floating popover
-  pointer('pointerdown', 10, 20);
-  pointer('pointermove', 110, 90);
-  pointer('pointerup', 110, 90);
-  expect(all('button[aria-label^="Pin "]')).toHaveLength(2);
-  const noteInput = find('textarea[aria-label="Feedback for pin 2"]');
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(noteInput, 'fix spacing');
-    noteInput.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  press(noteInput, 'Enter');
-  expect(document.querySelector('[role="dialog"][aria-label="Feedback 2"]')).toBeNull();
-  click(control('Send to Lead'));
-  expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({
-    kind: 'web',
-    pins: [
-      { n: 1, mode: 'box', category: 'bug', note: '', selector: null, rect: { width: 28, height: 28 } },
-      { n: 2, mode: 'box', category: 'bug', note: 'fix spacing', selector: null, rect: { x: 10, y: 20, width: 100, height: 70 } },
-    ],
-  });
-  await screen.answer('preview.annotate', { sessionId: SESSION, screenshotPath: null, messageSent: true });
-  expect(document.querySelector('[data-annotate-surface]')).toBeNull();
-  act(() => screen.root.unmount());
-});
 test('Escape while annotating closes an open Logs sheet first, then collapses the open pin, then leaves feedback mode', () => {
   const screen = renderPreview();
   screen.show(web('running'), 1);

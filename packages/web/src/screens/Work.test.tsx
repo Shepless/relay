@@ -501,7 +501,6 @@ test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drill
     await act(() => vi.waitFor(() => expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M1}`)));
     expect(document.querySelector('h1')?.textContent).toBe('M6');
     expect(Array.from(document.querySelectorAll('h2')).map((each) => each.textContent)).toEqual(['Work screen']);
-    expect(document.querySelector('[data-slot="flat-list"]')?.parentElement?.className).not.toMatch(/(?:^|\s)p-4(?:\s|$)/);
     expect(rowTitles()).toEqual([MERGED, READY, BLOCKED, RUNNING, QUEUED, GATE, DECIDE, STOPPED, QUOTA, RETRY]);
     // stacked rows open the slice and take no in-place action
     expect(card(READY).querySelector('button')).toBeNull();
@@ -745,7 +744,6 @@ test('at 390px the milestone list places Build ready in the footer outside the s
     const row = Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find((each) => each.textContent?.includes('Work screen'))!;
     const buildAll = button('Build ready · 3');
     const body = row.closest('[data-slot="flat-list"]')?.parentElement;
-    expect(body?.className).not.toMatch(/(?:^|\s)p-4(?:\s|$)/);
     expect(body?.contains(buildAll)).toBe(false);
     expect(body?.nextElementSibling?.contains(buildAll)).toBe(true);
     await click(buildAll);

@@ -2,7 +2,7 @@
 import type { MilestoneId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi, describe } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
@@ -10,6 +10,7 @@ import { BELOW_MD } from '../ui/use-media-query';
 import { indexOf, type Milestone, type Plan } from './work-index';
 import { NO_FILTER } from './WorkFilters';
 import { WorkRoadmap } from './WorkRoadmap';
+import { RoadmapGraph } from './RoadmapGraph';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 type Sent = { readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown } };
 type Slice = Milestone['slices'][number];
@@ -142,4 +143,26 @@ test.each([['desktop', false], ['390px phone', true]])('on a %s List is the defa
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
   expect(text(document.body)).not.toContain('Slice 2');
   expect(text(document.body)).toContain('Slice 5');
+});
+
+describe('RoadmapGraph', () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+  const slice = (sliceId: string, ...deps: string[]) =>
+    ({ sliceId, deps, title: sliceId, state: 'planned', hold: null, currentStep: null, workflowSlug: null }) as unknown as Milestone['slices'][number];
+
+  test('the graph places slices in a column per wave and a row in roadmap order, with a cycle in the first column', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const slices = [slice('d', 'b', 'c'), slice('a'), slice('b', 'a'), slice('c', 'a'), slice('x', 'y'), slice('y', 'x')];
+    const milestone = { milestoneId: 'm1', title: 'M1', slices } as unknown as Milestone;
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    act(() => root.render(<RoadmapGraph milestone={milestone} onOpen={() => undefined} />));
+    const at = (id: string) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)?.style.transform;
+    expect(Object.fromEntries(slices.map(({ sliceId }) => [sliceId, at(sliceId)]))).toEqual({
+      a: 'translate(0px,0px)', x: 'translate(0px,60px)', y: 'translate(0px,120px)',
+      b: 'translate(264px,0px)', c: 'translate(264px,60px)', d: 'translate(528px,0px)',
+    });
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  });
 });

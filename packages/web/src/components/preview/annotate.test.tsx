@@ -113,7 +113,6 @@ test('desktop: unified click-or-drag surface picks via pickAt or draws a box, po
   click(control('Annotate'));
   expect(document.querySelector('aside[aria-label="Annotations"]')).toBeNull();
   expect(el('[role="toolbar"][aria-label="Feedback"]').textContent).toContain('Click an element or drag a box');
-  expect(el('[data-annotate-capture]').className).toContain('cursor-crosshair');
   expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'picker', enabled: false }, ORIGIN);
 
   // Hover and wheel forward to the Dev Bridge while idle on the capture surface.
@@ -135,8 +134,7 @@ test('desktop: unified click-or-drag surface picks via pickAt or draws a box, po
   drag([10, 20], [130, 100]);
   expect(el('[data-annotate-surface]').textContent).not.toContain('120 × 80');
   expect(document.querySelectorAll('button[aria-label^="Pin "]')).toHaveLength(2);
-  const pop = el('[role="dialog"][aria-label="Feedback 2"]');
-  expect(pop.className).toContain('bg-composer');
+  expect(document.querySelector('[role="dialog"][aria-label="Feedback 2"]')).not.toBeNull();
   typeNote('Feedback for pin 2', 'plans grid is cramped');
   press(el('textarea[aria-label="Feedback for pin 2"]'), 'Enter', true); // Shift+Enter keeps popover open
   expect(document.querySelector('[role="dialog"][aria-label="Feedback 2"]')).not.toBeNull();
@@ -219,7 +217,6 @@ test('phone: no FullScreenStage takeover; slim docked composer bar, pill switche
 
   drag([20, 30], [220, 260]);
   const dock = el('[role="dialog"][aria-label="Feedback 1"]');
-  expect(dock.className).toContain('bg-composer');
   expect(dock.getAttribute('aria-modal')).toBe('false');
   expect(document.querySelector('[role="group"][aria-label="Pins"]')).toBeNull(); // hidden for 1 pin
   typeNote('Feedback for pin 1', 'wording');

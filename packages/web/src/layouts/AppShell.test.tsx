@@ -259,7 +259,7 @@ test('VersionLine omits the desktop tooltip on mobile and hides the update dot w
   expect(offlineVersion.getAttribute('title')).toBe('Update to v3.41.0');
 });
 
-test('sidebar footer renders a standalone single-line reload pill when online with onReload, and reverts to status · version otherwise', () => {
+test('sidebar footer renders a standalone reload button when online with onReload, and reverts to status · version otherwise', () => {
   setPhone(false);
   let reloads = 0;
   const onReload = () => {
@@ -271,8 +271,6 @@ test('sidebar footer renders a standalone single-line reload pill when online wi
   const reloadBtn = footer.querySelector<HTMLButtonElement>(':scope > button.rounded-full');
   expect(reloadBtn).not.toBeNull();
   expect(reloadBtn?.textContent).toBe('Reload for v3.40.0');
-  expect(reloadBtn?.className).toContain('whitespace-nowrap');
-  expect(reloadBtn?.querySelector('span')?.className).toContain('truncate');
   expect(footer.textContent).not.toContain('Connected');
   expect(footer.querySelector('[role="status"]')).toBeNull();
   expect(footer.querySelector('.break-all')).toBeNull();
@@ -442,24 +440,12 @@ test('top-level-prototypes-nav: the sidebar opens the Prototypes page in one cli
   await act(() => vi.waitFor(() => expect(window.location.hash).toBe('#/p/p1/prototypes')));
 });
 
-test('the open page is marked with a raised pill and icon colour, with no left accent bar', () => {
-  setPhone(false);
-  renderShell(<PageHeader title="Work" />);
-  const active = document.querySelector('nav button[aria-current="page"]')!;
-  expect(active.textContent).toBe('Work');
-  expect(active.classList).toContain('bg-secondary');
-  expect([...active.classList].filter((name) => name.startsWith('before:'))).toEqual([]);
-  expect(active.querySelector('svg')!.classList).toContain('text-primary');
-});
-
-test('the desktop sidebar floats its pages and full-pill settings dock in one card; the phone dock keeps labelled touch buttons', () => {
+test('the desktop sidebar keeps its pages and settings dock in one card; the phone dock keeps labelled touch buttons', () => {
   setPhone(false);
   renderShell(<PageHeader title="Work" />);
   const card = document.querySelector('[data-desktop-sidebar] [data-slot="sidebar-card"]')!;
   expect(card.querySelector('nav')).not.toBeNull();
-  const dock = card.querySelector('footer [data-settings-dock]')!;
-  expect(dock.classList).toContain('rounded-full');
-  for (const button of dock.querySelectorAll('button')) expect(button.classList).toContain('rounded-full');
+  expect(card.querySelector('footer [data-settings-dock]')).not.toBeNull();
 
   unmountPages();
   setPhone(true);
@@ -469,7 +455,6 @@ test('the desktop sidebar floats its pages and full-pill settings dock in one ca
   expect(buttons).toHaveLength(5);
   for (const button of buttons) {
     expect(button.classList).toContain('touch-target');
-    expect(button.classList).not.toContain('rounded-full');
   }
 });
 

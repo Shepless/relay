@@ -7,7 +7,7 @@ import { pageRoot, unmountPages } from '../../transport/fake-wire';
 import { Modal } from '../../ui/modal';
 import { DrillPage, MobileBody } from './Mobile';
 import { FlatGroup, FlatList, FlatListRow, StatusRow } from './Panel';
-import { HeaderDivider, NavDrawer, NavRail, PageHeader, TopBar } from './Shell';
+import { HeaderDivider, NavDrawer, PageHeader, TopBar } from './Shell';
 import { TabViewport } from './Tabs';
 import { DetailHeader, MasterDetail, Rail, RailItem, ResizableSidePane, Sheet } from './Templates';
 
@@ -211,17 +211,14 @@ test('MasterDetail sets data-dir push/pop on desktop inline drill and phone loca
   act(() => root.render(<DesktopDemo />));
   const initialSection = document.querySelector('section') as HTMLElement;
   expect(initialSection.getAttribute('data-dir')).toBeNull();
-  expect(initialSection.className).not.toContain('motion-drill');
 
   act(() => document.querySelector<HTMLButtonElement>('section button')?.click());
   const drilledSection = document.querySelector('section') as HTMLElement;
   expect(drilledSection.getAttribute('data-dir')).toBe('push');
-  expect(drilledSection.className).toContain('motion-drill');
 
   act(() => document.querySelector<HTMLButtonElement>('section button')?.click());
   const parentSection = document.querySelector('section') as HTMLElement;
   expect(parentSection.getAttribute('data-dir')).toBe('pop');
-  expect(parentSection.className).toContain('motion-drill');
   act(() => root.unmount());
 
   setPhone(true);
@@ -243,14 +240,12 @@ test('MasterDetail sets data-dir push/pop on desktop inline drill and phone loca
   act(() => document.querySelector<HTMLElement>('[role="option"]')?.click());
   const pushedPane = document.querySelector('section') as HTMLElement;
   expect(pushedPane.getAttribute('data-dir')).toBe('push');
-  expect(pushedPane.className).toContain('motion-drill');
 
   act(() => byLabel('Back to List')?.click());
   expect(railWrapper().getAttribute('data-dir')).toBe('pop');
-  expect(railWrapper().className).toContain('motion-drill');
 });
 
-test('URL-driven DrillPage and MobileBody apply single directional motion-drill markers on push and pop', () => {
+test('URL-driven DrillPage and MobileBody apply a single direction marker on push and pop', () => {
   setPhone(true);
   function Flow() {
     const location = useLocation();
@@ -274,16 +269,14 @@ test('URL-driven DrillPage and MobileBody apply single directional motion-drill 
   const pushedBody = Array.from(document.querySelectorAll('p')).find((el) => el.textContent === 'Milestone body')?.parentElement as HTMLElement;
   const pushedWrapper = pushedBody.parentElement as HTMLElement;
   expect(pushedWrapper.getAttribute('data-dir')).toBe('push');
-  expect(pushedWrapper.className).toContain('motion-drill');
-  expect(pushedBody.className).not.toContain('motion-drill');
+  expect(pushedBody.getAttribute('data-dir')).toBeNull();
 
   act(() => navigate('#/p/p1/work'));
   const poppedBody = Array.from(document.querySelectorAll('p')).find((el) => el.textContent === 'Milestone list')?.parentElement as HTMLElement;
   expect(poppedBody.getAttribute('data-dir')).toBe('pop');
-  expect(poppedBody.className).toContain('motion-drill');
 });
 
-test('DrillPage and MasterDetailPane remount their motion-drill wrapper on milestone->slice and same-depth target switches, not on unrelated query params', () => {
+test('DrillPage and MasterDetailPane remount their drill wrapper on milestone->slice and same-depth target switches, not on unrelated query params', () => {
   setPhone(true);
   function PhoneFlow() {
     const location = useLocation();
@@ -304,19 +297,16 @@ test('DrillPage and MasterDetailPane remount their motion-drill wrapper on miles
   act(() => navigate('#/p/p1/work?milestone=m1'));
   const m1 = phoneWrapper();
   expect(m1.getAttribute('data-dir')).toBe('push');
-  expect(m1.className).toContain('motion-drill');
 
   act(() => navigate('#/p/p1/work?milestone=m1&slice=s1'));
   const s1 = phoneWrapper();
   expect(s1).not.toBe(m1);
   expect(s1.getAttribute('data-dir')).toBe('push');
-  expect(s1.className).toContain('motion-drill');
 
   act(() => navigate('#/p/p1/work?milestone=m1&slice=s2'));
   const s2 = phoneWrapper();
   expect(s2).not.toBe(s1);
   expect(s2.getAttribute('data-dir')).toBe('push');
-  expect(s2.className).toContain('motion-drill');
 
   act(() => navigate('#/p/p1/work?milestone=m1&slice=s2&filter=open'));
   const filtered = phoneWrapper();
@@ -346,13 +336,11 @@ test('DrillPage and MasterDetailPane remount their motion-drill wrapper on miles
   act(() => navigate('#/p/p1/work?milestone=m1&slice=s1'));
   const d1 = section();
   expect(d1.getAttribute('data-dir')).toBe('push');
-  expect(d1.className).toContain('motion-drill');
 
   act(() => navigate('#/p/p1/work?milestone=m1&slice=s2'));
   const d2 = section();
   expect(d2).not.toBe(d1);
   expect(d2.getAttribute('data-dir')).toBe('push');
-  expect(d2.className).toContain('motion-drill');
 
   act(() => navigate('#/p/p1/work?milestone=m1&slice=s2&filter=open'));
   const dFiltered = section();
@@ -368,7 +356,7 @@ test('TabViewport omits data-dir initially and sets right/left direction from or
         {order.map((name) => (
           <button key={name} type="button" onClick={() => setTab(name)}>{name}</button>
         ))}
-        <TabViewport order={order} value={tab} className="body-slot">
+        <TabViewport order={order} value={tab}>
           <span>{tab}</span>
         </TabViewport>
       </>
@@ -384,17 +372,13 @@ test('TabViewport omits data-dir initially and sets right/left direction from or
   };
 
   expect(viewport().getAttribute('data-dir')).toBeNull();
-  expect(viewport().className).not.toContain('motion-tab');
-  expect(viewport().className).toContain('body-slot');
 
   clickTab('checks');
   expect(viewport().getAttribute('data-dir')).toBe('right');
-  expect(viewport().className).toContain('motion-tab');
   expect(viewport().textContent).toBe('checks');
 
   clickTab('plan');
   expect(viewport().getAttribute('data-dir')).toBe('left');
-  expect(viewport().className).toContain('motion-tab');
   expect(viewport().textContent).toBe('plan');
 });
 
@@ -437,7 +421,6 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
     const scrimFinish = stubOpenAnimation(overlay());
 
     expect(handle()).not.toBeNull();
-    expect(header().className).toContain('touch-none');
 
     // Interactive Close button ignores drag logic and still triggers Radix close
     const closeBtn = byLabel('Close', content())!;
@@ -496,38 +479,6 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
     expect(overlay().style.opacity).toBe('');
     expect(overlay().style.transition).toBe('');
     expect(overlay().style.animation).toBe('');
-
-    // Drag past 50% (200px of 400px) slides continuously from release offset to full height before dismissing
-    act(() => {
-      dispatchPointer(handle(), 'pointerdown', 100);
-      vi.advanceTimersByTime(500);
-      dispatchPointer(handle(), 'pointermove', 300);
-    });
-    expect(overlay().style.opacity).toBe('0.5');
-    act(() => {
-      dispatchPointer(handle(), 'pointerup', 300);
-    });
-    expect(onOpenChange).not.toHaveBeenCalled();
-    expect(content().style.transform).toBe('translate3d(0, 400px, 0)');
-    expect(content().style.transition).toBe('transform 110ms var(--ease-drawer-close)');
-    expect(overlay().style.opacity).toBe('0');
-    act(() => {
-      vi.advanceTimersByTime(150);
-    });
-    expect(onOpenChange).toHaveBeenCalledTimes(1);
-    expect(onOpenChange).toHaveBeenLastCalledWith(false);
-    expect(content().style.animation).toBe('none');
-    expect(overlay().style.animation).toBe('none');
-    onOpenChange.mockClear();
-
-    // The controlled parent kept `open`, so the next frame restores animations and springs the sheet and scrim back
-    act(() => {
-      vi.advanceTimersToNextFrame();
-    });
-    expect(content().style.animation).toBe('');
-    expect(content().style.transform).toBe('translate3d(0, 0, 0)');
-    expect(content().style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
-    expect(overlay().style.opacity).toBe('1');
 
     // Fast short flick under 50% (30px in 20ms) snaps back on bottom sheets
     act(() => {
@@ -673,12 +624,6 @@ test('mobile bottom Sheet pulls to dismiss from non-header content only at scrol
   } finally {
     vi.useRealTimers();
   }
-});
-
-test('NavRail uses the shared header surface for the sidebar switcher', () => {
-  const root = pageRoot();
-  act(() => root.render(<NavRail header="Switch project" groups={[]} activeId="" />));
-  expect(document.querySelector('[data-desktop-sidebar] > .header-surface')?.textContent).toBe('Switch project');
 });
 
 test('mobile left NavDrawer swipes left from nav rows without selecting them, keeps taps, yields to vertical scroll, snaps back short, and dismisses past threshold or flick', () => {

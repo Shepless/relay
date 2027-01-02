@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi, describe } from 'vitest';
 import { ChatMarkdown } from './ChatMarkdown';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { CodeBlock } from './CodeBlock';
 
 /** Every prose text handed to the real Markdown renderer, in order: what was redrawn. */
 const parsed: string[] = [];
@@ -165,4 +167,147 @@ test('prose splits only at blank lines outside fences: a finished paragraph is n
   parsed.length = 0;
   show('- item\n\n  ```one``` two\n\nThen more');
   expect(parsed).toEqual(['Then more']); // the inline code span left no fence open, so the paragraph after it splits off
+});
+
+describe('ChatCompare', () => {
+  function draw(source: string, streaming = false) {
+    const host = document.createElement('div');
+    host.innerHTML = renderToStaticMarkup(
+      <ChatMarkdown text={'```compare\n' + source} streaming={streaming} renderCard={() => null} />,
+    );
+    return host;
+  }
+  test('open comparisons defer rendering and preserve source on abort or invalid closure', () => {
+    expect(draw('{', true).querySelector('[role=status]')?.textContent).toContain('Generating comparison');
+    expect(draw('{').querySelector('pre code')?.textContent).toBe('{');
+    expect(draw('{\n```').querySelector('pre code')?.textContent).toBe('{');
+  });
+  test('a closed comparison with too many malformed rows falls back to the original code', () => {
+    const source = JSON.stringify({ title: 'Plans', columns: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], rows: Array(80_000).fill({}) });
+    expect(draw(source + '\n```', true).querySelector('pre code')?.textContent).toBe(source);
+  });
+});
+
+describe('ChatTable', () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  function draw() {
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const show = (source: string, streaming = false) => act(() => {
+      root.render(<ChatMarkdown text={'```table\n' + source} streaming={streaming} renderCard={() => null} />);
+    });
+    return { host, show, cleanup: () => act(() => root.unmount()) };
+  }
+  test('an open table shows progress, aborted and invalid tables preserve source', ({ onTestFinished }) => {
+    const { host, show, cleanup } = draw();
+    onTestFinished(cleanup);
+    show('{', true);
+    expect(host.querySelector('[role=status]')?.textContent).toContain('Generating table');
+    show('{');
+    expect(host.querySelector('pre code')?.textContent).toBe('{');
+    const oversized = JSON.stringify({ columns: Array(80_000).fill({}), rows: [] });
+    show(oversized + '\n```');
+    expect(host.querySelector('pre code')?.textContent).toBe(oversized);
+  });
+  async function copyCsv(host: HTMLElement) {
+    const writeText = vi.fn<Clipboard['writeText']>().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    try {
+      await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Copy CSV"]')?.click());
+      return writeText.mock.calls[0]?.[0];
+    } finally { vi.unstubAllGlobals(); }
+  }
+  test('CSV preserves a final empty row in a single column', async ({ onTestFinished }) => {
+    const { host, show, cleanup } = draw();
+    onTestFinished(cleanup);
+    show(JSON.stringify({ columns: [{ key: 'name', label: 'Name' }], rows: [{ name: 'Ada' }, { name: '' }] }) + '\n```');
+    expect(await copyCsv(host)).toBe('Name\r\nAda\r\n""');
+  });
+  test('closed table sorts numbers both ways and copies escaped CSV in visible order', async ({ onTestFinished }) => {
+    const { host, show, cleanup } = draw();
+    onTestFinished(cleanup);
+    show(JSON.stringify({
+      title: 'Builds',
+      columns: [{ key: 'count', label: 'Count' }, { key: 'state', label: 'State' }],
+      rows: [{ count: 10, state: '=1' }, { count: 2, state: { text: 'Ready, "now"', tone: 'good' } }],
+    }) + '\n```', true);
+    const heading = host.querySelector('th button') as HTMLButtonElement;
+    act(() => heading.click());
+    const first = host.querySelector('td');
+    expect(first?.textContent).toBe('2');
+    expect(await copyCsv(host)).toBe('Count,State\r\n2,"Ready, ""now"""\r\n10,\'=1');
+    act(() => heading.click());
+    expect(host.querySelector('td')?.textContent).toBe('10');
+  });
+});
+
+describe('CodeBlock', () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const PATCH = [
+    'diff --git a/src/greet.ts b/src/greet.ts',
+    '--- a/src/greet.ts',
+    '+++ b/src/greet.ts',
+    '@@ -1,3 +1,3 @@ export function greet()',
+    ' export function greet() {',
+    "-  return 'hello';",
+    '+  return "hello, world";',
+    ' }',
+  ].join('\n');
+  function draw(lang: string, text: string, streaming = false) {
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    const render = (next: boolean) => act(() => root.render(<CodeBlock lang={lang} text={text} streaming={next} />));
+    render(streaming);
+    return Object.assign(host, { render });
+  }
+  const copyButton = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('button[aria-label="Copy code"]');
+  const toggle = (host: HTMLElement) => Array.from(host.querySelectorAll('button')).find((each) => /^Show (all|less)/.test(each.textContent));
+
+  /** jsdom's own `scrollIntoView` (if any), put back after each test so a mock never leaks into the next. */
+  const scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+  afterEach(() => {
+    document.body.innerHTML = '';
+    if (scrollIntoViewDescriptor === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    else Object.defineProperty(Element.prototype, 'scrollIntoView', scrollIntoViewDescriptor);
+  });
+  test('Copy on a diff block copies the raw diff verbatim', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const host = draw('diff', `${PATCH}\n`);
+    await act(async () => { copyButton(host)?.click(); await Promise.resolve(); });
+    expect(writeText).toHaveBeenCalledWith(`${PATCH}\n`);
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Copied"]')!.click());
+    expect(host.querySelector('[aria-live="polite"]')?.textContent).toBe('Copy failed');
+  });
+
+  test.each([
+    ['ts', 'head', 'line 1', 'line 24'],
+    ['console', 'tail', 'line 37', 'line 60'],
+  ] as const)('a %s block past 24 lines keeps its %s, toggles from below, copies all, and never folds while streaming', async (lang, keep, first, last) => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const text = Array.from({ length: 60 }, (_, index) => `line ${index + 1}`).join('\n');
+    const shownLines = (host: HTMLElement) => host.querySelector('pre')?.textContent.replace(/\n$/, '').split('\n') ?? [];
+    // Given a block still being written, nothing is hidden and there is no toggle.
+    const host = draw(lang, text, true);
+    expect(shownLines(host)).toHaveLength(60);
+    expect(toggle(host)).toBeUndefined();
+    host.render(false);
+    expect(shownLines(host)).toEqual(Array.from({ length: 24 }, (_, index) => `line ${index + (keep === 'head' ? 1 : 37)}`));
+    expect([shownLines(host)[0], shownLines(host).at(-1)]).toEqual([first, last]);
+    const button = toggle(host);
+    expect(host.querySelector('pre')?.compareDocumentPosition(button as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    // Copy takes the whole text while folded.
+    await act(async () => { copyButton(host)?.click(); await Promise.resolve(); });
+    expect(writeText).toHaveBeenCalledWith(text);
+    act(() => toggle(host)?.click());
+    expect(shownLines(host)).toHaveLength(60);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    act(() => toggle(host)?.click());
+    expect(shownLines(host)).toHaveLength(24);
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  });
 });

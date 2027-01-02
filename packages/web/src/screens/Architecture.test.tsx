@@ -10,11 +10,12 @@ import {
 } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeAll, expect, test, vi } from 'vitest';
+import { afterEach, beforeAll, expect, test, vi, describe } from 'vitest';
 import { pendingLeadDraft, setPendingLeadDraft } from '../components/lead-draft-handoff';
 import { TransportProvider } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { Architecture } from './Architecture';
+import { PathLink } from '../components/architecture/PathLink';
 
 const SHA = '1'.repeat(40);
 const SNAP = 'a'.repeat(64);
@@ -656,4 +657,27 @@ test('a paused review offers both Resume and Start fresh, in the progress strip 
   await click(outsideStrip, 'Resume scan');
   await click(outsideStrip, 'Start fresh');
   expect(acts.map((a) => a.op)).toEqual(['resume_enrich', 'run', 'resume_enrich', 'run']);
+});
+
+describe('PathLink', () => {
+  const cleanups: (() => void)[] = [];
+  beforeAll(() => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  });
+  afterEach(() => cleanups.splice(0).forEach((done) => done()));
+
+  test('PathLink opens the target file and optional line number', () => {
+    const onOpen = vi.fn();
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); });
+    act(() => root.render(
+      <>
+        <PathLink path="src/app.ts" line={42} onOpen={onOpen} />
+        <PathLink path="src/lib" label="lib folder" onOpen={onOpen} />
+      </>,
+    ));
+    act(() => host.querySelectorAll<HTMLButtonElement>('[data-open-path]').forEach((link) => link.click()));
+    expect(onOpen.mock.calls).toEqual([['src/app.ts', 42], ['src/lib', undefined]]);
+  });
 });

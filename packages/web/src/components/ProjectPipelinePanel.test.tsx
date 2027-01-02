@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
-import { act } from 'react';
-import { afterEach, expect, test, vi } from 'vitest';
+import { act, useState } from 'react';
+import { afterEach, expect, test, vi, describe } from 'vitest';
 import { ProjectPipelinePanel } from './ProjectPipelinePanel';
+import { type CompanionImage } from '@relay-v3/contract';
+import { PipelineCompanionsEditor } from './PipelineCompanionsEditor';
+import { PipelinePublishStage } from './PipelinePublishStage';
 Element.prototype.scrollIntoView = () => undefined;
 function render() {
   return renderOnWire(<ProjectPipelinePanel projectId="p1" />);
@@ -359,4 +362,110 @@ test('Pull request alerts save at once, and the Instant alerts row under them sh
   expect(screen.calls('external.items')).toEqual([
     { op: 'settings_get' }, { op: 'webhook_get' }, { op: 'webhook_register' }, { op: 'webhook_get', refresh: true }, { op: 'webhook_remove' }, { op: 'settings_set', githubPrAlerts: false },
   ]);
+});
+
+describe('PipelineCompanionsEditor', () => {
+  Element.prototype.scrollIntoView = () => undefined;
+  afterEach(unmountPages);
+
+  const UPDATER: CompanionImage = { id: 'updater', label: 'Updater', image: 'me/updater', tagMode: 'release', publishPolicy: 'on_change', watchPaths: ['updater/**'] };
+
+  let saved: readonly CompanionImage[] = [];
+  function Harness() {
+    const [companions, setCompanions] = useState<readonly CompanionImage[]>([UPDATER]);
+    saved = companions;
+    return <PipelineCompanionsEditor companions={companions} suggested={[]} problem={null} onChange={setCompanions} />;
+  }
+
+  const watchInput = () => document.querySelector<HTMLInputElement>('input[aria-label="Companion 1 Watch paths"]');
+  const pickPolicy = (label: string) => {
+    const trigger = document.querySelector('[role="combobox"][aria-label="Companion 1 publish policy"]') as HTMLElement;
+    act(() => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    act(() => (Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((option) => option.textContent === label) as HTMLElement).click());
+  };
+
+  test('If missing keeps and edits watch paths; Always and Manual drop them', () => {
+    renderOnWire(<Harness />);
+    act(() => (document.querySelector('button[aria-label="Companion 1: Updater"]') as HTMLButtonElement).click());
+
+    pickPolicy('If missing');
+    expect(saved[0]).toEqual({ ...UPDATER, publishPolicy: 'if_missing' });
+    expect(watchInput()?.value).toBe('updater/**');
+    act(() => {
+      const input = watchInput() as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set?.call(input, 'updater/**, shared/');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(saved[0]?.watchPaths).toEqual(['updater/**', 'shared/']);
+
+    for (const [label, publishPolicy] of [['Always', 'always'], ['Manual', 'manual']] as const) {
+      pickPolicy('On change');
+      pickPolicy(label);
+      expect(saved[0]?.publishPolicy).toBe(publishPolicy);
+      expect(saved[0]).not.toHaveProperty('watchPaths');
+      expect(watchInput()).toBeNull();
+    }
+  });
+});
+
+describe('PipelinePublishStage', () => {
+  const bindings = (target: object) => ({
+    deployment: { target, source: 'saved', problem: null },
+    preview: { integrationKey: 'local-docker', connectionId: null, source: 'default' },
+    events: { integrationKey: 'relay', connectionId: null, source: 'default' },
+    work: { integrationKey: 'relay-local', connectionId: null, source: 'default' },
+  });
+  const host = (state: string) => ({ version: '1', updateAvailable: null, capabilities: { gh: { installed: state !== 'missing', state, version: null, detail: null }, docker: { installed: true, state: 'ready', version: null, detail: null, daemonRunning: true, composeAvailable: true, viaSidecar: false } } });
+
+  /** The sections the stage has told the Save bar are unsaved, latest first. */
+  let reported: (string | null)[] = [];
+  async function setup(target: object, gh: string) {
+    reported = [];
+    const report = (name: string, form: object | null) => void reported.unshift(form === null ? null : name);
+    const screen = renderOnWire(<PipelinePublishStage projectId="p1" target="main" policy="manual" ready busy={false} set={() => Promise.resolve(true)} report={report} />);
+    await screen.answer('integrations.bindings', bindings(target));
+    await screen.show('host', host(gh));
+    return screen;
+  }
+  const type = (label: string, text: string) =>
+    act(() => {
+      const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`) as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set?.call(input, text);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Create GitHub Release"]') as HTMLButtonElement;
+  afterEach(unmountPages);
+
+  test.each([
+    { target: { integrationKey: 'relay', mode: 'tag' } },
+    { target: { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'me/app' } },
+  ])('a $target.integrationKey publisher saves the Create GitHub Release toggle at once', async ({ target }) => {
+    const screen = await setup(target, 'ready');
+    act(() => toggle().click());
+    expect(screen.calls('integrations.bindings').at(-1)).toEqual({ op: 'save', binding: { area: 'deployment', ...target, githubRelease: true } });
+    // the switch waits for the answer without reporting an unsaved edit, and a refusal leaves it as saved
+    expect([toggle().disabled, toggle().getAttribute('aria-checked'), reported]).toEqual([true, 'false', []]);
+    await screen.fail('integrations.bindings', 'disk full');
+    expect([toggle().disabled, toggle().getAttribute('aria-checked'), reported]).toEqual([false, 'false', []]);
+  });
+
+  test('with typed edits pending, the toggle joins them for the Save bar instead of saving them unasked', async () => {
+    const screen = await setup({ integrationKey: 'local-docker', registry: 'localhost:5000', image: 'me/app' }, 'ready');
+    type('Image', 'me/other');
+    act(() => toggle().click());
+    expect([screen.calls('integrations.bindings'), toggle().getAttribute('aria-checked'), reported[0]]).toEqual([[{ op: 'get' }], 'true', 'Releases']);
+  });
+
+  test('without a working gh the toggle cannot be switched on, but one already on can be switched off at once', async () => {
+    const screen = await setup({ integrationKey: 'relay', mode: 'tag' }, 'missing');
+    expect(toggle().disabled).toBe(true);
+    expect(document.body.textContent).toContain('Install GitHub CLI');
+    expect(screen.calls('integrations.bindings')).toHaveLength(1);
+    unmountPages();
+
+    const on = await setup({ integrationKey: 'relay', mode: 'tag', githubRelease: true }, 'missing');
+    expect(toggle().disabled).toBe(false);
+    act(() => toggle().click());
+    expect(on.calls('integrations.bindings').at(-1)).toEqual({ op: 'save', binding: { area: 'deployment', integrationKey: 'relay', mode: 'tag' } });
+  });
 });
