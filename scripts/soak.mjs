@@ -43,7 +43,7 @@ const KIT = `
 export { DEFAULT_WORKFLOW_TEMPLATES, isModelStepType, SLICE_KINDS } from '@relay-v3/contract';
 export { openProjectDatabase } from '@relay-v3/storage';
 export { reconcileAfterRestart, ReleaseRunner, ReleaseStore, routeStep, WorkflowRunner } from '@relay-v3/engine';
-export { GPT, host, OPUS } from './packages/engine/src/routing/fixture.ts';
+export { GPT, host, OPUS } from './packages/engine/tests/_helpers/routing.ts';
 export { backupRelay, drillBackup, restoreDatabases } from './packages/server/src/updater/backup.ts';
 `;
 

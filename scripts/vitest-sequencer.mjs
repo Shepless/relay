@@ -4,21 +4,21 @@ import { BaseSequencer } from 'vitest/node';
 // Measured slowest integration suites, slowest first. Starting them at the very beginning keeps every worker busy
 // until the end instead of leaving cores idle behind a slow file that starts late.
 const HEAVY_FIRST = [
-  'packages/engine/src/git/merge-queue.test.ts',
-  'packages/engine/src/pipeline/remote.test.ts',
-  'packages/engine/src/pipeline/remote-recovery.test.ts',
-  'packages/engine/src/pipeline/coordinator.test.ts',
-  'packages/engine/src/pipeline/adapters.test.ts',
-  'packages/engine/src/pipeline/workflow-runner.test.ts',
-  'packages/engine/src/git/milestone-branch.test.ts',
-  'packages/engine/src/architecture/archify-adapter.test.ts',
-  'packages/engine/src/git/worktrees.test.ts',
-  'packages/engine/src/git/merge-batch.test.ts',
-  'packages/engine/src/pipeline/playbook-runner.test.ts',
+  'packages/engine/tests/git/merge-queue.test.ts',
+  'packages/engine/tests/pipeline/remote.test.ts',
+  'packages/engine/tests/pipeline/remote-recovery.test.ts',
+  'packages/engine/tests/pipeline/coordinator.test.ts',
+  'packages/engine/tests/pipeline/adapters.test.ts',
+  'packages/engine/tests/pipeline/workflow-runner.test.ts',
+  'packages/engine/tests/git/milestone-branch.test.ts',
+  'packages/engine/tests/architecture/archify-adapter.test.ts',
+  'packages/engine/tests/git/worktrees.test.ts',
+  'packages/engine/tests/git/merge-batch.test.ts',
+  'packages/engine/tests/pipeline/playbook-runner.test.ts',
   'packages/server/tests/control/server-ops.test.ts',
-  'packages/engine/src/views/chat.test.ts',
-  'packages/engine/src/pipeline/crash-restart.test.ts',
-  'packages/engine/src/pipeline/exit-gate.test.ts',
+  'packages/engine/tests/views/chat.test.ts',
+  'packages/engine/tests/pipeline/crash-restart.test.ts',
+  'packages/engine/tests/pipeline/exit-gate.test.ts',
 ];
 
 const heavyRank = (path) => {
